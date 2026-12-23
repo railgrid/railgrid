@@ -47,7 +47,7 @@ railgrid-addon-ai .ai-settings-form { display: grid; gap: 16px; min-width: 0; }
 railgrid-addon-ai .ai-facts { display: grid; gap: 8px; margin: 0; }
 railgrid-addon-ai .ai-facts > div { display: grid; grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); gap: 12px; font-size: 13px; }
 railgrid-addon-ai .ai-facts dt { color: var(--color-text-secondary); }
-railgrid-addon-ai .ai-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+railgrid-addon-ai .ai-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 @media (max-width: 560px) { railgrid-addon-ai .ai-facts > div { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
 
 /* Provider usage */
@@ -281,24 +281,6 @@ railgrid-addon-ai .ai-connect-two {
   railgrid-addon-ai .ai-connect-two {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-railgrid-addon-ai .ai-connect-actionlink {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--color-accent, #8b6bff);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-railgrid-addon-ai .ai-connect-actionlink:hover:not(:disabled) {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-railgrid-addon-ai .ai-connect-actionlink:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 railgrid-addon-ai .ai-oauth-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 railgrid-addon-ai .ai-headers-list { display: grid; gap: 8px; }
@@ -738,16 +720,6 @@ railgrid-addon-ai .ai-aside-settings {
   padding-top: 12px;
 }
 
-railgrid-addon-ai .k-btn--quiet {
-  background: transparent;
-  border-color: transparent;
-  color: var(--color-text-secondary);
-  padding: 8px 10px;
-}
-railgrid-addon-ai .k-btn--quiet:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
-  color: var(--color-text-primary);
-}
 railgrid-addon-ai .k-create-actions--split {
   justify-content: space-between;
 }

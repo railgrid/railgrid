@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowRight, Cloud, ExternalLink, Search, X } from 'lucide-vue-next'
 import { api, isContextChangedError } from '../api'
 import DeploymentTarget from '../components/DeploymentTarget.vue'
+import ResourcePage from '@portal/portalkit/ResourcePage.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import { addonHref } from '../links'
 import { sortTableRows, type TableSort } from '@portal/portalkit/table'
@@ -169,14 +170,11 @@ function followInstancesLink(event: MouseEvent): void {
 </script>
 
 <template>
-  <section ref="catalog" class="page" :aria-busy="loading">
-    <header class="page-head">
-      <div>
-        <h2 class="page-title" tabindex="-1">Templates</h2>
-        <p class="page-meta">Choose a template to provision resources in this workspace.</p>
-      </div>
-      <a class="k-btn k-btn--ghost" :href="addonHref('instances')" @click="followInstancesLink">My instances <ArrowRight :size="14" aria-hidden="true" /></a>
-    </header>
+  <div ref="catalog" class="page">
+    <ResourcePage title="Templates" variant="collection" subtitle="Choose a template to provision resources in this workspace." :aria-busy="loading">
+      <template #actions>
+        <a class="k-btn k-btn--ghost" :href="addonHref('instances')" @click="followInstancesLink">My instances <ArrowRight :size="14" aria-hidden="true" /></a>
+      </template>
 
     <aside v-if="!cloudGuideDismissed" class="catalog-cloud-guide k-card k-card--flat" aria-labelledby="cloud-guide-title">
       <span class="catalog-guide-icon"><Cloud :size="18" :stroke-width="1.75" aria-hidden="true" /></span>
@@ -228,7 +226,7 @@ function followInstancesLink(event: MouseEvent): void {
           <span><span class="catalog-row-label">Deploys to</span> <DeploymentTarget :label="String(row.destination)" /></span>
         </span>
       </template>
-      <template #version="{ value }"><span class="cell-mono">{{ value }}</span></template>
+      <template #version="{ value }"><span class="k-cell-mono">{{ value }}</span></template>
       <template #exposure="{ value }"><span class="k-badge k-badge--muted k-badge--label">{{ value }}</span></template>
       <template #destination="{ value }"><DeploymentTarget :label="String(value)" /></template>
     </ResourceTable>
@@ -236,5 +234,6 @@ function followInstancesLink(event: MouseEvent): void {
     <div v-if="loaded && !error && templates.length === 0" class="empty-followup">
       <button type="button" class="k-btn k-btn--ghost" @click="load">Refresh catalog</button>
     </div>
-  </section>
+    </ResourcePage>
+  </div>
 </template>

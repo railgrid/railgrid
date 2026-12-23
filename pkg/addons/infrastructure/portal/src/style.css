@@ -342,9 +342,9 @@ railgrid-addon-infrastructure .panel-title {
 
 railgrid-addon-infrastructure pre {
   margin: 0;
-  background: var(--color-surface-overlay, #171927);
-  color: var(--color-text-primary, #e9e9f2);
-  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+  background: var(--color-surface-overlay);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 4px;
   padding: 10px 12px;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
@@ -464,11 +464,17 @@ railgrid-addon-infrastructure .instance-detail-title {
 }
 
 railgrid-addon-infrastructure .instance-detail-head { justify-content: space-between; }
+railgrid-addon-infrastructure .infra-detail-sections {
+  display: grid;
+  gap: 14px;
+}
+
 railgrid-addon-infrastructure .refresh-cadence,
 railgrid-addon-infrastructure .cell-mono {
-  color: var(--color-text-muted, #5d5f78);
+  color: var(--color-text-muted);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
-  font-size: 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 railgrid-addon-infrastructure .instance-name-link {
