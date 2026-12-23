@@ -250,7 +250,7 @@ function pickMode(mode: 'worktree' | 'direct') {
 
 function pickWorktree(wt: WorktreeSummary) {
   const mv = props.modelValue
-  if (!mv || wt.busy) return
+  if (!mv) return
   if (wt.external && wt.externalPaths) {
     emit('update:modelValue', {
       primaryFolderId: mv.primaryFolderId,
@@ -653,7 +653,6 @@ onBeforeUnmount(() => {
               type="button"
               class="ew-tray__item ew-tray__item--compact"
               :class="{ 'is-selected': (wt.workspaceKey && modelValue?.reuseWorkspaceKey === wt.workspaceKey) || (wt.external && modelValue?.externalWorktreePaths?.[activeProject?.primaryFolderId ?? ''] === wt.path) }"
-              :disabled="wt.busy"
               @click="pickWorktree(wt)"
             >
               <span class="ew-tray__item-text">

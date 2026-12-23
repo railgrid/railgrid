@@ -53,12 +53,16 @@ func runFakeCodexACP(args []string) int {
 	}
 	scenario := os.Getenv("FAKE_CODEX_SCENARIO")
 	stateDir := os.Getenv("FAKE_CODEX_STATE_DIR")
+	if stateDir == "" && scenario == "gate-prompt" {
+		stateDir, _ = os.Getwd()
+	}
 	if stateDir != "" {
 		_ = os.WriteFile(filepath.Join(stateDir, "env.json"), mustJSON(os.Environ()), 0o600)
 		if cfg := os.Getenv("CODEX_CONFIG"); cfg != "" {
 			_ = os.WriteFile(filepath.Join(stateDir, "codex_config.json"), []byte(cfg), 0o600)
 		}
 		if home := os.Getenv("CODEX_HOME"); home != "" {
+			_ = os.WriteFile(filepath.Join(stateDir, "seen-codex-home"), []byte(home), 0o600)
 			if data, err := os.ReadFile(filepath.Join(home, "auth.json")); err == nil {
 				_ = os.WriteFile(filepath.Join(stateDir, "seen-auth.json"), data, 0o600)
 			}
@@ -140,6 +144,16 @@ func runFakeCodexACP(args []string) int {
 		case "session/set_config_option":
 			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 		case "session/prompt":
+			if scenario == "gate-prompt" && stateDir != "" {
+				_ = os.WriteFile(filepath.Join(stateDir, "prompt-entered"), []byte("1"), 0o600)
+				gate := filepath.Join(stateDir, "prompt-release")
+				for i := 0; i < 600; i++ {
+					if _, err := os.Stat(gate); err == nil {
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
 			if scenario == "mcp-policy" {
 				ask := func(permID, toolName string) string {
 					writeRPC(map[string]any{
@@ -634,5 +648,127 @@ func TestCodexInputDirValidated(t *testing.T) {
 	}, nil)
 	if err != nil || res.Phase != "completed" {
 		t.Fatalf("Run with valid InputDir: res=%+v err=%v", res, err)
+	}
+}
+
+func TestCodexConcurrentEphemeralAuthIsolation(t *testing.T) {
+	home := t.TempDir()
+	bin := makeFakeCodexScript(t, "", "gate-prompt")
+	adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: false})
+	workdirA := t.TempDir()
+	workdirB := t.TempDir()
+	workdirA2 := t.TempDir()
+
+	doneA := make(chan error, 1)
+	doneB := make(chan error, 1)
+	go func() {
+		res, err := adapter.Run(context.Background(), harness.Launch{
+			TaskID:       "task-a",
+			AttemptID:    "att-a",
+			Workdir:      workdirA,
+			Instructions: "hello from a",
+			Credential:   harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok-a"}`},
+		}, nil)
+		if err == nil && res.Phase != "completed" {
+			err = fmt.Errorf("unexpected phase %q", res.Phase)
+		}
+		doneA <- err
+	}()
+	go func() {
+		res, err := adapter.Run(context.Background(), harness.Launch{
+			TaskID:       "task-b",
+			AttemptID:    "att-b",
+			Workdir:      workdirB,
+			Instructions: "hello from b",
+			Credential:   harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok-b"}`},
+		}, nil)
+		if err == nil && res.Phase != "completed" {
+			err = fmt.Errorf("unexpected phase %q", res.Phase)
+		}
+		doneB <- err
+	}()
+
+	waitFile := func(path string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(path); err == nil {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", path)
+	}
+	waitFile(filepath.Join(workdirA, "prompt-entered"))
+	waitFile(filepath.Join(workdirB, "prompt-entered"))
+
+	if err := os.WriteFile(filepath.Join(workdirA, "prompt-release"), []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workdirB, "prompt-release"), []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-doneA; err != nil {
+		t.Fatalf("task-a Run failed: %v", err)
+	}
+	if err := <-doneB; err != nil {
+		t.Fatalf("task-b Run failed: %v", err)
+	}
+
+	homeA, err := os.ReadFile(filepath.Join(workdirA, "seen-codex-home"))
+	if err != nil {
+		t.Fatalf("read homeA: %v", err)
+	}
+	homeB, err := os.ReadFile(filepath.Join(workdirB, "seen-codex-home"))
+	if err != nil {
+		t.Fatalf("read homeB: %v", err)
+	}
+	if string(homeA) == string(homeB) {
+		t.Fatalf("task-a and task-b shared CODEX_HOME %q", string(homeA))
+	}
+	authA, err := os.ReadFile(filepath.Join(workdirA, "seen-auth.json"))
+	if err != nil {
+		t.Fatalf("read authA: %v", err)
+	}
+	authB, err := os.ReadFile(filepath.Join(workdirB, "seen-auth.json"))
+	if err != nil {
+		t.Fatalf("read authB: %v", err)
+	}
+	if !strings.Contains(string(authA), "tok-a") || strings.Contains(string(authA), "tok-b") {
+		t.Fatalf("task-a saw wrong auth.json: %s", authA)
+	}
+	if !strings.Contains(string(authB), "tok-b") || strings.Contains(string(authB), "tok-a") {
+		t.Fatalf("task-b saw wrong auth.json: %s", authB)
+	}
+	if _, err := os.Stat(filepath.Join(string(homeA), "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("task-a ephemeral auth.json was not removed: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(string(homeB), "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("task-b ephemeral auth.json was not removed: err=%v", err)
+	}
+
+	// Second turn on task-a must reuse the same CODEX_HOME for session continuity.
+	if err := os.WriteFile(filepath.Join(workdirA2, "prompt-release"), []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := adapter.Run(context.Background(), harness.Launch{
+		TaskID:       "task-a",
+		AttemptID:    "att-a-2",
+		Workdir:      workdirA2,
+		Instructions: "follow up from a",
+		Credential:   harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok-a-2"}`},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("task-a follow-up Run failed: res=%+v err=%v", res, err)
+	}
+	homeA2, err := os.ReadFile(filepath.Join(workdirA2, "seen-codex-home"))
+	if err != nil {
+		t.Fatalf("read homeA2: %v", err)
+	}
+	if string(homeA2) != string(homeA) {
+		t.Fatalf("task-a follow-up CODEX_HOME = %q, want %q", string(homeA2), string(homeA))
+	}
+	if _, err := os.Stat(filepath.Join(string(homeA2), "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("task-a follow-up ephemeral auth.json was not removed: err=%v", err)
 	}
 }

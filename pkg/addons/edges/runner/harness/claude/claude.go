@@ -151,8 +151,7 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
-	hostHomeLockOnce       sync.Once
-	hostHomeLock           *acp.HostHomeLock
+	homeLocks              acp.HomeLocks
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -162,17 +161,8 @@ type Adapter struct {
 	hostAuthCacheModelsAt  time.Time
 }
 
-func (a *Adapter) ensureHostHomeLock() *acp.HostHomeLock {
-	a.hostHomeLockOnce.Do(func() {
-		if a.hostHomeLock == nil {
-			a.hostHomeLock = &acp.HostHomeLock{}
-		}
-	})
-	return a.hostHomeLock
-}
-
 func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
-	return a.ensureHostHomeLock().Acquire(ctx)
+	return a.homeLocks.Acquire(ctx, a.cfg.Home)
 }
 
 var (
@@ -196,7 +186,7 @@ func New(cfg Config) harness.Adapter {
 		cfg.CLIBinary = harness.ResolveBinary(trimmed)
 	}
 	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
-	return &Adapter{cfg: cfg, hostHomeLock: &acp.HostHomeLock{}}
+	return &Adapter{cfg: cfg}
 }
 
 func (a *Adapter) permissionMode() (PermissionMode, error) {
@@ -624,18 +614,14 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	allowedTools := buildAllowedTools(configuredTools, attachedMCP)
 
 	env := acp.OverrideEnv(a.baseEnv(prep.home), prep.env)
-	releaseHostHome := func() {}
-	if launch.Credential.Kind == harness.CredentialClaudeHost {
-		var lockErr error
-		releaseHostHome, lockErr = a.acquireHostHome(ctx)
-		if lockErr != nil {
-			if ctx.Err() != nil {
-				return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
-			}
-			return result, lockErr
+	releaseHome, lockErr := a.homeLocks.Acquire(ctx, prep.home)
+	if lockErr != nil {
+		if ctx.Err() != nil {
+			return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
 		}
-		defer releaseHostHome()
+		return result, lockErr
 	}
+	defer releaseHome()
 	procHandle, err := a.startServer(ctx, launch.Workdir, env)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -720,7 +706,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return state.ErrorResult(fmt.Errorf("claude ACP session response referenced foreign session %q", responseSessionID)), nil
 	}
 	state.SessionID = responseSessionID
-	releaseHostHome()
+	releaseHome()
 
 	if err := state.EmitEvent(harness.Event{
 		Type:      "session",

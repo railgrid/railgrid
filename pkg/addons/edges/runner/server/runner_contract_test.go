@@ -158,7 +158,21 @@ func TestCancellationReleasesCapacityAfterAdapterExit(t *testing.T) {
 		}
 		return harness.Result{Phase: string(runner.PhaseCompleted), SessionID: launch.SessionID}, nil
 	}}
-	testRunner := newTestRunner(t, adapter, source, commit)
+	testRunner, err := New(Config{
+		RunnerID:        "test-runner",
+		Version:         "test",
+		StateDir:        t.TempDir(),
+		Token:           "test-token",
+		Listen:          "127.0.0.1:0",
+		MaximumCapacity: 1,
+		Repositories: map[string]RepositoryConfig{
+			"repo": {Source: source, BaseCommit: commit},
+		},
+	}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = testRunner.Close() })
 	firstRequest := testStartRequest(commit)
 	firstRequest.TaskID = "task-cancel-capacity"
 	firstRequest.AttemptID = "attempt-cancel-capacity"

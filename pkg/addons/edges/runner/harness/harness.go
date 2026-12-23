@@ -182,6 +182,7 @@ func (c Credential) Empty() bool {
 // session an earlier ATTEMPT created — that is how a conversation spans turns —
 // so an adapter must resume it rather than assume it owns it.
 type Launch struct {
+	TaskID          string   `json:"taskID,omitempty"`
 	AttemptID       string   `json:"attemptID"`
 	Workdir         string   `json:"workdir"`
 	AdditionalDirs  []string `json:"additionalDirs,omitempty"`
