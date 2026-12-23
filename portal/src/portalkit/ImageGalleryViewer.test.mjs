@@ -145,7 +145,7 @@ test('stableMarkdownImageID, galleryItemsSignature, and reconcileGallerySelectio
   })
 })
 
-test('ImageGalleryViewer is read-only with Worksuite parity, filmstrip, and canonical CSS version 77', async () => {
+test('ImageGalleryViewer is read-only with Worksuite parity, filmstrip, and canonical CSS version 78', async () => {
   const viewerSrc = await readFile(path.join(here, 'ImageGalleryViewer.vue'), 'utf8')
   const uiCSS = await readFile(path.join(here, '../assets/railgrid-ui.css'), 'utf8')
 
@@ -167,7 +167,7 @@ test('ImageGalleryViewer is read-only with Worksuite parity, filmstrip, and cano
   assert.doesNotMatch(viewerSrc, /Remove.*draft|Trash/i, 'gallery viewer must stay read-only')
   assert.doesNotMatch(viewerSrc, /@\/|backdrop-blur/)
 
-  assert.match(uiCSS, /--railgrid-ui-core-version:\s*77;/)
+  assert.match(uiCSS, /--railgrid-ui-core-version:\s*78;/)
   assert.match(uiCSS, /\.k-image-gallery\s*\{[\s\S]*?width:\s*100%;[\s\S]*?height:\s*100%;/)
   assert.doesNotMatch(uiCSS, /\.k-image-gallery\s*\{[^}]*100vw/)
   assert.match(uiCSS, /dialog\.k-image-gallery::backdrop\s*\{/)

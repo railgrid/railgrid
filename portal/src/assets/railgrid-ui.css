@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 77;
+  --railgrid-ui-core-version: 78;
   --k-toast-top-offset: 16px;
   --k-toast-right-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
@@ -165,6 +165,7 @@ html.light .k-card {
 .k-badge--success { background: var(--color-success-subtle, rgba(47, 214, 160, 0.12)); color: var(--color-success, #2fd6a0); }
 .k-badge--warning { background: var(--color-warning-subtle, rgba(240, 166, 58, 0.12)); color: var(--color-warning, #f0a63a); }
 .k-badge--danger  { background: var(--color-danger-subtle, rgba(255, 93, 93, 0.12));  color: var(--color-danger, #ff5d5d); }
+.k-badge--accent  { background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14)); color: var(--color-accent-ink, #c2b2ff); }
 .k-badge--muted   { background: var(--color-surface-overlay, #171927); color: var(--color-text-muted, #8587a1); }
 .k-status-badge,
 .k-badge--label {
@@ -1137,6 +1138,51 @@ html.light .k-menu {
   background: var(--color-surface-hover);
   border-color: transparent;
   color: var(--color-text-primary);
+}
+.k-action-menu__trigger--sm {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 2px;
+}
+.k-action-menu__submenu {
+  position: fixed;
+  z-index: calc(var(--k-layer-menu, 1000) + 1);
+  min-width: 184px;
+  max-width: min(300px, calc(100vw - 16px));
+  overflow-y: auto;
+}
+.k-action-menu__back {
+  font-weight: 500;
+  color: var(--color-text-secondary, #a7a9c2);
+}
+.k-action-menu__chevron {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--color-text-muted, #8587a1);
+}
+.k-action-menu__item.is-selected {
+  background: var(--color-surface-hover, #1e2033);
+  color: var(--color-text-primary, #e9e9f2);
+}
+.k-action-menu__item-label {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.k-action-menu__inline-desc {
+  color: var(--color-text-muted, #8587a1);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.3;
+  white-space: normal;
+}
+@media (hover: none), (any-pointer: coarse) {
+  .k-action-menu__trigger--sm {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 .k-fullscreen {
   inset: 0;
@@ -4609,30 +4655,22 @@ html.light .k-table__primary-tooltip {
   }
 }
 
-/* ── FolderPathPickerModal ────────────────────────────────────────────────*/
-.fp-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: calc(var(--k-layer-modal, 2147483000) + 1);
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: min(11vh, 96px) 16px 16px;
-  background: color-mix(in srgb, var(--color-surface, #000) 45%, transparent);
-}
-.fp-card {
-  width: 100%;
-  max-width: 600px;
-  border-radius: 6px;
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-border-default);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
-  outline: none;
+/* ── FolderPathPickerModal (composed inside ModalDialog) ──────────────────*/
+.k-modal.k-folder-picker {
+  width: min(600px, 100%);
+  padding: 0;
+  gap: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
 }
-.fp-head {
+.k-modal.k-folder-picker > .k-modal__body {
+  padding: 0;
+  gap: 0;
+  display: flex;
+  flex-direction: column;
+}
+.k-folder-picker__head {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4641,7 +4679,7 @@ html.light .k-table__primary-tooltip {
   background: var(--color-surface-raised);
   flex: none;
 }
-.fp-input {
+.k-folder-picker__input {
   flex: 1;
   min-width: 0;
   height: 48px;
@@ -4650,37 +4688,12 @@ html.light .k-table__primary-tooltip {
   outline: 0;
   background: transparent;
   color: var(--color-text-primary);
-  font-size: 14px;
+  font-size: 13px;
 }
-.fp-input::placeholder {
+.k-folder-picker__input::placeholder {
   color: var(--color-text-muted);
 }
-.fp-ok {
-  height: 30px;
-  min-width: 48px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: 4px;
-  background: var(--color-accent);
-  color: var(--color-on-accent);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  flex: none;
-  transition: background 120ms ease, opacity 120ms ease;
-}
-.fp-ok:hover:not(:disabled) {
-  background: var(--color-accent-hover);
-}
-.fp-ok:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-.fp-ok:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-.fp-list {
+.k-folder-picker__list {
   max-height: min(380px, 55vh);
   overflow-y: auto;
   padding: 6px;
@@ -4689,7 +4702,7 @@ html.light .k-table__primary-tooltip {
   gap: 1px;
   background: var(--color-surface);
 }
-.fp-row {
+.k-folder-picker__row {
   width: 100%;
   display: flex;
   align-items: center;
@@ -4704,38 +4717,24 @@ html.light .k-table__primary-tooltip {
   cursor: pointer;
   transition: background 80ms ease;
 }
-.fp-row.is-active {
+.k-folder-picker__row.is-active {
   background: var(--color-surface-hover);
 }
-.fp-row__icon {
+.k-folder-picker__row-icon {
   color: var(--color-text-muted);
   flex: none;
 }
-.fp-row__icon--git {
+.k-folder-picker__row-icon--git {
   color: var(--color-success);
 }
-.fp-row__name {
+.k-folder-picker__row-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.fp-tag {
-  font-size: 10px;
-  font-weight: 500;
-  padding: 1px 6px;
-  border-radius: 3px;
-  background: var(--color-accent-subtle);
-  color: var(--color-accent);
-  font-family: var(--font-mono, ui-monospace, monospace);
-  flex: none;
-}
-.fp-tag--muted {
-  background: var(--color-surface-hover);
-  color: var(--color-text-muted);
-}
-.fp-empty {
+.k-folder-picker__empty {
   padding: 20px 14px;
   display: flex;
   align-items: center;
@@ -4746,7 +4745,7 @@ html.light .k-table__primary-tooltip {
   text-align: center;
   line-height: 1.45;
 }
-.fp-foot {
+.k-folder-picker__foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -4757,9 +4756,6 @@ html.light .k-table__primary-tooltip {
   font-size: 11px;
   color: var(--color-text-muted);
   flex: none;
-}
-.fp-card .mono {
-  font-family: var(--font-mono, ui-monospace, monospace);
 }
 
 /* ── Fullscreen image gallery viewer ──────────────────────────────────────

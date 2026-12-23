@@ -14,8 +14,9 @@ export interface FolderPickerBrowseResult {
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Folder, FolderGit2, Loader2 } from 'lucide-vue-next'
+import ModalDialog from './ModalDialog.vue'
 
 const props = defineProps<{
   open: boolean
@@ -48,7 +49,6 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let clickOpenTimer: ReturnType<typeof setTimeout> | null = null
 let suppressInputWatch = false
 let userEditedInput = false
-let previousFocus: HTMLElement | null = null
 const gitRepoByPath = new Map<string, boolean>()
 
 function normalizeDir(raw: string): string {
@@ -269,13 +269,6 @@ function onInputKeydown(e: KeyboardEvent) {
   }
 }
 
-function onGlobalKeydown(e: KeyboardEvent) {
-  if (!props.open || e.key !== 'Escape') return
-  e.preventDefault()
-  e.stopPropagation()
-  emit('close')
-}
-
 watch(inputPath, (next) => {
   if (!props.open || !props.browseSupported || suppressInputWatch) return
   userEditedInput = true
@@ -297,15 +290,8 @@ watch(() => props.open, (isOpen) => {
   clearClickOpenTimer()
   browseSeq++
   if (!isOpen) {
-    if (previousFocus && typeof previousFocus.focus === 'function') {
-      previousFocus.focus()
-    }
-    previousFocus = null
     return
   }
-  previousFocus = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-    ? document.activeElement
-    : null
   userEditedInput = false
   error.value = ''
   entries.value = []
@@ -326,93 +312,87 @@ watch(() => props.open, (isOpen) => {
   }
 }, { immediate: true })
 
-onMounted(() => window.addEventListener('keydown', onGlobalKeydown, true))
 onBeforeUnmount(() => {
   clearDebounce()
   clearClickOpenTimer()
-  window.removeEventListener('keydown', onGlobalKeydown, true)
 })
 </script>
 
 <template>
-  <Teleport to="body">
-    <div
-      v-if="open"
-      class="fp-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Choose folder path"
-      data-folder-path-picker
-      @click.self="emit('close')"
-    >
-      <div class="fp-card">
-        <div class="fp-head">
-          <input
-            ref="inputRef"
-            v-model="inputPath"
-            type="text"
-            class="fp-input mono"
-            placeholder="/path/to/folder"
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="Folder path"
-            @keydown="onInputKeydown"
-          />
-          <button
-            type="button"
-            class="fp-ok"
-            :disabled="!canConfirm"
-            data-folder-picker-ok
-            @click="confirmCurrentInput"
-          >
-            OK
-          </button>
-        </div>
-
-        <div ref="listRef" class="fp-list" role="listbox" aria-label="Directories">
-          <div v-if="!browseSupported" class="fp-empty">
-            {{ disabledHint || 'Start railgrid-agent with --allowed-folder-roots=/path/to/repos to browse host directories, or type an absolute path above and click OK.' }}
-          </div>
-          <div v-else-if="loading && !visibleRows.length" class="fp-empty">
-            <Loader2 :size="14" class="k-spin" aria-hidden="true" />
-            <span>Loading directories…</span>
-          </div>
-          <div v-else-if="error" class="fp-empty">
-            {{ error }}
-          </div>
-          <div v-else-if="!visibleRows.length" class="fp-empty">
-            No matching subdirectories. Click <strong>OK</strong> to use the typed path.
-          </div>
-          <button
-            v-for="(row, idx) in visibleRows"
-            v-else
-            :key="row.key"
-            type="button"
-            class="fp-row"
-            :class="{ 'is-active': idx === activeIndex }"
-            :data-active="idx === activeIndex ? 'true' : undefined"
-            role="option"
-            :aria-selected="idx === activeIndex ? 'true' : 'false'"
-            @mouseenter="activeIndex = idx"
-            @click="onRowClick(row, $event)"
-            @dblclick.stop="onRowDblClick(row)"
-          >
-            <FolderGit2 v-if="row.isGitRepo" :size="15" class="fp-row__icon fp-row__icon--git" aria-hidden="true" />
-            <Folder v-else :size="15" class="fp-row__icon" aria-hidden="true" />
-            <span class="fp-row__name" :class="{ mono: !loadedDir && roots.length > 1 }">{{ row.label }}</span>
-            <span v-if="row.isGitRepo" class="fp-tag">git</span>
-            <span v-if="row.alreadyAdded" class="fp-tag fp-tag--muted">Added</span>
-          </button>
-        </div>
-
-        <footer class="fp-foot">
-          <span>Click to open</span>
-          <span aria-hidden="true">·</span>
-          <span>Double-click or OK to select</span>
-          <span aria-hidden="true">·</span>
-          <span>Esc to cancel</span>
-        </footer>
+  <ModalDialog
+    :open="open"
+    aria-label="Choose folder path"
+    size="md"
+    panel-class="k-folder-picker"
+    @close="emit('close')"
+  >
+    <div data-folder-path-picker>
+      <div class="k-folder-picker__head">
+        <input
+          ref="inputRef"
+          v-model="inputPath"
+          type="text"
+          class="k-folder-picker__input k-cell-mono"
+          placeholder="/path/to/folder"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="Folder path"
+          @keydown="onInputKeydown"
+        />
+        <button
+          type="button"
+          class="k-btn k-btn--primary k-btn--sm"
+          :disabled="!canConfirm"
+          data-folder-picker-ok
+          @click="confirmCurrentInput"
+        >
+          OK
+        </button>
       </div>
+
+      <div ref="listRef" class="k-folder-picker__list" role="listbox" aria-label="Directories">
+        <div v-if="!browseSupported" class="k-folder-picker__empty">
+          {{ disabledHint || 'Start railgrid-agent with --allowed-folder-roots=/path/to/repos to browse host directories, or type an absolute path above and click OK.' }}
+        </div>
+        <div v-else-if="loading && !visibleRows.length" class="k-folder-picker__empty">
+          <Loader2 :size="14" class="k-spin" aria-hidden="true" />
+          <span>Loading directories…</span>
+        </div>
+        <div v-else-if="error" class="k-folder-picker__empty">
+          {{ error }}
+        </div>
+        <div v-else-if="!visibleRows.length" class="k-folder-picker__empty">
+          No matching subdirectories. Click <strong>OK</strong> to use the typed path.
+        </div>
+        <button
+          v-for="(row, idx) in visibleRows"
+          v-else
+          :key="row.key"
+          type="button"
+          class="k-folder-picker__row"
+          :class="{ 'is-active': idx === activeIndex }"
+          :data-active="idx === activeIndex ? 'true' : undefined"
+          role="option"
+          :aria-selected="idx === activeIndex ? 'true' : 'false'"
+          @mouseenter="activeIndex = idx"
+          @click="onRowClick(row, $event)"
+          @dblclick.stop="onRowDblClick(row)"
+        >
+          <FolderGit2 v-if="row.isGitRepo" :size="15" class="k-folder-picker__row-icon k-folder-picker__row-icon--git" aria-hidden="true" />
+          <Folder v-else :size="15" class="k-folder-picker__row-icon" aria-hidden="true" />
+          <span class="k-folder-picker__row-name" :class="{ 'k-cell-mono': !loadedDir && roots.length > 1 }">{{ row.label }}</span>
+          <span v-if="row.isGitRepo" class="k-badge k-badge--accent">git</span>
+          <span v-if="row.alreadyAdded" class="k-badge k-badge--muted">Added</span>
+        </button>
+      </div>
+
+      <footer class="k-folder-picker__foot">
+        <span>Click to open</span>
+        <span aria-hidden="true">·</span>
+        <span>Double-click or OK to select</span>
+        <span aria-hidden="true">·</span>
+        <span>Esc to cancel</span>
+      </footer>
     </div>
-  </Teleport>
+  </ModalDialog>
 </template>
