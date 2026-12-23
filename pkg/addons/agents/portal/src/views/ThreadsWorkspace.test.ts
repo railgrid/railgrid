@@ -3931,13 +3931,20 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     }
   })
 
-  it('keeps explicit project-settings tab when switching from an edge-only thread while still switching code -> preview', async () => {
+  it('defaults fresh workbench opens to the launcher across edge, hosted, and plain threads while preserving explicit tab actions', async () => {
     const hadWindow = 'window' in globalThis
     const origWindow = globalThis.window
     const hadStorage = 'localStorage' in globalThis
     const origStorage = globalThis.localStorage
+    const hadHTMLElement = 'HTMLElement' in globalThis
+    const origHTMLElement = (globalThis as { HTMLElement?: unknown }).HTMLElement
     const mem = new Map<string, string>()
 
+    class FakeHTMLElement {}
+    Object.defineProperty(globalThis, 'HTMLElement', {
+      value: FakeHTMLElement,
+      configurable: true,
+    })
     Object.defineProperty(globalThis, 'window', {
       value: { innerWidth: 1280, innerHeight: 800, addEventListener: vi.fn(), removeEventListener: vi.fn() },
       configurable: true,
@@ -3966,13 +3973,35 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         { name: 'alpha-app', uid: 'p-1', displayName: 'Alpha App', createdAt: '2026-12-01T00:00:00Z' },
         { name: 'beta-app', uid: 'p-2', displayName: 'Beta App', createdAt: '2026-12-01T00:00:00Z' },
       ]
-      const edgeThread = {
-        id: 't-edge',
-        title: 'Edge only thread',
-        createdAt: '2026-12-01T10:00:00Z',
-        updatedAt: '2026-12-01T10:00:00Z',
-        settings: { edgeWorkspace: { primaryFolderId: 'railgrid' } },
-      }
+      const threads = [
+        {
+          id: 't-edge',
+          title: 'Edge only thread',
+          createdAt: '2026-12-01T10:00:00Z',
+          updatedAt: '2026-12-01T10:00:00Z',
+          settings: { edgeWorkspace: { primaryFolderId: 'railgrid' } },
+        },
+        {
+          id: 't-edge-2',
+          title: 'Second edge thread',
+          createdAt: '2026-12-01T10:05:00Z',
+          updatedAt: '2026-12-01T10:05:00Z',
+          settings: { edgeWorkspace: { primaryFolderId: 'providers' } },
+        },
+        {
+          id: 't-hosted',
+          title: 'Hosted project thread',
+          createdAt: '2026-12-01T10:10:00Z',
+          updatedAt: '2026-12-01T10:10:00Z',
+          settings: { project: 'alpha-app' },
+        },
+        {
+          id: 't-plain',
+          title: 'Plain chat thread',
+          createdAt: '2026-12-01T10:15:00Z',
+          updatedAt: '2026-12-01T10:15:00Z',
+        },
+      ]
       const fakeStore = reactive({
         agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
         projects: { data: projects, hasSnapshot: true, loaded: true, loading: false, error: '' },
@@ -3987,7 +4016,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         cluster: 'c-tab-watch',
         ctx: { cluster: 'c-tab-watch', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
         sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
-          items: opts?.archived ? [] : [edgeThread],
+          items: opts?.archived ? [] : threads,
         })),
         editSession: vi.fn(),
         discardSession: vi.fn(),
@@ -4007,53 +4036,156 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
           { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
         ),
       ) as {
-        workbench: { value: { activeTabID: string } }
+        workbench: { value: { tabs: Array<{ id: string }>; activeTabID: string } }
+        workspaceOpen: { value: boolean }
+        workbenchMaximized: { value: boolean }
         activeProjectName: { value: string }
         anchoredProjectName: { value: string }
-        selectWorkbenchProject: (name: string) => void
+        toggleWorkbench: (event: MouseEvent) => void
+        openWorkbenchLauncherTab: () => void
+        dismissWorkbenchLauncher: () => void
+        openLocalCodeTab: () => void
+        openProjectInWorkbench: (name: string) => void
         openProjectSettings: (name: string) => void
         onImportedProject: (name: string) => void
+        onProjectBound: (name: string) => void
       }
+      const clickToggle = () => s.toggleWorkbench({ currentTarget: null } as unknown as MouseEvent)
 
       await Promise.resolve()
       await new Promise(resolve => setTimeout(resolve, 15))
       await nextTick()
 
-      // Starts on edge-only thread -> workbench activeTabID is 'code'.
+      // 1. Fresh edge-only thread starts closed on 'launcher' and opens on 'launcher' (not 'code').
       expect(s.activeProjectName.value).toBe('')
-      expect(s.workbench.value.activeTabID).toBe('code')
+      expect(s.workspaceOpen.value).toBe(false)
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['launcher'])
+      expect(s.workbench.value.activeTabID).toBe('launcher')
+      clickToggle()
+      expect(s.workspaceOpen.value).toBe(true)
+      expect(s.workbench.value.activeTabID).toBe('launcher')
 
-      // Switching from edge-only ('code') to a hosted project resets to 'preview'.
-      s.selectWorkbenchProject('alpha-app')
+      // 2. Fresh hosted project thread opens on 'launcher' (not 'preview' or 'code').
+      clickToggle()
+      expect(s.workspaceOpen.value).toBe(false)
+      props.threadId = 't-hosted'
       await nextTick()
+      expect(s.activeProjectName.value).toBe('alpha-app')
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['launcher'])
+      expect(s.workbench.value.activeTabID).toBe('launcher')
+      clickToggle()
+      expect(s.workspaceOpen.value).toBe(true)
+      expect(s.workbench.value.activeTabID).toBe('launcher')
+
+      // 3. Closing and reopening on the same thread preserves tabs; switching while closed resets to 'launcher'.
+      clickToggle()
+      props.threadId = 't-edge'
+      await nextTick()
+      s.openLocalCodeTab()
+      expect(s.workspaceOpen.value).toBe(true)
+      expect(s.workbench.value.activeTabID).toBe('code')
+      clickToggle()
+      expect(s.workspaceOpen.value).toBe(false)
+      clickToggle()
+      expect(s.workspaceOpen.value).toBe(true)
+      expect(s.workbench.value.activeTabID).toBe('code')
+      clickToggle()
+      expect(s.workspaceOpen.value).toBe(false)
+      props.threadId = 't-edge-2'
+      await nextTick()
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['launcher'])
+      expect(s.workbench.value.activeTabID).toBe('launcher')
+      clickToggle()
+      expect(s.workspaceOpen.value).toBe(true)
+      expect(s.workbench.value.activeTabID).toBe('launcher')
+
+      // 4. Explicit actions jump straight to their target tab and open the workbench.
+      s.openProjectInWorkbench('alpha-app')
+      await nextTick()
+      expect(s.workspaceOpen.value).toBe(true)
       expect(s.activeProjectName.value).toBe('alpha-app')
       expect(s.workbench.value.activeTabID).toBe('preview')
 
-      // Back to edge-only ('code').
-      s.anchoredProjectName.value = ''
-      await nextTick()
-      expect(s.activeProjectName.value).toBe('')
-      expect(s.workbench.value.activeTabID).toBe('code')
-
-      // Opening project settings from an edge-only thread keeps 'project-settings' active.
       s.openProjectSettings('beta-app')
       await nextTick()
+      expect(s.workspaceOpen.value).toBe(true)
       expect(s.activeProjectName.value).toBe('beta-app')
       expect(s.workbench.value.activeTabID).toBe('project-settings')
 
-      // Back to edge-only ('code').
+      // 5. Leaving hosted/edge contexts while open strips incompatible tabs without auto-opening 'code' or 'preview'.
+      props.threadId = 't-edge'
+      await nextTick()
+      s.openProjectSettings('beta-app')
+      await nextTick()
       s.anchoredProjectName.value = ''
       await nextTick()
       expect(s.activeProjectName.value).toBe('')
-      expect(s.workbench.value.activeTabID).toBe('code')
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['launcher'])
+      expect(s.workbench.value.activeTabID).toBe('launcher')
 
-      // Importing a hosted project from an edge-only thread keeps 'code' active.
       s.onImportedProject('alpha-app')
       await nextTick()
+      expect(s.workspaceOpen.value).toBe(true)
       expect(s.activeProjectName.value).toBe('alpha-app')
       expect(s.workbench.value.activeTabID).toBe('code')
+
+      s.anchoredProjectName.value = ''
+      await nextTick()
+      expect(s.activeProjectName.value).toBe('')
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['code'])
+      expect(s.workbench.value.activeTabID).toBe('code')
+
+      // Staying open across two edge threads keeps 'code'; switching to a plain chat thread strips 'code'.
+      props.threadId = 't-edge-2'
+      await nextTick()
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['code'])
+      expect(s.workbench.value.activeTabID).toBe('code')
+
+      props.threadId = 't-plain'
+      await nextTick()
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['launcher'])
+      expect(s.workbench.value.activeTabID).toBe('launcher')
+
+      // 6. Dismissing solo launcher unmaximizes first, then closes the workbench; with another tab open, returns to it.
+      s.workbenchMaximized.value = true
+      s.dismissWorkbenchLauncher()
+      expect(s.workbenchMaximized.value).toBe(false)
+      expect(s.workspaceOpen.value).toBe(true)
+      s.dismissWorkbenchLauncher()
+      expect(s.workspaceOpen.value).toBe(false)
+
+      props.threadId = 't-edge'
+      await nextTick()
+      s.openLocalCodeTab()
+      s.openWorkbenchLauncherTab()
+      expect(s.workbench.value.activeTabID).toBe('launcher')
+      s.dismissWorkbenchLauncher()
+      expect(s.workspaceOpen.value).toBe(true)
+      expect(s.workbench.value.activeTabID).toBe('code')
+
+      // 7. Binding a hosted project on an edge thread or switching hosted project while closed strips stale tabs to 'launcher'.
+      clickToggle()
+      expect(s.workspaceOpen.value).toBe(false)
+      s.onProjectBound('alpha-app')
+      await nextTick()
+      expect(s.activeProjectName.value).toBe('alpha-app')
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['launcher'])
+      expect(s.workbench.value.activeTabID).toBe('launcher')
+
+      s.openProjectInWorkbench('alpha-app')
+      await nextTick()
+      expect(s.workbench.value.activeTabID).toBe('preview')
+      clickToggle()
+      expect(s.workspaceOpen.value).toBe(false)
+      s.anchoredProjectName.value = 'beta-app'
+      await nextTick()
+      expect(s.activeProjectName.value).toBe('beta-app')
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['launcher'])
+      expect(s.workbench.value.activeTabID).toBe('launcher')
     } finally {
       scope.stop()
+      if (hadHTMLElement) Object.defineProperty(globalThis, 'HTMLElement', { value: origHTMLElement, configurable: true })
+      else delete (globalThis as { HTMLElement?: unknown }).HTMLElement
       if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
       else delete (globalThis as { window?: unknown }).window
       if (hadStorage) Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true })

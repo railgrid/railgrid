@@ -70,7 +70,6 @@ import {
   buildPromoteSideQuestionSettings,
   closeAgentWorkbenchTab,
   createDefaultAgentWorkbenchState,
-  enrichWorkbenchForEdgeWorkspace,
   enrichWorkbenchForProject,
   formatSideQuestionHeading,
   isProjectWorkbenchTab,
@@ -96,7 +95,6 @@ import {
   type AgentWorkbenchTabDescriptor,
   type AgentWorkbenchTabDropPlacement,
   type AgentWorkbenchTabID,
-  type ProjectBuiltInTab,
 } from '../agent-workbench'
 import {
   clearSessionProjectCache,
@@ -2651,9 +2649,13 @@ function setSideQuestionChatRef(tabID: string, el: unknown): void {
 
 watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionID, prevAgent]) => {
   if (nextSessionID !== prevSessionID || nextAgent !== prevAgent) {
-    workbench.value = stripSideQuestionTabs(workbench.value, nextSessionID || undefined)
-    workbench.value = stripUIMockTabs(workbench.value, nextSessionID || undefined)
-    workbench.value = stripSubagentTabs(workbench.value, nextSessionID || undefined)
+    if (!workspaceOpen.value) {
+      workbench.value = createDefaultAgentWorkbenchState()
+    } else {
+      workbench.value = stripSideQuestionTabs(workbench.value, nextSessionID || undefined)
+      workbench.value = stripUIMockTabs(workbench.value, nextSessionID || undefined)
+      workbench.value = stripSubagentTabs(workbench.value, nextSessionID || undefined)
+    }
     activeThreadUIMocks.value = []
     if (prevSessionID || !nextSessionID || nextAgent !== prevAgent) {
       activeThreadSubagents.value = []
@@ -3055,31 +3057,25 @@ const changesRefreshToken = ref(0)
 watch([activeProjectName, activeSessionHasEdgeWorkspace], ([nextProj, hasEdge], prev) => {
   const [prevProj, prevHasEdge] = prev ?? ['', false]
   if (nextProj) {
-    const carriedEdgeCodeTab = prevHasEdge && !prevProj && workbench.value.activeTabID === 'code'
-      && !workbench.value.tabs.some(t => t.id === 'preview')
-    if (nextProj !== prevProj || carriedEdgeCodeTab) {
-      const targetTab = (
-        !carriedEdgeCodeTab && isProjectWorkbenchTab(workbench.value.activeTabID)
-          ? workbench.value.activeTabID
-          : 'preview'
-      ) as ProjectBuiltInTab
-      workbench.value = enrichWorkbenchForProject(workbench.value, targetTab)
-    }
-  } else if (hasEdge) {
-    if (!prevHasEdge || prevProj) {
-      if (prevProj) {
-        workbench.value = stripProjectWorkbenchTabs(workbench.value, { keepEdgeWorkspaceTabs: true })
-      }
-      workbench.value = enrichWorkbenchForEdgeWorkspace(workbench.value, 'code')
-    }
-  } else {
-    if (prevProj) {
+    if (prevProj && nextProj !== prevProj && !workspaceOpen.value) {
       workbench.value = stripProjectWorkbenchTabs(workbench.value, { keepEdgeWorkspaceTabs: false })
-    } else if (prevHasEdge) {
+    } else if (prevHasEdge && !prevProj && !workspaceOpen.value) {
       workbench.value = stripEdgeWorkspaceTabs(workbench.value, { keepProjectTabs: false })
     }
+    return
   }
-}, { immediate: true })
+  if (hasEdge) {
+    if (prevProj) {
+      workbench.value = stripProjectWorkbenchTabs(workbench.value, { keepEdgeWorkspaceTabs: true })
+    }
+    return
+  }
+  if (prevProj) {
+    workbench.value = stripProjectWorkbenchTabs(workbench.value, { keepEdgeWorkspaceTabs: false })
+  } else if (prevHasEdge) {
+    workbench.value = stripEdgeWorkspaceTabs(workbench.value, { keepProjectTabs: false })
+  }
+})
 
 function toggleWorkbench(event: MouseEvent): void {
   const trigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
@@ -3126,7 +3122,16 @@ function selectWorkbenchLauncherTab(tab: AgentWorkbenchBuiltInTab): void {
 
 function dismissWorkbenchLauncher(): void {
   const fallback = workbench.value.tabs.find(tab => tab.id !== 'launcher')
-  if (fallback) workbench.value = activateAgentWorkbenchTab(workbench.value, fallback.id)
+  if (fallback) {
+    workbench.value = activateAgentWorkbenchTab(workbench.value, fallback.id)
+    return
+  }
+  if (workbenchMaximized.value) {
+    workbenchMaximized.value = false
+    return
+  }
+  workspaceRef.value?.close()
+  workspaceOpen.value = false
 }
 
 // ---- AgentChat integration --------------------------------------------------
