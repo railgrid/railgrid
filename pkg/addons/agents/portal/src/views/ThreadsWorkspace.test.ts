@@ -1,9 +1,23 @@
 import ts from 'typescript'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
+const lifecycleState = vi.hoisted(() => ({
+  current: null as { mounted: Array<() => void>; beforeUnmount: Array<() => void> } | null,
+}))
 vi.mock('vue', async importOriginal => {
   const actual = await importOriginal<typeof import('vue')>()
-  return { ...actual, useSSRContext: () => ({ modules: new Set() }) }
+  return {
+    ...actual,
+    useSSRContext: () => ({ modules: new Set() }),
+    onMounted: (fn: () => void) => {
+      if (lifecycleState.current) lifecycleState.current.mounted.push(fn)
+      else actual.onMounted(fn)
+    },
+    onBeforeUnmount: (fn: () => void) => {
+      if (lifecycleState.current) lifecycleState.current.beforeUnmount.push(fn)
+      else actual.onBeforeUnmount(fn)
+    },
+  }
 })
 vi.mock('@portal/agentkit/styles', () => ({ ensureAgentUIStyles: () => {} }))
 vi.mock('@portal/portalkit/toast', () => ({ toast: () => {} }))
@@ -25,6 +39,8 @@ import { resetNotificationAudioContextForTest } from '../threadNotifications'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 import ThreadsWorkspace from './ThreadsWorkspace.vue'
+import ThreadHoverCard from '../components/ThreadHoverCard.vue'
+import ThreadRailItem from '../components/ThreadRailItem.vue'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
 import railItemSource from '../components/ThreadRailItem.vue?raw'
 import rowMenuSource from '../components/ThreadRowMenu.vue?raw'
@@ -4097,17 +4113,26 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const mockRect = { top: 40, left: 10, right: 220, bottom: 80, width: 210, height: 40, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
     const mockRowEl = { getBoundingClientRect: () => mockRect } as unknown as HTMLElement
     const mockAnchorEl = { getBoundingClientRect: () => mockRect } as unknown as HTMLElement
+    const windowListeners = new Map<string, Set<EventListener>>()
+    const mockWindow = {
+      innerWidth: 900,
+      innerHeight: 700,
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      addEventListener: vi.fn((type: string, cb: EventListener) => {
+        if (!windowListeners.has(type)) windowListeners.set(type, new Set())
+        windowListeners.get(type)!.add(cb)
+      }),
+      removeEventListener: vi.fn((type: string, cb: EventListener) => {
+        windowListeners.get(type)?.delete(cb)
+      }),
+    }
     Object.defineProperty(globalThis, 'window', {
-      value: {
-        innerWidth: 900,
-        innerHeight: 700,
-        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-        matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      },
+      value: mockWindow,
       configurable: true,
     })
+    const lifecycle = { mounted: [] as Array<() => void>, beforeUnmount: [] as Array<() => void> }
+    lifecycleState.current = lifecycle
     vi.useFakeTimers()
     const scope = effectScope()
     try {
@@ -4178,10 +4203,13 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         hoveredEntry: { value: unknown }
         hoveredRect: { value: unknown }
         menuEntryKey: { value: string }
+        projectMenuGroupKey: { value: string }
         startRowHover: (entry: { agentName: string; agentDisplayName: string; session: typeof sessionA }, el: HTMLElement) => void
         selectThread: (entry: { agentName: string; agentDisplayName: string; session: typeof sessionA }) => void
         openRowMenu: (entry: { agentName: string; agentDisplayName: string; session: typeof sessionA }, el: HTMLElement) => void
       }
+      lifecycleState.current = null
+      for (const hook of lifecycle.mounted) hook()
 
       // Plain (non-reactive) objects verify shallowRef identity matching without Vue Proxy wrapping.
       const entryA = { agentName: 'codex', agentDisplayName: 'Codex', session: sessionA }
@@ -4251,7 +4279,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       setupState.filterMenuOpen.value = false
       await nextTick()
 
-      // 6. Collapsing railOpen directly clears an open/pending hover card and closes any open row menu.
+      // 6. Collapsing railOpen directly clears an open/pending hover card and closes row + project menus.
       setupState.startRowHover(entryA, mockRowEl)
       setupState.railOpen.value = false
       await nextTick()
@@ -4262,10 +4290,13 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       setupState.railOpen.value = true
       await nextTick()
       setupState.openRowMenu(entryA, mockAnchorEl)
+      setupState.projectMenuGroupKey.value = 'p:railgrid'
       expect(setupState.menuEntryKey.value).toBe('codex:t-hover-a')
+      expect(setupState.projectMenuGroupKey.value).toBe('p:railgrid')
       setupState.railOpen.value = false
       await nextTick()
       expect(setupState.menuEntryKey.value).toBe('')
+      expect(setupState.projectMenuGroupKey.value).toBe('')
 
       // 7. startRowHover is ignored when railOpen is false.
       setupState.startRowHover(entryA, mockRowEl)
@@ -4273,18 +4304,149 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       expect(setupState.hoverCardOpen.value).toBe(false)
       expect(setupState.hoveredEntry.value).toBeNull()
 
-      // 8. Template, window blur, zero-size anchor, and ThreadRailItem wiring guards.
+      // 8. Window blur and resize listeners clear an open hover card.
+      setupState.railOpen.value = true
+      await nextTick()
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      const blurListeners = windowListeners.get('blur')
+      expect(blurListeners?.size).toBeGreaterThan(0)
+      for (const listener of blurListeners ?? []) listener(new Event('blur'))
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      mockWindow.innerWidth = 1024
+      const resizeListeners = windowListeners.get('resize')
+      expect(resizeListeners?.size).toBeGreaterThan(0)
+      for (const listener of resizeListeners ?? []) listener(new Event('resize'))
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      // 9. Template wiring guards.
       expect(workspaceSource).toContain(':open="railOpen && hoverCardOpen && Boolean(hoveredEntry) && !menuEntry && !projectMenuGroup && !filterMenuOpen && !renamingKey"')
       expect(workspaceSource).toContain('@mouseleave="clearHoverCard"')
-      expect(workspaceSource).toContain("window.addEventListener('blur', clearHoverCard)")
-      expect(workspaceSource).toContain("window.removeEventListener('blur', clearHoverCard)")
-      expect(hoverCardSource).toContain('if (props.anchorRect.width <= 0 || props.anchorRect.height <= 0) return null')
-      expect(railItemSource).toMatch(/function onSelectClick\([\s\S]*?emit\('hover-end'\)\s*\n\s*emit\('select'\)/)
     } finally {
+      lifecycleState.current = null
+      for (const hook of lifecycle.beforeUnmount) hook()
+      expect(windowListeners.get('blur')?.size ?? 0).toBe(0)
+      expect(windowListeners.get('resize')?.size ?? 0).toBe(0)
       scope.stop()
       vi.useRealTimers()
       if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
       else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('ThreadHoverCard returns null cardStyle for zero-size anchorRect and computes coordinates for non-zero rects', () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        innerWidth: 1280,
+        innerHeight: 800,
+        matchMedia: () => ({ matches: false }),
+      },
+      configurable: true,
+    })
+    const scope = effectScope()
+    try {
+      const setupFn = (ThreadHoverCard as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => { cardStyle: { value: Record<string, string> | null } }
+      }).setup
+      const props = reactive<{
+        open: boolean
+        anchorRect: DOMRect | null
+        title: string
+        groupKind: 'project' | 'folder' | 'none'
+        groupLabel: string
+        agentDisplayName: string
+        agentToneClass: string
+        modelLabel: string
+        effortLabel: string
+        providerBrand: null
+        updatedLabel: string
+        archived: boolean
+      }>({
+        open: true,
+        anchorRect: { top: 40, left: 10, right: 220, bottom: 80, width: 210, height: 40, x: 10, y: 40, toJSON: () => ({}) } as DOMRect,
+        title: 'Thread A',
+        groupKind: 'none',
+        groupLabel: '',
+        agentDisplayName: 'Codex',
+        agentToneClass: 'is-tone-0',
+        modelLabel: '',
+        effortLabel: '',
+        providerBrand: null,
+        updatedLabel: '',
+        archived: false,
+      })
+      const state = scope.run(() =>
+        setupFn(props as unknown as Record<string, unknown>, { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} }),
+      )!
+      expect(state.cardStyle.value).toEqual({ top: '36px', left: '228px', width: '280px' })
+
+      props.anchorRect = { top: 40, left: 10, right: 10, bottom: 40, width: 0, height: 0, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
+      expect(state.cardStyle.value).toBeNull()
+
+      props.anchorRect = { top: 40, left: 10, right: 10, bottom: 80, width: 0, height: 40, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
+      expect(state.cardStyle.value).toBeNull()
+
+      props.anchorRect = { top: 40, left: 10, right: 220, bottom: 40, width: 210, height: 0, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
+      expect(state.cardStyle.value).toBeNull()
+
+      props.anchorRect = { top: 40, left: 10, right: 220, bottom: 80, width: 210, height: 40, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
+      props.open = false
+      expect(state.cardStyle.value).toBeNull()
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('ThreadRailItem emits hover-end before select on single click and ignores multi-click', () => {
+    const scope = effectScope()
+    try {
+      const setupFn = (ThreadRailItem as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => { onSelectClick: (event: MouseEvent) => void }
+      }).setup
+      const events: string[] = []
+      const emit = vi.fn((event: string) => {
+        events.push(event)
+      })
+      const props = reactive({
+        entry: {
+          agentName: 'codex',
+          agentDisplayName: 'Codex',
+          session: { id: 't-1', title: 'Thread A', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' },
+        },
+        active: false,
+        running: false,
+        pinned: false,
+        unread: false,
+        menuOpen: false,
+        renaming: false,
+        busy: false,
+        providerBrand: null,
+        relativeTime: '1m',
+        title: 'Thread A',
+      })
+      const state = scope.run(() =>
+        setupFn(props as unknown as Record<string, unknown>, { emit, expose: vi.fn(), slots: {}, attrs: {} }),
+      )!
+
+      state.onSelectClick({ detail: 1 } as MouseEvent)
+      expect(events).toEqual(['hover-end', 'select'])
+
+      events.length = 0
+      state.onSelectClick({ detail: 2 } as MouseEvent)
+      expect(events).toEqual([])
+    } finally {
+      scope.stop()
     }
   })
 })

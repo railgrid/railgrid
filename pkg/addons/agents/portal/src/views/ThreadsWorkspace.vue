@@ -2511,6 +2511,7 @@ watch(railOpen, open => {
     filterMenuOpen.value = false
     clearHoverCard()
     closeRowMenu()
+    closeProjectMenu()
   }
 })
 watch(mobileViewport, mobile => {
