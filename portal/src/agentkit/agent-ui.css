@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 92;
+  --railgrid-agent-ui-version: 93;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 820px;
   --k-ai-pane-enter-duration: 280ms;
@@ -866,7 +866,7 @@ button.k-workbench-tab {
 .k-ai-activity__status--error { color: var(--color-danger, #ff5d5d); }
 .k-ai-activity__status--attention { color: var(--color-warning, #f0a63a); }
 .k-ai-activity__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.k-ai-activity__count { color: var(--color-text-secondary, #a7a9c2); font-weight: 600; }
+.k-ai-activity__count { color: var(--color-text-secondary, #a7a9c2); font-weight: 600; font-variant-numeric: tabular-nums; }
 .k-ai-activity__summary { color: var(--color-text-muted, #8587a1); }
 .k-ai-activity__chevron {
   flex: none;
@@ -2519,7 +2519,7 @@ button.k-workbench-tab {
 .k-model-collection__search { position: relative; flex: 0 1 320px; min-width: 160px; }
 .k-model-collection__search > svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--color-text-muted); pointer-events: none; }
 .k-model-collection__search > input { width: 100%; padding-left: 36px; }
-.k-model-collection__count { flex: 1; color: var(--color-text-muted); font-size: 12px; }
+.k-model-collection__count { flex: 1; color: var(--color-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .k-model-collection__connection { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; text-decoration: underline; text-decoration-color: var(--color-border-default); text-underline-offset: 3px; cursor: pointer; }
 .k-model-collection__connection:hover { text-decoration-color: currentColor; }
 .k-model-collection__connection:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; border-radius: 2px; }
@@ -3396,6 +3396,7 @@ button.k-workbench-tab {
   line-height: 1.35;
   margin-top: 2px;
   color: var(--color-text-muted, #8587a1);
+  font-variant-numeric: tabular-nums;
 }
 .k-ai-model-menu__usage-reset.is-danger {
   color: var(--color-danger, #ff5d5d);
@@ -3839,6 +3840,7 @@ button.k-workbench-tab {
   display: block;
   font-size: 11px;
   color: var(--color-text-muted, #8587a1);
+  font-variant-numeric: tabular-nums;
 }
 .k-ai-command-palette__loading {
   display: flex;
@@ -4296,6 +4298,7 @@ button.k-workbench-tab {
 .k-ai-skill-catalog__head-count {
   font-size: 11px;
   color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
 }
 .k-ai-skill-catalog__state {
   display: flex;
@@ -4506,71 +4509,15 @@ button.k-workbench-tab {
 .ew-tray__empty { padding: 10px 8px; font-size: 12px; color: var(--color-text-muted); text-align: center; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .ew-tray__tag { font-size: 10px; font-weight: 600; text-transform: uppercase; padding: 1px 5px; border-radius: 3px; background: var(--color-surface-hover); color: var(--color-text-muted); }
 .ew-tray__tag--ext { color: var(--color-warning); background: color-mix(in srgb, var(--color-warning) 14%, transparent); }
-.ew-tray__count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 5px; border-radius: 3px; font-size: 10px; font-weight: 600; background: var(--color-accent-subtle); color: var(--color-accent); }
+.ew-tray__count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 5px; border-radius: 3px; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; background: var(--color-accent-subtle); color: var(--color-accent); }
 .ew-tray .mono { font-family: var(--font-mono, ui-monospace, monospace); }
 
-/* ConfigureBranchesModal.vue */
-.ew-bmodal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--k-layer-modal, 2147483000);
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 24px 16px;
-  overflow-y: auto;
-  background: color-mix(in srgb, var(--color-surface, #000) 58%, transparent);
-}
-.ew-bmodal {
-  margin: auto;
-  width: 100%;
-  max-width: 440px;
-  border-radius: 6px;
-  padding: 18px 20px 16px;
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-border-default);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28);
-  outline: none;
+/* ConfigureBranchesModal.vue (composed inside ModalDialog) */
+.k-modal.k-branches-modal {
   overflow: visible;
 }
-.ew-bmodal__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-.ew-bmodal__title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-.ew-bmodal__close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-.ew-bmodal__close:hover {
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
-}
-.ew-bmodal__close:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-.ew-bmodal__error {
-  margin-bottom: 10px;
-  font-size: 12px;
-  color: var(--color-danger);
+.k-modal.k-branches-modal > .k-modal__body {
+  overflow: visible;
 }
 .ew-bmodal__list {
   border: 1px solid var(--color-border-subtle);
@@ -4706,15 +4653,6 @@ button.k-workbench-tab {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ew-bmodal__tag {
-  font-size: 10px;
-  font-weight: 600;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: var(--color-surface-hover);
-  color: var(--color-text-muted);
-  flex: none;
-}
 .ew-bmodal__check {
   color: var(--color-accent);
   flex: none;
@@ -4729,103 +4667,20 @@ button.k-workbench-tab {
   justify-content: center;
   gap: 6px;
 }
-.ew-bmodal__foot {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 16px;
-}
-.ew-bmodal__done {
-  height: 32px;
-  padding: 0 16px;
-  border-radius: 4px;
-  border: 1px solid var(--color-border-default);
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
-}
-.ew-bmodal__done:hover {
-  background: color-mix(in srgb, var(--color-text-primary) 8%, var(--color-surface-hover));
-}
-.ew-bmodal__done:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-.ew-bmodal .mono {
+.k-branches-modal .mono {
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 
-/* LocalProjectModal.vue */
-.lp-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--k-layer-modal, 2147483000);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: color-mix(in srgb, var(--color-surface, #000) 58%, transparent);
-}
-.lp-card {
-  width: 100%;
-  max-width: 460px;
+/* LocalProjectModal.vue (composed inside ModalDialog) */
+.k-modal.k-local-project-modal {
+  width: min(460px, 100%);
   max-height: min(640px, calc(100vh - 32px));
-  display: flex;
-  flex-direction: column;
-  border-radius: 6px;
-  padding: 18px 20px 16px;
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-border-default);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28);
-  outline: none;
-  overflow: hidden;
-}
-.lp-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-  flex: none;
 }
 .lp-head__title-row {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
-.lp-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-.lp-edge-pill {
-  font-size: 10.5px;
-  color: var(--color-text-muted);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border-subtle);
-  padding: 1px 6px;
-  border-radius: 3px;
-}
-.lp-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-.lp-close:hover {
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
 }
 .lp-body {
   flex: 1;
@@ -5084,8 +4939,7 @@ button.k-workbench-tab {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 16px;
-  flex: none;
+  width: 100%;
 }
 .lp-foot--split {
   justify-content: space-between;
@@ -5095,45 +4949,6 @@ button.k-workbench-tab {
   align-items: center;
   gap: 8px;
 }
-.lp-pill {
-  height: 32px;
-  padding: 0 15px;
-  border-radius: 4px;
-  border: 1px solid var(--color-border-default);
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
-  font-size: 13px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  transition: background 120ms ease, opacity 120ms ease;
-}
-.lp-pill:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-text-primary) 8%, var(--color-surface-hover));
-}
-.lp-pill:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.lp-pill--primary {
-  background: var(--color-accent);
-  border-color: transparent;
-  color: var(--color-on-accent);
-}
-.lp-pill--primary:hover:not(:disabled) {
-  background: var(--color-accent-hover);
-}
-.lp-pill--danger {
-  background: transparent;
-  border-color: transparent;
-  color: var(--color-danger);
-  padding: 0 10px;
-}
-.lp-pill--danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-danger) 10%, transparent);
-}
-.lp-card .mono {
+.k-local-project-modal .mono {
   font-family: var(--font-mono, ui-monospace, monospace);
 }

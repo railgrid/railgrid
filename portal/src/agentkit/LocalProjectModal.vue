@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ChevronRight, Cloud, Folder, FolderGit2, Loader2, Monitor, Plus, X } from 'lucide-vue-next'
 import FolderPathPickerModal from '../portalkit/FolderPathPickerModal.vue'
 import InlineNotification from '../portalkit/InlineNotification.vue'
+import ModalDialog from '../portalkit/ModalDialog.vue'
 import {
   deriveFolderSlug,
   deriveProjectSlug,
@@ -48,7 +49,6 @@ const emit = defineEmits<{
   'connect-edge': [event: MouseEvent]
 }>()
 
-const cardRef = ref<HTMLElement | null>(null)
 const cloudNameInputRef = ref<HTMLInputElement | null>(null)
 const createMode = ref<'cloud' | 'local'>('cloud')
 const cloudDisplayName = ref('')
@@ -58,7 +58,7 @@ const pickerOpen = ref(false)
 const saving = ref(false)
 const removing = ref(false)
 const formError = ref('')
-let previousFocus: HTMLElement | null = null
+const closingForNavigate = ref(false)
 
 const isEditing = computed(() => Boolean(props.editingProject))
 const showTargetSwitch = computed(() => !isEditing.value && Boolean(props.canCreateHosted))
@@ -125,7 +125,7 @@ function onConnectEdgeClick(event: MouseEvent) {
   }
   emit('connect-edge', event)
   if (event.defaultPrevented) {
-    previousFocus = null
+    closingForNavigate.value = true
     emit('close')
   }
 }
@@ -402,25 +402,12 @@ async function removeProject() {
   }
 }
 
-function onKeydown(e: KeyboardEvent) {
-  if (!props.open || pickerOpen.value || e.key !== 'Escape') return
-  e.preventDefault()
-  e.stopPropagation()
-  requestClose()
-}
-
 watch(() => props.open, (isOpen) => {
   if (!isOpen) {
     pickerOpen.value = false
-    if (previousFocus && typeof previousFocus.focus === 'function') {
-      previousFocus.focus()
-    }
-    previousFocus = null
     return
   }
-  previousFocus = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-    ? document.activeElement
-    : null
+  closingForNavigate.value = false
   pickerOpen.value = false
   formError.value = ''
   cloudDisplayName.value = ''
@@ -446,37 +433,31 @@ watch(() => props.open, (isOpen) => {
   }
   void nextTick(() => {
     if (effectiveMode.value === 'cloud') cloudNameInputRef.value?.focus()
-    else cardRef.value?.focus()
   })
 }, { immediate: true })
-
-onMounted(() => window.addEventListener('keydown', onKeydown, true))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 </script>
 
 <template>
-  <Teleport to="body">
-    <div
-      v-if="open"
-      class="lp-backdrop"
-      role="dialog"
-      aria-modal="true"
-      :aria-label="isEditing ? 'Edit Project' : 'Create Project'"
-      data-local-project-modal
-      @click.self="requestClose"
-    >
-      <div ref="cardRef" class="lp-card" tabindex="-1">
-        <header class="lp-head">
-          <div class="lp-head__title-row">
-            <h2 class="lp-title">{{ isEditing ? 'Edit Project' : 'Create Project' }}</h2>
-            <span v-if="catalog && (!showTargetSwitch || isEditing)" class="lp-edge-pill mono">{{ catalog.edgeName }}</span>
-          </div>
-          <button type="button" class="lp-close" aria-label="Close" :disabled="busy" @click="requestClose">
-            <X :size="15" aria-hidden="true" />
-          </button>
-        </header>
+  <ModalDialog
+    :open="open"
+    :title="isEditing ? 'Edit Project' : 'Create Project'"
+    size="md"
+    panel-class="k-local-project-modal"
+    :busy="busy"
+    :restore-focus-on-close="!closingForNavigate"
+    @close="requestClose"
+  >
+    <template #header>
+      <div class="lp-head__title-row">
+        <h2 class="k-modal__title">{{ isEditing ? 'Edit Project' : 'Create Project' }}</h2>
+        <span v-if="catalog && (!showTargetSwitch || isEditing)" class="k-badge k-badge--muted">{{ catalog.edgeName }}</span>
+      </div>
+      <button type="button" class="k-icon-action" aria-label="Close" :disabled="busy" @click="requestClose">
+        <X :size="15" aria-hidden="true" />
+      </button>
+    </template>
 
-        <div class="lp-body">
+    <div class="lp-body" data-local-project-modal>
           <div v-if="showTargetSwitch" class="lp-seg" role="tablist" aria-label="Project location">
             <button
               type="button"
@@ -618,57 +599,57 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
               @click="onConnectEdgeClick"
             >{{ emptyLinkLabel }}</a>{{ emptyLinkSuffix }}</template><template v-else>{{ emptyFallbackText }}</template></p>
           </div>
-        </div>
-
-        <footer class="lp-foot" :class="{ 'lp-foot--split': isEditing }">
-          <button
-            v-if="isEditing"
-            type="button"
-            class="lp-pill lp-pill--danger"
-            :disabled="busy"
-            @click="removeProject"
-          >
-            {{ removing ? 'Removing…' : 'Remove' }}
-          </button>
-          <div class="lp-foot__right">
-            <button type="button" class="lp-pill" :disabled="busy" @click="requestClose">
-              Cancel
-            </button>
-            <button
-              v-if="effectiveMode === 'cloud'"
-              type="button"
-              class="lp-pill lp-pill--primary"
-              :disabled="busy || !cloudDisplayName.trim()"
-              data-cloud-project-submit
-              @click="saveHosted"
-            >
-              <Loader2 v-if="saving" :size="13" class="k-spin" aria-hidden="true" />
-              <span>{{ saving ? 'Creating…' : 'Create Project' }}</span>
-            </button>
-            <button
-              v-else-if="dirs.length || isEditing"
-              type="button"
-              class="lp-pill lp-pill--primary"
-              :disabled="busy || !dirs.length"
-              @click="save"
-            >
-              <Loader2 v-if="saving" :size="13" class="k-spin" aria-hidden="true" />
-              <span>{{ saving ? 'Saving…' : (isEditing ? 'Save' : 'Create Project') }}</span>
-            </button>
-          </div>
-        </footer>
-      </div>
     </div>
 
-    <FolderPathPickerModal
-      v-if="catalog"
-      :open="pickerOpen"
-      :browse-supported="true"
-      :browse="(path) => client.browseFolders(agentName, path)"
-      :existing-paths="dirs.map(d => d.path)"
-      @select="onPickFolder"
-      @close="pickerOpen = false"
-    />
-  </Teleport>
+    <template #footer>
+      <div class="lp-foot" :class="{ 'lp-foot--split': isEditing }">
+        <button
+          v-if="isEditing"
+          type="button"
+          class="k-btn k-btn--danger"
+          :disabled="busy"
+          @click="removeProject"
+        >
+          {{ removing ? 'Removing…' : 'Remove' }}
+        </button>
+        <div class="lp-foot__right">
+          <button type="button" class="k-btn k-btn--ghost" :disabled="busy" @click="requestClose">
+            Cancel
+          </button>
+          <button
+            v-if="effectiveMode === 'cloud'"
+            type="button"
+            class="k-btn k-btn--primary"
+            :disabled="busy || !cloudDisplayName.trim()"
+            data-cloud-project-submit
+            @click="saveHosted"
+          >
+            <Loader2 v-if="saving" :size="13" class="k-spin" aria-hidden="true" />
+            <span>{{ saving ? 'Creating…' : 'Create Project' }}</span>
+          </button>
+          <button
+            v-else-if="dirs.length || isEditing"
+            type="button"
+            class="k-btn k-btn--primary"
+            :disabled="busy || !dirs.length"
+            @click="save"
+          >
+            <Loader2 v-if="saving" :size="13" class="k-spin" aria-hidden="true" />
+            <span>{{ saving ? 'Saving…' : (isEditing ? 'Save' : 'Create Project') }}</span>
+          </button>
+        </div>
+      </div>
+    </template>
+  </ModalDialog>
+
+  <FolderPathPickerModal
+    v-if="catalog"
+    :open="pickerOpen"
+    :browse-supported="true"
+    :browse="(path) => client.browseFolders(agentName, path)"
+    :existing-paths="dirs.map(d => d.path)"
+    @select="onPickFolder"
+    @close="pickerOpen = false"
+  />
 </template>
 
