@@ -745,6 +745,70 @@ test('applyTurn settles ephemeral reasoning and resumed-turn afterSeq places rea
   assert.equal(projected[2].progress.trace[0].pending, undefined)
 })
 
+test('ephemeral subagent_reasoning deltas merge at afterStepID, append/replace, ignore settled subagents/terminal turns, and preserve cursors', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-sub-eph')
+  reducer.applyEvent(state, {
+    sessionID: 's-sub-eph', seq: 1, turnID: 't1', type: 'turn.started', createdAt: '2026-12-20T01:00:00Z',
+    data: { turn: { id: 't1', sessionID: 's-sub-eph', actor: 'alice', status: 'running', createdAt: '2026-12-20T01:00:00Z' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-sub-eph', seq: 2, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.started', createdAt: '2026-12-20T01:00:01Z',
+    data: { item: { sessionID: 's-sub-eph', seq: 1, id: 'sa-t1-sub1', turnID: 't1', type: 'subagent', status: 'in_progress', data: { id: 'sub1', role: 'Scout', status: 'running', steps: [{ id: 'st-t1', kind: 'tool', name: 'read_file', status: 'completed' }, { id: 'st-m1', kind: 'message', text: 'Done.' }] } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-sub-eph', seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: '2026-12-20T01:00:02Z',
+    data: { type: 'subagent_reasoning', stepID: 'st-r0', afterStepID: '', delta: 'Plan first' },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-sub-eph', seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: '2026-12-20T01:00:03Z',
+    data: { type: 'subagent_reasoning', stepID: 'st-r1', afterStepID: 'st-t1', delta: 'Check ' },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-sub-eph', seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: '2026-12-20T01:00:04Z',
+    data: { type: 'subagent_reasoning', stepID: 'st-r1', afterStepID: 'st-t1', delta: 'results' },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-sub-eph', seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: '2026-12-20T01:00:05Z',
+    data: { type: 'subagent_reasoning', stepID: 'st-r0', afterStepID: '', delta: 'Revised plan', replace: true },
+  })
+
+  assert.equal(state.lastSeq, 2)
+  assert.equal(reducer.oldestItemSeq(state), 1)
+  const subs = reducer.subagentsOf(state)
+  assert.equal(subs.length, 1)
+  assert.deepEqual(subs[0].steps.map(s => [s.id, s.kind, s.text ?? s.name]), [
+    ['st-r0', 'reasoning', 'Revised plan'],
+    ['st-t1', 'tool', 'read_file'],
+    ['st-r1', 'reasoning', 'Check results'],
+    ['st-m1', 'message', 'Done.'],
+  ])
+  const projected = reducer.project(state).find(m => m.role === 'assistant')
+  assert.equal(projected.progress.trace[0].subagent.steps.length, 4)
+
+  // Settled subagent ignores subsequent ephemeral subagent_reasoning deltas.
+  reducer.applyEvent(state, {
+    sessionID: 's-sub-eph', seq: 3, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.completed', createdAt: '2026-12-20T01:00:06Z',
+    data: { item: { sessionID: 's-sub-eph', seq: 1, id: 'sa-t1-sub1', turnID: 't1', type: 'subagent', status: 'completed', data: { id: 'sub1', role: 'Scout', status: 'completed', steps: [{ id: 'st-t1', kind: 'tool', name: 'read_file', status: 'completed' }, { id: 'st-m1', kind: 'message', text: 'Done.' }] } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-sub-eph', seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: '2026-12-20T01:00:07Z',
+    data: { type: 'subagent_reasoning', stepID: 'st-r2', afterStepID: 'st-m1', delta: 'too late' },
+  })
+  assert.equal(reducer.subagentsOf(state)[0].steps.some(s => s.id === 'st-r2'), false)
+
+  // Terminal turn ignores deltas even if subagent item isn't settled locally.
+  reducer.applyEvent(state, {
+    sessionID: 's-sub-eph', seq: 4, turnID: 't1', type: 'turn.completed', createdAt: '2026-12-20T01:00:08Z',
+    data: { turn: { id: 't1', sessionID: 's-sub-eph', actor: 'alice', status: 'completed', createdAt: '2026-12-20T01:00:00Z' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-sub-eph', seq: 0, turnID: 't1', itemID: 'sa-t1-sub2', type: 'item.delta', createdAt: '2026-12-20T01:00:09Z',
+    data: { type: 'subagent_reasoning', stepID: 'st-r3', afterStepID: '', delta: 'after turn' },
+  })
+  assert.equal(state.ephemeralSubagentReasoning.has('sa-t1-sub2'), false)
+})
+
 test('dedupeRenderUI drops redundant receipt-less render_ui ACP rows when a ui receipt exists', async () => {
   const reducer = await load('thread/reducer.ts', { '../composer': composer })
   const state = reducer.emptyChatState('s-ui-dedupe')

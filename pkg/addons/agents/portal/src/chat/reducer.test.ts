@@ -735,6 +735,44 @@ describe('reducer', () => {
     expect(state.items.has('r-late-delta')).toBe(false)
   })
 
+  it('merges ephemeral subagent_reasoning deltas at afterStepID, supports append/replace, and ignores settled subagents', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.started', {
+        item: item('sa-t1-sub1', 't1', 'subagent', 'in_progress', {
+          data: { id: 'sub1', role: 'Scout', status: 'running', steps: [{ id: 'st-t1', kind: 'tool', name: 'read_file', status: 'completed' }] },
+        }),
+      }),
+    ])
+    const seqBefore = state.lastSeq
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: at(3),
+      data: { type: 'subagent_reasoning', stepID: 'st-r0', afterStepID: '', delta: 'First' },
+    })
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: at(4),
+      data: { type: 'subagent_reasoning', stepID: 'st-r1', afterStepID: 'st-t1', delta: 'Step ' },
+    })
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: at(5),
+      data: { type: 'subagent_reasoning', stepID: 'st-r1', afterStepID: 'st-t1', delta: 'two' },
+    })
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: at(6),
+      data: { type: 'subagent_reasoning', stepID: 'st-r0', afterStepID: '', delta: 'Replaced', replace: true },
+    })
+    expect(state.lastSeq).toBe(seqBefore)
+    const answer = project(state).find(m => m.role === 'assistant')
+    const subBlock = answer?.progress?.trace.find(b => b.kind === 'subagent')
+    expect(subBlock?.kind === 'subagent' && subBlock.subagent.steps.map(s => [s.id, s.kind, s.text ?? s.name])).toEqual([
+      ['st-r0', 'reasoning', 'Replaced'],
+      ['st-t1', 'tool', 'read_file'],
+      ['st-r1', 'reasoning', 'Step two'],
+    ])
+  })
+
   it('hides usage while a turn is waiting or running after resuming from a question, and shows it on completion', () => {
     seq = 0
     itemSeq = 0

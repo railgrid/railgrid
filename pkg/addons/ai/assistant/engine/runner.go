@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -278,13 +279,14 @@ type runner struct {
 }
 
 type subagentRecord struct {
-	status      assistant.ItemStatus
-	digest      [32]byte
-	fromResume  bool
-	lastPersist time.Time
-	pending     *pendingSubagentUpdate
-	timer       *time.Timer
-	timerGen    uint64
+	status        assistant.ItemStatus
+	digest        [32]byte
+	fromResume    bool
+	lastPersist   time.Time
+	pending       *pendingSubagentUpdate
+	timer         *time.Timer
+	timerGen      uint64
+	reasoningSent map[string]string
 }
 
 type pendingSubagentUpdate struct {
@@ -319,6 +321,16 @@ type reasoningDeltaPayload struct {
 	Delta    string             `json:"delta"`
 	Type     assistant.ItemType `json:"type"`
 	AfterSeq int64              `json:"afterSeq,omitempty"`
+}
+
+const subagentReasoningDeltaType = "subagent_reasoning"
+
+type subagentReasoningDeltaPayload struct {
+	Delta       string `json:"delta"`
+	Type        string `json:"type"`
+	StepID      string `json:"stepID"`
+	AfterStepID string `json:"afterStepID,omitempty"`
+	Replace     bool   `json:"replace,omitempty"`
 }
 
 const (
@@ -834,6 +846,38 @@ func (r *runner) Reasoning(text string) {
 	}
 }
 
+// emitChunkedDelta splits text into UTF-8-safe chunks whose marshaled JSON
+// payload stays <= maxReasoningDeltaJSONBytes (keeping the Postgres NOTIFY
+// envelope strictly under 7500 bytes).
+func emitChunkedDelta(text string, build func(chunk string, first bool) any, emit func(payload any)) {
+	rem := text
+	first := true
+	for len(rem) > 0 {
+		limit := min(len(rem), maxReasoningChunkBytes)
+		chunk := utf8Prefix(rem, limit)
+		payload := build(chunk, first)
+		for len(chunk) > 0 {
+			raw, err := json.Marshal(payload)
+			if err == nil && len(raw) <= maxReasoningDeltaJSONBytes {
+				break
+			}
+			if limit <= 1 {
+				break
+			}
+			nextLimit := max(1, limit/2)
+			chunk = utf8Prefix(rem, nextLimit)
+			limit = len(chunk)
+			payload = build(chunk, first)
+		}
+		if chunk == "" {
+			break
+		}
+		emit(payload)
+		first = false
+		rem = rem[len(chunk):]
+	}
+}
+
 // flushReasoningLocked broadcasts buffered live-only reasoning text in UTF-8-safe
 // chunks sized so the Postgres NOTIFY envelope stays strictly under 7500 bytes.
 // Delivery is best-effort and never sets r.sinkErr.
@@ -847,29 +891,11 @@ func (r *runner) flushReasoningLocked(ctx context.Context, s *ephemeralStream) {
 	}
 	rem := s.pending.String()
 	s.pending.Reset()
-	for len(rem) > 0 {
-		limit := min(len(rem), maxReasoningChunkBytes)
-		chunk := utf8Prefix(rem, limit)
-		payload := reasoningDeltaPayload{Delta: chunk, Type: assistant.ItemReasoning, AfterSeq: s.afterSeq}
-		for len(chunk) > 0 {
-			raw, err := json.Marshal(payload)
-			if err == nil && len(raw) <= maxReasoningDeltaJSONBytes {
-				break
-			}
-			if limit <= 1 {
-				break
-			}
-			nextLimit := max(1, limit/2)
-			chunk = utf8Prefix(rem, nextLimit)
-			limit = len(chunk)
-			payload.Delta = chunk
-		}
-		if chunk == "" {
-			break
-		}
+	emitChunkedDelta(rem, func(chunk string, _ bool) any {
+		return reasoningDeltaPayload{Delta: chunk, Type: assistant.ItemReasoning, AfterSeq: s.afterSeq}
+	}, func(payload any) {
 		r.publishEphemeral(ctx, s.id, assistant.EventItemDelta, payload)
-		rem = rem[len(chunk):]
-	}
+	})
 }
 
 func utf8Prefix(s string, maxBytes int) string {
@@ -1134,31 +1160,65 @@ func stripSubagentReasoning(sub runtime.Subagent) runtime.Subagent {
 	if len(sub.Steps) == 0 {
 		return sub
 	}
-	hasReasoning := false
-	for _, s := range sub.Steps {
-		if s.Kind == "reasoning" {
-			hasReasoning = true
-			break
-		}
+	sub.Steps = slices.DeleteFunc(slices.Clone(sub.Steps), func(s runtime.SubagentStep) bool {
+		return s.Kind == "reasoning"
+	})
+	return sub
+}
+
+func (r *runner) publishSubagentReasoningLocked(ctx context.Context, itemID string, rec *subagentRecord, steps []runtime.SubagentStep) {
+	r.mu.Lock()
+	skip := r.closed || r.sinkErr != nil || r.ctx.Err() != nil
+	r.mu.Unlock()
+	if skip || len(steps) == 0 {
+		return
 	}
-	if !hasReasoning {
-		return sub
-	}
-	filtered := make([]runtime.SubagentStep, 0, len(sub.Steps))
-	for _, s := range sub.Steps {
-		if s.Kind == "reasoning" {
+	prevNonReasoningID := ""
+	for _, step := range steps {
+		if step.Kind != "reasoning" {
+			if step.ID != "" {
+				prevNonReasoningID = step.ID
+			}
 			continue
 		}
-		filtered = append(filtered, s)
+		if step.ID == "" || step.Text == "" {
+			continue
+		}
+		prev := rec.reasoningSent[step.ID]
+		if step.Text == prev {
+			continue
+		}
+		delta := step.Text
+		replace := prev != ""
+		if prev != "" && strings.HasPrefix(step.Text, prev) {
+			delta = step.Text[len(prev):]
+			replace = false
+		}
+		anchor := prevNonReasoningID
+		stepID := step.ID
+		emitChunkedDelta(delta, func(chunk string, first bool) any {
+			return subagentReasoningDeltaPayload{
+				Delta:       chunk,
+				Type:        subagentReasoningDeltaType,
+				StepID:      stepID,
+				AfterStepID: anchor,
+				Replace:     replace && first,
+			}
+		}, func(payload any) {
+			r.publishEphemeral(ctx, itemID, assistant.EventItemDelta, payload)
+		})
+		if rec.reasoningSent == nil {
+			rec.reasoningSent = make(map[string]string)
+		}
+		rec.reasoningSent[step.ID] = step.Text
 	}
-	sub.Steps = filtered
-	return sub
 }
 
 func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 	if strings.TrimSpace(sub.ID) == "" {
 		return nil
 	}
+	rawSteps := sub.Steps
 	sub = stripSubagentReasoning(sub)
 	r.mu.Lock()
 	// ToolStart/Subagent close reasoning cleanly via origin/main helper.
@@ -1208,14 +1268,16 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 			if len(saved.Data) > 0 {
 				_ = json.Unmarshal(saved.Data, &savedSub)
 			}
-			r.subagents[itemID] = &subagentRecord{
+			rec = &subagentRecord{
 				status: saved.Status,
 				digest: subagentDigest(saved.Status, saved.Content, savedSub),
 			}
+			r.subagents[itemID] = rec
 		}
 		if err != nil {
 			return err
 		}
+		r.publishSubagentReasoningLocked(ctx, itemID, rec, rawSteps)
 		return nil
 	}
 
@@ -1224,6 +1286,9 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 	if rec.fromResume && rec.status != assistant.ItemInProgress && status == assistant.ItemInProgress {
 		return nil
 	}
+	// Stream any new/extended subagent reasoning ephemerally even when the
+	// durable (reasoning-stripped) snapshot digest is unchanged.
+	r.publishSubagentReasoningLocked(ctx, itemID, rec, rawSteps)
 	if status == assistant.ItemInProgress && rec.status == assistant.ItemInProgress {
 		if (rec.pending != nil && rec.pending.digest == sig) || (rec.pending == nil && rec.digest == sig) {
 			return nil

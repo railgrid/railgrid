@@ -101,6 +101,20 @@ func TestReasoningClosedOnDeltaAndSubagent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Subagent: %v", err)
 	}
+	// Reasoning-only follow-up update must emit only the appended delta ephemerally
+	// without persisting reasoning to the database.
+	if err := r.Subagent(h.ctx(), runtime.Subagent{
+		ID:     "sub-1",
+		Role:   "Helper",
+		Status: "running",
+		Steps: []runtime.SubagentStep{
+			{ID: "st-r", Kind: "reasoning", Text: "secret subagent thought more"},
+			{ID: "st-t", Kind: "tool", Name: "read_file", Status: "completed"},
+			{ID: "st-m", Kind: "message", Text: "done reading"},
+		},
+	}); err != nil {
+		t.Fatalf("Subagent update: %v", err)
+	}
 	r.Reasoning("thought-3")
 	close(h.gate)
 	h.wait(turn, assistant.TurnCompleted)
@@ -133,17 +147,35 @@ func TestReasoningClosedOnDeltaAndSubagent(t *testing.T) {
 	}
 
 	var got []string
+	var subDeltas []subagentReasoningDeltaPayload
+	var subItemIDs []string
 	var completed int
 	for {
 		select {
 		case ev := <-eph:
-			if ev.Type == assistant.EventItemDelta {
+			switch ev.Type {
+			case assistant.EventItemDelta:
+				var kind struct {
+					Type string `json:"type"`
+				}
+				if err := json.Unmarshal(ev.Data, &kind); err != nil {
+					t.Fatalf("unmarshal delta type: %v", err)
+				}
+				if kind.Type == subagentReasoningDeltaType {
+					var sp subagentReasoningDeltaPayload
+					if err := json.Unmarshal(ev.Data, &sp); err != nil {
+						t.Fatalf("unmarshal subagent reasoning delta: %v", err)
+					}
+					subDeltas = append(subDeltas, sp)
+					subItemIDs = append(subItemIDs, ev.ItemID)
+					continue
+				}
 				var p reasoningDeltaPayload
 				if err := json.Unmarshal(ev.Data, &p); err != nil {
 					t.Fatalf("unmarshal delta: %v", err)
 				}
 				got = append(got, p.Delta)
-			} else if ev.Type == assistant.EventItemCompleted {
+			case assistant.EventItemCompleted:
 				completed++
 			}
 		default:
@@ -156,6 +188,16 @@ drained:
 	}
 	if completed != 3 {
 		t.Fatalf("ephemeral item.completed count = %d, want 3", completed)
+	}
+	wantSubItemID := subagentItemID(turn.ID, "sub-1")
+	if len(subDeltas) != 2 || subItemIDs[0] != wantSubItemID || subItemIDs[1] != wantSubItemID {
+		t.Fatalf("subagent ephemeral deltas = %+v (itemIDs=%+v), want 2 for %s", subDeltas, subItemIDs, wantSubItemID)
+	}
+	if subDeltas[0].StepID != "st-r" || subDeltas[0].AfterStepID != "" || subDeltas[0].Delta != "secret subagent thought" || subDeltas[0].Replace {
+		t.Fatalf("subDeltas[0] = %+v", subDeltas[0])
+	}
+	if subDeltas[1].StepID != "st-r" || subDeltas[1].AfterStepID != "" || subDeltas[1].Delta != " more" || subDeltas[1].Replace {
+		t.Fatalf("subDeltas[1] = %+v", subDeltas[1])
 	}
 }
 
@@ -194,14 +236,14 @@ func TestFinishClosesOpenReasoningWhenParked(t *testing.T) {
 	for {
 		select {
 		case ev := <-eph:
-			if ev.Type == assistant.EventItemDelta {
+			switch ev.Type {
+			case assistant.EventItemDelta:
 				var p reasoningDeltaPayload
 				_ = json.Unmarshal(ev.Data, &p)
 				if p.Delta == "thinking before park" {
 					sawDelta = true
 				}
-			}
-			if ev.Type == assistant.EventItemCompleted {
+			case assistant.EventItemCompleted:
 				var p struct {
 					Item assistant.Item `json:"item"`
 				}

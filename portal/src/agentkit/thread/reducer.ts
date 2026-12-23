@@ -41,6 +41,8 @@ export interface ChatState {
   // them; their display placement is anchored here by (afterSeq, ordinal).
   ephemeralOrder?: Map<string, { afterSeq: number; ordinal: number }>
   ephemeralCounter?: number
+  // Ephemeral live-only subagent reasoning steps keyed by subagent itemID -> stepID.
+  ephemeralSubagentReasoning?: Map<string, Map<string, { id: string; text: string; afterStepID: string; ordinal: number }>>
 }
 
 export function emptyChatState(sessionID: string): ChatState {
@@ -53,6 +55,7 @@ export function emptyChatState(sessionID: string): ChatState {
     version: 0,
     ephemeralOrder: new Map(),
     ephemeralCounter: 0,
+    ephemeralSubagentReasoning: new Map(),
   }
 }
 
@@ -266,8 +269,33 @@ export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
       break
     case 'item.delta': {
       const id = event.itemID
-      let item = id ? state.items.get(id) : undefined
       const delta = typeof data.delta === 'string' ? data.delta : ''
+      if (id && delta && data.type === 'subagent_reasoning' && typeof data.stepID === 'string' && data.stepID) {
+        if (event.turnID) {
+          const turn = state.turns.get(event.turnID)
+          if (turn && isTerminalTurnStatus(turn.status)) break
+        }
+        const existingItem = state.items.get(id)
+        if (existingItem && existingItem.status !== 'in_progress') break
+        state.ephemeralSubagentReasoning ??= new Map()
+        let byStep = state.ephemeralSubagentReasoning.get(id)
+        if (!byStep) {
+          byStep = new Map()
+          state.ephemeralSubagentReasoning.set(id, byStep)
+        }
+        const stepID = data.stepID
+        const prev = byStep.get(stepID)
+        const afterStepID = typeof data.afterStepID === 'string' ? data.afterStepID : (prev?.afterStepID ?? '')
+        if (prev && data.replace !== true) {
+          byStep.set(stepID, { ...prev, text: prev.text + delta, afterStepID })
+        } else {
+          const ordinal = prev?.ordinal ?? ((state.ephemeralCounter ?? 0) + 1)
+          if (!prev) state.ephemeralCounter = ordinal
+          byStep.set(stepID, { id: stepID, text: delta, afterStepID, ordinal })
+        }
+        break
+      }
+      let item = id ? state.items.get(id) : undefined
       if (!item && id && delta && data.type === 'reasoning' && event.turnID) {
         const turn = state.turns.get(event.turnID)
         if (turn && isTerminalTurnStatus(turn.status)) break
@@ -473,7 +501,50 @@ function isGenericSubagentRole(role: string | undefined): boolean {
   return !clean || clean === 'subagent'
 }
 
-export function subagentOf(item: Item): SubagentCall | null {
+function mergeEphemeralSubagentReasoning(steps: SubagentStep[], itemID: string, state?: ChatState): SubagentStep[] {
+  const byStep = state?.ephemeralSubagentReasoning?.get(itemID)
+  if (!byStep || byStep.size === 0) return steps
+  const durableIDs = new Set(steps.map(s => s.id))
+  const pending = [...byStep.values()]
+    .filter(entry => entry.text.trim() && !durableIDs.has(entry.id))
+    .sort((a, b) => a.ordinal - b.ordinal)
+  if (pending.length === 0) return steps
+
+  const toStep = (entry: { id: string; text: string }): SubagentStep => ({
+    id: entry.id,
+    kind: 'reasoning',
+    text: entry.text,
+  })
+  const leading: SubagentStep[] = []
+  const byAnchor = new Map<string, SubagentStep[]>()
+  for (const entry of pending) {
+    if (!entry.afterStepID) {
+      leading.push(toStep(entry))
+      continue
+    }
+    if (!durableIDs.has(entry.afterStepID)) continue
+    let list = byAnchor.get(entry.afterStepID)
+    if (!list) {
+      list = []
+      byAnchor.set(entry.afterStepID, list)
+    }
+    list.push(toStep(entry))
+  }
+  const merged: SubagentStep[] = [...leading]
+  for (const step of steps) {
+    merged.push(step)
+    const anchored = byAnchor.get(step.id)
+    if (anchored) merged.push(...anchored)
+  }
+  for (const entry of pending) {
+    if (entry.afterStepID && !durableIDs.has(entry.afterStepID)) {
+      merged.push(toStep(entry))
+    }
+  }
+  return merged
+}
+
+export function subagentOf(item: Item, state?: ChatState): SubagentCall | null {
   if (item.type !== 'subagent') return null
   const data = record(item.data)
   const id = typeof data.id === 'string' && data.id.trim() ? data.id.trim() : item.id
@@ -487,7 +558,7 @@ export function subagentOf(item: Item): SubagentCall | null {
     status = 'failed'
   }
   const rawSteps = Array.isArray(data.steps) ? data.steps : []
-  const steps: SubagentStep[] = []
+  const durableSteps: SubagentStep[] = []
   for (const entry of rawSteps) {
     const step = record(entry)
     const stepID = typeof step.id === 'string' ? step.id : ''
@@ -500,7 +571,7 @@ export function subagentOf(item: Item): SubagentCall | null {
       ? step.durationMs
       : (typeof step.durationMS === 'number' ? step.durationMS : undefined)
     const exitCode = typeof step.exitCode === 'number' ? step.exitCode : undefined
-    steps.push({
+    durableSteps.push({
       id: stepID,
       kind,
       ...(typeof step.phase === 'string' && step.phase ? { phase: step.phase } : {}),
@@ -514,6 +585,7 @@ export function subagentOf(item: Item): SubagentCall | null {
       ...(durationMS !== undefined && durationMS > 0 ? { durationMS } : {}),
     })
   }
+  const steps = mergeEphemeralSubagentReasoning(durableSteps, item.id, state)
   const rawFinal = typeof data.final === 'string' && data.final
     ? data.final
     : (status === 'completed' && typeof item.content === 'string' && item.content ? item.content : undefined)
@@ -578,7 +650,7 @@ export function subagentsOf(state: ChatState): SubagentCall[] {
   const aliasToCanonical = new Map<string, string>()
   const items = Array.from(state.items.values()).sort((a, b) => a.seq - b.seq)
   for (const item of items) {
-    const sub = subagentOf(item)
+    const sub = subagentOf(item, state)
     if (!sub) continue
     const canonicalByAlias = aliasToCanonical.get(sub.id)
       ?? (sub.conversationID ? aliasToCanonical.get(sub.conversationID) : undefined)
@@ -873,7 +945,7 @@ function projectTurn(
   }
   for (const item of items) {
     if (item.type === 'subagent') {
-      const sub = subagentOf(item)
+      const sub = subagentOf(item, state)
       if (sub) {
         knownSubagentIDs.add(sub.id)
         if (sub.conversationID) knownSubagentIDs.add(sub.conversationID)
@@ -926,7 +998,7 @@ function projectTurn(
       case 'subagent': {
         segment.createdAt ??= item.createdAt
         settleMessages(segment)
-        let subagent = subagentOf(item)
+        let subagent = subagentOf(item, state)
         if (subagent) {
           const prior = knownSubagents.find(k =>
             k.aliases.has(subagent!.id)
