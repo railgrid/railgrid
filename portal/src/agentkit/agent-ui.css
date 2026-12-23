@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 93;
+  --railgrid-agent-ui-version: 94;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 720px;
   --k-ai-pane-enter-duration: 280ms;
@@ -1365,6 +1365,21 @@ html.light .k-ai-conversation-layout {
   background: var(--color-surface-raised, #111320);
 }
 .k-ai-attachment-receipt__image { display: block; width: 100%; height: 100%; object-fit: cover; }
+.k-ai-attachment-receipts--inline { justify-content: flex-start; gap: 10px; }
+.k-ai-attachment-receipt--inline {
+  width: auto;
+  max-width: min(560px, 100%);
+  height: auto;
+  min-width: 160px;
+  min-height: 96px;
+}
+.k-ai-attachment-receipt--inline .k-ai-attachment-receipt__image {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 420px;
+  object-fit: contain;
+}
 .k-ai-attachment-receipt--interactive {
   cursor: zoom-in;
   transition: border-color 120ms ease, box-shadow 120ms ease;

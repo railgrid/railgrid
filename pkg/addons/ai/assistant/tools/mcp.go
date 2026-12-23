@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -31,6 +32,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"k8s.io/klog/v2"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -94,6 +96,13 @@ type MCP struct {
 	// add-on endpoints should populate this; external ToolConnection MCP
 	// servers leave it empty so they cannot inject workspace resource citations.
 	AllowedSourceGroups []string
+	// ShowImages passes `*mcp.ImageContent` blocks to the model via Show even
+	// when AllowedSourceGroups is empty (for platform MCP servers like Studio's
+	// browser that do not emit workspace source citations).
+	ShowImages bool
+	// PersistImage optionally stores returned images (up to MaxShownImages per
+	// call) so the chat UI can display them inline to the user.
+	PersistImage func(ctx context.Context, turn TurnInfo, filename, mediaType string, data []byte) (*ImageReceipt, error)
 	// NoRoots leaves out the client's roots capability. Playwright MCP asks
 	// a client that offers roots for them on its first tool call, which
 	// stalls without the standalone SSE stream this client does not open.
@@ -230,6 +239,8 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 		set.Instructions = append(set.Instructions, fmt.Sprintf("Instructions of the %s tools:\n%s", prefix, strings.TrimSpace(result.Instructions)))
 	}
 	allowedGroups := slices.Clone(m.AllowedSourceGroups)
+	showImages := m.ShowImages || len(allowedGroups) > 0
+	persistImage := m.PersistImage
 	for _, t := range listed.Tools {
 		name := t.Name
 		// The MCP App the tool names, kept on each call's receipt.
@@ -243,7 +254,7 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 			Effect:      assistant.ToolWrite,
 			Approval:    ApprovalOnRequest,
 			Exec: func(ctx context.Context, args json.RawMessage) (string, error) {
-				return callMCP(ctx, session, m.Prefix, name, args, m.callTimeout, app, allowedGroups, unauth)
+				return callMCP(ctx, session, turn, m.Prefix, name, args, m.callTimeout, app, allowedGroups, showImages, persistImage, unauth)
 			},
 		}
 		if t.Annotations != nil && t.Annotations.ReadOnlyHint {
@@ -271,7 +282,7 @@ func (m MCP) callTimeout(tool string, args map[string]any) time.Duration {
 	return min(timeout, MaxMCPCallTimeout)
 }
 
-func callMCP(ctx context.Context, session *mcp.ClientSession, prefix, name string, raw json.RawMessage, timeout func(string, map[string]any) time.Duration, app func(string) *AppReceipt, allowedGroups []string, unauth *statusWatcher) (string, error) {
+func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, prefix, name string, raw json.RawMessage, timeout func(string, map[string]any) time.Duration, app func(string) *AppReceipt, allowedGroups []string, showImages bool, persistImage func(ctx context.Context, turn TurnInfo, filename, mediaType string, data []byte) (*ImageReceipt, error), unauth *statusWatcher) (string, error) {
 	args, err := objectArgs(raw)
 	if err != nil {
 		return "", err
@@ -308,18 +319,41 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, prefix, name strin
 	if result.IsError {
 		return "", errors.New(clip(text, 2000))
 	}
-	// Pictures are passed on from an add-on's server only: what a server a
-	// person connected returns is text, as it always was. The text says how
-	// many the model is shown, since the pictures themselves are not kept:
-	// read again in a later turn, the result is this text alone.
-	if len(allowedGroups) > 0 && len(images) > 0 {
+	// Pictures are passed on from an add-on's or platform server only: what a
+	// server a person connected returns is text, as it always was.
+	var persisted []ImageReceipt
+	if showImages && len(images) > 0 {
 		shown := 0
 		for _, image := range images {
 			if Show(ctx, Image{MediaType: image.MIMEType, Data: image.Data}) {
 				shown++
 			}
 		}
+		if persistImage != nil {
+			for i, image := range images {
+				if i >= MaxShownImages {
+					break
+				}
+				filename := imageFilename(args, i, len(images), image.MIMEType)
+				rec, err := persistImage(ctx, turn, filename, image.MIMEType, image.Data)
+				if err != nil {
+					klog.FromContext(ctx).V(2).Info("could not persist tool image", "server", prefix, "tool", name, "filename", filename, "err", err)
+					continue
+				}
+				if rec != nil {
+					persisted = append(persisted, *rec)
+				}
+			}
+		}
 		switch {
+		case len(persisted) > 0:
+			var note strings.Builder
+			if shown > 0 {
+				fmt.Fprintf(&note, "[%d image(s) from the tool are shown to you during this turn and %d image(s) will appear inline below your reply for the user to view directly in chat.]", shown, len(persisted))
+			} else {
+				fmt.Fprintf(&note, "[%d image(s) from the tool will appear inline below your reply for the user to view directly in chat.]", len(persisted))
+			}
+			text = strings.TrimSpace(text + "\n\n" + note.String())
 		case shown == 0 && !CanShow(ctx):
 			text = strings.TrimSpace(text + fmt.Sprintf("\n\n[The tool returned %d image(s). This assistant cannot be shown images from a tool, so none was passed on.]", len(images)))
 		case shown < len(images):
@@ -336,6 +370,9 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, prefix, name strin
 	var receipt Receipt
 	if app != nil {
 		receipt.App = app(text)
+	}
+	if len(persisted) > 0 {
+		receipt.Images = persisted
 	}
 	// The objects the call read: recorded on its tool item for the reader,
 	// and listed for the model so a reply can cite them. Only MCP servers
@@ -384,8 +421,42 @@ func objectArgs(raw json.RawMessage) (map[string]any, error) {
 }
 
 var unsafeName = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+var unsafeFilename = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 func sanitize(s string) string { return unsafeName.ReplaceAllString(s, "_") }
+
+func imageExtForMIME(mediaType string) string {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	default:
+		return ".png"
+	}
+}
+
+func imageFilename(args map[string]any, index, total int, mediaType string) string {
+	ext := imageExtForMIME(mediaType)
+	if total == 1 && args != nil {
+		if raw, ok := args["filename"].(string); ok {
+			base := path.Base(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"))
+			base = strings.Trim(unsafeFilename.ReplaceAllString(base, "-"), ".-")
+			if base != "" && base != "." && base != ".." {
+				if lower := strings.ToLower(base); strings.HasSuffix(lower, ".png") || strings.HasSuffix(lower, ".jpg") || strings.HasSuffix(lower, ".jpeg") || strings.HasSuffix(lower, ".webp") || strings.HasSuffix(lower, ".gif") {
+					return base
+				}
+				return base + ext
+			}
+		}
+	}
+	if total == 1 {
+		return "screenshot" + ext
+	}
+	return fmt.Sprintf("screenshot-%d%s", index+1, ext)
+}
 
 func clipName(s string) string {
 	if len(s) > 64 {

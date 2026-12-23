@@ -166,3 +166,93 @@ func TestMCPImages(t *testing.T) {
 		t.Fatalf("a connected server's images were passed on: %q", text)
 	}
 }
+
+func TestMCPShowImagesAndPersistImage(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "browser"}, nil)
+	server.AddTool(&mcp.Tool{Name: "browser_take_screenshot", InputSchema: json.RawMessage(`{"type":"object","properties":{"filename":{"type":"string"}}}`)},
+		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				Meta: mcp.Meta{
+					"railgrid": map[string]any{
+						"sources": []map[string]any{
+							{"object": map[string]any{"group": "apps.ai.railgrid.ai", "resource": "projects", "name": "calc", "uid": "u1"}},
+						},
+					},
+				},
+				Content: []mcp.Content{
+					&mcp.TextContent{Text: "took screenshot"},
+					&mcp.ImageContent{MIMEType: "image/png", Data: []byte("PNG")},
+				},
+			}, nil
+		})
+	srv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
+	t.Cleanup(srv.Close)
+
+	var gotFilename, gotMIME string
+	var gotData []byte
+	set, err := (MCP{
+		Prefix:     "web",
+		Endpoint:   srv.URL,
+		ShowImages: true,
+		PersistImage: func(_ context.Context, _ TurnInfo, filename, mediaType string, data []byte) (*ImageReceipt, error) {
+			gotFilename, gotMIME, gotData = filename, mediaType, data
+			return &ImageReceipt{
+				ID:          "att-123",
+				Filename:    filename,
+				ContentType: mediaType,
+				SizeBytes:   int64(len(data)),
+				SHA256:      "deadbeef",
+			}, nil
+		},
+	}).Open(context.Background(), TurnInfo{SessionID: "s1", TurnID: "t1", Actor: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = set.Close() }()
+
+	receipts := NewReceipts()
+	ctx, shown := WithShown(WithCall(WithReceipts(context.Background(), receipts), Call{ID: "c1"}))
+	text, err := set.Tools[0].Exec(ctx, json.RawMessage(`{"filename":"../sub/calculator-app"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imgs := shown.Take(); len(imgs) != 1 || imgs[0].MediaType != "image/png" {
+		t.Fatalf("expected 1 shown image, got %d", len(imgs))
+	}
+	if gotFilename != "calculator-app.png" || gotMIME != "image/png" || string(gotData) != "PNG" {
+		t.Fatalf("unexpected PersistImage args: filename=%q mime=%q data=%q", gotFilename, gotMIME, string(gotData))
+	}
+	if !strings.Contains(text, "will appear inline below your reply for the user") {
+		t.Fatalf("expected user-visibility note in text, got %q", text)
+	}
+	rec, ok := receipts.Take("c1")
+	if !ok || len(rec.Images) != 1 || rec.Images[0].ID != "att-123" || rec.Images[0].Filename != "calculator-app.png" {
+		t.Fatalf("unexpected recorded receipt: ok=%v rec=%+v", ok, rec)
+	}
+	if len(rec.Sources) != 0 {
+		t.Fatalf("expected no workspace sources when AllowedSourceGroups is empty, got %+v", rec.Sources)
+	}
+
+	// External server with ShowImages false and AllowedSourceGroups empty drops images without persisting.
+	persisted := false
+	extSet, err := (MCP{
+		Prefix:   "ext",
+		Endpoint: srv.URL,
+		PersistImage: func(context.Context, TurnInfo, string, string, []byte) (*ImageReceipt, error) {
+			persisted = true
+			return nil, nil
+		},
+	}).Open(context.Background(), TurnInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = extSet.Close() }()
+	ctx, shown = WithShown(context.Background())
+	extText, err := extSet.Tools[0].Exec(ctx, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if extText != "took screenshot" || len(shown.Take()) != 0 || persisted {
+		t.Fatalf("external server should drop images: text=%q persisted=%v", extText, persisted)
+	}
+}

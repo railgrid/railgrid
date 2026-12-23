@@ -110,13 +110,14 @@ func (s *Server) attachments(w http.ResponseWriter, r *http.Request, c *call) {
 		writeStatus(w, http.StatusBadRequest, "BadRequest", "the attachment id is invalid")
 		return
 	}
-	if sessionID, ok := oneQueryValue(r, "sessionID"); !ok || !validSessionID(sessionID) {
+	sessionID, ok := oneQueryValue(r, "sessionID")
+	if !ok || !validSessionID(sessionID) {
 		writeStatus(w, http.StatusBadRequest, "BadRequest", "one valid sessionID query value is required")
 		return
 	}
 	switch r.Method {
 	case http.MethodGet:
-		a, data, err := svc.Open(r.Context(), scope, c.caller, c.Tail)
+		a, data, err := svc.Open(r.Context(), scope, c.caller, sessionID, c.Tail)
 		if err != nil {
 			writeAttachmentError(w, err)
 			return

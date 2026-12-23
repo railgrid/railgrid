@@ -22,10 +22,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 )
 
@@ -252,5 +254,127 @@ func TestNonUTF8CSVUploadsAsOpaqueAndLegacyAttachmentsStaySafe(t *testing.T) {
 		if resp.Kind != KindFile || resp.Content != "" {
 			t.Errorf("read tool on %s = %+v, want kind=%q with empty content", att.ID, resp, KindFile)
 		}
+	}
+}
+
+func TestSaveTurnAttachment(t *testing.T) {
+	ctx := context.Background()
+	s, turns := newService(t)
+	privSession, err := turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	privTurn, _, err := turns.CreateTurn(ctx, assistant.Turn{Cluster: scope.Cluster, SessionID: privSession.ID, Actor: "alice", Status: assistant.TurnRunning})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Fill Alice's draft quota to verify SaveTurnAttachment does not consume it.
+	for i := range DraftOwnerMaxCount {
+		if _, _, err := s.Upload(ctx, scope, "alice", Upload{Filename: "draft.txt", Data: []byte("d")}); err != nil {
+			t.Fatalf("draft %d: %v", i, err)
+		}
+	}
+
+	saved, err := s.SaveTurnAttachment(ctx, scope, privSession.ID, privTurn.ID, Upload{
+		Filename:    "calculator-app.png",
+		ContentType: "image/png",
+		Data:        png,
+	})
+	if err != nil {
+		t.Fatalf("SaveTurnAttachment: %v", err)
+	}
+	if saved.SessionID != privSession.ID || saved.TurnID != privTurn.ID {
+		t.Fatalf("expected bound to (%s, %s), got (%s, %s)", privSession.ID, privTurn.ID, saved.SessionID, saved.TurnID)
+	}
+	if saved.CreatedBy != AssistantCreator {
+		t.Fatalf("expected CreatedBy=%q, got %q", AssistantCreator, saved.CreatedBy)
+	}
+	if !saved.ExpiresAt.IsZero() {
+		t.Fatalf("expected zero ExpiresAt for bound turn attachment, got %v", saved.ExpiresAt)
+	}
+	if saved.MediaType != "image/png" || saved.Filename != "calculator-app.png" {
+		t.Fatalf("unexpected metadata: %+v", saved)
+	}
+
+	// Private session: creator can open with matching sessionID; bob and wrong sessionID get ErrNotFound.
+	_, data, err := s.Open(ctx, scope, "alice", privSession.ID, saved.ID)
+	if err != nil {
+		t.Fatalf("Open private screenshot as creator: %v", err)
+	}
+	if !bytes.Equal(data, png) {
+		t.Fatalf("Open returned unexpected bytes")
+	}
+	if _, _, err := s.Open(ctx, scope, "bob", privSession.ID, saved.ID); !errors.Is(err, assistantstore.ErrNotFound) {
+		t.Fatalf("Open private screenshot as bob = %v, want ErrNotFound", err)
+	}
+	if _, _, err := s.Open(ctx, scope, "alice", "other-session", saved.ID); !errors.Is(err, assistantstore.ErrNotFound) {
+		t.Fatalf("Open private screenshot with wrong sessionID = %v, want ErrNotFound", err)
+	}
+
+	// Assistant screenshots do not appear in user attachment listings and cannot be deleted by users.
+	listed, err := s.List(ctx, scope, "alice", privSession.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range listed {
+		if item.ID == saved.ID {
+			t.Fatalf("assistant screenshot %s appeared in alice's user attachment list", saved.ID)
+		}
+	}
+	if err := s.Delete(ctx, scope, "alice", saved.ID); !errors.Is(err, assistantstore.ErrNotFound) {
+		t.Fatalf("Delete assistant screenshot as alice = %v, want ErrNotFound", err)
+	}
+
+	// Shared session: both alice and bob can open the assistant screenshot, while alice's user upload stays private.
+	sharedSession, err := turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedTurn, _, err := turns.CreateTurn(ctx, assistant.Turn{Cluster: scope.Cluster, SessionID: sharedSession.ID, Actor: "alice", Status: assistant.TurnRunning})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedShot, err := s.SaveTurnAttachment(ctx, scope, sharedSession.ID, sharedTurn.ID, Upload{
+		Filename:    "shared-app.png",
+		ContentType: "image/png",
+		Data:        png,
+	})
+	if err != nil {
+		t.Fatalf("SaveTurnAttachment shared: %v", err)
+	}
+	for _, viewer := range []string{"alice", "bob"} {
+		if _, got, err := s.Open(ctx, scope, viewer, sharedSession.ID, sharedShot.ID); err != nil || !bytes.Equal(got, png) {
+			t.Fatalf("Open shared screenshot as %s: err=%v len=%d", viewer, err, len(got))
+		}
+	}
+	userUpload, _, err := s.Upload(ctx, scope, "bob", Upload{Filename: "user.png", ContentType: "image/png", Data: png})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := turns.BindAttachment(ctx, scope, userUpload.ID, sharedSession.ID, sharedTurn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Open(ctx, scope, "alice", sharedSession.ID, userUpload.ID); !errors.Is(err, assistantstore.ErrNotFound) {
+		t.Fatalf("Open bob's upload as alice = %v, want ErrNotFound", err)
+	}
+
+	// Reserved AssistantCreator identity is rejected on Upload.
+	if _, _, err := s.Upload(ctx, scope, AssistantCreator, Upload{Filename: "spoof.png", ContentType: "image/png", Data: png}); !errors.Is(err, assistantstore.ErrInvalid) {
+		t.Fatalf("Upload as AssistantCreator = %v, want ErrInvalid", err)
+	}
+
+	// Missing metadata or invalid image bytes fail.
+	if _, err := s.SaveTurnAttachment(ctx, scope, "", privTurn.ID, Upload{Filename: "a.png", ContentType: "image/png", Data: png}); !errors.Is(err, assistantstore.ErrInvalid) {
+		t.Fatalf("empty sessionID = %v, want ErrInvalid", err)
+	}
+	if _, err := s.SaveTurnAttachment(ctx, scope, privSession.ID, "", Upload{Filename: "a.png", ContentType: "image/png", Data: png}); !errors.Is(err, assistantstore.ErrInvalid) {
+		t.Fatalf("empty turnID = %v, want ErrInvalid", err)
+	}
+	if _, err := s.SaveTurnAttachment(ctx, scope, privSession.ID, privTurn.ID, Upload{Filename: "a.png", ContentType: "image/png", Data: []byte("not-a-png")}); !errors.Is(err, assistantstore.ErrInvalid) {
+		t.Fatalf("invalid png bytes = %v, want ErrInvalid", err)
+	}
+	if _, err := s.SaveTurnAttachment(ctx, scope, privSession.ID, privTurn.ID, Upload{Filename: "note.txt", ContentType: "text/plain", Data: []byte("hello")}); !errors.Is(err, assistantstore.ErrInvalid) {
+		t.Fatalf("non-image turn attachment = %v, want ErrInvalid", err)
 	}
 }

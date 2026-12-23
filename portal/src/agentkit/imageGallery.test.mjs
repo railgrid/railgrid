@@ -381,7 +381,9 @@ test('whole-thread gallery wires receipts, markdown images, and coalesced AITran
   const stylesTs = await readFile(path.join(here, 'styles.ts'), 'utf8')
 
   assert.match(receiptsSrc, /data-k-gallery-ready/)
-  assert.match(receiptsSrc, /data-k-gallery-image="user"/)
+  assert.match(receiptsSrc, /:data-k-gallery-image="gallerySource"/)
+  assert.match(receiptsSrc, /gallerySource:\s*'user'/)
+  assert.match(receiptsSrc, /variant\?:\s*'compact'\s*\|\s*'inline'/)
   assert.match(receiptsSrc, /k-ai-image-expand/)
   assert.match(receiptsSrc, /@error="markPreviewError\(attachment\)"/)
   assert.doesNotMatch(receiptsSrc, /:role="[^"]*\?\s*'button'/, 'receipt wrapper must remain role="group"')
@@ -397,8 +399,8 @@ test('whole-thread gallery wires receipts, markdown images, and coalesced AITran
   assert.doesNotMatch(transcriptSrc, /@keydown="onKeydown"/, 'expand button provides native keyboard activation')
   assert.match(transcriptSrc, /<ImageGalleryViewer/)
 
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*93;/)
-  assert.match(stylesTs, /export const AGENT_UI_VERSION = 93\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*94;/)
+  assert.match(stylesTs, /export const AGENT_UI_VERSION = 94\b/)
   assert.match(agentUICss, /\.k-agentkit-attachment-preview--interactive\b/)
   assert.match(agentUICss, /\.k-agentkit-attachment-preview__frame--interactive\b/)
   assert.match(agentUICss, /\.k-ai-attachment-receipt--interactive\b/)

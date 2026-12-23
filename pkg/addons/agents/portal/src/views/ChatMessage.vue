@@ -662,6 +662,21 @@ const uiTools = computed(() => {
   return [...latestByID.values()]
 })
 
+// Persisted images (e.g. browser screenshots) produced by settled, successful tools.
+const toolImages = computed<AgentKitAttachmentReceipt[]>(() => {
+  const seen = new Set<string>()
+  const out: AgentKitAttachmentReceipt[] = []
+  for (const tool of toolsByID.value.values()) {
+    if (!tool.images?.length || tool.pending || tool.error) continue
+    for (const img of tool.images) {
+      if (seen.has(img.id)) continue
+      seen.add(img.id)
+      out.push(img)
+    }
+  }
+  return out
+})
+
 function displayTool(tool: ToolCall): ToolCall {
   if (tool.pending && ['failed', 'interrupted', 'completed', 'aborted'].includes(props.message.progress?.status || '')) {
     return { ...tool, pending: false, outcomeUnknown: true }
@@ -873,6 +888,15 @@ onBeforeUnmount(() => {
       <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
         <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" :class="{ 'is-clickable': canOpenSkill }" :role="canOpenSkill ? 'button' : undefined" :aria-label="canOpenSkill ? `Skill ${resolveSkillLabel(part.skillID)} — open details` : `Skill ${resolveSkillLabel(part.skillID)}`" tabindex="0" data-testid="message-inline-skill" :data-skill-id="part.skillID" @click="triggerInlineSkillClick(part.skillID)" @keydown="handleInlineSkillKeydown(part.skillID, $event)" @mouseenter="inlineHover.scheduleOpen({ kind: 'skill', skillID: part.skillID }, $event.currentTarget)" @mouseleave="inlineHover.scheduleClose()" @focus="inlineHover.openNow({ kind: 'skill', skillID: part.skillID }, $event.currentTarget)" @blur="inlineHover.scheduleClose()"><AISkillIcon :skill="resolveSkillMeta(part.skillID)" :size="14" class="agents-inline-skill__icon" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><span v-else-if="part.type === 'quote'" class="agents-inline-quote" tabindex="0" data-testid="message-inline-quote" :aria-label="`Quoted text: ${formatAgentKitQuoteLabel(part.text, 60)}`" @mouseenter="inlineHover.scheduleOpen({ kind: 'quote', text: part.text }, $event.currentTarget)" @mouseleave="inlineHover.scheduleClose()" @focus="inlineHover.openNow({ kind: 'quote', text: part.text }, $event.currentTarget)" @blur="inlineHover.scheduleClose()" @keydown.esc="inlineHover.close()"><svg class="agents-inline-quote__icon" viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M6.6 3.5C4.5 4.4 3.2 6.2 3.2 8.7c0 2 1.2 3.3 2.8 3.3 1.4 0 2.4-1 2.4-2.3 0-1.3-.9-2.2-2.2-2.2-.3 0-.6.1-.9.2.2-1.3 1-2.4 2.1-3l-.8-1.2zm6.4 0c-2.1.9-3.4 2.7-3.4 5.2 0 2 1.2 3.3 2.8 3.3 1.4 0 2.4-1 2.4-2.3 0-1.3-.9-2.2-2.2-2.2-.3 0-.6.1-.9.2.2-1.3 1-2.4 2.1-3L13 3.5z" /></svg><span class="agents-inline-quote__label">{{ formatAgentKitQuoteLabel(part.text, 72) }}</span></span><template v-else>{{ part.text }}</template></template></div>
         <div v-else class="agents-body">{{ userText }}</div>
+      </div>
+
+      <div v-if="message.role === 'assistant' && toolImages.length && loadAttachment" class="agents-assistant-images">
+        <AIAttachmentReceipts
+          :attachments="toolImages"
+          :load-attachment="loadAttachment"
+          gallery-source="assistant"
+          variant="inline"
+        />
       </div>
 
       <McpAppView

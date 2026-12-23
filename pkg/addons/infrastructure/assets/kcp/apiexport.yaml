@@ -22,6 +22,8 @@ apiVersion: apis.kcp.io/v1alpha2
 kind: APIExport
 metadata:
   name: infrastructure.providers.railgrid.ai
+  annotations:
+    extensions.railgrid.ai/read-only-verbs: instances/access
 spec:
   permissionClaims:
   # Who a caller is, and whether they may: what kcp forwards is reviewed in
