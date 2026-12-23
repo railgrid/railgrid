@@ -30,11 +30,13 @@ const props = withDefaults(defineProps<{
   unreadCount: number
   notificationSound?: boolean
   notificationSoundSupported?: boolean
+  showThinking?: boolean
 }>(), {
   showRemovedProjects: false,
   removedProjectCount: 0,
   notificationSound: false,
   notificationSoundSupported: true,
+  showThinking: false,
 })
 
 const emit = defineEmits<{
@@ -50,6 +52,7 @@ const emit = defineEmits<{
   'update:showProviderIcon': [value: boolean]
   'update:showTimestamp': [value: boolean]
   'toggle-notification-sound': []
+  'toggle-show-thinking': []
   'mark-all-read': []
 }>()
 
@@ -161,7 +164,7 @@ function updatePanelPosition(): void {
   const MENU_WIDTH = 248
   const MARGIN = 10
   const GAP = 6
-  const ESTIMATED_HEIGHT = advancedOpen.value ? 372 : 248
+  const ESTIMATED_HEIGHT = advancedOpen.value ? 406 : 282
   const anchorRect = props.anchorEl.getBoundingClientRect()
   const railRect = props.anchorEl.closest('aside')?.getBoundingClientRect()
   const fitsBesideRail = Boolean(railRect && railRect.width > 0 && railRect.right + GAP + MENU_WIDTH + MARGIN <= window.innerWidth)
@@ -596,6 +599,22 @@ onBeforeUnmount(() => {
         >
           <span class="agents-thread-menu__label">Notification Sound</span>
           <span class="agents-sidebar-menu__switch" :class="{ 'is-on': notificationSound }" aria-hidden="true">
+            <span class="agents-sidebar-menu__switch-thumb" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="agents-thread-menu__item"
+          role="menuitemcheckbox"
+          :aria-checked="showThinking ? 'true' : 'false'"
+          title="Show low-level model reasoning inside thread activity"
+          data-testid="threads-sidebar-show-thinking"
+          @mouseenter="activeSubmenu = ''"
+          @click="emit('toggle-show-thinking')"
+        >
+          <span class="agents-thread-menu__label">Show Thinking</span>
+          <span class="agents-sidebar-menu__switch" :class="{ 'is-on': showThinking }" aria-hidden="true">
             <span class="agents-sidebar-menu__switch-thumb" />
           </span>
         </button>

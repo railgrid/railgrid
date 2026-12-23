@@ -1200,6 +1200,61 @@ railgrid-addon-agents .agents-approval-head { display: inline-flex; align-items:
 railgrid-addon-agents .agents-approval-head svg { width: 14px; height: 14px; flex: none; }
 railgrid-addon-agents .agents-approval-tool { color: var(--color-text-secondary, #8a8ca6); font-size: 12px; }
 railgrid-addon-agents .agents-approval-args { max-width: 100%; overflow: auto; white-space: pre-wrap; }
+railgrid-addon-agents .agents-trace-reasoning-disclosure {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+railgrid-addon-agents .agents-trace-reasoning__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-muted, #8587a1);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+railgrid-addon-agents .agents-trace-reasoning__toggle:hover {
+  color: var(--color-text-secondary, #8a8ca6);
+}
+railgrid-addon-agents .agents-trace-reasoning__heading {
+  flex: none;
+  font-weight: 500;
+}
+railgrid-addon-agents .agents-trace-reasoning__sep {
+  flex: none;
+  opacity: 0.65;
+}
+railgrid-addon-agents .agents-trace-reasoning__preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.78;
+}
+railgrid-addon-agents .agents-trace-reasoning__chevron {
+  flex: none;
+  transition: transform 0.15s ease;
+}
+railgrid-addon-agents .agents-trace-reasoning__chevron.is-expanded {
+  transform: rotate(90deg);
+}
+@media (pointer: coarse), (any-pointer: coarse) {
+  railgrid-addon-agents .agents-trace-reasoning__toggle {
+    min-height: 44px;
+  }
+}
 railgrid-addon-agents .agents-trace-reasoning {
   border-left: 2px solid var(--color-border-subtle, rgba(138, 140, 166, 0.35));
   padding-inline-start: 10px;

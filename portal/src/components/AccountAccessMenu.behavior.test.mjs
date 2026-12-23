@@ -39,6 +39,9 @@ function fixture() {
     '@/stores/management': { useManagementStore: () => ({ isManager: false, checkAccess() {} }) },
     '@/stores/tenant': { useTenantStore: () => tenant },
     '@/stores/theme': { useThemeStore: () => ({ mode: 'light' }) },
+    '@/agentkit/thinkingPreference': { useShowThinking: () => ({
+      showThinking: Vue.ref(false), toggleShowThinking: () => true, setShowThinking() {},
+    }) },
     '@/portalkit/InlineNotification.vue': { default: {} },
     '@/portalkit/useClipboardFeedback': clipboardExports,
     '@/composables/useScopedNavigation': { useScopedNavigation: () => ({

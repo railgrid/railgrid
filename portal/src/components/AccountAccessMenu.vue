@@ -19,6 +19,7 @@ import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type CSSProperties } from 'vue'
 import { useRoute } from 'vue-router'
 import {
+  Brain,
   Building2,
   Check,
   ChevronDown,
@@ -37,6 +38,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useManagementStore } from '@/stores/management'
 import { useTenantStore } from '@/stores/tenant'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
+import { useShowThinking } from '@/agentkit/thinkingPreference'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import { useClipboardFeedback } from '@/portalkit/useClipboardFeedback'
 
@@ -63,6 +65,7 @@ const auth = useAuthStore()
 const management = useManagementStore()
 const tenant = useTenantStore()
 const theme = useThemeStore()
+const { showThinking, toggleShowThinking } = useShowThinking()
 const route = useRoute()
 
 const isOpen = ref(false)
@@ -493,6 +496,27 @@ onBeforeUnmount(() => {
 
       <div class="my-1 h-px bg-border-subtle" />
 
+      <div class="px-2 py-1.5">
+        <span class="k-eyebrow">Agents</span>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        class="account-menu-item k-menu-item w-full"
+        :aria-checked="showThinking ? 'true' : 'false'"
+        title="Show low-level model reasoning inside thread activity"
+        data-testid="account-show-thinking-toggle"
+        @click="toggleShowThinking()"
+      >
+        <Brain class="h-3.5 w-3.5 shrink-0 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
+        <span class="flex-1 text-left">Show thinking</span>
+        <span class="account-thinking-switch" :class="{ 'is-on': showThinking }" aria-hidden="true">
+          <span class="account-thinking-switch__thumb" />
+        </span>
+      </button>
+
+      <div class="my-1 h-px bg-border-subtle" />
+
       <router-link
         v-if="tenant.workspaceUUID"
         :to="scopePath('/mcp')"
@@ -543,6 +567,38 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.account-thinking-switch {
+  box-sizing: border-box;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 30px;
+  height: 18px;
+  flex: none;
+  padding: 2px;
+  border-radius: 4px;
+  background: var(--color-border-default, rgba(133, 135, 161, 0.35));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-text-muted, #8587a1) 36%, transparent);
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+.account-thinking-switch.is-on {
+  background: var(--color-accent, #8b6bff);
+  box-shadow: none;
+}
+.account-thinking-switch__thumb {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid var(--color-toggle-knob-border, #dedee6);
+  background: var(--color-toggle-knob, #ffffff);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 140ms ease;
+}
+.account-thinking-switch.is-on .account-thinking-switch__thumb {
+  transform: translateX(12px);
+}
+
 /* Compact menus keep the desktop rhythm, while touch users receive the same
    minimum hit area as the shell navigation. */
 @media (pointer: coarse) {
