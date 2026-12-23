@@ -24,7 +24,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +41,7 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	appsbackend "github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/verbcall"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication/appauth"
 )
 
 // The workspace's shared web search and browser, every agent's.
@@ -75,8 +75,12 @@ var (
 		Version: "v1alpha1",
 		Kind:    "InstanceList",
 	}
-	authURLPattern = regexp.MustCompile(`(?i)(https?://[^/\s"'<>]+)?(/services/authentication/apps/gate/authorize|/services/authentication/apps/handoff|/__railgrid/auth/callback|/auth/apps/preview-handoff)(\?[^\s"'<>]*)?`)
 )
+
+type originAuthState struct {
+	authedAt   time.Time
+	notPrivate bool
+}
 
 type studioBrowserOptions struct {
 	// AgentConfig returns a kcp workspace *rest.Config authenticated as the
@@ -109,7 +113,7 @@ func (b studioBrowser) Open(ctx context.Context, turn tools.TurnInfo) (tools.Set
 		now = time.Now
 	}
 	var mu sync.Mutex
-	authedOrigins := map[string]time.Time{}
+	originCache := map[string]originAuthState{}
 	navToolName := studioBrowserPrefix + "__browser_navigate"
 	for i := range set.Tools {
 		if set.Tools[i].Name != navToolName {
@@ -117,14 +121,14 @@ func (b studioBrowser) Open(ctx context.Context, turn tools.TurnInfo) (tools.Set
 		}
 		origExec := set.Tools[i].Exec
 		set.Tools[i].Exec = func(ctx context.Context, args json.RawMessage) (string, error) {
-			if err := b.ensurePrivatePreviewAuth(ctx, origExec, args, &mu, authedOrigins, now); err != nil {
+			if err := b.ensurePrivatePreviewAuth(ctx, origExec, args, &mu, originCache, now); err != nil {
 				return "", err
 			}
 			text, err := origExec(ctx, args)
 			if err != nil {
-				return "", errors.New(redactAuthURLs(err.Error()))
+				return "", errors.New(appauth.RedactURLs(err.Error()))
 			}
-			return redactAuthURLs(text), nil
+			return appauth.RedactURLs(text), nil
 		}
 		break
 	}
@@ -136,7 +140,7 @@ func (b studioBrowser) ensurePrivatePreviewAuth(
 	navigate func(context.Context, json.RawMessage) (string, error),
 	args json.RawMessage,
 	mu *sync.Mutex,
-	authedOrigins map[string]time.Time,
+	originCache map[string]originAuthState,
 	now func() time.Time,
 ) error {
 	if b.reader == nil || b.agentConfig == nil {
@@ -153,19 +157,26 @@ func (b studioBrowser) ensurePrivatePreviewAuth(
 		return nil
 	}
 	mu.Lock()
-	if last, ok := authedOrigins[origin]; ok && now().Sub(last) < handoffReuseTTL {
-		mu.Unlock()
-		return nil
+	if entry, ok := originCache[origin]; ok {
+		if entry.notPrivate || (!entry.authedAt.IsZero() && now().Sub(entry.authedAt) < handoffReuseTTL) {
+			mu.Unlock()
+			return nil
+		}
 	}
 	mu.Unlock()
 
-	instName, found, err := findPrivateInstanceByOrigin(ctx, b.reader, origin)
-	if err != nil || !found {
-		return err
+	instName, found, cacheable := findPrivateInstanceByOrigin(ctx, b.reader, origin)
+	if !found {
+		if cacheable {
+			mu.Lock()
+			originCache[origin] = originAuthState{notPrivate: true}
+			mu.Unlock()
+		}
+		return nil
 	}
 	agentCfg, err := b.agentConfig(ctx)
 	if err != nil {
-		return fmt.Errorf("authenticating browser to private app %q: %s", instName, redactAuthURLs(err.Error()))
+		return fmt.Errorf("authenticating browser to private app %q: %s", instName, appauth.RedactURLs(err.Error()))
 	}
 	var accessRes struct {
 		URL     string `json:"url"`
@@ -176,7 +187,7 @@ func (b studioBrowser) ensurePrivatePreviewAuth(
 		if errors.As(err, &ve) && ve.Status == http.StatusForbidden {
 			return fmt.Errorf("this agent does not have permission to open private app %q (%s); grant workspace read/write access or instances/access permission instead of making the preview public", instName, origin)
 		}
-		return fmt.Errorf("authenticating browser to private app %q: %s", instName, redactAuthURLs(err.Error()))
+		return fmt.Errorf("authenticating browser to private app %q: %s", instName, appauth.RedactURLs(err.Error()))
 	}
 	if !accessRes.Private || strings.TrimSpace(accessRes.URL) == "" {
 		return nil
@@ -189,23 +200,23 @@ func (b studioBrowser) ensurePrivatePreviewAuth(
 		return err
 	}
 	if _, err := navigate(ctx, handoffArgs); err != nil {
-		return fmt.Errorf("signing browser into private app %q: %s", instName, redactAuthURLs(err.Error()))
+		return fmt.Errorf("signing browser into private app %q: %s", instName, appauth.RedactURLs(err.Error()))
 	}
 	mu.Lock()
-	authedOrigins[origin] = now()
+	originCache[origin] = originAuthState{authedAt: now()}
 	mu.Unlock()
 	return nil
 }
 
-func findPrivateInstanceByOrigin(ctx context.Context, reader client.Reader, origin string) (string, bool, error) {
+func findPrivateInstanceByOrigin(ctx context.Context, reader client.Reader, origin string) (instName string, found bool, cacheable bool) {
 	var list unstructured.UnstructuredList
 	list.SetGroupVersionKind(instanceListGVK)
 	if err := reader.List(ctx, &list); err != nil {
 		if apierrors.IsNotFound(err) || apimeta.IsNoMatchError(err) {
-			return "", false, nil
+			return "", false, true
 		}
 		klog.FromContext(ctx).V(2).Info("could not list workspace instances for private preview auth", "origin", origin, "err", err)
-		return "", false, nil
+		return "", false, false
 	}
 	for i := range list.Items {
 		item := &list.Items[i]
@@ -218,10 +229,10 @@ func findPrivateInstanceByOrigin(ctx context.Context, reader client.Reader, orig
 		}
 		appURL, _, _ := unstructured.NestedString(item.Object, "status", "url")
 		if originOf(appURL) == origin {
-			return item.GetName(), true, nil
+			return item.GetName(), true, true
 		}
 	}
-	return "", false, nil
+	return "", false, true
 }
 
 func originOf(raw string) string {
@@ -242,16 +253,6 @@ func originOf(raw string) string {
 		return scheme + "://[" + host + "]"
 	}
 	return scheme + "://" + host
-}
-
-func redactAuthURLs(text string) string {
-	return authURLPattern.ReplaceAllStringFunc(text, func(match string) string {
-		parts := authURLPattern.FindStringSubmatch(match)
-		if len(parts) != 4 || parts[3] == "" {
-			return match
-		}
-		return parts[1] + parts[2] + "?[redacted]"
-	})
 }
 
 // studioTools is the shared search, nil when the turn has none, and the

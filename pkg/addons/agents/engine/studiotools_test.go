@@ -19,6 +19,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/railgrid/railgrid/pkg/addons/agents/scheme"
@@ -193,10 +195,49 @@ func makeTestInstance(name, appURL, access string) *unstructured.Unstructured {
 	return u
 }
 
+type countingReader struct {
+	client.Reader
+	listCalls int
+	listErr   error
+}
+
+func (r *countingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	r.listCalls++
+	if r.listErr != nil {
+		return r.listErr
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+func TestOriginOf(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"https://Example.COM:443/path", "https://example.com"},
+		{"http://example.com:80/", "http://example.com"},
+		{"https://example.com:8443/a", "https://example.com:8443"},
+		{"http://[::1]:8080/x", "http://[::1]:8080"},
+		{"https://[::1]:443/x", "https://[::1]"},
+		{"  https://calc-dev.apps.example.test/  ", "https://calc-dev.apps.example.test"},
+		{"javascript:alert(1)", ""},
+		{"file:///etc/passwd", ""},
+		{"not-a-url", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := originOf(tc.in); got != tc.want {
+			t.Errorf("originOf(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestStudioBrowserPrivatePreviewAuthAndCaching(t *testing.T) {
 	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
 	var navigated []string
 	var failHandoff bool
+	var leakAuthInOutput bool
+	var failNavWithToken bool
 	browserSrv := mcp.NewServer(&mcp.Implementation{Name: "playwright"}, nil)
 	browserSrv.AddTool(&mcp.Tool{
 		Name:        "browser_navigate",
@@ -211,6 +252,17 @@ func TestStudioBrowserPrivatePreviewAuthAndCaching(t *testing.T) {
 			return &mcp.CallToolResult{
 				IsError: true,
 				Content: []mcp.Content{&mcp.TextContent{Text: "failed opening " + in.URL}},
+			}, nil
+		}
+		if failNavWithToken {
+			return &mcp.CallToolResult{
+				IsError: true,
+				Content: []mcp.Content{&mcp.TextContent{Text: "redirect failed https://console.example.test/services/authentication/apps/handoff?token=nav-token-secret&code=nav-code-secret"}},
+			}, nil
+		}
+		if leakAuthInOutput {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: "redirected via https://console.example.test/__railgrid/auth/callback?state=out-state&code=out-code&token=out-token"}},
 			}, nil
 		}
 		return &mcp.CallToolResult{
@@ -234,9 +286,10 @@ func TestStudioBrowserPrivatePreviewAuthAndCaching(t *testing.T) {
 	var accessCalls int
 	var gotAuth string
 	accessStatus := http.StatusOK
-	handoffURL := "https://console.example.test/services/authentication/apps/handoff?code=one-use-secret"
+	handoffURL := "https://console.example.test/services/authentication/apps/handoff?code=one-use-secret&token=handoff-token-secret"
 	kcpHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/clusters/abc/apis/infrastructure.railgrid.ai/v1alpha1/instances/calc-dev/access" {
+		if r.URL.Path == "/clusters/abc/apis/infrastructure.railgrid.ai/v1alpha1/instances/calc-dev/access" ||
+			r.URL.Path == "/clusters/abc/apis/infrastructure.railgrid.ai/v1alpha1/instances/retry-dev/access" {
 			accessCalls++
 			gotAuth = r.Header.Get("Authorization")
 			if accessStatus != http.StatusOK {
@@ -268,12 +321,14 @@ func TestStudioBrowserPrivatePreviewAuthAndCaching(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := fake.NewClientBuilder().WithScheme(scheme.NewScheme()).
+	baseReader := fake.NewClientBuilder().WithScheme(scheme.NewScheme()).
 		WithObjects(
 			studio("", appsv1alpha1.StudioServiceReady),
 			makeTestInstance("calc-dev", "https://calc-dev.apps.example.test", "private"),
+			makeTestInstance("retry-dev", "https://retry-dev.apps.example.test", "private"),
 			makeTestInstance("pub-dev", "https://pub-dev.apps.example.test", "public"),
 		).Build()
+	reader := &countingReader{Reader: baseReader}
 	addonCfg := &rest.Config{Host: kcpHTTP.URL + "/clusters/abc", BearerToken: "addon-token"}
 	agentCfg := &rest.Config{Host: kcpHTTP.URL + "/clusters/abc", BearerToken: "agent-sa-token"}
 
@@ -323,14 +378,66 @@ func TestStudioBrowserPrivatePreviewAuthAndCaching(t *testing.T) {
 		t.Fatalf("expected cached origin to skip access call, got %d", accessCalls)
 	}
 
-	// 3. Public instance and external URL skip access verb completely.
-	for _, target := range []string{"https://pub-dev.apps.example.test/", "https://example.org/"} {
+	// 3. Public instance and external URL skip access verb and negatively cache per turn.
+	listsBefore := reader.listCalls
+	for _, target := range []string{
+		"https://pub-dev.apps.example.test/",
+		"https://pub-dev.apps.example.test/sub",
+		"https://example.org/",
+		"https://example.org/about",
+	} {
 		if _, err := nav.Exec(context.Background(), json.RawMessage(`{"url":"`+target+`"}`)); err != nil {
 			t.Fatalf("navigate %s failed: %v", target, err)
 		}
 	}
 	if accessCalls != 1 {
 		t.Fatalf("public/external navigation should not call access verb, got %d", accessCalls)
+	}
+	if got := reader.listCalls - listsBefore; got != 2 {
+		t.Fatalf("expected 1 List call per unique non-private origin (2 total), got %d", got)
+	}
+
+	// 3b. Transient List errors must not poison the negative cache.
+	reader.listErr = errors.New("temporary kcp timeout")
+	navigated = nil
+	if _, err := nav.Exec(context.Background(), json.RawMessage(`{"url":"https://retry-dev.apps.example.test/"}`)); err != nil {
+		t.Fatalf("navigate during transient list error failed: %v", err)
+	}
+	if accessCalls != 1 {
+		t.Fatalf("transient list error should skip access verb, got %d", accessCalls)
+	}
+	reader.listErr = nil
+	navigated = nil
+	if _, err := nav.Exec(context.Background(), json.RawMessage(`{"url":"https://retry-dev.apps.example.test/page"}`)); err != nil {
+		t.Fatalf("retry navigate after transient list error failed: %v", err)
+	}
+	if accessCalls != 2 || len(navigated) != 2 || navigated[0] != handoffURL || navigated[1] != "https://retry-dev.apps.example.test/page" {
+		t.Fatalf("expected retry-dev to authenticate after list recovered: accessCalls=%d navigated=%v", accessCalls, navigated)
+	}
+
+	// 3c. Navigate tool output redacts state, code, and token on auth URLs.
+	leakAuthInOutput = true
+	out, err := nav.Exec(context.Background(), json.RawMessage(`{"url":"https://example.org/cb"}`))
+	leakAuthInOutput = false
+	if err != nil {
+		t.Fatalf("navigate with auth output failed: %v", err)
+	}
+	for _, secret := range []string{"out-state", "out-code", "out-token"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("navigate output leaked %q: %q", secret, out)
+		}
+	}
+	if !strings.Contains(out, "state=[redacted]&code=[redacted]&token=[redacted]") {
+		t.Fatalf("navigate output missing redacted markers: %q", out)
+	}
+
+	// 3d. Navigate tool errors redact token and code on auth URLs.
+	failNavWithToken = true
+	_, err = nav.Exec(context.Background(), json.RawMessage(`{"url":"https://example.org/err"}`))
+	failNavWithToken = false
+	if err == nil || strings.Contains(err.Error(), "nav-token-secret") || strings.Contains(err.Error(), "nav-code-secret") ||
+		!strings.Contains(err.Error(), "token=[redacted]&code=[redacted]") {
+		t.Fatalf("expected redacted navigate error with token/code, got: %v", err)
 	}
 
 	// 4. Screenshot forwards image to model and persists receipt.
@@ -350,11 +457,12 @@ func TestStudioBrowserPrivatePreviewAuthAndCaching(t *testing.T) {
 		t.Fatalf("unexpected shot receipt: ok=%v rec=%+v", ok, rec)
 	}
 
-	// 5. Handoff failure redacts ?code= secret.
+	// 5. Handoff failure redacts ?code= and ?token= secrets.
 	nowTime = nowTime.Add(handoffReuseTTL + time.Minute)
 	failHandoff = true
 	_, err = nav.Exec(context.Background(), json.RawMessage(`{"url":"https://calc-dev.apps.example.test/"}`))
-	if err == nil || strings.Contains(err.Error(), "one-use-secret") || !strings.Contains(err.Error(), "[redacted]") {
+	if err == nil || strings.Contains(err.Error(), "one-use-secret") || strings.Contains(err.Error(), "handoff-token-secret") ||
+		!strings.Contains(err.Error(), "code=[redacted]&token=[redacted]") {
 		t.Fatalf("expected redacted handoff error, got: %v", err)
 	}
 
@@ -363,7 +471,8 @@ func TestStudioBrowserPrivatePreviewAuthAndCaching(t *testing.T) {
 	accessStatus = http.StatusForbidden
 	navigated = nil
 	_, err = nav.Exec(context.Background(), json.RawMessage(`{"url":"https://calc-dev.apps.example.test/"}`))
-	if err == nil || !strings.Contains(err.Error(), "does not have permission") || len(navigated) != 0 {
+	if err == nil || !strings.Contains(err.Error(), "does not have permission") ||
+		!strings.Contains(err.Error(), "instead of making the preview public") || len(navigated) != 0 {
 		t.Fatalf("expected 403 permission error without navigating, err=%v navigated=%v", err, navigated)
 	}
 }

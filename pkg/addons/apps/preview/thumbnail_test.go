@@ -38,6 +38,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication/appauth"
 )
 
 const previewOrigin = "https://demo.preview.example"
@@ -278,7 +279,7 @@ func TestCaptureThumbnail(t *testing.T) {
 		t.Fatal("capture without a browser succeeded")
 	}
 
-	if got := redactText("go https://hub.example/services/authentication/apps/gate/authorize?state=s&code=c&cluster=x."); got != "go https://hub.example/services/authentication/apps/gate/authorize?state=[redacted]&code=c&cluster=x." {
+	if got := appauth.RedactURLs("go https://hub.example/services/authentication/apps/gate/authorize?state=s&code=c&cluster=x."); got != "go https://hub.example/services/authentication/apps/gate/authorize?state=[redacted]&code=c&cluster=x." {
 		t.Errorf("redact = %q", got)
 	}
 }
