@@ -682,7 +682,7 @@ test('agent-ui.css, thread.css, style.css, and markdown.ts enforce prose upgrade
   assert.match(agentUICss, /\.k-ai-prose \.k-ai-entity__lead\s*\{[^}]*white-space:\s*nowrap;/)
   assert.match(agentUICss, /\.k-ai-prose a\.k-ai-entity code\s*\{[^}]*background:\s*transparent;/)
   assert.match(threadCss, /\.k-ai-markdown \.k-ai-resource-link\s*\{[^}]*text-decoration-color:/)
-  assert.match(addonStyleCss, /\.agents-run-main \.agents-body code:not\(\.k-ai-entity--file\)/)
+  assert.doesNotMatch(addonStyleCss, /\.agents-run-main \.agents-body code\b/)
   assert.match(addonStyleCss, /\.agents-run-main \.agents-body ul ul\s*\{\s*list-style:\s*circle;/)
   assert.match(markdownSrc, /removeAttribute\('data-file-kind'\)/)
   assert.match(markdownSrc, /'k-ai-entity__lead'/)

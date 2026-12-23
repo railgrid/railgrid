@@ -41,5 +41,6 @@ describe('agents addon stylesheet code cascade', () => {
       '',
     )
     expect(withoutBaseLayers).not.toMatch(/(?:^|[,;\n}])\s*railgrid-addon-agents\s+code\s*(?:,|\{)/)
+    expect(withoutBaseLayers).not.toMatch(/\.agents-body\s+code\b/)
   })
 })

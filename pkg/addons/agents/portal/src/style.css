@@ -2319,7 +2319,6 @@ railgrid-addon-agents .agents-run-main .agents-body {
   padding: 0; border-radius: 0; background: transparent;
   font-size: 14px; line-height: 1.65; max-width: 68ch; color: var(--color-text-primary); overflow-wrap: anywhere;
 }
-railgrid-addon-agents .agents-run-main .agents-body code:not(.k-ai-entity--file) { color: var(--color-text-primary); }
 railgrid-addon-agents .agents-run-main .agents-body ul { list-style: disc; }
 railgrid-addon-agents .agents-run-main .agents-body ul ul { list-style: circle; }
 railgrid-addon-agents .agents-run-main .agents-body ul ul ul { list-style: square; }
