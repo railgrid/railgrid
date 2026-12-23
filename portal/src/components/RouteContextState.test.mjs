@@ -57,6 +57,11 @@ test('RouteContextState pauses mark, trace, and label animations when tab is hid
   )
 })
 
+test('RouteContextState uses custom loadingLabel when set and delegates retry to context store', () => {
+  assert.match(routeContextSource, /const busyLabel = computed\(\(\) =>\s*context\.loadingLabel \|\| \(activeScope\.value\?\.workspaceUUID \? 'Loading workspace…' : 'Opening destination…'\),?\s*\)/)
+  assert.match(routeContextSource, /function retry\(\)\s*\{\s*context\.retry\(\)\s*\}/)
+})
+
 test('ambient-haze is restricted to Workspace Home components across portal/src', () => {
   const allowed = new Set(['DashboardAgentComposer.vue', 'DashboardHomeEmptyState.vue'])
   const portalSrc = new URL('../', import.meta.url).pathname

@@ -75,6 +75,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/klog/v2"
 
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication/appauth"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
 )
 
@@ -83,17 +84,17 @@ import (
 // given. The other two are the console's, called with the signed-in
 // person's bearer from its app-access page.
 const (
-	PathAppAuthorize = PathPrefix + "/apps/gate/authorize"
-	PathAppExchange  = PathPrefix + "/apps/gate/exchange"
-	PathAppGrant     = PathPrefix + "/apps/grant"
-	PathAppHandoff   = PathPrefix + "/apps/handoff"
+	PathAppAuthorize = appauth.PathAuthorize
+	PathAppExchange  = appauth.PathExchange
+	PathAppGrant     = appauth.PathGrant
+	PathAppHandoff   = appauth.PathHandoff
 
 	// PortalAppAccessPath is the console's page that signs a person in to an
 	// app, on the console's address (AppAccessOptions.ConsoleURL).
 	PortalAppAccessPath = "/app-access"
 
 	// AppCallbackPath is the gate's callback on the app's host.
-	AppCallbackPath = "/__railgrid/auth/callback"
+	AppCallbackPath = appauth.CallbackPath
 
 	// AppGroup and AppResource are the kind a private app is: an Instance of
 	// the infrastructure add-on.

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -421,6 +422,10 @@ func boundedSubagentsSnapshot(src map[string]*SubagentState) map[string]*Subagen
 	out := cloneSubagentsMap(src)
 	if len(out) == 0 {
 		return nil
+	}
+	// Strip verbose reasoning steps so they are never persisted into turn checkpoints.
+	for _, st := range out {
+		st.Steps = slices.DeleteFunc(st.Steps, func(step SubagentStep) bool { return step.Kind == "reasoning" })
 	}
 	if raw, err := json.Marshal(out); err == nil && len(raw) <= maxSubagentSnapshotBytes {
 		return out

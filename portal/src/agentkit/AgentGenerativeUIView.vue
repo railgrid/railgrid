@@ -13,6 +13,7 @@ import {
   GenerativeUIBridge,
   boundedGenerativeUIHeight,
   buildGenerativeUIHTML,
+  resolveHostFontFaceCss,
 } from './generativeUIHost'
 import { ensureAgentUIStyles } from './styles'
 import type { ToolUI } from './thread/types'
@@ -73,9 +74,13 @@ async function mountFrame(): Promise<void> {
   const target = el?.contentWindow
   if (!el || !target) return
 
+  const fontFaceCss = await resolveHostFontFaceCss()
+  if (serial !== mountSerial) return
+
   const html = buildGenerativeUIHTML(props.ui.html, {
     theme: resolvedTheme.value,
     placement: props.mode === 'workbench' ? 'workbench' : 'inline',
+    fontFaceCss,
   })
 
   bridge = new GenerativeUIBridge({

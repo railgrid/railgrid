@@ -1,15 +1,37 @@
 import ts from 'typescript'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
+const lifecycleState = vi.hoisted(() => ({
+  current: null as { mounted: Array<() => void>; beforeUnmount: Array<() => void> } | null,
+}))
 vi.mock('vue', async importOriginal => {
   const actual = await importOriginal<typeof import('vue')>()
-  return { ...actual, useSSRContext: () => ({ modules: new Set() }) }
+  return {
+    ...actual,
+    useSSRContext: () => ({ modules: new Set() }),
+    onMounted: (fn: () => void) => {
+      if (lifecycleState.current) lifecycleState.current.mounted.push(fn)
+      else actual.onMounted(fn)
+    },
+    onBeforeUnmount: (fn: () => void) => {
+      if (lifecycleState.current) lifecycleState.current.beforeUnmount.push(fn)
+      else actual.onBeforeUnmount(fn)
+    },
+  }
 })
 vi.mock('@portal/agentkit/styles', () => ({ ensureAgentUIStyles: () => {} }))
 vi.mock('@portal/portalkit/toast', () => ({ toast: () => {} }))
 vi.mock('@portal/portalkit/confirm', () => ({ confirmDialog: vi.fn(async () => true) }))
 vi.mock('dompurify', () => ({ default: { addHook: () => {}, sanitize: (html: string) => html } }))
+vi.mock('../projectsApi', async importOriginal => {
+  const actual = await importOriginal<typeof import('../projectsApi')>()
+  return {
+    ...actual,
+    deleteProject: vi.fn(async () => {}),
+  }
+})
 import { confirmDialog } from '@portal/portalkit/confirm'
+import { deleteProject } from '../projectsApi'
 import { isSessionProjectUnlinked, syncSessionProjectFromServer } from '../projectAffinity'
 import { pathFor } from '../routes'
 import { activateAgentWorkbenchTab, enrichWorkbenchForProject } from '../agent-workbench'
@@ -17,9 +39,12 @@ import { resetNotificationAudioContextForTest } from '../threadNotifications'
 import { draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 import ThreadsWorkspace from './ThreadsWorkspace.vue'
+import ThreadHoverCard from '../components/ThreadHoverCard.vue'
+import ThreadRailItem from '../components/ThreadRailItem.vue'
 import workspaceSource from './ThreadsWorkspace.vue?raw'
 import railItemSource from '../components/ThreadRailItem.vue?raw'
 import rowMenuSource from '../components/ThreadRowMenu.vue?raw'
+import projectGroupMenuSource from '../components/ProjectGroupMenu.vue?raw'
 import hoverCardSource from '../components/ThreadHoverCard.vue?raw'
 import chatSource from './AgentChat.vue?raw'
 import chatMessageSource from './ChatMessage.vue?raw'
@@ -80,8 +105,10 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     props.agent = route.agent
     props.threadId = route.threadID
   })
+  const clearHoverCard = vi.fn()
   const chatRefValue = { startNewChat: vi.fn(), applyDraft: vi.fn() }
   const takePendingProjectHandoff = vi.fn(() => undefined)
+  const takePendingProjectTabHandoff = vi.fn(() => undefined)
   const takeNewProjectDraftHandoff = vi.fn(() => undefined)
   const hasNewProjectDraftHandoff = vi.fn(() => false)
   const agentReadyToMount = ref(true)
@@ -91,19 +118,19 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport', 'mobileViewport',
-    'emit', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
+    'emit', 'clearHoverCard', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft', 'agentReadiness', 'pickHealthyFallbackAgent',
     `${compiled}
     return {
       agentFilter, filterMenuOpen, filterBtnRef, chooseAgentFilter,
       activeAgent, activeProjectName, activeThreadProjects, anchoredProjectName, pendingFolder, pendingProject, sessionProjectName, sessionProjects,
-      selectThread, startNewThread, startNewProjectThread, selectComposeAgent, chatRef,
+      selectThread, startNewThread, startNewProjectThread, selectComposeAgent, chatRef, clearHoverCard,
     }`,
   )(
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport, ref(false),
-    emit, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
+    emit, clearHoverCard, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takePendingProjectTabHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
     draftKey, readChatDraft, writeChatDraft, agentReadiness, pickHealthyFallbackAgent,
   )
   state.chatRef.value = chatRefValue
@@ -1046,6 +1073,20 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(sidebarMenuSource.default).toContain('data-testid="threads-sidebar-removed-projects"')
     expect(sidebarMenuSource.default).toContain('Notification Sound')
     expect(sidebarMenuSource.default).toContain('data-testid="threads-sidebar-notification-sound"')
+    expect(sidebarMenuSource.default).toContain('Show Thinking')
+    expect(sidebarMenuSource.default).toContain('data-testid="threads-sidebar-show-thinking"')
+    const [beforeAdvanced, afterAdvanced = ''] = sidebarMenuSource.default.split('<template v-if="advancedOpen">')
+    expect(beforeAdvanced).not.toContain('data-testid="threads-sidebar-show-thinking"')
+    expect(afterAdvanced).toContain('data-testid="threads-sidebar-show-thinking"')
+    expect(afterAdvanced.indexOf('data-testid="threads-sidebar-show-thinking"')).toBeGreaterThan(
+      afterAdvanced.indexOf('data-testid="threads-sidebar-decorations"'),
+    )
+    expect(afterAdvanced.indexOf('data-testid="threads-sidebar-show-thinking"')).toBeLessThan(
+      afterAdvanced.indexOf('data-testid="threads-sidebar-mark-all-read"'),
+    )
+    expect(workspaceSource).toContain('useShowThinking')
+    expect(workspaceSource).toContain(':show-thinking="showThinking"')
+    expect(workspaceSource).toContain('@toggle-show-thinking="toggleShowThinking"')
     expect(sidebarMenuSource.default).not.toContain('Desktop Notifications')
     expect(sidebarMenuSource.default).toContain('Advanced')
     expect(sidebarMenuSource.default).toContain('Filters')
@@ -3434,6 +3475,978 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       scope.stop()
       if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
       else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('wires ProjectGroupMenu, contextmenu, pin indicator, and LocalProjectModal in ThreadsWorkspace', () => {
+    expect(workspaceSource).toContain('<ProjectGroupMenu')
+    expect(workspaceSource).toContain('@contextmenu="onProjectHeaderContextMenu(group, $event)"')
+    expect(workspaceSource).toContain('@keydown="onProjectHeaderKeydown(group, $event)"')
+    expect(workspaceSource).toContain('data-testid="project-group-menu-btn"')
+    expect(workspaceSource).toContain('data-testid="project-pinned-icon"')
+    expect(workspaceSource).toContain('<LocalProjectModal')
+    expect(workspaceSource).not.toContain('removedGroupMenuItems')
+    expect(workspaceSource).not.toContain('<ActionMenu')
+
+    expect(projectGroupMenuSource).toContain('<Teleport to="body">')
+    expect(projectGroupMenuSource).toContain('data-testid="project-group-menu"')
+    expect(projectGroupMenuSource).toContain('data-testid="project-menu-pin"')
+    expect(projectGroupMenuSource).toContain('data-testid="project-menu-copy-name"')
+    expect(projectGroupMenuSource).toContain('data-testid="project-menu-workbench"')
+    expect(projectGroupMenuSource).toContain('data-testid="project-menu-settings"')
+    expect(projectGroupMenuSource).toContain('data-testid="project-menu-delete"')
+    expect(projectGroupMenuSource).toContain('data-testid="project-menu-archive-threads"')
+    expect(projectGroupMenuSource).toContain('data-testid="project-menu-delete-threads"')
+    expect(projectGroupMenuSource).toContain('Pin Project')
+    expect(projectGroupMenuSource).toContain('Unpin Project')
+    expect(projectGroupMenuSource).toContain('Copy Project Name')
+    expect(projectGroupMenuSource).toContain('Open Workbench')
+    expect(projectGroupMenuSource).toContain('Project Settings')
+    expect(projectGroupMenuSource).toContain('Delete Project')
+  })
+
+  it('supports pinning, copying name, opening settings, mutual menu exclusion, and deleting hosted and local projects', async () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = globalThis.window
+    const hadStorage = 'localStorage' in globalThis
+    const origStorage = globalThis.localStorage
+    const hadNavigator = 'navigator' in globalThis
+    const origNavigator = (globalThis as { navigator?: unknown }).navigator
+    const hadHTMLElement = 'HTMLElement' in globalThis
+    const origHTMLElement = (globalThis as { HTMLElement?: unknown }).HTMLElement
+    const mem = new Map<string, string>()
+    const writeText = vi.fn(async () => {})
+
+    class FakeHTMLElement {
+      querySelector() { return null }
+    }
+    Object.defineProperty(globalThis, 'HTMLElement', {
+      value: FakeHTMLElement,
+      configurable: true,
+    })
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        innerWidth: 1280,
+        innerHeight: 800,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k: string) => mem.get(k) ?? null,
+        setItem: (k: string, v: string) => { mem.set(k, v) },
+        removeItem: (k: string) => { mem.delete(k) },
+      },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { writeText } },
+      configurable: true,
+    })
+
+    const deleteProjectMock = vi.mocked(deleteProject)
+    deleteProjectMock.mockClear()
+    vi.mocked(confirmDialog).mockReset()
+    vi.mocked(confirmDialog).mockResolvedValue(true)
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'codex', resourceVersion: '1', uid: 'u-codex' },
+          spec: {
+            displayName: 'Codex',
+            runtime: { type: 'Harness', harness: { harness: 'codex', edgeRef: { kind: 'LinuxServer', name: 'dev-box' } } },
+          },
+        },
+      ]
+      const edges = [
+        {
+          kind: 'LinuxServer',
+          metadata: { name: 'dev-box', resourceVersion: '1', uid: 'u-e' },
+          spec: {
+            folders: [
+              { id: 'railgrid', displayName: 'Railgrid', path: '/repo/railgrid', defaultMode: 'worktree', allowDirect: true },
+              { id: 'docs', displayName: 'Docs', path: '/repo/docs', defaultMode: 'direct', allowDirect: true },
+            ],
+            folderSets: [
+              { id: 'full-stack', displayName: 'Full Stack', primaryFolderId: 'railgrid', additionalFolderIds: ['docs'] },
+            ],
+          },
+          status: {
+            folders: [
+              { id: 'railgrid', path: '/repo/railgrid', ready: true, isGitRepo: true, allowDirect: true },
+              { id: 'docs', path: '/repo/docs', ready: true, isGitRepo: true, allowDirect: true },
+            ],
+          },
+        },
+      ]
+      const projects = [
+        { name: 'alpha-app', uid: 'p-1', displayName: 'Alpha App', createdAt: '2026-12-01T00:00:00Z' },
+        { name: 'zeta-app', uid: 'p-2', displayName: 'Zeta App', createdAt: '2026-12-01T00:00:00Z' },
+      ]
+      const localThread = {
+        id: 't-local',
+        title: 'Local thread',
+        createdAt: '2026-12-01T10:00:00Z',
+        updatedAt: '2026-12-01T10:00:00Z',
+        settings: { edgeWorkspace: { primaryFolderId: 'railgrid' } },
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: projects, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: edges, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: (name: string) => projects.find(p => p.name === name),
+        refresh: vi.fn(async () => {}),
+      })
+      const updateEdgeLocalProjects = vi.fn(async (_kind: string, _name: string, mutate: (spec: { folders: typeof edges[0]['spec']['folders']; folderSets: typeof edges[0]['spec']['folderSets'] }) => { folders?: unknown[]; folderSets?: unknown[] }) => {
+        const next = mutate({ folders: edges[0]!.spec.folders, folderSets: edges[0]!.spec.folderSets })
+        if (next.folders) edges[0]!.spec.folders = next.folders as typeof edges[0]['spec']['folders']
+        if (next.folderSets) edges[0]!.spec.folderSets = next.folderSets as typeof edges[0]['spec']['folderSets']
+      })
+      const fakeApi = {
+        cluster: 'c-proj-menu',
+        ctx: { cluster: 'c-proj-menu', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [localThread],
+        })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+        updateEdgeLocalProjects,
+        listAgentEdgeWorktrees: vi.fn(),
+        listAgentEdgeBranches: vi.fn(),
+        browseAgentEdgeFolders: vi.fn(),
+      }
+      const props = reactive<{
+        store: typeof fakeStore
+        api: typeof fakeApi
+        agent?: string
+        threadId?: string
+      }>({
+        store: fakeStore,
+        api: fakeApi,
+        agent: 'codex',
+        threadId: 't-local',
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; localProjectId?: string; localProjectIsSet?: boolean; edgeName?: string; edgeKind?: string; items: unknown[] }> }
+        pinnedProjectKeys: { value: string[] }
+        togglePinProjectGroup: (group: Record<string, unknown>) => void
+        copyProjectGroupName: (group: Record<string, unknown>) => Promise<void>
+        openProjectSettings: (name: string) => void
+        openProjectMenu: (group: Record<string, unknown>, event: MouseEvent) => void
+        onProjectHeaderContextMenu: (group: Record<string, unknown>, event: MouseEvent) => void
+        openRowMenu: (entry: Record<string, unknown>, anchor: HTMLElement) => void
+        closeProjectMenu: () => void
+        projectMenuGroupKey: { value: string }
+        menuEntryKey: { value: string }
+        workbench: { value: { activeTabID: string } }
+        workspaceOpen: { value: boolean }
+        activeProjectName: { value: string }
+        deleteProjectGroup: (group: Record<string, unknown>) => Promise<void>
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      const alphaGroup = setupState.groupedActive.value.find(g => g.kind === 'project' && g.label === 'alpha-app')!
+      const zetaGroup = setupState.groupedActive.value.find(g => g.kind === 'project' && g.label === 'zeta-app')!
+      const railgridGroup = setupState.groupedActive.value.find(g => g.kind === 'local-project' && g.localProjectId === 'railgrid')!
+      expect(alphaGroup).toBeTruthy()
+      expect(zetaGroup).toBeTruthy()
+      expect(railgridGroup).toBeTruthy()
+
+      // 1. Pinning hosted and local projects reorders groupedActive and persists to localStorage.
+      setupState.togglePinProjectGroup(zetaGroup)
+      setupState.togglePinProjectGroup(railgridGroup)
+      await nextTick()
+      expect(setupState.pinnedProjectKeys.value).toEqual([railgridGroup.key, zetaGroup.key])
+      expect(setupState.groupedActive.value.slice(0, 2).map(g => g.key)).toEqual([railgridGroup.key, zetaGroup.key])
+      expect(JSON.parse(mem.get('railgrid:agents:threads:pinned-projects:c-proj-menu:u-1') ?? '[]')).toEqual([
+        railgridGroup.key,
+        zetaGroup.key,
+      ])
+
+      // 2. Copy Project Name copies display name.
+      await setupState.copyProjectGroupName(zetaGroup)
+      expect(writeText).toHaveBeenCalledWith('Zeta App')
+
+      // 3. Opening project settings while on an active local-project thread keeps the project-settings tab active.
+      setupState.openProjectSettings('alpha-app')
+      await nextTick()
+      expect(setupState.activeProjectName.value).toBe('alpha-app')
+      expect(setupState.workspaceOpen.value).toBe(true)
+      expect(setupState.workbench.value.activeTabID).toBe('project-settings')
+
+      // 4. Mutual exclusion between ThreadRowMenu and ProjectGroupMenu.
+      const preventDefault = vi.fn()
+      const stopPropagation = vi.fn()
+      const fakeHeader = new FakeHTMLElement() as unknown as HTMLElement
+      setupState.openRowMenu({ agentName: 'codex', session: localThread }, fakeHeader)
+      expect(setupState.menuEntryKey.value).toBe('codex:t-local')
+      setupState.onProjectHeaderContextMenu(zetaGroup, {
+        preventDefault,
+        stopPropagation,
+        currentTarget: fakeHeader,
+        clientX: 100,
+        clientY: 200,
+      } as unknown as MouseEvent)
+      expect(preventDefault).toHaveBeenCalled()
+      expect(stopPropagation).toHaveBeenCalled()
+      expect(setupState.menuEntryKey.value).toBe('')
+      expect(setupState.projectMenuGroupKey.value).toBe(zetaGroup.key)
+      setupState.openRowMenu({ agentName: 'codex', session: localThread }, fakeHeader)
+      expect(setupState.projectMenuGroupKey.value).toBe('')
+      expect(setupState.menuEntryKey.value).toBe('codex:t-local')
+
+      // 5. Deleting a pinned hosted project deletes the CR, refreshes projects, and removes the pin.
+      await setupState.deleteProjectGroup(zetaGroup)
+      expect(deleteProjectMock).toHaveBeenCalledWith(fakeApi.ctx, 'zeta-app', 'p-2')
+      expect(fakeStore.refresh).toHaveBeenCalledWith('projects')
+      expect(setupState.pinnedProjectKeys.value).not.toContain(zetaGroup.key)
+
+      // 6. Deleting a pinned local project removes the folder and cascading folder set, refreshes edges, and removes both pins.
+      const fullStackGroup = setupState.groupedActive.value.find(g => g.kind === 'local-project' && g.localProjectId === 'full-stack')!
+      setupState.togglePinProjectGroup(fullStackGroup)
+      expect(setupState.pinnedProjectKeys.value).toContain(fullStackGroup.key)
+      await setupState.deleteProjectGroup(railgridGroup)
+      expect(updateEdgeLocalProjects).toHaveBeenCalledWith('LinuxServer', 'dev-box', expect.any(Function))
+      expect(fakeStore.refresh).toHaveBeenCalledWith('edges')
+      expect(edges[0]!.spec.folders.map(f => f.id)).toEqual(['docs'])
+      expect(edges[0]!.spec.folderSets).toEqual([])
+      expect(setupState.pinnedProjectKeys.value).not.toContain(railgridGroup.key)
+      expect(setupState.pinnedProjectKeys.value).not.toContain(fullStackGroup.key)
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+      if (hadStorage) Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true })
+      else delete (globalThis as { localStorage?: unknown }).localStorage
+      if (hadNavigator) Object.defineProperty(globalThis, 'navigator', { value: origNavigator, configurable: true })
+      else delete (globalThis as { navigator?: unknown }).navigator
+      if (hadHTMLElement) Object.defineProperty(globalThis, 'HTMLElement', { value: origHTMLElement, configurable: true })
+      else delete (globalThis as { HTMLElement?: unknown }).HTMLElement
+    }
+  })
+
+  it('handles cluster switch cleanup, stale menu keys, edgeKind agent matching, confirm race, refresh errors, and additionalFolderIds preset cleanup', async () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = globalThis.window
+    const hadStorage = 'localStorage' in globalThis
+    const origStorage = globalThis.localStorage
+    const mem = new Map<string, string>()
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        innerWidth: 1280,
+        innerHeight: 800,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k: string) => mem.get(k) ?? null,
+        setItem: (k: string, v: string) => { mem.set(k, v) },
+        removeItem: (k: string) => { mem.delete(k) },
+      },
+      configurable: true,
+    })
+
+    const deleteProjectMock = vi.mocked(deleteProject)
+    deleteProjectMock.mockClear()
+    vi.mocked(confirmDialog).mockReset()
+    vi.mocked(confirmDialog).mockResolvedValue(true)
+
+    const scope = effectScope()
+    try {
+      // Agent belongs to LinuxServer/shared-name, NOT MacOSServer/shared-name
+      const agents = [
+        {
+          metadata: { name: 'linux-agent', resourceVersion: '1', uid: 'u-linux' },
+          spec: {
+            displayName: 'Linux Agent',
+            runtime: { type: 'Harness', harness: { harness: 'codex', edgeRef: { kind: 'LinuxServer', name: 'shared-name' } } },
+          },
+        },
+      ]
+      const edges = [
+        {
+          kind: 'MacOSServer',
+          metadata: { name: 'shared-name', resourceVersion: '1', uid: 'u-mac' },
+          spec: {
+            folders: [
+              { id: 'mac-main', displayName: 'Mac Main', path: '/Users/dev/main', defaultMode: 'worktree', allowDirect: true },
+              { id: 'mac-extra', displayName: 'Mac Extra', path: '/Users/dev/extra', defaultMode: 'worktree', allowDirect: true },
+            ],
+            folderSets: [],
+          },
+          status: {
+            folders: [
+              { id: 'mac-main', path: '/Users/dev/main', ready: true, isGitRepo: true, allowDirect: true },
+              { id: 'mac-extra', path: '/Users/dev/extra', ready: true, isGitRepo: true, allowDirect: true },
+            ],
+          },
+        },
+      ]
+      const projects = [
+        { name: 'p-one', uid: 'u-p1', displayName: 'Project One', createdAt: '2026-12-01T00:00:00Z' },
+      ]
+      const refreshMock = vi.fn(async () => {
+        throw new Error('transient refresh failure')
+      })
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: projects, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: edges, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: (name: string) => projects.find(p => p.name === name),
+        refresh: refreshMock,
+      })
+      const updateEdgeLocalProjects = vi.fn(async (_kind: string, _name: string, mutate: (spec: { folders: typeof edges[0]['spec']['folders']; folderSets: typeof edges[0]['spec']['folderSets'] }) => { folders?: unknown[]; folderSets?: unknown[] }) => {
+        const next = mutate({ folders: edges[0]!.spec.folders, folderSets: edges[0]!.spec.folderSets })
+        if (next.folders) edges[0]!.spec.folders = next.folders as typeof edges[0]['spec']['folders']
+        if (next.folderSets) edges[0]!.spec.folderSets = next.folderSets as typeof edges[0]['spec']['folderSets']
+      })
+      const fakeApi = reactive({
+        cluster: 'c-edge-a',
+        ctx: { cluster: 'c-edge-a', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async () => ({ items: [] })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+        updateEdgeLocalProjects,
+        listAgentEdgeWorktrees: vi.fn(),
+        listAgentEdgeBranches: vi.fn(),
+        browseAgentEdgeFolders: vi.fn(),
+      })
+      const props = reactive({
+        store: fakeStore,
+        api: fakeApi,
+        agent: undefined as string | undefined,
+        threadId: undefined,
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const s = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        activeAgent: { value: string }
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; localProjectId?: string; edgeName?: string; edgeKind?: string; items: unknown[] }> }
+        projectMenuGroupKey: { value: string }
+        menuEntryKey: { value: string }
+        actioningKey: { value: string }
+        pinnedProjectKeys: { value: string[] }
+        pendingEdgePreset: { value: { primaryFolderId: string; additionalFolderIds?: string[]; folderSetId?: string } | null }
+        editingLocalProjectModal: { value: { open: boolean; agentName: string; edgeKind: string; edgeName: string; project: unknown } }
+        localProjectEdgeClient: { value: { browseFolders: (agentName: string, dirPath?: string) => Promise<unknown> } }
+        openLocalProjectSettings: (group: Record<string, unknown>) => void
+        togglePinProjectGroup: (group: Record<string, unknown>) => void
+        deleteProjectGroup: (group: Record<string, unknown>) => Promise<void>
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      const macMain = s.groupedActive.value.find(g => g.kind === 'local-project' && g.localProjectId === 'mac-main')!
+      const macExtra = s.groupedActive.value.find(g => g.kind === 'local-project' && g.localProjectId === 'mac-extra')!
+      const pOne = s.groupedActive.value.find(g => g.kind === 'project' && g.label === 'p-one')!
+      expect(s.activeAgent.value).toBe('linux-agent')
+      expect(macMain).toBeTruthy()
+      expect(macExtra).toBeTruthy()
+      expect(pOne).toBeTruthy()
+
+      // 1. openLocalProjectSettings matches edgeKind + edgeName and does NOT fall back to unrelated linux-agent
+      s.openLocalProjectSettings(macMain)
+      expect(s.editingLocalProjectModal.value.open).toBe(true)
+      expect(s.editingLocalProjectModal.value.edgeKind).toBe('MacOSServer')
+      expect(s.editingLocalProjectModal.value.agentName).toBe('')
+      await expect(s.localProjectEdgeClient.value.browseFolders('')).rejects.toThrow(/No harness agent/)
+
+      // 2. Cluster switch closes project menu, row menu, and editingLocalProjectModal
+      s.projectMenuGroupKey.value = pOne.key
+      s.menuEntryKey.value = 'linux-agent:t-1'
+      fakeApi.cluster = 'c-edge-b'
+      await nextTick()
+      expect(s.projectMenuGroupKey.value).toBe('')
+      expect(s.menuEntryKey.value).toBe('')
+      expect(s.editingLocalProjectModal.value.open).toBe(false)
+
+      // 3. Stale projectMenuGroupKey auto-clears when group disappears
+      s.projectMenuGroupKey.value = 'p:nonexistent'
+      await nextTick()
+      expect(s.projectMenuGroupKey.value).toBe('')
+
+      // 4. deleteProjectGroup aborts if actioningKey becomes busy while confirmDialog is open
+      let resolveConfirm!: (v: boolean) => void
+      vi.mocked(confirmDialog).mockImplementationOnce(() => new Promise(res => { resolveConfirm = res }))
+      const pendingDelete = s.deleteProjectGroup(pOne)
+      s.actioningKey.value = 'other:task'
+      resolveConfirm(true)
+      await pendingDelete
+      expect(deleteProjectMock).not.toHaveBeenCalled()
+      s.actioningKey.value = ''
+
+      // 5. Post-delete refresh failure does not skip pin cleanup for hosted project
+      s.togglePinProjectGroup(pOne)
+      expect(s.pinnedProjectKeys.value).toContain(pOne.key)
+      await s.deleteProjectGroup(pOne)
+      expect(deleteProjectMock).toHaveBeenCalledWith(fakeApi.ctx, 'p-one', 'u-p1')
+      expect(refreshMock).toHaveBeenCalledWith('projects')
+      expect(s.pinnedProjectKeys.value).not.toContain(pOne.key)
+
+      // 6. Deleting a local folder clears pendingEdgePreset when folder is in additionalFolderIds, even if refresh fails
+      s.pendingEdgePreset.value = { primaryFolderId: 'mac-main', additionalFolderIds: ['mac-extra'] }
+      s.togglePinProjectGroup(macExtra)
+      await s.deleteProjectGroup(macExtra)
+      expect(refreshMock).toHaveBeenCalledWith('edges')
+      expect(s.pinnedProjectKeys.value).not.toContain(macExtra.key)
+      expect(s.pendingEdgePreset.value).toBeNull()
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+      if (hadStorage) Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true })
+      else delete (globalThis as { localStorage?: unknown }).localStorage
+    }
+  })
+
+  it('keeps explicit project-settings tab when switching from an edge-only thread while still switching code -> preview', async () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = globalThis.window
+    const hadStorage = 'localStorage' in globalThis
+    const origStorage = globalThis.localStorage
+    const mem = new Map<string, string>()
+
+    Object.defineProperty(globalThis, 'window', {
+      value: { innerWidth: 1280, innerHeight: 800, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k: string) => mem.get(k) ?? null,
+        setItem: (k: string, v: string) => { mem.set(k, v) },
+        removeItem: (k: string) => { mem.delete(k) },
+      },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'codex', resourceVersion: '1', uid: 'u-codex' },
+          spec: {
+            displayName: 'Codex',
+            runtime: { type: 'Harness', harness: { harness: 'codex', edgeRef: { kind: 'LinuxServer', name: 'dev-box' } } },
+          },
+        },
+      ]
+      const projects = [
+        { name: 'alpha-app', uid: 'p-1', displayName: 'Alpha App', createdAt: '2026-12-01T00:00:00Z' },
+        { name: 'beta-app', uid: 'p-2', displayName: 'Beta App', createdAt: '2026-12-01T00:00:00Z' },
+      ]
+      const edgeThread = {
+        id: 't-edge',
+        title: 'Edge only thread',
+        createdAt: '2026-12-01T10:00:00Z',
+        updatedAt: '2026-12-01T10:00:00Z',
+        settings: { edgeWorkspace: { primaryFolderId: 'railgrid' } },
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: projects, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: (name: string) => projects.find(p => p.name === name),
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-tab-watch',
+        ctx: { cluster: 'c-tab-watch', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [edgeThread],
+        })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      }
+      const props = reactive({
+        store: fakeStore,
+        api: fakeApi,
+        agent: 'codex',
+        threadId: 't-edge',
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const s = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        workbench: { value: { activeTabID: string } }
+        activeProjectName: { value: string }
+        anchoredProjectName: { value: string }
+        selectWorkbenchProject: (name: string) => void
+        openProjectSettings: (name: string) => void
+        onImportedProject: (name: string) => void
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+      await nextTick()
+
+      // Starts on edge-only thread -> workbench activeTabID is 'code'.
+      expect(s.activeProjectName.value).toBe('')
+      expect(s.workbench.value.activeTabID).toBe('code')
+
+      // Switching from edge-only ('code') to a hosted project resets to 'preview'.
+      s.selectWorkbenchProject('alpha-app')
+      await nextTick()
+      expect(s.activeProjectName.value).toBe('alpha-app')
+      expect(s.workbench.value.activeTabID).toBe('preview')
+
+      // Back to edge-only ('code').
+      s.anchoredProjectName.value = ''
+      await nextTick()
+      expect(s.activeProjectName.value).toBe('')
+      expect(s.workbench.value.activeTabID).toBe('code')
+
+      // Opening project settings from an edge-only thread keeps 'project-settings' active.
+      s.openProjectSettings('beta-app')
+      await nextTick()
+      expect(s.activeProjectName.value).toBe('beta-app')
+      expect(s.workbench.value.activeTabID).toBe('project-settings')
+
+      // Back to edge-only ('code').
+      s.anchoredProjectName.value = ''
+      await nextTick()
+      expect(s.activeProjectName.value).toBe('')
+      expect(s.workbench.value.activeTabID).toBe('code')
+
+      // Importing a hosted project from an edge-only thread keeps 'code' active.
+      s.onImportedProject('alpha-app')
+      await nextTick()
+      expect(s.activeProjectName.value).toBe('alpha-app')
+      expect(s.workbench.value.activeTabID).toBe('code')
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+      if (hadStorage) Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true })
+      else delete (globalThis as { localStorage?: unknown }).localStorage
+    }
+  })
+
+  it('defers imported-project code tab activation until after workbench and workspaceOpen are initialized', () => {
+    const clusterWatchBlock = workspaceSource.match(
+      /const resumeProject = ref\(''\)[\s\S]*?\}, \{ immediate: true \}\)/,
+    )?.[0] ?? ''
+    expect(clusterWatchBlock).toContain("const pendingWorkbenchTab = ref<'code' | 'preview' | ''>('')")
+    expect(clusterWatchBlock).toContain("pendingWorkbenchTab.value = 'code'")
+    expect(clusterWatchBlock).not.toContain('workbench.value')
+    expect(clusterWatchBlock).not.toContain('workspaceOpen.value')
+    expect(clusterWatchBlock).not.toContain('selectWorkbenchProject(')
+
+    const workspaceOpenIdx = workspaceSource.indexOf('const workspaceOpen = ref(false)')
+    const workbenchIdx = workspaceSource.indexOf('const workbench = ref<AgentWorkbenchState>(defaultBaseState)')
+    const pendingTabWatchIdx = workspaceSource.indexOf('watch(pendingWorkbenchTab,')
+    expect(workspaceOpenIdx).toBeGreaterThan(-1)
+    expect(workbenchIdx).toBeGreaterThan(workspaceOpenIdx)
+    expect(pendingTabWatchIdx).toBeGreaterThan(workbenchIdx)
+
+    const compiledClusterWatch = ts.transpileModule(clusterWatchBlock, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+    const props = reactive({ api: { cluster: 'c-1' }, threadId: '' })
+    const pendingProject = ref('')
+    const anchoredProjectName = ref('')
+    const takePendingProjectHandoff = vi.fn(() => 'imported-app')
+    const takePendingProjectTabHandoff = vi.fn(() => 'code' as const)
+    const scope = effectScope()
+    try {
+      const state = scope.run(() =>
+        new Function(
+          'ref', 'watch', 'props', 'pendingProject', 'anchoredProjectName',
+          'takePendingProjectHandoff', 'takePendingProjectTabHandoff',
+          `${compiledClusterWatch}\nreturn { resumeProject, pendingWorkbenchTab }`,
+        )(
+          ref, watch, props, pendingProject, anchoredProjectName,
+          takePendingProjectHandoff, takePendingProjectTabHandoff,
+        ),
+      ) as { resumeProject: { value: string }; pendingWorkbenchTab: { value: string } }
+      expect(pendingProject.value).toBe('imported-app')
+      expect(anchoredProjectName.value).toBe('imported-app')
+      expect(state.resumeProject.value).toBe('')
+      expect(state.pendingWorkbenchTab.value).toBe('code')
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('clears thread hover card and row menu when navigating or collapsing the rail', async () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const mockRect = { top: 40, left: 10, right: 220, bottom: 80, width: 210, height: 40, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
+    const mockRowEl = { getBoundingClientRect: () => mockRect } as unknown as HTMLElement
+    const mockAnchorEl = { getBoundingClientRect: () => mockRect } as unknown as HTMLElement
+    const windowListeners = new Map<string, Set<EventListener>>()
+    const mockWindow = {
+      innerWidth: 900,
+      innerHeight: 700,
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      addEventListener: vi.fn((type: string, cb: EventListener) => {
+        if (!windowListeners.has(type)) windowListeners.set(type, new Set())
+        windowListeners.get(type)!.add(cb)
+      }),
+      removeEventListener: vi.fn((type: string, cb: EventListener) => {
+        windowListeners.get(type)?.delete(cb)
+      }),
+    }
+    Object.defineProperty(globalThis, 'window', {
+      value: mockWindow,
+      configurable: true,
+    })
+    const lifecycle = { mounted: [] as Array<() => void>, beforeUnmount: [] as Array<() => void> }
+    lifecycleState.current = lifecycle
+    vi.useFakeTimers()
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'codex', resourceVersion: '1', uid: 'u-codex' },
+          spec: { displayName: 'Codex', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const sessionA = {
+        id: 't-hover-a',
+        title: 'Thread A',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:01:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const sessionB = {
+        id: 't-hover-b',
+        title: 'Thread B',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:02:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-hover-clear',
+        ctx: { cluster: 'c-hover-clear', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [sessionA, sessionB],
+        })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      }
+      const props = reactive<{
+        store: typeof fakeStore
+        api: typeof fakeApi
+        agent?: string
+        threadId?: string
+      }>({
+        store: fakeStore,
+        api: fakeApi,
+        agent: undefined,
+        threadId: undefined,
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        railOpen: { value: boolean }
+        filterMenuOpen: { value: boolean }
+        hoverCardOpen: { value: boolean }
+        hoveredEntry: { value: unknown }
+        hoveredRect: { value: unknown }
+        menuEntryKey: { value: string }
+        projectMenuGroupKey: { value: string }
+        startRowHover: (entry: { agentName: string; agentDisplayName: string; session: typeof sessionA }, el: HTMLElement) => void
+        selectThread: (entry: { agentName: string; agentDisplayName: string; session: typeof sessionA }) => void
+        openRowMenu: (entry: { agentName: string; agentDisplayName: string; session: typeof sessionA }, el: HTMLElement) => void
+      }
+      lifecycleState.current = null
+      for (const hook of lifecycle.mounted) hook()
+
+      // Plain (non-reactive) objects verify shallowRef identity matching without Vue Proxy wrapping.
+      const entryA = { agentName: 'codex', agentDisplayName: 'Codex', session: sessionA }
+      const entryB = { agentName: 'codex', agentDisplayName: 'Codex', session: sessionB }
+
+      // 1. Open hover card after 240ms on narrow viewport, then selectThread collapses rail and clears card.
+      setupState.railOpen.value = true
+      await nextTick()
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      expect(setupState.hoveredEntry.value).toBe(entryA)
+      expect(setupState.hoveredRect.value).toEqual(mockRect)
+
+      setupState.selectThread(entryA)
+      await nextTick()
+      expect(setupState.railOpen.value).toBe(false)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+      expect(setupState.hoveredRect.value).toBeNull()
+
+      // 2. Pending hover timer is cancelled if selectThread runs before 240ms.
+      setupState.railOpen.value = true
+      await nextTick()
+      setupState.startRowHover(entryB, mockRowEl)
+      setupState.selectThread(entryB)
+      vi.advanceTimersByTime(300)
+      expect(setupState.railOpen.value).toBe(false)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      // 3. selectThread clears an open hover card even when the thread is already active (rail stays open).
+      props.agent = 'codex'
+      props.threadId = 't-hover-a'
+      setupState.railOpen.value = true
+      await nextTick()
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      setupState.selectThread(entryA)
+      await nextTick()
+      expect(setupState.railOpen.value).toBe(true)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      // 4. Programmatic route change clears an open hover card.
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      props.threadId = 't-hover-b'
+      await nextTick()
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      // 5. Opening filterMenuOpen clears an open hover card and blocks startRowHover.
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      setupState.filterMenuOpen.value = true
+      await nextTick()
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(300)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+      setupState.filterMenuOpen.value = false
+      await nextTick()
+
+      // 6. Collapsing railOpen directly clears an open/pending hover card and closes row + project menus.
+      setupState.startRowHover(entryA, mockRowEl)
+      setupState.railOpen.value = false
+      await nextTick()
+      vi.advanceTimersByTime(300)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      setupState.railOpen.value = true
+      await nextTick()
+      setupState.openRowMenu(entryA, mockAnchorEl)
+      setupState.projectMenuGroupKey.value = 'p:railgrid'
+      expect(setupState.menuEntryKey.value).toBe('codex:t-hover-a')
+      expect(setupState.projectMenuGroupKey.value).toBe('p:railgrid')
+      setupState.railOpen.value = false
+      await nextTick()
+      expect(setupState.menuEntryKey.value).toBe('')
+      expect(setupState.projectMenuGroupKey.value).toBe('')
+
+      // 7. startRowHover is ignored when railOpen is false.
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(300)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      // 8. Window blur and resize listeners clear an open hover card.
+      setupState.railOpen.value = true
+      await nextTick()
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      const blurListeners = windowListeners.get('blur')
+      expect(blurListeners?.size).toBeGreaterThan(0)
+      for (const listener of blurListeners ?? []) listener(new Event('blur'))
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      mockWindow.innerWidth = 1024
+      const resizeListeners = windowListeners.get('resize')
+      expect(resizeListeners?.size).toBeGreaterThan(0)
+      for (const listener of resizeListeners ?? []) listener(new Event('resize'))
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      // 9. Template wiring guards.
+      expect(workspaceSource).toContain(':open="railOpen && hoverCardOpen && Boolean(hoveredEntry) && !menuEntry && !projectMenuGroup && !filterMenuOpen && !renamingKey"')
+      expect(workspaceSource).toContain('@mouseleave="clearHoverCard"')
+    } finally {
+      lifecycleState.current = null
+      for (const hook of lifecycle.beforeUnmount) hook()
+      expect(windowListeners.get('blur')?.size ?? 0).toBe(0)
+      expect(windowListeners.get('resize')?.size ?? 0).toBe(0)
+      scope.stop()
+      vi.useRealTimers()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('ThreadHoverCard returns null cardStyle for zero-size anchorRect and computes coordinates for non-zero rects', () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        innerWidth: 1280,
+        innerHeight: 800,
+        matchMedia: () => ({ matches: false }),
+      },
+      configurable: true,
+    })
+    const scope = effectScope()
+    try {
+      const setupFn = (ThreadHoverCard as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => { cardStyle: { value: Record<string, string> | null } }
+      }).setup
+      const props = reactive<{
+        open: boolean
+        anchorRect: DOMRect | null
+        title: string
+        groupKind: 'project' | 'folder' | 'none'
+        groupLabel: string
+        agentDisplayName: string
+        agentToneClass: string
+        modelLabel: string
+        effortLabel: string
+        providerBrand: null
+        updatedLabel: string
+        archived: boolean
+      }>({
+        open: true,
+        anchorRect: { top: 40, left: 10, right: 220, bottom: 80, width: 210, height: 40, x: 10, y: 40, toJSON: () => ({}) } as DOMRect,
+        title: 'Thread A',
+        groupKind: 'none',
+        groupLabel: '',
+        agentDisplayName: 'Codex',
+        agentToneClass: 'is-tone-0',
+        modelLabel: '',
+        effortLabel: '',
+        providerBrand: null,
+        updatedLabel: '',
+        archived: false,
+      })
+      const state = scope.run(() =>
+        setupFn(props as unknown as Record<string, unknown>, { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} }),
+      )!
+      expect(state.cardStyle.value).toEqual({ top: '36px', left: '228px', width: '280px' })
+
+      props.anchorRect = { top: 40, left: 10, right: 10, bottom: 40, width: 0, height: 0, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
+      expect(state.cardStyle.value).toBeNull()
+
+      props.anchorRect = { top: 40, left: 10, right: 10, bottom: 80, width: 0, height: 40, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
+      expect(state.cardStyle.value).toBeNull()
+
+      props.anchorRect = { top: 40, left: 10, right: 220, bottom: 40, width: 210, height: 0, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
+      expect(state.cardStyle.value).toBeNull()
+
+      props.anchorRect = { top: 40, left: 10, right: 220, bottom: 80, width: 210, height: 40, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
+      props.open = false
+      expect(state.cardStyle.value).toBeNull()
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('ThreadRailItem emits hover-end before select on single click and ignores multi-click', () => {
+    const scope = effectScope()
+    try {
+      const setupFn = (ThreadRailItem as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => { onSelectClick: (event: MouseEvent) => void }
+      }).setup
+      const events: string[] = []
+      const emit = vi.fn((event: string) => {
+        events.push(event)
+      })
+      const props = reactive({
+        entry: {
+          agentName: 'codex',
+          agentDisplayName: 'Codex',
+          session: { id: 't-1', title: 'Thread A', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' },
+        },
+        active: false,
+        running: false,
+        pinned: false,
+        unread: false,
+        menuOpen: false,
+        renaming: false,
+        busy: false,
+        providerBrand: null,
+        relativeTime: '1m',
+        title: 'Thread A',
+      })
+      const state = scope.run(() =>
+        setupFn(props as unknown as Record<string, unknown>, { emit, expose: vi.fn(), slots: {}, attrs: {} }),
+      )!
+
+      state.onSelectClick({ detail: 1 } as MouseEvent)
+      expect(events).toEqual(['hover-end', 'select'])
+
+      events.length = 0
+      state.onSelectClick({ detail: 2 } as MouseEvent)
+      expect(events).toEqual([])
+    } finally {
+      scope.stop()
     }
   })
 })

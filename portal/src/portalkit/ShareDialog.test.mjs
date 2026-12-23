@@ -303,7 +303,7 @@ test('access and reset confirmation panels are mutually exclusive and re-announc
   }
 })
 
-test('Precision Flat tokens and core version 75 are defined in stylesheets', async () => {
+test('Precision Flat tokens and core version 77 are defined in stylesheets', async () => {
   const [mainCSS, uiCSS] = await Promise.all([
     readFile(path.join(here, '../assets/main.css'), 'utf8'),
     readFile(path.join(here, '../assets/railgrid-ui.css'), 'utf8'),

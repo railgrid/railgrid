@@ -93,21 +93,24 @@ type Runner struct {
 	// permissions holds each live attempt's permission gate, by attempt ID.
 	// Like credentials it is in-process only: it is the waiting state of a
 	// running child, and a restart takes the child with it.
-	permissions         map[string]*permissionGate
-	steers              map[string]*steerGate
-	wg                  sync.WaitGroup
-	listener            net.Listener
-	closed              bool
-	closeDone           chan struct{}
-	closeErr            error
-	shutdown            map[string]struct{}
-	deletingWorkspaces  map[string]struct{}
-	preparingWorkspaces map[string]struct{}
-	preparingAttempts   map[string]struct{}
-	capabilities        runner.Capabilities
-	hostAuthCtx         context.Context
-	hostAuthCancel      context.CancelFunc
-	hostAuthRefreshing  bool
+	permissions              map[string]*permissionGate
+	steers                   map[string]*steerGate
+	wg                       sync.WaitGroup
+	listener                 net.Listener
+	closed                   bool
+	closeDone                chan struct{}
+	closeErr                 error
+	shutdown                 map[string]struct{}
+	deletingWorkspaces       map[string]struct{}
+	preparingWorkspaces      map[string]struct{}
+	preparingAttempts        map[string]struct{}
+	testBeforeFolderRollback func()
+	folderRepoMuLock         sync.Mutex
+	folderRepoMu             map[string]*sync.Mutex
+	capabilities             runner.Capabilities
+	hostAuthCtx              context.Context
+	hostAuthCancel           context.CancelFunc
+	hostAuthRefreshing       bool
 	// lastPurge paces the retention sweep (retention.go).
 	lastPurge time.Time
 }
@@ -393,9 +396,6 @@ func (r *Runner) capabilitiesLocked() runner.Capabilities {
 	c.Verification = append([]string(nil), c.Verification...)
 	c.Reasons = append([]string(nil), c.Reasons...)
 	c.Capacity.Used = r.activeCountLocked()
-	if c.Capacity.Maximum <= 0 {
-		c.Capacity.Maximum = 1
-	}
 	return c
 }
 
@@ -522,6 +522,23 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 	request.HarnessCredential = nil
 	fingerprint := fingerprintOf(request)
 	opKey := operationKey("start", request.TaskID, request.AttemptID, request.AttemptEpoch, request.RequestID)
+	var (
+		pendingFolderRollback func()
+		pendingPreparingWSKey string
+	)
+	defer func() {
+		if pendingFolderRollback != nil {
+			if r.testBeforeFolderRollback != nil {
+				r.testBeforeFolderRollback()
+			}
+			pendingFolderRollback()
+		}
+		if pendingPreparingWSKey != "" {
+			r.mu.Lock()
+			delete(r.preparingWorkspaces, pendingPreparingWSKey)
+			r.mu.Unlock()
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -576,8 +593,8 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		wsKey := folderWorkspaceKey(request.FolderWorkspace, request.TaskID)
 		_, deleting := r.deletingWorkspaces[wsKey]
 		_, preparing := r.preparingWorkspaces[wsKey]
-		if wsKey != "" && (r.isWorkspaceBusyLocked(wsKey) || deleting || preparing) {
-			err = protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently busy with an active attempt or deletion", wsKey), nil)
+		if wsKey != "" && (deleting || preparing) {
+			err = protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently being prepared or deleted", wsKey), nil)
 		} else {
 			if r.preparingWorkspaces == nil {
 				r.preparingWorkspaces = map[string]struct{}{}
@@ -587,15 +604,13 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 			}
 			if wsKey != "" {
 				r.preparingWorkspaces[wsKey] = struct{}{}
+				pendingPreparingWSKey = wsKey
 			}
 			r.preparingAttempts[request.AttemptID] = struct{}{}
 			cfgSnap := r.cfg
 			r.mu.Unlock()
-			folderWorkspace, folderRollback, err = prepareFolderWorkspaceWithRollback(ctx, cfgSnap, request)
+			folderWorkspace, folderRollback, err = prepareFolderWorkspaceWithRollback(ctx, cfgSnap, request, r.lockFolderRepo)
 			r.mu.Lock()
-			if wsKey != "" {
-				delete(r.preparingWorkspaces, wsKey)
-			}
 			delete(r.preparingAttempts, request.AttemptID)
 			if err == nil && folderWorkspace != nil {
 				workdir = folderWorkspace.Workdir
@@ -610,9 +625,7 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 				if r.closed {
 					err = protocolError(runner.ErrorUnavailable, true, "runner is closed", nil)
 				} else if prior, ok := r.state.Operations[opKey]; ok {
-					if folderRollback != nil {
-						folderRollback()
-					}
+					pendingFolderRollback = folderRollback
 					releaseIfUnowned()
 					if prior.Fingerprint != fingerprint {
 						priorReceipt, _ := r.receiptForAttemptLocked(prior.AttemptID)
@@ -622,9 +635,7 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 				} else if epochErr := r.checkEpochLocked(request.TaskID, request.AttemptID, request.AttemptEpoch); epochErr != nil {
 					err = epochErr
 				} else if existing, ok := r.state.Attempts[request.AttemptID]; ok {
-					if folderRollback != nil {
-						folderRollback()
-					}
+					pendingFolderRollback = folderRollback
 					releaseIfUnowned()
 					if existing.Fingerprint != fingerprint || existing.Receipt.TaskID != request.TaskID || existing.Receipt.AttemptEpoch != request.AttemptEpoch {
 						return runner.Receipt{}, protocolError(runner.ErrorIdempotencyConflict, false, "attempt ID is already bound to different content", &existing.Receipt)
@@ -639,9 +650,7 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		workdir, err = r.prepareEnvironmentLocked(ctx, request, dispatched)
 	}
 	if err != nil {
-		if folderRollback != nil {
-			folderRollback()
-		}
+		pendingFolderRollback = folderRollback
 		if existing := r.state.Attempts[request.AttemptID]; existing == nil || existing.Receipt.Phase.IsTerminal() {
 			r.releaseResourcesLocked(request.AttemptID, request.Resources)
 		}
@@ -651,10 +660,8 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		}
 		return runner.Receipt{}, protocolError(runner.ErrorUnavailable, true, err.Error(), nil)
 	}
-	if _, err := r.consumeStagedInputs(workdir, request.AttemptID, request.InputFiles); err != nil {
-		if folderRollback != nil {
-			folderRollback()
-		}
+	if _, err := r.consumeStagedInputs(workdir, request.AttemptID, request.FolderWorkspace != nil, request.InputFiles); err != nil {
+		pendingFolderRollback = folderRollback
 		if existing := r.state.Attempts[request.AttemptID]; existing == nil || existing.Receipt.Phase.IsTerminal() {
 			r.releaseResourcesLocked(request.AttemptID, request.Resources)
 		}
@@ -708,19 +715,21 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 				}
 			}
 		}
-		if folderRollback != nil {
-			folderRollback()
-		}
+		pendingFolderRollback = folderRollback
 		err = errors.Join(err, r.store.removeEvents(request.AttemptID))
 		delete(r.credentials, request.AttemptID)
 		r.releaseResourcesLocked(request.AttemptID, request.Resources)
-		if err := removeMaterializedInputs(workdir, request.AttemptID); err != nil {
+		if err := removeMaterializedInputs(r.cfg.StateDir, workdir, request.AttemptID, request.FolderWorkspace != nil); err != nil {
 			log.Printf("input staging: remove unaccepted attempt %s: %v", request.AttemptID, err)
 		}
 		return runner.Receipt{}, err
 	}
 	if err := r.persistLocked(); err != nil {
 		return runner.Receipt{}, protocolError(runner.ErrorUnavailable, true, "persist accepted attempt: "+err.Error(), nil)
+	}
+	if pendingPreparingWSKey != "" {
+		delete(r.preparingWorkspaces, pendingPreparingWSKey)
+		pendingPreparingWSKey = ""
 	}
 	if len(request.InputFiles) > 0 {
 		if err := os.RemoveAll(stagedInputDir(r.cfg.StateDir, request.AttemptID)); err != nil {
@@ -1078,7 +1087,7 @@ func (r *Runner) checkStartRequirementsLocked(request runner.StartRequest) error
 			return protocolError(runner.ErrorUnsupportedCapability, false, "resource is not configured: "+resource.Name, nil)
 		}
 	}
-	if r.activeCountLocked() >= r.cfg.MaximumCapacity {
+	if r.cfg.MaximumCapacity > 0 && r.activeCountLocked() >= r.cfg.MaximumCapacity {
 		return protocolError(runner.ErrorBusy, true, "runner execution capacity is full", nil)
 	}
 	return nil
@@ -1166,7 +1175,7 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 	if !ok || credential.Empty() {
 		return errors.New("attempt has no harness credential in this process; resume it with one")
 	}
-	inputFiles, err := launchInputFiles(attempt.Receipt.Workdir, attemptID, attempt.Start.InputFiles)
+	inputFiles, err := launchInputFiles(r.cfg.StateDir, attempt.Receipt.Workdir, attemptID, attempt.Start.FolderWorkspace != nil, attempt.Start.InputFiles)
 	if err != nil {
 		return err
 	}
@@ -1211,7 +1220,12 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 	if env := r.state.Environments[attempt.Start.EnvironmentID]; env != nil && env.AttemptID == attemptID {
 		instructions += "\n\nWarm development environment lease: this checkout is exclusively assigned to this attempt. Leave a healthy stack running at completion; the runner owns idle cleanup. During active work (never while awaiting a user answer), you may repair or recreate this checkout's failed disposable development resources using the repository's documented ownership-checked cleanup and startup commands. This is recovery, not end-of-run cleanup. Preserve checkout files, logs, and screenshots; never delete ownership records, infer cleanup targets from the active Kubernetes context, or touch shared/unrelated resources. Follow only the repository-documented command sequence, stopping at the first failing command. Try at most one scoped teardown/recreate cycle per runner attempt; record it in your progress log and do not repeat it after a context reset. Report any reset of development data, recreate task-required records, rerun readiness, and capture fresh browser evidence. If ownership cannot be verified or recovery still fails, report the concrete blocker and incomplete verification. Keep screenshots in artifacts/screenshots.\n"
 	}
+	var inputDir string
+	if attempt.Start.FolderWorkspace != nil && len(inputFiles) > 0 {
+		inputDir = folderMaterializedInputDir(r.cfg.StateDir, attemptID)
+	}
 	launch := harness.Launch{
+		TaskID:          attempt.Receipt.TaskID,
 		AttemptID:       attemptID,
 		Workdir:         attempt.Receipt.Workdir,
 		AdditionalDirs:  additionalDirsOf(attempt.Receipt.FolderWorkspace),
@@ -1222,6 +1236,7 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		ReasoningEffort: attempt.Start.ReasoningEffort,
 		Credential:      credential,
 		InputFiles:      inputFiles,
+		InputDir:        inputDir,
 		PermissionMode:  attempt.Start.PermissionMode,
 		RegisterProcessScope: func(reference string) error {
 			r.mu.Lock()
@@ -2014,6 +2029,24 @@ func (r *Runner) activeCountLocked() int {
 		count++
 	}
 	return count
+}
+
+// lockFolderRepo serializes git worktree administrative operations against a
+// single enrolled repository path. Never call while holding r.mu.
+func (r *Runner) lockFolderRepo(repoPath string) func() {
+	key := filepath.Clean(repoPath)
+	r.folderRepoMuLock.Lock()
+	if r.folderRepoMu == nil {
+		r.folderRepoMu = map[string]*sync.Mutex{}
+	}
+	mu := r.folderRepoMu[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		r.folderRepoMu[key] = mu
+	}
+	r.folderRepoMuLock.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 func validateStartRequest(request runner.StartRequest) error {

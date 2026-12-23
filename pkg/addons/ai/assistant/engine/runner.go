@@ -23,9 +23,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
@@ -246,13 +249,15 @@ type runner struct {
 	// resuming is set when the turn had run before this runner took it.
 	resuming bool
 
-	mu        sync.Mutex
-	turn      assistant.Turn
-	ck        checkpoint
-	rt        runtime.Runtime
-	message   *stream
-	reasoning *stream
-	sinkErr   error
+	mu          sync.Mutex
+	turn        assistant.Turn
+	ck          checkpoint
+	rt          runtime.Runtime
+	message     *stream
+	reasoning   *ephemeralStream
+	closed      bool
+	sinkErr     error
+	lastItemSeq atomic.Int64
 	// workSince is when the runtime's work not yet in turn.WorkedMS began;
 	// zero while the runtime is not running, so neither waiting on a request
 	// nor the gap before another Engine recovers the turn counts as work.
@@ -274,13 +279,14 @@ type runner struct {
 }
 
 type subagentRecord struct {
-	status      assistant.ItemStatus
-	digest      [32]byte
-	fromResume  bool
-	lastPersist time.Time
-	pending     *pendingSubagentUpdate
-	timer       *time.Timer
-	timerGen    uint64
+	status        assistant.ItemStatus
+	digest        [32]byte
+	fromResume    bool
+	lastPersist   time.Time
+	pending       *pendingSubagentUpdate
+	timer         *time.Timer
+	timerGen      uint64
+	reasoningSent map[string]string
 }
 
 type pendingSubagentUpdate struct {
@@ -297,6 +303,42 @@ type stream struct {
 	timer   *time.Timer
 }
 
+// ephemeralStream tracks a live-only reasoning stream broadcast without
+// writing rows to assistant_items or assistant_events.
+type ephemeralStream struct {
+	id        string
+	afterSeq  int64
+	createdAt time.Time
+	pending   strings.Builder
+	timer     *time.Timer
+}
+
+type reasoningMeta struct {
+	AfterSeq int64 `json:"afterSeq,omitempty"`
+}
+
+type reasoningDeltaPayload struct {
+	Delta    string             `json:"delta"`
+	Type     assistant.ItemType `json:"type"`
+	AfterSeq int64              `json:"afterSeq,omitempty"`
+}
+
+const subagentReasoningDeltaType = "subagent_reasoning"
+
+type subagentReasoningDeltaPayload struct {
+	Delta       string `json:"delta"`
+	Type        string `json:"type"`
+	StepID      string `json:"stepID"`
+	AfterStepID string `json:"afterStepID,omitempty"`
+	Replace     bool   `json:"replace,omitempty"`
+}
+
+const (
+	maxReasoningChunkBytes     = 2048
+	maxReasoningDeltaJSONBytes = 4096
+	ephemeralPublishTimeout    = 2 * time.Second
+)
+
 var (
 	_ runtime.Sink         = (*runner)(nil)
 	_ runtime.NoticeSink   = (*runner)(nil)
@@ -310,7 +352,7 @@ func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runn
 	ctx = tools.WithReceipts(ctx, receipts)
 	ck, _ := readCheckpoint(turn.Checkpoint)
 	ck.Scope = session.Scope
-	return &runner{
+	r := &runner{
 		e: e, cluster: turn.Cluster, turnID: turn.ID, session: session, turn: turn, ck: ck,
 		ctx: ctx, cancel: cancel, prepCtx: prepCtx, prepCancel: prepCancel,
 		receipts: receipts, prior: map[string]tools.Receipt{}, subagents: map[string]*subagentRecord{},
@@ -318,9 +360,36 @@ func (e *Engine) newRunner(session assistant.Session, turn assistant.Turn) *runn
 		resuming: !turn.StartedAt.IsZero(),
 		rtTurn:   runtime.Turn{Scope: session.Scope, SessionID: session.ID, TurnID: turn.ID, Actor: turn.Actor},
 	}
+	r.recordItemSeq(session.ItemSeq)
+	return r
+}
+
+func (r *runner) recordItemSeq(seq int64) {
+	if seq <= 0 {
+		return
+	}
+	for {
+		cur := r.lastItemSeq.Load()
+		if seq <= cur {
+			return
+		}
+		if r.lastItemSeq.CompareAndSwap(cur, seq) {
+			return
+		}
+	}
 }
 
 func (r *runner) close() {
+	r.mu.Lock()
+	r.closed = true
+	if r.reasoning != nil {
+		if r.reasoning.timer != nil {
+			r.reasoning.timer.Stop()
+			r.reasoning.timer = nil
+		}
+		r.reasoning = nil
+	}
+	r.mu.Unlock()
 	r.stopSubagentTimers()
 	r.prepCancel()
 	r.cancel(nil)
@@ -369,7 +438,8 @@ func (r *runner) drive(decision *runtime.Decision) {
 		fail(err)
 		return
 	}
-	plan, err := r.e.cfg.Hooks.PrepareTurn(prepCtx, TurnContext{Session: r.session, Turn: view(r.current()), Input: opening, Resuming: r.resuming})
+	r.recordItemSeq(opening.Seq)
+	plan, err := r.e.cfg.Hooks.PrepareTurn(prepCtx, TurnContext{Session: r.session, Turn: view(r.current()), Input: opening, Resuming: r.resuming, HasCheckpoint: len(state) > 0})
 	if err != nil {
 		fail(fmt.Errorf("preparing the turn: %w", err))
 		return
@@ -681,6 +751,7 @@ func (r *runner) item(ctx context.Context, it assistant.Item) (assistant.Item, e
 	if err != nil {
 		return assistant.Item{}, err
 	}
+	r.recordItemSeq(saved.Seq)
 	typ := assistant.EventItemCompleted
 	if saved.Status == assistant.ItemInProgress {
 		typ = assistant.EventItemStarted
@@ -694,6 +765,7 @@ func (r *runner) settle(ctx context.Context, it assistant.Item) error {
 	if err != nil {
 		return err
 	}
+	r.recordItemSeq(saved.Seq)
 	return r.event(ctx, saved.ID, assistant.EventItemCompleted, map[string]any{"item": saved})
 }
 
@@ -714,24 +786,168 @@ func (r *runner) Delta(text string) {
 		r.mu.Unlock()
 		return
 	}
-	if err := r.closeReasoningLocked(r.ctx); err != nil {
-		r.sinkErr = err
-		r.mu.Unlock()
-		return
-	}
+	r.closeReasoningLocked(r.ctx, assistant.ItemCompleted)
 	r.mu.Unlock()
 	r.streamText(&r.message, assistant.ItemAgentMessage, "m-", text)
 }
 
-func (r *runner) Reasoning(text string) {
-	r.streamText(&r.reasoning, assistant.ItemReasoning, "r-", text)
+func (r *runner) publishEphemeral(ctx context.Context, itemID string, typ assistant.EventType, data any) {
+	pubCtx, cancel := context.WithTimeout(ctx, ephemeralPublishTimeout)
+	defer cancel()
+	_ = r.e.publishEphemeral(pubCtx, r.cluster, r.session.ID, r.turnID, itemID, typ, data)
 }
 
-func (r *runner) closeReasoningLocked(ctx context.Context) error {
-	if r.reasoning == nil {
-		return nil
+func (r *runner) Reasoning(text string) {
+	if text == "" {
+		return
 	}
-	return r.closeStream(ctx, &r.reasoning, assistant.ItemCompleted, r.reasoning.text.String(), "", nil)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.sinkErr != nil || r.ctx.Err() != nil {
+		return
+	}
+	s := r.reasoning
+	if s == nil {
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		s = &ephemeralStream{
+			id:        "r-" + r.turnID + "-" + rand.Text()[:10],
+			afterSeq:  r.lastItemSeq.Load(),
+			createdAt: now,
+		}
+		r.reasoning = s
+		r.publishEphemeral(r.ctx, s.id, assistant.EventItemStarted, map[string]any{
+			"item": assistant.Item{
+				Cluster:   r.cluster,
+				SessionID: r.session.ID,
+				ID:        s.id,
+				TurnID:    r.turnID,
+				Type:      assistant.ItemReasoning,
+				Role:      string(runtime.RoleAssistant),
+				Status:    assistant.ItemInProgress,
+				Data:      mustJSON(reasoningMeta{AfterSeq: s.afterSeq}),
+				CreatedAt: s.createdAt,
+				UpdatedAt: s.createdAt,
+			},
+		})
+	}
+	s.pending.WriteString(text)
+	if s.pending.Len() >= r.e.cfg.CoalesceBytes {
+		r.flushReasoningLocked(r.ctx, s)
+		return
+	}
+	if s.timer == nil {
+		s.timer = time.AfterFunc(r.e.cfg.CoalesceInterval, func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if !r.closed && r.reasoning == s && r.ctx.Err() == nil {
+				r.flushReasoningLocked(r.ctx, s)
+			}
+		})
+	}
+}
+
+// emitChunkedDelta splits text into UTF-8-safe chunks whose marshaled JSON
+// payload stays <= maxReasoningDeltaJSONBytes (keeping the Postgres NOTIFY
+// envelope strictly under 7500 bytes).
+func emitChunkedDelta(text string, build func(chunk string, first bool) any, emit func(payload any)) {
+	rem := text
+	first := true
+	for len(rem) > 0 {
+		limit := min(len(rem), maxReasoningChunkBytes)
+		chunk := utf8Prefix(rem, limit)
+		payload := build(chunk, first)
+		for len(chunk) > 0 {
+			raw, err := json.Marshal(payload)
+			if err == nil && len(raw) <= maxReasoningDeltaJSONBytes {
+				break
+			}
+			if limit <= 1 {
+				break
+			}
+			nextLimit := max(1, limit/2)
+			chunk = utf8Prefix(rem, nextLimit)
+			limit = len(chunk)
+			payload = build(chunk, first)
+		}
+		if chunk == "" {
+			break
+		}
+		emit(payload)
+		first = false
+		rem = rem[len(chunk):]
+	}
+}
+
+// flushReasoningLocked broadcasts buffered live-only reasoning text in UTF-8-safe
+// chunks sized so the Postgres NOTIFY envelope stays strictly under 7500 bytes.
+// Delivery is best-effort and never sets r.sinkErr.
+func (r *runner) flushReasoningLocked(ctx context.Context, s *ephemeralStream) {
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	if s.pending.Len() == 0 {
+		return
+	}
+	rem := s.pending.String()
+	s.pending.Reset()
+	emitChunkedDelta(rem, func(chunk string, _ bool) any {
+		return reasoningDeltaPayload{Delta: chunk, Type: assistant.ItemReasoning, AfterSeq: s.afterSeq}
+	}, func(payload any) {
+		r.publishEphemeral(ctx, s.id, assistant.EventItemDelta, payload)
+	})
+}
+
+func utf8Prefix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	if cut == 0 {
+		if utf8.RuneStart(s[0]) {
+			_, size := utf8.DecodeRuneInString(s)
+			return s[:max(1, size)]
+		}
+		// Leading invalid continuation bytes: batch them up to maxBytes
+		// (stopping at the next rune start) instead of emitting 1-byte chunks.
+		end := 1
+		for end < maxBytes && !utf8.RuneStart(s[end]) {
+			end++
+		}
+		return s[:end]
+	}
+	return s[:cut]
+}
+
+func (r *runner) closeReasoningLocked(ctx context.Context, status assistant.ItemStatus) {
+	s := r.reasoning
+	if s == nil {
+		return
+	}
+	r.reasoning = nil
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	r.flushReasoningLocked(ctx, s)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	r.publishEphemeral(ctx, s.id, assistant.EventItemCompleted, map[string]any{
+		"item": assistant.Item{
+			Cluster:   r.cluster,
+			SessionID: r.session.ID,
+			ID:        s.id,
+			TurnID:    r.turnID,
+			Type:      assistant.ItemReasoning,
+			Role:      string(runtime.RoleAssistant),
+			Status:    status,
+			Data:      mustJSON(reasoningMeta{AfterSeq: s.afterSeq}),
+			CreatedAt: s.createdAt,
+			UpdatedAt: now,
+		},
+	})
 }
 
 // streamText appends text to a streaming item, starting the item with its
@@ -744,11 +960,8 @@ func (r *runner) streamText(slot **stream, typ assistant.ItemType, prefix, text 
 		return
 	}
 	s := *slot
-	if typ == assistant.ItemAgentMessage && r.reasoning != nil {
-		if err := r.closeStream(r.ctx, &r.reasoning, assistant.ItemCompleted, r.reasoning.text.String(), "", nil); err != nil {
-			r.sinkErr = err
-			return
-		}
+	if typ == assistant.ItemAgentMessage {
+		r.closeReasoningLocked(r.ctx, assistant.ItemCompleted)
 	}
 	if s == nil {
 		item, err := r.item(r.ctx, assistant.Item{
@@ -849,11 +1062,7 @@ func (r *runner) AssistantMessage(ctx context.Context, m runtime.AssistantMessag
 	if r.sinkErr != nil {
 		return r.sinkErr
 	}
-	if r.reasoning != nil {
-		if err := r.closeStream(ctx, &r.reasoning, assistant.ItemCompleted, r.reasoning.text.String(), "", nil); err != nil {
-			return err
-		}
-	}
+	r.closeReasoningLocked(ctx, assistant.ItemCompleted)
 	data := mustJSON(messageData{ToolCalls: redactToolCalls(m.ToolCalls), Model: m.Model, StopReason: m.StopReason})
 	if r.message == nil {
 		if m.Content == "" && len(m.ToolCalls) == 0 {
@@ -893,11 +1102,7 @@ func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
 		r.mu.Unlock()
 		return err
 	}
-	if err := r.closeReasoningLocked(ctx); err != nil {
-		r.sinkErr = err
-		r.mu.Unlock()
-		return err
-	}
+	r.closeReasoningLocked(ctx, assistant.ItemCompleted)
 	r.mu.Unlock()
 	saved, err := r.item(ctx, assistant.Item{
 		ID: toolItemID(r.turnID, call.ID), Type: assistant.ItemToolCall, Status: assistant.ItemInProgress,
@@ -951,10 +1156,70 @@ func subagentItemID(turnID, subagentID string) string {
 	return "sa-" + turnID + "-" + subagentID
 }
 
+func stripSubagentReasoning(sub runtime.Subagent) runtime.Subagent {
+	if len(sub.Steps) == 0 {
+		return sub
+	}
+	sub.Steps = slices.DeleteFunc(slices.Clone(sub.Steps), func(s runtime.SubagentStep) bool {
+		return s.Kind == "reasoning"
+	})
+	return sub
+}
+
+func (r *runner) publishSubagentReasoningLocked(ctx context.Context, itemID string, rec *subagentRecord, steps []runtime.SubagentStep) {
+	r.mu.Lock()
+	skip := r.closed || r.sinkErr != nil || r.ctx.Err() != nil
+	r.mu.Unlock()
+	if skip || len(steps) == 0 {
+		return
+	}
+	prevNonReasoningID := ""
+	for _, step := range steps {
+		if step.Kind != "reasoning" {
+			if step.ID != "" {
+				prevNonReasoningID = step.ID
+			}
+			continue
+		}
+		if step.ID == "" || step.Text == "" {
+			continue
+		}
+		prev := rec.reasoningSent[step.ID]
+		if step.Text == prev {
+			continue
+		}
+		delta := step.Text
+		replace := prev != ""
+		if prev != "" && strings.HasPrefix(step.Text, prev) {
+			delta = step.Text[len(prev):]
+			replace = false
+		}
+		anchor := prevNonReasoningID
+		stepID := step.ID
+		emitChunkedDelta(delta, func(chunk string, first bool) any {
+			return subagentReasoningDeltaPayload{
+				Delta:       chunk,
+				Type:        subagentReasoningDeltaType,
+				StepID:      stepID,
+				AfterStepID: anchor,
+				Replace:     replace && first,
+			}
+		}, func(payload any) {
+			r.publishEphemeral(ctx, itemID, assistant.EventItemDelta, payload)
+		})
+		if rec.reasoningSent == nil {
+			rec.reasoningSent = make(map[string]string)
+		}
+		rec.reasoningSent[step.ID] = step.Text
+	}
+}
+
 func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 	if strings.TrimSpace(sub.ID) == "" {
 		return nil
 	}
+	rawSteps := sub.Steps
+	sub = stripSubagentReasoning(sub)
 	r.mu.Lock()
 	// ToolStart/Subagent close reasoning cleanly via origin/main helper.
 	if r.sinkErr != nil {
@@ -962,11 +1227,7 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 		r.mu.Unlock()
 		return err
 	}
-	if err := r.closeReasoningLocked(ctx); err != nil {
-		r.sinkErr = err
-		r.mu.Unlock()
-		return err
-	}
+	r.closeReasoningLocked(ctx, assistant.ItemCompleted)
 	r.mu.Unlock()
 	itemID := subagentItemID(r.turnID, sub.ID)
 	status := assistant.ItemInProgress
@@ -1007,14 +1268,16 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 			if len(saved.Data) > 0 {
 				_ = json.Unmarshal(saved.Data, &savedSub)
 			}
-			r.subagents[itemID] = &subagentRecord{
+			rec = &subagentRecord{
 				status: saved.Status,
 				digest: subagentDigest(saved.Status, saved.Content, savedSub),
 			}
+			r.subagents[itemID] = rec
 		}
 		if err != nil {
 			return err
 		}
+		r.publishSubagentReasoningLocked(ctx, itemID, rec, rawSteps)
 		return nil
 	}
 
@@ -1023,6 +1286,9 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 	if rec.fromResume && rec.status != assistant.ItemInProgress && status == assistant.ItemInProgress {
 		return nil
 	}
+	// Stream any new/extended subagent reasoning ephemerally even when the
+	// durable (reasoning-stripped) snapshot digest is unchanged.
+	r.publishSubagentReasoningLocked(ctx, itemID, rec, rawSteps)
 	if status == assistant.ItemInProgress && rec.status == assistant.ItemInProgress {
 		if (rec.pending != nil && rec.pending.digest == sig) || (rec.pending == nil && rec.digest == sig) {
 			return nil
@@ -1222,6 +1488,7 @@ func (r *runner) settleOpenSubagents(ctx context.Context, turnStatus assistant.T
 			if len(it.Data) > 0 {
 				_ = json.Unmarshal(it.Data, &sub)
 			}
+			sub = stripSubagentReasoning(sub)
 			sub.Status = subStatus
 			if subStatus == "completed" {
 				sub.Inferred = true
@@ -1292,6 +1559,7 @@ func (r *runner) DrainSteering(ctx context.Context) ([]runtime.Message, error) {
 		}
 		for _, it := range page {
 			through = it.Seq
+			r.recordItemSeq(through)
 			var d steerData
 			if it.TurnID == r.turnID && it.Type == assistant.ItemUserMessage && json.Unmarshal(it.Data, &d) == nil && d.Steer {
 				out = append(out, runtime.Message{ID: it.ID, Role: runtime.RoleUser, Content: it.Content})
@@ -1363,9 +1631,7 @@ func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) 
 		runErr = r.sinkErr
 	}
 	if out.Status == runtime.StatusParked && out.Parked != nil && runErr == nil {
-		if r.reasoning != nil {
-			_ = r.closeStream(ctx, &r.reasoning, assistant.ItemCompleted, r.reasoning.text.String(), "", nil)
-		}
+		r.closeReasoningLocked(ctx, assistant.ItemCompleted)
 		if r.message != nil {
 			_ = r.closeStream(ctx, &r.message, assistant.ItemCompleted, r.message.text.String(), assistant.PhaseCommentary, nil)
 		}
@@ -1373,13 +1639,11 @@ func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) 
 		if r.message != nil {
 			_ = r.closeStream(ctx, &r.message, assistant.ItemFailed, r.message.text.String(), "", nil)
 		}
-		if r.reasoning != nil {
-			reasoningStatus := assistant.ItemFailed
-			if out.Status == runtime.StatusCompleted && runErr == nil {
-				reasoningStatus = assistant.ItemCompleted
-			}
-			_ = r.closeStream(ctx, &r.reasoning, reasoningStatus, r.reasoning.text.String(), "", nil)
+		reasoningStatus := assistant.ItemFailed
+		if out.Status == runtime.StatusCompleted && runErr == nil {
+			reasoningStatus = assistant.ItemCompleted
 		}
+		r.closeReasoningLocked(ctx, reasoningStatus)
 	}
 	r.mu.Unlock()
 	r.flushAllSubagents(ctx)

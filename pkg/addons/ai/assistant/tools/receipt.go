@@ -34,6 +34,17 @@ type UIReceipt struct {
 	HTML      string `json:"html"`
 }
 
+// ImageReceipt is a persisted image (such as a browser screenshot) produced
+// by a tool call and stored in the conversation's attachment store so the
+// chat UI can render it inline and in the image gallery.
+type ImageReceipt struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType"`
+	SizeBytes   int64  `json:"sizeBytes"`
+	SHA256      string `json:"sha256"`
+}
+
 // Receipt is what a call yields besides the text the model is shown: what
 // the transcript keeps about the call for the person reading it. The engine
 // records it on the call's tool item. It is provenance, never authority:
@@ -47,9 +58,14 @@ type Receipt struct {
 	App *AppReceipt `json:"app,omitempty"`
 	// UI is an interactive HTML widget or mock emitted by render_ui.
 	UI *UIReceipt `json:"ui,omitempty"`
+	// Images are persisted tool-generated images (e.g. screenshots) linked to
+	// the conversation's attachment store.
+	Images []ImageReceipt `json:"images,omitempty"`
 }
 
-func (r Receipt) empty() bool { return len(r.Sources) == 0 && r.App == nil && r.UI == nil }
+func (r Receipt) empty() bool {
+	return len(r.Sources) == 0 && r.App == nil && r.UI == nil && len(r.Images) == 0
+}
 
 // Receipts collects the receipts of one turn's calls, by call id.
 type Receipts struct {

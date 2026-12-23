@@ -38,6 +38,7 @@ const props = withDefaults(defineProps<{
   allowHostedProjectSwitch?: boolean
   canCreateHostedProject?: boolean
   connectEdgeHref?: string
+  connectCodeHref?: string
   hasConnectedEdge?: boolean
   allLocalProjects?: readonly WorkspaceLocalProject[]
   canSwitchAgent?: boolean
@@ -50,8 +51,10 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: EdgeWorkspaceSetting | null]
   'select-hosted-project': [projectName: string]
+  'imported-hosted-project': [projectName: string]
   'select-local-project-on-edge': [project: WorkspaceLocalProject]
   'connect-edge': [event: MouseEvent]
+  'connect-code': [event: MouseEvent]
 }>()
 
 ensureAgentUIStyles()
@@ -247,7 +250,7 @@ function pickMode(mode: 'worktree' | 'direct') {
 
 function pickWorktree(wt: WorktreeSummary) {
   const mv = props.modelValue
-  if (!mv || wt.busy) return
+  if (!mv) return
   if (wt.external && wt.externalPaths) {
     emit('update:modelValue', {
       primaryFolderId: mv.primaryFolderId,
@@ -337,9 +340,10 @@ async function loadBranches(force = false) {
   }))
 }
 
-function onCreatedHosted(projectName: string) {
+function onCreatedHosted(projectName: string, meta?: { imported?: boolean }) {
   emit('update:modelValue', null)
-  emit('select-hosted-project', projectName)
+  if (meta?.imported) emit('imported-hosted-project', projectName)
+  else emit('select-hosted-project', projectName)
   openMenu.value = null
   editingProject.value = null
 }
@@ -396,8 +400,8 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 watch(
-  () => [props.agentName, props.catalog?.edgeKind, props.catalog?.edgeName],
-  () => {
+  [() => props.agentName, () => props.catalog?.edgeKind, () => props.catalog?.edgeName],
+  ([nextAgent, , nextEdgeName], [prevAgent, , prevEdgeName]) => {
     worktreesSeq++
     branchesSeq++
     worktreesLoading.value = false
@@ -406,6 +410,8 @@ watch(
     branchesLoading.value = {}
     branchesByFolder.value = {}
     branchesError.value = ''
+    const edgeFlicker = nextAgent === prevAgent && (!prevEdgeName || !nextEdgeName)
+    if (edgeFlicker) return
     openMenu.value = null
     modalOpen.value = false
     editingProject.value = null
@@ -420,10 +426,10 @@ watch(showBranchControl, (show) => {
 })
 
 watch(
-  () => [
-    props.modelValue?.primaryFolderId,
-    props.modelValue?.folderSetId,
-    (props.modelValue?.additionalFolderIds ?? []).join(','),
+  [
+    () => props.modelValue?.primaryFolderId,
+    () => props.modelValue?.folderSetId,
+    () => (props.modelValue?.additionalFolderIds ?? []).join(','),
   ],
   () => {
     worktreesSeq++
@@ -647,7 +653,6 @@ onBeforeUnmount(() => {
               type="button"
               class="ew-tray__item ew-tray__item--compact"
               :class="{ 'is-selected': (wt.workspaceKey && modelValue?.reuseWorkspaceKey === wt.workspaceKey) || (wt.external && modelValue?.externalWorktreePaths?.[activeProject?.primaryFolderId ?? ''] === wt.path) }"
-              :disabled="wt.busy"
               @click="pickWorktree(wt)"
             >
               <span class="ew-tray__item-text">
@@ -701,6 +706,7 @@ onBeforeUnmount(() => {
       :catalog="catalog ?? null"
       :can-create-hosted="canCreateHosted"
       :connect-edge-href="connectEdgeHref"
+      :connect-code-href="connectCodeHref"
       :has-connected-edge="hasConnectedEdge"
       :editing-project="editingProject"
       @close="modalOpen = false; editingProject = null"
@@ -708,6 +714,7 @@ onBeforeUnmount(() => {
       @created-hosted="onCreatedHosted"
       @removed="onRemoved"
       @connect-edge="emit('connect-edge', $event)"
+      @connect-code="emit('connect-code', $event)"
     />
   </div>
 </template>

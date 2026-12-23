@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
+const page = await readFile(new URL('../../pages/AddonCatalogPage.vue', import.meta.url), 'utf8')
 const hero = await readFile(new URL('./AddonsFeaturedHero.vue', import.meta.url), 'utf8')
 const detail = await readFile(new URL('./AddonDetailView.vue', import.meta.url), 'utf8')
 const enabled = await readFile(new URL('./AddonsEnabledView.vue', import.meta.url), 'utf8')
@@ -23,11 +24,34 @@ const catalog = await readFile(new URL('../AddonCatalog.vue', import.meta.url), 
 const logo = await readFile(new URL('../AddonLogo.vue', import.meta.url), 'utf8')
 
 test('v2 add-on views use canonical PortalKit and AddonLogo primitives with Violet Circuit tokens', () => {
+  assert.match(page, /class="mx-auto w-full max-w-\[900px\] space-y-5"/)
+
   assert.match(hero, /import AddonLogo from '@\/components\/AddonLogo\.vue'/)
   assert.match(hero, /import StatusBadge from '@\/portalkit\/StatusBadge\.vue'/)
+  assert.match(hero, /:aria-roledescription="hasMultiple \? 'carousel' : undefined"/)
+  assert.match(hero, /:role="hasMultiple \? 'tabpanel' : undefined"/)
+  assert.match(hero, /:aria-roledescription="hasMultiple \? 'slide' : undefined"/)
+  assert.match(hero, /:aria-controls="slidePanelId"/)
+  assert.match(hero, /useId/)
+  assert.match(hero, /:focus-visible/)
+  assert.match(hero, /Pause automatic rotation/)
+  assert.match(hero, /Start automatic rotation/)
+  assert.match(hero, /text-accent-ink/)
+  assert.match(hero, /html\.light \.addons-carousel/)
+  assert.doesNotMatch(hero, /:global\(html\.light\)/)
+  assert.match(hero, /@media \(pointer: coarse\)/)
+  assert.match(hero, /syncFocusState/)
+  assert.match(hero, /@after-leave="syncFocusState"/)
+  assert.match(hero, /min-height:\s*24px;\s*\n\s*min-width:\s*24px;/)
+  assert.match(hero, /color-mix\(/)
+  assert.match(hero, /var\(--addon-tint-/)
+  assert.match(hero, /prefers-reduced-motion/)
+  assert.match(hero, /data-track="bind_addon"/)
+  assert.match(hero, /data-track-placement="spotlight"/)
   assert.doesNotMatch(hero, /contour-grid/)
-  assert.match(hero, /var\(--addon-hero-wash-start\)/)
-  assert.match(hero, /<AddonLogo[\s\S]*size="hero"[\s\S]*frameless[\s\S]*:tint="addonTint\(item\)"/)
+  assert.doesNotMatch(hero, /addons-hero-tile/)
+  assert.doesNotMatch(hero, /--addon-hero-wash-start/)
+  assert.match(hero, /<AddonLogo[\s\S]*size="lg"[\s\S]*:tint="addonTint\(active\)"/)
 
   assert.match(detail, /import AddonLogo from '@\/components\/AddonLogo\.vue'/)
   assert.match(detail, /import ResourceBackLink from '@\/portalkit\/ResourceBackLink\.vue'/)
@@ -46,7 +70,7 @@ test('v2 add-on views use canonical PortalKit and AddonLogo primitives with Viol
   assert.match(catalog, /import ActionMenu from '@\/portalkit\/ActionMenu\.vue'/)
   assert.match(catalog, /<ActionMenu[\s\S]*orientation="vertical"[\s\S]*quiet/)
 
-  for (const source of [hero, detail, enabled, catalog, logo]) {
+  for (const source of [page, hero, detail, enabled, catalog, logo]) {
     assert.doesNotMatch(source, /#[0-9a-fA-F]{3,8}\b/)
     assert.doesNotMatch(source, /\brounded-full\b/)
     assert.doesNotMatch(source, /k-badge--muted font-mono/)

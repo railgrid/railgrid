@@ -70,6 +70,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"EventsDeltaPruning", testEventsDeltaPruning},
 		{"EventsConcurrentAppend", testEventsConcurrentAppend},
 		{"EventsWatch", testEventsWatch},
+		{"EventsEphemeral", testEphemeralEvents},
 		{"ToolCallLedger", testToolCallLedger},
 		{"ToolCallInterrupted", testToolCallInterrupted},
 		{"Requests", testRequests},
@@ -1160,6 +1161,93 @@ func testEventsWatch(t *testing.T, s store.Store) {
 	events := must(s.ListEvents(ctx(t), scope.Cluster, sess.ID, 1, 0))
 	if len(events) != 5 {
 		t.Fatalf("watched session has %d events after its cursor, want 5", len(events))
+	}
+}
+
+func testEphemeralEvents(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	other := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+
+	sub1, cancel1, err := s.WatchEphemeral(ctx(t), scope.Cluster, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel1()
+	sub2, cancel2, err := s.WatchEphemeral(ctx(t), scope.Cluster, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSub, cancelOther, err := s.WatchEphemeral(ctx(t), scope.Cluster, other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancelOther()
+
+	if err := s.PublishEphemeral(ctx(t), assistant.Event{
+		Cluster:   scope.Cluster,
+		SessionID: sess.ID,
+		TurnID:    "t1",
+		ItemID:    "r1",
+		Type:      assistant.EventItemDelta,
+		Data:      json.RawMessage(`{"delta":"thinking live"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ch := range []<-chan assistant.Event{sub1, sub2} {
+		select {
+		case got := <-ch:
+			if got.Seq != 0 || got.Type != assistant.EventItemDelta || got.ItemID != "r1" || string(got.Data) != `{"delta":"thinking live"}` {
+				t.Fatalf("unexpected ephemeral event: %+v", got)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("ephemeral subscriber did not receive event")
+		}
+	}
+
+	// Cancel is idempotent and stops further delivery to sub2.
+	cancel2()
+	cancel2()
+	if err := s.PublishEphemeral(ctx(t), assistant.Event{
+		Cluster:   scope.Cluster,
+		SessionID: sess.ID,
+		TurnID:    "t1",
+		ItemID:    "r1",
+		Type:      assistant.EventItemDelta,
+		Data:      json.RawMessage(`{"delta":"second"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-sub1:
+		if string(got.Data) != `{"delta":"second"}` {
+			t.Fatalf("sub1 second event = %+v", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("sub1 did not receive second ephemeral event")
+	}
+	select {
+	case got := <-sub2:
+		t.Fatalf("canceled sub2 unexpectedly received %+v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	select {
+	case got := <-otherSub:
+		t.Fatalf("other session unexpectedly received %+v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Ephemeral events never persist or advance durable sequence counters.
+	if items := must(s.ListItems(ctx(t), scope.Cluster, sess.ID, store.ListOptions{Limit: 10})); len(items) != 0 {
+		t.Fatalf("ListItems = %+v, want empty", items)
+	}
+	if events := must(s.ListEvents(ctx(t), scope.Cluster, sess.ID, 0, 10)); len(events) != 0 {
+		t.Fatalf("ListEvents = %+v, want empty", events)
+	}
+	gotSess := must(s.GetSession(ctx(t), scope, assistant.Viewer{System: true}, sess.ID))
+	if gotSess.EventSeq != 0 || gotSess.ItemSeq != 0 {
+		t.Fatalf("session seqs advanced by ephemeral event: eventSeq=%d itemSeq=%d", gotSess.EventSeq, gotSess.ItemSeq)
 	}
 }
 

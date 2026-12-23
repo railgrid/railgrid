@@ -327,7 +327,6 @@ func (c *child) renderConfig() ([]byte, error) {
 		Listen:          net.JoinHostPort("127.0.0.1", strconv.Itoa(c.port)),
 		StateDir:        c.runnerState(),
 		TokenFile:       c.tokenPath(),
-		MaximumCapacity: 1,
 		// What this machine has, detected rather than declared: nobody writes
 		// a supervised runner's config, and a caller matching a job to a
 		// machine reads these (see knownToolchains).

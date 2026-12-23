@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch, type Component } from 'vue'
-import { AppWindow, ArrowRight, ClipboardList, LayoutGrid, Loader2, Plus, Search, Trash2, TrendingUp, X } from 'lucide-vue-next'
+import { AppWindow, ArrowRight, ClipboardList, LayoutGrid, Loader2, Plus, Search, Trash2, TrendingUp, Upload, X } from 'lucide-vue-next'
+import LocalProjectModal from '@portal/agentkit/LocalProjectModal.vue'
+import type { EdgeWorkspaceClient } from '@portal/agentkit/edgeWorkspace'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LayoutSelector from '@portal/portalkit/LayoutSelector.vue'
@@ -12,12 +14,18 @@ import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { readLayoutPreference, writeLayoutPreference, type LayoutMode } from '@portal/portalkit/layoutPreference'
 import { toast } from '@portal/portalkit/toast'
-import type { ApiClient } from '../api'
+import { codePageHref, followAddonLink, type ApiClient } from '../api'
 import {
+  createProject,
+  createProjectStream,
   deleteProject,
   getProjectThumbnail,
   getProjectView,
+  listCodeConnections,
   listDevelopmentTemplates,
+  listImportRepositories,
+  registerExistingRepository,
+  uploadProjectFiles,
   type DevelopmentTemplate,
   type ProjectDevelopmentAddon,
   type ProjectSummary,
@@ -114,6 +122,7 @@ const nonAddonKeys = new Set<string>()
 const developmentAddons = ref<Record<string, ProjectDevelopmentAddon>>({})
 const addonDialogProject = ref<ProjectSummary | null>(null)
 const openingProjectKey = ref('')
+const importModalOpen = ref(false)
 
 let hydrateGeneration = 0
 let hydrateController: AbortController | null = null
@@ -344,6 +353,55 @@ function enterProjectTableRow(row: Record<string, unknown>): void {
 
 function startCreateProject(draft?: string): void {
   offerNewProjectDraftHandoff(props.api.cluster, draft)
+  emit('navigate', { kind: 'threads' })
+}
+
+const connectCodeHref = computed(() => codePageHref(props.api.ctx, 'connections'))
+function openConnectCode(event: MouseEvent): void {
+  followAddonLink(props.api.ctx, 'code', 'connections', event)
+}
+
+const importClient = computed<EdgeWorkspaceClient>(() => ({
+  listWorktrees: async () => ({ worktrees: [] }),
+  listBranches: async () => ({ folderId: '', branches: [] }),
+  browseFolders: async () => ({ roots: [], path: '', entries: [] }),
+  updateLocalProjects: async () => {},
+  refreshEdges: async () => {},
+  createHostedProject: async (input) => {
+    const opts = typeof input === 'string' ? { displayName: input } : input
+    const view = opts.onStatus
+      ? await createProjectStream(
+        props.api.ctx,
+        {
+          ...(opts.displayName ? { displayName: opts.displayName } : {}),
+          ...(opts.existingRepositoryRef ? { existingRepositoryRef: opts.existingRepositoryRef } : {}),
+        },
+        opts.onStatus,
+        opts.signal,
+      )
+      : await createProject(props.api.ctx, {
+        ...(opts.displayName ? { displayName: opts.displayName } : {}),
+        ...(opts.existingRepositoryRef ? { existingRepositoryRef: opts.existingRepositoryRef } : {}),
+      })
+    return { name: view.name, displayName: view.displayName || opts.displayName || view.name }
+  },
+  listImportRepositories: () => listImportRepositories(props.api.ctx),
+  listCodeConnections: () => listCodeConnections(props.api.ctx),
+  registerExistingRepository: (input) => registerExistingRepository(props.api.ctx, input),
+  uploadHostedProjectFiles: (projectName, files, opts) =>
+    uploadProjectFiles(props.api.ctx, projectName, { files, ...opts }),
+  refreshProjects: () => props.store.refresh('projects'),
+}))
+
+function openImportModal(): void {
+  importModalOpen.value = true
+}
+
+function onProjectImported(projectName: string, meta?: { imported?: boolean }): void {
+  importModalOpen.value = false
+  offerPendingProjectHandoff(props.api.cluster, projectName, {
+    initialTab: meta?.imported ? 'code' : undefined,
+  })
   emit('navigate', { kind: 'threads' })
 }
 
@@ -640,6 +698,16 @@ onBeforeUnmount(() => {
       <button
         v-if="projectsAvailable && (projectsSlice.hasSnapshot || !!projectsSlice.error) && !isFirstRun"
         type="button"
+        class="k-btn k-btn--ghost"
+        data-import-project-trigger
+        @click="openImportModal()"
+      >
+        <Upload :size="14" :stroke-width="2" aria-hidden="true" />
+        Import project
+      </button>
+      <button
+        v-if="projectsAvailable && (projectsSlice.hasSnapshot || !!projectsSlice.error) && !isFirstRun"
+        type="button"
         class="k-btn k-btn--primary"
         @click="startCreateProject()"
       >
@@ -696,8 +764,10 @@ onBeforeUnmount(() => {
               title="Build your first project"
               description="Describe an interactive app in Threads. Railgrid generates the code, runs a live preview in your workspace, and lets you publish it with one click."
               primary-label="Start a project"
+              secondary-label="Import existing project"
               :steps="[]"
               @primary="startCreateProject()"
+              @secondary="openImportModal()"
             >
               <template #icon><AppWindow :stroke-width="1.75" aria-hidden="true" /></template>
             </FirstRunGuide>
@@ -883,6 +953,19 @@ onBeforeUnmount(() => {
         @close="closeAddonDialog"
         @open-thread="openAddonProjectInThread"
         @updated="onAddonDialogUpdated"
+      />
+
+      <LocalProjectModal
+        :open="importModalOpen"
+        :client="importClient"
+        agent-name=""
+        :catalog="null"
+        :can-create-hosted="true"
+        initial-cloud-step="chooser"
+        :connect-code-href="connectCodeHref"
+        @connect-code="openConnectCode"
+        @created-hosted="onProjectImported"
+        @close="importModalOpen = false"
       />
     </template>
   </ResourcePage>

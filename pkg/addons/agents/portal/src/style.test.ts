@@ -27,3 +27,20 @@ describe('agents addon stylesheet focus cascade', () => {
     )
   })
 })
+
+describe('agents addon stylesheet code cascade', () => {
+  it('wraps the blanket railgrid-addon-agents code fallback in @layer base', () => {
+    expect(styleSource).toMatch(
+      /@layer\s+base\s*\{\s*railgrid-addon-agents\s+code\s*\{[^}]*background:\s*var\(--color-surface-overlay,\s*#171927\)[^}]*\}\s*\}/,
+    )
+  })
+
+  it('leaves no unlayered blanket railgrid-addon-agents code rule', () => {
+    const withoutBaseLayers = styleSource.replace(
+      /@layer\s+base\s*\{(?:[^{}]|\{[^{}]*\})*\}/g,
+      '',
+    )
+    expect(withoutBaseLayers).not.toMatch(/(?:^|[,;\n}])\s*railgrid-addon-agents\s+code\s*(?:,|\{)/)
+    expect(withoutBaseLayers).not.toMatch(/\.agents-body\s+code\b/)
+  })
+})

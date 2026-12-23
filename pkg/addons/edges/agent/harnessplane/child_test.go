@@ -138,10 +138,13 @@ func TestRenderConfigPinsTheListenerToLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"listen": "127.0.0.1:8788"`, `"runnerID": "build-01-codex"`, `"maximumCapacity": 1`} {
+	for _, want := range []string{`"listen": "127.0.0.1:8788"`, `"runnerID": "build-01-codex"`} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("runner.json lacks %s:\n%s", want, body)
 		}
+	}
+	if strings.Contains(string(body), "maximumCapacity") {
+		t.Errorf("runner.json sets maximumCapacity; supervised runners default to unlimited:\n%s", body)
 	}
 	if strings.Contains(string(body), "repositories") {
 		t.Errorf("runner.json enrolls a repository; the caller names one per attempt:\n%s", body)

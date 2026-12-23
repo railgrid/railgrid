@@ -18,6 +18,7 @@ package acp
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 )
 
@@ -54,4 +55,88 @@ func (l *HostHomeLock) Acquire(ctx context.Context) (func(), error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+type homeLockEntry struct {
+	lock HostHomeLock
+	refs int
+}
+
+// HomeLocks serializes operations per harness home directory path so distinct
+// homes (such as per-task codex-auth homes) proceed in parallel while shared
+// homes avoid concurrent startup or credential races. Entries are reference-
+// counted and removed once no goroutine holds or waits on them.
+type HomeLocks struct {
+	mu    sync.Mutex
+	locks map[string]*homeLockEntry
+}
+
+// Acquire takes the lock for home or returns ctx.Err() if ctx is canceled
+// first. The returned release function is safe to call multiple times.
+func (m *HomeLocks) Acquire(ctx context.Context, home string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key := filepath.Clean(home)
+	m.mu.Lock()
+	if m.locks == nil {
+		m.locks = map[string]*homeLockEntry{}
+	}
+	entry := m.locks[key]
+	if entry == nil {
+		entry = &homeLockEntry{}
+		m.locks[key] = entry
+	}
+	entry.refs++
+	m.mu.Unlock()
+
+	releaseLock, err := entry.lock.Acquire(ctx)
+	if err != nil {
+		m.releaseEntry(key, entry)
+		return nil, err
+	}
+	var relOnce sync.Once
+	return func() {
+		relOnce.Do(func() {
+			releaseLock()
+			m.releaseEntry(key, entry)
+		})
+	}, nil
+}
+
+func (m *HomeLocks) releaseEntry(key string, entry *homeLockEntry) {
+	m.mu.Lock()
+	entry.refs--
+	if entry.refs == 0 && m.locks[key] == entry {
+		delete(m.locks, key)
+	}
+	m.mu.Unlock()
+}
+
+// TryAcquire takes the lock for home immediately if no goroutine holds or
+// waits on it, returning (nil, false) otherwise. The returned release function
+// is safe to call multiple times.
+func (m *HomeLocks) TryAcquire(home string) (func(), bool) {
+	key := filepath.Clean(home)
+	m.mu.Lock()
+	if m.locks == nil {
+		m.locks = map[string]*homeLockEntry{}
+	}
+	if _, exists := m.locks[key]; exists {
+		m.mu.Unlock()
+		return nil, false
+	}
+	entry := &homeLockEntry{refs: 1}
+	entry.lock.init()
+	entry.lock.ch <- struct{}{}
+	m.locks[key] = entry
+	m.mu.Unlock()
+
+	var relOnce sync.Once
+	return func() {
+		relOnce.Do(func() {
+			<-entry.lock.ch
+			m.releaseEntry(key, entry)
+		})
+	}, true
 }

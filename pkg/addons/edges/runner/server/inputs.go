@@ -29,6 +29,8 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 )
 
+const folderInputsDir = ".inputs"
+
 func stagedInputDir(stateDir, attemptID string) string {
 	return filepath.Join(stateDir, "input-staging", attemptID)
 }
@@ -37,12 +39,24 @@ func stagedInputPath(stateDir, attemptID, id string) string {
 	return filepath.Join(stagedInputDir(stateDir, attemptID), id+".bin")
 }
 
-func materializedInputDir(workdir, attemptID string) string {
-	return filepath.Join(workdir, ".railgrid", "inputs", attemptID)
+func folderMaterializedInputDir(stateDir, attemptID string) string {
+	return filepath.Join(stateDir, "worktrees", folderInputsDir, attemptID)
+}
+
+func materializedInputRoot(stateDir, workdir, attemptID string, folderWorkspace bool) (string, []string) {
+	if folderWorkspace {
+		return filepath.Join(stateDir, "worktrees"), []string{folderInputsDir, attemptID}
+	}
+	return workdir, []string{".railgrid", "inputs", attemptID}
 }
 
 func materializedInputPath(workdir, attemptID string, file runner.InputFile) string {
-	components := []string{materializedInputDir(workdir, attemptID)}
+	return materializedInputPathFor("", workdir, attemptID, false, file)
+}
+
+func materializedInputPathFor(stateDir, workdir, attemptID string, folderWorkspace bool, file runner.InputFile) string {
+	root, base := materializedInputRoot(stateDir, workdir, attemptID, folderWorkspace)
+	components := append([]string{root}, base...)
 	components = append(components, inputDirectoryComponents(file)...)
 	components = append(components, path.Base(inputRelativePath(file)))
 	return filepath.Join(components...)

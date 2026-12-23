@@ -17,16 +17,21 @@ limitations under the License.
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 func initFolderTestRepo(t *testing.T, dir string) string {
@@ -236,4 +241,352 @@ func TestListFolderWorkspacesBusyUsesReceiptWorkspaceKey(t *testing.T) {
 	if len(resp.Worktrees) != 1 || !resp.Worktrees[0].Busy {
 		t.Fatalf("expected managed workspace Busy=true from receipt key, got %+v", resp.Worktrees)
 	}
+}
+
+func TestConcurrentFolderWorkspaceStartsOnSameRepo(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	initFolderTestRepo(t, repo)
+	resolvedRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+
+	const count = 4
+	allActive := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	active := 0
+	var closeOnce sync.Once
+	workdirs := map[string]string{}
+
+	adapter := &fakeAdapter{run: func(_ context.Context, launch harness.Launch, emit harness.Emit) (harness.Result, error) {
+		_ = emit(harness.Event{Type: runner.EventStarted, SessionID: "sess-" + launch.AttemptID})
+		mu.Lock()
+		workdirs[launch.AttemptID] = launch.Workdir
+		active++
+		if active == count {
+			closeOnce.Do(func() { close(allActive) })
+		}
+		mu.Unlock()
+		<-release
+		return harness.Result{Phase: string(runner.PhaseCompleted), SessionID: "sess-" + launch.AttemptID}, nil
+	}}
+
+	r, err := New(Config{
+		RunnerID: "concurrent-folder-runner",
+		Version:  "test",
+		StateDir: filepath.Join(base, "state"),
+		Token:    "test-token",
+		Listen:   "127.0.0.1:0",
+		EnrolledFolders: []EnrolledFolder{
+			{ID: "railgrid", Path: resolvedRepo, DefaultMode: "worktree", AllowDirect: false, IsGitRepo: true},
+		},
+	}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	errs := make([]error, count)
+	var wg sync.WaitGroup
+	for i := range count {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req := runner.StartRequest{
+				ProtocolVersion: runner.ProtocolVersion,
+				RequestID:       fmt.Sprintf("start-fw-%d", idx),
+				TaskID:          fmt.Sprintf("task-fw-%d", idx),
+				AttemptID:       fmt.Sprintf("attempt-fw-%d", idx),
+				AttemptEpoch:    1,
+				Instructions:    "work concurrently",
+				ApprovedInput:   json.RawMessage(`{"provenance":{"source":"test"}}`),
+				FolderWorkspace: &runner.FolderWorkspaceRequest{
+					PrimaryFolderID: "railgrid",
+					Mode:            "worktree",
+				},
+				HarnessCredential: testHarnessCredential(),
+			}
+			_, errs[idx] = r.Start(context.Background(), req)
+		}(i)
+	}
+	wg.Wait()
+	for i, startErr := range errs {
+		if startErr != nil {
+			t.Fatalf("Start %d failed: %v", i, startErr)
+		}
+	}
+
+	select {
+	case <-allActive:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for all folder workspace attempts to run concurrently")
+	}
+
+	seenDirs := map[string]bool{}
+	seenBranches := map[string]bool{}
+	for i := range count {
+		attemptID := fmt.Sprintf("attempt-fw-%d", i)
+		rec, err := r.Inspect(context.Background(), attemptID)
+		if err != nil {
+			t.Fatalf("Inspect %s: %v", attemptID, err)
+		}
+		if rec.FolderWorkspace == nil {
+			t.Fatalf("%s missing FolderWorkspace receipt", attemptID)
+		}
+		mu.Lock()
+		launchedDir := workdirs[attemptID]
+		mu.Unlock()
+		if launchedDir != rec.Workdir {
+			t.Fatalf("%s launched in %q, want receipt workdir %q", attemptID, launchedDir, rec.Workdir)
+		}
+		if seenDirs[rec.Workdir] {
+			t.Fatalf("duplicate workdir %q across concurrent attempts", rec.Workdir)
+		}
+		seenDirs[rec.Workdir] = true
+		if seenBranches[rec.FolderWorkspace.Branch] {
+			t.Fatalf("duplicate branch %q across concurrent attempts", rec.FolderWorkspace.Branch)
+		}
+		seenBranches[rec.FolderWorkspace.Branch] = true
+	}
+
+	close(release)
+	for i := range count {
+		waitForPhase(t, r, fmt.Sprintf("attempt-fw-%d", i), runner.PhaseCompleted)
+	}
+}
+
+func TestConcurrentAttemptsReusingSameFolderWorkspace(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	initFolderTestRepo(t, repo)
+	resolvedRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+
+	firstStarted := make(chan struct{})
+	bothStarted := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	active := 0
+	workdirs := map[string]string{}
+	var firstOnce, bothOnce sync.Once
+
+	adapter := &fakeAdapter{run: func(_ context.Context, launch harness.Launch, emit harness.Emit) (harness.Result, error) {
+		_ = emit(harness.Event{Type: runner.EventStarted, SessionID: "sess-" + launch.AttemptID})
+		mu.Lock()
+		workdirs[launch.AttemptID] = launch.Workdir
+		active++
+		if active == 1 {
+			firstOnce.Do(func() { close(firstStarted) })
+		}
+		if active == 2 {
+			bothOnce.Do(func() { close(bothStarted) })
+		}
+		mu.Unlock()
+		<-release
+		return harness.Result{Phase: string(runner.PhaseCompleted), SessionID: "sess-" + launch.AttemptID}, nil
+	}}
+
+	r, err := New(Config{
+		RunnerID: "reuse-folder-runner",
+		Version:  "test",
+		StateDir: filepath.Join(base, "state"),
+		Token:    "test-token",
+		Listen:   "127.0.0.1:0",
+		EnrolledFolders: []EnrolledFolder{
+			{ID: "railgrid", Path: resolvedRepo, DefaultMode: "worktree", AllowDirect: false, IsGitRepo: true},
+		},
+	}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	req1 := runner.StartRequest{
+		ProtocolVersion: runner.ProtocolVersion,
+		RequestID:       "start-shared-1",
+		TaskID:          "task-shared",
+		AttemptID:       "attempt-shared-1",
+		AttemptEpoch:    1,
+		Instructions:    "first writer",
+		ApprovedInput:   json.RawMessage(`{"provenance":{"source":"test"}}`),
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+		},
+		HarnessCredential: testHarnessCredential(),
+	}
+	if _, err := r.Start(context.Background(), req1); err != nil {
+		t.Fatalf("Start 1 failed: %v", err)
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first attempt to start")
+	}
+
+	req2 := runner.StartRequest{
+		ProtocolVersion: runner.ProtocolVersion,
+		RequestID:       "start-shared-2",
+		TaskID:          "task-reuser",
+		AttemptID:       "attempt-shared-2",
+		AttemptEpoch:    1,
+		Instructions:    "second writer",
+		ApprovedInput:   json.RawMessage(`{"provenance":{"source":"test"}}`),
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID:   "railgrid",
+			Mode:              "worktree",
+			ReuseWorkspaceKey: "task-shared",
+		},
+		HarnessCredential: testHarnessCredential(),
+	}
+	if _, err := r.Start(context.Background(), req2); err != nil {
+		t.Fatalf("Start 2 (reusing busy worktree) failed: %v", err)
+	}
+	select {
+	case <-bothStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for both attempts to run simultaneously")
+	}
+
+	mu.Lock()
+	dir1, dir2 := workdirs["attempt-shared-1"], workdirs["attempt-shared-2"]
+	mu.Unlock()
+	if dir1 == "" || dir1 != dir2 {
+		t.Fatalf("reused worktree dirs = (%q, %q), want identical non-empty path", dir1, dir2)
+	}
+
+	// Deletion must still be refused while attempts are active in the worktree.
+	assertProtocolCode(t, r.DeleteFolderWorkspace(context.Background(), "task-shared"), runner.ErrorBusy)
+
+	close(release)
+	waitForPhase(t, r, "attempt-shared-1", runner.PhaseCompleted)
+	waitForPhase(t, r, "attempt-shared-2", runner.PhaseCompleted)
+
+	if err := r.DeleteFolderWorkspace(context.Background(), "task-shared"); err != nil {
+		t.Fatalf("DeleteFolderWorkspace after completion failed: %v", err)
+	}
+}
+
+func TestFolderRollbackKeepsWorkspacePreparingUntilComplete(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	initFolderTestRepo(t, repo)
+	resolvedRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+
+	adapter := &fakeAdapter{run: func(_ context.Context, launch harness.Launch, _ harness.Emit) (harness.Result, error) {
+		return harness.Result{Phase: string(runner.PhaseCompleted), SessionID: "sess-" + launch.AttemptID}, nil
+	}}
+	stateDir := filepath.Join(base, "state")
+	r, err := New(Config{
+		RunnerID: "rollback-window-runner",
+		Version:  "test",
+		StateDir: stateDir,
+		Token:    "test-token",
+		Listen:   "127.0.0.1:0",
+		EnrolledFolders: []EnrolledFolder{
+			{ID: "railgrid", Path: resolvedRepo, DefaultMode: "worktree", AllowDirect: false, IsGitRepo: true},
+		},
+	}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	enteredRollback := make(chan struct{})
+	releaseRollback := make(chan struct{})
+	var once sync.Once
+	r.testBeforeFolderRollback = func() {
+		once.Do(func() { close(enteredRollback) })
+		<-releaseRollback
+	}
+
+	const wsKey = "task-rollback-ws"
+	req1 := runner.StartRequest{
+		ProtocolVersion: runner.ProtocolVersion,
+		RequestID:       "start-rb-1",
+		TaskID:          wsKey,
+		AttemptID:       "attempt-rb-1",
+		AttemptEpoch:    1,
+		Instructions:    "will fail after worktree creation",
+		ApprovedInput:   json.RawMessage(`{"provenance":{"source":"test"}}`),
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+		},
+		InputFiles: []runner.InputFile{{
+			ID:        "missing-input",
+			Name:      "missing.txt",
+			MediaType: "text/plain",
+			Digest:    "sha256:" + strings.Repeat("a", 64),
+			Size:      4,
+		}},
+		HarnessCredential: testHarnessCredential(),
+	}
+
+	start1Err := make(chan error, 1)
+	go func() {
+		_, err := r.Start(context.Background(), req1)
+		start1Err <- err
+	}()
+
+	select {
+	case <-enteredRollback:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for rollback to start")
+	}
+
+	// r.mu must NOT be held while rollback is pending/running.
+	capsDone := make(chan struct{})
+	go func() {
+		_ = r.Capabilities()
+		close(capsDone)
+	}()
+	select {
+	case <-capsDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Capabilities blocked while folder rollback was pending (r.mu held)")
+	}
+
+	// Both a concurrent Start and Delete for wsKey must be refused as busy.
+	req2 := runner.StartRequest{
+		ProtocolVersion: runner.ProtocolVersion,
+		RequestID:       "start-rb-2",
+		TaskID:          wsKey,
+		AttemptID:       "attempt-rb-2",
+		AttemptEpoch:    1,
+		Instructions:    "competing start",
+		ApprovedInput:   json.RawMessage(`{"provenance":{"source":"test"}}`),
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+		},
+		HarnessCredential: testHarnessCredential(),
+	}
+	_, err = r.Start(context.Background(), req2)
+	assertProtocolCode(t, err, runner.ErrorBusy)
+	assertProtocolCode(t, r.DeleteFolderWorkspace(context.Background(), wsKey), runner.ErrorBusy)
+
+	// Allow rollback to complete; start1 fails and removes the created worktree.
+	close(releaseRollback)
+	if err := <-start1Err; err == nil {
+		t.Fatal("expected start1 with missing staged input to fail")
+	}
+	wtDir := filepath.Join(folderWorkspaceBaseDir(stateDir, wsKey), "railgrid")
+	if _, statErr := os.Lstat(wtDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected rolled-back worktree %s to be removed, stat err=%v", wtDir, statErr)
+	}
+
+	// Subsequent Start for the same wsKey must now succeed cleanly.
+	r.testBeforeFolderRollback = nil
+	if _, err := r.Start(context.Background(), req2); err != nil {
+		t.Fatalf("Start after rollback completed failed: %v", err)
+	}
+	waitForPhase(t, r, req2.AttemptID, runner.PhaseCompleted)
 }

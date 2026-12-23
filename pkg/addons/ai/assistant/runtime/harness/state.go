@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -190,6 +191,41 @@ func taskID(turn runtime.Turn) string {
 	return identifier(s.Owner+"-"+turn.SessionID, strings.Join([]string{s.Cluster, s.OwnerKind, s.Owner, s.OwnerUID, turn.SessionID}, "/"))
 }
 
+var lowerInputIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
+
+func shortDigest(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// InputFileID maps a raw attachment identifier to a lowercase runner
+// input-file identifier (^[a-z0-9][a-z0-9._-]{0,127}$). Valid lowercase IDs
+// pass through unchanged; others are deterministically sanitized with a
+// SHA-256 suffix over the original ID so distinct or differently-cased IDs
+// cannot collide case-insensitively on the runner.
+func InputFileID(raw string) string {
+	if lowerInputIDPattern.MatchString(raw) {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			b.WriteRune(r + ('a' - 'A'))
+		case (r >= 'a' && r <= 'z'), (r >= '0' && r <= '9'), r == '.', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	prefix := b.String()
+	if prefix == "" || (prefix[0] < 'a' || prefix[0] > 'z') && (prefix[0] < '0' || prefix[0] > '9') {
+		prefix = "a" + prefix
+	}
+	return clip(prefix, 128-17) + "-" + shortDigest(raw)
+}
+
 // identifier renders raw as a runner/v1 identifier,
 // ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$, with a digest of salt appended when
 // one is given, and of raw when raw has to be shortened.
@@ -207,15 +243,11 @@ func identifier(raw, salt string) string {
 	if out == "" || !isAlnum(out[0]) {
 		out = "x" + out
 	}
-	digest := func(s string) string {
-		sum := sha256.Sum256([]byte(s))
-		return hex.EncodeToString(sum[:])[:16]
-	}
 	switch {
 	case salt != "":
-		return clip(out, 128-17) + "-" + digest(salt)
+		return clip(out, 128-17) + "-" + shortDigest(salt)
 	case len(out) > 128:
-		return clip(out, 128-17) + "-" + digest(raw)
+		return clip(out, 128-17) + "-" + shortDigest(raw)
 	}
 	return out
 }

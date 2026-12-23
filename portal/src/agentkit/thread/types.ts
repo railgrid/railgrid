@@ -3,7 +3,7 @@
 // Assistant engine wire types (pkg/addons/ai/assistant/types.go) and chat
 // view-model types shared across agents and third-party add-ons.
 
-import type { AgentKitComposerPart } from '../composer'
+import type { AgentKitAttachmentReceipt, AgentKitComposerPart } from '../composer'
 import type { AITurnProgressStatus } from '../conversation'
 
 // ---- assistant engine (pkg/addons/ai/assistant/types.go) ----------------------
@@ -133,6 +133,8 @@ export interface ToolCall {
   app?: ToolApp
   // The Generative UI widget/mock emitted by render_ui (generative-ui/).
   ui?: ToolUI
+  // Persisted tool-generated images (e.g. screenshots) linked to the attachment store.
+  images?: AgentKitAttachmentReceipt[]
 }
 
 // ToolApp is the app receipt of a tool item (ai/assistant/tools AppReceipt)

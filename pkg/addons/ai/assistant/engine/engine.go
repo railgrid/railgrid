@@ -131,6 +131,9 @@ type TurnContext struct {
 	Input assistant.Item
 	// Resuming is set on every call after the first.
 	Resuming bool
+	// HasCheckpoint is set when the turn already has runtime checkpoint state
+	// and will resume an existing run rather than start from scratch.
+	HasCheckpoint bool
 }
 
 // Plan is what a turn runs with.
@@ -443,6 +446,15 @@ func (e *Engine) Watch(ctx context.Context, scope assistant.Scope, viewer assist
 		return nil, nil, err
 	}
 	return e.cfg.Store.Watch(ctx, scope.Cluster, id)
+}
+
+// WatchEphemeral subscribes to live-only events for a session viewer can see;
+// see store.Store.WatchEphemeral.
+func (e *Engine) WatchEphemeral(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string) (<-chan assistant.Event, func(), error) {
+	if _, err := e.cfg.Store.GetSession(ctx, scope, viewer, id); err != nil {
+		return nil, nil, err
+	}
+	return e.cfg.Store.WatchEphemeral(ctx, scope.Cluster, id)
 }
 
 // TurnRequest starts a turn.
@@ -885,6 +897,16 @@ func (e *Engine) event(ctx context.Context, cluster, sessionID, turnID, itemID s
 	}
 	_, err = e.cfg.Store.AppendEvent(ctx, assistant.Event{Cluster: cluster, SessionID: sessionID, TurnID: turnID, ItemID: itemID, Type: typ, Data: raw})
 	return err
+}
+
+// publishEphemeral broadcasts one live-only event (Seq 0) without writing to
+// durable storage.
+func (e *Engine) publishEphemeral(ctx context.Context, cluster, sessionID, turnID, itemID string, typ assistant.EventType, data any) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return e.cfg.Store.PublishEphemeral(ctx, assistant.Event{Cluster: cluster, SessionID: sessionID, TurnID: turnID, ItemID: itemID, Type: typ, Data: raw})
 }
 
 // view is a turn as the journal and the verbs show it: without the

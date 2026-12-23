@@ -2,7 +2,13 @@ import ts from 'typescript'
 import { computed, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import projectsListSource from './ProjectsList.vue?raw'
-import { offerNewProjectDraftHandoff, takeNewProjectDraftHandoff } from '../projectAffinity'
+import {
+  offerNewProjectDraftHandoff,
+  offerPendingProjectHandoff,
+  takeNewProjectDraftHandoff,
+  takePendingProjectHandoff,
+  takePendingProjectTabHandoff,
+} from '../projectAffinity'
 import { classifyProjectThumbnail, tintTokenStyles } from '../projectThumbnailArchetype'
 import { addonPreviewStatus } from './projects/addonPreview'
 
@@ -63,25 +69,31 @@ function setupProjectsList(opts?: {
   const state = new Function(
     'window',
     'computed', 'onBeforeUnmount', 'ref', 'watch',
-    'AppWindow', 'ArrowRight', 'ClipboardList', 'LayoutGrid', 'Loader2', 'Plus', 'Search', 'Trash2', 'TrendingUp', 'X',
+    'AppWindow', 'ArrowRight', 'ClipboardList', 'LayoutGrid', 'Loader2', 'Plus', 'Search', 'Trash2', 'TrendingUp', 'Upload', 'X',
+    'LocalProjectModal',
     'FirstRunGuide', 'InlineNotification', 'LayoutSelector', 'LoadingSkeleton', 'ResourcePage', 'ResourceTable', 'ResourceTableDeleteButton', 'StatusBadge',
     'confirmDialog', 'readLayoutPreference', 'writeLayoutPreference', 'toast',
-    'deleteProject', 'getProjectThumbnail', 'getProjectView', 'listDevelopmentTemplates',
+    'codePageHref', 'followAddonLink',
+    'createProject', 'createProjectStream', 'deleteProject', 'getProjectThumbnail', 'getProjectView',
+    'listCodeConnections', 'listDevelopmentTemplates', 'listImportRepositories', 'registerExistingRepository', 'uploadProjectFiles',
     'offerNewProjectDraftHandoff', 'offerPendingProjectHandoff',
     'pathFor', 'useAuthorityGuard', 'useStoreRevision',
     'classifyProjectThumbnail', 'tintTokenStyles', 'ProjectCardThumbnail',
     'ProjectAddonDialog', 'addonPreviewStatus',
     'defineProps', 'defineEmits',
     `${compiledProjectsList}
-    return { isFirstRun, PROJECT_STARTERS, startCreateProject, openProject, addonDialogProject, developmentAddons, openingProjectKey, projectLayout, cardStatus }`,
+    return { isFirstRun, PROJECT_STARTERS, startCreateProject, importModalOpen, openImportModal, onProjectImported, openProject, addonDialogProject, developmentAddons, openingProjectKey, projectLayout, cardStatus }`,
   )(
     windowStub,
     computed, (cb: () => void) => { unmountCb = cb }, ref, watch,
-    {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+    {},
     {}, {}, {}, {}, {}, {}, {}, {},
     async () => true, readLayoutPreference, writeLayoutPreference, () => {},
-    vi.fn(), getProjectThumbnailMock, opts?.getProjectView ?? vi.fn(), listDevelopmentTemplatesMock,
-    offerNewProjectDraftHandoff, vi.fn(),
+    () => '/addons/code/connections', vi.fn(),
+    vi.fn(), vi.fn(), vi.fn(), getProjectThumbnailMock, opts?.getProjectView ?? vi.fn(),
+    vi.fn(), listDevelopmentTemplatesMock, vi.fn(), vi.fn(), vi.fn(),
+    offerNewProjectDraftHandoff, offerPendingProjectHandoff,
     (route: { name?: string }) => `projects/${route.name ?? ''}`, useAuthorityGuard, useStoreRevision,
     classifyProjectThumbnail, tintTokenStyles, {},
     {}, addonPreviewStatus,
@@ -146,6 +158,22 @@ describe('ProjectsList first-run empty state', () => {
     state.startCreateProject(starter.prompt)
     expect(takeNewProjectDraftHandoff(cluster)).toBe(starter.prompt)
     expect(emit).toHaveBeenLastCalledWith('navigate', { kind: 'threads' })
+  })
+
+  it('opens the import modal and hands off imported projects to Threads with the Code tab', () => {
+    const { state, emit, cluster } = setupProjectsList({ cluster: 'root:org:import-test' })
+    expect(projectsListTemplate).toContain('Import project')
+    expect(projectsListTemplate).toContain('secondary-label="Import existing project"')
+    expect(projectsListTemplate).toContain('initial-cloud-step="chooser"')
+
+    state.openImportModal()
+    expect(state.importModalOpen.value).toBe(true)
+
+    state.onProjectImported('billing-ui', { imported: true })
+    expect(state.importModalOpen.value).toBe(false)
+    expect(emit).toHaveBeenLastCalledWith('navigate', { kind: 'threads' })
+    expect(takePendingProjectHandoff(cluster)).toBe('billing-ui')
+    expect(takePendingProjectTabHandoff(cluster)).toBe('code')
   })
 })
 

@@ -16,16 +16,31 @@ import { sanitizeGalleryImageURL, stableMarkdownImageID } from '../portalkit/ima
 const markdown = new Marked({ gfm: true, breaks: true })
 const registeredPurifiers = new WeakSet<object>()
 
+const FORGED_ENTITY_CLASSES = [
+  'k-ai-entity',
+  'k-ai-entity--file',
+  'k-ai-entity--file-link',
+  'k-ai-entity--pr',
+  'k-ai-entity--issue',
+  'k-ai-entity__icon',
+  'k-ai-entity__lead',
+  'k-ai-entity__dir',
+  'k-ai-entity__name',
+  'k-ai-entity__line',
+] as const
+
 function ensureSanitizerHook(): void {
   if (typeof DOMPurify?.addHook !== 'function') return
   if (registeredPurifiers.has(DOMPurify as object)) return
   registeredPurifiers.add(DOMPurify as object)
   DOMPurify.addHook('afterSanitizeAttributes', node => {
-    // Only rendering may mark a link as a resolved citation or subagent link, never the model.
+    // Only rendering may mark a link as a resolved citation, subagent link, or inline entity, never the model.
     if (node instanceof Element) {
       stripForgedResourceCitationAttributes(node)
       node.removeAttribute('data-railgrid-subagent')
+      node.removeAttribute('data-file-kind')
       node.classList.remove('k-ai-subagent-link')
+      node.classList.remove(...FORGED_ENTITY_CLASSES)
     }
     if (node instanceof HTMLAnchorElement && node.hasAttribute('href')) {
       node.setAttribute('target', '_blank')
@@ -217,10 +232,314 @@ function rewriteConversationLinks(source: string, subagentTargets?: ReadonlyMap<
   return markdown.parser(tokens)
 }
 
-function decorateSubagentLinks(html: string, subagentTargets?: ReadonlyMap<string, string>): string {
-  if (!html || !html.includes(SUBAGENT_LINK_PREFIX) || typeof DOMParser !== 'function') return html
+export type InlineFileKind = 'vue' | 'ts' | 'js' | 'css' | 'go' | 'py' | 'data' | 'doc' | 'code'
+
+export interface ParsedFileEntity {
+  dir: string
+  name: string
+  line: string
+  kind: InlineFileKind
+}
+
+const SPECIAL_FILE_KIND: Readonly<Record<string, InlineFileKind>> = {
+  'go.mod': 'go',
+  'go.sum': 'go',
+  'go.work': 'go',
+  Dockerfile: 'code',
+  Makefile: 'code',
+  Jenkinsfile: 'code',
+  Procfile: 'code',
+  Justfile: 'code',
+  Brewfile: 'code',
+}
+
+const DOCKERFILE_VARIANT_RE = /^Dockerfile\.[A-Za-z0-9_-]+$/
+
+const FILE_EXT_KIND: Readonly<Record<string, InlineFileKind>> = {
+  vue: 'vue',
+  ts: 'ts',
+  tsx: 'ts',
+  mts: 'ts',
+  cts: 'ts',
+  js: 'js',
+  jsx: 'js',
+  mjs: 'js',
+  cjs: 'js',
+  css: 'css',
+  scss: 'css',
+  sass: 'css',
+  less: 'css',
+  go: 'go',
+  py: 'py',
+  pyi: 'py',
+  json: 'data',
+  jsonc: 'data',
+  yaml: 'data',
+  yml: 'data',
+  toml: 'data',
+  sql: 'data',
+  xml: 'data',
+  svg: 'data',
+  graphql: 'data',
+  gql: 'data',
+  proto: 'data',
+  prisma: 'data',
+  md: 'doc',
+  mdx: 'doc',
+  html: 'doc',
+  htm: 'doc',
+  rs: 'code',
+  rb: 'code',
+  java: 'code',
+  kt: 'code',
+  kts: 'code',
+  swift: 'code',
+  cpp: 'code',
+  hpp: 'code',
+  cc: 'code',
+  hh: 'code',
+  sh: 'code',
+  bash: 'code',
+  zsh: 'code',
+  tf: 'code',
+  tfvars: 'code',
+  hcl: 'code',
+  dockerfile: 'code',
+}
+
+const FILE_LINE_SUFFIX_RE = /(?::\d+(?::\d+|[-–]\d+)?|#L\d+(?:-L?\d+)?)$/
+const FILE_DIR_SEGMENT_RE = /^[A-Za-z0-9_.@~-]+$/
+const FILE_NAME_EXT_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*\.([A-Za-z0-9]+)$/
+const BARE_CAPITALIZED_JS_NAME_RE = /^[A-Z][A-Za-z0-9]*\.js$/
+const BARE_JS_PRODUCT_NAMES = new Set([
+  'node.js',
+  'vue.js',
+  'next.js',
+  'nuxt.js',
+  'react.js',
+  'preact.js',
+  'solid.js',
+  'svelte.js',
+  'angular.js',
+  'ember.js',
+  'alpine.js',
+  'express.js',
+  'nest.js',
+  'remix.js',
+  'astro.js',
+  'three.js',
+  'chart.js',
+  'd3.js',
+  'p5.js',
+  'pdf.js',
+  'day.js',
+  'moment.js',
+  'highlight.js',
+  'prism.js',
+  'mermaid.js',
+  'reveal.js',
+  'leaflet.js',
+  'video.js',
+  'xterm.js',
+  'popper.js',
+  'electron.js',
+])
+const DISALLOWED_FILE_CHARS_RE = /[\s<>()[\]{}*?"'`=;,]|(:\/\/)/
+const GITHUB_ENTITY_URL_RE = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(pull|issues)\/\d+(?:[/?#].*)?$/
+
+export function parseInlineFileEntity(raw: string): ParsedFileEntity | null {
+  if (!raw || raw !== raw.trim() || raw.length < 3 || raw.length > 200) return null
+  if (DISALLOWED_FILE_CHARS_RE.test(raw)) return null
+
+  const lineMatch = FILE_LINE_SUFFIX_RE.exec(raw)
+  const line = lineMatch ? lineMatch[0] : ''
+  const pathPart = line ? raw.slice(0, raw.length - line.length) : raw
+  if (!pathPart || pathPart.includes(':') || pathPart.includes('#')) return null
+  if (pathPart.startsWith('/:') || pathPart.includes('//')) return null
+
+  const slashIdx = pathPart.lastIndexOf('/')
+  const dir = slashIdx >= 0 ? pathPart.slice(0, slashIdx + 1) : ''
+  const name = slashIdx >= 0 ? pathPart.slice(slashIdx + 1) : pathPart
+  if (!name) return null
+
+  if (dir) {
+    const dirSegments = dir.slice(0, -1).split('/')
+    for (const seg of dirSegments) {
+      if (seg === '') continue
+      if (seg === '..' || !FILE_DIR_SEGMENT_RE.test(seg)) return null
+    }
+  }
+
+  const specialKind = SPECIAL_FILE_KIND[name]
+  if (specialKind) {
+    return { dir, name, line, kind: specialKind }
+  }
+  if (DOCKERFILE_VARIANT_RE.test(name)) {
+    return { dir, name, line, kind: 'code' }
+  }
+
+  const extMatch = FILE_NAME_EXT_RE.exec(name)
+  if (!extMatch) return null
+  const ext = extMatch[1].toLowerCase()
+  if ((ext === 'c' || ext === 'h') && dir !== '') {
+    return { dir, name, line, kind: 'code' }
+  }
+  if (dir === '' && line === '' && ext === 'js') {
+    if (BARE_CAPITALIZED_JS_NAME_RE.test(name) || BARE_JS_PRODUCT_NAMES.has(name.toLowerCase())) {
+      return null
+    }
+  }
+  const kind = FILE_EXT_KIND[ext]
+  if (!kind) return null
+  return { dir, name, line, kind }
+}
+
+export function classifyGitHubEntityURL(href: string): 'pr' | 'issue' | null {
+  const match = GITHUB_ENTITY_URL_RE.exec(href)
+  if (!match) return null
+  return match[1] === 'pull' ? 'pr' : 'issue'
+}
+
+function appendSVGEl(
+  doc: Document,
+  parent: SVGElement,
+  tag: string,
+  attrs: Record<string, string>,
+): void {
+  const el = doc.createElementNS('http://www.w3.org/2000/svg', tag)
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v)
+  parent.appendChild(el)
+}
+
+function createEntityIconSVG(doc: Document, kind: InlineFileKind | 'pr' | 'issue'): SVGSVGElement {
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('width', '13')
+  svg.setAttribute('height', '13')
+  svg.setAttribute('viewBox', '0 0 16 16')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('aria-hidden', 'true')
+
+  switch (kind) {
+    case 'vue':
+      appendSVGEl(doc, svg, 'path', { d: 'M1.5 3h3L8 9.2 11.5 3h3L8 14 1.5 3z', fill: 'currentColor' })
+      appendSVGEl(doc, svg, 'path', { d: 'M4.5 3h2.1L8 5.6 9.4 3h2.1L8 9.2 4.5 3z', fill: '#14152a', opacity: '0.42' })
+      break
+    case 'ts':
+      appendSVGEl(doc, svg, 'rect', { x: '1', y: '1', width: '14', height: '14', rx: '2.5', fill: 'currentColor', 'fill-opacity': '0.16', stroke: 'currentColor', 'stroke-opacity': '0.55', 'stroke-width': '1' })
+      appendSVGEl(doc, svg, 'path', { d: 'M3.4 5.8h4.2M5.5 5.8v5.1', stroke: 'currentColor', 'stroke-width': '1.35', 'stroke-linecap': 'round' })
+      appendSVGEl(doc, svg, 'path', { d: 'M12.3 6.5c-.3-.5-.9-.8-1.55-.8-.95 0-1.55.5-1.55 1.25 0 .7.45 1.05 1.55 1.3 1.05.25 1.65.58 1.65 1.38 0 .82-.72 1.32-1.72 1.32-.75 0-1.35-.28-1.7-.82', stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linecap': 'round' })
+      break
+    case 'js':
+      appendSVGEl(doc, svg, 'rect', { x: '1', y: '1', width: '14', height: '14', rx: '2.5', fill: 'currentColor', 'fill-opacity': '0.16', stroke: 'currentColor', 'stroke-opacity': '0.55', 'stroke-width': '1' })
+      appendSVGEl(doc, svg, 'path', { d: 'M6.4 5.8v3.7c0 .9-.5 1.4-1.35 1.4-.55 0-1-.22-1.25-.62', stroke: 'currentColor', 'stroke-width': '1.35', 'stroke-linecap': 'round' })
+      appendSVGEl(doc, svg, 'path', { d: 'M12.3 6.5c-.3-.5-.9-.8-1.55-.8-.95 0-1.55.5-1.55 1.25 0 .7.45 1.05 1.55 1.3 1.05.25 1.65.58 1.65 1.38 0 .82-.72 1.32-1.72 1.32-.75 0-1.35-.28-1.7-.82', stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linecap': 'round' })
+      break
+    case 'css':
+      appendSVGEl(doc, svg, 'path', { d: 'M6 3C4.8 3 4.3 3.7 4.3 4.8v1.7c0 .8-.4 1.3-1.2 1.5.8.2 1.2.7 1.2 1.5v1.7c0 1.1.5 1.8 1.7 1.8M10 3c1.2 0 1.7.7 1.7 1.8v1.7c0 .8.4 1.3 1.2 1.5-.8.2-1.2.7-1.2 1.5v1.7c0 1.1-.5 1.8-1.7 1.8', stroke: 'currentColor', 'stroke-width': '1.45', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+      break
+    case 'data':
+      appendSVGEl(doc, svg, 'path', { d: 'M3.5 4.2C3.5 3.1 5.5 2.2 8 2.2s4.5.9 4.5 2v7.6c0 1.1-2 2-4.5 2s-4.5-.9-4.5-2V4.2z', stroke: 'currentColor', 'stroke-width': '1.3' })
+      appendSVGEl(doc, svg, 'path', { d: 'M3.5 4.2c0 1.1 2 2 4.5 2s4.5-.9 4.5-2M3.5 8c0 1.1 2 2 4.5 2s4.5-.9 4.5-2', stroke: 'currentColor', 'stroke-width': '1.3' })
+      break
+    case 'doc':
+      appendSVGEl(doc, svg, 'path', { d: 'M4 2.2h5.2L12.5 5.5v8.3a1 1 0 01-1 1H4a1 1 0 01-1-1V3.2a1 1 0 011-1z', stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linejoin': 'round' })
+      appendSVGEl(doc, svg, 'path', { d: 'M5.5 8h4.5M5.5 10.8h4.5', stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linecap': 'round' })
+      break
+    case 'pr':
+      appendSVGEl(doc, svg, 'circle', { cx: '4.5', cy: '3.8', r: '1.8', stroke: 'currentColor', 'stroke-width': '1.4' })
+      appendSVGEl(doc, svg, 'circle', { cx: '4.5', cy: '12.2', r: '1.8', stroke: 'currentColor', 'stroke-width': '1.4' })
+      appendSVGEl(doc, svg, 'circle', { cx: '11.8', cy: '12.2', r: '1.8', stroke: 'currentColor', 'stroke-width': '1.4' })
+      appendSVGEl(doc, svg, 'path', { d: 'M4.5 5.6v4.8M8.2 3.8h1.8c1 0 1.8.8 1.8 1.8v4.8', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round' })
+      appendSVGEl(doc, svg, 'path', { d: 'M9.4 2.4L7.9 3.8l1.5 1.4', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+      break
+    case 'issue':
+      appendSVGEl(doc, svg, 'circle', { cx: '8', cy: '8', r: '5.5', stroke: 'currentColor', 'stroke-width': '1.4' })
+      appendSVGEl(doc, svg, 'circle', { cx: '8', cy: '8', r: '1.5', fill: 'currentColor' })
+      break
+    case 'go':
+    case 'py':
+    case 'code':
+    default:
+      appendSVGEl(doc, svg, 'path', { d: 'M5.5 4.5L2.2 8l3.3 3.5M10.5 4.5L13.8 8l-3.3 3.5M9 3.2L7 12.8', stroke: 'currentColor', 'stroke-width': '1.35', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+      break
+  }
+
+  return svg
+}
+
+function createEntityIconSpan(doc: Document, kind: InlineFileKind | 'pr' | 'issue'): HTMLSpanElement {
+  const icon = doc.createElement('span')
+  icon.className = 'k-ai-entity__icon'
+  icon.setAttribute('aria-hidden', 'true')
+  icon.appendChild(createEntityIconSVG(doc, kind))
+  return icon
+}
+
+function fillStructuredFileParts(
+  doc: Document,
+  target: Element,
+  parsed: ParsedFileEntity,
+  leadingWs = '',
+  trailingWs = '',
+): void {
+  if (leadingWs) target.appendChild(doc.createTextNode(leadingWs))
+  if (parsed.dir) {
+    const dirSpan = doc.createElement('span')
+    dirSpan.className = 'k-ai-entity__dir'
+    dirSpan.textContent = parsed.dir
+    target.appendChild(dirSpan)
+  }
+  const nameSpan = doc.createElement('span')
+  nameSpan.className = 'k-ai-entity__name'
+  nameSpan.textContent = parsed.name
+  target.appendChild(nameSpan)
+  if (parsed.line) {
+    const lineSpan = doc.createElement('span')
+    lineSpan.className = 'k-ai-entity__line'
+    lineSpan.textContent = parsed.line
+    target.appendChild(lineSpan)
+  }
+  if (trailingWs) target.appendChild(doc.createTextNode(trailingWs))
+}
+
+function prependGluedEntityIcon(doc: Document, anchor: HTMLAnchorElement, kind: 'pr' | 'issue'): void {
+  const icon = createEntityIconSpan(doc, kind)
+  const lead = doc.createElement('span')
+  lead.className = 'k-ai-entity__lead'
+  lead.appendChild(icon)
+
+  const first = anchor.firstChild
+  if (first && first.nodeType === 3) {
+    const text = first.nodeValue ?? ''
+    const match = /^(\s*\S+)([\s\S]*)$/.exec(text)
+    if (match) {
+      lead.appendChild(doc.createTextNode(match[1]))
+      if (match[2]) {
+        first.nodeValue = match[2]
+        anchor.insertBefore(lead, first)
+      } else {
+        anchor.replaceChild(lead, first)
+      }
+      return
+    }
+  } else if (first && first.nodeType === 1 && !/\s/.test(first.textContent ?? '')) {
+    anchor.insertBefore(lead, first)
+    lead.appendChild(first)
+    return
+  }
+
+  anchor.insertBefore(lead, anchor.firstChild)
+}
+
+function isPlainOrSingleCodeAnchor(anchor: HTMLAnchorElement): boolean {
+  if (anchor.children.length === 0) return true
+  if (anchor.children.length !== 1 || anchor.firstElementChild?.tagName !== 'CODE') return false
+  const codeEl = anchor.firstElementChild
+  return Array.from(anchor.childNodes).every(node => node === codeEl || (node.nodeType === 3 && !(node.textContent ?? '').trim()))
+}
+
+function decorateSubagentLinksInDoc(doc: Document, subagentTargets?: ReadonlyMap<string, string>): boolean {
   const allowedTargets = new Set(subagentTargets ? subagentTargets.values() : [])
-  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
   let changed = false
   for (const anchor of Array.from(doc.body.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
     const href = anchor.getAttribute('href') || ''
@@ -242,12 +561,69 @@ function decorateSubagentLinks(html: string, subagentTargets?: ReadonlyMap<strin
     anchor.removeAttribute('rel')
     changed = true
   }
-  return changed ? doc.body.innerHTML : html
+  return changed
 }
 
-function wrapScrollableTables(html: string): string {
-  if (!html || !html.includes('<table') || typeof DOMParser !== 'function') return html
-  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
+function decorateInlineEntitiesInDoc(doc: Document): boolean {
+  let changed = false
+
+  for (const code of Array.from(doc.body.querySelectorAll('code'))) {
+    if (code.closest('pre, a') || code.children.length > 0) continue
+    const parsed = parseInlineFileEntity(code.textContent ?? '')
+    if (!parsed) continue
+    code.classList.add('k-ai-entity', 'k-ai-entity--file')
+    code.setAttribute('data-file-kind', parsed.kind)
+    code.textContent = ''
+    code.appendChild(createEntityIconSpan(doc, parsed.kind))
+    fillStructuredFileParts(doc, code, parsed)
+    changed = true
+  }
+
+  for (const anchor of Array.from(doc.body.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
+    const href = anchor.getAttribute('href') || ''
+    if (href.startsWith('#')) continue
+    if (anchor.hasAttribute('data-railgrid-subagent') || anchor.hasAttribute('data-railgrid-citation')) continue
+    if (anchor.querySelector('img, svg')) continue
+
+    const ghKind = classifyGitHubEntityURL(href)
+    if (ghKind && (anchor.textContent ?? '').trim()) {
+      anchor.classList.add('k-ai-entity', `k-ai-entity--${ghKind}`)
+      prependGluedEntityIcon(doc, anchor, ghKind)
+      changed = true
+      continue
+    }
+
+    if (isPlainOrSingleCodeAnchor(anchor)) {
+      const codeChild = anchor.children.length === 1 && anchor.firstElementChild?.tagName === 'CODE'
+        ? anchor.firstElementChild
+        : null
+      const sourceText = codeChild ? (codeChild.textContent ?? '') : (anchor.textContent ?? '')
+      const wsMatch = /^(\s*)([\s\S]*?)(\s*)$/.exec(sourceText)
+      const leadingWs = wsMatch ? wsMatch[1] : ''
+      const trimmedText = wsMatch ? wsMatch[2] : sourceText.trim()
+      const trailingWs = wsMatch ? wsMatch[3] : ''
+      const parsed = parseInlineFileEntity(trimmedText)
+      if (!parsed) continue
+      anchor.classList.add('k-ai-entity', 'k-ai-entity--file-link')
+      anchor.setAttribute('data-file-kind', parsed.kind)
+      if (codeChild) {
+        codeChild.textContent = ''
+        fillStructuredFileParts(doc, codeChild, parsed, leadingWs, trailingWs)
+        anchor.insertBefore(createEntityIconSpan(doc, parsed.kind), codeChild)
+      } else {
+        anchor.textContent = ''
+        if (leadingWs) anchor.appendChild(doc.createTextNode(leadingWs))
+        anchor.appendChild(createEntityIconSpan(doc, parsed.kind))
+        fillStructuredFileParts(doc, anchor, parsed, '', trailingWs)
+      }
+      changed = true
+    }
+  }
+
+  return changed
+}
+
+function wrapScrollableTablesInDoc(doc: Document): boolean {
   let changed = false
   for (const table of Array.from(doc.body.querySelectorAll('table'))) {
     if (table.parentElement?.classList.contains('k-ai-table-scroll')) continue
@@ -257,14 +633,25 @@ function wrapScrollableTables(html: string): string {
     wrapper.appendChild(table)
     changed = true
   }
-  return changed ? doc.body.innerHTML : html
+  return changed
 }
 
 function renderSanitizedHTML(source: string, subagentTargets?: ReadonlyMap<string, string>): string {
   ensureSanitizerHook()
   const rawHTML = rewriteConversationLinks(source || '', subagentTargets)
   const sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
-  return wrapScrollableTables(decorateSubagentLinks(sanitized, subagentTargets))
+  const hasSubagents = sanitized.includes(SUBAGENT_LINK_PREFIX)
+  const hasEntities = sanitized.includes('<code') || sanitized.includes('<a ')
+  const hasTables = sanitized.includes('<table')
+  if ((!hasSubagents && !hasEntities && !hasTables) || typeof DOMParser !== 'function') {
+    return sanitized
+  }
+  const doc = new DOMParser().parseFromString(`<body>${sanitized}</body>`, 'text/html')
+  let changed = false
+  if (hasSubagents) changed = decorateSubagentLinksInDoc(doc, subagentTargets) || changed
+  if (hasEntities) changed = decorateInlineEntitiesInDoc(doc) || changed
+  if (hasTables) changed = wrapScrollableTablesInDoc(doc) || changed
+  return changed ? doc.body.innerHTML : sanitized
 }
 
 // renderAssistantReply renders an assistant reply and resolves its resource

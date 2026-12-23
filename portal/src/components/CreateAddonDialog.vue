@@ -78,12 +78,7 @@ async function submit() {
       }]
     }
     if (disposed) return
-    const transition = tenant.beginWorkspaceTransition()
-    try {
-      await router.push({ name: 'dashboard', params: { orgID, workspaceID } })
-    } finally {
-      tenant.endWorkspaceTransition(transition)
-    }
+    await router.push({ name: 'dashboard', params: { orgID, workspaceID } })
     disposed = true
     emit('close')
   } catch (e) {

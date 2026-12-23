@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -33,6 +32,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/verbcall"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication/appauth"
 )
 
 const accessVerb = "access"
@@ -171,7 +171,7 @@ func CaptureThumbnail(o ThumbnailOptions) thumbnail.Capturer {
 				return nil, err
 			}
 			if res.isError {
-				return nil, fmt.Errorf("preview browser session handoff: %s", navigationSummary(redactText(res.text), "the hub handoff did not load"))
+				return nil, fmt.Errorf("preview browser session handoff: %s", navigationSummary(appauth.RedactURLs(res.text), "the hub handoff did not load"))
 			}
 		}
 		nav, err := s.call(ctx, toolNavigate, map[string]any{"url": targetURL})
@@ -179,7 +179,7 @@ func CaptureThumbnail(o ThumbnailOptions) thumbnail.Capturer {
 			return nil, err
 		}
 		if nav.isError {
-			return nil, fmt.Errorf("preview screenshot was not captured: %s", navigationSummary(redactText(nav.text), "the preview did not load"))
+			return nil, fmt.Errorf("preview screenshot was not captured: %s", navigationSummary(appauth.RedactURLs(nav.text), "the preview did not load"))
 		}
 		shot, err := s.call(ctx, toolScreenshot, map[string]any{"type": "png"})
 		if err != nil {
@@ -239,39 +239,4 @@ func navigationSummary(text, fallback string) string {
 		substantive = strings.TrimSpace(string(runes[:237])) + "..."
 	}
 	return substantive
-}
-
-var authURL = regexp.MustCompile(`(?i)(https?://[^/\s"'<>]+)?(/services/authentication/apps/gate/authorize|/services/authentication/apps/handoff|/__railgrid/auth/callback|/auth/apps/preview-handoff)(\?[^\s"'<>]*)?`)
-
-func redactText(text string) string {
-	return authURL.ReplaceAllStringFunc(text, func(match string) string {
-		parts := authURL.FindStringSubmatch(match)
-		if len(parts) != 4 || parts[3] == "" {
-			return match
-		}
-		query := strings.TrimPrefix(parts[3], "?")
-		fragment := ""
-		if i := strings.IndexByte(query, '#'); i >= 0 {
-			query, fragment = query[:i], query[i:]
-		}
-		suffix := ""
-		for len(query) > 0 && strings.ContainsRune(".,;:!?)]}", rune(query[len(query)-1])) {
-			suffix, query = query[len(query)-1:]+suffix, query[:len(query)-1]
-		}
-		if query == "" {
-			return match
-		}
-		path := strings.ToLower(parts[2])
-		pairs := strings.Split(query, "&")
-		for i, pair := range pairs {
-			key, _, _ := strings.Cut(pair, "=")
-			if decoded, err := url.QueryUnescape(key); err == nil {
-				key = decoded
-			}
-			if strings.EqualFold(key, "state") || (path != "/services/authentication/apps/gate/authorize" && strings.EqualFold(key, "code")) {
-				pairs[i] = strings.SplitN(pair, "=", 2)[0] + "=[redacted]"
-			}
-		}
-		return parts[1] + parts[2] + "?" + strings.Join(pairs, "&") + fragment + suffix
-	})
 }

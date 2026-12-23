@@ -307,3 +307,27 @@ func TestReasoningDeltaAndSubagentReasoningStep(t *testing.T) {
 		t.Fatalf("reasoning leaked into subagent Final: %q", st.Final)
 	}
 }
+
+func TestBoundedSubagentsSnapshotStripsReasoningSteps(t *testing.T) {
+	src := map[string]*SubagentState{
+		"sub-1": {
+			ID:     "sub-1",
+			Role:   "Scout",
+			Status: SubagentRunning,
+			Steps: []SubagentStep{
+				{ID: "r1", Kind: "reasoning", Text: "verbose internal thought"},
+				{ID: "t1", Kind: "tool", Name: "read_file", Status: "completed"},
+				{ID: "m1", Kind: "message", Text: "summary"},
+			},
+		},
+	}
+	snap := boundedSubagentsSnapshot(src)
+	got := snap["sub-1"]
+	if got == nil || len(got.Steps) != 2 || got.Steps[0].Kind != "tool" || got.Steps[1].Kind != "message" {
+		t.Fatalf("snapshot steps = %+v, want [tool, message]", got)
+	}
+	// Live source map remains untouched.
+	if len(src["sub-1"].Steps) != 3 {
+		t.Fatalf("live subagent steps mutated: %+v", src["sub-1"].Steps)
+	}
+}

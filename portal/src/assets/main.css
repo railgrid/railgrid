@@ -31,7 +31,7 @@
 @theme {
   --font-sans: "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif;
   --font-display: "Archivo Variable", "Instrument Sans Variable", ui-sans-serif, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
   /* ── Sharp radius scale (overrides Tailwind defaults globally) ── */
   --radius-xs: 2px;
@@ -90,11 +90,6 @@
   --addon-tint-amber-bg: rgba(240, 166, 58, 0.14);
   --addon-tint-rose: #f472b6;
   --addon-tint-rose-bg: rgba(244, 114, 182, 0.15);
-  --addon-hero-glow-indigo: rgba(56, 78, 198, 0.22);
-  --addon-hero-wash-start: rgba(139, 107, 255, 0.22);
-  --addon-hero-wash-mid: rgba(139, 107, 255, 0.05);
-  --addon-hero-wash-end: transparent;
-  --addon-hero-tile-bg: rgba(17, 19, 32, 0.9);
 }
 
 /* ── Light override (sharpened light — same shapes, glow becomes shadow) ── */
@@ -139,21 +134,27 @@ html.light {
   --addon-tint-amber-bg: rgba(180, 83, 9, 0.11);
   --addon-tint-rose: #db2777;
   --addon-tint-rose-bg: rgba(219, 39, 119, 0.11);
-  --addon-hero-glow-indigo: rgba(129, 140, 248, 0.16);
-  --addon-hero-wash-start: rgba(107, 72, 232, 0.14);
-  --addon-hero-wash-mid: rgba(107, 72, 232, 0.04);
-  --addon-hero-wash-end: #f8f7fc;
-  --addon-hero-tile-bg: rgba(255, 255, 255, 0.94);
 }
 
 body {
   background-color: var(--color-surface);
   color: var(--color-text-primary);
   font-family: var(--font-sans);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-optical-sizing: auto;
+  font-synthesis-weight: none;
   /* Native checkboxes/radios/progress pick up the brand violet instead of
    * the OS default blue. */
   accent-color: var(--color-accent);
+}
+
+/* Calibrate unhinted Instrument Sans Variable on low-DPI (1x) Windows
+ * DirectWrite/ClearType displays so regular stems match macOS CoreText
+ * without affecting macOS, Linux, or Windows 150%+ HiDPI scaling. */
+@media (max-resolution: 1.25dppx) {
+  html.platform-windows body {
+    font-weight: 430;
+    text-rendering: geometricPrecision;
+  }
 }
 
 /*
@@ -214,23 +215,29 @@ html.light .contour-grid {
 }
 .ambient-haze::before {
   background:
-    radial-gradient(ellipse 68% 52% at 50% var(--rg-haze-y, 30%), rgba(139, 107, 255, 0.24) 0%, rgba(107, 72, 232, 0.11) 42%, transparent 74%),
-    radial-gradient(ellipse 46% 36% at 44% var(--rg-haze-secondary-y, 37%), rgba(169, 146, 255, 0.12) 0%, transparent 68%);
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.025'/%3E%3C/svg%3E"),
+    radial-gradient(ellipse 68% 52% at 50% var(--rg-haze-y, 30%), rgba(139, 107, 255, 0.24) 0%, rgba(139, 107, 255, 0.215) 16%, rgba(124, 92, 245, 0.17) 32%, rgba(107, 72, 232, 0.115) 48%, rgba(107, 72, 232, 0.055) 62%, rgba(107, 72, 232, 0.018) 74%, rgba(107, 72, 232, 0) 86%),
+    radial-gradient(ellipse 46% 36% at 44% var(--rg-haze-secondary-y, 37%), rgba(169, 146, 255, 0.12) 0%, rgba(169, 146, 255, 0.088) 24%, rgba(169, 146, 255, 0.042) 48%, rgba(169, 146, 255, 0.012) 66%, rgba(169, 146, 255, 0) 80%);
+  background-size: 160px 160px, 100% 100%, 100% 100%;
+  -webkit-mask-image: radial-gradient(ellipse 74% 58% at 50% var(--rg-haze-y, 30%), #000 0%, #000 45%, transparent 78%);
+  mask-image: radial-gradient(ellipse 74% 58% at 50% var(--rg-haze-y, 30%), #000 0%, #000 45%, transparent 78%);
   animation: rg-haze-outer 7s ease-in-out infinite;
 }
 .ambient-haze::after {
   background:
-    radial-gradient(ellipse 38% 32% at 50% var(--rg-haze-core-y, 28%), rgba(196, 181, 253, 0.22) 0%, rgba(139, 107, 255, 0.12) 45%, transparent 72%);
+    radial-gradient(ellipse 38% 32% at 50% var(--rg-haze-core-y, 28%), rgba(196, 181, 253, 0.22) 0%, rgba(176, 155, 254, 0.185) 20%, rgba(139, 107, 255, 0.125) 38%, rgba(139, 107, 255, 0.06) 54%, rgba(139, 107, 255, 0.018) 68%, rgba(139, 107, 255, 0) 80%);
   animation: rg-haze-core 5.2s ease-in-out infinite;
 }
 html.light .ambient-haze::before {
   background:
-    radial-gradient(ellipse 72% 56% at 50% var(--rg-haze-y, 30%), rgba(139, 107, 255, 0.20) 0%, rgba(196, 181, 253, 0.16) 44%, transparent 76%),
-    radial-gradient(ellipse 48% 38% at 55% var(--rg-haze-secondary-y, 37%), rgba(167, 139, 250, 0.14) 0%, transparent 70%);
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.025'/%3E%3C/svg%3E"),
+    radial-gradient(ellipse 72% 56% at 50% var(--rg-haze-y, 30%), rgba(139, 107, 255, 0.20) 0%, rgba(149, 120, 255, 0.18) 16%, rgba(167, 139, 250, 0.145) 32%, rgba(182, 160, 252, 0.095) 48%, rgba(196, 181, 253, 0.045) 62%, rgba(196, 181, 253, 0.015) 74%, rgba(196, 181, 253, 0) 86%),
+    radial-gradient(ellipse 48% 38% at 55% var(--rg-haze-secondary-y, 37%), rgba(167, 139, 250, 0.13) 0%, rgba(167, 139, 250, 0.095) 24%, rgba(167, 139, 250, 0.045) 48%, rgba(167, 139, 250, 0.012) 66%, rgba(167, 139, 250, 0) 80%);
+  background-size: 160px 160px, 100% 100%, 100% 100%;
 }
 html.light .ambient-haze::after {
   background:
-    radial-gradient(ellipse 40% 34% at 50% var(--rg-haze-core-y, 28%), rgba(139, 107, 255, 0.16) 0%, rgba(196, 181, 253, 0.12) 46%, transparent 72%);
+    radial-gradient(ellipse 40% 34% at 50% var(--rg-haze-core-y, 28%), rgba(139, 107, 255, 0.15) 0%, rgba(154, 127, 255, 0.125) 20%, rgba(173, 152, 254, 0.085) 38%, rgba(196, 181, 253, 0.042) 54%, rgba(196, 181, 253, 0.012) 68%, rgba(196, 181, 253, 0) 80%);
 }
 html.is-tab-hidden .ambient-haze::before,
 html.is-tab-hidden .ambient-haze::after {
@@ -364,11 +371,11 @@ html.light .island {
 ::-webkit-scrollbar { width: 4px; height: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  background: color-mix(in srgb, var(--color-text-muted) 14%, transparent);
   border-radius: 2px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 35%, transparent);
 }
 
 /* ── Selection ── */

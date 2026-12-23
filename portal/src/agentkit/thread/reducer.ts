@@ -37,10 +37,26 @@ export interface ChatState {
   // version changes on every applied change, for a view that holds the state
   // in a shallowRef.
   version: number
+  // Ephemeral live-only items carry seq 0 so durable pagination cursors ignore
+  // them; their display placement is anchored here by (afterSeq, ordinal).
+  ephemeralOrder?: Map<string, { afterSeq: number; ordinal: number }>
+  ephemeralCounter?: number
+  // Ephemeral live-only subagent reasoning steps keyed by subagent itemID -> stepID.
+  ephemeralSubagentReasoning?: Map<string, Map<string, { id: string; text: string; afterStepID: string; ordinal: number }>>
 }
 
 export function emptyChatState(sessionID: string): ChatState {
-  return { sessionID, lastSeq: 0, items: new Map(), turns: new Map(), requests: new Map(), version: 0 }
+  return {
+    sessionID,
+    lastSeq: 0,
+    items: new Map(),
+    turns: new Map(),
+    requests: new Map(),
+    version: 0,
+    ephemeralOrder: new Map(),
+    ephemeralCounter: 0,
+    ephemeralSubagentReasoning: new Map(),
+  }
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -66,6 +82,31 @@ function upsertItem(state: ChatState, item: Item): void {
     next = item
   }
   if (!next.seq && prev?.seq) next.seq = prev.seq
+  if (!next.seq) {
+    state.ephemeralOrder ??= new Map()
+    if (!state.ephemeralOrder.has(next.id)) {
+      const meta = record(next.data)
+      let afterSeq: number
+      if (typeof meta.afterSeq === 'number' && Number.isFinite(meta.afterSeq) && meta.afterSeq >= 0) {
+        afterSeq = meta.afterSeq
+      } else {
+        let maxTurnSeq = 0
+        let maxAllSeq = 0
+        for (const existing of state.items.values()) {
+          if (existing.seq > 0 && Number.isInteger(existing.seq)) {
+            if (existing.seq > maxAllSeq) maxAllSeq = existing.seq
+            if (next.turnID && existing.turnID === next.turnID && existing.seq > maxTurnSeq) {
+              maxTurnSeq = existing.seq
+            }
+          }
+        }
+        afterSeq = next.turnID && maxTurnSeq > 0 ? maxTurnSeq : maxAllSeq
+      }
+      const ordinal = (state.ephemeralCounter ?? 0) + 1
+      state.ephemeralCounter = ordinal
+      state.ephemeralOrder.set(next.id, { afterSeq, ordinal })
+    }
+  }
   state.items.set(item.id, next)
   const request = requestOfItem(next)
   if (request) upsertRequest(state, request)
@@ -91,7 +132,11 @@ function upsertTurn(state: ChatState, turn: Turn): void {
       return
     }
   }
-  state.turns.set(turn.id, prev ? { ...prev, ...dropUndefined(turn) } : turn)
+  const next = prev ? { ...prev, ...dropUndefined(turn) } : turn
+  state.turns.set(turn.id, next)
+  if (isTerminalTurnStatus(next.status)) {
+    settleEphemeralReasoningForTurn(state, next.id, next.status)
+  }
 }
 
 function upsertRequest(state: ChatState, request: Request): void {
@@ -129,11 +174,33 @@ export function applyRequests(state: ChatState, requests: readonly Request[]): C
   return state
 }
 
+function settleEphemeralReasoningForTurn(state: ChatState, turnID: string, status: TurnStatus): void {
+  if (!turnID || !isTerminalTurnStatus(status)) return
+  const nextStatus = status === 'failed' ? 'failed' : 'completed'
+  for (const [id, item] of state.items.entries()) {
+    if (!item.seq && item.turnID === turnID && item.type === 'reasoning' && item.status === 'in_progress') {
+      state.items.set(id, { ...item, status: nextStatus })
+    }
+  }
+}
+
+function itemSortKey(state: ChatState, item: Item): [number, number] {
+  if (item.seq > 0) return [item.seq, 0]
+  const entry = state.ephemeralOrder?.get(item.id)
+  return entry ? [entry.afterSeq, entry.ordinal] : [0, 0]
+}
+
+function compareItems(state: ChatState, a: Item, b: Item): number {
+  const [aSeq, aOrd] = itemSortKey(state, a)
+  const [bSeq, bOrd] = itemSortKey(state, b)
+  return aSeq - bSeq || aOrd - bOrd
+}
+
 // oldestItemSeq is the lowest item sequence in state, or 0 if none.
 export function oldestItemSeq(state: ChatState): number {
   let minSeq = 0
   for (const item of state.items.values()) {
-    if (item.seq > 0 && (minSeq === 0 || item.seq < minSeq)) minSeq = item.seq
+    if (item.seq > 0 && Number.isInteger(item.seq) && (minSeq === 0 || item.seq < minSeq)) minSeq = item.seq
   }
   return minSeq
 }
@@ -191,12 +258,65 @@ export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
     case 'item.started':
     case 'item.updated':
     case 'item.completed':
-      if (data.item) upsertItem(state, data.item as Item)
+      if (data.item) {
+        const incoming = data.item as Item
+        if (event.type === 'item.started' && !incoming.seq && incoming.type === 'reasoning' && incoming.turnID) {
+          const turn = state.turns.get(incoming.turnID)
+          if (turn && isTerminalTurnStatus(turn.status)) break
+        }
+        upsertItem(state, incoming)
+      }
       break
     case 'item.delta': {
       const id = event.itemID
-      const item = id ? state.items.get(id) : undefined
       const delta = typeof data.delta === 'string' ? data.delta : ''
+      if (id && delta && data.type === 'subagent_reasoning' && typeof data.stepID === 'string' && data.stepID) {
+        if (event.turnID) {
+          const turn = state.turns.get(event.turnID)
+          if (turn && isTerminalTurnStatus(turn.status)) break
+        }
+        const existingItem = state.items.get(id)
+        if (existingItem && existingItem.status !== 'in_progress') break
+        state.ephemeralSubagentReasoning ??= new Map()
+        let byStep = state.ephemeralSubagentReasoning.get(id)
+        if (!byStep) {
+          byStep = new Map()
+          state.ephemeralSubagentReasoning.set(id, byStep)
+        }
+        const stepID = data.stepID
+        const prev = byStep.get(stepID)
+        const afterStepID = typeof data.afterStepID === 'string' ? data.afterStepID : (prev?.afterStepID ?? '')
+        if (prev && data.replace !== true) {
+          byStep.set(stepID, { ...prev, text: prev.text + delta, afterStepID })
+        } else {
+          const ordinal = prev?.ordinal ?? ((state.ephemeralCounter ?? 0) + 1)
+          if (!prev) state.ephemeralCounter = ordinal
+          byStep.set(stepID, { id: stepID, text: delta, afterStepID, ordinal })
+        }
+        break
+      }
+      let item = id ? state.items.get(id) : undefined
+      if (!item && id && delta && data.type === 'reasoning' && event.turnID) {
+        const turn = state.turns.get(event.turnID)
+        if (turn && isTerminalTurnStatus(turn.status)) break
+        const afterSeq = typeof data.afterSeq === 'number' && Number.isFinite(data.afterSeq) && data.afterSeq >= 0
+          ? data.afterSeq
+          : undefined
+        upsertItem(state, {
+          sessionID: event.sessionID || state.sessionID,
+          seq: 0,
+          id,
+          turnID: event.turnID,
+          type: 'reasoning',
+          role: 'assistant',
+          status: 'in_progress',
+          content: '',
+          ...(afterSeq !== undefined ? { data: { afterSeq } } : {}),
+          createdAt: event.createdAt || '',
+          updatedAt: event.createdAt || '',
+        })
+        item = state.items.get(id)
+      }
       // A delta after its item settled is already in the settled content.
       if (item && item.status === 'in_progress' && delta) {
         state.items.set(item.id, { ...item, content: (item.content ?? '') + delta })
@@ -284,7 +404,28 @@ function toolOf(item: Item): ToolCall {
     pending: item.status === 'in_progress',
     ...appOf(item, data, failed),
     ...uiOf(item, data, failed),
+    ...imagesOf(item, data, failed),
   }
+}
+
+// imagesOf extracts persisted tool-generated image receipts from a settled, successful tool item.
+function imagesOf(item: Item, data: Record<string, unknown>, failed: boolean): { images?: ToolCall['images'] } {
+  if (failed || item.status !== 'completed') return {}
+  const list = data.images
+  if (!Array.isArray(list) || !list.length) return {}
+  const out: NonNullable<ToolCall['images']> = []
+  for (const raw of list) {
+    const img = record(raw)
+    const id = typeof img.id === 'string' ? img.id.trim() : ''
+    const filename = typeof img.filename === 'string' ? img.filename.trim() : ''
+    const contentType = typeof img.contentType === 'string' ? img.contentType.trim() : ''
+    const sha256 = typeof img.sha256 === 'string' ? img.sha256.trim() : ''
+    const sizeBytes = typeof img.sizeBytes === 'number' && Number.isFinite(img.sizeBytes) && img.sizeBytes >= 0 ? img.sizeBytes : -1
+    const createdAt = typeof img.createdAt === 'string' && img.createdAt ? img.createdAt : (item.updatedAt || item.createdAt || '')
+    if (!id || !filename || !contentType || !sha256 || sizeBytes < 0) continue
+    out.push({ id, filename, contentType, sizeBytes, sha256, createdAt })
+  }
+  return out.length ? { images: out } : {}
 }
 
 // uiOf is the Generative UI receipt of a settled, successful render_ui item.
@@ -381,7 +522,50 @@ function isGenericSubagentRole(role: string | undefined): boolean {
   return !clean || clean === 'subagent'
 }
 
-export function subagentOf(item: Item): SubagentCall | null {
+function mergeEphemeralSubagentReasoning(steps: SubagentStep[], itemID: string, state?: ChatState): SubagentStep[] {
+  const byStep = state?.ephemeralSubagentReasoning?.get(itemID)
+  if (!byStep || byStep.size === 0) return steps
+  const durableIDs = new Set(steps.map(s => s.id))
+  const pending = [...byStep.values()]
+    .filter(entry => entry.text.trim() && !durableIDs.has(entry.id))
+    .sort((a, b) => a.ordinal - b.ordinal)
+  if (pending.length === 0) return steps
+
+  const toStep = (entry: { id: string; text: string }): SubagentStep => ({
+    id: entry.id,
+    kind: 'reasoning',
+    text: entry.text,
+  })
+  const leading: SubagentStep[] = []
+  const byAnchor = new Map<string, SubagentStep[]>()
+  for (const entry of pending) {
+    if (!entry.afterStepID) {
+      leading.push(toStep(entry))
+      continue
+    }
+    if (!durableIDs.has(entry.afterStepID)) continue
+    let list = byAnchor.get(entry.afterStepID)
+    if (!list) {
+      list = []
+      byAnchor.set(entry.afterStepID, list)
+    }
+    list.push(toStep(entry))
+  }
+  const merged: SubagentStep[] = [...leading]
+  for (const step of steps) {
+    merged.push(step)
+    const anchored = byAnchor.get(step.id)
+    if (anchored) merged.push(...anchored)
+  }
+  for (const entry of pending) {
+    if (entry.afterStepID && !durableIDs.has(entry.afterStepID)) {
+      merged.push(toStep(entry))
+    }
+  }
+  return merged
+}
+
+export function subagentOf(item: Item, state?: ChatState): SubagentCall | null {
   if (item.type !== 'subagent') return null
   const data = record(item.data)
   const id = typeof data.id === 'string' && data.id.trim() ? data.id.trim() : item.id
@@ -395,7 +579,7 @@ export function subagentOf(item: Item): SubagentCall | null {
     status = 'failed'
   }
   const rawSteps = Array.isArray(data.steps) ? data.steps : []
-  const steps: SubagentStep[] = []
+  const durableSteps: SubagentStep[] = []
   for (const entry of rawSteps) {
     const step = record(entry)
     const stepID = typeof step.id === 'string' ? step.id : ''
@@ -408,7 +592,7 @@ export function subagentOf(item: Item): SubagentCall | null {
       ? step.durationMs
       : (typeof step.durationMS === 'number' ? step.durationMS : undefined)
     const exitCode = typeof step.exitCode === 'number' ? step.exitCode : undefined
-    steps.push({
+    durableSteps.push({
       id: stepID,
       kind,
       ...(typeof step.phase === 'string' && step.phase ? { phase: step.phase } : {}),
@@ -422,6 +606,7 @@ export function subagentOf(item: Item): SubagentCall | null {
       ...(durationMS !== undefined && durationMS > 0 ? { durationMS } : {}),
     })
   }
+  const steps = mergeEphemeralSubagentReasoning(durableSteps, item.id, state)
   const rawFinal = typeof data.final === 'string' && data.final
     ? data.final
     : (status === 'completed' && typeof item.content === 'string' && item.content ? item.content : undefined)
@@ -486,7 +671,7 @@ export function subagentsOf(state: ChatState): SubagentCall[] {
   const aliasToCanonical = new Map<string, string>()
   const items = Array.from(state.items.values()).sort((a, b) => a.seq - b.seq)
   for (const item of items) {
-    const sub = subagentOf(item)
+    const sub = subagentOf(item, state)
     if (!sub) continue
     const canonicalByAlias = aliasToCanonical.get(sub.id)
       ?? (sub.conversationID ? aliasToCanonical.get(sub.conversationID) : undefined)
@@ -723,9 +908,9 @@ export interface ProjectOptions {
 // transcript did. Steering messages follow the turn they were sent into.
 export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessage[] {
   const byTurn = new Map<string, Item[]>()
-  const order: { key: string; seq: number; at: string }[] = []
+  const order: { key: string; seq: number; ordinal: number; at: string }[] = []
   const loose: Item[] = []
-  for (const item of [...state.items.values()].sort((a, b) => a.seq - b.seq)) {
+  for (const item of [...state.items.values()].sort((a, b) => compareItems(state, a, b))) {
     if (!item.turnID) {
       loose.push(item)
       continue
@@ -734,7 +919,8 @@ export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessag
     if (!list) {
       list = []
       byTurn.set(item.turnID, list)
-      order.push({ key: item.turnID, seq: item.seq, at: item.createdAt })
+      const [seq, ordinal] = itemSortKey(state, item)
+      order.push({ key: item.turnID, seq: seq || Number.MAX_SAFE_INTEGER, ordinal, at: item.createdAt })
     }
     list.push(item)
   }
@@ -742,10 +928,10 @@ export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessag
   for (const turn of state.turns.values()) {
     if (!byTurn.has(turn.id)) {
       byTurn.set(turn.id, [])
-      order.push({ key: turn.id, seq: Number.MAX_SAFE_INTEGER, at: turn.createdAt })
+      order.push({ key: turn.id, seq: Number.MAX_SAFE_INTEGER, ordinal: 0, at: turn.createdAt })
     }
   }
-  order.sort((a, b) => a.seq - b.seq || a.at.localeCompare(b.at))
+  order.sort((a, b) => a.seq - b.seq || a.ordinal - b.ordinal || a.at.localeCompare(b.at))
 
   const out: ChatMessage[] = []
   for (const item of loose) {
@@ -780,7 +966,7 @@ function projectTurn(
   }
   for (const item of items) {
     if (item.type === 'subagent') {
-      const sub = subagentOf(item)
+      const sub = subagentOf(item, state)
       if (sub) {
         knownSubagentIDs.add(sub.id)
         if (sub.conversationID) knownSubagentIDs.add(sub.conversationID)
@@ -825,7 +1011,7 @@ function projectTurn(
             id: item.id,
             kind: 'reasoning',
             content: item.content,
-            ...(item.status === 'in_progress' ? { pending: true } : {}),
+            ...(item.status === 'in_progress' && !(turn && !isTurnActive(turn)) ? { pending: true } : {}),
             createdAt: item.createdAt,
           })
         }
@@ -833,7 +1019,7 @@ function projectTurn(
       case 'subagent': {
         segment.createdAt ??= item.createdAt
         settleMessages(segment)
-        let subagent = subagentOf(item)
+        let subagent = subagentOf(item, state)
         if (subagent) {
           const prior = knownSubagents.find(k =>
             k.aliases.has(subagent!.id)

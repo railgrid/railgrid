@@ -9,7 +9,7 @@
 // references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
-import { Download, Info, MapPin } from 'lucide-vue-next'
+import { ChevronRight, Download, Info, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
 import AIHoverDetailCard from '@portal/agentkit/AIHoverDetailCard.vue'
@@ -43,6 +43,7 @@ import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from 
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
 import { attachCodeCopy, attachMarkdownImages, renderAssistantReply } from '../vue/chat'
 import { sanitizedMarkdown } from '@portal/agentkit/markdown'
+import { useShowThinking } from '@portal/agentkit/thinkingPreference'
 import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
 import { stripResourceCitations, type CitedResource, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
 import { followAddonTarget, isPlainClick } from '@portal/addons/addonLinks'
@@ -81,7 +82,9 @@ const props = withDefaults(defineProps<{
   canOpenSkill?: boolean
   /** Known subagents in the active session for conversation:// link resolution. */
   subagents?: readonly SubagentCall[]
-}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [] })
+  /** Optional override for the viewer's thread thinking visibility preference. */
+  showThinking?: boolean
+}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply }]
   'view-run': [runID: string]
@@ -401,8 +404,15 @@ watch([() => props.message.id, userPageContext], ([, nextCtx]) => {
 watch([() => props.message.id, () => props.message.usage], ([, nextUsage]) => {
   if (!nextUsage || usagePopoverOpen.value) closeUsagePopover()
 })
+const { showThinking: showThinkingPref } = useShowThinking()
+const showThinking = computed(() => props.showThinking ?? showThinkingPref.value)
+const expandedReasoning = ref(new Set<string>())
+watch(showThinking, shown => {
+  if (!shown && expandedReasoning.value.size) expandedReasoning.value = new Set()
+})
 watch(() => props.message.id, () => {
   inlineHover.close()
+  expandedReasoning.value = new Set()
 })
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
@@ -435,8 +445,9 @@ const commentaryRendered = computed(() => {
 })
 const reasoningRendered = computed(() => {
   const byID = new Map<string, string>()
+  if (!showThinking.value) return byID
   for (const block of traceBlocks.value) {
-    if (block.kind !== 'reasoning') continue
+    if (block.kind !== 'reasoning' || !expandedReasoning.value.has(block.id)) continue
     byID.set(block.id, sanitizedMarkdown(block.content))
   }
   return byID
@@ -529,9 +540,22 @@ const workDuration = useTurnWorkDuration(() => {
   return { id: message.id, status: progressStatus.value, measuredMs: message.progress?.durationMS }
 })
 const progressDuration = computed(() => workDuration.value === undefined ? undefined : formatAIWorkedDuration(workDuration.value))
+const activeThinkingHidden = computed(() =>
+  !showThinking.value
+  && progressStatus.value === 'running'
+  && !props.message.content.trim()
+  && !progressTrace.value.some(block => block.kind === 'tool' && block.tool.pending)
+  && progressTrace.value.some(block => block.kind === 'reasoning' && block.pending),
+)
 const progressLabel = computed(() => {
   const failure = failurePresentation.value
-  if (!failure) return stoppedTurn.value ? stoppedLabel.value : undefined
+  if (!failure) {
+    if (stoppedTurn.value) return stoppedLabel.value
+    if (activeThinkingHidden.value) {
+      return progressDuration.value ? `Thinking for ${progressDuration.value}` : 'Thinking'
+    }
+    return undefined
+  }
   if (traceBlocks.value.length && progressDuration.value && !progressIsActive(progressStatus.value)) {
     return `${failure.title} · ${aiTurnProgressLabel(progressStatus.value, progressDuration.value)}`
   }
@@ -550,9 +574,45 @@ function toggle(id: string): void {
   expanded.value = next
 }
 
+function isReasoningExpanded(id: string): boolean {
+  return expandedReasoning.value.has(id)
+}
+
+function toggleReasoning(id: string): void {
+  const next = new Set(expandedReasoning.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expandedReasoning.value = next
+}
+
+function reasoningPreview(content: string): string {
+  const firstLine = content
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .find(line => line && !/^(?:`{3,}|~{3,})/.test(line) && !/^(?:[-*_]\s*){3,}$/.test(line))
+  if (!firstLine) return ''
+  let text = firstLine
+  let previous = ''
+  while (text !== previous) {
+    previous = text
+    text = text.replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, '')
+  }
+  const stripped = text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
+    .replace(/__([^_\n]+?)__/g, '$1')
+    .replace(/(^|[\s([{"'])(\*|_)([^\s*_](?:.*?[^\s*_])?)\2(?=[\s.,;:!?)\]}"']|$)/g, '$1$3')
+    .replace(/`/g, '')
+    .replace(/\*\*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!stripped) return ''
+  return stripped.length > 140 ? `${stripped.slice(0, 140).trimEnd()}…` : stripped
+}
+
 type TracePresentation =
   | { kind: 'commentary'; id: string; content: string }
-  | { kind: 'reasoning'; id: string; content: string; pending?: boolean }
+  | { kind: 'reasoning'; id: string; content: string; preview: string; pending?: boolean }
   | { kind: 'tools'; id: string; tools: ToolCall[] }
   | Extract<ChatTraceBlock, { kind: 'permission' }>
   | Extract<ChatTraceBlock, { kind: 'delegation' }>
@@ -569,8 +629,15 @@ const traceBlocks = computed<TracePresentation[]>(() => {
       continue
     }
     if (block.kind === 'reasoning') {
+      if (!showThinking.value) continue
       if (block.content.trim()) {
-        result.push({ kind: 'reasoning', id: block.id, content: block.content, ...(block.pending ? { pending: true } : {}) })
+        result.push({
+          kind: 'reasoning',
+          id: block.id,
+          content: block.content,
+          preview: reasoningPreview(block.content),
+          ...(block.pending ? { pending: true } : {}),
+        })
       }
       continue
     }
@@ -660,6 +727,21 @@ const uiTools = computed(() => {
     }
   }
   return [...latestByID.values()]
+})
+
+// Persisted images (e.g. browser screenshots) produced by settled, successful tools.
+const toolImages = computed<AgentKitAttachmentReceipt[]>(() => {
+  const seen = new Set<string>()
+  const out: AgentKitAttachmentReceipt[] = []
+  for (const tool of toolsByID.value.values()) {
+    if (!tool.images?.length || tool.pending || tool.error) continue
+    for (const img of tool.images) {
+      if (seen.has(img.id)) continue
+      seen.add(img.id)
+      out.push(img)
+    }
+  }
+  return out
 })
 
 function displayTool(tool: ToolCall): ToolCall {
@@ -802,11 +884,37 @@ onBeforeUnmount(() => {
               ></div>
               <div
                 v-else-if="block.kind === 'reasoning'"
-                class="agents-body agents-trace-commentary agents-trace-reasoning k-ai-prose"
-                :class="{ 'is-streaming': block.pending }"
-                data-testid="trace-reasoning"
-                v-html="reasoningRendered.get(block.id) ?? ''"
-              ></div>
+                class="agents-trace-reasoning-disclosure"
+                data-testid="trace-reasoning-disclosure"
+              >
+                <button
+                  type="button"
+                  class="agents-trace-reasoning__toggle"
+                  :aria-expanded="isReasoningExpanded(block.id)"
+                  :aria-controls="`agents-reasoning-${message.id}-${block.id}`"
+                  data-testid="trace-reasoning-toggle"
+                  @click="toggleReasoning(block.id)"
+                >
+                  <span class="agents-trace-reasoning__heading">{{ block.pending ? 'Thinking' : 'Thought' }}</span>
+                  <span v-if="block.preview" class="agents-trace-reasoning__sep" aria-hidden="true">·</span>
+                  <span v-if="block.preview" class="agents-trace-reasoning__preview">{{ block.preview }}</span>
+                  <ChevronRight
+                    class="agents-trace-reasoning__chevron"
+                    :class="{ 'is-expanded': isReasoningExpanded(block.id) }"
+                    :size="13"
+                    :stroke-width="1.75"
+                    aria-hidden="true"
+                  />
+                </button>
+                <div
+                  v-if="isReasoningExpanded(block.id)"
+                  :id="`agents-reasoning-${message.id}-${block.id}`"
+                  class="agents-body agents-trace-commentary agents-trace-reasoning k-ai-prose"
+                  :class="{ 'is-streaming': block.pending }"
+                  data-testid="trace-reasoning"
+                  v-html="reasoningRendered.get(block.id) ?? ''"
+                ></div>
+              </div>
               <DelegatedCallRow v-else-if="block.kind === 'delegation'" :call="block.delegation" @view-run="emit('view-run', $event)" />
               <details v-else-if="block.kind === 'permission'" class="agents-approval-done">
                 <summary>{{ block.decision === 'approved' ? 'Permission approved' : 'Permission denied' }}</summary>
@@ -873,6 +981,15 @@ onBeforeUnmount(() => {
       <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
         <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" :class="{ 'is-clickable': canOpenSkill }" :role="canOpenSkill ? 'button' : undefined" :aria-label="canOpenSkill ? `Skill ${resolveSkillLabel(part.skillID)} — open details` : `Skill ${resolveSkillLabel(part.skillID)}`" tabindex="0" data-testid="message-inline-skill" :data-skill-id="part.skillID" @click="triggerInlineSkillClick(part.skillID)" @keydown="handleInlineSkillKeydown(part.skillID, $event)" @mouseenter="inlineHover.scheduleOpen({ kind: 'skill', skillID: part.skillID }, $event.currentTarget)" @mouseleave="inlineHover.scheduleClose()" @focus="inlineHover.openNow({ kind: 'skill', skillID: part.skillID }, $event.currentTarget)" @blur="inlineHover.scheduleClose()"><AISkillIcon :skill="resolveSkillMeta(part.skillID)" :size="14" class="agents-inline-skill__icon" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><span v-else-if="part.type === 'quote'" class="agents-inline-quote" tabindex="0" data-testid="message-inline-quote" :aria-label="`Quoted text: ${formatAgentKitQuoteLabel(part.text, 60)}`" @mouseenter="inlineHover.scheduleOpen({ kind: 'quote', text: part.text }, $event.currentTarget)" @mouseleave="inlineHover.scheduleClose()" @focus="inlineHover.openNow({ kind: 'quote', text: part.text }, $event.currentTarget)" @blur="inlineHover.scheduleClose()" @keydown.esc="inlineHover.close()"><svg class="agents-inline-quote__icon" viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M6.6 3.5C4.5 4.4 3.2 6.2 3.2 8.7c0 2 1.2 3.3 2.8 3.3 1.4 0 2.4-1 2.4-2.3 0-1.3-.9-2.2-2.2-2.2-.3 0-.6.1-.9.2.2-1.3 1-2.4 2.1-3l-.8-1.2zm6.4 0c-2.1.9-3.4 2.7-3.4 5.2 0 2 1.2 3.3 2.8 3.3 1.4 0 2.4-1 2.4-2.3 0-1.3-.9-2.2-2.2-2.2-.3 0-.6.1-.9.2.2-1.3 1-2.4 2.1-3L13 3.5z" /></svg><span class="agents-inline-quote__label">{{ formatAgentKitQuoteLabel(part.text, 72) }}</span></span><template v-else>{{ part.text }}</template></template></div>
         <div v-else class="agents-body">{{ userText }}</div>
+      </div>
+
+      <div v-if="message.role === 'assistant' && toolImages.length && loadAttachment" class="agents-assistant-images">
+        <AIAttachmentReceipts
+          :attachments="toolImages"
+          :load-attachment="loadAttachment"
+          gallery-source="assistant"
+          variant="inline"
+        />
       </div>
 
       <McpAppView

@@ -123,8 +123,7 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
-	hostHomeLockOnce       sync.Once
-	hostHomeLock           *acp.HostHomeLock
+	homeLocks              acp.HomeLocks
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -134,17 +133,8 @@ type Adapter struct {
 	hostAuthCacheModelsAt  time.Time
 }
 
-func (a *Adapter) ensureHostHomeLock() *acp.HostHomeLock {
-	a.hostHomeLockOnce.Do(func() {
-		if a.hostHomeLock == nil {
-			a.hostHomeLock = &acp.HostHomeLock{}
-		}
-	})
-	return a.hostHomeLock
-}
-
 func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
-	return a.ensureHostHomeLock().Acquire(ctx)
+	return a.homeLocks.Acquire(ctx, a.cfg.Home)
 }
 
 var (
@@ -165,7 +155,7 @@ func New(cfg Config) harness.Adapter {
 	}
 	cfg.Binary = harness.ResolveBinary(cfg.Binary)
 	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
-	return &Adapter{cfg: cfg, hostHomeLock: &acp.HostHomeLock{}}
+	return &Adapter{cfg: cfg}
 }
 
 func (a *Adapter) permissionMode() (PermissionMode, error) {
@@ -465,6 +455,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			return result, fmt.Errorf("additional directory %q rejected: %w", dir, err)
 		}
 	}
+	if launch.InputDir != "" {
+		if err := a.validateWorkdir(launch.InputDir); err != nil {
+			return result, fmt.Errorf("input directory %q rejected: %w", launch.InputDir, err)
+		}
+	}
 	mode, err := a.effectivePermissionMode(launch)
 	if err != nil {
 		return result, err
@@ -507,17 +502,16 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	args := a.acpArgs(mode, prep.logPath, prep.home)
 	env := acp.OverrideEnv(a.cfg.Environment.Apply(safeHostEnv()), prep.env)
 
-	releaseHostHome := func() {}
-	if launch.Credential.Kind == harness.CredentialAntigravityHost {
-		var lockErr error
-		releaseHostHome, lockErr = a.acquireHostHome(ctx)
-		if lockErr != nil {
-			if ctx.Err() != nil {
-				return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
-			}
-			return result, lockErr
+	releaseHome, lockErr := a.homeLocks.Acquire(ctx, prep.home)
+	if lockErr != nil {
+		if ctx.Err() != nil {
+			return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
 		}
-		defer releaseHostHome()
+		return result, lockErr
+	}
+	defer releaseHome()
+	if err := a.writeRunnerSettings(prep.home, prep.modelProvider); err != nil {
+		return result, err
 	}
 	procHandle, err := a.startServer(ctx, launch.Workdir, args, env)
 	if err != nil {
@@ -598,7 +592,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 	state.SessionID = responseSessionID
 	state.sessionID = responseSessionID
-	releaseHostHome()
+	releaseHome()
 
 	if err := state.EmitEvent(harness.Event{
 		Type:      "session",

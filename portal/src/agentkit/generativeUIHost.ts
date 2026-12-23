@@ -36,13 +36,160 @@ export function boundedGenerativeUIHeight(value: unknown, narrowViewport: boolea
   return Math.max(GENERATIVE_UI_INLINE_MIN_HEIGHT, Math.min(maxHeight, Math.ceil(value)))
 }
 
-function hostThemeStyles(placement: ToolUIPlacement): string {
+const HOST_FONT_FAMILIES = new Set(['Instrument Sans Variable', 'IBM Plex Mono'])
+
+let hostFontFaceCssPromise: Promise<string> | null = null
+
+function normalizeFontFamilyName(raw: string): string {
+  return raw.trim().replace(/^['"]|['"]$/g, '')
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
+function isSameOriginFontUrl(rawUrl: string, baseUrl: string): string | null {
+  try {
+    const resolved = new URL(rawUrl, baseUrl)
+    if (resolved.origin !== window.location.origin) return null
+    if (!/\.woff2(?:$|[?#])/i.test(resolved.pathname + resolved.search)) return null
+    return resolved.href
+  } catch {
+    return null
+  }
+}
+
+function isLatinUnicodeRange(range: string): boolean {
+  const trimmed = range.trim()
+  if (!trimmed) return true
+  return /U\+0+-0*FF\b/i.test(trimmed)
+}
+
+/**
+ * Clears the cached font-face CSS promise (used by unit tests).
+ */
+export function resetHostFontFaceCssCache(): void {
+  hostFontFaceCssPromise = null
+}
+
+/**
+ * Resolves host `@font-face` rules for Instrument Sans Variable and IBM Plex
+ * Mono (Latin subsets) into base64 `data:font/woff2` rules so opaque-origin
+ * GenUI iframes (`font-src data:`) render with the same fonts on Windows and
+ * macOS instead of falling back to Segoe UI / SF Pro.
+ */
+export function resolveHostFontFaceCss(): Promise<string> {
+  if (typeof document === 'undefined' || typeof window === 'undefined' || typeof fetch !== 'function' || typeof btoa !== 'function') {
+    return Promise.resolve('')
+  }
+  if (hostFontFaceCssPromise) return hostFontFaceCssPromise
+
+  hostFontFaceCssPromise = (async () => {
+    const matched: Array<{
+      family: string
+      style: string
+      weight: string
+      stretch: string
+      display: string
+      unicodeRange: string
+      format: string
+      url: string
+    }> = []
+
+    for (const sheet of Array.from(document.styleSheets)) {
+      let rules: CSSRuleList
+      try {
+        rules = sheet.cssRules
+      } catch {
+        continue
+      }
+      const baseUrl = sheet.href || window.location.href
+      for (const rule of Array.from(rules)) {
+        if (typeof CSSFontFaceRule === 'undefined' || !(rule instanceof CSSFontFaceRule)) continue
+        const style = rule.style
+        const family = normalizeFontFamilyName(style.getPropertyValue('font-family'))
+        if (!HOST_FONT_FAMILIES.has(family)) continue
+        const unicodeRange = style.getPropertyValue('unicode-range') || ''
+        if (!isLatinUnicodeRange(unicodeRange)) continue
+        const src = style.getPropertyValue('src')
+        const urlMatch = src.match(/url\(\s*(['"]?)([^'")]+)\1\s*\)\s*format\(\s*['"]?(woff2(?:-variations)?)['"]?\s*\)/i)
+          ?? src.match(/url\(\s*(['"]?)([^'"()]+\.woff2(?:[?#][^'")]*)?)\1\s*\)/i)
+        if (!urlMatch?.[2]) continue
+        const sameOriginUrl = isSameOriginFontUrl(urlMatch[2], baseUrl)
+        if (!sameOriginUrl) continue
+        matched.push({
+          family,
+          style: style.getPropertyValue('font-style') || 'normal',
+          weight: style.getPropertyValue('font-weight') || '400',
+          stretch: style.getPropertyValue('font-stretch') || '',
+          display: style.getPropertyValue('font-display') || 'swap',
+          unicodeRange,
+          format: (urlMatch[3] || 'woff2').toLowerCase(),
+          url: sameOriginUrl,
+        })
+      }
+    }
+
+    if (!matched.length) {
+      hostFontFaceCssPromise = null
+      return ''
+    }
+
+    const dataUriByUrl = new Map<string, string>()
+    await Promise.all(
+      Array.from(new Set(matched.map(entry => entry.url))).map(async (url) => {
+        try {
+          const response = await fetch(url)
+          if (!response.ok) return
+          const buffer = await response.arrayBuffer()
+          dataUriByUrl.set(url, `data:font/woff2;base64,${bytesToBase64(new Uint8Array(buffer))}`)
+        } catch {
+          // Gracefully fall back to system fonts when a font asset cannot be read.
+        }
+      }),
+    )
+
+    const rulesOut: string[] = []
+    for (const entry of matched) {
+      const dataUri = dataUriByUrl.get(entry.url)
+      if (!dataUri) continue
+      const declarations = [
+        `font-family: "${entry.family}"`,
+        `font-style: ${entry.style}`,
+        `font-weight: ${entry.weight}`,
+        entry.stretch ? `font-stretch: ${entry.stretch}` : '',
+        `font-display: ${entry.display}`,
+        `src: url("${dataUri}") format("${entry.format}")`,
+        entry.unicodeRange ? `unicode-range: ${entry.unicodeRange}` : '',
+      ].filter(Boolean)
+      rulesOut.push(`@font-face { ${declarations.join('; ')}; }`)
+    }
+    if (!rulesOut.length) {
+      hostFontFaceCssPromise = null
+      return ''
+    }
+    return rulesOut.join('\n')
+  })()
+
+  return hostFontFaceCssPromise
+}
+
+function hostThemeStyles(placement: ToolUIPlacement, fontFaceCss = ''): string {
   const bodyRule = placement === 'inline'
-    ? 'html { margin: 0; padding: 0; background: transparent; height: auto; min-height: 0; overflow-x: hidden; } body { display: flow-root; margin: 0; padding: 0; background: transparent; height: auto; min-height: 0; overflow-x: hidden; color: var(--foreground); font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }'
-    : 'html { height: 100%; } body { margin: 0; padding: 0; min-height: 100%; background: var(--background); color: var(--foreground); font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }'
+    ? 'html { margin: 0; padding: 0; background: transparent; height: auto; min-height: 0; overflow-x: hidden; } body { display: flow-root; margin: 0; padding: 0; background: transparent; height: auto; min-height: 0; overflow-x: hidden; color: var(--foreground); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }'
+    : 'html { height: 100%; } body { margin: 0; padding: 0; min-height: 100%; background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }'
+  const safeFontFaceCss = fontFaceCss.replace(/<\/style/gi, '<\\/style')
+  const embeddedFonts = safeFontFaceCss ? `${safeFontFaceCss}\n` : ''
   return `<style data-railgrid-ui-host>
-:root {
+${embeddedFonts}:root {
   color-scheme: dark;
+  --font-sans: "Instrument Sans Variable", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --background: #0a0b12;
   --content: #0e101a;
   --card: #111320;
@@ -98,6 +245,7 @@ html.light {
   --chart-6: #7c3aed;
 }
 *, *::before, *::after { box-sizing: border-box; }
+code, pre { font-family: var(--font-mono); }
 ${bodyRule}
 </style>`
 }
@@ -173,10 +321,10 @@ function injectInitialThemeScript(initialTheme: 'light' | 'dark'): string {
 
 export function buildGenerativeUIHTML(
   rawHtml: string,
-  opts: { theme: 'light' | 'dark'; placement: ToolUIPlacement },
+  opts: { theme: 'light' | 'dark'; placement: ToolUIPlacement; fontFaceCss?: string },
 ): string {
   const cspMeta = `<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta http-equiv="Content-Security-Policy" content="${AGENT_UI_SANDBOX_CSP}">`
-  const themeStyle = hostThemeStyles(opts.placement)
+  const themeStyle = hostThemeStyles(opts.placement, opts.fontFaceCss)
   const themeHeadScript = injectInitialThemeScript(opts.theme)
   const headPrefix = `${cspMeta}${themeStyle}${themeHeadScript}`
   const runtimeScript = hostRuntimeScript(opts.theme, opts.placement)
