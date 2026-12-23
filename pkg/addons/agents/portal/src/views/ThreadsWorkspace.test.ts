@@ -4239,6 +4239,483 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     }
   })
 
+  it('reorders live hosted and local projects via drag-and-drop and keyboard with persistence, pinned buckets, and pruning', async () => {
+    expect(workspaceSource).toContain('startProjectGroupDrag')
+    expect(workspaceSource).toContain('onSectionDragOver')
+    expect(workspaceSource).toContain('onSectionDrop')
+    expect(workspaceSource).toContain('agents-threads-project-grip')
+    expect(workspaceSource).toContain('is-group-drop-before')
+    expect(workspaceSource).toContain('is-group-drop-after')
+    expect(workspaceSource).toContain('aria-keyshortcuts')
+    expect(workspaceSource).toMatch(/class="k-ai-conversation-rail__project-toggle"[\s\S]*?:draggable="canDragProjectGroup\(group\) \? 'true' : undefined"/)
+    expect(portalStyleSource).toContain('.agents-threads-group.is-group-drop-before::before')
+
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const hadLocalStorage = 'localStorage' in globalThis
+    const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: memStorage,
+      configurable: true,
+    })
+
+    const makeDragEvent = (overrides: Record<string, unknown> = {}) => {
+      const data = new Map<string, string>()
+      const dt = {
+        effectAllowed: 'none',
+        dropEffect: 'none',
+        get types() { return Array.from(data.keys()) },
+        setData: (type: string, value: string) => { data.set(type, value) },
+        getData: (type: string) => data.get(type) ?? '',
+      }
+      return {
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+        clientY: 0,
+        currentTarget: { getBoundingClientRect: () => ({ top: 100, height: 60 }) },
+        dataTransfer: dt,
+        ...overrides,
+      } as unknown as DragEvent
+    }
+
+    const storageKey = 'railgrid:agents:threads:project-order:c-proj-drag:u-1'
+    const pinnedStorageKey = 'railgrid:agents:threads:pinned-projects:c-proj-drag:u-1'
+    const scope = effectScope()
+    const restoreScope = effectScope()
+    const singleScope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'codex', resourceVersion: '1', uid: 'u-codex' },
+          spec: {
+            displayName: 'Codex',
+            runtime: { type: 'Harness', harness: { edgeRef: { name: 'dev-server', kind: 'LinuxServer' } } },
+          },
+        },
+      ]
+      const edges = [
+        {
+          kind: 'LinuxServer',
+          metadata: { name: 'dev-server', resourceVersion: '1', uid: 'u-edge' },
+          spec: {
+            folders: [{ id: 'railgrid', displayName: 'Railgrid', path: '/repos/railgrid' }],
+          },
+          status: {
+            folders: [{ id: 'railgrid', path: '/repos/railgrid', ready: true, isGitRepo: true, currentBranch: 'main' }],
+          },
+        },
+      ]
+      const projects = [
+        { name: 'alpha-app', displayName: 'Alpha App' },
+        { name: 'beta-app', displayName: 'Beta App' },
+      ]
+      const tAlpha = {
+        id: 't-alpha',
+        title: 'Alpha Thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { project: 'alpha-app' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:03:00Z',
+      }
+      const tBeta = {
+        id: 't-beta',
+        title: 'Beta Item',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { project: 'beta-app' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const tLocal = {
+        id: 't-local',
+        title: 'Local Thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { edgeWorkspace: { primaryFolderId: 'railgrid', mode: 'worktree' } },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:04:00Z',
+      }
+      const tRemoved = {
+        id: 't-removed',
+        title: 'Old Thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { project: 'gone-app' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const tFolder = {
+        id: 't-folder',
+        title: 'Notes Thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: { folder: 'Notes' },
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:30Z',
+      }
+      const tNone = {
+        id: 't-none',
+        title: 'Loose Thread',
+        createdBy: 'u-1',
+        visibility: 'private',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:10Z',
+      }
+
+      let nextContinue = false
+      let cursorSeq = 0
+      const editSession = vi.fn()
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: projects, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: edges, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: (name: string) => projects.find(p => p.name === name),
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-proj-drag',
+        ctx: { cluster: 'c-proj-drag', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [tAlpha, tBeta, tLocal, tRemoved, tFolder, tNone],
+          ...(nextContinue && !opts?.archived ? { continue: `cursor-${++cursorSeq}` } : {}),
+        })),
+        editSession,
+        discardSession: vi.fn(),
+      }
+
+      // Seed a deleted project key in storage to verify complete-snapshot pruning.
+      memStorage.setItem(storageKey, JSON.stringify(['p:deleted-forever', 'p:alpha-app', 'p:beta-app']))
+
+      type WorkspaceSetup = {
+        sidebarPrefs: { value: { groupBy: 'project' | 'agent' | 'visibility' | 'none'; sortBy: string } }
+        showRemovedProjects: { value: boolean }
+        searchQuery: { value: string }
+        pinnedProjectKeys: { value: string[] }
+        projectGroupOrder: { value: string[] }
+        draggedProjectGroupKey: { value: string }
+        draggedThreadKey: { value: string }
+        dropProjectGroupKey: { value: string }
+        dropProjectGroupPlacement: { value: 'before' | 'after' }
+        groupedActive: { value: Array<{ key: string; kind: string; label: string; removed?: boolean; items: unknown[] }> }
+        canDragProjectGroup: (group: { key: string; kind: string; removed?: boolean }) => boolean
+        togglePinProjectGroup: (group: { key: string; kind: string; label: string; removed?: boolean; items: unknown[] }) => void
+        clearProjectGroupDragState: () => void
+        startProjectGroupDrag: (group: { key: string; kind: string; label: string; removed?: boolean; items: unknown[] }, event: DragEvent) => void
+        startThreadDrag: (entry: { agentName: string; agentDisplayName: string; session: typeof tAlpha }, groupKey: string, event: DragEvent) => void
+        onSectionDragOver: (group: { key: string; kind: string; label: string; removed?: boolean; items: unknown[] }, event: DragEvent) => void
+        onSectionDragLeave: (groupKey: string, event: DragEvent) => void
+        onSectionDrop: (group: { key: string; kind: string; label: string; removed?: boolean; items: unknown[] }, event: DragEvent) => void
+        onThreadGroupDragOver: (group: { key: string; kind: string; agentName?: string }, event: DragEvent) => void
+        dropThreadOnGroup: (group: { key: string; kind: string; label: string; items?: unknown[] }, targetRowKey?: string, placement?: 'before' | 'after', event?: DragEvent) => Promise<void>
+        onProjectHeaderKeydown: (group: { key: string; kind: string; label: string; removed?: boolean; items: unknown[] }, event: KeyboardEvent) => void
+        updateSidebarPrefs: (patch: { groupBy?: 'project' | 'agent' | 'visibility' | 'none'; sortBy?: string }) => void
+        loadAllThreads: () => Promise<void>
+      }
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const s = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as WorkspaceSetup
+
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      const localKey = 'lp:LinuxServer:dev-server:folder:railgrid'
+      // 1. Complete snapshot pruned 'p:deleted-forever' while preserving valid order.
+      expect(s.projectGroupOrder.value).toEqual(['p:alpha-app', 'p:beta-app'])
+      expect(s.groupedActive.value.map(g => g.key)).toEqual(['p:alpha-app', 'p:beta-app', localKey, 'f:Notes', '__none__'])
+
+      // 2. Drag local project above alpha-app (clientY above midpoint -> 'before').
+      const localGroup = s.groupedActive.value.find(g => g.key === localKey)!
+      const alphaGroup = s.groupedActive.value.find(g => g.key === 'p:alpha-app')!
+      const betaGroup = s.groupedActive.value.find(g => g.key === 'p:beta-app')!
+      const dragStartEv = makeDragEvent()
+      s.startProjectGroupDrag(localGroup, dragStartEv)
+      const dragOverBeforeEv = makeDragEvent({ clientY: 110 })
+      s.onSectionDragOver(alphaGroup, dragOverBeforeEv)
+      expect(s.dropProjectGroupKey.value).toBe('p:alpha-app')
+      expect(s.dropProjectGroupPlacement.value).toBe('before')
+
+      // Dropping onto a ThreadRailItem while dragging a project must NOT preventDefault/stopPropagation or call editSession.
+      const rowDropEv = makeDragEvent({ clientY: 110 })
+      await s.dropThreadOnGroup(alphaGroup, 'codex:t-alpha', 'before', rowDropEv)
+      expect(rowDropEv.preventDefault).not.toHaveBeenCalled()
+      expect(rowDropEv.stopPropagation).not.toHaveBeenCalled()
+      expect(editSession).not.toHaveBeenCalled()
+
+      s.onSectionDrop(alphaGroup, makeDragEvent({ clientY: 110 }))
+      expect(s.sidebarPrefs.value.sortBy).toBe('updated')
+      expect(s.groupedActive.value.map(g => g.key)).toEqual([localKey, 'p:alpha-app', 'p:beta-app', 'f:Notes', '__none__'])
+      expect(JSON.parse(memStorage.getItem(storageKey) || '[]')).toEqual([localKey, 'p:alpha-app', 'p:beta-app'])
+
+      // 3. Drag local project below beta-app (clientY below midpoint -> 'after').
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === localKey)!, makeDragEvent())
+      const dragOverAfterEv = makeDragEvent({ clientY: 150 })
+      s.onSectionDragOver(betaGroup, dragOverAfterEv)
+      expect(s.dropProjectGroupPlacement.value).toBe('after')
+      s.onSectionDrop(betaGroup, makeDragEvent({ clientY: 150 }))
+      expect(s.groupedActive.value.map(g => g.key)).toEqual(['p:alpha-app', 'p:beta-app', localKey, 'f:Notes', '__none__'])
+
+      // 3b. Adjacent snapping: dragging index 0 onto index 1 snaps to 'after' even in the top half,
+      //     and dragging index 1 onto index 0 snaps to 'before' even in the bottom half.
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!, makeDragEvent())
+      s.onSectionDragOver(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent({ clientY: 110 }))
+      expect(s.dropProjectGroupKey.value).toBe('p:beta-app')
+      expect(s.dropProjectGroupPlacement.value).toBe('after')
+      s.onSectionDrop(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent({ clientY: 110 }))
+      expect(s.groupedActive.value.slice(0, 3).map(g => g.key)).toEqual(['p:beta-app', 'p:alpha-app', localKey])
+
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!, makeDragEvent())
+      s.onSectionDragOver(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent({ clientY: 150 }))
+      expect(s.dropProjectGroupKey.value).toBe('p:beta-app')
+      expect(s.dropProjectGroupPlacement.value).toBe('before')
+      s.onSectionDrop(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent({ clientY: 150 }))
+      expect(s.groupedActive.value.slice(0, 3).map(g => g.key)).toEqual(['p:alpha-app', 'p:beta-app', localKey])
+
+      // 4. Re-initializing ThreadsWorkspace restores persisted project order.
+      const restored = restoreScope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as WorkspaceSetup
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+      expect(restored.projectGroupOrder.value).toEqual(['p:alpha-app', 'p:beta-app', localKey])
+
+      // 5. Reject dragging and dropping on removed projects, folders, No project, Pinned, and non-project groupBy modes,
+      //    and clear stale drop indicators on invalid dragover, dragleave, cancel, groupBy switch, or thread drag start.
+      s.showRemovedProjects.value = true
+      await nextTick()
+      const removedGroup = s.groupedActive.value.find(g => g.removed)!
+      const folderGroup = s.groupedActive.value.find(g => g.key === 'f:Notes')!
+      const noneGroup = s.groupedActive.value.find(g => g.key === '__none__')!
+      expect(s.canDragProjectGroup(removedGroup)).toBe(false)
+      expect(s.canDragProjectGroup(folderGroup)).toBe(false)
+      expect(s.canDragProjectGroup(noneGroup)).toBe(false)
+      expect(s.canDragProjectGroup({ key: '__pinned__', kind: 'pinned' })).toBe(false)
+
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!, makeDragEvent())
+      s.onSectionDragOver(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent({ clientY: 110 }))
+      expect(s.dropProjectGroupKey.value).toBe('p:beta-app')
+
+      const selfOverEv = makeDragEvent({ clientY: 110 })
+      s.onSectionDragOver(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!, selfOverEv)
+      expect(selfOverEv.preventDefault).not.toHaveBeenCalled()
+      expect(s.dropProjectGroupKey.value).toBe('')
+
+      s.onSectionDragOver(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent({ clientY: 110 }))
+      const folderOverEv = makeDragEvent({ clientY: 110 })
+      s.onSectionDragOver(folderGroup, folderOverEv)
+      expect(folderOverEv.preventDefault).not.toHaveBeenCalled()
+      expect(s.dropProjectGroupKey.value).toBe('')
+
+      s.onSectionDragOver(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent({ clientY: 110 }))
+      const removedOverEv = makeDragEvent({ clientY: 110 })
+      s.onSectionDragOver(removedGroup, removedOverEv)
+      expect(removedOverEv.preventDefault).not.toHaveBeenCalled()
+      expect(s.dropProjectGroupKey.value).toBe('')
+
+      const pinnedOverEv = makeDragEvent({ clientY: 110 })
+      s.onThreadGroupDragOver({ key: '__pinned__', kind: 'pinned' }, pinnedOverEv)
+      expect(pinnedOverEv.preventDefault).not.toHaveBeenCalled()
+
+      s.onSectionDragOver(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent({ clientY: 110 }))
+      s.onSectionDragLeave('p:beta-app', makeDragEvent())
+      expect(s.dropProjectGroupKey.value).toBe('')
+
+      s.onSectionDrop(folderGroup, makeDragEvent({ clientY: 110 }))
+      expect(s.groupedActive.value.slice(0, 3).map(g => g.key)).toEqual(['p:alpha-app', 'p:beta-app', localKey])
+
+      // clearProjectGroupDragState resets drag state cleanly.
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!, makeDragEvent())
+      s.onSectionDragOver(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent({ clientY: 110 }))
+      s.clearProjectGroupDragState()
+      expect(s.draggedProjectGroupKey.value).toBe('')
+      expect(s.dropProjectGroupKey.value).toBe('')
+
+      // Interleaving a thread drag clears project drag state and vice versa.
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!, makeDragEvent())
+      s.startThreadDrag({ agentName: 'codex', agentDisplayName: 'Codex', session: tAlpha }, 'p:alpha-app', makeDragEvent())
+      expect(s.draggedProjectGroupKey.value).toBe('')
+      expect(s.draggedThreadKey.value).toBe('codex:t-alpha')
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!, makeDragEvent())
+      expect(s.draggedThreadKey.value).toBe('')
+      expect(s.draggedProjectGroupKey.value).toBe('p:alpha-app')
+
+      // Switching groupBy clears active project drag state and disables dragging.
+      s.showRemovedProjects.value = false
+      await nextTick()
+      s.updateSidebarPrefs({ groupBy: 'agent' })
+      await nextTick()
+      expect(s.draggedProjectGroupKey.value).toBe('')
+      expect(s.canDragProjectGroup({ key: 'p:alpha-app', kind: 'project' })).toBe(false)
+      s.updateSidebarPrefs({ groupBy: 'project' })
+      await nextTick()
+
+      // 6. Active search filter hiding a live project preserves its position when reordering visible projects.
+      s.projectGroupOrder.value = []
+      memStorage.removeItem(storageKey)
+      s.searchQuery.value = 'Thread'
+      await nextTick()
+      expect(s.groupedActive.value.map(g => g.key)).toEqual(['p:alpha-app', localKey, 'p:gone-app', 'f:Notes', '__none__'])
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === localKey)!, makeDragEvent())
+      s.onSectionDrop(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!, makeDragEvent({ clientY: 110 }))
+      s.searchQuery.value = ''
+      await nextTick()
+      expect(s.groupedActive.value.map(g => g.key)).toEqual([localKey, 'p:alpha-app', 'p:beta-app', 'f:Notes', '__none__'])
+
+      // Pre-seeded hidden key is preserved when reordering visible projects.
+      const savedWithHidden = [localKey, 'p:hidden-project', 'p:alpha-app', 'p:beta-app']
+      s.projectGroupOrder.value = savedWithHidden
+      memStorage.setItem(storageKey, JSON.stringify(savedWithHidden))
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent())
+      s.onSectionDrop(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!, makeDragEvent({ clientY: 110 }))
+      expect(s.projectGroupOrder.value).toEqual([localKey, 'p:hidden-project', 'p:beta-app', 'p:alpha-app'])
+
+      // 7. Partial snapshot (hasMore=true) and missing snapshot must NOT prune projectGroupOrder.
+      nextContinue = true
+      await s.loadAllThreads()
+      expect(s.projectGroupOrder.value).toContain('p:hidden-project')
+      nextContinue = false
+      fakeStore.edges.hasSnapshot = false
+      await s.loadAllThreads()
+      expect(s.projectGroupOrder.value).toContain('p:hidden-project')
+      fakeStore.edges.hasSnapshot = true
+
+      // 8. Keyboard Alt+Shift+ArrowUp / ArrowDown reorders adjacent live project groups.
+      s.projectGroupOrder.value = ['p:alpha-app', 'p:beta-app', localKey]
+      await nextTick()
+      const focusMock = vi.fn()
+      const keyUpEv = {
+        altKey: true,
+        shiftKey: true,
+        key: 'ArrowUp',
+        preventDefault: vi.fn(),
+        currentTarget: { focus: focusMock },
+      } as unknown as KeyboardEvent
+      s.onProjectHeaderKeydown(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, keyUpEv)
+      expect(keyUpEv.preventDefault).toHaveBeenCalled()
+      expect(s.groupedActive.value.slice(0, 3).map(g => g.key)).toEqual(['p:beta-app', 'p:alpha-app', localKey])
+      await nextTick()
+      expect(focusMock).toHaveBeenCalled()
+
+      const keyDownEv = {
+        altKey: true,
+        shiftKey: true,
+        key: 'ArrowDown',
+        preventDefault: vi.fn(),
+        currentTarget: { focus: vi.fn() },
+      } as unknown as KeyboardEvent
+      s.onProjectHeaderKeydown(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, keyDownEv)
+      expect(s.groupedActive.value.slice(0, 3).map(g => g.key)).toEqual(['p:alpha-app', 'p:beta-app', localKey])
+
+      // 9. Pinned vs unpinned project buckets reorder independently and reject cross-boundary drops.
+      s.projectGroupOrder.value = ['p:alpha-app', 'p:beta-app', localKey]
+      s.togglePinProjectGroup(s.groupedActive.value.find(g => g.key === localKey)!)
+      await nextTick()
+      expect(s.pinnedProjectKeys.value).toEqual([localKey])
+      expect(s.canDragProjectGroup({ key: localKey, kind: 'local-project' })).toBe(false)
+      expect(s.canDragProjectGroup({ key: 'p:alpha-app', kind: 'project' })).toBe(true)
+
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent())
+      const crossOverEv = makeDragEvent({ clientY: 110 })
+      s.onSectionDragOver(s.groupedActive.value.find(g => g.key === localKey)!, crossOverEv)
+      expect(crossOverEv.preventDefault).not.toHaveBeenCalled()
+      s.onSectionDrop(s.groupedActive.value.find(g => g.key === localKey)!, makeDragEvent({ clientY: 110 }))
+      expect(s.groupedActive.value.slice(0, 3).map(g => g.key)).toEqual([localKey, 'p:alpha-app', 'p:beta-app'])
+
+      // Reorder unpinned projects while localKey stays pinned at top.
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, makeDragEvent())
+      s.onSectionDrop(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!, makeDragEvent({ clientY: 110 }))
+      expect(s.groupedActive.value.slice(0, 3).map(g => g.key)).toEqual([localKey, 'p:beta-app', 'p:alpha-app'])
+
+      // Pin a second project -> pinned bucket now has 2 draggable items and persists order to pinned-projects key.
+      s.togglePinProjectGroup(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!)
+      await nextTick()
+      expect(s.pinnedProjectKeys.value).toEqual(['p:alpha-app', localKey])
+      expect(s.canDragProjectGroup({ key: localKey, kind: 'local-project' })).toBe(true)
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === localKey)!, makeDragEvent())
+      s.onSectionDrop(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!, makeDragEvent({ clientY: 110 }))
+      expect(s.pinnedProjectKeys.value).toEqual([localKey, 'p:alpha-app'])
+      expect(JSON.parse(memStorage.getItem(pinnedStorageKey) || '[]')).toEqual([localKey, 'p:alpha-app'])
+
+      // Cross-boundary drag from pinned to unpinned is rejected.
+      s.startProjectGroupDrag(s.groupedActive.value.find(g => g.key === localKey)!, makeDragEvent())
+      const crossUnpinEv = makeDragEvent({ clientY: 110 })
+      s.onSectionDragOver(s.groupedActive.value.find(g => g.key === 'p:beta-app')!, crossUnpinEv)
+      expect(crossUnpinEv.preventDefault).not.toHaveBeenCalled()
+      s.clearProjectGroupDragState()
+
+      // Unpinning restores remembered projectGroupOrder position.
+      s.togglePinProjectGroup(s.groupedActive.value.find(g => g.key === 'p:alpha-app')!)
+      s.togglePinProjectGroup(s.groupedActive.value.find(g => g.key === localKey)!)
+      await nextTick()
+      expect(s.groupedActive.value.slice(0, 3).map(g => g.key)).toEqual(['p:beta-app', 'p:alpha-app', localKey])
+
+      // 10. Single live project disables drag handle.
+      const singleStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [{ name: 'only-app', displayName: 'Only App' }], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const singleState = singleScope.run(() =>
+        setupFn(
+          { store: singleStore, api: { ...fakeApi, cluster: 'c-single', sessions: vi.fn(async () => ({ items: [] })) } },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as WorkspaceSetup
+      await Promise.resolve()
+      expect(singleState.canDragProjectGroup({ key: 'p:only-app', kind: 'project' })).toBe(false)
+    } finally {
+      scope.stop()
+      restoreScope.stop()
+      singleScope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+      if (hadLocalStorage) Object.defineProperty(globalThis, 'localStorage', { value: origLocalStorage, configurable: true })
+      else delete (globalThis as { localStorage?: unknown }).localStorage
+    }
+  })
+
   it('clears thread hover card and row menu when navigating or collapsing the rail', async () => {
     const hadWindow = 'window' in globalThis
     const origWindow = (globalThis as { window?: unknown }).window
