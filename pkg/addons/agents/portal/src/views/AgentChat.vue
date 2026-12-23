@@ -2980,6 +2980,8 @@ const usageProviderNamesKey = computed(() => usageProviderNames.value.join('\0')
 const providerUsageEntries = shallowRef<AIProviderUsageEntry[]>([])
 const providerUsageRefreshing = ref(false)
 let providerUsageRequest = 0
+let providerUsageInFlight = false
+let lastProviderUsageLoadAt = 0
 
 async function loadProviderUsage(options: { background?: boolean } = {}): Promise<void> {
   const request = ++providerUsageRequest
@@ -2987,6 +2989,8 @@ async function loadProviderUsage(options: { background?: boolean } = {}): Promis
   if (!providers.length) {
     providerUsageEntries.value = []
     providerUsageRefreshing.value = false
+    providerUsageInFlight = false
+    lastProviderUsageLoadAt = 0
     return
   }
   const providerSet = new Set(providers)
@@ -2996,6 +3000,8 @@ async function loadProviderUsage(options: { background?: boolean } = {}): Promis
       .map(entry => [entry.provider, entry]),
   )
   providerUsageEntries.value = providerUsageEntries.value.filter(entry => providerSet.has(entry.provider))
+  providerUsageInFlight = true
+  lastProviderUsageLoadAt = Date.now()
   if (!options.background) providerUsageRefreshing.value = true
   try {
     const results = await Promise.all(
@@ -3012,7 +3018,10 @@ async function loadProviderUsage(options: { background?: boolean } = {}): Promis
     if (request !== providerUsageRequest) return
     providerUsageEntries.value = results.filter((entry): entry is AIProviderUsageEntry => entry !== null)
   } finally {
-    if (request === providerUsageRequest) providerUsageRefreshing.value = false
+    if (request === providerUsageRequest) {
+      providerUsageRefreshing.value = false
+      providerUsageInFlight = false
+    }
   }
 }
 
@@ -3027,6 +3036,11 @@ watch([sessionID, composerHasActiveRun], ([nextSession, active], [prevSession, w
     void loadProviderUsage({ background: true })
   }
 })
+function refreshUsageForInspection(): void {
+  if (!composerHasActiveRun.value || !usageProviderNames.value.length || providerUsageInFlight) return
+  if (Date.now() - lastProviderUsageLoadAt < 15_000) return
+  void loadProviderUsage({ background: true })
+}
 
 onMounted(() => {
   window.addEventListener('resize', syncMobileRailViewport)
@@ -3561,7 +3575,8 @@ onBeforeUnmount(() => {
                         :selected-model-i-d="selectedModelID"
                         :harness-label="harnessBacked ? harnessDisplayLabel : ''"
                         :configure-label="!compact ? 'Configure agent' : ''"
-                        :disabled="sending || composerHasActiveRun"
+                        :selection-disabled="sending || composerHasActiveRun"
+                        :selection-disabled-reason="composerHasActiveRun ? 'Locked while turn is running' : sending ? 'Sending message…' : ''"
                         :models-disabled="!sessionInputReady || !agentReady"
                         :saving="modelSaving"
                         :save-error="modelSaveError"
@@ -3574,6 +3589,7 @@ onBeforeUnmount(() => {
                         @configure="openConfig"
                         @retry="retryModelSave"
                         @refresh-usage="loadProviderUsage()"
+                        @inspect-usage="refreshUsageForInspection"
                       />
                     </template>
                   </AgentRichComposer>
