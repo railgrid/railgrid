@@ -5225,3 +5225,34 @@ dialog.k-image-gallery::backdrop {
     transition: none !important;
   }
 }
+
+/* ── Shared mobile shell drawer & bottom-sheet primitives (< 768px) ─────── */
+.shell-drawer-scrim {
+  z-index: calc(var(--k-layer-menu, 1000) - 3);
+}
+.shell-sidebar-mobile {
+  padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+.shell-mobile-header {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.shell-mobile-hit36 {
+  position: relative;
+}
+.shell-mobile-hit36::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.shell-nav-scroll-fade {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+}
+.k-mobile-sheet {
+  inset: auto 8px calc(8px + env(safe-area-inset-bottom, 0px)) 8px;
+  width: auto;
+  max-width: none;
+  max-height: min(75dvh, calc(100dvh - 24px));
+  border-radius: 6px;
+}

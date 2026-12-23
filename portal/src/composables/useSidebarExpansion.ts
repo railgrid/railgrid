@@ -1,8 +1,29 @@
-import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watchEffect, type ComputedRef, type Ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch, watchEffect, type ComputedRef, type Ref } from 'vue'
+
+export const MOBILE_VIEWPORT_QUERY = '(max-width: 767px)'
 
 const SIDEBAR_EXPANDED_KEY = 'railgrid-sidebar-expanded'
 const sharedSidebarHovered = ref(false)
 let activeShellCount = 0
+
+/**
+ * Tracks whether the viewport matches the shared mobile shell breakpoint.
+ * Keeps `matchMedia` listener setup and cleanup in one place across shell
+ * chrome and bottom-sheet menus.
+ */
+export function useMobileViewport(): Ref<boolean> {
+  const media = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(MOBILE_VIEWPORT_QUERY) : null
+  const isMobile = ref(media?.matches ?? false)
+
+  function onChange(event: MediaQueryListEvent) {
+    isMobile.value = event.matches
+  }
+  onMounted(() => media?.addEventListener('change', onChange))
+  onBeforeUnmount(() => media?.removeEventListener('change', onChange))
+
+  return isMobile
+}
 
 function readSidebarExpansion(): boolean {
   try {
@@ -33,7 +54,7 @@ export function useSidebarExpansion() {
   activeShellCount += 1
   const desktopExpanded = ref(readSidebarExpansion())
   const media = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia('(max-width: 767px)') : null
+    ? window.matchMedia(MOBILE_VIEWPORT_QUERY) : null
   const narrow = ref(media?.matches ?? false)
   const narrowExpanded = ref(false)
   const sidebarExpanded = computed(() => narrow.value ? narrowExpanded.value : desktopExpanded.value)
@@ -263,4 +284,61 @@ export function useSidebarHoverOverlay(options: SidebarHoverOverlayOptions) {
     onSidebarFocusIn,
     onSidebarFocusOut,
   }
+}
+
+export interface MobileDrawerOptions {
+  asideRef: Ref<HTMLElement | null> | (() => HTMLElement | null)
+  triggerRef: Ref<HTMLElement | null>
+  closeButtonRef: Ref<HTMLElement | null>
+  narrow: Ref<boolean>
+  sidebarExpanded: ComputedRef<boolean>
+  closeNarrowSidebar: () => void
+}
+
+/**
+ * Shared mobile drawer focus and Escape dismissal logic for AppLayout and
+ * ManagementPage. Guards focus-on-open so shortcuts like Cmd/Ctrl+K that
+ * focus a control inside the drawer keep their focus target.
+ */
+export function useMobileDrawer(options: MobileDrawerOptions) {
+  const { asideRef } = options
+  const getAside = typeof asideRef === 'function'
+    ? asideRef
+    : () => asideRef.value
+
+  function closeMobileDrawerAndFocus() {
+    if (!options.narrow.value || !options.sidebarExpanded.value) return
+    options.closeNarrowSidebar()
+    void nextTick(() => options.triggerRef.value?.focus())
+  }
+
+  function onMobileDrawerEscape(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.defaultPrevented) return
+    if (!options.narrow.value || !options.sidebarExpanded.value) return
+    event.preventDefault()
+    closeMobileDrawerAndFocus()
+  }
+
+  watch(() => options.narrow.value && options.sidebarExpanded.value, async (open) => {
+    if (!open) return
+    await nextTick()
+    if (!options.narrow.value || !options.sidebarExpanded.value) return
+    const aside = getAside()
+    if (typeof document !== 'undefined' && aside?.contains(document.activeElement)) return
+    options.closeButtonRef.value?.focus()
+  })
+
+  onMounted(() => {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('keydown', onMobileDrawerEscape)
+    }
+  })
+
+  onBeforeUnmount(() => {
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('keydown', onMobileDrawerEscape)
+    }
+  })
+
+  return { closeMobileDrawerAndFocus }
 }

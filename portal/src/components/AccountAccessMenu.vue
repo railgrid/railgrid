@@ -16,7 +16,8 @@ limitations under the License.
 
 <script setup lang="ts">
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type CSSProperties } from 'vue'
+import { useMobileViewport } from '@/composables/useSidebarExpansion'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type CSSProperties } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   Building2,
@@ -72,14 +73,7 @@ const backdropRef = ref<HTMLElement | null>(null)
 const positionReady = ref(false)
 const position = ref({ top: 0, left: 0 })
 
-const mobileMedia = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-  ? window.matchMedia('(max-width: 767px)')
-  : null
-const isMobileSheet = ref(mobileMedia?.matches ?? false)
-function onMobileMediaChange(event: MediaQueryListEvent) {
-  isMobileSheet.value = event.matches
-}
-onMounted(() => mobileMedia?.addEventListener('change', onMobileMediaChange))
+const isMobileSheet = useMobileViewport()
 
 let positionFrame: number | null = null
 let disposed = false
@@ -369,7 +363,6 @@ watch(() => props.expanded, positionPopover)
 
 onBeforeUnmount(() => {
   disposed = true
-  mobileMedia?.removeEventListener('change', onMobileMediaChange)
   if (typeof window !== 'undefined' && positionFrame !== null) {
     window.cancelAnimationFrame(positionFrame)
   }
@@ -440,7 +433,7 @@ onBeforeUnmount(() => {
       tabindex="-1"
       class="k-menu fixed overflow-y-auto"
       :class="isMobileSheet
-        ? 'account-menu-sheet z-[1001] overscroll-contain'
+        ? 'k-mobile-sheet z-[1001] overscroll-contain'
         : 'z-[1000] max-h-[calc(100dvh-24px)] w-[340px] max-w-[calc(100vw-24px)]'"
       :style="isMobileSheet ? undefined : popoverStyle"
       @keydown="onPanelKeydown"
@@ -572,14 +565,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.account-menu-sheet {
-  inset: auto 8px calc(8px + env(safe-area-inset-bottom, 0px)) 8px;
-  width: auto;
-  max-width: none;
-  max-height: min(75dvh, calc(100dvh - 24px));
-  border-radius: 6px;
-}
-
 /* Compact menus keep the desktop rhythm, while touch users receive the same
    minimum hit area as the shell navigation. */
 @media (pointer: coarse) {

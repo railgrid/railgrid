@@ -8,7 +8,7 @@ import { useTenantStore } from '@/stores/tenant'
 import { useAddonsStore } from '@/stores/addons'
 import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
-import { useSidebarExpansion, useSidebarHoverOverlay } from '@/composables/useSidebarExpansion'
+import { useSidebarExpansion, useSidebarHoverOverlay, useMobileDrawer } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
 import { useDockInsets } from '@/composables/useDockInsets'
 import { MOBILE_HEADER_HEIGHT_PX, NAV_DRAWER_MOBILE_PX, NAV_RAIL_COLLAPSED_PX, NAV_RAIL_EXPANDED_PX } from '@/composables/useLayoutInsets'
@@ -229,35 +229,21 @@ function onGlobalQuickSearchKeydown(event: KeyboardEvent) {
   void openSidebarQuickSearch()
 }
 
-function closeMobileDrawerAndFocus() {
-  if (!narrow.value || !sidebarExpanded.value) return
-  closeNarrowSidebar()
-  void nextTick(() => mobileMenuTriggerRef.value?.focus())
-}
-
-function onMobileDrawerEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented) return
-  if (!narrow.value || !sidebarExpanded.value) return
-  event.preventDefault()
-  closeMobileDrawerAndFocus()
-}
-
-watch(() => narrow.value && sidebarExpanded.value, async (open) => {
-  if (!open) return
-  await nextTick()
-  if (narrow.value && sidebarExpanded.value) {
-    mobileDrawerCloseRef.value?.focus()
-  }
+const { closeMobileDrawerAndFocus } = useMobileDrawer({
+  asideRef: () => dockedRef.value,
+  triggerRef: mobileMenuTriggerRef,
+  closeButtonRef: mobileDrawerCloseRef,
+  narrow,
+  sidebarExpanded,
+  closeNarrowSidebar,
 })
 
 onMounted(() => {
   window.addEventListener('keydown', onGlobalQuickSearchKeydown)
-  document.addEventListener('keydown', onMobileDrawerEscape)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalQuickSearchKeydown)
-  document.removeEventListener('keydown', onMobileDrawerEscape)
 })
 
 const {
@@ -1104,33 +1090,6 @@ const contextStatus = computed<ContextStatus>(() => {
 .railgrid-shell-horizontal,
 .railgrid-shell-floating {
   z-index: calc(var(--k-layer-menu, 1000) - 2);
-}
-
-.shell-drawer-scrim {
-  z-index: calc(var(--k-layer-menu, 1000) - 3);
-}
-
-.shell-sidebar-mobile {
-  padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
-  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
-}
-
-.shell-mobile-header {
-  padding-top: env(safe-area-inset-top, 0px);
-}
-
-.shell-mobile-hit36 {
-  position: relative;
-}
-.shell-mobile-hit36::after {
-  content: "";
-  position: absolute;
-  inset: -4px;
-}
-
-.shell-nav-scroll-fade {
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
 }
 
 .railgrid-shell-aside {

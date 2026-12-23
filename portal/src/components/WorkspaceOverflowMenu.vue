@@ -19,6 +19,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type
 import { useRoute } from 'vue-router'
 import { ChevronRight, MoreHorizontal, Pin } from 'lucide-vue-next'
 import NavIcon from '@/components/NavIcon.vue'
+import { useMobileViewport } from '@/composables/useSidebarExpansion'
 import type { NavItem } from '@/lib/shellNavigation'
 
 const props = defineProps<{
@@ -44,14 +45,7 @@ const isOpen = ref(false)
 const positionReady = ref(false)
 const position = ref({ top: 0, left: 0 })
 const expandedSections = ref<Record<string, boolean>>({})
-
-const mobileMedia = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-  ? window.matchMedia('(max-width: 767px)')
-  : null
-const isMobileSheet = ref(mobileMedia?.matches ?? false)
-function onMobileMediaChange(event: MediaQueryListEvent) {
-  isMobileSheet.value = event.matches
-}
+const isMobileSheet = useMobileViewport()
 
 let hoverOpenTimer: ReturnType<typeof setTimeout> | undefined
 let hoverCloseTimer: ReturnType<typeof setTimeout> | undefined
@@ -257,7 +251,6 @@ watch(() => props.items.length, (len) => {
 })
 
 onMounted(() => {
-  mobileMedia?.addEventListener('change', onMobileMediaChange)
   if (typeof document !== 'undefined') {
     document.addEventListener('pointerdown', handleDocumentPointerDown, true)
     document.addEventListener('keydown', handleDocumentKeydown)
@@ -271,7 +264,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   clearTimers()
-  mobileMedia?.removeEventListener('change', onMobileMediaChange)
   if (positionFrame !== null && typeof window !== 'undefined') {
     window.cancelAnimationFrame(positionFrame)
     positionFrame = null
@@ -331,7 +323,7 @@ onBeforeUnmount(() => {
         :style="isMobileSheet ? undefined : panelStyle"
         class="fixed overflow-y-auto border border-border-default bg-surface-raised p-1.5 shadow-xl"
         :class="isMobileSheet
-          ? 'workspace-overflow-sheet z-[1001] overscroll-contain'
+          ? 'k-mobile-sheet z-[1001] overscroll-contain'
           : 'workspace-overflow-panel w-60 max-h-[calc(100dvh-24px)] rounded-xl'"
         @mouseenter="clearCloseTimer"
         @mouseleave="onScheduleClose"
@@ -410,14 +402,6 @@ onBeforeUnmount(() => {
 <style scoped>
 .workspace-overflow-panel {
   z-index: var(--k-layer-menu, 1000);
-}
-
-.workspace-overflow-sheet {
-  inset: auto 8px calc(8px + env(safe-area-inset-bottom, 0px)) 8px;
-  width: auto;
-  max-width: none;
-  max-height: min(75dvh, calc(100dvh - 24px));
-  border-radius: 6px;
 }
 
 .workspace-overflow-trigger {

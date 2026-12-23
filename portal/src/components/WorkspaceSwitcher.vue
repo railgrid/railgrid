@@ -16,7 +16,7 @@ limitations under the License.
 
 <script setup lang="ts">
 import StatusBadge from '@/portalkit/StatusBadge.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   AlertCircle,
@@ -30,6 +30,7 @@ import {
   Plus,
 } from 'lucide-vue-next'
 import { useAnchoredPopover } from '@/composables/useAnchoredPopover'
+import { useMobileViewport } from '@/composables/useSidebarExpansion'
 import { isWorkspaceUsable, useTenantStore, type WorkspaceRow } from '@/stores/tenant'
 import CreateWorkspaceDialog from './CreateWorkspaceDialog.vue'
 
@@ -55,15 +56,7 @@ const canCreateWorkspace = computed(() => {
     (org.role === 'admin' || org.workspaceCreation === 'members')
 })
 const { open, triggerRef, panelRef, backdropRef, panelStyle, close, toggle } = useAnchoredPopover({ width: 344 })
-
-const mobileMedia = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-  ? window.matchMedia('(max-width: 767px)')
-  : null
-const isMobileSheet = ref(mobileMedia?.matches ?? false)
-function onMobileMediaChange(event: MediaQueryListEvent) {
-  isMobileSheet.value = event.matches
-}
-onBeforeUnmount(() => mobileMedia?.removeEventListener('change', onMobileMediaChange))
+const isMobileSheet = useMobileViewport()
 
 type WorkspaceStatus = 'Ready' | 'Pending' | 'Unverified'
 
@@ -398,10 +391,7 @@ watch(open, async (isOpen) => {
   focusInitialPanelControl()
 })
 
-onMounted(() => {
-  mobileMedia?.addEventListener('change', onMobileMediaChange)
-  void ensureContextLoaded()
-})
+onMounted(() => { void ensureContextLoaded() })
 </script>
 
 <template>
@@ -504,7 +494,7 @@ onMounted(() => {
         tabindex="-1"
         class="k-menu fixed flex min-h-0 flex-col overflow-hidden"
         :class="isMobileSheet
-          ? 'workspace-switcher-sheet z-[1001] overscroll-contain'
+          ? 'k-mobile-sheet z-[1001] overscroll-contain'
           : 'z-[1000] max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)]'"
         :style="isMobileSheet ? undefined : panelStyle"
         @keydown="onPanelKeydown"
@@ -653,14 +643,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.workspace-switcher-sheet {
-  inset: auto 8px calc(8px + env(safe-area-inset-bottom, 0px)) 8px;
-  width: auto;
-  max-width: none;
-  max-height: min(75dvh, calc(100dvh - 24px));
-  border-radius: 6px;
-}
-
 @media (max-width: 767px) {
   .workspace-switcher-search {
     font-size: 16px;

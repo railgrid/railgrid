@@ -22,9 +22,9 @@ import * as ts from 'typescript'
 
 const dir = dirname(fileURLToPath(import.meta.url))
 const vueURL = pathToFileURL(join(dir, '../../node_modules/vue/dist/vue.runtime.esm-bundler.js')).href
-const { createRenderer, h } = await import(vueURL)
+const { computed, createRenderer, h, nextTick, ref } = await import(vueURL)
 const script = ts.transpileModule(readFileSync(join(dir, 'useSidebarExpansion.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText.replace("from 'vue'", `from '${vueURL}'`)
-const { useSidebarExpansion, useSidebarHoverOverlay } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(script)}`)
+const { MOBILE_VIEWPORT_QUERY, useMobileViewport, useMobileDrawer, useSidebarExpansion, useSidebarHoverOverlay } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(script)}`)
 const noop = () => {}
 const { createApp } = createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}), setText: noop, setElementText: noop, patchProp: noop, insert: noop, remove: noop, parentNode: () => null, nextSibling: () => null })
 
@@ -148,4 +148,124 @@ test('useSidebarHoverOverlay manages enter/leave timers, blockers, and unmount c
   t.mock.timers.tick(90)
   assert.equal(expansion.sidebarHovered.value, false)
   delete globalThis.window
+})
+
+test('useMobileViewport tracks MOBILE_VIEWPORT_QUERY changes and removes listener on unmount', () => {
+  let listener
+  let query
+  const media = {
+    matches: false,
+    addEventListener: (_type, fn) => { listener = fn },
+    removeEventListener: (_type, fn) => { if (listener === fn) listener = undefined },
+  }
+  globalThis.window = { matchMedia: (q) => { query = q; return media } }
+  let isMobile
+  const app = createApp({ setup() { isMobile = useMobileViewport(); return () => h('div') } })
+  app.mount({})
+  assert.equal(query, MOBILE_VIEWPORT_QUERY)
+  assert.equal(isMobile.value, false)
+  listener({ matches: true })
+  assert.equal(isMobile.value, true)
+  listener({ matches: false })
+  assert.equal(isMobile.value, false)
+  app.unmount()
+  assert.equal(listener, undefined)
+  delete globalThis.window
+})
+
+test('useMobileDrawer does not steal focus from quick search on narrow Cmd/Ctrl+K', async () => {
+  const focusOrder = []
+  const searchInput = { id: 'search', focus: () => { focusOrder.push('search'); doc.activeElement = searchInput } }
+  const closeButton = { id: 'close', focus: () => { focusOrder.push('close'); doc.activeElement = closeButton } }
+  const triggerButton = { id: 'trigger', focus: () => { focusOrder.push('trigger'); doc.activeElement = triggerButton } }
+  const aside = { contains: (node) => node === searchInput || node === closeButton }
+  const doc = {
+    activeElement: triggerButton,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }
+  globalThis.document = doc
+  const narrow = ref(true)
+  const narrowExpanded = ref(false)
+  const sidebarExpanded = computed(() => narrowExpanded.value)
+  const app = createApp({
+    setup() {
+      useMobileDrawer({
+        asideRef: () => aside,
+        triggerRef: ref(triggerButton),
+        closeButtonRef: ref(closeButton),
+        narrow,
+        sidebarExpanded,
+        closeNarrowSidebar: () => { narrowExpanded.value = false },
+      })
+      return () => h('div')
+    },
+  })
+  app.mount({})
+
+  // Mirrors AppLayout's openSidebarQuickSearch: open drawer, await nextTick, focus input.
+  narrowExpanded.value = true
+  await nextTick()
+  searchInput.focus()
+  await nextTick()
+  await nextTick()
+
+  assert.deepEqual(focusOrder, ['search'])
+  assert.equal(doc.activeElement, searchInput)
+  app.unmount()
+  delete globalThis.document
+})
+
+test('useMobileDrawer focuses close button on open, respects defaultPrevented Escape, and restores trigger focus', async () => {
+  const listeners = new Map()
+  const focusOrder = []
+  const closeButton = { id: 'close', focus: () => { focusOrder.push('close'); doc.activeElement = closeButton } }
+  const triggerButton = { id: 'trigger', focus: () => { focusOrder.push('trigger'); doc.activeElement = triggerButton } }
+  const aside = { contains: (node) => node === closeButton }
+  const doc = {
+    activeElement: triggerButton,
+    addEventListener: (type, fn) => { listeners.set(type, fn) },
+    removeEventListener: (type, fn) => { if (listeners.get(type) === fn) listeners.delete(type) },
+  }
+  globalThis.document = doc
+  const narrow = ref(true)
+  const narrowExpanded = ref(false)
+  const sidebarExpanded = computed(() => narrowExpanded.value)
+  const app = createApp({
+    setup() {
+      useMobileDrawer({
+        asideRef: () => aside,
+        triggerRef: ref(triggerButton),
+        closeButtonRef: ref(closeButton),
+        narrow,
+        sidebarExpanded,
+        closeNarrowSidebar: () => { narrowExpanded.value = false },
+      })
+      return () => h('div')
+    },
+  })
+  app.mount({})
+
+  narrowExpanded.value = true
+  await nextTick()
+  await nextTick()
+  assert.deepEqual(focusOrder, ['close'])
+
+  // Already-prevented Escape (e.g. consumed by an open bottom sheet) leaves drawer open.
+  const keydown = listeners.get('keydown')
+  keydown({ key: 'Escape', defaultPrevented: true, preventDefault() {} })
+  assert.equal(narrowExpanded.value, true)
+
+  // Non-prevented Escape closes drawer and restores focus to trigger.
+  let prevented = false
+  keydown({ key: 'Escape', defaultPrevented: false, preventDefault() { prevented = true } })
+  await nextTick()
+  assert.equal(prevented, true)
+  assert.equal(narrowExpanded.value, false)
+  assert.equal(doc.activeElement, triggerButton)
+  assert.deepEqual(focusOrder, ['close', 'trigger'])
+
+  app.unmount()
+  assert.equal(listeners.size, 0)
+  delete globalThis.document
 })

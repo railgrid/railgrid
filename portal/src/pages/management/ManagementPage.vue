@@ -5,7 +5,7 @@ import { ArrowLeft, Hexagon, PanelLeftClose, PanelLeftOpen, Tag } from 'lucide-v
 
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import { claimLayoutInsets, MOBILE_HEADER_HEIGHT_PX, NAV_DRAWER_MOBILE_PX, NAV_RAIL_COLLAPSED_PX, NAV_RAIL_EXPANDED_PX } from '@/composables/useLayoutInsets'
-import { useSidebarExpansion, useSidebarHoverOverlay } from '@/composables/useSidebarExpansion'
+import { useSidebarExpansion, useSidebarHoverOverlay, useMobileDrawer } from '@/composables/useSidebarExpansion'
 import { useAuthStore } from '@/stores/auth'
 import { managementIcons } from './managementIcons'
 import { consumeManagementNavigation, rememberManagementNavigation } from './managementNavigationFocus'
@@ -69,25 +69,13 @@ function toggleSidebarAndFocus() {
   }
 }
 
-function closeMobileDrawerAndFocus() {
-  if (!narrow.value || !sidebarExpanded.value) return
-  closeNarrowSidebar()
-  void nextTick(() => mobileMenuTriggerRef.value?.focus())
-}
-
-function onMobileDrawerEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented) return
-  if (!narrow.value || !sidebarExpanded.value) return
-  event.preventDefault()
-  closeMobileDrawerAndFocus()
-}
-
-watch(() => narrow.value && sidebarExpanded.value, async (open) => {
-  if (!open) return
-  await nextTick()
-  if (narrow.value && sidebarExpanded.value) {
-    mobileDrawerCloseRef.value?.focus()
-  }
+const { closeMobileDrawerAndFocus } = useMobileDrawer({
+  asideRef: sidebar,
+  triggerRef: mobileMenuTriggerRef,
+  closeButtonRef: mobileDrawerCloseRef,
+  narrow,
+  sidebarExpanded,
+  closeNarrowSidebar,
 })
 
 // A section opened from the sidebar moves focus to its heading, unless the
@@ -115,12 +103,10 @@ const sections = managementSections.map(section => ({
 }))
 
 onMounted(() => {
-  document.addEventListener('keydown', onMobileDrawerEscape)
   if (consumeManagementNavigation(route.path)) void focusDestination(document.body)
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onMobileDrawerEscape)
   layoutInsets.release()
 })
 
@@ -317,28 +303,6 @@ function handleLogout() {
 <style scoped>
 .railgrid-shell-aside {
   z-index: calc(var(--k-layer-menu, 1000) - 2);
-}
-.shell-drawer-scrim {
-  z-index: calc(var(--k-layer-menu, 1000) - 3);
-}
-.shell-sidebar-mobile {
-  padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
-  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
-}
-.shell-mobile-header {
-  padding-top: env(safe-area-inset-top, 0px);
-}
-.shell-mobile-hit36 {
-  position: relative;
-}
-.shell-mobile-hit36::after {
-  content: "";
-  position: absolute;
-  inset: -4px;
-}
-.shell-nav-scroll-fade {
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
 }
 .fade-enter-active,
 .fade-leave-active {
