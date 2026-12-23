@@ -33,6 +33,8 @@ const emit = defineEmits<{
 const inputRef = ref<HTMLInputElement | null>(null)
 const listRef = ref<HTMLElement | null>(null)
 
+const CLICK_OPEN_DELAY_MS = 180
+
 const inputPath = ref('')
 const loadedDir = ref('')
 const loadedDirIsGitRepo = ref<boolean | undefined>(undefined)
@@ -40,16 +42,20 @@ const parentDir = ref('')
 const roots = ref<string[]>([])
 const entries = ref<FolderPickerEntry[]>([])
 const loading = ref(false)
+const pendingRowKey = ref<string | null>(null)
+const loadingTarget = ref('')
 const error = ref('')
 const activeIndex = ref(0)
 
 let browseSeq = 0
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let clickOpenTimer: ReturnType<typeof setTimeout> | null = null
+let clickOpenResolve: (() => void) | null = null
 let suppressInputWatch = false
 let userEditedInput = false
 let previousFocus: HTMLElement | null = null
 const gitRepoByPath = new Map<string, boolean>()
+const browseCache = new Map<string, FolderPickerBrowseResult>()
 
 function normalizeDir(raw: string): string {
   const trimmed = raw.trim()
@@ -141,65 +147,147 @@ function clearClickOpenTimer() {
     clearTimeout(clickOpenTimer)
     clickOpenTimer = null
   }
+  if (clickOpenResolve) {
+    const resolve = clickOpenResolve
+    clickOpenResolve = null
+    resolve()
+  }
 }
 
-async function loadDirectory(targetPath?: string, syncInput = false) {
-  if (!props.browseSupported) return
-  const seq = ++browseSeq
-  loading.value = true
+function setInputForDir(dir: string, focus = false) {
+  suppressInputWatch = true
+  inputPath.value = formatInputForDir(dir)
+  void nextTick(() => {
+    suppressInputWatch = false
+    if (focus) inputRef.value?.focus()
+  })
+}
+
+function applyBrowseResult(res: FolderPickerBrowseResult, requestedKey: string, syncInput: boolean) {
+  roots.value = res.roots ?? []
+  loadedDir.value = normalizeDir(res.path || '')
+  loadedDirIsGitRepo.value = loadedDir.value ? gitRepoByPath.get(loadedDir.value) : undefined
+  parentDir.value = normalizeDir(res.parent || '')
+  entries.value = res.entries ?? []
+  for (const e of entries.value) {
+    gitRepoByPath.set(normalizeDir(e.path), Boolean(e.isGitRepo))
+  }
+  if (loadedDir.value) browseCache.set(loadedDir.value, res)
+  if (requestedKey !== loadedDir.value) browseCache.set(requestedKey, res)
+  activeIndex.value = 0
   error.value = ''
+  pendingRowKey.value = null
+  loadingTarget.value = ''
+  loading.value = false
+  if (syncInput && !userEditedInput) {
+    setInputForDir(loadedDir.value, false)
+  }
+}
+
+async function loadDirectory(
+  targetPath?: string,
+  opts: { syncInput?: boolean; updateInput?: boolean; rowKey?: string | null; delayApplyMs?: number } = {},
+) {
+  if (!props.browseSupported) return
+  const normTarget = targetPath ? normalizeDir(targetPath) : ''
+  const syncInput = Boolean(opts.syncInput)
+  const updateInput = Boolean(opts.updateInput)
+  const delayApplyMs = opts.delayApplyMs ?? 0
+
+  if (loading.value && normTarget && loadingTarget.value === normTarget) {
+    pendingRowKey.value = opts.rowKey ?? pendingRowKey.value
+    return
+  }
+
+  clearClickOpenTimer()
+  const seq = ++browseSeq
+  error.value = ''
+  pendingRowKey.value = opts.rowKey ?? null
+  loadingTarget.value = normTarget
+
+  const cached = browseCache.get(normTarget)
+  if (cached) {
+    if (delayApplyMs > 0) {
+      loading.value = false
+      clickOpenTimer = setTimeout(() => {
+        clickOpenTimer = null
+        if (seq !== browseSeq) return
+        if (updateInput) setInputForDir(normTarget, true)
+        applyBrowseResult(cached, normTarget, syncInput)
+      }, delayApplyMs)
+      return
+    }
+    if (updateInput) setInputForDir(normTarget, true)
+    applyBrowseResult(cached, normTarget, syncInput)
+    return
+  }
+
+  loading.value = true
+  const fetchPromise = props.browse(targetPath)
+  let minDelayPromise: Promise<void> | null = null
+  if (delayApplyMs > 0) {
+    minDelayPromise = new Promise<void>((resolve) => {
+      clickOpenResolve = resolve
+      clickOpenTimer = setTimeout(() => {
+        clickOpenTimer = null
+        const r = clickOpenResolve
+        clickOpenResolve = null
+        if (seq === browseSeq && updateInput) {
+          setInputForDir(normTarget, true)
+        }
+        r?.()
+      }, delayApplyMs)
+    })
+  } else if (updateInput) {
+    setInputForDir(normTarget, true)
+  }
+
   try {
-    const res = await props.browse(targetPath)
+    const res = await fetchPromise
+    if (minDelayPromise) await minDelayPromise
     if (seq !== browseSeq) return
-    roots.value = res.roots ?? []
-    loadedDir.value = normalizeDir(res.path || '')
-    loadedDirIsGitRepo.value = loadedDir.value ? gitRepoByPath.get(loadedDir.value) : undefined
-    parentDir.value = normalizeDir(res.parent || '')
-    entries.value = res.entries ?? []
-    for (const e of entries.value) {
-      gitRepoByPath.set(normalizeDir(e.path), Boolean(e.isGitRepo))
-    }
-    activeIndex.value = 0
-    if (syncInput && !userEditedInput) {
-      suppressInputWatch = true
-      inputPath.value = formatInputForDir(loadedDir.value)
-      void nextTick(() => { suppressInputWatch = false })
-    }
+    applyBrowseResult(res, normTarget, syncInput)
   } catch (e) {
     if (seq !== browseSeq) return
+    clearClickOpenTimer()
     error.value = e instanceof Error ? e.message : 'Could not browse that directory.'
     loadedDir.value = ''
     loadedDirIsGitRepo.value = undefined
     entries.value = []
   } finally {
-    if (seq === browseSeq) loading.value = false
+    if (seq === browseSeq) {
+      loading.value = false
+      pendingRowKey.value = null
+      loadingTarget.value = ''
+    }
   }
 }
 
-function openDirectory(path: string, knownIsGitRepo?: boolean) {
+function openDirectory(
+  path: string,
+  knownIsGitRepo?: boolean,
+  opts?: { rowKey?: string | null; delayApplyMs?: number },
+) {
   clearDebounce()
-  clearClickOpenTimer()
   const norm = normalizeDir(path)
   if (typeof knownIsGitRepo === 'boolean') {
     gitRepoByPath.set(norm, knownIsGitRepo)
   }
-  loadedDirIsGitRepo.value = gitRepoByPath.get(norm)
-  suppressInputWatch = true
-  inputPath.value = formatInputForDir(norm)
-  void nextTick(() => {
-    suppressInputWatch = false
-    inputRef.value?.focus()
+  void loadDirectory(norm, {
+    syncInput: false,
+    updateInput: true,
+    rowKey: opts?.rowKey ?? null,
+    delayApplyMs: opts?.delayApplyMs ?? 0,
   })
-  void loadDirectory(norm, false)
 }
 
-function onRowClick(row: PickerRow, event: MouseEvent) {
-  clearClickOpenTimer()
+function onRowClick(row: PickerRow, idx: number, event: MouseEvent) {
+  activeIndex.value = idx
   if (event.detail >= 2) return
-  clickOpenTimer = setTimeout(() => {
-    clickOpenTimer = null
-    openDirectory(row.path, row.isParent ? undefined : row.isGitRepo)
-  }, 180)
+  openDirectory(row.path, row.isParent ? undefined : row.isGitRepo, {
+    rowKey: row.key,
+    delayApplyMs: row.isParent ? 0 : CLICK_OPEN_DELAY_MS,
+  })
 }
 
 function onRowDblClick(row: PickerRow) {
@@ -208,9 +296,14 @@ function onRowDblClick(row: PickerRow) {
 }
 
 function confirmPath(path: string, isGitRepo?: boolean) {
-  clearClickOpenTimer()
   const norm = normalizeDir(path)
   if (!norm.startsWith('/')) return
+  browseSeq++
+  clearDebounce()
+  clearClickOpenTimer()
+  loading.value = false
+  pendingRowKey.value = null
+  loadingTarget.value = ''
   const matched = entries.value.find(e => normalizeDir(e.path) === norm)
   const resolvedGit = isGitRepo
     ?? matched?.isGitRepo
@@ -253,7 +346,10 @@ function onInputKeydown(e: KeyboardEvent) {
     const row = rows[activeIndex.value]
     if (row && props.browseSupported) {
       e.preventDefault()
-      openDirectory(row.path)
+      openDirectory(row.path, row.isParent ? undefined : row.isGitRepo, {
+        rowKey: row.key,
+        delayApplyMs: 0,
+      })
     }
     return
   }
@@ -262,7 +358,10 @@ function onInputKeydown(e: KeyboardEvent) {
     const hasFilter = Boolean(parsedInput.value.filterPart.trim())
     const row = rows[activeIndex.value]
     if (hasFilter && row && props.browseSupported) {
-      openDirectory(row.path)
+      openDirectory(row.path, row.isParent ? undefined : row.isGitRepo, {
+        rowKey: row.key,
+        delayApplyMs: 0,
+      })
       return
     }
     confirmCurrentInput()
@@ -283,12 +382,18 @@ watch(inputPath, (next) => {
   clearDebounce()
   clearClickOpenTimer()
   const { dirPart } = splitPathInput(next)
-  if (!dirPart.startsWith('/')) return
-  const normDir = normalizeDir(dirPart)
+  const normDir = dirPart.startsWith('/') ? normalizeDir(dirPart) : ''
+  if (pendingRowKey.value || (loading.value && loadingTarget.value !== normDir)) {
+    browseSeq++
+    loading.value = false
+    loadingTarget.value = ''
+    pendingRowKey.value = null
+  }
+  if (!normDir) return
   if (!error.value && normDir === loadedDir.value) return
   const delay = next.endsWith('/') ? 0 : 150
   debounceTimer = setTimeout(() => {
-    void loadDirectory(normDir, false)
+    void loadDirectory(normDir, { syncInput: false, updateInput: false })
   }, delay)
 })
 
@@ -296,6 +401,10 @@ watch(() => props.open, (isOpen) => {
   clearDebounce()
   clearClickOpenTimer()
   browseSeq++
+  loading.value = false
+  pendingRowKey.value = null
+  loadingTarget.value = ''
+  browseCache.clear()
   if (!isOpen) {
     if (previousFocus && typeof previousFocus.focus === 'function') {
       previousFocus.focus()
@@ -322,7 +431,7 @@ watch(() => props.open, (isOpen) => {
     inputRef.value?.focus()
   })
   if (props.browseSupported) {
-    void loadDirectory(undefined, true)
+    void loadDirectory(undefined, { syncInput: true })
   }
 }, { immediate: true })
 
@@ -367,9 +476,19 @@ onBeforeUnmount(() => {
           >
             OK
           </button>
+          <div v-if="loading" class="fp-progress" aria-hidden="true">
+            <span class="fp-progress__bar" />
+          </div>
         </div>
 
-        <div ref="listRef" class="fp-list" role="listbox" aria-label="Directories">
+        <div
+          ref="listRef"
+          class="fp-list"
+          :class="{ 'is-loading': loading && visibleRows.length > 0 }"
+          :aria-busy="loading ? 'true' : undefined"
+          role="listbox"
+          aria-label="Directories"
+        >
           <div v-if="!browseSupported" class="fp-empty">
             {{ disabledHint || 'Start railgrid-agent with --allowed-folder-roots=/path/to/repos to browse host directories, or type an absolute path above and click OK.' }}
           </div>
@@ -389,17 +508,20 @@ onBeforeUnmount(() => {
             :key="row.key"
             type="button"
             class="fp-row"
-            :class="{ 'is-active': idx === activeIndex }"
+            :class="{ 'is-active': idx === activeIndex, 'is-pending': row.key === pendingRowKey }"
             :data-active="idx === activeIndex ? 'true' : undefined"
+            :data-pending="row.key === pendingRowKey ? 'true' : undefined"
             role="option"
             :aria-selected="idx === activeIndex ? 'true' : 'false'"
             @mouseenter="activeIndex = idx"
-            @click="onRowClick(row, $event)"
+            @click="onRowClick(row, idx, $event)"
             @dblclick.stop="onRowDblClick(row)"
           >
-            <FolderGit2 v-if="row.isGitRepo" :size="15" class="fp-row__icon fp-row__icon--git" aria-hidden="true" />
+            <Loader2 v-if="row.key === pendingRowKey" :size="15" class="fp-row__icon fp-row__icon--pending k-spin" aria-hidden="true" />
+            <FolderGit2 v-else-if="row.isGitRepo" :size="15" class="fp-row__icon fp-row__icon--git" aria-hidden="true" />
             <Folder v-else :size="15" class="fp-row__icon" aria-hidden="true" />
             <span class="fp-row__name" :class="{ mono: !loadedDir && roots.length > 1 }">{{ row.label }}</span>
+            <span v-if="row.key === pendingRowKey" class="fp-tag fp-tag--pending">Opening…</span>
             <span v-if="row.isGitRepo" class="fp-tag">git</span>
             <span v-if="row.alreadyAdded" class="fp-tag fp-tag--muted">Added</span>
           </button>
@@ -411,6 +533,10 @@ onBeforeUnmount(() => {
           <span>Double-click or OK to select</span>
           <span aria-hidden="true">·</span>
           <span>Esc to cancel</span>
+          <span v-if="loading || pendingRowKey" class="fp-foot__status" role="status" aria-live="polite">
+            <Loader2 :size="11" class="k-spin" aria-hidden="true" />
+            <span>{{ pendingRowKey ? 'Opening folder…' : 'Loading…' }}</span>
+          </span>
         </footer>
       </div>
     </div>

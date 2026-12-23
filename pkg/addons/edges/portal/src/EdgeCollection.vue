@@ -120,7 +120,7 @@ function edgeHref(row: Record<string, unknown>): string {
     <FirstRunGuide
       v-if="firstRun"
       title="Connect your first edge"
-      description="Connect a Kubernetes cluster, a Linux host or a Mac. The Railgrid agent dials out, so the target needs no inbound firewall rule, VPN, or public IP."
+      description="Connect a Kubernetes cluster, a Linux server, a Mac, or a Windows host. The Railgrid agent dials out, so the target needs no inbound firewall rule, VPN, or public IP."
       primary-label="Connect edge"
       :steps="[]"
     >

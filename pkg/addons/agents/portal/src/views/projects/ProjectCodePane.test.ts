@@ -163,41 +163,177 @@ describe('codeHighlight helpers', () => {
 
 describe('ProjectCodePane defaults', () => {
   it('enables word wrap by default and binds is-wrapped to wordWrap', () => {
-    const script = codePaneSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
-    const compiled = ts.transpileModule(
-      script.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
-      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
-    ).outputText
-
-    const props = reactive({
-      api: { ctx: {} },
-      projectName: 'demo',
-      active: false,
-      refreshTick: 0,
-    })
-
-    const state = new Function(
-      'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
-      'Check', 'ChevronDown', 'ChevronRight', 'Copy', 'FileText', 'FolderOpen',
-      'ListTree', 'Loader2', 'MoreVertical', 'RefreshCw', 'Search', 'WrapText', 'X',
-      'InlineNotification', 'listProjectFiles', 'readProjectFile', 'CodeFileIcon',
-      'highlightCodeLines', 'ancestorDirs', 'buildCodeTree', 'flattenCodeTree',
-      'pickDefaultCodeFile', 'defineProps',
-      `${compiled}
-      return { wordWrap }`,
-    )(
-      computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
-      {}, {}, {}, {}, {}, {},
-      {}, {}, {}, {}, {}, {}, {},
-      {}, vi.fn(), vi.fn(), {},
-      highlightCodeLines, ancestorDirs, buildCodeTree, flattenCodeTree,
-      pickDefaultCodeFile, () => props,
-    )
-
+    const state = mountCodePane()
     expect(state.wordWrap.value).toBe(true)
     expect(codePaneSource).toContain(':class="{ \'is-wrapped\': wordWrap }"')
+    expect(codePaneSource).toContain('data-code-empty-dropzone')
+    expect(codePaneSource).toContain('data-code-upload-trigger')
+  })
+
+  it('detects existing-file conflicts and sends expectedVersions on overwrite', async () => {
+    const uploadProjectFiles = vi.fn(async () => ({ files: [] }))
+    const state = mountCodePane({ uploadProjectFiles })
+
+    state.files.value = [{ path: 'src/app.ts', version: 'v1' }]
+    await state.runUploadCandidates([
+      { file: new File(['a'], 'app.ts'), relativePath: 'src/app.ts' },
+      { file: new File(['b'], 'new.ts'), relativePath: 'src/new.ts' },
+    ], '')
+    expect(state.uploadConflict.value?.existingPaths).toEqual(['src/app.ts'])
+    expect(uploadProjectFiles).not.toHaveBeenCalled()
+
+    await state.resolveConflictOverwrite()
+    expect(uploadProjectFiles).toHaveBeenCalledWith(
+      {},
+      'demo',
+      expect.objectContaining({
+        overwrite: true,
+        expectedVersions: { 'src/app.ts': 'v1' },
+      }),
+    )
+  })
+
+  it('rejects oversized text files before uploading', async () => {
+    const uploadProjectFiles = vi.fn(async () => ({ files: [] }))
+    const bigText = new File(['a'.repeat(300 * 1024)], 'package-lock.json')
+    const state = mountCodePane({
+      uploadProjectFiles,
+      validatePreparedProjectUpload: async (prepared: { files: Array<{ path: string; size: number }> }) => ({
+        ...prepared,
+        files: [],
+        oversized: [{ path: 'package-lock.json', size: bigText.size, limit: 256 * 1024, kind: 'text' }],
+        totalBytes: 0,
+        batchCount: 0,
+      }),
+    })
+
+    await state.runUploadCandidates([{ file: bigText, relativePath: 'package-lock.json' }], '')
+    expect(uploadProjectFiles).not.toHaveBeenCalled()
+    expect(state.uploadNotice.value).toEqual({
+      tone: 'error',
+      message: 'Text files must be 256 KiB or smaller: package-lock.json (300 KiB).',
+    })
+  })
+
+  it('recomputes all colliding paths from refreshed files after a partial 409 target_exists', async () => {
+    const uploadProjectFiles = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('exists'), {
+        status: 409,
+        conflict: { code: 'target_exists', path: 'src/a.ts', changedFiles: ['src/a.ts'] },
+      }))
+      .mockResolvedValueOnce({ files: [] })
+    const listProjectFiles = vi.fn(async () => ({
+      files: [
+        { path: 'src/a.ts', version: 'v-a' },
+        { path: 'src/b.ts', version: 'v-b' },
+      ],
+    }))
+    const state = mountCodePane({ uploadProjectFiles, listProjectFiles })
+
+    await state.runUploadCandidates([
+      { file: new File(['a'], 'a.ts'), relativePath: 'src/a.ts' },
+      { file: new File(['b'], 'b.ts'), relativePath: 'src/b.ts' },
+      { file: new File(['c'], 'c.ts'), relativePath: 'src/c.ts' },
+    ], '')
+
+    expect(state.uploadConflict.value?.existingPaths).toEqual(['src/a.ts', 'src/b.ts'])
+    await state.resolveConflictOverwrite()
+    expect(uploadProjectFiles).toHaveBeenLastCalledWith(
+      {},
+      'demo',
+      expect.objectContaining({
+        overwrite: true,
+        expectedVersions: { 'src/a.ts': 'v-a', 'src/b.ts': 'v-b' },
+      }),
+    )
+  })
+
+  it('retains only the failed batch and later batches when a later batch hits 409 target_exists', async () => {
+    const uploadProjectFiles = vi.fn()
+      .mockResolvedValueOnce({ files: [] })
+      .mockRejectedValueOnce(Object.assign(new Error('exists'), {
+        status: 409,
+        conflict: { code: 'target_exists', path: 'b.ts', changedFiles: ['b.ts'] },
+      }))
+      .mockResolvedValueOnce({ files: [] })
+    const listProjectFiles = vi.fn(async () => ({
+      files: [
+        { path: 'a.ts', version: 'v-a' },
+        { path: 'b.ts', version: 'v-b' },
+        { path: 'c.ts', version: 'v-c' },
+      ],
+    }))
+    const state = mountCodePane({
+      uploadProjectFiles,
+      listProjectFiles,
+      chunkProjectUploadFiles: (items: unknown[]) => items.map(item => [item]),
+    })
+
+    await state.runUploadCandidates([
+      { file: new File(['a'], 'a.ts'), relativePath: 'a.ts' },
+      { file: new File(['b'], 'b.ts'), relativePath: 'b.ts' },
+      { file: new File(['c'], 'c.ts'), relativePath: 'c.ts' },
+    ], '')
+
+    expect(state.uploadConflict.value?.files.map((f: { path: string }) => f.path)).toEqual(['b.ts', 'c.ts'])
+    expect(state.uploadConflict.value?.existingPaths).toEqual(['b.ts', 'c.ts'])
   })
 })
+
+function mountCodePane(overrides: {
+  uploadProjectFiles?: ReturnType<typeof vi.fn>
+  listProjectFiles?: ReturnType<typeof vi.fn>
+  chunkProjectUploadFiles?: (items: unknown[]) => unknown[][]
+  validatePreparedProjectUpload?: (prepared: { files: Array<{ path: string; size: number }> }) => Promise<unknown>
+} = {}) {
+  const script = codePaneSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+  const compiled = ts.transpileModule(
+    script.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+    { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+  ).outputText
+  const props = reactive({ api: { ctx: {} }, projectName: 'demo', active: false, refreshTick: 0 })
+  const uploadProjectFiles = overrides.uploadProjectFiles ?? vi.fn(async () => ({ files: [] }))
+  const listProjectFiles = overrides.listProjectFiles ?? vi.fn(async () => ({ files: [] }))
+  const chunkProjectUploadFiles = overrides.chunkProjectUploadFiles ?? ((items: unknown[]) => (items.length ? [items] : []))
+  const validatePreparedProjectUpload = overrides.validatePreparedProjectUpload ?? (async (prepared: unknown) => prepared)
+  const formatOversizedUploadError = (items: Array<{ path: string; size: number; kind: string }>) => {
+    const sample = items.slice(0, 2).map(item => `${item.path} (${Math.round(item.size / 1024)} KiB)`).join(', ')
+    return items.every(i => i.kind === 'text')
+      ? `Text files must be 256 KiB or smaller: ${sample}.`
+      : `Files must be 25 MiB or smaller: ${sample}.`
+  }
+  return new Function(
+    'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
+    'Check', 'ChevronDown', 'ChevronRight', 'Copy', 'FileText', 'FolderOpen', 'FolderUp',
+    'ListTree', 'Loader2', 'MoreVertical', 'RefreshCw', 'Search', 'Upload', 'WrapText', 'X',
+    'InlineNotification', 'dragCarriesFiles', 'chunkProjectUploadFiles', 'encodeProjectUploadFile',
+    'extractDroppedProjectFiles', 'formatOversizedUploadError', 'prepareProjectUploadFiles', 'validatePreparedProjectUpload',
+    'listProjectFiles', 'readProjectFile', 'uploadProjectFiles', 'CodeFileIcon',
+    'highlightCodeLines', 'ancestorDirs', 'buildCodeTree', 'flattenCodeTree',
+    'pickDefaultCodeFile', 'defineProps',
+    `${compiled}
+    return { wordWrap, files, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite }`,
+  )(
+    computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
+    {}, {}, {}, {}, {}, {}, {},
+    {}, {}, {}, {}, {}, {}, {}, {},
+    {}, () => false, chunkProjectUploadFiles, async (e: { path: string }) => ({ name: e.path, content: 'hi' }),
+    async () => ({ files: [], hasDirectories: false }), formatOversizedUploadError,
+    (c: Array<{ file: File; relativePath?: string }>) => ({
+      files: c.map(x => ({ path: x.relativePath || x.file.name, file: x.file, size: x.file.size })),
+      skippedIgnored: 0,
+      skippedIgnoredGroups: [],
+      oversized: [],
+      totalBytes: c.reduce((s, x) => s + x.file.size, 0),
+      batchCount: c.length ? 1 : 0,
+      rootFolderName: '',
+    }),
+    validatePreparedProjectUpload,
+    listProjectFiles, vi.fn(async () => ({ path: 'a.ts', content: '', version: 'v1' })), uploadProjectFiles, {},
+    highlightCodeLines, ancestorDirs, buildCodeTree, flattenCodeTree,
+    pickDefaultCodeFile, () => props,
+  )
+}
 
 describe('parseUnifiedDiff', () => {
   it('parses hunks with dual line numbers, skips preamble, and highlights code', () => {

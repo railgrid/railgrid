@@ -1144,9 +1144,11 @@ const contextStatus = computed<ContextStatus>(() => {
 /* Slim, unobtrusive scrollbar for the horizontal nav tracks in
    the top/bottom and floating docks. Without this the default chunky
    scrollbar eats vertical space in the thin bar. */
-.railgrid-nav-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: var(--color-text-muted) transparent;
+@supports not selector(::-webkit-scrollbar) {
+  .railgrid-nav-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-text-muted) transparent;
+  }
 }
 .railgrid-nav-scroll::-webkit-scrollbar {
   height: 4px;
