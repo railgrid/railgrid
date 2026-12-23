@@ -131,6 +131,9 @@ type TurnContext struct {
 	Input assistant.Item
 	// Resuming is set on every call after the first.
 	Resuming bool
+	// HasCheckpoint is set when the turn already has runtime checkpoint state
+	// and will resume an existing run rather than start from scratch.
+	HasCheckpoint bool
 }
 
 // Plan is what a turn runs with.

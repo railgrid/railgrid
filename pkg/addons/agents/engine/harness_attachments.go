@@ -18,76 +18,19 @@ package engine
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/attachments"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
-	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 )
-
-var runnerInputIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
-
-func turnAttachmentIDs(data json.RawMessage) []string {
-	if len(data) == 0 {
-		return nil
-	}
-	var parsed struct {
-		Attachments []string `json:"attachments"`
-	}
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return nil
-	}
-	return parsed.Attachments
-}
-
-func isASCIIAlnum(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
-}
-
-// harnessInputID maps a chat attachment ID to a lowercase valid runner
-// input-file identifier (^[a-z0-9][a-z0-9._-]{0,127}$). Already-valid lowercase
-// IDs pass through unchanged; others are deterministically sanitized with a
-// SHA-256 suffix over the original ID so distinct or differently-cased
-// attachment IDs cannot collide case-insensitively on the runner.
-func harnessInputID(attachmentID string) string {
-	if runnerInputIDPattern.MatchString(attachmentID) {
-		return attachmentID
-	}
-	var b strings.Builder
-	b.Grow(len(attachmentID))
-	for _, r := range attachmentID {
-		switch {
-		case r >= 'A' && r <= 'Z':
-			b.WriteRune(r + ('a' - 'A'))
-		case (r >= 'a' && r <= 'z'), (r >= '0' && r <= '9'), r == '.', r == '_', r == '-':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('-')
-		}
-	}
-	prefix := b.String()
-	if prefix == "" || !isASCIIAlnum(prefix[0]) {
-		prefix = "a" + prefix
-	}
-	sum := sha256.Sum256([]byte(attachmentID))
-	hash16 := hex.EncodeToString(sum[:])[:16]
-	const maxPrefix = 128 - 1 - 16
-	if len(prefix) > maxPrefix {
-		prefix = prefix[:maxPrefix]
-	}
-	return prefix + "-" + hash16
-}
 
 func trimTrailingDotAndSpace(s string) string {
 	return strings.TrimRightFunc(strings.TrimSpace(s), func(r rune) bool {
@@ -152,10 +95,10 @@ func truncateFilenameUTF8(name string, limit int) string {
 }
 
 func (a *Adapter) harnessInputFiles(ctx context.Context, tc assistantengine.TurnContext) ([]harness.InputFile, error) {
-	if tc.Resuming {
+	if tc.HasCheckpoint {
 		return nil, nil
 	}
-	ids := turnAttachmentIDs(tc.Input.Data)
+	ids := assistantengine.AttachmentsOf(tc.Input.Data)
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -174,45 +117,34 @@ func (a *Adapter) harnessInputFiles(ctx context.Context, tc assistantengine.Turn
 		seen[id] = true
 		uniqueIDs = append(uniqueIDs, id)
 	}
-	if a.hooks.Attachments.Turns != nil {
-		var precheckBytes int64
-		for _, id := range uniqueIDs {
-			att, err := a.hooks.Attachments.Turns.GetAttachment(ctx, tc.Session.Scope, id)
-			if err != nil {
-				return nil, fmt.Errorf("loading attachment %s: %w", id, err)
-			}
-			if att.CreatedBy != tc.Turn.Actor {
-				return nil, fmt.Errorf("loading attachment %s: %w", id, assistantstore.ErrNotFound)
-			}
-			if att.SessionID != tc.Session.ID {
-				return nil, fmt.Errorf("attachment %s is not bound to session %s", id, tc.Session.ID)
-			}
-			if att.Size < 0 || att.Size > attachments.MaxBytes {
-				return nil, fmt.Errorf("attachment %s size %d exceeds limit", id, att.Size)
-			}
-			precheckBytes += att.Size
-			if precheckBytes > attachments.MaxBytesPerTurn {
-				return nil, errors.New("the attachments exceed what one turn takes")
-			}
-		}
-	}
-	files := make([]harness.InputFile, 0, len(uniqueIDs))
-	refs := make([]runner.InputFile, 0, len(uniqueIDs))
+	metas := make([]assistant.Attachment, 0, len(uniqueIDs))
 	var totalBytes int64
 	for _, id := range uniqueIDs {
-		att, data, err := a.hooks.Attachments.Open(ctx, tc.Session.Scope, tc.Turn.Actor, id)
+		att, err := a.hooks.Attachments.Get(ctx, tc.Session.Scope, tc.Turn.Actor, id)
 		if err != nil {
 			return nil, fmt.Errorf("loading attachment %s: %w", id, err)
 		}
 		if att.SessionID != tc.Session.ID {
 			return nil, fmt.Errorf("attachment %s is not bound to session %s", id, tc.Session.ID)
 		}
+		if att.Size < 0 || att.Size > attachments.MaxBytes {
+			return nil, fmt.Errorf("attachment %s size %d exceeds limit", id, att.Size)
+		}
 		totalBytes += att.Size
 		if totalBytes > attachments.MaxBytesPerTurn {
 			return nil, errors.New("the attachments exceed what one turn takes")
 		}
+		metas = append(metas, att)
+	}
+	files := make([]harness.InputFile, 0, len(metas))
+	refs := make([]runner.InputFile, 0, len(metas))
+	for _, att := range metas {
+		data, err := a.hooks.Attachments.Read(ctx, att)
+		if err != nil {
+			return nil, fmt.Errorf("loading attachment %s: %w", att.ID, err)
+		}
 		ref := runner.InputFile{
-			ID:        harnessInputID(att.ID),
+			ID:        harness.InputFileID(att.ID),
 			Name:      sanitizeInputFilename(att.Filename),
 			MediaType: att.MediaType,
 			Size:      att.Size,

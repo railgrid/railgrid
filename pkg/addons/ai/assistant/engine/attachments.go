@@ -55,8 +55,8 @@ func withAttachments(data json.RawMessage, ids []string) (json.RawMessage, error
 	return json.Marshal(fields)
 }
 
-// attachmentsOf is the attachments a user message's Data names.
-func attachmentsOf(data json.RawMessage) []string {
+// AttachmentsOf is the attachments a user message's Data names.
+func AttachmentsOf(data json.RawMessage) []string {
 	if len(data) == 0 {
 		return nil
 	}

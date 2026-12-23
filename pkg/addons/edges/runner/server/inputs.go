@@ -50,10 +50,6 @@ func materializedInputRoot(stateDir, workdir, attemptID string, folderWorkspace 
 	return workdir, []string{".railgrid", "inputs", attemptID}
 }
 
-func materializedInputDir(workdir, attemptID string) string {
-	return filepath.Join(workdir, ".railgrid", "inputs", attemptID)
-}
-
 func materializedInputPath(workdir, attemptID string, file runner.InputFile) string {
 	return materializedInputPathFor("", workdir, attemptID, false, file)
 }

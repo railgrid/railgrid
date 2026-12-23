@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,6 +33,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
@@ -43,12 +45,14 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	harnessruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
+	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/objectstore"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+var testLowerInputIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 
 type countingBlobStore struct {
 	objectstore.Backend
@@ -60,29 +64,39 @@ func (c *countingBlobStore) Get(ctx context.Context, key string) ([]byte, error)
 	return c.Backend.Get(ctx, key)
 }
 
+type countingAttachmentStore struct {
+	assistantstore.Store
+	getAttachments atomic.Int64
+}
+
+func (c *countingAttachmentStore) GetAttachment(ctx context.Context, scope assistant.Scope, id string) (assistant.Attachment, error) {
+	c.getAttachments.Add(1)
+	return c.Store.GetAttachment(ctx, scope, id)
+}
+
 func TestHarnessInputID(t *testing.T) {
-	if got := harnessInputID("att-abc123_0.1"); got != "att-abc123_0.1" {
+	if got := harnessruntime.InputFileID("att-abc123_0.1"); got != "att-abc123_0.1" {
 		t.Fatalf("clean ID changed: %q", got)
 	}
-	idColon := harnessInputID("attachment:1:abc")
-	idDash := harnessInputID("attachment-1-abc")
-	if !runnerInputIDPattern.MatchString(idColon) {
+	idColon := harnessruntime.InputFileID("attachment:1:abc")
+	idDash := harnessruntime.InputFileID("attachment-1-abc")
+	if !testLowerInputIDPattern.MatchString(idColon) {
 		t.Fatalf("sanitized ID invalid: %q", idColon)
 	}
 	if idColon == idDash {
 		t.Fatalf("distinct IDs collided: %q == %q", idColon, idDash)
 	}
-	idLong := harnessInputID(strings.Repeat("x", 200))
-	if len(idLong) > 128 || !runnerInputIDPattern.MatchString(idLong) {
+	idLong := harnessruntime.InputFileID(strings.Repeat("x", 200))
+	if len(idLong) > 128 || !testLowerInputIDPattern.MatchString(idLong) {
 		t.Fatalf("long ID invalid: len=%d id=%q", len(idLong), idLong)
 	}
-	idLead := harnessInputID(":leading")
-	if !runnerInputIDPattern.MatchString(idLead) {
+	idLead := harnessruntime.InputFileID(":leading")
+	if !testLowerInputIDPattern.MatchString(idLead) {
 		t.Fatalf("leading non-alnum ID invalid: %q", idLead)
 	}
-	idUpper := harnessInputID("File1")
-	idLower := harnessInputID("file1")
-	if idUpper == idLower || !runnerInputIDPattern.MatchString(idUpper) || !runnerInputIDPattern.MatchString(idLower) {
+	idUpper := harnessruntime.InputFileID("File1")
+	idLower := harnessruntime.InputFileID("file1")
+	if idUpper == idLower || !testLowerInputIDPattern.MatchString(idUpper) || !testLowerInputIDPattern.MatchString(idLower) {
 		t.Fatalf("case-insensitive ID collision or invalid case: upper=%q lower=%q", idUpper, idLower)
 	}
 	sum := sha256.Sum256([]byte("x"))
@@ -131,8 +145,9 @@ func TestHarnessPlanAttachments(t *testing.T) {
 	agent.Spec.WorkspacePermissions = agentsv1alpha1.WorkspaceAccessNone
 	c := fakes.Client(agent)
 
-	turns := assistantmemory.New()
-	attSvc := &attachments.Service{Turns: turns, Blobs: objectstore.NewMemory()}
+	turns := &countingAttachmentStore{Store: assistantmemory.New()}
+	blobs := &countingBlobStore{Backend: objectstore.NewMemory()}
+	attSvc := &attachments.Service{Turns: turns, Blobs: blobs}
 	adapter, err := New(Options{
 		Hooks: &Hooks{
 			Clusters:    fakes.Manager{C: c},
@@ -200,6 +215,8 @@ func TestHarnessPlanAttachments(t *testing.T) {
 	}
 
 	// 1. Fresh conversational turn stages image, text, opaque binary, and duplicate filename.
+	turns.getAttachments.Store(0)
+	blobs.gets.Store(0)
 	tc := assistantengine.TurnContext{
 		Session: sess,
 		Turn:    assistant.Turn{ID: "t1", Cluster: cluster, SessionID: "s1", Trigger: "chat", Actor: "alice"},
@@ -208,6 +225,12 @@ func TestHarnessPlanAttachments(t *testing.T) {
 	plan, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, tp, tc)
 	if err != nil {
 		t.Fatalf("harnessPlan with attachments: %v", err)
+	}
+	if got := turns.getAttachments.Load(); got != 4 {
+		t.Fatalf("GetAttachment called %d times for 4 attachments, want 4 (single lookup per attachment)", got)
+	}
+	if got := blobs.gets.Load(); got != 4 {
+		t.Fatalf("Blobs.Get called %d times for 4 attachments, want 4", got)
 	}
 	cfg := plan.RuntimeConfig.(harnessruntime.Config)
 	if len(cfg.InputFiles) != 4 {
@@ -237,15 +260,38 @@ func TestHarnessPlanAttachments(t *testing.T) {
 		t.Fatalf("missing untrusted-data prompt instruction: %v", plan.System)
 	}
 
-	// 2. Resuming skips attachment loading.
+	// 2a. Pre-checkpoint crash retry (Resuming=true, HasCheckpoint=false) still loads attachments.
+	turns.getAttachments.Store(0)
+	blobs.gets.Store(0)
+	tcRetry := tc
+	tcRetry.Resuming = true
+	tcRetry.HasCheckpoint = false
+	planRetry, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, tp, tcRetry)
+	if err != nil {
+		t.Fatalf("harnessPlan pre-checkpoint retry: %v", err)
+	}
+	if len(planRetry.RuntimeConfig.(harnessruntime.Config).InputFiles) != 4 {
+		t.Fatalf("expected 4 InputFiles on pre-checkpoint retry, got %d", len(planRetry.RuntimeConfig.(harnessruntime.Config).InputFiles))
+	}
+	if got := turns.getAttachments.Load(); got != 4 {
+		t.Fatalf("pre-checkpoint retry GetAttachment called %d times, want 4", got)
+	}
+
+	// 2b. Post-checkpoint resume (Resuming=true, HasCheckpoint=true) skips attachment loading.
+	turns.getAttachments.Store(0)
+	blobs.gets.Store(0)
 	tcResume := tc
 	tcResume.Resuming = true
+	tcResume.HasCheckpoint = true
 	planResume, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, tp, tcResume)
 	if err != nil {
 		t.Fatalf("harnessPlan resume: %v", err)
 	}
 	if len(planResume.RuntimeConfig.(harnessruntime.Config).InputFiles) != 0 {
-		t.Fatalf("expected no InputFiles on resume")
+		t.Fatalf("expected no InputFiles on post-checkpoint resume")
+	}
+	if got := blobs.gets.Load(); got != 0 {
+		t.Fatalf("post-checkpoint resume read %d blobs, want 0", got)
 	}
 
 	// 3. Reject attachment uploaded by someone else.
