@@ -9,7 +9,12 @@ import { authFetch } from '@/auth/session'
 import { organizationRow, organizationsURL } from '@/lib/tenancyApi'
 import { isWorkspaceUsable, useTenantStore, type OrgRow, type WorkspaceRow } from '@/stores/tenant'
 import { readOrganizationWorkspace } from '@/router/landingPreference'
-import { preferredWorkspace } from '@/router/workspaceEntry'
+import {
+  isOrgProvisioning,
+  selectWorkspaceEntry,
+  WORKSPACE_PROVISIONING_POLL_MS,
+  WORKSPACE_PROVISIONING_TIMEOUT_MS,
+} from '@/router/workspaceEntry'
 import { requestIdV7 } from '@/lib/requestId'
 
 const tenant = useTenantStore()
@@ -120,9 +125,7 @@ async function load(revision = generation) {
   hasSnapshot.value = true
   error.value = ''
   if (!navigationRetryTarget.value) navigationError.value = null
-  const workspace = workspaceToRetry
-    ? rows.value.find(row => row.uuid === workspaceToRetry && isWorkspaceUsable(row))
-    : preferredWorkspace(rows.value, readOrganizationWorkspace(auth.user, target))
+  const workspace = selectWorkspaceEntry(rows.value, readOrganizationWorkspace(auth.user, target), workspaceToRetry)
   workspaceToRetry = null
   if (workspace) {
     waiting.value = false
@@ -130,10 +133,10 @@ async function load(revision = generation) {
     await enter(workspace)
     return
   }
-  waiting.value = rows.value.some(row => !isWorkspaceUsable(row)) || org.value?.initialWorkspacePending === true
+  waiting.value = isOrgProvisioning(org.value, rows.value)
   // Poll only while provisioning, and stop after a minute or leaving this page.
-  timedOut.value = waiting.value && Date.now() - started >= 60_000
-  if (waiting.value && !timedOut.value) timer = setTimeout(() => { void load(revision) }, 2500)
+  timedOut.value = waiting.value && Date.now() - started >= WORKSPACE_PROVISIONING_TIMEOUT_MS
+  if (waiting.value && !timedOut.value) timer = setTimeout(() => { void load(revision) }, WORKSPACE_PROVISIONING_POLL_MS)
 }
 async function retry() {
   if (loading.value || creating.value || opening.value) return
@@ -191,7 +194,6 @@ watch(orgID, () => {
     !workspaceToRetry &&
     tenant.workspaceLoadStateByOrg[orgID.value] === 'ready' &&
     tenant.activeOrg?.uuid === orgID.value &&
-    rows.value.length === 0 &&
     !tenant.activeOrg.initialWorkspacePending
   ) {
     generation++

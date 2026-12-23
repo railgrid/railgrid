@@ -4,12 +4,18 @@ import { authSessionRevision } from '@/auth/token'
 import { organizationRow, organizationsURL } from '@/lib/tenancyApi'
 import { useAddonsStore } from '@/stores/addons'
 import { useAuthStore } from '@/stores/auth'
-import { isWorkspaceUsable, useTenantStore } from '@/stores/tenant'
+import { useTenantStore } from '@/stores/tenant'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { useManagementStore } from '@/stores/management'
 import { isOrganizationAddon, preloadAddonScript } from '@/addons/addonScript'
 import { parsePortalScope, scopedPath } from '@/portalkit/navigation'
-import { preferredWorkspace } from './workspaceEntry'
+import {
+  isOrgProvisioning,
+  preferredWorkspace,
+  selectWorkspaceEntry,
+  WORKSPACE_PROVISIONING_POLL_MS,
+  WORKSPACE_PROVISIONING_TIMEOUT_MS,
+} from './workspaceEntry'
 import { readDestination } from './readDestination'
 import { rememberPortalNext } from '@/auth/portalNext'
 import { readLandingScope, rememberLandingScope, readOrganizationWorkspace } from './landingPreference'
@@ -20,8 +26,8 @@ export interface ContextGuardOptions {
 }
 
 export function installContextGuard(router: Router, options: ContextGuardOptions = {}): void {
-  const pollIntervalMs = options.pollIntervalMs ?? 2500
-  const provisioningTimeoutMs = options.provisioningTimeoutMs ?? 60_000
+  const pollIntervalMs = options.pollIntervalMs ?? WORKSPACE_PROVISIONING_POLL_MS
+  const provisioningTimeoutMs = options.provisioningTimeoutMs ?? WORKSPACE_PROVISIONING_TIMEOUT_MS
   let navigation = 0
   let cancelPoll: (() => void) | null = null
   const attempts = new WeakMap<RouteLocationNormalized, number>()
@@ -30,6 +36,30 @@ export function installContextGuard(router: Router, options: ContextGuardOptions
     cancelPoll?.()
     cancelPoll = null
     return ++navigation
+  }
+
+  function runOrganizationEntry(orgID: string, initialPreparing: boolean, fullPath: string): void {
+    if (!useAuthStore().token) return
+    const retryAttempt = nextNavigation()
+    const retryCurrent = () => retryAttempt === navigation
+    void (async () => {
+      try {
+        const redirect = await resolveOrganizationEntry(
+          orgID,
+          retryCurrent,
+          authSessionRevision(),
+          initialPreparing,
+          fullPath,
+        )
+        if (redirect && retryCurrent()) {
+          await router.replace(redirect)
+        } else if (retryCurrent() && useRouteContextStore().state === 'ready') {
+          rememberLandingScope(useAuthStore().user, { orgUUID: orgID, workspaceUUID: null })
+        }
+      } catch {
+        // Router navigation errors are handled by router.onError.
+      }
+    })()
   }
 
   async function resolveOrganizationEntry(
@@ -55,29 +85,7 @@ export function installContextGuard(router: Router, options: ContextGuardOptions
     let retryWorkspace = typeof rawRetry === 'string' ? rawRetry : null
     if (retryWorkspace) history.replace(fullPath, { ...history.state, retryWorkspace: null })
 
-    const retryEntry = () => {
-      if (!useAuthStore().token) return
-      const retryAttempt = nextNavigation()
-      const retryCurrent = () => retryAttempt === navigation
-      void (async () => {
-        try {
-          const redirect = await resolveOrganizationEntry(
-            orgID,
-            retryCurrent,
-            authSessionRevision(),
-            false,
-            router.currentRoute.value.fullPath,
-          )
-          if (redirect && retryCurrent()) {
-            await router.replace(redirect)
-          } else if (retryCurrent() && useRouteContextStore().state === 'ready') {
-            rememberLandingScope(useAuthStore().user, { orgUUID: orgID, workspaceUUID: null })
-          }
-        } catch {
-          // Router navigation errors are handled by router.onError.
-        }
-      })()
-    }
+    const retryEntry = () => runOrganizationEntry(orgID, false, router.currentRoute.value.fullPath)
 
     const started = Date.now()
     while (current() && session === authSessionRevision()) {
@@ -119,17 +127,19 @@ export function installContextGuard(router: Router, options: ContextGuardOptions
         }
 
         const rows = tenant.workspacesByOrg[orgID] ?? []
-        const workspace = (retryWorkspace
-          ? rows.find(row => row.uuid === retryWorkspace && isWorkspaceUsable(row))
-          : undefined) ?? preferredWorkspace(rows, readOrganizationWorkspace(auth.user, orgID))
+        const pendingRetry = retryWorkspace
+        const hadRetryWorkspace = pendingRetry !== null
         retryWorkspace = null
+        const workspace = selectWorkspaceEntry(rows, readOrganizationWorkspace(auth.user, orgID), pendingRetry)
         if (workspace) {
           context.loadingLabel = 'Loading workspace…'
           return { name: 'dashboard', params: { orgID, workspaceID: workspace.uuid } }
         }
 
-        const provisioning = rows.some(row => !isWorkspaceUsable(row)) || org.initialWorkspacePending === true
-        if (provisioning) {
+        // Only poll when no explicit retryWorkspace was requested; if a reload
+        // retry targeted a deleted or still-provisioning workspace, commit the
+        // pre-hydrated chooser so the user can inspect the list and decide.
+        if (!hadRetryWorkspace && isOrgProvisioning(org, rows)) {
           if (Date.now() - started >= provisioningTimeoutMs) {
             addons.clear()
             auth.setClusterName(null)
@@ -215,32 +225,16 @@ export function installContextGuard(router: Router, options: ContextGuardOptions
     if (!isNavigationFailure(failure, NavigationFailureType.duplicated)) return
     const context = useRouteContextStore()
     if (context.state !== 'loading' && context.destination === to.fullPath) return
-    const retryAttempt = nextNavigation()
-    const retryCurrent = () => retryAttempt === navigation
-    context.invalidate()
-    context.destination = to.fullPath
     const scope = parsePortalScope(to.path)
-    if (to.name === 'workspace-chooser' && scope?.orgUUID && !to.meta.public && useAuthStore().token) {
-      void (async () => {
-        try {
-          const redirect = await resolveOrganizationEntry(
-            scope.orgUUID!,
-            retryCurrent,
-            authSessionRevision(),
-            to.query.preparing === '1',
-            to.fullPath,
-          )
-          if (redirect && retryCurrent()) {
-            await router.replace(redirect)
-          } else if (retryCurrent() && useRouteContextStore().state === 'ready') {
-            rememberLandingScope(useAuthStore().user, { orgUUID: scope.orgUUID!, workspaceUUID: null })
-          }
-        } catch {
-          // Router navigation errors are handled by router.onError.
-        }
-      })()
+    if (to.name === 'workspace-chooser' && scope?.orgUUID && !to.meta.public) {
+      context.invalidate()
+      context.destination = to.fullPath
+      runOrganizationEntry(scope.orgUUID, to.query.preparing === '1', to.fullPath)
       return
     }
+    nextNavigation()
+    context.invalidate()
+    context.destination = to.fullPath
     if (scope && !to.meta.public) void context.resolve(scope, true, { warmDashboard: to.name === 'dashboard' })
   })
   router.beforeEach(async (to) => {

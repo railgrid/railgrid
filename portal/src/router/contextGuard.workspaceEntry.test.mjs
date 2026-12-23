@@ -26,7 +26,7 @@ const vite = await createServer({
 })
 
 const { installContextGuard } = await vite.ssrLoadModule('/src/router/contextGuard.ts')
-const { preferredWorkspace } = await vite.ssrLoadModule('/src/router/workspaceEntry.ts')
+const { preferredWorkspace, selectWorkspaceEntry } = await vite.ssrLoadModule('/src/router/workspaceEntry.ts')
 const { routes } = await vite.ssrLoadModule('/src/router/routes.ts')
 const { useAuthStore } = await vite.ssrLoadModule('/src/stores/auth.ts')
 const { useRouteContextStore } = await vite.ssrLoadModule('/src/stores/routeContext.ts')
@@ -115,6 +115,16 @@ test('preferredWorkspace prioritizes remembered usable, then first ready Team, t
   assert.equal(preferredWorkspace([provisioning, addon], null)?.uuid, WS_ADDON)
   assert.equal(preferredWorkspace([provisioning], null), null)
   assert.equal(preferredWorkspace([], null), null)
+})
+
+test('selectWorkspaceEntry never falls back to another workspace when explicit retryWorkspace is unavailable', () => {
+  const provisioning = { uuid: WS_2, orgUUID: ORG_A, type: 'Team' }
+  const ready = { uuid: WS_1, orgUUID: ORG_A, type: 'Team', clusterName: 'root:t1' }
+
+  assert.equal(selectWorkspaceEntry([ready, provisioning], WS_1, null)?.uuid, WS_1)
+  assert.equal(selectWorkspaceEntry([ready, provisioning], null, WS_1)?.uuid, WS_1)
+  assert.equal(selectWorkspaceEntry([ready, provisioning], WS_1, WS_2), null)
+  assert.equal(selectWorkspaceEntry([ready], WS_1, 'ws-deleted'), null)
 })
 
 test('landing auto-picks the first ready Team workspace when multiple exist and none is remembered', async () => {
@@ -333,6 +343,42 @@ test('org entry honors history.state.retryWorkspace and clears it from history s
   assert.equal(clearedStates.some(entry => entry.to === `/${ORG_A}/workspaces` && entry.data?.retryWorkspace === null), true)
   assert.equal(router.options.history.state.retryWorkspace ?? null, null)
   assert.equal(context.state, 'ready')
+})
+
+test('org entry commits pre-hydrated chooser instead of falling back when retryWorkspace is deleted or provisioning', async () => {
+  for (const scenario of [
+    { label: 'deleted', target: 'ws-deleted', rows: [wsObject(WS_1, { displayName: 'Production', clusterName: 'root:t1' })] },
+    {
+      label: 'provisioning',
+      target: WS_2,
+      rows: [
+        wsObject(WS_1, { displayName: 'Production', clusterName: 'root:t1' }),
+        wsObject(WS_2, { displayName: 'Staging', clusterName: '' }),
+      ],
+    },
+  ]) {
+    const { router, context, tenant } = setupPortal(async (url) => {
+      if (url.endsWith(`/organizations/${ORG_A}`)) return json(orgObject(ORG_A))
+      if (url.endsWith('/workspaces')) return json({ items: scenario.rows })
+      if (url.endsWith(`/workspaces/${WS_1}`)) return json(wsObject(WS_1, { displayName: 'Production', clusterName: 'root:t1' }))
+      if (url.endsWith('/addons')) return json({ items: [] })
+      return new Response('', { status: 404 })
+    })
+
+    const clearedStates = []
+    const origReplace = router.options.history.replace.bind(router.options.history)
+    router.options.history.replace = (to, data) => {
+      clearedStates.push({ to, data })
+      return origReplace(to, data)
+    }
+    router.options.history.replace(`/${ORG_A}/workspaces`, { retryWorkspace: scenario.target })
+    await router.push(`/${ORG_A}/workspaces`)
+    assert.equal(router.currentRoute.value.name, 'workspace-chooser', scenario.label)
+    assert.equal(context.state, 'ready', scenario.label)
+    assert.equal(tenant.workspaceLoadStateByOrg[ORG_A], 'ready', scenario.label)
+    assert.equal(tenant.workspacesByOrg[ORG_A].length, scenario.rows.length, scenario.label)
+    assert.equal(clearedStates.some(entry => entry.to === `/${ORG_A}/workspaces` && entry.data?.retryWorkspace === null), true, scenario.label)
+  }
 })
 
 test('navigating to /:orgID/workspaces while already on its target dashboard releases gate cleanly', async () => {

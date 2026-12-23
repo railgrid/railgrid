@@ -10,13 +10,14 @@ import { computed, nextTick, reactive, ref } from 'vue'
 // asserting the presence of source strings.
 const source = readFileSync(new URL('./WorkspaceChooserPage.vue', import.meta.url), 'utf8')
 const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-const code = ts.transpileModule(script.replace(/^import .*$/gm, ''), {
+const code = ts.transpileModule(script.replace(/^import\s+(?:type\s+)?[\s\S]*?from\s+['"][^'"]+['"]\s*$/gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
 const selectionSource = readFileSync(new URL('../router/workspaceEntry.ts', import.meta.url), 'utf8')
-const selectionCode = ts.transpileModule(selectionSource.replace(/^import .*$/gm, '').replace('export function', 'function'), {
-  compilerOptions: { target: ts.ScriptTarget.ES2020 },
-}).outputText
+const selectionCode = ts.transpileModule(
+  selectionSource.replace(/^import .*$/gm, '').replace(/^\s*export /gm, ''),
+  { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+).outputText
 const usable = row => !!row?.clusterName
 // The real tenancy API module, so the request and the object-to-row
 // conversion under test are the ones the page ships with.
@@ -41,9 +42,10 @@ function organizationObject(row) {
     spec: { displayName: row.displayName, personal: false },
   }), { status: 200 })
 }
-const preferredWorkspace = runInNewContext(`${selectionCode}\npreferredWorkspace`, {
-  isWorkspaceUsable: usable,
-})
+const workspaceEntry = runInNewContext(
+  `${selectionCode}\n({ preferredWorkspace, selectWorkspaceEntry, isOrgProvisioning, WORKSPACE_PROVISIONING_POLL_MS, WORKSPACE_PROVISIONING_TIMEOUT_MS })`,
+  { isWorkspaceUsable: usable },
+)
 
 function setup(historyState = {}) {
   let onDispose
@@ -83,7 +85,7 @@ function setup(historyState = {}) {
       if (state.orgRead) return state.orgRead()
       return state.orgStatus === 200 ? organizationObject(state.org) : new Response('{}', { status: state.orgStatus })
     },
-    isWorkspaceUsable: usable, preferredWorkspace,
+    isWorkspaceUsable: usable, ...workspaceEntry,
     requestIdV7: () => '01900000-0000-7000-8000-000000000000',
     readOrganizationWorkspace: () => null,
     watch: (source, callback) => { if (!Array.isArray(source)) onOrgChange = callback },
@@ -263,7 +265,7 @@ test('WorkspaceChooserPage omits the legacy Loading workspaces spinner and skips
     useAuthStore: () => ({ user: { userId: 'alice' } }),
     useRouteContextStore: () => ({ blocksRoute: () => false }),
     authFetch: async () => { orgReads++; return organizationObject(preHydratedOrg) },
-    isWorkspaceUsable: usable, preferredWorkspace,
+    isWorkspaceUsable: usable, ...workspaceEntry,
     requestIdV7: () => '01900000-0000-7000-8000-000000000000',
     readOrganizationWorkspace: () => null,
     watch: (src, cb) => { if (!Array.isArray(src)) cb() },
@@ -276,6 +278,45 @@ test('WorkspaceChooserPage omits the legacy Loading workspaces spinner and skips
   assert.equal(customApi.loadedOrg.value.uuid, 'org-a')
   assert.equal(customApi.error.value, '')
   assert.ok(api && tenant && changeOrg)
+})
+
+test('WorkspaceChooserPage accepts a pre-hydrated populated list without refetching or silently redirecting', async () => {
+  let orgReads = 0
+  let navigations = 0
+  const preHydratedOrg = { uuid: 'org-a', displayName: 'Team', role: 'admin', initialWorkspacePending: false }
+  const customTenant = reactive({
+    activeOrg: preHydratedOrg,
+    workspacesByOrg: { 'org-a': [{ uuid: 'ws-a', orgUUID: 'org-a', clusterName: 'cluster-a' }] },
+    workspaceLoadStateByOrg: { 'org-a': 'ready' },
+    async fetchWorkspaces() { throw new Error('should not refetch pre-hydrated list') },
+    async createWorkspace() { return null },
+  })
+  const customApi = runInNewContext(`${code}\n({ hasSnapshot, loading, loadedOrg, error })`, {
+    ...tenancyApi,
+    ref, computed, nextTick,
+    useRoute: () => ({ params: { orgID: 'org-a' }, query: {}, fullPath: '/org-a/workspaces' }),
+    useRouter: () => ({
+      options: { history: { state: {}, replace() {} } },
+      replace: async () => { navigations++; return undefined },
+    }),
+    window: { location: { reload() {} } },
+    useTenantStore: () => customTenant,
+    useAuthStore: () => ({ user: { userId: 'alice' } }),
+    useRouteContextStore: () => ({ blocksRoute: () => false }),
+    authFetch: async () => { orgReads++; return organizationObject(preHydratedOrg) },
+    isWorkspaceUsable: usable, ...workspaceEntry,
+    requestIdV7: () => '01900000-0000-7000-8000-000000000000',
+    readOrganizationWorkspace: () => null,
+    watch: (src, cb) => { if (!Array.isArray(src)) cb() },
+    onBeforeUnmount: () => {},
+    setTimeout, clearTimeout, Date, Error,
+  })
+  assert.equal(orgReads, 0)
+  assert.equal(navigations, 0)
+  assert.equal(customApi.hasSnapshot.value, true)
+  assert.equal(customApi.loading.value, false)
+  assert.equal(customApi.loadedOrg.value.uuid, 'org-a')
+  assert.equal(customApi.error.value, '')
 })
 
 test('navigation retry opens the failed target rather than refreshing or creating', async () => {
