@@ -107,6 +107,7 @@ import {
   syncSessionProjectFromServer,
   takeNewProjectDraftHandoff,
   takePendingProjectHandoff,
+  takePendingProjectTabHandoff,
   latestThreadForProject,
 } from '../projectAffinity'
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
@@ -1949,12 +1950,20 @@ watch(
 // thread opens once the thread list is in, and only a project with none
 // starts a new chat in it.
 const resumeProject = ref('')
+const pendingWorkbenchTab = ref<'code' | 'preview' | ''>('')
 
 watch(() => props.api.cluster, cluster => {
   const handedProject = takePendingProjectHandoff(cluster)
+  const handedTab = takePendingProjectTabHandoff(cluster)
   if (handedProject && !props.threadId) {
     pendingProject.value = handedProject
-    resumeProject.value = handedProject
+    if (handedTab === 'code') {
+      anchoredProjectName.value = handedProject
+      resumeProject.value = ''
+      pendingWorkbenchTab.value = 'code'
+    } else {
+      resumeProject.value = handedProject
+    }
   }
 }, { immediate: true })
 
@@ -2238,6 +2247,13 @@ onBeforeUnmount(() => {
 const workbenchMaximized = ref(false)
 const defaultBaseState = createDefaultAgentWorkbenchState()
 const workbench = ref<AgentWorkbenchState>(defaultBaseState)
+watch(pendingWorkbenchTab, tab => {
+  if (tab !== 'code') return
+  pendingWorkbenchTab.value = ''
+  if (pendingProject.value) selectWorkbenchProject(pendingProject.value)
+  workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForProject(workbench.value, 'code'), 'code')
+  workspaceOpen.value = true
+}, { immediate: true })
 const workbenchTab = computed(() => workbench.value.activeTabID)
 const openSideQuestionTabs = computed(() => workbench.value.tabs.filter(isSideQuestionTab))
 const openUIMockTabs = computed(() => workbench.value.tabs.filter(isUIMockTab))
@@ -3006,6 +3022,17 @@ function openProjectInWorkbench(projectName: string): void {
   workspaceOpen.value = true
 }
 
+function onImportedProject(projectName: string): void {
+  const clean = projectName.trim()
+  if (!clean) return
+  pendingProject.value = clean
+  anchoredProjectName.value = clean
+  pendingEdgePreset.value = null
+  selectWorkbenchProject(clean)
+  workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForProject(workbench.value, 'code'), 'code')
+  workspaceOpen.value = true
+}
+
 function stripProjectFromEntries(targetID: string, agentName: string, projects: readonly string[] = []): void {
   const patch = (list: AggregateThread[]) => {
     const idx = list.findIndex(e => e.session.id === targetID && e.agentName === agentName)
@@ -3541,6 +3568,7 @@ function isGroupExpanded(key: string): boolean {
           @not-ready="rearmReadiness"
           @select-agent="selectComposeAgent"
           @select-pending-project="onSelectPendingProject"
+          @imported-project="onImportedProject"
           @select-local-project-on-edge="startNewLocalProjectThread"
           @edge-workspace-preset-consumed="pendingEdgePreset = null"
           @session-change="onSessionChange"

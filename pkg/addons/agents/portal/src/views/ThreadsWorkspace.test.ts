@@ -82,6 +82,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
   })
   const chatRefValue = { startNewChat: vi.fn(), applyDraft: vi.fn() }
   const takePendingProjectHandoff = vi.fn(() => undefined)
+  const takePendingProjectTabHandoff = vi.fn(() => undefined)
   const takeNewProjectDraftHandoff = vi.fn(() => undefined)
   const hasNewProjectDraftHandoff = vi.fn(() => false)
   const agentReadyToMount = ref(true)
@@ -91,7 +92,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport', 'mobileViewport',
-    'emit', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
+    'emit', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft', 'agentReadiness', 'pickHealthyFallbackAgent',
     `${compiled}
     return {
@@ -103,7 +104,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport, ref(false),
-    emit, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
+    emit, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takePendingProjectTabHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
     draftKey, readChatDraft, writeChatDraft, agentReadiness, pickHealthyFallbackAgent,
   )
   state.chatRef.value = chatRefValue
@@ -3434,6 +3435,52 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       scope.stop()
       if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
       else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('defers imported-project code tab activation until after workbench and workspaceOpen are initialized', () => {
+    const clusterWatchBlock = workspaceSource.match(
+      /const resumeProject = ref\(''\)[\s\S]*?\}, \{ immediate: true \}\)/,
+    )?.[0] ?? ''
+    expect(clusterWatchBlock).toContain("const pendingWorkbenchTab = ref<'code' | 'preview' | ''>('')")
+    expect(clusterWatchBlock).toContain("pendingWorkbenchTab.value = 'code'")
+    expect(clusterWatchBlock).not.toContain('workbench.value')
+    expect(clusterWatchBlock).not.toContain('workspaceOpen.value')
+    expect(clusterWatchBlock).not.toContain('selectWorkbenchProject(')
+
+    const workspaceOpenIdx = workspaceSource.indexOf('const workspaceOpen = ref(false)')
+    const workbenchIdx = workspaceSource.indexOf('const workbench = ref<AgentWorkbenchState>(defaultBaseState)')
+    const pendingTabWatchIdx = workspaceSource.indexOf('watch(pendingWorkbenchTab,')
+    expect(workspaceOpenIdx).toBeGreaterThan(-1)
+    expect(workbenchIdx).toBeGreaterThan(workspaceOpenIdx)
+    expect(pendingTabWatchIdx).toBeGreaterThan(workbenchIdx)
+
+    const compiledClusterWatch = ts.transpileModule(clusterWatchBlock, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+    const props = reactive({ api: { cluster: 'c-1' }, threadId: '' })
+    const pendingProject = ref('')
+    const anchoredProjectName = ref('')
+    const takePendingProjectHandoff = vi.fn(() => 'imported-app')
+    const takePendingProjectTabHandoff = vi.fn(() => 'code' as const)
+    const scope = effectScope()
+    try {
+      const state = scope.run(() =>
+        new Function(
+          'ref', 'watch', 'props', 'pendingProject', 'anchoredProjectName',
+          'takePendingProjectHandoff', 'takePendingProjectTabHandoff',
+          `${compiledClusterWatch}\nreturn { resumeProject, pendingWorkbenchTab }`,
+        )(
+          ref, watch, props, pendingProject, anchoredProjectName,
+          takePendingProjectHandoff, takePendingProjectTabHandoff,
+        ),
+      ) as { resumeProject: { value: string }; pendingWorkbenchTab: { value: string } }
+      expect(pendingProject.value).toBe('imported-app')
+      expect(anchoredProjectName.value).toBe('imported-app')
+      expect(state.resumeProject.value).toBe('')
+      expect(state.pendingWorkbenchTab.value).toBe('code')
+    } finally {
+      scope.stop()
     }
   })
 })
