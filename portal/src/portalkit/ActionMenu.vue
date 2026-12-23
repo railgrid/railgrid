@@ -497,7 +497,7 @@ function selectItem(item: ActionMenuItem, rowEl?: HTMLElement | null, childFlyou
     }
     return
   }
-  if (item.closeOnSelect === false) {
+  if (item.closeOnSelect === false || (typeof item.checked === 'boolean' && item.closeOnSelect !== true)) {
     emit('select', item.id)
     return
   }
@@ -796,6 +796,16 @@ watch(open, isOpen => {
   emit('openChange', isOpen)
 })
 
+watch(paneBounds, () => {
+  if (!open.value || !trigger.value?.isConnected) return
+  updatePosition()
+  if (!drilldown.value && flyoutChain.value.length) {
+    void nextTick(() => {
+      if (open.value && !drilldown.value && flyoutChain.value.length) placeAllFlyouts()
+    })
+  }
+}, { flush: 'post' })
+
 watch(panelStyle, () => {
   if (!open.value || drilldown.value || !flyoutChain.value.length) return
   placeAllFlyouts()
@@ -931,6 +941,7 @@ onBeforeUnmount(() => {
           : primaryMenu ? 'k-btn k-btn--primary'
           : 'k-icon-action k-action-menu__trigger',
         {
+          'k-icon-action--quiet': isQuietTrigger,
           'k-action-menu__trigger--quiet': isQuietTrigger,
           'k-action-menu__trigger--sm': size === 'sm' && !primaryLabel && !primaryMenu,
           'k-action-menu__trigger--with-label': showLabel,
