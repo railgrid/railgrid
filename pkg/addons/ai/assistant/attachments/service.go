@@ -154,21 +154,33 @@ func (s *Service) List(ctx context.Context, scope assistant.Scope, actor, sessio
 	return s.Turns.ListAttachments(ctx, scope, assistantstore.AttachmentFilter{CreatedBy: actor, SessionID: sessionID, Drafts: true})
 }
 
+// Get returns the receipt of one of actor's attachments without reading its
+// bytes. Another actor's attachment is reported as not found.
+func (s *Service) Get(ctx context.Context, scope assistant.Scope, actor, id string) (assistant.Attachment, error) {
+	a, err := s.Turns.GetAttachment(ctx, scope, id)
+	if err != nil {
+		return assistant.Attachment{}, err
+	}
+	if a.CreatedBy != actor {
+		return assistant.Attachment{}, fmt.Errorf("attachment %s: %w", id, assistantstore.ErrNotFound)
+	}
+	return a, nil
+}
+
 // Open is one of actor's attachments, with its bytes, checked against its
 // receipt. Another's is not found.
 func (s *Service) Open(ctx context.Context, scope assistant.Scope, actor, id string) (assistant.Attachment, []byte, error) {
-	a, err := s.Turns.GetAttachment(ctx, scope, id)
+	a, err := s.Get(ctx, scope, actor, id)
 	if err != nil {
 		return assistant.Attachment{}, nil, err
 	}
-	if a.CreatedBy != actor {
-		return assistant.Attachment{}, nil, fmt.Errorf("attachment %s: %w", id, assistantstore.ErrNotFound)
-	}
-	data, err := s.read(ctx, a)
+	data, err := s.Read(ctx, a)
 	return a, data, err
 }
 
-func (s *Service) read(ctx context.Context, a assistant.Attachment) ([]byte, error) {
+// Read fetches an attachment's bytes and verifies its size and SHA-256 digest
+// against the receipt.
+func (s *Service) Read(ctx context.Context, a assistant.Attachment) ([]byte, error) {
 	data, err := s.Blobs.Get(ctx, a.BlobRef)
 	if err != nil {
 		return nil, fmt.Errorf("reading attachment %s: %w", a.ID, err)
@@ -256,7 +268,7 @@ func (s *Service) Hydrate(scope assistant.Scope, actor string) func(ctx context.
 				fmt.Fprintf(&text, "\nStored file %q (attachmentID %q, %d bytes). Its contents are unavailable for analysis; no file bytes have been supplied.\n", a.Filename, a.ID, a.Size)
 				continue
 			}
-			data, err := s.read(ctx, a)
+			data, err := s.Read(ctx, a)
 			if err != nil {
 				return runtime.Hydrated{}, err
 			}
@@ -336,7 +348,7 @@ func (s *Service) readRange(ctx context.Context, turn tools.TurnInfo, args json.
 		})
 		return string(body), err
 	}
-	data, err := s.read(ctx, a)
+	data, err := s.Read(ctx, a)
 	if err != nil {
 		return "", err
 	}

@@ -465,6 +465,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			return result, fmt.Errorf("additional directory %q rejected: %w", dir, err)
 		}
 	}
+	if launch.InputDir != "" {
+		if err := a.validateWorkdir(launch.InputDir); err != nil {
+			return result, fmt.Errorf("input directory %q rejected: %w", launch.InputDir, err)
+		}
+	}
 	mode, err := a.effectivePermissionMode(launch)
 	if err != nil {
 		return result, err

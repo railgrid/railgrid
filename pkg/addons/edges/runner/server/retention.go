@@ -159,8 +159,9 @@ func (r *Runner) dropAttemptLocked(id string) []string {
 	}
 	paths = append(paths, artifactDir)
 	paths = append(paths, stagedInputDir(r.cfg.StateDir, id))
-	if attempt.Receipt.Workdir != "" {
-		if err := removeMaterializedInputs(attempt.Receipt.Workdir, id); err != nil {
+	folderWS := attempt.Start.FolderWorkspace != nil
+	if attempt.Receipt.Workdir != "" || folderWS {
+		if err := removeMaterializedInputs(r.cfg.StateDir, attempt.Receipt.Workdir, id, folderWS); err != nil {
 			log.Printf("retention: remove materialized inputs for %s: %v", id, err)
 		}
 	}
@@ -190,7 +191,11 @@ func removeAttemptFiles(paths []string) {
 		}
 		// Best effort: os.Remove refuses a non-empty directory, which is the
 		// point — a task directory with another attempt's worktree stays.
-		_ = os.Remove(filepath.Dir(path))
+		// Never remove the shared folderInputsDir container so concurrent
+		// Start calls cannot race against its deletion.
+		if parent := filepath.Dir(path); filepath.Base(parent) != folderInputsDir {
+			_ = os.Remove(parent)
+		}
 	}
 }
 
@@ -201,6 +206,7 @@ func (r *Runner) purgeLocked(now time.Time) int {
 	r.scheduleProcessCleanupRecoveryLocked()
 	removed, paths := r.purgeAttemptsLocked(now)
 	paths = append(paths, r.purgeStagedInputs(now)...)
+	paths = append(paths, r.purgeFolderInputs(now)...)
 	r.lastPurge = now
 	if len(paths) > 0 {
 		r.wg.Add(1)
