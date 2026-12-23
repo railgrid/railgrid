@@ -170,6 +170,13 @@ type Store interface {
 	// never an event. cancel releases the subscription and may be called
 	// more than once.
 	Watch(ctx context.Context, cluster, sessionID string) (wake <-chan struct{}, cancel func(), err error)
+	// PublishEphemeral broadcasts a live-only event (Seq 0) to current
+	// subscribers of the session without writing to durable storage or
+	// advancing EventSeq. Delivery is best-effort.
+	PublishEphemeral(ctx context.Context, event assistant.Event) error
+	// WatchEphemeral subscribes to live-only events for one session. cancel
+	// releases the subscription and may be called more than once.
+	WatchEphemeral(ctx context.Context, cluster, sessionID string) (events <-chan assistant.Event, cancel func(), err error)
 
 	// Tool calls: the dispatch ledger.
 

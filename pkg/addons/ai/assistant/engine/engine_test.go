@@ -1669,7 +1669,101 @@ func TestReasoningSettlesAcrossPhaseTransitionsAndPark(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ephCh, releaseEph, err := st.WatchEphemeral(ctx, scope.Cluster, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseEph()
+
+	drainEph := func() []assistant.Event {
+		var out []assistant.Event
+		for {
+			select {
+			case ev := <-ephCh:
+				out = append(out, ev)
+			default:
+				return out
+			}
+		}
+	}
+	reassemble := func(evs []assistant.Event) []struct {
+		id       string
+		status   assistant.ItemStatus
+		afterSeq int64
+		content  string
+	} {
+		type acc struct {
+			id       string
+			status   assistant.ItemStatus
+			afterSeq int64
+			content  strings.Builder
+		}
+		var order []string
+		byID := map[string]*acc{}
+		for _, ev := range evs {
+			if ev.Seq != 0 {
+				t.Fatalf("ephemeral event had non-zero seq: %+v", ev)
+			}
+			switch ev.Type {
+			case assistant.EventItemStarted:
+				var payload struct {
+					Item assistant.Item `json:"item"`
+				}
+				if err := json.Unmarshal(ev.Data, &payload); err != nil {
+					t.Fatal(err)
+				}
+				var meta reasoningMeta
+				_ = json.Unmarshal(payload.Item.Data, &meta)
+				if _, ok := byID[payload.Item.ID]; !ok {
+					order = append(order, payload.Item.ID)
+					byID[payload.Item.ID] = &acc{id: payload.Item.ID, status: payload.Item.Status, afterSeq: meta.AfterSeq}
+				}
+			case assistant.EventItemDelta:
+				var payload reasoningDeltaPayload
+				if err := json.Unmarshal(ev.Data, &payload); err != nil {
+					t.Fatal(err)
+				}
+				if len(ev.Data) > maxReasoningDeltaJSONBytes {
+					t.Fatalf("reasoning delta JSON len = %d, want <= %d", len(ev.Data), maxReasoningDeltaJSONBytes)
+				}
+				if payload.Type != assistant.ItemReasoning {
+					t.Fatalf("reasoning delta type = %q, want %q", payload.Type, assistant.ItemReasoning)
+				}
+				if a := byID[ev.ItemID]; a != nil {
+					a.content.WriteString(payload.Delta)
+				}
+			case assistant.EventItemCompleted:
+				var payload struct {
+					Item assistant.Item `json:"item"`
+				}
+				if err := json.Unmarshal(ev.Data, &payload); err != nil {
+					t.Fatal(err)
+				}
+				if a := byID[payload.Item.ID]; a != nil {
+					a.status = payload.Item.Status
+				}
+			}
+		}
+		out := make([]struct {
+			id       string
+			status   assistant.ItemStatus
+			afterSeq int64
+			content  string
+		}, 0, len(order))
+		for _, id := range order {
+			a := byID[id]
+			out = append(out, struct {
+				id       string
+				status   assistant.ItemStatus
+				afterSeq int64
+				content  string
+			}{id: a.id, status: a.status, afterSeq: a.afterSeq, content: a.content.String()})
+		}
+		return out
+	}
+
 	r := h.a.newRunner(sess, turn)
+	large := strings.Repeat("x", 5000)
 
 	r.Reasoning("Inspecting files...")
 	if err := r.ToolStart(ctx, runtime.ToolCall{ID: "tc-1", Name: "read_file", Arguments: `{"path":"a.go"}`}); err != nil {
@@ -1678,12 +1772,13 @@ func TestReasoningSettlesAcrossPhaseTransitionsAndPark(t *testing.T) {
 	if err := r.ToolEnd(ctx, runtime.ToolResult{Call: runtime.ToolCall{ID: "tc-1", Name: "read_file"}, Result: "ok"}); err != nil {
 		t.Fatal(err)
 	}
-	r.Reasoning("Summarizing findings...")
+	r.Reasoning(large)
 	r.Delta("Here is the answer.")
 	if err := r.AssistantMessage(ctx, runtime.AssistantMessage{Content: "Here is the answer.", Phase: assistant.PhaseFinal}); err != nil {
 		t.Fatal(err)
 	}
 
+	// Durable transcript and event log contain zero reasoning entries.
 	items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
@@ -1693,9 +1788,7 @@ func TestReasoningSettlesAcrossPhaseTransitionsAndPark(t *testing.T) {
 		status  assistant.ItemStatus
 		content string
 	}{
-		{assistant.ItemReasoning, assistant.ItemCompleted, "Inspecting files..."},
 		{assistant.ItemToolCall, assistant.ItemCompleted, "ok"},
-		{assistant.ItemReasoning, assistant.ItemCompleted, "Summarizing findings..."},
 		{assistant.ItemAgentMessage, assistant.ItemCompleted, "Here is the answer."},
 	}
 	if len(items) != len(want) {
@@ -1706,8 +1799,30 @@ func TestReasoningSettlesAcrossPhaseTransitionsAndPark(t *testing.T) {
 			t.Fatalf("items[%d] = (%s, %s, %q), want (%s, %s, %q)", i, items[i].Type, items[i].Status, items[i].Content, w.typ, w.status, w.content)
 		}
 	}
+	events, err := st.ListEvents(ctx, scope.Cluster, sess.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range events {
+		if strings.HasPrefix(ev.ItemID, "r-") {
+			t.Fatalf("durable assistant_events contains reasoning event: %+v", ev)
+		}
+	}
 
-	t.Run("parked turn settles open reasoning as completed", func(t *testing.T) {
+	// Live ephemeral stream carried both blocks with correct afterSeq and chunking.
+	gotEph := drainEph()
+	gotBlocks := reassemble(gotEph)
+	if len(gotBlocks) != 2 {
+		t.Fatalf("ephemeral reasoning blocks len = %d (%+v), want 2", len(gotBlocks), gotBlocks)
+	}
+	if gotBlocks[0].status != assistant.ItemCompleted || gotBlocks[0].afterSeq != 0 || gotBlocks[0].content != "Inspecting files..." {
+		t.Fatalf("block[0] = %+v", gotBlocks[0])
+	}
+	if gotBlocks[1].status != assistant.ItemCompleted || gotBlocks[1].afterSeq != 1 || gotBlocks[1].content != large {
+		t.Fatalf("block[1] status=%s afterSeq=%d len=%d", gotBlocks[1].status, gotBlocks[1].afterSeq, len(gotBlocks[1].content))
+	}
+
+	t.Run("parked turn settles open reasoning ephemerally as completed", func(t *testing.T) {
 		sess2, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
 		if err != nil {
 			t.Fatal(err)
@@ -1719,6 +1834,11 @@ func TestReasoningSettlesAcrossPhaseTransitionsAndPark(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		eph2, rel2, err := st.WatchEphemeral(ctx, scope.Cluster, sess2.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rel2()
 		r2 := h.a.newRunner(sess2, turn2)
 		r2.Reasoning("Need clarification before continuing.")
 		r2.finish(ctx, runtime.Outcome{
@@ -1729,14 +1849,98 @@ func TestReasoningSettlesAcrossPhaseTransitionsAndPark(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var foundReasoning *assistant.Item
-		for i := range items2 {
-			if items2[i].Type == assistant.ItemReasoning {
-				foundReasoning = &items2[i]
+		for _, it := range items2 {
+			if it.Type == assistant.ItemReasoning {
+				t.Fatalf("parked reasoning unexpectedly persisted: %+v", it)
 			}
 		}
-		if foundReasoning == nil || foundReasoning.Status != assistant.ItemCompleted || foundReasoning.Content != "Need clarification before continuing." {
-			t.Fatalf("parked reasoning item = %+v, want completed", foundReasoning)
+		var evs2 []assistant.Event
+		for {
+			select {
+			case ev := <-eph2:
+				evs2 = append(evs2, ev)
+			default:
+				goto done2
+			}
+		}
+	done2:
+		blocks2 := reassemble(evs2)
+		if len(blocks2) != 1 || blocks2[0].status != assistant.ItemCompleted || blocks2[0].content != "Need clarification before continuing." {
+			t.Fatalf("parked ephemeral reasoning = %+v, want 1 completed block", blocks2)
+		}
+	})
+
+	t.Run("resumed runner anchors to session.ItemSeq, close stops publishing, and flush handles invalid UTF-8 and escapes", func(t *testing.T) {
+		sess3, err := st.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i <= 4; i++ {
+			if _, err := st.AppendItem(ctx, assistant.Item{
+				Cluster: scope.Cluster, SessionID: sess3.ID, ID: fmt.Sprintf("pre-%d", i), TurnID: "t-resume",
+				Type: assistant.ItemToolCall, Status: assistant.ItemCompleted, Content: "ok",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sess3, err = st.GetSession(ctx, scope, assistant.Viewer{System: true}, sess3.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sess3.ItemSeq != 4 {
+			t.Fatalf("sess3.ItemSeq = %d, want 4", sess3.ItemSeq)
+		}
+		turn3, _, err := st.CreateTurn(ctx, assistant.Turn{
+			Cluster: scope.Cluster, ID: "t-resume", SessionID: sess3.ID, Actor: "alice",
+			Status: assistant.TurnRunning, Revision: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eph3, rel3, err := st.WatchEphemeral(ctx, scope.Cluster, sess3.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rel3()
+
+		r3 := h.a.newRunner(sess3, turn3)
+		invalid := strings.Repeat("\x80", 3000)
+		escaped := strings.Repeat("\x00", 2500)
+		r3.Reasoning(invalid)
+		r3.Reasoning(escaped)
+		r3.mu.Lock()
+		r3.closeReasoningLocked(ctx, assistant.ItemCompleted)
+		r3.mu.Unlock()
+
+		var evs3 []assistant.Event
+		for {
+			select {
+			case ev := <-eph3:
+				evs3 = append(evs3, ev)
+			default:
+				goto drained3
+			}
+		}
+	drained3:
+		blocks3 := reassemble(evs3)
+		if len(blocks3) != 1 || blocks3[0].afterSeq != 4 || blocks3[0].status != assistant.ItemCompleted {
+			t.Fatalf("resumed block = %+v, want afterSeq=4 completed", blocks3)
+		}
+		wantInvalid := strings.Repeat("\ufffd", 3000)
+		if blocks3[0].content != wantInvalid+escaped {
+			t.Fatalf("resumed content len = %d, want %d (invalid UTF-8 and escapes must batch without overflow)", len(blocks3[0].content), len(wantInvalid)+len(escaped))
+		}
+		if len(evs3) > 16 {
+			t.Fatalf("invalid UTF-8 + escapes emitted %d ephemeral events, want batched <= 16", len(evs3))
+		}
+
+		// After close(), Reasoning() must neither start a timer nor emit ephemeral events.
+		r3.close()
+		r3.Reasoning("after close")
+		select {
+		case ev := <-eph3:
+			t.Fatalf("received ephemeral event after runner.close(): %+v", ev)
+		case <-time.After(60 * time.Millisecond):
 		}
 	})
 }

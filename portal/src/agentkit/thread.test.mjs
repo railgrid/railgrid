@@ -656,6 +656,95 @@ test('reasoning item settles preceding commentary message in chronological order
   ])
 })
 
+test('ephemeral seq 0 reasoning orders via afterSeq, synthesizes on late-join delta, leaves cursors untouched, and settles on turn end', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-eph')
+  reducer.applyEvent(state, {
+    sessionID: 's-eph', seq: 1, turnID: 't1', type: 'turn.started', createdAt: '2026-12-20T01:00:00Z',
+    data: { turn: { id: 't1', sessionID: 's-eph', actor: 'alice', status: 'running', createdAt: '2026-12-20T01:00:00Z' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-eph', seq: 2, turnID: 't1', itemID: 'u1', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
+    data: { item: { sessionID: 's-eph', seq: 1, id: 'u1', turnID: 't1', type: 'user_message', role: 'user', status: 'completed', content: 'Run check' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-eph', seq: 3, turnID: 't1', itemID: 'tc1', type: 'item.completed', createdAt: '2026-12-20T01:00:03Z',
+    data: { item: { sessionID: 's-eph', seq: 2, id: 'tc1', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { callID: 'c1', name: 'read_file' } } },
+  })
+  // Reasoning arrives with afterSeq: 1 so it belongs between u1 (seq 1) and tc1 (seq 2).
+  reducer.applyEvent(state, {
+    sessionID: 's-eph', seq: 0, turnID: 't1', itemID: 'r1', type: 'item.started', createdAt: '2026-12-20T01:00:02Z',
+    data: { item: { sessionID: 's-eph', seq: 0, id: 'r1', turnID: 't1', type: 'reasoning', role: 'assistant', status: 'in_progress', content: '', data: { afterSeq: 1 } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-eph', seq: 0, turnID: 't1', itemID: 'r1', type: 'item.delta', createdAt: '2026-12-20T01:00:02Z',
+    data: { delta: 'Before tool', type: 'reasoning', afterSeq: 1 },
+  })
+  // Late-join reasoning delta with no prior item.started synthesizes an in_progress item.
+  reducer.applyEvent(state, {
+    sessionID: 's-eph', seq: 0, turnID: 't1', itemID: 'r2', type: 'item.delta', createdAt: '2026-12-20T01:00:04Z',
+    data: { delta: 'After tool', type: 'reasoning', afterSeq: 2 },
+  })
+
+  assert.equal(state.lastSeq, 3)
+  assert.equal(reducer.oldestItemSeq(state), 1)
+  let assistant = reducer.project(state).find(m => m.role === 'assistant')
+  assert.deepEqual(assistant.progress.trace.map(b => b.kind), ['reasoning', 'tool', 'reasoning'])
+  assert.equal(assistant.progress.trace[0].content, 'Before tool')
+  assert.equal(assistant.progress.trace[0].pending, true)
+  assert.equal(assistant.progress.trace[2].content, 'After tool')
+  assert.equal(assistant.progress.trace[2].pending, true)
+
+  // Turn completes without ephemeral item.completed arriving -> pending clears.
+  reducer.applyEvent(state, {
+    sessionID: 's-eph', seq: 4, turnID: 't1', type: 'turn.completed', createdAt: '2026-12-20T01:00:05Z',
+    data: { turn: { id: 't1', sessionID: 's-eph', actor: 'alice', status: 'completed', createdAt: '2026-12-20T01:00:00Z' } },
+  })
+  assistant = reducer.project(state).find(m => m.role === 'assistant')
+  assert.equal(assistant.progress.trace[0].pending, undefined)
+  assert.equal(assistant.progress.trace[2].pending, undefined)
+
+  // Late ephemeral item.started and item.delta after turn completion are ignored.
+  reducer.applyEvent(state, {
+    sessionID: 's-eph', seq: 0, turnID: 't1', itemID: 'r-late-start', type: 'item.started', createdAt: '2026-12-20T01:00:06Z',
+    data: { item: { sessionID: 's-eph', seq: 0, id: 'r-late-start', turnID: 't1', type: 'reasoning', role: 'assistant', status: 'in_progress', content: 'late' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-eph', seq: 0, turnID: 't1', itemID: 'r-late-delta', type: 'item.delta', createdAt: '2026-12-20T01:00:06Z',
+    data: { delta: 'late delta', type: 'reasoning', afterSeq: 2 },
+  })
+  assert.equal(state.items.has('r-late-start'), false)
+  assert.equal(state.items.has('r-late-delta'), false)
+})
+
+test('applyTurn settles ephemeral reasoning and resumed-turn afterSeq places reasoning in second segment', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-eph-resume')
+  reducer.applyTurn(state, { id: 't1', sessionID: 's-eph-resume', actor: 'alice', status: 'running', createdAt: '2026-12-20T01:00:00Z' })
+  reducer.applyEvent(state, {
+    sessionID: 's-eph-resume', seq: 1, turnID: 't1', itemID: 'u1', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
+    data: { item: { sessionID: 's-eph-resume', seq: 1, id: 'u1', turnID: 't1', type: 'user_message', role: 'user', status: 'completed', content: 'Start' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-eph-resume', seq: 2, turnID: 't1', itemID: 'q1', type: 'item.completed', createdAt: '2026-12-20T01:00:02Z',
+    data: { item: { sessionID: 's-eph-resume', seq: 2, id: 'q1', turnID: 't1', type: 'input', status: 'completed', content: 'Pick?', data: { id: 'req1', sessionID: 's-eph-resume', turnID: 't1', kind: 'input', state: 'resolved', prompt: 'Pick?', response: { answer: 'A' }, createdAt: '2026-12-20T01:00:02Z' } } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-eph-resume', seq: 0, turnID: 't1', itemID: 'r-after-q', type: 'item.delta', createdAt: '2026-12-20T01:00:03Z',
+    data: { delta: 'Using option A', type: 'reasoning', afterSeq: 2 },
+  })
+
+  let projected = reducer.project(state)
+  assert.equal(projected.length, 3) // user, resolved question reply, post-question assistant (empty pre-question segment omitted)
+  assert.equal(projected[1].questionPrompt, 'Pick?')
+  assert.equal(projected[2].progress.trace[0].content, 'Using option A')
+  assert.equal(projected[2].progress.trace[0].pending, true)
+
+  reducer.applyTurn(state, { id: 't1', sessionID: 's-eph-resume', actor: 'alice', status: 'completed', createdAt: '2026-12-20T01:00:00Z' })
+  projected = reducer.project(state)
+  assert.equal(projected[2].progress.trace[0].pending, undefined)
+})
+
 test('dedupeRenderUI drops redundant receipt-less render_ui ACP rows when a ui receipt exists', async () => {
   const reducer = await load('thread/reducer.ts', { '../composer': composer })
   const state = reducer.emptyChatState('s-ui-dedupe')

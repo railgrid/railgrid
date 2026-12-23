@@ -422,6 +422,30 @@ func boundedSubagentsSnapshot(src map[string]*SubagentState) map[string]*Subagen
 	if len(out) == 0 {
 		return nil
 	}
+	// Strip verbose reasoning steps so they are never persisted into turn checkpoints.
+	for _, st := range out {
+		if len(st.Steps) == 0 {
+			continue
+		}
+		hasReasoning := false
+		for _, step := range st.Steps {
+			if step.Kind == "reasoning" {
+				hasReasoning = true
+				break
+			}
+		}
+		if !hasReasoning {
+			continue
+		}
+		filtered := make([]SubagentStep, 0, len(st.Steps))
+		for _, step := range st.Steps {
+			if step.Kind == "reasoning" {
+				continue
+			}
+			filtered = append(filtered, step)
+		}
+		st.Steps = filtered
+	}
 	if raw, err := json.Marshal(out); err == nil && len(raw) <= maxSubagentSnapshotBytes {
 		return out
 	}

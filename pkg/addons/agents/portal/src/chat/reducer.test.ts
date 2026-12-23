@@ -694,6 +694,47 @@ describe('reducer', () => {
     expect((answer.progress?.trace[2] as { pending?: boolean }).pending).toBeUndefined()
   })
 
+  it('orders ephemeral seq 0 reasoning via afterSeq, synthesizes late-join deltas, keeps durable cursors clean, and clears pending on turn end', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'Check' }) }),
+      ev('item.completed', { item: item('tc1', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'read_file' } }) }),
+    ])
+    const seqBefore = state.lastSeq
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'r1', type: 'item.delta', createdAt: at(3),
+      data: { delta: 'Before tool', type: 'reasoning', afterSeq: 1 },
+    })
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'r2', type: 'item.delta', createdAt: at(4),
+      data: { delta: 'After tool', type: 'reasoning', afterSeq: 2 },
+    })
+    expect(state.lastSeq).toBe(seqBefore)
+    let [, answer] = project(state)
+    expect(answer.progress?.trace.map(b => b.kind)).toEqual(['reasoning', 'tool', 'reasoning'])
+    expect(answer.progress?.trace[0]).toMatchObject({ id: 'r1', content: 'Before tool', pending: true })
+    expect(answer.progress?.trace[2]).toMatchObject({ id: 'r2', content: 'After tool', pending: true })
+
+    applyEvent(state, ev('turn.completed', { turn: turn('t1', 'completed') }, { turnID: 't1' }))
+    ;[, answer] = project(state)
+    expect((answer.progress?.trace[0] as { pending?: boolean }).pending).toBeUndefined()
+    expect((answer.progress?.trace[2] as { pending?: boolean }).pending).toBeUndefined()
+
+    // Late ephemeral reasoning frames after terminal turn are ignored.
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'r-late-start', type: 'item.started', createdAt: at(5),
+      data: { item: { sessionID: S, seq: 0, id: 'r-late-start', turnID: 't1', type: 'reasoning', role: 'assistant', status: 'in_progress', content: 'late' } },
+    })
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'r-late-delta', type: 'item.delta', createdAt: at(5),
+      data: { delta: 'late', type: 'reasoning', afterSeq: 2 },
+    })
+    expect(state.items.has('r-late-start')).toBe(false)
+    expect(state.items.has('r-late-delta')).toBe(false)
+  })
+
   it('hides usage while a turn is waiting or running after resuming from a question, and shows it on completion', () => {
     seq = 0
     itemSeq = 0

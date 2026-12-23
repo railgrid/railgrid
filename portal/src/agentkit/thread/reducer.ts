@@ -37,10 +37,23 @@ export interface ChatState {
   // version changes on every applied change, for a view that holds the state
   // in a shallowRef.
   version: number
+  // Ephemeral live-only items carry seq 0 so durable pagination cursors ignore
+  // them; their display placement is anchored here by (afterSeq, ordinal).
+  ephemeralOrder?: Map<string, { afterSeq: number; ordinal: number }>
+  ephemeralCounter?: number
 }
 
 export function emptyChatState(sessionID: string): ChatState {
-  return { sessionID, lastSeq: 0, items: new Map(), turns: new Map(), requests: new Map(), version: 0 }
+  return {
+    sessionID,
+    lastSeq: 0,
+    items: new Map(),
+    turns: new Map(),
+    requests: new Map(),
+    version: 0,
+    ephemeralOrder: new Map(),
+    ephemeralCounter: 0,
+  }
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -66,6 +79,31 @@ function upsertItem(state: ChatState, item: Item): void {
     next = item
   }
   if (!next.seq && prev?.seq) next.seq = prev.seq
+  if (!next.seq) {
+    state.ephemeralOrder ??= new Map()
+    if (!state.ephemeralOrder.has(next.id)) {
+      const meta = record(next.data)
+      let afterSeq: number
+      if (typeof meta.afterSeq === 'number' && Number.isFinite(meta.afterSeq) && meta.afterSeq >= 0) {
+        afterSeq = meta.afterSeq
+      } else {
+        let maxTurnSeq = 0
+        let maxAllSeq = 0
+        for (const existing of state.items.values()) {
+          if (existing.seq > 0 && Number.isInteger(existing.seq)) {
+            if (existing.seq > maxAllSeq) maxAllSeq = existing.seq
+            if (next.turnID && existing.turnID === next.turnID && existing.seq > maxTurnSeq) {
+              maxTurnSeq = existing.seq
+            }
+          }
+        }
+        afterSeq = next.turnID && maxTurnSeq > 0 ? maxTurnSeq : maxAllSeq
+      }
+      const ordinal = (state.ephemeralCounter ?? 0) + 1
+      state.ephemeralCounter = ordinal
+      state.ephemeralOrder.set(next.id, { afterSeq, ordinal })
+    }
+  }
   state.items.set(item.id, next)
   const request = requestOfItem(next)
   if (request) upsertRequest(state, request)
@@ -91,7 +129,11 @@ function upsertTurn(state: ChatState, turn: Turn): void {
       return
     }
   }
-  state.turns.set(turn.id, prev ? { ...prev, ...dropUndefined(turn) } : turn)
+  const next = prev ? { ...prev, ...dropUndefined(turn) } : turn
+  state.turns.set(turn.id, next)
+  if (isTerminalTurnStatus(next.status)) {
+    settleEphemeralReasoningForTurn(state, next.id, next.status)
+  }
 }
 
 function upsertRequest(state: ChatState, request: Request): void {
@@ -129,11 +171,33 @@ export function applyRequests(state: ChatState, requests: readonly Request[]): C
   return state
 }
 
+function settleEphemeralReasoningForTurn(state: ChatState, turnID: string, status: TurnStatus): void {
+  if (!turnID || !isTerminalTurnStatus(status)) return
+  const nextStatus = status === 'failed' ? 'failed' : 'completed'
+  for (const [id, item] of state.items.entries()) {
+    if (!item.seq && item.turnID === turnID && item.type === 'reasoning' && item.status === 'in_progress') {
+      state.items.set(id, { ...item, status: nextStatus })
+    }
+  }
+}
+
+function itemSortKey(state: ChatState, item: Item): [number, number] {
+  if (item.seq > 0) return [item.seq, 0]
+  const entry = state.ephemeralOrder?.get(item.id)
+  return entry ? [entry.afterSeq, entry.ordinal] : [0, 0]
+}
+
+function compareItems(state: ChatState, a: Item, b: Item): number {
+  const [aSeq, aOrd] = itemSortKey(state, a)
+  const [bSeq, bOrd] = itemSortKey(state, b)
+  return aSeq - bSeq || aOrd - bOrd
+}
+
 // oldestItemSeq is the lowest item sequence in state, or 0 if none.
 export function oldestItemSeq(state: ChatState): number {
   let minSeq = 0
   for (const item of state.items.values()) {
-    if (item.seq > 0 && (minSeq === 0 || item.seq < minSeq)) minSeq = item.seq
+    if (item.seq > 0 && Number.isInteger(item.seq) && (minSeq === 0 || item.seq < minSeq)) minSeq = item.seq
   }
   return minSeq
 }
@@ -191,12 +255,40 @@ export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
     case 'item.started':
     case 'item.updated':
     case 'item.completed':
-      if (data.item) upsertItem(state, data.item as Item)
+      if (data.item) {
+        const incoming = data.item as Item
+        if (event.type === 'item.started' && !incoming.seq && incoming.type === 'reasoning' && incoming.turnID) {
+          const turn = state.turns.get(incoming.turnID)
+          if (turn && isTerminalTurnStatus(turn.status)) break
+        }
+        upsertItem(state, incoming)
+      }
       break
     case 'item.delta': {
       const id = event.itemID
-      const item = id ? state.items.get(id) : undefined
+      let item = id ? state.items.get(id) : undefined
       const delta = typeof data.delta === 'string' ? data.delta : ''
+      if (!item && id && delta && data.type === 'reasoning' && event.turnID) {
+        const turn = state.turns.get(event.turnID)
+        if (turn && isTerminalTurnStatus(turn.status)) break
+        const afterSeq = typeof data.afterSeq === 'number' && Number.isFinite(data.afterSeq) && data.afterSeq >= 0
+          ? data.afterSeq
+          : undefined
+        upsertItem(state, {
+          sessionID: event.sessionID || state.sessionID,
+          seq: 0,
+          id,
+          turnID: event.turnID,
+          type: 'reasoning',
+          role: 'assistant',
+          status: 'in_progress',
+          content: '',
+          ...(afterSeq !== undefined ? { data: { afterSeq } } : {}),
+          createdAt: event.createdAt || '',
+          updatedAt: event.createdAt || '',
+        })
+        item = state.items.get(id)
+      }
       // A delta after its item settled is already in the settled content.
       if (item && item.status === 'in_progress' && delta) {
         state.items.set(item.id, { ...item, content: (item.content ?? '') + delta })
@@ -723,9 +815,9 @@ export interface ProjectOptions {
 // transcript did. Steering messages follow the turn they were sent into.
 export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessage[] {
   const byTurn = new Map<string, Item[]>()
-  const order: { key: string; seq: number; at: string }[] = []
+  const order: { key: string; seq: number; ordinal: number; at: string }[] = []
   const loose: Item[] = []
-  for (const item of [...state.items.values()].sort((a, b) => a.seq - b.seq)) {
+  for (const item of [...state.items.values()].sort((a, b) => compareItems(state, a, b))) {
     if (!item.turnID) {
       loose.push(item)
       continue
@@ -734,7 +826,8 @@ export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessag
     if (!list) {
       list = []
       byTurn.set(item.turnID, list)
-      order.push({ key: item.turnID, seq: item.seq, at: item.createdAt })
+      const [seq, ordinal] = itemSortKey(state, item)
+      order.push({ key: item.turnID, seq: seq || Number.MAX_SAFE_INTEGER, ordinal, at: item.createdAt })
     }
     list.push(item)
   }
@@ -742,10 +835,10 @@ export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessag
   for (const turn of state.turns.values()) {
     if (!byTurn.has(turn.id)) {
       byTurn.set(turn.id, [])
-      order.push({ key: turn.id, seq: Number.MAX_SAFE_INTEGER, at: turn.createdAt })
+      order.push({ key: turn.id, seq: Number.MAX_SAFE_INTEGER, ordinal: 0, at: turn.createdAt })
     }
   }
-  order.sort((a, b) => a.seq - b.seq || a.at.localeCompare(b.at))
+  order.sort((a, b) => a.seq - b.seq || a.ordinal - b.ordinal || a.at.localeCompare(b.at))
 
   const out: ChatMessage[] = []
   for (const item of loose) {
@@ -825,7 +918,7 @@ function projectTurn(
             id: item.id,
             kind: 'reasoning',
             content: item.content,
-            ...(item.status === 'in_progress' ? { pending: true } : {}),
+            ...(item.status === 'in_progress' && !(turn && !isTurnActive(turn)) ? { pending: true } : {}),
             createdAt: item.createdAt,
           })
         }
