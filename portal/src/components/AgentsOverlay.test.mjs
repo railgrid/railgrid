@@ -54,7 +54,8 @@ const compiled = ts.transpileModule(script.replace(/^import .*$/gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
 
-function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
+function setup({ open = true, routeName = 'dashboard', workspaceRoute = true, suspended = false, ...overrides } = {}) {
+  const props = reactive({ workspaceRoute, suspended })
   const overlay = reactive({
     available: true,
     open,
@@ -65,6 +66,9 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
     agentsScope: 'org-1:ws-1',
     agentsLoading: false,
     panelWidthPref: 440,
+    sidePanelWidth: 0,
+    sidePanelFullscreen: false,
+    chatLauncherVisible: false,
     overlayFailed: false,
     addonOverlayMode: 'default',
     pendingDraft: null,
@@ -73,11 +77,14 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
     dashboardOrigin: null,
     select() {},
     setPanelWidthPref(w) { overlay.panelWidthPref = w },
-    setSidePanel() {},
+    setSidePanel(w, fullscreen = false) {
+      overlay.sidePanelWidth = w > 0 ? Math.round(w) : 0
+      overlay.sidePanelFullscreen = fullscreen
+    },
     setSidePanelClosing() {},
-    setChatLauncherVisible() {},
+    setChatLauncherVisible(visible) { overlay.chatLauncherVisible = visible },
     setActiveSession(session) { overlay.activeSession = session },
-    loadAgents: async () => {},
+    loadAgents: overrides.loadAgents ?? (async () => {}),
     openOverlay() { overlay.open = true },
     consumeDraft(id) { if (overlay.pendingDraft?.id === id) overlay.pendingDraft = null },
     consumeSend(id) { if (overlay.pendingSend?.id === id) overlay.pendingSend = null },
@@ -130,7 +137,7 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
   })
 
   const wrapped = new Function(
-    'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
+    'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'withDefaults', 'defineProps',
     'useRoute', 'useRouter', 'Hexagon', 'Loader2', 'AIPaneDivider',
     'createAddonFetch', 'resourceRouteCatalog', 'useAddonContextUser',
     'coreAddonScript', 'loadAddonScript',
@@ -144,7 +151,7 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
     panel.value = { offsetWidth: 440, focus() {} }
     return { offered, panelVisible, launcherVisible, launcherRight, viewportWidth, minPanelWidth, panelWidth, maxPanelWidth, resizing, resize, attach, detach, context, getElement: () => element, getEpoch: () => epoch }`,
   )(
-    computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
+    computed, nextTick, onBeforeUnmount, onMounted, ref, watch, (_p, _d) => props, () => props,
     () => route, () => router, {}, {}, {},
     () => {
       const id = ++fetchCount
@@ -161,7 +168,7 @@ function setup({ open = true, routeName = 'dashboard', ...overrides } = {}) {
     () => terminal, () => theme, createdDocument, { innerWidth: 1280, addEventListener() {}, removeEventListener() {} }, () => 1, () => {}, mountEl,
   )
 
-  return { ...wrapped, overlay, theme, route, insets, reservation, docks, mountEl, createdDocument, elements, getFetchCount: () => fetchCount }
+  return { ...wrapped, props, overlay, theme, route, insets, reservation, docks, mountEl, createdDocument, elements, getFetchCount: () => fetchCount }
 }
 
 test('AgentsOverlay keeps container mounted across offered transitions and uses canonical AIPaneDivider', () => {
@@ -541,4 +548,98 @@ test('AgentsOverlay passes displayName from auth.self into AddonContext.user and
   auth.token = 'tok-2'
   await nextTick()
   assert.equal(fetchSelfCalls, 2)
+})
+
+test('AgentsOverlay collapses and hides on /organizations while keeping the mounted element alive until scope changes', async () => {
+  const s = setup({ open: true, routeName: 'addon' })
+  s.route.params = { addon: 'agents', subPath: ['projects'] }
+  s.route.path = '/org-1/ws-1/addons/agents/projects'
+  await s.attach()
+
+  const el = s.getElement()
+  assert.ok(el)
+  const initialCtx = el.railgridContext
+  el.railgridContext.overlay.reportSession({ agent: 'helper', threadID: 't-77', title: 'Draft reply' })
+  assert.equal(s.offered.value, true)
+  assert.equal(s.panelVisible.value, true)
+  assert.ok(s.overlay.sidePanelWidth > 0)
+
+  // Loading gate suspends first, then /organizations commits off-workspace.
+  s.props.suspended = true
+  await nextTick()
+  assert.equal(s.offered.value, false)
+  assert.equal(s.overlay.sidePanelWidth, 0)
+  assert.equal(s.overlay.chatLauncherVisible, false)
+
+  s.props.workspaceRoute = false
+  s.route.name = 'organizations'
+  s.route.params = {}
+  s.route.path = '/organizations'
+  s.props.suspended = false
+  await nextTick()
+
+  assert.equal(s.overlay.open, false)
+  assert.equal(s.offered.value, false)
+  assert.equal(s.panelVisible.value, false)
+  assert.equal(s.launcherVisible.value, false)
+  assert.equal(s.overlay.sidePanelWidth, 0)
+  assert.equal(s.overlay.chatLauncherVisible, false)
+  assert.equal(el.isConnected, true)
+  assert.equal(s.getElement(), el)
+  assert.deepEqual(s.overlay.activeSession, { agent: 'helper', threadID: 't-77', title: 'Draft reply' })
+  assert.equal(el.railgridContext, initialCtx)
+
+  // Opening while off a workspace route immediately collapses again.
+  s.overlay.openOverlay()
+  await nextTick()
+  assert.equal(s.overlay.open, false)
+  assert.equal(s.panelVisible.value, false)
+
+  // Returning to the same workspace keeps it collapsed and reuses the same mounted element on reopen.
+  s.props.workspaceRoute = true
+  s.route.name = 'addon'
+  s.route.params = { addon: 'agents', subPath: ['projects'] }
+  s.route.path = '/org-1/ws-1/addons/agents/projects'
+  await nextTick()
+  assert.equal(s.overlay.open, false)
+  assert.equal(s.offered.value, true)
+  assert.equal(s.panelVisible.value, false)
+  assert.equal(s.launcherVisible.value, true)
+
+  s.overlay.openOverlay()
+  await nextTick()
+  assert.equal(s.panelVisible.value, true)
+  assert.equal(s.getElement(), el)
+  assert.equal(el.isConnected, true)
+
+  // Switching to a different org clears availability/scope and detaches the element.
+  s.overlay.available = false
+  s.overlay.scope = ''
+  await nextTick()
+  assert.equal(el.isConnected, false)
+  assert.equal(s.getElement(), null)
+  assert.equal(s.overlay.activeSession, null)
+})
+
+test('AgentsOverlay skips loadAgents while off workspace route or suspended', async () => {
+  let loadCalls = 0
+  const s = setup({
+    open: false,
+    routeName: 'organizations',
+    workspaceRoute: false,
+    suspended: false,
+    loadAgents: async () => { loadCalls += 1 },
+  })
+  s.overlay.agentsScope = ''
+  await nextTick()
+  assert.equal(loadCalls, 0)
+
+  s.props.workspaceRoute = true
+  s.props.suspended = true
+  await nextTick()
+  assert.equal(loadCalls, 0)
+
+  s.props.suspended = false
+  await nextTick()
+  assert.equal(loadCalls, 1)
 })

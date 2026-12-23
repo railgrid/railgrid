@@ -49,6 +49,16 @@ const WS_ID = '22222222-2222-4222-8222-222222222222'
 const marker = (testId) => ({
   render: () => Vue.h('div', { 'data-testid': testId }),
 })
+const agentsOverlayStub = {
+  props: ['workspaceRoute', 'suspended'],
+  render() {
+    return Vue.h('div', {
+      'data-testid': 'agents-overlay',
+      'data-workspace-route': String(this.workspaceRoute),
+      'data-suspended': String(this.suspended),
+    })
+  },
+}
 const emptyComponent = { render: () => null }
 
 const stubRoute = (record) => ({
@@ -61,7 +71,7 @@ const routeResolver = createRouter({
   routes: rawRoutes.map(stubRoute),
 })
 
-async function renderApp(url) {
+async function renderApp(url, stateOverrides = {}) {
   const resolved = routeResolver.resolve(url)
   const route = Vue.reactive({
     name: resolved.name,
@@ -83,14 +93,14 @@ async function renderApp(url) {
     workspaceSelectionHydrated: true,
     workspaceLoadState: 'ready',
     activeWorkspace: { uuid: WS_ID, clusterName: 'root:org-ws' },
-    bootstrapState: 'ready',
+    bootstrapState: stateOverrides.bootstrapState ?? 'ready',
     bootstrapAttempts: 0,
     error: null,
     clearError() {},
   })
   const routeContext = Vue.reactive({
     destination: '',
-    blocksRoute: () => false,
+    blocksRoute: () => Boolean(stateOverrides.scopeBlocked),
     invalidate() {},
   })
   const router = {
@@ -123,7 +133,7 @@ async function renderApp(url) {
     '@/portalkit/InlineNotification.vue': { default: emptyComponent },
     '@/portalkit/ToastHost.vue': { default: emptyComponent },
     '@/components/TerminalDock.vue': { default: marker('terminal-dock') },
-    '@/components/AgentsOverlay.vue': { default: marker('agents-overlay') },
+    '@/components/AgentsOverlay.vue': { default: agentsOverlayStub },
     '@/components/AddonDocks.vue': { default: marker('addon-docks') },
   }
 
@@ -158,8 +168,15 @@ function terminalDockTag(html) {
   return html.match(/<div\b[^>]*data-testid="terminal-dock"[^>]*>/)?.[0] ?? null
 }
 
-function assertOverlaysHidden(html, label) {
-  assert.equal(html.includes('data-testid="agents-overlay"'), false, `${label}: AgentsOverlay must not render`)
+function agentsOverlayTag(html) {
+  return html.match(/<div\b[^>]*data-testid="agents-overlay"[^>]*>/)?.[0] ?? null
+}
+
+function assertOverlaysHidden(html, label, { workspaceRoute = false, suspended = false } = {}) {
+  const overlay = agentsOverlayTag(html)
+  assert.ok(overlay, `${label}: AgentsOverlay should remain mounted when authenticated on a non-public route`)
+  assert.match(overlay, new RegExp(`data-workspace-route="${workspaceRoute}"`), `${label}: unexpected workspaceRoute prop`)
+  assert.match(overlay, new RegExp(`data-suspended="${suspended}"`), `${label}: unexpected suspended prop`)
   assert.equal(html.includes('data-testid="addon-docks"'), false, `${label}: AddonDocks must not render`)
   const terminal = terminalDockTag(html)
   assert.ok(terminal, `${label}: TerminalDock should remain mounted when authenticated on a non-public route`)
@@ -167,7 +184,10 @@ function assertOverlaysHidden(html, label) {
 }
 
 function assertOverlaysVisible(html, label) {
-  assert.equal(html.includes('data-testid="agents-overlay"'), true, `${label}: AgentsOverlay must render`)
+  const overlay = agentsOverlayTag(html)
+  assert.ok(overlay, `${label}: AgentsOverlay must render`)
+  assert.match(overlay, /data-workspace-route="true"/, `${label}: AgentsOverlay workspaceRoute must be true`)
+  assert.match(overlay, /data-suspended="false"/, `${label}: AgentsOverlay suspended must be false`)
   assert.equal(html.includes('data-testid="addon-docks"'), true, `${label}: AddonDocks must render`)
   const terminal = terminalDockTag(html)
   assert.ok(terminal, `${label}: TerminalDock must render`)
@@ -216,6 +236,15 @@ test('App renders workspace overlays on workspace-scoped routes', async () => {
     assert.equal(resolved.name, expectedName, `${url}: unexpected route name`)
     assertOverlaysVisible(html, url)
   }
+})
+
+test('App suspends AgentsOverlay and hides other overlays while scopeBlocked or provisioning', async () => {
+  const url = `/${ORG_ID}/${WS_ID}/addons/infrastructure`
+  const blocked = await renderApp(url, { scopeBlocked: true })
+  assertOverlaysHidden(blocked.html, `${url} (scopeBlocked)`, { workspaceRoute: true, suspended: true })
+
+  const provisioning = await renderApp(url, { bootstrapState: 'provisioning' })
+  assertOverlaysHidden(provisioning.html, `${url} (provisioning)`, { workspaceRoute: true, suspended: true })
 })
 
 test('App does not render workspace overlays on public routes', async () => {
