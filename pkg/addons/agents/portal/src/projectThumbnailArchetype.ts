@@ -48,7 +48,7 @@ const TINT_TOKEN_STYLES: Record<ProjectThumbnailTint, { color: string; backgroun
     background: 'var(--addon-tint-amber-bg, rgba(240, 166, 58, 0.14))',
   },
   muted: {
-    color: 'var(--color-text-secondary, #8a8ca6)',
+    color: 'var(--color-text-secondary, #a7a9c2)',
     background: 'var(--color-surface-overlay, #171927)',
   },
 }
