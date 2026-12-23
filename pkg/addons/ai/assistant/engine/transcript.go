@@ -79,7 +79,7 @@ func project(items []assistant.Item) []runtime.Message {
 			_ = json.Unmarshal(it.Data, &d)
 			out = append(out, runtime.Compacted(d.Retained, it.Content)...)
 		case assistant.ItemUserMessage:
-			out = append(out, runtime.Message{Role: runtime.RoleUser, Content: it.Content, Attachments: attachmentsOf(it.Data)})
+			out = append(out, runtime.Message{Role: runtime.RoleUser, Content: it.Content, Attachments: AttachmentsOf(it.Data)})
 		case assistant.ItemAgentMessage:
 			var d messageData
 			_ = json.Unmarshal(it.Data, &d)

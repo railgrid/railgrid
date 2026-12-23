@@ -123,7 +123,7 @@ grant what the Agent names and kcp, asked then and not from a cache, lets
 the ServiceAccount do each of it; it names what is missing. The role and
 binding are watched; the one wait on a clock is kcp's authorizer catching up
 with a role just written, asked again every two seconds. `Ready` is False
-until all of them are True, and until then a chat `turn` or `continue` is
+until all of them are True, and until then a chat `turn` is
 refused with 409 `not_ready`, naming the condition and why. A turn still asks
 kcp (a SubjectAccessReview) when it starts.
 
@@ -181,7 +181,6 @@ the session's journal (server-sent events, `?sessionID=&afterSequence=`).
 | `turn` | `{sessionID, content, clientRequestID?, attachments?: [id]}` | `{turn}`; one active turn per session. `attachments` are the caller's uploads (the `attachments` verb) the message carries |
 | `steer` | `{sessionID, content}` | `{item}`: taken before the next model request |
 | `interrupt` | `{sessionID, turnID?}` | `{turn}` |
-| `continue` | `{sessionID, turnID, content?}` | `{turn}` after an interrupted or exhausted one |
 | `respond` | `{sessionID, requestID, approved? \| answer?, note?}` | `{request}`: what `inbox` lists |
 | `turn-status` | `{sessionID, turnID?}` | `{turn, requests}` |
 
@@ -602,8 +601,11 @@ on the Chat Completions, Responses and Messages wires alike; a text file up
 to 32 KiB is read inline; a larger one through `read_chat_attachment`, in
 ranges; any other file is named and not opened. Only the uploader's turns
 see the bytes: in a shared session, somebody else's turn is told a file was
-attached, and nothing more. A harness agent takes no files yet (the list's
-`inputCapabilities` says so). Every replica collects, every ten minutes,
+attached, and nothing more. A harness agent receives the uploader's attached
+files for conversational turns via the edge runner's `input-files-v1` staging
+API: the files are materialized into the attempt's input directory (outside the
+repository for local folder workspaces so git status stays clean) and their
+paths are appended to the turn prompt. Every replica collects, every ten minutes,
 what expired or lost its session, receipt first, then bytes
 (`DeleteExpiredAttachments`).
 

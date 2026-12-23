@@ -2273,3 +2273,48 @@ func TestAntigravityNativeSystemPrompt(t *testing.T) {
 		t.Fatalf("missing session/new (%v) or session/prompt (%v)", foundNew, foundPrompt)
 	}
 }
+
+func TestAntigravityInputDirValidatedAndNotAddedAsWorkspaceFolder(t *testing.T) {
+	bin, stateDir := fakeAgyBinary(t, "native-system-prompt")
+	worktreeRoot := t.TempDir()
+	workdir := filepath.Join(worktreeRoot, "task-1", "attempt-1")
+	inputDir := filepath.Join(worktreeRoot, ".inputs", "attempt-1")
+	if err := os.MkdirAll(workdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(inputDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	adapter := New(Config{
+		Binary:       bin,
+		Home:         t.TempDir(),
+		WorktreeRoot: worktreeRoot,
+	})
+	outside := t.TempDir()
+	if _, err := adapter.Run(context.Background(), harness.Launch{
+		AttemptID:    "att-bad",
+		Workdir:      workdir,
+		InputDir:     outside,
+		Instructions: "read file",
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+	}, nil); err == nil {
+		t.Fatal("expected invalid InputDir outside WorktreeRoot to be rejected")
+	}
+	res, err := adapter.Run(context.Background(), harness.Launch{
+		AttemptID:    "att-ok",
+		Workdir:      workdir,
+		InputDir:     inputDir,
+		Instructions: "read file",
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run with valid InputDir: res=%+v err=%v", res, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "Additional workspace folders attached to this session:") {
+		t.Fatalf("InputDir must not be listed as an additional workspace folder: %s", raw)
+	}
+}

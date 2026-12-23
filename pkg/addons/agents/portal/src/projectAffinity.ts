@@ -265,12 +265,23 @@ export function takeNewProjectDraftHandoff(cluster: string): string | undefined 
 }
 
 const pendingProjectHandoffs = new Map<string, { projectName: string; expiresAt: number }>()
+const pendingProjectTabHandoffs = new Map<string, { tab: 'code' | 'preview'; expiresAt: number }>()
 
-/** Preserve target project binding when redirecting a legacy create-in-project link to Threads. */
-export function offerPendingProjectHandoff(cluster: string, projectName: string): void {
+/** Preserve target project binding when redirecting a legacy create-in-project or import link to Threads. */
+export function offerPendingProjectHandoff(
+  cluster: string,
+  projectName: string,
+  opts?: { initialTab?: 'code' | 'preview' },
+): void {
   const clean = projectName.trim()
   if (!cluster || !clean) return
-  pendingProjectHandoffs.set(cluster, { projectName: clean, expiresAt: Date.now() + 30_000 })
+  const expiresAt = Date.now() + 30_000
+  pendingProjectHandoffs.set(cluster, { projectName: clean, expiresAt })
+  if (opts?.initialTab) {
+    pendingProjectTabHandoffs.set(cluster, { tab: opts.initialTab, expiresAt })
+  } else {
+    pendingProjectTabHandoffs.delete(cluster)
+  }
 }
 
 export function takePendingProjectHandoff(cluster: string): string | undefined {
@@ -279,6 +290,14 @@ export function takePendingProjectHandoff(cluster: string): string | undefined {
   pendingProjectHandoffs.delete(cluster)
   if (!entry || Date.now() > entry.expiresAt) return undefined
   return entry.projectName
+}
+
+export function takePendingProjectTabHandoff(cluster: string): 'code' | 'preview' | undefined {
+  if (!cluster) return undefined
+  const entry = pendingProjectTabHandoffs.get(cluster)
+  pendingProjectTabHandoffs.delete(cluster)
+  if (!entry || Date.now() > entry.expiresAt) return undefined
+  return entry.tab
 }
 
 export interface ToolProjectSignal {

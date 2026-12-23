@@ -811,4 +811,44 @@ describe('reducer', () => {
     expect(assistants[0].streaming).toBe(false)
     expect(assistants[0].usage).toEqual({ inputTokens: 2100, outputTokens: 480, usdMicros: 6100 })
   })
+
+  it('extracts persisted tool images only on completed, non-error tool_call items', () => {
+    seq = 0
+    itemSeq = 0
+    const imgReceipt = { id: 'att-shot-1', filename: 'calculator-app.png', contentType: 'image/png', sizeBytes: 1024, sha256: 'abc123' }
+    const state = emptyChatState(S)
+    applyItems(state, [
+      item('tc-ok', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'web__browser_take_screenshot', images: [imgReceipt, { id: '', filename: 'bad.png', contentType: 'image/png', sizeBytes: 1, sha256: 'x' }] } }),
+      item('tc-pending', 't1', 'tool_call', 'in_progress', { data: { callID: 'c2', name: 'web__browser_take_screenshot', images: [imgReceipt] } }),
+      item('tc-fail', 't1', 'tool_call', 'failed', { content: 'boom', data: { callID: 'c3', name: 'web__browser_take_screenshot', error: true, images: [imgReceipt] } }),
+    ])
+    const [answer] = project(state)
+    expect(answer.tools.find(t => t.id === 'c1')?.images).toEqual([{ ...imgReceipt, createdAt: at(2) }])
+    expect(answer.tools.find(t => t.id === 'c2')?.images).toBeUndefined()
+    expect(answer.tools.find(t => t.id === 'c3')?.images).toBeUndefined()
+  })
+
+  it('replays historical turn.continued events and projects their items normally', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'failed', { createdAt: at(1), error: { message: 'boom' } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'Build an app' }) }, { turnID: 't1', itemID: 'u1' }),
+      ev('turn.continued', { turn: turn('t2', 'running', { createdAt: at(4), parentTurnID: 't1' }) }, { turnID: 't2' }),
+      ev('item.completed', { item: item('u2', 't2', 'user_message', 'completed', { content: 'Continue from where you stopped.' }) }, { turnID: 't2', itemID: 'u2' }),
+      ev('item.completed', { item: item('m2', 't2', 'agent_message', 'completed', { content: 'Finished.', phase: 'final' }) }, { turnID: 't2', itemID: 'm2' }),
+      ev('turn.completed', { turn: turn('t2', 'completed', { createdAt: at(4) }) }, { turnID: 't2' }),
+    ])
+
+    expect(state.turns.get('t2')?.status).toBe('completed')
+    expect(state.turns.get('t2')?.parentTurnID).toBe('t1')
+    expect(latestTurn(state)?.id).toBe('t2')
+    const messages = project(state)
+    expect(messages.map(m => ({ role: m.role, turnID: m.turnID, content: m.content }))).toEqual([
+      { role: 'user', turnID: 't1', content: 'Build an app' },
+      { role: 'assistant', turnID: 't1', content: '' },
+      { role: 'user', turnID: 't2', content: 'Continue from where you stopped.' },
+      { role: 'assistant', turnID: 't2', content: 'Finished.' },
+    ])
+  })
 })

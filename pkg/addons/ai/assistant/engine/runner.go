@@ -369,7 +369,7 @@ func (r *runner) drive(decision *runtime.Decision) {
 		fail(err)
 		return
 	}
-	plan, err := r.e.cfg.Hooks.PrepareTurn(prepCtx, TurnContext{Session: r.session, Turn: view(r.current()), Input: opening, Resuming: r.resuming})
+	plan, err := r.e.cfg.Hooks.PrepareTurn(prepCtx, TurnContext{Session: r.session, Turn: view(r.current()), Input: opening, Resuming: r.resuming, HasCheckpoint: len(state) > 0})
 	if err != nil {
 		fail(fmt.Errorf("preparing the turn: %w", err))
 		return

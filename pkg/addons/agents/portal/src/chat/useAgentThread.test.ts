@@ -231,7 +231,7 @@ describe('useAgentThread composable', () => {
     scope.stop()
   })
 
-  it('resolves approval and multi-question respond verbs and supports steer, interrupt, and continueTurn', async () => {
+  it('resolves approval and multi-question respond verbs and supports steer and interrupt', async () => {
     const scope = effectScope()
     const posted: Array<{ verb: string; input: Record<string, unknown> }> = []
 
@@ -306,11 +306,6 @@ describe('useAgentThread composable', () => {
         })
       }
       if (verb === 'interrupt') return jsonResponse({ result: { turn: { id: 't-9', status: 'interrupted' } } })
-      if (verb === 'continue') {
-        return jsonResponse({
-          result: { turn: { id: 't-10', sessionID: 's-9', actor: 'u', status: 'running', createdAt: '2026-12-12T00:01:00Z' } },
-        })
-      }
       throw new Error(`unexpected verb ${verb}`)
     }))
 
@@ -332,9 +327,6 @@ describe('useAgentThread composable', () => {
 
     await thread.interrupt()
     expect(posted.find(p => p.verb === 'interrupt')?.input.turnID).toBe('t-9')
-
-    await thread.continueTurn('Resume')
-    expect(posted.find(p => p.verb === 'continue')?.input.turnID).toBe('t-9')
 
     scope.stop()
   })
@@ -437,7 +429,7 @@ describe('useAgentThread composable', () => {
     expect(s3Events).toBe(prevEvents)
   })
 
-  it('guards concurrent send, session switches during create/send/steer/continue/respond, and agent switches', async () => {
+  it('guards concurrent send, session switches during create/send/steer/respond, and agent switches', async () => {
     let createCalls = 0
     let resolveCreate!: (r: Response) => void
     let resolveRespond1!: (r: Response) => void
@@ -565,13 +557,13 @@ describe('useAgentThread composable', () => {
     scope.stop()
   })
 
-  it('prevents autoSelectLatest from hijacking in-flight createSession, isolates send/respond epochs across sessions, and guards continueTurn', async () => {
+  it('prevents autoSelectLatest from hijacking in-flight createSession and isolates send/respond epochs across sessions', async () => {
     let resolveSessions!: (r: Response) => void
     let resolveCreate!: (r: Response) => void
     let resolveSendA!: (r: Response) => void
+    let resolveSendB!: (r: Response) => void
     let resolveRespondA!: (r: Response) => void
-    let resolveContinue!: (r: Response) => void
-    let continueCalls = 0
+    let sendBCalls = 0
     const sendTurns: string[] = []
 
     const scope = effectScope()
@@ -603,14 +595,14 @@ describe('useAgentThread composable', () => {
         const sid = String(body.input?.sessionID)
         sendTurns.push(sid)
         if (sid === 's-a') return await new Promise<Response>(resolve => { resolveSendA = resolve })
+        if (sid === 's-b') {
+          sendBCalls++
+          return await new Promise<Response>(resolve => { resolveSendB = resolve })
+        }
         return jsonResponse({ result: { turn: { id: `t-${sid}`, sessionID: sid, status: 'running', createdAt: '2026-12-12T00:00:01Z' } } })
       }
       if (url.endsWith('/respond')) {
         return await new Promise<Response>(resolve => { resolveRespondA = resolve })
-      }
-      if (url.endsWith('/continue')) {
-        continueCalls++
-        return await new Promise<Response>(resolve => { resolveContinue = resolve })
       }
       throw new Error(`unexpected ${url}`)
     }))
@@ -630,7 +622,7 @@ describe('useAgentThread composable', () => {
     await flushMicrotasks()
     expect(thread.sessionID.value).toBe('s-a')
 
-    // While sendTurn on s-a is in flight, switch to s-b and trigger respond/continueTurn isolation checks.
+    // While sendTurn on s-a is in flight, switch to s-b and trigger send/respond isolation checks.
     const rA = thread.respond('req-a', { approved: true })
     expect(thread.sending.value).toBe(true)
     expect(thread.responding.value).toBe(true)
@@ -639,20 +631,20 @@ describe('useAgentThread composable', () => {
     expect(thread.sending.value).toBe(false)
     expect(thread.responding.value).toBe(false)
 
-    // Abandoned sendTurn / respond from s-a settling must NOT clear s-b's new sending/continueTurn lock.
-    const c1 = thread.continueTurn('Go on')
-    const c2 = thread.continueTurn('Duplicate')
-    expect(continueCalls).toBe(1)
+    // Abandoned sendTurn / respond from s-a settling must NOT clear s-b's new sending lock.
+    const sB1 = thread.send('Go on')
+    const sB2 = thread.send('Duplicate')
+    expect(sendBCalls).toBe(1)
     expect(thread.sending.value).toBe(true)
 
     resolveSendA(jsonResponse({ result: { turn: { id: 't-sa', sessionID: 's-a', status: 'running', createdAt: '2026-12-12T00:00:01Z' } } }))
     resolveRespondA(jsonResponse({ result: { request: { id: 'req-a', state: 'resolved', response: { approved: true } } } }))
     await Promise.all([sendPromise, rA])
-    expect(sendTurns).toEqual(['s-a'])
+    expect(sendTurns).toEqual(['s-a', 's-b'])
     expect(thread.sending.value).toBe(true)
 
-    resolveContinue(jsonResponse({ result: { turn: { id: 't-b1', sessionID: 's-b', status: 'running', createdAt: '2026-12-12T00:00:02Z' } } }))
-    await Promise.all([c1, c2])
+    resolveSendB(jsonResponse({ result: { turn: { id: 't-b1', sessionID: 's-b', status: 'running', createdAt: '2026-12-12T00:00:02Z' } } }))
+    await Promise.all([sB1, sB2])
     expect(thread.sending.value).toBe(false)
 
     scope.stop()

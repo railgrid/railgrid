@@ -1,18 +1,52 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronRight, Cloud, Folder, FolderGit2, Loader2, Monitor, Plus, X } from 'lucide-vue-next'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  Folder,
+  FolderGit2,
+  FolderUp,
+  GitBranch,
+  Loader2,
+  Monitor,
+  Plus,
+  RefreshCw,
+  Search,
+  Upload,
+  X,
+} from 'lucide-vue-next'
 import FolderPathPickerModal from '../portalkit/FolderPathPickerModal.vue'
+import FormSelect from '../portalkit/FormSelect.vue'
 import InlineNotification from '../portalkit/InlineNotification.vue'
+import { dragCarriesFiles } from './attachmentDrag'
 import {
   deriveFolderSlug,
   deriveProjectSlug,
+  EDGE_CONFLICT_RETRY_MESSAGE,
+  formatEdgeMutationError,
+  removeLocalProjectFromSpec,
+  type CodeConnectionOption,
   type EdgeFolderCatalog,
   type EdgeFolderSetSpec,
   type EdgeFolderSpec,
   type EdgeWorkspaceClient,
   type EdgeWorkspaceSetting,
+  type ImportRepositoryOption,
   type LocalProjectEntry,
 } from './edgeWorkspace'
+import {
+  chunkProjectUploadFiles,
+  deriveDisplayNameFromSource,
+  encodeProjectUploadFile,
+  extractDroppedProjectFiles,
+  formatOversizedUploadError,
+  formatUploadByteSize,
+  parseGitHubRepoInput,
+  prepareProjectUploadFiles,
+  validatePreparedProjectUpload,
+  type PreparedProjectUpload,
+} from './projectUpload'
 
 interface DraftDirectory {
   id: string
@@ -23,13 +57,37 @@ interface DraftDirectory {
   description?: string
 }
 
+type CloudStep = 'main' | 'blank' | 'chooser' | 'git' | 'upload'
+
+type AttachedCloudSource =
+  | {
+    kind: 'git'
+    existingRef?: string
+    fullName: string
+    owner?: string
+    repo?: string
+    connectionRef?: string
+    displayName: string
+    meta: string
+    inlineRegister?: boolean
+  }
+  | {
+    kind: 'upload'
+    prepared: PreparedProjectUpload
+    displayName: string
+    title: string
+    meta: string
+  }
+
 const props = defineProps<{
   open: boolean
   client: EdgeWorkspaceClient
   agentName: string
   catalog?: EdgeFolderCatalog | null
   canCreateHosted?: boolean
+  initialCloudStep?: 'main' | 'chooser' | 'blank'
   connectEdgeHref?: string
+  connectCodeHref?: string
   hasConnectedEdge?: boolean
   editingProject?: LocalProjectEntry | null
 }>()
@@ -43,15 +101,38 @@ export interface RemovedLocalProjectEvent {
 const emit = defineEmits<{
   close: []
   created: [setting: EdgeWorkspaceSetting]
-  'created-hosted': [projectName: string]
+  'created-hosted': [projectName: string, meta?: { imported?: boolean }]
   removed: [payload: RemovedLocalProjectEvent]
   'connect-edge': [event: MouseEvent]
+  'connect-code': [event: MouseEvent]
 }>()
 
 const cardRef = ref<HTMLElement | null>(null)
 const cloudNameInputRef = ref<HTMLInputElement | null>(null)
+const gitSearchInputRef = ref<HTMLInputElement | null>(null)
+const uploadFilesInputRef = ref<HTMLInputElement | null>(null)
+const uploadFolderInputRef = ref<HTMLInputElement | null>(null)
+
 const createMode = ref<'cloud' | 'local'>('cloud')
+const cloudStep = ref<CloudStep>('main')
 const cloudDisplayName = ref('')
+const attachedSource = ref<AttachedCloudSource | null>(null)
+
+const importRepos = ref<ImportRepositoryOption[]>([])
+const codeConnections = ref<CodeConnectionOption[]>([])
+const gitLoaded = ref(false)
+const gitLoading = ref(false)
+const gitError = ref('')
+const gitSearch = ref('')
+const selectedConnectionRef = ref('')
+
+const uploadDragActive = ref(false)
+const uploadInfoOpen = ref(false)
+let uploadDragDepth = 0
+
+const progressHeading = ref('')
+const progressSteps = ref<string[]>([])
+
 const projectName = ref('')
 const dirs = ref<DraftDirectory[]>([])
 const pickerOpen = ref(false)
@@ -59,6 +140,8 @@ const saving = ref(false)
 const removing = ref(false)
 const formError = ref('')
 let previousFocus: HTMLElement | null = null
+let gitLoadSerial = 0
+let uploadSelectionSerial = 0
 
 const isEditing = computed(() => Boolean(props.editingProject))
 const showTargetSwitch = computed(() => !isEditing.value && Boolean(props.canCreateHosted))
@@ -67,10 +150,101 @@ const effectiveMode = computed<'cloud' | 'local'>(() => {
   if (props.canCreateHosted) return createMode.value
   return 'local'
 })
+const canImportHosted = computed(() =>
+  Boolean(props.client.listImportRepositories || props.client.uploadHostedProjectFiles),
+)
+const isCloudSubView = computed(() =>
+  effectiveMode.value === 'cloud' && !saving.value && (cloudStep.value === 'chooser' || cloudStep.value === 'git' || cloudStep.value === 'upload'),
+)
+const modalTitle = computed(() => {
+  if (isEditing.value) return 'Edit Project'
+  if (isCloudSubView.value) {
+    if (cloudStep.value === 'chooser') return 'Add Source'
+    if (cloudStep.value === 'git') return 'Import Git Repository'
+    if (cloudStep.value === 'upload') return 'Upload Code'
+  }
+  return 'Create Project'
+})
 const cloudSlugPreview = computed(() => {
   const clean = cloudDisplayName.value.trim()
   return clean ? deriveProjectSlug(clean) : ''
 })
+const showCloudNameInput = computed(() =>
+  effectiveMode.value === 'cloud' && (
+    !canImportHosted.value
+    || cloudStep.value === 'blank'
+    || Boolean(attachedSource.value)
+  ),
+)
+const cloudSubmitLabel = computed(() => {
+  if (saving.value) {
+    if (attachedSource.value?.kind === 'git') return 'Importing…'
+    if (attachedSource.value?.kind === 'upload') return 'Uploading…'
+    return 'Creating…'
+  }
+  if (attachedSource.value?.kind === 'git') return 'Import Project'
+  if (attachedSource.value?.kind === 'upload') return 'Create & Upload'
+  return 'Create Project'
+})
+const showStartBlank = computed(() =>
+  effectiveMode.value === 'cloud'
+  && canImportHosted.value
+  && !saving.value
+  && cloudStep.value === 'main'
+  && !attachedSource.value,
+)
+const cloudFootHint = computed(() => {
+  if (saving.value) return 'Working…'
+  if (isCloudSubView.value) {
+    return cloudStep.value === 'git'
+      ? 'Remote repositories are never deleted'
+      : cloudStep.value === 'upload'
+        ? 'Skips .git and node_modules'
+        : ''
+  }
+  if (attachedSource.value?.kind === 'git') return 'Imports default branch'
+  if (attachedSource.value?.kind === 'upload') return 'Uploads into project workspace'
+  if (cloudStep.value === 'blank') return ''
+  return ''
+})
+
+const activeConnection = computed<CodeConnectionOption | null>(() => {
+  if (!codeConnections.value.length) return null
+  return codeConnections.value.find(c => c.name === selectedConnectionRef.value) ?? codeConnections.value[0]
+})
+
+const connectionSelectOptions = computed(() =>
+  codeConnections.value.map(conn => ({
+    value: conn.name,
+    label: conn.owner ? `${conn.name} (${conn.owner})` : conn.name,
+  })),
+)
+
+const filteredImportRepos = computed(() => {
+  const q = gitSearch.value.trim().toLowerCase()
+  if (!q) return importRepos.value
+  return importRepos.value.filter(repo =>
+    `${repo.ref} ${repo.name ?? ''} ${repo.connectionRef ?? ''} ${repo.htmlURL ?? ''}`.toLowerCase().includes(q),
+  )
+})
+
+const inlineGitCandidate = computed(() => {
+  if (!activeConnection.value || !props.client.registerExistingRepository) return null
+  const parsed = parseGitHubRepoInput(gitSearch.value)
+  if (!parsed) return null
+  const duplicate = importRepos.value.some((repo) => {
+    const repoName = (repo.name || repo.ref).toLowerCase()
+    const html = (repo.htmlURL ?? '').toLowerCase()
+    return repoName === parsed.fullName.toLowerCase()
+      || repoName === parsed.repo.toLowerCase() && html.endsWith(`/${parsed.fullName.toLowerCase()}`)
+  })
+  return duplicate ? null : parsed
+})
+
+const showGitEmptyState = computed(() =>
+  gitLoaded.value && !gitLoading.value && !gitError.value && !importRepos.value.length && !codeConnections.value.length,
+)
+
 const showNameInput = computed(() => dirs.value.length > 1 || isEditing.value)
 const busy = computed(() => saving.value || removing.value)
 const emptyCopyLead = computed(() =>
@@ -118,6 +292,18 @@ function requestClose() {
   emit('close')
 }
 
+function stepBackFromCloudSubView() {
+  if (busy.value) return
+  formError.value = ''
+  uploadDragActive.value = false
+  uploadDragDepth = 0
+  if (cloudStep.value === 'git' || cloudStep.value === 'upload') {
+    cloudStep.value = 'chooser'
+  } else {
+    cloudStep.value = 'main'
+  }
+}
+
 function onConnectEdgeClick(event: MouseEvent) {
   if (busy.value) {
     event.preventDefault()
@@ -128,6 +314,227 @@ function onConnectEdgeClick(event: MouseEvent) {
     previousFocus = null
     emit('close')
   }
+}
+
+function onConnectCodeClick(event: MouseEvent) {
+  if (busy.value) {
+    event.preventDefault()
+    return
+  }
+  emit('connect-code', event)
+  if (event.defaultPrevented) {
+    previousFocus = null
+    emit('close')
+  }
+}
+
+function openAddSource() {
+  if (busy.value) return
+  formError.value = ''
+  cloudStep.value = 'chooser'
+}
+
+function startBlankCloud() {
+  if (busy.value) return
+  formError.value = ''
+  attachedSource.value = null
+  cloudStep.value = 'blank'
+  void nextTick(() => cloudNameInputRef.value?.focus())
+}
+
+function openGitPicker() {
+  formError.value = ''
+  cloudStep.value = 'git'
+  void loadGitImportOptions()
+  void nextTick(() => gitSearchInputRef.value?.focus())
+}
+
+function openUploadPicker() {
+  formError.value = ''
+  uploadDragActive.value = false
+  uploadDragDepth = 0
+  cloudStep.value = 'upload'
+}
+
+async function loadGitImportOptions() {
+  const serial = ++gitLoadSerial
+  gitLoading.value = true
+  gitError.value = ''
+  try {
+    const [reposRes, connsRes] = await Promise.allSettled([
+      props.client.listImportRepositories ? props.client.listImportRepositories() : Promise.resolve([]),
+      props.client.listCodeConnections ? props.client.listCodeConnections() : Promise.resolve([]),
+    ])
+    if (serial !== gitLoadSerial) return
+    if (reposRes.status === 'fulfilled') importRepos.value = reposRes.value
+    else importRepos.value = []
+    if (connsRes.status === 'fulfilled') {
+      codeConnections.value = connsRes.value
+      if (!selectedConnectionRef.value || !connsRes.value.some(c => c.name === selectedConnectionRef.value)) {
+        selectedConnectionRef.value = connsRes.value[0]?.name ?? ''
+      }
+    } else {
+      codeConnections.value = []
+    }
+    if (reposRes.status === 'rejected' && connsRes.status === 'rejected') {
+      const err = reposRes.reason ?? connsRes.reason
+      gitError.value = err instanceof Error ? err.message : 'Could not load repositories.'
+    } else if (reposRes.status === 'rejected' && !codeConnections.value.length) {
+      const err = reposRes.reason
+      gitError.value = err instanceof Error ? err.message : 'Could not load repositories.'
+    }
+    gitLoaded.value = true
+  } finally {
+    if (serial === gitLoadSerial) gitLoading.value = false
+  }
+}
+
+function selectWorkspaceRepo(repo: ImportRepositoryOption) {
+  const fullName = repo.name?.trim() || repo.ref
+  const displayName = deriveDisplayNameFromSource(fullName) || repo.ref
+  attachedSource.value = {
+    kind: 'git',
+    existingRef: repo.ref,
+    fullName,
+    connectionRef: repo.connectionRef,
+    displayName,
+    meta: repo.connectionRef ? `${repo.connectionRef} · default branch` : 'default branch',
+  }
+  cloudDisplayName.value = displayName
+  formError.value = ''
+  cloudStep.value = 'main'
+  void nextTick(() => cloudNameInputRef.value?.focus())
+}
+
+function selectInlineGitRepo() {
+  const candidate = inlineGitCandidate.value
+  const conn = activeConnection.value
+  if (!candidate || !conn) return
+  const displayName = deriveDisplayNameFromSource(candidate.repo) || candidate.repo
+  attachedSource.value = {
+    kind: 'git',
+    fullName: candidate.fullName,
+    owner: candidate.owner,
+    repo: candidate.repo,
+    connectionRef: conn.name,
+    displayName,
+    meta: `will register via ${conn.name} · default branch`,
+    inlineRegister: true,
+  }
+  cloudDisplayName.value = displayName
+  formError.value = ''
+  cloudStep.value = 'main'
+  void nextTick(() => cloudNameInputRef.value?.focus())
+}
+
+async function acceptUploadSelection(candidates: ReadonlyArray<{ file: File; relativePath?: string }>, isFolder: boolean) {
+  const serial = ++uploadSelectionSerial
+  const prepared = await validatePreparedProjectUpload(
+    prepareProjectUploadFiles(candidates, { stripSingleRootDir: isFolder }),
+  )
+  if (serial !== uploadSelectionSerial) return
+  if (prepared.oversized.length > 0) {
+    formError.value = formatOversizedUploadError(prepared.oversized)
+    return
+  }
+  if (prepared.files.length === 0) {
+    formError.value = prepared.skippedIgnored > 0
+      ? 'No source files remained after skipping ignored folders (.git, node_modules, dist).'
+      : 'Select at least one file to upload.'
+    return
+  }
+  const sourceLabel = prepared.rootFolderName
+    ? `${prepared.rootFolderName}/`
+    : prepared.files.length === 1
+      ? prepared.files[0].path
+      : `${prepared.files.length} files`
+  const displayName = prepared.rootFolderName
+    ? deriveDisplayNameFromSource(prepared.rootFolderName)
+    : prepared.files.length === 1
+      ? deriveDisplayNameFromSource(prepared.files[0].path.replace(/\.[^.]+$/, ''))
+      : ''
+  const metaParts = [
+    `${prepared.files.length} ${prepared.files.length === 1 ? 'file' : 'files'}`,
+    formatUploadByteSize(prepared.totalBytes),
+  ]
+  if (prepared.skippedIgnored > 0) {
+    metaParts.push(`skipped ${prepared.skippedIgnored}`)
+  }
+  if (prepared.batchCount > 1) {
+    metaParts.push(`${prepared.batchCount} batches`)
+  }
+  attachedSource.value = {
+    kind: 'upload',
+    prepared,
+    displayName,
+    title: sourceLabel,
+    meta: metaParts.join(' · '),
+  }
+  if (!cloudDisplayName.value.trim() && displayName) {
+    cloudDisplayName.value = displayName
+  }
+  formError.value = ''
+  uploadDragActive.value = false
+  uploadDragDepth = 0
+  cloudStep.value = 'main'
+  void nextTick(() => cloudNameInputRef.value?.focus())
+}
+
+function triggerUploadFiles() {
+  if (busy.value) return
+  uploadFilesInputRef.value?.click()
+}
+
+function triggerUploadFolder() {
+  if (busy.value) return
+  uploadFolderInputRef.value?.click()
+}
+
+function onUploadInputChange(event: Event, isFolder: boolean) {
+  const input = event.target as HTMLInputElement | null
+  const fileList = input?.files
+  if (!fileList || !fileList.length) return
+  const candidates = Array.from(fileList).map(file => ({
+    file,
+    relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+  }))
+  void acceptUploadSelection(candidates, isFolder)
+  if (input) input.value = ''
+}
+
+function onUploadDragEnter(event: DragEvent) {
+  if (!dragCarriesFiles(event)) return
+  event.preventDefault()
+  uploadDragDepth += 1
+  uploadDragActive.value = true
+}
+
+function onUploadDragOver(event: DragEvent) {
+  if (!dragCarriesFiles(event)) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+}
+
+function onUploadDragLeave() {
+  uploadDragDepth = Math.max(0, uploadDragDepth - 1)
+  if (uploadDragDepth === 0) uploadDragActive.value = false
+}
+
+async function onUploadDrop(event: DragEvent) {
+  if (!dragCarriesFiles(event)) return
+  event.preventDefault()
+  uploadDragDepth = 0
+  uploadDragActive.value = false
+  const { files, hasDirectories } = await extractDroppedProjectFiles(event.dataTransfer)
+  await acceptUploadSelection(files, hasDirectories)
+}
+
+function removeAttachedSource() {
+  if (busy.value) return
+  uploadSelectionSerial += 1
+  attachedSource.value = null
+  formError.value = ''
+  cloudStep.value = 'main'
 }
 
 function openPicker() {
@@ -198,12 +605,80 @@ async function saveHosted() {
     formError.value = 'Railgrid Cloud project creation is unavailable in this workspace.'
     return
   }
+
+  const source = attachedSource.value
   saving.value = true
   formError.value = ''
+  progressSteps.value = []
+
+  const pushStep = (msg: string) => {
+    const clean = msg.trim()
+    if (!clean) return
+    if (progressSteps.value[progressSteps.value.length - 1] !== clean) {
+      progressSteps.value = [...progressSteps.value, clean]
+    }
+  }
+
   try {
-    const created = await props.client.createHostedProject(cleanName)
+    if (!source) {
+      const created = await props.client.createHostedProject(cleanName)
+      await props.client.refreshProjects?.()
+      emit('created-hosted', created.name, { imported: false })
+      emit('close')
+      return
+    }
+
+    if (source.kind === 'git') {
+      progressHeading.value = `Importing ${source.fullName}…`
+      let repoRef = source.existingRef || ''
+      if (source.inlineRegister) {
+        if (!props.client.registerExistingRepository || !source.connectionRef || !source.owner || !source.repo) {
+          throw new Error('Inline GitHub repository registration is unavailable in this workspace.')
+        }
+        pushStep(`Registering ${source.fullName} via ${source.connectionRef}`)
+        const registered = await props.client.registerExistingRepository({
+          connectionRef: source.connectionRef,
+          owner: source.owner,
+          repo: source.repo,
+        })
+        repoRef = registered.ref
+      }
+      pushStep('Creating project and importing repository')
+      const created = await props.client.createHostedProject({
+        displayName: cleanName,
+        existingRepositoryRef: repoRef,
+        onStatus: pushStep,
+      })
+      await props.client.refreshProjects?.()
+      emit('created-hosted', created.name, { imported: true })
+      emit('close')
+      return
+    }
+
+    if (!props.client.uploadHostedProjectFiles) {
+      throw new Error('File upload is unavailable in this workspace.')
+    }
+    progressHeading.value = `Creating & uploading ${cleanName}…`
+    pushStep(`Creating project "${cleanName}"`)
+    const created = await props.client.createHostedProject({ displayName: cleanName })
+    const batches = chunkProjectUploadFiles(source.prepared.files)
+    let uploadedFiles = 0
+    try {
+      for (let i = 0; i < batches.length; i++) {
+        const batch = batches[i]
+        pushStep(`Uploading batch ${i + 1}/${batches.length} (${batch.length} ${batch.length === 1 ? 'file' : 'files'})`)
+        const encoded = await Promise.all(batch.map(encodeProjectUploadFile))
+        await props.client.uploadHostedProjectFiles(created.name, encoded)
+        uploadedFiles += batch.length
+      }
+    } catch (uploadErr) {
+      await props.client.refreshProjects?.()
+      const detail = uploadErr instanceof Error ? uploadErr.message : 'Upload failed.'
+      throw new Error(`Project "${created.name}" was created, but upload stopped after ${uploadedFiles}/${source.prepared.files.length} files: ${detail}`)
+    }
+    pushStep(`Uploaded ${uploadedFiles} ${uploadedFiles === 1 ? 'file' : 'files'}`)
     await props.client.refreshProjects?.()
-    emit('created-hosted', created.name)
+    emit('created-hosted', created.name, { imported: true })
     emit('close')
   } catch (e) {
     formError.value = e instanceof Error ? e.message : 'Could not create project.'
@@ -346,7 +821,7 @@ async function save() {
     if (err?.status === 409) {
       formError.value = err.name === 'Error' && err.message && err.message.includes('Close and reopen')
         ? err.message
-        : 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
+        : EDGE_CONFLICT_RETRY_MESSAGE
     } else {
       formError.value = e instanceof Error ? e.message : 'Could not save project.'
     }
@@ -362,27 +837,16 @@ async function removeProject() {
   removing.value = true
   formError.value = ''
   try {
-    const cascadeRemovedSetIds: string[] = []
+    let cascadeRemovedSetIds: string[] = []
     await props.client.updateLocalProjects(cat.edgeKind, cat.edgeName, ({ folders, folderSets }) => {
-      let nextFolders = [...(folders ?? [])]
-      let nextSets = [...(folderSets ?? [])]
-      if (editing.kind === 'set') {
-        nextSets = nextSets.filter(s => s.id !== editing.id)
-      } else {
-        nextFolders = nextFolders.filter(f => f.id !== editing.id)
-        const keptSets: EdgeFolderSetSpec[] = []
-        for (const s of nextSets) {
-          if (s.primaryFolderId === editing.id || (s.additionalFolderIds ?? []).includes(editing.id)) {
-            cascadeRemovedSetIds.push(s.id)
-          } else {
-            keptSets.push(s)
-          }
-        }
-        nextSets = keptSets
-      }
+      const result = removeLocalProjectFromSpec(
+        { folders, folderSets },
+        { kind: editing.kind, id: editing.id },
+      )
+      cascadeRemovedSetIds = result.cascadeRemovedSetIds
       return {
-        folders: nextFolders,
-        folderSets: nextSets,
+        folders: result.folders,
+        folderSets: result.folderSets,
       }
     })
     await props.client.refreshEdges()
@@ -393,10 +857,7 @@ async function removeProject() {
     })
     emit('close')
   } catch (e) {
-    const status = (e as { status?: number } | null)?.status
-    formError.value = status === 409
-      ? 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
-      : (e instanceof Error ? e.message : 'Could not remove project.')
+    formError.value = formatEdgeMutationError(e, 'Could not remove project.')
   } finally {
     removing.value = false
   }
@@ -406,12 +867,19 @@ function onKeydown(e: KeyboardEvent) {
   if (!props.open || pickerOpen.value || e.key !== 'Escape') return
   e.preventDefault()
   e.stopPropagation()
+  if (isCloudSubView.value) {
+    stepBackFromCloudSubView()
+    return
+  }
   requestClose()
 }
 
 watch(() => props.open, (isOpen) => {
+  uploadSelectionSerial += 1
   if (!isOpen) {
     pickerOpen.value = false
+    uploadDragActive.value = false
+    uploadDragDepth = 0
     if (previousFocus && typeof previousFocus.focus === 'function') {
       previousFocus.focus()
     }
@@ -424,9 +892,18 @@ watch(() => props.open, (isOpen) => {
   pickerOpen.value = false
   formError.value = ''
   cloudDisplayName.value = ''
+  attachedSource.value = null
+  progressHeading.value = ''
+  progressSteps.value = []
+  gitSearch.value = ''
+  gitError.value = ''
+  uploadInfoOpen.value = false
+  uploadDragActive.value = false
+  uploadDragDepth = 0
   const editing = props.editingProject
   if (editing && props.catalog) {
     createMode.value = 'local'
+    cloudStep.value = 'main'
     projectName.value = editing.displayName
     dirs.value = editing.folders.map(f => {
       const sp = props.catalog!.allSpecFolders.find(x => x.id === f.id)
@@ -441,11 +918,12 @@ watch(() => props.open, (isOpen) => {
     })
   } else {
     createMode.value = props.canCreateHosted ? 'cloud' : 'local'
+    cloudStep.value = canImportHosted.value ? (props.initialCloudStep ?? 'main') : 'blank'
     projectName.value = ''
     dirs.value = []
   }
   void nextTick(() => {
-    if (effectiveMode.value === 'cloud') cloudNameInputRef.value?.focus()
+    if (effectiveMode.value === 'cloud' && showCloudNameInput.value) cloudNameInputRef.value?.focus()
     else cardRef.value?.focus()
   })
 }, { immediate: true })
@@ -461,14 +939,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
       class="lp-backdrop"
       role="dialog"
       aria-modal="true"
-      :aria-label="isEditing ? 'Edit Project' : 'Create Project'"
+      :aria-label="modalTitle"
       data-local-project-modal
       @click.self="requestClose"
     >
       <div ref="cardRef" class="lp-card" tabindex="-1">
         <header class="lp-head">
           <div class="lp-head__title-row">
-            <h2 class="lp-title">{{ isEditing ? 'Edit Project' : 'Create Project' }}</h2>
+            <button
+              v-if="isCloudSubView"
+              type="button"
+              class="lp-close"
+              aria-label="Back"
+              :disabled="busy"
+              @click="stepBackFromCloudSubView"
+            >
+              <ChevronLeft :size="16" aria-hidden="true" />
+            </button>
+            <h2 class="lp-title">{{ modalTitle }}</h2>
             <span v-if="catalog && (!showTargetSwitch || isEditing)" class="lp-edge-pill mono">{{ catalog.edgeName }}</span>
           </div>
           <button type="button" class="lp-close" aria-label="Close" :disabled="busy" @click="requestClose">
@@ -477,7 +965,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
         </header>
 
         <div class="lp-body">
-          <div v-if="showTargetSwitch" class="lp-seg" role="tablist" aria-label="Project location">
+          <div v-if="showTargetSwitch" v-show="!isCloudSubView && !saving" class="lp-seg" role="tablist" aria-label="Project location">
             <button
               type="button"
               role="tab"
@@ -486,7 +974,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
               :class="{ 'is-active': createMode === 'cloud' }"
               :disabled="busy"
               data-create-target-cloud
-              @click="createMode = 'cloud'; formError = ''"
+              @click="createMode = 'cloud'; formError = ''; cloudStep = canImportHosted && !attachedSource ? (props.initialCloudStep ?? 'main') : cloudStep"
             >
               <Cloud :size="13" aria-hidden="true" />
               <span>Railgrid Cloud</span>
@@ -509,23 +997,290 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
           <InlineNotification v-if="formError" tone="error" :message="formError" />
 
           <template v-if="effectiveMode === 'cloud'">
-            <label class="lp-field">
-              <span class="lp-label-row">
-                <span class="lp-label">Project name</span>
-                <span v-if="cloudSlugPreview" class="lp-slug mono">{{ cloudSlugPreview }}</span>
-              </span>
-              <input
-                ref="cloudNameInputRef"
-                v-model="cloudDisplayName"
-                type="text"
-                class="k-input lp-name-input"
-                maxlength="128"
-                :disabled="busy"
-                placeholder="e.g. Expense Hub"
-                data-cloud-project-name
-                @keydown.enter.prevent="saveHosted"
+            <!-- Progress view while importing or uploading -->
+            <div v-if="saving && progressSteps.length" class="lp-progress" role="status" aria-live="polite">
+              <div class="lp-progress__head">
+                <Loader2 :size="14" class="k-spin" aria-hidden="true" />
+                <span>{{ progressHeading }}</span>
+              </div>
+              <ol class="lp-progress__steps">
+                <li v-for="(step, idx) in progressSteps" :key="`${idx}:${step}`" class="lp-progress__step">
+                  <span class="lp-progress__dot" aria-hidden="true" />
+                  <span>{{ step }}</span>
+                </li>
+              </ol>
+            </div>
+
+            <!-- Add Source chooser sub-view -->
+            <div v-else-if="cloudStep === 'chooser'" class="lp-field">
+              <p class="lp-sub-lead">Choose where to bring your existing project code from:</p>
+              <div class="lp-choice-list">
+                <button
+                  type="button"
+                  class="lp-choice"
+                  data-source-choose-git
+                  @click="openGitPicker"
+                >
+                  <span class="lp-choice__icon lp-choice__icon--git" aria-hidden="true">
+                    <GitBranch :size="16" />
+                  </span>
+                  <span class="lp-choice__copy">
+                    <span class="lp-choice__title">Import Git repository</span>
+                    <span class="lp-choice__desc">Select an unclaimed workspace repo or enter <span class="mono">owner/repo</span> from GitHub.</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="lp-choice"
+                  data-source-choose-upload
+                  @click="openUploadPicker"
+                >
+                  <span class="lp-choice__icon lp-choice__icon--upload" aria-hidden="true">
+                    <Upload :size="16" />
+                  </span>
+                  <span class="lp-choice__copy">
+                    <span class="lp-choice__title">Upload folder or code files</span>
+                    <span class="lp-choice__desc">Drop files or pick a folder. Automatically skips <span class="mono">.git</span>, <span class="mono">node_modules</span>, and build output.</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Git repository picker sub-view -->
+            <div v-else-if="cloudStep === 'git'" class="lp-field">
+              <div v-if="gitLoading && !gitLoaded" class="lp-state">
+                <Loader2 :size="15" class="k-spin" aria-hidden="true" />
+                <span>Loading repositories…</span>
+              </div>
+
+              <InlineNotification
+                v-else-if="gitError"
+                tone="error"
+                :message="gitError"
+                action-label="Retry"
+                @action="loadGitImportOptions"
               />
-            </label>
+
+              <div v-else-if="showGitEmptyState" class="lp-empty" data-git-connection-empty>
+                <div class="lp-empty__icon" aria-hidden="true">
+                  <GitBranch :size="18" />
+                </div>
+                <p class="lp-empty__title">No GitHub account connected</p>
+                <p class="lp-empty__copy">
+                  Connect a GitHub account in Code to import existing repositories.
+                  <template v-if="connectCodeHref">
+                    <a
+                      :href="connectCodeHref"
+                      class="lp-empty__link"
+                      data-connect-code-link
+                      @click="onConnectCodeClick"
+                    >Connect GitHub</a>
+                  </template>
+                </p>
+                <button type="button" class="lp-pill lp-empty__action" @click="loadGitImportOptions">
+                  <RefreshCw :size="13" aria-hidden="true" />
+                  <span>Refresh</span>
+                </button>
+              </div>
+
+              <template v-else>
+                <div v-if="codeConnections.length > 1" class="lp-field">
+                  <span class="lp-label">GitHub connection</span>
+                  <FormSelect
+                    v-model="selectedConnectionRef"
+                    :options="connectionSelectOptions"
+                    aria-label="GitHub connection"
+                    over-fullscreen
+                  />
+                </div>
+
+                <div class="lp-search">
+                  <Search :size="14" class="lp-search__icon" aria-hidden="true" />
+                  <input
+                    ref="gitSearchInputRef"
+                    v-model="gitSearch"
+                    type="text"
+                    class="k-input lp-search__input"
+                    placeholder="Filter repos or paste owner/repo…"
+                    aria-label="Filter repositories or paste owner/repo"
+                    data-git-repo-search
+                  />
+                </div>
+
+                <div v-if="filteredImportRepos.length || inlineGitCandidate" class="lp-list lp-repo-list">
+                  <button
+                    v-for="repo in filteredImportRepos"
+                    :key="repo.ref"
+                    type="button"
+                    class="lp-repo-row"
+                    :data-import-repo-ref="repo.ref"
+                    @click="selectWorkspaceRepo(repo)"
+                  >
+                    <GitBranch :size="14" class="lp-row__icon lp-row__icon--accent" aria-hidden="true" />
+                    <span class="lp-row__text">
+                      <span class="lp-row__name mono">{{ repo.name || repo.ref }}</span>
+                      <span class="lp-row__path">{{ repo.connectionRef || 'workspace repository' }}</span>
+                    </span>
+                    <span class="lp-tag">Unclaimed</span>
+                  </button>
+
+                  <button
+                    v-if="inlineGitCandidate"
+                    type="button"
+                    class="lp-repo-row"
+                    data-inline-git-register
+                    @click="selectInlineGitRepo"
+                  >
+                    <Plus :size="14" class="lp-row__icon lp-row__icon--accent" aria-hidden="true" />
+                    <span class="lp-row__text">
+                      <span class="lp-row__name">Register &amp; import <span class="mono">{{ inlineGitCandidate.fullName }}</span></span>
+                      <span class="lp-row__path">Creates existing-only repo via {{ activeConnection?.name }}</span>
+                    </span>
+                  </button>
+                </div>
+
+                <p v-else class="lp-sub-hint">
+                  No unclaimed repositories match.
+                  <template v-if="activeConnection">Paste <span class="mono">owner/repo</span> or a GitHub URL above to import directly.</template>
+                </p>
+              </template>
+            </div>
+
+            <!-- Upload folder/files sub-view -->
+            <div v-else-if="cloudStep === 'upload'" class="lp-field">
+              <div
+                class="lp-dropzone"
+                :class="{ 'is-dragover': uploadDragActive }"
+                data-upload-dropzone
+                @dragenter="onUploadDragEnter"
+                @dragover="onUploadDragOver"
+                @dragleave="onUploadDragLeave"
+                @drop="onUploadDrop"
+              >
+                <div class="lp-empty__icon" aria-hidden="true">
+                  <FolderUp :size="18" />
+                </div>
+                <p class="lp-empty__title">Drop a project folder or code files</p>
+                <p class="lp-empty__copy">Preserves folder structure. Auto-skips <span class="mono">.git</span>, <span class="mono">node_modules</span>, and <span class="mono">dist</span>.</p>
+                <div class="lp-dropzone__actions">
+                  <button type="button" class="lp-pill lp-pill--primary" data-upload-folder-btn @click="triggerUploadFolder">
+                    Choose folder
+                  </button>
+                  <button type="button" class="lp-pill" data-upload-files-btn @click="triggerUploadFiles">
+                    Choose files
+                  </button>
+                </div>
+              </div>
+              <input
+                ref="uploadFilesInputRef"
+                type="file"
+                multiple
+                hidden
+                @change="onUploadInputChange($event, false)"
+              />
+              <input
+                ref="uploadFolderInputRef"
+                type="file"
+                webkitdirectory
+                multiple
+                hidden
+                @change="onUploadInputChange($event, true)"
+              />
+            </div>
+
+            <!-- Main Cloud view (Variant B: Source-first + Start blank) -->
+            <template v-else>
+              <label v-if="showCloudNameInput" class="lp-field">
+                <span class="lp-label-row">
+                  <span class="lp-label">Project name</span>
+                  <span v-if="cloudSlugPreview" class="lp-slug mono">{{ cloudSlugPreview }}</span>
+                </span>
+                <input
+                  ref="cloudNameInputRef"
+                  v-model="cloudDisplayName"
+                  type="text"
+                  class="k-input lp-name-input"
+                  maxlength="128"
+                  :disabled="busy"
+                  placeholder="e.g. Expense Hub"
+                  data-cloud-project-name
+                  @keydown.enter.prevent="saveHosted"
+                />
+              </label>
+
+              <div v-if="canImportHosted && (cloudStep === 'main' || attachedSource)" class="lp-field">
+                <div class="lp-label-row">
+                  <span class="lp-label">{{ attachedSource ? 'Starting Source' : 'Select Source' }}</span>
+                  <button
+                    v-if="attachedSource"
+                    type="button"
+                    class="lp-link-btn"
+                    :disabled="busy"
+                    @click="openAddSource"
+                  >
+                    Change
+                  </button>
+                </div>
+
+                <div v-if="attachedSource" class="lp-list">
+                  <div class="lp-row">
+                    <GitBranch v-if="attachedSource.kind === 'git'" :size="15" class="lp-row__icon lp-row__icon--accent" aria-hidden="true" />
+                    <FolderUp v-else :size="15" class="lp-row__icon lp-row__icon--git" aria-hidden="true" />
+                    <div class="lp-row__text">
+                      <span class="lp-row__name mono">{{ attachedSource.kind === 'git' ? attachedSource.fullName : attachedSource.title }}</span>
+                      <span class="lp-row__path">{{ attachedSource.meta }}</span>
+                    </div>
+                    <span class="lp-tag">{{ attachedSource.kind === 'git' ? 'Git' : 'Upload' }}</span>
+                    <button
+                      type="button"
+                      class="lp-row__remove"
+                      aria-label="Remove source"
+                      :disabled="busy"
+                      @click="removeAttachedSource"
+                    >
+                      <X :size="13" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                <div v-else class="lp-resource-box">
+                  <button
+                    type="button"
+                    class="lp-add-btn lp-add-btn--flat"
+                    data-add-source-trigger
+                    :disabled="busy"
+                    @click="openAddSource"
+                  >
+                    <Plus :size="15" aria-hidden="true" />
+                    <span>Add Source</span>
+                  </button>
+                  <p class="lp-resource-caption">
+                    Imported repositories and uploaded files are loaded into your Railgrid Cloud project workspace.
+                    <button
+                      type="button"
+                      class="lp-link-btn lp-link-btn--inline"
+                      @click="uploadInfoOpen = !uploadInfoOpen"
+                    >
+                      {{ uploadInfoOpen ? 'Hide details' : 'Learn more' }}
+                    </button>
+                  </p>
+                </div>
+
+                <p v-if="uploadInfoOpen && !attachedSource" class="lp-info-note">
+                  Import an unclaimed GitHub repository (or paste <span class="mono">owner/repo</span> to register it inline), or upload a local folder / code files in automatic 100-file batches (256 KiB per text file, 25 MiB per binary file).
+                </p>
+              </div>
+
+              <button
+                v-if="canImportHosted && cloudStep === 'blank' && !attachedSource"
+                type="button"
+                class="lp-link-btn lp-link-btn--left"
+                :disabled="busy"
+                @click="openAddSource"
+              >
+                Import a Git repository or upload code instead
+              </button>
+            </template>
           </template>
 
           <template v-else-if="catalog">
@@ -620,7 +1375,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
           </div>
         </div>
 
-        <footer class="lp-foot" :class="{ 'lp-foot--split': isEditing }">
+        <footer class="lp-foot" :class="{ 'lp-foot--split': isEditing || Boolean(cloudFootHint) }">
           <button
             v-if="isEditing"
             type="button"
@@ -630,12 +1385,40 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
           >
             {{ removing ? 'Removing…' : 'Remove' }}
           </button>
+          <span v-else-if="effectiveMode === 'cloud' && cloudFootHint" class="lp-foot__hint">{{ cloudFootHint }}</span>
+
           <div class="lp-foot__right">
-            <button type="button" class="lp-pill" :disabled="busy" @click="requestClose">
-              Cancel
+            <button
+              v-if="isCloudSubView"
+              type="button"
+              class="lp-pill"
+              :disabled="busy"
+              @click="stepBackFromCloudSubView"
+            >
+              Back
             </button>
             <button
-              v-if="effectiveMode === 'cloud'"
+              v-else
+              type="button"
+              class="lp-pill"
+              :disabled="busy"
+              @click="requestClose"
+            >
+              Cancel
+            </button>
+
+            <button
+              v-if="showStartBlank"
+              type="button"
+              class="lp-pill"
+              :disabled="busy"
+              data-start-blank-trigger
+              @click="startBlankCloud"
+            >
+              Start blank
+            </button>
+            <button
+              v-else-if="effectiveMode === 'cloud' && !isCloudSubView"
               type="button"
               class="lp-pill lp-pill--primary"
               :disabled="busy || !cloudDisplayName.trim()"
@@ -643,10 +1426,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
               @click="saveHosted"
             >
               <Loader2 v-if="saving" :size="13" class="k-spin" aria-hidden="true" />
-              <span>{{ saving ? 'Creating…' : 'Create Project' }}</span>
+              <span>{{ cloudSubmitLabel }}</span>
             </button>
             <button
-              v-else-if="dirs.length || isEditing"
+              v-else-if="effectiveMode === 'local' && (dirs.length || isEditing)"
               type="button"
               class="lp-pill lp-pill--primary"
               :disabled="busy || !dirs.length"
@@ -671,4 +1454,3 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
     />
   </Teleport>
 </template>
-

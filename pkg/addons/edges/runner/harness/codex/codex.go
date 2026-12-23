@@ -515,6 +515,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			return result, fmt.Errorf("additional directory %q rejected: %w", dir, err)
 		}
 	}
+	if launch.InputDir != "" {
+		if err := a.validateLaunchConfiguration(launch.InputDir); err != nil {
+			return result, fmt.Errorf("input directory %q rejected: %w", launch.InputDir, err)
+		}
+	}
 
 	targetHome, writeEphemeralAuth, blocker, err := a.resolveLaunchAuth(launch.Credential)
 	if err != nil {

@@ -189,6 +189,7 @@ var appBuilderAllowedVerbs = map[string][]string{
 	"studios/create-project-stream":          {"create"},
 	"studios/create-readiness":               {"get"},
 	"studios/development-templates":          {"get"},
+	"studios/import-repositories":            {"get"},
 	"studios/plan":                           {"create"},
 	"projects/view":                          {"get"},
 	"projects/checkpoints":                   {"get"},

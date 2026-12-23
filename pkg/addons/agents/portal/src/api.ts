@@ -613,8 +613,6 @@ export class ApiClient {
     (await this.chat<{ item: Item }>(agent, 'steer', input)).item
   interrupt = async (agent: string, input: { sessionID: string; turnID?: string }) =>
     (await this.chat<{ turn: Turn }>(agent, 'interrupt', input)).turn
-  continueTurn = async (agent: string, input: { sessionID: string; turnID: string; content?: string; clientRequestID?: string }) =>
-    (await this.chat<{ turn: Turn }>(agent, 'continue', input)).turn
   respond = async (agent: string, input: { sessionID: string; requestID: string; approved?: boolean; answer?: string; note?: string }) =>
     (await this.chat<{ request: Request }>(agent, 'respond', input)).request
   turnStatus = (agent: string, input: { sessionID: string; turnID?: string }) =>
@@ -885,6 +883,10 @@ export function aiPageHref(ctx: RailgridContext | null | undefined, subPath = ''
 
 export function edgesPageHref(ctx: RailgridContext | null | undefined, subPath = ''): string {
   return addonTargetHref(ctx, { addon: 'edges', path: subPath.replace(/^\/+/, '') }) ?? ''
+}
+
+export function codePageHref(ctx: RailgridContext | null | undefined, subPath = ''): string {
+  return addonTargetHref(ctx, { addon: 'code', path: subPath.replace(/^\/+/, '') }) ?? ''
 }
 
 // followAddonLink takes over a plain click on a link to another add-on's

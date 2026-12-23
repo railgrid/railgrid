@@ -7,11 +7,29 @@ import ts from 'typescript'
 
 const here = path.resolve(new URL('.', import.meta.url).pathname)
 
+const sseSource = await readFile(path.join(here, '../agentkit/thread/sse.ts'), 'utf8')
+const sseMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(sseSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(sseMod, sseMod.exports)
+
+const projectImportSource = await readFile(path.join(here, '../agentkit/projectImport.ts'), 'utf8')
+const projectImportMod = { exports: {} }
+new Function('module', 'exports', 'require', ts.transpileModule(projectImportSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(projectImportMod, projectImportMod.exports, name => {
+  if (name === './thread/sse') return sseMod.exports
+  throw new Error(`unexpected import ${name}`)
+})
+
 const edgeWorkspaceSource = await readFile(path.join(here, '../agentkit/edgeWorkspace.ts'), 'utf8')
 const edgeWorkspaceMod = { exports: {} }
-new Function('module', 'exports', ts.transpileModule(edgeWorkspaceSource, {
+new Function('module', 'exports', 'require', ts.transpileModule(edgeWorkspaceSource, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-}).outputText)(edgeWorkspaceMod, edgeWorkspaceMod.exports)
+}).outputText)(edgeWorkspaceMod, edgeWorkspaceMod.exports, name => {
+  if (name === './projectImport') return projectImportMod.exports
+  throw new Error(`unexpected import ${name}`)
+})
 
 async function load(file) {
   const source = await readFile(path.join(here, file), 'utf8')

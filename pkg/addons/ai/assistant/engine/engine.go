@@ -131,6 +131,9 @@ type TurnContext struct {
 	Input assistant.Item
 	// Resuming is set on every call after the first.
 	Resuming bool
+	// HasCheckpoint is set when the turn already has runtime checkpoint state
+	// and will resume an existing run rather than start from scratch.
+	HasCheckpoint bool
 }
 
 // Plan is what a turn runs with.
@@ -465,43 +468,10 @@ type TurnRequest struct {
 // StartTurn admits a turn and runs it detached. A request with a client
 // request id that already started a turn returns that turn.
 func (e *Engine) StartTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest) (assistant.Turn, error) {
-	return e.startTurn(ctx, scope, viewer, sessionID, req, "")
+	return e.startTurn(ctx, scope, viewer, sessionID, req)
 }
 
-// ContinueRequest starts a turn that carries on from a finished one: an
-// interrupted turn, or one that ran out of rounds.
-type ContinueRequest struct {
-	TurnID string
-	// Content is the user message; empty asks the model to continue.
-	Content         string
-	Data            json.RawMessage
-	ClientRequestID string
-}
-
-const continuePrompt = "Continue from where you stopped."
-
-// Continue starts a turn after TurnID, which must have finished.
-func (e *Engine) Continue(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req ContinueRequest) (assistant.Turn, error) {
-	if _, err := e.actable(ctx, scope, viewer, sessionID); err != nil {
-		return assistant.Turn{}, err
-	}
-	parent, err := e.cfg.Store.GetTurn(ctx, scope.Cluster, req.TurnID)
-	if err != nil {
-		return assistant.Turn{}, err
-	}
-	if parent.SessionID != sessionID {
-		return assistant.Turn{}, fmt.Errorf("turn %s: %w", req.TurnID, store.ErrNotFound)
-	}
-	if parent.Status.Active() {
-		return assistant.Turn{}, fmt.Errorf("turn %s is %s: %w", parent.ID, parent.Status, store.ErrTurnActive)
-	}
-	if strings.TrimSpace(req.Content) == "" {
-		req.Content = continuePrompt
-	}
-	return e.startTurn(ctx, scope, viewer, sessionID, TurnRequest{Content: req.Content, Data: req.Data, ClientRequestID: req.ClientRequestID}, parent.ID)
-}
-
-func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest, parent string) (assistant.Turn, error) {
+func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest) (assistant.Turn, error) {
 	if strings.TrimSpace(req.Content) == "" {
 		return assistant.Turn{}, fmt.Errorf("%w: a turn needs content", ErrInvalid)
 	}
@@ -527,7 +497,7 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	}
 	turn, created, err := e.cfg.Store.CreateTurn(ctx, assistant.Turn{
 		Cluster: scope.Cluster, SessionID: sessionID, Actor: actor, Trigger: req.Trigger,
-		ClientRequestID: req.ClientRequestID, Mode: req.Mode, ParentTurnID: parent,
+		ClientRequestID: req.ClientRequestID, Mode: req.Mode,
 		Status: assistant.TurnQueued, Checkpoint: ck,
 	})
 	if err != nil || !created {
@@ -546,12 +516,8 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	if err != nil {
 		return assistant.Turn{}, err
 	}
-	started := assistant.EventTurnStarted
-	if parent != "" {
-		started = assistant.EventTurnContinued
-	}
 	emitStart := func(eventCtx context.Context, t assistant.Turn) error {
-		if err := e.event(eventCtx, scope.Cluster, sessionID, t.ID, "", started, map[string]any{"turn": view(t)}); err != nil {
+		if err := e.event(eventCtx, scope.Cluster, sessionID, t.ID, "", assistant.EventTurnStarted, map[string]any{"turn": view(t)}); err != nil {
 			return err
 		}
 		return e.event(eventCtx, scope.Cluster, sessionID, t.ID, item.ID, assistant.EventItemCompleted, map[string]any{"item": item})

@@ -110,13 +110,14 @@ func (s *Server) attachments(w http.ResponseWriter, r *http.Request, c *call) {
 		writeStatus(w, http.StatusBadRequest, "BadRequest", "the attachment id is invalid")
 		return
 	}
-	if sessionID, ok := oneQueryValue(r, "sessionID"); !ok || !validSessionID(sessionID) {
+	sessionID, ok := oneQueryValue(r, "sessionID")
+	if !ok || !validSessionID(sessionID) {
 		writeStatus(w, http.StatusBadRequest, "BadRequest", "one valid sessionID query value is required")
 		return
 	}
 	switch r.Method {
 	case http.MethodGet:
-		a, data, err := svc.Open(r.Context(), scope, c.caller, c.Tail)
+		a, data, err := svc.Open(r.Context(), scope, c.caller, sessionID, c.Tail)
 		if err != nil {
 			writeAttachmentError(w, err)
 			return
@@ -205,16 +206,24 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request, scope 
 	writeJSON(w, code, policy.ReceiptOf(a))
 }
 
-// capabilitiesOf is what a message to agent may carry: a Model agent takes
-// files; a harness gets none on its edge yet. Mid-turn steering is enabled for
-// Model agents and ACP harness agents (Claude Code, Codex, and Antigravity).
+// capabilitiesOf is what a message to agent may carry: Model agents and valid
+// ACP harness agents (Claude Code, Codex, and Antigravity) accept files,
+// skills, resources, and mid-turn steering.
 func capabilitiesOf(ctx context.Context, cli client.Client, agent *agentsv1alpha1.Agent) *inputCapabilities {
 	if agent.Spec.Runtime.Type == agentsv1alpha1.RuntimeHarness {
+		supported := harnessSupportsSteer(ctx, cli, agent)
+		if supported {
+			return &inputCapabilities{
+				Attachments: true,
+				Skills:      true,
+				Resources:   true,
+				Steer:       true,
+			}
+		}
 		return &inputCapabilities{
 			Skills:    true,
 			Resources: true,
-			Steer:     harnessSupportsSteer(ctx, cli, agent),
-			Reason:    "A harness agent cannot receive files yet.",
+			Reason:    "This harness agent is missing a valid harness configuration.",
 		}
 	}
 	return &inputCapabilities{Attachments: true, Skills: true, Resources: true, Steer: true}

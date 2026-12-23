@@ -3,7 +3,7 @@ import { gettingStartedFocused } from '@/composables/gettingStartedFocus'
 import RouteContextState from '@/components/RouteContextState.vue'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { rememberPortalNext } from '@/auth/portalNext'
-import { portalRoutePath } from '@/portalkit/navigation'
+import { parsePortalScope, portalRoutePath } from '@/portalkit/navigation'
 import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
@@ -29,6 +29,7 @@ const layoutInsets = useLayoutInsets()
 const route = useRoute()
 const isPublicRoute = computed(() => Boolean(route.meta.public))
 const isPublicShareRoute = computed(() => Boolean(route.meta.publicShare))
+const isWorkspaceRoute = computed(() => Boolean(parsePortalScope(route.path)?.workspaceUUID))
 const scopeBlocked = computed(() => routeContext.blocksRoute(route.path, isPublicRoute.value))
 const scopeKey = computed(() => `${route.params.orgID ?? ''}:${route.params.workspaceID ?? ''}`)
 const router = useRouter()
@@ -192,13 +193,18 @@ watch(
   <ControlPlaneProvisioning v-if="showProvisioning" :attempts="tenant.bootstrapAttempts" />
   <!-- One dock for the whole portal, outside the routed page: a terminal an
        add-on's page opened stays open while the user moves on. -->
-  <TerminalDock v-if="routerReady && hasPortalSession && !isPublicRoute" v-show="!scopeBlocked && !showProvisioning" />
-  <!-- The Agents panel opens over any page of a workspace with the agents
-       add-on, and stays open while the user moves on. -->
-  <AgentsOverlay v-if="routerReady && hasPortalSession && !isPublicRoute && !scopeBlocked && !showProvisioning" />
+  <TerminalDock v-if="routerReady && hasPortalSession && !isPublicRoute" v-show="isWorkspaceRoute && !scopeBlocked && !showProvisioning" />
+  <!-- The Agents panel stays mounted across non-workspace routes and loading
+       gates so a brief visit to /organizations collapses and hides it without
+       dropping active streams or drafts; switching org/workspace still detaches it. -->
+  <AgentsOverlay
+    v-if="routerReady && hasPortalSession && !isPublicRoute"
+    :workspace-route="isWorkspaceRoute"
+    :suspended="scopeBlocked || showProvisioning"
+  />
   <!-- Add-ons with a dock (spec.ui.dock) draw over every page of a workspace
        that bound them, and stay while the user moves on. -->
-  <AddonDocks v-if="routerReady && hasPortalSession && !isPublicRoute && !isPublicShareRoute && !scopeBlocked && !showProvisioning" />
+  <AddonDocks v-if="routerReady && hasPortalSession && !isPublicRoute && isWorkspaceRoute && !scopeBlocked && !showProvisioning" />
   <PkConfirmDialog />
   <ToastHost owner="primary" />
 </template>

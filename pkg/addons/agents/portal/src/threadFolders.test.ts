@@ -7,18 +7,21 @@ import {
   groupAggregateThreads,
   groupAggregateThreadsByMode,
   mergeGroupKeysForManualOrder,
-  mergeProjectGroupOrderKeys,
+  mergeOrderedKeys,
   pruneProjectGroupOrder,
   pruneThreadManualOrder,
   readCustomFolders,
+  readPinnedProjects,
   readProjectGroupOrder,
   readThreadManualOrder,
+  removePinnedProject,
   removeThreadKeyFromManualOrder,
-  reorderProjectGroupKeys,
   reorderThreadKeys,
   resolveSessionFolder,
   setSessionFolderCache,
   sortAggregateThreads,
+  togglePinnedProject,
+  writePinnedProjects,
   writeProjectGroupOrder,
   writeThreadManualOrder,
   type AggregateThread,
@@ -398,7 +401,99 @@ describe('threadFolders', () => {
     ])
   })
 
-  it('reads, writes, merges, prunes, reorders, and applies project group order', () => {
+  it('persists, toggles, deduplicates, and removes pinned projects scoped by cluster and user', () => {
+    expect(readPinnedProjects('c-pin', 'u-1')).toEqual([])
+
+    const first = togglePinnedProject('c-pin', 'u-1', 'p:alpha', [])
+    expect(first).toEqual(['p:alpha'])
+    expect(readPinnedProjects('c-pin', 'u-1')).toEqual(['p:alpha'])
+    expect(readPinnedProjects('c-pin', 'u-2')).toEqual([])
+    expect(readPinnedProjects('c-other', 'u-1')).toEqual([])
+
+    const second = togglePinnedProject('c-pin', 'u-1', '  lp:LinuxServer:dev:folder:railgrid  ', first)
+    expect(second).toEqual(['lp:LinuxServer:dev:folder:railgrid', 'p:alpha'])
+    expect(readPinnedProjects('c-pin', 'u-1')).toEqual(['lp:LinuxServer:dev:folder:railgrid', 'p:alpha'])
+
+    // Duplicates are deduplicated cleanly when written.
+    writePinnedProjects('c-pin', 'u-1', ['p:alpha', 'p:alpha', '  ', 'p:beta'])
+    expect(readPinnedProjects('c-pin', 'u-1')).toEqual(['p:alpha', 'p:beta'])
+
+    // Toggling an existing key unpins it.
+    const unpinned = togglePinnedProject('c-pin', 'u-1', 'p:alpha', ['p:alpha', 'p:beta'])
+    expect(unpinned).toEqual(['p:beta'])
+    expect(readPinnedProjects('c-pin', 'u-1')).toEqual(['p:beta'])
+
+    // Removing the last key clears localStorage entry.
+    const emptied = removePinnedProject('c-pin', 'u-1', 'p:beta', unpinned)
+    expect(emptied).toEqual([])
+    expect(localStorage.getItem('railgrid:agents:threads:pinned-projects:c-pin:u-1')).toBeNull()
+
+    // Removing a missing key is a no-op.
+    expect(removePinnedProject('c-pin', 'u-1', 'p:missing', ['p:beta'])).toEqual(['p:beta'])
+  })
+
+  it('sorts pinned live hosted and local projects first in pin order without disturbing removed groups, folders, or ungrouped', () => {
+    const items: AggregateThread[] = [
+      entry('s-c1', { settings: { project: 'alpha' } }),
+      entry('s-c2', { settings: { project: 'zebra' } }),
+      entry('s-l1', { settings: { edgeWorkspace: { primaryFolderId: 'railgrid' } } }),
+      entry('s-l2', { settings: { edgeWorkspace: { primaryFolderId: 'aaa-local' } } }),
+      entry('s-old', { settings: { project: 'deleted-app' } }),
+      entry('s-folder', { settings: { folder: 'Notes' } }),
+      entry('s-none'),
+    ]
+    const resolveLocalProject = (item: AggregateThread) => {
+      const ew = (item.session.settings as { edgeWorkspace?: { primaryFolderId?: string } } | undefined)?.edgeWorkspace
+      if (!ew?.primaryFolderId) return null
+      return {
+        key: `lp:LinuxServer:dev:folder:${ew.primaryFolderId}`,
+        projectId: ew.primaryFolderId,
+        displayName: ew.primaryFolderId === 'railgrid' ? 'Railgrid' : 'AAA Local',
+        edgeName: 'dev',
+      }
+    }
+
+    const opts = {
+      includeEmptyFolders: true,
+      workspaceProjects: ['alpha', 'zebra'],
+      workspaceProjectsKnown: true,
+      localProjects: [
+        { key: 'lp:LinuxServer:dev:folder:railgrid', id: 'railgrid', displayName: 'Railgrid', edgeName: 'dev' },
+        { key: 'lp:LinuxServer:dev:folder:aaa-local', id: 'aaa-local', displayName: 'AAA Local', edgeName: 'dev' },
+      ],
+      localProjectsKnown: true,
+      resolveLocalProject,
+      pinnedProjectKeys: ['lp:LinuxServer:dev:folder:railgrid', 'p:zebra', 'p:deleted-app'],
+    }
+
+    const grouped = groupAggregateThreads(items, 'c-pin-sort', ['Notes'], opts)
+    expect(grouped.map(g => [g.kind, g.label, Boolean(g.removed)])).toEqual([
+      ['local-project', 'Railgrid', false],
+      ['project', 'zebra', false],
+      ['project', 'alpha', false],
+      ['local-project', 'AAA Local', false],
+      ['project', 'deleted-app', true],
+      ['folder', 'Notes', false],
+      ['none', 'No project', false],
+    ])
+
+    const byMode = groupAggregateThreadsByMode(items, 'c-pin-sort', ['Notes'], 'project', opts)
+    expect(byMode.map(g => g.key)).toEqual(grouped.map(g => g.key))
+
+    // Empty pinnedProjectKeys leaves default order unchanged.
+    const unpinned = groupAggregateThreads(items, 'c-pin-sort', ['Notes'], { ...opts, pinnedProjectKeys: [] })
+    expect(unpinned.map(g => [g.kind, g.label, Boolean(g.removed)])).toEqual([
+      ['project', 'alpha', false],
+      ['project', 'zebra', false],
+      ['local-project', 'AAA Local', false],
+      ['local-project', 'Railgrid', false],
+      ['project', 'deleted-app', true],
+      ['folder', 'Notes', false],
+      ['none', 'No project', false],
+    ])
+  })
+
+  it('reads, writes, merges, prunes, reorders, and applies project group order alongside pinned projects', () => {
     expect(readProjectGroupOrder('c-proj', 'u-1')).toEqual([])
     writeProjectGroupOrder('c-proj', 'u-1', [' p:zeta ', 'lp:edge:alpha', 'p:zeta', ''])
     expect(readProjectGroupOrder('c-proj', 'u-1')).toEqual(['p:zeta', 'lp:edge:alpha'])
@@ -411,13 +506,11 @@ describe('threadFolders', () => {
     writeProjectGroupOrder('c-proj', 'u-1', [])
     expect(globalThis.localStorage.getItem('railgrid:agents:threads:project-order:c-proj:u-1')).toBeNull()
 
-    expect(reorderProjectGroupKeys(['p:a', 'p:b', 'p:c'], 'p:c', 'p:a', 'before')).toEqual(['p:c', 'p:a', 'p:b'])
-    expect(reorderProjectGroupKeys(['p:a', 'p:b', 'p:c'], 'p:a', 'p:b', 'after')).toEqual(['p:b', 'p:a', 'p:c'])
-    expect(reorderProjectGroupKeys(['p:a', 'p:b'], 'p:a', 'p:a', 'before')).toEqual(['p:a', 'p:b'])
-    expect(reorderProjectGroupKeys(['p:a', 'p:b'], 'p:a', 'p:missing', 'before')).toEqual(['p:a', 'p:b'])
+    expect(reorderThreadKeys(['p:a', 'p:b', 'p:c'], 'p:c', 'p:a', 'before')).toEqual(['p:c', 'p:a', 'p:b'])
+    expect(reorderThreadKeys(['p:a', 'p:b', 'p:c'], 'p:a', 'p:b', 'after')).toEqual(['p:b', 'p:a', 'p:c'])
 
-    expect(mergeProjectGroupOrderKeys(['p:a', 'p:b', 'p:c'], undefined)).toEqual(['p:a', 'p:b', 'p:c'])
-    expect(mergeProjectGroupOrderKeys(['p:a', 'p:c', 'p:new'], ['p:b', 'p:a'])).toEqual(['p:b', 'p:a', 'p:c', 'p:new'])
+    expect(mergeOrderedKeys(['p:b', 'p:a'], ['p:a', 'p:c', 'p:new'])).toEqual(['p:b', 'p:a', 'p:c', 'p:new'])
+    expect(mergeOrderedKeys(['p:a', 'p:b', 'p:c'], [])).toEqual(['p:a', 'p:b', 'p:c'])
 
     expect(pruneProjectGroupOrder(['p:a', 'p:gone', 'p:b'], new Set(['p:a', 'p:b']))).toEqual({
       order: ['p:a', 'p:b'],
@@ -446,6 +539,8 @@ describe('threadFolders', () => {
     const items: AggregateThread[] = [
       entry('s-alpha', { settings: { project: 'alpha' } }),
       entry('s-beta', { settings: { project: 'beta' } }),
+      entry('s-pinned-a', { settings: { project: 'pinned-a' } }),
+      entry('s-pinned-b', { settings: { project: 'pinned-b' } }),
       entry('s-removed', { settings: { project: 'aaa-removed' } }),
       entry('s-local', { settings: { edgeWorkspace: { primaryFolderId: 'railgrid', mode: 'worktree' } } }),
       entry('s-folder', { settings: { folder: 'Notes' } }),
@@ -464,16 +559,19 @@ describe('threadFolders', () => {
 
     const grouped = groupAggregateThreads(items, 'c-proj', ['Notes'], {
       includeEmptyFolders: true,
-      workspaceProjects: ['alpha', 'beta', 'gamma-new'],
+      workspaceProjects: ['alpha', 'beta', 'gamma-new', 'pinned-a', 'pinned-b'],
       workspaceProjectsKnown: true,
       localProjects: [
         { key: 'lp:dev:railgrid', id: 'railgrid', displayName: 'Railgrid', edgeName: 'dev' },
       ],
       localProjectsKnown: true,
       resolveLocalProject,
+      pinnedProjectKeys: ['p:pinned-b', 'p:pinned-a'],
       projectOrder: ['lp:dev:railgrid', 'p:beta', 'p:alpha'],
     })
     expect(grouped.map(g => [g.kind, g.key, Boolean(g.removed)])).toEqual([
+      ['project', 'p:pinned-b', false],
+      ['project', 'p:pinned-a', false],
       ['local-project', 'lp:dev:railgrid', false],
       ['project', 'p:beta', false],
       ['project', 'p:alpha', false],

@@ -7,10 +7,15 @@ import { File as FileIcon, FileText, Image, Loader2, Maximize2 } from 'lucide-vu
 import type { AgentKitAttachmentReceipt } from './composer'
 import { assistantAttachmentContentTypeKind, assistantAttachmentMetaLabel, assistantAttachmentSizeLabel } from './composerAttachments'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   attachments: AgentKitAttachmentReceipt[]
   loadAttachment?: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal) => Promise<Blob>
-}>()
+  gallerySource?: 'user' | 'assistant'
+  variant?: 'compact' | 'inline'
+}>(), {
+  gallerySource: 'user',
+  variant: 'compact',
+})
 
 type ImagePreview = { status: 'loading' | 'ready' | 'error'; digest: string; url?: string; error?: string }
 const previews = ref<Record<string, ImagePreview>>({})
@@ -87,12 +92,21 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="attachments.length" class="k-ai-attachment-receipts" role="group" aria-label="Attachments">
+  <div
+    v-if="attachments.length"
+    class="k-ai-attachment-receipts"
+    :class="{ 'k-ai-attachment-receipts--inline': variant === 'inline' }"
+    role="group"
+    aria-label="Attachments"
+  >
     <template v-for="attachment in attachments" :key="attachment.id">
       <div
         v-if="isImageReceipt(attachment)"
         class="k-ai-attachment-receipt"
-        :class="{ 'k-ai-attachment-receipt--interactive': previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url }"
+        :class="{
+          'k-ai-attachment-receipt--inline': variant === 'inline',
+          'k-ai-attachment-receipt--interactive': previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url,
+        }"
         :data-k-gallery-ready="previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url ? 'true' : undefined"
         :title="previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url
           ? `${attachment.filename} · ${attachment.contentType} · ${assistantAttachmentSizeLabel(attachment.sizeBytes)} · Double-click to view`
@@ -106,7 +120,7 @@ onBeforeUnmount(() => {
             :src="previews[attachment.id]?.url"
             :alt="attachment.filename"
             class="k-ai-attachment-receipt__image"
-            data-k-gallery-image="user"
+            :data-k-gallery-image="gallerySource"
             :data-k-gallery-id="attachment.id"
             :data-k-gallery-filename="attachment.filename"
             :data-k-gallery-meta="assistantAttachmentMetaLabel(attachment.filename, attachment.contentType, attachment.sizeBytes)"

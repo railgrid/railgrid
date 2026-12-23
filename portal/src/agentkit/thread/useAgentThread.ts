@@ -47,7 +47,6 @@ import type {
   Turn,
 } from './types'
 import {
-  canContinue as canContinueTurn,
   defaultSessionTitle,
   mergeOptimistic,
   newRequestID,
@@ -114,7 +113,6 @@ export interface AgentThreadController {
   readonly sending: Ref<boolean>
   readonly responding: Ref<boolean>
   readonly busy: ComputedRef<boolean>
-  readonly canContinue: ComputedRef<boolean>
   readonly error: Ref<string>
   loadSessions: () => Promise<Session[]>
   selectSession: (id: string) => Promise<void>
@@ -123,7 +121,6 @@ export interface AgentThreadController {
   deleteSession: (id: string) => Promise<boolean>
   send: (content: string, opts?: { skills?: string[]; data?: Record<string, unknown>; title?: string }) => Promise<Turn | undefined>
   steer: (content: string) => Promise<void>
-  continueTurn: (content?: string) => Promise<void>
   interrupt: () => Promise<void>
   respond: (requestID: string, verdict: ThreadRespondVerdict) => Promise<void>
   disconnect: () => void
@@ -598,45 +595,6 @@ export function useAgentThread(
     }
   }
 
-  async function continueTurn(content?: string): Promise<void> {
-    if (disposed || sending.value) return
-    const sid = sessionID.value
-    const turn = latestTurn.value
-    if (!sid || !turn?.id) return
-    const client = currentClient()
-    if (!client) return
-    const scopeAtStart = scopeEpoch
-    const followAtStart = followEpoch
-    const sendAtStart = ++sendEpoch
-    sending.value = true
-    error.value = ''
-    try {
-      const nextTurn = await client.continueTurn(sid, turn.id, {
-        ...(content !== undefined ? { content } : {}),
-        clientRequestID: newRequestID(),
-      })
-      if (!sameSession(scopeAtStart, followAtStart, sid)) return
-      if (nextTurn?.id) {
-        applyTurn(state.value, nextTurn)
-        triggerRef(state)
-      }
-      if (status.value === 'closed' && !followAbort && sameSession(scopeAtStart, followAtStart, sid)) {
-        const epoch = followEpoch
-        const ac = new AbortController()
-        followAbort = ac
-        startFollow(client, sid, epoch, ac)
-      }
-    } catch (err) {
-      if (sameSession(scopeAtStart, followAtStart, sid)) {
-        error.value = errorMessage(err)
-      }
-    } finally {
-      if (sendEpoch === sendAtStart) {
-        sending.value = false
-      }
-    }
-  }
-
   async function interrupt(): Promise<void> {
     if (disposed) return
     const sid = sessionID.value
@@ -782,7 +740,6 @@ export function useAgentThread(
   }))
 
   const busy = computed(() => Boolean(sending.value || activeTurn.value))
-  const canContinue = computed(() => canContinueTurn(latestTurn.value, activeTurn.value, messages.value))
 
   watch(
     [cluster, agentName],
@@ -971,7 +928,6 @@ export function useAgentThread(
     sending,
     responding,
     busy,
-    canContinue,
     error,
     loadSessions,
     selectSession,
@@ -980,7 +936,6 @@ export function useAgentThread(
     deleteSession,
     send,
     steer,
-    continueTurn,
     interrupt,
     respond,
     disconnect,

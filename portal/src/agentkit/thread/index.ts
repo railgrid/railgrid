@@ -19,12 +19,9 @@ export {
 export { formatToolDetails, toolCallToActivityRow, type FormattedToolDetails } from './activity'
 
 export {
-  STOP_REASON_TOOL_LIMIT,
-  TOOL_LIMIT_NOTICE,
   defaultSessionTitle,
   firstLineTitlePreview,
   sessionDisplayTitle,
-  stoppedAtToolLimit,
 } from './view'
 
 export {

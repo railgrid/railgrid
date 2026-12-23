@@ -91,7 +91,6 @@ const shouldHideHostOverlay = computed(() => props.hideHostOverlay ?? props.full
 const overlayHiddenByHost = computed(() =>
   Boolean(shouldHideHostOverlay.value && props.thread.ctx.value?.setAssistantOverlay && !props.thread.ctx.value?.overlay),
 )
-const continuing = ref(false)
 const canSubmit = computed(() => Boolean(draft.value.trim()) && !props.composerDisabled && !props.thread.sending.value)
 
 let cachedRefIndex: ReadonlyMap<string, CitedObject | null> | undefined
@@ -284,17 +283,6 @@ async function submitDraft(): Promise<void> {
   } else {
     const turn = await props.thread.send(text)
     if ((!turn || props.thread.error.value) && !draft.value) draft.value = text
-  }
-}
-
-async function onContinue(): Promise<void> {
-  if (props.composerDisabled || props.thread.sending.value || continuing.value) return
-  continuing.value = true
-  pinnedToBottom.value = true
-  try {
-    await props.thread.continueTurn()
-  } finally {
-    continuing.value = false
   }
 }
 
@@ -581,17 +569,8 @@ onBeforeUnmount(() => {
       </AITranscript>
     </div>
 
-    <div v-if="thread.error.value || thread.canContinue.value" class="k-ai-thread__notice" role="status">
-      <span>{{ thread.error.value || 'The last turn stopped before completing.' }}</span>
-      <button
-        v-if="thread.canContinue.value"
-        type="button"
-        class="k-btn k-btn--ghost"
-        :disabled="composerDisabled || thread.sending.value || continuing"
-        @click="onContinue"
-      >
-        Continue
-      </button>
+    <div v-if="thread.error.value" class="k-ai-thread__notice" role="alert">
+      <span>{{ thread.error.value }}</span>
     </div>
 
     <footer v-if="showComposer" class="k-ai-thread__footer">

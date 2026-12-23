@@ -1,14 +1,355 @@
-import { describe, expect, it } from 'vitest'
+import ts from 'typescript'
+import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
 import chatMessageSource from './ChatMessage.vue?raw'
+import type { ChatMessage } from '../types'
+
+function extractSlice(pattern: RegExp, label: string): string {
+  const match = chatMessageSource.match(pattern)?.[0]
+  if (!match) throw new Error(`Could not locate ${label} in ChatMessage.vue`)
+  return match
+}
+
+function setupReasoningRuntime(initialMessage: ChatMessage, options: {
+  showThinkingProp?: boolean
+  initialPref?: boolean
+} = {}) {
+  const pref = ref(options.initialPref ?? false)
+  const sanitizedMarkdown = vi.fn((text: string) => `<p>${text}</p>`)
+  const props = reactive<{ message: ChatMessage; showThinking?: boolean }>({
+    message: initialMessage,
+    showThinking: options.showThinkingProp,
+  })
+
+  const stateSlice = extractSlice(
+    /const \{ showThinking: showThinkingPref \} = useShowThinking\(\)[\s\S]*?(?=\nconst expanded = ref)/,
+    'showThinking and expandedReasoning setup',
+  )
+  const reasoningRenderedSlice = extractSlice(
+    /const reasoningRendered = computed\([\s\S]*?\n\}\)/,
+    'reasoningRendered computed',
+  )
+  const progressSlice = extractSlice(
+    /const progressVisible = computed\([\s\S]*?(?=\nfunction toggle\(id: string\))/,
+    'progress visibility and label computeds',
+  )
+  const reasoningHelpersSlice = extractSlice(
+    /function isReasoningExpanded\(id: string\)[\s\S]*?(?=\ntype TracePresentation =)/,
+    'reasoning disclosure helpers',
+  )
+  const traceBlocksSlice = extractSlice(
+    /const traceBlocks = computed<TracePresentation\[\]>\([\s\S]*?\n\}\)/,
+    'traceBlocks computed',
+  )
+
+  const compiled = ts.transpileModule(
+    [
+      stateSlice,
+      reasoningRenderedSlice,
+      progressSlice,
+      reasoningHelpersSlice,
+      traceBlocksSlice,
+    ].join('\n\n'),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText
+
+  const scope = effectScope()
+  const result = scope.run(() => new Function(
+    'computed', 'ref', 'watch', 'props',
+    'useShowThinking', 'inlineHover', 'sanitizedMarkdown',
+    'stoppedTurn', 'stoppedLabel', 'runFailurePresentation',
+    'sanitizeTechnicalDiagnostic', 'useTurnWorkDuration',
+    'formatAIWorkedDuration', 'aiTurnProgressLabel',
+    `${compiled}
+    return {
+      showThinking,
+      expandedReasoning,
+      isReasoningExpanded,
+      toggleReasoning,
+      reasoningPreview,
+      traceBlocks,
+      reasoningRendered,
+      progressVisible,
+      progressStatus,
+      activeThinkingHidden,
+      progressLabel,
+    }`,
+  )(
+    computed,
+    ref,
+    watch,
+    props,
+    () => ({
+      showThinking: pref,
+      setShowThinking: (next: boolean) => { pref.value = next },
+      toggleShowThinking: () => { pref.value = !pref.value; return pref.value },
+    }),
+    { close: vi.fn() },
+    sanitizedMarkdown,
+    computed(() => false),
+    computed(() => 'Turn stopped'),
+    () => undefined,
+    (msg?: string) => msg ?? '',
+    (get: () => { measuredMs?: number }) => computed(() => get().measuredMs),
+    (ms: number) => `${Math.max(1, Math.round(ms / 1000))}s`,
+    (status: string, duration?: string) => duration ? `${status} for ${duration}` : status,
+  )) as {
+    showThinking: { value: boolean }
+    expandedReasoning: { value: Set<string> }
+    isReasoningExpanded: (id: string) => boolean
+    toggleReasoning: (id: string) => void
+    reasoningPreview: (content: string) => string
+    traceBlocks: { value: Array<Record<string, unknown>> }
+    reasoningRendered: { value: Map<string, string> }
+    progressVisible: { value: boolean }
+    progressStatus: { value: string }
+    activeThinkingHidden: { value: boolean }
+    progressLabel: { value: string | undefined }
+  }
+
+  return {
+    ...result,
+    props,
+    pref,
+    sanitizedMarkdown,
+    stop: () => scope.stop(),
+  }
+}
 
 describe('ChatMessage reasoning trace rendering', () => {
-  it('wires reasoning trace blocks through sanitizedMarkdown with commentary prose styling inside AITurnProgress', () => {
+  it('wires thinking preference, collapsed disclosure, and preserves gallery-exclusion classes', () => {
+    expect(chatMessageSource).toContain("import { ChevronRight, Download, Info, MapPin } from 'lucide-vue-next'")
     expect(chatMessageSource).toContain("import { sanitizedMarkdown } from '@portal/agentkit/markdown'")
-    expect(chatMessageSource).toContain("{ kind: 'reasoning'; id: string; content: string; pending?: boolean }")
-    expect(chatMessageSource).toContain("if (block.kind === 'reasoning')")
-    expect(chatMessageSource).toContain('sanitizedMarkdown(block.content)')
+    expect(chatMessageSource).toContain("import { useShowThinking } from '@portal/agentkit/thinkingPreference'")
+    expect(chatMessageSource).toContain('showThinking?: boolean')
+    expect(chatMessageSource).toContain("{ kind: 'reasoning'; id: string; content: string; preview: string; pending?: boolean }")
+    expect(chatMessageSource).toContain('data-testid="trace-reasoning-disclosure"')
+    expect(chatMessageSource).toContain('data-testid="trace-reasoning-toggle"')
+    expect(chatMessageSource).toContain('class="agents-trace-reasoning__sep" aria-hidden="true"')
+    expect(chatMessageSource).toContain(':aria-expanded="isReasoningExpanded(block.id)"')
+    expect(chatMessageSource).toContain(':aria-controls="`agents-reasoning-${message.id}-${block.id}`"')
     expect(chatMessageSource).toContain('class="agents-body agents-trace-commentary agents-trace-reasoning k-ai-prose"')
     expect(chatMessageSource).toContain('data-testid="trace-reasoning"')
     expect(chatMessageSource).toContain('v-html="reasoningRendered.get(block.id) ?? \'\'"')
+  })
+
+  it('hides reasoning by default, merges adjacent tools, and hides empty completed reasoning drawers', () => {
+    const toolA = { id: 'call-a', name: 'read_file', pending: false }
+    const toolB = { id: 'call-b', name: 'edit_file', pending: false }
+    const message: ChatMessage = {
+      id: 'm-1',
+      role: 'assistant',
+      content: 'Done.',
+      tools: [toolA, toolB],
+      progress: {
+        status: 'completed',
+        trace: [
+          { id: 't-1', kind: 'tool', tool: toolA },
+          { id: 'r-1', kind: 'reasoning', content: 'Checking the next edit carefully.' },
+          { id: 't-2', kind: 'tool', tool: toolB },
+        ],
+      },
+    }
+
+    const r = setupReasoningRuntime(message)
+    try {
+      expect(r.showThinking.value).toBe(false)
+      expect(r.traceBlocks.value).toHaveLength(1)
+      expect(r.traceBlocks.value[0]).toMatchObject({ kind: 'tools', tools: [toolA, toolB] })
+      expect(r.reasoningRendered.value.size).toBe(0)
+      expect(r.sanitizedMarkdown).not.toHaveBeenCalled()
+    } finally {
+      r.stop()
+    }
+
+    const reasoningOnly = setupReasoningRuntime({
+      id: 'm-only-r',
+      role: 'assistant',
+      content: 'Short answer.',
+      tools: [],
+      progress: {
+        status: 'completed',
+        trace: [{ id: 'r-only', kind: 'reasoning', content: 'Internal thought.' }],
+      },
+    })
+    try {
+      expect(reasoningOnly.traceBlocks.value).toHaveLength(0)
+      expect(reasoningOnly.progressVisible.value).toBe(false)
+    } finally {
+      reasoningOnly.stop()
+    }
+  })
+
+  it('shows a live Thinking label only when hidden reasoning is the active work', () => {
+    const base: ChatMessage = {
+      id: 'm-live',
+      role: 'assistant',
+      content: '',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        durationMS: 4000,
+        trace: [{ id: 'r-live', kind: 'reasoning', content: 'Working through edge cases', pending: true }],
+      },
+    }
+
+    const withDuration = setupReasoningRuntime(base)
+    try {
+      expect(withDuration.activeThinkingHidden.value).toBe(true)
+      expect(withDuration.progressLabel.value).toBe('Thinking for 4s')
+      expect(withDuration.progressVisible.value).toBe(true)
+    } finally {
+      withDuration.stop()
+    }
+
+    const withoutDuration = setupReasoningRuntime({
+      ...base,
+      progress: { ...base.progress!, durationMS: undefined },
+    })
+    try {
+      expect(withoutDuration.activeThinkingHidden.value).toBe(true)
+      expect(withoutDuration.progressLabel.value).toBe('Thinking')
+    } finally {
+      withoutDuration.stop()
+    }
+
+    const withPendingTool = setupReasoningRuntime({
+      ...base,
+      progress: {
+        ...base.progress!,
+        trace: [
+          { id: 'r-live', kind: 'reasoning', content: 'Running grep', pending: true },
+          { id: 't-live', kind: 'tool', tool: { id: 'tc-1', name: 'git grep', pending: true } },
+        ],
+      },
+    })
+    try {
+      expect(withPendingTool.activeThinkingHidden.value).toBe(false)
+      expect(withPendingTool.progressLabel.value).toBeUndefined()
+    } finally {
+      withPendingTool.stop()
+    }
+
+    const withStreamingAnswer = setupReasoningRuntime({
+      ...base,
+      content: 'Here is what I found',
+    })
+    try {
+      expect(withStreamingAnswer.activeThinkingHidden.value).toBe(false)
+      expect(withStreamingAnswer.progressLabel.value).toBeUndefined()
+    } finally {
+      withStreamingAnswer.stop()
+    }
+  })
+
+  it('collapses reasoning blocks when enabled, lazily sanitizes on expand, and resets on message change or hide', async () => {
+    const message: ChatMessage = {
+      id: 'm-show',
+      role: 'assistant',
+      content: 'Done.',
+      tools: [],
+      progress: {
+        status: 'completed',
+        trace: [{ id: 'r-1', kind: 'reasoning', content: '## **Inspecting** `state.ts`\nMore details.' }],
+      },
+    }
+
+    const r = setupReasoningRuntime(message)
+    try {
+      r.pref.value = true
+      await nextTick()
+      expect(r.showThinking.value).toBe(true)
+      expect(r.traceBlocks.value).toHaveLength(1)
+      expect(r.traceBlocks.value[0]).toMatchObject({ kind: 'reasoning', id: 'r-1', preview: 'Inspecting state.ts' })
+      expect(r.isReasoningExpanded('r-1')).toBe(false)
+      expect(r.reasoningRendered.value.size).toBe(0)
+      expect(r.sanitizedMarkdown).not.toHaveBeenCalled()
+
+      r.toggleReasoning('r-1')
+      expect(r.isReasoningExpanded('r-1')).toBe(true)
+      expect(r.reasoningRendered.value.get('r-1')).toBe('<p>## **Inspecting** `state.ts`\nMore details.</p>')
+      expect(r.sanitizedMarkdown).toHaveBeenCalledTimes(1)
+
+      // Hiding thinking clears any previously expanded reasoning state.
+      r.pref.value = false
+      await nextTick()
+      expect(r.isReasoningExpanded('r-1')).toBe(false)
+      r.pref.value = true
+      await nextTick()
+      expect(r.isReasoningExpanded('r-1')).toBe(false)
+
+      r.toggleReasoning('r-1')
+      expect(r.isReasoningExpanded('r-1')).toBe(true)
+      r.props.message = { ...message, id: 'm-other' }
+      await nextTick()
+      expect(r.isReasoningExpanded('r-1')).toBe(false)
+      expect(r.reasoningRendered.value.size).toBe(0)
+
+      r.toggleReasoning('r-1')
+      expect(r.isReasoningExpanded('r-1')).toBe(true)
+      r.toggleReasoning('r-1')
+      expect(r.isReasoningExpanded('r-1')).toBe(false)
+    } finally {
+      r.stop()
+    }
+  })
+
+  it('formats single-line reasoning previews while preserving identifiers and skipping non-prose lines', () => {
+    const r = setupReasoningRuntime({
+      id: 'm-preview',
+      role: 'assistant',
+      content: '',
+      tools: [],
+    })
+    try {
+      expect(r.reasoningPreview('\n  ## **Inspecting** `state.ts`\nSecond line')).toBe('Inspecting state.ts')
+      expect(r.reasoningPreview('> _Checking_ *watchers*,   now')).toBe('Checking watchers, now')
+      expect(r.reasoningPreview('> ## Nested heading')).toBe('Nested heading')
+      expect(r.reasoningPreview('1. First   step\n2. Second')).toBe('First step')
+      expect(r.reasoningPreview('Inspecting agent_thought_chunk and _meta payloads')).toBe('Inspecting agent_thought_chunk and _meta payloads')
+      expect(r.reasoningPreview('See [overlay docs](https://example.com/docs) for details')).toBe('See overlay docs for details')
+      expect(r.reasoningPreview('---\n```\nconst x = 1\n```\nActual thought line')).toBe('const x = 1')
+      expect(r.reasoningPreview('***\n---\nReal summary here')).toBe('Real summary here')
+      expect(r.reasoningPreview('**Streaming unclosed heading')).toBe('Streaming unclosed heading')
+      const longLine = 'a'.repeat(160)
+      expect(r.reasoningPreview(longLine)).toBe(`${'a'.repeat(140)}…`)
+      expect(r.reasoningPreview('   \n\t  ')).toBe('')
+    } finally {
+      r.stop()
+    }
+  })
+
+  it('respects explicit showThinking prop override over preference', () => {
+    const message: ChatMessage = {
+      id: 'm-override',
+      role: 'assistant',
+      content: '',
+      tools: [],
+      progress: {
+        status: 'running',
+        trace: [{ id: 'r-1', kind: 'reasoning', content: 'Thinking now', pending: true }],
+      },
+    }
+
+    const forcedOn = setupReasoningRuntime(message, { showThinkingProp: true, initialPref: false })
+    try {
+      expect(forcedOn.showThinking.value).toBe(true)
+      expect(forcedOn.traceBlocks.value).toHaveLength(1)
+      expect(forcedOn.activeThinkingHidden.value).toBe(false)
+      expect(forcedOn.progressLabel.value).toBeUndefined()
+    } finally {
+      forcedOn.stop()
+    }
+
+    const forcedOff = setupReasoningRuntime(message, { showThinkingProp: false, initialPref: true })
+    try {
+      expect(forcedOff.showThinking.value).toBe(false)
+      expect(forcedOff.traceBlocks.value).toHaveLength(0)
+      expect(forcedOff.activeThinkingHidden.value).toBe(true)
+      expect(forcedOff.progressLabel.value).toBe('Thinking')
+    } finally {
+      forcedOff.stop()
+    }
   })
 })

@@ -326,7 +326,7 @@ railgrid-addon-edges .edge-conn-row__title {
 }
 railgrid-addon-edges .edge-conn-row__meta {
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 railgrid-addon-edges .edge-conn-row__desc {
   margin: 2px 0 0;
@@ -380,13 +380,13 @@ railgrid-addon-edges .edge-install-panel__pre {
   background: var(--color-surface-raised);
   padding: 12px 14px;
   color: var(--color-text-primary);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.65;
 }
 railgrid-addon-edges .edge-install-panel__note {
   margin: 0;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
 }
 railgrid-addon-edges .edge-install-panel__note code {
@@ -400,7 +400,7 @@ railgrid-addon-edges .edge-segmented--raised {
 }
 railgrid-addon-edges .edge-segmented--raised .edge-segmented__btn {
   padding: 4px 10px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 railgrid-addon-edges .edge-segmented--raised .edge-segmented__btn[aria-pressed="true"] {
   background: var(--color-surface-hover);
@@ -489,7 +489,7 @@ railgrid-addon-edges .edge-harness-ident__runner {
   gap: 5px;
   margin-top: 1px;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   min-width: 0;
 }
 railgrid-addon-edges .edge-harness-ident__reason {
@@ -572,7 +572,7 @@ railgrid-addon-edges .edge-harness-cmd__code {
   background: var(--color-surface-raised);
   padding: 3px 8px;
   color: var(--color-text-primary);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 railgrid-addon-edges .edge-harness-cmd__actions {
   display: flex;
@@ -583,7 +583,7 @@ railgrid-addon-edges .edge-harness-cmd__actions {
 railgrid-addon-edges .edge-harness-cmd__btn {
   min-height: 26px;
   padding: 0 9px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
 }
 railgrid-addon-edges .edge-harness-cmd__ok { color: var(--color-success); }
@@ -601,7 +601,7 @@ railgrid-addon-edges .edge-harnesses__empty {
   margin: 0;
   padding: 16px 24px;
   color: var(--color-text-muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 railgrid-addon-edges .edge-policy-row {
   display: flex;

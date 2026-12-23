@@ -51,31 +51,49 @@ export function resolveSessionFolder(
   return folderFromSession(session)
 }
 
+function normalizeUniqueStrings(values: readonly unknown[]): string[] {
+  return Array.from(
+    new Set(values.filter((v): v is string => typeof v === 'string' && !!v.trim()).map(v => v.trim())),
+  )
+}
+
+function readStoredStringList(storageKey: string): string[] {
+  try {
+    const raw = localStorage.getItem(storageKey)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return normalizeUniqueStrings(parsed)
+  } catch {
+    return []
+  }
+}
+
+function writeStoredStringList(storageKey: string, values: readonly string[], removeWhenEmpty: boolean): void {
+  try {
+    const unique = normalizeUniqueStrings(values)
+    if (removeWhenEmpty && !unique.length) {
+      localStorage.removeItem(storageKey)
+      return
+    }
+    localStorage.setItem(storageKey, JSON.stringify(unique))
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
 function customFoldersKey(cluster: string, userKey: string): string {
   return `railgrid:agents:threads:folders:${encodeURIComponent(JSON.stringify([cluster, userKey]))}`
 }
 
 export function readCustomFolders(cluster: string, userKey: string): string[] {
   if (!cluster) return []
-  try {
-    const raw = localStorage.getItem(customFoldersKey(cluster, userKey))
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    return Array.from(new Set(parsed.filter((v): v is string => typeof v === 'string' && !!v.trim()).map(v => v.trim())))
-  } catch {
-    return []
-  }
+  return readStoredStringList(customFoldersKey(cluster, userKey))
 }
 
 export function writeCustomFolders(cluster: string, userKey: string, folders: readonly string[]): void {
   if (!cluster) return
-  try {
-    const unique = Array.from(new Set(folders.map(f => f.trim()).filter(Boolean)))
-    localStorage.setItem(customFoldersKey(cluster, userKey), JSON.stringify(unique))
-  } catch {
-    // Storage may be unavailable.
-  }
+  writeStoredStringList(customFoldersKey(cluster, userKey), folders, false)
 }
 
 export function addCustomFolder(cluster: string, userKey: string, folderName: string): string[] {
@@ -84,6 +102,50 @@ export function addCustomFolder(cluster: string, userKey: string, folderName: st
   if (!clean || current.includes(clean)) return current
   const next = [...current, clean]
   writeCustomFolders(cluster, userKey, next)
+  return next
+}
+
+function pinnedProjectsKey(cluster: string, userKey: string): string {
+  return `railgrid:agents:threads:pinned-projects:${encodeURIComponent(cluster)}:${encodeURIComponent(userKey)}`
+}
+
+export function readPinnedProjects(cluster: string, userKey: string): string[] {
+  if (!cluster) return []
+  return readStoredStringList(pinnedProjectsKey(cluster, userKey))
+}
+
+export function writePinnedProjects(cluster: string, userKey: string, keys: readonly string[]): void {
+  if (!cluster) return
+  writeStoredStringList(pinnedProjectsKey(cluster, userKey), keys, true)
+}
+
+export function togglePinnedProject(
+  cluster: string,
+  userKey: string,
+  projectKey: string,
+  current: readonly string[],
+): string[] {
+  const clean = projectKey.trim()
+  const base = normalizeUniqueStrings(current)
+  if (!clean) return base
+  const next = base.includes(clean)
+    ? base.filter(k => k !== clean)
+    : [clean, ...base]
+  writePinnedProjects(cluster, userKey, next)
+  return next
+}
+
+export function removePinnedProject(
+  cluster: string,
+  userKey: string,
+  projectKey: string,
+  current: readonly string[],
+): string[] {
+  const clean = projectKey.trim()
+  const base = normalizeUniqueStrings(current)
+  if (!clean || !base.includes(clean)) return base
+  const next = base.filter(k => k !== clean)
+  writePinnedProjects(cluster, userKey, next)
   return next
 }
 
@@ -211,6 +273,14 @@ export function reorderThreadKeys(
   return next
 }
 
+export function mergeOrderedKeys(primary: readonly string[], secondary: readonly string[]): string[] {
+  const first = normalizeUniqueStrings(primary)
+  const second = normalizeUniqueStrings(secondary)
+  if (!second.length) return first
+  const firstSet = new Set(first)
+  return [...first, ...second.filter(k => !firstSet.has(k))]
+}
+
 /**
  * Merge currently visible group keys with any saved manual-order keys so dragging
  * while a search/filter/archive view hides sibling threads preserves their positions.
@@ -220,36 +290,46 @@ export function mergeGroupKeysForManualOrder(
   existingOrder: readonly string[] | undefined,
   isManualSort: boolean,
 ): string[] {
-  const visible = Array.from(new Set(visibleKeys.map(k => k.trim()).filter(Boolean)))
-  const existing = Array.from(new Set((existingOrder ?? []).map(k => k.trim()).filter(Boolean)))
+  const visible = normalizeUniqueStrings(visibleKeys)
+  const existing = normalizeUniqueStrings(existingOrder ?? [])
   if (!existing.length) return visible
   if (isManualSort) {
     const existingSet = new Set(existing)
     return [...visible.filter(k => !existingSet.has(k)), ...existing]
   }
-  const visibleSet = new Set(visible)
-  return [...visible, ...existing.filter(k => !visibleSet.has(k))]
+  return mergeOrderedKeys(visible, existing)
+}
+
+function applyKeyOrder<T>(
+  items: readonly T[],
+  orderedKeys: readonly string[] | undefined,
+  keyOf: (item: T) => string,
+  unorderedPosition: 'start' | 'end',
+): T[] {
+  if (!orderedKeys?.length || items.length <= 1) return [...items]
+  const rank = new Map<string, number>()
+  orderedKeys.forEach((key, index) => {
+    const clean = key.trim()
+    if (clean && !rank.has(clean)) rank.set(clean, index)
+  })
+  if (!rank.size) return [...items]
+  const ordered: Array<{ item: T; order: number }> = []
+  const unordered: T[] = []
+  for (const item of items) {
+    const pos = rank.get(keyOf(item))
+    if (pos === undefined) unordered.push(item)
+    else ordered.push({ item, order: pos })
+  }
+  ordered.sort((a, b) => a.order - b.order)
+  const sorted = ordered.map(x => x.item)
+  return unorderedPosition === 'start' ? [...unordered, ...sorted] : [...sorted, ...unordered]
 }
 
 export function applyManualOrderToGroup(
   items: readonly AggregateThread[],
   orderedKeys?: readonly string[],
 ): AggregateThread[] {
-  if (!orderedKeys?.length || items.length <= 1) return [...items]
-  const rank = new Map<string, number>()
-  orderedKeys.forEach((key, index) => {
-    if (!rank.has(key)) rank.set(key, index)
-  })
-  const unordered: AggregateThread[] = []
-  const ordered: Array<{ entry: AggregateThread; order: number }> = []
-  for (const entry of items) {
-    const key = `${entry.agentName}:${entry.session.id}`
-    const pos = rank.get(key)
-    if (pos === undefined) unordered.push(entry)
-    else ordered.push({ entry, order: pos })
-  }
-  ordered.sort((a, b) => a.order - b.order)
-  return [...unordered, ...ordered.map(x => x.entry)]
+  return applyKeyOrder(items, orderedKeys, entry => `${entry.agentName}:${entry.session.id}`, 'start')
 }
 
 function projectOrderStorageKey(cluster: string, userKey: string): string {
@@ -258,30 +338,12 @@ function projectOrderStorageKey(cluster: string, userKey: string): string {
 
 export function readProjectGroupOrder(cluster: string, userKey: string): string[] {
   if (!cluster) return []
-  try {
-    const raw = localStorage.getItem(projectOrderStorageKey(cluster, userKey))
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    return Array.from(new Set(parsed.filter((v): v is string => typeof v === 'string' && !!v.trim()).map(v => v.trim())))
-  } catch {
-    return []
-  }
+  return readStoredStringList(projectOrderStorageKey(cluster, userKey))
 }
 
 export function writeProjectGroupOrder(cluster: string, userKey: string, order: readonly string[]): void {
   if (!cluster) return
-  try {
-    const clean = Array.from(new Set(order.map(v => v.trim()).filter(Boolean)))
-    const key = projectOrderStorageKey(cluster, userKey)
-    if (!clean.length) {
-      localStorage.removeItem(key)
-      return
-    }
-    localStorage.setItem(key, JSON.stringify(clean))
-  } catch {
-    // Storage may be unavailable.
-  }
+  writeStoredStringList(projectOrderStorageKey(cluster, userKey), order, true)
 }
 
 export function pruneProjectGroupOrder(
@@ -289,73 +351,16 @@ export function pruneProjectGroupOrder(
   validKeys: ReadonlySet<string>,
 ): { order: string[]; changed: boolean } {
   if (!order.length) return { order: [], changed: false }
-  const seen = new Set<string>()
-  const next: string[] = []
-  let changed = false
-  for (const raw of order) {
-    const clean = raw.trim()
-    if (!clean || seen.has(clean) || !validKeys.has(clean)) {
-      changed = true
-      continue
-    }
-    if (clean !== raw) changed = true
-    seen.add(clean)
-    next.push(clean)
-  }
+  const next = normalizeUniqueStrings(order).filter(k => validKeys.has(k))
+  const changed = next.length !== order.length || next.some((k, i) => k !== order[i])
   return { order: changed ? next : [...order], changed }
-}
-
-export function reorderProjectGroupKeys(
-  currentKeys: readonly string[],
-  draggedKey: string,
-  targetKey: string,
-  placement: ThreadDropPlacement,
-): string[] {
-  const cleanCurrent = Array.from(new Set(currentKeys.map(k => k.trim()).filter(Boolean)))
-  const dragged = draggedKey.trim()
-  const target = targetKey.trim()
-  if (!dragged || !target || dragged === target || !cleanCurrent.includes(target)) {
-    return cleanCurrent
-  }
-  const base = cleanCurrent.filter(k => k !== dragged)
-  const idx = base.indexOf(target)
-  if (idx < 0) return cleanCurrent
-  const insertAt = placement === 'after' ? idx + 1 : idx
-  const next = [...base]
-  next.splice(insertAt, 0, dragged)
-  return next
-}
-
-export function mergeProjectGroupOrderKeys(
-  currentKeys: readonly string[],
-  existingOrder?: readonly string[],
-): string[] {
-  const current = Array.from(new Set(currentKeys.map(k => k.trim()).filter(Boolean)))
-  const existing = Array.from(new Set((existingOrder ?? []).map(k => k.trim()).filter(Boolean)))
-  if (!existing.length) return current
-  const existingSet = new Set(existing)
-  return [...existing, ...current.filter(k => !existingSet.has(k))]
 }
 
 export function applyProjectGroupOrder(
   groups: readonly ThreadFolderGroup[],
   orderedKeys?: readonly string[],
 ): ThreadFolderGroup[] {
-  if (!orderedKeys?.length || groups.length <= 1) return [...groups]
-  const rank = new Map<string, number>()
-  orderedKeys.forEach((key, index) => {
-    const clean = key.trim()
-    if (clean && !rank.has(clean)) rank.set(clean, index)
-  })
-  const ordered: Array<{ group: ThreadFolderGroup; order: number }> = []
-  const unordered: ThreadFolderGroup[] = []
-  for (const group of groups) {
-    const pos = rank.get(group.key)
-    if (pos === undefined) unordered.push(group)
-    else ordered.push({ group, order: pos })
-  }
-  ordered.sort((a, b) => a.order - b.order)
-  return [...ordered.map(x => x.group), ...unordered]
+  return applyKeyOrder(groups, orderedKeys, group => group.key, 'end')
 }
 
 export function sortAggregateThreads(
@@ -410,6 +415,7 @@ export function groupAggregateThreadsByMode(
     declaredLocalProjectKeys?: ReadonlySet<string> | readonly string[]
     localProjectsKnown?: boolean
     resolveLocalProject?: (entry: AggregateThread) => LocalProjectGroupResolution | null
+    pinnedProjectKeys?: readonly string[]
     sortBy?: ThreadSortBy
     manualOrder?: ThreadManualOrderMap
     projectOrder?: readonly string[]
@@ -486,6 +492,7 @@ export function groupAggregateThreads(
     declaredLocalProjectKeys?: ReadonlySet<string> | readonly string[]
     localProjectsKnown?: boolean
     resolveLocalProject?: (entry: AggregateThread) => LocalProjectGroupResolution | null
+    pinnedProjectKeys?: readonly string[]
     projectOrder?: readonly string[]
   } = {},
 ): ThreadFolderGroup[] {
@@ -601,12 +608,24 @@ export function groupAggregateThreads(
       liveLocalGroups.push(group)
     }
   }
-  const orderedLiveProjects = applyProjectGroupOrder(
-    [...liveProjectGroups, ...liveLocalGroups],
-    options.projectOrder,
-  )
+  const allLive = [...liveProjectGroups, ...liveLocalGroups]
+  let orderedLiveGroups: ThreadFolderGroup[]
+  if (options.pinnedProjectKeys?.length) {
+    const pinnedSet = new Set(normalizeUniqueStrings(options.pinnedProjectKeys))
+    const pinnedLive = applyProjectGroupOrder(
+      allLive.filter(g => pinnedSet.has(g.key)),
+      options.pinnedProjectKeys,
+    )
+    const unpinnedLive = applyProjectGroupOrder(
+      allLive.filter(g => !pinnedSet.has(g.key)),
+      options.projectOrder,
+    )
+    orderedLiveGroups = [...pinnedLive, ...unpinnedLive]
+  } else {
+    orderedLiveGroups = applyProjectGroupOrder(allLive, options.projectOrder)
+  }
   const out: ThreadFolderGroup[] = [
-    ...orderedLiveProjects,
+    ...orderedLiveGroups,
     ...removedProjectGroups,
     ...removedLocalGroups,
   ]
