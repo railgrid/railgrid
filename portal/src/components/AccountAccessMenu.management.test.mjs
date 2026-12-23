@@ -22,7 +22,6 @@ function menu({ token, isManager }) {
   const probes = []
   const auth = Vue.reactive({ token, user: { userId: 'alice', email: 'alice@example.test' }, self: null, memberId: 'alice@example.test', fetchSelf() {} })
   const management = Vue.reactive({ isManager, checkAccess() { probes.push(auth.token) } })
-  const showThinking = Vue.ref(false)
   const icon = { render: () => null }
   const modules = {
     vue: { ...Vue, useId: () => 'account-test', onBeforeUnmount() {} },
@@ -33,11 +32,6 @@ function menu({ token, isManager }) {
     '@/stores/management': { useManagementStore: () => management },
     '@/stores/tenant': { useTenantStore: () => Vue.reactive({ orgUUID: 'org-a', workspaceUUID: 'ws', orgs: [] }) },
     '@/stores/theme': { useThemeStore: () => ({ mode: 'light', setMode() {} }) },
-    '@/agentkit/thinkingPreference': { useShowThinking: () => ({
-      showThinking,
-      toggleShowThinking: () => { showThinking.value = !showThinking.value; return showThinking.value },
-      setShowThinking: next => { showThinking.value = Boolean(next) },
-    }) },
     '@/portalkit/InlineNotification.vue': { default: { render: () => null } },
     '@/portalkit/useClipboardFeedback': { useClipboardFeedback: () => ({
       copiedField: Vue.ref(null), pendingField: Vue.ref(null), errors: Vue.ref({}), copy: async () => true,
@@ -56,7 +50,7 @@ function menu({ token, isManager }) {
   }
   const component = load(transpile(script.content)).default
   component.ssrRender = load(transpile(template.code)).ssrRender
-  return { component, probes, auth, management, showThinking }
+  return { component, probes, auth, management }
 }
 
 // render returns the HTML of the open menu.
@@ -125,18 +119,4 @@ test('the menu asks once per signed-in identity, and never while signed out', as
   await Vue.nextTick()
   assert.deepEqual(signedOut.probes, ['bearer-2'])
   signedOut.stop()
-})
-
-test('the Show thinking switch defaults to off and toggles via useShowThinking', async () => {
-  const html = await render({ token: 'bearer-1', isManager: false })
-  assert.match(html, /data-testid="account-show-thinking-toggle"/)
-  assert.match(html, /Show thinking/)
-  assert.match(html, /role="switch"[^>]*aria-checked="false"[^>]*data-testid="account-show-thinking-toggle"/)
-
-  const live = run({ token: 'bearer-1', isManager: false })
-  const state = live.component.setup({ expanded: false }, { expose() {}, emit() {} })
-  assert.equal(state.showThinking.value, false)
-  assert.equal(state.toggleShowThinking(), true)
-  assert.equal(state.showThinking.value, true)
-  live.stop()
 })

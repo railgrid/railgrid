@@ -164,7 +164,7 @@ function updatePanelPosition(): void {
   const MENU_WIDTH = 248
   const MARGIN = 10
   const GAP = 6
-  const ESTIMATED_HEIGHT = advancedOpen.value ? 406 : 282
+  const ESTIMATED_HEIGHT = advancedOpen.value ? 406 : 248
   const anchorRect = props.anchorEl.getBoundingClientRect()
   const railRect = props.anchorEl.closest('aside')?.getBoundingClientRect()
   const fitsBesideRail = Boolean(railRect && railRect.width > 0 && railRect.right + GAP + MENU_WIDTH + MARGIN <= window.innerWidth)
@@ -603,22 +603,6 @@ onBeforeUnmount(() => {
           </span>
         </button>
 
-        <button
-          type="button"
-          class="agents-thread-menu__item"
-          role="menuitemcheckbox"
-          :aria-checked="showThinking ? 'true' : 'false'"
-          title="Show low-level model reasoning inside thread activity"
-          data-testid="threads-sidebar-show-thinking"
-          @mouseenter="activeSubmenu = ''"
-          @click="emit('toggle-show-thinking')"
-        >
-          <span class="agents-thread-menu__label">Show Thinking</span>
-          <span class="agents-sidebar-menu__switch" :class="{ 'is-on': showThinking }" aria-hidden="true">
-            <span class="agents-sidebar-menu__switch-thumb" />
-          </span>
-        </button>
-
         <div class="agents-thread-menu__divider" />
 
         <button
@@ -688,6 +672,22 @@ onBeforeUnmount(() => {
             <span class="agents-thread-menu__label">Decorations</span>
             <span class="agents-sidebar-menu__value">{{ decorationSummary }}</span>
             <ChevronRight :size="12" :stroke-width="1.8" class="agents-thread-menu__chev" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            class="agents-thread-menu__item"
+            role="menuitemcheckbox"
+            :aria-checked="showThinking ? 'true' : 'false'"
+            title="Show low-level model reasoning inside thread activity"
+            data-testid="threads-sidebar-show-thinking"
+            @mouseenter="activeSubmenu = ''"
+            @click="emit('toggle-show-thinking')"
+          >
+            <span class="agents-thread-menu__label">Show Thinking</span>
+            <span class="agents-sidebar-menu__switch" :class="{ 'is-on': showThinking }" aria-hidden="true">
+              <span class="agents-sidebar-menu__switch-thumb" />
+            </span>
           </button>
 
           <button

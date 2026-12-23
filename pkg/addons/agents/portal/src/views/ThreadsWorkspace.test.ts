@@ -1048,6 +1048,15 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(sidebarMenuSource.default).toContain('data-testid="threads-sidebar-notification-sound"')
     expect(sidebarMenuSource.default).toContain('Show Thinking')
     expect(sidebarMenuSource.default).toContain('data-testid="threads-sidebar-show-thinking"')
+    const [beforeAdvanced, afterAdvanced = ''] = sidebarMenuSource.default.split('<template v-if="advancedOpen">')
+    expect(beforeAdvanced).not.toContain('data-testid="threads-sidebar-show-thinking"')
+    expect(afterAdvanced).toContain('data-testid="threads-sidebar-show-thinking"')
+    expect(afterAdvanced.indexOf('data-testid="threads-sidebar-show-thinking"')).toBeGreaterThan(
+      afterAdvanced.indexOf('data-testid="threads-sidebar-decorations"'),
+    )
+    expect(afterAdvanced.indexOf('data-testid="threads-sidebar-show-thinking"')).toBeLessThan(
+      afterAdvanced.indexOf('data-testid="threads-sidebar-mark-all-read"'),
+    )
     expect(workspaceSource).toContain('useShowThinking')
     expect(workspaceSource).toContain(':show-thinking="showThinking"')
     expect(workspaceSource).toContain('@toggle-show-thinking="toggleShowThinking"')
