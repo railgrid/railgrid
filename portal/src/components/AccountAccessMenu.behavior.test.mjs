@@ -44,6 +44,7 @@ function fixture() {
     '@/composables/useScopedNavigation': { useScopedNavigation: () => ({
       scopePath: path => `/${tenant.orgUUID}/ws${path}`, routePath: Vue.ref('/'),
     }) },
+    '@/composables/useSidebarExpansion': { useMobileViewport: () => Vue.ref(false) },
   }
   const exports = {}
   new Function('require', 'exports', code)(id => {

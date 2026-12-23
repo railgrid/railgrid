@@ -56,6 +56,8 @@ const organizationName = computed(() => tenant.activeOrg?.displayName?.trim() ||
   height: 100%;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   background: color-mix(in srgb, var(--color-surface-raised, #111320) 70%, var(--color-surface, #0a0b12));
 }
 </style>

@@ -6293,6 +6293,7 @@ railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__sections ul.
   gap: 2px;
 }
 railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-header {
+  position: relative;
   min-height: 28px;
   padding: 0 2px;
   border-radius: 4px;
@@ -6301,6 +6302,29 @@ railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-head
 railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-header:hover,
 railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-header.is-menu-open {
   background: var(--color-surface-hover);
+}
+railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-header.is-reorderable .k-ai-conversation-rail__project-toggle {
+  cursor: grab;
+}
+railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-header.is-dragging .k-ai-conversation-rail__project-toggle {
+  cursor: grabbing;
+}
+railgrid-addon-agents .agents-threads-project-grip {
+  position: absolute;
+  left: -3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 9px;
+  height: 12px;
+  color: var(--color-text-muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-header.is-reorderable:hover .agents-threads-project-grip,
+railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-header.is-reorderable:focus-within .agents-threads-project-grip,
+railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-header.is-dragging .agents-threads-project-grip {
+  opacity: 0.65;
 }
 railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-toggle {
   gap: 7px;
@@ -6489,6 +6513,30 @@ railgrid-addon-agents .agents-threads-item.is-drop-before::before {
 }
 railgrid-addon-agents .agents-threads-item.is-drop-after::after {
   bottom: -1px;
+}
+railgrid-addon-agents .agents-threads-group {
+  position: relative;
+}
+railgrid-addon-agents .agents-threads-group.is-group-dragging {
+  opacity: 0.45;
+}
+railgrid-addon-agents .agents-threads-group.is-group-drop-before::before,
+railgrid-addon-agents .agents-threads-group.is-group-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-accent, #8b6bff);
+  pointer-events: none;
+  z-index: 3;
+}
+railgrid-addon-agents .agents-threads-group.is-group-drop-before::before {
+  top: -6px;
+}
+railgrid-addon-agents .agents-threads-group.is-group-drop-after::after {
+  bottom: -6px;
 }
 railgrid-addon-agents .agents-threads-group.is-drop-target,
 railgrid-addon-agents .agents-threads-pinned.is-drop-target {

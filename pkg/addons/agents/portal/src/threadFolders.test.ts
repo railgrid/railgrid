@@ -2,13 +2,17 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   addCustomFolder,
   applyManualOrderToGroup,
+  applyProjectGroupOrder,
   folderFromSession,
   groupAggregateThreads,
   groupAggregateThreadsByMode,
   mergeGroupKeysForManualOrder,
+  mergeOrderedKeys,
+  pruneProjectGroupOrder,
   pruneThreadManualOrder,
   readCustomFolders,
   readPinnedProjects,
+  readProjectGroupOrder,
   readThreadManualOrder,
   removePinnedProject,
   removeThreadKeyFromManualOrder,
@@ -18,6 +22,7 @@ import {
   sortAggregateThreads,
   togglePinnedProject,
   writePinnedProjects,
+  writeProjectGroupOrder,
   writeThreadManualOrder,
   type AggregateThread,
 } from './threadFolders'
@@ -486,5 +491,125 @@ describe('threadFolders', () => {
       ['folder', 'Notes', false],
       ['none', 'No project', false],
     ])
+  })
+
+  it('reads, writes, merges, prunes, reorders, and applies project group order alongside pinned projects', () => {
+    expect(readProjectGroupOrder('c-proj', 'u-1')).toEqual([])
+    writeProjectGroupOrder('c-proj', 'u-1', [' p:zeta ', 'lp:edge:alpha', 'p:zeta', ''])
+    expect(readProjectGroupOrder('c-proj', 'u-1')).toEqual(['p:zeta', 'lp:edge:alpha'])
+    expect(readProjectGroupOrder('c-proj', 'u-2')).toEqual([])
+    expect(readProjectGroupOrder('c-other', 'u-1')).toEqual([])
+
+    globalThis.localStorage.setItem('railgrid:agents:threads:project-order:c-bad:u-1', '{not json')
+    expect(readProjectGroupOrder('c-bad', 'u-1')).toEqual([])
+
+    writeProjectGroupOrder('c-proj', 'u-1', [])
+    expect(globalThis.localStorage.getItem('railgrid:agents:threads:project-order:c-proj:u-1')).toBeNull()
+
+    expect(reorderThreadKeys(['p:a', 'p:b', 'p:c'], 'p:c', 'p:a', 'before')).toEqual(['p:c', 'p:a', 'p:b'])
+    expect(reorderThreadKeys(['p:a', 'p:b', 'p:c'], 'p:a', 'p:b', 'after')).toEqual(['p:b', 'p:a', 'p:c'])
+
+    expect(mergeOrderedKeys(['p:b', 'p:a'], ['p:a', 'p:c', 'p:new'])).toEqual(['p:b', 'p:a', 'p:c', 'p:new'])
+    expect(mergeOrderedKeys(['p:a', 'p:b', 'p:c'], [])).toEqual(['p:a', 'p:b', 'p:c'])
+
+    expect(pruneProjectGroupOrder(['p:a', 'p:gone', 'p:b'], new Set(['p:a', 'p:b']))).toEqual({
+      order: ['p:a', 'p:b'],
+      changed: true,
+    })
+    expect(pruneProjectGroupOrder(['p:a', 'p:b'], new Set(['p:a', 'p:b']))).toEqual({
+      order: ['p:a', 'p:b'],
+      changed: false,
+    })
+    expect(pruneProjectGroupOrder([], new Set(['p:a']))).toEqual({
+      order: [],
+      changed: false,
+    })
+
+    const sampleGroups = [
+      { key: 'p:alpha', kind: 'project' as const, label: 'alpha', items: [] },
+      { key: 'p:beta', kind: 'project' as const, label: 'beta', items: [] },
+      { key: 'lp:dev:railgrid', kind: 'local-project' as const, label: 'Railgrid', items: [] },
+    ]
+    expect(applyProjectGroupOrder(sampleGroups, ['lp:dev:railgrid', 'p:beta']).map(g => g.key)).toEqual([
+      'lp:dev:railgrid',
+      'p:beta',
+      'p:alpha',
+    ])
+
+    const items: AggregateThread[] = [
+      entry('s-alpha', { settings: { project: 'alpha' } }),
+      entry('s-beta', { settings: { project: 'beta' } }),
+      entry('s-pinned-a', { settings: { project: 'pinned-a' } }),
+      entry('s-pinned-b', { settings: { project: 'pinned-b' } }),
+      entry('s-removed', { settings: { project: 'aaa-removed' } }),
+      entry('s-local', { settings: { edgeWorkspace: { primaryFolderId: 'railgrid', mode: 'worktree' } } }),
+      entry('s-folder', { settings: { folder: 'Notes' } }),
+      entry('s-none'),
+    ]
+    const resolveLocalProject = (item: AggregateThread) => {
+      const ew = (item.session.settings as { edgeWorkspace?: { primaryFolderId?: string } } | undefined)?.edgeWorkspace
+      if (!ew?.primaryFolderId) return null
+      return {
+        key: `lp:dev:${ew.primaryFolderId}`,
+        projectId: ew.primaryFolderId,
+        displayName: 'Railgrid',
+        edgeName: 'dev',
+      }
+    }
+
+    const grouped = groupAggregateThreads(items, 'c-proj', ['Notes'], {
+      includeEmptyFolders: true,
+      workspaceProjects: ['alpha', 'beta', 'gamma-new', 'pinned-a', 'pinned-b'],
+      workspaceProjectsKnown: true,
+      localProjects: [
+        { key: 'lp:dev:railgrid', id: 'railgrid', displayName: 'Railgrid', edgeName: 'dev' },
+      ],
+      localProjectsKnown: true,
+      resolveLocalProject,
+      pinnedProjectKeys: ['p:pinned-b', 'p:pinned-a'],
+      projectOrder: ['lp:dev:railgrid', 'p:beta', 'p:alpha'],
+    })
+    expect(grouped.map(g => [g.kind, g.key, Boolean(g.removed)])).toEqual([
+      ['project', 'p:pinned-b', false],
+      ['project', 'p:pinned-a', false],
+      ['local-project', 'lp:dev:railgrid', false],
+      ['project', 'p:beta', false],
+      ['project', 'p:alpha', false],
+      ['project', 'p:gamma-new', false],
+      ['project', 'p:aaa-removed', true],
+      ['folder', 'f:Notes', false],
+      ['none', '__none__', false],
+    ])
+
+    // Non-project grouping modes ignore projectOrder.
+    const byAgent = groupAggregateThreadsByMode(
+      [entry('a-1', { agent: 'z-agent' }), entry('a-2', { agent: 'a-agent' })],
+      'c-proj',
+      [],
+      'agent',
+      { projectOrder: ['a:z-agent', 'a:a-agent'] },
+    )
+    expect(byAgent.map(g => g.key)).toEqual(['a:a-agent', 'a:z-agent'])
+
+    const byVis = groupAggregateThreadsByMode(
+      [
+        { agentName: 'helper', agentDisplayName: 'Helper', session: { ...session('v-1'), visibility: 'shared' } },
+        { agentName: 'helper', agentDisplayName: 'Helper', session: { ...session('v-2'), visibility: 'private' } },
+      ],
+      'c-proj',
+      [],
+      'visibility',
+      { projectOrder: ['v:shared', 'v:private'] },
+    )
+    expect(byVis.map(g => g.key)).toEqual(['v:private', 'v:shared'])
+
+    const flat = groupAggregateThreadsByMode(
+      [entry('n-1')],
+      'c-proj',
+      [],
+      'none',
+      { projectOrder: ['p:beta'] },
+    )
+    expect(flat.map(g => g.key)).toEqual(['__flat__'])
   })
 })

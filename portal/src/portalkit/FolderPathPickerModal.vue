@@ -442,6 +442,7 @@ onBeforeUnmount(() => {
           v-model="inputPath"
           type="text"
           class="k-folder-picker__input k-cell-mono"
+          autofocus
           placeholder="/path/to/folder"
           autocomplete="off"
           spellcheck="false"

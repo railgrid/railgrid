@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { compileStyle, parse } from '@vue/compiler-sfc'
 import { join } from 'node:path'
 import test from 'node:test'
 
@@ -53,8 +54,22 @@ test('RouteContextState disables animations safely for reduced motion and forced
 test('RouteContextState pauses mark, trace, and label animations when tab is hidden', () => {
   assert.match(
     routeContextSource,
-    /:global\(html\.is-tab-hidden\) \.route-context-screen__mark,\s*:global\(html\.is-tab-hidden\) \.route-context-screen__trace,\s*:global\(html\.is-tab-hidden\) \.route-context-screen__label\s*\{[\s\S]*?animation-play-state:\s*paused;/,
+    /:global\(html\.is-tab-hidden \.route-context-screen__mark\),\s*:global\(html\.is-tab-hidden \.route-context-screen__trace\),\s*:global\(html\.is-tab-hidden \.route-context-screen__label\)\s*\{[\s\S]*?animation-play-state:\s*paused;/,
   )
+  const { descriptor } = parse(routeContextSource)
+  const styleBlock = descriptor.styles[0]
+  assert.ok(styleBlock, 'Expected <style scoped> block')
+  const compiled = compileStyle({
+    source: styleBlock.content,
+    filename: 'RouteContextState.vue',
+    id: 'data-v-test',
+    scoped: Boolean(styleBlock.scoped),
+  })
+  assert.deepEqual(compiled.errors, [])
+  assert.match(compiled.code, /html\.is-tab-hidden \.route-context-screen__mark/)
+  assert.match(compiled.code, /html\.is-tab-hidden \.route-context-screen__trace/)
+  assert.match(compiled.code, /html\.is-tab-hidden \.route-context-screen__label/)
+  assert.doesNotMatch(compiled.code, /html\.is-tab-hidden\s*,/)
 })
 
 test('RouteContextState uses custom loadingLabel when set and delegates retry to context store', () => {

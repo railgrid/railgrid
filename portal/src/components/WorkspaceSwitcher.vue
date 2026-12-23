@@ -30,6 +30,7 @@ import {
   Plus,
 } from 'lucide-vue-next'
 import { useAnchoredPopover } from '@/composables/useAnchoredPopover'
+import { useMobileViewport } from '@/composables/useSidebarExpansion'
 import { isWorkspaceUsable, useTenantStore, type WorkspaceRow } from '@/stores/tenant'
 import CreateWorkspaceDialog from './CreateWorkspaceDialog.vue'
 
@@ -54,7 +55,8 @@ const canCreateWorkspace = computed(() => {
   return orgLoadState.value === 'ready' && !orgError.value && !!org &&
     (org.role === 'admin' || org.workspaceCreation === 'members')
 })
-const { open, triggerRef, panelRef, panelStyle, close, toggle } = useAnchoredPopover({ width: 344 })
+const { open, triggerRef, panelRef, backdropRef, panelStyle, close, toggle } = useAnchoredPopover({ width: 344 })
+const isMobileSheet = useMobileViewport()
 
 type WorkspaceStatus = 'Ready' | 'Pending' | 'Unverified'
 
@@ -476,14 +478,25 @@ onMounted(() => { void ensureContextLoaded() })
 
     <Teleport to="body">
       <div
+        v-if="open && isMobileSheet"
+        ref="backdropRef"
+        class="fixed inset-0 z-[1000] bg-black/45"
+        aria-hidden="true"
+        @pointerdown.stop.prevent="close({ restoreFocus: true })"
+        @click.stop.prevent
+      />
+      <div
         v-if="open"
         :id="panelId"
         ref="panelRef"
         role="dialog"
         aria-label="Switch workspace"
         tabindex="-1"
-        class="k-menu fixed z-[1000] flex max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] min-h-0 flex-col overflow-hidden"
-        :style="panelStyle"
+        class="k-menu fixed flex min-h-0 flex-col overflow-hidden"
+        :class="isMobileSheet
+          ? 'k-mobile-sheet z-[1001] overscroll-contain'
+          : 'z-[1000] max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)]'"
+        :style="isMobileSheet ? undefined : panelStyle"
         @keydown="onPanelKeydown"
       >
         <div class="border-b border-border-subtle px-3 py-2.5">
@@ -630,6 +643,12 @@ onMounted(() => { void ensureContextLoaded() })
 </template>
 
 <style scoped>
+@media (max-width: 767px) {
+  .workspace-switcher-search {
+    font-size: 16px;
+  }
+}
+
 @media (pointer: coarse) {
   .workspace-switcher-trigger,
   .workspace-switcher-search,

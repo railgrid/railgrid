@@ -74,6 +74,7 @@ watch(() => props.open, (open, prev) => {
         v-model="draft"
         type="text"
         class="k-input"
+        autofocus
         maxlength="80"
         placeholder="e.g. Research, Sprint planning"
         autocomplete="off"

@@ -512,6 +512,16 @@ html.light .k-ai-welcome-canvas__contour {
   margin-top: 0.5rem;
 }
 
+@media (max-width: 767px) {
+  .k-ai-welcome-canvas {
+    min-block-size: 100%;
+  }
+
+  .k-ai-welcome-canvas__dock {
+    padding: 0 16px max(16px, env(safe-area-inset-bottom, 0px));
+  }
+}
+
 .k-ai-model-setup {
   display: flex;
   flex-direction: column;

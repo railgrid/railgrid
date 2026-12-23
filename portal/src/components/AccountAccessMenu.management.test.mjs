@@ -39,6 +39,7 @@ function menu({ token, isManager }) {
     '@/composables/useScopedNavigation': { useScopedNavigation: () => ({
       scopePath: path => `/org-a/ws${path}`, routePath: Vue.ref('/'),
     }) },
+    '@/composables/useSidebarExpansion': { useMobileViewport: () => Vue.ref(false) },
   }
   const load = (code) => {
     const exports = {}

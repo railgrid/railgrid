@@ -167,9 +167,9 @@ function switchAccount() {
     color: var(--color-text-secondary);
   }
 }
-:global(html.is-tab-hidden) .route-context-screen__mark,
-:global(html.is-tab-hidden) .route-context-screen__trace,
-:global(html.is-tab-hidden) .route-context-screen__label {
+:global(html.is-tab-hidden .route-context-screen__mark),
+:global(html.is-tab-hidden .route-context-screen__trace),
+:global(html.is-tab-hidden .route-context-screen__label) {
   animation-play-state: paused;
 }
 </style>

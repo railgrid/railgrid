@@ -913,7 +913,9 @@ watch(() => props.open, (isOpen) => {
     dirs.value = []
   }
   void nextTick(() => {
-    if (effectiveMode.value === 'cloud' && showCloudNameInput.value) cloudNameInputRef.value?.focus()
+    void nextTick(() => {
+      if (props.open && effectiveMode.value === 'cloud' && showCloudNameInput.value) cloudNameInputRef.value?.focus()
+    })
   })
 }, { immediate: true })
 
@@ -1187,6 +1189,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                   v-model="cloudDisplayName"
                   type="text"
                   class="k-input lp-name-input"
+                  autofocus
                   maxlength="128"
                   :disabled="busy"
                   placeholder="e.g. Expense Hub"

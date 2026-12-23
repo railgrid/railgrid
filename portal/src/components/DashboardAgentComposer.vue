@@ -97,6 +97,7 @@ import { coreAddonScript, loadAddonScript } from '@/addons/addonScript'
 import { chatHandoffKey, offerChatHandoff } from '@/addons/chatHandoff'
 import { ensureWorkspaceAgent } from '@/addons/workspaceAgentBootstrap'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
+import RailgridMark from '@/portalkit/RailgridMark.vue'
 import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useAddonsStore } from '@/stores/addons'
 import { useAuthStore } from '@/stores/auth'
@@ -851,22 +852,7 @@ async function send() {
 
 <template>
   <div v-if="!addons.loaded && !addons.error" class="dashboard-home dashboard-home__loading ambient-haze" aria-busy="true">
-    <svg class="dashboard-home__loading-mark ambient-haze__mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="rg-home-loading-mark" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.9" />
-          <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.22" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
-        fill="none"
-        stroke="url(#rg-home-loading-mark)"
-        stroke-width="2.5"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      />
-    </svg>
+    <RailgridMark class="dashboard-home__loading-mark ambient-haze__mark" />
   </div>
   <div v-else-if="!addons.loaded && addons.error" class="dashboard-home dashboard-home__loading ambient-haze" role="alert" data-testid="home-catalog-error">
     <div class="dashboard-home__error-card">
@@ -1081,6 +1067,11 @@ async function send() {
 <style scoped>
 .dashboard-home {
   min-block-size: 100%;
+}
+@media (max-width: 767px) {
+  .dashboard-home {
+    padding-top: calc(52px + env(safe-area-inset-top, 0px));
+  }
 }
 .dashboard-home__loading {
   display: flex;
