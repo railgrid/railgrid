@@ -64,6 +64,8 @@ test('Windows styling drift guardrails remain wired across portal and agents sty
   // Cross-platform .k-checkbox supports both checkbox and radio plus forced-colors fallback.
   assert.match(uiCss, /\.k-checkbox\s*\{[\s\S]*?appearance:\s*none;/)
   assert.match(uiCss, /\.k-checkbox\[type="radio"\]/)
+  assert.match(uiCss, /\.k-checkbox:not\(\[type="radio"\]\):indeterminate\s*\{/)
+  assert.doesNotMatch(uiCss, /\.k-checkbox:indeterminate\b/)
   assert.match(uiCss, /@media \(forced-colors: active\)\s*\{\s*\.k-checkbox\s*\{[\s\S]*?appearance:\s*auto;/)
 
   // Rotated hero tiles carry anti-aliasing hints for 1x displays.

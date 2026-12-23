@@ -872,7 +872,7 @@ textarea.k-input {
   cursor: not-allowed;
 }
 .k-checkbox:checked,
-.k-checkbox:indeterminate {
+.k-checkbox:not([type="radio"]):indeterminate {
   border-color: var(--color-accent, #8b6bff);
   background: var(--color-accent, #8b6bff);
 }
