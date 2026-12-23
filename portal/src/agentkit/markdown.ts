@@ -310,6 +310,40 @@ const FILE_EXT_KIND: Readonly<Record<string, InlineFileKind>> = {
 const FILE_LINE_SUFFIX_RE = /(?::\d+(?::\d+|[-–]\d+)?|#L\d+(?:-L?\d+)?)$/
 const FILE_DIR_SEGMENT_RE = /^[A-Za-z0-9_.@~-]+$/
 const FILE_NAME_EXT_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*\.([A-Za-z0-9]+)$/
+const BARE_CAPITALIZED_JS_NAME_RE = /^[A-Z][A-Za-z0-9]*\.js$/
+const BARE_JS_PRODUCT_NAMES = new Set([
+  'node.js',
+  'vue.js',
+  'next.js',
+  'nuxt.js',
+  'react.js',
+  'preact.js',
+  'solid.js',
+  'svelte.js',
+  'angular.js',
+  'ember.js',
+  'alpine.js',
+  'express.js',
+  'nest.js',
+  'remix.js',
+  'astro.js',
+  'three.js',
+  'chart.js',
+  'd3.js',
+  'p5.js',
+  'pdf.js',
+  'day.js',
+  'moment.js',
+  'highlight.js',
+  'prism.js',
+  'mermaid.js',
+  'reveal.js',
+  'leaflet.js',
+  'video.js',
+  'xterm.js',
+  'popper.js',
+  'electron.js',
+])
 const DISALLOWED_FILE_CHARS_RE = /[\s<>()[\]{}*?"'`=;,]|(:\/\/)/
 const GITHUB_ENTITY_URL_RE = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(pull|issues)\/\d+(?:[/?#].*)?$/
 
@@ -349,6 +383,11 @@ export function parseInlineFileEntity(raw: string): ParsedFileEntity | null {
   const ext = extMatch[1].toLowerCase()
   if ((ext === 'c' || ext === 'h') && dir !== '') {
     return { dir, name, line, kind: 'code' }
+  }
+  if (dir === '' && line === '' && ext === 'js') {
+    if (BARE_CAPITALIZED_JS_NAME_RE.test(name) || BARE_JS_PRODUCT_NAMES.has(name.toLowerCase())) {
+      return null
+    }
   }
   const kind = FILE_EXT_KIND[ext]
   if (!kind) return null
