@@ -80,11 +80,27 @@ new Function('module', 'exports', ts.transpileModule(welcomeSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(welcomeMod, welcomeMod.exports)
 const { welcomeFirstName, welcomeGreeting } = welcomeMod.exports
+const sseSource = readFileSync(new URL('../agentkit/thread/sse.ts', import.meta.url), 'utf8')
+const sseMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(sseSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(sseMod, sseMod.exports)
+const projectImportSource = readFileSync(new URL('../agentkit/projectImport.ts', import.meta.url), 'utf8')
+const projectImportMod = { exports: {} }
+new Function('module', 'exports', 'require', ts.transpileModule(projectImportSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(projectImportMod, projectImportMod.exports, name => {
+  if (name === './thread/sse') return sseMod.exports
+  throw new Error(`unexpected import ${name}`)
+})
 const edgeWorkspaceSource = readFileSync(new URL('../agentkit/edgeWorkspace.ts', import.meta.url), 'utf8')
 const edgeWorkspaceMod = { exports: {} }
-new Function('module', 'exports', ts.transpileModule(edgeWorkspaceSource, {
+new Function('module', 'exports', 'require', ts.transpileModule(edgeWorkspaceSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-}).outputText)(edgeWorkspaceMod, edgeWorkspaceMod.exports)
+}).outputText)(edgeWorkspaceMod, edgeWorkspaceMod.exports, name => {
+  if (name === './projectImport') return projectImportMod.exports
+  throw new Error(`unexpected import ${name}`)
+})
 const {
   createClusterEdgeWorkspaceClient,
   edgeFolderCatalogForEdge,

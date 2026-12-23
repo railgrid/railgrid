@@ -175,6 +175,10 @@ function tileStyle(index: number) {
 
 .addons-hero-tile {
   background: var(--addon-hero-tile-bg);
+  background-clip: padding-box;
+  outline: 1px solid transparent;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
   transform: rotate(var(--tile-tilt, 0deg));
 }
 

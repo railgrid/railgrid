@@ -11,6 +11,7 @@ import {
   Maximize,
   MessageSquareShare,
   Minimize,
+  MoreVertical,
   PanelLeft,
   PanelRight,
   Pin,
@@ -45,12 +46,13 @@ import {
   removeAssistantThreadReadState,
 } from '@portal/agentkit/threadReadState'
 import AIThreadsSkeleton from '@portal/agentkit/AIThreadsSkeleton.vue'
-import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
+import LocalProjectModal, { type RemovedLocalProjectEvent } from '@portal/agentkit/LocalProjectModal.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { toast } from '@portal/portalkit/toast'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import LocalProjectOverviewPopover from '../components/LocalProjectOverviewPopover.vue'
+import ProjectGroupMenu from '../components/ProjectGroupMenu.vue'
 import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
 import ThreadHoverCard from '../components/ThreadHoverCard.vue'
 import ThreadNewFolderDialog from '../components/ThreadNewFolderDialog.vue'
@@ -59,6 +61,7 @@ import ThreadRowMenu from '../components/ThreadRowMenu.vue'
 import ThreadsZeroAgentsState from '../components/ThreadsZeroAgentsState.vue'
 import ThreadSidebarMenu from '../components/ThreadSidebarMenu.vue'
 import { ApiError, type ApiClient } from '../api'
+import { deleteProject } from '../projectsApi'
 import { bootstrapWorkspaceAssistant } from '../workspaceBootstrap'
 import {
   activateAgentWorkbenchTab,
@@ -107,6 +110,7 @@ import {
   syncSessionProjectFromServer,
   takeNewProjectDraftHandoff,
   takePendingProjectHandoff,
+  takePendingProjectTabHandoff,
   latestThreadForProject,
 } from '../projectAffinity'
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
@@ -121,12 +125,15 @@ import {
   mergeGroupKeysForManualOrder,
   pruneThreadManualOrder,
   readCustomFolders,
+  readPinnedProjects,
   readThreadManualOrder,
+  removePinnedProject,
   removeThreadKeyFromManualOrder,
   reorderThreadKeys,
   resolveSessionFolder,
   setSessionFolderCache,
   sortAggregateThreads,
+  togglePinnedProject,
   writeThreadManualOrder,
   type AggregateThread,
   type ThreadDropPlacement,
@@ -160,14 +167,22 @@ import {
   type MoveThreadTarget,
 } from '../threadActions'
 import {
+  createAgentsEdgeWorkspaceClient,
   declaredLocalProjectKeysForEdges,
+  edgeFolderCatalogForEdge,
   edgeHarnessModelsForAgent,
   edgeNameForAgent,
+  formatEdgeMutationError,
   localProjectCatalogForEdges,
+  localProjectGroupKey,
   localProjectIdentityForSession,
+  removeLocalProjectFromSpec,
+  type EdgeFolderCatalog,
+  type EdgeWorkspaceClient,
+  type LocalProjectEntry,
   type WorkspaceLocalProject,
 } from '../agent-config'
-import { sessionLabel, type EdgeWorkspaceSetting, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import { sessionLabel, type Agent, type EdgeServer, type EdgeWorkspaceSetting, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
@@ -431,6 +446,7 @@ watch(searchInputRef, el => {
 })
 function openSearch(): void {
   filterMenuOpen.value = false
+  closeProjectMenu()
   searchOpen.value = true
 }
 function closeSearch(): void {
@@ -537,12 +553,14 @@ function submitNewFolder(name?: string): void {
 }
 
 function toggleGroup(key: string): void {
+  closeProjectMenu()
   collapsedGroups.value = { ...collapsedGroups.value, [key]: !collapsedGroups.value[key] }
 }
 
 function openNewFolderDialog(): void {
   filterMenuOpen.value = false
   clearHoverCard()
+  closeProjectMenu()
   newFolderOpen.value = true
 }
 
@@ -683,6 +701,12 @@ watch(threadsRailScope, scope => {
 }, { immediate: true })
 const pinnedKeySet = computed(() => new Set(pinnedKeys.value))
 
+const pinnedProjectKeys = ref<string[]>([])
+watch([() => props.api.cluster, userKey], ([cluster, user]) => {
+  pinnedProjectKeys.value = readPinnedProjects(cluster, user)
+}, { immediate: true })
+const pinnedProjectKeySet = computed(() => new Set(pinnedProjectKeys.value))
+
 const unreadKeys = ref<string[]>([])
 const unreadKeySet = computed(() => new Set(unreadKeys.value))
 
@@ -710,11 +734,13 @@ const groupedActive = computed(() => {
       id: lp.id,
       displayName: lp.displayName,
       edgeName: lp.edgeName,
+      edgeKind: lp.edgeKind,
       isSet: lp.kind === 'set',
     })),
     localProjectsKnown: Boolean(props.store.edges?.hasSnapshot),
     declaredLocalProjectKeys: declaredLocalProjectKeys.value,
     resolveLocalProject: entry => localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value),
+    pinnedProjectKeys: pinnedProjectKeys.value,
     sortBy: sidebarPrefs.value.sortBy,
     manualOrder: manualThreadOrder.value,
   })
@@ -820,6 +846,7 @@ function startThreadDrag(entry: AggregateThread, groupKey: string, event: DragEv
   dropRowGroupKey.value = ''
   clearHoverCard()
   closeRowMenu()
+  closeProjectMenu()
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('text/plain', key)
@@ -1003,6 +1030,9 @@ async function dropThreadOnGroup(
 const menuEntryKey = ref('')
 const menuAnchorEl = ref<HTMLElement | null>(null)
 const menuAnchorPoint = ref<{ x: number; y: number } | null>(null)
+const projectMenuGroupKey = ref('')
+const projectMenuAnchorEl = ref<HTMLElement | null>(null)
+const projectMenuAnchorPoint = ref<{ x: number; y: number } | null>(null)
 const renamingKey = ref('')
 const actioningKey = ref('')
 const menuEntry = computed<AggregateThread | null>(() => {
@@ -1011,6 +1041,11 @@ const menuEntry = computed<AggregateThread | null>(() => {
     e => threadKey(e.agentName, e.session.id) === menuEntryKey.value,
   ) ?? null
 })
+const projectMenuGroup = computed<ThreadFolderGroup | null>(() =>
+  projectMenuGroupKey.value
+    ? (groupedActive.value.find(g => g.key === projectMenuGroupKey.value) ?? null)
+    : null,
+)
 const menuEntryProject = computed(() =>
   menuEntry.value ? resolveSessionProject(props.api.cluster, menuEntry.value.agentName, menuEntry.value.session) : null,
 )
@@ -1034,7 +1069,7 @@ function clearHoverCard(): void {
 }
 
 function startRowHover(entry: AggregateThread, rowEl: HTMLElement): void {
-  if (menuEntry.value || renamingKey.value) {
+  if (menuEntry.value || projectMenuGroup.value || renamingKey.value) {
     clearHoverCard()
     return
   }
@@ -1046,7 +1081,7 @@ function startRowHover(entry: AggregateThread, rowEl: HTMLElement): void {
   hoveredRect.value = rowEl.getBoundingClientRect()
   hoverTimer = setTimeout(() => {
     hoverTimer = undefined
-    if (!menuEntry.value && !renamingKey.value && hoveredEntry.value === entry) {
+    if (!menuEntry.value && !projectMenuGroup.value && !renamingKey.value && hoveredEntry.value === entry) {
       hoverCardOpen.value = true
     }
   }, 240)
@@ -1054,6 +1089,7 @@ function startRowHover(entry: AggregateThread, rowEl: HTMLElement): void {
 
 function openRowMenu(entry: AggregateThread, anchor: HTMLElement): void {
   clearHoverCard()
+  closeProjectMenu()
   const key = threadKey(entry.agentName, entry.session.id)
   if (menuEntryKey.value === key && !menuAnchorPoint.value) {
     closeRowMenu()
@@ -1066,6 +1102,7 @@ function openRowMenu(entry: AggregateThread, anchor: HTMLElement): void {
 
 function openRowContextMenu(entry: AggregateThread, payload: { anchor: HTMLElement; point: { x: number; y: number } }): void {
   clearHoverCard()
+  closeProjectMenu()
   menuEntryKey.value = threadKey(entry.agentName, entry.session.id)
   menuAnchorEl.value = payload.anchor
   menuAnchorPoint.value = payload.point
@@ -1076,6 +1113,335 @@ function closeRowMenu(): void {
   menuAnchorEl.value = null
   menuAnchorPoint.value = null
 }
+
+function isProjectGroup(group: ThreadFolderGroup): boolean {
+  return group.kind === 'project' || group.kind === 'local-project'
+}
+
+function projectGroupDisplayName(group: ThreadFolderGroup): string {
+  return group.kind === 'project' ? projectDisplayTitle(group.label) : group.label
+}
+
+function openProjectMenu(group: ThreadFolderGroup, event: MouseEvent): void {
+  clearHoverCard()
+  closeRowMenu()
+  if (projectMenuGroupKey.value === group.key && !projectMenuAnchorPoint.value) {
+    closeProjectMenu()
+    return
+  }
+  projectMenuGroupKey.value = group.key
+  projectMenuAnchorEl.value = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  projectMenuAnchorPoint.value = null
+}
+
+function onProjectHeaderContextMenu(group: ThreadFolderGroup, event: MouseEvent): void {
+  if (!isProjectGroup(group)) return
+  event.preventDefault()
+  event.stopPropagation()
+  clearHoverCard()
+  closeRowMenu()
+  const headerEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  const anchor = headerEl?.querySelector<HTMLElement>('[data-testid="project-group-menu-btn"]') ?? headerEl
+  projectMenuGroupKey.value = group.key
+  projectMenuAnchorEl.value = anchor
+  projectMenuAnchorPoint.value = { x: event.clientX, y: event.clientY }
+}
+
+function onProjectHeaderKeydown(group: ThreadFolderGroup, event: KeyboardEvent): void {
+  if (!isProjectGroup(group)) return
+  if (!(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return
+  event.preventDefault()
+  event.stopPropagation()
+  clearHoverCard()
+  closeRowMenu()
+  const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  const headerEl = target?.closest('.k-ai-conversation-rail__project-header') as HTMLElement | null
+  const anchor = headerEl?.querySelector<HTMLElement>('[data-testid="project-group-menu-btn"]') ?? target
+  projectMenuGroupKey.value = group.key
+  projectMenuAnchorEl.value = anchor
+  projectMenuAnchorPoint.value = null
+}
+
+function onRailListScroll(): void {
+  clearHoverCard()
+  closeProjectMenu()
+  closeRowMenu()
+}
+
+function closeProjectMenu(): void {
+  projectMenuGroupKey.value = ''
+  projectMenuAnchorEl.value = null
+  projectMenuAnchorPoint.value = null
+}
+
+watch([projectMenuGroupKey, projectMenuGroup], ([key, group]) => {
+  if (key && !group) closeProjectMenu()
+})
+
+function togglePinProjectGroup(group: ThreadFolderGroup): void {
+  pinnedProjectKeys.value = togglePinnedProject(props.api.cluster, userKey.value, group.key, pinnedProjectKeys.value)
+}
+
+async function copyProjectGroupName(group: ThreadFolderGroup): Promise<void> {
+  const name = projectGroupDisplayName(group).trim()
+  if (!name) return
+  const ok = await copyTextToClipboard(name)
+  if (ok) toast('ok', `Copied "${name}".`)
+  else toast('error', 'Could not copy to clipboard.')
+}
+
+function openProjectSettings(projectName: string): void {
+  const clean = projectName.trim()
+  if (!clean) return
+  selectWorkbenchProject(clean)
+  workbench.value = activateAgentWorkbenchTab(
+    enrichWorkbenchForProject(workbench.value, 'project-settings'),
+    'project-settings',
+  )
+  workspaceOpen.value = true
+}
+
+function findEdgeForLocalProject(group: ThreadFolderGroup): EdgeServer | undefined {
+  if (group.kind !== 'local-project' || !group.edgeName) return undefined
+  const targetKind = group.edgeKind || 'LinuxServer'
+  return edgesList.value.find(
+    e => e.metadata.name === group.edgeName && (e.kind || 'LinuxServer') === targetKind,
+  )
+}
+
+function resolveLocalProjectEntryForGroup(group: ThreadFolderGroup): LocalProjectEntry | null {
+  if (group.kind !== 'local-project') return null
+  const ready = workspaceLocalProjects.value.find(lp => lp.key === group.key)
+  if (ready) return ready
+  const edge = findEdgeForLocalProject(group)
+  const id = group.localProjectId
+  if (!edge || !id) return null
+  const targetKind = group.localProjectIsSet ? 'set' : 'folder'
+  const catalog = edgeFolderCatalogForEdge(edge, { includeUnready: true })
+  return catalog.projects.find(p => p.kind === targetKind && p.id === id) ?? null
+}
+
+const editingLocalProjectModal = ref<{
+  open: boolean
+  edgeKind: string
+  edgeName: string
+  project: LocalProjectEntry | null
+  agentName: string
+}>({
+  open: false,
+  edgeKind: 'LinuxServer',
+  edgeName: '',
+  project: null,
+  agentName: '',
+})
+
+const editingLocalProjectCatalog = computed<EdgeFolderCatalog | null>(() => {
+  const modal = editingLocalProjectModal.value
+  if (!modal.open || !modal.edgeName) return null
+  const edge = edgesList.value.find(
+    e => e.metadata.name === modal.edgeName && (e.kind || 'LinuxServer') === modal.edgeKind,
+  )
+  return edge ? edgeFolderCatalogForEdge(edge) : null
+})
+
+const localProjectEdgeClient = computed<EdgeWorkspaceClient>(() =>
+  createAgentsEdgeWorkspaceClient(props.api, props.store),
+)
+
+function closeLocalProjectSettingsModal(): void {
+  editingLocalProjectModal.value = {
+    open: false,
+    edgeKind: 'LinuxServer',
+    edgeName: '',
+    project: null,
+    agentName: '',
+  }
+}
+
+watch(() => props.api.cluster, () => {
+  closeProjectMenu()
+  closeRowMenu()
+  closeLocalProjectSettingsModal()
+})
+
+watch([() => editingLocalProjectModal.value.open, editingLocalProjectCatalog], ([open, catalog]) => {
+  if (open && !catalog) closeLocalProjectSettingsModal()
+})
+
+function openLocalProjectSettings(group: ThreadFolderGroup): void {
+  const edge = findEdgeForLocalProject(group)
+  const entry = resolveLocalProjectEntryForGroup(group)
+  if (!edge || !entry) return
+  const edgeName = edge.metadata.name
+  const edgeKind = edge.kind || 'LinuxServer'
+  const matchesEdge = (a: Agent | undefined) =>
+    Boolean(a && edgeNameForAgent(a) === edgeName && (a.spec.runtime?.harness?.edgeRef?.kind || 'LinuxServer') === edgeKind)
+  const currentAgentObj = agentsList.value.find(a => a.metadata.name === activeAgent.value)
+  const targetAgent = matchesEdge(currentAgentObj)
+    ? currentAgentObj
+    : agentsList.value.find(matchesEdge)
+  editingLocalProjectModal.value = {
+    open: true,
+    edgeKind,
+    edgeName,
+    project: entry,
+    agentName: targetAgent?.metadata.name || '',
+  }
+}
+
+function onLocalProjectModalSaved(): void {
+  toast('ok', 'Project settings saved.')
+}
+
+function handleLocalProjectRemoved(
+  edgeKind: string,
+  edgeName: string,
+  kind: 'set' | 'folder',
+  id: string,
+  cascadeRemovedSetIds: readonly string[],
+  cluster = props.api.cluster,
+  user = userKey.value,
+): void {
+  const removedKey = localProjectGroupKey(edgeName, id, kind, edgeKind)
+  let nextPins = removePinnedProject(cluster, user, removedKey, pinnedProjectKeys.value)
+  for (const setId of cascadeRemovedSetIds) {
+    const setKey = localProjectGroupKey(edgeName, setId, 'set', edgeKind)
+    nextPins = removePinnedProject(cluster, user, setKey, nextPins)
+  }
+  pinnedProjectKeys.value = nextPins
+  const preset = pendingEdgePreset.value
+  if (preset && (
+    (kind === 'set' && preset.folderSetId === id)
+    || (kind === 'folder' && (preset.primaryFolderId === id || preset.additionalFolderIds?.includes(id)))
+    || (preset.folderSetId && cascadeRemovedSetIds.includes(preset.folderSetId))
+  )) {
+    pendingEdgePreset.value = null
+  }
+}
+
+function onLocalProjectModalRemoved(payload: RemovedLocalProjectEvent): void {
+  const { edgeKind, edgeName } = editingLocalProjectModal.value
+  handleLocalProjectRemoved(edgeKind, edgeName, payload.kind, payload.id, payload.cascadeRemovedSetIds ?? [])
+  toast('ok', 'Local project deleted.')
+}
+
+function openProjectGroupSettings(group: ThreadFolderGroup): void {
+  if (group.kind === 'project') {
+    openProjectSettings(group.label)
+  } else if (group.kind === 'local-project') {
+    openLocalProjectSettings(group)
+  }
+}
+
+async function deleteProjectGroup(group: ThreadFolderGroup): Promise<void> {
+  if (actioningKey.value) return
+  const guardKey = `project:${group.key}`
+  const cluster = props.api.cluster
+  const user = userKey.value
+
+  if (group.kind === 'project') {
+    const projectName = group.label.trim()
+    if (!projectName) return
+    const proj = projectsList.value.find(p => p.name === projectName)
+    const title = proj?.displayName?.trim() || projectName
+    const ok = await confirmDialog({
+      title: `Delete project “${title}”?`,
+      message: 'This deletes the Project resource and its preview/production runtime.',
+      danger: true,
+      confirmLabel: 'Delete project',
+    })
+    if (!ok || unmounted || props.api.cluster !== cluster || actioningKey.value) return
+    actioningKey.value = guardKey
+    try {
+      await deleteProject(props.api.ctx, projectName, proj?.uid)
+      if (unmounted || props.api.cluster !== cluster) return
+      await props.store.refresh('projects').catch(() => {})
+      if (unmounted || props.api.cluster !== cluster) return
+      pinnedProjectKeys.value = removePinnedProject(cluster, user, group.key, pinnedProjectKeys.value)
+      if (pendingProject.value === projectName) pendingProject.value = ''
+      if (activeProjectName.value === projectName) {
+        await unlinkActiveProject().catch(() => {})
+      } else if (anchoredProjectName.value === projectName) {
+        anchoredProjectName.value = ''
+      }
+      toast('ok', `Deleted project ${title}.`)
+    } catch (error) {
+      if (!unmounted && props.api.cluster === cluster) {
+        toast('error', error instanceof Error ? error.message : 'Could not delete project.')
+      }
+    } finally {
+      if (actioningKey.value === guardKey) actioningKey.value = ''
+    }
+    return
+  }
+
+  if (group.kind === 'local-project') {
+    const edge = findEdgeForLocalProject(group)
+    const id = group.localProjectId
+    if (!edge || !id) return
+    const edgeName = edge.metadata.name
+    const edgeKind = edge.kind || 'LinuxServer'
+    const isSet = Boolean(group.localProjectIsSet)
+    const targetKind = isSet ? 'set' : 'folder'
+    const cascadeSetIds = removeLocalProjectFromSpec(edge.spec ?? {}, { kind: targetKind, id }).cascadeRemovedSetIds
+    const cascadeNote = cascadeSetIds.length
+      ? ` (and ${cascadeSetIds.length} dependent folder ${cascadeSetIds.length === 1 ? 'set' : 'sets'})`
+      : ''
+    const ok = await confirmDialog({
+      title: `Delete local project “${group.label}”?`,
+      message: `This removes the local project from ${edgeName}${cascadeNote}. Files on disk and existing threads are not deleted.`,
+      danger: true,
+      confirmLabel: 'Delete project',
+    })
+    if (!ok || unmounted || props.api.cluster !== cluster || actioningKey.value) return
+    actioningKey.value = guardKey
+    try {
+      let removedCascadeSetIds: string[] = []
+      await props.api.updateEdgeLocalProjects(edgeKind, edgeName, ({ folders, folderSets }) => {
+        const result = removeLocalProjectFromSpec({ folders, folderSets }, { kind: targetKind, id })
+        removedCascadeSetIds = result.cascadeRemovedSetIds
+        return { folders: result.folders, folderSets: result.folderSets }
+      })
+      if (unmounted || props.api.cluster !== cluster) return
+      await props.store.refresh('edges').catch(() => {})
+      if (unmounted || props.api.cluster !== cluster) return
+      handleLocalProjectRemoved(edgeKind, edgeName, targetKind, id, removedCascadeSetIds, cluster, user)
+      toast('ok', `Deleted local project ${group.label}.`)
+    } catch (error) {
+      if (!unmounted && props.api.cluster === cluster) {
+        toast('error', formatEdgeMutationError(error, 'Could not delete local project.'))
+      }
+    } finally {
+      if (actioningKey.value === guardKey) actioningKey.value = ''
+    }
+  }
+}
+
+const projectMenuCanOpenWorkbench = computed(() =>
+  Boolean(projectMenuGroup.value && !projectMenuGroup.value.removed && projectMenuGroup.value.kind === 'project'),
+)
+const projectMenuCanOpenSettings = computed(() =>
+  Boolean(
+    projectMenuGroup.value
+    && !projectMenuGroup.value.removed
+    && (projectMenuGroup.value.kind === 'project' || Boolean(resolveLocalProjectEntryForGroup(projectMenuGroup.value))),
+  ),
+)
+const projectMenuCanDelete = computed(() =>
+  Boolean(
+    projectMenuGroup.value
+    && !projectMenuGroup.value.removed
+    && (projectMenuGroup.value.kind === 'project' || Boolean(findEdgeForLocalProject(projectMenuGroup.value))),
+  ),
+)
+const projectMenuArchivableThreadCount = computed(() =>
+  projectMenuGroup.value?.removed && !archivedOnly.value
+    ? projectMenuGroup.value.items.filter(e => !e.session.archived).length
+    : 0,
+)
+const projectMenuDeletableThreadCount = computed(() =>
+  projectMenuGroup.value?.removed ? projectMenuGroup.value.items.length : 0,
+)
 
 onBeforeUnmount(() => {
   clearHoverCard()
@@ -1487,29 +1853,6 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
   } finally {
     if (actioningKey.value === key) actioningKey.value = ''
   }
-}
-
-function removedGroupMenuItems(group: ThreadFolderGroup): ActionMenuItem[] {
-  const count = group.items.length
-  const archivableCount = group.items.filter(e => !e.session.archived).length
-  const items: ActionMenuItem[] = []
-  if (!archivedOnly.value && archivableCount > 0) {
-    items.push({
-      id: 'archive',
-      label: archivableCount === 1 ? 'Archive thread' : `Archive ${archivableCount} threads`,
-    })
-  }
-  items.push({
-    id: 'delete',
-    label: count === 1 ? 'Delete thread' : `Delete ${count} threads`,
-    tone: 'danger',
-  })
-  return items
-}
-
-function onRemovedGroupAction(group: ThreadFolderGroup, id: string): void {
-  if (id === 'archive') void archiveRemovedGroupThreads(group)
-  else if (id === 'delete') void deleteRemovedGroupThreads(group)
 }
 
 async function archiveRemovedGroupThreads(group: ThreadFolderGroup): Promise<void> {
@@ -1949,12 +2292,20 @@ watch(
 // thread opens once the thread list is in, and only a project with none
 // starts a new chat in it.
 const resumeProject = ref('')
+const pendingWorkbenchTab = ref<'code' | 'preview' | ''>('')
 
 watch(() => props.api.cluster, cluster => {
   const handedProject = takePendingProjectHandoff(cluster)
+  const handedTab = takePendingProjectTabHandoff(cluster)
   if (handedProject && !props.threadId) {
     pendingProject.value = handedProject
-    resumeProject.value = handedProject
+    if (handedTab === 'code') {
+      anchoredProjectName.value = handedProject
+      resumeProject.value = ''
+      pendingWorkbenchTab.value = 'code'
+    } else {
+      resumeProject.value = handedProject
+    }
   }
 }, { immediate: true })
 
@@ -2238,6 +2589,13 @@ onBeforeUnmount(() => {
 const workbenchMaximized = ref(false)
 const defaultBaseState = createDefaultAgentWorkbenchState()
 const workbench = ref<AgentWorkbenchState>(defaultBaseState)
+watch(pendingWorkbenchTab, tab => {
+  if (tab !== 'code') return
+  pendingWorkbenchTab.value = ''
+  if (pendingProject.value) selectWorkbenchProject(pendingProject.value)
+  workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForProject(workbench.value, 'code'), 'code')
+  workspaceOpen.value = true
+}, { immediate: true })
 const workbenchTab = computed(() => workbench.value.activeTabID)
 const openSideQuestionTabs = computed(() => workbench.value.tabs.filter(isSideQuestionTab))
 const openUIMockTabs = computed(() => workbench.value.tabs.filter(isUIMockTab))
@@ -2681,9 +3039,11 @@ const changesRefreshToken = ref(0)
 watch([activeProjectName, activeSessionHasEdgeWorkspace], ([nextProj, hasEdge], prev) => {
   const [prevProj, prevHasEdge] = prev ?? ['', false]
   if (nextProj) {
-    if (nextProj !== prevProj || (prevHasEdge && !prevProj && workbench.value.activeTabID === 'code')) {
+    const carriedEdgeCodeTab = prevHasEdge && !prevProj && workbench.value.activeTabID === 'code'
+      && !workbench.value.tabs.some(t => t.id === 'preview')
+    if (nextProj !== prevProj || carriedEdgeCodeTab) {
       const targetTab = (
-        !(prevHasEdge && !prevProj) && isProjectWorkbenchTab(workbench.value.activeTabID)
+        !carriedEdgeCodeTab && isProjectWorkbenchTab(workbench.value.activeTabID)
           ? workbench.value.activeTabID
           : 'preview'
       ) as ProjectBuiltInTab
@@ -3003,6 +3363,17 @@ function openProjectInWorkbench(projectName: string): void {
   if (!clean) return
   selectWorkbenchProject(clean)
   workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForProject(workbench.value, 'preview'), 'preview')
+  workspaceOpen.value = true
+}
+
+function onImportedProject(projectName: string): void {
+  const clean = projectName.trim()
+  if (!clean) return
+  pendingProject.value = clean
+  anchoredProjectName.value = clean
+  pendingEdgePreset.value = null
+  selectWorkbenchProject(clean)
+  workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForProject(workbench.value, 'code'), 'code')
   workspaceOpen.value = true
 }
 
@@ -3541,6 +3912,7 @@ function isGroupExpanded(key: string): boolean {
           @not-ready="rearmReadiness"
           @select-agent="selectComposeAgent"
           @select-pending-project="onSelectPendingProject"
+          @imported-project="onImportedProject"
           @select-local-project-on-edge="startNewLocalProjectThread"
           @edge-workspace-preset-consumed="pendingEdgePreset = null"
           @session-change="onSessionChange"
@@ -3741,7 +4113,7 @@ function isGroupExpanded(key: string): boolean {
                 </div>
               </div>
 
-              <div class="k-ai-conversation-rail__list" :aria-busy="loadingThreads && !activeEntries.length ? 'true' : undefined" @scroll="clearHoverCard">
+              <div class="k-ai-conversation-rail__list" :aria-busy="loadingThreads && !activeEntries.length ? 'true' : undefined" @scroll="onRailListScroll">
                 <div v-if="loadError" class="k-ai-conversation-rail__empty agents-threads-empty--error">
                   {{ loadError }}
                 </div>
@@ -3839,7 +4211,12 @@ function isGroupExpanded(key: string): boolean {
                     <div
                       v-if="group.kind !== 'flat'"
                       class="k-ai-conversation-rail__project-header"
-                      :class="{ 'is-removed': group.removed }"
+                      :class="{
+                        'is-removed': group.removed,
+                        'is-menu-open': projectMenuGroupKey === group.key,
+                        'is-pinned': !group.removed && pinnedProjectKeySet.has(group.key),
+                      }"
+                      @contextmenu="onProjectHeaderContextMenu(group, $event)"
                     >
                       <button
                         type="button"
@@ -3847,6 +4224,7 @@ function isGroupExpanded(key: string): boolean {
                         :class="{ 'is-collapsed': collapsedGroups[group.key] }"
                         :aria-expanded="isGroupExpanded(group.key)"
                         @click="toggleGroup(group.key)"
+                        @keydown="onProjectHeaderKeydown(group, $event)"
                       >
                         <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <Layers v-else-if="group.kind === 'local-project' && group.localProjectIsSet" class="k-ai-conversation-rail__project-icon" :class="{ 'agents-threads-local-icon': !group.removed }" :size="14" :stroke-width="1.65" aria-hidden="true" />
@@ -3856,38 +4234,41 @@ function isGroupExpanded(key: string): boolean {
                         <Lock v-else-if="group.kind === 'visibility'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <Folder v-else class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <span class="k-ai-conversation-rail__project-name">{{ group.kind === 'project' ? projectDisplayTitle(group.label) : group.label }}</span>
+                        <Pin
+                          v-if="!group.removed && isProjectGroup(group) && pinnedProjectKeySet.has(group.key)"
+                          :size="11"
+                          :stroke-width="2"
+                          class="agents-threads-project-pin"
+                          aria-hidden="true"
+                          data-testid="project-pinned-icon"
+                        />
                         <span v-if="group.removed" class="agents-threads-removed-pill">removed</span>
                         <span v-else-if="group.kind === 'local-project' && group.edgeName" class="agents-threads-edge-pill">{{ group.edgeName }}</span>
                       </button>
-                      <button
-                        v-if="group.kind === 'project' && !group.removed"
-                        type="button"
-                        class="k-ai-conversation-rail__project-add"
-                        :title="`Open ${projectDisplayTitle(group.label)} workbench`"
-                        :aria-label="`Open ${projectDisplayTitle(group.label)} workbench`"
-                        @click.stop="openProjectInWorkbench(group.label)"
-                      >
-                        <AppWindow :size="13" :stroke-width="1.75" aria-hidden="true" />
-                      </button>
-                      <button
-                        v-if="(group.kind === 'project' && !group.removed) || (group.kind === 'local-project' && !group.removed && workspaceLocalProjects.some(p => p.key === group.key)) || group.kind === 'folder' || group.kind === 'agent'"
-                        type="button"
-                        class="k-ai-conversation-rail__project-add"
-                        :title="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.kind === 'project' ? projectDisplayTitle(group.label) : group.label}`"
-                        :aria-label="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.kind === 'project' ? projectDisplayTitle(group.label) : group.label}`"
-                        @click="group.kind === 'project' ? (pendingEdgePreset = null, startNewProjectThread(group.label)) : group.kind === 'local-project' ? startNewLocalProjectThreadByKey(group.key) : group.kind === 'agent' ? (pendingEdgePreset = null, startNewAgentThread(group.agentName || '')) : (pendingEdgePreset = null, startNewThread(group.label))"
-                      >
-                        <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
-                      </button>
-                      <div v-if="group.removed && group.items.length" class="agents-threads-removed-menu" @click.stop>
-                        <ActionMenu
-                          :label="`Actions for removed project ${group.label}`"
-                          :items="removedGroupMenuItems(group)"
-                          :busy="actioningKey === `group:${group.key}`"
-                          :disabled="Boolean(actioningKey && actioningKey !== `group:${group.key}`)"
-                          quiet
-                          @select="onRemovedGroupAction(group, $event)"
-                        />
+                      <div class="agents-threads-project-actions">
+                        <button
+                          v-if="isProjectGroup(group)"
+                          type="button"
+                          class="k-ai-conversation-rail__project-add"
+                          :aria-expanded="projectMenuGroupKey === group.key ? 'true' : 'false'"
+                          aria-haspopup="menu"
+                          :title="`Project options for ${projectGroupDisplayName(group)}`"
+                          :aria-label="`Project options for ${projectGroupDisplayName(group)}`"
+                          data-testid="project-group-menu-btn"
+                          @click.stop="openProjectMenu(group, $event)"
+                        >
+                          <MoreVertical :size="13" :stroke-width="1.75" aria-hidden="true" />
+                        </button>
+                        <button
+                          v-if="(group.kind === 'project' && !group.removed) || (group.kind === 'local-project' && !group.removed && workspaceLocalProjects.some(p => p.key === group.key)) || group.kind === 'folder' || group.kind === 'agent'"
+                          type="button"
+                          class="k-ai-conversation-rail__project-add"
+                          :title="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.kind === 'project' ? projectDisplayTitle(group.label) : group.label}`"
+                          :aria-label="group.kind === 'agent' ? `New thread with ${group.label}` : `New thread in ${group.kind === 'project' ? projectDisplayTitle(group.label) : group.label}`"
+                          @click="group.kind === 'project' ? (pendingEdgePreset = null, startNewProjectThread(group.label)) : group.kind === 'local-project' ? startNewLocalProjectThreadByKey(group.key) : group.kind === 'agent' ? (pendingEdgePreset = null, startNewAgentThread(group.agentName || '')) : (pendingEdgePreset = null, startNewThread(group.label))"
+                        >
+                          <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
+                        </button>
                       </div>
                     </div>
                     <p v-if="(group.kind === 'flat' || !collapsedGroups[group.key]) && !group.items.length" class="agents-threads-group-empty">{{ (group.kind === 'project' || group.kind === 'local-project') ? 'No threads yet' : 'Empty folder' }}</p>
@@ -4398,8 +4779,42 @@ function isGroupExpanded(key: string): boolean {
       @delete="menuEntry && deleteThread(menuEntry)"
     />
 
+    <ProjectGroupMenu
+      :open="Boolean(projectMenuGroup)"
+      :anchor-el="projectMenuAnchorEl"
+      :anchor-point="projectMenuAnchorPoint"
+      :group="projectMenuGroup"
+      :display-name="projectMenuGroup ? projectGroupDisplayName(projectMenuGroup) : ''"
+      :pinned="Boolean(projectMenuGroup && pinnedProjectKeySet.has(projectMenuGroup.key))"
+      :busy="Boolean(actioningKey)"
+      :can-open-workbench="projectMenuCanOpenWorkbench"
+      :can-open-settings="projectMenuCanOpenSettings"
+      :can-delete="projectMenuCanDelete"
+      :archivable-thread-count="projectMenuArchivableThreadCount"
+      :deletable-thread-count="projectMenuDeletableThreadCount"
+      @close="closeProjectMenu"
+      @toggle-pin="projectMenuGroup && togglePinProjectGroup(projectMenuGroup)"
+      @copy-name="projectMenuGroup && copyProjectGroupName(projectMenuGroup)"
+      @open-workbench="projectMenuGroup && openProjectInWorkbench(projectMenuGroup.label)"
+      @open-settings="projectMenuGroup && openProjectGroupSettings(projectMenuGroup)"
+      @delete-project="projectMenuGroup && deleteProjectGroup(projectMenuGroup)"
+      @archive-threads="projectMenuGroup && archiveRemovedGroupThreads(projectMenuGroup)"
+      @delete-threads="projectMenuGroup && deleteRemovedGroupThreads(projectMenuGroup)"
+    />
+
+    <LocalProjectModal
+      :open="editingLocalProjectModal.open && Boolean(editingLocalProjectCatalog)"
+      :client="localProjectEdgeClient"
+      :agent-name="editingLocalProjectModal.agentName"
+      :catalog="editingLocalProjectCatalog"
+      :editing-project="editingLocalProjectModal.project"
+      @close="closeLocalProjectSettingsModal"
+      @created="onLocalProjectModalSaved"
+      @removed="onLocalProjectModalRemoved"
+    />
+
     <ThreadHoverCard
-      :open="hoverCardOpen && Boolean(hoveredEntry) && !menuEntry && !renamingKey"
+      :open="hoverCardOpen && Boolean(hoveredEntry) && !menuEntry && !projectMenuGroup && !renamingKey"
       :anchor-rect="hoveredRect"
       :title="hoveredCardData.title"
       :group-kind="hoveredCardData.groupKind"

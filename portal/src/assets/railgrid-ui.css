@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 76;
+  --railgrid-ui-core-version: 77;
   --k-toast-top-offset: 16px;
   --k-toast-right-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
@@ -92,10 +92,14 @@ html.light .k-card {
    * columns inside the frame instead of clipping them at the viewport edge. */
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: thin;
   border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
   border-radius: 6px;
   background: var(--color-surface-raised, #111320);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .k-table {
+    scrollbar-width: thin;
+  }
 }
 .k-table table {
   min-width: 100%;
@@ -153,7 +157,7 @@ html.light .k-card {
   gap: 6px;
   border-radius: 3px;
   border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
-  padding: 2.5px 8px;
+  padding: 3px 8px;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 10px;
   font-weight: 600;
@@ -831,11 +835,15 @@ textarea.k-input {
   resize: vertical;
 }
 
-/* Native checkbox reset for dense controls. Keep the browser's native glyph
- * and checked/indeterminate behavior; only normalize the box geometry and
- * focus treatment so provider-wide text-input rules cannot stretch it. */
+/* Cross-platform checkbox and radio control. Uses appearance: none so macOS
+ * Aqua and Windows Fluent chrome stay visually consistent while keeping native
+ * keyboard, form, and checked/indeterminate semantics. High-contrast mode
+ * restores native rendering via forced-colors. */
 .k-checkbox {
-  appearance: auto;
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
   inline-size: 14px;
   block-size: 14px;
   width: 14px;
@@ -848,8 +856,52 @@ textarea.k-input {
   padding: 0;
   box-sizing: border-box;
   flex: 0 0 auto;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  border-radius: 3px;
+  background: var(--color-surface-raised, #111320);
   accent-color: var(--color-accent, #8b6bff);
+  cursor: pointer;
   box-shadow: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.k-checkbox:hover:not(:disabled) {
+  border-color: var(--color-accent, #8b6bff);
+}
+.k-checkbox:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.k-checkbox:checked,
+.k-checkbox:not([type="radio"]):indeterminate {
+  border-color: var(--color-accent, #8b6bff);
+  background: var(--color-accent, #8b6bff);
+}
+.k-checkbox::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  transform: scale(0);
+  transition: transform 0.1s ease;
+  background-color: var(--color-on-accent, #0a0b12);
+}
+.k-checkbox:not([type="radio"]):checked::before {
+  transform: scale(1);
+  clip-path: polygon(14% 48%, 0 62%, 38% 100%, 100% 22%, 86% 8%, 38% 72%);
+}
+.k-checkbox:not([type="radio"]):indeterminate::before {
+  transform: scale(1);
+  clip-path: inset(40% 10% 40% 10%);
+}
+.k-checkbox[type="radio"] {
+  border-radius: 9999px;
+}
+.k-checkbox[type="radio"]::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+}
+.k-checkbox[type="radio"]:checked::before {
+  transform: scale(1);
 }
 .k-checkbox:focus {
   outline: none;
@@ -859,6 +911,15 @@ textarea.k-input {
   outline: 2px solid var(--color-accent, #8b6bff);
   outline-offset: 2px;
   box-shadow: none;
+}
+@media (forced-colors: active) {
+  .k-checkbox {
+    appearance: auto;
+    -webkit-appearance: auto;
+  }
+  .k-checkbox::before {
+    content: none;
+  }
 }
 
 /* Use the associated label as the touch target while keeping the native
@@ -1588,7 +1649,11 @@ html.light .k-toggle__knob {
   overscroll-behavior-inline: contain;
   padding-bottom: 0;
   border-bottom: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
-  scrollbar-width: thin;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .k-tabs {
+    scrollbar-width: thin;
+  }
 }
 .k-tabs > .k-tab { flex: 0 0 auto; }
 .k-tab {
@@ -1602,7 +1667,7 @@ html.light .k-toggle__knob {
   color: var(--color-text-secondary, #8a8ca6);
   cursor: pointer;
   font: inherit;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 1.5;
   white-space: nowrap;
@@ -1701,7 +1766,7 @@ html.light .k-toggle__knob {
 .k-tabs--secondary .k-tab {
   min-height: 30px;
   padding: 6px 12px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .k-tabs--compact .k-tab--active,
 .k-tabs--compact .k-tab[aria-current="page"],
@@ -1867,7 +1932,7 @@ html.light .k-modal {
   cursor: pointer;
   font: inherit;
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: 14px;
 }
 .k-modal-btn--cancel {
   background: transparent;
@@ -2640,8 +2705,12 @@ railgrid-resource-table-filter { display: contents; }
   max-height: max(0px, calc(var(--k-table-filter-panel-max-height) - 8px));
   overflow-y: auto;
   padding: 0;
-  scrollbar-color: var(--color-border-default, rgba(255, 255, 255, 0.11)) transparent;
-  scrollbar-width: thin;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .k-table__filter-options {
+    scrollbar-color: var(--color-border-default, rgba(255, 255, 255, 0.11)) transparent;
+    scrollbar-width: thin;
+  }
 }
 .k-table__filter-panel--searchable .k-table__filter-options {
   max-height: max(0px, calc(var(--k-table-filter-panel-max-height) - 78px));
@@ -2796,7 +2865,11 @@ railgrid-resource-table-filter { display: contents; }
   max-width: 100%;
   overscroll-behavior-inline: contain;
   overflow-x: auto;
-  scrollbar-width: thin;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .k-table__scroll {
+    scrollbar-width: thin;
+  }
 }
 .k-table__scroll-hint {
   align-items: center;
@@ -4298,7 +4371,7 @@ html.light .k-table__primary-tooltip {
   height: 16px;
   margin-top: 3px;
   border-radius: 999px;
-  border: 1.5px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  border: 2px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
   background: var(--color-surface-raised, #111320);
 }
 .k-share-radio.is-selected .k-share-radio__dot {
@@ -4643,6 +4716,7 @@ html.light .k-table__primary-tooltip {
   flex-direction: column;
 }
 .fp-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4650,6 +4724,33 @@ html.light .k-table__primary-tooltip {
   border-bottom: 1px solid var(--color-border-subtle);
   background: var(--color-surface-raised);
   flex: none;
+}
+.fp-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.fp-progress__bar {
+  display: block;
+  width: 38%;
+  height: 100%;
+  background: var(--color-accent);
+  animation: fp-progress-slide 1.1s ease-in-out infinite;
+}
+@keyframes fp-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(360%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fp-progress__bar {
+    width: 100%;
+    opacity: 0.65;
+    animation: none;
+  }
 }
 .fp-input {
   flex: 1;
@@ -4673,7 +4774,7 @@ html.light .k-table__primary-tooltip {
   border-radius: 4px;
   background: var(--color-accent);
   color: var(--color-on-accent);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   flex: none;
@@ -4714,8 +4815,15 @@ html.light .k-table__primary-tooltip {
   cursor: pointer;
   transition: background 80ms ease;
 }
+.fp-list.is-loading .fp-row:not(.is-pending) {
+  opacity: 0.62;
+  transition: opacity 120ms ease;
+}
 .fp-row.is-active {
   background: var(--color-surface-hover);
+}
+.fp-row.is-pending {
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
 }
 .fp-row__icon {
   color: var(--color-text-muted);
@@ -4723,6 +4831,9 @@ html.light .k-table__primary-tooltip {
 }
 .fp-row__icon--git {
   color: var(--color-success);
+}
+.fp-row__icon--pending {
+  color: var(--color-accent);
 }
 .fp-row__name {
   flex: 1;
@@ -4745,13 +4856,17 @@ html.light .k-table__primary-tooltip {
   background: var(--color-surface-hover);
   color: var(--color-text-muted);
 }
+.fp-tag--pending {
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-accent);
+}
 .fp-empty {
   padding: 20px 14px;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--color-text-muted);
   text-align: center;
   line-height: 1.45;
@@ -4767,6 +4882,14 @@ html.light .k-table__primary-tooltip {
   font-size: 11px;
   color: var(--color-text-muted);
   flex: none;
+}
+.fp-foot__status {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-accent);
+  font-weight: 500;
 }
 .fp-card .mono {
   font-family: var(--font-mono, ui-monospace, monospace);
@@ -4955,7 +5078,11 @@ dialog.k-image-gallery::backdrop {
   box-shadow: var(--k-shadow-md, 0 8px 24px rgba(0, 0, 0, 0.55));
   max-width: calc(100vw - 40px);
   overflow-x: auto;
-  scrollbar-width: thin;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .k-image-gallery__filmstrip {
+    scrollbar-width: thin;
+  }
 }
 .k-image-gallery__thumb {
   width: 48px;
@@ -4964,7 +5091,7 @@ dialog.k-image-gallery::backdrop {
   padding: 0;
   border-radius: 4px;
   overflow: hidden;
-  border: 1.5px solid transparent;
+  border: 2px solid transparent;
   background: var(--color-surface-overlay, #171927);
   opacity: 0.62;
   cursor: pointer;

@@ -87,6 +87,68 @@ export function addCustomFolder(cluster: string, userKey: string, folderName: st
   return next
 }
 
+function pinnedProjectsKey(cluster: string, userKey: string): string {
+  return `railgrid:agents:threads:pinned-projects:${encodeURIComponent(cluster)}:${encodeURIComponent(userKey)}`
+}
+
+export function readPinnedProjects(cluster: string, userKey: string): string[] {
+  if (!cluster) return []
+  try {
+    const raw = localStorage.getItem(pinnedProjectsKey(cluster, userKey))
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return Array.from(new Set(parsed.filter((v): v is string => typeof v === 'string' && !!v.trim()).map(v => v.trim())))
+  } catch {
+    return []
+  }
+}
+
+export function writePinnedProjects(cluster: string, userKey: string, keys: readonly string[]): void {
+  if (!cluster) return
+  try {
+    const unique = Array.from(new Set(keys.map(k => k.trim()).filter(Boolean)))
+    const storageKey = pinnedProjectsKey(cluster, userKey)
+    if (!unique.length) {
+      localStorage.removeItem(storageKey)
+      return
+    }
+    localStorage.setItem(storageKey, JSON.stringify(unique))
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
+export function togglePinnedProject(
+  cluster: string,
+  userKey: string,
+  projectKey: string,
+  current: readonly string[],
+): string[] {
+  const clean = projectKey.trim()
+  const base = Array.from(new Set(current.map(k => k.trim()).filter(Boolean)))
+  if (!clean) return base
+  const next = base.includes(clean)
+    ? base.filter(k => k !== clean)
+    : [clean, ...base]
+  writePinnedProjects(cluster, userKey, next)
+  return next
+}
+
+export function removePinnedProject(
+  cluster: string,
+  userKey: string,
+  projectKey: string,
+  current: readonly string[],
+): string[] {
+  const clean = projectKey.trim()
+  const base = Array.from(new Set(current.map(k => k.trim()).filter(Boolean)))
+  if (!clean || !base.includes(clean)) return base
+  const next = base.filter(k => k !== clean)
+  writePinnedProjects(cluster, userKey, next)
+  return next
+}
+
 export interface AggregateThread {
   agentName: string
   agentDisplayName: string
@@ -304,6 +366,7 @@ export function groupAggregateThreadsByMode(
     declaredLocalProjectKeys?: ReadonlySet<string> | readonly string[]
     localProjectsKnown?: boolean
     resolveLocalProject?: (entry: AggregateThread) => LocalProjectGroupResolution | null
+    pinnedProjectKeys?: readonly string[]
     sortBy?: ThreadSortBy
     manualOrder?: ThreadManualOrderMap
   } = {},
@@ -379,6 +442,7 @@ export function groupAggregateThreads(
     declaredLocalProjectKeys?: ReadonlySet<string> | readonly string[]
     localProjectsKnown?: boolean
     resolveLocalProject?: (entry: AggregateThread) => LocalProjectGroupResolution | null
+    pinnedProjectKeys?: readonly string[]
   } = {},
 ): ThreadFolderGroup[] {
   const liveProjects = options.workspaceProjects !== undefined && options.workspaceProjectsKnown !== false
@@ -493,9 +557,25 @@ export function groupAggregateThreads(
       liveLocalGroups.push(group)
     }
   }
+  let orderedLiveGroups: ThreadFolderGroup[]
+  if (options.pinnedProjectKeys?.length) {
+    const rank = new Map<string, number>()
+    for (const rawKey of options.pinnedProjectKeys) {
+      const clean = rawKey.trim()
+      if (clean && !rank.has(clean)) rank.set(clean, rank.size)
+    }
+    const allLive = [...liveProjectGroups, ...liveLocalGroups]
+    const pinnedLiveProjects = allLive
+      .filter(g => rank.has(g.key))
+      .sort((a, b) => (rank.get(a.key) ?? 0) - (rank.get(b.key) ?? 0))
+    const unpinnedLiveCloudProjects = liveProjectGroups.filter(g => !rank.has(g.key))
+    const unpinnedLiveLocalProjects = liveLocalGroups.filter(g => !rank.has(g.key))
+    orderedLiveGroups = [...pinnedLiveProjects, ...unpinnedLiveCloudProjects, ...unpinnedLiveLocalProjects]
+  } else {
+    orderedLiveGroups = [...liveProjectGroups, ...liveLocalGroups]
+  }
   const out: ThreadFolderGroup[] = [
-    ...liveProjectGroups,
-    ...liveLocalGroups,
+    ...orderedLiveGroups,
     ...removedProjectGroups,
     ...removedLocalGroups,
   ]

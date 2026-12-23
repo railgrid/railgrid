@@ -74,12 +74,12 @@
   color: var(--color-text-secondary, #8a8ca6);
 }
 
-/* Keep the divider immediately below the header, even with details open. */
+/* Keep quiet spacing below the header without a hard horizontal rule. */
 .k-ai-turn-progress--divided > .k-ai-turn-progress__header {
   width: 100%;
-  border-block-end: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .07));
-  padding-block-end: 8px;
-  margin-block-end: 8px;
+  border-block-end: 0;
+  padding-block-end: 0;
+  margin-block-end: 4px;
 }
 
 .k-ai-turn-progress__trigger:focus-visible {
@@ -479,12 +479,12 @@ html.light .k-ai-welcome-canvas__contour {
 .k-ai-welcome-canvas__dock > * {
   box-sizing: border-box;
   width: 100%;
-  max-width: var(--k-ai-conversation-content-width, 51.25rem);
+  max-width: var(--k-ai-conversation-content-width, 45rem);
   margin-inline: auto;
 }
 
 .k-ai-welcome-canvas__composer-shell {
-  max-width: calc(var(--k-ai-conversation-content-width, 51.25rem) + 8px);
+  max-width: calc(var(--k-ai-conversation-content-width, 45rem) + 8px);
   margin-block: -4px;
 }
 

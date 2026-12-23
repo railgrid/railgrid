@@ -885,6 +885,10 @@ export function edgesPageHref(ctx: RailgridContext | null | undefined, subPath =
   return addonTargetHref(ctx, { addon: 'edges', path: subPath.replace(/^\/+/, '') }) ?? ''
 }
 
+export function codePageHref(ctx: RailgridContext | null | undefined, subPath = ''): string {
+  return addonTargetHref(ctx, { addon: 'code', path: subPath.replace(/^\/+/, '') }) ?? ''
+}
+
 // followAddonLink takes over a plain click on a link to another add-on's
 // page, so the console goes there without reloading.
 export function followAddonLink(ctx: RailgridContext | null | undefined, addon: string, subPath: string, event: MouseEvent): void {

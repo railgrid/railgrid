@@ -382,6 +382,12 @@ function openConnectEdge(event: MouseEvent): void {
   event.preventDefault()
   void router.push(connectEdgePath.value)
 }
+const connectCodePath = computed(() => scopePath('/addons/code/connections'))
+function openConnectCode(event: MouseEvent): void {
+  if (!connectCodePath.value || !isPlainClick(event)) return
+  event.preventDefault()
+  void router.push(connectCodePath.value)
+}
 const showHomeWorkspaceTray = computed(() => Boolean(
   (activeAgentChoice.value?.runtimeType === 'Harness' && activeEdgeCatalog.value)
   || overlay.homeProjectsAvailable
@@ -978,6 +984,7 @@ async function send() {
               :allow-hosted-project-switch="true"
               :can-create-hosted-project="overlay.homeProjectsAvailable"
               :connect-edge-href="connectEdgePath"
+              :connect-code-href="connectCodePath"
               :has-connected-edge="hasConnectedEdge"
               :all-local-projects="workspaceLocalProjects"
               :can-switch-agent="homeAgentChoices.length > 1"
@@ -985,8 +992,10 @@ async function send() {
               :disabled="sending"
               @update:model-value="updateHomeEdgeWorkspace"
               @select-hosted-project="selectHomeHostedProject"
+              @imported-hosted-project="selectHomeHostedProject"
               @select-local-project-on-edge="selectHomeLocalProjectOnEdge"
               @connect-edge="openConnectEdge"
+              @connect-code="openConnectCode"
             />
           </template>
           <template #editor>
@@ -1100,7 +1109,7 @@ async function send() {
   color: var(--color-text-primary);
 }
 .dashboard-home__error-detail {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--color-text-secondary);
 }
 .dashboard-home__resume-pill {
@@ -1128,7 +1137,7 @@ async function send() {
   border: none;
   background: transparent;
   color: var(--color-text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
 }

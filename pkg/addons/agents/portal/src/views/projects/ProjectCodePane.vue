@@ -7,17 +7,34 @@ import {
   Copy,
   FileText,
   FolderOpen,
+  FolderUp,
   ListTree,
   Loader2,
   MoreVertical,
   RefreshCw,
   Search,
+  Upload,
   WrapText,
   X,
 } from 'lucide-vue-next'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
+import { dragCarriesFiles } from '@portal/agentkit/attachmentDrag'
+import {
+  chunkProjectUploadFiles,
+  encodeProjectUploadFile,
+  extractDroppedProjectFiles,
+  formatOversizedUploadError,
+  prepareProjectUploadFiles,
+  validatePreparedProjectUpload,
+  type PreparedUploadFile,
+} from '@portal/agentkit/projectUpload'
 import type { ApiClient } from '../../api'
-import { listProjectFiles, readProjectFile, type ProjectFileEntry } from '../../projectsApi'
+import {
+  listProjectFiles,
+  readProjectFile,
+  uploadProjectFiles,
+  type ProjectFileEntry,
+} from '../../projectsApi'
 import CodeFileIcon from './CodeFileIcon.vue'
 import { highlightCodeLines } from './codeHighlight'
 import {
@@ -54,6 +71,22 @@ const quickIndex = ref(0)
 const headerActionsRef = ref<HTMLElement | null>(null)
 const quickInputRef = ref<HTMLInputElement | null>(null)
 const treeElRef = ref<HTMLElement | null>(null)
+const uploadFilesInputRef = ref<HTMLInputElement | null>(null)
+const uploadFolderInputRef = ref<HTMLInputElement | null>(null)
+
+const uploadBusy = ref(false)
+const uploadStatus = ref('')
+const uploadNotice = ref<{ tone: 'ok' | 'error'; message: string } | null>(null)
+const uploadMenuOpen = ref(false)
+const dropTargetDir = ref<string | null>(null)
+const uploadConflict = ref<{
+  targetDir: string
+  files: PreparedUploadFile[]
+  existingPaths: string[]
+  skippedIgnored: number
+} | null>(null)
+let dragDepth = 0
+const uploadMenuRef = ref<HTMLElement | null>(null)
 
 let listSerial = 0
 let readSerial = 0
@@ -328,16 +361,236 @@ function splitPathParts(path: string): { name: string; dir: string } {
   return { name: path.slice(idx + 1), dir: path.slice(0, idx) }
 }
 
+function joinTargetPath(dir: string, relPath: string): string {
+  const cleanDir = dir.replace(/^\/+|\/+$/g, '')
+  return cleanDir ? `${cleanDir}/${relPath}` : relPath
+}
+
+function triggerUploadFiles(): void {
+  uploadMenuOpen.value = false
+  if (uploadBusy.value) return
+  uploadFilesInputRef.value?.click()
+}
+
+function triggerUploadFolder(): void {
+  uploadMenuOpen.value = false
+  if (uploadBusy.value) return
+  uploadFolderInputRef.value?.click()
+}
+
+async function onUploadInputChange(event: Event, isFolder: boolean): Promise<void> {
+  const input = event.target as HTMLInputElement | null
+  const list = input?.files
+  if (!list || !list.length) return
+  const candidates = Array.from(list).map(file => ({
+    file,
+    relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+  }))
+  if (input) input.value = ''
+  await runUploadCandidates(candidates, '', isFolder)
+}
+
+function onDropzoneDragEnter(event: DragEvent, targetDir = ''): void {
+  if (!dragCarriesFiles(event) || uploadBusy.value) return
+  event.preventDefault()
+  dragDepth += 1
+  dropTargetDir.value = targetDir
+}
+
+function onDropzoneDragOver(event: DragEvent, targetDir = ''): void {
+  if (!dragCarriesFiles(event) || uploadBusy.value) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+  dropTargetDir.value = targetDir
+}
+
+function onDropzoneDragLeave(): void {
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) dropTargetDir.value = null
+}
+
+async function onDropzoneDrop(event: DragEvent, targetDir = ''): Promise<void> {
+  if (!dragCarriesFiles(event) || uploadBusy.value) return
+  event.preventDefault()
+  dragDepth = 0
+  dropTargetDir.value = null
+  const { files: dropped, hasDirectories } = await extractDroppedProjectFiles(event.dataTransfer)
+  await runUploadCandidates(dropped, targetDir, hasDirectories)
+}
+
+async function executeUploadBatches(
+  entries: readonly PreparedUploadFile[],
+  targetDir: string,
+  overwrite: boolean,
+  existingPaths: readonly string[],
+  skippedIgnored: number,
+): Promise<void> {
+  const targetProject = props.projectName
+  if (!targetProject || !entries.length) {
+    uploadConflict.value = null
+    return
+  }
+  uploadBusy.value = true
+  uploadNotice.value = null
+  uploadStatus.value = ''
+  const batches = chunkProjectUploadFiles(entries)
+  let failedBatchIndex = 0
+  try {
+    let expectedVersions: Record<string, string> | undefined
+    if (overwrite && existingPaths.length > 0) {
+      expectedVersions = {}
+      const byPath = new Map(files.value.map(f => [f.path, f.version]))
+      for (const fullPath of existingPaths) {
+        const known = byPath.get(fullPath)
+        if (known) {
+          expectedVersions[fullPath] = known
+        } else {
+          const read = await readProjectFile(props.api.ctx, targetProject, fullPath)
+          if (read.version) expectedVersions[fullPath] = read.version
+        }
+      }
+    }
+
+    let uploaded = 0
+    for (let i = 0; i < batches.length; i++) {
+      failedBatchIndex = i
+      const batch = batches[i]
+      uploadStatus.value = batches.length > 1
+        ? `Uploading batch ${i + 1}/${batches.length}…`
+        : `Uploading ${batch.length} ${batch.length === 1 ? 'file' : 'files'}…`
+      const encoded = await Promise.all(batch.map(encodeProjectUploadFile))
+      const batchVersions: Record<string, string> = {}
+      if (overwrite && expectedVersions) {
+        for (const item of batch) {
+          const fullPath = joinTargetPath(targetDir, item.path)
+          if (expectedVersions[fullPath]) batchVersions[fullPath] = expectedVersions[fullPath]
+        }
+      }
+      await uploadProjectFiles(props.api.ctx, targetProject, {
+        ...(targetDir ? { dir: targetDir } : {}),
+        ...(overwrite && Object.keys(batchVersions).length ? { overwrite: true, expectedVersions: batchVersions } : {}),
+        files: encoded,
+      })
+      uploaded += batch.length
+    }
+    uploadConflict.value = null
+    const skipNote = skippedIgnored > 0 ? ` · skipped ${skippedIgnored} ignored` : ''
+    const whereNote = targetDir ? ` into ${targetDir}/` : ''
+    uploadNotice.value = {
+      tone: 'ok',
+      message: `Uploaded ${uploaded} ${uploaded === 1 ? 'file' : 'files'}${whereNote}${skipNote}.`,
+    }
+    await loadFiles()
+    if (!selectedPath.value && entries.length > 0) {
+      await selectFile(joinTargetPath(targetDir, entries[0].path), { preserveMenu: true })
+    }
+  } catch (err) {
+    const status = (err as { status?: number } | null)?.status
+    const conflict = (err as { conflict?: { code?: string; changedFiles?: string[] } } | null)?.conflict
+    if (!overwrite && status === 409 && conflict?.code === 'target_exists') {
+      const remaining = batches.slice(failedBatchIndex).flat()
+      await loadFiles()
+      const existingSet = new Set(files.value.map(f => f.path))
+      const refreshed = remaining
+        .map(e => joinTargetPath(targetDir, e.path))
+        .filter(p => existingSet.has(p))
+      uploadConflict.value = {
+        targetDir,
+        files: remaining,
+        existingPaths: refreshed.length
+          ? refreshed
+          : (conflict.changedFiles?.length ? conflict.changedFiles : remaining.map(e => joinTargetPath(targetDir, e.path))),
+        skippedIgnored,
+      }
+      return
+    }
+    uploadNotice.value = {
+      tone: 'error',
+      message: err instanceof Error ? err.message : 'Upload failed.',
+    }
+  } finally {
+    uploadBusy.value = false
+    uploadStatus.value = ''
+  }
+}
+
+async function runUploadCandidates(
+  candidates: ReadonlyArray<{ file: File; relativePath?: string }>,
+  targetDir = '',
+  stripSingleRootDir = false,
+): Promise<void> {
+  if (!candidates.length || uploadBusy.value) return
+  const prepared = await validatePreparedProjectUpload(
+    prepareProjectUploadFiles(candidates, { stripSingleRootDir }),
+  )
+  if (prepared.oversized.length > 0) {
+    uploadNotice.value = {
+      tone: 'error',
+      message: formatOversizedUploadError(prepared.oversized),
+    }
+    return
+  }
+  if (!prepared.files.length) {
+    uploadNotice.value = {
+      tone: 'error',
+      message: prepared.skippedIgnored > 0
+        ? 'No source files remained after skipping ignored folders (.git, node_modules, dist).'
+        : 'Select at least one file to upload.',
+    }
+    return
+  }
+  const existingSet = new Set(files.value.map(f => f.path))
+  const existingPaths = prepared.files
+    .map(entry => joinTargetPath(targetDir, entry.path))
+    .filter(fullPath => existingSet.has(fullPath))
+  if (existingPaths.length > 0) {
+    uploadConflict.value = {
+      targetDir,
+      files: prepared.files,
+      existingPaths,
+      skippedIgnored: prepared.skippedIgnored,
+    }
+    return
+  }
+  await executeUploadBatches(prepared.files, targetDir, false, [], prepared.skippedIgnored)
+}
+
+async function resolveConflictOverwrite(): Promise<void> {
+  const pending = uploadConflict.value
+  if (!pending || uploadBusy.value) return
+  await executeUploadBatches(pending.files, pending.targetDir, true, pending.existingPaths, pending.skippedIgnored)
+}
+
+async function resolveConflictSkip(): Promise<void> {
+  const pending = uploadConflict.value
+  if (!pending || uploadBusy.value) return
+  const existingSet = new Set(pending.existingPaths)
+  const kept = pending.files.filter(entry => !existingSet.has(joinTargetPath(pending.targetDir, entry.path)))
+  if (!kept.length) {
+    uploadConflict.value = null
+    uploadNotice.value = {
+      tone: 'ok',
+      message: 'Skipped all existing files; no changes uploaded.',
+    }
+    return
+  }
+  await executeUploadBatches(kept, pending.targetDir, false, [], pending.skippedIgnored)
+}
+
 function handleDocumentPointerDown(event: PointerEvent): void {
-  if (!menuOpen.value) return
   const target = event.target as Node | null
-  if (target && headerActionsRef.value?.contains(target)) return
-  menuOpen.value = false
+  if (menuOpen.value && !(target && headerActionsRef.value?.contains(target))) {
+    menuOpen.value = false
+  }
+  if (uploadMenuOpen.value && !(target && uploadMenuRef.value?.contains(target))) {
+    uploadMenuOpen.value = false
+  }
 }
 
 function handleDocumentKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
     if (quickOpen.value) closeQuickPicker()
+    else if (uploadMenuOpen.value) uploadMenuOpen.value = false
     else if (menuOpen.value) menuOpen.value = false
   }
 }
@@ -361,6 +614,12 @@ watch(() => props.projectName, () => {
   expandedDirs.value = new Set()
   focusedTreePath.value = ''
   menuOpen.value = false
+  uploadMenuOpen.value = false
+  uploadConflict.value = null
+  uploadNotice.value = null
+  uploadStatus.value = ''
+  dropTargetDir.value = null
+  dragDepth = 0
   quickOpen.value = false
 })
 
@@ -408,6 +667,52 @@ onBeforeUnmount(() => {
       <div v-else class="agents-code-breadcrumb agents-code-breadcrumb--empty" />
 
       <div ref="headerActionsRef" class="agents-code-header__actions">
+        <div ref="uploadMenuRef" class="agents-code-menu-wrap">
+          <button
+            type="button"
+            class="agents-code-iconbtn agents-code-upload-btn"
+            :class="{ 'is-active': uploadMenuOpen }"
+            :disabled="uploadBusy || !projectName"
+            title="Upload files or folder"
+            aria-label="Upload files or folder"
+            aria-haspopup="menu"
+            :aria-expanded="uploadMenuOpen"
+            data-code-upload-trigger
+            @click="uploadMenuOpen = !uploadMenuOpen"
+          >
+            <Loader2 v-if="uploadBusy" :size="14" class="k-spin" aria-hidden="true" />
+            <Upload v-else :size="14" :stroke-width="1.8" aria-hidden="true" />
+            <span>{{ uploadBusy ? (uploadStatus || 'Uploading…') : 'Upload' }}</span>
+          </button>
+
+          <div v-if="uploadMenuOpen" class="agents-code-menu" role="menu">
+            <button type="button" class="agents-code-menu__item" role="menuitem" @click="triggerUploadFiles">
+              <Upload :size="14" aria-hidden="true" />
+              <span>Upload files…</span>
+            </button>
+            <button type="button" class="agents-code-menu__item" role="menuitem" @click="triggerUploadFolder">
+              <FolderUp :size="14" aria-hidden="true" />
+              <span>Upload folder…</span>
+            </button>
+          </div>
+        </div>
+
+        <input
+          ref="uploadFilesInputRef"
+          type="file"
+          multiple
+          hidden
+          @change="onUploadInputChange($event, false)"
+        />
+        <input
+          ref="uploadFolderInputRef"
+          type="file"
+          webkitdirectory
+          multiple
+          hidden
+          @change="onUploadInputChange($event, true)"
+        />
+
         <div class="agents-code-menu-wrap">
           <button
             type="button"
@@ -503,6 +808,34 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <div v-if="uploadConflict" class="agents-code-conflict" role="alert" data-code-upload-conflict>
+      <span class="agents-code-conflict__msg">
+        <strong>{{ uploadConflict.existingPaths.length }} {{ uploadConflict.existingPaths.length === 1 ? 'file already exists' : 'files already exist' }}</strong>
+        in {{ projectName }}. Replace using current versions?
+      </span>
+      <div class="agents-code-conflict__actions">
+        <button type="button" class="k-btn k-btn--ghost" :disabled="uploadBusy" data-code-conflict-skip @click="resolveConflictSkip">
+          Skip existing
+        </button>
+        <button type="button" class="k-btn k-btn--primary" :disabled="uploadBusy" data-code-conflict-overwrite @click="resolveConflictOverwrite">
+          Overwrite ({{ uploadConflict.existingPaths.length }})
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-else-if="uploadNotice"
+      class="agents-code-upload-notice"
+      :class="`is-${uploadNotice.tone}`"
+      role="status"
+      aria-live="polite"
+    >
+      <span>{{ uploadNotice.message }}</span>
+      <button type="button" class="agents-code-upload-notice__close" aria-label="Dismiss upload notice" @click="uploadNotice = null">
+        <X :size="13" aria-hidden="true" />
+      </button>
+    </div>
+
     <div class="agents-code-split">
       <div class="agents-code-main">
         <div v-if="error && files.length === 0" class="agents-code-notice">
@@ -518,8 +851,27 @@ onBeforeUnmount(() => {
           <Loader2 class="k-spin" :size="18" aria-hidden="true" />
           <span>Loading workspace files…</span>
         </div>
-        <div v-else-if="files.length === 0" class="agents-project-state">
-          <span>No files generated yet in {{ projectName }}.</span>
+        <div
+          v-else-if="files.length === 0"
+          class="agents-project-state agents-code-empty-drop"
+          :class="{ 'is-dragover': dropTargetDir === '' }"
+          data-code-empty-dropzone
+          @dragenter="onDropzoneDragEnter($event, '')"
+          @dragover="onDropzoneDragOver($event, '')"
+          @dragleave="onDropzoneDragLeave"
+          @drop="onDropzoneDrop($event, '')"
+        >
+          <FolderUp :size="20" class="agents-code-empty-drop__icon" aria-hidden="true" />
+          <span class="agents-code-empty-drop__title">No files in {{ projectName }} yet.</span>
+          <span class="agents-code-empty-drop__desc">Drop a folder or code files here, upload directly, or ask the agent in chat.</span>
+          <div class="agents-code-empty-drop__actions">
+            <button type="button" class="k-btn k-btn--primary" :disabled="uploadBusy" @click="triggerUploadFolder">
+              Upload folder
+            </button>
+            <button type="button" class="k-btn" :disabled="uploadBusy" @click="triggerUploadFiles">
+              Upload files
+            </button>
+          </div>
         </div>
         <template v-else>
           <div v-if="error" class="agents-code-notice">
@@ -578,9 +930,13 @@ onBeforeUnmount(() => {
 
       <aside
         class="agents-code-sidebar"
-        :class="{ 'is-collapsed': !sidebarOpen }"
+        :class="{ 'is-collapsed': !sidebarOpen, 'is-dragover': dropTargetDir !== null }"
         :aria-hidden="!sidebarOpen"
         :inert="!sidebarOpen"
+        @dragenter="onDropzoneDragEnter($event, '')"
+        @dragover="onDropzoneDragOver($event, '')"
+        @dragleave="onDropzoneDragLeave"
+        @drop="onDropzoneDrop($event, '')"
       >
         <div class="agents-code-sidebar__inner">
           <div class="agents-code-sidebar__head">
@@ -628,12 +984,16 @@ onBeforeUnmount(() => {
                 'is-dir': row.node.dir,
                 'is-active': !row.node.dir && selectedPath === row.node.path,
                 'is-focused': focusedTreePath === row.node.path,
+                'is-drop-target': row.node.dir && dropTargetDir === row.node.path,
               }"
               :style="{ paddingInlineStart: `${12 + row.depth * 14}px` }"
               :data-tree-path="row.node.path"
               :aria-expanded="row.node.dir ? expandedDirs.has(row.node.path) : undefined"
               :aria-selected="!row.node.dir && selectedPath === row.node.path"
               :title="row.node.path"
+              @dragenter.stop="row.node.dir && onDropzoneDragEnter($event, row.node.path)"
+              @dragover.stop="row.node.dir && onDropzoneDragOver($event, row.node.path)"
+              @drop.stop="row.node.dir && onDropzoneDrop($event, row.node.path)"
               @click="row.node.dir ? (focusedTreePath = row.node.path, toggleDir(row.node.path)) : selectFile(row.node.path)"
             >
               <CodeFileIcon
