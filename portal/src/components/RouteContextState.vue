@@ -14,9 +14,11 @@ const markGradientId = `rg-route-gate-mark-${useId()}`
 // router committing its destination. Only settled failures are error screens.
 const busy = computed(() => !['unavailable', 'pending', 'error'].includes(context.state))
 const activeScope = computed(() => context.target ?? parsePortalScope(context.destination || router.currentRoute.value.path))
-const busyLabel = computed(() => activeScope.value?.workspaceUUID ? 'Loading workspace…' : 'Opening destination…')
+const busyLabel = computed(() =>
+  context.loadingLabel || (activeScope.value?.workspaceUUID ? 'Loading workspace…' : 'Opening destination…'),
+)
 const title = computed(() => busy.value ? 'Opening destination' : context.state === 'pending' ? 'Workspace is provisioning' : context.state === 'error' ? 'Unable to verify destination' : 'Destination unavailable')
-function retry() { if (context.target) void context.resolve(context.target, true) }
+function retry() { context.retry() }
 function switchAccount() {
   const destination = router.currentRoute.value.fullPath
   rememberPortalNext(destination)

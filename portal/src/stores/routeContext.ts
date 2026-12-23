@@ -16,10 +16,12 @@ const DASHBOARD_WARM_TIMEOUT_MS = 1500
 export const useRouteContextStore = defineStore('route-context', () => {
   const state = ref<'idle' | 'loading' | 'ready' | 'unavailable' | 'pending' | 'error'>('idle')
   const message = ref('')
+  const loadingLabel = ref('')
   const destination = ref('')
   const generation = ref(0)
   const target = ref<NavigationScope | null>(null)
   let identity = ''
+  let retryHandler: (() => Promise<void> | void) | null = null
   const auth = useAuthStore()
   const tenant = useTenantStore()
   const addons = useAddonsStore()
@@ -50,6 +52,27 @@ export const useRouteContextStore = defineStore('route-context', () => {
     target.value = null
     state.value = 'idle'
     message.value = ''
+    loadingLabel.value = ''
+    retryHandler = null
+  }
+
+  function setSettled(
+    nextState: 'unavailable' | 'pending' | 'error',
+    nextMessage: string,
+    onRetry?: () => Promise<void> | void,
+  ): void {
+    state.value = nextState
+    message.value = nextMessage
+    loadingLabel.value = ''
+    retryHandler = onRetry ?? null
+  }
+
+  function retry(): void {
+    if (retryHandler) {
+      void retryHandler()
+      return
+    }
+    if (target.value) void resolve(target.value, true)
   }
 
   async function warmDashboardContext(current: () => boolean, session: number): Promise<boolean> {
@@ -97,6 +120,8 @@ export const useRouteContextStore = defineStore('route-context', () => {
     target.value = scope
     state.value = 'loading'
     message.value = ''
+    loadingLabel.value = ''
+    retryHandler = null
     auth.setClusterName(null)
     const current = () => revision === generation.value
     try {
@@ -176,5 +201,5 @@ export const useRouteContextStore = defineStore('route-context', () => {
     }
   }
 
-  return { state, message, destination, generation, target, resolve, invalidate, blocksRoute }
+  return { state, message, loadingLabel, destination, generation, target, resolve, invalidate, setSettled, retry, blocksRoute }
 })

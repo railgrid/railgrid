@@ -16,13 +16,12 @@ import { pageMargins } from '@/lib/dockLayout'
 import { AGENTS_LAUNCHER_RESERVE_PX } from '@/lib/overlayResize'
 import { useAddonDocksStore } from '@/stores/addonDocks'
 import { normalizeNavFilterQuery, shouldHandleQuickSearchShortcut } from '@/composables/navFilter'
-import { useDelayedLoading } from '@/portalkit/useDelayedLoading'
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import WorkspaceOverflowMenu from '@/components/WorkspaceOverflowMenu.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
 import FirstWorkspaceWizard from '@/components/FirstWorkspaceWizard.vue'
 import NavIcon from '@/components/NavIcon.vue'
-import { Blocks, ChevronRight, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Loader2, Search, X, Command } from 'lucide-vue-next'
+import { Blocks, ChevronRight, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Search, X, Command } from 'lucide-vue-next'
 import { activeChild, addonNavGroups, filterNavGroups, isActiveRoute, partitionWorkspaceItems, type NavGroup, type NavItem } from '@/lib/shellNavigation'
 
 const { scopePath, routePath } = useScopedNavigation()
@@ -59,29 +58,6 @@ const showWorkspaceWizard = computed(() => {
   return true
 })
 
-// Do not mount workspace-scoped content against a selected workspace whose
-// kcp cluster is still provisioning (or whose backing row disappeared).
-// Keep an already-authorized usable workspace (`activeWorkspaceUsable`) mounted
-// while WorkspaceSwitcher refreshes the full org workspace list in the background.
-const showWorkspacePending = computed(() => {
-  const path = routePath.value
-  if (path === '/workspaces' || path === '/settings' || path.startsWith('/settings/')) return false
-  if (path === '/organizations' || path.startsWith('/organizations/')) return false
-  if (!auth.token) return false
-  if (!tenantStore.workspaceUUID) return true
-  if (tenantStore.activeWorkspaceUsable) return false
-  return true
-})
-const showWorkspacePendingIndicator = useDelayedLoading(showWorkspacePending)
-const showWorkspacePendingContent = computed(() =>
-  tenantStore.workspaceLoadState === 'error' || showWorkspacePendingIndicator.value,
-)
-const workspacePendingTitle = computed(() => {
-  if (tenantStore.workspaceLoadState === 'error') return 'Workspace data is unavailable'
-  if (!tenantStore.workspaceSelectionHydrated) return 'Loading workspace…'
-  return 'Workspace is still provisioning'
-})
-
 // An explicit organization switch intentionally leaves workspaceUUID empty.
 // Keep workspace-scoped routes from rendering against auth.clusterName's
 // previous transport target while the user is in that org-only state. The
@@ -93,41 +69,6 @@ watchEffect(() => {
   const path = routePath.value
   if (path === '/workspaces' || path === '/settings' || path.startsWith('/settings/') || path === '/organizations' || path.startsWith('/organizations/')) return
   void router.replace(`/${tenantStore.orgUUID}/workspaces`)
-})
-
-// Keep the routed slot suppressed for the whole navigation transition, but
-// defer the explanatory shell so a fast workspace switch does not flash a
-// status message. Watching the token (rather than only its boolean state)
-// resets the timer for a newer switch that starts before an older navigation
-// settles.
-const WORKSPACE_TRANSITION_INDICATOR_DELAY_MS = 200
-const showWorkspaceTransitionIndicator = ref(false)
-let workspaceTransitionTimer: ReturnType<typeof setTimeout> | undefined
-
-function clearWorkspaceTransitionTimer(): void {
-  if (workspaceTransitionTimer === undefined) return
-  clearTimeout(workspaceTransitionTimer)
-  workspaceTransitionTimer = undefined
-}
-
-watch(
-  () => tenantStore.workspaceTransitionToken,
-  (token) => {
-    clearWorkspaceTransitionTimer()
-    showWorkspaceTransitionIndicator.value = false
-    if (token === null) return
-    workspaceTransitionTimer = setTimeout(() => {
-      workspaceTransitionTimer = undefined
-      if (tenantStore.workspaceTransitionToken === token) {
-        showWorkspaceTransitionIndicator.value = true
-      }
-    }, WORKSPACE_TRANSITION_INDICATOR_DELAY_MS)
-  },
-  { immediate: true, flush: 'sync' },
-)
-
-onUnmounted(() => {
-  clearWorkspaceTransitionTimer()
 })
 
 // The terminal dock sits over the bottom of the page; the page ends above it,
@@ -220,13 +161,6 @@ const isActive = (path: string, exact = false, excludePrefixes?: readonly string
 function handleLogout() {
   auth.logout()
   router.push('/login')
-}
-
-function retryWorkspaceHydration() {
-  if (!tenantStore.orgUUID) return
-  void tenantStore.fetchWorkspaces(tenantStore.orgUUID, {
-    selectDefault: tenantStore.workspaceMode !== 'organization',
-  })
 }
 
 // --- Collapsible + hover-to-expand sidebar rail ---
@@ -431,9 +365,6 @@ interface ContextStatus {
 // shell names a confirmed provisioning or unavailable state. "Live" remains
 // reserved for a selected workspace whose backing cluster is known to be usable.
 const contextStatus = computed<ContextStatus>(() => {
-  if (tenantStore.workspaceTransitioning) {
-    return { label: 'Switching', live: false, visible: true, dotClass: 'bg-warning', textClass: 'text-warning' }
-  }
   if (!tenantStore.orgUUID) {
     return { label: 'Choose organization', live: false, visible: true, dotClass: 'bg-text-secondary', textClass: 'text-text-secondary' }
   }
@@ -874,35 +805,7 @@ const contextStatus = computed<ContextStatus>(() => {
         auth cluster.
       -->
       <div :key="auth.clusterName ?? 'unauth'" :class="slotClass">
-        <div
-          v-if="tenantStore.workspaceTransitioning"
-          class="flex min-h-52 flex-col items-center justify-center px-4 py-12 text-center"
-          aria-busy="true"
-        >
-          <div v-if="showWorkspaceTransitionIndicator" class="flex flex-col items-center">
-            <Loader2 class="h-5 w-5 animate-spin text-accent" :stroke-width="1.75" aria-hidden="true" />
-            <p class="mt-3 text-[13px] font-semibold text-text-primary">Switching workspace…</p>
-          </div>
-        </div>
-        <FirstWorkspaceWizard v-else-if="showWorkspaceWizard" />
-        <div v-else-if="showWorkspacePending" class="flex min-h-52 flex-col items-center justify-center px-4 py-12 text-center" aria-busy="true">
-          <div v-if="showWorkspacePendingContent" class="k-delayed-loading flex flex-col items-center" role="status" aria-live="polite">
-            <Loader2 v-if="tenantStore.workspaceLoadState !== 'error'" class="h-5 w-5 animate-spin text-accent" :stroke-width="1.75" aria-hidden="true" />
-            <p class="mt-3 text-[13px] font-semibold text-text-primary">{{ workspacePendingTitle }}</p>
-            <p v-if="tenantStore.workspaceLoadState === 'error'" class="mt-1 max-w-sm text-[11px] text-danger">
-              {{ tenantStore.error ?? 'The workspace list could not be loaded.' }}
-            </p>
-            <p v-else-if="tenantStore.workspaceSelectionHydrated" class="mt-1 max-w-sm text-[11px] text-text-secondary">
-              This workspace will become available when its operating cluster is ready. Workspace-scoped tools stay paused until then.
-            </p>
-            <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
-              <button v-if="tenantStore.workspaceLoadState === 'error'" type="button" class="k-btn k-btn--ghost text-[11px]" @click="retryWorkspaceHydration">
-                Retry
-              </button>
-              <router-link :to="scopePath('/settings/organizations')" class="k-btn k-btn--ghost text-[11px]">Organization settings</router-link>
-            </div>
-          </div>
-        </div>
+        <FirstWorkspaceWizard v-if="showWorkspaceWizard" />
         <slot v-else />
       </div>
     </main>
