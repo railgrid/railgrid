@@ -240,7 +240,7 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
   assert.match(threadSrc, /sameCitationIndex/, 'AgentThread referencesByMessageID should compare citationIndex structurally')
   assert.match(threadSrc, /draft\.value = text/, 'AgentThread submitDraft should restore draft when send or steer fails')
   assert.match(threadSrc, /cancelRequested/, 'AgentThread should render stopping state when interrupt was requested')
-  assert.match(threadSrc, /continuing\.value/, 'AgentThread Continue button must guard concurrent continue clicks')
+  assert.doesNotMatch(threadSrc, /\bcanContinue\b|\bcontinueTurn\b|\bonContinue\b/, 'AgentThread must not render the removed Continue button')
 
   const requestCardSrc = await readFile(path.join(here, 'AgentRequestCard.vue'), 'utf8')
   assert.match(requestCardSrc, /<span :id="`\$\{id\}-question-heading`" class="k-ai-request-card__heading-title">/, 'Question heading ID must exclude nav controls')

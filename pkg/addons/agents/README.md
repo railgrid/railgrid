@@ -123,7 +123,7 @@ grant what the Agent names and kcp, asked then and not from a cache, lets
 the ServiceAccount do each of it; it names what is missing. The role and
 binding are watched; the one wait on a clock is kcp's authorizer catching up
 with a role just written, asked again every two seconds. `Ready` is False
-until all of them are True, and until then a chat `turn` or `continue` is
+until all of them are True, and until then a chat `turn` is
 refused with 409 `not_ready`, naming the condition and why. A turn still asks
 kcp (a SubjectAccessReview) when it starts.
 
@@ -181,7 +181,6 @@ the session's journal (server-sent events, `?sessionID=&afterSequence=`).
 | `turn` | `{sessionID, content, clientRequestID?, attachments?: [id]}` | `{turn}`; one active turn per session. `attachments` are the caller's uploads (the `attachments` verb) the message carries |
 | `steer` | `{sessionID, content}` | `{item}`: taken before the next model request |
 | `interrupt` | `{sessionID, turnID?}` | `{turn}` |
-| `continue` | `{sessionID, turnID, content?}` | `{turn}` after an interrupted or exhausted one |
 | `respond` | `{sessionID, requestID, approved? \| answer?, note?}` | `{request}`: what `inbox` lists |
 | `turn-status` | `{sessionID, turnID?}` | `{turn, requests}` |
 

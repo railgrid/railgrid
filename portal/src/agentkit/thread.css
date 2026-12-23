@@ -645,13 +645,12 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
   padding: 10px 14px;
-  border: 1px solid var(--color-border-subtle, #e7e6f1);
+  border: 1px solid color-mix(in srgb, var(--color-danger, #b22a32) 32%, var(--color-border-subtle, #e7e6f1));
   border-radius: 6px;
-  background: var(--color-surface-raised, #ffffff);
-  color: var(--color-text-secondary, #565975);
+  background: color-mix(in srgb, var(--color-danger, #b22a32) 6%, var(--color-surface-raised, #ffffff));
+  color: var(--color-danger, #b22a32);
   font-size: 13px;
 }
 

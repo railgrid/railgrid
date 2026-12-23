@@ -235,7 +235,7 @@ export function activeTurn(state: ChatState): Turn | undefined {
   return found
 }
 
-// latestTurn is the most recent turn: the one `continue` resumes.
+// latestTurn is the most recent turn in the session.
 export function latestTurn(state: ChatState): Turn | undefined {
   let found: Turn | undefined
   for (const turn of state.turns.values()) if (!found || turn.createdAt > found.createdAt) found = turn

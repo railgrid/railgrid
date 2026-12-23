@@ -178,7 +178,8 @@ type Turn struct {
 	ClientRequestID string     `json:"clientRequestID,omitempty"`
 	Mode            string     `json:"mode,omitempty"`
 	Status          TurnStatus `json:"status"`
-	ParentTurnID    string     `json:"parentTurnID,omitempty"`
+	// ParentTurnID is retained for historical sessions created by the removed continue verb.
+	ParentTurnID string `json:"parentTurnID,omitempty"`
 	// Checkpoint is the runtime's resumable state, opaque to the store.
 	Checkpoint json.RawMessage `json:"checkpoint,omitempty"`
 	// Revision is the compare-and-swap token. Every update and every lease
@@ -298,11 +299,12 @@ type Item struct {
 type EventType string
 
 const (
-	EventSessionCreated    EventType = "session.created"
-	EventSessionUpdated    EventType = "session.updated"
-	EventTurnStarted       EventType = "turn.started"
-	EventTurnRunning       EventType = "turn.running"
-	EventTurnSteered       EventType = "turn.steered"
+	EventSessionCreated EventType = "session.created"
+	EventSessionUpdated EventType = "session.updated"
+	EventTurnStarted    EventType = "turn.started"
+	EventTurnRunning    EventType = "turn.running"
+	EventTurnSteered    EventType = "turn.steered"
+	// EventTurnContinued is retained for historical sessions created by the removed continue verb.
 	EventTurnContinued     EventType = "turn.continued"
 	EventTurnWaiting       EventType = "turn.waiting"
 	EventTurnCompleted     EventType = "turn.completed"
