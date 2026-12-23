@@ -1,22 +1,30 @@
 <script setup lang="ts">
-import { Hexagon, ArrowLeft } from 'lucide-vue-next'
+import { ArrowLeft } from 'lucide-vue-next'
+import RailgridMark from '@/portalkit/RailgridMark.vue'
 </script>
 
 <template>
-  <div class="contour-grid relative flex min-h-screen items-center justify-center bg-surface">
-    <div class="relative text-center">
-      <div class="k-card mx-auto flex h-20 w-20 items-center justify-center">
-        <Hexagon class="h-10 w-10 text-text-muted/25" :stroke-width="1.25" />
-      </div>
-      <h1 class="font-sans mt-6 text-7xl font-semibold tracking-tighter text-text-primary">404</h1>
-      <p class="mt-2 text-[13px] text-text-muted">This page doesn't exist</p>
+  <main class="grid min-h-dvh place-items-center bg-surface px-6 py-12">
+    <section class="w-full max-w-sm text-center" aria-labelledby="not-found-heading">
+      <RailgridMark class="mx-auto size-11" :stroke-width="2.1" />
+
+      <h1
+        id="not-found-heading"
+        class="mt-5 font-sans text-5xl/none font-semibold tracking-tight tabular-nums text-text-primary"
+      >
+        404
+      </h1>
+      <p class="mt-2.5 text-sm leading-relaxed text-text-secondary">
+        This page doesn't exist.
+      </p>
+
       <router-link
         to="/"
-        class="k-btn k-btn--ghost mt-8 inline-flex items-center gap-2"
+        class="k-btn k-btn--primary mt-7 inline-flex min-h-10 items-center gap-2 px-[18px]"
       >
-        <ArrowLeft class="h-3.5 w-3.5" :stroke-width="1.75" />
+        <ArrowLeft class="h-3.5 w-3.5" :stroke-width="1.85" aria-hidden="true" />
         Back to home
       </router-link>
-    </div>
-  </div>
+    </section>
+  </main>
 </template>
