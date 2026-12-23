@@ -29,8 +29,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 
+	"k8s.io/client-go/rest"
+
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/attachments"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
@@ -167,7 +170,36 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 	}
 	// The workspace's search and browser come with every turn; a
 	// websearch connection the Agent names searches instead.
-	shared, browser := studioTools(ctx, tp.Workspace, tp.Config, a.backends)
+	var browserOpts studioBrowserOptions
+	if a.addons != nil && tp.Token != nil {
+		browserOpts.AgentConfig = func(ctx context.Context) (*rest.Config, error) {
+			bearer, _, err := tp.Token(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return a.addons.workspace(scope.Cluster, bearer), nil
+		}
+	}
+	if a.hooks.Attachments != nil && strings.TrimSpace(tc.Session.ID) != "" && strings.TrimSpace(tc.Turn.ID) != "" {
+		browserOpts.PersistImage = func(ctx context.Context, _ tools.TurnInfo, filename, mediaType string, data []byte) (*tools.ImageReceipt, error) {
+			saved, err := a.hooks.Attachments.SaveTurnAttachment(ctx, scope, tc.Session.ID, tc.Turn.ID, attachments.Upload{
+				Filename:    filename,
+				ContentType: mediaType,
+				Data:        data,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return &tools.ImageReceipt{
+				ID:          saved.ID,
+				Filename:    saved.Filename,
+				ContentType: saved.MediaType,
+				SizeBytes:   saved.Size,
+				SHA256:      saved.SHA256,
+			}, nil
+		}
+	}
+	shared, browser := studioTools(ctx, tp.Workspace, tp.Config, a.backends, browserOpts)
 	web.Shared = shared
 	add(web)
 	if browser != nil {

@@ -1359,6 +1359,7 @@ railgrid-addon-agents .agents-inline-quote__label {
   white-space: nowrap;
 }
 railgrid-addon-agents .agents-message-attachments { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 100%; }
+railgrid-addon-agents .agents-assistant-images { margin-top: 10px; max-width: 100%; }
 railgrid-addon-agents .agents-message-attachment-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 railgrid-addon-agents .agents-message-attachment-download { display: inline-flex; align-items: center; gap: 4px; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 railgrid-addon-agents .agents-message-attachment-note { margin: 0; text-align: right; overflow-wrap: anywhere; }

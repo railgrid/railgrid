@@ -12,7 +12,7 @@ Workspace file writes (`apps__write_file`, `apps__edit_file`, `apps__delete_file
 - **`503: the add-on runs without a runtime cluster`** (or `502` wrapping `503`): The workspace's `infrastructure` provider has no runtime cluster attached (`kro` disabled). Stop calling `sync_development` / `development_logs` repeatedly; inform the user that the workspace edits are saved, while the live sandbox/preview requires an active runtime cluster.
 - **No `package.json` or wrong component path**: If `package.json` is missing at the component root, `simple-webapp` falls back to serving static files or fails sync (`502`). Verify files are in the component root (`/` or `web/` + `api/`).
 - **Version conflict on edit**: Re-read the file with `apps__read_file` to get the fresh `version` token and retry the edit.
-- **Private preview URL answers `302`**: Development previews are `private` or `restricted` by default so non-browser clients (curl) redirect to platform auth. Verify runtime behavior via `apps__development_status` and `apps__development_logs` rather than expecting unauthenticated `curl` on a private preview URL.
+- **Private preview URL answers `302`**: Development previews are `private` or `restricted` by default so non-browser clients (curl) redirect to platform auth. Verify runtime behavior via `apps__development_status` and `apps__development_logs` rather than expecting unauthenticated `curl` on a private preview URL. For visual inspection or screenshots, the workspace browser tools (`web__browser_navigate` and `web__browser_take_screenshot`) authenticate automatically to private workspace previews.
 
 ## 2. Repository commits & checkpoints
 

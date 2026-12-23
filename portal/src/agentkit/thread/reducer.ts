@@ -284,7 +284,28 @@ function toolOf(item: Item): ToolCall {
     pending: item.status === 'in_progress',
     ...appOf(item, data, failed),
     ...uiOf(item, data, failed),
+    ...imagesOf(item, data, failed),
   }
+}
+
+// imagesOf extracts persisted tool-generated image receipts from a settled, successful tool item.
+function imagesOf(item: Item, data: Record<string, unknown>, failed: boolean): { images?: ToolCall['images'] } {
+  if (failed || item.status !== 'completed') return {}
+  const list = data.images
+  if (!Array.isArray(list) || !list.length) return {}
+  const out: NonNullable<ToolCall['images']> = []
+  for (const raw of list) {
+    const img = record(raw)
+    const id = typeof img.id === 'string' ? img.id.trim() : ''
+    const filename = typeof img.filename === 'string' ? img.filename.trim() : ''
+    const contentType = typeof img.contentType === 'string' ? img.contentType.trim() : ''
+    const sha256 = typeof img.sha256 === 'string' ? img.sha256.trim() : ''
+    const sizeBytes = typeof img.sizeBytes === 'number' && Number.isFinite(img.sizeBytes) && img.sizeBytes >= 0 ? img.sizeBytes : -1
+    const createdAt = typeof img.createdAt === 'string' && img.createdAt ? img.createdAt : (item.updatedAt || item.createdAt || '')
+    if (!id || !filename || !contentType || !sha256 || sizeBytes < 0) continue
+    out.push({ id, filename, contentType, sizeBytes, sha256, createdAt })
+  }
+  return out.length ? { images: out } : {}
 }
 
 // uiOf is the Generative UI receipt of a settled, successful render_ui item.

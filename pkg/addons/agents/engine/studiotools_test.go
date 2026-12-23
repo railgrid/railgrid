@@ -23,8 +23,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -63,7 +67,7 @@ func TestStudioToolsGating(t *testing.T) {
 			if tc.studio != nil {
 				b = b.WithObjects(tc.studio)
 			}
-			search, browser := studioTools(context.Background(), b.Build(), config, appsbackend.Backends{})
+			search, browser := studioTools(context.Background(), b.Build(), config, appsbackend.Backends{}, studioBrowserOptions{})
 			if got := search != nil; got != tc.wantSearch {
 				t.Fatalf("search offered = %v, want %v", got, tc.wantSearch)
 			}
@@ -73,10 +77,12 @@ func TestStudioToolsGating(t *testing.T) {
 			if search != nil && search.Endpoint != "https://hub.example/clusters/abc/apis/infrastructure.railgrid.ai/v1alpha1/instances/apps-search/proxy" {
 				t.Fatalf("search endpoint = %q", search.Endpoint)
 			}
-			if mcp, ok := browser.(tools.MCP); ok {
-				if mcp.Endpoint != "https://hub.example/clusters/abc/apis/infrastructure.railgrid.ai/v1alpha1/instances/apps-browser/proxy" || !mcp.NoRoots {
-					t.Fatalf("browser = %+v", mcp)
+			if sb, ok := browser.(studioBrowser); ok {
+				if sb.mcp.Endpoint != "https://hub.example/clusters/abc/apis/infrastructure.railgrid.ai/v1alpha1/instances/apps-browser/proxy" || !sb.mcp.NoRoots || !sb.mcp.ShowImages {
+					t.Fatalf("browser = %+v", sb.mcp)
 				}
+			} else if tc.wantBrows {
+				t.Fatalf("expected studioBrowser, got %T", browser)
 			}
 		})
 	}
@@ -103,9 +109,9 @@ func TestStudioToolsProvided(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme.NewScheme()).
 		WithObjects(studio(appsv1alpha1.StudioServiceReady, appsv1alpha1.StudioServiceReady)).Build()
 	config := &rest.Config{Host: "https://hub.example/clusters/abc", BearerToken: "addon-token"}
-	shared, browser := studioTools(context.Background(), c, config, backends)
-	mcp, ok := browser.(tools.MCP)
-	if !ok || mcp.Endpoint != "http://browser.example:8931/mcp" || !mcp.NoRoots {
+	shared, browser := studioTools(context.Background(), c, config, backends, studioBrowserOptions{})
+	sb, ok := browser.(studioBrowser)
+	if !ok || sb.mcp.Endpoint != "http://browser.example:8931/mcp" || !sb.mcp.NoRoots || !sb.mcp.ShowImages {
 		t.Fatalf("browser = %+v", browser)
 	}
 	set, err := tools.Web{Shared: shared}.Open(context.Background(), tools.TurnInfo{})
@@ -137,7 +143,7 @@ func TestStudioSearchThroughProxy(t *testing.T) {
 	config := &rest.Config{Host: hub.URL + "/clusters/abc", BearerToken: "addon-token"}
 	c := fake.NewClientBuilder().WithScheme(scheme.NewScheme()).
 		WithObjects(studio(appsv1alpha1.StudioServiceReady, "")).Build()
-	shared, _ := studioTools(context.Background(), c, config, appsbackend.Backends{})
+	shared, _ := studioTools(context.Background(), c, config, appsbackend.Backends{}, studioBrowserOptions{})
 	set, err := tools.Web{Shared: shared}.Open(context.Background(), tools.TurnInfo{})
 	if err != nil {
 		t.Fatal(err)
@@ -166,5 +172,198 @@ func TestStudioSearchThroughProxy(t *testing.T) {
 	}
 	if !strings.Contains(out, "https://railgrid.ai") {
 		t.Fatalf("output = %q", out)
+	}
+}
+
+func makeTestInstance(name, appURL, access string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "infrastructure.railgrid.ai/v1alpha1",
+			"kind":       "Instance",
+			"metadata":   map[string]any{"name": name},
+			"spec": map[string]any{
+				"values": map[string]any{"access": access},
+			},
+			"status": map[string]any{
+				"url": appURL,
+			},
+		},
+	}
+	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "infrastructure.railgrid.ai", Version: "v1alpha1", Kind: "Instance"})
+	return u
+}
+
+func TestStudioBrowserPrivatePreviewAuthAndCaching(t *testing.T) {
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	var navigated []string
+	var failHandoff bool
+	browserSrv := mcp.NewServer(&mcp.Implementation{Name: "playwright"}, nil)
+	browserSrv.AddTool(&mcp.Tool{
+		Name:        "browser_navigate",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}}}`),
+	}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var in struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(req.Params.Arguments, &in)
+		navigated = append(navigated, in.URL)
+		if failHandoff && strings.Contains(in.URL, "/handoff") {
+			return &mcp.CallToolResult{
+				IsError: true,
+				Content: []mcp.Content{&mcp.TextContent{Text: "failed opening " + in.URL}},
+			}, nil
+		}
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: "navigated to " + in.URL}},
+		}, nil
+	})
+	browserSrv.AddTool(&mcp.Tool{
+		Name:        "browser_take_screenshot",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"filename":{"type":"string"}}}`),
+	}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{
+				&mcp.TextContent{Text: "captured"},
+				&mcp.ImageContent{MIMEType: "image/png", Data: pngBytes},
+			},
+		}, nil
+	})
+	mcpHTTP := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return browserSrv }, nil))
+	t.Cleanup(mcpHTTP.Close)
+
+	var accessCalls int
+	var gotAuth string
+	accessStatus := http.StatusOK
+	handoffURL := "https://console.example.test/services/authentication/apps/handoff?code=one-use-secret"
+	kcpHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/clusters/abc/apis/infrastructure.railgrid.ai/v1alpha1/instances/calc-dev/access" {
+			accessCalls++
+			gotAuth = r.Header.Get("Authorization")
+			if accessStatus != http.StatusOK {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(accessStatus)
+				_, _ = w.Write([]byte(`{"verb":"access","error":{"code":"forbidden","message":"forbidden"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"verb": "access",
+				"result": map[string]any{
+					"url":     handoffURL,
+					"private": true,
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(kcpHTTP.Close)
+
+	backends, err := appsbackend.FromEnv(func(name string) string {
+		if name == appsbackend.EnvBrowserURL {
+			return mcpHTTP.URL
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := fake.NewClientBuilder().WithScheme(scheme.NewScheme()).
+		WithObjects(
+			studio("", appsv1alpha1.StudioServiceReady),
+			makeTestInstance("calc-dev", "https://calc-dev.apps.example.test", "private"),
+			makeTestInstance("pub-dev", "https://pub-dev.apps.example.test", "public"),
+		).Build()
+	addonCfg := &rest.Config{Host: kcpHTTP.URL + "/clusters/abc", BearerToken: "addon-token"}
+	agentCfg := &rest.Config{Host: kcpHTTP.URL + "/clusters/abc", BearerToken: "agent-sa-token"}
+
+	var persisted []tools.ImageReceipt
+	nowTime := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	_, browser := studioTools(context.Background(), reader, addonCfg, backends, studioBrowserOptions{
+		AgentConfig: func(context.Context) (*rest.Config, error) { return agentCfg, nil },
+		PersistImage: func(_ context.Context, _ tools.TurnInfo, filename, mediaType string, data []byte) (*tools.ImageReceipt, error) {
+			rec := tools.ImageReceipt{ID: "att-1", Filename: filename, ContentType: mediaType, SizeBytes: int64(len(data)), SHA256: "abc"}
+			persisted = append(persisted, rec)
+			return &rec, nil
+		},
+		Now: func() time.Time { return nowTime },
+	})
+	set, err := browser.Open(context.Background(), tools.TurnInfo{SessionID: "s1", TurnID: "t1", Actor: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = set.Close() }()
+
+	if joined := strings.Join(set.Instructions, "\n"); !strings.Contains(joined, "never ask the user to sign in") {
+		t.Fatalf("missing browser instructions: %q", joined)
+	}
+	byName := map[string]tools.Tool{}
+	for _, tool := range set.Tools {
+		byName[tool.Name] = tool
+	}
+	nav := byName["web__browser_navigate"]
+	shot := byName["web__browser_take_screenshot"]
+
+	// 1. Private preview navigates to handoff first, then target URL, using Agent SA token.
+	if _, err := nav.Exec(context.Background(), json.RawMessage(`{"url":"https://calc-dev.apps.example.test/page"}`)); err != nil {
+		t.Fatalf("private navigate failed: %v", err)
+	}
+	if accessCalls != 1 || gotAuth != "Bearer agent-sa-token" {
+		t.Fatalf("accessCalls=%d gotAuth=%q", accessCalls, gotAuth)
+	}
+	if len(navigated) != 2 || navigated[0] != handoffURL || navigated[1] != "https://calc-dev.apps.example.test/page" {
+		t.Fatalf("unexpected navigation sequence: %v", navigated)
+	}
+
+	// 2. Second navigation to same origin reuses cached session without re-calling access verb.
+	if _, err := nav.Exec(context.Background(), json.RawMessage(`{"url":"https://calc-dev.apps.example.test/other"}`)); err != nil {
+		t.Fatalf("second navigate failed: %v", err)
+	}
+	if accessCalls != 1 {
+		t.Fatalf("expected cached origin to skip access call, got %d", accessCalls)
+	}
+
+	// 3. Public instance and external URL skip access verb completely.
+	for _, target := range []string{"https://pub-dev.apps.example.test/", "https://example.org/"} {
+		if _, err := nav.Exec(context.Background(), json.RawMessage(`{"url":"`+target+`"}`)); err != nil {
+			t.Fatalf("navigate %s failed: %v", target, err)
+		}
+	}
+	if accessCalls != 1 {
+		t.Fatalf("public/external navigation should not call access verb, got %d", accessCalls)
+	}
+
+	// 4. Screenshot forwards image to model and persists receipt.
+	receipts := tools.NewReceipts()
+	shotCtx, shown := tools.WithShown(tools.WithCall(tools.WithReceipts(context.Background(), receipts), tools.Call{ID: "shot-1"}))
+	if _, err := shot.Exec(shotCtx, json.RawMessage(`{"filename":"calculator-app.png"}`)); err != nil {
+		t.Fatalf("screenshot failed: %v", err)
+	}
+	if imgs := shown.Take(); len(imgs) != 1 || imgs[0].MediaType != "image/png" {
+		t.Fatalf("expected 1 shown image, got %d", len(imgs))
+	}
+	if len(persisted) != 1 || persisted[0].Filename != "calculator-app.png" {
+		t.Fatalf("unexpected persisted images: %+v", persisted)
+	}
+	rec, ok := receipts.Take("shot-1")
+	if !ok || len(rec.Images) != 1 || rec.Images[0].ID != "att-1" {
+		t.Fatalf("unexpected shot receipt: ok=%v rec=%+v", ok, rec)
+	}
+
+	// 5. Handoff failure redacts ?code= secret.
+	nowTime = nowTime.Add(handoffReuseTTL + time.Minute)
+	failHandoff = true
+	_, err = nav.Exec(context.Background(), json.RawMessage(`{"url":"https://calc-dev.apps.example.test/"}`))
+	if err == nil || strings.Contains(err.Error(), "one-use-secret") || !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("expected redacted handoff error, got: %v", err)
+	}
+
+	// 6. 403 Forbidden from instances/access returns clear permission error and does not navigate.
+	failHandoff = false
+	accessStatus = http.StatusForbidden
+	navigated = nil
+	_, err = nav.Exec(context.Background(), json.RawMessage(`{"url":"https://calc-dev.apps.example.test/"}`))
+	if err == nil || !strings.Contains(err.Error(), "does not have permission") || len(navigated) != 0 {
+		t.Fatalf("expected 403 permission error without navigating, err=%v navigated=%v", err, navigated)
 	}
 }

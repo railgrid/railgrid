@@ -40,6 +40,12 @@ import (
 // ReadToolName is the tool a turn reads a large text attachment with.
 const ReadToolName = "read_chat_attachment"
 
+// AssistantCreator marks an attachment produced by an assistant tool call
+// (such as a browser screenshot) rather than uploaded by a user. Its
+// visibility follows the session it is bound to rather than a single
+// uploader.
+const AssistantCreator = "system:assistant"
+
 var (
 	// ErrQuota is an upload past the uploader's drafts on the owner.
 	ErrQuota = errors.New("too many attachments are waiting for a message: send or delete some first")
@@ -101,6 +107,9 @@ func (s *Service) Upload(ctx context.Context, scope assistant.Scope, actor strin
 	if actor == "" {
 		return assistant.Attachment{}, false, fmt.Errorf("%w: an upload needs an uploader", assistantstore.ErrInvalid)
 	}
+	if actor == AssistantCreator {
+		return assistant.Attachment{}, false, fmt.Errorf("%w: uploader identity %q is reserved", assistantstore.ErrInvalid, AssistantCreator)
+	}
 	if up.ID == "" {
 		up.ID = "att-" + strings.ToLower(rand.Text())
 	}
@@ -149,19 +158,80 @@ func (s *Service) Upload(ctx context.Context, scope assistant.Scope, actor strin
 	return saved, true, nil
 }
 
+// SaveTurnAttachment stores an image produced by a tool call during a turn and
+// immediately binds it to (sessionID, turnID) so the chat UI can serve it via
+// the authenticated attachment endpoint and session cleanup removes it.
+// Unlike Upload, it does not consume the user's draft quota and its visibility
+// follows the session it is bound to (shared sessions let any viewer open it).
+func (s *Service) SaveTurnAttachment(ctx context.Context, scope assistant.Scope, sessionID, turnID string, up Upload) (assistant.Attachment, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnID) == "" {
+		return assistant.Attachment{}, fmt.Errorf("%w: a turn attachment needs a sessionID and turnID", assistantstore.ErrInvalid)
+	}
+	if up.ID == "" {
+		up.ID = "att-" + strings.ToLower(rand.Text())
+	}
+	if err := ValidateID(up.ID); err != nil {
+		return assistant.Attachment{}, fmt.Errorf("%w: %v", assistantstore.ErrInvalid, err)
+	}
+	filename := strings.TrimSpace(up.Filename)
+	if filename == "" {
+		filename = "screenshot.png"
+	}
+	contentType := DetectContentType(filename, up.ContentType, up.Data)
+	if err := ValidateContent(filename, contentType, up.Data); err != nil {
+		return assistant.Attachment{}, fmt.Errorf("%w: %v", assistantstore.ErrInvalid, err)
+	}
+	if KindFor(contentType, int64(len(up.Data))) != KindImage {
+		return assistant.Attachment{}, fmt.Errorf("%w: turn attachment must be a supported image", assistantstore.ErrInvalid)
+	}
+	sum := sha256.Sum256(up.Data)
+	digest := hex.EncodeToString(sum[:])
+	key := blobKey(scope, up.ID)
+	if err := s.Blobs.Put(ctx, key, up.Data); err != nil {
+		return assistant.Attachment{}, fmt.Errorf("keeping the turn attachment: %w", err)
+	}
+	saved, err := s.Turns.PutAttachment(ctx, assistant.Attachment{
+		Scope: scope, ID: up.ID, CreatedBy: AssistantCreator, Filename: filename, MediaType: contentType,
+		Size: int64(len(up.Data)), SHA256: digest, BlobRef: key, ExpiresAt: s.now().Add(DraftRetention),
+	})
+	if err != nil {
+		if !errors.Is(err, assistantstore.ErrExists) {
+			_ = s.Blobs.Delete(context.WithoutCancel(ctx), key)
+		}
+		return assistant.Attachment{}, err
+	}
+	bound, err := s.Turns.BindAttachment(ctx, scope, saved.ID, sessionID, turnID)
+	if err != nil {
+		cleanCtx := context.WithoutCancel(ctx)
+		_, _ = s.Turns.DeleteAttachment(cleanCtx, scope, saved.ID)
+		_ = s.Blobs.Delete(cleanCtx, key)
+		return assistant.Attachment{}, err
+	}
+	return bound, nil
+}
+
 // List is actor's attachments of the session, and their drafts.
 func (s *Service) List(ctx context.Context, scope assistant.Scope, actor, sessionID string) ([]assistant.Attachment, error) {
 	return s.Turns.ListAttachments(ctx, scope, assistantstore.AttachmentFilter{CreatedBy: actor, SessionID: sessionID, Drafts: true})
 }
 
-// Open is one of actor's attachments, with its bytes, checked against its
-// receipt. Another's is not found.
-func (s *Service) Open(ctx context.Context, scope assistant.Scope, actor, id string) (assistant.Attachment, []byte, error) {
+// Open returns an attachment with its bytes, checked against its receipt.
+// User uploads are readable only by their uploader; assistant-created turn
+// attachments (AssistantCreator) are readable by any viewer of the session
+// they are bound to.
+func (s *Service) Open(ctx context.Context, scope assistant.Scope, actor, sessionID, id string) (assistant.Attachment, []byte, error) {
 	a, err := s.Turns.GetAttachment(ctx, scope, id)
 	if err != nil {
 		return assistant.Attachment{}, nil, err
 	}
-	if a.CreatedBy != actor {
+	if a.CreatedBy == AssistantCreator {
+		if a.SessionID == "" || a.SessionID != sessionID {
+			return assistant.Attachment{}, nil, fmt.Errorf("attachment %s: %w", id, assistantstore.ErrNotFound)
+		}
+		if _, err := s.Turns.GetSession(ctx, scope, assistant.Viewer{User: actor}, a.SessionID); err != nil {
+			return assistant.Attachment{}, nil, fmt.Errorf("attachment %s: %w", id, assistantstore.ErrNotFound)
+		}
+	} else if a.CreatedBy != actor {
 		return assistant.Attachment{}, nil, fmt.Errorf("attachment %s: %w", id, assistantstore.ErrNotFound)
 	}
 	data, err := s.read(ctx, a)
