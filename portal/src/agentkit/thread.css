@@ -97,7 +97,12 @@
 .k-ai-markdown .k-ai-resource-link {
   color: var(--color-accent, #6b48e8);
   text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--color-accent, #6b48e8) 40%, transparent);
   text-underline-offset: 2px;
+  transition: background-color 120ms ease, text-decoration-color 120ms ease;
+}
+.k-ai-markdown .k-ai-resource-link:hover {
+  text-decoration-color: currentColor;
 }
 
 .k-ai-markdown__references {
@@ -639,7 +644,7 @@
 }
 
 .k-ai-thread__notice {
-  max-width: var(--k-ai-conversation-content-width, 820px);
+  max-width: var(--k-ai-conversation-content-width, 720px);
   width: 100%;
   margin: 0 auto 10px;
   display: flex;
@@ -700,7 +705,7 @@
 }
 
 .k-ai-thread__composer-inner {
-  max-width: var(--k-ai-conversation-content-width, 820px);
+  max-width: var(--k-ai-conversation-content-width, 720px);
   margin: 0 auto;
   display: grid;
   gap: 8px;

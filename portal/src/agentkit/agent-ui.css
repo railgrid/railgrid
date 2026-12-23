@@ -7,9 +7,9 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 91;
+  --railgrid-agent-ui-version: 92;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
-  --k-ai-conversation-content-width: 820px;
+  --k-ai-conversation-content-width: 720px;
   --k-ai-pane-enter-duration: 280ms;
   --k-ai-pane-leave-duration: 190ms;
   --k-ai-pane-easing: cubic-bezier(0.16, 1, 0.3, 1);
@@ -295,7 +295,12 @@ button.k-workbench-tab {
 .k-ai-prose a {
   color: var(--color-accent, #8b6bff);
   text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--color-accent, #8b6bff) 40%, transparent);
   text-underline-offset: 2px;
+  transition: color 120ms ease, text-decoration-color 120ms ease;
+}
+.k-ai-prose a:hover {
+  text-decoration-color: currentColor;
 }
 .k-ai-prose blockquote {
   margin: 8px 0;
@@ -304,49 +309,72 @@ button.k-workbench-tab {
   color: var(--color-text-secondary, #8a8ca6);
 }
 .k-ai-prose code {
-  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .07));
-  border-radius: 4px;
-  background: var(--color-surface-overlay, #171927);
-  padding: 2px 4px;
-  font-size: 12px;
+  border: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-text-primary, #e9e9f2) 6%, transparent);
+  padding: 1px 4.5px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 0.89em;
+  font-variant-ligatures: none;
 }
 .k-ai-prose h1 {
-  margin: 12px 0 8px;
+  margin: 26px 0 10px;
   color: var(--color-text-primary, #e9e9f2);
-  font-size: 18px;
+  font-size: 19px;
   font-weight: 600;
-  line-height: 24px;
+  letter-spacing: -0.02em;
+  line-height: 26px;
 }
 .k-ai-prose h2 {
-  margin: 12px 0 6px;
+  margin: 24px 0 8px;
   color: var(--color-text-primary, #e9e9f2);
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 600;
+  letter-spacing: -0.015em;
   line-height: 24px;
 }
 .k-ai-prose h3 {
-  margin: 10px 0 4px;
+  margin: 22px 0 8px;
+  color: var(--color-text-primary, #e9e9f2);
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 22px;
+}
+.k-ai-prose h4 {
+  margin: 16px 0 6px;
   color: var(--color-text-primary, #e9e9f2);
   font-size: 14px;
   font-weight: 600;
   line-height: 20px;
 }
-.k-ai-prose h4 {
-  margin: 8px 0 4px;
-  color: var(--color-text-primary, #e9e9f2);
-  font-weight: 600;
-}
 .k-ai-prose hr {
-  margin: 12px 0;
-  border-color: var(--color-border-subtle, rgba(255, 255, 255, .07));
+  margin: 20px 0;
+  border: 0;
+  border-top: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .07));
 }
-.k-ai-prose li { margin: 4px 0; }
+.k-ai-prose li { margin: 5px 0; }
 .k-ai-prose ol {
-  margin: 8px 0;
-  padding-left: 20px;
+  margin: 10px 0;
+  padding-left: 22px;
   list-style: decimal;
 }
-.k-ai-prose p { margin: 8px 0; }
+.k-ai-prose ol > li {
+  margin: 8px 0;
+  padding-left: 2px;
+}
+.k-ai-prose ol > li:has(ul, ol, p) {
+  margin: 18px 0;
+}
+.k-ai-prose ol > li:first-child {
+  margin-top: 6px;
+}
+.k-ai-prose ol > li::marker {
+  color: var(--color-text-muted, #8587a1);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.k-ai-prose p { margin: 10px 0; }
 .k-ai-prose pre {
   margin: 8px 0;
   overflow-x: auto;
@@ -359,10 +387,15 @@ button.k-workbench-tab {
   border: 0;
   background: transparent;
   padding: 0;
+  font-size: inherit;
 }
 .k-ai-prose strong {
   color: var(--color-text-primary, #e9e9f2);
   font-weight: 600;
+}
+.k-ai-prose strong > em {
+  color: var(--color-text-secondary, #8a8ca6);
+  font-weight: 500;
 }
 .k-ai-prose table {
   display: table;
@@ -397,6 +430,144 @@ button.k-workbench-tab {
   padding-left: 20px;
   list-style: disc;
 }
+.k-ai-prose ul ul {
+  margin: 5px 0 4px;
+  list-style: circle;
+}
+.k-ai-prose ul ul ul {
+  list-style: square;
+}
+.k-ai-prose ul li::marker {
+  color: color-mix(in srgb, var(--color-text-muted, #8587a1) 75%, transparent);
+}
+
+/* Inline semantic entities (files, PRs, issues) decorated post-sanitization. */
+.k-ai-prose code.k-ai-entity--file {
+  display: inline-block;
+  max-width: 100%;
+  background: transparent;
+  padding: 0 2px;
+  margin: 0 -1px;
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 0.96em;
+  line-height: 1.45;
+  color: var(--color-text-primary, #e9e9f2);
+  overflow-wrap: anywhere;
+  vertical-align: baseline;
+}
+.k-ai-prose .k-ai-entity__icon {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: -2px;
+  margin-inline-end: 3px;
+  flex: none;
+}
+.k-ai-prose .k-ai-entity__icon svg {
+  display: block;
+}
+.k-ai-prose .k-ai-entity__lead {
+  display: inline;
+  white-space: nowrap;
+}
+.k-ai-prose .k-ai-entity__dir {
+  color: var(--color-text-muted, #8587a1);
+  font-weight: 400;
+}
+.k-ai-prose .k-ai-entity__name {
+  color: var(--color-text-primary, #e9e9f2);
+  font-weight: 500;
+}
+.k-ai-prose :is(h1, h2, h3, h4, strong) .k-ai-entity__name {
+  font-weight: inherit;
+}
+.k-ai-prose .k-ai-entity__line {
+  color: var(--color-text-muted, #8587a1);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 0.88em;
+  font-variant-numeric: tabular-nums;
+}
+.k-ai-prose a.k-ai-entity {
+  display: inline;
+  border-radius: 3px;
+  padding: 0 2px;
+  margin: 0 -1px;
+  text-decoration: none;
+  transition: background-color 120ms ease, color 120ms ease, text-decoration-color 120ms ease;
+}
+.k-ai-prose a.k-ai-entity:hover {
+  background: color-mix(in srgb, var(--color-text-primary, #e9e9f2) 5%, transparent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.k-ai-prose a.k-ai-entity:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.k-ai-prose a.k-ai-entity code {
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+.k-ai-prose a.k-ai-entity--file-link {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  vertical-align: baseline;
+  color: var(--color-accent, #8b6bff);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-underline-offset: 2px;
+}
+.k-ai-prose a.k-ai-entity--file-link .k-ai-entity__name {
+  color: inherit;
+}
+.k-ai-prose a.k-ai-entity--file-link .k-ai-entity__dir {
+  color: color-mix(in srgb, var(--color-accent, #8b6bff) 68%, var(--color-text-muted, #8587a1));
+}
+.k-ai-prose a.k-ai-entity--file-link:hover {
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  text-decoration-color: currentColor;
+}
+.k-ai-prose a.k-ai-entity--pr {
+  color: var(--addon-tint-emerald, #2fd6a0);
+  font-weight: 500;
+}
+.k-ai-prose a.k-ai-entity--pr:hover {
+  background: var(--color-success-subtle, rgba(47, 214, 160, 0.12));
+}
+.k-ai-prose a.k-ai-entity--issue {
+  color: var(--color-accent, #8b6bff);
+  font-weight: 500;
+}
+.k-ai-prose a.k-ai-entity--issue:hover {
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+}
+.k-ai-prose [data-file-kind="vue"] .k-ai-entity__icon {
+  color: var(--addon-tint-emerald, #2fd6a0);
+}
+.k-ai-prose [data-file-kind="ts"] .k-ai-entity__icon,
+.k-ai-prose [data-file-kind="go"] .k-ai-entity__icon {
+  color: var(--addon-tint-sky, #38bdf8);
+}
+.k-ai-prose [data-file-kind="js"] .k-ai-entity__icon {
+  color: var(--addon-tint-amber, #f0a63a);
+}
+.k-ai-prose [data-file-kind="css"] .k-ai-entity__icon {
+  color: var(--addon-tint-violet, #8b6bff);
+}
+.k-ai-prose [data-file-kind="py"] .k-ai-entity__icon {
+  color: var(--addon-tint-indigo, #818cf8);
+}
+.k-ai-prose [data-file-kind="doc"] .k-ai-entity__icon,
+.k-ai-prose [data-file-kind="data"] .k-ai-entity__icon,
+.k-ai-prose [data-file-kind="code"] .k-ai-entity__icon {
+  color: var(--color-text-secondary, #8a8ca6);
+}
 
 .k-ai-conversation-layout {
   position: relative;
@@ -407,7 +578,10 @@ button.k-workbench-tab {
   flex: 1 1 auto;
   flex-direction: column;
   overflow: hidden;
-  background: color-mix(in srgb, var(--color-surface-raised, #111320) 70%, var(--color-surface, #0a0b12));
+  background: color-mix(in srgb, var(--color-surface-raised, #111320) 45%, var(--color-surface, #0a0b12));
+}
+html.light .k-ai-conversation-layout {
+  background: var(--color-surface-raised, #ffffff);
 }
 .k-ai-conversation-layout > * { min-width: 0; }
 .k-ai-transcript-scroll {
@@ -416,7 +590,12 @@ button.k-workbench-tab {
   min-height: 0;
   flex: 1 1 auto;
   overflow: auto;
-  padding: 12px 16px;
+  padding: 20px 24px 52px;
+}
+@media (max-width: 639px) {
+  .k-ai-transcript-scroll {
+    padding: 14px 16px 48px;
+  }
 }
 .k-ai-transcript {
   display: flex;
@@ -426,7 +605,7 @@ button.k-workbench-tab {
   max-width: var(--k-ai-conversation-content-width);
   margin-inline: auto;
   flex-direction: column;
-  gap: 20px;
+  gap: 24px;
 }
 /* Composer content follows the transcript column; the dock spans the pane. */
 .k-ai-composer-dock {
@@ -767,6 +946,10 @@ button.k-workbench-tab {
   flex-wrap: wrap;
   gap: 4px;
 }
+.k-ai-message__after {
+  margin-top: 2px;
+  gap: 6px;
+}
 .k-ai-message--user .k-ai-message__before,
 .k-ai-message--user .k-ai-message__after { justify-content: flex-end; }
 .k-ai-message__content {
@@ -778,20 +961,20 @@ button.k-workbench-tab {
   width: 100%;
   padding: 4px 0;
   color: var(--color-text-primary, #e9e9f2);
-  font-size: 13.5px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.65;
 }
 .k-ai-message__content--bubble {
   width: auto;
   overflow-wrap: anywhere;
-  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
   border-radius: 6px;
-  background: var(--color-surface-overlay, #171927);
-  padding: 8px 12px;
+  background: color-mix(in srgb, var(--color-surface-overlay, #171927) 65%, var(--color-surface-raised, #111320));
+  padding: 8px 13px;
   color: var(--color-text-primary, #e9e9f2);
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.55;
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface, #0a0b12) 40%, transparent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary, #14152a) 4%, transparent);
 }
 .k-ai-message-metadata {
   display: inline-flex;
@@ -2644,14 +2827,18 @@ button.k-workbench-tab {
 /* ── Resource citations (inline links and popover) ─────────────── */
 .k-ai-prose .k-ai-resource-link {
   color: var(--color-accent, #8b6bff);
+  font-weight: 500;
+  padding: 0 2px;
+  margin: 0 -1px;
+  border-radius: 3px;
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--color-accent, #8b6bff) 45%, transparent);
+  text-decoration-color: color-mix(in srgb, var(--color-accent, #8b6bff) 40%, transparent);
   text-underline-offset: 2px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.92em;
+  transition: background-color 120ms ease, text-decoration-color 120ms ease;
 }
 .k-ai-prose .k-ai-resource-link:hover {
-  text-decoration-color: var(--color-accent, #8b6bff);
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  text-decoration-color: currentColor;
 }
 .k-ai-prose .k-ai-resource-link:focus-visible {
   outline: 2px solid var(--color-accent, #8b6bff);
@@ -3579,7 +3766,7 @@ button.k-workbench-tab {
 .k-ai-threads-skeleton__dock {
   flex: none;
   width: 100%;
-  max-width: var(--k-ai-conversation-content-width, 51.25rem);
+  max-width: var(--k-ai-conversation-content-width, 45rem);
   margin-inline: auto;
   padding: 0 16px 12px;
   box-sizing: border-box;
