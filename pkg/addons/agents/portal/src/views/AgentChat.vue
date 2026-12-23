@@ -1779,7 +1779,7 @@ const receipts = ref(new Map<string, AgentKitAttachmentReceipt>())
 const receiptsLoaded = ref(false)
 const inputCapabilities = ref<InputCapabilities | undefined>(undefined)
 // attachmentsUnavailable is why files cannot be attached here: no blob store
-// (501), or what the agent's runtime says (a harness takes none yet).
+// (501), or what the agent's runtime says (e.g. an unconfigured harness).
 const attachmentsUnavailable = ref('')
 let attachmentSerial = 0
 

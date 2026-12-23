@@ -96,7 +96,7 @@ func (r *Runner) StageInput(ctx context.Context, attemptID string, ref runner.In
 		return protocolError(runner.ErrorUnavailable, true, "runner is closed", nil)
 	}
 	if existing := r.state.Attempts[attemptID]; existing != nil {
-		if inputRefMatches(existing.Start.InputFiles, ref) && verifyInputFile(materializedInputPath(existing.Receipt.Workdir, attemptID, ref), ref) == nil {
+		if inputRefMatches(existing.Start.InputFiles, ref) && verifyInputFile(materializedInputPathFor(r.cfg.StateDir, existing.Receipt.Workdir, attemptID, existing.Start.FolderWorkspace != nil, ref), ref) == nil {
 			// A caller retrying after an unknown Start outcome may upload again.
 			// The accepted manifest and its materialized file are authoritative.
 			return nil
@@ -204,12 +204,18 @@ func stagedInputUsage(dir string) (int, int64, error) {
 	return count, total, nil
 }
 
-func (r *Runner) consumeStagedInputs(workdir, attemptID string, files []runner.InputFile) ([]harness.InputFile, error) {
+func (r *Runner) consumeStagedInputs(workdir, attemptID string, folderWorkspace bool, files []runner.InputFile) ([]harness.InputFile, error) {
 	if len(files) == 0 {
 		return nil, nil
 	}
 	if err := runner.ValidateInputFiles(files); err != nil {
 		return nil, protocolError(runner.ErrorInvalidRequest, false, err.Error(), nil)
+	}
+	root, baseComponents := materializedInputRoot(r.cfg.StateDir, workdir, attemptID, folderWorkspace)
+	if folderWorkspace {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			return nil, inputOperationError("prepare input root directory", err)
+		}
 	}
 	stagedAvailable := make([]bool, len(files))
 	for index, ref := range files {
@@ -220,8 +226,8 @@ func (r *Runner) consumeStagedInputs(workdir, attemptID string, files []runner.I
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, inputOperationError(fmt.Sprintf("staged input %q is invalid", ref.ID), err)
 		}
-		dirComponents := append([]string{".railgrid", "inputs", attemptID}, inputDirectoryComponents(ref)...)
-		dir, err := existingInputDirectory(workdir, dirComponents...)
+		dirComponents := append(append([]string(nil), baseComponents...), inputDirectoryComponents(ref)...)
+		dir, err := existingInputDirectory(root, dirComponents...)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, missingStagedInputError(ref)
 		}
@@ -235,7 +241,7 @@ func (r *Runner) consumeStagedInputs(workdir, attemptID string, files []runner.I
 			return nil, inputOperationError(fmt.Sprintf("verify materialized input %q", ref.ID), err)
 		}
 	}
-	_, err := ensureInputDirectory(workdir, ".railgrid", "inputs", attemptID)
+	_, err := ensureInputDirectory(root, baseComponents...)
 	if err != nil {
 		return nil, inputOperationError("prepare input destination", err)
 	}
@@ -243,15 +249,15 @@ func (r *Runner) consumeStagedInputs(workdir, attemptID string, files []runner.I
 	created := make([]runner.InputFile, 0, len(files))
 	rollback := func() {
 		for _, ref := range created {
-			if err := removeMaterializedInputFile(workdir, attemptID, ref); err != nil {
+			if err := removeMaterializedInputFile(r.cfg.StateDir, workdir, attemptID, folderWorkspace, ref); err != nil {
 				log.Printf("input staging: remove partial input %s/%s: %v", attemptID, ref.ID, err)
 			}
 		}
 	}
 	for index, ref := range files {
 		staged := stagedInputPath(r.cfg.StateDir, attemptID, ref.ID)
-		dirComponents := append([]string{".railgrid", "inputs", attemptID}, inputDirectoryComponents(ref)...)
-		fileDir, err := ensureInputDirectory(workdir, dirComponents...)
+		dirComponents := append(append([]string(nil), baseComponents...), inputDirectoryComponents(ref)...)
+		fileDir, err := ensureInputDirectory(root, dirComponents...)
 		if err != nil {
 			rollback()
 			return nil, inputOperationError(fmt.Sprintf("prepare input %q destination", ref.ID), err)
@@ -275,7 +281,7 @@ func (r *Runner) consumeStagedInputs(workdir, attemptID string, files []runner.I
 			MediaType:    ref.MediaType,
 			Digest:       ref.Digest,
 			Size:         ref.Size,
-			Path:         materializedInputPath(workdir, attemptID, ref),
+			Path:         materializedInputPathFor(r.cfg.StateDir, workdir, attemptID, folderWorkspace, ref),
 		})
 	}
 	return materialized, nil
@@ -302,9 +308,10 @@ func inspectStagedInput(path string, ref runner.InputFile) error {
 	return nil
 }
 
-func removeMaterializedInputFile(workdir, attemptID string, ref runner.InputFile) error {
-	dirComponents := append([]string{".railgrid", "inputs", attemptID}, inputDirectoryComponents(ref)...)
-	dir, err := existingInputDirectory(workdir, dirComponents...)
+func removeMaterializedInputFile(stateDir, workdir, attemptID string, folderWorkspace bool, ref runner.InputFile) error {
+	root, baseComponents := materializedInputRoot(stateDir, workdir, attemptID, folderWorkspace)
+	dirComponents := append(append([]string(nil), baseComponents...), inputDirectoryComponents(ref)...)
+	dir, err := existingInputDirectory(root, dirComponents...)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -318,11 +325,15 @@ func removeMaterializedInputFile(workdir, attemptID string, ref runner.InputFile
 	return err
 }
 
-func removeMaterializedInputs(workdir, attemptID string) error {
+func removeMaterializedInputs(stateDir, workdir, attemptID string, folderWorkspace bool) error {
 	if err := validateIdentifier("attemptID", attemptID); err != nil {
 		return err
 	}
-	root, err := filepath.Abs(workdir)
+	rootPath, components := materializedInputRoot(stateDir, workdir, attemptID, folderWorkspace)
+	if rootPath == "" {
+		return nil
+	}
+	root, err := filepath.Abs(rootPath)
 	if err != nil {
 		return err
 	}
@@ -336,7 +347,6 @@ func removeMaterializedInputs(workdir, attemptID string) error {
 	if !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
 		return nil
 	}
-	components := []string{".railgrid", "inputs", attemptID}
 	current := root
 	for _, component := range components[:len(components)-1] {
 		current = filepath.Join(current, component)
@@ -387,18 +397,56 @@ func (r *Runner) purgeStagedInputs(now time.Time) []string {
 	return stale
 }
 
-func launchInputFiles(workdir, attemptID string, files []runner.InputFile) ([]harness.InputFile, error) {
+// purgeFolderInputs removes orphaned folder-workspace input directories whose
+// attempt is no longer tracked by the runner.
+func (r *Runner) purgeFolderInputs(now time.Time) []string {
+	root, err := existingInputDirectory(filepath.Join(r.cfg.StateDir, "worktrees"), folderInputsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		log.Printf("folder input retention: inspect directory: %v", err)
+		return nil
+	}
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		log.Printf("folder input retention: read directory: %v", err)
+		return nil
+	}
+	retention := time.Duration(r.cfg.AttemptRetentionHours) * time.Hour
+	var stale []string
+	for _, entry := range entries {
+		if !entry.IsDir() || !identifierPattern.MatchString(entry.Name()) {
+			continue
+		}
+		if r.state.Attempts[entry.Name()] != nil {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || now.Sub(info.ModTime()) <= retention {
+			continue
+		}
+		stale = append(stale, filepath.Join(root, entry.Name()))
+	}
+	return stale
+}
+
+func launchInputFiles(stateDir, workdir, attemptID string, folderWorkspace bool, files []runner.InputFile) ([]harness.InputFile, error) {
 	if len(files) == 0 {
 		return nil, nil
 	}
 	if err := runner.ValidateInputFiles(files); err != nil {
 		return nil, err
 	}
+	root, baseComponents := materializedInputRoot(stateDir, workdir, attemptID, folderWorkspace)
 	inputs := make([]harness.InputFile, 0, len(files))
 	for _, ref := range files {
-		path := materializedInputPath(workdir, attemptID, ref)
-		dirComponents := append([]string{".railgrid", "inputs", attemptID}, inputDirectoryComponents(ref)...)
-		if _, err := existingInputDirectory(workdir, dirComponents...); err != nil {
+		path := materializedInputPathFor(stateDir, workdir, attemptID, folderWorkspace, ref)
+		dirComponents := append(append([]string(nil), baseComponents...), inputDirectoryComponents(ref)...)
+		if _, err := existingInputDirectory(root, dirComponents...); err != nil {
 			return nil, fmt.Errorf("materialized input %q is missing or unsafe: %w", ref.ID, err)
 		}
 		if err := verifyInputFile(path, ref); err != nil {

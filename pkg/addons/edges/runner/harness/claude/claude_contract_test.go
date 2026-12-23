@@ -730,3 +730,71 @@ func TestClaudeHostHomeSerialization(t *testing.T) {
 		t.Fatalf("ProbeModels failed: %v", err)
 	}
 }
+
+func TestClaudeInputDirPassedInAdditionalDirectoriesAndValidated(t *testing.T) {
+	stateDir := t.TempDir()
+	worktreeRoot := t.TempDir()
+	workdir := filepath.Join(worktreeRoot, "task-1", "attempt-1")
+	inputDir := filepath.Join(worktreeRoot, ".inputs", "attempt-1")
+	if err := os.MkdirAll(workdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(inputDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := makeFakeClaudeScript(t, stateDir, "ok")
+	adapter := New(Config{
+		Binary:       bin,
+		Home:         t.TempDir(),
+		WorktreeRoot: worktreeRoot,
+	})
+	// Invalid InputDir outside WorktreeRoot is rejected.
+	outside := t.TempDir()
+	if _, err := adapter.Run(context.Background(), harness.Launch{
+		AttemptID:    "attempt-bad",
+		Workdir:      workdir,
+		InputDir:     outside,
+		Instructions: "read file",
+		Credential:   harness.Credential{Kind: harness.CredentialClaudeOAuth, Value: "oauth-tok-123"},
+	}, nil); err == nil {
+		t.Fatal("expected invalid InputDir outside WorktreeRoot to be rejected")
+	}
+
+	res, err := adapter.Run(context.Background(), harness.Launch{
+		AttemptID:    "attempt-1",
+		Workdir:      workdir,
+		InputDir:     inputDir,
+		Instructions: "read file",
+		Credential:   harness.Credential{Kind: harness.CredentialClaudeOAuth, Value: "oauth-tok-123"},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run: res=%+v err=%v", res, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reqs []map[string]any
+	if err := json.Unmarshal(raw, &reqs); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range reqs {
+		if r["method"] != "session/new" {
+			continue
+		}
+		params, _ := r["params"].(map[string]any)
+		meta, _ := params["_meta"].(map[string]any)
+		cc, _ := meta["claudeCode"].(map[string]any)
+		opts, _ := cc["options"].(map[string]any)
+		dirs, _ := opts["additionalDirectories"].([]any)
+		for _, d := range dirs {
+			if d == inputDir {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("session/new did not include InputDir %q in additionalDirectories: %s", inputDir, raw)
+	}
+}

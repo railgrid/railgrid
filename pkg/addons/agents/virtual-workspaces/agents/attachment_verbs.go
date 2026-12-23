@@ -206,16 +206,24 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request, scope 
 	writeJSON(w, code, policy.ReceiptOf(a))
 }
 
-// capabilitiesOf is what a message to agent may carry: a Model agent takes
-// files; a harness gets none on its edge yet. Mid-turn steering is enabled for
-// Model agents and ACP harness agents (Claude Code, Codex, and Antigravity).
+// capabilitiesOf is what a message to agent may carry: Model agents and valid
+// ACP harness agents (Claude Code, Codex, and Antigravity) accept files,
+// skills, resources, and mid-turn steering.
 func capabilitiesOf(ctx context.Context, cli client.Client, agent *agentsv1alpha1.Agent) *inputCapabilities {
 	if agent.Spec.Runtime.Type == agentsv1alpha1.RuntimeHarness {
+		supported := harnessSupportsSteer(ctx, cli, agent)
+		if supported {
+			return &inputCapabilities{
+				Attachments: true,
+				Skills:      true,
+				Resources:   true,
+				Steer:       true,
+			}
+		}
 		return &inputCapabilities{
 			Skills:    true,
 			Resources: true,
-			Steer:     harnessSupportsSteer(ctx, cli, agent),
-			Reason:    "A harness agent cannot receive files yet.",
+			Reason:    "This harness agent is missing a valid harness configuration.",
 		}
 	}
 	return &inputCapabilities{Attachments: true, Skills: true, Resources: true, Steer: true}

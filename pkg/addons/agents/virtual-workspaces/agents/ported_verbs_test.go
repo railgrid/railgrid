@@ -165,7 +165,7 @@ func TestHarnessInputCapabilities(t *testing.T) {
 		t.Fatalf("model InputCapabilities = %+v, want all true", caps)
 	}
 
-	// All ACP harness agents (claude, codex, antigravity) enable steering.
+	// All ACP harness agents (claude, codex, antigravity) enable attachments and steering.
 	for _, tc := range []struct {
 		name    string
 		harness agentsv1alpha1.HarnessName
@@ -191,8 +191,30 @@ func TestHarnessInputCapabilities(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
 			t.Fatalf("decode %s: %v", tc.name, err)
 		}
-		if caps := list.InputCapabilities; caps == nil || caps.Attachments || !caps.Skills || !caps.Resources || !caps.Steer || caps.Reason == "" {
-			t.Fatalf("%s harness InputCapabilities = %+v, want attachments=false skills=true resources=true steer=true reason!=\"\"", tc.name, caps)
+		if caps := list.InputCapabilities; caps == nil || !caps.Attachments || !caps.Skills || !caps.Resources || !caps.Steer || caps.Reason != "" {
+			t.Fatalf("%s harness InputCapabilities = %+v, want attachments=true skills=true resources=true steer=true reason=\"\"", tc.name, caps)
+		}
+		// Upload and list round-trip on a harness agent.
+		var body bytes.Buffer
+		mp := multipart.NewWriter(&body)
+		_ = mp.WriteField("sessionID", "s1")
+		part, err := mp.CreateFormFile("file", "note.txt")
+		if err != nil {
+			t.Fatalf("%s form file: %v", tc.name, err)
+		}
+		_, _ = part.Write([]byte("hello harness"))
+		_ = mp.Close()
+		up := f.as(t, "alice", http.MethodPost, "agents", "helper", "attachments", "", "", &body, mp.FormDataContentType())
+		if up.Code != http.StatusCreated {
+			t.Fatalf("%s upload: %d %s", tc.name, up.Code, up.Body)
+		}
+		w2 := f.as(t, "alice", http.MethodGet, "agents", "helper", "attachments", "", "sessionID=s1", nil, "")
+		var list2 attachmentList
+		if err := json.Unmarshal(w2.Body.Bytes(), &list2); err != nil {
+			t.Fatalf("decode %s list2: %v", tc.name, err)
+		}
+		if len(list2.Items) != 1 || list2.InputCapabilities == nil || !list2.InputCapabilities.Attachments {
+			t.Fatalf("%s list2 = %+v, want 1 item with attachments=true", tc.name, list2)
 		}
 	}
 
@@ -212,8 +234,8 @@ func TestHarnessInputCapabilities(t *testing.T) {
 	if err := json.Unmarshal(wMissing.Body.Bytes(), &missingList); err != nil {
 		t.Fatalf("decode missing: %v", err)
 	}
-	if caps := missingList.InputCapabilities; caps == nil || caps.Attachments || !caps.Skills || !caps.Resources || caps.Steer {
-		t.Fatalf("missing-provider harness InputCapabilities = %+v, want attachments=false skills=true resources=true steer=false", caps)
+	if caps := missingList.InputCapabilities; caps == nil || caps.Attachments || !caps.Skills || !caps.Resources || caps.Steer || caps.Reason == "" {
+		t.Fatalf("missing-provider harness InputCapabilities = %+v, want attachments=false skills=true resources=true steer=false reason!=\"\"", caps)
 	}
 }
 

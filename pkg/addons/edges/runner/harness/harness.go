@@ -196,6 +196,9 @@ type Launch struct {
 	// uses their paths in the user prompt so both supported harnesses can read
 	// images and documents through their normal file tools.
 	InputFiles []InputFile `json:"inputFiles,omitempty"`
+	// InputDir is the runner-managed directory holding materialized InputFiles
+	// when they are staged outside Workdir (e.g. for local folder workspaces).
+	InputDir string `json:"inputDir,omitempty"`
 	// RegisterProcessScope durably records an adapter-owned process scope
 	// before the adapter starts the scoped process. It is never serialized.
 	RegisterProcessScope func(string) error `json:"-"`
