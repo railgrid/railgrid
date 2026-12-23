@@ -30,6 +30,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -64,6 +65,13 @@ const NotifyChannel = "assistant_events"
 // announced on, by a trigger in the schema; the payload is turnNotice.
 const TurnsNotifyChannel = "assistant_turns"
 
+// EphemeralNotifyChannel carries live-only events (Seq 0) across replicas via
+// LISTEN/NOTIFY without touching durable tables.
+const EphemeralNotifyChannel = "assistant_ephemeral"
+
+// maxEphemeralNotifyBytes keeps NOTIFY payloads safely below Postgres's 8000-byte limit.
+const maxEphemeralNotifyBytes = 7500
+
 // DefaultPollInterval is how often watchers are woken while the listening
 // connection is down.
 const DefaultPollInterval = 5 * time.Second
@@ -82,7 +90,9 @@ type Store struct {
 	// silently drops the subscription.
 	dsn string
 
+	instanceID string
 	watchers   storeutil.Broadcaster
+	ephemeral  storeutil.EventBroadcaster
 	turnFeed   feed.Feed[store.TurnChange]
 	listenOnce sync.Once
 	listener   *pq.Listener
@@ -119,7 +129,7 @@ func Open(ctx context.Context, dsn string, opts Options) (*Store, error) {
 	if interval <= 0 {
 		interval = DefaultPollInterval
 	}
-	s := &Store{db: db, dsn: dsn, stop: make(chan struct{}), done: make(chan struct{})}
+	s := &Store{db: db, dsn: dsn, instanceID: rand.Text()[:8], stop: make(chan struct{}), done: make(chan struct{})}
 	s.turnFeed.Resync = store.TurnChange{Resync: true}
 	go s.poll(interval)
 	return s, nil
@@ -1072,6 +1082,45 @@ func (s *Store) Watch(_ context.Context, cluster, sessionID string) (<-chan stru
 	return ch, cancel, nil
 }
 
+// PublishEphemeral delivers a live-only event (Seq 0) to local subscribers
+// immediately and notifies other replicas via pg_notify without writing to any
+// table or advancing EventSeq.
+func (s *Store) PublishEphemeral(ctx context.Context, event assistant.Event) error {
+	if err := storeutil.Event(event); err != nil {
+		return err
+	}
+	event.Seq = 0
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = storeutil.Now()
+	} else {
+		event.CreatedAt = storeutil.Truncate(event.CreatedAt)
+	}
+	event.Data = storeutil.Clone(event.Data)
+	raw, err := json.Marshal(ephemeralNotice{Origin: s.instanceID, Event: event})
+	if err != nil {
+		return fmt.Errorf("encode ephemeral event: %w", err)
+	}
+	if len(raw) > maxEphemeralNotifyBytes {
+		return fmt.Errorf("%w: ephemeral event payload %d exceeds %d bytes", store.ErrInvalid, len(raw), maxEphemeralNotifyBytes)
+	}
+	s.ephemeral.Publish(storeutil.WatchKey(event.Cluster, event.SessionID), event)
+	if _, err := s.db.ExecContext(ctx, `SELECT pg_notify($1, $2)`, EphemeralNotifyChannel, string(raw)); err != nil {
+		return fmt.Errorf("notify ephemeral event: %w", err)
+	}
+	return nil
+}
+
+// WatchEphemeral subscribes to live-only events for one session, opening the
+// process-wide LISTEN connection on first use.
+func (s *Store) WatchEphemeral(_ context.Context, cluster, sessionID string) (<-chan assistant.Event, func(), error) {
+	if err := storeutil.Required("cluster", cluster, "session id", sessionID); err != nil {
+		return nil, nil, err
+	}
+	s.listenOnce.Do(s.startListener)
+	ch, cancel := s.ephemeral.Subscribe(storeutil.WatchKey(cluster, sessionID))
+	return ch, cancel, nil
+}
+
 func (s *Store) startListener() {
 	select {
 	case <-s.stop:
@@ -1092,7 +1141,7 @@ func (s *Store) startListener() {
 	})
 	s.listener = listener
 	go s.consume(listener)
-	for _, channel := range []string{NotifyChannel, TurnsNotifyChannel} {
+	for _, channel := range []string{NotifyChannel, TurnsNotifyChannel, EphemeralNotifyChannel} {
 		go s.listen(listener, channel, logger)
 	}
 }
@@ -1138,6 +1187,16 @@ func (s *Store) consume(listener *pq.Listener) {
 				continue
 			}
 			s.turnFeed.Publish(store.TurnChange{Cluster: n.Cluster, TurnID: n.ID, SessionID: n.Session, ClientRequestID: n.Request, Status: assistant.TurnStatus(n.Status)})
+		case notification.Channel == EphemeralNotifyChannel:
+			var n ephemeralNotice
+			if err := json.Unmarshal([]byte(notification.Extra), &n); err != nil {
+				continue
+			}
+			if n.Origin == s.instanceID {
+				continue
+			}
+			n.Event.Seq = 0
+			s.ephemeral.Publish(storeutil.WatchKey(n.Event.Cluster, n.Event.SessionID), n.Event)
 		default:
 			s.watchers.Publish(notification.Extra)
 		}
@@ -1151,6 +1210,13 @@ type turnNotice struct {
 	Session string `json:"session"`
 	Request string `json:"request"`
 	Status  string `json:"status"`
+}
+
+// ephemeralNotice is the payload of an EphemeralNotifyChannel notification.
+// Origin lets the publishing replica drop its own echo after publishing locally.
+type ephemeralNotice struct {
+	Origin string          `json:"origin"`
+	Event  assistant.Event `json:"event"`
 }
 
 // WatchTurns subscribes to the turn changes every replica writes, over the

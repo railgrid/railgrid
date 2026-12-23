@@ -52,8 +52,9 @@ type Store struct {
 	requests    map[key]*assistant.Request
 	attachments map[key]*assistant.Attachment
 
-	watchers storeutil.Broadcaster
-	turnFeed feed.Feed[store.TurnChange]
+	watchers  storeutil.Broadcaster
+	ephemeral storeutil.EventBroadcaster
+	turnFeed  feed.Feed[store.TurnChange]
 }
 
 var _ store.Store = &Store{}
@@ -756,6 +757,29 @@ func (s *Store) Watch(_ context.Context, cluster, sessionID string) (<-chan stru
 		return nil, nil, err
 	}
 	ch, cancel := s.watchers.Subscribe(storeutil.WatchKey(cluster, sessionID))
+	return ch, cancel, nil
+}
+
+func (s *Store) PublishEphemeral(_ context.Context, event assistant.Event) error {
+	if err := storeutil.Event(event); err != nil {
+		return err
+	}
+	event.Seq = 0
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = storeutil.Now()
+	} else {
+		event.CreatedAt = storeutil.Truncate(event.CreatedAt)
+	}
+	event.Data = storeutil.Clone(event.Data)
+	s.ephemeral.Publish(storeutil.WatchKey(event.Cluster, event.SessionID), event)
+	return nil
+}
+
+func (s *Store) WatchEphemeral(_ context.Context, cluster, sessionID string) (<-chan assistant.Event, func(), error) {
+	if err := storeutil.Required("cluster", cluster, "session id", sessionID); err != nil {
+		return nil, nil, err
+	}
+	ch, cancel := s.ephemeral.Subscribe(storeutil.WatchKey(cluster, sessionID))
 	return ch, cancel, nil
 }
 

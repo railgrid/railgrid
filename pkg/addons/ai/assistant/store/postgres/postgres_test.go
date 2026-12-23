@@ -19,6 +19,9 @@ package postgres_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,5 +145,103 @@ func TestWatchSurvivesListenerLoss(t *testing.T) {
 	case <-wake:
 	case <-time.After(20 * time.Second):
 		t.Fatal("watcher was not woken after the listener was lost")
+	}
+}
+
+// TestEphemeralAcrossReplicas verifies live-only events fan out across
+// Postgres stores via LISTEN/NOTIFY without duplicating on the publisher,
+// without writing rows to assistant_events, and enforce the payload size cap.
+func TestEphemeralAcrossReplicas(t *testing.T) {
+	dsn := pgtest.DSN(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	writer, err := postgres.Open(ctx, dsn, postgres.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	reader, err := postgres.Open(ctx, dsn, postgres.Options{PollInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: "Project", Owner: "p", OwnerUID: "uid"}
+	sess, err := writer.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writerSub, releaseWriter, err := writer.WatchEphemeral(ctx, scope.Cluster, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseWriter()
+	readerSub, releaseReader, err := reader.WatchEphemeral(ctx, scope.Cluster, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseReader()
+
+	oversized := json.RawMessage(`{"delta":"` + strings.Repeat("a", 8000) + `"}`)
+	if err := writer.PublishEphemeral(ctx, assistant.Event{
+		Cluster: scope.Cluster, SessionID: sess.ID, TurnID: "t1", ItemID: "r1",
+		Type: assistant.EventItemDelta, Data: oversized,
+	}); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("oversized PublishEphemeral err = %v, want store.ErrInvalid", err)
+	}
+
+	// Retry until reader's listener connects asynchronously.
+	deadline := time.After(20 * time.Second)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	sent := 0
+	var gotReader assistant.Event
+waitReader:
+	for {
+		sent++
+		if err := writer.PublishEphemeral(ctx, assistant.Event{
+			Cluster: scope.Cluster, SessionID: sess.ID, TurnID: "t1", ItemID: "r1",
+			Type: assistant.EventItemDelta, Data: json.RawMessage(`{"delta":"hi"}`),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case gotReader = <-readerSub:
+			break waitReader
+		case <-deadline:
+			t.Fatal("reader replica never received ephemeral event")
+		case <-tick.C:
+		}
+	}
+	if gotReader.Seq != 0 || string(gotReader.Data) != `{"delta":"hi"}` {
+		t.Fatalf("reader got unexpected event: %+v", gotReader)
+	}
+
+	// Give NOTIFY echo time to arrive, then ensure publisher saw each event once.
+	time.Sleep(200 * time.Millisecond)
+	writerCount := 0
+	for {
+		select {
+		case ev := <-writerSub:
+			if ev.Seq != 0 {
+				t.Fatalf("writer ephemeral event had non-zero seq: %+v", ev)
+			}
+			writerCount++
+		default:
+			goto counted
+		}
+	}
+counted:
+	if writerCount != sent {
+		t.Fatalf("writer received %d ephemeral events for %d publishes (want no self-echo duplicate)", writerCount, sent)
+	}
+
+	events, err := writer.ListEvents(ctx, scope.Cluster, sess.ID, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("durable assistant_events len = %d, want 0", len(events))
 	}
 }

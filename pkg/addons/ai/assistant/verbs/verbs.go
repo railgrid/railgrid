@@ -161,6 +161,10 @@ func (j journal) Watch(ctx context.Context, _, sessionID string) (<-chan struct{
 	return j.engine.Watch(ctx, j.scope, j.viewer, sessionID)
 }
 
+func (j journal) WatchEphemeral(ctx context.Context, _, sessionID string) (<-chan assistant.Event, func(), error) {
+	return j.engine.WatchEphemeral(ctx, j.scope, j.viewer, sessionID)
+}
+
 // Inputs and results of the verbs.
 
 type sessionsInput struct {

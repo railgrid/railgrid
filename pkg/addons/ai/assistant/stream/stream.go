@@ -40,6 +40,12 @@ type Source interface {
 	Watch(ctx context.Context, cluster, sessionID string) (<-chan struct{}, func(), error)
 }
 
+// EphemeralSource is an optional Source extension that delivers live-only
+// events (Seq 0) without advancing durable sequences or triggering ListEvents.
+type EphemeralSource interface {
+	WatchEphemeral(ctx context.Context, cluster, sessionID string) (<-chan assistant.Event, func(), error)
+}
+
 // Options tunes a stream. Zero is the default.
 type Options struct {
 	// Keepalive is how long a quiet stream goes without a byte: 15s.
@@ -50,6 +56,9 @@ type Options struct {
 
 // batch is how many events one read takes.
 const batch = 500
+
+// maxEphemeralDrain bounds how many queued live events are flushed per select tick.
+const maxEphemeralDrain = 64
 
 // AfterSequence is where a client resumes: ?afterSequence=, else the
 // Last-Event-ID header, else the start.
@@ -63,6 +72,21 @@ func AfterSequence(r *http.Request) int64 {
 		return 0
 	}
 	return after
+}
+
+func writeEvent(w http.ResponseWriter, event assistant.Event) error {
+	data, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	if event.Seq > 0 {
+		_, err = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", event.Seq, event.Type, data)
+		return err
+	}
+	// Ephemeral events carry no SSE id so Last-Event-ID / afterSequence stay
+	// anchored to the last durable journal event.
+	_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.Type, data)
+	return err
 }
 
 // Serve writes the session's events after the sequence until the client
@@ -85,6 +109,17 @@ func Serve(w http.ResponseWriter, r *http.Request, src Source, cluster, sessionI
 	}
 	defer release()
 
+	var ephemeral <-chan assistant.Event
+	if es, ok := src.(EphemeralSource); ok {
+		var releaseEphemeral func()
+		ephemeral, releaseEphemeral, err = es.WatchEphemeral(ctx, cluster, sessionID)
+		if err != nil {
+			http.Error(w, "the session cannot be watched", http.StatusInternalServerError)
+			return
+		}
+		defer releaseEphemeral()
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -92,42 +127,106 @@ func Serve(w http.ResponseWriter, r *http.Request, src Source, cluster, sessionI
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
+	drainEphemeral := func(flush bool) (done bool) {
+		if ephemeral == nil {
+			return false
+		}
+		flushed := false
+		for range maxEphemeralDrain {
+			select {
+			case next, ok := <-ephemeral:
+				if !ok {
+					ephemeral = nil
+					break
+				}
+				next.Seq = 0
+				if err := writeEvent(w, next); err != nil {
+					return true
+				}
+				flushed = true
+				if opts.Until != nil && opts.Until(next) {
+					flusher.Flush()
+					return true
+				}
+			default:
+				if flush && flushed {
+					flusher.Flush()
+				}
+				return false
+			}
+			if ephemeral == nil {
+				break
+			}
+		}
+		if flush && flushed {
+			flusher.Flush()
+		}
+		return false
+	}
+
 	keepalive := time.NewTicker(opts.Keepalive)
 	defer keepalive.Stop()
+	needList := true
 	for {
-		events, err := src.ListEvents(ctx, cluster, sessionID, after, batch)
-		if err != nil {
-			return
-		}
-		for _, event := range events {
-			data, err := json.Marshal(event)
+		if needList {
+			needList = false
+			// Flush already-queued live events before listing durable ones so
+			// reasoning deltas emitted prior to turn.completed arrive first.
+			if drainEphemeral(true) {
+				return
+			}
+			events, err := src.ListEvents(ctx, cluster, sessionID, after, batch)
 			if err != nil {
 				return
 			}
-			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", event.Seq, event.Type, data); err != nil {
-				return
+			for _, event := range events {
+				if err := writeEvent(w, event); err != nil {
+					return
+				}
+				if event.Seq > 0 {
+					after = event.Seq
+				}
+				if opts.Until != nil && opts.Until(event) {
+					flusher.Flush()
+					return
+				}
 			}
-			after = event.Seq
-			if opts.Until != nil && opts.Until(event) {
+			if len(events) > 0 {
 				flusher.Flush()
-				return
-			}
-		}
-		if len(events) > 0 {
-			flusher.Flush()
-			if len(events) == batch {
-				continue
+				if len(events) == batch {
+					needList = true
+					continue
+				}
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return
+		case event, ok := <-ephemeral:
+			if !ok {
+				ephemeral = nil
+				continue
+			}
+			event.Seq = 0
+			if err := writeEvent(w, event); err != nil {
+				return
+			}
+			if opts.Until != nil && opts.Until(event) {
+				flusher.Flush()
+				return
+			}
+			if drainEphemeral(false) {
+				return
+			}
+			flusher.Flush()
 		case <-wake:
+			needList = true
 		case <-keepalive.C:
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
+			needList = true
 		}
 	}
 }
