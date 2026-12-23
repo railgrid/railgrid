@@ -1283,7 +1283,7 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
         >
           <div class="k-table__controls-start">
             <div v-if="searchable" class="k-table__search">
-              <span class="sr-only" style="position:absolute;block-size:1px;inline-size:1px;overflow:hidden;clip:rect(0 0 0 0)">Search {{ tableAriaLabel }}</span>
+              <span class="k-sr-only">Search {{ tableAriaLabel }}</span>
               <Search class="k-table__search-icon" :stroke-width="1.75" aria-hidden="true" />
               <input ref="searchInput" :value="currentQuery" class="k-table__search-input" type="search" :aria-label="`Search ${tableAriaLabel}`" :placeholder="searchPlaceholder" autocomplete="off" @input="setQuery(($event.target as HTMLInputElement).value)">
               <button v-if="currentQuery" class="k-table__search-clear" type="button" aria-label="Clear search" @click="clearQuery"><X :stroke-width="1.75" aria-hidden="true" /></button>

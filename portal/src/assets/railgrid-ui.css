@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 76;
+  --railgrid-ui-core-version: 77;
   --k-toast-top-offset: 16px;
   --k-toast-right-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
@@ -57,7 +57,7 @@
   line-height: 1.2;
   text-transform: uppercase;
   letter-spacing: 0.15em;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-kpi {
   font-family: var(--font-sans, "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif);
@@ -142,6 +142,7 @@ html.light .k-card {
 .k-cell-mono {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ── Badge / status tag ───────────────────────────────────────────────────
@@ -372,7 +373,8 @@ html.light .k-card {
   font-size: 12px;
   gap: 5px;
 }
-.k-sr-only {
+.k-sr-only,
+.k-share-sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -565,7 +567,7 @@ html.light .k-create-surface {
 }
 .k-create-guidance {
   border-inline-start: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   grid-column: 2;
   grid-row: 1;
   max-inline-size: 75ch;
@@ -638,12 +640,12 @@ html.light .k-create-surface {
 .k-first-run__icon { color: var(--color-accent, #8b6bff); display: inline-flex; margin-top: 2px; }
 .k-first-run__icon svg { height: 24px; width: 24px; }
 .k-first-run__copy h3 { color: var(--color-text-primary, #e9e9f2); font-size: 18px; font-weight: 600; margin: 0 0 7px; }
-.k-first-run__copy p { color: var(--color-text-secondary, #8a8ca6); font-size: 13px; line-height: 1.55; margin: 0; max-width: 62ch; }
+.k-first-run__copy p { color: var(--color-text-secondary, #a7a9c2); font-size: 13px; line-height: 1.55; margin: 0; max-width: 62ch; }
 .k-first-run__actions { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; grid-column: 2; }
 .k-first-run__actions svg { height: 14px; width: 14px; }
 .k-first-run--simple { align-items: center; justify-content: center; min-height: 260px; padding: 40px 24px; text-align: center; }
 .k-first-run--simple .k-first-run__lead { justify-items: center; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 32rem; width: 100%; }
-.k-first-run--simple .k-first-run__icon { align-items: center; border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11)); border-radius: 6px; color: var(--color-text-secondary, #8a8ca6); height: 44px; justify-content: center; margin: 0; width: 44px; }
+.k-first-run--simple .k-first-run__icon { align-items: center; border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11)); border-radius: 6px; color: var(--color-text-secondary, #a7a9c2); height: 44px; justify-content: center; margin: 0; width: 44px; }
 .k-first-run--simple .k-first-run__icon svg { height: 20px; width: 20px; }
 .k-first-run--simple .k-first-run__copy h3 { font-size: 16px; }
 .k-first-run--simple .k-first-run__actions { grid-column: 1; justify-content: center; }
@@ -659,7 +661,7 @@ html.light .k-create-surface {
 .k-first-run__step {
   align-items: flex-start;
   border-top: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   display: grid;
   gap: 9px;
   grid-template-columns: auto minmax(0, 1fr);
@@ -691,7 +693,7 @@ html.light .k-create-surface {
   width: 1px;
 }
 .k-first-run__step-copy strong { color: var(--color-text-primary, #e9e9f2); font-size: 12px; font-weight: 600; }
-.k-first-run__step-copy small { color: var(--color-text-secondary, #8a8ca6); font-size: 11px; line-height: 1.45; }
+.k-first-run__step-copy small { color: var(--color-text-secondary, #a7a9c2); font-size: 11px; line-height: 1.45; }
 
 .k-first-run--embedded { container-type: inline-size; margin-block-start: 16px; }
 .k-first-run--embedded .k-first-run__journey { grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; }
@@ -806,7 +808,7 @@ html.light .k-create-surface {
 }
 :is(input, textarea).k-input:disabled {
   background: var(--color-surface-overlay, #171927);
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   cursor: not-allowed;
 }
 
@@ -821,7 +823,7 @@ select.k-input:focus {
 select.k-input[aria-invalid="true"] { border-color: var(--color-danger, #ff5d5d); }
 select.k-input:disabled {
   background: var(--color-surface-overlay, #171927);
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   cursor: not-allowed;
 }
 
@@ -915,7 +917,7 @@ html.light .k-menu {
 .k-menu-item:disabled:hover,
 .k-menu-item[aria-disabled="true"]:hover {
   background: transparent;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-menu-item.is-selected {
   background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
@@ -941,7 +943,7 @@ html.light .k-menu {
   border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
   border-radius: 4px;
   box-sizing: border-box;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   cursor: pointer;
   display: inline-flex;
   flex: 0 0 32px;
@@ -1216,7 +1218,7 @@ railgrid-form-select {
   white-space: nowrap;
 }
 .k-form-select__value.is-placeholder {
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-form-select__chevron {
   flex: none;
@@ -1274,7 +1276,7 @@ html.light .k-form-select__panel.k-form-select__portal {
   flex: none;
 }
 .k-form-select__portal .k-form-select__empty {
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-size: 12px;
   margin: 6px 8px;
 }
@@ -1339,7 +1341,7 @@ html.light .k-layout-selector__item.is-selected {
 /* ── Kbd (shortcut key-cap) ───────────────────────────────────────────────*/
 .k-kbd {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -1348,7 +1350,7 @@ html.light .k-layout-selector__item.is-selected {
   background: var(--color-surface-overlay, #171927);
   border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
   border-bottom-color: color-mix(in srgb, var(--color-border-default, rgba(255, 255, 255, 0.11)) 60%, var(--color-text-muted, #8587a1));
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 
 /* ── Tooltip ──────────────────────────────────────────────────────────────
@@ -1477,7 +1479,7 @@ html.light .k-tooltip-layer { box-shadow: 0 4px 12px color-mix(in srgb, var(--co
   width: 36px;
   height: 20px;
   border-radius: 4px;
-  border: 1px solid var(--color-text-secondary, #8a8ca6);
+  border: 1px solid var(--color-text-secondary, #a7a9c2);
   background: var(--color-surface-raised, #111320);
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
@@ -1533,9 +1535,9 @@ html.light .k-toggle__knob {
   font-size: 10px;
   font-weight: 600;
   text-transform: uppercase;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
-.k-avatar--sm { width: 20px; height: 20px; font-size: 8px; }
+.k-avatar--sm { width: 20px; height: 20px; font-size: 10px; }
 
 /* ── File dropzone ────────────────────────────────────────────────────────
  * Drag-over is a TARGET state, not an action: accent border + tint, no glow. */
@@ -1599,7 +1601,7 @@ html.light .k-toggle__knob {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   cursor: pointer;
   font: inherit;
   font-size: 13.5px;
@@ -1674,7 +1676,7 @@ html.light .k-toggle__knob {
   padding: 0 5px;
   border-radius: 3px;
   background: var(--color-surface-overlay, #171927);
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 11px;
   font-weight: 600;
@@ -1730,7 +1732,6 @@ html.light .k-toggle__knob {
   place-items: center;
   padding: 24px;
   background: color-mix(in srgb, var(--color-surface, #0a0b12) 60%, transparent);
-  backdrop-filter: blur(2px);
   animation: k-modal-fade 0.14s ease;
 }
 /* Confirmation overlays use the native top layer so independently mounted
@@ -1748,7 +1749,6 @@ dialog.k-modal-overlay:not([open]) { display: none; }
 dialog.k-modal-overlay::backdrop { background: transparent; }
 dialog.k-modal::backdrop {
   background: color-mix(in srgb, var(--color-surface, #0a0b12) 60%, transparent);
-  backdrop-filter: blur(2px);
 }
 html.light dialog.k-modal::backdrop,
 html.light .k-modal-overlay {
@@ -1796,7 +1796,7 @@ html.light .k-modal {
 .k-modal__subtitle {
   margin: 4px 0 0;
   font-size: 13px;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-modal--framed .k-modal__body {
   flex: 1 1 auto;
@@ -1844,7 +1844,7 @@ html.light .k-modal {
 .k-modal__head .k-modal__title { margin: 0; }
 .k-modal__message,
 .k-modal__body {
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   overflow-wrap: anywhere;
 }
 .k-modal__message { margin: 0 0 6px; }
@@ -2368,9 +2368,9 @@ html.light .k-toast {
    * These roles stay inside the existing violet-tinted neutral system: violet
    * remains reserved for action/focus, while readable copy and enabled controls
    * derive from the theme's secondary foreground. */
-  --k-table-readable-muted: color-mix(in srgb, var(--color-text-secondary, #8a8ca6) 90%, var(--color-surface-raised, #111320));
-  --k-table-control-border: color-mix(in srgb, var(--color-text-secondary, #8a8ca6) 70%, var(--color-surface-overlay, #171927));
-  --k-table-action-idle: color-mix(in srgb, var(--color-text-secondary, #8a8ca6) 80%, var(--color-surface-raised, #111320));
+  --k-table-readable-muted: color-mix(in srgb, var(--color-text-secondary, #a7a9c2) 90%, var(--color-surface-raised, #111320));
+  --k-table-control-border: color-mix(in srgb, var(--color-text-secondary, #a7a9c2) 70%, var(--color-surface-overlay, #171927));
+  --k-table-action-idle: color-mix(in srgb, var(--color-text-secondary, #a7a9c2) 80%, var(--color-surface-raised, #111320));
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
@@ -2578,7 +2578,7 @@ railgrid-resource-table-filter { display: contents; }
   width: 100%;
 }
 .k-table__filter-trigger svg {
-  color: var(--k-table-readable-muted, var(--color-text-secondary, #8a8ca6));
+  color: var(--k-table-readable-muted, var(--color-text-secondary, #a7a9c2));
   flex: 0 0 auto;
   height: 13px;
   transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -2620,7 +2620,7 @@ railgrid-resource-table-filter { display: contents; }
   padding: 0 9px 0 30px;
   width: 100%;
 }
-.k-table__filter-search input::placeholder { color: var(--color-text-secondary, #8a8ca6); }
+.k-table__filter-search input::placeholder { color: var(--color-text-secondary, #a7a9c2); }
 .k-table__filter-search input:focus {
   border-color: var(--color-accent, #8b6bff);
   box-shadow: 0 0 0 2px var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
@@ -2767,7 +2767,7 @@ railgrid-resource-table-filter { display: contents; }
   background: transparent;
   border: 0;
   border-radius: 4px;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   cursor: help;
   display: inline-flex;
   height: 24px;
@@ -3101,7 +3101,7 @@ html.light .k-table__primary-tooltip {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.k-resource-timestamp__missing { color: var(--color-text-secondary, #8a8ca6); }
+.k-resource-timestamp__missing { color: var(--color-text-secondary, #a7a9c2); }
 .k-resource-timestamp__button[aria-pressed="true"] .k-resource-timestamp__time {
   overflow: visible;
   overflow-wrap: anywhere;
@@ -3136,9 +3136,9 @@ html.light .k-table__primary-tooltip {
 .k-table .k-table__detail-cell {
   padding: 2px 20px 16px;
   white-space: normal;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
-.k-table__empty-cell { padding: 36px 20px; text-align: center; color: var(--k-table-readable-muted, var(--color-text-secondary, #8a8ca6)); }
+.k-table__empty-cell { padding: 36px 20px; text-align: center; color: var(--k-table-readable-muted, var(--color-text-secondary, #a7a9c2)); }
 .k-table .k-table__empty-cell { white-space: normal; overflow-wrap: anywhere; }
 .k-table__empty-icon { width: 24px; height: 24px; margin: 0 auto 8px; opacity: 0.7; }
 .k-table__empty-label { margin: 0; font-size: 13px; color: var(--color-text-muted, #8587a1); }
@@ -3198,7 +3198,7 @@ html.light .k-table__primary-tooltip {
   background: transparent;
   border: 0;
   border-radius: 4px;
-  color: var(--k-table-action-idle, var(--color-text-secondary, #8a8ca6));
+  color: var(--k-table-action-idle, var(--color-text-secondary, #a7a9c2));
   cursor: pointer;
   display: inline-flex;
   height: 28px;
@@ -3490,7 +3490,7 @@ html.light .k-table__primary-tooltip {
 .k-resource-page__subtitle {
   margin: 4px 0 0;
   max-width: 100%;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-size: 12px;
   line-height: 1.45;
   overflow-wrap: anywhere;
@@ -3505,7 +3505,7 @@ html.light .k-table__primary-tooltip {
   margin-top: 6px;
   min-width: 0;
   max-width: 100%;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -3529,7 +3529,7 @@ html.light .k-table__primary-tooltip {
 }
 .k-resource-page__separator {
   flex: 0 0 auto;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-resource-page__header-side {
   display: flex;
@@ -3582,7 +3582,7 @@ html.light .k-table__primary-tooltip {
   height: 20px;
   flex: none;
   place-items: center;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-resource-stat-card__content {
   display: flex;
@@ -3604,6 +3604,7 @@ html.light .k-table__primary-tooltip {
   font-size: 15px;
   font-weight: 600;
   line-height: 1.3;
+  font-variant-numeric: tabular-nums;
 }
 .k-resource-stat-card__value.mono {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
@@ -3805,8 +3806,8 @@ html.light .k-table__primary-tooltip {
 .k-resource-technical__summary:focus-visible { outline: 2px solid var(--color-accent, #8b6bff); outline-offset: -2px; }
 .k-resource-technical__summary-label { display: inline-flex; min-width: 0; align-items: center; gap: 7px; }
 .k-resource-technical__summary-copy { display: grid; min-width: 0; gap: 4px; }
-.k-resource-technical__summary-context { color: var(--color-text-secondary, #8a8ca6); font-size: 12px; font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; }
-.k-resource-technical__chevron { flex: none; width: 16px; height: 16px; color: var(--color-text-secondary, #8a8ca6); transition: transform .15s ease; }
+.k-resource-technical__summary-context { color: var(--color-text-secondary, #a7a9c2); font-size: 12px; font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; }
+.k-resource-technical__chevron { flex: none; width: 16px; height: 16px; color: var(--color-text-secondary, #a7a9c2); transition: transform .15s ease; }
 .k-resource-technical[open] .k-resource-technical__chevron { transform: rotate(180deg); }
 .k-resource-technical__body {
   display: flex;
@@ -3825,7 +3826,7 @@ html.light .k-table__primary-tooltip {
   letter-spacing: .12em;
   text-transform: uppercase;
 }
-.k-resource-technical__content { min-width: 0; color: var(--color-text-secondary, #8a8ca6); font-size: 12px; }
+.k-resource-technical__content { min-width: 0; color: var(--color-text-secondary, #a7a9c2); font-size: 12px; }
 .k-resource-technical__definition {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
@@ -3846,7 +3847,7 @@ html.light .k-table__primary-tooltip {
   border-radius: 4px;
   background: var(--color-surface-overlay, #171927);
   padding: 12px;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-size: 11px;
   line-height: 1.55;
   white-space: pre;
@@ -3862,7 +3863,7 @@ html.light .k-table__primary-tooltip {
   justify-content: flex-start;
   gap: 6px;
   padding: 4px 0;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-size: 12px;
   font-weight: 400;
 }
@@ -4084,7 +4085,7 @@ html.light .k-table__primary-tooltip {
 }
 .k-wizard-steps > li {
   border-bottom: 2px solid transparent;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
   font-size: 10px;
   padding: 9px 4px 8px;
@@ -4213,7 +4214,7 @@ html.light .k-table__primary-tooltip {
   gap: 5px;
   font-size: 12px;
   font-weight: 400;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-share-access-plain {
   display: flex;
@@ -4225,7 +4226,7 @@ html.light .k-table__primary-tooltip {
   display: inline-flex;
   flex: none;
   margin-top: 2px;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-share-radio-group {
   display: flex;
@@ -4288,7 +4289,7 @@ html.light .k-table__primary-tooltip {
 .k-share-radio__desc {
   font-size: 12px;
   line-height: 1.35;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-share-radio__dot {
   display: grid;
@@ -4341,7 +4342,7 @@ html.light .k-table__primary-tooltip {
   margin: 0;
   font-size: 12px;
   line-height: 1.4;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-share-confirm__actions {
   display: flex;
@@ -4375,7 +4376,7 @@ html.light .k-table__primary-tooltip {
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-share-link__name {
   display: inline-flex;
@@ -4398,7 +4399,7 @@ html.light .k-table__primary-tooltip {
   border: 0;
   border-radius: 3px;
   background: transparent;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-family: var(--font-sans, "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif);
   font-size: 12px;
   font-weight: 500;
@@ -4410,7 +4411,7 @@ html.light .k-table__primary-tooltip {
   margin: 2px 0 0;
   font-size: 12px;
   line-height: 1.4;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-share-link__action:hover:not(:disabled) {
   color: var(--color-warning, #f0a63a);
@@ -4462,7 +4463,7 @@ html.light .k-table__primary-tooltip {
   border: 0;
   border-left: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
   background: var(--color-surface-raised, #111320);
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   text-decoration: none;
   cursor: pointer;
   transition: background-color 0.12s ease, color 0.12s ease;
@@ -4581,24 +4582,13 @@ html.light .k-table__primary-tooltip {
   gap: 6px;
   min-width: 0;
   font-size: 12px;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-share-foot-status > svg {
   flex: none;
 }
 .k-share-foot-status.is-warning {
   color: var(--color-warning, #f0a63a);
-}
-.k-share-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
 }
 @media (max-width: 640px) {
   .k-modal--share .k-modal__head { padding: 12px 10px 12px 16px; }
@@ -4790,8 +4780,6 @@ html.light .k-table__primary-tooltip {
   align-items: center;
   justify-content: center;
   background: color-mix(in srgb, var(--color-surface, #0a0b12) 88%, transparent);
-  backdrop-filter: blur(2px);
-  -webkit-backdrop-filter: blur(2px);
   padding: 68px 72px 116px;
   box-sizing: border-box;
   color: var(--color-text-primary, #e9e9f2);
@@ -4834,7 +4822,7 @@ dialog.k-image-gallery::backdrop {
   flex: none;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace);
   font-size: 11px;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-image-gallery__top-actions {
   position: fixed;
@@ -4923,14 +4911,14 @@ dialog.k-image-gallery::backdrop {
   text-align: center;
   font-size: 13px;
   line-height: 1.4;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-image-gallery__status {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   font-size: 14px;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 .k-image-gallery__bottom {
   position: fixed;

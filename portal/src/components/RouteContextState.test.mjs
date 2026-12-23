@@ -53,7 +53,7 @@ test('RouteContextState disables animations safely for reduced motion and forced
 test('RouteContextState pauses mark, trace, and label animations when tab is hidden', () => {
   assert.match(
     routeContextSource,
-    /html\.is-tab-hidden \.route-context-screen__mark,\s*html\.is-tab-hidden \.route-context-screen__trace,\s*html\.is-tab-hidden \.route-context-screen__label\s*\{[\s\S]*?animation-play-state:\s*paused;/,
+    /:global\(html\.is-tab-hidden\) \.route-context-screen__mark,\s*:global\(html\.is-tab-hidden\) \.route-context-screen__trace,\s*:global\(html\.is-tab-hidden\) \.route-context-screen__label\s*\{[\s\S]*?animation-play-state:\s*paused;/,
   )
 })
 
