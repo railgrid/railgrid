@@ -46,6 +46,7 @@ function mountModalScript(initialProps = {}) {
   const deriveDisplayNameFromSource = s => s
   const encodeProjectUploadFile = async entry => ({ name: entry.path, content: 'ok' })
   const extractDroppedProjectFiles = async () => ({ files: [], hasDirectories: false })
+  const formatOversizedUploadError = (items) => `Oversized: ${items.map(i => i.path).join(', ')}`
   const formatUploadByteSize = b => `${b} B`
   const parseGitHubRepoInput = (raw) => {
     const clean = (raw || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '')
@@ -61,6 +62,7 @@ function mountModalScript(initialProps = {}) {
     batchCount: candidates.length ? 1 : 0,
     rootFolderName: '',
   })
+  const validatePreparedProjectUpload = async (prepared) => prepared
 
   const body = modalSFC.compiled
     .replace(/\bconst props = defineProps\(\);/, '')
@@ -71,8 +73,8 @@ function mountModalScript(initialProps = {}) {
     'props', 'emit', 'defineProps', 'defineEmits',
     'deriveFolderSlug', 'deriveProjectSlug', 'dragCarriesFiles',
     'chunkProjectUploadFiles', 'deriveDisplayNameFromSource', 'encodeProjectUploadFile',
-    'extractDroppedProjectFiles', 'formatUploadByteSize', 'parseGitHubRepoInput',
-    'prepareProjectUploadFiles',
+    'extractDroppedProjectFiles', 'formatOversizedUploadError', 'formatUploadByteSize', 'parseGitHubRepoInput',
+    'prepareProjectUploadFiles', 'validatePreparedProjectUpload',
     `${body}
     return {
       createMode, cloudStep, attachedSource, cloudDisplayName, showTargetSwitch, effectiveMode,
@@ -89,8 +91,8 @@ function mountModalScript(initialProps = {}) {
     props, emit, defineProps, defineEmits,
     deriveFolderSlug, deriveProjectSlug, dragCarriesFiles,
     chunkProjectUploadFiles, deriveDisplayNameFromSource, encodeProjectUploadFile,
-    extractDroppedProjectFiles, formatUploadByteSize, parseGitHubRepoInput,
-    prepareProjectUploadFiles,
+    extractDroppedProjectFiles, formatOversizedUploadError, formatUploadByteSize, parseGitHubRepoInput,
+    prepareProjectUploadFiles, validatePreparedProjectUpload,
   )
 
   return { ...state, emitted, props }
@@ -257,7 +259,7 @@ test('LocalProjectModal uses Variant B source-first flow with Start blank, Git i
 
   // Upload folder attaches prepared upload and posts files after creating project
   const m3 = mountModalScript({ canCreateHosted: true, client })
-  m3.acceptUploadSelection([{ file: new File(['hello'], 'index.ts'), relativePath: 'my-app/index.ts' }], true)
+  await m3.acceptUploadSelection([{ file: new File(['hello'], 'index.ts'), relativePath: 'my-app/index.ts' }], true)
   assert.equal(m3.attachedSource.value.kind, 'upload')
   assert.equal(m3.cloudSubmitLabel.value, 'Create & Upload')
   m3.cloudDisplayName.value = 'My App'

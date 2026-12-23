@@ -210,7 +210,7 @@ test('subscribeEvents ignores non-object JSON, non-numeric IDs, and stops cleanl
   assert.equal(events[0].type, 'notice')
 })
 
-test('steer, continueTurn, respond, and events stream wrap engine verbs consistently', async () => {
+test('steer, respond, and events stream wrap engine verbs consistently', async () => {
   const calls = []
   const client = createAgentChatClient({
     cluster: 'c1',
@@ -218,10 +218,6 @@ test('steer, continueTurn, respond, and events stream wrap engine verbs consiste
       if (url.endsWith('/steer')) {
         calls.push({ url, body: JSON.parse(init.body) })
         return jsonResponse({ result: { item: { id: 'st-1', type: 'user_message', status: 'completed', content: 'Focus on Q4' } } })
-      }
-      if (url.endsWith('/continue')) {
-        calls.push({ url, body: JSON.parse(init.body) })
-        return jsonResponse({ result: { turn: { id: 't-2', status: 'running' } } })
       }
       if (url.endsWith('/respond')) {
         calls.push({ url, body: JSON.parse(init.body) })
@@ -248,16 +244,10 @@ test('steer, continueTurn, respond, and events stream wrap engine verbs consiste
     input: { sessionID: 's-1', content: 'Focus on Q4', turnID: 't-1', clientRequestID: 'cr-1' },
   })
 
-  const continued = await client.continueTurn('s-1', 't-1', { content: 'Keep going', clientRequestID: 'cr-2' })
-  assert.equal(continued.id, 't-2')
-  assert.deepEqual(calls[1].body, {
-    input: { sessionID: 's-1', turnID: 't-1', content: 'Keep going', clientRequestID: 'cr-2' },
-  })
-
   const responded = await client.respond('s-1', { requestID: 'req-9', approved: true, note: 'ok' })
   assert.equal(responded.id, 'req-9')
   assert.equal(responded.state, 'resolved')
-  assert.deepEqual(calls[2].body, {
+  assert.deepEqual(calls[1].body, {
     input: { sessionID: 's-1', requestID: 'req-9', approved: true, note: 'ok' },
   })
 

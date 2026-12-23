@@ -21,15 +21,21 @@ limitations under the License.
 package workspaceseeds
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 )
 
@@ -46,9 +52,37 @@ var forbiddenGroups = map[string]bool{
 	"apiextensions.k8s.io":         true,
 }
 
+// AddonLookup reads published core add-ons and their exports when validating
+// spec.addons.
+type AddonLookup interface {
+	CoreAddons() []string
+	GetAddon(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Addon, error)
+	AddonExportExists(ctx context.Context, orgUUID, name, export string) (bool, error)
+}
+
 // Validate reports why spec cannot be applied to team workspaces, or nil.
 func Validate(spec *managementv1alpha1.WorkspaceSeedSpec) error {
 	var errs []error
+	if len(spec.Addons) > 0 && !spec.InitialWorkspacesOnly {
+		errs = append(errs, fmt.Errorf("addons require initialWorkspacesOnly: true"))
+	}
+	seenAddons := map[string]bool{}
+	for i, name := range spec.Addons {
+		at := fmt.Sprintf("addons[%d]", i)
+		if problems := validation.IsDNS1123Label(name); len(problems) > 0 {
+			errs = append(errs, fmt.Errorf("%s: %q: %s", at, name, problems[0]))
+			continue
+		}
+		if strings.HasPrefix(name, "addon-") {
+			errs = append(errs, fmt.Errorf("%s: %q is not a core add-on", at, name))
+			continue
+		}
+		if seenAddons[name] {
+			errs = append(errs, fmt.Errorf("%s: duplicate addon %q", at, name))
+			continue
+		}
+		seenAddons[name] = true
+	}
 	names := map[string]bool{}
 	for i := range spec.Bindings {
 		b := &spec.Bindings[i]
@@ -117,6 +151,88 @@ func Validate(spec *managementv1alpha1.WorkspaceSeedSpec) error {
 	return errors.Join(errs...)
 }
 
+// ValidateAddons checks spec.addons against the live set of published core
+// add-ons: each must be a core add-on with an existing export, and every
+// non-optional spec.requires prerequisite must also be listed in spec.addons.
+//
+// Validation problems are returned as invalid; transient lookup failures are
+// returned as err.
+func ValidateAddons(ctx context.Context, spec *managementv1alpha1.WorkspaceSeedSpec, lookup AddonLookup) (invalid, err error) {
+	_, invalid, err = ResolveAddons(ctx, spec, lookup)
+	return invalid, err
+}
+
+// ResolveAddons validates spec.addons against lookup and returns the fetched
+// core Addon objects keyed by name in a single pass.
+//
+// Validation problems are returned as invalid; transient lookup failures (or a
+// nil lookup when spec.addons is non-empty) are returned as err.
+func ResolveAddons(ctx context.Context, spec *managementv1alpha1.WorkspaceSeedSpec, lookup AddonLookup) (addons map[string]*extensionsv1alpha1.Addon, invalid, err error) {
+	if len(spec.Addons) == 0 {
+		return nil, nil, nil
+	}
+	if lookup == nil {
+		return nil, nil, fmt.Errorf("addon lookup is not configured")
+	}
+	listed := make(map[string]bool, len(spec.Addons))
+	for _, name := range spec.Addons {
+		listed[name] = true
+	}
+	coreList := lookup.CoreAddons()
+	core := make(map[string]bool, len(coreList))
+	for _, name := range coreList {
+		core[name] = true
+	}
+	addons = make(map[string]*extensionsv1alpha1.Addon, len(spec.Addons))
+	var invalidErrs []error
+	for i, name := range spec.Addons {
+		at := fmt.Sprintf("addons[%d]", i)
+		if !core[name] {
+			invalidErrs = append(invalidErrs, fmt.Errorf("%s: %q is not a core add-on", at, name))
+			continue
+		}
+		addon, getErr := lookup.GetAddon(ctx, "", name)
+		if apierrors.IsNotFound(getErr) || apierrors.IsForbidden(getErr) {
+			invalidErrs = append(invalidErrs, fmt.Errorf("%s: core add-on %q is not published", at, name))
+			continue
+		}
+		if getErr != nil {
+			return nil, nil, fmt.Errorf("reading core add-on %q: %w", name, getErr)
+		}
+		if addon.Spec.Export == nil || addon.Spec.Export.Name == "" {
+			invalidErrs = append(invalidErrs, fmt.Errorf("%s: core add-on %q has no published export", at, name))
+			continue
+		}
+		exists, existsErr := lookup.AddonExportExists(ctx, "", name, addon.Spec.Export.Name)
+		if existsErr != nil {
+			return nil, nil, fmt.Errorf("checking export %q of core add-on %q: %w", addon.Spec.Export.Name, name, existsErr)
+		}
+		if !exists {
+			invalidErrs = append(invalidErrs, fmt.Errorf("%s: core add-on %q export %q does not exist", at, name, addon.Spec.Export.Name))
+			continue
+		}
+		seenMissing := map[string]bool{}
+		var missing []string
+		for _, req := range addon.Spec.Requires {
+			if !req.Optional && !listed[req.Name] && !seenMissing[req.Name] {
+				seenMissing[req.Name] = true
+				missing = append(missing, req.Name)
+			}
+		}
+		sort.Strings(missing)
+		if len(missing) == 1 {
+			invalidErrs = append(invalidErrs, fmt.Errorf("%s: add-on %q requires %s; list it in spec.addons", at, name, missing[0]))
+		} else if len(missing) > 1 {
+			invalidErrs = append(invalidErrs, fmt.Errorf("%s: add-on %q requires %s; list them in spec.addons", at, name, strings.Join(missing, ", ")))
+		}
+		addons[name] = addon
+	}
+	if len(invalidErrs) > 0 {
+		return nil, errors.Join(invalidErrs...), nil
+	}
+	return addons, nil, nil
+}
+
 // Scoped reports whether selector narrows a claim to some objects.
 func Scoped(selector *metav1.LabelSelector) bool {
 	return selector != nil && (len(selector.MatchLabels) > 0 || len(selector.MatchExpressions) > 0)
@@ -129,8 +245,11 @@ type ObjectKey struct {
 }
 
 // Declared is what spec declares: the names of its bindings (as in the spec,
-// without the "seed-" prefix) and its objects. An object that does not
-// decode declares nothing; such a spec is invalid.
+// without the "seed-" prefix) and its objects. spec.addons is intentionally
+// excluded: multiple starter seeds may legitimately share core add-on
+// prerequisites (e.g. "ai"), and add-on bindings are tenant-owned rather than
+// seed-labelled. An object that does not decode declares nothing; such a spec
+// is invalid.
 func Declared(spec *managementv1alpha1.WorkspaceSeedSpec) (bindings map[string]bool, objects map[ObjectKey]bool) {
 	bindings, objects = map[string]bool{}, map[ObjectKey]bool{}
 	for i := range spec.Bindings {

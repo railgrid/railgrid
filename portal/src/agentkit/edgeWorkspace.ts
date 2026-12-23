@@ -3,6 +3,14 @@
 // Canonical home: portal/src/agentkit (used directly by Workspace Home and
 // imported as @portal/agentkit/edgeWorkspace by the agents add-on bundle).
 
+import {
+  normalizeCodeConnections,
+  readCreateProjectStream,
+  registerExistingCodeRepository,
+  type CodeConnectionObject,
+  type CodeRepositoryObject,
+} from './projectImport'
+
 export type EdgeFolderMode = 'worktree' | 'direct'
 
 export interface EdgeFolderSpec {
@@ -544,60 +552,6 @@ export function createClusterEdgeWorkspaceClient(
     }
   }
 
-  async function consumeCreateStream(
-    response: Response,
-    fallbackDisplayName: string,
-    onStatus?: (message: string) => void,
-  ): Promise<{ name: string; displayName?: string }> {
-    const reader = response.body?.getReader()
-    if (!reader) throw new Error('Project creation stream was unavailable.')
-    const decoder = new TextDecoder()
-    let buffer = ''
-    let created: { name: string; displayName?: string } | null = null
-
-    const processFrame = (rawFrame: string) => {
-      let event = 'message'
-      const dataLines: string[] = []
-      for (const line of rawFrame.split('\n')) {
-        if (line.startsWith('event:')) event = line.slice(6).trim()
-        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
-      }
-      if (!dataLines.length) return
-      const payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
-      if (event === 'status') {
-        const msg = typeof payload.message === 'string' ? payload.message.trim() : ''
-        if (msg) onStatus?.(msg)
-      } else if (event === 'error') {
-        const msg = typeof payload.message === 'string' ? payload.message.trim() : 'Could not create project.'
-        throw new Error(msg)
-      } else if (event === 'created') {
-        const name = typeof payload.name === 'string' ? payload.name.trim() : ''
-        if (!name) throw new Error('Project creation did not return a project name.')
-        const returnedDisplayName = typeof payload.displayName === 'string' && payload.displayName.trim()
-          ? payload.displayName.trim()
-          : (fallbackDisplayName || name)
-        created = { name, displayName: returnedDisplayName }
-      }
-    }
-
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
-      let boundary = buffer.indexOf('\n\n')
-      while (boundary !== -1) {
-        const frame = buffer.slice(0, boundary)
-        buffer = buffer.slice(boundary + 2)
-        if (frame.trim()) processFrame(frame)
-        boundary = buffer.indexOf('\n\n')
-      }
-    }
-    buffer += decoder.decode().replace(/\r\n/g, '\n')
-    if (buffer.trim()) processFrame(buffer)
-    if (!created) throw new Error('Project creation stream ended before returning a project.')
-    return created
-  }
-
   return {
     async listBranches(agentName: string, folderId: string): Promise<FolderBranchesResponse> {
       const query = new URLSearchParams({ folderId })
@@ -686,7 +640,19 @@ export function createClusterEdgeWorkspaceClient(
         if (!response.ok) {
           throw await readFailure(response)
         }
-        return consumeCreateStream(response, cleanName, opts.onStatus)
+        return readCreateProjectStream(response.body, {
+          onStatus: opts.onStatus,
+          signal: opts.signal,
+          defaultErrorMessage: 'Could not create project.',
+          mapCreated: (payload) => {
+            const name = typeof payload.name === 'string' ? payload.name.trim() : ''
+            if (!name) throw new Error('Project creation did not return a project name.')
+            const returnedDisplayName = typeof payload.displayName === 'string' && payload.displayName.trim()
+              ? payload.displayName.trim()
+              : (cleanName || name)
+            return { name, displayName: returnedDisplayName }
+          },
+        })
       }
 
       const response = await fetchFn(`${appsBase}/studios/studio/create-project`, {
@@ -745,87 +711,30 @@ export function createClusterEdgeWorkspaceClient(
         headers: { Accept: 'application/json' },
       })
       if (!response.ok) throw await readFailure(response)
-      const parsed = (await response.json()) as {
-        items?: Array<{
-          metadata?: { name?: string; deletionTimestamp?: string }
-          spec?: { owner?: string }
-          status?: { login?: string; conditions?: Array<{ type?: string; status?: string }> }
-        }>
-      }
-      const out: CodeConnectionOption[] = []
-      for (const item of parsed.items ?? []) {
-        const name = item.metadata?.name?.trim()
-        if (!name || item.metadata?.deletionTimestamp) continue
-        const ready = Boolean(item.status?.conditions?.some(c =>
-          (c.type === 'Validated' || c.type === 'Ready') && c.status === 'True',
-        ))
-        const owner = item.spec?.owner?.trim() || item.status?.login?.trim() || undefined
-        out.push({ name, ...(owner ? { owner } : {}), ready })
-      }
-      out.sort((a, b) => Number(b.ready) - Number(a.ready) || a.name.localeCompare(b.name))
-      return out
+      const parsed = (await response.json()) as { items?: CodeConnectionObject[] }
+      return normalizeCodeConnections(parsed.items ?? [])
     },
     async registerExistingRepository(input: { connectionRef: string; owner: string; repo: string }): Promise<{ ref: string; name: string }> {
-      const connectionRef = input.connectionRef.trim()
-      const owner = input.owner.trim()
-      const repo = input.repo.trim()
-      if (!connectionRef || !owner || !repo) {
-        throw new Error('GitHub connection, owner, and repository name are required.')
-      }
-      const listRes = await fetchFn(`${codeBase}/repositories`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      })
-      const existingNames = new Set<string>()
-      if (listRes.ok) {
-        const list = (await listRes.json()) as {
-          items?: Array<{
-            metadata?: { name?: string; labels?: Record<string, string>; deletionTimestamp?: string }
-            spec?: { connectionRef?: string; owner?: string; name?: string }
-          }>
-        }
-        for (const item of list.items ?? []) {
-          const itemName = item.metadata?.name?.trim()
-          if (itemName) existingNames.add(itemName)
-          if (item.metadata?.deletionTimestamp || !itemName) continue
-          const claimed = Boolean(item.metadata?.labels?.['apps.ai.railgrid.ai/project']?.trim())
-          if (
-            !claimed
-            && item.spec?.connectionRef === connectionRef
-            && (item.spec?.owner ?? '').toLowerCase() === owner.toLowerCase()
-            && (item.spec?.name ?? '').toLowerCase() === repo.toLowerCase()
-          ) {
-            return { ref: itemName, name: repo }
-          }
-        }
-      }
-      const baseSlug = deriveProjectSlug(repo).replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 52) || 'repo'
-      const pairSlug = deriveProjectSlug(`${owner}-${repo}`).replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 56) || baseSlug
-      let resourceName = !existingNames.has(baseSlug) ? baseSlug : pairSlug
-      if (existingNames.has(resourceName)) {
-        const suffix = Math.random().toString(36).slice(2, 8)
-        resourceName = `${resourceName.slice(0, 55)}-${suffix}`
-      }
-      const createRes = await fetchFn(`${codeBase}/repositories`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          apiVersion: 'code.railgrid.ai/v1alpha1',
-          kind: 'Repository',
-          metadata: {
-            name: resourceName,
-            annotations: { 'code.railgrid.ai/existing-only': 'true' },
-          },
-          spec: {
-            connectionRef,
-            owner,
-            name: repo,
-          },
-        }),
-      })
-      if (!createRes.ok) throw await readFailure(createRes)
-      const created = (await createRes.json()) as { metadata?: { name?: string }; spec?: { name?: string } }
-      return { ref: created.metadata?.name?.trim() || resourceName, name: created.spec?.name?.trim() || repo }
+      return registerExistingCodeRepository({
+        listRepositories: async () => {
+          const listRes = await fetchFn(`${codeBase}/repositories`, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+          })
+          if (!listRes.ok) throw await readFailure(listRes)
+          const list = (await listRes.json()) as { items?: CodeRepositoryObject[] }
+          return list.items ?? []
+        },
+        createRepository: async (manifest) => {
+          const createRes = await fetchFn(`${codeBase}/repositories`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify(manifest),
+          })
+          if (!createRes.ok) throw await readFailure(createRes)
+          return (await createRes.json()) as CodeRepositoryObject
+        },
+      }, input)
     },
     async uploadHostedProjectFiles(
       projectName: string,

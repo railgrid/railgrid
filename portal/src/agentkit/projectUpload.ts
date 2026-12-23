@@ -1,9 +1,13 @@
 // Shared, framework-free helpers for importing GitHub repositories and
 // uploading local code files/folders into a Railgrid Cloud project.
-// Limits mirror pkg/addons/apps/virtual-workspaces/apps/projects/files.go.
+// Limits mirror pkg/addons/apps/virtual-workspaces/apps/projects/files.go
+// and pkg/addons/apps/workspace/store.go.
 
-/** Per-file ceiling for workspace writes (decoded bytes). */
+/** Per-file ceiling for binary workspace writes (decoded bytes). */
 export const PROJECT_FILE_MAX_BYTES = 25 * 1024 * 1024
+
+/** Per-file ceiling for text (valid UTF-8, NUL-free) workspace writes; mirrors workspace.MaxWriteBytes. */
+export const PROJECT_TEXT_FILE_MAX_BYTES = 256 * 1024
 
 /** Server ceiling on files per files-upload request. */
 export const PROJECT_UPLOAD_MAX_FILES_PER_BATCH = 100
@@ -51,11 +55,18 @@ export interface PreparedUploadFile {
   size: number
 }
 
+export interface OversizedUploadFile {
+  path: string
+  size: number
+  limit: number
+  kind: 'text' | 'binary'
+}
+
 export interface PreparedProjectUpload {
   files: PreparedUploadFile[]
   skippedIgnored: number
   skippedIgnoredGroups: string[]
-  oversized: Array<{ path: string; size: number }>
+  oversized: OversizedUploadFile[]
   totalBytes: number
   batchCount: number
   rootFolderName: string
@@ -189,7 +200,7 @@ export function prepareProjectUploadFiles(
 
   const seen = new Set<string>()
   const files: PreparedUploadFile[] = []
-  const oversized: Array<{ path: string; size: number }> = []
+  const oversized: OversizedUploadFile[] = []
   const ignoredGroupsSet = new Set<string>()
   let skippedIgnored = 0
   let totalBytes = 0
@@ -206,7 +217,7 @@ export function prepareProjectUploadFiles(
     seen.add(relPath)
     const size = Number.isFinite(item.file.size) ? item.file.size : 0
     if (size > PROJECT_FILE_MAX_BYTES) {
-      oversized.push({ path: relPath, size })
+      oversized.push({ path: relPath, size, limit: PROJECT_FILE_MAX_BYTES, kind: 'binary' })
       continue
     }
     files.push({ path: relPath, file: item.file, size })
@@ -261,6 +272,83 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+function decodeUtf8Text(bytes: Uint8Array): string | null {
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 0) return null
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Inspect prepared files above PROJECT_TEXT_FILE_MAX_BYTES to enforce the
+ * server's 256 KiB text-file limit (workspace.MaxWriteBytes) before uploading.
+ * Binary files (containing NUL bytes or invalid UTF-8) stay allowed up to
+ * PROJECT_FILE_MAX_BYTES (25 MiB).
+ */
+export async function validatePreparedProjectUpload(
+  prepared: PreparedProjectUpload,
+): Promise<PreparedProjectUpload> {
+  if (!prepared.files.some(entry => entry.size > PROJECT_TEXT_FILE_MAX_BYTES)) {
+    return prepared
+  }
+  const kept: PreparedUploadFile[] = []
+  const oversized: OversizedUploadFile[] = [...prepared.oversized]
+  let changed = false
+  let totalBytes = 0
+
+  for (const entry of prepared.files) {
+    if (entry.size <= PROJECT_TEXT_FILE_MAX_BYTES) {
+      kept.push(entry)
+      totalBytes += entry.size
+      continue
+    }
+    const bytes = new Uint8Array(await entry.file.arrayBuffer())
+    if (bytes.length > PROJECT_FILE_MAX_BYTES) {
+      oversized.push({ path: entry.path, size: bytes.length, limit: PROJECT_FILE_MAX_BYTES, kind: 'binary' })
+      changed = true
+      continue
+    }
+    if (bytes.length > PROJECT_TEXT_FILE_MAX_BYTES && decodeUtf8Text(bytes) !== null) {
+      oversized.push({ path: entry.path, size: bytes.length, limit: PROJECT_TEXT_FILE_MAX_BYTES, kind: 'text' })
+      changed = true
+      continue
+    }
+    kept.push(entry)
+    totalBytes += entry.size
+  }
+
+  if (!changed) return prepared
+  return {
+    ...prepared,
+    files: kept,
+    oversized,
+    totalBytes,
+    batchCount: chunkProjectUploadFiles(kept).length,
+  }
+}
+
+/** Format a concise user-facing error message for oversized text and/or binary upload files. */
+export function formatOversizedUploadError(oversized: readonly OversizedUploadFile[]): string {
+  const sample = oversized
+    .slice(0, 2)
+    .map(item => `${item.path} (${formatUploadByteSize(item.size)})`)
+    .join(', ')
+  const suffix = oversized.length > 2 ? ` and ${oversized.length - 2} more` : ''
+  const hasText = oversized.some(item => item.kind === 'text')
+  const hasBinary = oversized.some(item => item.kind === 'binary')
+  if (hasText && hasBinary) {
+    return `Some files exceed upload limits (256 KiB for text, 25 MiB for binary): ${sample}${suffix}.`
+  }
+  if (hasText) {
+    return `Text files must be 256 KiB or smaller: ${sample}${suffix}.`
+  }
+  return `Files must be 25 MiB or smaller: ${sample}${suffix}.`
+}
+
 /**
  * Encode one file for projects/files-upload: valid UTF-8 text without NUL bytes
  * is sent as plain text, everything else as base64.
@@ -268,20 +356,9 @@ function bytesToBase64(bytes: Uint8Array): string {
 export async function encodeProjectUploadFile(entry: PreparedUploadFile): Promise<EncodedProjectUploadFile> {
   const buffer = await entry.file.arrayBuffer()
   const bytes = new Uint8Array(buffer)
-  let hasNul = false
-  for (let i = 0; i < bytes.length; i++) {
-    if (bytes[i] === 0) {
-      hasNul = true
-      break
-    }
-  }
-  if (!hasNul) {
-    try {
-      const decoder = new TextDecoder('utf-8', { fatal: true })
-      return { name: entry.path, content: decoder.decode(bytes) }
-    } catch {
-      // Invalid UTF-8 falls back to base64.
-    }
+  const text = decodeUtf8Text(bytes)
+  if (text !== null) {
+    return { name: entry.path, content: text }
   }
   return {
     name: entry.path,

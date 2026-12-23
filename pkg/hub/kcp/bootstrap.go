@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8scache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
@@ -65,6 +66,12 @@ type Bootstrapper struct {
 	// uiKey is the last read of the key of the addresses of organizations'
 	// add-on scripts (addonui.go).
 	uiKey addonUIKey
+
+	// ineligibleSeeds caches settled (org, workspace, seed cutoff) tuples that
+	// do not qualify for an initialWorkspacesOnly seed so reconciles avoid
+	// repeated system:tenants Organization reads.
+	ineligibleSeedsOnce sync.Once
+	ineligibleSeeds     *k8scache.LRUExpireCache
 }
 
 // NewBootstrapper creates a new bootstrapper from the kcp admin config.

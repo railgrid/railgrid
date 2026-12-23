@@ -2,6 +2,13 @@
 // verbs through the console's scoped fetch (ctx.fetch). Gracefully reports
 // availability=false when the workspace has not bound the apps capability.
 
+import {
+  normalizeCodeConnections,
+  readCreateProjectStream,
+  registerExistingCodeRepository,
+  type CodeConnectionObject,
+  type CodeRepositoryObject,
+} from '@portal/agentkit/projectImport'
 import { createKubeClient, isKubeNotFound, kubeVerbPath, type KubeClient, type KubeObject, type KubeResourceRef } from '@portal/portalkit/kube'
 import type { RailgridContext } from './types'
 
@@ -474,74 +481,19 @@ const CODE_R = {
 
 export async function listCodeConnections(ctx: RailgridContext): Promise<CodeConnectionOption[]> {
   const client = createKubeClient({ fetch: ctx.fetch, cluster: ctx.cluster, fieldManager: 'railgrid-agents-studio' })
-  const items = await client.listAll<KubeObject & {
-    spec?: { owner?: string }
-    status?: { login?: string; conditions?: Array<{ type?: string; status?: string }> }
-  }>(CODE_R.connections)
-  const out: CodeConnectionOption[] = []
-  for (const item of items) {
-    const name = item.metadata?.name?.trim()
-    if (!name || item.metadata?.deletionTimestamp) continue
-    const ready = Boolean(item.status?.conditions?.some(c =>
-      (c.type === 'Validated' || c.type === 'Ready') && c.status === 'True',
-    ))
-    const owner = item.spec?.owner?.trim() || item.status?.login?.trim() || undefined
-    out.push({ name, ...(owner ? { owner } : {}), ready })
-  }
-  out.sort((a, b) => Number(b.ready) - Number(a.ready) || a.name.localeCompare(b.name))
-  return out
+  const items = await client.listAll<KubeObject & CodeConnectionObject>(CODE_R.connections)
+  return normalizeCodeConnections(items)
 }
 
 export async function registerExistingRepository(
   ctx: RailgridContext,
   input: { connectionRef: string; owner: string; repo: string },
 ): Promise<{ ref: string; name: string }> {
-  const connectionRef = input.connectionRef.trim()
-  const owner = input.owner.trim()
-  const repo = input.repo.trim()
-  if (!connectionRef || !owner || !repo) {
-    throw new Error('GitHub connection, owner, and repository name are required.')
-  }
   const client = createKubeClient({ fetch: ctx.fetch, cluster: ctx.cluster, fieldManager: 'railgrid-agents-studio' })
-  const existingNames = new Set<string>()
-  try {
-    const items = await client.listAll<KubeObject & {
-      spec?: { connectionRef?: string; owner?: string; name?: string }
-    }>(CODE_R.repositories)
-    for (const item of items) {
-      const itemName = item.metadata?.name?.trim()
-      if (itemName) existingNames.add(itemName)
-      if (item.metadata?.deletionTimestamp || !itemName) continue
-      const claimed = Boolean(item.metadata?.labels?.['apps.ai.railgrid.ai/project']?.trim())
-      if (
-        !claimed
-        && item.spec?.connectionRef === connectionRef
-        && (item.spec?.owner ?? '').toLowerCase() === owner.toLowerCase()
-        && (item.spec?.name ?? '').toLowerCase() === repo.toLowerCase()
-      ) {
-        return { ref: itemName, name: repo }
-      }
-    }
-  } catch {
-    // Proceed to create so any RBAC or API failure surfaces clearly.
-  }
-  const slugifyRepo = (value: string) => value.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '')
-  const baseSlug = slugifyRepo(repo).slice(0, 52) || 'repo'
-  const pairSlug = slugifyRepo(`${owner}-${repo}`).slice(0, 56) || baseSlug
-  let resourceName = !existingNames.has(baseSlug) ? baseSlug : pairSlug
-  if (existingNames.has(resourceName)) {
-    resourceName = `${resourceName.slice(0, 55)}-${Math.random().toString(36).slice(2, 8)}`
-  }
-  const created = await client.create<KubeObject & { spec?: { name?: string } }>(CODE_R.repositories, {
-    apiVersion: 'code.railgrid.ai/v1alpha1',
-    kind: 'Repository',
-    metadata: {
-      name: resourceName,
-      annotations: { 'code.railgrid.ai/existing-only': 'true' },
-    },
-    spec: { connectionRef, owner, name: repo },
-  } as never)
-  return { ref: created.metadata?.name?.trim() || resourceName, name: created.spec?.name?.trim() || repo }
+  return registerExistingCodeRepository({
+    listRepositories: () => client.listAll<KubeObject & CodeRepositoryObject>(CODE_R.repositories),
+    createRepository: manifest => client.create<KubeObject & CodeRepositoryObject>(CODE_R.repositories, manifest as never),
+  }, input)
 }
 
 export async function createProject(
@@ -574,48 +526,11 @@ export async function createProjectStream(
     const text = await res.text().catch(() => '')
     parseVerbResponse<ProjectView>(res.status, text, res.statusText)
   }
-  const reader = res.body?.getReader()
-  if (!reader) throw new Error('Project creation stream was unavailable.')
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let created: ProjectView | null = null
-
-  const processFrame = (rawFrame: string) => {
-    let event = 'message'
-    const dataLines: string[] = []
-    for (const line of rawFrame.split('\n')) {
-      if (line.startsWith('event:')) event = line.slice(6).trim()
-      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
-    }
-    if (!dataLines.length) return
-    const payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
-    if (event === 'status') {
-      const msg = typeof payload.message === 'string' ? payload.message.trim() : ''
-      if (msg) onStatus?.(msg)
-    } else if (event === 'error') {
-      const msg = typeof payload.message === 'string' ? payload.message.trim() : 'Project creation failed.'
-      throw new Error(msg)
-    } else if (event === 'created') {
-      created = payload as unknown as ProjectView
-    }
-  }
-
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
-    let boundary = buffer.indexOf('\n\n')
-    while (boundary !== -1) {
-      const frame = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      if (frame.trim()) processFrame(frame)
-      boundary = buffer.indexOf('\n\n')
-    }
-  }
-  buffer += decoder.decode().replace(/\r\n/g, '\n')
-  if (buffer.trim()) processFrame(buffer)
-  if (!created) throw new Error('Project creation stream ended before returning a project.')
-  return created
+  return readCreateProjectStream<ProjectView>(res.body, {
+    onStatus,
+    signal,
+    defaultErrorMessage: 'Project creation failed.',
+  })
 }
 
 export interface ProjectUploadResultFile {

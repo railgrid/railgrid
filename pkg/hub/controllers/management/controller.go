@@ -51,6 +51,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
 	"github.com/railgrid/railgrid/pkg/hub/leaderelection"
@@ -65,6 +66,9 @@ type Ops interface {
 	WriteSystemWorkspaceKubeconfig(ctx context.Context, sw *managementv1alpha1.SystemWorkspace, kubeconfig []byte) (*managementv1alpha1.SecretKeyReference, error)
 	DeleteSystemWorkspace(ctx context.Context, name string) (gone bool, err error)
 	KCPCAData() ([]byte, error)
+	CoreAddons() []string
+	GetAddon(ctx context.Context, orgUUID, name string) (*extensionsv1alpha1.Addon, error)
+	AddonExportExists(ctx context.Context, orgUUID, name, export string) (bool, error)
 }
 
 // SeedPruner removes what a WorkspaceSeed created from every workspace:
@@ -119,7 +123,7 @@ func SetupWithManager(mgr manager.Manager, ops Ops, opts Options) error {
 				return o.GetDeletionTimestamp() == nil && !controllerutil.ContainsFinalizer(o, managementv1alpha1.WorkspaceSeedFinalizer)
 			}),
 		))).
-		Complete(&workspaceSeedReconciler{client: mgr.GetClient(), seeds: opts.Seeds}); err != nil {
+		Complete(&workspaceSeedReconciler{client: mgr.GetClient(), ops: ops, seeds: opts.Seeds}); err != nil {
 		return fmt.Errorf("setting up the WorkspaceSeed controller: %w", err)
 	}
 	return nil
@@ -233,6 +237,7 @@ func (r *systemWorkspaceReconciler) provision(ctx context.Context, sw *managemen
 
 type workspaceSeedReconciler struct {
 	client client.Client
+	ops    workspaceseeds.AddonLookup
 	seeds  SeedPruner
 }
 
@@ -247,11 +252,15 @@ func (r *workspaceSeedReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		if !controllerutil.ContainsFinalizer(&seed, managementv1alpha1.WorkspaceSeedFinalizer) {
 			return ctrl.Result{}, nil
 		}
-		if err := r.seeds.PruneSeed(ctx, &seed); err != nil {
-			return ctrl.Result{}, fmt.Errorf("removing what the seed created: %w", err)
+		if !seed.Spec.InitialWorkspacesOnly {
+			if err := r.seeds.PruneSeed(ctx, &seed); err != nil {
+				return ctrl.Result{}, fmt.Errorf("removing what the seed created: %w", err)
+			}
+			logger.Info("Removed what the seed created from every workspace")
+		} else {
+			logger.Info("Released starter WorkspaceSeed without pruning existing workspaces")
 		}
 		controllerutil.RemoveFinalizer(&seed, managementv1alpha1.WorkspaceSeedFinalizer)
-		logger.Info("Removed what the seed created from every workspace")
 		return ctrl.Result{}, r.client.Update(ctx, &seed)
 	}
 
@@ -263,12 +272,23 @@ func (r *workspaceSeedReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
+	msg := "The seed is applied to every team workspace."
+	if seed.Spec.InitialWorkspacesOnly {
+		msg = "The seed is applied once to the initial workspace of each new organization."
+	}
 	condition := metav1.Condition{
 		Type: managementv1alpha1.ConditionAccepted, Status: metav1.ConditionTrue,
-		Reason: "Valid", Message: "The seed is applied to every team workspace.",
+		Reason: "Valid", Message: msg,
 		ObservedGeneration: seed.Generation,
 	}
 	invalid := workspaceseeds.Validate(&seed.Spec)
+	if invalid == nil && r.ops != nil && len(seed.Spec.Addons) > 0 {
+		addonInvalid, err := workspaceseeds.ValidateAddons(ctx, &seed.Spec, r.ops)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		invalid = addonInvalid
+	}
 	if invalid != nil {
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "Invalid", invalid.Error()
 	} else if conflict, err := r.conflict(ctx, &seed); err != nil {
@@ -280,9 +300,12 @@ func (r *workspaceSeedReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	// The resources are recorded together with the generation they are of:
 	// a workspace applies the seed only once the two agree
-	// (pkg/hub/kcp.SeedResources).
-	seed.Status.Resources = kcp.SeedResources(seed.Status.Resources, &seed.Spec)
+	// (pkg/hub/kcp.SeedResources). Starter seeds never prune objects.
+	if !seed.Spec.InitialWorkspacesOnly {
+		seed.Status.Resources = kcp.SeedResources(seed.Status.Resources, &seed.Spec)
+	}
 	seed.Status.ObservedGeneration = seed.Generation
+	seed.Status.Addons = int32(len(seed.Spec.Addons))
 	seed.Status.Bindings = int32(len(seed.Spec.Bindings))
 	seed.Status.Objects = int32(len(seed.Spec.Objects))
 	meta.SetStatusCondition(&seed.Status.Conditions, condition)

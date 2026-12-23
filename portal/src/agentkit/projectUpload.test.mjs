@@ -2,16 +2,19 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   PROJECT_FILE_MAX_BYTES,
+  PROJECT_TEXT_FILE_MAX_BYTES,
   PROJECT_UPLOAD_MAX_BYTES_PER_BATCH,
   PROJECT_UPLOAD_MAX_FILES_PER_BATCH,
   chunkProjectUploadFiles,
   deriveDisplayNameFromSource,
   encodeProjectUploadFile,
+  formatOversizedUploadError,
   formatUploadByteSize,
   normalizeRelativeUploadPath,
   parseGitHubRepoInput,
   prepareProjectUploadFiles,
   shouldIgnoreUploadPath,
+  validatePreparedProjectUpload,
 } from './projectUpload.ts'
 
 test('parseGitHubRepoInput accepts owner/repo and GitHub URLs and rejects invalid values', () => {
@@ -77,7 +80,12 @@ test('prepareProjectUploadFiles strips single root dir, filters ignored files, d
   assert.deepEqual(result.files.map(f => f.path), ['package.json', 'src/App.tsx'])
   assert.equal(result.skippedIgnored, 3)
   assert.deepEqual(result.skippedIgnoredGroups, ['.DS_Store', '.git/', 'node_modules/'])
-  assert.deepEqual(result.oversized, [{ path: 'data/huge.bin', size: PROJECT_FILE_MAX_BYTES + 1 }])
+  assert.deepEqual(result.oversized, [{
+    path: 'data/huge.bin',
+    size: PROJECT_FILE_MAX_BYTES + 1,
+    limit: PROJECT_FILE_MAX_BYTES,
+    kind: 'binary',
+  }])
   assert.equal(result.totalBytes, 300)
   assert.equal(result.batchCount, 1)
 })
@@ -121,4 +129,47 @@ test('formatUploadByteSize formats binary units concisely', () => {
   assert.equal(formatUploadByteSize(512), '512 B')
   assert.equal(formatUploadByteSize(2048), '2 KiB')
   assert.equal(formatUploadByteSize(2.1 * 1024 * 1024), '2.1 MiB')
+})
+
+test('validatePreparedProjectUpload enforces 256 KiB text limit while allowing binary files up to 25 MiB', async () => {
+  const bigTextSize = 300 * 1024
+  const bigText = new File(['a'.repeat(bigTextSize)], 'package-lock.json', { type: 'application/json' })
+  const bigBinBytes = new Uint8Array(bigTextSize)
+  bigBinBytes[0] = 0
+  bigBinBytes[1] = 255
+  const bigBin = new File([bigBinBytes], 'bundle.wasm', { type: 'application/wasm' })
+  const smallText = new File(['export const ok = true\n'], 'index.ts', { type: 'text/typescript' })
+
+  const prepared = prepareProjectUploadFiles([
+    { file: bigText, relativePath: 'package-lock.json' },
+    { file: bigBin, relativePath: 'bundle.wasm' },
+    { file: smallText, relativePath: 'index.ts' },
+  ])
+  const validated = await validatePreparedProjectUpload(prepared)
+  assert.deepEqual(validated.files.map(f => f.path), ['bundle.wasm', 'index.ts'])
+  assert.deepEqual(validated.oversized, [{
+    path: 'package-lock.json',
+    size: bigTextSize,
+    limit: PROJECT_TEXT_FILE_MAX_BYTES,
+    kind: 'text',
+  }])
+  assert.equal(validated.totalBytes, bigTextSize + smallText.size)
+  assert.equal(validated.batchCount, 1)
+
+  assert.equal(
+    formatOversizedUploadError(validated.oversized),
+    'Text files must be 256 KiB or smaller: package-lock.json (300 KiB).',
+  )
+  assert.equal(
+    formatOversizedUploadError([{ path: 'big.bin', size: PROJECT_FILE_MAX_BYTES + 1, limit: PROJECT_FILE_MAX_BYTES, kind: 'binary' }]),
+    'Files must be 25 MiB or smaller: big.bin (25 MiB).',
+  )
+  assert.equal(
+    formatOversizedUploadError([
+      { path: 'package-lock.json', size: bigTextSize, limit: PROJECT_TEXT_FILE_MAX_BYTES, kind: 'text' },
+      { path: 'big.bin', size: PROJECT_FILE_MAX_BYTES + 1, limit: PROJECT_FILE_MAX_BYTES, kind: 'binary' },
+      { path: 'extra.txt', size: bigTextSize, limit: PROJECT_TEXT_FILE_MAX_BYTES, kind: 'text' },
+    ]),
+    'Some files exceed upload limits (256 KiB for text, 25 MiB for binary): package-lock.json (300 KiB), big.bin (25 MiB) and 1 more.',
+  )
 })

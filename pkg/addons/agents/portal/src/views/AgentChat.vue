@@ -4,8 +4,7 @@
 // its journal (`events`, from the start, then live, resuming after a drop)
 // through chat/follow.ts into chat/reducer.ts, whose projection is what the
 // transcript renders. Sending starts a `turn`, or `steer`s the active one;
-// Stop `interrupt`s it; Continue resumes a stopped or failed one; approvals
-// and questions are answered with `respond`.
+// Stop `interrupt`s it; approvals and questions are answered with `respond`.
 //
 // The composer is v1's rich composer (components/AgentRichComposer.vue):
 // files are picked, pasted or dropped, uploaded as drafts with the
@@ -15,7 +14,7 @@
 //
 // Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
-import { ArrowDown, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, Play, TriangleAlert } from 'lucide-vue-next'
+import { ArrowDown, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
@@ -83,12 +82,12 @@ import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery 
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
 import {
-  activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, latestTurn, oldestItemSeq,
+  activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, oldestItemSeq,
   pendingRequests, project, subagentsOf, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
 import {
-  authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
-  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, stoppedAtToolLimit, workingLabel, writeChatDraft,
+  authorLabel, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
+  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
   type OptimisticMessage,
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
@@ -669,7 +668,6 @@ watch(projected, value => {
   if (optimistic.value.length) optimistic.value = settledOptimistic(value, optimistic.value)
 })
 const turn = computed(() => { chatVersion.value; return chat.value ? activeTurn(chat.value) : undefined })
-const latest = computed(() => { chatVersion.value; return chat.value ? latestTurn(chat.value) : undefined })
 
 // The session's title follows the journal (session.updated).
 watch(() => { chatVersion.value; return chat.value?.session }, session => {
@@ -1754,7 +1752,6 @@ const contentParts = ref<AgentKitComposerPart[]>([])
 const attachmentsPending = ref(false)
 const sending = ref(false)
 const stopping = ref(false)
-const continuing = ref(false)
 // A new chat's session id, made here so files attached before the first
 // message belong to the session that message creates.
 const pendingSessionID = ref(newSessionID())
@@ -2469,31 +2466,6 @@ async function stopActiveRun(): Promise<void> {
   }
 }
 
-const latestHitToolLimit = computed(() => stoppedAtToolLimit(latest.value, projected.value))
-const continueOffered = computed(() => canContinue(latest.value, turn.value, projected.value))
-async function continueTurn(): Promise<void> {
-  const last = latest.value
-  const sid = chat.value?.sessionID
-  if (!last || continuing.value || !sid || sid !== sessionID.value || selectingSessionID.value) return
-  const authority = captureAuthority()
-  continuing.value = true
-  try {
-    const started = await authority.api.continueTurn(props.name, { sessionID: sid, turnID: last.id, clientRequestID: newRequestID() })
-    if (authorityIsCurrent(authority) && chat.value?.sessionID === sid && started) {
-      applyTurn(chat.value, started)
-      chatVersion.value++
-      atBottom.value = true
-      scrollToBottom()
-    }
-  } catch (error) {
-    if (!authorityIsCurrent(authority)) return
-    if (isNotReadyAnswer(error)) emit('not-ready', notReadyText(error))
-    else toast('error', `Could not continue: ${(error as Error).message}`)
-  } finally {
-    continuing.value = false
-  }
-}
-
 // ---- approvals and questions -------------------------------------------------------
 
 const dockedInterrupt = computed(() => {
@@ -3012,6 +2984,8 @@ const usageProviderNamesKey = computed(() => usageProviderNames.value.join('\0')
 const providerUsageEntries = shallowRef<AIProviderUsageEntry[]>([])
 const providerUsageRefreshing = ref(false)
 let providerUsageRequest = 0
+let providerUsageInFlight = false
+let lastProviderUsageLoadAt = 0
 
 async function loadProviderUsage(options: { background?: boolean } = {}): Promise<void> {
   const request = ++providerUsageRequest
@@ -3019,6 +2993,8 @@ async function loadProviderUsage(options: { background?: boolean } = {}): Promis
   if (!providers.length) {
     providerUsageEntries.value = []
     providerUsageRefreshing.value = false
+    providerUsageInFlight = false
+    lastProviderUsageLoadAt = 0
     return
   }
   const providerSet = new Set(providers)
@@ -3028,6 +3004,8 @@ async function loadProviderUsage(options: { background?: boolean } = {}): Promis
       .map(entry => [entry.provider, entry]),
   )
   providerUsageEntries.value = providerUsageEntries.value.filter(entry => providerSet.has(entry.provider))
+  providerUsageInFlight = true
+  lastProviderUsageLoadAt = Date.now()
   if (!options.background) providerUsageRefreshing.value = true
   try {
     const results = await Promise.all(
@@ -3044,7 +3022,10 @@ async function loadProviderUsage(options: { background?: boolean } = {}): Promis
     if (request !== providerUsageRequest) return
     providerUsageEntries.value = results.filter((entry): entry is AIProviderUsageEntry => entry !== null)
   } finally {
-    if (request === providerUsageRequest) providerUsageRefreshing.value = false
+    if (request === providerUsageRequest) {
+      providerUsageRefreshing.value = false
+      providerUsageInFlight = false
+    }
   }
 }
 
@@ -3059,6 +3040,11 @@ watch([sessionID, composerHasActiveRun], ([nextSession, active], [prevSession, w
     void loadProviderUsage({ background: true })
   }
 })
+function refreshUsageForInspection(): void {
+  if (!composerHasActiveRun.value || !usageProviderNames.value.length || providerUsageInFlight) return
+  if (Date.now() - lastProviderUsageLoadAt < 15_000) return
+  void loadProviderUsage({ background: true })
+}
 
 onMounted(() => {
   window.addEventListener('resize', syncMobileRailViewport)
@@ -3380,12 +3366,6 @@ onBeforeUnmount(() => {
                 @decide="resolveApproval(dockedApproval.inboxID, $event)"
               />
             </div>
-            <div v-if="continueOffered" class="k-ai-composer-dock agents-continue-dock">
-              <button type="button" class="k-btn k-btn--ghost" :disabled="continuing" @click="continueTurn">
-                <Play :size="14" :stroke-width="1.75" aria-hidden="true" />
-                {{ continuing ? 'Continuing…' : latest?.status === 'failed' ? 'Retry from where it failed' : latestHitToolLimit ? 'Continue from tool limit' : 'Continue' }}
-              </button>
-            </div>
             <div v-if="!sessionInputReady && !loadError" class="k-ai-composer-dock">
               <p class="muted agents-composer-readiness" role="status" aria-live="polite">Loading conversation…</p>
             </div>
@@ -3596,7 +3576,8 @@ onBeforeUnmount(() => {
                         :selected-model-i-d="selectedModelID"
                         :harness-label="harnessBacked ? harnessDisplayLabel : ''"
                         :configure-label="!compact ? 'Configure agent' : ''"
-                        :disabled="sending || composerHasActiveRun"
+                        :selection-disabled="sending || composerHasActiveRun"
+                        :selection-disabled-reason="composerHasActiveRun ? 'Locked while turn is running' : sending ? 'Sending message…' : ''"
                         :models-disabled="!sessionInputReady || !agentReady"
                         :saving="modelSaving"
                         :save-error="modelSaveError"
@@ -3609,6 +3590,7 @@ onBeforeUnmount(() => {
                         @configure="openConfig"
                         @retry="retryModelSave"
                         @refresh-usage="loadProviderUsage()"
+                        @inspect-usage="refreshUsageForInspection"
                       />
                     </template>
                   </AgentRichComposer>
@@ -3649,7 +3631,5 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .agents-chat-rename-error { color: var(--color-text-error); font-size: 12px; }
-.agents-continue-dock { display: flex; justify-content: center; padding-block: 4px; }
-.agents-continue-dock .k-btn { display: inline-flex; align-items: center; gap: 6px; }
 .agents-load-earlier { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-block: 4px 8px; }
 </style>

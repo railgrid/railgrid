@@ -198,6 +198,9 @@ func (h *Handler) workspaceSeeds() *resource.Storage {
 		func() runtime.Object { return &managementv1alpha1.WorkspaceSeed{} },
 		func() runtime.Object { return &managementv1alpha1.WorkspaceSeedList{} },
 		[]resource.Column{
+			{Name: "Addons", Value: func(o runtime.Object) string {
+				return strconv.Itoa(len(o.(*managementv1alpha1.WorkspaceSeed).Spec.Addons))
+			}},
 			{Name: "Bindings", Value: func(o runtime.Object) string {
 				return strconv.Itoa(len(o.(*managementv1alpha1.WorkspaceSeed).Spec.Bindings))
 			}},
@@ -240,6 +243,11 @@ func (h *Handler) workspaceSeeds() *resource.Storage {
 				if err := workspaceseeds.Validate(&in.Spec); err != nil {
 					return nil, invalid(in.Name, err)
 				}
+				if invalidAddons, err := workspaceseeds.ValidateAddons(ctx, &in.Spec, h.ops); err != nil {
+					return nil, err
+				} else if invalidAddons != nil {
+					return nil, invalid(in.Name, invalidAddons)
+				}
 				if err := h.seedConflict(ctx, in.Name, &in.Spec); err != nil {
 					return nil, err
 				}
@@ -265,8 +273,16 @@ func (h *Handler) workspaceSeeds() *resource.Storage {
 					return nil, err
 				}
 				in := desired.(*managementv1alpha1.WorkspaceSeed)
+				if current.Spec.InitialWorkspacesOnly != in.Spec.InitialWorkspacesOnly {
+					return nil, invalid(name, fmt.Errorf("spec.initialWorkspacesOnly is immutable"))
+				}
 				if err := workspaceseeds.Validate(&in.Spec); err != nil {
 					return nil, invalid(name, err)
+				}
+				if invalidAddons, err := workspaceseeds.ValidateAddons(ctx, &in.Spec, h.ops); err != nil {
+					return nil, err
+				} else if invalidAddons != nil {
+					return nil, invalid(name, invalidAddons)
 				}
 				if err := h.seedConflict(ctx, name, &in.Spec); err != nil {
 					return nil, err

@@ -23,8 +23,9 @@ import {
   chunkProjectUploadFiles,
   encodeProjectUploadFile,
   extractDroppedProjectFiles,
-  formatUploadByteSize,
+  formatOversizedUploadError,
   prepareProjectUploadFiles,
+  validatePreparedProjectUpload,
   type PreparedUploadFile,
 } from '@portal/agentkit/projectUpload'
 import type { ApiClient } from '../../api'
@@ -432,6 +433,8 @@ async function executeUploadBatches(
   uploadBusy.value = true
   uploadNotice.value = null
   uploadStatus.value = ''
+  const batches = chunkProjectUploadFiles(entries)
+  let failedBatchIndex = 0
   try {
     let expectedVersions: Record<string, string> | undefined
     if (overwrite && existingPaths.length > 0) {
@@ -448,9 +451,9 @@ async function executeUploadBatches(
       }
     }
 
-    const batches = chunkProjectUploadFiles(entries)
     let uploaded = 0
     for (let i = 0; i < batches.length; i++) {
+      failedBatchIndex = i
       const batch = batches[i]
       uploadStatus.value = batches.length > 1
         ? `Uploading batch ${i + 1}/${batches.length}…`
@@ -485,12 +488,18 @@ async function executeUploadBatches(
     const status = (err as { status?: number } | null)?.status
     const conflict = (err as { conflict?: { code?: string; changedFiles?: string[] } } | null)?.conflict
     if (!overwrite && status === 409 && conflict?.code === 'target_exists') {
-      const changed = conflict.changedFiles ?? []
+      const remaining = batches.slice(failedBatchIndex).flat()
       await loadFiles()
+      const existingSet = new Set(files.value.map(f => f.path))
+      const refreshed = remaining
+        .map(e => joinTargetPath(targetDir, e.path))
+        .filter(p => existingSet.has(p))
       uploadConflict.value = {
         targetDir,
-        files: [...entries],
-        existingPaths: changed.length ? changed : entries.map(e => joinTargetPath(targetDir, e.path)),
+        files: remaining,
+        existingPaths: refreshed.length
+          ? refreshed
+          : (conflict.changedFiles?.length ? conflict.changedFiles : remaining.map(e => joinTargetPath(targetDir, e.path))),
         skippedIgnored,
       }
       return
@@ -511,12 +520,13 @@ async function runUploadCandidates(
   stripSingleRootDir = false,
 ): Promise<void> {
   if (!candidates.length || uploadBusy.value) return
-  const prepared = prepareProjectUploadFiles(candidates, { stripSingleRootDir })
+  const prepared = await validatePreparedProjectUpload(
+    prepareProjectUploadFiles(candidates, { stripSingleRootDir }),
+  )
   if (prepared.oversized.length > 0) {
-    const sample = prepared.oversized.slice(0, 2).map(item => `${item.path} (${formatUploadByteSize(item.size)})`).join(', ')
     uploadNotice.value = {
       tone: 'error',
-      message: `Files must be 25 MiB or smaller: ${sample}.`,
+      message: formatOversizedUploadError(prepared.oversized),
     }
     return
   }

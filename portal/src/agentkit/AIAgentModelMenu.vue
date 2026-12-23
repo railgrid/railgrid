@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Gauge, Info, LoaderCircle, RefreshCw, SlidersHorizontal } from 'lucide-vue-next'
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Gauge, Info, LoaderCircle, Lock, RefreshCw, SlidersHorizontal } from 'lucide-vue-next'
 import AIProviderBrandIcon from './AIProviderBrandIcon.vue'
 import AIProviderUsageList from './AIProviderUsageList.vue'
 import type { AIProviderBrand } from './modelBrand'
@@ -50,6 +50,8 @@ const props = withDefaults(defineProps<{
   harnessLabel?: string
   configureLabel?: string
   disabled?: boolean
+  selectionDisabled?: boolean
+  selectionDisabledReason?: string
   modelsDisabled?: boolean
   saving?: boolean
   saveError?: string
@@ -65,6 +67,8 @@ const props = withDefaults(defineProps<{
   harnessLabel: '',
   configureLabel: '',
   disabled: false,
+  selectionDisabled: false,
+  selectionDisabledReason: '',
   modelsDisabled: false,
   saving: false,
   saveError: '',
@@ -80,6 +84,7 @@ const emit = defineEmits<{
   configure: []
   retry: []
   'refresh-usage': []
+  'inspect-usage': []
 }>()
 
 ensureAgentUIStyles()
@@ -116,10 +121,17 @@ const hasUsage = computed(() => usageGroups.value.length > 0)
 const triggerUsageIndicator = computed(() => summarizeUsageIndicator(props.providerUsage, props.activeProvider, now.value))
 const menuUsageTone = computed(() => worstUsageTone(usageGroups.value))
 
+const agentsLocked = computed(() => props.disabled || props.selectionDisabled)
+const modelsLocked = computed(() => props.disabled || props.selectionDisabled || props.modelsDisabled)
 const showAgentsSection = computed(() => props.canSwitchAgent && props.agents.length > 0)
 const showModelsSection = computed(() => props.models.length > 0)
 const canOpen = computed(() =>
-  !props.disabled && (showAgentsSection.value || (showModelsSection.value && !props.modelsDisabled) || hasUsage.value || Boolean(props.configureLabel)),
+  !props.disabled && (
+    (showAgentsSection.value && !agentsLocked.value)
+    || (showModelsSection.value && !modelsLocked.value)
+    || hasUsage.value
+    || Boolean(props.configureLabel)
+  ),
 )
 
 watch(canOpen, allowed => {
@@ -151,7 +163,7 @@ const triggerSecondaryText = computed(() => {
 })
 
 const flyoutModel = computed(() => {
-  if (props.disabled || props.modelsDisabled) return undefined
+  if (modelsLocked.value) return undefined
   if (!open.value || !desktopViewport.value || inlineEffortModelID.value || inlineUsageOpen.value || usageHovered.value) return undefined
   if (!hoveredModelID.value) return undefined
   const m = props.models.find(candidate => candidate.id === hoveredModelID.value)
@@ -163,18 +175,25 @@ const usageFlyoutOpen = computed(() =>
 )
 
 const inlineEffortModel = computed(() => {
-  if (props.disabled || props.modelsDisabled) return undefined
+  if (modelsLocked.value) return undefined
   if (!inlineEffortModelID.value) return undefined
   return props.models.find(candidate => candidate.id === inlineEffortModelID.value)
 })
 
-watch(() => props.disabled || props.modelsDisabled, locked => {
+watch(modelsLocked, locked => {
   if (locked) {
     hoveredModelID.value = ''
     inlineEffortModelID.value = ''
     submenuVisible.value = false
   }
 })
+
+watch(
+  () => (usageFlyoutVisible.value && usageFlyoutOpen.value) || (inlineUsageOpen.value && hasUsage.value),
+  inspecting => {
+    if (inspecting) emit('inspect-usage')
+  },
+)
 
 function cancelSubmenuClose(): void {
   if (submenuCloseTimer !== undefined) {
@@ -189,12 +208,17 @@ function scheduleSubmenuClose(): void {
     submenuCloseTimer = undefined
     hoveredModelID.value = ''
     usageHovered.value = false
+    submenuVisible.value = false
+    usageFlyoutVisible.value = false
   }, 160)
 }
 
 function clearHoverFlyouts(): void {
+  cancelSubmenuClose()
   hoveredModelID.value = ''
   usageHovered.value = false
+  submenuVisible.value = false
+  usageFlyoutVisible.value = false
 }
 
 function modelEffortLabel(model: AIModelMenuChoice): string {
@@ -312,7 +336,7 @@ watch([usageFlyoutOpen, usageGroups, panelStyle, desktopViewport], () => {
 }, { flush: 'post' })
 
 function hoverModelRow(model: AIModelMenuChoice): void {
-  if (props.disabled || props.modelsDisabled) {
+  if (modelsLocked.value) {
     clearHoverFlyouts()
     return
   }
@@ -330,6 +354,7 @@ function hoverUsageRow(): void {
 
 function openUsageView(): void {
   if (!hasUsage.value) return
+  cancelSubmenuClose()
   if (desktopViewport.value && usageFlyoutHorizontalPlacement()) {
     hoveredModelID.value = ''
     usageHovered.value = true
@@ -340,7 +365,7 @@ function openUsageView(): void {
 }
 
 function chooseAgent(agent: AIAgentMenuChoice): void {
-  if (props.disabled) return
+  if (agentsLocked.value) return
   clearHoverFlyouts()
   inlineEffortModelID.value = ''
   inlineUsageOpen.value = false
@@ -348,13 +373,13 @@ function chooseAgent(agent: AIAgentMenuChoice): void {
 }
 
 function chooseModel(model: AIModelMenuChoice): void {
-  if (props.disabled || props.modelsDisabled) return
+  if (modelsLocked.value) return
   emit('select-model', model.id)
   close()
 }
 
 function openInlineEffort(model: AIModelMenuChoice): void {
-  if (props.disabled || props.modelsDisabled) return
+  if (modelsLocked.value) return
   if (!model.effortOptions.length) return
   inlineEffortModelID.value = model.id
   inlineUsageOpen.value = false
@@ -362,7 +387,7 @@ function openInlineEffort(model: AIModelMenuChoice): void {
 }
 
 function chooseModelEffort(modelID: string, effort: string): void {
-  if (props.disabled || props.modelsDisabled) return
+  if (modelsLocked.value) return
   emit('select-model-effort', { modelID, effort })
   close()
 }
@@ -394,9 +419,13 @@ function handleKeydown(event: KeyboardEvent): void {
     event.stopPropagation()
     if (inlineUsageOpen.value) inlineUsageOpen.value = false
     else if (inlineEffortModelID.value) inlineEffortModelID.value = ''
-    else if (usageHovered.value) usageHovered.value = false
-    else if (hoveredModelID.value) hoveredModelID.value = ''
-    else close()
+    else if (usageHovered.value && usageFlyoutVisible.value) {
+      usageHovered.value = false
+      usageFlyoutVisible.value = false
+    } else if (hoveredModelID.value && submenuVisible.value) {
+      hoveredModelID.value = ''
+      submenuVisible.value = false
+    } else close()
   }
 }
 
@@ -426,6 +455,7 @@ onBeforeUnmount(() => {
       class="k-ai-model-menu__trigger"
       :class="{ 'is-static': !canOpen }"
       :disabled="!canOpen"
+      :title="!canOpen && selectionDisabled && selectionDisabledReason ? selectionDisabledReason : undefined"
       :aria-haspopup="canOpen ? 'dialog' : undefined"
       :aria-expanded="canOpen ? open : undefined"
       :aria-controls="canOpen && open ? panelID : undefined"
@@ -464,7 +494,7 @@ onBeforeUnmount(() => {
 
     <div v-if="!open && saveError" class="k-ai-model-menu__error-line" role="alert">
       <span>{{ saveError }}</span>
-      <button type="button" class="k-ai-model-menu__retry" :disabled="saving" @click="emit('retry')">Retry</button>
+      <button type="button" class="k-ai-model-menu__retry" :disabled="saving || modelsLocked" @click="emit('retry')">Retry</button>
     </div>
 
     <Teleport to="body">
@@ -497,7 +527,7 @@ onBeforeUnmount(() => {
               type="button"
               role="option"
               :aria-selected="!inlineEffortModel.effort"
-              :disabled="disabled || modelsDisabled"
+              :disabled="modelsLocked"
               class="k-ai-model-menu__row"
               :class="{ 'is-selected': !inlineEffortModel.effort }"
               @click="chooseModelEffort(inlineEffortModel.id, '')"
@@ -514,7 +544,7 @@ onBeforeUnmount(() => {
               type="button"
               role="option"
               :aria-selected="inlineEffortModel.effort === opt.value"
-              :disabled="disabled || modelsDisabled"
+              :disabled="modelsLocked"
               class="k-ai-model-menu__row"
               :class="{ 'is-selected': inlineEffortModel.effort === opt.value }"
               @click="chooseModelEffort(inlineEffortModel.id, opt.value)"
@@ -557,7 +587,17 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else>
-          <div v-if="showAgentsSection" class="k-ai-model-menu__section">
+          <div
+            v-if="selectionDisabled && selectionDisabledReason && (showAgentsSection || showModelsSection)"
+            class="k-ai-model-menu__lock-note"
+            role="status"
+            data-testid="agent-model-menu-lock-note"
+            @mouseenter="clearHoverFlyouts"
+          >
+            <Lock :size="11" :stroke-width="1.8" aria-hidden="true" />
+            <span>{{ selectionDisabledReason }}</span>
+          </div>
+          <div v-if="showAgentsSection" class="k-ai-model-menu__section" @mouseenter="clearHoverFlyouts">
             <div class="k-ai-model-menu__section-title">Agent</div>
             <div class="k-ai-model-menu__list" role="listbox" aria-label="Agents">
               <button
@@ -566,6 +606,7 @@ onBeforeUnmount(() => {
                 type="button"
                 role="option"
                 :aria-selected="ag.name === selectedAgent"
+                :disabled="agentsLocked"
                 class="k-ai-model-menu__row"
                 :class="{ 'is-selected': ag.name === selectedAgent }"
                 data-testid="agent-menu-option"
@@ -616,14 +657,14 @@ onBeforeUnmount(() => {
                 :id="`${menuID}-model-${m.id}`"
                 :key="m.id"
                 class="k-ai-model-menu__model-wrap"
-                :class="{ 'is-hovered': hoveredModelID === m.id, 'is-disabled': disabled || modelsDisabled }"
+                :class="{ 'is-hovered': hoveredModelID === m.id, 'is-disabled': modelsLocked }"
                 @mouseenter="hoverModelRow(m)"
               >
                 <button
                   type="button"
                   role="option"
                   :aria-selected="m.id === selectedModelID"
-                  :disabled="disabled || modelsDisabled"
+                  :disabled="modelsLocked"
                   class="k-ai-model-menu__row k-ai-model-menu__row--model"
                   :class="{ 'is-selected': m.id === selectedModelID }"
                   data-testid="model-menu-option"
@@ -650,7 +691,7 @@ onBeforeUnmount(() => {
                 <button
                   v-if="m.effortOptions.length"
                   type="button"
-                  :disabled="disabled || modelsDisabled"
+                  :disabled="modelsLocked"
                   class="k-ai-model-menu__effort-btn"
                   :aria-label="`Adjust thinking effort for ${m.name}`"
                   :title="`Thinking effort (${modelEffortLabel(m)})`"
@@ -666,7 +707,7 @@ onBeforeUnmount(() => {
 
           <div v-if="saveError" class="k-ai-model-menu__panel-error" role="alert">
             <span>{{ saveError }}</span>
-            <button type="button" class="k-ai-model-menu__retry" :disabled="saving" @click="emit('retry')">Retry</button>
+            <button type="button" class="k-ai-model-menu__retry" :disabled="saving || modelsLocked" @click="emit('retry')">Retry</button>
           </div>
 
           <template v-if="hasUsage">
@@ -738,7 +779,7 @@ onBeforeUnmount(() => {
           type="button"
           role="option"
           :aria-selected="!flyoutModel.effort"
-          :disabled="disabled || modelsDisabled"
+          :disabled="modelsLocked"
           class="k-ai-model-menu__row"
           :class="{ 'is-selected': !flyoutModel.effort }"
           data-testid="thinking-effort-option-default"
@@ -756,7 +797,7 @@ onBeforeUnmount(() => {
           type="button"
           role="option"
           :aria-selected="flyoutModel.effort === opt.value"
-          :disabled="disabled || modelsDisabled"
+          :disabled="modelsLocked"
           class="k-ai-model-menu__row"
           :class="{ 'is-selected': flyoutModel.effort === opt.value }"
           :data-testid="`thinking-effort-option-${opt.value}`"
@@ -780,7 +821,21 @@ onBeforeUnmount(() => {
         @mouseenter="cancelSubmenuClose"
         @mouseleave="scheduleSubmenuClose"
       >
-        <div class="k-ai-model-menu__usage-title">Usage</div>
+        <div class="k-ai-model-menu__usage-head">
+          <div class="k-ai-model-menu__usage-title">Usage</div>
+          <button
+            type="button"
+            class="k-ai-model-menu__refresh-btn"
+            aria-label="Refresh usage"
+            title="Refresh usage"
+            :disabled="usageRefreshing"
+            :aria-busy="usageRefreshing || undefined"
+            data-testid="agent-model-menu-flyout-refresh-usage"
+            @click.stop="emit('refresh-usage')"
+          >
+            <RefreshCw :size="12" :stroke-width="1.8" :class="{ 'k-ai-model-menu__spin': usageRefreshing }" aria-hidden="true" />
+          </button>
+        </div>
         <AIProviderUsageList :groups="usageGroups" />
       </aside>
     </Teleport>

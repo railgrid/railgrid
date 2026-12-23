@@ -37,9 +37,11 @@ import {
   deriveDisplayNameFromSource,
   encodeProjectUploadFile,
   extractDroppedProjectFiles,
+  formatOversizedUploadError,
   formatUploadByteSize,
   parseGitHubRepoInput,
   prepareProjectUploadFiles,
+  validatePreparedProjectUpload,
   type PreparedProjectUpload,
 } from './projectUpload'
 
@@ -136,6 +138,7 @@ const removing = ref(false)
 const formError = ref('')
 let previousFocus: HTMLElement | null = null
 let gitLoadSerial = 0
+let uploadSelectionSerial = 0
 
 const isEditing = computed(() => Boolean(props.editingProject))
 const showTargetSwitch = computed(() => !isEditing.value && Boolean(props.canCreateHosted))
@@ -421,12 +424,14 @@ function selectInlineGitRepo() {
   void nextTick(() => cloudNameInputRef.value?.focus())
 }
 
-function acceptUploadSelection(candidates: ReadonlyArray<{ file: File; relativePath?: string }>, isFolder: boolean) {
-  const prepared = prepareProjectUploadFiles(candidates, { stripSingleRootDir: isFolder })
+async function acceptUploadSelection(candidates: ReadonlyArray<{ file: File; relativePath?: string }>, isFolder: boolean) {
+  const serial = ++uploadSelectionSerial
+  const prepared = await validatePreparedProjectUpload(
+    prepareProjectUploadFiles(candidates, { stripSingleRootDir: isFolder }),
+  )
+  if (serial !== uploadSelectionSerial) return
   if (prepared.oversized.length > 0) {
-    const sample = prepared.oversized.slice(0, 2).map(item => `${item.path} (${formatUploadByteSize(item.size)})`).join(', ')
-    const suffix = prepared.oversized.length > 2 ? ` and ${prepared.oversized.length - 2} more` : ''
-    formError.value = `Files must be 25 MiB or smaller: ${sample}${suffix}.`
+    formError.value = formatOversizedUploadError(prepared.oversized)
     return
   }
   if (prepared.files.length === 0) {
@@ -490,7 +495,7 @@ function onUploadInputChange(event: Event, isFolder: boolean) {
     file,
     relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
   }))
-  acceptUploadSelection(candidates, isFolder)
+  void acceptUploadSelection(candidates, isFolder)
   if (input) input.value = ''
 }
 
@@ -518,11 +523,12 @@ async function onUploadDrop(event: DragEvent) {
   uploadDragDepth = 0
   uploadDragActive.value = false
   const { files, hasDirectories } = await extractDroppedProjectFiles(event.dataTransfer)
-  acceptUploadSelection(files, hasDirectories)
+  await acceptUploadSelection(files, hasDirectories)
 }
 
 function removeAttachedSource() {
   if (busy.value) return
+  uploadSelectionSerial += 1
   attachedSource.value = null
   formError.value = ''
   cloudStep.value = 'main'
@@ -880,6 +886,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 watch(() => props.open, (isOpen) => {
+  uploadSelectionSerial += 1
   if (!isOpen) {
     pickerOpen.value = false
     uploadDragActive.value = false
@@ -1271,7 +1278,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                 </div>
 
                 <p v-if="uploadInfoOpen && !attachedSource" class="lp-info-note">
-                  Import an unclaimed GitHub repository (or paste <span class="mono">owner/repo</span> to register it inline), or upload a local folder / code files in automatic 100-file batches (25 MiB per file max).
+                  Import an unclaimed GitHub repository (or paste <span class="mono">owner/repo</span> to register it inline), or upload a local folder / code files in automatic 100-file batches (256 KiB per text file, 25 MiB per binary file).
                 </p>
               </div>
 

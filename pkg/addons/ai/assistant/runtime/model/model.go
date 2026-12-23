@@ -181,7 +181,7 @@ type loop struct {
 }
 
 // toolLimitNotice is the answer of a turn that ran out of rounds.
-const toolLimitNotice = "[stopped: reached the tool-call limit for one turn]"
+const toolLimitNotice = "Stopped after reaching the tool-call limit for one turn. Send a message to continue."
 
 func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Outcome, error) {
 	failed := runtime.Outcome{Status: runtime.StatusFailed}

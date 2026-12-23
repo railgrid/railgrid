@@ -1671,7 +1671,7 @@ func schema_railgrid_apis_management_v1alpha1_WorkspaceSeed(ref common.Reference
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "WorkspaceSeed declares what every team workspace gets without anyone binding it: APIExports the hub binds into the workspace and objects it creates there. It is how a platform service that is not an add-on (it is in no catalog and nobody binds it) reaches every workspace.\n\nThe hub applies every accepted seed to every team workspace: to a new one as soon as it is there, to existing ones when the seed is created or changed, and again whenever an APIBinding of the workspace changes. Bindings are created with the hub's own credential, with exactly the permission claims the seed lists accepted. Objects are server-side applied under the field manager \"railgrid-workspace-seed\", with force, and carry WorkspaceSeedLabel: the seed wins over whoever else wrote the fields it sets, and an object a member deleted is created again on the next of those occasions. The hub does not watch the objects.\n\nWhat a seed created follows the seed: a binding or an object taken out of the spec is removed from every team workspace, and deleting the seed removes all of it before the seed goes (WorkspaceSeedFinalizer). Removing a binding deletes the workspace's objects of that API with it. A seed whose spec is invalid is neither applied nor pruned: a mistake does not delete anything.\n\nWhoever may write a WorkspaceSeed decides what runs in every team workspace and with which permission claims accepted; it is platform management.",
+				Description: "WorkspaceSeed declares what team workspaces get without anyone binding it: APIExports the hub binds into the workspace and objects it creates there, or — with spec.initialWorkspacesOnly set — published core add-ons and starter objects provisioned once in each new organization's initial/default workspace.\n\nBy default, the hub applies every accepted seed to every team workspace: to a new one as soon as it is there, to existing ones when the seed is created or changed, and again whenever an APIBinding of the workspace changes. Bindings are created with the hub's own credential, with exactly the permission claims the seed lists accepted. Objects are server-side applied under the field manager \"railgrid-workspace-seed\", with force, and carry WorkspaceSeedLabel: the seed wins over whoever else wrote the fields it sets, and an object a member deleted is created again on the next of those occasions. The hub does not watch the objects.\n\nFor a continuous seed, what it created follows the seed: a binding or an object taken out of the spec is removed from every team workspace, and deleting the seed removes all of it before the seed goes (WorkspaceSeedFinalizer). Removing a binding deletes the workspace's objects of that API with it.\n\nWhen spec.initialWorkspacesOnly is true, the seed provisions once into the initial/default workspace (Organization.status.defaultWorkspace) of each organization created after the seed. Existing objects are preserved, add-ons in spec.addons are bound as normal catalog add-ons (extensions.railgrid.ai/addon), and completion is recorded on the workspace's hub.railgrid.ai APIBinding (InitialSeedCompleteAnnotationPrefix). Once complete, tenants own the add-ons and objects: editing or deleting the seed never prunes them.\n\nA seed whose spec is invalid is neither applied nor pruned: a mistake does not delete anything.\n\nWhoever may write a WorkspaceSeed decides what runs in every team workspace and with which permission claims accepted; it is platform management.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1766,9 +1766,35 @@ func schema_railgrid_apis_management_v1alpha1_WorkspaceSeedSpec(ref common.Refer
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "WorkspaceSeedSpec is what every team workspace gets.",
+				Description: "WorkspaceSeedSpec is what team workspaces get.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"initialWorkspacesOnly": {
+						SchemaProps: spec.SchemaProps{
+							Description: "InitialWorkspacesOnly provisions once in the initial/default workspace (Organization.status.defaultWorkspace) of each organization created after this seed. Existing objects are preserved, completion is recorded on the workspace's hub.railgrid.ai APIBinding, and editing or deleting the seed never prunes what it created. Required when addons is set. Immutable after creation.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"addons": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Addons names published core add-ons to bind as normal catalog add-on APIBindings (labelled extensions.railgrid.ai/addon) into each new organization's initial/default workspace. Requires initialWorkspacesOnly: true. Every non-optional spec.requires prerequisite of a listed add-on must also be listed explicitly.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 					"bindings": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1779,7 +1805,7 @@ func schema_railgrid_apis_management_v1alpha1_WorkspaceSeedSpec(ref common.Refer
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Bindings are the APIExports bound into every team workspace.",
+							Description: "Bindings are the APIExports bound into every team workspace (or once into each new starter workspace when initialWorkspacesOnly is true).",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1797,7 +1823,7 @@ func schema_railgrid_apis_management_v1alpha1_WorkspaceSeedSpec(ref common.Refer
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Objects are created in every team workspace once every binding of this seed is Bound there, in the order listed.",
+							Description: "Objects are created in every team workspace (or once in each new starter workspace when initialWorkspacesOnly is true) once every add-on and binding of this seed is Bound there, in the order listed.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1828,6 +1854,13 @@ func schema_railgrid_apis_management_v1alpha1_WorkspaceSeedStatus(ref common.Ref
 							Description: "ObservedGeneration is the generation the status was computed from.",
 							Type:        []string{"integer"},
 							Format:      "int64",
+						},
+					},
+					"addons": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Addons is the number of core add-ons the spec declares.",
+							Type:        []string{"integer"},
+							Format:      "int32",
 						},
 					},
 					"bindings": {

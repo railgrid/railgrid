@@ -253,7 +253,7 @@ export function runFailurePresentation(phase: RunFailurePhase, diagnostic: strin
   if (outOfCredits && times.length) {
     return {
       title: 'The model’s allowance is spent',
-      summary: 'The model provider refused this run because the allowance behind the model connection is spent. Retry from where it failed once it is back, or choose another model.',
+      summary: 'The model provider refused this run because the allowance behind the model connection is spent. Try again once it is back, or choose another model.',
       recovery: { label: 'Review model connections', target: 'model-connections' },
       ...retryAt('none'),
     }
@@ -261,7 +261,7 @@ export function runFailurePresentation(phase: RunFailurePhase, diagnostic: strin
   if (outOfCredits) {
     return {
       title: 'The model is out of credits',
-      summary: 'The model provider refused this run because the account behind the model connection has no credits left for it. Add credits to that account or choose another model, then retry from where it failed.',
+      summary: 'The model provider refused this run because the account behind the model connection has no credits left for it. Add credits to that account or choose another model, then try again.',
       recovery: { label: 'Review model connections', target: 'model-connections' },
     }
   }

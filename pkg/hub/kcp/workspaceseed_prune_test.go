@@ -201,7 +201,7 @@ func TestSeedObjectsCarryTheSeedLabel(t *testing.T) {
 		labels, _, _ = unstructured.NestedMap(body, "metadata", "labels")
 		return true, &unstructured.Unstructured{Object: body}, nil
 	})
-	if err := syncWorkspaceSeeds(context.Background(), client, []managementv1alpha1.WorkspaceSeed{*seed}, current(seed)); err != nil {
+	if err := syncWorkspaceSeeds(context.Background(), client, []managementv1alpha1.WorkspaceSeed{*seed}, current(seed), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if labels[managementv1alpha1.WorkspaceSeedLabel] != "switchboard" {
@@ -315,7 +315,7 @@ func TestSyncReReadsTheSeedBeforeApplying(t *testing.T) {
 		"changed": func() *managementv1alpha1.WorkspaceSeed { s := prunableSeed(); s.Generation = 3; return s }(),
 	} {
 		client := pruneTestClient()
-		if err := syncWorkspaceSeeds(context.Background(), client, []managementv1alpha1.WorkspaceSeed{*listed}, current(now)); err != nil {
+		if err := syncWorkspaceSeeds(context.Background(), client, []managementv1alpha1.WorkspaceSeed{*listed}, current(now), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if exists(t, client, apiBindingGVR, "", "seed-switchboard") {
@@ -323,10 +323,33 @@ func TestSyncReReadsTheSeedBeforeApplying(t *testing.T) {
 		}
 	}
 	client := pruneTestClient()
-	if err := syncWorkspaceSeeds(context.Background(), client, []managementv1alpha1.WorkspaceSeed{*listed}, current()); err != nil {
+	if err := syncWorkspaceSeeds(context.Background(), client, []managementv1alpha1.WorkspaceSeed{*listed}, current(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if exists(t, client, apiBindingGVR, "", "seed-switchboard") {
 		t.Error("a seed gone since the list was applied")
+	}
+}
+
+func TestPruneIgnoresInitialWorkspacesOnlySeeds(t *testing.T) {
+	starter := prunableSeed()
+	starter.Spec.InitialWorkspacesOnly = true
+	starter.Spec.Addons = []string{"ai"}
+	now := metav1.Now()
+	starter.DeletionTimestamp = &now
+
+	client := pruneTestClient(
+		seededBinding("seed-switchboard", "switchboard"),
+		seededConfigMap("keep", "switchboard"),
+		seedTestBinding("ai", seedAIExport, "Bound", map[string]string{"extensions.railgrid.ai/addon": "ai"}, nil),
+	)
+	if err := pruneWorkspaceSeeds(context.Background(), client, []managementv1alpha1.WorkspaceSeed{*starter}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneSeed(context.Background(), client, starter); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(t, client, apiBindingGVR, "", "seed-switchboard") || !exists(t, client, configMapGVR, "default", "keep") || !exists(t, client, apiBindingGVR, "", "ai") {
+		t.Error("pruning touched an initialWorkspacesOnly seed's bindings or objects")
 	}
 }

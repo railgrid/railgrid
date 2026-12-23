@@ -4,7 +4,7 @@ import type { AddonContext } from '../addons/addonContext'
 import type { AIActivityRow, AIActivityStatus } from './activity'
 import { citedObjectsFromItems, type CitedObject } from './resourceCitations'
 import { parseSSEFrame, readSSE, type SSEFrame } from './thread/sse'
-import type { Item, Request, SessionEvent, Turn } from './thread/types'
+import type { Item, Request, SessionEvent } from './thread/types'
 
 export type AgentTurnStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted' | (string & {})
 
@@ -331,7 +331,6 @@ export interface AgentChatClient {
   getSnapshot(sessionID: string, input?: { after?: number; before?: number; limit?: number }, signal?: AbortSignal): Promise<AgentSessionSnapshot>
   sendTurn(sessionID: string, content: string, opts?: { clientRequestID?: string; attachments?: string[]; skills?: string[]; data?: Record<string, unknown> }): Promise<AgentTurn | unknown>
   steer(sessionID: string, content: string, opts?: { turnID?: string; clientRequestID?: string }): Promise<Item>
-  continueTurn(sessionID: string, turnID: string, opts?: { content?: string; clientRequestID?: string }): Promise<Turn>
   respond(sessionID: string, input: { requestID: string; approved?: boolean; answer?: string; note?: string }): Promise<Request>
   interrupt(sessionID: string, turnID?: string): Promise<unknown>
   events(
@@ -462,17 +461,6 @@ export function createAgentChatClient(
       if (opts.turnID) payload.turnID = opts.turnID
       const res = await postVerb<{ item?: Item }>('steer', payload)
       return res?.item ?? (res as unknown as Item)
-    },
-
-    async continueTurn(sessionID, turnID, opts = {}) {
-      const payload: Record<string, unknown> = {
-        sessionID,
-        turnID,
-        clientRequestID: opts.clientRequestID ?? nextClientRequestID(),
-      }
-      if (opts.content !== undefined) payload.content = opts.content
-      const res = await postVerb<{ turn?: Turn }>('continue', payload)
-      return res?.turn ?? (res as unknown as Turn)
     },
 
     async respond(sessionID, input) {

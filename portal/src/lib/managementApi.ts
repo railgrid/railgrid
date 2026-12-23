@@ -68,6 +68,8 @@ export interface ManagementObject {
     quota?: { organizations?: number | null } | null
     export?: { name?: string } | null
     release?: string
+    initialWorkspacesOnly?: boolean
+    addons?: string[] | null
     bindings?: Array<{
       name?: string
       export?: ExportReference
@@ -178,9 +180,11 @@ export interface ManagementSeedObject {
 
 export type SeedStatus = 'Accepted' | 'Refused' | 'Pending'
 
-// What every team workspace gets: a WorkspaceSeed.
+// What team workspaces get: a WorkspaceSeed.
 export interface ManagementSeedRow {
   name: string
+  initialWorkspacesOnly: boolean
+  addons: string[]
   bindings: ManagementSeedBinding[]
   objects: ManagementSeedObject[]
   status: SeedStatus
@@ -323,6 +327,8 @@ export function seedStatus(object: ManagementObject): { status: SeedStatus; mess
 }
 
 export function seedRow(object: ManagementObject): ManagementSeedRow {
+  const initialWorkspacesOnly = object.spec?.initialWorkspacesOnly === true
+  const addons = (object.spec?.addons ?? []).filter((name): name is string => typeof name === 'string' && name.length > 0)
   const bindings = (object.spec?.bindings ?? []).map(binding => ({
     name: binding?.name ?? '',
     exportPath: binding?.export?.path ?? '',
@@ -348,6 +354,8 @@ export function seedRow(object: ManagementObject): ManagementSeedRow {
   const status = seedStatus(object)
   return {
     name: object.metadata?.name ?? '',
+    initialWorkspacesOnly,
+    addons,
     bindings,
     objects,
     status: status.status,
