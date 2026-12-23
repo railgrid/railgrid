@@ -400,8 +400,8 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 watch(
-  () => [props.agentName, props.catalog?.edgeKind, props.catalog?.edgeName],
-  () => {
+  [() => props.agentName, () => props.catalog?.edgeKind, () => props.catalog?.edgeName],
+  ([nextAgent, , nextEdgeName], [prevAgent, , prevEdgeName]) => {
     worktreesSeq++
     branchesSeq++
     worktreesLoading.value = false
@@ -410,6 +410,8 @@ watch(
     branchesLoading.value = {}
     branchesByFolder.value = {}
     branchesError.value = ''
+    const edgeFlicker = nextAgent === prevAgent && (!prevEdgeName || !nextEdgeName)
+    if (edgeFlicker) return
     openMenu.value = null
     modalOpen.value = false
     editingProject.value = null
@@ -424,10 +426,10 @@ watch(showBranchControl, (show) => {
 })
 
 watch(
-  () => [
-    props.modelValue?.primaryFolderId,
-    props.modelValue?.folderSetId,
-    (props.modelValue?.additionalFolderIds ?? []).join(','),
+  [
+    () => props.modelValue?.primaryFolderId,
+    () => props.modelValue?.folderSetId,
+    () => (props.modelValue?.additionalFolderIds ?? []).join(','),
   ],
   () => {
     worktreesSeq++
