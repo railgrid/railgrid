@@ -63,7 +63,7 @@ function setupUsage(options: {
     'computed', 'ref', 'shallowRef', 'watch', 'props', 'harnessBacked', 'agent', 'sessionID', 'composerHasActiveRun',
     'selectedModelID', 'agentModelNames', 'modelSlice', 'modelProviderSlice', 'mayReportProviderUsage',
     `${compiled}
-    return { activeProviderName, usageProviderNames, providerUsageEntries, providerUsageRefreshing, providerUsage, loadProviderUsage }`,
+    return { activeProviderName, usageProviderNames, providerUsageEntries, providerUsageRefreshing, providerUsage, loadProviderUsage, refreshUsageForInspection }`,
   )(
     computed, ref, shallowRef, watch, props, harnessBacked, agent, sessionID, composerHasActiveRun,
     selectedModelID, agentModelNames, modelSlice, modelProviderSlice, mayReportProviderUsage,
@@ -180,5 +180,67 @@ describe('AgentChat provider usage loading', () => {
     expect(ctx.activeProviderName.value).toBe('railgrid-cloud')
     expect(ctx.usageProviderNames.value).toEqual(['railgrid-cloud'])
     expect(ctx.providerUsageApi.mock.calls).toEqual([['railgrid-cloud']])
+  })
+
+  it('wires inspect-usage and throttles quiet mid-turn refreshUsageForInspection', async () => {
+    expect(chatSource).toContain('@inspect-usage="refreshUsageForInspection"')
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(100_000)
+    try {
+      const ctx = setupUsage({ sessionID: 'sess-1', composerHasActiveRun: false })
+      await flush()
+      ctx.providerUsageApi.mockClear()
+
+      // Still a no-op when idle even after 15s has elapsed.
+      nowSpy.mockReturnValue(115_000)
+      ctx.refreshUsageForInspection()
+      await flush()
+      expect(ctx.providerUsageApi).not.toHaveBeenCalled()
+
+      // Starting a run immediately after a load (t = 100_000) stays throttled.
+      nowSpy.mockReturnValue(100_000)
+      await ctx.loadProviderUsage()
+      await flush()
+      ctx.providerUsageApi.mockClear()
+      ctx.composerHasActiveRun.value = true
+      ctx.refreshUsageForInspection()
+      await flush()
+      expect(ctx.providerUsageApi).not.toHaveBeenCalled()
+
+      // Active run after 15s triggers a quiet background refresh.
+      nowSpy.mockReturnValue(115_000)
+      ctx.refreshUsageForInspection()
+      await flush()
+      expect(ctx.providerUsageApi.mock.calls).toEqual([['railgrid-cloud'], ['openrouter']])
+      expect(ctx.providerUsageRefreshing.value).toBe(false)
+
+      // Throttled within 15s of the refresh.
+      ctx.providerUsageApi.mockClear()
+      nowSpy.mockReturnValue(125_000)
+      ctx.refreshUsageForInspection()
+      await flush()
+      expect(ctx.providerUsageApi).not.toHaveBeenCalled()
+
+      // Allowed again after 15s.
+      nowSpy.mockReturnValue(130_000)
+      ctx.refreshUsageForInspection()
+      await flush()
+      expect(ctx.providerUsageApi.mock.calls).toEqual([['railgrid-cloud'], ['openrouter']])
+
+      // Does not supersede an in-flight manual refresh even after 15s.
+      const resolvers: Array<(value: AIProviderUsage | null) => void> = []
+      ctx.providerUsageApi.mockReset()
+      ctx.providerUsageApi.mockImplementation(() => new Promise(resolve => { resolvers.push(resolve) }))
+      const manualPromise = ctx.loadProviderUsage()
+      expect(ctx.providerUsageRefreshing.value).toBe(true)
+      nowSpy.mockReturnValue(150_000)
+      ctx.refreshUsageForInspection()
+      expect(ctx.providerUsageApi).toHaveBeenCalledTimes(2)
+      for (const resolve of resolvers) resolve(switchboardUsage(250))
+      await manualPromise
+      await flush()
+      expect(ctx.providerUsageRefreshing.value).toBe(false)
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 })

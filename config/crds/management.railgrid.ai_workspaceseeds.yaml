@@ -17,6 +17,9 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .status.addons
+      name: Addons
+      type: integer
     - jsonPath: .status.bindings
       name: Bindings
       type: integer
@@ -33,14 +36,15 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          WorkspaceSeed declares what every team workspace gets without anyone
-          binding it: APIExports the hub binds into the workspace and objects it
-          creates there. It is how a platform service that is not an add-on (it is in
-          no catalog and nobody binds it) reaches every workspace.
+          WorkspaceSeed declares what team workspaces get without anyone binding it:
+          APIExports the hub binds into the workspace and objects it creates there,
+          or — with spec.initialWorkspacesOnly set — published core add-ons and
+          starter objects provisioned once in each new organization's initial/default
+          workspace.
 
-          The hub applies every accepted seed to every team workspace: to a new one
-          as soon as it is there, to existing ones when the seed is created or
-          changed, and again whenever an APIBinding of the workspace changes.
+          By default, the hub applies every accepted seed to every team workspace: to
+          a new one as soon as it is there, to existing ones when the seed is created
+          or changed, and again whenever an APIBinding of the workspace changes.
           Bindings are created with the hub's own credential, with exactly the
           permission claims the seed lists accepted. Objects are server-side applied
           under the field manager "railgrid-workspace-seed", with force, and carry
@@ -48,12 +52,23 @@ spec:
           sets, and an object a member deleted is created again on the next of those
           occasions. The hub does not watch the objects.
 
-          What a seed created follows the seed: a binding or an object taken out of
-          the spec is removed from every team workspace, and deleting the seed
-          removes all of it before the seed goes (WorkspaceSeedFinalizer). Removing
-          a binding deletes the workspace's objects of that API with it. A seed
-          whose spec is invalid is neither applied nor pruned: a mistake does not
-          delete anything.
+          For a continuous seed, what it created follows the seed: a binding or an
+          object taken out of the spec is removed from every team workspace, and
+          deleting the seed removes all of it before the seed goes
+          (WorkspaceSeedFinalizer). Removing a binding deletes the workspace's objects
+          of that API with it.
+
+          When spec.initialWorkspacesOnly is true, the seed provisions once into the
+          initial/default workspace (Organization.status.defaultWorkspace) of each
+          organization created after the seed. Existing objects are preserved, add-ons
+          in spec.addons are bound as normal catalog add-ons
+          (extensions.railgrid.ai/addon), and completion is recorded on the
+          workspace's hub.railgrid.ai APIBinding
+          (InitialSeedCompleteAnnotationPrefix). Once complete, tenants own the
+          add-ons and objects: editing or deleting the seed never prunes them.
+
+          A seed whose spec is invalid is neither applied nor pruned: a mistake does
+          not delete anything.
 
           Whoever may write a WorkspaceSeed decides what runs in every team workspace
           and with which permission claims accepted; it is platform management.
@@ -76,10 +91,24 @@ spec:
           metadata:
             type: object
           spec:
-            description: WorkspaceSeedSpec is what every team workspace gets.
+            description: WorkspaceSeedSpec is what team workspaces get.
             properties:
+              addons:
+                description: |-
+                  Addons names published core add-ons to bind as normal catalog add-on
+                  APIBindings (labelled extensions.railgrid.ai/addon) into each new
+                  organization's initial/default workspace. Requires
+                  initialWorkspacesOnly: true. Every non-optional spec.requires
+                  prerequisite of a listed add-on must also be listed explicitly.
+                items:
+                  type: string
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: set
               bindings:
-                description: Bindings are the APIExports bound into every team workspace.
+                description: |-
+                  Bindings are the APIExports bound into every team workspace (or once
+                  into each new starter workspace when initialWorkspacesOnly is true).
                 items:
                   description: SeedBinding is one APIBinding created in every team
                     workspace.
@@ -222,10 +251,20 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              initialWorkspacesOnly:
+                description: |-
+                  InitialWorkspacesOnly provisions once in the initial/default workspace
+                  (Organization.status.defaultWorkspace) of each organization created
+                  after this seed. Existing objects are preserved, completion is recorded
+                  on the workspace's hub.railgrid.ai APIBinding, and editing or deleting
+                  the seed never prunes what it created. Required when addons is set.
+                  Immutable after creation.
+                type: boolean
               objects:
                 description: |-
-                  Objects are created in every team workspace once every binding of this
-                  seed is Bound there, in the order listed.
+                  Objects are created in every team workspace (or once in each new starter
+                  workspace when initialWorkspacesOnly is true) once every add-on and
+                  binding of this seed is Bound there, in the order listed.
                 items:
                   description: SeedObject is one object created in every team workspace.
                   properties:
@@ -286,6 +325,10 @@ spec:
           status:
             description: WorkspaceSeedStatus is what the hub observed.
             properties:
+              addons:
+                description: Addons is the number of core add-ons the spec declares.
+                format: int32
+                type: integer
               bindings:
                 description: Bindings is the number of bindings the spec declares.
                 format: int32
@@ -390,6 +433,10 @@ spec:
                 x-kubernetes-list-type: atomic
             type: object
         type: object
+        x-kubernetes-validations:
+        - message: spec.initialWorkspacesOnly is immutable
+          rule: (has(self.spec) && has(self.spec.initialWorkspacesOnly) && self.spec.initialWorkspacesOnly)
+            == (has(oldSelf.spec) && has(oldSelf.spec.initialWorkspacesOnly) && oldSelf.spec.initialWorkspacesOnly)
     served: true
     storage: true
     subresources:

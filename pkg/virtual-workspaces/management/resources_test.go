@@ -37,6 +37,7 @@ import (
 	"k8s.io/apiserver/pkg/registry/rest"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
+	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyfake "github.com/railgrid/railgrid/pkg/client/clientset/versioned/fake"
 	"github.com/railgrid/railgrid/pkg/util/identity"
@@ -71,6 +72,13 @@ func (f *fakeOps) GetAddon(_ context.Context, org, name string) (*extensionsv1al
 		return a.DeepCopy(), nil
 	}
 	return nil, apierrors.NewNotFound(addonsResource, name)
+}
+
+func (f *fakeOps) AddonExportExists(_ context.Context, org, name, export string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a := f.addons[org+"/"+name]
+	return a != nil && a.Spec.Export != nil && a.Spec.Export.Name == export, nil
 }
 
 // fakeWorkspaces serves workspaces as tenancy.Manager.OrganizationWorkspaces
@@ -457,5 +465,89 @@ func TestTables(t *testing.T) {
 	// build), organization.
 	if len(table.Rows) != 4 || table.Rows[1].Cells[3] != "" || table.Rows[1].Cells[4] != "o1" {
 		t.Errorf("add-on table: %+v", table.Rows)
+	}
+}
+
+func TestWorkspaceSeedsValidateAddonsAndImmutability(t *testing.T) {
+	p := newPlatform(t)
+	p.ops.core = []string{"ai", "edges", "agents"}
+	p.ops.addons["/ai"] = &extensionsv1alpha1.Addon{
+		ObjectMeta: metav1.ObjectMeta{Name: "ai"},
+		Spec:       extensionsv1alpha1.AddonSpec{DisplayName: "AI", Export: &extensionsv1alpha1.AddonExport{Name: "ai.providers.railgrid.ai"}},
+	}
+	p.ops.addons["/edges"] = &extensionsv1alpha1.Addon{
+		ObjectMeta: metav1.ObjectMeta{Name: "edges"},
+		Spec:       extensionsv1alpha1.AddonSpec{DisplayName: "Edges", Export: &extensionsv1alpha1.AddonExport{Name: "edges.providers.railgrid.ai"}},
+	}
+	p.ops.addons["/agents"] = &extensionsv1alpha1.Addon{
+		ObjectMeta: metav1.ObjectMeta{Name: "agents"},
+		Spec: extensionsv1alpha1.AddonSpec{
+			DisplayName: "Agents",
+			Export:      &extensionsv1alpha1.AddonExport{Name: "agents.providers.railgrid.ai"},
+			Requires: []extensionsv1alpha1.AddonRequirement{
+				{Name: "ai"},
+				{Name: "edges"},
+				{Name: "code", Optional: true},
+			},
+		},
+	}
+	p.h.WithPlatformServices(p.client.ManagementV1alpha1(), nil)
+	seeds := p.h.workspaceSeeds()
+	ctx := as("alice", "")
+
+	// addons without initialWorkspacesOnly is rejected.
+	_, err := seeds.Create(ctx, &managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-mode"},
+		Spec:       managementv1alpha1.WorkspaceSeedSpec{Addons: []string{"ai"}},
+	}, nil, &metav1.CreateOptions{})
+	wantCode(t, err, http.StatusBadRequest)
+
+	// Missing required prerequisite is rejected.
+	_, err = seeds.Create(ctx, &managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: "missing-dep"},
+		Spec: managementv1alpha1.WorkspaceSeedSpec{
+			InitialWorkspacesOnly: true,
+			Addons:                []string{"agents", "ai"},
+		},
+	}, nil, &metav1.CreateOptions{})
+	wantCode(t, err, http.StatusBadRequest)
+	if !strings.Contains(err.Error(), "requires edges") {
+		t.Fatalf("err = %v, want missing edges", err)
+	}
+
+	// Valid starter seed with all required addons (optional omitted) succeeds.
+	created, err := seeds.Create(ctx, &managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: "starter-agents"},
+		Spec: managementv1alpha1.WorkspaceSeedSpec{
+			InitialWorkspacesOnly: true,
+			Addons:                []string{"agents", "edges", "ai"},
+		},
+	}, nil, &metav1.CreateOptions{})
+	wantCode(t, err, 0)
+	if !created.(*managementv1alpha1.WorkspaceSeed).Spec.InitialWorkspacesOnly {
+		t.Fatal("expected initialWorkspacesOnly to be stored")
+	}
+
+	// Flipping initialWorkspacesOnly on Update is rejected.
+	_, _, err = seeds.Update(ctx, "starter-agents", rest.DefaultUpdatedObjectInfo(&managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: "starter-agents"},
+		Spec:       managementv1alpha1.WorkspaceSeedSpec{InitialWorkspacesOnly: false},
+	}), nil, nil, false, &metav1.UpdateOptions{})
+	wantCode(t, err, http.StatusBadRequest)
+	if !strings.Contains(err.Error(), "immutable") {
+		t.Fatalf("err = %v, want immutable error", err)
+	}
+
+	// Updating addons to omit a required dependency is rejected.
+	_, _, err = seeds.Update(ctx, "starter-agents", rest.DefaultUpdatedObjectInfo(&managementv1alpha1.WorkspaceSeed{
+		ObjectMeta: metav1.ObjectMeta{Name: "starter-agents"},
+		Spec: managementv1alpha1.WorkspaceSeedSpec{
+			InitialWorkspacesOnly: true,
+			Addons:                []string{"agents"},
+		},
+	}), nil, nil, false, &metav1.UpdateOptions{})
+	wantCode(t, err, http.StatusBadRequest)
+	if !strings.Contains(err.Error(), "requires ai, edges") {
+		t.Fatalf("err = %v, want missing deps", err)
 	}
 }

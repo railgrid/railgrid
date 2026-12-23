@@ -1,15 +1,18 @@
 <script setup lang="ts">
 // Every add-on on the platform: the platform's own and those organizations
 // publish from their add-on workspaces. Read-only.
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import ResourceTable from '@/portalkit/ResourceTable.vue'
 import { addonOwner } from '@/lib/managementApi'
 import { useManagementResourcesStore } from '@/stores/managementResources'
 import ManagementSectionHeader from './ManagementSectionHeader.vue'
-import { countLabel, matchingCount } from './managementList'
+import { countLabel, matchingCount, queryParam } from './managementList'
 
 const store = useManagementResourcesStore()
-const query = ref('')
+const route = useRoute()
+const query = ref(queryParam(route.query.q))
+watch(() => route.query.q, value => { query.value = queryParam(value) })
 
 const searchKeys = ['displayName', 'name', 'description', 'release', 'exportName', 'owner', 'organization', 'workspace']
 const columns = [

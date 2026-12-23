@@ -32,6 +32,7 @@ const vite = await createServer({
 })
 test.after(() => vite.close())
 const load = async path => (await vite.ssrLoadModule(path)).default
+const AddonsPage = await load('/src/pages/management/ManagementAddonsPage.vue')
 const ServicesPage = await load('/src/pages/management/ManagementServicesPage.vue')
 const SeedsPage = await load('/src/pages/management/ManagementSeedsPage.vue')
 const MeteringPage = await load('/src/pages/management/ManagementMeteringPage.vue')
@@ -61,6 +62,15 @@ const seeds = [
         { resource: 'requests', manifest: { kind: 'Request', metadata: { name: 'free', namespace: 'default' } } },
         { resource: 'modelproviders', whenBound: [{ path: 'root:railgrid:system:addons:ai', name: 'ai.providers.railgrid.ai' }], manifest: { kind: 'ModelProvider', metadata: { name: 'railgrid' } } },
       ],
+    },
+    status: { conditions: [{ type: 'Accepted', status: 'True', observedGeneration: 1 }] },
+  },
+  {
+    metadata: { name: 'starter-agents', generation: 1 },
+    spec: {
+      initialWorkspacesOnly: true,
+      addons: ['ai', 'edges', 'agents'],
+      objects: [{ resource: 'configmaps', manifest: { kind: 'ConfigMap', metadata: { name: 'defaults', namespace: 'default' } } }],
     },
     status: { conditions: [{ type: 'Accepted', status: 'True', observedGeneration: 1 }] },
   },
@@ -154,7 +164,9 @@ test('seeds: each row shows what it declares and whether the hub applies it', as
   await store.loadSeeds()
   let html = await render(SeedsPage, pinia)
   assert.match(html, /<h1 id="management-seeds-title"[^>]*>Seeds<\/h1>/)
-  assert.equal(count(html), '2 seeds')
+  assert.equal(count(html), '3 seeds')
+  assert.match(html, /Every workspace/)
+  assert.match(html, /Starter workspaces/)
   assert.match(html, /Accepted/)
   assert.match(html, /Refused/)
   assert.match(html, /title="bindings\[0\]: a claim on core secrets must carry a selector"/)
@@ -168,8 +180,31 @@ test('seeds: each row shows what it declares and whether the hub applies it', as
   assert.match(html, /Where its add-on is bound/)
   assert.match(html, />Everywhere</)
 
+  html = await render(SeedsPage, pinia, { created: state => { state.expanded = 'starter-agents' } })
+  assert.match(html, /Add-ons bound in new starter workspaces/)
+  assert.match(html, /href="\/management\/addons\?q=agents"/)
+  assert.match(html, /Bound in new starter workspaces/)
+  assert.match(html, /Created once in new starter workspaces/)
+  assert.match(html, />New starter workspaces</)
+
   html = await render(SeedsPage, pinia, { created: state => { state.expanded = 'broken' } })
   assert.match(html, /The hub does not apply this seed/)
+})
+
+test('addons: ?q query parameter filters the add-ons list', async () => {
+  const { pinia, store } = signIn()
+  const addonsURL = '/services/management/apis/extensions.railgrid.ai/v1alpha1/addons'
+  hub({
+    [addonsURL]: () => list([
+      { metadata: { name: 'agents' }, spec: { displayName: 'Agents', export: { name: 'agents.providers.railgrid.ai' } } },
+      { metadata: { name: 'edges' }, spec: { displayName: 'Edges', export: { name: 'edges.providers.railgrid.ai' } } },
+    ]),
+  })
+  await store.loadAddons()
+  const html = await render(AddonsPage, pinia, { url: '/management/addons?q=agents' })
+  assert.equal(count(html), '1 of 2 add-ons')
+  assert.match(html, />Agents</)
+  assert.doesNotMatch(html, />Edges</)
 })
 
 test('seeds: opened from a service, a new seed starts bound to it', async () => {

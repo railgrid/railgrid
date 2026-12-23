@@ -389,7 +389,7 @@ func (t *turnState) park(in *adk.InterruptInfo, eino []byte) (runtime.Outcome, e
 }
 
 // toolLimitNotice is the answer of a turn that ran out of model calls.
-const toolLimitNotice = "[stopped: reached the tool-call limit for one turn]"
+const toolLimitNotice = "Stopped after reaching the tool-call limit for one turn. Send a message to continue."
 
 // errNoOutput is a turn the model ended without an answer.
 var errNoOutput = errors.New("adk runtime: the model produced no answer")

@@ -827,4 +827,28 @@ describe('reducer', () => {
     expect(answer.tools.find(t => t.id === 'c2')?.images).toBeUndefined()
     expect(answer.tools.find(t => t.id === 'c3')?.images).toBeUndefined()
   })
+
+  it('replays historical turn.continued events and projects their items normally', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'failed', { createdAt: at(1), error: { message: 'boom' } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'Build an app' }) }, { turnID: 't1', itemID: 'u1' }),
+      ev('turn.continued', { turn: turn('t2', 'running', { createdAt: at(4), parentTurnID: 't1' }) }, { turnID: 't2' }),
+      ev('item.completed', { item: item('u2', 't2', 'user_message', 'completed', { content: 'Continue from where you stopped.' }) }, { turnID: 't2', itemID: 'u2' }),
+      ev('item.completed', { item: item('m2', 't2', 'agent_message', 'completed', { content: 'Finished.', phase: 'final' }) }, { turnID: 't2', itemID: 'm2' }),
+      ev('turn.completed', { turn: turn('t2', 'completed', { createdAt: at(4) }) }, { turnID: 't2' }),
+    ])
+
+    expect(state.turns.get('t2')?.status).toBe('completed')
+    expect(state.turns.get('t2')?.parentTurnID).toBe('t1')
+    expect(latestTurn(state)?.id).toBe('t2')
+    const messages = project(state)
+    expect(messages.map(m => ({ role: m.role, turnID: m.turnID, content: m.content }))).toEqual([
+      { role: 'user', turnID: 't1', content: 'Build an app' },
+      { role: 'assistant', turnID: 't1', content: '' },
+      { role: 'user', turnID: 't2', content: 'Continue from where you stopped.' },
+      { role: 'assistant', turnID: 't2', content: 'Finished.' },
+    ])
+  })
 })

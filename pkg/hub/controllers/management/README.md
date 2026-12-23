@@ -181,6 +181,59 @@ spec deletes nothing. A `SystemWorkspace` cannot be deleted through the
 management API while a seed references its path, because deleting the
 workspace deletes its exports.
 
+### Starter workspaces for new organizations
+
+Set `spec.initialWorkspacesOnly: true` on a new seed to provision once into the
+initial/default workspace (`Organization.status.defaultWorkspace`) of each
+organization created after the seed (`!org.CreationTimestamp.Before(seed.CreationTimestamp)`).
+`spec.initialWorkspacesOnly` is immutable after creation.
+
+In this mode, `spec.addons` may list published core add-ons to bind as normal
+catalog add-on `APIBinding`s (named `<addon>` with label
+`extensions.railgrid.ai/addon: <addon>`), so the Console, extensions API,
+`Agents` overlay, and workspace RBAC treat them identically to add-ons enabled
+by a workspace admin:
+
+```yaml
+apiVersion: management.railgrid.ai/v1alpha1
+kind: WorkspaceSeed
+metadata:
+  name: starter-agents
+spec:
+  initialWorkspacesOnly: true
+  addons:
+  - ai
+  - edges
+  - agents
+  objects:
+  - resource: agents
+    manifest:
+      apiVersion: agents.ai.railgrid.ai/v1alpha1
+      kind: Agent
+      metadata: {name: workspace-assistant}
+      spec:
+        displayName: Workspace Assistant
+        runtime:
+          type: Model
+          model: {modelRef: {name: default}}
+```
+
+- **Explicit prerequisites:** Every non-optional `spec.requires` dependency of
+  a listed add-on must be listed explicitly in `spec.addons` (for example,
+  `ai` and `edges` for `agents`). Optional dependencies (such as `code` and
+  `infrastructure`) are not required. Order in `spec.addons` does not matter;
+  the hub binds dependencies before dependents.
+- **One-shot ownership:** Starter objects are created without
+  `WorkspaceSeedLabel` and preserve any existing object of the same name. Any
+  `whenBound` reference on a starter seed holds completion until that export is
+  `Bound` and the object is created. Once every add-on, binding, and object is
+  in place, the hub records
+  `management.railgrid.ai/seed-complete-<hash>: "true"` on the workspace's
+  `hub.railgrid.ai` `APIBinding`. After that, unbinding an add-on or editing or
+  deleting a starter object stays in the tenant's hands.
+- **No pruning:** Editing or deleting an `initialWorkspacesOnly` seed never
+  unbinds add-ons or removes objects from existing starter workspaces.
+
 ## Known limits
 
 - A workspace is only watched while it holds its `hub.railgrid.ai` binding.

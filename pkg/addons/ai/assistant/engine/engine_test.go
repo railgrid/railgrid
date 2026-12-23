@@ -529,47 +529,6 @@ func TestSteerReachesTheRunningTurn(t *testing.T) {
 	}
 }
 
-func TestContinue(t *testing.T) {
-	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
-	h.script.add(say("part one"), say("part two"))
-	s := h.session(h.a, alice)
-	first := h.wait(h.start(h.a, s, "write", ""), assistant.TurnCompleted)
-	next, err := h.b.Continue(h.ctx(), h.scope, alice, s.ID, ContinueRequest{TurnID: first.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next.Status != assistant.TurnRunning || next.StartedAt.IsZero() {
-		t.Fatalf("continued turn %+v: want running with startedAt", next)
-	}
-	done := h.wait(next, assistant.TurnCompleted)
-	events := h.events(s)
-	if done.ParentTurnID != first.ID || !strings.Contains(types(events), "turn.continued") {
-		t.Fatalf("continued turn %+v", done)
-	}
-	foundContinued := false
-	for _, ev := range events {
-		if ev.Type != assistant.EventTurnContinued {
-			continue
-		}
-		var payload struct {
-			Turn assistant.Turn `json:"turn"`
-		}
-		if err := json.Unmarshal(ev.Data, &payload); err != nil {
-			t.Fatalf("unmarshal turn.continued: %v", err)
-		}
-		if payload.Turn.Status != assistant.TurnRunning {
-			t.Fatalf("turn.continued status %q, want running", payload.Turn.Status)
-		}
-		foundContinued = true
-	}
-	if !foundContinued {
-		t.Fatal("turn.continued event not found")
-	}
-	if msgs := h.script.requests()[1].Messages; msgs[len(msgs)-1].Content != continuePrompt {
-		t.Fatalf("continue sent %+v", msgs)
-	}
-}
-
 func TestSharedSessionPolicy(t *testing.T) {
 	h := newHarness(t, Policy{
 		Visibility: assistant.VisibilityShared,
@@ -663,41 +622,6 @@ func TestVisibilityPromotionAndGuards(t *testing.T) {
 	}
 }
 
-func TestContinueEnforcesSessionAccessBeforeTurnLookup(t *testing.T) {
-	h := newHarness(t, Policy{
-		Visibility: assistant.VisibilityPrivate,
-		MayAct: func(v assistant.Viewer, s assistant.Session) bool {
-			return v.System || (v.User != "" && (s.Visibility == assistant.VisibilityShared || v.User == s.CreatedBy))
-		},
-	})
-	s := h.session(h.a, alice)
-	release := make(chan struct{})
-	t.Cleanup(func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	})
-	h.script.add(block(release, say("done")))
-	turn, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool {
-		got, err := h.store.GetTurn(h.ctx(), h.scope.Cluster, turn.ID)
-		return err == nil && got.Status == assistant.TurnRunning
-	})
-
-	// Bob cannot see Alice's private session, so Continue must fail with ErrNotFound
-	// rather than checking turn active status and leaking ErrTurnActive.
-	if _, err := h.a.Continue(h.ctx(), h.scope, bob, s.ID, ContinueRequest{TurnID: turn.ID}); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("bob Continue on private active turn = %v, want store.ErrNotFound", err)
-	}
-	close(release)
-	h.wait(turn, assistant.TurnCompleted)
-}
-
 func TestDeltasAreCoalesced(t *testing.T) {
 	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
 	h.a.cfg.CoalesceBytes, h.a.cfg.CoalesceInterval = 8, time.Hour
@@ -750,7 +674,7 @@ func (s *eventSpyStore) AppendEvent(ctx context.Context, event assistant.Event) 
 	failTurnErr := s.failTurnEvt
 	failItemErr := s.failItemEvt
 	s.mu.Unlock()
-	if failTurnErr != nil && (event.Type == assistant.EventTurnStarted || event.Type == assistant.EventTurnContinued) {
+	if failTurnErr != nil && event.Type == assistant.EventTurnStarted {
 		return assistant.Event{}, failTurnErr
 	}
 	if failItemErr != nil && event.Type == assistant.EventItemCompleted {
@@ -863,7 +787,7 @@ func TestStartTurnDetachesJournalContextAndCleansUpOnJournalError(t *testing.T) 
 		t.Fatalf("expected no active turn left behind, got err=%v", err)
 	}
 
-	// If turn.started/turn.continued succeeds and the subsequent item.completed
+	// If turn.started succeeds and the subsequent item.completed
 	// journal write fails, a terminal turn.failed event closes the journal so
 	// stream watchers do not remain stuck in running.
 	beforePartial, err := spy.ListEvents(context.Background(), scope.Cluster, s.ID, 0, store.MaxLimit)

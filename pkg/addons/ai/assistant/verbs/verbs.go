@@ -51,14 +51,13 @@ const (
 	Turn           = "turn"
 	Steer          = "steer"
 	Interrupt      = "interrupt"
-	Continue       = "continue"
 	Respond        = "respond"
 	TurnStatus     = "turn-status"
 )
 
 // Verbs is every verb the handler serves, for the add-on's APIExport.
 func Verbs() []string {
-	return []string{Sessions, CreateSession, EditSession, DiscardSession, Items, Events, Turn, Steer, Interrupt, Continue, Respond, TurnStatus}
+	return []string{Sessions, CreateSession, EditSession, DiscardSession, Items, Events, Turn, Steer, Interrupt, Respond, TurnStatus}
 }
 
 // Options mounts the verbs on one owner kind.
@@ -73,7 +72,7 @@ type Options struct {
 	// store.ErrNotFound.
 	Scope func(ctx context.Context, req virtualworkspace.Request) (assistant.Scope, error)
 	// Ready says whether the owner can take a turn now: nil, or an error
-	// wrapping ErrNotReady that says why not, which turn and continue answer
+	// wrapping ErrNotReady that says why not, which turn answers
 	// with 409. Nil Ready takes every turn.
 	Ready func(ctx context.Context, scope assistant.Scope) error
 	// Stream tunes the events stream.
@@ -115,7 +114,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		env.fail(w, status, code, message)
 		return
 	}
-	if h.opts.Ready != nil && (req.Verb == Turn || req.Verb == Continue) {
+	if h.opts.Ready != nil && req.Verb == Turn {
 		if err := h.opts.Ready(r.Context(), scope); err != nil {
 			status, code, message := classify(err)
 			env.fail(w, status, code, message)
@@ -229,14 +228,6 @@ type turnRefInput struct {
 	TurnID    string `json:"turnID,omitempty"`
 }
 
-type continueInput struct {
-	SessionID       string          `json:"sessionID"`
-	TurnID          string          `json:"turnID"`
-	Content         string          `json:"content,omitempty"`
-	ClientRequestID string          `json:"clientRequestID,omitempty"`
-	Data            json.RawMessage `json:"data,omitempty"`
-}
-
 type respondInput struct {
 	SessionID string `json:"sessionID"`
 	RequestID string `json:"requestID"`
@@ -348,20 +339,6 @@ func (h *handler) verb(name string) verbFunc {
 				return nil, err
 			}
 			turn, err := e.Interrupt(ctx, c.scope, c.viewer, in.SessionID, in.TurnID)
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"turn": viewTurn(turn)}, nil
-		}
-	case Continue:
-		return func(ctx context.Context, c *request, raw json.RawMessage) (any, error) {
-			var in continueInput
-			if err := decode(raw, &in); err != nil {
-				return nil, err
-			}
-			turn, err := e.Continue(ctx, c.scope, c.viewer, in.SessionID, engine.ContinueRequest{
-				TurnID: in.TurnID, Content: in.Content, Data: in.Data, ClientRequestID: in.ClientRequestID,
-			})
 			if err != nil {
 				return nil, err
 			}
