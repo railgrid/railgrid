@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { compileStyle } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import { createServer } from 'vite'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
@@ -36,6 +37,7 @@ const {
   buildAddonMenuItems,
   categoryForAddon,
   groupAddonsByCategory,
+  selectFeaturedAddons,
 } = await vite.ssrLoadModule('/src/lib/addonsCatalog.ts')
 const { addonBindingsURL, bindAddonRequest } = await vite.ssrLoadModule('/src/lib/extensionsApi.ts')
 const { groupTools, jsonRPC, mcpEndpointPath, parseJSONRPC } = await vite.ssrLoadModule('/src/lib/mcpApi.ts')
@@ -56,6 +58,7 @@ function splitSFC(url) {
 const logoSFC = splitSFC('./AddonLogo.vue')
 const catalogSFC = splitSFC('./AddonCatalog.vue')
 const enabledSFC = splitSFC('./addons/AddonsEnabledView.vue')
+const heroSFC = splitSFC('./addons/AddonsFeaturedHero.vue')
 const contractSFC = splitSFC('./AddonContract.vue')
 const dialogSFC = splitSFC('./CreateAddonDialog.vue')
 
@@ -455,4 +458,320 @@ test('AddonsEnabledView routes addon vs non-addon tools safely and restores sect
   assert.equal(res.isAddonsOpen.value, true)
   assert.equal(res.isToolsOpen.value, false)
   assert.equal(res.isMcpOpen.value, false)
+})
+
+test('AddonsFeaturedHero carousel auto-rotates, wraps manually, pauses on hover/keyboard-focus/visibility/reduced-motion/busy, handles edge cases, and cleans up', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  let mountedCb
+  let unmountedCb
+  let motionChangeCb
+  const origDocument = globalThis.document
+  const origWindow = globalThis.window
+  const docListeners = new Map()
+  const mockDoc = {
+    hidden: false,
+    activeElement: null,
+    addEventListener: (ev, cb) => docListeners.set(ev, cb),
+    removeEventListener: (ev) => docListeners.delete(ev),
+  }
+  const mockMediaQuery = {
+    matches: false,
+    addEventListener: (ev, cb) => { if (ev === 'change') motionChangeCb = cb },
+    removeEventListener: (ev) => { if (ev === 'change') motionChangeCb = undefined },
+  }
+  globalThis.document = mockDoc
+  globalThis.window = { matchMedia: () => mockMediaQuery }
+
+  try {
+    const props = reactive({
+      addons: [
+        { name: 'agents', displayName: 'Agents', bound: true, hasUI: true, requires: [], description: 'Agents desc', logo: '', docsURL: '', exportName: '', api: { group: '', version: '' }, resourceRoutes: [], pages: [] },
+        { name: 'edges', displayName: 'Edges', bound: false, hasUI: true, requires: [], description: 'Edges desc', logo: '', docsURL: '', exportName: '', api: { group: '', version: '' }, resourceRoutes: [], pages: [] },
+        { name: 'code', displayName: 'Code', bound: false, hasUI: true, requires: [], description: 'Code desc', logo: '', docsURL: '', exportName: '', api: { group: '', version: '' }, resourceRoutes: [], pages: [] },
+      ],
+      canBind: true,
+      busy: '',
+      bindBlockedReason: () => undefined,
+      openPath: a => `/addons/${a.name}`,
+    })
+
+    const res = new Function(
+      'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'useId', 'watch',
+      'ArrowRight', 'ChevronLeft', 'ChevronRight', 'Loader2', 'Lock', 'Pause', 'Play', 'Plus',
+      'AddonLogo', 'addonTint', 'categoryForAddon', 'selectFeaturedAddons', 'StatusBadge',
+      'defineProps', 'defineEmits', 'defineExpose',
+      `${heroSFC.compiled}
+      return {
+        heroEl, slidePanelId, hasMultiple, featured, active, activeIndex, selectedName, slideGeneration, isPaused, userPaused, manualAnnouncement,
+        selectSlide, stepSlide, toggleUserPause, onSegmentKeydown, onMouseEnter, onMouseLeave, onFocusIn, onFocusOut,
+      }`,
+    )(
+      computed, nextTick, (cb) => { unmountedCb = cb }, (cb) => { mountedCb = cb }, ref, () => 'panel-test-id', watch,
+      {}, {}, {}, {}, {}, {}, {}, {},
+      {}, addonTint, categoryForAddon, selectFeaturedAddons, {},
+      () => props, () => () => {}, () => {},
+    )
+
+    // Pre-mount watcher must not start auto-rotation timer.
+    assert.equal(res.slidePanelId, 'panel-test-id')
+    t.mock.timers.tick(12000)
+    await nextTick()
+    assert.equal(res.selectedName.value, 'agents')
+
+    mountedCb?.()
+    assert.equal(res.selectedName.value, 'agents')
+    assert.equal(res.isPaused.value, false)
+
+    // Auto-advances after 6000ms cadence.
+    t.mock.timers.tick(6000)
+    await nextTick()
+    assert.equal(res.selectedName.value, 'edges')
+
+    // Manual stepping wraps around cleanly and restarts cycle.
+    res.stepSlide(-1)
+    assert.equal(res.selectedName.value, 'agents')
+    res.stepSlide(-1)
+    assert.equal(res.selectedName.value, 'code')
+    const genBefore = res.slideGeneration.value
+    res.selectSlide(0)
+    assert.equal(res.selectedName.value, 'agents')
+    assert.ok(res.slideGeneration.value > genBefore)
+
+    // Hover pauses auto-rotation; leaving resumes.
+    res.onMouseEnter()
+    await nextTick()
+    assert.equal(res.isPaused.value, true)
+    t.mock.timers.tick(12000)
+    assert.equal(res.selectedName.value, 'agents')
+    res.onMouseLeave()
+    await nextTick()
+    assert.equal(res.isPaused.value, false)
+    t.mock.timers.tick(6000)
+    await nextTick()
+    assert.equal(res.selectedName.value, 'edges')
+
+    // Mouse-click focus (:focus-visible === false) does NOT pause; keyboard focus does.
+    res.onFocusIn({ target: { matches: (sel) => sel === ':focus-visible' ? false : false } })
+    await nextTick()
+    assert.equal(res.isPaused.value, false)
+
+    res.onFocusIn({ target: { matches: (sel) => sel === ':focus-visible' } })
+    await nextTick()
+    assert.equal(res.isPaused.value, true)
+    t.mock.timers.tick(12000)
+    assert.equal(res.selectedName.value, 'edges')
+    // Switching to mouse-click focus clears keyboard pause; focusout with null clears too.
+    res.onFocusIn({ target: { matches: () => false } })
+    await nextTick()
+    assert.equal(res.isPaused.value, false)
+
+    res.onFocusIn({ target: { matches: () => true } })
+    await nextTick()
+    assert.equal(res.isPaused.value, true)
+    res.onFocusOut({ relatedTarget: null })
+    await nextTick()
+    assert.equal(res.isPaused.value, false)
+
+    // visibilitychange pauses when hidden and resumes when visible.
+    mockDoc.hidden = true
+    docListeners.get('visibilitychange')?.()
+    await nextTick()
+    assert.equal(res.isPaused.value, true)
+    t.mock.timers.tick(12000)
+    assert.equal(res.selectedName.value, 'edges')
+    mockDoc.hidden = false
+    docListeners.get('visibilitychange')?.()
+    await nextTick()
+    assert.equal(res.isPaused.value, false)
+
+    // prefers-reduced-motion pauses auto-rotation.
+    motionChangeCb?.({ matches: true })
+    await nextTick()
+    assert.equal(res.isPaused.value, true)
+    t.mock.timers.tick(12000)
+    assert.equal(res.selectedName.value, 'edges')
+    motionChangeCb?.({ matches: false })
+    await nextTick()
+    assert.equal(res.isPaused.value, false)
+
+    // Keyboard navigation on segments handles ArrowRight, ArrowLeft, Home, End.
+    const focusedTabs = []
+    res.heroEl.value = {
+      querySelectorAll: () => [0, 1, 2].map(idx => ({ focus: () => focusedTabs.push(idx) })),
+    }
+    let prevented = 0
+    const mkEvt = (key) => ({ key, preventDefault: () => { prevented += 1 } })
+    res.onSegmentKeydown(1, mkEvt('ArrowRight'))
+    assert.equal(res.selectedName.value, 'code')
+    res.onSegmentKeydown(0, mkEvt('ArrowLeft'))
+    assert.equal(res.selectedName.value, 'code')
+    res.onSegmentKeydown(2, mkEvt('Home'))
+    assert.equal(res.selectedName.value, 'agents')
+    res.onSegmentKeydown(0, mkEvt('End'))
+    assert.equal(res.selectedName.value, 'code')
+    assert.equal(prevented, 4)
+    assert.deepEqual(focusedTabs, [2, 2, 0, 2])
+
+    // Flush queued active-name watchers from keyboard nav before testing silent focus loss.
+    await nextTick()
+    await nextTick()
+
+    // Busy mutation pauses auto-rotation, and silently losing focus (e.g. disabling/unmounting focused CTA without focusout) clears focused state.
+    res.heroEl.value = {
+      contains: () => false,
+      querySelectorAll: () => [0, 1, 2].map(idx => ({ focus: () => focusedTabs.push(idx) })),
+    }
+    mockDoc.activeElement = { tagName: 'BODY' }
+    res.onFocusIn({ target: { matches: () => true } })
+    await nextTick()
+    assert.equal(res.isPaused.value, true)
+    props.busy = 'code'
+    await nextTick()
+    await nextTick()
+    assert.equal(res.isPaused.value, true)
+    t.mock.timers.tick(12000)
+    assert.equal(res.selectedName.value, 'code')
+    props.busy = ''
+    await nextTick()
+    await nextTick()
+    assert.equal(res.isPaused.value, false)
+
+    // Silently unmounting Pause (via reducedMotion) or Open (via hasUI) clears focused state too.
+    res.onFocusIn({ target: { matches: () => true } })
+    await nextTick()
+    assert.equal(res.isPaused.value, true)
+    motionChangeCb?.({ matches: true })
+    await nextTick()
+    await nextTick()
+    motionChangeCb?.({ matches: false })
+    await nextTick()
+    await nextTick()
+    assert.equal(res.isPaused.value, false)
+
+    res.onFocusIn({ target: { matches: () => true } })
+    await nextTick()
+    assert.equal(res.isPaused.value, true)
+    props.addons = props.addons.map(a => a.name === 'code' ? { ...a, hasUI: false } : a)
+    await nextTick()
+    await nextTick()
+    assert.equal(res.isPaused.value, false)
+
+    // Silently unmounting a non-active focused tab (featured keys change while active name stays) clears focused state too.
+    res.onFocusIn({ target: { matches: () => true } })
+    await nextTick()
+    assert.equal(res.isPaused.value, true)
+    const edgesAddon = props.addons.find(a => a.name === 'edges')
+    props.addons = props.addons.filter(a => a.name !== 'edges')
+    await nextTick()
+    await nextTick()
+    assert.equal(res.isPaused.value, false)
+    props.addons = [props.addons[0], edgesAddon, props.addons[1]]
+    await nextTick()
+    await nextTick()
+
+    // Explicit user Pause/Play control pauses persistently and resumes cleanly.
+    res.toggleUserPause()
+    await nextTick()
+    assert.equal(res.userPaused.value, true)
+    assert.equal(res.isPaused.value, true)
+    t.mock.timers.tick(12000)
+    assert.equal(res.selectedName.value, 'code')
+    res.toggleUserPause()
+    await nextTick()
+    assert.equal(res.userPaused.value, false)
+    assert.equal(res.isPaused.value, false)
+
+    // Manual navigation marks polite announcement; auto-advance clears it.
+    res.selectSlide(0, { manual: true })
+    assert.equal(res.selectedName.value, 'agents')
+    assert.equal(res.manualAnnouncement.value, true)
+    t.mock.timers.tick(6000)
+    await nextTick()
+    assert.equal(res.selectedName.value, 'edges')
+    assert.equal(res.manualAnnouncement.value, false)
+    res.stepSlide(1, { manual: true })
+    assert.equal(res.selectedName.value, 'code')
+    assert.equal(res.manualAnnouncement.value, true)
+
+    // reducedMotion true -> false mid-slide resets to a full 6000ms cycle and bumps slideGeneration.
+    res.selectSlide(0)
+    assert.equal(res.selectedName.value, 'agents')
+    t.mock.timers.tick(3000)
+    const genBeforeMotion = res.slideGeneration.value
+    motionChangeCb?.({ matches: true })
+    await nextTick()
+    motionChangeCb?.({ matches: false })
+    await nextTick()
+    assert.ok(res.slideGeneration.value > genBeforeMotion)
+    t.mock.timers.tick(3500)
+    await nextTick()
+    assert.equal(res.selectedName.value, 'agents')
+    t.mock.timers.tick(2500)
+    await nextTick()
+    assert.equal(res.selectedName.value, 'edges')
+
+    // featured.length >=2 -> 1 -> >=2 mid-slide resets to a full 6000ms cycle and bumps slideGeneration.
+    const fullAddons = [...props.addons]
+    t.mock.timers.tick(3000)
+    const genBeforeSingle = res.slideGeneration.value
+    props.addons = [fullAddons[1]]
+    await nextTick()
+    assert.equal(res.hasMultiple.value, false)
+    assert.equal(res.isPaused.value, true)
+    props.addons = fullAddons
+    await nextTick()
+    assert.equal(res.hasMultiple.value, true)
+    assert.ok(res.slideGeneration.value > genBeforeSingle)
+    t.mock.timers.tick(3500)
+    await nextTick()
+    assert.equal(res.selectedName.value, 'edges')
+    t.mock.timers.tick(2500)
+    await nextTick()
+    assert.equal(res.selectedName.value, 'code')
+
+    // Removing the active slide resets to the first remaining item; single item pauses; empty clears hovered/focused too.
+    res.onMouseEnter()
+    res.onFocusIn({ target: { matches: () => true } })
+    props.addons = props.addons.filter(a => a.name !== 'code')
+    await nextTick()
+    assert.equal(res.selectedName.value, 'agents')
+    props.addons = [props.addons[0]]
+    await nextTick()
+    assert.equal(res.isPaused.value, true)
+    t.mock.timers.tick(12000)
+    assert.equal(res.selectedName.value, 'agents')
+    const savedAddons = [...props.addons, { name: 'edges', displayName: 'Edges', bound: false, hasUI: true, requires: [], description: 'Edges desc', logo: '', docsURL: '', exportName: '', api: { group: '', version: '' }, resourceRoutes: [], pages: [] }]
+    props.addons = []
+    await nextTick()
+    assert.equal(res.selectedName.value, '')
+    assert.equal(res.active.value, null)
+    props.addons = savedAddons
+    await nextTick()
+    assert.equal(res.isPaused.value, false)
+    props.addons = []
+    await nextTick()
+
+    // Scoped CSS compilation must preserve html.light .addons-carousel[data-v-*] and WCAG 2.5.8 24x24 segment targets.
+    const styleBlock = heroSFC.source.match(/<style scoped>([\s\S]*?)<\/style>/)?.[1] ?? ''
+    const compiledStyle = compileStyle({
+      source: styleBlock,
+      id: 'data-v-carousel-test',
+      scoped: true,
+      filename: 'AddonsFeaturedHero.vue',
+    })
+    assert.equal(compiledStyle.errors.length, 0)
+    assert.match(compiledStyle.code, /html\.light \.addons-carousel\[data-v-carousel-test\]/)
+    assert.doesNotMatch(compiledStyle.code, /html\.light\s*\{/)
+    assert.match(compiledStyle.code, /\.addons-carousel__seg\[data-v-carousel-test\]\s*\{[^}]*min-height:\s*24px;[^}]*min-width:\s*24px;/)
+
+    // Unmount stops timers and detaches listeners cleanly.
+    unmountedCb?.()
+    assert.equal(docListeners.size, 0)
+    assert.equal(motionChangeCb, undefined)
+    t.mock.timers.tick(12000)
+    assert.equal(res.selectedName.value, '')
+  } finally {
+    globalThis.document = origDocument
+    globalThis.window = origWindow
+  }
 })
