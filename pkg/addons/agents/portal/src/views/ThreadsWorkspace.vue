@@ -33,6 +33,7 @@ import {
   reasoningEffortLabel,
 } from '@portal/agentkit/modelReasoning'
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
+import { useShowThinking } from '@portal/agentkit/thinkingPreference'
 import {
   assistantThreadPinStorageKey,
   readAssistantThreadPins,
@@ -479,6 +480,7 @@ function clearAgentFilter(): void {
   chooseAgentFilter('')
 }
 
+const { showThinking, toggleShowThinking } = useShowThinking()
 const sidebarPrefs = ref<ThreadSidebarPrefs>({ ...DEFAULT_THREAD_SIDEBAR_PREFS })
 const manualThreadOrder = ref<ThreadManualOrderMap>({})
 const archivedOnly = ref(false)
@@ -4852,6 +4854,7 @@ function isGroupExpanded(key: string): boolean {
       :unread-count="unreadKeys.length"
       :notification-sound="notificationSoundEnabled"
       :notification-sound-supported="notificationSoundSupported"
+      :show-thinking="showThinking"
       @close="filterMenuOpen = false"
       @update:group-by="updateSidebarPrefs({ groupBy: $event })"
       @update:sort-by="updateSidebarPrefs({ sortBy: $event })"
@@ -4864,6 +4867,7 @@ function isGroupExpanded(key: string): boolean {
       @update:show-provider-icon="updateSidebarPrefs({ showProviderIcon: $event })"
       @update:show-timestamp="updateSidebarPrefs({ showTimestamp: $event })"
       @toggle-notification-sound="toggleNotificationSound"
+      @toggle-show-thinking="toggleShowThinking"
       @mark-all-read="markAllThreadsRead"
     />
   </div>
