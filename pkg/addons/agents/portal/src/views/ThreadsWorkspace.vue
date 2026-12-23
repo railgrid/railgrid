@@ -6,6 +6,7 @@ import {
   Folder,
   FolderGit2,
   FolderPlus,
+  GripVertical,
   Layers,
   Lock,
   Maximize,
@@ -117,16 +118,22 @@ import {
   addCustomFolder,
   folderFromSession,
   folderRevision,
+  groupAggregateThreads,
   groupAggregateThreadsByMode,
   mergeGroupKeysForManualOrder,
+  mergeProjectGroupOrderKeys,
+  pruneProjectGroupOrder,
   pruneThreadManualOrder,
   readCustomFolders,
+  readProjectGroupOrder,
   readThreadManualOrder,
   removeThreadKeyFromManualOrder,
+  reorderProjectGroupKeys,
   reorderThreadKeys,
   resolveSessionFolder,
   setSessionFolderCache,
   sortAggregateThreads,
+  writeProjectGroupOrder,
   writeThreadManualOrder,
   type AggregateThread,
   type ThreadDropPlacement,
@@ -399,6 +406,33 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
           writeThreadManualOrder(cluster, userKey.value, pruned.order)
         }
       }
+      if (
+        completeSnapshot
+        && props.store.projects.hasSnapshot
+        && Boolean(props.store.edges?.hasSnapshot)
+        && projectGroupOrder.value.length > 0
+      ) {
+        const validProjectKeys = new Set<string>()
+        for (const p of projectsList.value) {
+          const clean = p.name.trim()
+          if (clean) validProjectKeys.add(`p:${clean}`)
+        }
+        for (const key of declaredLocalProjectKeys.value) {
+          if (key) validProjectKeys.add(key)
+        }
+        for (const entry of [...activeItems, ...settledItems]) {
+          for (const proj of resolveSessionProjects(cluster, entry.agentName, entry.session)) {
+            if (proj) validProjectKeys.add(`p:${proj}`)
+          }
+          const lp = localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value)
+          if (lp?.key) validProjectKeys.add(lp.key)
+        }
+        const prunedProjects = pruneProjectGroupOrder(projectGroupOrder.value, validProjectKeys)
+        if (prunedProjects.changed) {
+          projectGroupOrder.value = prunedProjects.order
+          writeProjectGroupOrder(cluster, userKey.value, prunedProjects.order)
+        }
+      }
     }
     reconcileBackgroundTurnTransitions([...activeItems, ...sideItems])
   } catch (err) {
@@ -465,6 +499,7 @@ function clearAgentFilter(): void {
 
 const sidebarPrefs = ref<ThreadSidebarPrefs>({ ...DEFAULT_THREAD_SIDEBAR_PREFS })
 const manualThreadOrder = ref<ThreadManualOrderMap>({})
+const projectGroupOrder = ref<string[]>([])
 const archivedOnly = ref(false)
 const showRemovedProjects = ref(false)
 const unreadOnly = ref(false)
@@ -473,6 +508,7 @@ const visibilityFilter = ref<'' | 'private' | 'shared'>('')
 watch([() => props.api.cluster, userKey], ([c, u]) => {
   sidebarPrefs.value = readThreadSidebarPrefs(c, u)
   manualThreadOrder.value = readThreadManualOrder(c, u)
+  projectGroupOrder.value = readProjectGroupOrder(c, u)
 }, { immediate: true })
 
 function updateSidebarPrefs(patch: Partial<ThreadSidebarPrefs>): void {
@@ -698,6 +734,16 @@ const unpinnedActive = computed(() =>
     ? filteredActive.value
     : filteredActive.value.filter(entry => !pinnedKeySet.value.has(threadKey(entry.agentName, entry.session.id))),
 )
+const localProjectGroupSeeds = computed(() =>
+  workspaceLocalProjects.value.map(lp => ({
+    key: lp.key,
+    id: lp.id,
+    displayName: lp.displayName,
+    edgeName: lp.edgeName,
+    edgeKind: lp.edgeKind,
+    isSet: lp.kind === 'set',
+  })),
+)
 const groupedActive = computed(() => {
   folderRevision.value
   const allowRemoved = showRemovedProjects.value || Boolean(searchQuery.value.trim())
@@ -705,18 +751,13 @@ const groupedActive = computed(() => {
     includeEmptyFolders: !archivedOnly.value && !unreadOnly.value && !searchQuery.value.trim() && !agentFilter.value,
     workspaceProjects: projectsList.value.map(p => p.name),
     workspaceProjectsKnown: Boolean(props.store.projects.hasSnapshot),
-    localProjects: workspaceLocalProjects.value.map(lp => ({
-      key: lp.key,
-      id: lp.id,
-      displayName: lp.displayName,
-      edgeName: lp.edgeName,
-      isSet: lp.kind === 'set',
-    })),
+    localProjects: localProjectGroupSeeds.value,
     localProjectsKnown: Boolean(props.store.edges?.hasSnapshot),
     declaredLocalProjectKeys: declaredLocalProjectKeys.value,
     resolveLocalProject: entry => localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value),
     sortBy: sidebarPrefs.value.sortBy,
     manualOrder: manualThreadOrder.value,
+    projectOrder: projectGroupOrder.value,
   })
   if (allowRemoved) return groups
   return groups.filter(group => !group.removed || group.items.some(entry => isEntryActiveInGroup(entry, group)))
@@ -764,6 +805,17 @@ function markAllThreadsRead(): void {
   if (marked > 0) toast('ok', 'All threads marked as read.')
 }
 
+const PROJECT_GROUP_DRAG_MIME = 'application/x-railgrid-project-group'
+const draggedProjectGroupKey = ref('')
+const dropProjectGroupKey = ref('')
+const dropProjectGroupPlacement = ref<ThreadDropPlacement>('before')
+
+function clearProjectGroupDragState(): void {
+  draggedProjectGroupKey.value = ''
+  dropProjectGroupKey.value = ''
+  dropProjectGroupPlacement.value = 'before'
+}
+
 const draggedThreadKey = ref('')
 const draggedSourceGroupKey = ref('')
 const dropGroupKey = ref('')
@@ -778,6 +830,175 @@ function clearThreadDragState(): void {
   dropRowKey.value = ''
   dropRowGroupKey.value = ''
   dropRowPlacement.value = 'before'
+}
+
+watch([() => props.api.cluster, () => sidebarPrefs.value.groupBy], () => {
+  clearThreadDragState()
+  clearProjectGroupDragState()
+})
+
+function isReorderableProjectGroup(group: Pick<ThreadFolderGroup, 'kind' | 'removed'>): boolean {
+  return sidebarPrefs.value.groupBy === 'project'
+    && !group.removed
+    && (group.kind === 'project' || group.kind === 'local-project')
+}
+
+const reorderableProjectGroupCount = computed(() =>
+  groupedActive.value.filter(isReorderableProjectGroup).length,
+)
+
+function canDragProjectGroup(group: Pick<ThreadFolderGroup, 'kind' | 'removed'>): boolean {
+  return isReorderableProjectGroup(group) && reorderableProjectGroupCount.value > 1
+}
+
+function isProjectGroupDragEvent(event?: DragEvent): boolean {
+  if (draggedProjectGroupKey.value) return true
+  const types = event?.dataTransfer?.types
+  return Boolean(types && Array.from(types).includes(PROJECT_GROUP_DRAG_MIME))
+}
+
+function computeSectionDropPlacement(event: DragEvent): ThreadDropPlacement {
+  const target = event.currentTarget as { getBoundingClientRect?: () => DOMRect } | null | undefined
+  if (!target || typeof target.getBoundingClientRect !== 'function') return 'before'
+  const rect = target.getBoundingClientRect()
+  return event.clientY > rect.top + rect.height / 2 ? 'after' : 'before'
+}
+
+function resolveProjectGroupDropPlacement(
+  draggedKey: string,
+  targetKey: string,
+  event: DragEvent,
+): ThreadDropPlacement {
+  const liveGroups = groupedActive.value.filter(isReorderableProjectGroup)
+  const draggedIdx = liveGroups.findIndex(g => g.key === draggedKey)
+  const targetIdx = liveGroups.findIndex(g => g.key === targetKey)
+  if (draggedIdx >= 0 && targetIdx >= 0) {
+    if (targetIdx === draggedIdx + 1) return 'after'
+    if (targetIdx === draggedIdx - 1) return 'before'
+  }
+  return computeSectionDropPlacement(event)
+}
+
+function currentLiveProjectGroupKeys(): string[] {
+  const visibleLive = groupedActive.value.filter(isReorderableProjectGroup).map(g => g.key)
+  const allKnown = groupAggregateThreads([...activeEntries.value, ...settledEntries.value], props.api.cluster, [], {
+    includeEmptyFolders: true,
+    workspaceProjects: projectsList.value.map(p => p.name),
+    workspaceProjectsKnown: Boolean(props.store.projects.hasSnapshot),
+    localProjects: localProjectGroupSeeds.value,
+    localProjectsKnown: Boolean(props.store.edges?.hasSnapshot),
+    declaredLocalProjectKeys: declaredLocalProjectKeys.value,
+    resolveLocalProject: entry => localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value),
+    projectOrder: projectGroupOrder.value,
+  })
+    .filter(g => !g.removed && (g.kind === 'project' || g.kind === 'local-project'))
+    .map(g => g.key)
+  return mergeProjectGroupOrderKeys([...allKnown, ...visibleLive], projectGroupOrder.value)
+}
+
+function reorderProjectGroup(draggedKey: string, targetKey: string, placement: ThreadDropPlacement): void {
+  if (!draggedKey || !targetKey || draggedKey === targetKey) return
+  const baseKeys = currentLiveProjectGroupKeys()
+  if (!baseKeys.includes(draggedKey) || !baseKeys.includes(targetKey)) return
+  const nextOrder = reorderProjectGroupKeys(baseKeys, draggedKey, targetKey, placement)
+  if (nextOrder.length === baseKeys.length && nextOrder.every((k, i) => k === baseKeys[i])) return
+  projectGroupOrder.value = nextOrder
+  writeProjectGroupOrder(props.api.cluster, userKey.value, nextOrder)
+}
+
+function startProjectGroupDrag(group: ThreadFolderGroup, event: DragEvent): void {
+  if (!canDragProjectGroup(group)) {
+    event.preventDefault?.()
+    return
+  }
+  event.stopPropagation?.()
+  clearThreadDragState()
+  draggedProjectGroupKey.value = group.key
+  dropProjectGroupKey.value = ''
+  dropProjectGroupPlacement.value = 'before'
+  clearHoverCard()
+  closeRowMenu()
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData(PROJECT_GROUP_DRAG_MIME, group.key)
+    event.dataTransfer.setData('text/plain', group.key)
+  }
+}
+
+function onProjectGroupDragOver(group: ThreadFolderGroup, event: DragEvent): void {
+  const draggedKey = draggedProjectGroupKey.value
+  if (!draggedKey) return
+  if (draggedKey === group.key || !isReorderableProjectGroup(group)) {
+    dropProjectGroupKey.value = ''
+    dropProjectGroupPlacement.value = 'before'
+    return
+  }
+  event.preventDefault?.()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dropProjectGroupKey.value = group.key
+  dropProjectGroupPlacement.value = resolveProjectGroupDropPlacement(draggedKey, group.key, event)
+}
+
+function dropProjectGroupOnGroup(group: ThreadFolderGroup, placement: ThreadDropPlacement, event?: DragEvent): void {
+  if (event) {
+    event.preventDefault?.()
+    event.stopPropagation?.()
+  }
+  const draggedKey = draggedProjectGroupKey.value || event?.dataTransfer?.getData?.(PROJECT_GROUP_DRAG_MIME) || ''
+  clearProjectGroupDragState()
+  if (!draggedKey || draggedKey === group.key || !isReorderableProjectGroup(group)) return
+  reorderProjectGroup(draggedKey, group.key, placement)
+}
+
+function onProjectGroupHeaderKeydown(group: ThreadFolderGroup, event: KeyboardEvent): void {
+  if (!canDragProjectGroup(group) || !event.altKey || !event.shiftKey) return
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+  const liveGroups = groupedActive.value.filter(isReorderableProjectGroup)
+  const idx = liveGroups.findIndex(g => g.key === group.key)
+  if (idx < 0) return
+  const direction = event.key === 'ArrowUp' ? -1 : 1
+  const target = liveGroups[idx + direction]
+  if (!target) return
+  event.preventDefault()
+  const focusEl = event.currentTarget as { focus?: () => void } | null | undefined
+  reorderProjectGroup(group.key, target.key, direction < 0 ? 'before' : 'after')
+  void nextTick(() => focusEl?.focus?.())
+}
+
+function onSectionDragOver(group: ThreadFolderGroup, event: DragEvent): void {
+  if (isProjectGroupDragEvent(event)) {
+    onProjectGroupDragOver(group, event)
+    return
+  }
+  onThreadGroupDragOver(group, event)
+}
+
+function onSectionDragLeave(groupKey: string, event: DragEvent): void {
+  const current = event.currentTarget
+  const related = event.relatedTarget
+  if (
+    typeof HTMLElement !== 'undefined'
+    && typeof Node !== 'undefined'
+    && current instanceof HTMLElement
+    && related instanceof Node
+    && current.contains(related)
+  ) {
+    return
+  }
+  if (dropProjectGroupKey.value === groupKey) {
+    dropProjectGroupKey.value = ''
+    dropProjectGroupPlacement.value = 'before'
+  }
+  onThreadGroupDragLeave(groupKey, event)
+}
+
+function onSectionDrop(group: ThreadFolderGroup, event: DragEvent): void {
+  if (isProjectGroupDragEvent(event)) {
+    const draggedKey = draggedProjectGroupKey.value || event?.dataTransfer?.getData?.(PROJECT_GROUP_DRAG_MIME) || ''
+    dropProjectGroupOnGroup(group, resolveProjectGroupDropPlacement(draggedKey, group.key, event), event)
+    return
+  }
+  void dropThreadOnGroup(group, '', 'before', event)
 }
 
 function findEntryByThreadKey(key: string): AggregateThread | undefined {
@@ -812,6 +1033,7 @@ function canDropInGroup(
 }
 
 function startThreadDrag(entry: AggregateThread, groupKey: string, event: DragEvent): void {
+  clearProjectGroupDragState()
   const key = threadKey(entry.agentName, entry.session.id)
   draggedThreadKey.value = key
   draggedSourceGroupKey.value = groupKey
@@ -832,6 +1054,7 @@ function onThreadRowDragOver(
   event: DragEvent,
   placement: ThreadDropPlacement,
 ): void {
+  if (isProjectGroupDragEvent(event)) return
   const draggedEntry = findEntryByThreadKey(draggedThreadKey.value)
   const targetKey = threadKey(targetEntry.agentName, targetEntry.session.id)
   if (!draggedEntry || targetKey === draggedThreadKey.value || !canDropInGroup(draggedEntry, group)) return
@@ -855,6 +1078,7 @@ function onThreadGroupDragOver(
   group: { key: string; kind: ThreadFolderGroup['kind'] | 'pinned'; agentName?: string },
   event: DragEvent,
 ): void {
+  if (isProjectGroupDragEvent(event)) return
   const draggedEntry = findEntryByThreadKey(draggedThreadKey.value)
   if (!canDropInGroup(draggedEntry, group)) return
   event.preventDefault()
@@ -867,7 +1091,15 @@ function onThreadGroupDragOver(
 function onThreadGroupDragLeave(groupKey: string, event: DragEvent): void {
   const current = event.currentTarget
   const related = event.relatedTarget
-  if (current instanceof HTMLElement && related instanceof Node && current.contains(related)) return
+  if (
+    typeof HTMLElement !== 'undefined'
+    && typeof Node !== 'undefined'
+    && current instanceof HTMLElement
+    && related instanceof Node
+    && current.contains(related)
+  ) {
+    return
+  }
   if (dropGroupKey.value === groupKey) dropGroupKey.value = ''
   if (dropRowGroupKey.value === groupKey) {
     dropRowKey.value = ''
@@ -896,6 +1128,7 @@ async function dropThreadOnGroup(
   placement: ThreadDropPlacement = 'before',
   event?: DragEvent,
 ): Promise<void> {
+  if (isProjectGroupDragEvent(event)) return
   if (event) {
     event.preventDefault()
     event.stopPropagation()
@@ -3829,24 +4062,45 @@ function isGroupExpanded(key: string): boolean {
                     v-for="group in groupedActive"
                     :key="group.key"
                     class="agents-threads-group"
-                    :class="{ 'is-drop-target': dropGroupKey === group.key && draggedSourceGroupKey !== group.key }"
+                    :class="{
+                      'is-drop-target': dropGroupKey === group.key && draggedSourceGroupKey !== group.key,
+                      'is-group-dragging': draggedProjectGroupKey === group.key,
+                      'is-group-drop-before': dropProjectGroupKey === group.key && dropProjectGroupPlacement === 'before',
+                      'is-group-drop-after': dropProjectGroupKey === group.key && dropProjectGroupPlacement === 'after',
+                    }"
                     :data-thread-group-kind="group.kind"
                     :data-thread-group-removed="group.removed ? 'true' : undefined"
-                    @dragover="onThreadGroupDragOver(group, $event)"
-                    @dragleave="onThreadGroupDragLeave(group.key, $event)"
-                    @drop="dropThreadOnGroup(group, '', 'before', $event)"
+                    @dragover="onSectionDragOver(group, $event)"
+                    @dragleave="onSectionDragLeave(group.key, $event)"
+                    @drop="onSectionDrop(group, $event)"
                   >
                     <div
                       v-if="group.kind !== 'flat'"
                       class="k-ai-conversation-rail__project-header"
-                      :class="{ 'is-removed': group.removed }"
+                      :class="{
+                        'is-removed': group.removed,
+                        'is-reorderable': canDragProjectGroup(group),
+                        'is-dragging': draggedProjectGroupKey === group.key,
+                      }"
                     >
+                      <GripVertical
+                        v-if="canDragProjectGroup(group)"
+                        class="agents-threads-project-grip"
+                        :size="10"
+                        :stroke-width="1.8"
+                        aria-hidden="true"
+                      />
                       <button
                         type="button"
                         class="k-ai-conversation-rail__project-toggle"
                         :class="{ 'is-collapsed': collapsedGroups[group.key] }"
                         :aria-expanded="isGroupExpanded(group.key)"
+                        :aria-keyshortcuts="canDragProjectGroup(group) ? 'Alt+Shift+ArrowUp Alt+Shift+ArrowDown' : undefined"
+                        :draggable="canDragProjectGroup(group) ? 'true' : undefined"
                         @click="toggleGroup(group.key)"
+                        @keydown="onProjectGroupHeaderKeydown(group, $event)"
+                        @dragstart="startProjectGroupDrag(group, $event)"
+                        @dragend="clearProjectGroupDragState"
                       >
                         <AppWindow v-if="group.kind === 'project'" class="k-ai-conversation-rail__project-icon" :size="14" :stroke-width="1.65" aria-hidden="true" />
                         <Layers v-else-if="group.kind === 'local-project' && group.localProjectIsSet" class="k-ai-conversation-rail__project-icon" :class="{ 'agents-threads-local-icon': !group.removed }" :size="14" :stroke-width="1.65" aria-hidden="true" />
