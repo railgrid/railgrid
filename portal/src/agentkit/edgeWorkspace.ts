@@ -139,6 +139,43 @@ export interface WorkspaceLocalProject extends LocalProjectEntry {
   key: string
 }
 
+export interface ImportRepositoryOption {
+  ref: string
+  name?: string
+  connectionRef?: string
+  htmlURL?: string
+}
+
+export interface CodeConnectionOption {
+  name: string
+  owner?: string
+  ready: boolean
+}
+
+export interface CreateHostedProjectInput {
+  displayName?: string
+  existingRepositoryRef?: string
+  onStatus?: (message: string) => void
+  signal?: AbortSignal
+}
+
+export interface ProjectUploadFilePayload {
+  name: string
+  content: string
+  encoding?: 'base64'
+}
+
+export interface ProjectUploadConflict {
+  code?: string
+  path?: string
+  changedFiles?: string[]
+}
+
+export interface ProjectUploadConflictError extends Error {
+  status?: number
+  conflict?: ProjectUploadConflict
+}
+
 export interface EdgeWorkspaceClient {
   listWorktrees(agentName: string, primaryFolderId: string, additionalFolderIds?: readonly string[]): Promise<FolderWorktreesResponse>
   listBranches(agentName: string, folderId: string): Promise<FolderBranchesResponse>
@@ -152,7 +189,15 @@ export interface EdgeWorkspaceClient {
     },
   ): Promise<void>
   refreshEdges(): Promise<void>
-  createHostedProject?: (displayName: string) => Promise<{ name: string; displayName?: string }>
+  createHostedProject?: (input: string | CreateHostedProjectInput) => Promise<{ name: string; displayName?: string }>
+  listImportRepositories?: () => Promise<ImportRepositoryOption[]>
+  listCodeConnections?: () => Promise<CodeConnectionOption[]>
+  registerExistingRepository?: (input: { connectionRef: string; owner: string; repo: string }) => Promise<{ ref: string; name: string }>
+  uploadHostedProjectFiles?: (
+    projectName: string,
+    files: readonly ProjectUploadFilePayload[],
+    opts?: { dir?: string; overwrite?: boolean; expectedVersions?: Record<string, string> },
+  ) => Promise<{ files: Array<{ path: string; size: number; version: string; binary?: boolean }> }>
   refreshProjects?: () => Promise<void>
 }
 
@@ -474,6 +519,84 @@ export function createClusterEdgeWorkspaceClient(
   const agentWorkspaceBase = (agentName: string) =>
     `/clusters/${cluster}/apis/agents.ai.railgrid.ai/v1alpha1/agents/${encodeURIComponent(agentName)}/workspace/_edge`
   const appsBase = `/clusters/${cluster}/apis/apps.ai.railgrid.ai/v1alpha1`
+  const codeBase = `/clusters/${cluster}/apis/code.railgrid.ai/v1alpha1`
+
+  async function ensureStudioExists(): Promise<void> {
+    try {
+      const getStudio = await fetchFn(`${appsBase}/studios/studio`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      })
+      if (getStudio.status === 404) {
+        await fetchFn(`${appsBase}/studios`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            apiVersion: 'apps.ai.railgrid.ai/v1alpha1',
+            kind: 'Studio',
+            metadata: { name: 'studio' },
+            spec: {},
+          }),
+        }).catch(() => undefined)
+      }
+    } catch {
+      // Proceed to the verb call so any real binding/readiness error surfaces cleanly.
+    }
+  }
+
+  async function consumeCreateStream(
+    response: Response,
+    fallbackDisplayName: string,
+    onStatus?: (message: string) => void,
+  ): Promise<{ name: string; displayName?: string }> {
+    const reader = response.body?.getReader()
+    if (!reader) throw new Error('Project creation stream was unavailable.')
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let created: { name: string; displayName?: string } | null = null
+
+    const processFrame = (rawFrame: string) => {
+      let event = 'message'
+      const dataLines: string[] = []
+      for (const line of rawFrame.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim()
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+      }
+      if (!dataLines.length) return
+      const payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
+      if (event === 'status') {
+        const msg = typeof payload.message === 'string' ? payload.message.trim() : ''
+        if (msg) onStatus?.(msg)
+      } else if (event === 'error') {
+        const msg = typeof payload.message === 'string' ? payload.message.trim() : 'Could not create project.'
+        throw new Error(msg)
+      } else if (event === 'created') {
+        const name = typeof payload.name === 'string' ? payload.name.trim() : ''
+        if (!name) throw new Error('Project creation did not return a project name.')
+        const returnedDisplayName = typeof payload.displayName === 'string' && payload.displayName.trim()
+          ? payload.displayName.trim()
+          : (fallbackDisplayName || name)
+        created = { name, displayName: returnedDisplayName }
+      }
+    }
+
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary !== -1) {
+        const frame = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        if (frame.trim()) processFrame(frame)
+        boundary = buffer.indexOf('\n\n')
+      }
+    }
+    buffer += decoder.decode().replace(/\r\n/g, '\n')
+    if (buffer.trim()) processFrame(buffer)
+    if (!created) throw new Error('Project creation stream ended before returning a project.')
+    return created
+  }
 
   return {
     async listBranches(agentName: string, folderId: string): Promise<FolderBranchesResponse> {
@@ -543,33 +666,34 @@ export function createClusterEdgeWorkspaceClient(
       })
       if (!putRes.ok) throw await readFailure(putRes)
     },
-    async createHostedProject(displayName: string): Promise<{ name: string; displayName?: string }> {
-      const cleanName = displayName.trim()
-      if (!cleanName) throw new Error('Display name is required.')
-      try {
-        const getStudio = await fetchFn(`${appsBase}/studios/studio`, {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
+    async createHostedProject(input: string | CreateHostedProjectInput): Promise<{ name: string; displayName?: string }> {
+      const opts: CreateHostedProjectInput = typeof input === 'string' ? { displayName: input } : input
+      const cleanName = (opts.displayName ?? '').trim()
+      const existingRepositoryRef = (opts.existingRepositoryRef ?? '').trim()
+      if (!cleanName && !existingRepositoryRef) throw new Error('Display name is required.')
+      await ensureStudioExists()
+      const bodyInput: Record<string, unknown> = {}
+      if (cleanName) bodyInput.displayName = cleanName
+      if (existingRepositoryRef) bodyInput.existingRepositoryRef = existingRepositoryRef
+
+      if (opts.onStatus) {
+        const response = await fetchFn(`${appsBase}/studios/studio/create-project-stream`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          body: JSON.stringify({ input: bodyInput }),
+          signal: opts.signal,
         })
-        if (getStudio.status === 404) {
-          await fetchFn(`${appsBase}/studios`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({
-              apiVersion: 'apps.ai.railgrid.ai/v1alpha1',
-              kind: 'Studio',
-              metadata: { name: 'studio' },
-              spec: {},
-            }),
-          }).catch(() => undefined)
+        if (!response.ok) {
+          throw await readFailure(response)
         }
-      } catch {
-        // Proceed to create-project so any real binding/readiness error surfaces cleanly.
+        return consumeCreateStream(response, cleanName, opts.onStatus)
       }
+
       const response = await fetchFn(`${appsBase}/studios/studio/create-project`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ input: { displayName: cleanName } }),
+        body: JSON.stringify({ input: bodyInput }),
+        signal: opts.signal,
       })
       const text = await response.text().catch(() => '')
       let parsed: Record<string, unknown> | null = null
@@ -597,8 +721,149 @@ export function createClusterEdgeWorkspaceClient(
       if (!name) throw new Error('Project creation did not return a project name.')
       const returnedDisplayName = typeof result?.displayName === 'string' && result.displayName.trim()
         ? result.displayName.trim()
-        : cleanName
+        : (cleanName || name)
       return { name, displayName: returnedDisplayName }
+    },
+    async listImportRepositories(): Promise<ImportRepositoryOption[]> {
+      await ensureStudioExists()
+      const response = await fetchFn(`${appsBase}/studios/studio/import-repositories`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      })
+      if (!response.ok) throw await readFailure(response)
+      const parsed = (await response.json()) as {
+        result?: { repositories?: ImportRepositoryOption[] }
+        repositories?: ImportRepositoryOption[]
+        error?: { message?: string; code?: string }
+      }
+      if (parsed.error) throw new Error(parsed.error.message || parsed.error.code || 'Could not load repositories.')
+      return parsed.result?.repositories ?? parsed.repositories ?? []
+    },
+    async listCodeConnections(): Promise<CodeConnectionOption[]> {
+      const response = await fetchFn(`${codeBase}/connections`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      })
+      if (!response.ok) throw await readFailure(response)
+      const parsed = (await response.json()) as {
+        items?: Array<{
+          metadata?: { name?: string; deletionTimestamp?: string }
+          spec?: { owner?: string }
+          status?: { login?: string; conditions?: Array<{ type?: string; status?: string }> }
+        }>
+      }
+      const out: CodeConnectionOption[] = []
+      for (const item of parsed.items ?? []) {
+        const name = item.metadata?.name?.trim()
+        if (!name || item.metadata?.deletionTimestamp) continue
+        const ready = Boolean(item.status?.conditions?.some(c =>
+          (c.type === 'Validated' || c.type === 'Ready') && c.status === 'True',
+        ))
+        const owner = item.spec?.owner?.trim() || item.status?.login?.trim() || undefined
+        out.push({ name, ...(owner ? { owner } : {}), ready })
+      }
+      out.sort((a, b) => Number(b.ready) - Number(a.ready) || a.name.localeCompare(b.name))
+      return out
+    },
+    async registerExistingRepository(input: { connectionRef: string; owner: string; repo: string }): Promise<{ ref: string; name: string }> {
+      const connectionRef = input.connectionRef.trim()
+      const owner = input.owner.trim()
+      const repo = input.repo.trim()
+      if (!connectionRef || !owner || !repo) {
+        throw new Error('GitHub connection, owner, and repository name are required.')
+      }
+      const listRes = await fetchFn(`${codeBase}/repositories`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      })
+      const existingNames = new Set<string>()
+      if (listRes.ok) {
+        const list = (await listRes.json()) as {
+          items?: Array<{
+            metadata?: { name?: string; labels?: Record<string, string>; deletionTimestamp?: string }
+            spec?: { connectionRef?: string; owner?: string; name?: string }
+          }>
+        }
+        for (const item of list.items ?? []) {
+          const itemName = item.metadata?.name?.trim()
+          if (itemName) existingNames.add(itemName)
+          if (item.metadata?.deletionTimestamp || !itemName) continue
+          const claimed = Boolean(item.metadata?.labels?.['apps.ai.railgrid.ai/project']?.trim())
+          if (
+            !claimed
+            && item.spec?.connectionRef === connectionRef
+            && (item.spec?.owner ?? '').toLowerCase() === owner.toLowerCase()
+            && (item.spec?.name ?? '').toLowerCase() === repo.toLowerCase()
+          ) {
+            return { ref: itemName, name: repo }
+          }
+        }
+      }
+      const baseSlug = deriveProjectSlug(repo).replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 52) || 'repo'
+      const pairSlug = deriveProjectSlug(`${owner}-${repo}`).replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 56) || baseSlug
+      let resourceName = !existingNames.has(baseSlug) ? baseSlug : pairSlug
+      if (existingNames.has(resourceName)) {
+        const suffix = Math.random().toString(36).slice(2, 8)
+        resourceName = `${resourceName.slice(0, 55)}-${suffix}`
+      }
+      const createRes = await fetchFn(`${codeBase}/repositories`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          apiVersion: 'code.railgrid.ai/v1alpha1',
+          kind: 'Repository',
+          metadata: {
+            name: resourceName,
+            annotations: { 'code.railgrid.ai/existing-only': 'true' },
+          },
+          spec: {
+            connectionRef,
+            owner,
+            name: repo,
+          },
+        }),
+      })
+      if (!createRes.ok) throw await readFailure(createRes)
+      const created = (await createRes.json()) as { metadata?: { name?: string }; spec?: { name?: string } }
+      return { ref: created.metadata?.name?.trim() || resourceName, name: created.spec?.name?.trim() || repo }
+    },
+    async uploadHostedProjectFiles(
+      projectName: string,
+      files: readonly ProjectUploadFilePayload[],
+      opts: { dir?: string; overwrite?: boolean; expectedVersions?: Record<string, string> } = {},
+    ): Promise<{ files: Array<{ path: string; size: number; version: string; binary?: boolean }> }> {
+      const payload: Record<string, unknown> = { files }
+      if (opts.dir) payload.dir = opts.dir
+      if (opts.overwrite) payload.overwrite = true
+      if (opts.expectedVersions && Object.keys(opts.expectedVersions).length) {
+        payload.expectedVersions = opts.expectedVersions
+      }
+      const response = await fetchFn(`${appsBase}/projects/${encodeURIComponent(projectName)}/files-upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ input: payload }),
+      })
+      const text = await response.text().catch(() => '')
+      let parsed: {
+        result?: { files?: Array<{ path: string; size: number; version: string; binary?: boolean }> }
+        error?: { message?: string; code?: string; conflict?: ProjectUploadConflict }
+        message?: string
+      } | null = null
+      if (text) {
+        try {
+          parsed = JSON.parse(text)
+        } catch {
+          parsed = null
+        }
+      }
+      if (!response.ok || parsed?.error) {
+        const msg = parsed?.error?.message || parsed?.error?.code || parsed?.message || text.slice(0, 240) || `Upload failed (HTTP ${response.status})`
+        const err = new Error(msg) as ProjectUploadConflictError
+        err.status = response.status
+        if (parsed?.error?.conflict) err.conflict = parsed.error.conflict
+        throw err
+      }
+      return { files: parsed?.result?.files ?? [] }
     },
     refreshEdges,
     ...(refreshProjects ? { refreshProjects } : {}),

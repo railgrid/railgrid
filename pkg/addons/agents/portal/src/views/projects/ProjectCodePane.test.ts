@@ -176,26 +176,100 @@ describe('ProjectCodePane defaults', () => {
       refreshTick: 0,
     })
 
+    const uploadProjectFiles = vi.fn(async () => ({ files: [] }))
     const state = new Function(
       'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
-      'Check', 'ChevronDown', 'ChevronRight', 'Copy', 'FileText', 'FolderOpen',
-      'ListTree', 'Loader2', 'MoreVertical', 'RefreshCw', 'Search', 'WrapText', 'X',
-      'InlineNotification', 'listProjectFiles', 'readProjectFile', 'CodeFileIcon',
+      'Check', 'ChevronDown', 'ChevronRight', 'Copy', 'FileText', 'FolderOpen', 'FolderUp',
+      'ListTree', 'Loader2', 'MoreVertical', 'RefreshCw', 'Search', 'Upload', 'WrapText', 'X',
+      'InlineNotification', 'dragCarriesFiles', 'chunkProjectUploadFiles', 'encodeProjectUploadFile',
+      'extractDroppedProjectFiles', 'formatUploadByteSize', 'prepareProjectUploadFiles',
+      'listProjectFiles', 'readProjectFile', 'uploadProjectFiles', 'CodeFileIcon',
       'highlightCodeLines', 'ancestorDirs', 'buildCodeTree', 'flattenCodeTree',
       'pickDefaultCodeFile', 'defineProps',
       `${compiled}
-      return { wordWrap }`,
+      return { wordWrap, files, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite }`,
     )(
       computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
-      {}, {}, {}, {}, {}, {},
       {}, {}, {}, {}, {}, {}, {},
-      {}, vi.fn(), vi.fn(), {},
+      {}, {}, {}, {}, {}, {}, {}, {},
+      {}, () => false, (items: unknown[]) => (items.length ? [items] : []), async (e: { path: string }) => ({ name: e.path, content: 'hi' }),
+      async () => ({ files: [], hasDirectories: false }), (b: number) => `${b} B`,
+      (c: Array<{ file: File; relativePath?: string }>) => ({
+        files: c.map(x => ({ path: x.relativePath || x.file.name, file: x.file, size: x.file.size })),
+        skippedIgnored: 0,
+        skippedIgnoredGroups: [],
+        oversized: [],
+        totalBytes: c.reduce((s, x) => s + x.file.size, 0),
+        batchCount: c.length ? 1 : 0,
+        rootFolderName: '',
+      }),
+      vi.fn(async () => ({ files: [] })), vi.fn(async () => ({ path: 'a.ts', content: '', version: 'v1' })), uploadProjectFiles, {},
       highlightCodeLines, ancestorDirs, buildCodeTree, flattenCodeTree,
       pickDefaultCodeFile, () => props,
     )
 
     expect(state.wordWrap.value).toBe(true)
     expect(codePaneSource).toContain(':class="{ \'is-wrapped\': wordWrap }"')
+    expect(codePaneSource).toContain('data-code-empty-dropzone')
+    expect(codePaneSource).toContain('data-code-upload-trigger')
+  })
+
+  it('detects existing-file conflicts and sends expectedVersions on overwrite', async () => {
+    const script = codePaneSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiled = ts.transpileModule(
+      script.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+    const props = reactive({ api: { ctx: {} }, projectName: 'demo', active: false, refreshTick: 0 })
+    const uploadProjectFiles = vi.fn(async () => ({ files: [] }))
+    const state = new Function(
+      'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
+      'Check', 'ChevronDown', 'ChevronRight', 'Copy', 'FileText', 'FolderOpen', 'FolderUp',
+      'ListTree', 'Loader2', 'MoreVertical', 'RefreshCw', 'Search', 'Upload', 'WrapText', 'X',
+      'InlineNotification', 'dragCarriesFiles', 'chunkProjectUploadFiles', 'encodeProjectUploadFile',
+      'extractDroppedProjectFiles', 'formatUploadByteSize', 'prepareProjectUploadFiles',
+      'listProjectFiles', 'readProjectFile', 'uploadProjectFiles', 'CodeFileIcon',
+      'highlightCodeLines', 'ancestorDirs', 'buildCodeTree', 'flattenCodeTree',
+      'pickDefaultCodeFile', 'defineProps',
+      `${compiled}
+      return { files, uploadConflict, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite }`,
+    )(
+      computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
+      {}, {}, {}, {}, {}, {}, {},
+      {}, {}, {}, {}, {}, {}, {}, {},
+      {}, () => false, (items: unknown[]) => (items.length ? [items] : []), async (e: { path: string }) => ({ name: e.path, content: 'hi' }),
+      async () => ({ files: [], hasDirectories: false }), (b: number) => `${b} B`,
+      (c: Array<{ file: File; relativePath?: string }>) => ({
+        files: c.map(x => ({ path: x.relativePath || x.file.name, file: x.file, size: x.file.size })),
+        skippedIgnored: 0,
+        skippedIgnoredGroups: [],
+        oversized: [],
+        totalBytes: c.reduce((s, x) => s + x.file.size, 0),
+        batchCount: c.length ? 1 : 0,
+        rootFolderName: '',
+      }),
+      vi.fn(async () => ({ files: [] })), vi.fn(async () => ({ path: 'app.ts', content: '', version: 'v1' })), uploadProjectFiles, {},
+      highlightCodeLines, ancestorDirs, buildCodeTree, flattenCodeTree,
+      pickDefaultCodeFile, () => props,
+    )
+
+    state.files.value = [{ path: 'src/app.ts', version: 'v1' }]
+    await state.runUploadCandidates([
+      { file: new File(['a'], 'app.ts'), relativePath: 'src/app.ts' },
+      { file: new File(['b'], 'new.ts'), relativePath: 'src/new.ts' },
+    ], '')
+    expect(state.uploadConflict.value?.existingPaths).toEqual(['src/app.ts'])
+    expect(uploadProjectFiles).not.toHaveBeenCalled()
+
+    await state.resolveConflictOverwrite()
+    expect(uploadProjectFiles).toHaveBeenCalledWith(
+      {},
+      'demo',
+      expect.objectContaining({
+        overwrite: true,
+        expectedVersions: { 'src/app.ts': 'v1' },
+      }),
+    )
   })
 })
 

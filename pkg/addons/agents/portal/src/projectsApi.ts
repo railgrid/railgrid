@@ -299,7 +299,7 @@ function appsClient(ctx: RailgridContext): KubeClient {
 
 interface Envelope<T> {
   result?: T
-  error?: { code?: string; message?: string }
+  error?: { code?: string; message?: string; conflict?: { code?: string; path?: string; changedFiles?: string[] } }
 }
 
 function parseVerbResponse<T>(status: number, text: string, statusText = ''): T {
@@ -317,11 +317,16 @@ function parseVerbResponse<T>(status: number, text: string, statusText = ''): T 
   if (status < 200 || status >= 300) {
     throw Object.assign(
       new Error(body?.error?.message || body?.message || text.trim() || statusText || `HTTP ${status}`),
-      { status },
+      { status, ...(body?.error?.conflict ? { conflict: body.error.conflict } : {}) },
     )
   }
   if (body && typeof body === 'object' && ('result' in body || 'error' in body)) {
-    if (body.error) throw new Error(body.error.message || body.error.code || 'Apps request failed')
+    if (body.error) {
+      throw Object.assign(
+        new Error(body.error.message || body.error.code || 'Apps request failed'),
+        { status, ...(body.error.conflict ? { conflict: body.error.conflict } : {}) },
+      )
+    }
     return body.result as T
   }
   return body as T
@@ -443,14 +448,202 @@ export async function getProjectThumbnail(
   return blob
 }
 
+export interface ImportRepositoryOption {
+  ref: string
+  name?: string
+  connectionRef?: string
+  htmlURL?: string
+}
+
+export interface CodeConnectionOption {
+  name: string
+  owner?: string
+  ready: boolean
+}
+
+export async function listImportRepositories(ctx: RailgridContext): Promise<ImportRepositoryOption[]> {
+  await ensureStudio(ctx)
+  const body = await callVerb<{ repositories?: ImportRepositoryOption[] }>(ctx, 'studios', STUDIO_NAME, 'import-repositories')
+  return body?.repositories ?? []
+}
+
+const CODE_R = {
+  connections: { group: 'code.railgrid.ai', version: 'v1alpha1', resource: 'connections' } as KubeResourceRef,
+  repositories: { group: 'code.railgrid.ai', version: 'v1alpha1', resource: 'repositories' } as KubeResourceRef,
+}
+
+export async function listCodeConnections(ctx: RailgridContext): Promise<CodeConnectionOption[]> {
+  const client = createKubeClient({ fetch: ctx.fetch, cluster: ctx.cluster, fieldManager: 'railgrid-agents-studio' })
+  const items = await client.listAll<KubeObject & {
+    spec?: { owner?: string }
+    status?: { login?: string; conditions?: Array<{ type?: string; status?: string }> }
+  }>(CODE_R.connections)
+  const out: CodeConnectionOption[] = []
+  for (const item of items) {
+    const name = item.metadata?.name?.trim()
+    if (!name || item.metadata?.deletionTimestamp) continue
+    const ready = Boolean(item.status?.conditions?.some(c =>
+      (c.type === 'Validated' || c.type === 'Ready') && c.status === 'True',
+    ))
+    const owner = item.spec?.owner?.trim() || item.status?.login?.trim() || undefined
+    out.push({ name, ...(owner ? { owner } : {}), ready })
+  }
+  out.sort((a, b) => Number(b.ready) - Number(a.ready) || a.name.localeCompare(b.name))
+  return out
+}
+
+export async function registerExistingRepository(
+  ctx: RailgridContext,
+  input: { connectionRef: string; owner: string; repo: string },
+): Promise<{ ref: string; name: string }> {
+  const connectionRef = input.connectionRef.trim()
+  const owner = input.owner.trim()
+  const repo = input.repo.trim()
+  if (!connectionRef || !owner || !repo) {
+    throw new Error('GitHub connection, owner, and repository name are required.')
+  }
+  const client = createKubeClient({ fetch: ctx.fetch, cluster: ctx.cluster, fieldManager: 'railgrid-agents-studio' })
+  const existingNames = new Set<string>()
+  try {
+    const items = await client.listAll<KubeObject & {
+      spec?: { connectionRef?: string; owner?: string; name?: string }
+    }>(CODE_R.repositories)
+    for (const item of items) {
+      const itemName = item.metadata?.name?.trim()
+      if (itemName) existingNames.add(itemName)
+      if (item.metadata?.deletionTimestamp || !itemName) continue
+      const claimed = Boolean(item.metadata?.labels?.['apps.ai.railgrid.ai/project']?.trim())
+      if (
+        !claimed
+        && item.spec?.connectionRef === connectionRef
+        && (item.spec?.owner ?? '').toLowerCase() === owner.toLowerCase()
+        && (item.spec?.name ?? '').toLowerCase() === repo.toLowerCase()
+      ) {
+        return { ref: itemName, name: repo }
+      }
+    }
+  } catch {
+    // Proceed to create so any RBAC or API failure surfaces clearly.
+  }
+  const slugifyRepo = (value: string) => value.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '')
+  const baseSlug = slugifyRepo(repo).slice(0, 52) || 'repo'
+  const pairSlug = slugifyRepo(`${owner}-${repo}`).slice(0, 56) || baseSlug
+  let resourceName = !existingNames.has(baseSlug) ? baseSlug : pairSlug
+  if (existingNames.has(resourceName)) {
+    resourceName = `${resourceName.slice(0, 55)}-${Math.random().toString(36).slice(2, 8)}`
+  }
+  const created = await client.create<KubeObject & { spec?: { name?: string } }>(CODE_R.repositories, {
+    apiVersion: 'code.railgrid.ai/v1alpha1',
+    kind: 'Repository',
+    metadata: {
+      name: resourceName,
+      annotations: { 'code.railgrid.ai/existing-only': 'true' },
+    },
+    spec: { connectionRef, owner, name: repo },
+  } as never)
+  return { ref: created.metadata?.name?.trim() || resourceName, name: created.spec?.name?.trim() || repo }
+}
+
 export async function createProject(
   ctx: RailgridContext,
-  body: { name?: string; displayName?: string; description?: string; prompt?: string; templateName?: string },
+  body: { name?: string; displayName?: string; description?: string; prompt?: string; templateName?: string; existingRepositoryRef?: string },
 ): Promise<ProjectView> {
   await ensureStudio(ctx)
   return callVerb<ProjectView>(ctx, 'studios', STUDIO_NAME, 'create-project', {
     method: 'POST',
     input: body,
+  })
+}
+
+export async function createProjectStream(
+  ctx: RailgridContext,
+  body: { name?: string; displayName?: string; description?: string; prompt?: string; templateName?: string; existingRepositoryRef?: string },
+  onStatus?: (message: string) => void,
+  signal?: AbortSignal,
+): Promise<ProjectView> {
+  await ensureStudio(ctx)
+  const path = kubeVerbPath(ctx.cluster, APPS_R.studios, STUDIO_NAME, 'create-project-stream')
+  const res = await ctx.fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify({ input: body }),
+    signal,
+    cache: 'no-store',
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    parseVerbResponse<ProjectView>(res.status, text, res.statusText)
+  }
+  const reader = res.body?.getReader()
+  if (!reader) throw new Error('Project creation stream was unavailable.')
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let created: ProjectView | null = null
+
+  const processFrame = (rawFrame: string) => {
+    let event = 'message'
+    const dataLines: string[] = []
+    for (const line of rawFrame.split('\n')) {
+      if (line.startsWith('event:')) event = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+    }
+    if (!dataLines.length) return
+    const payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
+    if (event === 'status') {
+      const msg = typeof payload.message === 'string' ? payload.message.trim() : ''
+      if (msg) onStatus?.(msg)
+    } else if (event === 'error') {
+      const msg = typeof payload.message === 'string' ? payload.message.trim() : 'Project creation failed.'
+      throw new Error(msg)
+    } else if (event === 'created') {
+      created = payload as unknown as ProjectView
+    }
+  }
+
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+    let boundary = buffer.indexOf('\n\n')
+    while (boundary !== -1) {
+      const frame = buffer.slice(0, boundary)
+      buffer = buffer.slice(boundary + 2)
+      if (frame.trim()) processFrame(frame)
+      boundary = buffer.indexOf('\n\n')
+    }
+  }
+  buffer += decoder.decode().replace(/\r\n/g, '\n')
+  if (buffer.trim()) processFrame(buffer)
+  if (!created) throw new Error('Project creation stream ended before returning a project.')
+  return created
+}
+
+export interface ProjectUploadResultFile {
+  path: string
+  size: number
+  version: string
+  binary?: boolean
+}
+
+export async function uploadProjectFiles(
+  ctx: RailgridContext,
+  projectName: string,
+  body: {
+    dir?: string
+    overwrite?: boolean
+    expectedVersions?: Record<string, string>
+    files: ReadonlyArray<{ name: string; content: string; encoding?: 'base64' }>
+  },
+): Promise<{ files: ProjectUploadResultFile[] }> {
+  const input: Record<string, unknown> = { files: body.files }
+  if (body.dir) input.dir = body.dir
+  if (body.overwrite) input.overwrite = true
+  if (body.expectedVersions && Object.keys(body.expectedVersions).length) {
+    input.expectedVersions = body.expectedVersions
+  }
+  return callVerb<{ files: ProjectUploadResultFile[] }>(ctx, 'projects', projectName, 'files-upload', {
+    method: 'POST',
+    input,
   })
 }
 
