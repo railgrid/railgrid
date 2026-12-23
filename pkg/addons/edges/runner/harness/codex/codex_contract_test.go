@@ -772,3 +772,119 @@ func TestCodexConcurrentEphemeralAuthIsolation(t *testing.T) {
 		t.Fatalf("task-a follow-up ephemeral auth.json was not removed: err=%v", err)
 	}
 }
+
+func TestCodexResumeFallsBackToLegacyAuthHome(t *testing.T) {
+	home := t.TempDir()
+	authRoot := filepath.Clean(home) + ".auth-home"
+	if err := os.MkdirAll(filepath.Join(authRoot, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := makeFakeCodexScript(t, "", "gate-prompt")
+	adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: false})
+
+	runTurn := func(taskID, attemptID, sessionID, token string) string {
+		t.Helper()
+		wd := t.TempDir()
+		if err := os.WriteFile(filepath.Join(wd, "prompt-release"), []byte("go"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := adapter.Run(context.Background(), harness.Launch{
+			TaskID:       taskID,
+			AttemptID:    attemptID,
+			SessionID:    sessionID,
+			Workdir:      wd,
+			Instructions: "hello",
+			Credential:   harness.Credential{Kind: harness.CredentialCodexAuth, Value: fmt.Sprintf(`{"access_token":%q}`, token)},
+		}, nil)
+		if err != nil || res.Phase != "completed" {
+			t.Fatalf("Run(%s): res=%+v err=%v", attemptID, res, err)
+		}
+		gotHome, err := os.ReadFile(filepath.Join(wd, "seen-codex-home"))
+		if err != nil {
+			t.Fatalf("read seen-codex-home for %s: %v", attemptID, err)
+		}
+		if _, err := os.Stat(filepath.Join(string(gotHome), "auth.json")); !os.IsNotExist(err) {
+			t.Fatalf("auth.json not removed from %s: err=%v", string(gotHome), err)
+		}
+		return string(gotHome)
+	}
+
+	// Pre-upgrade resumed session falls back to legacy shared authRoot.
+	legacyHome := runTurn("task-legacy", "att-legacy-1", "codex-sess-1", "tok-legacy")
+	if legacyHome != authRoot {
+		t.Fatalf("resumed legacy CODEX_HOME = %q, want %q", legacyHome, authRoot)
+	}
+
+	// Fresh conversation uses isolated per-task home even when legacy sessions exist.
+	newHome := runTurn("task-new", "att-new-1", "", "tok-new")
+	if !strings.HasPrefix(newHome, filepath.Join(authRoot, "tasks")+string(filepath.Separator)) {
+		t.Fatalf("fresh turn CODEX_HOME = %q, want under %s", newHome, filepath.Join(authRoot, "tasks"))
+	}
+
+	// Follow-up resume on the new task stays in its per-task home.
+	newResumeHome := runTurn("task-new", "att-new-2", "codex-sess-1", "tok-new-2")
+	if newResumeHome != newHome {
+		t.Fatalf("new task resume CODEX_HOME = %q, want %q", newResumeHome, newHome)
+	}
+}
+
+func TestCodexPrunesOldAndExcessAuthTaskHomes(t *testing.T) {
+	home := t.TempDir()
+	tasksDir := filepath.Join(filepath.Clean(home)+".auth-home", "tasks")
+	if err := os.MkdirAll(tasksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	origRetention, origMax := authTaskHomeRetention, maxAuthTaskHomes
+	t.Cleanup(func() {
+		authTaskHomeRetention = origRetention
+		maxAuthTaskHomes = origMax
+	})
+	authTaskHomeRetention = 24 * time.Hour
+	maxAuthTaskHomes = 2
+
+	now := time.Now()
+	mkTask := func(name string, age time.Duration) string {
+		t.Helper()
+		dir := filepath.Join(tasksDir, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(-age)
+		if err := os.Chtimes(dir, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	expired := mkTask("expired", 48*time.Hour)
+	locked := mkTask("locked", 72*time.Hour)
+	excessOld := mkTask("excess-old", 6*time.Hour)
+	recent1 := mkTask("recent-1", 2*time.Hour)
+	recent2 := mkTask("recent-2", 1*time.Hour)
+
+	adapter := New(Config{Binary: "codex-acp", Home: home}).(*Adapter)
+	rel, ok := adapter.homeLocks.TryAcquire(locked)
+	if !ok {
+		t.Fatal("failed to lock active task home")
+	}
+	defer rel()
+
+	adapter.pruneAuthTaskHomes(now)
+
+	assertExists := func(path string, want bool) {
+		t.Helper()
+		_, err := os.Stat(path)
+		if want && err != nil {
+			t.Fatalf("expected %s to remain, err=%v", filepath.Base(path), err)
+		}
+		if !want && !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be pruned, err=%v", filepath.Base(path), err)
+		}
+	}
+	assertExists(expired, false)
+	assertExists(excessOld, false)
+	assertExists(locked, true)
+	assertExists(recent1, true)
+	assertExists(recent2, true)
+}

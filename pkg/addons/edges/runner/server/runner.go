@@ -93,23 +93,24 @@ type Runner struct {
 	// permissions holds each live attempt's permission gate, by attempt ID.
 	// Like credentials it is in-process only: it is the waiting state of a
 	// running child, and a restart takes the child with it.
-	permissions         map[string]*permissionGate
-	steers              map[string]*steerGate
-	wg                  sync.WaitGroup
-	listener            net.Listener
-	closed              bool
-	closeDone           chan struct{}
-	closeErr            error
-	shutdown            map[string]struct{}
-	deletingWorkspaces  map[string]struct{}
-	preparingWorkspaces map[string]struct{}
-	preparingAttempts   map[string]struct{}
-	folderRepoMuLock    sync.Mutex
-	folderRepoMu        map[string]*sync.Mutex
-	capabilities        runner.Capabilities
-	hostAuthCtx         context.Context
-	hostAuthCancel      context.CancelFunc
-	hostAuthRefreshing  bool
+	permissions              map[string]*permissionGate
+	steers                   map[string]*steerGate
+	wg                       sync.WaitGroup
+	listener                 net.Listener
+	closed                   bool
+	closeDone                chan struct{}
+	closeErr                 error
+	shutdown                 map[string]struct{}
+	deletingWorkspaces       map[string]struct{}
+	preparingWorkspaces      map[string]struct{}
+	preparingAttempts        map[string]struct{}
+	testBeforeFolderRollback func()
+	folderRepoMuLock         sync.Mutex
+	folderRepoMu             map[string]*sync.Mutex
+	capabilities             runner.Capabilities
+	hostAuthCtx              context.Context
+	hostAuthCancel           context.CancelFunc
+	hostAuthRefreshing       bool
 	// lastPurge paces the retention sweep (retention.go).
 	lastPurge time.Time
 }
@@ -521,10 +522,21 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 	request.HarnessCredential = nil
 	fingerprint := fingerprintOf(request)
 	opKey := operationKey("start", request.TaskID, request.AttemptID, request.AttemptEpoch, request.RequestID)
-	var pendingFolderRollback func()
+	var (
+		pendingFolderRollback func()
+		pendingPreparingWSKey string
+	)
 	defer func() {
 		if pendingFolderRollback != nil {
+			if r.testBeforeFolderRollback != nil {
+				r.testBeforeFolderRollback()
+			}
 			pendingFolderRollback()
+		}
+		if pendingPreparingWSKey != "" {
+			r.mu.Lock()
+			delete(r.preparingWorkspaces, pendingPreparingWSKey)
+			r.mu.Unlock()
 		}
 	}()
 	r.mu.Lock()
@@ -592,15 +604,13 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 			}
 			if wsKey != "" {
 				r.preparingWorkspaces[wsKey] = struct{}{}
+				pendingPreparingWSKey = wsKey
 			}
 			r.preparingAttempts[request.AttemptID] = struct{}{}
 			cfgSnap := r.cfg
 			r.mu.Unlock()
 			folderWorkspace, folderRollback, err = prepareFolderWorkspaceWithRollback(ctx, cfgSnap, request, r.lockFolderRepo)
 			r.mu.Lock()
-			if wsKey != "" {
-				delete(r.preparingWorkspaces, wsKey)
-			}
 			delete(r.preparingAttempts, request.AttemptID)
 			if err == nil && folderWorkspace != nil {
 				workdir = folderWorkspace.Workdir
@@ -716,6 +726,10 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 	}
 	if err := r.persistLocked(); err != nil {
 		return runner.Receipt{}, protocolError(runner.ErrorUnavailable, true, "persist accepted attempt: "+err.Error(), nil)
+	}
+	if pendingPreparingWSKey != "" {
+		delete(r.preparingWorkspaces, pendingPreparingWSKey)
+		pendingPreparingWSKey = ""
 	}
 	if len(request.InputFiles) > 0 {
 		if err := os.RemoveAll(stagedInputDir(r.cfg.StateDir, request.AttemptID)); err != nil {

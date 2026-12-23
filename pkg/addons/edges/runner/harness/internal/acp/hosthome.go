@@ -112,3 +112,31 @@ func (m *HomeLocks) releaseEntry(key string, entry *homeLockEntry) {
 	}
 	m.mu.Unlock()
 }
+
+// TryAcquire takes the lock for home immediately if no goroutine holds or
+// waits on it, returning (nil, false) otherwise. The returned release function
+// is safe to call multiple times.
+func (m *HomeLocks) TryAcquire(home string) (func(), bool) {
+	key := filepath.Clean(home)
+	m.mu.Lock()
+	if m.locks == nil {
+		m.locks = map[string]*homeLockEntry{}
+	}
+	if _, exists := m.locks[key]; exists {
+		m.mu.Unlock()
+		return nil, false
+	}
+	entry := &homeLockEntry{refs: 1}
+	entry.lock.init()
+	entry.lock.ch <- struct{}{}
+	m.locks[key] = entry
+	m.mu.Unlock()
+
+	var relOnce sync.Once
+	return func() {
+		relOnce.Do(func() {
+			<-entry.lock.ch
+			m.releaseEntry(key, entry)
+		})
+	}, true
+}

@@ -89,6 +89,12 @@ var unsafeHomeEntries = map[string]struct{}{ //nolint:gochecknoglobals // immuta
 	"prompts":     {},
 }
 
+var (
+	authTaskHomeRetention = 30 * 24 * time.Hour
+	maxAuthTaskHomes      = 200
+	authTaskPruneInterval = 10 * time.Minute
+)
+
 var versionPattern = regexp.MustCompile(`v?([0-9]+\.[0-9]+\.[0-9]+)`) //nolint:gochecknoglobals
 
 // Host-managed auth states reported on harness.Info.HostAuth.
@@ -147,6 +153,8 @@ type Adapter struct {
 	cfg Config
 
 	homeLocks              acp.HomeLocks
+	authPruneMu            sync.Mutex
+	lastAuthPrune          time.Time
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -208,6 +216,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		}
 	}
 	_ = os.RemoveAll(filepath.Join(authRoot, "launches"))
+	a.pruneAuthTaskHomes(time.Now())
 	if _, err := loadCodexConfig(a.cfg.Home, a.cfg.WorktreeRoot); err != nil {
 		return info, err
 	}
@@ -549,6 +558,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			}
 			return result, lockErr
 		}
+		defer func() { a.maybePruneAuthTaskHomes(time.Now()) }()
 		defer releaseAuthHome()
 	}
 	if removeTargetHome {
@@ -840,7 +850,13 @@ func (a *Adapter) resolveLaunchAuth(launch harness.Launch) (home string, writeEp
 				return "", false, false, "", err
 			}
 			sum := sha256.Sum256([]byte(taskID))
-			return filepath.Join(tasksDir, hex.EncodeToString(sum[:12])), true, false, "", nil
+			taskHome := filepath.Join(tasksDir, hex.EncodeToString(sum[:12]))
+			if strings.TrimSpace(launch.SessionID) != "" {
+				if _, statErr := os.Stat(taskHome); errors.Is(statErr, os.ErrNotExist) && hasLegacyCodexSessions(authRoot) {
+					return authRoot, true, false, "", nil
+				}
+			}
+			return taskHome, true, false, "", nil
 		}
 		launchesDir := filepath.Join(authRoot, "launches")
 		if err := ensureAuthContainerDir(launchesDir); err != nil {
@@ -1019,6 +1035,91 @@ func validateEffortOption(raw json.RawMessage, effort string) (string, error) {
 		return optionID, nil
 	}
 	return optionID, fmt.Errorf("reasoningEffort %q is not supported by Codex model (supported: %s)", effort, strings.Join(supported, ", "))
+}
+
+func hasLegacyCodexSessions(authRoot string) bool {
+	entries, err := os.ReadDir(authRoot)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "sessions" && entry.IsDir() {
+			return true
+		}
+		if name == "history.jsonl" {
+			return true
+		}
+		if strings.HasPrefix(name, "state") && strings.Contains(name, ".sqlite") {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Adapter) maybePruneAuthTaskHomes(now time.Time) {
+	a.authPruneMu.Lock()
+	if !a.lastAuthPrune.IsZero() && now.Sub(a.lastAuthPrune) < authTaskPruneInterval {
+		a.authPruneMu.Unlock()
+		return
+	}
+	a.lastAuthPrune = now
+	a.authPruneMu.Unlock()
+	a.pruneAuthTaskHomes(now)
+}
+
+func (a *Adapter) pruneAuthTaskHomes(now time.Time) {
+	tasksDir := filepath.Join(filepath.Clean(a.cfg.Home)+".auth-home", "tasks")
+	entries, err := os.ReadDir(tasksDir)
+	if err != nil {
+		return
+	}
+	type candidate struct {
+		path    string
+		modTime time.Time
+		expired bool
+	}
+	var candidates []candidate
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		mod := info.ModTime()
+		candidates = append(candidates, candidate{
+			path:    filepath.Join(tasksDir, entry.Name()),
+			modTime: mod,
+			expired: authTaskHomeRetention > 0 && now.Sub(mod) > authTaskHomeRetention,
+		})
+	}
+	var remove []string
+	var active []candidate
+	for _, c := range candidates {
+		if c.expired {
+			remove = append(remove, c.path)
+		} else {
+			active = append(active, c)
+		}
+	}
+	if maxAuthTaskHomes >= 0 && len(active) > maxAuthTaskHomes {
+		slices.SortFunc(active, func(a, b candidate) int {
+			return a.modTime.Compare(b.modTime)
+		})
+		for _, c := range active[:len(active)-maxAuthTaskHomes] {
+			remove = append(remove, c.path)
+		}
+	}
+	for _, path := range remove {
+		release, ok := a.homeLocks.TryAcquire(path)
+		if !ok {
+			continue
+		}
+		_ = os.RemoveAll(path)
+		release()
+	}
 }
 
 func ensureAuthContainerDir(dir string) error {

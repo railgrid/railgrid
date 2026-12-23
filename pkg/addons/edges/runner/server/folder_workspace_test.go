@@ -470,3 +470,123 @@ func TestConcurrentAttemptsReusingSameFolderWorkspace(t *testing.T) {
 		t.Fatalf("DeleteFolderWorkspace after completion failed: %v", err)
 	}
 }
+
+func TestFolderRollbackKeepsWorkspacePreparingUntilComplete(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	initFolderTestRepo(t, repo)
+	resolvedRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+
+	adapter := &fakeAdapter{run: func(_ context.Context, launch harness.Launch, _ harness.Emit) (harness.Result, error) {
+		return harness.Result{Phase: string(runner.PhaseCompleted), SessionID: "sess-" + launch.AttemptID}, nil
+	}}
+	stateDir := filepath.Join(base, "state")
+	r, err := New(Config{
+		RunnerID: "rollback-window-runner",
+		Version:  "test",
+		StateDir: stateDir,
+		Token:    "test-token",
+		Listen:   "127.0.0.1:0",
+		EnrolledFolders: []EnrolledFolder{
+			{ID: "railgrid", Path: resolvedRepo, DefaultMode: "worktree", AllowDirect: false, IsGitRepo: true},
+		},
+	}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	enteredRollback := make(chan struct{})
+	releaseRollback := make(chan struct{})
+	var once sync.Once
+	r.testBeforeFolderRollback = func() {
+		once.Do(func() { close(enteredRollback) })
+		<-releaseRollback
+	}
+
+	const wsKey = "task-rollback-ws"
+	req1 := runner.StartRequest{
+		ProtocolVersion: runner.ProtocolVersion,
+		RequestID:       "start-rb-1",
+		TaskID:          wsKey,
+		AttemptID:       "attempt-rb-1",
+		AttemptEpoch:    1,
+		Instructions:    "will fail after worktree creation",
+		ApprovedInput:   json.RawMessage(`{"provenance":{"source":"test"}}`),
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+		},
+		InputFiles: []runner.InputFile{{
+			ID:        "missing-input",
+			Name:      "missing.txt",
+			MediaType: "text/plain",
+			Digest:    "sha256:" + strings.Repeat("a", 64),
+			Size:      4,
+		}},
+		HarnessCredential: testHarnessCredential(),
+	}
+
+	start1Err := make(chan error, 1)
+	go func() {
+		_, err := r.Start(context.Background(), req1)
+		start1Err <- err
+	}()
+
+	select {
+	case <-enteredRollback:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for rollback to start")
+	}
+
+	// r.mu must NOT be held while rollback is pending/running.
+	capsDone := make(chan struct{})
+	go func() {
+		_ = r.Capabilities()
+		close(capsDone)
+	}()
+	select {
+	case <-capsDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Capabilities blocked while folder rollback was pending (r.mu held)")
+	}
+
+	// Both a concurrent Start and Delete for wsKey must be refused as busy.
+	req2 := runner.StartRequest{
+		ProtocolVersion: runner.ProtocolVersion,
+		RequestID:       "start-rb-2",
+		TaskID:          wsKey,
+		AttemptID:       "attempt-rb-2",
+		AttemptEpoch:    1,
+		Instructions:    "competing start",
+		ApprovedInput:   json.RawMessage(`{"provenance":{"source":"test"}}`),
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+		},
+		HarnessCredential: testHarnessCredential(),
+	}
+	_, err = r.Start(context.Background(), req2)
+	assertProtocolCode(t, err, runner.ErrorBusy)
+	assertProtocolCode(t, r.DeleteFolderWorkspace(context.Background(), wsKey), runner.ErrorBusy)
+
+	// Allow rollback to complete; start1 fails and removes the created worktree.
+	close(releaseRollback)
+	if err := <-start1Err; err == nil {
+		t.Fatal("expected start1 with missing staged input to fail")
+	}
+	wtDir := filepath.Join(folderWorkspaceBaseDir(stateDir, wsKey), "railgrid")
+	if _, statErr := os.Lstat(wtDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected rolled-back worktree %s to be removed, stat err=%v", wtDir, statErr)
+	}
+
+	// Subsequent Start for the same wsKey must now succeed cleanly.
+	r.testBeforeFolderRollback = nil
+	if _, err := r.Start(context.Background(), req2); err != nil {
+		t.Fatalf("Start after rollback completed failed: %v", err)
+	}
+	waitForPhase(t, r, req2.AttemptID, runner.PhaseCompleted)
+}

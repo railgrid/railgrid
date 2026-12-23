@@ -68,3 +68,44 @@ func TestHomeLocksPrunesEntriesOnReleaseAndCancel(t *testing.T) {
 		t.Fatalf("lock entries after release = %d, want 0", remaining)
 	}
 }
+
+func TestHomeLocksTryAcquire(t *testing.T) {
+	var locks HomeLocks
+	rel, ok := locks.TryAcquire("/tmp/home-try")
+	if !ok {
+		t.Fatal("TryAcquire on free home returned false")
+	}
+	if _, ok := locks.TryAcquire("/tmp/home-try"); ok {
+		t.Fatal("TryAcquire on held home returned true")
+	}
+
+	acquired := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		relWait, err := locks.Acquire(context.Background(), "/tmp/home-try")
+		if err == nil {
+			close(acquired)
+			relWait()
+		}
+		done <- err
+	}()
+
+	select {
+	case <-acquired:
+		t.Fatal("Acquire proceeded while TryAcquire held the lock")
+	default:
+	}
+
+	// Idempotent release must unblock Acquire and prune once both complete.
+	rel()
+	rel()
+	if err := <-done; err != nil {
+		t.Fatalf("waiting Acquire failed: %v", err)
+	}
+	locks.mu.Lock()
+	remaining := len(locks.locks)
+	locks.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("lock entries after release = %d, want 0", remaining)
+	}
+}
