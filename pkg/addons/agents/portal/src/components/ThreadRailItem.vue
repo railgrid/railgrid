@@ -82,6 +82,7 @@ function startRename(): void {
 
 function onSelectClick(event: MouseEvent): void {
   if (event.detail > 1) return
+  emit('hover-end')
   emit('select')
 }
 

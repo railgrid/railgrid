@@ -89,6 +89,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     props.agent = route.agent
     props.threadId = route.threadID
   })
+  const clearHoverCard = vi.fn()
   const chatRefValue = { startNewChat: vi.fn(), applyDraft: vi.fn() }
   const takePendingProjectHandoff = vi.fn(() => undefined)
   const takePendingProjectTabHandoff = vi.fn(() => undefined)
@@ -101,19 +102,19 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport', 'mobileViewport',
-    'emit', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
+    'emit', 'clearHoverCard', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft', 'agentReadiness', 'pickHealthyFallbackAgent',
     `${compiled}
     return {
       agentFilter, filterMenuOpen, filterBtnRef, chooseAgentFilter,
       activeAgent, activeProjectName, activeThreadProjects, anchoredProjectName, pendingFolder, pendingProject, sessionProjectName, sessionProjects,
-      selectThread, startNewThread, startNewProjectThread, selectComposeAgent, chatRef,
+      selectThread, startNewThread, startNewProjectThread, selectComposeAgent, chatRef, clearHoverCard,
     }`,
   )(
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport, ref(false),
-    emit, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takePendingProjectTabHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
+    emit, clearHoverCard, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takePendingProjectTabHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
     draftKey, readChatDraft, writeChatDraft, agentReadiness, pickHealthyFallbackAgent,
   )
   state.chatRef.value = chatRefValue
@@ -4087,6 +4088,203 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       expect(state.pendingWorkbenchTab.value).toBe('code')
     } finally {
       scope.stop()
+    }
+  })
+
+  it('clears thread hover card and row menu when navigating or collapsing the rail', async () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const mockRect = { top: 40, left: 10, right: 220, bottom: 80, width: 210, height: 40, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
+    const mockRowEl = { getBoundingClientRect: () => mockRect } as unknown as HTMLElement
+    const mockAnchorEl = { getBoundingClientRect: () => mockRect } as unknown as HTMLElement
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        innerWidth: 900,
+        innerHeight: 700,
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      configurable: true,
+    })
+    vi.useFakeTimers()
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'codex', resourceVersion: '1', uid: 'u-codex' },
+          spec: { displayName: 'Codex', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const sessionA = {
+        id: 't-hover-a',
+        title: 'Thread A',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:01:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const sessionB = {
+        id: 't-hover-b',
+        title: 'Thread B',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:02:00Z',
+        updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-hover-clear',
+        ctx: { cluster: 'c-hover-clear', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [sessionA, sessionB],
+        })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      }
+      const props = reactive<{
+        store: typeof fakeStore
+        api: typeof fakeApi
+        agent?: string
+        threadId?: string
+      }>({
+        store: fakeStore,
+        api: fakeApi,
+        agent: undefined,
+        threadId: undefined,
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        railOpen: { value: boolean }
+        filterMenuOpen: { value: boolean }
+        hoverCardOpen: { value: boolean }
+        hoveredEntry: { value: unknown }
+        hoveredRect: { value: unknown }
+        menuEntryKey: { value: string }
+        startRowHover: (entry: { agentName: string; agentDisplayName: string; session: typeof sessionA }, el: HTMLElement) => void
+        selectThread: (entry: { agentName: string; agentDisplayName: string; session: typeof sessionA }) => void
+        openRowMenu: (entry: { agentName: string; agentDisplayName: string; session: typeof sessionA }, el: HTMLElement) => void
+      }
+
+      // Plain (non-reactive) objects verify shallowRef identity matching without Vue Proxy wrapping.
+      const entryA = { agentName: 'codex', agentDisplayName: 'Codex', session: sessionA }
+      const entryB = { agentName: 'codex', agentDisplayName: 'Codex', session: sessionB }
+
+      // 1. Open hover card after 240ms on narrow viewport, then selectThread collapses rail and clears card.
+      setupState.railOpen.value = true
+      await nextTick()
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      expect(setupState.hoveredEntry.value).toBe(entryA)
+      expect(setupState.hoveredRect.value).toEqual(mockRect)
+
+      setupState.selectThread(entryA)
+      await nextTick()
+      expect(setupState.railOpen.value).toBe(false)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+      expect(setupState.hoveredRect.value).toBeNull()
+
+      // 2. Pending hover timer is cancelled if selectThread runs before 240ms.
+      setupState.railOpen.value = true
+      await nextTick()
+      setupState.startRowHover(entryB, mockRowEl)
+      setupState.selectThread(entryB)
+      vi.advanceTimersByTime(300)
+      expect(setupState.railOpen.value).toBe(false)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      // 3. selectThread clears an open hover card even when the thread is already active (rail stays open).
+      props.agent = 'codex'
+      props.threadId = 't-hover-a'
+      setupState.railOpen.value = true
+      await nextTick()
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      setupState.selectThread(entryA)
+      await nextTick()
+      expect(setupState.railOpen.value).toBe(true)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      // 4. Programmatic route change clears an open hover card.
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      props.threadId = 't-hover-b'
+      await nextTick()
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      // 5. Opening filterMenuOpen clears an open hover card and blocks startRowHover.
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      setupState.filterMenuOpen.value = true
+      await nextTick()
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(300)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+      setupState.filterMenuOpen.value = false
+      await nextTick()
+
+      // 6. Collapsing railOpen directly clears an open/pending hover card and closes any open row menu.
+      setupState.startRowHover(entryA, mockRowEl)
+      setupState.railOpen.value = false
+      await nextTick()
+      vi.advanceTimersByTime(300)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      setupState.railOpen.value = true
+      await nextTick()
+      setupState.openRowMenu(entryA, mockAnchorEl)
+      expect(setupState.menuEntryKey.value).toBe('codex:t-hover-a')
+      setupState.railOpen.value = false
+      await nextTick()
+      expect(setupState.menuEntryKey.value).toBe('')
+
+      // 7. startRowHover is ignored when railOpen is false.
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(300)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      // 8. Template, window blur, zero-size anchor, and ThreadRailItem wiring guards.
+      expect(workspaceSource).toContain(':open="railOpen && hoverCardOpen && Boolean(hoveredEntry) && !menuEntry && !projectMenuGroup && !filterMenuOpen && !renamingKey"')
+      expect(workspaceSource).toContain('@mouseleave="clearHoverCard"')
+      expect(workspaceSource).toContain("window.addEventListener('blur', clearHoverCard)")
+      expect(workspaceSource).toContain("window.removeEventListener('blur', clearHoverCard)")
+      expect(hoverCardSource).toContain('if (props.anchorRect.width <= 0 || props.anchorRect.height <= 0) return null')
+      expect(railItemSource).toMatch(/function onSelectClick\([\s\S]*?emit\('hover-end'\)\s*\n\s*emit\('select'\)/)
+    } finally {
+      scope.stop()
+      vi.useRealTimers()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
     }
   })
 })
