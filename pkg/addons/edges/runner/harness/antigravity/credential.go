@@ -33,11 +33,12 @@ const (
 )
 
 type preparedLaunch struct {
-	home    string
-	logPath string
-	env     []string
-	secrets []string
-	clean   []func() error
+	home          string
+	modelProvider string
+	logPath       string
+	env           []string
+	secrets       []string
+	clean         []func() error
 }
 
 func (p *preparedLaunch) cleanup() error {
@@ -89,10 +90,7 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 			return nil, "", errors.New("antigravity-host credential must not carry a secret value")
 		}
 		prep.home = a.cfg.Home
-		if err := a.writeRunnerSettings(prep.home, ""); err != nil {
-			_ = prep.cleanup()
-			return nil, "", err
-		}
+		prep.modelProvider = ""
 		return prep, "", nil
 
 	case harness.CredentialAntigravityAPIKey:
@@ -113,10 +111,7 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 			return nil, "", err
 		}
 		prep.home = statelessHome
-		if err := a.writeRunnerSettings(prep.home, "gemini"); err != nil {
-			_ = prep.cleanup()
-			return nil, "", err
-		}
+		prep.modelProvider = "gemini"
 		prep.env = append(prep.env, "GEMINI_API_KEY="+value)
 		prep.secrets = append(prep.secrets, value)
 		return prep, "", nil
@@ -142,10 +137,7 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 			return nil, "", err
 		}
 		prep.home = statelessHome
-		if err := a.writeRunnerSettings(prep.home, ""); err != nil {
-			_ = prep.cleanup()
-			return nil, "", err
-		}
+		prep.modelProvider = ""
 		adcPath := filepath.Join(scratchDir, "adc.json")
 		if err := os.WriteFile(adcPath, []byte(raw+"\n"), 0o600); err != nil {
 			_ = prep.cleanup()

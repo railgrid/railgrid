@@ -208,11 +208,11 @@ func isPathWithinOrEqual(path, root string) bool {
 }
 
 func prepareFolderWorkspace(ctx context.Context, cfg Config, request runner.StartRequest) (*runner.FolderWorkspaceReceipt, error) {
-	receipt, _, err := prepareFolderWorkspaceWithRollback(ctx, cfg, request)
+	receipt, _, err := prepareFolderWorkspaceWithRollback(ctx, cfg, request, nil)
 	return receipt, err
 }
 
-func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request runner.StartRequest) (*runner.FolderWorkspaceReceipt, func(), error) {
+func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request runner.StartRequest, lockRepo func(string) func()) (*runner.FolderWorkspaceReceipt, func(), error) {
 	req := request.FolderWorkspace
 	if req == nil {
 		return nil, nil, nil
@@ -312,10 +312,17 @@ func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request
 			if !c.fresh {
 				continue
 			}
+			var unlock func()
+			if lockRepo != nil {
+				unlock = lockRepo(c.ef.Path)
+			}
 			_, _ = runFolderGit(rbCtx, c.ef.Path, "worktree", "remove", "--force", c.wtDir)
 			_, _ = runFolderGit(rbCtx, c.ef.Path, "worktree", "prune")
 			if c.branchCreated && c.branch != "" && c.branch == branchName {
 				_, _ = runFolderGit(rbCtx, c.ef.Path, "branch", "-D", c.branch)
+			}
+			if unlock != nil {
+				unlock()
 			}
 		}
 		if len(createdWorktrees) > 0 {
@@ -415,7 +422,7 @@ func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request
 					}
 				}
 				var fresh, branchCreated bool
-				workdir, branch, baseCommit, fresh, branchCreated, err = ensureManagedGitWorktree(ctx, cfg.StateDir, workspaceKey, ef, branchName, useBaseRef, reusing)
+				workdir, branch, baseCommit, fresh, branchCreated, err = ensureManagedGitWorktree(ctx, cfg.StateDir, workspaceKey, ef, branchName, useBaseRef, reusing, lockRepo)
 				if err != nil {
 					rollbackCreated()
 					return nil, nil, err
@@ -485,7 +492,7 @@ func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request
 	return receipt, rollbackAll, nil
 }
 
-func ensureManagedGitWorktree(ctx context.Context, stateDir, workspaceKey string, ef EnrolledFolder, branchName, baseRef string, reusing bool) (workdir, branch, baseCommit string, fresh, branchCreated bool, err error) {
+func ensureManagedGitWorktree(ctx context.Context, stateDir, workspaceKey string, ef EnrolledFolder, branchName, baseRef string, reusing bool, lockRepo func(string) func()) (workdir, branch, baseCommit string, fresh, branchCreated bool, err error) {
 	wtBase := folderWorkspaceBaseDir(stateDir, workspaceKey)
 	if err := os.MkdirAll(wtBase, 0o700); err != nil {
 		return "", "", "", false, false, fmt.Errorf("create folder worktree base: %w", err)
@@ -519,6 +526,12 @@ func ensureManagedGitWorktree(ctx context.Context, stateDir, workspaceKey string
 		return "", "", "", false, false, fmt.Errorf("existing directory at %s does not belong to enrolled repository %q", wtDir, ef.ID)
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return "", "", "", false, false, fmt.Errorf("inspect worktree path: %w", statErr)
+	}
+
+	// Serialize git worktree admin operations per enrolled repository.
+	if lockRepo != nil {
+		unlock := lockRepo(ef.Path)
+		defer unlock()
 	}
 
 	// Prune stale registrations before creating.
@@ -725,6 +738,7 @@ func (r *Runner) DeleteFolderWorkspace(ctx context.Context, workspaceKey string)
 		}
 		if ef, ok := cfg.findEnrolledFolder(f.ID); ok && ef.Path != "" {
 			if resolved, rErr := filepath.EvalSymlinks(ef.Path); rErr == nil && resolved == filepath.Clean(ef.Path) {
+				unlock := r.lockFolderRepo(resolved)
 				if out, err := runFolderGit(ctx, resolved, "worktree", "remove", "--force", expectedDir); err != nil {
 					// If directory is already gone, prune cleans the git registration.
 					if _, statErr := os.Lstat(expectedDir); !errors.Is(statErr, os.ErrNotExist) {
@@ -735,6 +749,7 @@ func (r *Runner) DeleteFolderWorkspace(ctx context.Context, workspaceKey string)
 				if f.Branch != "" && f.Branch == expectedBranch && isSafeGitRef(f.Branch) {
 					_, _ = runFolderGit(ctx, resolved, "branch", "-D", f.Branch)
 				}
+				unlock()
 			}
 		}
 	}
