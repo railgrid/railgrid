@@ -246,7 +246,7 @@ func originOf(raw string) string {
 	}
 	host := strings.ToLower(u.Hostname())
 	port := u.Port()
-	if port != "" && !(scheme == "https" && port == "443") && !(scheme == "http" && port == "80") {
+	if port != "" && (scheme != "https" || port != "443") && (scheme != "http" || port != "80") {
 		return scheme + "://" + net.JoinHostPort(host, port)
 	}
 	if strings.Contains(host, ":") {
