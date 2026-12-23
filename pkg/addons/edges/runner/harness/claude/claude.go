@@ -580,6 +580,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			return result, fmt.Errorf("additional directory %q rejected: %w", dir, err)
 		}
 	}
+	if launch.InputDir != "" {
+		if err := a.validateWorkdir(launch.InputDir); err != nil {
+			return result, fmt.Errorf("input directory %q rejected: %w", launch.InputDir, err)
+		}
+	}
 	mode, err := a.effectivePermissionMode(launch)
 	if err != nil {
 		return result, err
@@ -676,11 +681,15 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	caps := acp.ParseCapabilities(initResp.Result)
 
 	sysPrompt, userPrompt := acp.BuildSystemAndUserPrompts(caps, launch.SystemPrompt, launch.Instructions)
+	extraDirs := launch.AdditionalDirs
+	if launch.InputDir != "" && !slices.Contains(launch.AdditionalDirs, launch.InputDir) {
+		extraDirs = append(append([]string(nil), launch.AdditionalDirs...), launch.InputDir)
+	}
 	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
 		SessionID:    launch.SessionID,
 		Cwd:          launch.Workdir,
 		MCPServers:   mcpServers,
-		Meta:         sessionMeta(mode, allowedTools, launch.AdditionalDirs),
+		Meta:         sessionMeta(mode, allowedTools, extraDirs),
 		SystemPrompt: sysPrompt,
 	}, state.Handle)
 	if callErr != nil {

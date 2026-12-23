@@ -602,8 +602,11 @@ on the Chat Completions, Responses and Messages wires alike; a text file up
 to 32 KiB is read inline; a larger one through `read_chat_attachment`, in
 ranges; any other file is named and not opened. Only the uploader's turns
 see the bytes: in a shared session, somebody else's turn is told a file was
-attached, and nothing more. A harness agent takes no files yet (the list's
-`inputCapabilities` says so). Every replica collects, every ten minutes,
+attached, and nothing more. A harness agent receives the uploader's attached
+files for conversational turns via the edge runner's `input-files-v1` staging
+API: the files are materialized into the attempt's input directory (outside the
+repository for local folder workspaces so git status stays clean) and their
+paths are appended to the turn prompt. Every replica collects, every ten minutes,
 what expired or lost its session, receipt first, then bytes
 (`DeleteExpiredAttachments`).
 

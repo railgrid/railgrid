@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -348,4 +349,110 @@ func TestHTTPInputStagingRouteRequiresAuthAndChecksMetadata(t *testing.T) {
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauthorized PUT status = %d, want %d", response.StatusCode, http.StatusUnauthorized)
 	}
+}
+
+func TestFolderWorkspaceInputsStayOutsideRepoAndSetInputDir(t *testing.T) {
+	for _, mode := range []string{"direct", "worktree"} {
+		t.Run(mode, func(t *testing.T) {
+			base := t.TempDir()
+			stateDir := filepath.Join(base, "state")
+			repo := filepath.Join(base, "myrepo")
+			initFolderTestRepo(t, repo)
+			source, commit := testGitSource(t)
+
+			launches := make(chan harness.Launch, 1)
+			r := newTestRunnerAt(t, &fakeAdapter{run: func(_ context.Context, launch harness.Launch, _ harness.Emit) (harness.Result, error) {
+				launches <- launch
+				return harness.Result{Phase: string(runner.PhaseCompleted), SessionID: "sess-fw"}, nil
+			}}, stateDir, source, commit)
+			r.mu.Lock()
+			r.cfg.EnrolledFolders = []EnrolledFolder{{ID: "myrepo", Path: repo, AllowDirect: true, DefaultMode: "worktree", IsGitRepo: true}}
+			r.mu.Unlock()
+
+			data := []byte("attached for folder workspace")
+			ref := inputFileRef("att-fw-1", "spec.txt", "text/plain", data)
+			req := runner.StartRequest{
+				ProtocolVersion:   runner.ProtocolVersion,
+				RequestID:         "req-fw-" + mode,
+				TaskID:            "task-fw-" + mode,
+				AttemptID:         "attempt-fw-" + mode,
+				AttemptEpoch:      1,
+				Instructions:      "read the attachment",
+				ApprovedInput:     json.RawMessage(`{"provenance":{"actor":"alice"}}`),
+				HarnessCredential: testHarnessCredential(),
+				FolderWorkspace:   &runner.FolderWorkspaceRequest{PrimaryFolderID: "myrepo", Mode: mode},
+				InputFiles:        []runner.InputFile{ref},
+			}
+			if err := r.StageInput(context.Background(), req.AttemptID, ref, bytes.NewReader(data)); err != nil {
+				t.Fatalf("StageInput: %v", err)
+			}
+			receipt, err := r.Start(context.Background(), req)
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			launch := <-launches
+			waitForPhase(t, r, receipt.AttemptID, runner.PhaseCompleted)
+
+			wantDir := folderMaterializedInputDir(stateDir, req.AttemptID)
+			wantPath := filepath.Join(wantDir, ref.ID, ref.Name)
+			if launch.InputDir != wantDir {
+				t.Fatalf("launch.InputDir = %q, want %q", launch.InputDir, wantDir)
+			}
+			if len(launch.InputFiles) != 1 || launch.InputFiles[0].Path != wantPath {
+				t.Fatalf("launch.InputFiles = %+v, want path %q", launch.InputFiles, wantPath)
+			}
+			if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("materialized bytes = %q, %v", got, err)
+			}
+			// Neither the enrolled repo nor the worktree should contain .railgrid or untracked files.
+			if _, err := os.Stat(filepath.Join(launch.Workdir, ".railgrid")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("workdir contains .railgrid directory: %v", err)
+			}
+			cmd := exec.Command("git", "-C", launch.Workdir, "status", "--porcelain")
+			out, err := cmd.CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != "" {
+				t.Fatalf("git status not clean: out=%q err=%v", string(out), err)
+			}
+			// Idempotent retry after Start succeeds for folder workspaces.
+			if err := r.StageInput(context.Background(), req.AttemptID, ref, bytes.NewReader(data)); err != nil {
+				t.Fatalf("StageInput retry after Start: %v", err)
+			}
+			// Retention drops the attempt's .inputs directory.
+			r.mu.Lock()
+			r.cfg.AttemptRetentionHours = 1
+			retained := r.state.Attempts[receipt.AttemptID]
+			retained.Receipt.UpdatedAt = time.Now().Add(-2 * time.Hour)
+			retained.CleanupDone = true
+			r.purgeLocked(time.Now())
+			r.mu.Unlock()
+			if _, err := os.Stat(wantDir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("folder input dir remained after retention drop: %v", err)
+			}
+		})
+	}
+}
+
+func TestOrphanedFolderInputsExpire(t *testing.T) {
+	source, commit := testGitSource(t)
+	r := newTestRunner(t, &fakeAdapter{}, source, commit)
+	orphanDir := folderMaterializedInputDir(r.cfg.StateDir, "attempt-orphan-fw")
+	if err := os.MkdirAll(orphanDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(orphanDir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	r.cfg.AttemptRetentionHours = 1
+	r.purgeLocked(time.Now())
+	r.mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(orphanDir); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("orphaned folder input dir was not purged: %s", orphanDir)
 }
