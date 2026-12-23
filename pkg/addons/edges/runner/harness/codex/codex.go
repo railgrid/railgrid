@@ -40,6 +40,8 @@ package codex
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,6 +88,12 @@ var unsafeHomeEntries = map[string]struct{}{ //nolint:gochecknoglobals // immuta
 	"plugins":     {},
 	"prompts":     {},
 }
+
+var (
+	authTaskHomeRetention = 30 * 24 * time.Hour
+	maxAuthTaskHomes      = 200
+	authTaskPruneInterval = 10 * time.Minute
+)
 
 var versionPattern = regexp.MustCompile(`v?([0-9]+\.[0-9]+\.[0-9]+)`) //nolint:gochecknoglobals
 
@@ -144,8 +152,9 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
-	hostHomeLockOnce       sync.Once
-	hostHomeLock           *acp.HostHomeLock
+	homeLocks              acp.HomeLocks
+	authPruneMu            sync.Mutex
+	lastAuthPrune          time.Time
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -155,17 +164,8 @@ type Adapter struct {
 	hostAuthCacheModelsAt  time.Time
 }
 
-func (a *Adapter) ensureHostHomeLock() *acp.HostHomeLock {
-	a.hostHomeLockOnce.Do(func() {
-		if a.hostHomeLock == nil {
-			a.hostHomeLock = &acp.HostHomeLock{}
-		}
-	})
-	return a.hostHomeLock
-}
-
 func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
-	return a.ensureHostHomeLock().Acquire(ctx)
+	return a.homeLocks.Acquire(ctx, a.cfg.Home)
 }
 
 var (
@@ -189,7 +189,7 @@ func New(cfg Config) harness.Adapter {
 		cfg.CLIBinary = harness.ResolveBinary(trimmed)
 	}
 	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
-	return &Adapter{cfg: cfg, hostHomeLock: &acp.HostHomeLock{}}
+	return &Adapter{cfg: cfg}
 }
 
 // RecoverProcessCleanup retries cleanup of a previously saved systemd scope.
@@ -207,8 +207,16 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	if err := a.ensureHome(a.cfg.Home); err != nil {
 		return info, err
 	}
-	// Clean up any stale ephemeral auth.json left behind by a crashed codex-auth turn.
-	_ = os.Remove(filepath.Join(filepath.Clean(a.cfg.Home)+".auth-home", "auth.json"))
+	// Clean up any stale ephemeral auth.json left behind by crashed codex-auth turns.
+	authRoot := filepath.Clean(a.cfg.Home) + ".auth-home"
+	_ = os.Remove(filepath.Join(authRoot, codexAuthFileName))
+	if staleAuthFiles, globErr := filepath.Glob(filepath.Join(authRoot, "tasks", "*", codexAuthFileName)); globErr == nil {
+		for _, path := range staleAuthFiles {
+			_ = os.Remove(path)
+		}
+	}
+	_ = os.RemoveAll(filepath.Join(authRoot, "launches"))
+	a.pruneAuthTaskHomes(time.Now())
 	if _, err := loadCodexConfig(a.cfg.Home, a.cfg.WorktreeRoot); err != nil {
 		return info, err
 	}
@@ -521,7 +529,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 	}
 
-	targetHome, writeEphemeralAuth, blocker, err := a.resolveLaunchAuth(launch.Credential)
+	targetHome, writeEphemeralAuth, removeTargetHome, blocker, err := a.resolveLaunchAuth(launch)
 	if err != nil {
 		return result, err
 	}
@@ -534,6 +542,37 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			phase = "failed"
 		}
 		return harness.Result{Phase: phase, SessionID: launch.SessionID, Blocker: blocker}, nil
+	}
+	if writeEphemeralAuth {
+		// Hold the per-home lock until ensureHome and ephemeral auth cleanup
+		// complete so concurrent launches with the same task ID cannot race on
+		// directory inspection or overwrite/remove each other's auth.json.
+		// Distinct tasks use distinct targetHomes and run completely in parallel.
+		releaseAuthHome, lockErr := a.homeLocks.Acquire(ctx, targetHome)
+		if lockErr != nil {
+			if removeTargetHome {
+				_ = os.RemoveAll(targetHome)
+			}
+			if ctx.Err() != nil {
+				return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
+			}
+			return result, lockErr
+		}
+		defer func() { a.maybePruneAuthTaskHomes(time.Now()) }()
+		defer releaseAuthHome()
+	}
+	if removeTargetHome {
+		defer func() {
+			removeErr := os.RemoveAll(targetHome)
+			if removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
+				return
+			}
+			if err == nil {
+				err = fmt.Errorf("removing codex launch home: %w", removeErr)
+			} else {
+				err = errors.Join(err, removeErr)
+			}
+		}()
 	}
 	if err := a.ensureHome(targetHome); err != nil {
 		return result, err
@@ -780,32 +819,63 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	return state.CompletePrompt(promptResp.Result)
 }
 
-func (a *Adapter) resolveLaunchAuth(cred harness.Credential) (home string, writeEphemeral bool, blocker string, err error) {
+func (a *Adapter) resolveLaunchAuth(launch harness.Launch) (home string, writeEphemeral, removeTargetHome bool, blocker string, err error) {
+	cred := launch.Credential
 	switch cred.Kind {
 	case harness.CredentialCodexHost:
 		if !a.cfg.AllowHostAuth {
-			return "", false, "host-authenticated Codex is not enabled on this edge", nil
+			return "", false, false, "host-authenticated Codex is not enabled on this edge", nil
 		}
 		if strings.TrimSpace(cred.Value) != "" {
-			return "", false, "", errors.New("codex-host credential must not carry a secret value")
+			return "", false, false, "", errors.New("codex-host credential must not carry a secret value")
 		}
-		return a.cfg.Home, false, "", nil
+		return a.cfg.Home, false, false, "", nil
 	case harness.CredentialCodexAuth:
 		if cred.Empty() {
-			return "", false, "Codex authentication was not supplied with this attempt", nil
+			return "", false, false, "Codex authentication was not supplied with this attempt", nil
 		}
 		if len(cred.Value) > maxCodexAuthBytes {
-			return "", false, "Codex authentication payload exceeds the supported size", nil
+			return "", false, false, "Codex authentication payload exceeds the supported size", nil
 		}
 		if !isCodexAuthSession(cred.Value) {
-			return "", false, "Codex authentication payload is not a Codex auth.json object", nil
+			return "", false, false, "Codex authentication payload is not a Codex auth.json object", nil
 		}
-		return filepath.Clean(a.cfg.Home) + ".auth-home", true, "", nil
+		authRoot := filepath.Clean(a.cfg.Home) + ".auth-home"
+		if err := ensureAuthContainerDir(authRoot); err != nil {
+			return "", false, false, "", err
+		}
+		if taskID := strings.TrimSpace(launch.TaskID); taskID != "" {
+			tasksDir := filepath.Join(authRoot, "tasks")
+			if err := ensureAuthContainerDir(tasksDir); err != nil {
+				return "", false, false, "", err
+			}
+			sum := sha256.Sum256([]byte(taskID))
+			taskHome := filepath.Join(tasksDir, hex.EncodeToString(sum[:12]))
+			if strings.TrimSpace(launch.SessionID) != "" {
+				if _, statErr := os.Stat(taskHome); errors.Is(statErr, os.ErrNotExist) && hasLegacyCodexSessions(authRoot) {
+					return authRoot, true, false, "", nil
+				}
+			}
+			return taskHome, true, false, "", nil
+		}
+		launchesDir := filepath.Join(authRoot, "launches")
+		if err := ensureAuthContainerDir(launchesDir); err != nil {
+			return "", false, false, "", err
+		}
+		launchHome, mkErr := os.MkdirTemp(launchesDir, "launch-*")
+		if mkErr != nil {
+			return "", false, false, "", fmt.Errorf("creating codex launch home: %w", mkErr)
+		}
+		if chErr := os.Chmod(launchHome, 0o700); chErr != nil {
+			_ = os.RemoveAll(launchHome)
+			return "", false, false, "", fmt.Errorf("protecting codex launch home: %w", chErr)
+		}
+		return launchHome, true, true, "", nil
 	default:
 		if cred.Empty() {
-			return "", false, "Codex authentication was not supplied with this attempt", nil
+			return "", false, false, "Codex authentication was not supplied with this attempt", nil
 		}
-		return "", false, fmt.Sprintf("Codex authentication requires a %s or %s credential", harness.CredentialCodexAuth, harness.CredentialCodexHost), nil
+		return "", false, false, fmt.Sprintf("Codex authentication requires a %s or %s credential", harness.CredentialCodexAuth, harness.CredentialCodexHost), nil
 	}
 }
 
@@ -965,6 +1035,115 @@ func validateEffortOption(raw json.RawMessage, effort string) (string, error) {
 		return optionID, nil
 	}
 	return optionID, fmt.Errorf("reasoningEffort %q is not supported by Codex model (supported: %s)", effort, strings.Join(supported, ", "))
+}
+
+func hasLegacyCodexSessions(authRoot string) bool {
+	entries, err := os.ReadDir(authRoot)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "sessions" && entry.IsDir() {
+			return true
+		}
+		if name == "history.jsonl" {
+			return true
+		}
+		if strings.HasPrefix(name, "state") && strings.Contains(name, ".sqlite") {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Adapter) maybePruneAuthTaskHomes(now time.Time) {
+	a.authPruneMu.Lock()
+	if !a.lastAuthPrune.IsZero() && now.Sub(a.lastAuthPrune) < authTaskPruneInterval {
+		a.authPruneMu.Unlock()
+		return
+	}
+	a.lastAuthPrune = now
+	a.authPruneMu.Unlock()
+	a.pruneAuthTaskHomes(now)
+}
+
+func (a *Adapter) pruneAuthTaskHomes(now time.Time) {
+	tasksDir := filepath.Join(filepath.Clean(a.cfg.Home)+".auth-home", "tasks")
+	entries, err := os.ReadDir(tasksDir)
+	if err != nil {
+		return
+	}
+	type candidate struct {
+		path    string
+		modTime time.Time
+		expired bool
+	}
+	var candidates []candidate
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		mod := info.ModTime()
+		candidates = append(candidates, candidate{
+			path:    filepath.Join(tasksDir, entry.Name()),
+			modTime: mod,
+			expired: authTaskHomeRetention > 0 && now.Sub(mod) > authTaskHomeRetention,
+		})
+	}
+	var remove []string
+	var active []candidate
+	for _, c := range candidates {
+		if c.expired {
+			remove = append(remove, c.path)
+		} else {
+			active = append(active, c)
+		}
+	}
+	if maxAuthTaskHomes >= 0 && len(active) > maxAuthTaskHomes {
+		slices.SortFunc(active, func(a, b candidate) int {
+			return a.modTime.Compare(b.modTime)
+		})
+		for _, c := range active[:len(active)-maxAuthTaskHomes] {
+			remove = append(remove, c.path)
+		}
+	}
+	for _, path := range remove {
+		release, ok := a.homeLocks.TryAcquire(path)
+		if !ok {
+			continue
+		}
+		_ = os.RemoveAll(path)
+		release()
+	}
+}
+
+func ensureAuthContainerDir(dir string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" || !filepath.IsAbs(dir) {
+		return fmt.Errorf("codex auth container directory must be absolute: %q", dir)
+	}
+	if info, err := os.Lstat(dir); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("codex auth container directory must not be a symlink: %q", dir)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("codex auth container path is not a directory: %q", dir)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect codex auth container directory: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating codex auth container directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("protecting codex auth container directory: %w", err)
+	}
+	return nil
 }
 
 func (a *Adapter) ensureHome(home string) error {

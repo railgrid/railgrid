@@ -64,6 +64,9 @@ func (s *script) Stream(_ context.Context, _ llm.Request, on func(llm.Delta)) (l
 	}
 	resp := s.steps[0]()
 	s.steps = s.steps[1:]
+	if resp.Reasoning != "" {
+		on(llm.Delta{Reasoning: resp.Reasoning})
+	}
 	if resp.Content != "" {
 		on(llm.Delta{Text: resp.Content})
 	}
@@ -483,6 +486,66 @@ func TestItemsVerbSnapshotAndCursorPagination(t *testing.T) {
 	}
 	if len(newer.Items) != 2 || newer.Items[0].Content != "first answer" || newer.Items[1].Content != "prompt 2" || newer.Items[0].Seq >= newer.Items[1].Seq {
 		t.Fatalf("after items = %+v, want [first answer, prompt 2] ascending", newer.Items)
+	}
+}
+
+func TestLiveOnlyReasoningStreamsWithoutPersisting(t *testing.T) {
+	var deploys atomic.Int32
+	s := &script{steps: []func() llm.Response{
+		func() llm.Response {
+			return llm.Response{Reasoning: "thinking carefully", Content: "final answer"}
+		},
+	}}
+	srv := server(t, s, &deploys)
+
+	var session assistant.Session
+	if status, code := invoke(t, srv, "alice", verbs.CreateSession, map[string]any{"title": "live"}, &session); code != "" {
+		t.Fatalf("create-session: %d %s", status, code)
+	}
+	events := subscribe(t, srv, session.ID, 0, "")
+
+	var started struct{ Turn assistant.Turn }
+	if _, code := invoke(t, srv, "alice", verbs.Turn, map[string]any{"sessionID": session.ID, "content": "hi"}, &started); code != "" {
+		t.Fatalf("turn: %s", code)
+	}
+
+	seen := until(t, events, assistant.EventTurnCompleted)
+	var sawReasoningDelta bool
+	var lastDurableID int64
+	for _, ev := range seen {
+		if ev.id > 0 {
+			if ev.id <= lastDurableID {
+				t.Fatalf("durable SSE ids out of order: %d after %d", ev.id, lastDurableID)
+			}
+			lastDurableID = ev.id
+		}
+		if ev.event == string(assistant.EventItemDelta) && ev.data.Seq == 0 {
+			var p struct {
+				Delta string             `json:"delta"`
+				Type  assistant.ItemType `json:"type"`
+			}
+			if json.Unmarshal(ev.data.Data, &p) == nil && p.Type == assistant.ItemReasoning && p.Delta == "thinking carefully" {
+				if ev.id != 0 {
+					t.Fatalf("ephemeral reasoning SSE frame had non-zero id %d", ev.id)
+				}
+				sawReasoningDelta = true
+			}
+		}
+	}
+	if !sawReasoningDelta {
+		t.Fatalf("did not observe live ephemeral reasoning delta in SSE stream: %+v", seen)
+	}
+
+	var items struct {
+		Items []assistant.Item `json:"items"`
+	}
+	if _, code := invoke(t, srv, "alice", verbs.Items, map[string]any{"sessionID": session.ID}, &items); code != "" {
+		t.Fatalf("items: %s", code)
+	}
+	for _, it := range items.Items {
+		if it.Type == assistant.ItemReasoning {
+			t.Fatalf("verbs.Items unexpectedly returned reasoning item: %+v", it)
+		}
 	}
 }
 

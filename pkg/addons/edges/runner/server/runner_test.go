@@ -777,10 +777,162 @@ func TestExecutionLimitsAreEnforcedByCore(t *testing.T) {
 	}
 }
 
-func TestConfigRejectsConcurrentExecutionCapacity(t *testing.T) {
-	config := Config{Token: "test-token", MaximumCapacity: 2}
-	if err := config.applyDefaults(); err == nil || !strings.Contains(err.Error(), "maximumCapacity") {
-		t.Fatalf("applyDefaults error = %v, want single-capacity rejection", err)
+func TestConfigExecutionCapacityDefaultsAndBounds(t *testing.T) {
+	neg := Config{Token: "test-token", MaximumCapacity: -1}
+	if err := neg.applyDefaults(); err == nil || !strings.Contains(err.Error(), "maximumCapacity") {
+		t.Fatalf("negative applyDefaults error = %v, want maximumCapacity rejection", err)
+	}
+
+	unlimited := Config{Token: "test-token", MaximumCapacity: 0}
+	if err := unlimited.applyDefaults(); err != nil {
+		t.Fatalf("unlimited applyDefaults error = %v", err)
+	}
+	if unlimited.MaximumCapacity != 0 {
+		t.Fatalf("unlimited MaximumCapacity = %d, want 0", unlimited.MaximumCapacity)
+	}
+
+	source, commit := testGitSource(t)
+	release := make(chan struct{})
+	started := make(chan string, 3)
+	adapter := &fakeAdapter{run: func(_ context.Context, launch harness.Launch, emit harness.Emit) (harness.Result, error) {
+		_ = emit(harness.Event{Type: runner.EventStarted, SessionID: launch.SessionID})
+		started <- launch.AttemptID
+		<-release
+		return harness.Result{Phase: string(runner.PhaseCompleted), SessionID: launch.SessionID}, nil
+	}}
+	capped, err := New(Config{
+		RunnerID:        "capped-runner",
+		Version:         "test",
+		StateDir:        t.TempDir(),
+		Token:           "test-token",
+		Listen:          "127.0.0.1:0",
+		MaximumCapacity: 2,
+		Repositories:    map[string]RepositoryConfig{"repo": {Source: source, BaseCommit: commit}},
+	}, adapter)
+	if err != nil {
+		t.Fatalf("New capped: %v", err)
+	}
+	t.Cleanup(func() { _ = capped.Close() })
+	if got := capped.Capabilities().Capacity.Maximum; got != 2 {
+		t.Fatalf("capped Maximum = %d, want 2", got)
+	}
+
+	makeReq := func(n string) runner.StartRequest {
+		req := testStartRequest(commit)
+		req.TaskID = "task-cap-" + n
+		req.AttemptID = "attempt-cap-" + n
+		req.RequestID = "start-cap-" + n
+		return req
+	}
+	if _, err := capped.Start(context.Background(), makeReq("1")); err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	if _, err := capped.Start(context.Background(), makeReq("2")); err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for capped attempts to start")
+		}
+	}
+	if got := capped.Capabilities().Capacity.Used; got != 2 {
+		t.Fatalf("capped Used = %d, want 2", got)
+	}
+	_, err = capped.Start(context.Background(), makeReq("3"))
+	assertProtocolCode(t, err, runner.ErrorBusy)
+
+	close(release)
+	waitForPhase(t, capped, "attempt-cap-1", runner.PhaseCompleted)
+	waitForPhase(t, capped, "attempt-cap-2", runner.PhaseCompleted)
+	if _, err := capped.Start(context.Background(), makeReq("3")); err != nil {
+		t.Fatalf("third Start after capacity freed: %v", err)
+	}
+	waitForPhase(t, capped, "attempt-cap-3", runner.PhaseCompleted)
+	if got := capped.Capabilities().Capacity.Used; got != 0 {
+		t.Fatalf("capped Used after completion = %d, want 0", got)
+	}
+}
+
+func TestRunnerAllowsConcurrentAttemptsByDefault(t *testing.T) {
+	source, commit := testGitSource(t)
+	const total = 5
+	allEntered := make(chan struct{})
+	release := make(chan struct{})
+	var enteredMu sync.Mutex
+	entered := 0
+	var closeOnce sync.Once
+	adapter := &fakeAdapter{run: func(ctx context.Context, launch harness.Launch, emit harness.Emit) (harness.Result, error) {
+		if err := emit(harness.Event{Type: runner.EventStarted, SessionID: "sess-" + launch.AttemptID}); err != nil {
+			return harness.Result{}, err
+		}
+		if launch.Permissions != nil {
+			if _, err := launch.Permissions.AskPermission(ctx, harness.PermissionRequest{
+				ID:    "perm-" + launch.AttemptID,
+				Tool:  "Bash",
+				Input: `{"command":"echo ok"}`,
+			}); err != nil {
+				return harness.Result{}, err
+			}
+			return harness.Result{Phase: string(runner.PhaseCompleted), SessionID: "sess-" + launch.AttemptID}, nil
+		}
+		enteredMu.Lock()
+		entered++
+		if entered == total-1 {
+			closeOnce.Do(func() { close(allEntered) })
+		}
+		enteredMu.Unlock()
+		<-release
+		return harness.Result{Phase: string(runner.PhaseCompleted), SessionID: "sess-" + launch.AttemptID}, nil
+	}}
+	r := newTestRunner(t, adapter, source, commit)
+	if got := r.Capabilities().Capacity.Maximum; got != 0 {
+		t.Fatalf("default Capacity.Maximum = %d, want 0 (unlimited)", got)
+	}
+
+	req0 := testStartRequest(commit)
+	req0.TaskID = "task-conc-0"
+	req0.AttemptID = "attempt-conc-0"
+	req0.RequestID = "start-conc-0"
+	req0.AskPermission = true
+	if _, err := r.Start(context.Background(), req0); err != nil {
+		t.Fatalf("Start attempt 0: %v", err)
+	}
+	waitForPhase(t, r, req0.AttemptID, runner.PhaseNeedsInput)
+
+	for i := 1; i < total; i++ {
+		req := testStartRequest(commit)
+		req.TaskID = fmt.Sprintf("task-conc-%d", i)
+		req.AttemptID = fmt.Sprintf("attempt-conc-%d", i)
+		req.RequestID = fmt.Sprintf("start-conc-%d", i)
+		if _, err := r.Start(context.Background(), req); err != nil {
+			t.Fatalf("Start attempt %d: %v", i, err)
+		}
+	}
+	select {
+	case <-allEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for all concurrent attempts to run simultaneously")
+	}
+	caps := r.Capabilities()
+	if caps.Capacity.Maximum != 0 || caps.Capacity.Used != total {
+		t.Fatalf("capabilities.Capacity = %+v, want Maximum=0 Used=%d", caps.Capacity, total)
+	}
+
+	parked, err := r.Inspect(context.Background(), req0.AttemptID)
+	if err != nil {
+		t.Fatalf("Inspect attempt 0: %v", err)
+	}
+	if _, err := r.Resume(context.Background(), permissionResume(parked, "perm-"+req0.AttemptID, runner.PermissionAllow, "")); err != nil {
+		t.Fatalf("Resume attempt 0: %v", err)
+	}
+	close(release)
+	for i := range total {
+		waitForPhase(t, r, fmt.Sprintf("attempt-conc-%d", i), runner.PhaseCompleted)
+	}
+	if got := r.Capabilities().Capacity.Used; got != 0 {
+		t.Fatalf("Used after all completed = %d, want 0", got)
 	}
 }
 

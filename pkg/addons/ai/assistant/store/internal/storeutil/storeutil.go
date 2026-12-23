@@ -439,3 +439,58 @@ func wake(ch chan struct{}) {
 	default:
 	}
 }
+
+// EventBroadcaster fans ephemeral live-only events out to every subscriber of
+// a session in this process. Each subscriber channel is buffered and Publish
+// is strictly non-blocking so a slow reader never stalls a running turn or a
+// LISTEN/NOTIFY consumer.
+type EventBroadcaster struct {
+	mu   sync.Mutex
+	subs map[string]map[chan assistant.Event]struct{}
+}
+
+// EventBufferSize bounds queued ephemeral events per subscriber.
+const EventBufferSize = 64
+
+// Subscribe adds a live-event subscriber for key. The returned cancel function
+// is idempotent.
+func (b *EventBroadcaster) Subscribe(key string) (<-chan assistant.Event, func()) {
+	ch := make(chan assistant.Event, EventBufferSize)
+	b.mu.Lock()
+	if b.subs == nil {
+		b.subs = map[string]map[chan assistant.Event]struct{}{}
+	}
+	if b.subs[key] == nil {
+		b.subs[key] = map[chan assistant.Event]struct{}{}
+	}
+	b.subs[key][ch] = struct{}{}
+	b.mu.Unlock()
+
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if set := b.subs[key]; set != nil {
+				delete(set, ch)
+				if len(set) == 0 {
+					delete(b.subs, key)
+				}
+			}
+		})
+	}
+}
+
+// Publish delivers event to every subscriber of key without blocking.
+func (b *EventBroadcaster) Publish(key string, event assistant.Event) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for ch := range b.subs[key] {
+		cp := event
+		cp.Data = Clone(event.Data)
+		select {
+		case ch <- cp:
+		default:
+		}
+	}
+}

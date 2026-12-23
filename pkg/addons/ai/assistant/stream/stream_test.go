@@ -18,10 +18,12 @@ package stream
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,5 +78,101 @@ func TestServe(t *testing.T) {
 	r.Header.Set("Last-Event-ID", "7")
 	if AfterSequence(r) != 7 {
 		t.Fatal("Last-Event-ID is not the resume point")
+	}
+}
+
+type countingEphemeralSource struct {
+	*memory.Store
+	listCalls atomic.Int32
+	watched   chan struct{}
+	listed    chan struct{}
+}
+
+func (c *countingEphemeralSource) WatchEphemeral(ctx context.Context, cluster, sessionID string) (<-chan assistant.Event, func(), error) {
+	ch, cancel, err := c.Store.WatchEphemeral(ctx, cluster, sessionID)
+	if err == nil && c.watched != nil {
+		select {
+		case c.watched <- struct{}{}:
+		default:
+		}
+	}
+	return ch, cancel, err
+}
+
+func (c *countingEphemeralSource) ListEvents(ctx context.Context, cluster, sessionID string, after int64, limit int) ([]assistant.Event, error) {
+	n := c.listCalls.Add(1)
+	if n == 1 && c.listed != nil {
+		select {
+		case c.listed <- struct{}{}:
+		default:
+		}
+	}
+	return c.Store.ListEvents(ctx, cluster, sessionID, after, limit)
+}
+
+func TestServeEphemeralOmitsIDAndSkipsListEvents(t *testing.T) {
+	ctx := context.Background()
+	base := memory.New()
+	src := &countingEphemeralSource{
+		Store:   base,
+		watched: make(chan struct{}, 1),
+		listed:  make(chan struct{}, 1),
+	}
+	scope := assistant.Scope{Cluster: "c", OwnerKind: "Agent", Owner: "a", OwnerUID: "u"}
+	sess, err := base.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.AppendEvent(ctx, assistant.Event{Cluster: "c", SessionID: sess.ID, Type: assistant.EventTurnStarted}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Serve(w, r, src, "c", sess.ID, AfterSequence(r), Options{
+			Keepalive: time.Hour,
+			Until:     func(e assistant.Event) bool { return e.Type == assistant.EventTurnCompleted },
+		})
+	}))
+	defer srv.Close()
+
+	go func() {
+		<-src.watched
+		<-src.listed
+		for _, delta := range []string{"a", "b"} {
+			_ = base.PublishEphemeral(ctx, assistant.Event{
+				Cluster:   "c",
+				SessionID: sess.ID,
+				Seq:       99, // Serve must still force Seq 0 on ephemeral frames.
+				TurnID:    "t1",
+				ItemID:    "r1",
+				Type:      assistant.EventItemDelta,
+				Data:      json.RawMessage(`{"delta":"` + delta + `","type":"reasoning"}`),
+			})
+		}
+		_, _ = base.AppendEvent(ctx, assistant.Event{Cluster: "c", SessionID: sess.ID, Type: assistant.EventTurnCompleted})
+	}()
+
+	resp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(body)
+	if !strings.Contains(got, "id: 1\nevent: turn.started\n") {
+		t.Fatalf("missing durable turn.started with id:\n%s", got)
+	}
+	if strings.Contains(got, "id: 0\n") || strings.Contains(got, "id: 99\n") || !strings.Contains(got, "\n\nevent: item.delta\ndata: ") {
+		t.Fatalf("ephemeral item.delta should omit id: line:\n%s", got)
+	}
+	if !strings.Contains(got, "id: 2\nevent: turn.completed\n") {
+		t.Fatalf("durable seq should continue at 2 after ephemeral events:\n%s", got)
+	}
+	// Initial list (1) + durable turn.completed wake (1) = 2; ephemeral deltas trigger 0.
+	if calls := src.listCalls.Load(); calls != 2 {
+		t.Fatalf("ListEvents called %d times, want 2 (ephemeral deltas must not trigger ListEvents)", calls)
 	}
 }

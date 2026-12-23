@@ -67,17 +67,12 @@ async function checkReady(revision = generation) {
       throw new Error('The workspace response could not be verified. Try again.')
     }
     if (workspace && isWorkspaceUsable(workspace)) {
-      const transition = tenant.beginWorkspaceTransition()
-      try {
-        const failure = await router.push({ name: 'dashboard', params: { orgID, workspaceID: workspace.uuid } })
-        if (!current(revision)) return
-        if (failure || tenant.workspaceUUID !== workspace.uuid) {
-          throw new Error('Your workspace is ready, but could not be opened. Try again.')
-        }
-        close()
-      } finally {
-        tenant.endWorkspaceTransition(transition)
+      const failure = await router.push({ name: 'dashboard', params: { orgID, workspaceID: workspace.uuid } })
+      if (!current(revision)) return
+      if (failure || tenant.workspaceUUID !== workspace.uuid) {
+        throw new Error('Your workspace is ready, but could not be opened. Try again.')
       }
+      close()
       return
     }
     timedOut.value = Date.now() - started >= 60_000

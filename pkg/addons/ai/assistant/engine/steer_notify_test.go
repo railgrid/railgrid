@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,12 @@ func TestReasoningClosedOnDeltaAndSubagent(t *testing.T) {
 		t.Fatal("expected active runner")
 	}
 
+	eph, rel, err := h.store.WatchEphemeral(h.ctx(), h.scope.Cluster, s.ID)
+	if err != nil {
+		t.Fatalf("WatchEphemeral: %v", err)
+	}
+	defer rel()
+
 	r.Reasoning("thought-1")
 	r.Delta("answer-1")
 	r.Reasoning("thought-2")
@@ -82,8 +89,31 @@ func TestReasoningClosedOnDeltaAndSubagent(t *testing.T) {
 		t.Fatalf("expected open message to keep answer-1answer-2 without splitting on reasoning, got %q", gotMsg)
 	}
 	r.mu.Unlock()
-	if err := r.Subagent(h.ctx(), runtime.Subagent{ID: "sub-1", Role: "Helper", Status: "running"}); err != nil {
+	if err := r.Subagent(h.ctx(), runtime.Subagent{
+		ID:     "sub-1",
+		Role:   "Helper",
+		Status: "running",
+		Steps: []runtime.SubagentStep{
+			{ID: "st-r", Kind: "reasoning", Text: "secret subagent thought"},
+			{ID: "st-t", Kind: "tool", Name: "read_file", Status: "completed"},
+			{ID: "st-m", Kind: "message", Text: "done reading"},
+		},
+	}); err != nil {
 		t.Fatalf("Subagent: %v", err)
+	}
+	// Reasoning-only follow-up update must emit only the appended delta ephemerally
+	// without persisting reasoning to the database.
+	if err := r.Subagent(h.ctx(), runtime.Subagent{
+		ID:     "sub-1",
+		Role:   "Helper",
+		Status: "running",
+		Steps: []runtime.SubagentStep{
+			{ID: "st-r", Kind: "reasoning", Text: "secret subagent thought more"},
+			{ID: "st-t", Kind: "tool", Name: "read_file", Status: "completed"},
+			{ID: "st-m", Kind: "message", Text: "done reading"},
+		},
+	}); err != nil {
+		t.Fatalf("Subagent update: %v", err)
 	}
 	r.Reasoning("thought-3")
 	close(h.gate)
@@ -93,17 +123,81 @@ func TestReasoningClosedOnDeltaAndSubagent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListItems: %v", err)
 	}
-	var got []string
+	var sawSubagent bool
 	for _, it := range items {
 		if it.Type == assistant.ItemReasoning {
-			got = append(got, it.Content)
+			t.Fatalf("unexpected durable reasoning item: %+v", it)
 		}
 		if it.Type == assistant.ItemAgentMessage && it.Phase == assistant.PhaseCommentary && it.Content == "answer-1" {
 			t.Fatalf("unexpected unilateral PhaseCommentary split for answer-1: %+v", it)
 		}
+		if it.Type == assistant.ItemSubagent {
+			sawSubagent = true
+			var sub runtime.Subagent
+			if err := json.Unmarshal(it.Data, &sub); err != nil {
+				t.Fatalf("unmarshal subagent: %v", err)
+			}
+			if len(sub.Steps) != 2 || sub.Steps[0].Kind != "tool" || sub.Steps[1].Kind != "message" {
+				t.Fatalf("subagent steps = %+v, want reasoning stripped leaving [tool, message]", sub.Steps)
+			}
+		}
 	}
+	if !sawSubagent {
+		t.Fatal("expected persisted subagent item")
+	}
+
+	var got []string
+	var subDeltas []subagentReasoningDeltaPayload
+	var subItemIDs []string
+	var completed int
+	for {
+		select {
+		case ev := <-eph:
+			switch ev.Type {
+			case assistant.EventItemDelta:
+				var kind struct {
+					Type string `json:"type"`
+				}
+				if err := json.Unmarshal(ev.Data, &kind); err != nil {
+					t.Fatalf("unmarshal delta type: %v", err)
+				}
+				if kind.Type == subagentReasoningDeltaType {
+					var sp subagentReasoningDeltaPayload
+					if err := json.Unmarshal(ev.Data, &sp); err != nil {
+						t.Fatalf("unmarshal subagent reasoning delta: %v", err)
+					}
+					subDeltas = append(subDeltas, sp)
+					subItemIDs = append(subItemIDs, ev.ItemID)
+					continue
+				}
+				var p reasoningDeltaPayload
+				if err := json.Unmarshal(ev.Data, &p); err != nil {
+					t.Fatalf("unmarshal delta: %v", err)
+				}
+				got = append(got, p.Delta)
+			case assistant.EventItemCompleted:
+				completed++
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
 	if len(got) != 3 || got[0] != "thought-1" || got[1] != "thought-2" || got[2] != "thought-3" {
-		t.Fatalf("reasoning items = %+v, want [thought-1 thought-2 thought-3]", got)
+		t.Fatalf("ephemeral reasoning deltas = %+v, want [thought-1 thought-2 thought-3]", got)
+	}
+	if completed != 3 {
+		t.Fatalf("ephemeral item.completed count = %d, want 3", completed)
+	}
+	wantSubItemID := subagentItemID(turn.ID, "sub-1")
+	if len(subDeltas) != 2 || subItemIDs[0] != wantSubItemID || subItemIDs[1] != wantSubItemID {
+		t.Fatalf("subagent ephemeral deltas = %+v (itemIDs=%+v), want 2 for %s", subDeltas, subItemIDs, wantSubItemID)
+	}
+	if subDeltas[0].StepID != "st-r" || subDeltas[0].AfterStepID != "" || subDeltas[0].Delta != "secret subagent thought" || subDeltas[0].Replace {
+		t.Fatalf("subDeltas[0] = %+v", subDeltas[0])
+	}
+	if subDeltas[1].StepID != "st-r" || subDeltas[1].AfterStepID != "" || subDeltas[1].Delta != " more" || subDeltas[1].Replace {
+		t.Fatalf("subDeltas[1] = %+v", subDeltas[1])
 	}
 }
 
@@ -119,6 +213,11 @@ func TestFinishClosesOpenReasoningWhenParked(t *testing.T) {
 	if r == nil {
 		t.Fatal("expected active runner")
 	}
+	eph, rel, err := h.store.WatchEphemeral(h.ctx(), h.scope.Cluster, s.ID)
+	if err != nil {
+		t.Fatalf("WatchEphemeral: %v", err)
+	}
+	defer rel()
 	r.Reasoning("thinking before park")
 	r.finish(h.ctx(), runtime.Outcome{
 		Status: runtime.StatusParked,
@@ -128,17 +227,38 @@ func TestFinishClosesOpenReasoningWhenParked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListItems: %v", err)
 	}
-	var found bool
 	for _, it := range items {
-		if it.Type == assistant.ItemReasoning && it.Content == "thinking before park" {
-			found = true
-			if it.Status != assistant.ItemCompleted {
-				t.Fatalf("parked reasoning status = %q, want %q", it.Status, assistant.ItemCompleted)
-			}
+		if it.Type == assistant.ItemReasoning {
+			t.Fatalf("unexpected durable reasoning item on park: %+v", it)
 		}
 	}
-	if !found {
-		t.Fatalf("expected completed reasoning item on park, got %+v", items)
+	var sawDelta, sawCompleted bool
+	for {
+		select {
+		case ev := <-eph:
+			switch ev.Type {
+			case assistant.EventItemDelta:
+				var p reasoningDeltaPayload
+				_ = json.Unmarshal(ev.Data, &p)
+				if p.Delta == "thinking before park" {
+					sawDelta = true
+				}
+			case assistant.EventItemCompleted:
+				var p struct {
+					Item assistant.Item `json:"item"`
+				}
+				_ = json.Unmarshal(ev.Data, &p)
+				if p.Item.Status == assistant.ItemCompleted {
+					sawCompleted = true
+				}
+			}
+		default:
+			goto done
+		}
+	}
+done:
+	if !sawDelta || !sawCompleted {
+		t.Fatalf("expected ephemeral reasoning delta (%v) and completed (%v) on park", sawDelta, sawCompleted)
 	}
 	close(h.gate)
 }

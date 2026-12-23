@@ -282,6 +282,7 @@ type HarnessCapability struct {
 }
 
 // Capacity is the execution capacity advertised by a runner.
+// Maximum <= 0 means unlimited concurrent executions.
 type Capacity struct {
 	Maximum int `json:"maximum"`
 	Used    int `json:"used"`

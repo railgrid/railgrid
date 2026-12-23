@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, onScopeDispose, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import {
   AppWindow,
   Bot,
@@ -1293,8 +1293,8 @@ const menuEntryFolder = computed(() =>
   menuEntry.value ? resolveSessionFolder(props.api.cluster, menuEntry.value.agentName, menuEntry.value.session) : null,
 )
 
-const hoveredEntry = ref<AggregateThread | null>(null)
-const hoveredRect = ref<DOMRect | null>(null)
+const hoveredEntry = shallowRef<AggregateThread | null>(null)
+const hoveredRect = shallowRef<DOMRect | null>(null)
 const hoverCardOpen = ref(false)
 let hoverTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -1308,8 +1308,12 @@ function clearHoverCard(): void {
   hoveredRect.value = null
 }
 
+watch(filterMenuOpen, open => {
+  if (open) clearHoverCard()
+})
+
 function startRowHover(entry: AggregateThread, rowEl: HTMLElement): void {
-  if (menuEntry.value || projectMenuGroup.value || renamingKey.value) {
+  if (!railOpen.value || menuEntry.value || projectMenuGroup.value || filterMenuOpen.value || renamingKey.value) {
     clearHoverCard()
     return
   }
@@ -1321,7 +1325,7 @@ function startRowHover(entry: AggregateThread, rowEl: HTMLElement): void {
   hoveredRect.value = rowEl.getBoundingClientRect()
   hoverTimer = setTimeout(() => {
     hoverTimer = undefined
-    if (!menuEntry.value && !projectMenuGroup.value && !renamingKey.value && hoveredEntry.value === entry) {
+    if (railOpen.value && !menuEntry.value && !projectMenuGroup.value && !filterMenuOpen.value && !renamingKey.value && hoveredEntry.value === entry) {
       hoverCardOpen.value = true
     }
   }, 240)
@@ -2445,6 +2449,7 @@ watch(
 
 let preserveAnchoredOnNextNav = false
 function selectThread(entry: AggregateThread, projectContext = ''): void {
+  clearHoverCard()
   const alreadyActive = activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName
   const anchor = projectContext.trim()
   pendingFolder.value = ''
@@ -2505,6 +2510,7 @@ watch(
     const preserveAnchored = preserveAnchoredOnNextNav
     preserveAnchoredOnNextNav = false
     const routeChanged = Boolean(prev) && (nextAgent !== prevAgent || nextThreadID !== prevThreadID)
+    if (routeChanged) clearHoverCard()
     if (!preservePending && routeChanged) {
       pendingProject.value = ''
       pendingFolder.value = ''
@@ -2726,10 +2732,12 @@ const reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia 
 const initialDesktopAgentHandoff = viewportWidth.value >= 768 && Boolean(props.agent && !props.threadId) && !reducedMotion
 const railOpen = ref(viewportWidth.value >= 768 && !initialDesktopAgentHandoff)
 function onResize(): void {
+  clearHoverCard()
   viewportWidth.value = window.innerWidth
 }
 onMounted(() => {
   window.addEventListener('resize', onResize)
+  window.addEventListener('blur', clearHoverCard)
   window.addEventListener('pointerdown', unlockNotificationAudioOnGesture, { passive: true })
   window.addEventListener('keydown', unlockNotificationAudioOnGesture, { passive: true })
   if (initialDesktopAgentHandoff) {
@@ -2740,12 +2748,18 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
+  window.removeEventListener('blur', clearHoverCard)
   window.removeEventListener('pointerdown', unlockNotificationAudioOnGesture)
   window.removeEventListener('keydown', unlockNotificationAudioOnGesture)
   stopBackgroundTurnPoll()
 })
 watch(railOpen, open => {
-  if (!open) filterMenuOpen.value = false
+  if (!open) {
+    filterMenuOpen.value = false
+    clearHoverCard()
+    closeRowMenu()
+    closeProjectMenu()
+  }
 })
 watch(mobileViewport, mobile => {
   if (!mobile && !workspaceOpen.value) railOpen.value = true
@@ -4362,7 +4376,7 @@ function isGroupExpanded(key: string): boolean {
                 </div>
               </div>
 
-              <div class="k-ai-conversation-rail__list" :aria-busy="loadingThreads && !activeEntries.length ? 'true' : undefined" @scroll="onRailListScroll">
+              <div class="k-ai-conversation-rail__list" :aria-busy="loadingThreads && !activeEntries.length ? 'true' : undefined" @scroll="onRailListScroll" @mouseleave="clearHoverCard">
                 <div v-if="loadError" class="k-ai-conversation-rail__empty agents-threads-empty--error">
                   {{ loadError }}
                 </div>
@@ -5081,7 +5095,7 @@ function isGroupExpanded(key: string): boolean {
     />
 
     <ThreadHoverCard
-      :open="hoverCardOpen && Boolean(hoveredEntry) && !menuEntry && !projectMenuGroup && !renamingKey"
+      :open="railOpen && hoverCardOpen && Boolean(hoveredEntry) && !menuEntry && !projectMenuGroup && !filterMenuOpen && !renamingKey"
       :anchor-rect="hoveredRect"
       :title="hoveredCardData.title"
       :group-kind="hoveredCardData.groupKind"

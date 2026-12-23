@@ -694,6 +694,85 @@ describe('reducer', () => {
     expect((answer.progress?.trace[2] as { pending?: boolean }).pending).toBeUndefined()
   })
 
+  it('orders ephemeral seq 0 reasoning via afterSeq, synthesizes late-join deltas, keeps durable cursors clean, and clears pending on turn end', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'Check' }) }),
+      ev('item.completed', { item: item('tc1', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'read_file' } }) }),
+    ])
+    const seqBefore = state.lastSeq
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'r1', type: 'item.delta', createdAt: at(3),
+      data: { delta: 'Before tool', type: 'reasoning', afterSeq: 1 },
+    })
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'r2', type: 'item.delta', createdAt: at(4),
+      data: { delta: 'After tool', type: 'reasoning', afterSeq: 2 },
+    })
+    expect(state.lastSeq).toBe(seqBefore)
+    let [, answer] = project(state)
+    expect(answer.progress?.trace.map(b => b.kind)).toEqual(['reasoning', 'tool', 'reasoning'])
+    expect(answer.progress?.trace[0]).toMatchObject({ id: 'r1', content: 'Before tool', pending: true })
+    expect(answer.progress?.trace[2]).toMatchObject({ id: 'r2', content: 'After tool', pending: true })
+
+    applyEvent(state, ev('turn.completed', { turn: turn('t1', 'completed') }, { turnID: 't1' }))
+    ;[, answer] = project(state)
+    expect((answer.progress?.trace[0] as { pending?: boolean }).pending).toBeUndefined()
+    expect((answer.progress?.trace[2] as { pending?: boolean }).pending).toBeUndefined()
+
+    // Late ephemeral reasoning frames after terminal turn are ignored.
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'r-late-start', type: 'item.started', createdAt: at(5),
+      data: { item: { sessionID: S, seq: 0, id: 'r-late-start', turnID: 't1', type: 'reasoning', role: 'assistant', status: 'in_progress', content: 'late' } },
+    })
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'r-late-delta', type: 'item.delta', createdAt: at(5),
+      data: { delta: 'late', type: 'reasoning', afterSeq: 2 },
+    })
+    expect(state.items.has('r-late-start')).toBe(false)
+    expect(state.items.has('r-late-delta')).toBe(false)
+  })
+
+  it('merges ephemeral subagent_reasoning deltas at afterStepID, supports append/replace, and ignores settled subagents', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.started', {
+        item: item('sa-t1-sub1', 't1', 'subagent', 'in_progress', {
+          data: { id: 'sub1', role: 'Scout', status: 'running', steps: [{ id: 'st-t1', kind: 'tool', name: 'read_file', status: 'completed' }] },
+        }),
+      }),
+    ])
+    const seqBefore = state.lastSeq
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: at(3),
+      data: { type: 'subagent_reasoning', stepID: 'st-r0', afterStepID: '', delta: 'First' },
+    })
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: at(4),
+      data: { type: 'subagent_reasoning', stepID: 'st-r1', afterStepID: 'st-t1', delta: 'Step ' },
+    })
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: at(5),
+      data: { type: 'subagent_reasoning', stepID: 'st-r1', afterStepID: 'st-t1', delta: 'two' },
+    })
+    applyEvent(state, {
+      sessionID: S, seq: 0, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.delta', createdAt: at(6),
+      data: { type: 'subagent_reasoning', stepID: 'st-r0', afterStepID: '', delta: 'Replaced', replace: true },
+    })
+    expect(state.lastSeq).toBe(seqBefore)
+    const answer = project(state).find(m => m.role === 'assistant')
+    const subBlock = answer?.progress?.trace.find(b => b.kind === 'subagent')
+    expect(subBlock?.kind === 'subagent' && subBlock.subagent.steps.map(s => [s.id, s.kind, s.text ?? s.name])).toEqual([
+      ['st-r0', 'reasoning', 'Replaced'],
+      ['st-t1', 'tool', 'read_file'],
+      ['st-r1', 'reasoning', 'Step two'],
+    ])
+  })
+
   it('hides usage while a turn is waiting or running after resuming from a question, and shows it on completion', () => {
     seq = 0
     itemSeq = 0

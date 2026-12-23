@@ -23,6 +23,7 @@ const props = defineProps<{
 
 const cardStyle = computed<Record<string, string> | null>(() => {
   if (!props.open || !props.anchorRect || typeof window === 'undefined') return null
+  if (props.anchorRect.width <= 0 || props.anchorRect.height <= 0) return null
   if (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
     return null
   }

@@ -102,11 +102,14 @@ type Config struct {
 	Toolchains      []string `json:"toolchains,omitempty"`
 	Environment     []string `json:"environment,omitempty"`
 	Verification    []string `json:"verificationCapabilities,omitempty"`
-	MaximumCapacity int      `json:"maximumCapacity,omitempty"`
-	MaxEvents       int      `json:"maxEvents,omitempty"`
-	MaxEventBytes   int      `json:"maxEventBytes,omitempty"`
-	MaxBodyBytes    int      `json:"maxBodyBytes,omitempty"`
-	MaxArtifactSize int64    `json:"maxArtifactSize,omitempty"`
+	// MaximumCapacity caps concurrent executions on this runner.
+	// Zero (default) means unlimited concurrent executions; a positive value
+	// enforces an explicit limit.
+	MaximumCapacity int   `json:"maximumCapacity,omitempty"`
+	MaxEvents       int   `json:"maxEvents,omitempty"`
+	MaxEventBytes   int   `json:"maxEventBytes,omitempty"`
+	MaxBodyBytes    int   `json:"maxBodyBytes,omitempty"`
+	MaxArtifactSize int64 `json:"maxArtifactSize,omitempty"`
 	// AttemptRetentionHours is how long a finished attempt (completed, failed
 	// or cancelled) stays in durable state after its last update; default 7
 	// days. ParkedAttemptRetentionHours is the same for an attempt parked on a
@@ -181,10 +184,8 @@ func (c *Config) applyDefaults() error {
 		return fmt.Errorf("resolve runner state directory: %w", err)
 	}
 	c.StateDir = abs
-	if c.MaximumCapacity <= 0 {
-		c.MaximumCapacity = 1
-	} else if c.MaximumCapacity > 1 {
-		return errors.New("runner maximumCapacity must be 1 for the single-execution runner")
+	if c.MaximumCapacity < 0 {
+		return errors.New("runner maximumCapacity cannot be negative")
 	}
 	if c.MaxEvents <= 0 {
 		c.MaxEvents = defaultMaxEvents

@@ -9,7 +9,12 @@ import { authFetch } from '@/auth/session'
 import { organizationRow, organizationsURL } from '@/lib/tenancyApi'
 import { isWorkspaceUsable, useTenantStore, type OrgRow, type WorkspaceRow } from '@/stores/tenant'
 import { readOrganizationWorkspace } from '@/router/landingPreference'
-import { preferredWorkspace } from '@/router/workspaceEntry'
+import {
+  isOrgProvisioning,
+  selectWorkspaceEntry,
+  WORKSPACE_PROVISIONING_POLL_MS,
+  WORKSPACE_PROVISIONING_TIMEOUT_MS,
+} from '@/router/workspaceEntry'
 import { requestIdV7 } from '@/lib/requestId'
 
 const tenant = useTenantStore()
@@ -120,9 +125,7 @@ async function load(revision = generation) {
   hasSnapshot.value = true
   error.value = ''
   if (!navigationRetryTarget.value) navigationError.value = null
-  const workspace = workspaceToRetry
-    ? rows.value.find(row => row.uuid === workspaceToRetry && isWorkspaceUsable(row))
-    : preferredWorkspace(rows.value, readOrganizationWorkspace(auth.user, target))
+  const workspace = selectWorkspaceEntry(rows.value, readOrganizationWorkspace(auth.user, target), workspaceToRetry)
   workspaceToRetry = null
   if (workspace) {
     waiting.value = false
@@ -130,10 +133,10 @@ async function load(revision = generation) {
     await enter(workspace)
     return
   }
-  waiting.value = rows.value.some(row => !isWorkspaceUsable(row)) || org.value?.initialWorkspacePending === true
+  waiting.value = isOrgProvisioning(org.value, rows.value)
   // Poll only while provisioning, and stop after a minute or leaving this page.
-  timedOut.value = waiting.value && Date.now() - started >= 60_000
-  if (waiting.value && !timedOut.value) timer = setTimeout(() => { void load(revision) }, 2500)
+  timedOut.value = waiting.value && Date.now() - started >= WORKSPACE_PROVISIONING_TIMEOUT_MS
+  if (waiting.value && !timedOut.value) timer = setTimeout(() => { void load(revision) }, WORKSPACE_PROVISIONING_POLL_MS)
 }
 async function retry() {
   if (loading.value || creating.value || opening.value) return
@@ -187,6 +190,17 @@ watch(orgID, () => {
   const retryWorkspace = history.state.retryWorkspace
   workspaceToRetry = typeof retryWorkspace === 'string' ? retryWorkspace : null
   if (workspaceToRetry) history.replace(route.fullPath, { retryWorkspace: null })
+  if (
+    !workspaceToRetry &&
+    tenant.workspaceLoadStateByOrg[orgID.value] === 'ready' &&
+    tenant.activeOrg?.uuid === orgID.value &&
+    !tenant.activeOrg.initialWorkspacePending
+  ) {
+    generation++
+    loadedOrg.value = tenant.activeOrg
+    hasSnapshot.value = true
+    return
+  }
   void retry()
 }, { immediate: true })
 onBeforeUnmount(() => { generation++; clearTimeout(timer) })
@@ -205,10 +219,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
       :title="`Could not open ${navigationError.workspace.displayName || navigationError.workspace.uuid}`"
       :action-label="navigationRetryTarget ? 'Try again' : ''" action-busy-label="Opening…"
       :action-busy="!!opening || loading || !!error" @action="retryNavigation" />
-    <div v-if="!error && loading && !hasSnapshot" role="status" class="flex items-center gap-3 py-10 text-text-secondary">
-      <Loader2 class="h-5 w-5 animate-spin" />Loading workspaces…
-    </div>
-    <template v-else-if="hasSnapshot || !error">
+    <template v-if="hasSnapshot">
       <input v-if="rows.length > 5" v-model="search" type="search" class="k-input mt-6" aria-label="Search workspaces" placeholder="Search workspaces" />
       <div v-if="rows.length" class="mt-6 divide-y divide-border-subtle border-y border-border-subtle" :aria-busy="loading">
         <button v-for="workspace in visible" :key="workspace.uuid" type="button"
@@ -225,7 +236,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
       <div v-if="waiting && !error" role="status" class="mt-6 text-sm text-text-secondary">
         <p class="font-medium text-text-primary">Preparing your workspace…</p>
         <p v-if="timedOut" class="mt-1">This is taking longer than expected. Check again to resume waiting.</p>
-        <p v-else class="mt-1">We’ll open it when it’s ready if it’s your only workspace or your last visited one.</p>
+        <p v-else class="mt-1">We’ll open it automatically when it’s ready.</p>
         <button class="k-btn k-btn--text mt-3" :aria-disabled="loading ? 'true' : undefined" :aria-busy="loading" @click="retry">{{ loading ? 'Checking…' : 'Check again' }}</button>
       </div>
       <div v-else-if="!rows.length" class="mt-8">
