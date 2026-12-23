@@ -6,7 +6,7 @@ import viewSource from './GenerativeUIView.vue?raw'
 import chatMessageSource from '../views/ChatMessage.vue?raw'
 import { useHoverDetailCard } from '@portal/agentkit/useHoverDetailCard'
 import { agentWorkbenchIcons } from '../agent-workbench'
-import { boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge } from '../generative-ui/host'
+import { boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge, resolveHostFontFaceCss } from '../generative-ui/host'
 import { MCP_APP_PROXY_URL, MCP_APP_SANDBOX } from '../mcp-apps/host'
 import type { ToolUI } from '../types'
 
@@ -45,7 +45,7 @@ function setupView(overrides: Partial<{
   const state = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
     'copyTextToClipboard', 'MCP_APP_PROXY_URL', 'MCP_APP_SANDBOX', 'toast',
-    'boundedGenerativeUIHeight', 'buildGenerativeUIHTML', 'GenerativeUIBridge',
+    'boundedGenerativeUIHeight', 'buildGenerativeUIHTML', 'GenerativeUIBridge', 'resolveHostFontFaceCss',
     'useHoverDetailCard', 'Check', 'Code2', 'Info',
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiledView}
@@ -60,7 +60,7 @@ function setupView(overrides: Partial<{
   )(
     computed, nextTick, () => {}, () => {}, ref, watch,
     copyTextToClipboard, MCP_APP_PROXY_URL, MCP_APP_SANDBOX, toast,
-    boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge,
+    boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge, resolveHostFontFaceCss,
     useHoverDetailCard, Check, Code2, Info,
     <T>(p: T) => p, () => props, () => emit,
   )

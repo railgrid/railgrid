@@ -49,8 +49,19 @@ test('generativeUIHost builds CSP-isolated HTML, bounds height, and enforces RPC
   const doc = genUIHost.buildGenerativeUIHTML('<div id="chart">Sales</div>', { theme: 'light', placement: 'inline' })
   assert.match(doc, /Content-Security-Policy/)
   assert.match(doc, /class="light"/)
+  assert.match(doc, /--font-sans:\s*"Instrument Sans Variable"/)
+  assert.match(doc, /--font-mono:\s*"IBM Plex Mono"/)
   assert.match(doc, /ui\/notifications\/size-changed/)
   assert.match(doc, /<div id="chart">Sales<\/div>/)
+
+  const withFonts = genUIHost.buildGenerativeUIHTML('<p>ok</p>', {
+    theme: 'dark',
+    placement: 'workbench',
+    fontFaceCss: '@font-face { font-family: "Instrument Sans Variable"; src: url("data:font/woff2;base64,AAAA") format("woff2"); } </style><script>bad()</script>',
+  })
+  assert.match(withFonts, /data:font\/woff2;base64,AAAA/)
+  assert.doesNotMatch(withFonts, /<\/style><script>bad\(\)<\/script>/)
+  assert.match(withFonts, /<\\\/style>/)
 
   const posted = []
   const sizes = []
@@ -84,6 +95,81 @@ test('generativeUIHost builds CSP-isolated HTML, bounds height, and enforces RPC
   bridge.handle({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: {} })
   assert.equal(posted[2].id, 7)
   assert.equal(posted[2].error.code, -32601)
+})
+
+test('resolveHostFontFaceCss resolves relative URLs against sheet.href, filters Latin subsets, and retries empty results', async () => {
+  class FakeCSSFontFaceRule {
+    constructor(props) { this.props = props }
+    get style() {
+      return { getPropertyValue: (name) => this.props[name] ?? '' }
+    }
+  }
+  const origWindow = globalThis.window
+  const origDocument = globalThis.document
+  const origFetch = globalThis.fetch
+  const origRule = globalThis.CSSFontFaceRule
+  try {
+    const fetchedUrls = []
+    let failFetch = true
+    const latinRule = new FakeCSSFontFaceRule({
+      'font-family': '"Instrument Sans Variable"',
+      'font-style': 'normal',
+      'font-weight': '400 700',
+      'font-display': 'swap',
+      'unicode-range': 'U+0000-00FF, U+2000-206F',
+      src: 'url("./instrument-sans-latin.woff2") format("woff2-variations")',
+    })
+    const cssomLatinMonoRule = new FakeCSSFontFaceRule({
+      'font-family': '"IBM Plex Mono"',
+      'font-style': 'normal',
+      'font-weight': '400',
+      'font-display': 'swap',
+      'unicode-range': 'U+0-FF, U+131',
+      src: 'url("./ibm-plex-mono-latin.woff2") format(woff2)',
+    })
+    const cyrillicRule = new FakeCSSFontFaceRule({
+      'font-family': '"IBM Plex Mono"',
+      'font-style': 'normal',
+      'font-weight': '400',
+      'font-display': 'swap',
+      'unicode-range': 'U+0400-045F',
+      src: 'url("./ibm-plex-mono-cyrillic.woff2") format("woff2")',
+    })
+    globalThis.CSSFontFaceRule = FakeCSSFontFaceRule
+    globalThis.window = { location: { href: 'https://console.example/org/ws/addons/agents/threads/1', origin: 'https://console.example' } }
+    globalThis.document = {
+      styleSheets: [{ href: 'https://console.example/assets/index-abc.css', cssRules: [latinRule, cssomLatinMonoRule, cyrillicRule] }],
+    }
+    globalThis.fetch = async (url) => {
+      fetchedUrls.push(url)
+      if (failFetch) return { ok: false }
+      return { ok: true, arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer }
+    }
+
+    genUIHost.resetHostFontFaceCssCache()
+    const first = await genUIHost.resolveHostFontFaceCss()
+    assert.equal(first, '')
+    assert.deepEqual(fetchedUrls, [
+      'https://console.example/assets/instrument-sans-latin.woff2',
+      'https://console.example/assets/ibm-plex-mono-latin.woff2',
+    ])
+
+    failFetch = false
+    const second = await genUIHost.resolveHostFontFaceCss()
+    assert.match(second, /font-family: "Instrument Sans Variable"/)
+    assert.match(second, /format\("woff2-variations"\)/)
+    assert.match(second, /font-family: "IBM Plex Mono"/)
+    assert.match(second, /format\("woff2"\)/)
+    assert.match(second, /data:font\/woff2;base64,AQIDBA==/)
+    assert.equal(fetchedUrls.length, 4)
+    assert.ok(fetchedUrls.every(u => u.endsWith('-latin.woff2')))
+  } finally {
+    genUIHost.resetHostFontFaceCssCache()
+    globalThis.window = origWindow
+    globalThis.document = origDocument
+    globalThis.fetch = origFetch
+    globalThis.CSSFontFaceRule = origRule
+  }
 })
 
 test('toolCallToActivityRow and formatToolDetails map statuses and pretty-print JSON payloads', () => {
@@ -258,8 +344,8 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 91\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*91;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 92\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*92;/)
   assert.match(agentUICss, /\.k-ai-message:has\(\.k-ai-timestamp :focus-visible, \.k-ai-message-hover-action:focus-visible\)/)
   assert.doesNotMatch(agentUICss, /\.k-ai-message:focus-within\s+\.k-ai-message-hover-action\b/)
   assert.match(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow:\s*visible;/)

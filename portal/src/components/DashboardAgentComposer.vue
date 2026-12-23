@@ -1100,7 +1100,7 @@ async function send() {
   color: var(--color-text-primary);
 }
 .dashboard-home__error-detail {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--color-text-secondary);
 }
 .dashboard-home__resume-pill {
@@ -1128,7 +1128,7 @@ async function send() {
   border: none;
   background: transparent;
   color: var(--color-text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
 }
