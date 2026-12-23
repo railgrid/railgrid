@@ -41,6 +41,26 @@ function mountModalScript(initialProps = {}) {
   const onBeforeUnmount = () => {}
   const deriveFolderSlug = s => s
   const deriveProjectSlug = s => s
+  const EDGE_CONFLICT_RETRY_MESSAGE = 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
+  const formatEdgeMutationError = (err, fallback) =>
+    err?.status === 409 ? EDGE_CONFLICT_RETRY_MESSAGE : (err instanceof Error && err.message ? err.message : fallback)
+  const removeLocalProjectFromSpec = (spec, target) => {
+    let folders = [...(spec.folders ?? [])]
+    let folderSets = [...(spec.folderSets ?? [])]
+    const cascadeRemovedSetIds = []
+    if (target.kind === 'set') {
+      folderSets = folderSets.filter(s => s.id !== target.id)
+    } else {
+      folders = folders.filter(f => f.id !== target.id)
+      const kept = []
+      for (const s of folderSets) {
+        if (s.primaryFolderId === target.id || (s.additionalFolderIds ?? []).includes(target.id)) cascadeRemovedSetIds.push(s.id)
+        else kept.push(s)
+      }
+      folderSets = kept
+    }
+    return { folders, folderSets, cascadeRemovedSetIds }
+  }
   const dragCarriesFiles = () => false
   const chunkProjectUploadFiles = files => (files.length ? [files] : [])
   const deriveDisplayNameFromSource = s => s
@@ -71,7 +91,9 @@ function mountModalScript(initialProps = {}) {
   const state = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
     'props', 'emit', 'defineProps', 'defineEmits',
-    'deriveFolderSlug', 'deriveProjectSlug', 'dragCarriesFiles',
+    'deriveFolderSlug', 'deriveProjectSlug',
+    'EDGE_CONFLICT_RETRY_MESSAGE', 'formatEdgeMutationError', 'removeLocalProjectFromSpec',
+    'dragCarriesFiles',
     'chunkProjectUploadFiles', 'deriveDisplayNameFromSource', 'encodeProjectUploadFile',
     'extractDroppedProjectFiles', 'formatOversizedUploadError', 'formatUploadByteSize', 'parseGitHubRepoInput',
     'prepareProjectUploadFiles', 'validatePreparedProjectUpload',
@@ -82,14 +104,16 @@ function mountModalScript(initialProps = {}) {
       importRepos, codeConnections, gitSearch, inlineGitCandidate, showGitEmptyState,
       saving, removing, busy, formError,
       emptyCopyLead, emptyLinkPrefix, emptyLinkLabel, emptyLinkSuffix, emptyFallbackText,
-      onConnectEdgeClick, onConnectCodeClick, requestClose,
+      onConnectEdgeClick, onConnectCodeClick, requestClose, removeProject,
       openAddSource, startBlankCloud, selectWorkspaceRepo, selectInlineGitRepo,
       acceptUploadSelection, removeAttachedSource, saveHosted,
     }`,
   )(
     computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
     props, emit, defineProps, defineEmits,
-    deriveFolderSlug, deriveProjectSlug, dragCarriesFiles,
+    deriveFolderSlug, deriveProjectSlug,
+    EDGE_CONFLICT_RETRY_MESSAGE, formatEdgeMutationError, removeLocalProjectFromSpec,
+    dragCarriesFiles,
     chunkProjectUploadFiles, deriveDisplayNameFromSource, encodeProjectUploadFile,
     extractDroppedProjectFiles, formatOversizedUploadError, formatUploadByteSize, parseGitHubRepoInput,
     prepareProjectUploadFiles, validatePreparedProjectUpload,
@@ -204,6 +228,64 @@ test('LocalProjectModal composes empty-state copy cleanly and renders a single l
   assert.doesNotMatch(modalSFC.template, /lp-empty__link--btn/)
   assert.match(modalSFC.template, /:aria-disabled="busy \? 'true' : undefined"/)
   assert.match(modalSFC.template, /:tabindex="busy \? -1 : undefined"/)
+})
+
+test('LocalProjectModal.removeProject delegates cascade removal to removeLocalProjectFromSpec and formats 409 conflicts', async () => {
+  const spec = {
+    folders: [
+      { id: 'main', path: '/repos/main' },
+      { id: 'docs', path: '/repos/docs' },
+    ],
+    folderSets: [
+      { id: 'combo', primaryFolderId: 'main', additionalFolderIds: ['docs'] },
+    ],
+  }
+  const catalog = {
+    edgeKind: 'LinuxServer',
+    edgeName: 'dev-box',
+    folders: [],
+    folderSets: [],
+    projects: [],
+    allSpecFolders: spec.folders,
+    allSpecFolderSets: spec.folderSets,
+  }
+  let refreshed = 0
+  const m = mountModalScript({
+    catalog,
+    editingProject: { kind: 'folder', id: 'main', displayName: 'Main', folders: [] },
+    client: {
+      updateLocalProjects: async (_kind, _name, mutate) => {
+        const next = mutate(spec)
+        spec.folders = next.folders
+        spec.folderSets = next.folderSets
+      },
+      refreshEdges: async () => { refreshed += 1 },
+    },
+  })
+  await m.removeProject()
+  assert.equal(refreshed, 1)
+  assert.deepEqual(spec.folders.map(f => f.id), ['docs'])
+  assert.deepEqual(spec.folderSets, [])
+  assert.deepEqual(m.emitted, [
+    { event: 'removed', args: [{ kind: 'folder', id: 'main', cascadeRemovedSetIds: ['combo'] }] },
+    { event: 'close', args: [] },
+  ])
+
+  const conflictModal = mountModalScript({
+    catalog,
+    editingProject: { kind: 'folder', id: 'docs', displayName: 'Docs', folders: [] },
+    client: {
+      updateLocalProjects: async () => {
+        const err = new Error('conflict')
+        err.status = 409
+        throw err
+      },
+      refreshEdges: async () => {},
+    },
+  })
+  await conflictModal.removeProject()
+  assert.equal(conflictModal.formError.value, 'This edge was modified elsewhere. Close and reopen to reload, then try again.')
+  assert.equal(conflictModal.emitted.length, 0)
 })
 
 test('LocalProjectModal uses Variant B source-first flow with Start blank, Git import, and upload', async () => {

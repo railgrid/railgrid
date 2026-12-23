@@ -237,41 +237,120 @@ export function deriveProjectSlug(rawName: string): string {
     .slice(0, 62)
 }
 
-export function edgeFolderCatalogForEdge(edge: EdgeServerLike): EdgeFolderCatalog {
+export interface EdgeFolderCatalogOptions {
+  includeUnready?: boolean
+}
+
+export interface RemoveLocalProjectSpecResult {
+  folders: EdgeFolderSpec[]
+  folderSets: EdgeFolderSetSpec[]
+  cascadeRemovedSetIds: string[]
+}
+
+export const EDGE_CONFLICT_RETRY_MESSAGE = 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
+
+export function formatEdgeMutationError(err: unknown, fallback: string): string {
+  const status = (err as { status?: number } | null)?.status
+  if (status === 409) return EDGE_CONFLICT_RETRY_MESSAGE
+  return err instanceof Error && err.message ? err.message : fallback
+}
+
+export function removeLocalProjectFromSpec(
+  spec: { folders?: readonly EdgeFolderSpec[]; folderSets?: readonly EdgeFolderSetSpec[] },
+  target: { kind: 'set' | 'folder'; id: string },
+): RemoveLocalProjectSpecResult {
+  let nextFolders = [...(spec.folders ?? [])]
+  let nextSets = [...(spec.folderSets ?? [])]
+  const cascadeRemovedSetIds: string[] = []
+  if (target.kind === 'set') {
+    nextSets = nextSets.filter(s => s.id !== target.id)
+  } else {
+    nextFolders = nextFolders.filter(f => f.id !== target.id)
+    const keptSets: EdgeFolderSetSpec[] = []
+    for (const s of nextSets) {
+      if (s.primaryFolderId === target.id || (s.additionalFolderIds ?? []).includes(target.id)) {
+        cascadeRemovedSetIds.push(s.id)
+      } else {
+        keptSets.push(s)
+      }
+    }
+    nextSets = keptSets
+  }
+  return {
+    folders: nextFolders,
+    folderSets: nextSets,
+    cascadeRemovedSetIds,
+  }
+}
+
+function normalizeAdditionalFolderIds(primaryFolderId: string, rawIds?: readonly string[]): string[] {
+  const seen = new Set<string>([primaryFolderId])
+  const out: string[] = []
+  for (const rawId of rawIds ?? []) {
+    const id = rawId.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
+export function edgeFolderCatalogForEdge(
+  edge: EdgeServerLike,
+  options: EdgeFolderCatalogOptions = {},
+): EdgeFolderCatalog {
   const kind = edge.kind || 'LinuxServer'
   const edgeName = edge.metadata?.name ?? ''
   const allSpecFolders = edge.spec?.folders ?? []
   const allSpecFolderSets = edge.spec?.folderSets ?? []
   const specByID = new Map<string, EdgeFolderSpec>(allSpecFolders.map(f => [f.id, f]))
-  const readyFolders: ReadyEdgeFolder[] = (edge.status?.folders ?? [])
-    .filter(f => f.ready)
-    .map(f => {
-      const sp = specByID.get(f.id)
-      return {
-        ...f,
-        displayName: sp?.displayName,
-        description: sp?.description,
-      }
-    })
-  const readyByID = new Map(readyFolders.map(f => [f.id, f]))
-  const validSets = allSpecFolderSets.filter(
-    s => readyByID.has(s.primaryFolderId) && (s.additionalFolderIds ?? []).every(id => readyByID.has(id)),
-  )
+  const statusFolders = edge.status?.folders ?? []
+  const statusByID = new Map<string, EdgeFolderStatus>(statusFolders.map(f => [f.id, f]))
+
+  const catalogFolders: ReadyEdgeFolder[] = options.includeUnready
+    ? allSpecFolders.map(sp => {
+        const st = statusByID.get(sp.id)
+        return {
+          ...st,
+          id: sp.id,
+          path: sp.path || st?.path,
+          ready: Boolean(st?.ready),
+          allowDirect: st?.allowDirect !== undefined ? Boolean(st.allowDirect) : Boolean(sp.allowDirect),
+          defaultMode: st?.defaultMode || sp.defaultMode,
+          displayName: sp.displayName,
+          description: sp.description,
+        }
+      })
+    : statusFolders
+        .filter(f => f.ready)
+        .map(f => {
+          const sp = specByID.get(f.id)
+          return {
+            ...f,
+            displayName: sp?.displayName,
+            description: sp?.description,
+          }
+        })
+
+  const folderByID = new Map(catalogFolders.map(f => [f.id, f]))
+  const validSets = allSpecFolderSets.filter(s => {
+    if (!folderByID.has(s.primaryFolderId)) return false
+    if (options.includeUnready) {
+      return (s.additionalFolderIds ?? []).every(rawId => {
+        const id = rawId.trim()
+        return !id || folderByID.has(id)
+      })
+    }
+    return (s.additionalFolderIds ?? []).every(id => folderByID.has(id))
+  })
 
   const projects: LocalProjectEntry[] = []
   for (const s of validSets) {
-    const seen = new Set<string>([s.primaryFolderId])
-    const additionalIds: string[] = []
-    for (const rawId of s.additionalFolderIds ?? []) {
-      const id = rawId.trim()
-      if (!id || seen.has(id)) continue
-      seen.add(id)
-      additionalIds.push(id)
-    }
+    const additionalIds = normalizeAdditionalFolderIds(s.primaryFolderId, s.additionalFolderIds)
     const ids = [s.primaryFolderId, ...additionalIds]
-    const memberFolders = ids.map(id => readyByID.get(id)!).filter(Boolean)
+    const memberFolders = ids.map(id => folderByID.get(id)!).filter(Boolean)
     const blocker = memberFolders.find(f => !f.allowDirect)
-    const primary = readyByID.get(s.primaryFolderId)
+    const primary = folderByID.get(s.primaryFolderId)
     const allowDirectAll = !blocker
     const isGitProject = Boolean(primary?.isGitRepo)
     projects.push({
@@ -287,7 +366,7 @@ export function edgeFolderCatalogForEdge(edge: EdgeServerLike): EdgeFolderCatalo
       defaultMode: allowDirectAll && (!isGitProject || primary?.defaultMode === 'direct') ? 'direct' : 'worktree',
     })
   }
-  for (const f of readyFolders) {
+  for (const f of catalogFolders) {
     const allowDirectAll = Boolean(f.allowDirect)
     const isGitProject = Boolean(f.isGitRepo)
     projects.push({
@@ -307,7 +386,7 @@ export function edgeFolderCatalogForEdge(edge: EdgeServerLike): EdgeFolderCatalo
   return {
     edgeName,
     edgeKind: kind,
-    folders: readyFolders,
+    folders: catalogFolders,
     folderSets: validSets,
     projects,
     allSpecFolders,

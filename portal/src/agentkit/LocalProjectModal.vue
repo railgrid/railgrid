@@ -23,6 +23,9 @@ import { dragCarriesFiles } from './attachmentDrag'
 import {
   deriveFolderSlug,
   deriveProjectSlug,
+  EDGE_CONFLICT_RETRY_MESSAGE,
+  formatEdgeMutationError,
+  removeLocalProjectFromSpec,
   type CodeConnectionOption,
   type EdgeFolderCatalog,
   type EdgeFolderSetSpec,
@@ -818,7 +821,7 @@ async function save() {
     if (err?.status === 409) {
       formError.value = err.name === 'Error' && err.message && err.message.includes('Close and reopen')
         ? err.message
-        : 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
+        : EDGE_CONFLICT_RETRY_MESSAGE
     } else {
       formError.value = e instanceof Error ? e.message : 'Could not save project.'
     }
@@ -834,27 +837,16 @@ async function removeProject() {
   removing.value = true
   formError.value = ''
   try {
-    const cascadeRemovedSetIds: string[] = []
+    let cascadeRemovedSetIds: string[] = []
     await props.client.updateLocalProjects(cat.edgeKind, cat.edgeName, ({ folders, folderSets }) => {
-      let nextFolders = [...(folders ?? [])]
-      let nextSets = [...(folderSets ?? [])]
-      if (editing.kind === 'set') {
-        nextSets = nextSets.filter(s => s.id !== editing.id)
-      } else {
-        nextFolders = nextFolders.filter(f => f.id !== editing.id)
-        const keptSets: EdgeFolderSetSpec[] = []
-        for (const s of nextSets) {
-          if (s.primaryFolderId === editing.id || (s.additionalFolderIds ?? []).includes(editing.id)) {
-            cascadeRemovedSetIds.push(s.id)
-          } else {
-            keptSets.push(s)
-          }
-        }
-        nextSets = keptSets
-      }
+      const result = removeLocalProjectFromSpec(
+        { folders, folderSets },
+        { kind: editing.kind, id: editing.id },
+      )
+      cascadeRemovedSetIds = result.cascadeRemovedSetIds
       return {
-        folders: nextFolders,
-        folderSets: nextSets,
+        folders: result.folders,
+        folderSets: result.folderSets,
       }
     })
     await props.client.refreshEdges()
@@ -865,10 +857,7 @@ async function removeProject() {
     })
     emit('close')
   } catch (e) {
-    const status = (e as { status?: number } | null)?.status
-    formError.value = status === 409
-      ? 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
-      : (e instanceof Error ? e.message : 'Could not remove project.')
+    formError.value = formatEdgeMutationError(e, 'Could not remove project.')
   } finally {
     removing.value = false
   }
