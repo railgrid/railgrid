@@ -239,11 +239,50 @@ test('failed creation preserves its draft and read state through a guarded expli
   assert.equal(api.name.value, '')
 })
 
+test('WorkspaceChooserPage omits the legacy Loading workspaces spinner and skips redundant fetch when pre-hydrated empty', async () => {
+  assert.doesNotMatch(source, /Loading workspaces…/)
+  assert.match(source, /<template v-if="hasSnapshot">/)
+  assert.doesNotMatch(source, /<template v-if="hasSnapshot \|\| !error">/)
+  const { api, tenant, changeOrg } = setup()
+  let orgReads = 0
+  const preHydratedOrg = { uuid: 'org-a', displayName: 'Team', role: 'admin', initialWorkspacePending: false }
+  const customTenant = reactive({
+    activeOrg: preHydratedOrg,
+    workspacesByOrg: { 'org-a': [] },
+    workspaceLoadStateByOrg: { 'org-a': 'ready' },
+    async fetchWorkspaces() { throw new Error('should not refetch pre-hydrated empty org') },
+    async createWorkspace() { return null },
+  })
+  const customApi = runInNewContext(`${code}\n({ hasSnapshot, loading, loadedOrg, error })`, {
+    ...tenancyApi,
+    ref, computed, nextTick,
+    useRoute: () => ({ params: { orgID: 'org-a' }, query: {}, fullPath: '/org-a/workspaces' }),
+    useRouter: () => ({ options: { history: { state: {}, replace() {} } }, replace: async () => undefined }),
+    window: { location: { reload() {} } },
+    useTenantStore: () => customTenant,
+    useAuthStore: () => ({ user: { userId: 'alice' } }),
+    useRouteContextStore: () => ({ blocksRoute: () => false }),
+    authFetch: async () => { orgReads++; return organizationObject(preHydratedOrg) },
+    isWorkspaceUsable: usable, preferredWorkspace,
+    requestIdV7: () => '01900000-0000-7000-8000-000000000000',
+    readOrganizationWorkspace: () => null,
+    watch: (src, cb) => { if (!Array.isArray(src)) cb() },
+    onBeforeUnmount: () => {},
+    setTimeout, clearTimeout, Date, Error,
+  })
+  assert.equal(orgReads, 0)
+  assert.equal(customApi.hasSnapshot.value, true)
+  assert.equal(customApi.loading.value, false)
+  assert.equal(customApi.loadedOrg.value.uuid, 'org-a')
+  assert.equal(customApi.error.value, '')
+  assert.ok(api && tenant && changeOrg)
+})
+
 test('navigation retry opens the failed target rather than refreshing or creating', async () => {
-  const { api, state, navigations } = setup()
+  const { api, state, tenant, navigations } = setup()
   state.org.initialWorkspacePending = false
   state.rows = ['a', 'b'].map(id => ({ uuid: `ws-${id}`, clusterName: `cluster-${id}` }))
-  await api.retry()
+  tenant.workspacesByOrg['org-a'] = state.rows
   state.navigate = async () => new Error('Navigation aborted')
   await api.enter(state.rows[1])
   assert.equal(api.navigationError.value.workspace.uuid, 'ws-b')
@@ -264,9 +303,10 @@ test('navigation retry opens the failed target rather than refreshing or creatin
 test('a rejected workspace load waits for Retry, then reloads and rechecks the same workspace once', async () => {
   const rows = ['a', 'b'].map(id => ({ uuid: `ws-${id}`, clusterName: `cluster-${id}` }))
   const fixture = setup()
+  fixture.state.org.initialWorkspacePending = false
   fixture.state.rows = rows
+  fixture.tenant.workspacesByOrg['org-a'] = rows
   fixture.state.navigate = async () => { throw new TypeError('Failed to fetch dynamically imported module') }
-  await fixture.api.retry()
   await fixture.api.enter(rows[1])
   assert.equal(fixture.api.navigationError.value.workspace.uuid, 'ws-b')
   assert.equal(fixture.navigations.length, 1)
@@ -283,6 +323,7 @@ test('a rejected workspace load waits for Retry, then reloads and rechecks the s
     afterReload.changeOrg()
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(afterReload.history.state.retryWorkspace, null)
+    // Explicit retryWorkspace must not silently open a different workspace when unavailable.
     assert.deepEqual(afterReload.navigations.map(to => to.params.workspaceID), available ? ['ws-b'] : [])
   }
 })
@@ -311,15 +352,14 @@ test('a previous organization cannot publish late creation or navigation failure
 
 test('refresh clears navigation failures for removed or unusable workspaces', async () => {
   for (const unavailable of [null, { uuid: 'ws-b' }]) {
-    const { api, state, navigations } = setup()
+    const { api, state, tenant, navigations } = setup()
     state.org.initialWorkspacePending = false
     state.rows = [{ uuid: 'ws-a', clusterName: 'cluster-a' }, { uuid: 'ws-b', clusterName: 'cluster-b' }]
-    await api.retry()
+    tenant.workspacesByOrg['org-a'] = state.rows
     state.navigate = async () => { throw new Error('Navigation unavailable') }
     await api.enter(state.rows[1])
     assert.equal(api.navigationError.value.workspace.uuid, 'ws-b')
-    state.rows = [state.rows[0], { uuid: 'ws-c', clusterName: 'cluster-c' }]
-    if (unavailable) state.rows.push(unavailable)
+    state.rows = unavailable ? [unavailable] : []
     await api.retry()
     assert.equal(api.navigationError.value, null)
     await api.retryNavigation()

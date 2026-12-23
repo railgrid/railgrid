@@ -50,7 +50,6 @@ function setup() {
       this.workspacesByOrg[org] = state.rows
       this.workspaceLoadStateByOrg[org] = state.status
     },
-    beginWorkspaceTransition: () => 1, endWorkspaceTransition() {},
   })
   const api = runInNewContext(`${code}\n({ submit, checkReady, close, name, busy, created, error, timedOut, canCreate, planLimitReached, reviewPlans })`, {
     ...tenancyApi,

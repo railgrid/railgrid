@@ -271,12 +271,7 @@ async function chooseWorkspace(workspace: WorkspaceRow): Promise<void> {
   close({ restoreFocus: true })
   const changed = workspace.uuid !== tenant.workspaceUUID
   if (!changed) return
-  const transitionToken = tenant.beginWorkspaceTransition()
-  try {
-    await router.push({ name: 'dashboard', params: { orgID: workspace.orgUUID, workspaceID: workspace.uuid } })
-  } finally {
-    tenant.endWorkspaceTransition(transitionToken)
-  }
+  await router.push({ name: 'dashboard', params: { orgID: workspace.orgUUID, workspaceID: workspace.uuid } })
 }
 
 function openCreateWorkspace() {

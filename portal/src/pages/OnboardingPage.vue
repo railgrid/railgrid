@@ -26,7 +26,7 @@ import FormSelect, { type FormSelectOption } from '@/portalkit/FormSelect.vue'
 import { readOrganizationWorkspace } from '@/router/landingPreference'
 import { preferredWorkspace } from '@/router/workspaceEntry'
 import { useAuthStore } from '@/stores/auth'
-import { isWorkspaceUsable, useTenantStore } from '@/stores/tenant'
+import { useTenantStore } from '@/stores/tenant'
 import { trackEvent } from '@/telemetry/track'
 
 const auth = useAuthStore()
@@ -100,11 +100,8 @@ async function openWorkspace(org: string, deadline = Date.now() + 60_000) {
     )
     if (!current()) return false
     const workspace = preferredWorkspace(workspaces, remembered)
-    const needsSelection = workspaces.length > 1 && !workspaces.some(row => row.uuid === remembered) && workspaces.some(isWorkspaceUsable)
-    if (workspace || needsSelection) {
-      const failure = await router.replace(workspace
-        ? { name: 'dashboard', params: { orgID: org, workspaceID: workspace.uuid } }
-        : { name: 'workspace-chooser', params: { orgID: org } })
+    if (workspace) {
+      const failure = await router.replace({ name: 'dashboard', params: { orgID: org, workspaceID: workspace.uuid } })
       if (failure && current()) throw new Error('Unable to open your workspace. Try again.')
       return !failure
     }
