@@ -51,6 +51,10 @@ const props = withDefaults(defineProps<{
   size?: 'md' | 'sm'
   /** Explicitly render the bordered overflow box trigger. */
   bordered?: boolean
+  /** Extra class(es) applied to teleported root menu and flyout panels. */
+  panelClass?: string | string[] | Record<string, boolean>
+  /** Optional CSS selector for the enclosing pane used to size drilldown/flyout bounds. */
+  paneSelector?: string
 }>(), {
   disabled: false,
   busy: false,
@@ -60,6 +64,8 @@ const props = withDefaults(defineProps<{
   align: 'end',
   size: 'md',
   bordered: false,
+  panelClass: undefined,
+  paneSelector: undefined,
 })
 
 const accessibleLabel = computed(() => props.busy
@@ -98,18 +104,49 @@ const submenuStack = ref<string[]>([])
 const flyoutRefs = new Map<string, HTMLElement>()
 const flyoutStyles = ref<Record<string, string>[]>([])
 const navigationAnnouncement = ref('')
-const viewportWidth = ref(typeof window === 'undefined' ? 1280 : window.innerWidth)
+const portalTheme = ref<string | undefined>(undefined)
+const paneBounds = ref({ left: 8, right: typeof window === 'undefined' ? 1272 : Math.max(9, window.innerWidth - 8) })
+let paneObserver: ResizeObserver | null = null
 
-const drilldown = computed(() => viewportWidth.value < 650)
+const paneAvailableWidth = computed(() => Math.max(1, paneBounds.value.right - paneBounds.value.left))
+const drilldown = computed(() => paneAvailableWidth.value < 650)
 const customWidthStyle = computed(() => (props.wide ? { width: `${props.wide}px` } : undefined))
 
 type MenuRow =
   | { kind: 'back'; label: string }
   | { kind: 'item'; item: ActionMenuItem }
 
-function measureViewport(): void {
+function measurePane(): void {
   if (typeof window === 'undefined') return
-  viewportWidth.value = Math.max(1, window.innerWidth)
+  const vw = Math.max(1, window.innerWidth)
+  if (props.paneSelector) {
+    const pane = trigger.value?.closest(props.paneSelector)?.getBoundingClientRect()
+    if (pane && pane.width > 0) {
+      paneBounds.value = {
+        left: Math.ceil(Math.max(0, pane.left) + 8),
+        right: Math.floor(Math.min(vw, pane.right) - 8),
+      }
+      return
+    }
+  }
+  paneBounds.value = { left: 8, right: Math.max(9, vw - 8) }
+}
+
+function disconnectPaneObserver(): void {
+  paneObserver?.disconnect()
+  paneObserver = null
+}
+
+function observePane(): void {
+  disconnectPaneObserver()
+  if (!props.paneSelector || typeof ResizeObserver === 'undefined') return
+  const target = trigger.value?.closest(props.paneSelector)
+  if (!target) return
+  paneObserver = new ResizeObserver(() => {
+    measurePane()
+    if (open.value && !drilldown.value && flyoutChain.value.length) placeAllFlyouts()
+  })
+  paneObserver.observe(target)
 }
 
 function resolveSubmenuChain(stack: readonly string[]): ActionMenuItem[] {
@@ -280,8 +317,8 @@ function placeFlyout(level: number, row: HTMLElement): void {
   const menu = menuEl?.getBoundingClientRect()
   if (!parent || !menu || typeof window === 'undefined') return
   const rowRect = row.getBoundingClientRect()
-  const minLeft = 8
-  const maxRight = Math.max(minLeft + 1, window.innerWidth - 8)
+  const minLeft = paneBounds.value.left
+  const maxRight = Math.max(minLeft + 1, paneBounds.value.right)
   const menuWidth = menu.width || 202
   const menuHeight = menu.height || 240
   const parentStyle = level === 0 ? panelStyle.value : (flyoutStyles.value[level - 1] ?? {})
@@ -370,9 +407,11 @@ function closeFlyoutsFrom(level: number, restoreParentFocus = false): void {
 
 function openMenu(index = firstSelectableIndex()): void {
   if (unavailable.value || open.value || !props.items.length) return
-  measureViewport()
+  measurePane()
+  observePane()
   clearFlyoutsState()
   navigationAnnouncement.value = ''
+  portalTheme.value = trigger.value?.closest('[data-theme]')?.getAttribute('data-theme') || undefined
   resetPopupHost()
   open.value = true
   activeIndex.value = index
@@ -387,6 +426,7 @@ function openMenu(index = firstSelectableIndex()): void {
 
 function closeMenu(restoreFocus = false): void {
   if (!open.value) return
+  disconnectPaneObserver()
   closePopover()
   clearFlyoutsState()
   navigationAnnouncement.value = ''
@@ -858,13 +898,14 @@ watch(unavailable, blocked => {
 onMounted(() => {
   document.addEventListener('pointerdown', closeFromOutsidePointer, true)
   document.addEventListener('focusin', closeFromOutsideFocus)
-  if (typeof window !== 'undefined') window.addEventListener('resize', measureViewport, { passive: true })
+  if (typeof window !== 'undefined') window.addEventListener('resize', measurePane, { passive: true })
 })
 
 onBeforeUnmount(() => {
+  disconnectPaneObserver()
   document.removeEventListener('pointerdown', closeFromOutsidePointer, true)
   document.removeEventListener('focusin', closeFromOutsideFocus)
-  if (typeof window !== 'undefined') window.removeEventListener('resize', measureViewport)
+  if (typeof window !== 'undefined') window.removeEventListener('resize', measurePane)
 })
 </script>
 
@@ -927,9 +968,11 @@ onBeforeUnmount(() => {
         :id="menuID"
         ref="panelRef"
         class="k-menu k-action-menu__menu"
-        :class="{ 'k-action-menu__menu--primary': primaryMenu }"
+        :class="[{ 'k-action-menu__menu--primary': primaryMenu }, panelClass]"
+        :data-theme="portalTheme"
         :style="[modalPopover ? { inset: 'auto', margin: '0' } : {}, panelStyle, customWidthStyle]"
         :popover="modalPopover ? 'manual' : undefined"
+        data-action-menu-panel
         role="menu"
         :aria-label="currentDrilldownSubmenu ? currentDrilldownSubmenu.label : label"
         :aria-labelledby="currentDrilldownSubmenu ? undefined : triggerID"
@@ -976,6 +1019,7 @@ onBeforeUnmount(() => {
               :aria-disabled="row.item.disabled || row.item.busy ? 'true' : undefined"
               :aria-busy="row.item.busy ? 'true' : undefined"
               :data-action-id="row.item.id"
+              data-action-menu-control="true"
               :tabindex="index === activeIndex && isSelectable(index) ? 0 : -1"
               @focus="activeIndex = index"
               @pointerenter="handleRootPointerEnter(row, index, $event)"
@@ -1005,8 +1049,11 @@ onBeforeUnmount(() => {
         :key="`${level}:${flyout.id}`"
         :ref="el => setFlyoutRef(`${level}:${flyout.id}`, el)"
         class="k-menu k-action-menu__menu k-action-menu__submenu"
+        :class="panelClass"
+        :data-theme="portalTheme"
         :style="[modalPopover ? { inset: 'auto', margin: '0' } : {}, flyoutStyles[level] ?? {}]"
         :popover="modalPopover ? 'manual' : undefined"
+        data-action-menu-panel
         data-action-menu-flyout
         :data-action-menu-depth="level + 1"
         role="menu"
@@ -1030,6 +1077,7 @@ onBeforeUnmount(() => {
             :aria-disabled="childItem.disabled || childItem.busy ? 'true' : undefined"
             :aria-busy="childItem.busy ? 'true' : undefined"
             :data-action-id="childItem.id"
+            data-action-menu-control="true"
             :tabindex="childIndex === flyoutActiveIndexAt(level) && isFlyoutSelectable(level, childIndex) ? 0 : -1"
             @focus="setFlyoutActiveIndex(level, childIndex)"
             @pointerenter="handleFlyoutPointerEnter(level, childItem, childIndex, $event)"
