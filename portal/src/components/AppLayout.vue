@@ -11,7 +11,7 @@ import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useSidebarExpansion, useSidebarHoverOverlay } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
 import { useDockInsets } from '@/composables/useDockInsets'
-import { NAV_RAIL_COLLAPSED_PX, NAV_RAIL_EXPANDED_PX } from '@/composables/useLayoutInsets'
+import { MOBILE_HEADER_HEIGHT_PX, NAV_DRAWER_MOBILE_PX, NAV_RAIL_COLLAPSED_PX, NAV_RAIL_EXPANDED_PX } from '@/composables/useLayoutInsets'
 import { pageMargins } from '@/lib/dockLayout'
 import { AGENTS_LAUNCHER_RESERVE_PX } from '@/lib/overlayResize'
 import { useAddonDocksStore } from '@/stores/addonDocks'
@@ -91,7 +91,7 @@ const mainStyle = computed(() => {
   if (gettingStartedFocused.value) return undefined
   const terminalVisible = terminalStore.isVisible && terminalStore.sessions.length > 0 && !terminalStore.panelState.isFullscreen
   const terminalHeight = terminalVisible ? (terminalStore.panelState.isMinimized ? 44 : terminalStore.panelState.height) + 16 : 0
-  const launcherReserve = !layoutProps.fullBleed && agentsOverlay.chatLauncherVisible ? AGENTS_LAUNCHER_RESERVE_PX : 0
+  const launcherReserve = !narrow.value && !layoutProps.fullBleed && agentsOverlay.chatLauncherVisible ? AGENTS_LAUNCHER_RESERVE_PX : 0
   const paddingBottom = terminalHeight + launcherReserve
   return {
     ...(margins.value.left ? { marginLeft: `${margins.value.left}px` } : {}),
@@ -107,7 +107,7 @@ const mainClass = computed(() => [
   'relative z-10 min-h-0 min-w-0 flex-1',
   {
     'railgrid-shell-main--chat-closing': agentsOverlay.sidePanelClosing,
-    'railgrid-shell-main--chat-launcher': agentsOverlay.chatLauncherVisible,
+    'railgrid-shell-main--chat-launcher': !narrow.value && agentsOverlay.chatLauncherVisible,
   },
   layoutProps.fullBleed ? 'overflow-hidden p-0' : 'overflow-y-auto px-4 py-5 sm:px-8',
 ])
@@ -174,6 +174,8 @@ const workspaceOverflowOpen = ref(false)
 const navFilterQuery = ref('')
 const navFilterInputRef = ref<HTMLInputElement | null>(null)
 const navFilterFocused = ref(false)
+const mobileMenuTriggerRef = ref<HTMLButtonElement | null>(null)
+const mobileDrawerCloseRef = ref<HTMLButtonElement | null>(null)
 
 const {
   sidebarFocused,
@@ -227,12 +229,35 @@ function onGlobalQuickSearchKeydown(event: KeyboardEvent) {
   void openSidebarQuickSearch()
 }
 
+function closeMobileDrawerAndFocus() {
+  if (!narrow.value || !sidebarExpanded.value) return
+  closeNarrowSidebar()
+  void nextTick(() => mobileMenuTriggerRef.value?.focus())
+}
+
+function onMobileDrawerEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (!narrow.value || !sidebarExpanded.value) return
+  event.preventDefault()
+  closeMobileDrawerAndFocus()
+}
+
+watch(() => narrow.value && sidebarExpanded.value, async (open) => {
+  if (!open) return
+  await nextTick()
+  if (narrow.value && sidebarExpanded.value) {
+    mobileDrawerCloseRef.value?.focus()
+  }
+})
+
 onMounted(() => {
   window.addEventListener('keydown', onGlobalQuickSearchKeydown)
+  document.addEventListener('keydown', onMobileDrawerEscape)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalQuickSearchKeydown)
+  document.removeEventListener('keydown', onMobileDrawerEscape)
 })
 
 const {
@@ -255,15 +280,51 @@ const {
 } = useNavigationDock(
   computed(() => !narrow.value && sidebarExpanded.value),
   computed(() => gettingStartedFocused.value ? 0 : agentsOverlay.sidePanelWidth),
+  narrow,
 )
+
+const isDrawerLabelsVisible = computed(() => narrow.value || effectiveSidebarExpanded.value)
+const isMobileTransparentHeader = computed(() =>
+  narrow.value && route.name === 'dashboard' && Boolean(layoutProps.fullBleed),
+)
+const mobilePageTitle = computed(() => {
+  if (isMobileTransparentHeader.value) return ''
+  for (const item of consoleItems.value) {
+    if (isActive(item.to, item.exact, item.excludePrefixes)) return item.label
+  }
+  for (const group of addonGroups.value) {
+    for (const item of group.items) {
+      const child = activeChild(route.path, item)
+      if (child) return child.label
+      if (isActive(item.to, item.exact, item.excludePrefixes)) return item.label
+    }
+  }
+  if (catalogItem.value && isActive(catalogItem.value.to, true)) return catalogItem.value.label
+  const path = routePath.value
+  if (path.startsWith('/settings')) return 'Settings'
+  if (path.startsWith('/mcp')) return 'MCP Access'
+  if (path.startsWith('/organizations')) return 'Organizations'
+  if (path.startsWith('/workspaces')) return 'Workspaces'
+  return tenantStore.activeWorkspace?.displayName?.trim() || 'Railgrid'
+})
+const mobileAskAgentLabel = computed(() => {
+  const name = agentsOverlay.agent || (agentsOverlay.agents.length === 1 ? agentsOverlay.agents[0].name : null)
+  const label = name ? (agentsOverlay.agents.find(a => a.name === name)?.displayName || name) : ''
+  return label ? `Open ${label} chat` : 'Ask an agent'
+})
 
 async function toggleSidebarAndFocus() {
   clearSidebarHoverTimers()
-  if (sidebarExpanded.value) {
+  const wasExpanded = sidebarExpanded.value
+  if (wasExpanded) {
     sidebarHovered.value = false
   }
   toggleSidebar()
   await nextTick()
+  if (narrow.value) {
+    if (wasExpanded) mobileMenuTriggerRef.value?.focus()
+    return
+  }
   if (document.activeElement === document.body) dockedRef.value?.querySelector<HTMLButtonElement>('.shell-sidebar-toggle')?.focus()
 }
 watch(() => route.fullPath, () => {
@@ -393,47 +454,70 @@ const contextStatus = computed<ContextStatus>(() => {
 </script>
 
 <template>
-  <div class="relative flex h-screen bg-surface" :class="layoutClass" :style="gettingStartedFocused ? undefined : layoutInsetsStyle">
+  <div class="relative flex h-dvh bg-surface" :class="layoutClass" :style="gettingStartedFocused ? undefined : layoutInsetsStyle">
     <span :id="dockHintId" class="sr-only">{{ dockHintText }}</span>
     <!-- Edge snap hint overlays -->
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'left'" :style="{ width: railWidth(sidebarExpanded) }" class="absolute inset-y-0 left-0 z-[999] rounded-r-xl bg-accent/10 border-r border-accent/40" />
+      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'left'" :style="{ width: railWidth(sidebarExpanded) }" class="absolute inset-y-0 left-0 z-[999] rounded-r-xl bg-accent/10 border-r border-accent/40" />
     </Transition>
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'right'" :style="{ width: railWidth(sidebarExpanded) }" class="absolute inset-y-0 right-0 z-[999] rounded-l-xl bg-accent/10 border-l border-accent/40" />
+      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'right'" :style="{ width: railWidth(sidebarExpanded) }" class="absolute inset-y-0 right-0 z-[999] rounded-l-xl bg-accent/10 border-l border-accent/40" />
     </Transition>
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'top'" class="absolute inset-x-0 top-0 z-[999] h-11 rounded-b-xl bg-accent/10 border-b border-accent/40" />
+      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'top'" class="absolute inset-x-0 top-0 z-[999] h-11 rounded-b-xl bg-accent/10 border-b border-accent/40" />
     </Transition>
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && nearEdge === 'bottom'" class="absolute inset-x-0 bottom-0 z-[999] h-11 rounded-t-xl bg-accent/10 border-t border-accent/40" />
+      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'bottom'" class="absolute inset-x-0 bottom-0 z-[999] h-11 rounded-t-xl bg-accent/10 border-t border-accent/40" />
+    </Transition>
+
+    <!-- Mobile slide-over drawer backdrop scrim -->
+    <Transition name="fade">
+      <div
+        v-if="!gettingStartedFocused && narrow && sidebarExpanded"
+        class="shell-drawer-scrim fixed inset-0 bg-black/45"
+        aria-hidden="true"
+        @pointerdown.stop.prevent="closeMobileDrawerAndFocus"
+        @click.stop.prevent
+      />
     </Transition>
 
     <!-- VERTICAL SIDEBAR (left or right)
-         When unpinned (or on narrow viewports), keep a static 56px rail spacer
-         in flex flow and keep <aside> permanently out-of-flow (!absolute) so
-         both hover-enter AND the 200ms mouseleave width collapse never alter
-         <main> width. -->
-    <div v-if="!gettingStartedFocused && isVerticalDock && !isPinnedDesktopSidebar" aria-hidden="true" class="flex-shrink-0" :style="{ width: railWidth(false) }" :class="dockState.mode === 'left' ? 'order-first' : 'order-last'" />
+         On mobile (< 768px), renders as a 260px full-height slide-over drawer
+         with 0px flex spacer so <main> gets 100% viewport width.
+         On desktop unpinned mode, keep a static 56px rail spacer in flex flow
+         and keep <aside> out-of-flow so hover collapse never shifts <main>. -->
+    <div v-if="!gettingStartedFocused && isVerticalDock && !isPinnedDesktopSidebar && !narrow" aria-hidden="true" class="flex-shrink-0" :style="{ width: railWidth(false) }" :class="dockState.mode === 'left' ? 'order-first' : 'order-last'" />
     <aside
       v-if="!gettingStartedFocused && isVerticalDock"
       ref="dockedRef"
-      class="railgrid-shell-aside z-50 flex h-full flex-shrink-0 flex-col overflow-hidden border-border-default bg-surface-raised py-3 px-2 transition-[width,box-shadow] duration-200 ease-out"
+      class="railgrid-shell-aside z-50 flex flex-shrink-0 flex-col overflow-hidden border-border-default bg-surface-raised px-2"
       :class="[
-        dockState.mode === 'left' ? 'order-first border-r' : 'order-last border-l',
-        !isPinnedDesktopSidebar
-          ? (dockState.mode === 'left' ? 'absolute inset-y-0 left-0' : 'absolute inset-y-0 right-0')
-          : 'relative',
-        (narrow && sidebarExpanded) || isHoverOverlay
-          ? (dockState.mode === 'left' ? 'shell-sidebar-overlay--left' : 'shell-sidebar-overlay--right')
-          : '',
+        narrow
+          ? [
+              'shell-sidebar-mobile fixed inset-y-0 left-0 h-dvh border-r motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out',
+              sidebarExpanded ? 'translate-x-0 shell-sidebar-overlay--left' : '-translate-x-full pointer-events-none',
+            ]
+          : [
+              'h-full py-3 transition-[width,box-shadow] duration-200 ease-out',
+              dockState.mode === 'left' ? 'order-first border-r' : 'order-last border-l',
+              !isPinnedDesktopSidebar
+                ? (dockState.mode === 'left' ? 'absolute inset-y-0 left-0' : 'absolute inset-y-0 right-0')
+                : 'relative',
+              isHoverOverlay
+                ? (dockState.mode === 'left' ? 'shell-sidebar-overlay--left' : 'shell-sidebar-overlay--right')
+                : '',
+            ],
       ]"
-      :style="{ width: railWidth(effectiveSidebarExpanded) }"
+      :style="{ width: narrow ? `${NAV_DRAWER_MOBILE_PX}px` : railWidth(effectiveSidebarExpanded) }"
+      :inert="narrow && !sidebarExpanded"
+      :aria-label="narrow ? 'Navigation drawer' : undefined"
+      :role="narrow && sidebarExpanded ? 'dialog' : undefined"
+      :aria-modal="narrow && sidebarExpanded ? 'true' : undefined"
       @mouseenter="onSidebarMouseEnter"
       @mouseleave="onSidebarMouseLeave"
       @focusin="onSidebarFocusIn"
       @focusout="onSidebarFocusOut"
-      @keydown.esc="narrow && sidebarExpanded ? toggleSidebarAndFocus() : (isHoverOverlay && resetSidebarHover())"
+      @keydown.esc="narrow && sidebarExpanded ? closeMobileDrawerAndFocus() : (isHoverOverlay && resetSidebarHover())"
     >
       <!-- Header: fixed 40px brand slot + always-mounted WorkspaceSwitcher so
            icons stay anchored and modals (CreateWorkspaceDialog) never unmount
@@ -448,7 +532,7 @@ const contextStatus = computed<ContextStatus>(() => {
           >
             <Hexagon class="h-4 w-4 text-accent" :stroke-width="2" aria-hidden="true" />
             <span
-              v-if="contextStatus.visible && !effectiveSidebarExpanded"
+              v-if="contextStatus.visible && !isDrawerLabelsVisible"
               class="shell-context-status absolute -right-0.5 -top-0.5 flex h-2.5 w-2.5 items-center justify-center rounded-full bg-surface-raised"
               :class="contextStatus.textClass"
               role="status"
@@ -462,14 +546,24 @@ const contextStatus = computed<ContextStatus>(() => {
         </div>
         <div
           class="min-w-0 flex-1 pl-1 transition-opacity duration-150"
-          :class="effectiveSidebarExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'"
-          :inert="!effectiveSidebarExpanded"
+          :class="isDrawerLabelsVisible ? 'opacity-100' : 'pointer-events-none opacity-0'"
+          :inert="!isDrawerLabelsVisible"
         >
           <WorkspaceSwitcher variant="header" />
         </div>
+        <button
+          v-if="narrow"
+          ref="mobileDrawerCloseRef"
+          type="button"
+          class="shell-mobile-hit36 ml-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-surface-overlay hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          aria-label="Close navigation"
+          @click="closeMobileDrawerAndFocus"
+        >
+          <PanelLeftClose class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
+        </button>
       </div>
 
-      <div v-if="contextStatus.visible && effectiveSidebarExpanded" class="shell-vertical-ops-row mt-1.5 flex min-w-0 items-center px-2">
+      <div v-if="contextStatus.visible && isDrawerLabelsVisible" class="shell-vertical-ops-row mt-1.5 flex min-w-0 items-center px-2">
         <span
           class="shell-context-status shell-context-status--vertical flex min-w-0 flex-1 items-center gap-1 px-0 py-0"
           :class="contextStatus.textClass"
@@ -486,11 +580,14 @@ const contextStatus = computed<ContextStatus>(() => {
            column prevents vertical/horizontal jump on expand/collapse. -->
       <div class="py-1.5">
         <div
-          class="flex h-8 items-center overflow-hidden rounded-md transition-colors duration-150"
-          :class="effectiveSidebarExpanded ? 'border border-border-default bg-surface-overlay/70 pr-2 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30' : 'border border-transparent'"
+          class="flex items-center overflow-hidden rounded-md transition-colors duration-150"
+          :class="[
+            narrow ? 'h-9' : 'h-8',
+            isDrawerLabelsVisible ? 'border border-border-default bg-surface-overlay/70 pr-2 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30' : 'border border-transparent',
+          ]"
         >
           <button
-            v-if="!effectiveSidebarExpanded"
+            v-if="!isDrawerLabelsVisible"
             type="button"
             aria-label="Quick search navigation"
             :title="`Quick search (${quickSearchShortcutLabel})`"
@@ -509,7 +606,8 @@ const contextStatus = computed<ContextStatus>(() => {
               type="text"
               aria-label="Quick search navigation"
               placeholder="Quick search..."
-              class="min-w-0 flex-1 bg-transparent text-xs text-text-primary placeholder:text-text-secondary/80 focus:outline-none"
+              class="min-w-0 flex-1 bg-transparent text-text-primary placeholder:text-text-secondary/80 focus:outline-none"
+              :class="narrow ? 'text-[16px]' : 'text-xs'"
               @focus="navFilterFocused = true"
               @blur="onNavFilterFocusOut"
               @keydown.esc.stop="navFilterQuery = ''; navFilterInputRef?.blur()"
@@ -523,7 +621,7 @@ const contextStatus = computed<ContextStatus>(() => {
             >
               <X class="h-3 w-3" :stroke-width="2" />
             </button>
-            <kbd v-else class="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-text-secondary/80" aria-hidden="true">
+            <kbd v-else-if="!narrow" class="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-text-secondary/80" aria-hidden="true">
               <template v-if="isMacPlatform"><Command class="h-2.5 w-2.5" :stroke-width="2" />K</template>
               <template v-else>Ctrl+K</template>
             </kbd>
@@ -537,7 +635,7 @@ const contextStatus = computed<ContextStatus>(() => {
            the flex column; the header above and footer below stay pinned. -->
       <nav aria-label="Primary navigation"
         class="-mr-1 flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pr-1"
-        :class="{ '[scrollbar-width:none]': !effectiveSidebarExpanded }"
+        :class="{ '[scrollbar-width:none]': !isDrawerLabelsVisible, 'overscroll-contain shell-nav-scroll-fade pb-4': narrow }"
       >
       <router-link
         v-for="consoleItem in filteredConsoleItems"
@@ -545,21 +643,21 @@ const contextStatus = computed<ContextStatus>(() => {
         :to="consoleItem.to"
         class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
         :class="isActive(consoleItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
-        :title="effectiveSidebarExpanded ? undefined : consoleItem.label"
-        :aria-label="effectiveSidebarExpanded ? undefined : consoleItem.label"
+        :title="isDrawerLabelsVisible ? undefined : consoleItem.label"
+        :aria-label="isDrawerLabelsVisible ? undefined : consoleItem.label"
         :aria-current="isActive(consoleItem.to, true) ? 'page' : undefined"
       >
         <span class="flex h-8 w-10 shrink-0 items-center justify-center">
           <NavIcon :item="consoleItem" class="h-4 w-4" />
         </span>
-        <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ consoleItem.label }}</span>
+        <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="isDrawerLabelsVisible ? 'opacity-100' : 'opacity-0'">{{ consoleItem.label }}</span>
       </router-link>
 
       <!-- Navigation groups: unlabeled top items (Threads), then WORK and WORKSPACE dividers. -->
       <template v-for="(group, groupIndex) in filteredAddonGroups" :key="group.key">
         <div v-if="group.label" class="mt-2 mb-1 flex h-4 shrink-0 items-center">
           <span
-            v-if="effectiveSidebarExpanded"
+            v-if="isDrawerLabelsVisible"
             class="px-2.5 font-mono text-[10px] font-semibold uppercase leading-none tracking-[0.12em] text-text-secondary/80 select-none"
           >
             {{ group.label }}
@@ -579,23 +677,23 @@ const contextStatus = computed<ContextStatus>(() => {
             <router-link
               :to="item.to"
               class="shell-nav-link flex h-8 min-w-0 flex-1 items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              :title="effectiveSidebarExpanded ? undefined : item.label"
-              :aria-label="effectiveSidebarExpanded ? undefined : item.label"
+              :title="isDrawerLabelsVisible ? undefined : item.label"
+              :aria-label="isDrawerLabelsVisible ? undefined : item.label"
               :aria-current="isActive(item.to, item.exact, item.excludePrefixes) && !inShownSection(item) ? 'page' : undefined"
             >
               <span class="flex h-8 w-10 shrink-0 items-center justify-center">
                 <NavIcon :item="item" class="h-4 w-4" />
               </span>
-              <span class="min-w-0 flex-1 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
+              <span class="min-w-0 flex-1 truncate pr-2 transition-opacity duration-150" :class="isDrawerLabelsVisible ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
               <span
-                v-if="item.badgeKey === 'agents' && effectiveSidebarExpanded && agentsOverlay.agentsScope === agentsOverlay.scope && agentsOverlay.agents.length"
+                v-if="item.badgeKey === 'agents' && isDrawerLabelsVisible && agentsOverlay.agentsScope === agentsOverlay.scope && agentsOverlay.agents.length"
                 class="pr-2 font-mono text-[11px] text-text-secondary tabular-nums"
               >
                 {{ agentsOverlay.agents.length }}
               </span>
             </router-link>
             <button
-              v-if="item.children?.length && effectiveSidebarExpanded && !activeNavFilterQuery"
+              v-if="item.children?.length && isDrawerLabelsVisible && !activeNavFilterQuery"
               type="button"
               class="shell-nav-sections-toggle mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary/80 transition-colors hover:bg-surface-overlay hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               :aria-label="sectionsOpen(item) ? `Hide ${item.label} sections` : `Show ${item.label} sections`"
@@ -622,7 +720,7 @@ const contextStatus = computed<ContextStatus>(() => {
           v-if="groupOverflowItems(group).length"
           :items="groupOverflowItems(group)"
           :pinned-names="workspacePinnedSet"
-          :expanded="effectiveSidebarExpanded"
+          :expanded="isDrawerLabelsVisible"
           :dock-side="dockState.mode === 'right' ? 'right' : 'left'"
           :is-item-active="item => isActive(item.to, item.exact, item.excludePrefixes)"
           :is-child-active="path => isActive(path)"
@@ -632,7 +730,7 @@ const contextStatus = computed<ContextStatus>(() => {
       </template>
 
       <div
-        v-if="effectiveSidebarExpanded && navFilterQuery.trim() && !filteredConsoleItems.length && !filteredAddonGroups.length"
+        v-if="isDrawerLabelsVisible && navFilterQuery.trim() && !filteredConsoleItems.length && !filteredAddonGroups.length"
         class="px-3 py-4 text-xs text-text-secondary"
         role="status"
       >
@@ -648,27 +746,27 @@ const contextStatus = computed<ContextStatus>(() => {
           :to="catalogItem.to"
           class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
           :class="isActive(catalogItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
-          :title="effectiveSidebarExpanded ? undefined : catalogItem.label"
-          :aria-label="effectiveSidebarExpanded ? undefined : catalogItem.label"
+          :title="isDrawerLabelsVisible ? undefined : catalogItem.label"
+          :aria-label="isDrawerLabelsVisible ? undefined : catalogItem.label"
           :aria-current="isActive(catalogItem.to, true) ? 'page' : undefined"
         >
           <span class="flex h-8 w-10 shrink-0 items-center justify-center">
             <NavIcon :item="catalogItem" class="h-4 w-4" />
           </span>
-          <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="effectiveSidebarExpanded ? 'opacity-100' : 'opacity-0'">{{ catalogItem.label }}</span>
+          <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="isDrawerLabelsVisible ? 'opacity-100' : 'opacity-0'">{{ catalogItem.label }}</span>
         </router-link>
         <!-- Identity, access, and the infrequent organization context share one
              account flyout. Workspace remains the separate operating control. -->
         <AccountAccessMenu
-          :expanded="effectiveSidebarExpanded"
-          :show-undock="dockState.mode !== 'float'"
+          :expanded="isDrawerLabelsVisible"
+          :show-undock="!narrow && dockState.mode !== 'float'"
           :undock-label="dockActionLabel"
           @undock="resetDockPos"
           @logout="handleLogout"
         />
 
-        <!-- Bottom pin / collapse toggle + dock handle -->
-        <div class="flex h-8 items-center justify-between border-t border-border-default/60 pt-1.5">
+        <!-- Bottom pin / collapse toggle + dock handle (desktop only) -->
+        <div v-if="!narrow" class="flex h-8 items-center justify-between border-t border-border-default/60 pt-1.5">
           <div class="flex w-10 shrink-0 items-center justify-center">
             <button
               type="button"
@@ -784,10 +882,59 @@ const contextStatus = computed<ContextStatus>(() => {
       />
     </nav>
 
+    <!-- Mobile 52px top bar: transparent overlay on Home, stacked above <main> everywhere else -->
+    <header
+      v-if="!gettingStartedFocused && narrow"
+      class="shell-mobile-header z-30 shrink-0"
+      :class="isMobileTransparentHeader
+        ? 'fixed inset-x-0 top-0 pointer-events-none bg-transparent'
+        : 'relative border-b border-border-subtle bg-surface-raised'"
+      :inert="narrow && sidebarExpanded"
+    >
+      <div class="flex items-center justify-between gap-2 px-2" :style="{ height: `${MOBILE_HEADER_HEIGHT_PX}px` }">
+        <button
+          ref="mobileMenuTriggerRef"
+          type="button"
+          class="shell-mobile-hit36 pointer-events-auto relative flex h-9 w-9 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-primary transition-colors hover:bg-surface-overlay focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          aria-label="Open navigation"
+          :aria-expanded="sidebarExpanded"
+          @click="toggleSidebarAndFocus"
+        >
+          <PanelLeftOpen class="h-5 w-5" :stroke-width="1.75" aria-hidden="true" />
+          <span
+            v-if="contextStatus.visible || contextStatus.live"
+            class="absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-surface-raised"
+            :class="contextStatus.dotClass"
+            aria-hidden="true"
+          />
+        </button>
+
+        <div
+          v-if="!isMobileTransparentHeader"
+          class="min-w-0 flex-1 truncate text-center text-xs font-semibold text-text-primary"
+        >
+          {{ mobilePageTitle }}
+        </div>
+        <div v-else class="flex-1" aria-hidden="true" />
+
+        <button
+          v-if="agentsOverlay.chatLauncherVisible"
+          type="button"
+          class="shell-mobile-hit36 pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-md border-0 bg-accent-subtle p-0 text-accent transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          :aria-label="mobileAskAgentLabel"
+          :title="mobileAskAgentLabel"
+          @click="agentsOverlay.openOverlay()"
+        >
+          <Hexagon class="h-4 w-4" :stroke-width="2" aria-hidden="true" />
+        </button>
+        <div v-else class="h-9 w-9 shrink-0" aria-hidden="true" />
+      </div>
+    </header>
+
     <!-- Main content -->
     <main
       class="railgrid-shell-main"
-      :inert="!gettingStartedFocused && agentsOverlay.sidePanelFullscreen"
+      :inert="!gettingStartedFocused && (agentsOverlay.sidePanelFullscreen || (narrow && sidebarExpanded))"
       :class="mainClass"
       :style="mainStyle"
     >
@@ -959,6 +1106,33 @@ const contextStatus = computed<ContextStatus>(() => {
   z-index: calc(var(--k-layer-menu, 1000) - 2);
 }
 
+.shell-drawer-scrim {
+  z-index: calc(var(--k-layer-menu, 1000) - 3);
+}
+
+.shell-sidebar-mobile {
+  padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+.shell-mobile-header {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.shell-mobile-hit36 {
+  position: relative;
+}
+.shell-mobile-hit36::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+.shell-nav-scroll-fade {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+}
+
 .railgrid-shell-aside {
   background-color: var(--color-surface-raised);
 }
@@ -995,6 +1169,16 @@ const contextStatus = computed<ContextStatus>(() => {
   .shell-nav-sections-toggle,
   .shell-quick-search-clear {
     min-height: 44px;
+  }
+
+  .railgrid-shell-horizontal .shell-drag-handle,
+  .railgrid-shell-horizontal .shell-brand-link,
+  .railgrid-shell-horizontal .shell-nav-link,
+  .shell-floating-chrome .shell-drag-handle,
+  .shell-floating-chrome .shell-brand-link,
+  .shell-floating-chrome .shell-nav-link,
+  .shell-sidebar-mobile .shell-nav-sections-toggle,
+  .shell-sidebar-mobile .shell-quick-search-clear {
     min-width: 44px;
   }
 }

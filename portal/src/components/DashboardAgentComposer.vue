@@ -1082,6 +1082,11 @@ async function send() {
 .dashboard-home {
   min-block-size: 100%;
 }
+@media (max-width: 767px) {
+  .dashboard-home {
+    padding-top: calc(52px + env(safe-area-inset-top, 0px));
+  }
+}
 .dashboard-home__loading {
   display: flex;
   align-items: center;

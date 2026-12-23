@@ -16,7 +16,7 @@ limitations under the License.
 
 <script setup lang="ts">
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type CSSProperties } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type CSSProperties } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   Building2,
@@ -68,8 +68,18 @@ const route = useRoute()
 const isOpen = ref(false)
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const panelRef = ref<HTMLElement | null>(null)
+const backdropRef = ref<HTMLElement | null>(null)
 const positionReady = ref(false)
 const position = ref({ top: 0, left: 0 })
+
+const mobileMedia = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  ? window.matchMedia('(max-width: 767px)')
+  : null
+const isMobileSheet = ref(mobileMedia?.matches ?? false)
+function onMobileMediaChange(event: MediaQueryListEvent) {
+  isMobileSheet.value = event.matches
+}
+onMounted(() => mobileMedia?.addEventListener('change', onMobileMediaChange))
 
 let positionFrame: number | null = null
 let disposed = false
@@ -262,6 +272,7 @@ function onDocumentKeydown(event: KeyboardEvent) {
   if (!isOpen.value) return
   if (event.key === 'Escape' && !panelRef.value?.contains(event.target as Node)) {
     event.preventDefault()
+    event.stopPropagation()
     closeMenu(true)
     return
   }
@@ -290,6 +301,12 @@ function onDocumentPointerdown(event: PointerEvent) {
   const target = event.target as Node | null
   if (!target) return
   if (triggerRef.value?.contains(target) || panelRef.value?.contains(target)) return
+  if (backdropRef.value?.contains(target)) {
+    event.preventDefault()
+    event.stopPropagation()
+    closeMenu(true)
+    return
+  }
   closeMenu()
 }
 
@@ -352,6 +369,7 @@ watch(() => props.expanded, positionPopover)
 
 onBeforeUnmount(() => {
   disposed = true
+  mobileMedia?.removeEventListener('change', onMobileMediaChange)
   if (typeof window !== 'undefined' && positionFrame !== null) {
     window.cancelAnimationFrame(positionFrame)
   }
@@ -406,14 +424,25 @@ onBeforeUnmount(() => {
 
   <Teleport to="body">
     <div
+      v-if="isOpen && isMobileSheet"
+      ref="backdropRef"
+      class="fixed inset-0 z-[1000] bg-black/45"
+      aria-hidden="true"
+      @pointerdown.stop.prevent="closeMenu(true)"
+      @click.stop.prevent
+    />
+    <div
       v-if="isOpen"
       :id="panelId"
       ref="panelRef"
       role="dialog"
       aria-label="Account and access"
       tabindex="-1"
-      class="k-menu fixed z-[1000] max-h-[calc(100vh-24px)] w-[340px] max-w-[calc(100vw-24px)] overflow-y-auto"
-      :style="popoverStyle"
+      class="k-menu fixed overflow-y-auto"
+      :class="isMobileSheet
+        ? 'account-menu-sheet z-[1001] overscroll-contain'
+        : 'z-[1000] max-h-[calc(100dvh-24px)] w-[340px] max-w-[calc(100vw-24px)]'"
+      :style="isMobileSheet ? undefined : popoverStyle"
       @keydown="onPanelKeydown"
     >
       <div class="flex items-center gap-2 px-2 py-2">
@@ -543,6 +572,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.account-menu-sheet {
+  inset: auto 8px calc(8px + env(safe-area-inset-bottom, 0px)) 8px;
+  width: auto;
+  max-width: none;
+  max-height: min(75dvh, calc(100dvh - 24px));
+  border-radius: 6px;
+}
+
 /* Compact menus keep the desktop rhythm, while touch users receive the same
    minimum hit area as the shell navigation. */
 @media (pointer: coarse) {

@@ -5612,3 +5612,59 @@ html.light .k-ai-conversation-layout {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ── Mobile shell & composer ergonomics (< 768px) ─────────────────────────── */
+@media (max-width: 767px) {
+  .k-ai-composer-dock {
+    padding: 10px 16px max(16px, env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Prevent iOS Safari auto-zoom when focusing composer inputs. */
+  .k-ai-composer .k-ai-composer__editor > textarea,
+  .k-ai-composer .assistant-rich-composer {
+    font-size: 16px;
+    line-height: 1.4;
+  }
+
+  /* Expand invisible tap hit-areas on compact composer triggers without
+   * altering Railgrid's sharp visual chrome. */
+  .k-ai-composer__add-trigger,
+  .k-ai-model-menu__trigger {
+    position: relative;
+  }
+  .k-ai-composer__add-trigger::after,
+  .k-ai-model-menu__trigger::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+  }
+
+  /* Composer-width floating '+' menu with 44px touch rows. */
+  .k-ai-composer__add-menu {
+    left: 16px !important;
+    right: 16px;
+    width: auto !important;
+    max-width: calc(100vw - 32px) !important;
+    max-height: min(60dvh, calc(100dvh - 140px)) !important;
+    padding: 6px;
+    border-radius: 6px;
+    overscroll-behavior: contain;
+  }
+  .k-ai-composer__add-item {
+    min-height: 44px;
+    padding: 8px 10px;
+    border-radius: 4px;
+    font-size: 14px;
+  }
+
+  /* Keep the model/agent menu comfortably clamped and scrollable on phones. */
+  .k-ai-model-menu__panel {
+    max-width: calc(100vw - 32px) !important;
+    max-height: min(65dvh, calc(100dvh - 100px)) !important;
+    overscroll-behavior: contain;
+  }
+  .k-ai-model-menu__row,
+  .k-ai-model-menu__footer {
+    min-height: 44px;
+  }
+}

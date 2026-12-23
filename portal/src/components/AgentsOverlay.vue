@@ -750,9 +750,21 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 767px) {
+  .agents-overlay-launcher {
+    display: none;
+  }
   .agents-overlay-root--expanded {
-    left: var(--overlay-left, 0px);
+    left: 0;
+    right: 0;
+    top: 0;
+    bottom: 0;
     width: auto;
+    height: 100dvh;
+  }
+  .agents-overlay-panel {
+    border-left: 0;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
   .agents-overlay-resize {
     display: none;

@@ -33,7 +33,7 @@ export function useSidebarExpansion() {
   activeShellCount += 1
   const desktopExpanded = ref(readSidebarExpansion())
   const media = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia('(max-width: 640px)') : null
+    ? window.matchMedia('(max-width: 767px)') : null
   const narrow = ref(media?.matches ?? false)
   const narrowExpanded = ref(false)
   const sidebarExpanded = computed(() => narrow.value ? narrowExpanded.value : desktopExpanded.value)

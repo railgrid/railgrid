@@ -3451,6 +3451,9 @@ html.light .k-table__primary-tooltip {
 /* Tables with several row actions keep space for the name on desktop and
  * put the actions on their own line on narrow screens. */
 .k-table-stack-actions .k-table__cell--primary { min-inline-size: 18rem; }
+@media (max-width: 767px) {
+  .k-table-stack-actions .k-table__cell--primary { min-inline-size: 0; }
+}
 @media (max-width: 640px) {
   .k-table-stack-actions .k-table__primary { flex-wrap: wrap; }
   .k-table-stack-actions .k-table__primary-content { flex-basis: 100%; }

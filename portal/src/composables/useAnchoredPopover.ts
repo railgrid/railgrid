@@ -29,6 +29,7 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions) {
   const open = ref(false)
   const triggerRef = ref<HTMLElement | null>(null)
   const panelRef = ref<HTMLElement | null>(null)
+  const backdropRef = ref<HTMLElement | null>(null)
   const panelStyle = ref<Record<string, string>>({})
 
   const gap = options.gap ?? 6
@@ -82,6 +83,12 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions) {
     if (!open.value) return
     const target = event.target as Node
     if (triggerRef.value?.contains(target) || panelRef.value?.contains(target)) return
+    if (backdropRef.value?.contains(target)) {
+      event.preventDefault()
+      event.stopPropagation()
+      close({ restoreFocus: true })
+      return
+    }
     close()
   }
 
@@ -162,6 +169,7 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions) {
     open,
     triggerRef: triggerRef as Ref<HTMLElement | null>,
     panelRef: panelRef as Ref<HTMLElement | null>,
+    backdropRef: backdropRef as Ref<HTMLElement | null>,
     panelStyle,
     close,
     toggle,

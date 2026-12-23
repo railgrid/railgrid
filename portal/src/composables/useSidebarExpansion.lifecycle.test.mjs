@@ -28,14 +28,16 @@ const { useSidebarExpansion, useSidebarHoverOverlay } = await import(`data:text/
 const noop = () => {}
 const { createApp } = createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}), setText: noop, setElementText: noop, patchProp: noop, insert: noop, remove: noop, parentNode: () => null, nextSibling: () => null })
 
-test('narrow navigation does not overwrite the desktop preference', () => {
+test('narrow navigation uses the unified 767px breakpoint and does not overwrite the desktop preference', () => {
   let preference = '1'
   let listener
+  let query
   const media = { matches: false, addEventListener: (_type, fn) => { listener = fn }, removeEventListener: (_type, fn) => { if (listener === fn) listener = undefined } }
-  globalThis.window = { matchMedia: () => media, localStorage: { getItem: () => preference, setItem: (_key, value) => { preference = value } } }
+  globalThis.window = { matchMedia: (q) => { query = q; return media }, localStorage: { getItem: () => preference, setItem: (_key, value) => { preference = value } } }
   let state
   const app = createApp({ setup() { state = useSidebarExpansion(); return () => h('div') } })
   app.mount({})
+  assert.equal(query, '(max-width: 767px)')
   assert.equal(state.sidebarExpanded.value, true)
   listener({ matches: true })
   assert.equal(state.sidebarExpanded.value, false)
