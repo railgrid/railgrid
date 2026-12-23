@@ -230,14 +230,24 @@ func (s *Server) planModel(ctx context.Context, call verbs.Call) (resolve.Settin
 	if err != nil {
 		return resolve.Settings{}, err
 	}
-	name, err := planModelName(ctx, reader, call.Workspace.Client)
+	candidates, err := planModelCandidates(ctx, reader, call.Workspace.Client)
 	if err != nil {
 		return resolve.Settings{}, err
 	}
-	if name == "" {
-		return resolve.Settings{}, fmt.Errorf("%w: %w", errNoPlanModel, verbs.Errorf(http.StatusConflict, "Conflict",
-			"Project planning needs a Model, and this workspace has none Ready. Add one in the AI add-on, or choose a development template to create the project without planning."))
+	if len(candidates) == 0 {
+		return resolve.Settings{}, noPlanModelError()
 	}
+	return s.resolvePlanModel(ctx, call, reader, candidates[0])
+}
+
+func noPlanModelError() error {
+	return fmt.Errorf("%w: %w", errNoPlanModel, verbs.Errorf(http.StatusConflict, "Conflict",
+		"Project planning needs a Model, and this workspace has none Ready. Add one in the AI add-on, or choose a development template to create the project without planning."))
+}
+
+// resolvePlanModel checks the caller's use permission on name and resolves it
+// into a callable (non-harness) model configuration.
+func (s *Server) resolvePlanModel(ctx context.Context, call verbs.Call, reader client.Reader, name string) (resolve.Settings, error) {
 	if s.opts.Reviewer == nil {
 		return resolve.Settings{}, verbs.Errorf(http.StatusServiceUnavailable, "ServiceUnavailable", "the add-on cannot check access to models")
 	}
@@ -265,39 +275,26 @@ func (s *Server) planModel(ctx context.Context, call verbs.Call) (resolve.Settin
 	return settings, nil
 }
 
-// planModelName is the Model a plan runs on: the Studio's defaultModel if it
-// is a Model of the workspace, else the workspace's default Model, else its
-// oldest Ready one; "" when there is none. It is the readiness reconciler's
+// planModelCandidates returns the ordered, deduplicated Model names a plan may
+// run on: the Studio's defaultModel if it is a non-deleted Model of the
+// workspace, then the workspace's default Model, then its Ready ones ordered
+// oldest-first (ties broken by name). It follows the readiness reconciler's
 // order for a project that chose none.
-func planModelName(ctx context.Context, reader client.Reader, c client.Reader) (string, error) {
+func planModelCandidates(ctx context.Context, reader client.Reader, c client.Reader) ([]string, error) {
 	var list aiv1alpha1.ModelList
 	if err := reader.List(ctx, &list); err != nil {
 		if apimeta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
-			return "", nil
+			return nil, nil
 		}
-		return "", fmt.Errorf("listing Models: %w", err)
+		return nil, fmt.Errorf("listing Models: %w", err)
 	}
 	models := make([]aiv1alpha1.Model, 0, len(list.Items))
-	for _, m := range list.Items {
-		if m.DeletionTimestamp == nil {
-			models = append(models, m)
-		}
-	}
-	studio := &appsv1alpha1.Studio{}
-	switch err := c.Get(ctx, client.ObjectKey{Name: appsv1alpha1.StudioName}, studio); {
-	case err == nil:
-		if name := strings.TrimSpace(studio.Spec.DefaultModel); name != "" &&
-			slices.ContainsFunc(models, func(m aiv1alpha1.Model) bool { return m.Name == name }) {
-			return name, nil
-		}
-	case !apierrors.IsNotFound(err):
-		return "", fmt.Errorf("reading the Studio: %w", err)
-	}
-	if m := resolve.DefaultOf(models); m != nil {
-		return m.Name, nil
-	}
 	var ready []aiv1alpha1.Model
-	for _, m := range models {
+	for _, m := range list.Items {
+		if m.DeletionTimestamp != nil {
+			continue
+		}
+		models = append(models, m)
 		if apimeta.IsStatusConditionTrue(m.Status.Conditions, aiv1alpha1.ConditionReady) {
 			ready = append(ready, m)
 		}
@@ -308,10 +305,35 @@ func planModelName(ctx context.Context, reader client.Reader, c client.Reader) (
 		}
 		return ready[i].Name < ready[j].Name
 	})
-	if len(ready) > 0 {
-		return ready[0].Name, nil
+
+	ordered := make([]string, 0, len(ready)+2)
+	seen := make(map[string]bool, len(ready)+2)
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		ordered = append(ordered, name)
 	}
-	return "", nil
+
+	studio := &appsv1alpha1.Studio{}
+	switch err := c.Get(ctx, client.ObjectKey{Name: appsv1alpha1.StudioName}, studio); {
+	case err == nil:
+		if name := strings.TrimSpace(studio.Spec.DefaultModel); name != "" &&
+			slices.ContainsFunc(models, func(m aiv1alpha1.Model) bool { return m.Name == name }) {
+			add(name)
+		}
+	case !apierrors.IsNotFound(err):
+		return nil, fmt.Errorf("reading the Studio: %w", err)
+	}
+	if m := resolve.DefaultOf(models); m != nil {
+		add(m.Name)
+	}
+	for _, m := range ready {
+		add(m.Name)
+	}
+	return ordered, nil
 }
 
 // planModelError says what went wrong asking the model, in words a person
@@ -465,10 +487,9 @@ Development-template catalog:
 Do not call tools or answer the user.`
 }
 
-// parsePlan reads the model's answer: the JSON object in it, a name that is
-// a name, a repository name that is a DNS label, and, given a catalog, a
-// Template of it (none for a blank project or an empty catalog).
-func parsePlan(content, prompt string, catalog []planTemplateView) (inferredPlan, error) {
+// extractJSONObject strips optional markdown code fences and slices from the
+// first '{' to the last '}' so callers can decode JSON returned by a model.
+func extractJSONObject(content string) string {
 	content = strings.TrimSpace(content)
 	if strings.HasPrefix(content, "```") {
 		content = strings.TrimPrefix(content, "```json")
@@ -481,8 +502,15 @@ func parsePlan(content, prompt string, catalog []planTemplateView) (inferredPlan
 			content = content[start : end+1]
 		}
 	}
+	return content
+}
+
+// parsePlan reads the model's answer: the JSON object in it, a name that is
+// a name, a repository name that is a DNS label, and, given a catalog, a
+// Template of it (none for a blank project or an empty catalog).
+func parsePlan(content, prompt string, catalog []planTemplateView) (inferredPlan, error) {
 	var got inferredPlan
-	if err := json.Unmarshal([]byte(content), &got); err != nil {
+	if err := json.Unmarshal([]byte(extractJSONObject(content)), &got); err != nil {
 		return inferredPlan{}, fmt.Errorf("the answer is not the plan's JSON: %w", err)
 	}
 	got.DisplayName = strings.Join(strings.Fields(got.DisplayName), " ")
@@ -582,20 +610,8 @@ func sanitizeAssessmentReason(raw string) string {
 }
 
 func parseTemplateAssessment(content string, catalog []developmentTemplateView) (inferredTemplateSelection, error) {
-	content = strings.TrimSpace(content)
-	if strings.HasPrefix(content, "```") {
-		content = strings.TrimPrefix(content, "```json")
-		content = strings.TrimPrefix(content, "```")
-		content = strings.TrimSuffix(content, "```")
-		content = strings.TrimSpace(content)
-	}
-	if start := strings.Index(content, "{"); start >= 0 {
-		if end := strings.LastIndex(content, "}"); end > start {
-			content = content[start : end+1]
-		}
-	}
 	var got inferredTemplateSelection
-	if err := json.Unmarshal([]byte(content), &got); err != nil {
+	if err := json.Unmarshal([]byte(extractJSONObject(content)), &got); err != nil {
 		return inferredTemplateSelection{}, fmt.Errorf("the answer is not valid template selection JSON: %w", err)
 	}
 	got.TemplateName = strings.TrimSpace(got.TemplateName)
@@ -607,84 +623,31 @@ func parseTemplateAssessment(content string, catalog []developmentTemplateView) 
 }
 
 func (s *Server) assessmentModel(ctx context.Context, call verbs.Call) (resolve.Settings, error) {
-	settings, origErr := s.planModel(ctx, call)
-	if origErr == nil {
-		return settings, nil
-	}
-	if ctx.Err() != nil {
-		return resolve.Settings{}, origErr
-	}
-	if s.opts.Reviewer == nil {
-		return resolve.Settings{}, origErr
-	}
 	reader, err := s.modelReader(ctx, call)
 	if err != nil {
-		return resolve.Settings{}, origErr
+		return resolve.Settings{}, err
 	}
-	var list aiv1alpha1.ModelList
-	if err := reader.List(ctx, &list); err != nil {
-		return resolve.Settings{}, origErr
+	candidates, err := planModelCandidates(ctx, reader, call.Workspace.Client)
+	if err != nil {
+		return resolve.Settings{}, err
 	}
-	var models []aiv1alpha1.Model
-	var ready []aiv1alpha1.Model
-	for _, m := range list.Items {
-		if m.DeletionTimestamp != nil {
-			continue
+	if len(candidates) == 0 {
+		return resolve.Settings{}, noPlanModelError()
+	}
+	var firstErr error
+	for _, name := range candidates {
+		settings, err := s.resolvePlanModel(ctx, call, reader, name)
+		if err == nil {
+			return settings, nil
 		}
-		models = append(models, m)
-		if apimeta.IsStatusConditionTrue(m.Status.Conditions, aiv1alpha1.ConditionReady) {
-			ready = append(ready, m)
+		if firstErr == nil {
+			firstErr = err
+		}
+		if ctx.Err() != nil || s.opts.Reviewer == nil {
+			break
 		}
 	}
-	if len(ready) == 0 {
-		return resolve.Settings{}, origErr
-	}
-	sort.Slice(ready, func(i, j int) bool {
-		if !ready[i].CreationTimestamp.Equal(&ready[j].CreationTimestamp) {
-			return ready[i].CreationTimestamp.Before(&ready[j].CreationTimestamp)
-		}
-		return ready[i].Name < ready[j].Name
-	})
-
-	ordered := make([]string, 0, len(ready)+2)
-	seen := make(map[string]bool, len(ready)+2)
-	add := func(name string) {
-		name = strings.TrimSpace(name)
-		if name == "" || seen[name] {
-			return
-		}
-		if !slices.ContainsFunc(ready, func(m aiv1alpha1.Model) bool { return m.Name == name }) {
-			return
-		}
-		seen[name] = true
-		ordered = append(ordered, name)
-	}
-
-	studio := &appsv1alpha1.Studio{}
-	if err := call.Workspace.Client.Get(ctx, client.ObjectKey{Name: appsv1alpha1.StudioName}, studio); err == nil {
-		add(studio.Spec.DefaultModel)
-	}
-	if m := resolve.DefaultOf(models); m != nil {
-		add(m.Name)
-	}
-	for _, m := range ready {
-		add(m.Name)
-	}
-
-	for _, name := range ordered {
-		allowed, err := s.opts.Reviewer.Allowed(ctx, call.Cluster, call.Caller, authorizationv1.ResourceAttributes{
-			Group: aiv1alpha1.GroupName, Version: aiv1alpha1.SchemeGroupVersion.Version, Resource: "models", Name: name, Verb: "use",
-		})
-		if err != nil || !allowed {
-			continue
-		}
-		candidate, err := resolve.Model(ctx, reader, name)
-		if err != nil || candidate.Type.Harness() {
-			continue
-		}
-		return candidate, nil
-	}
-	return resolve.Settings{}, origErr
+	return resolve.Settings{}, firstErr
 }
 
 func (s *Server) inferTemplateFromFiles(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, evidence templateAssessmentEvidence, catalog []developmentTemplateView) (inferredTemplateSelection, error) {
