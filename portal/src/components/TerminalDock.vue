@@ -550,11 +550,13 @@ onUnmounted(() => {
   --color-border-default: rgba(255, 255, 255, 0.11);
   --color-accent: #8b6bff;
   --color-accent-hover: #a18aff;
+  --color-accent-ink: #c2b2ff;
   --color-accent-subtle: rgba(139, 107, 255, 0.14);
   --color-accent-glow: rgba(139, 107, 255, 0.3);
   --color-text-primary: #e9e9f2;
-  --color-text-secondary: #8a8ca6;
-  --color-text-muted: #5d5f78;
+  --color-text-secondary: #a7a9c2;
+  --color-text-muted: #8587a1;
+  --color-on-accent: #0a0b12;
   --color-success: #2fd6a0;
   --color-success-subtle: rgba(47, 214, 160, 0.12);
   --color-warning: #f0a63a;
