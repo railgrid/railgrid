@@ -25,7 +25,14 @@ import {
 import { harnessLabelForName, harnessNameForProvider, isHarnessProviderType, providerTypeForHarness } from '@portal/agentkit/modelBrand'
 import { modelUnreadyMessage } from '@portal/agentkit/modelReadiness'
 import type { ApiClient } from './api'
-import { createProject } from './projectsApi'
+import {
+  createProject,
+  createProjectStream,
+  listCodeConnections,
+  listImportRepositories,
+  registerExistingRepository,
+  uploadProjectFiles,
+} from './projectsApi'
 import type { AppStore } from './store'
 import { condition, type Agent, type Condition, type EdgeServer, type EdgeWorkspaceSetting, type HarnessModel, type HarnessStatus, type Model, type ModelProvider, type Session } from './types'
 
@@ -72,10 +79,22 @@ export function createAgentsEdgeWorkspaceClient(
     refreshEdges: () => store.refresh('edges'),
     ...(opts?.allowCreateHosted
       ? {
-          createHostedProject: async (displayName: string) => {
-            const view = await createProject(api.ctx, { displayName })
-            return { name: view.name, displayName: view.displayName || displayName }
+          createHostedProject: async (input) => {
+            const createOpts = typeof input === 'string' ? { displayName: input } : input
+            const body = {
+              ...(createOpts.displayName ? { displayName: createOpts.displayName } : {}),
+              ...(createOpts.existingRepositoryRef ? { existingRepositoryRef: createOpts.existingRepositoryRef } : {}),
+            }
+            const view = createOpts.onStatus
+              ? await createProjectStream(api.ctx, body, createOpts.onStatus, createOpts.signal)
+              : await createProject(api.ctx, body)
+            return { name: view.name, displayName: view.displayName || createOpts.displayName || view.name }
           },
+          listImportRepositories: () => listImportRepositories(api.ctx),
+          listCodeConnections: () => listCodeConnections(api.ctx),
+          registerExistingRepository: (input) => registerExistingRepository(api.ctx, input),
+          uploadHostedProjectFiles: (projectName, files, uploadOpts) =>
+            uploadProjectFiles(api.ctx, projectName, { files, ...uploadOpts }),
           refreshProjects: () => store.refresh('projects'),
         }
       : {}),

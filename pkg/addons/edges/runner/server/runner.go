@@ -651,7 +651,7 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		}
 		return runner.Receipt{}, protocolError(runner.ErrorUnavailable, true, err.Error(), nil)
 	}
-	if _, err := r.consumeStagedInputs(workdir, request.AttemptID, request.InputFiles); err != nil {
+	if _, err := r.consumeStagedInputs(workdir, request.AttemptID, request.FolderWorkspace != nil, request.InputFiles); err != nil {
 		if folderRollback != nil {
 			folderRollback()
 		}
@@ -714,7 +714,7 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 		err = errors.Join(err, r.store.removeEvents(request.AttemptID))
 		delete(r.credentials, request.AttemptID)
 		r.releaseResourcesLocked(request.AttemptID, request.Resources)
-		if err := removeMaterializedInputs(workdir, request.AttemptID); err != nil {
+		if err := removeMaterializedInputs(r.cfg.StateDir, workdir, request.AttemptID, request.FolderWorkspace != nil); err != nil {
 			log.Printf("input staging: remove unaccepted attempt %s: %v", request.AttemptID, err)
 		}
 		return runner.Receipt{}, err
@@ -1166,7 +1166,7 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 	if !ok || credential.Empty() {
 		return errors.New("attempt has no harness credential in this process; resume it with one")
 	}
-	inputFiles, err := launchInputFiles(attempt.Receipt.Workdir, attemptID, attempt.Start.InputFiles)
+	inputFiles, err := launchInputFiles(r.cfg.StateDir, attempt.Receipt.Workdir, attemptID, attempt.Start.FolderWorkspace != nil, attempt.Start.InputFiles)
 	if err != nil {
 		return err
 	}
@@ -1211,6 +1211,10 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 	if env := r.state.Environments[attempt.Start.EnvironmentID]; env != nil && env.AttemptID == attemptID {
 		instructions += "\n\nWarm development environment lease: this checkout is exclusively assigned to this attempt. Leave a healthy stack running at completion; the runner owns idle cleanup. During active work (never while awaiting a user answer), you may repair or recreate this checkout's failed disposable development resources using the repository's documented ownership-checked cleanup and startup commands. This is recovery, not end-of-run cleanup. Preserve checkout files, logs, and screenshots; never delete ownership records, infer cleanup targets from the active Kubernetes context, or touch shared/unrelated resources. Follow only the repository-documented command sequence, stopping at the first failing command. Try at most one scoped teardown/recreate cycle per runner attempt; record it in your progress log and do not repeat it after a context reset. Report any reset of development data, recreate task-required records, rerun readiness, and capture fresh browser evidence. If ownership cannot be verified or recovery still fails, report the concrete blocker and incomplete verification. Keep screenshots in artifacts/screenshots.\n"
 	}
+	var inputDir string
+	if attempt.Start.FolderWorkspace != nil && len(inputFiles) > 0 {
+		inputDir = folderMaterializedInputDir(r.cfg.StateDir, attemptID)
+	}
 	launch := harness.Launch{
 		AttemptID:       attemptID,
 		Workdir:         attempt.Receipt.Workdir,
@@ -1222,6 +1226,7 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		ReasoningEffort: attempt.Start.ReasoningEffort,
 		Credential:      credential,
 		InputFiles:      inputFiles,
+		InputDir:        inputDir,
 		PermissionMode:  attempt.Start.PermissionMode,
 		RegisterProcessScope: func(reference string) error {
 			r.mu.Lock()

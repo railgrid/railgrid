@@ -553,6 +553,10 @@ describe('edge workspace workbench tab', () => {
 
     const localOnly = createAgentsEdgeWorkspaceClient(api as never, store)
     expect(localOnly.createHostedProject).toBeUndefined()
+    expect(localOnly.listImportRepositories).toBeUndefined()
+    expect(localOnly.listCodeConnections).toBeUndefined()
+    expect(localOnly.registerExistingRepository).toBeUndefined()
+    expect(localOnly.uploadHostedProjectFiles).toBeUndefined()
     expect(localOnly.refreshProjects).toBeUndefined()
     await expect(localOnly.browseFolders('')).rejects.toThrow(/No harness agent/)
     await localOnly.browseFolders('codex', '/repos')
@@ -562,6 +566,10 @@ describe('edge workspace workbench tab', () => {
 
     const withHosted = createAgentsEdgeWorkspaceClient(api as never, store, { allowCreateHosted: true })
     expect(typeof withHosted.createHostedProject).toBe('function')
+    expect(typeof withHosted.listImportRepositories).toBe('function')
+    expect(typeof withHosted.listCodeConnections).toBe('function')
+    expect(typeof withHosted.registerExistingRepository).toBe('function')
+    expect(typeof withHosted.uploadHostedProjectFiles).toBe('function')
     expect(typeof withHosted.refreshProjects).toBe('function')
     await withHosted.refreshProjects?.()
     expect(store.refresh).toHaveBeenCalledWith('projects')

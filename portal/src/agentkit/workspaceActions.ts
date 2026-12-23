@@ -32,7 +32,7 @@ export const WORKSPACE_ACTION_DEFINITIONS: readonly WorkspaceActionDefinition[] 
   { key: 'documents', addon: 'documents', label: 'Draft a collaborative document or spec', path: '/addons/documents', target: { addon: 'documents' }, iconKey: 'documents', priority: 'core', expandOverlay: true },
   { key: 'slides', addon: 'slides', label: 'Create a slide deck', path: '/addons/slides', target: { addon: 'slides' }, iconKey: 'slides', priority: 'core', expandOverlay: true },
   { key: 'sheets', addon: 'sheets', label: 'Start a live data sheet or tracker', path: '/addons/sheets', target: { addon: 'sheets' }, iconKey: 'sheets', priority: 'core', expandOverlay: true },
-  { key: 'edges', addon: 'edges', label: 'Connect a Kubernetes cluster or Linux server', path: '/addons/edges/connect', target: { addon: 'edges', path: 'connect' }, iconKey: 'edges', priority: 'platform', expandOverlay: true },
+  { key: 'edges', addon: 'edges', label: 'Connect a cluster, Linux server, Mac, or Windows host', path: '/addons/edges/connect', target: { addon: 'edges', path: 'connect' }, iconKey: 'edges', priority: 'platform', expandOverlay: true },
   { key: 'code', addon: 'code', label: 'Browse code repositories', path: '/addons/code/repositories', target: { addon: 'code', path: 'repositories' }, iconKey: 'code', priority: 'platform', expandOverlay: true },
   { key: 'infrastructure', addon: 'infrastructure', label: 'Browse application templates', path: '/addons/infrastructure/templates', target: { addon: 'infrastructure', path: 'templates' }, iconKey: 'infrastructure', priority: 'platform', expandOverlay: true },
   { key: 'mcp', label: 'Connect Claude Code or Codex via MCP', path: '/mcp', target: { console: 'mcp' }, iconKey: 'mcp', priority: 'platform' },

@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import { router } from './router'
 import { initTheme } from './stores/theme'
+import { initPlatformClass } from './lib/platform'
 // Self-hosted webfonts. Imported before main.css so @font-face rules are
 // registered ahead of the stylesheet that references them.
 import '@fontsource-variable/instrument-sans' // UI / body
@@ -16,6 +17,7 @@ import { installTelemetry } from './telemetry/install'
 
 // Apply theme before mount to prevent flash
 initTheme()
+initPlatformClass()
 ensureTooltips()
 
 const app = createApp(App)

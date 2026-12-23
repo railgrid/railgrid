@@ -63,7 +63,7 @@ describe('a failure that says when to retry', () => {
     const p = runFailurePresentation('failed', 'failed on all 3 attempts: gpt-5: model API HTTP 429 insufficient_quota: quota exhausted; retry after 2026-12-18T14:05:00Z')
     expect(p).toEqual({
       title: 'The model’s allowance is spent',
-      summary: 'The model provider refused this run because the allowance behind the model connection is spent. Retry from where it failed once it is back, or choose another model.',
+      summary: 'The model provider refused this run because the allowance behind the model connection is spent. Try again once it is back, or choose another model.',
       recovery: { label: 'Review model connections', target: 'model-connections' },
       retry: { time: '2026-12-18T14:05:00Z', lead: 'none', several: false },
     })

@@ -111,7 +111,7 @@ func TestConsumeStagedInputsRollsBackAndPreservesStagedBytes(t *testing.T) {
 	if err := os.WriteFile(secondPath, []byte("different bytes"), 0o600); err != nil {
 		t.Fatalf("write conflicting destination: %v", err)
 	}
-	if _, err := r.consumeStagedInputs(workdir, request.AttemptID, refs); err == nil {
+	if _, err := r.consumeStagedInputs(workdir, request.AttemptID, false, refs); err == nil {
 		t.Fatal("consumeStagedInputs accepted a conflicting destination")
 	} else {
 		assertMaterializationError(t, err, runner.ErrorInvalidRequest, false)
@@ -129,7 +129,7 @@ func TestConsumeStagedInputsRollsBackAndPreservesStagedBytes(t *testing.T) {
 	if err := os.Remove(secondPath); err != nil {
 		t.Fatalf("remove conflicting destination: %v", err)
 	}
-	materialized, err := r.consumeStagedInputs(workdir, request.AttemptID, refs)
+	materialized, err := r.consumeStagedInputs(workdir, request.AttemptID, false, refs)
 	if err != nil {
 		t.Fatalf("retry consume after fixing destination: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestStagedDigestMismatchRollsBackEarlierCopies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare workspace: %v", err)
 	}
-	if _, err := r.consumeStagedInputs(workdir, "attempt-integrity", refs); err == nil {
+	if _, err := r.consumeStagedInputs(workdir, "attempt-integrity", false, refs); err == nil {
 		t.Fatal("consumeStagedInputs accepted bytes whose digest differs")
 	} else {
 		assertMaterializationError(t, err, runner.ErrorInvalidRequest, false)

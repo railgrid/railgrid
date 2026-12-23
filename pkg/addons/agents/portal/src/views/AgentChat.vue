@@ -4,8 +4,7 @@
 // its journal (`events`, from the start, then live, resuming after a drop)
 // through chat/follow.ts into chat/reducer.ts, whose projection is what the
 // transcript renders. Sending starts a `turn`, or `steer`s the active one;
-// Stop `interrupt`s it; Continue resumes a stopped or failed one; approvals
-// and questions are answered with `respond`.
+// Stop `interrupt`s it; approvals and questions are answered with `respond`.
 //
 // The composer is v1's rich composer (components/AgentRichComposer.vue):
 // files are picked, pasted or dropped, uploaded as drafts with the
@@ -15,7 +14,7 @@
 //
 // Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
-import { ArrowDown, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, Play, TriangleAlert } from 'lucide-vue-next'
+import { ArrowDown, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
@@ -67,19 +66,19 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
-import { aiPageHref, ApiError, edgesPageHref, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
+import { aiPageHref, ApiError, codePageHref, edgesPageHref, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
 import { createAgentsEdgeWorkspaceClient, edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
 import {
-  activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, latestTurn, oldestItemSeq,
+  activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, oldestItemSeq,
   pendingRequests, project, subagentsOf, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
 import {
-  authorLabel, canContinue, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
-  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, stoppedAtToolLimit, workingLabel, writeChatDraft,
+  authorLabel, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
+  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
   type OptimisticMessage,
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
@@ -117,7 +116,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>(), {
   allowHostedProjectSwitch: true,
 })
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -660,7 +659,6 @@ watch(projected, value => {
   if (optimistic.value.length) optimistic.value = settledOptimistic(value, optimistic.value)
 })
 const turn = computed(() => { chatVersion.value; return chat.value ? activeTurn(chat.value) : undefined })
-const latest = computed(() => { chatVersion.value; return chat.value ? latestTurn(chat.value) : undefined })
 
 // The session's title follows the journal (session.updated).
 watch(() => { chatVersion.value; return chat.value?.session }, session => {
@@ -1745,7 +1743,6 @@ const contentParts = ref<AgentKitComposerPart[]>([])
 const attachmentsPending = ref(false)
 const sending = ref(false)
 const stopping = ref(false)
-const continuing = ref(false)
 // A new chat's session id, made here so files attached before the first
 // message belong to the session that message creates.
 const pendingSessionID = ref(newSessionID())
@@ -1782,7 +1779,7 @@ const receipts = ref(new Map<string, AgentKitAttachmentReceipt>())
 const receiptsLoaded = ref(false)
 const inputCapabilities = ref<InputCapabilities | undefined>(undefined)
 // attachmentsUnavailable is why files cannot be attached here: no blob store
-// (501), or what the agent's runtime says (a harness takes none yet).
+// (501), or what the agent's runtime says (e.g. an unconfigured harness).
 const attachmentsUnavailable = ref('')
 let attachmentSerial = 0
 
@@ -2052,6 +2049,10 @@ const hasConnectedEdge = computed(() => {
 const connectEdgeHref = computed(() => edgesPageHref(props.api.ctx, 'connect'))
 function openConnectEdge(event: MouseEvent): void {
   followAddonLink(props.api.ctx, 'edges', 'connect', event)
+}
+const connectCodeHref = computed(() => codePageHref(props.api.ctx, 'connections'))
+function openConnectCode(event: MouseEvent): void {
+  followAddonLink(props.api.ctx, 'code', 'connections', event)
 }
 const edgeWorkspaceClient = computed<EdgeWorkspaceClient>(() =>
   createAgentsEdgeWorkspaceClient(props.api, props.store, { allowCreateHosted: true }),
@@ -2419,31 +2420,6 @@ async function stopActiveRun(): Promise<void> {
     }
   } finally {
     stopping.value = false
-  }
-}
-
-const latestHitToolLimit = computed(() => stoppedAtToolLimit(latest.value, projected.value))
-const continueOffered = computed(() => canContinue(latest.value, turn.value, projected.value))
-async function continueTurn(): Promise<void> {
-  const last = latest.value
-  const sid = chat.value?.sessionID
-  if (!last || continuing.value || !sid || sid !== sessionID.value || selectingSessionID.value) return
-  const authority = captureAuthority()
-  continuing.value = true
-  try {
-    const started = await authority.api.continueTurn(props.name, { sessionID: sid, turnID: last.id, clientRequestID: newRequestID() })
-    if (authorityIsCurrent(authority) && chat.value?.sessionID === sid && started) {
-      applyTurn(chat.value, started)
-      chatVersion.value++
-      atBottom.value = true
-      scrollToBottom()
-    }
-  } catch (error) {
-    if (!authorityIsCurrent(authority)) return
-    if (isNotReadyAnswer(error)) emit('not-ready', notReadyText(error))
-    else toast('error', `Could not continue: ${(error as Error).message}`)
-  } finally {
-    continuing.value = false
   }
 }
 
@@ -2965,6 +2941,8 @@ const usageProviderNamesKey = computed(() => usageProviderNames.value.join('\0')
 const providerUsageEntries = shallowRef<AIProviderUsageEntry[]>([])
 const providerUsageRefreshing = ref(false)
 let providerUsageRequest = 0
+let providerUsageInFlight = false
+let lastProviderUsageLoadAt = 0
 
 async function loadProviderUsage(options: { background?: boolean } = {}): Promise<void> {
   const request = ++providerUsageRequest
@@ -2972,6 +2950,8 @@ async function loadProviderUsage(options: { background?: boolean } = {}): Promis
   if (!providers.length) {
     providerUsageEntries.value = []
     providerUsageRefreshing.value = false
+    providerUsageInFlight = false
+    lastProviderUsageLoadAt = 0
     return
   }
   const providerSet = new Set(providers)
@@ -2981,6 +2961,8 @@ async function loadProviderUsage(options: { background?: boolean } = {}): Promis
       .map(entry => [entry.provider, entry]),
   )
   providerUsageEntries.value = providerUsageEntries.value.filter(entry => providerSet.has(entry.provider))
+  providerUsageInFlight = true
+  lastProviderUsageLoadAt = Date.now()
   if (!options.background) providerUsageRefreshing.value = true
   try {
     const results = await Promise.all(
@@ -2997,7 +2979,10 @@ async function loadProviderUsage(options: { background?: boolean } = {}): Promis
     if (request !== providerUsageRequest) return
     providerUsageEntries.value = results.filter((entry): entry is AIProviderUsageEntry => entry !== null)
   } finally {
-    if (request === providerUsageRequest) providerUsageRefreshing.value = false
+    if (request === providerUsageRequest) {
+      providerUsageRefreshing.value = false
+      providerUsageInFlight = false
+    }
   }
 }
 
@@ -3012,6 +2997,11 @@ watch([sessionID, composerHasActiveRun], ([nextSession, active], [prevSession, w
     void loadProviderUsage({ background: true })
   }
 })
+function refreshUsageForInspection(): void {
+  if (!composerHasActiveRun.value || !usageProviderNames.value.length || providerUsageInFlight) return
+  if (Date.now() - lastProviderUsageLoadAt < 15_000) return
+  void loadProviderUsage({ background: true })
+}
 
 onMounted(() => {
   window.addEventListener('resize', syncMobileRailViewport)
@@ -3333,12 +3323,6 @@ onBeforeUnmount(() => {
                 @decide="resolveApproval(dockedApproval.inboxID, $event)"
               />
             </div>
-            <div v-if="continueOffered" class="k-ai-composer-dock agents-continue-dock">
-              <button type="button" class="k-btn k-btn--ghost" :disabled="continuing" @click="continueTurn">
-                <Play :size="14" :stroke-width="1.75" aria-hidden="true" />
-                {{ continuing ? 'Continuing…' : latest?.status === 'failed' ? 'Retry from where it failed' : latestHitToolLimit ? 'Continue from tool limit' : 'Continue' }}
-              </button>
-            </div>
             <div v-if="!sessionInputReady && !loadError" class="k-ai-composer-dock">
               <p class="muted agents-composer-readiness" role="status" aria-live="polite">Loading conversation…</p>
             </div>
@@ -3492,6 +3476,7 @@ onBeforeUnmount(() => {
                     :allow-hosted-project-switch="allowHostedProjectSwitch"
                     :can-create-hosted-project="projectsAvailable && allowHostedProjectSwitch"
                     :connect-edge-href="connectEdgeHref"
+                    :connect-code-href="connectCodeHref"
                     :has-connected-edge="hasConnectedEdge"
                     :all-local-projects="workspaceLocalProjects"
                     :can-switch-agent="canSwitchAgent"
@@ -3499,8 +3484,10 @@ onBeforeUnmount(() => {
                     :disabled="sending || composerHasActiveRun"
                     @update:model-value="updatePendingEdgeWorkspace"
                     @select-hosted-project="emit('select-pending-project', $event)"
+                    @imported-hosted-project="emit('imported-project', $event)"
                     @select-local-project-on-edge="emit('select-local-project-on-edge', $event)"
                     @connect-edge="openConnectEdge"
+                    @connect-code="openConnectCode"
                   />
                 </template>
                 <template #editor>
@@ -3546,7 +3533,8 @@ onBeforeUnmount(() => {
                         :selected-model-i-d="selectedModelID"
                         :harness-label="harnessBacked ? harnessDisplayLabel : ''"
                         :configure-label="!compact ? 'Configure agent' : ''"
-                        :disabled="sending || composerHasActiveRun"
+                        :selection-disabled="sending || composerHasActiveRun"
+                        :selection-disabled-reason="composerHasActiveRun ? 'Locked while turn is running' : sending ? 'Sending message…' : ''"
                         :models-disabled="!sessionInputReady || !agentReady"
                         :saving="modelSaving"
                         :save-error="modelSaveError"
@@ -3559,6 +3547,7 @@ onBeforeUnmount(() => {
                         @configure="openConfig"
                         @retry="retryModelSave"
                         @refresh-usage="loadProviderUsage()"
+                        @inspect-usage="refreshUsageForInspection"
                       />
                     </template>
                   </AgentRichComposer>
@@ -3599,7 +3588,5 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .agents-chat-rename-error { color: var(--color-text-error); font-size: 12px; }
-.agents-continue-dock { display: flex; justify-content: center; padding-block: 4px; }
-.agents-continue-dock .k-btn { display: inline-flex; align-items: center; gap: 6px; }
 .agents-load-earlier { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-block: 4px 8px; }
 </style>

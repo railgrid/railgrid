@@ -151,7 +151,9 @@ function setupModelPicker(options: {
 describe('AgentChat per-thread model and reasoning effort picker', () => {
   it('wires AIAgentModelMenu into AgentChat composer #actions and exposes edge-catalog models and efforts for Harness agents', () => {
     expect(chatSource).toContain('<AIAgentModelMenu')
-    expect(chatSource).toContain(':disabled="sending || composerHasActiveRun"')
+    expect(chatSource).toContain(':selection-disabled="sending || composerHasActiveRun"')
+    expect(chatSource).toContain(':selection-disabled-reason=')
+    expect(chatSource).not.toContain(':disabled="sending || composerHasActiveRun"\n                        :models-disabled=')
     expect(chatSource).toContain(':models-disabled="!sessionInputReady || !agentReady"')
     expect(chatSource).toContain('@select-model-effort="selectModelAndEffort"')
     expect(chatSource).toContain('@select-agent="emit(\'select-agent\', $event)"')

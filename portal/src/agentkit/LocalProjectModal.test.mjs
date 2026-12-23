@@ -61,6 +61,28 @@ function mountModalScript(initialProps = {}) {
     }
     return { folders, folderSets, cascadeRemovedSetIds }
   }
+  const dragCarriesFiles = () => false
+  const chunkProjectUploadFiles = files => (files.length ? [files] : [])
+  const deriveDisplayNameFromSource = s => s
+  const encodeProjectUploadFile = async entry => ({ name: entry.path, content: 'ok' })
+  const extractDroppedProjectFiles = async () => ({ files: [], hasDirectories: false })
+  const formatOversizedUploadError = (items) => `Oversized: ${items.map(i => i.path).join(', ')}`
+  const formatUploadByteSize = b => `${b} B`
+  const parseGitHubRepoInput = (raw) => {
+    const clean = (raw || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '')
+    const parts = clean.split('/')
+    return parts.length === 2 && parts[0] && parts[1] ? { owner: parts[0], repo: parts[1], fullName: `${parts[0]}/${parts[1]}` } : null
+  }
+  const prepareProjectUploadFiles = (candidates) => ({
+    files: candidates.map(c => ({ path: c.relativePath || c.file.name, file: c.file, size: c.file.size })),
+    skippedIgnored: 0,
+    skippedIgnoredGroups: [],
+    oversized: [],
+    totalBytes: candidates.reduce((acc, c) => acc + c.file.size, 0),
+    batchCount: candidates.length ? 1 : 0,
+    rootFolderName: '',
+  })
+  const validatePreparedProjectUpload = async (prepared) => prepared
 
   const body = modalSFC.compiled
     .replace(/\bconst props = defineProps\(\);/, '')
@@ -71,13 +93,30 @@ function mountModalScript(initialProps = {}) {
     'props', 'emit', 'defineProps', 'defineEmits',
     'deriveFolderSlug', 'deriveProjectSlug',
     'EDGE_CONFLICT_RETRY_MESSAGE', 'formatEdgeMutationError', 'removeLocalProjectFromSpec',
+    'dragCarriesFiles',
+    'chunkProjectUploadFiles', 'deriveDisplayNameFromSource', 'encodeProjectUploadFile',
+    'extractDroppedProjectFiles', 'formatOversizedUploadError', 'formatUploadByteSize', 'parseGitHubRepoInput',
+    'prepareProjectUploadFiles', 'validatePreparedProjectUpload',
     `${body}
-    return { createMode, showTargetSwitch, effectiveMode, saving, removing, busy, formError, emptyCopyLead, emptyLinkPrefix, emptyLinkLabel, emptyLinkSuffix, emptyFallbackText, onConnectEdgeClick, requestClose, removeProject }`,
+    return {
+      createMode, cloudStep, attachedSource, cloudDisplayName, showTargetSwitch, effectiveMode,
+      canImportHosted, isCloudSubView, showCloudNameInput, showStartBlank, cloudSubmitLabel,
+      importRepos, codeConnections, gitSearch, inlineGitCandidate, showGitEmptyState,
+      saving, removing, busy, formError,
+      emptyCopyLead, emptyLinkPrefix, emptyLinkLabel, emptyLinkSuffix, emptyFallbackText,
+      onConnectEdgeClick, onConnectCodeClick, requestClose, removeProject,
+      openAddSource, startBlankCloud, selectWorkspaceRepo, selectInlineGitRepo,
+      acceptUploadSelection, removeAttachedSource, saveHosted,
+    }`,
   )(
     computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
     props, emit, defineProps, defineEmits,
     deriveFolderSlug, deriveProjectSlug,
     EDGE_CONFLICT_RETRY_MESSAGE, formatEdgeMutationError, removeLocalProjectFromSpec,
+    dragCarriesFiles,
+    chunkProjectUploadFiles, deriveDisplayNameFromSource, encodeProjectUploadFile,
+    extractDroppedProjectFiles, formatOversizedUploadError, formatUploadByteSize, parseGitHubRepoInput,
+    prepareProjectUploadFiles, validatePreparedProjectUpload,
   )
 
   return { ...state, emitted, props }
@@ -247,4 +286,67 @@ test('LocalProjectModal.removeProject delegates cascade removal to removeLocalPr
   await conflictModal.removeProject()
   assert.equal(conflictModal.formError.value, 'This edge was modified elsewhere. Close and reopen to reload, then try again.')
   assert.equal(conflictModal.emitted.length, 0)
+})
+
+test('LocalProjectModal uses Variant B source-first flow with Start blank, Git import, and upload', async () => {
+  const createdCalls = []
+  const registeredCalls = []
+  const uploadedCalls = []
+  const client = {
+    listImportRepositories: async () => [{ ref: 'billing-ui', name: 'acme/billing-ui', connectionRef: 'github-acme' }],
+    listCodeConnections: async () => [{ name: 'github-acme', owner: 'acme', ready: true }],
+    registerExistingRepository: async (input) => {
+      registeredCalls.push(input)
+      return { ref: 'ops-portal', name: 'ops-portal' }
+    },
+    createHostedProject: async (input) => {
+      createdCalls.push(input)
+      return { name: 'proj-1', displayName: typeof input === 'string' ? input : input.displayName }
+    },
+    uploadHostedProjectFiles: async (projectName, files) => {
+      uploadedCalls.push({ projectName, files })
+      return { files: [] }
+    },
+    refreshProjects: async () => {},
+  }
+
+  const m = mountModalScript({ canCreateHosted: true, client })
+  assert.equal(m.canImportHosted.value, true)
+  assert.equal(m.cloudStep.value, 'main')
+  assert.equal(m.showCloudNameInput.value, false)
+  assert.equal(m.showStartBlank.value, true)
+
+  // Start blank reveals name input inline
+  m.startBlankCloud()
+  assert.equal(m.cloudStep.value, 'blank')
+  assert.equal(m.showCloudNameInput.value, true)
+  assert.equal(m.showStartBlank.value, false)
+
+  // Selecting an unclaimed workspace repo attaches it and emits imported: true
+  m.selectWorkspaceRepo({ ref: 'billing-ui', name: 'acme/billing-ui', connectionRef: 'github-acme' })
+  assert.equal(m.attachedSource.value.kind, 'git')
+  assert.equal(m.cloudSubmitLabel.value, 'Import Project')
+  await m.saveHosted()
+  assert.equal(createdCalls[0].existingRepositoryRef, 'billing-ui')
+  assert.deepEqual(m.emitted.find(e => e.event === 'created-hosted')?.args, ['proj-1', { imported: true }])
+
+  // Inline GitHub repo registration creates existing-only repo first
+  const m2 = mountModalScript({ canCreateHosted: true, client })
+  m2.codeConnections.value = [{ name: 'github-acme', owner: 'acme', ready: true }]
+  m2.gitSearch.value = 'https://github.com/acme/ops-portal'
+  assert.deepEqual(m2.inlineGitCandidate.value, { owner: 'acme', repo: 'ops-portal', fullName: 'acme/ops-portal' })
+  m2.selectInlineGitRepo()
+  await m2.saveHosted()
+  assert.deepEqual(registeredCalls[0], { connectionRef: 'github-acme', owner: 'acme', repo: 'ops-portal' })
+
+  // Upload folder attaches prepared upload and posts files after creating project
+  const m3 = mountModalScript({ canCreateHosted: true, client })
+  await m3.acceptUploadSelection([{ file: new File(['hello'], 'index.ts'), relativePath: 'my-app/index.ts' }], true)
+  assert.equal(m3.attachedSource.value.kind, 'upload')
+  assert.equal(m3.cloudSubmitLabel.value, 'Create & Upload')
+  m3.cloudDisplayName.value = 'My App'
+  await m3.saveHosted()
+  assert.equal(uploadedCalls.length, 1)
+  assert.equal(uploadedCalls[0].projectName, 'proj-1')
+  assert.deepEqual(m3.emitted.find(e => e.event === 'created-hosted')?.args, ['proj-1', { imported: true }])
 })

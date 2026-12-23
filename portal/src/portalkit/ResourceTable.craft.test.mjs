@@ -47,14 +47,14 @@ test('ResourceTable renders instantly with docked toolbar slot, density prop, tr
   assert.match(source, /Reset filters/)
 })
 
-test('Violet Circuit tokens and railgrid-ui.css v76 craft styles are aligned', async () => {
+test('Violet Circuit tokens and railgrid-ui.css v77 craft styles are aligned', async () => {
   const [mainCSS, uiCSS] = await Promise.all([
     readFile(path.join(here, '../assets/main.css'), 'utf8'),
     readFile(path.join(here, '../assets/railgrid-ui.css'), 'utf8'),
   ])
   assert.match(mainCSS, /--color-text-secondary:\s*#a7a9c2;/)
   assert.match(mainCSS, /--color-text-secondary:\s*#454866;/)
-  assert.match(uiCSS, /--railgrid-ui-core-version:\s*76;/)
+  assert.match(uiCSS, /--railgrid-ui-core-version:\s*77;/)
   assert.match(uiCSS, /\.k-table__controls-start/)
   assert.match(uiCSS, /\.k-table__selection-count\s*\{[\s\S]*?font-size:\s*12px;/)
   assert.match(uiCSS, /\.k-table__row--selected\s*>\s*td:first-child\s*\{[^}]*inset 2px 0 0/)
