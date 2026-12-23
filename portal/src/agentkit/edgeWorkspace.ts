@@ -3,6 +3,14 @@
 // Canonical home: portal/src/agentkit (used directly by Workspace Home and
 // imported as @portal/agentkit/edgeWorkspace by the agents add-on bundle).
 
+import {
+  normalizeCodeConnections,
+  readCreateProjectStream,
+  registerExistingCodeRepository,
+  type CodeConnectionObject,
+  type CodeRepositoryObject,
+} from './projectImport'
+
 export type EdgeFolderMode = 'worktree' | 'direct'
 
 export interface EdgeFolderSpec {
@@ -139,6 +147,43 @@ export interface WorkspaceLocalProject extends LocalProjectEntry {
   key: string
 }
 
+export interface ImportRepositoryOption {
+  ref: string
+  name?: string
+  connectionRef?: string
+  htmlURL?: string
+}
+
+export interface CodeConnectionOption {
+  name: string
+  owner?: string
+  ready: boolean
+}
+
+export interface CreateHostedProjectInput {
+  displayName?: string
+  existingRepositoryRef?: string
+  onStatus?: (message: string) => void
+  signal?: AbortSignal
+}
+
+export interface ProjectUploadFilePayload {
+  name: string
+  content: string
+  encoding?: 'base64'
+}
+
+export interface ProjectUploadConflict {
+  code?: string
+  path?: string
+  changedFiles?: string[]
+}
+
+export interface ProjectUploadConflictError extends Error {
+  status?: number
+  conflict?: ProjectUploadConflict
+}
+
 export interface EdgeWorkspaceClient {
   listWorktrees(agentName: string, primaryFolderId: string, additionalFolderIds?: readonly string[]): Promise<FolderWorktreesResponse>
   listBranches(agentName: string, folderId: string): Promise<FolderBranchesResponse>
@@ -152,7 +197,15 @@ export interface EdgeWorkspaceClient {
     },
   ): Promise<void>
   refreshEdges(): Promise<void>
-  createHostedProject?: (displayName: string) => Promise<{ name: string; displayName?: string }>
+  createHostedProject?: (input: string | CreateHostedProjectInput) => Promise<{ name: string; displayName?: string }>
+  listImportRepositories?: () => Promise<ImportRepositoryOption[]>
+  listCodeConnections?: () => Promise<CodeConnectionOption[]>
+  registerExistingRepository?: (input: { connectionRef: string; owner: string; repo: string }) => Promise<{ ref: string; name: string }>
+  uploadHostedProjectFiles?: (
+    projectName: string,
+    files: readonly ProjectUploadFilePayload[],
+    opts?: { dir?: string; overwrite?: boolean; expectedVersions?: Record<string, string> },
+  ) => Promise<{ files: Array<{ path: string; size: number; version: string; binary?: boolean }> }>
   refreshProjects?: () => Promise<void>
 }
 
@@ -184,41 +237,120 @@ export function deriveProjectSlug(rawName: string): string {
     .slice(0, 62)
 }
 
-export function edgeFolderCatalogForEdge(edge: EdgeServerLike): EdgeFolderCatalog {
+export interface EdgeFolderCatalogOptions {
+  includeUnready?: boolean
+}
+
+export interface RemoveLocalProjectSpecResult {
+  folders: EdgeFolderSpec[]
+  folderSets: EdgeFolderSetSpec[]
+  cascadeRemovedSetIds: string[]
+}
+
+export const EDGE_CONFLICT_RETRY_MESSAGE = 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
+
+export function formatEdgeMutationError(err: unknown, fallback: string): string {
+  const status = (err as { status?: number } | null)?.status
+  if (status === 409) return EDGE_CONFLICT_RETRY_MESSAGE
+  return err instanceof Error && err.message ? err.message : fallback
+}
+
+export function removeLocalProjectFromSpec(
+  spec: { folders?: readonly EdgeFolderSpec[]; folderSets?: readonly EdgeFolderSetSpec[] },
+  target: { kind: 'set' | 'folder'; id: string },
+): RemoveLocalProjectSpecResult {
+  let nextFolders = [...(spec.folders ?? [])]
+  let nextSets = [...(spec.folderSets ?? [])]
+  const cascadeRemovedSetIds: string[] = []
+  if (target.kind === 'set') {
+    nextSets = nextSets.filter(s => s.id !== target.id)
+  } else {
+    nextFolders = nextFolders.filter(f => f.id !== target.id)
+    const keptSets: EdgeFolderSetSpec[] = []
+    for (const s of nextSets) {
+      if (s.primaryFolderId === target.id || (s.additionalFolderIds ?? []).includes(target.id)) {
+        cascadeRemovedSetIds.push(s.id)
+      } else {
+        keptSets.push(s)
+      }
+    }
+    nextSets = keptSets
+  }
+  return {
+    folders: nextFolders,
+    folderSets: nextSets,
+    cascadeRemovedSetIds,
+  }
+}
+
+function normalizeAdditionalFolderIds(primaryFolderId: string, rawIds?: readonly string[]): string[] {
+  const seen = new Set<string>([primaryFolderId])
+  const out: string[] = []
+  for (const rawId of rawIds ?? []) {
+    const id = rawId.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
+export function edgeFolderCatalogForEdge(
+  edge: EdgeServerLike,
+  options: EdgeFolderCatalogOptions = {},
+): EdgeFolderCatalog {
   const kind = edge.kind || 'LinuxServer'
   const edgeName = edge.metadata?.name ?? ''
   const allSpecFolders = edge.spec?.folders ?? []
   const allSpecFolderSets = edge.spec?.folderSets ?? []
   const specByID = new Map<string, EdgeFolderSpec>(allSpecFolders.map(f => [f.id, f]))
-  const readyFolders: ReadyEdgeFolder[] = (edge.status?.folders ?? [])
-    .filter(f => f.ready)
-    .map(f => {
-      const sp = specByID.get(f.id)
-      return {
-        ...f,
-        displayName: sp?.displayName,
-        description: sp?.description,
-      }
-    })
-  const readyByID = new Map(readyFolders.map(f => [f.id, f]))
-  const validSets = allSpecFolderSets.filter(
-    s => readyByID.has(s.primaryFolderId) && (s.additionalFolderIds ?? []).every(id => readyByID.has(id)),
-  )
+  const statusFolders = edge.status?.folders ?? []
+  const statusByID = new Map<string, EdgeFolderStatus>(statusFolders.map(f => [f.id, f]))
+
+  const catalogFolders: ReadyEdgeFolder[] = options.includeUnready
+    ? allSpecFolders.map(sp => {
+        const st = statusByID.get(sp.id)
+        return {
+          ...st,
+          id: sp.id,
+          path: sp.path || st?.path,
+          ready: Boolean(st?.ready),
+          allowDirect: st?.allowDirect !== undefined ? Boolean(st.allowDirect) : Boolean(sp.allowDirect),
+          defaultMode: st?.defaultMode || sp.defaultMode,
+          displayName: sp.displayName,
+          description: sp.description,
+        }
+      })
+    : statusFolders
+        .filter(f => f.ready)
+        .map(f => {
+          const sp = specByID.get(f.id)
+          return {
+            ...f,
+            displayName: sp?.displayName,
+            description: sp?.description,
+          }
+        })
+
+  const folderByID = new Map(catalogFolders.map(f => [f.id, f]))
+  const validSets = allSpecFolderSets.filter(s => {
+    if (!folderByID.has(s.primaryFolderId)) return false
+    if (options.includeUnready) {
+      return (s.additionalFolderIds ?? []).every(rawId => {
+        const id = rawId.trim()
+        return !id || folderByID.has(id)
+      })
+    }
+    return (s.additionalFolderIds ?? []).every(id => folderByID.has(id))
+  })
 
   const projects: LocalProjectEntry[] = []
   for (const s of validSets) {
-    const seen = new Set<string>([s.primaryFolderId])
-    const additionalIds: string[] = []
-    for (const rawId of s.additionalFolderIds ?? []) {
-      const id = rawId.trim()
-      if (!id || seen.has(id)) continue
-      seen.add(id)
-      additionalIds.push(id)
-    }
+    const additionalIds = normalizeAdditionalFolderIds(s.primaryFolderId, s.additionalFolderIds)
     const ids = [s.primaryFolderId, ...additionalIds]
-    const memberFolders = ids.map(id => readyByID.get(id)!).filter(Boolean)
+    const memberFolders = ids.map(id => folderByID.get(id)!).filter(Boolean)
     const blocker = memberFolders.find(f => !f.allowDirect)
-    const primary = readyByID.get(s.primaryFolderId)
+    const primary = folderByID.get(s.primaryFolderId)
     const allowDirectAll = !blocker
     const isGitProject = Boolean(primary?.isGitRepo)
     projects.push({
@@ -234,7 +366,7 @@ export function edgeFolderCatalogForEdge(edge: EdgeServerLike): EdgeFolderCatalo
       defaultMode: allowDirectAll && (!isGitProject || primary?.defaultMode === 'direct') ? 'direct' : 'worktree',
     })
   }
-  for (const f of readyFolders) {
+  for (const f of catalogFolders) {
     const allowDirectAll = Boolean(f.allowDirect)
     const isGitProject = Boolean(f.isGitRepo)
     projects.push({
@@ -254,7 +386,7 @@ export function edgeFolderCatalogForEdge(edge: EdgeServerLike): EdgeFolderCatalo
   return {
     edgeName,
     edgeKind: kind,
-    folders: readyFolders,
+    folders: catalogFolders,
     folderSets: validSets,
     projects,
     allSpecFolders,
@@ -474,6 +606,30 @@ export function createClusterEdgeWorkspaceClient(
   const agentWorkspaceBase = (agentName: string) =>
     `/clusters/${cluster}/apis/agents.ai.railgrid.ai/v1alpha1/agents/${encodeURIComponent(agentName)}/workspace/_edge`
   const appsBase = `/clusters/${cluster}/apis/apps.ai.railgrid.ai/v1alpha1`
+  const codeBase = `/clusters/${cluster}/apis/code.railgrid.ai/v1alpha1`
+
+  async function ensureStudioExists(): Promise<void> {
+    try {
+      const getStudio = await fetchFn(`${appsBase}/studios/studio`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      })
+      if (getStudio.status === 404) {
+        await fetchFn(`${appsBase}/studios`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            apiVersion: 'apps.ai.railgrid.ai/v1alpha1',
+            kind: 'Studio',
+            metadata: { name: 'studio' },
+            spec: {},
+          }),
+        }).catch(() => undefined)
+      }
+    } catch {
+      // Proceed to the verb call so any real binding/readiness error surfaces cleanly.
+    }
+  }
 
   return {
     async listBranches(agentName: string, folderId: string): Promise<FolderBranchesResponse> {
@@ -543,33 +699,46 @@ export function createClusterEdgeWorkspaceClient(
       })
       if (!putRes.ok) throw await readFailure(putRes)
     },
-    async createHostedProject(displayName: string): Promise<{ name: string; displayName?: string }> {
-      const cleanName = displayName.trim()
-      if (!cleanName) throw new Error('Display name is required.')
-      try {
-        const getStudio = await fetchFn(`${appsBase}/studios/studio`, {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
+    async createHostedProject(input: string | CreateHostedProjectInput): Promise<{ name: string; displayName?: string }> {
+      const opts: CreateHostedProjectInput = typeof input === 'string' ? { displayName: input } : input
+      const cleanName = (opts.displayName ?? '').trim()
+      const existingRepositoryRef = (opts.existingRepositoryRef ?? '').trim()
+      if (!cleanName && !existingRepositoryRef) throw new Error('Display name is required.')
+      await ensureStudioExists()
+      const bodyInput: Record<string, unknown> = {}
+      if (cleanName) bodyInput.displayName = cleanName
+      if (existingRepositoryRef) bodyInput.existingRepositoryRef = existingRepositoryRef
+
+      if (opts.onStatus) {
+        const response = await fetchFn(`${appsBase}/studios/studio/create-project-stream`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          body: JSON.stringify({ input: bodyInput }),
+          signal: opts.signal,
         })
-        if (getStudio.status === 404) {
-          await fetchFn(`${appsBase}/studios`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({
-              apiVersion: 'apps.ai.railgrid.ai/v1alpha1',
-              kind: 'Studio',
-              metadata: { name: 'studio' },
-              spec: {},
-            }),
-          }).catch(() => undefined)
+        if (!response.ok) {
+          throw await readFailure(response)
         }
-      } catch {
-        // Proceed to create-project so any real binding/readiness error surfaces cleanly.
+        return readCreateProjectStream(response.body, {
+          onStatus: opts.onStatus,
+          signal: opts.signal,
+          defaultErrorMessage: 'Could not create project.',
+          mapCreated: (payload) => {
+            const name = typeof payload.name === 'string' ? payload.name.trim() : ''
+            if (!name) throw new Error('Project creation did not return a project name.')
+            const returnedDisplayName = typeof payload.displayName === 'string' && payload.displayName.trim()
+              ? payload.displayName.trim()
+              : (cleanName || name)
+            return { name, displayName: returnedDisplayName }
+          },
+        })
       }
+
       const response = await fetchFn(`${appsBase}/studios/studio/create-project`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ input: { displayName: cleanName } }),
+        body: JSON.stringify({ input: bodyInput }),
+        signal: opts.signal,
       })
       const text = await response.text().catch(() => '')
       let parsed: Record<string, unknown> | null = null
@@ -597,8 +766,92 @@ export function createClusterEdgeWorkspaceClient(
       if (!name) throw new Error('Project creation did not return a project name.')
       const returnedDisplayName = typeof result?.displayName === 'string' && result.displayName.trim()
         ? result.displayName.trim()
-        : cleanName
+        : (cleanName || name)
       return { name, displayName: returnedDisplayName }
+    },
+    async listImportRepositories(): Promise<ImportRepositoryOption[]> {
+      await ensureStudioExists()
+      const response = await fetchFn(`${appsBase}/studios/studio/import-repositories`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      })
+      if (!response.ok) throw await readFailure(response)
+      const parsed = (await response.json()) as {
+        result?: { repositories?: ImportRepositoryOption[] }
+        repositories?: ImportRepositoryOption[]
+        error?: { message?: string; code?: string }
+      }
+      if (parsed.error) throw new Error(parsed.error.message || parsed.error.code || 'Could not load repositories.')
+      return parsed.result?.repositories ?? parsed.repositories ?? []
+    },
+    async listCodeConnections(): Promise<CodeConnectionOption[]> {
+      const response = await fetchFn(`${codeBase}/connections`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      })
+      if (!response.ok) throw await readFailure(response)
+      const parsed = (await response.json()) as { items?: CodeConnectionObject[] }
+      return normalizeCodeConnections(parsed.items ?? [])
+    },
+    async registerExistingRepository(input: { connectionRef: string; owner: string; repo: string }): Promise<{ ref: string; name: string }> {
+      return registerExistingCodeRepository({
+        listRepositories: async () => {
+          const listRes = await fetchFn(`${codeBase}/repositories`, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+          })
+          if (!listRes.ok) throw await readFailure(listRes)
+          const list = (await listRes.json()) as { items?: CodeRepositoryObject[] }
+          return list.items ?? []
+        },
+        createRepository: async (manifest) => {
+          const createRes = await fetchFn(`${codeBase}/repositories`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify(manifest),
+          })
+          if (!createRes.ok) throw await readFailure(createRes)
+          return (await createRes.json()) as CodeRepositoryObject
+        },
+      }, input)
+    },
+    async uploadHostedProjectFiles(
+      projectName: string,
+      files: readonly ProjectUploadFilePayload[],
+      opts: { dir?: string; overwrite?: boolean; expectedVersions?: Record<string, string> } = {},
+    ): Promise<{ files: Array<{ path: string; size: number; version: string; binary?: boolean }> }> {
+      const payload: Record<string, unknown> = { files }
+      if (opts.dir) payload.dir = opts.dir
+      if (opts.overwrite) payload.overwrite = true
+      if (opts.expectedVersions && Object.keys(opts.expectedVersions).length) {
+        payload.expectedVersions = opts.expectedVersions
+      }
+      const response = await fetchFn(`${appsBase}/projects/${encodeURIComponent(projectName)}/files-upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ input: payload }),
+      })
+      const text = await response.text().catch(() => '')
+      let parsed: {
+        result?: { files?: Array<{ path: string; size: number; version: string; binary?: boolean }> }
+        error?: { message?: string; code?: string; conflict?: ProjectUploadConflict }
+        message?: string
+      } | null = null
+      if (text) {
+        try {
+          parsed = JSON.parse(text)
+        } catch {
+          parsed = null
+        }
+      }
+      if (!response.ok || parsed?.error) {
+        const msg = parsed?.error?.message || parsed?.error?.code || parsed?.message || text.slice(0, 240) || `Upload failed (HTTP ${response.status})`
+        const err = new Error(msg) as ProjectUploadConflictError
+        err.status = response.status
+        if (parsed?.error?.conflict) err.conflict = parsed.error.conflict
+        throw err
+      }
+      return { files: parsed?.result?.files ?? [] }
     },
     refreshEdges,
     ...(refreshProjects ? { refreshProjects } : {}),

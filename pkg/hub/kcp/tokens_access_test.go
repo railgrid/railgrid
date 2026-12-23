@@ -61,6 +61,7 @@ func TestAppBuilderRulesScopedToDevAppsOnly(t *testing.T) {
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/create-project-stream"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/create-readiness"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/development-templates"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/import-repositories"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/plan"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/view"}, Verbs: all},
@@ -122,6 +123,9 @@ func TestAppBuilderRulesScopedToDevAppsOnly(t *testing.T) {
 	}
 	if !slices.Equal(gotApps["studios/create-project"], []string{"create"}) {
 		t.Errorf("studios/create-project verbs = %v, want [create]", gotApps["studios/create-project"])
+	}
+	if !slices.Equal(gotApps["studios/import-repositories"], []string{"get"}) {
+		t.Errorf("studios/import-repositories verbs = %v, want [get]", gotApps["studios/import-repositories"])
 	}
 	if !slices.Equal(gotApps["projects/files-content"], []string{"get", "update", "delete"}) {
 		t.Errorf("projects/files-content verbs = %v, want [get update delete]", gotApps["projects/files-content"])

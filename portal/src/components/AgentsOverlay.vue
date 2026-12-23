@@ -27,7 +27,10 @@ limitations under the License.
   page (or on mobile while inside a full-screen workbench/chat surface), and
   steps aside on chat-native pages (Workspace Home and Threads) without closing
   overlay.open so the mounted chat element survives and restores seamlessly
-  when returning to other workspace pages.
+  when returning to other workspace pages. Navigating off a workspace route
+  (such as /organizations) collapses and hides the overlay while keeping the
+  mounted element alive for the same workspace so streams and drafts survive a
+  brief round trip; switching org/workspace detaches it.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -58,6 +61,14 @@ import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useThemeStore } from '@/stores/theme'
 
 type AddonElement = HTMLElement & { railgridContext: AddonContext | null }
+
+const props = withDefaults(defineProps<{
+  workspaceRoute?: boolean
+  suspended?: boolean
+}>(), {
+  workspaceRoute: true,
+  suspended: false,
+})
 
 const route = useRoute()
 const router = useRouter()
@@ -121,6 +132,8 @@ const suppressedByAddon = computed(() => route.name === 'addon' && overlay.addon
 const onChatNativePage = computed(() => onDashboard.value || suppressedByAddon.value)
 const offered = computed(() =>
   overlay.available &&
+  props.workspaceRoute &&
+  !props.suspended &&
   !gettingStartedFocused.value &&
   !onChatNativePage.value &&
   !onSameAgentChat.value &&
@@ -137,9 +150,9 @@ const launcherLabel = computed(() => {
 })
 
 watch(
-  [() => overlay.available, () => overlay.scope, () => overlay.agentsScope],
-  ([available, scope, loadedScope]) => {
-    if (available && scope && loadedScope !== scope) {
+  [() => overlay.available, () => overlay.scope, () => overlay.agentsScope, () => props.workspaceRoute, () => props.suspended],
+  ([available, scope, loadedScope, workspaceRoute, suspended]) => {
+    if (workspaceRoute && !suspended && available && scope && loadedScope !== scope) {
       void overlay.loadAgents()
     }
   },
@@ -250,6 +263,20 @@ watch([() => overlay.scope, () => overlay.available, onSameAgentChat], ([, avail
     overlay.close()
   }
 })
+
+// Leaving a workspace route (e.g. /organizations) collapses and hides the
+// overlay without detaching the mounted element, so streams and drafts survive
+// a brief round trip back to the same workspace.
+watch(
+  [() => props.workspaceRoute, () => overlay.open],
+  ([workspaceRoute, isOpen]) => {
+    if (!workspaceRoute && isOpen) {
+      cancelClosingAnimation()
+      overlay.close()
+    }
+  },
+  { immediate: true },
+)
 
 watch(
   [activeProjectName, () => overlay.available],

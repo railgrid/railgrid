@@ -7,7 +7,7 @@ import type { ToolUI } from '../types'
 import { copyTextToClipboard } from '../threadActions'
 import { MCP_APP_PROXY_URL, MCP_APP_SANDBOX } from '../mcp-apps/host'
 import { toast } from '@portal/portalkit/toast'
-import { boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge } from '../generative-ui/host'
+import { boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge, resolveHostFontFaceCss } from '../generative-ui/host'
 
 const props = withDefaults(defineProps<{
   ui: ToolUI
@@ -129,9 +129,12 @@ async function mountFrame(): Promise<void> {
   const el = frame.value
   const target = el?.contentWindow
   if (!el || !target) return
+  const fontFaceCss = await resolveHostFontFaceCss()
+  if (serial !== mountSerial || isWorkbenchCard.value) return
   const html = buildGenerativeUIHTML(props.ui.html, {
     theme: props.theme,
     placement: effectivePlacement.value,
+    fontFaceCss,
   })
   bridge = new GenerativeUIBridge({
     post: msg => target.postMessage(msg, '*'),

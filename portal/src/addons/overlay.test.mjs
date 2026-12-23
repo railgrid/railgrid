@@ -19,7 +19,9 @@ async function load(file, deps = {}) {
   return mod.exports
 }
 
-const edgeWorkspace = await load('../agentkit/edgeWorkspace.ts')
+const sse = await load('../agentkit/thread/sse.ts')
+const projectImport = await load('../agentkit/projectImport.ts', { './thread/sse': sse })
+const edgeWorkspace = await load('../agentkit/edgeWorkspace.ts', { './projectImport': projectImport })
 const page = await load('pageContext.ts')
 const handoff = await load('chatHandoff.ts', { '../agentkit/edgeWorkspace': edgeWorkspace })
 const registry = await load('viewStateRegistry.ts', { './pageContext': page })

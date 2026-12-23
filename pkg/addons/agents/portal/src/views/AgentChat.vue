@@ -40,7 +40,7 @@ import {
   reasoningOptionsForModel,
 } from '@portal/agentkit/modelReasoning'
 import { pageContextEnvelope } from '@portal/addons/pageContext'
-import { createProject, projectStatusTag, type ProjectSummary } from '../projectsApi'
+import { projectStatusTag, type ProjectSummary } from '../projectsApi'
 import {
   extractProjectFromPageContext,
   extractProjectFromToolItem,
@@ -66,8 +66,8 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
-import { aiPageHref, ApiError, edgesPageHref, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
-import { edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
+import { aiPageHref, ApiError, codePageHref, edgesPageHref, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
+import { createAgentsEdgeWorkspaceClient, edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
@@ -116,7 +116,7 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>(), {
   allowHostedProjectSwitch: true,
 })
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -2050,24 +2050,13 @@ const connectEdgeHref = computed(() => edgesPageHref(props.api.ctx, 'connect'))
 function openConnectEdge(event: MouseEvent): void {
   followAddonLink(props.api.ctx, 'edges', 'connect', event)
 }
-const edgeWorkspaceClient = computed<EdgeWorkspaceClient>(() => ({
-  listWorktrees: (agentName, primaryFolderId, additionalFolderIds) =>
-    props.api.listAgentEdgeWorktrees(agentName, primaryFolderId, additionalFolderIds),
-  listBranches: (agentName, folderId) =>
-    props.api.listAgentEdgeBranches(agentName, folderId),
-  browseFolders: (agentName, dirPath) =>
-    props.api.browseAgentEdgeFolders(agentName, dirPath),
-  updateLocalProjects: (edgeKind, edgeName, mutate) =>
-    props.api.updateEdgeLocalProjects(edgeKind, edgeName, spec =>
-      mutate({ folders: spec.folders ?? [], folderSets: spec.folderSets ?? [] }),
-    ),
-  refreshEdges: () => props.store.refresh('edges'),
-  createHostedProject: async (displayName: string) => {
-    const view = await createProject(props.api.ctx, { displayName })
-    return { name: view.name, displayName: view.displayName || displayName }
-  },
-  refreshProjects: () => props.store.refresh('projects'),
-}))
+const connectCodeHref = computed(() => codePageHref(props.api.ctx, 'connections'))
+function openConnectCode(event: MouseEvent): void {
+  followAddonLink(props.api.ctx, 'code', 'connections', event)
+}
+const edgeWorkspaceClient = computed<EdgeWorkspaceClient>(() =>
+  createAgentsEdgeWorkspaceClient(props.api, props.store, { allowCreateHosted: true }),
+)
 const projectsAvailable = computed(() => {
   revision.value
   return props.store.projectsAvailable
@@ -3487,6 +3476,7 @@ onBeforeUnmount(() => {
                     :allow-hosted-project-switch="allowHostedProjectSwitch"
                     :can-create-hosted-project="projectsAvailable && allowHostedProjectSwitch"
                     :connect-edge-href="connectEdgeHref"
+                    :connect-code-href="connectCodeHref"
                     :has-connected-edge="hasConnectedEdge"
                     :all-local-projects="workspaceLocalProjects"
                     :can-switch-agent="canSwitchAgent"
@@ -3494,8 +3484,10 @@ onBeforeUnmount(() => {
                     :disabled="sending || composerHasActiveRun"
                     @update:model-value="updatePendingEdgeWorkspace"
                     @select-hosted-project="emit('select-pending-project', $event)"
+                    @imported-hosted-project="emit('imported-project', $event)"
                     @select-local-project-on-edge="emit('select-local-project-on-edge', $event)"
                     @connect-edge="openConnectEdge"
+                    @connect-code="openConnectCode"
                   />
                 </template>
                 <template #editor>

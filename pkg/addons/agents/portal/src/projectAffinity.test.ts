@@ -23,6 +23,7 @@ import {
   syncSessionProjectFromServer,
   takeNewProjectDraftHandoff,
   takePendingProjectHandoff,
+  takePendingProjectTabHandoff,
 } from './projectAffinity'
 
 describe('projectAffinity', () => {
@@ -183,6 +184,13 @@ describe('projectAffinity', () => {
     expect(takePendingProjectHandoff('c2')).toBeUndefined()
     expect(takePendingProjectHandoff('c1')).toBe('pto-tracker')
     expect(takePendingProjectHandoff('c1')).toBeUndefined()
+    expect(takePendingProjectTabHandoff('c1')).toBeUndefined()
+
+    offerPendingProjectHandoff('c1', 'billing-ui', { initialTab: 'code' })
+    expect(takePendingProjectTabHandoff('c2')).toBeUndefined()
+    expect(takePendingProjectHandoff('c1')).toBe('billing-ui')
+    expect(takePendingProjectTabHandoff('c1')).toBe('code')
+    expect(takePendingProjectTabHandoff('c1')).toBeUndefined()
   })
 
   it('tracks explicit projectUnlinked state and preserves unlink tombstones across stale server syncs', () => {
