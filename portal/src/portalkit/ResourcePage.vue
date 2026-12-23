@@ -149,6 +149,10 @@ watch(() => props.error, error => {
       </slot>
     </header>
 
+    <div v-if="$slots.subnav" class="k-resource-page__subnav">
+      <slot name="subnav" />
+    </div>
+
     <div v-if="showInitialError" class="k-resource-page__read-error" role="alert" aria-live="assertive">
       <AlertCircle class="k-resource-page__read-icon" :size="16" :stroke-width="1.75" aria-hidden="true" />
       <span class="k-resource-page__read-message">{{ error }}</span>

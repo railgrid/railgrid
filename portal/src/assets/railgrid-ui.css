@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 78;
+  --railgrid-ui-core-version: 79;
   --k-toast-top-offset: 16px;
   --k-toast-right-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
@@ -1005,6 +1005,27 @@ html.light .k-menu {
 }
 .k-copy-value__text { min-width: 0; overflow-wrap: anywhere; user-select: text; }
 .k-copy-value__text--select-all { user-select: all; }
+.k-copy-value--multiline {
+  display: flex;
+  width: 100%;
+}
+.k-copy-value--multiline .k-copy-value__line {
+  align-items: flex-start;
+  justify-content: space-between;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 4px;
+  background: var(--color-surface);
+  gap: 8px;
+}
+.k-copy-value--multiline .k-copy-value__text,
+.k-copy-value__text--multiline {
+  flex: 1;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
 /* In a table cell the value stays on one line and truncates at the cell's cap.
  * Left to wrap anywhere, its minimum width is one character, and the primary
  * column's width: 100% squeezes the column down to exactly that. */
@@ -3598,6 +3619,7 @@ html.light .k-table__primary-tooltip {
   word-break: break-word;
 }
 .k-resource-page__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.k-resource-page__subnav { min-width: 0; margin: 0; }
 .k-resource-page__summary { min-width: 0; margin: 0; }
 .k-resource-stat-cards {
   display: grid;

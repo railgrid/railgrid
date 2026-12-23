@@ -447,9 +447,9 @@ watch(() => props.open, (isOpen) => {
     :restore-focus-on-close="!closingForNavigate"
     @close="requestClose"
   >
-    <template #header>
+    <template #header="{ titleId }">
       <div class="lp-head__title-row">
-        <h2 class="k-modal__title">{{ isEditing ? 'Edit Project' : 'Create Project' }}</h2>
+        <h2 :id="titleId" class="k-modal__title">{{ isEditing ? 'Edit Project' : 'Create Project' }}</h2>
         <span v-if="catalog && (!showTargetSwitch || isEditing)" class="k-badge k-badge--muted">{{ catalog.edgeName }}</span>
       </div>
       <button type="button" class="k-icon-action" aria-label="Close" :disabled="busy" @click="requestClose">

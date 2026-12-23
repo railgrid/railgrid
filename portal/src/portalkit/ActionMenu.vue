@@ -790,7 +790,7 @@ function focusTrigger(): void {
   trigger.value?.focus({ preventScroll: true })
 }
 
-defineExpose({ focus: focusTrigger })
+defineExpose({ focus: focusTrigger, root })
 
 watch(open, isOpen => {
   emit('openChange', isOpen)
@@ -868,6 +868,36 @@ watch(itemsStateSignature, () => {
     })
     flyoutActiveIndexes.value = nextActive
     flyoutStyles.value = flyoutStyles.value.slice(0, flyoutChain.value.length)
+
+    if (inFlyout && currentFocusedFlyoutLevel < flyoutChain.value.length) {
+      const targetLevel = currentFocusedFlyoutLevel
+      void nextTick(() => {
+        if (!open.value || drilldown.value || !flyoutChain.value[targetLevel]) return
+        const targetIdx = flyoutActiveIndexAt(targetLevel)
+        if (targetIdx >= 0) {
+          panelControls(flyoutPanel(targetLevel))[targetIdx]?.focus({ preventScroll: true })
+        }
+        placeAllFlyouts()
+      })
+      return
+    }
+    if (inFlyout) {
+      const fallbackLevel = flyoutChain.value.length - 1
+      const exitedChildID = previousStack[flyoutChain.value.length]
+      const items = flyoutItemsAt(fallbackLevel)
+      const preferredChildIndex = exitedChildID
+        ? items.findIndex(item => item.id === exitedChildID && !item.disabled && !item.busy)
+        : -1
+      const targetIndex = preferredChildIndex >= 0 ? preferredChildIndex : firstFlyoutSelectableIndex(fallbackLevel)
+      setFlyoutActiveIndex(fallbackLevel, targetIndex)
+      void nextTick(() => {
+        if (!open.value || drilldown.value || !flyoutChain.value[fallbackLevel]) return
+        if (targetIndex >= 0) panelControls(flyoutPanel(fallbackLevel))[targetIndex]?.focus({ preventScroll: true })
+        else trigger.value?.focus({ preventScroll: true })
+        placeAllFlyouts()
+      })
+      return
+    }
     void nextTick(() => {
       if (open.value && !drilldown.value && flyoutChain.value.length) placeAllFlyouts()
     })

@@ -39,3 +39,10 @@ test('railgrid-ui.css defines canonical ActionMenu submenu and badge accent reci
   assert.doesNotMatch(uiCSS, /\.fp-backdrop\b/)
   assert.match(uiCSS, /\.k-modal\.k-folder-picker\b/)
 })
+
+test('ActionMenu exposes root element and restores flyout focus on item state mutations', () => {
+  assert.match(actionMenuSrc, /defineExpose\(\{\s*focus:\s*focusTrigger,\s*root\s*\}\)/)
+  assert.match(actionMenuSrc, /inFlyout && currentFocusedFlyoutLevel < flyoutChain\.value\.length/)
+  assert.match(actionMenuSrc, /const fallbackLevel = flyoutChain\.value\.length - 1/)
+  assert.match(actionMenuSrc, /panelControls\(flyoutPanel\(targetLevel\)\)\[targetIdx\]\?\.focus/)
+})

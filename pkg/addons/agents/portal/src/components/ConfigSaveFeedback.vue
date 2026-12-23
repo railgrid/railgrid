@@ -36,6 +36,7 @@ const message = computed(() => {
     :id="id"
     class="agents-config-save-feedback"
     :tone="tone"
+    :busy="status === 'pending'"
     :announce="status === 'error' ? 'assertive' : 'polite'"
     :data-config-save-status="status"
     :message="message"

@@ -1,7 +1,12 @@
 import ts from 'typescript'
-import { computed, nextTick, reactive, ref, useId, watch } from 'vue'
+import { computed, createSSRApp, h, nextTick, reactive, ref, useId, watch } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it } from 'vitest'
+import ThreadNewFolderDialog from './ThreadNewFolderDialog.vue'
+import ModalDialog from '@portal/portalkit/ModalDialog.vue'
 import dialogSource from './ThreadNewFolderDialog.vue?raw'
+import modalDialogSource from '@portal/portalkit/ModalDialog.vue?raw'
+import localProjectModalSource from '@portal/agentkit/LocalProjectModal.vue?raw'
 
 const dialogScript = dialogSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const compiledDialog = ts.transpileModule(
@@ -44,6 +49,37 @@ describe('ThreadNewFolderDialog', () => {
     expect(dialogSource).toContain('data-testid="threads-new-folder-modal"')
     expect(dialogSource).toContain('data-testid="threads-new-folder-input"')
     expect(dialogSource).toContain('data-testid="threads-new-folder-submit"')
+    expect(modalDialogSource).toMatch(/defineOptions\(\{\s*inheritAttrs:\s*false\s*\}\)/)
+    expect(modalDialogSource).toContain('v-bind="$attrs"')
+    expect(modalDialogSource).toContain('<slot name="header" :title-id="effectiveTitleID" :desc-id="effectiveDescID">')
+    expect(localProjectModalSource).toContain('<template #header="{ titleId }">')
+    expect(localProjectModalSource).toContain('<h2 :id="titleId" class="k-modal__title">')
+  })
+
+  it('forwards data-testid onto the rendered dialog and links custom header titleId', async () => {
+    const ctx: { teleports?: Record<string, string> } = {}
+    await renderToString(createSSRApp({
+      render: () => h(ThreadNewFolderDialog, {
+        open: true,
+        existingFolders: [],
+        overlayTarget: 'body',
+      }),
+    }), ctx)
+    const teleported = ctx.teleports?.body ?? ''
+    expect(teleported).toMatch(/<dialog[^>]*data-testid="threads-new-folder-modal"/)
+
+    const modalCtx: { teleports?: Record<string, string> } = {}
+    await renderToString(createSSRApp({
+      render: () => h(
+        ModalDialog,
+        { open: true, title: 'Custom Title', teleportTo: 'body' },
+        { header: ({ titleId }: { titleId?: string }) => h('h2', { id: titleId }, 'Custom Title') },
+      ),
+    }), modalCtx)
+    const modalHTML = modalCtx.teleports?.body ?? ''
+    const labelledBy = modalHTML.match(/<dialog[^>]*aria-labelledby="([^"]+)"/)?.[1]
+    expect(labelledBy).toBeTruthy()
+    expect(modalHTML).toContain(`<h2 id="${labelledBy}">Custom Title</h2>`)
   })
 
   it('validates blank, valid, and case-insensitive duplicate folder names', () => {

@@ -7,6 +7,8 @@
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { containModalTab } from './modal-focus'
 
+defineOptions({ inheritAttrs: false })
+
 const props = withDefaults(defineProps<{
   open: boolean
   title?: string
@@ -132,6 +134,7 @@ defineExpose({
     <dialog
       v-if="open"
       ref="dialogRef"
+      v-bind="$attrs"
       class="k-modal-overlay"
       :role="role"
       aria-modal="true"
@@ -152,7 +155,7 @@ defineExpose({
         @keydown="onKeydown"
       >
         <header v-if="$slots.header || title || description" class="k-modal__head">
-          <slot name="header">
+          <slot name="header" :title-id="effectiveTitleID" :desc-id="effectiveDescID">
             <div class="k-modal__head-main">
               <span v-if="$slots.icon" class="k-modal__icon" aria-hidden="true">
                 <slot name="icon" />

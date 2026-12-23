@@ -10,6 +10,7 @@ const props = defineProps<{
   label: string
   tooltip?: string
   selectAll?: boolean
+  multiline?: boolean
   scope?: unknown
 }>()
 
@@ -24,9 +25,16 @@ const shownDisplay = computed(() => props.displayValue?.trim() || '')
 </script>
 
 <template>
-  <span class="k-copy-value">
+  <span class="k-copy-value" :class="{ 'k-copy-value--multiline': multiline }">
     <span class="k-copy-value__line">
+      <pre
+        v-if="multiline"
+        class="k-copy-value__text k-copy-value__text--multiline"
+        :class="{ 'k-copy-value__text--select-all': selectAll }"
+        :title="!copyError && shownDisplay && shownDisplay !== value ? value : undefined"
+      ><code>{{ copyError || !shownDisplay ? value : shownDisplay }}</code></pre>
       <code
+        v-else
         class="k-copy-value__text"
         :class="{ 'k-copy-value__text--select-all': selectAll }"
         :title="!copyError && shownDisplay && shownDisplay !== value ? value : undefined"

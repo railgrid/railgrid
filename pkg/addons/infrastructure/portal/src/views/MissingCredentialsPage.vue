@@ -33,7 +33,7 @@ const cmd = computed(() => {
       <template #body>
         <div class="infra-detail-sections">
           <ResourceSectionCard title="Create it">
-            <CopyValue :value="cmd" label="Copy kubectl command" select-all />
+            <CopyValue :value="cmd" label="Copy kubectl command" select-all multiline />
             <p class="page-meta">
               Per-cloud key conventions (AWS, GCP, Azure, k8s) are documented in
               the provider's <code>docs/credentials.md</code> — published RGD
