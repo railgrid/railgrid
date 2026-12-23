@@ -52,5 +52,5 @@ test('shared welcome ancestors and conversation CSS export consistent structure 
   assert.match(cssSrc, /\.k-ai-welcome-canvas--setup\s*\{[\s\S]*?justify-content:\s*safe center;/)
   assert.match(cssSrc, /\.k-ai-welcome-hero\s*\{/)
   assert.match(cssSrc, /\.k-ai-model-setup\s*\{/)
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 93\b/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 94\b/)
 })

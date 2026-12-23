@@ -1536,10 +1536,17 @@ railgrid-addon-agents .agents-health { white-space: nowrap; }
 
 /* --- misc --- */
 railgrid-addon-agents .muted { color: var(--color-text-muted, inherit); }
-railgrid-addon-agents .mono, railgrid-addon-agents code { font-family: var(--agents-mono); }
-railgrid-addon-agents code {
-  padding: 1px 5px; border-radius: 4px; font-size: 12px;
-  background: var(--color-surface-overlay, #171927); color: var(--color-text-secondary, currentColor);
+railgrid-addon-agents .mono { font-family: var(--agents-mono); }
+/* Keep the fallback inline-code treatment in @layer base so shared AgentKit
+ * prose recipes (imported by the console in @layer components, including
+ * .k-ai-prose code, .k-ai-prose code.k-ai-entity--file, .k-ai-prose pre code,
+ * and .k-ai-prose a.k-ai-entity code) retain their own typography and surface rules. */
+@layer base {
+  railgrid-addon-agents code {
+    font-family: var(--agents-mono);
+    padding: 1px 5px; border-radius: 4px; font-size: 12px;
+    background: var(--color-surface-overlay, #171927); color: var(--color-text-secondary, currentColor);
+  }
 }
 railgrid-addon-agents .k-copy-value__text { color: var(--color-text-primary); }
 railgrid-addon-agents .agents-err {

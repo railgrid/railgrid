@@ -671,6 +671,10 @@ test('agent-ui.css, thread.css, style.css, and markdown.ts enforce prose upgrade
 
   assert.match(agentUICss, /--k-ai-conversation-content-width:\s*720px;/)
   assert.match(agentUICss, /\.k-ai-prose code\s*\{[^}]*border:\s*0;/)
+  assert.match(agentUICss, /\.k-ai-prose code\s*\{[^}]*color:\s*var\(--color-text-primary/)
+  assert.match(agentUICss, /\.k-ai-prose a code\s*\{\s*color:\s*inherit;/)
+  assert.match(agentUICss, /\.k-ai-prose pre code\s*\{[^}]*color:\s*inherit;/)
+  assert.match(agentUICss, /\.k-ai-prose ul > li:has\(ul, ol, p\)\s*\{\s*margin:\s*14px 0;/)
   assert.match(agentUICss, /\.k-ai-prose ul ul\s*\{[^}]*list-style:\s*circle;/)
   assert.match(agentUICss, /html\.light \.k-ai-conversation-layout\s*\{\s*background:\s*var\(--color-surface-raised,\s*#ffffff\);/)
   assert.match(agentUICss, /\.k-ai-prose a\.k-ai-entity:focus-visible\s*\{[^}]*outline:/)
