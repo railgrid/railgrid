@@ -41,7 +41,7 @@ import {
   reasoningOptionsForModel,
 } from '@portal/agentkit/modelReasoning'
 import { pageContextEnvelope } from '@portal/addons/pageContext'
-import { createProject, projectStatusTag, type ProjectSummary } from '../projectsApi'
+import { projectStatusTag, type ProjectSummary } from '../projectsApi'
 import {
   extractProjectFromPageContext,
   extractProjectFromToolItem,
@@ -68,7 +68,7 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, edgesPageHref, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
-import { edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
+import { createAgentsEdgeWorkspaceClient, edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
@@ -2053,24 +2053,9 @@ const connectEdgeHref = computed(() => edgesPageHref(props.api.ctx, 'connect'))
 function openConnectEdge(event: MouseEvent): void {
   followAddonLink(props.api.ctx, 'edges', 'connect', event)
 }
-const edgeWorkspaceClient = computed<EdgeWorkspaceClient>(() => ({
-  listWorktrees: (agentName, primaryFolderId, additionalFolderIds) =>
-    props.api.listAgentEdgeWorktrees(agentName, primaryFolderId, additionalFolderIds),
-  listBranches: (agentName, folderId) =>
-    props.api.listAgentEdgeBranches(agentName, folderId),
-  browseFolders: (agentName, dirPath) =>
-    props.api.browseAgentEdgeFolders(agentName, dirPath),
-  updateLocalProjects: (edgeKind, edgeName, mutate) =>
-    props.api.updateEdgeLocalProjects(edgeKind, edgeName, spec =>
-      mutate({ folders: spec.folders ?? [], folderSets: spec.folderSets ?? [] }),
-    ),
-  refreshEdges: () => props.store.refresh('edges'),
-  createHostedProject: async (displayName: string) => {
-    const view = await createProject(props.api.ctx, { displayName })
-    return { name: view.name, displayName: view.displayName || displayName }
-  },
-  refreshProjects: () => props.store.refresh('projects'),
-}))
+const edgeWorkspaceClient = computed<EdgeWorkspaceClient>(() =>
+  createAgentsEdgeWorkspaceClient(props.api, props.store, { allowCreateHosted: true }),
+)
 const projectsAvailable = computed(() => {
   revision.value
   return props.store.projectsAvailable

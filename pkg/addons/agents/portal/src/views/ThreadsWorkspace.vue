@@ -47,7 +47,6 @@ import {
 } from '@portal/agentkit/threadReadState'
 import AIThreadsSkeleton from '@portal/agentkit/AIThreadsSkeleton.vue'
 import LocalProjectModal, { type RemovedLocalProjectEvent } from '@portal/agentkit/LocalProjectModal.vue'
-import type { EdgeWorkspaceClient } from '@portal/agentkit/edgeWorkspace'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { toast } from '@portal/portalkit/toast'
@@ -167,14 +166,18 @@ import {
   type MoveThreadTarget,
 } from '../threadActions'
 import {
+  createAgentsEdgeWorkspaceClient,
   declaredLocalProjectKeysForEdges,
   edgeFolderCatalogForEdge,
   edgeHarnessModelsForAgent,
   edgeNameForAgent,
+  formatEdgeMutationError,
   localProjectCatalogForEdges,
   localProjectGroupKey,
   localProjectIdentityForSession,
+  removeLocalProjectFromSpec,
   type EdgeFolderCatalog,
+  type EdgeWorkspaceClient,
   type LocalProjectEntry,
   type WorkspaceLocalProject,
 } from '../agent-config'
@@ -1212,80 +1215,9 @@ function resolveLocalProjectEntryForGroup(group: ThreadFolderGroup): LocalProjec
   const edge = findEdgeForLocalProject(group)
   const id = group.localProjectId
   if (!edge || !id) return null
-  const specFolders = edge.spec?.folders ?? []
-  const specSets = edge.spec?.folderSets ?? []
-  const statusByID = new Map((edge.status?.folders ?? []).map(f => [f.id, f]))
-  if (group.localProjectIsSet) {
-    const s = specSets.find(x => x.id === id)
-    if (!s) return null
-    const ids = [s.primaryFolderId, ...(s.additionalFolderIds ?? [])]
-    const folders = ids
-      .map(fid => {
-        const sp = specFolders.find(f => f.id === fid)
-        if (!sp) return null
-        const st = statusByID.get(fid)
-        return {
-          id: sp.id,
-          path: sp.path,
-          ready: Boolean(st?.ready),
-          isGitRepo: st?.isGitRepo,
-          defaultBranch: st?.defaultBranch,
-          currentBranch: st?.currentBranch,
-          allowDirect: Boolean(sp.allowDirect ?? st?.allowDirect),
-          defaultMode: sp.defaultMode ?? st?.defaultMode,
-          reason: st?.reason,
-          displayName: sp.displayName,
-          description: sp.description,
-        }
-      })
-      .filter((f): f is NonNullable<typeof f> => Boolean(f))
-    if (!folders.length) return null
-    const primary = folders[0]!
-    const blocker = folders.find(f => !f.allowDirect)
-    const allowDirectAll = !blocker
-    const isGitProject = Boolean(primary.isGitRepo)
-    return {
-      id: s.id,
-      kind: 'set',
-      displayName: s.displayName?.trim() || s.id,
-      primaryFolderId: s.primaryFolderId,
-      additionalFolderIds: s.additionalFolderIds ?? [],
-      folders,
-      isGitProject,
-      allowDirectAll,
-      ...(blocker ? { directBlockerName: blocker.displayName?.trim() || blocker.id } : {}),
-      defaultMode: allowDirectAll && (!isGitProject || primary.defaultMode === 'direct') ? 'direct' : 'worktree',
-    }
-  }
-  const sp = specFolders.find(f => f.id === id)
-  if (!sp) return null
-  const st = statusByID.get(id)
-  const allowDirect = Boolean(sp.allowDirect ?? st?.allowDirect)
-  const isGitRepo = st?.isGitRepo
-  return {
-    id: sp.id,
-    kind: 'folder',
-    displayName: sp.displayName?.trim() || sp.id,
-    primaryFolderId: sp.id,
-    additionalFolderIds: [],
-    folders: [{
-      id: sp.id,
-      path: sp.path,
-      ready: Boolean(st?.ready),
-      isGitRepo,
-      defaultBranch: st?.defaultBranch,
-      currentBranch: st?.currentBranch,
-      allowDirect,
-      defaultMode: sp.defaultMode ?? st?.defaultMode,
-      reason: st?.reason,
-      displayName: sp.displayName,
-      description: sp.description,
-    }],
-    isGitProject: Boolean(isGitRepo),
-    allowDirectAll: allowDirect,
-    ...(!allowDirect ? { directBlockerName: sp.displayName?.trim() || sp.id } : {}),
-    defaultMode: allowDirect && (!isGitRepo || sp.defaultMode === 'direct') ? 'direct' : 'worktree',
-  }
+  const targetKind = group.localProjectIsSet ? 'set' : 'folder'
+  const catalog = edgeFolderCatalogForEdge(edge, { includeUnready: true })
+  return catalog.projects.find(p => p.kind === targetKind && p.id === id) ?? null
 }
 
 const editingLocalProjectModal = ref<{
@@ -1311,21 +1243,9 @@ const editingLocalProjectCatalog = computed<EdgeFolderCatalog | null>(() => {
   return edge ? edgeFolderCatalogForEdge(edge) : null
 })
 
-const localProjectEdgeClient = computed<EdgeWorkspaceClient>(() => ({
-  listWorktrees: (agentName, primaryFolderId, additionalFolderIds) =>
-    props.api.listAgentEdgeWorktrees(agentName, primaryFolderId, additionalFolderIds),
-  listBranches: (agentName, folderId) =>
-    props.api.listAgentEdgeBranches(agentName, folderId),
-  browseFolders: (agentName, dirPath) =>
-    agentName
-      ? props.api.browseAgentEdgeFolders(agentName, dirPath)
-      : Promise.reject(new Error('No harness agent is configured for this edge to browse folders.')),
-  updateLocalProjects: (edgeKind, edgeName, mutate) =>
-    props.api.updateEdgeLocalProjects(edgeKind, edgeName, spec =>
-      mutate({ folders: spec.folders ?? [], folderSets: spec.folderSets ?? [] }),
-    ),
-  refreshEdges: () => props.store.refresh('edges'),
-}))
+const localProjectEdgeClient = computed<EdgeWorkspaceClient>(() =>
+  createAgentsEdgeWorkspaceClient(props.api, props.store),
+)
 
 function closeLocalProjectSettingsModal(): void {
   editingLocalProjectModal.value = {
@@ -1372,23 +1292,35 @@ function onLocalProjectModalSaved(): void {
   toast('ok', 'Project settings saved.')
 }
 
-function onLocalProjectModalRemoved(payload: RemovedLocalProjectEvent): void {
-  const { edgeKind, edgeName } = editingLocalProjectModal.value
-  const removedKey = localProjectGroupKey(edgeName, payload.id, payload.kind, edgeKind)
-  let nextPins = removePinnedProject(props.api.cluster, userKey.value, removedKey, pinnedProjectKeys.value)
-  for (const setId of payload.cascadeRemovedSetIds ?? []) {
+function handleLocalProjectRemoved(
+  edgeKind: string,
+  edgeName: string,
+  kind: 'set' | 'folder',
+  id: string,
+  cascadeRemovedSetIds: readonly string[],
+  cluster = props.api.cluster,
+  user = userKey.value,
+): void {
+  const removedKey = localProjectGroupKey(edgeName, id, kind, edgeKind)
+  let nextPins = removePinnedProject(cluster, user, removedKey, pinnedProjectKeys.value)
+  for (const setId of cascadeRemovedSetIds) {
     const setKey = localProjectGroupKey(edgeName, setId, 'set', edgeKind)
-    nextPins = removePinnedProject(props.api.cluster, userKey.value, setKey, nextPins)
+    nextPins = removePinnedProject(cluster, user, setKey, nextPins)
   }
   pinnedProjectKeys.value = nextPins
   const preset = pendingEdgePreset.value
   if (preset && (
-    (payload.kind === 'set' && preset.folderSetId === payload.id)
-    || (payload.kind === 'folder' && (preset.primaryFolderId === payload.id || preset.additionalFolderIds?.includes(payload.id)))
-    || (preset.folderSetId && payload.cascadeRemovedSetIds?.includes(preset.folderSetId))
+    (kind === 'set' && preset.folderSetId === id)
+    || (kind === 'folder' && (preset.primaryFolderId === id || preset.additionalFolderIds?.includes(id)))
+    || (preset.folderSetId && cascadeRemovedSetIds.includes(preset.folderSetId))
   )) {
     pendingEdgePreset.value = null
   }
+}
+
+function onLocalProjectModalRemoved(payload: RemovedLocalProjectEvent): void {
+  const { edgeKind, edgeName } = editingLocalProjectModal.value
+  handleLocalProjectRemoved(edgeKind, edgeName, payload.kind, payload.id, payload.cascadeRemovedSetIds ?? [])
   toast('ok', 'Local project deleted.')
 }
 
@@ -1449,11 +1381,8 @@ async function deleteProjectGroup(group: ThreadFolderGroup): Promise<void> {
     const edgeName = edge.metadata.name
     const edgeKind = edge.kind || 'LinuxServer'
     const isSet = Boolean(group.localProjectIsSet)
-    const cascadeSetIds = !isSet
-      ? (edge.spec?.folderSets ?? [])
-        .filter(s => s.primaryFolderId === id || (s.additionalFolderIds ?? []).includes(id))
-        .map(s => s.id)
-      : []
+    const targetKind = isSet ? 'set' : 'folder'
+    const cascadeSetIds = removeLocalProjectFromSpec(edge.spec ?? {}, { kind: targetKind, id }).cascadeRemovedSetIds
     const cascadeNote = cascadeSetIds.length
       ? ` (and ${cascadeSetIds.length} dependent folder ${cascadeSetIds.length === 1 ? 'set' : 'sets'})`
       : ''
@@ -1466,49 +1395,20 @@ async function deleteProjectGroup(group: ThreadFolderGroup): Promise<void> {
     if (!ok || unmounted || props.api.cluster !== cluster || actioningKey.value) return
     actioningKey.value = guardKey
     try {
-      const removedCascadeSetIds: string[] = []
+      let removedCascadeSetIds: string[] = []
       await props.api.updateEdgeLocalProjects(edgeKind, edgeName, ({ folders, folderSets }) => {
-        let nextFolders = [...(folders ?? [])]
-        let nextSets = [...(folderSets ?? [])]
-        if (isSet) {
-          nextSets = nextSets.filter(s => s.id !== id)
-        } else {
-          nextFolders = nextFolders.filter(f => f.id !== id)
-          const keptSets = []
-          for (const s of nextSets) {
-            if (s.primaryFolderId === id || (s.additionalFolderIds ?? []).includes(id)) {
-              removedCascadeSetIds.push(s.id)
-            } else {
-              keptSets.push(s)
-            }
-          }
-          nextSets = keptSets
-        }
-        return { folders: nextFolders, folderSets: nextSets }
+        const result = removeLocalProjectFromSpec({ folders, folderSets }, { kind: targetKind, id })
+        removedCascadeSetIds = result.cascadeRemovedSetIds
+        return { folders: result.folders, folderSets: result.folderSets }
       })
       if (unmounted || props.api.cluster !== cluster) return
       await props.store.refresh('edges').catch(() => {})
       if (unmounted || props.api.cluster !== cluster) return
-      let nextPins = removePinnedProject(cluster, user, group.key, pinnedProjectKeys.value)
-      for (const setId of removedCascadeSetIds) {
-        nextPins = removePinnedProject(cluster, user, localProjectGroupKey(edgeName, setId, 'set', edgeKind), nextPins)
-      }
-      pinnedProjectKeys.value = nextPins
-      const preset = pendingEdgePreset.value
-      if (preset && (
-        (isSet && preset.folderSetId === id)
-        || (!isSet && (preset.primaryFolderId === id || preset.additionalFolderIds?.includes(id)))
-        || (preset.folderSetId && removedCascadeSetIds.includes(preset.folderSetId))
-      )) {
-        pendingEdgePreset.value = null
-      }
+      handleLocalProjectRemoved(edgeKind, edgeName, targetKind, id, removedCascadeSetIds, cluster, user)
       toast('ok', `Deleted local project ${group.label}.`)
     } catch (error) {
       if (!unmounted && props.api.cluster === cluster) {
-        const status = (error as { status?: number } | null)?.status
-        toast('error', status === 409
-          ? 'This edge was modified elsewhere. Close and reopen to reload, then try again.'
-          : (error instanceof Error ? error.message : 'Could not delete local project.'))
+        toast('error', formatEdgeMutationError(error, 'Could not delete local project.'))
       }
     } finally {
       if (actioningKey.value === guardKey) actioningKey.value = ''

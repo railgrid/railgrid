@@ -3898,4 +3898,121 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       else delete (globalThis as { localStorage?: unknown }).localStorage
     }
   })
+
+  it('keeps explicit project-settings tab when switching from an edge-only thread while still switching code -> preview', async () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = globalThis.window
+    const hadStorage = 'localStorage' in globalThis
+    const origStorage = globalThis.localStorage
+    const mem = new Map<string, string>()
+
+    Object.defineProperty(globalThis, 'window', {
+      value: { innerWidth: 1280, innerHeight: 800, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k: string) => mem.get(k) ?? null,
+        setItem: (k: string, v: string) => { mem.set(k, v) },
+        removeItem: (k: string) => { mem.delete(k) },
+      },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'codex', resourceVersion: '1', uid: 'u-codex' },
+          spec: {
+            displayName: 'Codex',
+            runtime: { type: 'Harness', harness: { harness: 'codex', edgeRef: { kind: 'LinuxServer', name: 'dev-box' } } },
+          },
+        },
+      ]
+      const projects = [
+        { name: 'alpha-app', uid: 'p-1', displayName: 'Alpha App', createdAt: '2026-12-01T00:00:00Z' },
+        { name: 'beta-app', uid: 'p-2', displayName: 'Beta App', createdAt: '2026-12-01T00:00:00Z' },
+      ]
+      const edgeThread = {
+        id: 't-edge',
+        title: 'Edge only thread',
+        createdAt: '2026-12-01T10:00:00Z',
+        updatedAt: '2026-12-01T10:00:00Z',
+        settings: { edgeWorkspace: { primaryFolderId: 'railgrid' } },
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: projects, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: (name: string) => projects.find(p => p.name === name),
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-tab-watch',
+        ctx: { cluster: 'c-tab-watch', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [edgeThread],
+        })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      }
+      const props = reactive({
+        store: fakeStore,
+        api: fakeApi,
+        agent: 'codex',
+        threadId: 't-edge',
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const s = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        workbench: { value: { activeTabID: string } }
+        activeProjectName: { value: string }
+        anchoredProjectName: { value: string }
+        selectWorkbenchProject: (name: string) => void
+        openProjectSettings: (name: string) => void
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+      await nextTick()
+
+      // Starts on edge-only thread -> workbench activeTabID is 'code'.
+      expect(s.activeProjectName.value).toBe('')
+      expect(s.workbench.value.activeTabID).toBe('code')
+
+      // Switching from edge-only ('code') to a hosted project resets to 'preview'.
+      s.selectWorkbenchProject('alpha-app')
+      await nextTick()
+      expect(s.activeProjectName.value).toBe('alpha-app')
+      expect(s.workbench.value.activeTabID).toBe('preview')
+
+      // Back to edge-only ('code').
+      s.anchoredProjectName.value = ''
+      await nextTick()
+      expect(s.activeProjectName.value).toBe('')
+      expect(s.workbench.value.activeTabID).toBe('code')
+
+      // Opening project settings from an edge-only thread keeps 'project-settings' active.
+      s.openProjectSettings('beta-app')
+      await nextTick()
+      expect(s.activeProjectName.value).toBe('beta-app')
+      expect(s.workbench.value.activeTabID).toBe('project-settings')
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+      if (hadStorage) Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true })
+      else delete (globalThis as { localStorage?: unknown }).localStorage
+    }
+  })
 })

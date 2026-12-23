@@ -18,13 +18,18 @@ import {
   stripProjectWorkbenchTabs,
 } from './agent-workbench'
 import {
+  createAgentsEdgeWorkspaceClient,
   deriveFolderSlug,
   deriveProjectSlug,
+  EDGE_CONFLICT_RETRY_MESSAGE,
   edgeFolderCatalogForAgent,
+  edgeFolderCatalogForEdge,
   edgeWorkspaceFromSession,
+  formatEdgeMutationError,
   localProjectCatalogForEdges,
   localProjectGroupKey,
   localProjectIdentityForSession,
+  removeLocalProjectFromSpec,
 } from './agent-config'
 import { loadEdgeWorkspaceDefault, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields } from './edgeWorkspaceStorage'
 import type { AppStore } from './store'
@@ -454,5 +459,111 @@ describe('edge workspace workbench tab', () => {
     immediate.props.store.edges.data = [{ kind: 'LinuxServer', metadata: { name: 'dev-box' }, spec: {}, status: {} }]
     immediate.revision.value += 1
     expect(immediate.hasConnectedEdge.value).toBe(true)
+  })
+
+  it('supports includeUnready in edgeFolderCatalogForEdge with status precedence and trimmed/deduped additionalFolderIds', () => {
+    const edge: EdgeServer = {
+      kind: 'LinuxServer',
+      metadata: { name: 'dev-box' },
+      spec: {
+        folders: [
+          { id: 'main', displayName: 'Main', path: '/repos/main', allowDirect: true, defaultMode: 'direct' },
+          { id: 'offline', displayName: 'Offline', path: '/repos/offline', allowDirect: true, defaultMode: 'direct' },
+        ],
+        folderSets: [
+          {
+            id: 'combo',
+            displayName: 'Combo',
+            primaryFolderId: 'main',
+            additionalFolderIds: [' offline ', 'main', 'offline', '  '],
+          },
+        ],
+      },
+      status: {
+        folders: [
+          // Status explicitly denies direct editing even though spec says true.
+          { id: 'main', path: '/repos/main', ready: true, isGitRepo: true, allowDirect: false, defaultMode: 'worktree' },
+          // offline has no status entry at all -> falls back to spec.allowDirect (true).
+        ],
+      },
+    }
+
+    const readyOnly = edgeFolderCatalogForEdge(edge)
+    expect(readyOnly.projects.map(p => `${p.kind}:${p.id}`)).toEqual(['folder:main'])
+
+    const withUnready = edgeFolderCatalogForEdge(edge, { includeUnready: true })
+    expect(withUnready.projects.map(p => `${p.kind}:${p.id}`)).toEqual([
+      'set:combo',
+      'folder:main',
+      'folder:offline',
+    ])
+    const combo = withUnready.projects.find(p => p.kind === 'set' && p.id === 'combo')!
+    expect(combo.additionalFolderIds).toEqual(['offline'])
+    expect(combo.folders.map(f => f.id)).toEqual(['main', 'offline'])
+    // Status allowDirect: false must win over spec allowDirect: true.
+    expect(combo.allowDirectAll).toBe(false)
+    expect(combo.directBlockerName).toBe('Main')
+    expect(combo.defaultMode).toBe('worktree')
+
+    const offline = withUnready.projects.find(p => p.kind === 'folder' && p.id === 'offline')!
+    expect(offline.folders[0]?.ready).toBe(false)
+    expect(offline.allowDirectAll).toBe(true)
+    expect(offline.defaultMode).toBe('direct')
+  })
+
+  it('removes folders with cascade folder-set cleanup and formats 409 conflicts via shared helpers', () => {
+    const spec = {
+      folders: [
+        { id: 'a', path: '/repos/a' },
+        { id: 'b', path: '/repos/b' },
+        { id: 'c', path: '/repos/c' },
+      ],
+      folderSets: [
+        { id: 's-primary', primaryFolderId: 'a', additionalFolderIds: ['b'] },
+        { id: 's-extra', primaryFolderId: 'b', additionalFolderIds: ['a'] },
+        { id: 's-unrelated', primaryFolderId: 'b', additionalFolderIds: ['c'] },
+      ],
+    }
+
+    const setResult = removeLocalProjectFromSpec(spec, { kind: 'set', id: 's-unrelated' })
+    expect(setResult.folders.map(f => f.id)).toEqual(['a', 'b', 'c'])
+    expect(setResult.folderSets.map(s => s.id)).toEqual(['s-primary', 's-extra'])
+    expect(setResult.cascadeRemovedSetIds).toEqual([])
+
+    const folderResult = removeLocalProjectFromSpec(spec, { kind: 'folder', id: 'a' })
+    expect(folderResult.folders.map(f => f.id)).toEqual(['b', 'c'])
+    expect(folderResult.folderSets.map(s => s.id)).toEqual(['s-unrelated'])
+    expect(folderResult.cascadeRemovedSetIds).toEqual(['s-primary', 's-extra'])
+
+    expect(formatEdgeMutationError(Object.assign(new Error('boom'), { status: 409 }), 'fallback')).toBe(EDGE_CONFLICT_RETRY_MESSAGE)
+    expect(formatEdgeMutationError(new Error('custom error'), 'fallback')).toBe('custom error')
+    expect(formatEdgeMutationError(new Error(''), 'fallback')).toBe('fallback')
+    expect(formatEdgeMutationError('nope', 'fallback')).toBe('fallback')
+  })
+
+  it('creates a shared EdgeWorkspaceClient in agent-config with empty-agent browse guard and optional hosted creation', async () => {
+    const api = {
+      ctx: { cluster: 'c-1', fetch: vi.fn() },
+      listAgentEdgeWorktrees: vi.fn(async () => ({ worktrees: [] })),
+      listAgentEdgeBranches: vi.fn(async () => ({ folderId: 'f', branches: [] })),
+      browseAgentEdgeFolders: vi.fn(async () => ({ roots: ['/'], path: '/', entries: [] })),
+      updateEdgeLocalProjects: vi.fn(async () => {}),
+    }
+    const store = { refresh: vi.fn(async () => {}) }
+
+    const localOnly = createAgentsEdgeWorkspaceClient(api as never, store)
+    expect(localOnly.createHostedProject).toBeUndefined()
+    expect(localOnly.refreshProjects).toBeUndefined()
+    await expect(localOnly.browseFolders('')).rejects.toThrow(/No harness agent/)
+    await localOnly.browseFolders('codex', '/repos')
+    expect(api.browseAgentEdgeFolders).toHaveBeenCalledWith('codex', '/repos')
+    await localOnly.refreshEdges()
+    expect(store.refresh).toHaveBeenCalledWith('edges')
+
+    const withHosted = createAgentsEdgeWorkspaceClient(api as never, store, { allowCreateHosted: true })
+    expect(typeof withHosted.createHostedProject).toBe('function')
+    expect(typeof withHosted.refreshProjects).toBe('function')
+    await withHosted.refreshProjects?.()
+    expect(store.refresh).toHaveBeenCalledWith('projects')
   })
 })

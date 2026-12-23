@@ -8,16 +8,24 @@ import {
   declaredLocalProjectKeysForEdges,
   deriveFolderSlug,
   deriveProjectSlug,
+  EDGE_CONFLICT_RETRY_MESSAGE,
   edgeFolderCatalogForEdge,
+  formatEdgeMutationError,
   localProjectCatalogForEdges,
   localProjectGroupKey,
+  removeLocalProjectFromSpec,
   type EdgeFolderCatalog,
+  type EdgeFolderCatalogOptions,
+  type EdgeWorkspaceClient,
   type LocalProjectEntry,
   type ReadyEdgeFolder,
+  type RemoveLocalProjectSpecResult,
   type WorkspaceLocalProject,
 } from '@portal/agentkit/edgeWorkspace'
 import { harnessLabelForName, harnessNameForProvider, isHarnessProviderType, providerTypeForHarness } from '@portal/agentkit/modelBrand'
 import { modelUnreadyMessage } from '@portal/agentkit/modelReadiness'
+import type { ApiClient } from './api'
+import { createProject } from './projectsApi'
 import type { AppStore } from './store'
 import { condition, type Agent, type Condition, type EdgeServer, type EdgeWorkspaceSetting, type HarnessModel, type HarnessStatus, type Model, type ModelProvider, type Session } from './types'
 
@@ -25,13 +33,53 @@ export {
   declaredLocalProjectKeysForEdges,
   deriveFolderSlug,
   deriveProjectSlug,
+  EDGE_CONFLICT_RETRY_MESSAGE,
   edgeFolderCatalogForEdge,
+  formatEdgeMutationError,
   localProjectCatalogForEdges,
   localProjectGroupKey,
+  removeLocalProjectFromSpec,
   type EdgeFolderCatalog,
+  type EdgeFolderCatalogOptions,
+  type EdgeWorkspaceClient,
   type LocalProjectEntry,
   type ReadyEdgeFolder,
+  type RemoveLocalProjectSpecResult,
   type WorkspaceLocalProject,
+}
+
+export function createAgentsEdgeWorkspaceClient(
+  api: Pick<
+    ApiClient,
+    'ctx' | 'listAgentEdgeWorktrees' | 'listAgentEdgeBranches' | 'browseAgentEdgeFolders' | 'updateEdgeLocalProjects'
+  >,
+  store: Pick<AppStore, 'refresh'>,
+  opts?: { allowCreateHosted?: boolean },
+): EdgeWorkspaceClient {
+  return {
+    listWorktrees: (agentName, primaryFolderId, additionalFolderIds) =>
+      api.listAgentEdgeWorktrees(agentName, primaryFolderId, additionalFolderIds),
+    listBranches: (agentName, folderId) =>
+      api.listAgentEdgeBranches(agentName, folderId),
+    browseFolders: (agentName, dirPath) =>
+      agentName
+        ? api.browseAgentEdgeFolders(agentName, dirPath)
+        : Promise.reject(new Error('No harness agent is configured for this edge to browse folders.')),
+    updateLocalProjects: (edgeKind, edgeName, mutate) =>
+      api.updateEdgeLocalProjects(edgeKind, edgeName, spec =>
+        mutate({ folders: spec.folders ?? [], folderSets: spec.folderSets ?? [] }),
+      ),
+    refreshEdges: () => store.refresh('edges'),
+    ...(opts?.allowCreateHosted
+      ? {
+          createHostedProject: async (displayName: string) => {
+            const view = await createProject(api.ctx, { displayName })
+            return { name: view.name, displayName: view.displayName || displayName }
+          },
+          refreshProjects: () => store.refresh('projects'),
+        }
+      : {}),
+  }
 }
 
 export type HarnessName = 'claude' | 'codex' | 'antigravity'
