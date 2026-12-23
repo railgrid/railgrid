@@ -17,8 +17,8 @@ import {
 import { useProjectAuthentication } from './useProjectAuthentication'
 import AgentsWorkbenchSection from '../AgentsWorkbenchSection.vue'
 
-const props = defineProps<{ api: ApiClient; projectName: string; active?: boolean }>()
-const emit = defineEmits<{ 'open-share': []; promoted: [] }>()
+const props = defineProps<{ api: ApiClient; projectName: string; active?: boolean; refreshTick?: number }>()
+const emit = defineEmits<{ 'open-share': []; 'open-tab': [tab: string]; promoted: [] }>()
 
 const loading = ref(false)
 const promoting = ref(false)
@@ -33,6 +33,11 @@ let copyTimer: ReturnType<typeof setTimeout> | undefined
 const productionURL = computed(() => promotion.value?.production?.url || promotion.value?.production?.outputs?.url || '')
 const latestRelease = computed(() => releases.value.find(r => r.live) || releases.value[0] || null)
 const hasEdgeCapability = computed(() => promotion.value?.edgeAvailable === true || Boolean(promotion.value?.customDomain))
+const missingTemplate = computed(() => {
+  if (/no (?:development )?template/i.test(error.value)) return true
+  if (error.value) return false
+  return Boolean(promotion.value && !promotion.value.template?.trim())
+})
 
 const {
   authentication,
@@ -115,7 +120,7 @@ async function deployProduction(): Promise<void> {
   }
 }
 
-watch(() => props.projectName, () => {
+watch([() => props.projectName, () => props.api.cluster], () => {
   loadSerial++
   resetAuthentication()
   loading.value = false
@@ -125,7 +130,7 @@ watch(() => props.projectName, () => {
   copiedURL.value = false
 })
 
-watch([() => props.projectName, () => props.active], ([name, active]) => {
+watch([() => props.projectName, () => props.active, () => props.refreshTick], ([name, active]) => {
   if (name && active) void load()
 }, { immediate: true })
 
@@ -150,7 +155,15 @@ onBeforeUnmount(() => {
     </template>
 
     <InlineNotification
-      v-if="error"
+      v-if="missingTemplate"
+      tone="info"
+      title="Development template required"
+      message="Select a development template before publishing this project to production."
+      action-label="Open Project Settings"
+      @action="emit('open-tab', 'project-settings')"
+    />
+    <InlineNotification
+      v-else-if="error"
       tone="warning"
       title="Production promotion requires Infrastructure"
       :message="error"

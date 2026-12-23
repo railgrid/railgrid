@@ -70,6 +70,7 @@ func TestAppBuilderRulesScopedToDevAppsOnly(t *testing.T) {
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/files-content"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/files-raw"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/files-upload"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/set-template"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/scaffold"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/hydrate-workspace"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/restore-workspace"}, Verbs: all},
@@ -132,6 +133,9 @@ func TestAppBuilderRulesScopedToDevAppsOnly(t *testing.T) {
 	}
 	if !slices.Equal(gotApps["projects/development-exec"], []string{"create"}) {
 		t.Errorf("projects/development-exec verbs = %v, want [create]", gotApps["projects/development-exec"])
+	}
+	if !slices.Equal(gotApps["projects/set-template"], []string{"create"}) {
+		t.Errorf("projects/set-template verbs = %v, want [create]", gotApps["projects/set-template"])
 	}
 	for res, count := range gotCounts {
 		if count != 1 {

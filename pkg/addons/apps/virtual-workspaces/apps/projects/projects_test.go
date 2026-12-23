@@ -30,6 +30,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -42,6 +44,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/model"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
@@ -499,6 +504,307 @@ func TestSetTemplate(t *testing.T) {
 	if verr := failure(t, f.call(http.MethodPost, "projects", p.Name, "set-template", "", input(map[string]any{"template": "gone"}), nil)); verr.Status != http.StatusNotFound {
 		t.Errorf("a missing template: %+v", verr)
 	}
+}
+
+func TestSetTemplateAuto(t *testing.T) {
+	multiComponentTemplate := func(name string) *unstructured.Unstructured {
+		obj := previewTemplate(name, nil)
+		_ = unstructured.SetNestedMap(obj.Object, map[string]any{
+			"web": map[string]any{"workspacePath": "web", "port": "http", "devImage": "${railgrid.devImage.node}"},
+			"api": map[string]any{"workspacePath": "api", "port": "http", "devImage": "${railgrid.devImage.node}"},
+		}, "spec", "development", "components")
+		return obj
+	}
+
+	t.Run("infers template from project files", func(t *testing.T) {
+		script := &scriptedModel{replies: []scriptedReply{{
+			content: "```json\n{\"templateName\":\"application\",\"reason\":\"Has separate web/ and api/ packages.\"}\n```",
+		}}}
+		f, _ := planFixture(
+			t,
+			script,
+			&allowing{models: map[string]bool{"fast": true}},
+			[]aiv1alpha1.Model{readyModel("fast", true)},
+			previewTemplate("simple-webapp", nil),
+			multiComponentTemplate("application"),
+		)
+		p := createProject(t, f, map[string]any{"displayName": "Blank Import", "repositoryMode": "none"})
+		scope := workspace.Scope{Cluster: testCluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
+		ledCtx := f.ledgerCtx()
+		if _, err := f.files.WriteFile(ledCtx, scope, workspace.WriteOptions{Path: "web/package.json", Content: `{"name":"web"}`}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.files.WriteFile(ledCtx, scope, workspace.WriteOptions{Path: "api/package.json", Content: `{"name":"api"}`}); err != nil {
+			t.Fatal(err)
+		}
+
+		var out templateSelectResponse
+		result(t, f.call(http.MethodPost, "projects", p.Name, "set-template", "", input(map[string]any{"auto": true}), nil), &out)
+		if out.Template != "application" || out.Source != "inferred" || !strings.Contains(out.Reason, "web/ and api/") {
+			t.Fatalf("unexpected auto result: %+v", out)
+		}
+		if got := f.project(p.Name).Spec.Template; got == nil || got.Name != "application" {
+			t.Fatalf("project template = %+v, want application", got)
+		}
+		if len(script.requests) != 1 || !strings.Contains(script.requests[0].Messages[0].Content, "web/package.json") || !strings.Contains(script.requests[0].Messages[0].Content, "api/package.json") {
+			t.Fatalf("expected evidence snippets in model request, got %+v", script.requests)
+		}
+	})
+
+	t.Run("falls back to simple-webapp when model fails or returns invalid template", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			models []aiv1alpha1.Model
+			reply  scriptedReply
+		}{
+			"no model": {
+				models: nil,
+			},
+			"provider error": {
+				models: []aiv1alpha1.Model{readyModel("fast", true)},
+				reply:  scriptedReply{err: errors.New("boom")},
+			},
+			"unknown template": {
+				models: []aiv1alpha1.Model{readyModel("fast", true)},
+				reply:  scriptedReply{content: `{"templateName":"nonexistent","reason":"nope"}`},
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				script := &scriptedModel{replies: []scriptedReply{tc.reply}}
+				f, _ := planFixture(
+					t,
+					script,
+					&allowing{models: map[string]bool{"fast": true}},
+					tc.models,
+					multiComponentTemplate("application"),
+					previewTemplate("simple-webapp", nil),
+				)
+				p := createProject(t, f, map[string]any{"displayName": "Imported App", "repositoryMode": "none"})
+				scope := workspace.Scope{Cluster: testCluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
+				ledCtx := f.ledgerCtx()
+				if _, err := f.files.WriteFile(ledCtx, scope, workspace.WriteOptions{Path: "package.json", Content: `{"name":"app"}`}); err != nil {
+					t.Fatal(err)
+				}
+
+				var out templateSelectResponse
+				result(t, f.call(http.MethodPost, "projects", p.Name, "set-template", "", input(map[string]any{"auto": true}), nil), &out)
+				if out.Template != "simple-webapp" || out.Source != "fallback" {
+					t.Fatalf("unexpected fallback result: %+v", out)
+				}
+				if got := f.project(p.Name).Spec.Template; got == nil || got.Name != "simple-webapp" {
+					t.Fatalf("project template = %+v, want simple-webapp", got)
+				}
+			})
+		}
+	})
+
+	t.Run("falls back to first non-addon browser-preview template when simple-webapp is absent", func(t *testing.T) {
+		script := &scriptedModel{}
+		f, _ := planFixture(
+			t,
+			script,
+			&allowing{models: map[string]bool{}},
+			nil,
+			previewTemplate("addon", nil),
+			previewTemplate("custom-web", nil),
+		)
+		p := createProject(t, f, map[string]any{"displayName": "Custom App", "repositoryMode": "none"})
+
+		var out templateSelectResponse
+		result(t, f.call(http.MethodPost, "projects", p.Name, "set-template", "", input(map[string]any{"auto": true}), nil), &out)
+		if out.Template != "custom-web" || out.Source != "fallback" {
+			t.Fatalf("unexpected fallback result: %+v", out)
+		}
+	})
+
+	t.Run("skips harness default model and uses another ready chat model", func(t *testing.T) {
+		script := &scriptedModel{replies: []scriptedReply{{
+			content: `{"templateName":"application","reason":"Separate web and api folders."}`,
+		}}}
+		f := newFixture(t, previewTemplate("simple-webapp", nil), multiComponentTemplate("application"))
+		harnessProvider := &aiv1alpha1.ModelProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: "claude"},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderClaudeCode, AuthMode: "host"},
+		}
+		chatProvider := &aiv1alpha1.ModelProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: "openai"},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAICompatible, BaseURL: "https://models.example/v1", SecretRef: &aiv1alpha1.SecretKeyRef{Name: "openai-key"}},
+		}
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: aiv1alpha1.SecretNamespace, Name: "openai-key"}, Data: map[string][]byte{"apiKey": []byte("sk-test")}}
+		harnessModel := aiv1alpha1.Model{
+			ObjectMeta: metav1.ObjectMeta{Name: "claude-default"},
+			Spec:       aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "claude"}, Model: "claude-sonnet", Default: true},
+			Status:     aiv1alpha1.ModelStatus{Conditions: []metav1.Condition{{Type: aiv1alpha1.ConditionReady, Status: metav1.ConditionTrue}}},
+		}
+		fastModel := readyModel("fast", false)
+		reader := fake.NewClientBuilder().WithScheme(modelScheme).WithObjects(harnessProvider, chatProvider, secret, &harnessModel, &fastModel).Build()
+		server := New(Options{
+			Files:    f.files,
+			Fetch:    func(context.Context, string, string) ([]workspace.File, error) { return nil, nil },
+			Reviewer: &allowing{models: map[string]bool{"claude-default": true, "fast": true}},
+			ModelReader: func(context.Context, verbs.Call) (client.Reader, error) {
+				return reader, nil
+			},
+			PlanModel: func(s resolve.Settings) (PlanModel, error) {
+				script.mu.Lock()
+				script.settings = append(script.settings, s)
+				script.mu.Unlock()
+				return script, nil
+			},
+		})
+		server.followTimeout, server.createWaitTimeout = 200*time.Millisecond, 200*time.Millisecond
+		f.table = server.Table()
+
+		p := createProject(t, f, map[string]any{"displayName": "Harness Default Import", "repositoryMode": "none"})
+		scope := workspace.Scope{Cluster: testCluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
+		ledCtx := f.ledgerCtx()
+		if _, err := f.files.WriteFile(ledCtx, scope, workspace.WriteOptions{Path: "web/package.json", Content: `{"name":"web"}`}); err != nil {
+			t.Fatal(err)
+		}
+
+		var out templateSelectResponse
+		result(t, f.call(http.MethodPost, "projects", p.Name, "set-template", "", input(map[string]any{"auto": true}), nil), &out)
+		if out.Template != "application" || out.Source != "inferred" {
+			t.Fatalf("unexpected auto result: %+v", out)
+		}
+		if len(script.settings) != 1 || script.settings[0].Model != "fast" {
+			t.Fatalf("expected non-harness model fast, got %+v", script.settings)
+		}
+	})
+
+	t.Run("retries optimistic concurrency conflicts on explicit and auto set-template", func(t *testing.T) {
+		f := newFixture(t, previewTemplate("simple-webapp", nil), multiComponentTemplate("application"))
+		p := createProject(t, f, map[string]any{"displayName": "Conflict App", "repositoryMode": "none"})
+		baseClient := f.client
+		conflictsRemaining := 1
+		f.client = &updateInterceptorClient{
+			Client: baseClient,
+			update: func(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+				if conflictsRemaining > 0 {
+					conflictsRemaining--
+					latest := &appsv1alpha1.Project{}
+					if err := baseClient.Get(ctx, client.ObjectKeyFromObject(obj), latest); err != nil {
+						return err
+					}
+					latest.Spec.Description = "concurrently updated"
+					if err := baseClient.Update(ctx, latest); err != nil {
+						return err
+					}
+					return apierrors.NewConflict(schema.GroupResource{Group: appsv1alpha1.GroupName, Resource: "projects"}, obj.GetName(), errors.New("stale resourceVersion"))
+				}
+				return baseClient.Update(ctx, obj, opts...)
+			},
+		}
+		var out templateSelectResponse
+		result(t, f.call(http.MethodPost, "projects", p.Name, "set-template", "", input(map[string]any{"template": "simple-webapp"}), nil), &out)
+		if out.Template != "simple-webapp" {
+			t.Fatalf("expected simple-webapp after retry, got %+v", out)
+		}
+		if got := f.project(p.Name); got.Spec.Template == nil || got.Spec.Template.Name != "simple-webapp" || got.Spec.Description != "concurrently updated" {
+			t.Fatalf("unexpected project state after conflict retry: %+v", got.Spec)
+		}
+	})
+
+	t.Run("preserves server error status codes on set-template", func(t *testing.T) {
+		f := newFixture(t, previewTemplate("simple-webapp", nil))
+		p := createProject(t, f, map[string]any{"displayName": "Server Error App", "repositoryMode": "none"})
+		f.client = &updateInterceptorClient{
+			Client: f.client,
+			update: func(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+				return apierrors.NewServiceUnavailable("apiserver temporarily unavailable")
+			},
+		}
+		verr := failure(t, f.call(http.MethodPost, "projects", p.Name, "set-template", "", input(map[string]any{"template": "simple-webapp"}), nil))
+		if verr.Status != http.StatusServiceUnavailable {
+			t.Fatalf("expected HTTP 503, got %+v", verr)
+		}
+	})
+
+	t.Run("refreshes project after inference before updating", func(t *testing.T) {
+		script := &scriptedModel{replies: []scriptedReply{{
+			content: `{"templateName":"application","reason":"Separate web and api folders."}`,
+		}}}
+		f, _ := planFixture(
+			t,
+			script,
+			&allowing{models: map[string]bool{"fast": true}},
+			[]aiv1alpha1.Model{readyModel("fast", true)},
+			previewTemplate("simple-webapp", nil),
+			multiComponentTemplate("application"),
+		)
+		p := createProject(t, f, map[string]any{"displayName": "Slow Infer App", "repositoryMode": "none"})
+		scope := workspace.Scope{Cluster: testCluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
+		ledCtx := f.ledgerCtx()
+		if _, err := f.files.WriteFile(ledCtx, scope, workspace.WriteOptions{Path: "web/package.json", Content: `{"name":"web"}`}); err != nil {
+			t.Fatal(err)
+		}
+		origClient := f.client
+		mutated := false
+		f.client = &updateInterceptorClient{
+			Client: origClient,
+			update: func(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+				if !mutated {
+					mutated = true
+					// Simulate an edit arriving while inference ran; fresh re-read should already see it.
+					if proj, ok := obj.(*appsv1alpha1.Project); ok && proj.Spec.Description != "from concurrent write" {
+						return errors.New("expected autoSelectTemplate to re-read latest project before update")
+					}
+				}
+				return origClient.Update(ctx, obj, opts...)
+			},
+		}
+		reader := fake.NewClientBuilder().WithScheme(modelScheme).WithObjects(
+			&aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "openai"}, Spec: aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderOpenAICompatible, BaseURL: "https://models.example/v1", SecretRef: &aiv1alpha1.SecretKeyRef{Name: "k"}}},
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: aiv1alpha1.SecretNamespace, Name: "k"}, Data: map[string][]byte{"apiKey": []byte("sk-test")}},
+			func() *aiv1alpha1.Model { m := readyModel("fast", true); return &m }(),
+		).Build()
+		srv := New(Options{
+			Files:       f.files,
+			Fetch:       func(context.Context, string, string) ([]workspace.File, error) { return nil, nil },
+			Reviewer:    &allowing{models: map[string]bool{"fast": true}},
+			ModelReader: func(context.Context, verbs.Call) (client.Reader, error) { return reader, nil },
+			PlanModel: func(resolve.Settings) (PlanModel, error) {
+				return &mutatingModel{inner: script, mutate: func() {
+					latest := &appsv1alpha1.Project{}
+					if err := origClient.Get(context.Background(), client.ObjectKey{Name: p.Name}, latest); err == nil {
+						latest.Spec.Description = "from concurrent write"
+						_ = origClient.Update(context.Background(), latest)
+					}
+				}}, nil
+			},
+		})
+		srv.followTimeout, srv.createWaitTimeout = 200*time.Millisecond, 200*time.Millisecond
+		f.table = srv.Table()
+
+		var out templateSelectResponse
+		result(t, f.call(http.MethodPost, "projects", p.Name, "set-template", "", input(map[string]any{"auto": true}), nil), &out)
+		if out.Template != "application" || out.Source != "inferred" {
+			t.Fatalf("unexpected result: %+v", out)
+		}
+		if got := f.project(p.Name); got.Spec.Description != "from concurrent write" {
+			t.Fatalf("lost concurrent edit: %+v", got.Spec)
+		}
+	})
+}
+
+type updateInterceptorClient struct {
+	client.Client
+	update func(context.Context, client.Object, ...client.UpdateOption) error
+}
+
+func (c *updateInterceptorClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	return c.update(ctx, obj, opts...)
+}
+
+type mutatingModel struct {
+	inner  PlanModel
+	mutate func()
+}
+
+func (m *mutatingModel) Stream(ctx context.Context, req model.Request, on func(model.Delta)) (model.Response, error) {
+	if m.mutate != nil {
+		m.mutate()
+	}
+	return m.inner.Stream(ctx, req, on)
 }
 
 func TestSetRepository(t *testing.T) {

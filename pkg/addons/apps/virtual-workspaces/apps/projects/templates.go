@@ -25,23 +25,26 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
 const (
@@ -446,13 +449,180 @@ func (s *Server) developmentTemplates(w http.ResponseWriter, r *http.Request, ca
 }
 
 type templateSelectRequest struct {
-	Template string `json:"template"`
+	Template string `json:"template,omitempty"`
+	Auto     bool   `json:"auto,omitempty"`
 }
 
 type templateSelectResponse struct {
 	Template   string            `json:"template"`
 	Components map[string]string `json:"components"`
 	Project    json.RawMessage   `json:"project,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Reason     string            `json:"reason,omitempty"`
+}
+
+const (
+	autoTemplateMaxPaths        = 120
+	autoTemplateMaxSnippetBytes = 1536
+	autoTemplateMaxTotalBytes   = 4096
+)
+
+var autoTemplateManifestPaths = []string{
+	"AGENTS.md",
+	"package.json",
+	"portal/package.json",
+	"web/package.json",
+	"api/package.json",
+	"api/go.mod",
+	"frontend/package.json",
+	"backend/package.json",
+	"backend/go.mod",
+	"go.mod",
+	"pyproject.toml",
+	"requirements.txt",
+	"Dockerfile",
+	"Makefile",
+	".github/workflows/build.yaml",
+}
+
+func pickFallbackTemplate(templates []developmentTemplateView) string {
+	if len(templates) == 0 {
+		return ""
+	}
+	for _, t := range templates {
+		if t.Name == "simple-webapp" {
+			return t.Name
+		}
+	}
+	for _, t := range templates {
+		if !strings.HasPrefix(t.Name, "addon") && t.BrowserPreview && t.HasScaffold {
+			return t.Name
+		}
+	}
+	for _, t := range templates {
+		if !strings.HasPrefix(t.Name, "addon") && t.BrowserPreview {
+			return t.Name
+		}
+	}
+	for _, t := range templates {
+		if t.BrowserPreview {
+			return t.Name
+		}
+	}
+	return templates[0].Name
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	s = s[:maxBytes]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+func (s *Server) collectProjectTemplateEvidence(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) templateAssessmentEvidence {
+	var evidence templateAssessmentEvidence
+	if s.opts.Files == nil {
+		return evidence
+	}
+	ledCtx := withLedger(ctx, call.Workspace.Client)
+	scope := scopeOf(call, p)
+	listed, err := s.opts.Files.ListFiles(ledCtx, scope, workspace.ListOptions{})
+	if err != nil {
+		klog.FromContext(ctx).V(2).Info("Could not list project files for template assessment", "project", p.Name, "err", err.Error())
+		return evidence
+	}
+	present := make(map[string]string, len(listed.Files))
+	paths := make([]string, 0, len(listed.Files))
+	for _, f := range listed.Files {
+		clean := path.Clean(strings.TrimPrefix(f.Path, "/"))
+		if clean == "" || clean == "." {
+			continue
+		}
+		if _, seen := present[clean]; !seen {
+			present[clean] = f.Path
+			paths = append(paths, clean)
+		}
+	}
+	sort.Strings(paths)
+	if listed.Truncated || len(paths) > autoTemplateMaxPaths {
+		evidence.Truncated = true
+	}
+	if len(paths) > autoTemplateMaxPaths {
+		paths = paths[:autoTemplateMaxPaths]
+	}
+	evidence.Paths = paths
+
+	total := 0
+	for _, candidate := range autoTemplateManifestPaths {
+		if total >= autoTemplateMaxTotalBytes {
+			break
+		}
+		actualPath, ok := present[candidate]
+		if !ok {
+			continue
+		}
+		remaining := autoTemplateMaxTotalBytes - total
+		limit := min(autoTemplateMaxSnippetBytes, remaining)
+		read, err := s.opts.Files.ReadFile(ledCtx, scope, workspace.ReadOptions{Path: actualPath, MaxBytes: limit})
+		if err != nil || read.Binary || strings.TrimSpace(read.Content) == "" {
+			continue
+		}
+		snippet := truncateUTF8(read.Content, limit)
+		evidence.Snippets = append(evidence.Snippets, templateAssessmentSnippet{
+			Path:    candidate,
+			Content: snippet,
+		})
+		total += len(snippet)
+	}
+	return evidence
+}
+
+func (s *Server) autoSelectTemplate(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (*appsv1alpha1.Project, template, string, string, error) {
+	if p.DeletionTimestamp != nil {
+		return nil, template{}, "", "", conflict("project is being deleted")
+	}
+	templates, err := listTemplates(ctx, call.Workspace.Client)
+	if err != nil {
+		return nil, template{}, "", "", err
+	}
+	if len(templates) == 0 {
+		return nil, template{}, "", "", verbs.BadRequest("no development templates are available in this workspace")
+	}
+	chosenName := pickFallbackTemplate(templates)
+	source := "fallback"
+	reason := fmt.Sprintf("Defaulted to %s.", chosenName)
+
+	evidence := s.collectProjectTemplateEvidence(ctx, call, p)
+	if len(evidence.Paths) > 0 {
+		inferred, inferErr := s.inferTemplateFromFiles(ctx, call, p, evidence, templates)
+		if inferErr == nil && inferred.TemplateName != "" {
+			chosenName = inferred.TemplateName
+			source = "inferred"
+			if inferred.Reason != "" {
+				reason = inferred.Reason
+			} else {
+				reason = fmt.Sprintf("Matched repository files to %s.", chosenName)
+			}
+		} else if inferErr != nil {
+			klog.FromContext(ctx).V(2).Info("Auto template assessment fell back", "project", p.Name, "fallback", chosenName, "err", inferErr.Error())
+		}
+		if fresh, freshErr := call.Project(ctx); freshErr == nil && fresh != nil {
+			p = fresh
+		}
+	}
+
+	updated, t, err := s.selectTemplate(ctx, call, p, chosenName)
+	if err != nil {
+		return nil, template{}, "", "", err
+	}
+	return updated, t, source, reason, nil
 }
 
 // setTemplate is POST projects/{project}/set-template: the project's
@@ -471,29 +641,36 @@ func (s *Server) setTemplate(w http.ResponseWriter, r *http.Request, call verbs.
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	updated, t, err := s.selectTemplate(r.Context(), call, p, req.Template)
-	var verr *verbs.Error
-	switch {
-	case err == nil:
-	case apierrors.IsNotFound(err):
-		verbs.WriteError(w, r, call, notFound("%v", err))
-		return
-	case apierrors.IsConflict(err):
+	var (
+		updated *appsv1alpha1.Project
+		t       template
+		source  string
+		reason  string
+	)
+	if strings.TrimSpace(req.Template) == "" && req.Auto {
+		updated, t, source, reason, err = s.autoSelectTemplate(r.Context(), call, p)
+	} else {
+		updated, t, err = s.selectTemplate(r.Context(), call, p, req.Template)
+	}
+	if err != nil {
 		verbs.WriteError(w, r, call, err)
-		return
-	case errors.As(err, &verr):
-		verbs.WriteError(w, r, call, verr)
-		return
-	default:
-		verbs.WriteError(w, r, call, verbs.BadRequest("%v", err))
 		return
 	}
 	raw, _ := json.Marshal(updated)
-	verbs.WriteResult(w, r, call, templateSelectResponse{Template: t.Name, Components: t.WorkspacePaths(), Project: raw})
+	verbs.WriteResult(w, r, call, templateSelectResponse{
+		Template:   t.Name,
+		Components: t.WorkspacePaths(),
+		Project:    raw,
+		Source:     source,
+		Reason:     reason,
+	})
 }
 
+const selectTemplateMaxAttempts = 3
+
 // selectTemplate writes t as the project's Template and its development
-// binding's, under the version read.
+// binding's, retrying on optimistic concurrency conflicts against the latest
+// version of the Project.
 func (s *Server) selectTemplate(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, name string) (*appsv1alpha1.Project, template, error) {
 	if p.DeletionTimestamp != nil {
 		return nil, template{}, conflict("project is being deleted")
@@ -503,20 +680,35 @@ func (s *Server) selectTemplate(ctx context.Context, call verbs.Call, p *appsv1a
 		return nil, template{}, err
 	}
 	if err := validateTemplateSelection(t); err != nil {
-		return nil, template{}, err
+		return nil, template{}, verbs.BadRequest("%v", err)
 	}
 	if err := validateDevelopmentTemplate(t); err != nil {
-		return nil, template{}, err
+		return nil, template{}, verbs.BadRequest("%v", err)
 	}
-	if p.Spec.Template != nil && strings.TrimSpace(p.Spec.Template.Name) == t.Name {
-		return p, t, nil
+	current := p
+	for attempt := 0; attempt < selectTemplateMaxAttempts; attempt++ {
+		if current.DeletionTimestamp != nil {
+			return nil, template{}, conflict("project is being deleted")
+		}
+		if current.Spec.Template != nil && strings.TrimSpace(current.Spec.Template.Name) == t.Name {
+			return current, t, nil
+		}
+		next := current.DeepCopy()
+		if err := applyDevelopmentTemplate(next, t); err != nil {
+			return nil, template{}, err
+		}
+		err = call.Workspace.Client.Update(ctx, next)
+		if err == nil {
+			return next, t, nil
+		}
+		if !apierrors.IsConflict(err) || attempt+1 >= selectTemplateMaxAttempts {
+			return nil, template{}, err
+		}
+		refreshed, getErr := call.Project(ctx)
+		if getErr != nil {
+			return nil, template{}, getErr
+		}
+		current = refreshed
 	}
-	next := p.DeepCopy()
-	if err := applyDevelopmentTemplate(next, t); err != nil {
-		return nil, template{}, err
-	}
-	if err := call.Workspace.Client.Update(ctx, next); err != nil {
-		return nil, template{}, err
-	}
-	return next, t, nil
+	return nil, template{}, conflict("project was modified concurrently")
 }

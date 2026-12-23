@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { addonPreviewStatus, developmentAddonTarget, isAddonBound, pickServerProcess, shouldPollDevelopmentAddon } from './addonPreview'
 import addonCardSource from './ProjectAddonCard.vue?raw'
@@ -8,7 +8,7 @@ import previewSource from './ProjectPreviewPane.vue?raw'
 const previewScript = previewSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const previewTemplate = previewSource.match(/<template>([\s\S]*?)<\/template>/)?.[1] ?? ''
 const compiledPreview = ts.transpileModule(
-  previewScript.replace(/^import .*$/gm, ''),
+  previewScript.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
   { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
 ).outputText
 
@@ -16,32 +16,41 @@ function mountPreviewState(deps: {
   props: Record<string, unknown>
   getProjectView: ReturnType<typeof vi.fn>
   authorizeDevelopmentPreview: ReturnType<typeof vi.fn>
+  listDevelopmentTemplates?: ReturnType<typeof vi.fn>
+  setProjectTemplate?: ReturnType<typeof vi.fn>
   requestDevelopmentAddon?: ReturnType<typeof vi.fn>
   getDevelopmentProcesses?: ReturnType<typeof vi.fn>
   addonTargetHref?: (ctx: unknown, target: { addon?: string; console?: string }) => string | undefined
+  emit?: ReturnType<typeof vi.fn>
 }) {
   let unmountCb: (() => void) | undefined
+  const emit = deps.emit ?? vi.fn()
   const state = new Function(
-    'computed', 'onBeforeUnmount', 'ref', 'watch',
-    'ExternalLink', 'Loader2', 'Monitor', 'RefreshCw', 'Smartphone',
+    'computed', 'nextTick', 'onBeforeUnmount', 'ref', 'watch',
+    'ExternalLink', 'Layers', 'Loader2', 'Monitor', 'RefreshCw', 'Smartphone', 'Sparkles',
     'addonTargetHref', 'followAddonTarget', 'InlineNotification',
-    'authorizeDevelopmentPreview', 'getDevelopmentProcesses', 'getProjectView', 'requestDevelopmentAddon',
+    'authorizeDevelopmentPreview', 'getDevelopmentProcesses', 'getProjectView', 'listDevelopmentTemplates', 'requestDevelopmentAddon', 'setProjectTemplate',
     'developmentAddonTarget', 'isAddonBound', 'pickServerProcess', 'shouldPollDevelopmentAddon',
     'ProjectAddonCard',
     'defineProps', 'defineEmits',
     `${compiledPreview}
-    return { previewURL, readinessMessage, setupBlocker, error, loading, requestError, developmentAddon, isAddonProject, addonBound, addonHref, handleRequestAddon, server }`,
+    return { previewURL, readinessMessage, setupBlocker, error, loading, requestError, developmentAddon, isAddonProject, addonBound, addonHref, handleRequestAddon, server, needsTemplate, templates, templatesLoadError, templateActionError, selectedTemplate, applyTemplate, autoDetectTemplate, refresh }`,
   )(
-    computed, (cb: () => void) => { unmountCb = cb }, ref, watch,
-    {}, {}, {}, {}, {},
+    computed, nextTick, (cb: () => void) => { unmountCb = cb }, ref, watch,
+    {}, {}, {}, {}, {}, {}, {},
     deps.addonTargetHref ?? ((_ctx: unknown, target: { addon?: string; console?: string }) => (target.addon ? `/ws/addons/${target.addon}` : '/ws')),
     vi.fn(), {},
-    deps.authorizeDevelopmentPreview, deps.getDevelopmentProcesses ?? vi.fn(async () => ({})), deps.getProjectView, deps.requestDevelopmentAddon ?? vi.fn(),
+    deps.authorizeDevelopmentPreview,
+    deps.getDevelopmentProcesses ?? vi.fn(async () => ({})),
+    deps.getProjectView,
+    deps.listDevelopmentTemplates ?? vi.fn(async () => []),
+    deps.requestDevelopmentAddon ?? vi.fn(),
+    deps.setProjectTemplate ?? vi.fn(async (_ctx: unknown, _name: string, input: { template?: string }) => ({ template: input.template ?? 'simple-webapp' })),
     developmentAddonTarget, isAddonBound, pickServerProcess, shouldPollDevelopmentAddon,
     {},
-    () => deps.props, () => vi.fn(),
+    () => deps.props, () => emit,
   )
-  return { state, unmount: () => unmountCb?.() }
+  return { state, emit, unmount: () => unmountCb?.() }
 }
 
 describe('ProjectPreviewPane polling and setup diagnostics', () => {
@@ -61,6 +70,7 @@ describe('ProjectPreviewPane polling and setup diagnostics', () => {
     const getProjectView = vi.fn(async () => ({
       name: 'meow-mail',
       displayName: 'Meow Mail',
+      template: 'simple-webapp',
       createdAt: '',
       setup: {
         state: 'waiting',
@@ -256,6 +266,144 @@ describe('ProjectPreviewPane polling and setup diagnostics', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(state.error.value).toBe('')
     expect(state.previewURL.value).toBe('https://meow-mail-dev.apps.dev.kyrosos.com')
+    unmount()
+  })
+
+  it('shows template selector without Infrastructure error or retries when project has no template', async () => {
+    vi.useFakeTimers()
+    const props = reactive({
+      api: { ctx: {}, cluster: 'c1' },
+      projectName: 'task-tracker',
+      active: true,
+      refreshTick: 0,
+    })
+
+    const getProjectView = vi.fn(async () => ({
+      name: 'task-tracker',
+      displayName: 'Task Tracker',
+      template: '',
+      createdAt: '',
+    }))
+    const authorizeDevelopmentPreview = vi.fn<() => Promise<{ ready: boolean; previewURL?: string }>>(async () => {
+      throw Object.assign(new Error('project has no development template yet — select one first'), { status: 400 })
+    })
+    const listDevelopmentTemplates = vi.fn(async () => [
+      { name: 'application', displayName: 'Application', description: 'Full-stack', browserPreview: true },
+      { name: 'simple-webapp', displayName: 'Simple Web App', description: 'SPA', browserPreview: true },
+    ])
+    const setProjectTemplate = vi.fn(async (_ctx: unknown, _name: string, input: { template?: string; auto?: boolean }) => ({
+      template: input.auto ? 'simple-webapp' : (input.template ?? ''),
+      source: input.auto ? 'inferred' : undefined,
+    }))
+    const emit = vi.fn()
+
+    const { state, unmount } = mountPreviewState({
+      props,
+      getProjectView,
+      authorizeDevelopmentPreview,
+      listDevelopmentTemplates,
+      setProjectTemplate,
+      emit,
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.needsTemplate.value).toBe(true)
+    expect(state.error.value).toBe('')
+    expect(state.selectedTemplate.value).toBe('simple-webapp')
+    expect(listDevelopmentTemplates).toHaveBeenCalledTimes(1)
+
+    // No background retry loop while waiting for template selection.
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(authorizeDevelopmentPreview).toHaveBeenCalledTimes(1)
+
+    // Applying a template updates view, emits template-changed, and retries preview.
+    authorizeDevelopmentPreview.mockResolvedValueOnce({
+      ready: true,
+      previewURL: 'https://task-tracker-dev.apps.dev.kyrosos.com',
+    })
+    getProjectView.mockResolvedValueOnce({
+      name: 'task-tracker',
+      displayName: 'Task Tracker',
+      template: 'application',
+      createdAt: '',
+    })
+    state.selectedTemplate.value = 'application'
+    await state.applyTemplate()
+    expect(setProjectTemplate).toHaveBeenCalledWith(props.api.ctx, 'task-tracker', { template: 'application' })
+    expect(emit).toHaveBeenCalledWith('template-changed', 'application')
+    expect(state.needsTemplate.value).toBe(false)
+    expect(state.previewURL.value).toBe('https://task-tracker-dev.apps.dev.kyrosos.com')
+
+    expect(previewTemplate).toContain('Choose a development template')
+    expect(previewTemplate).toContain('Auto-detect from files')
+    unmount()
+  })
+
+  it('separates template load errors from apply errors and avoids redundant refreshes', async () => {
+    vi.useFakeTimers()
+    const props = reactive({
+      api: { ctx: {}, cluster: 'c1' },
+      projectName: 'task-tracker',
+      active: true,
+      refreshTick: 0,
+    })
+
+    const getProjectView = vi.fn(async () => ({
+      name: 'task-tracker',
+      displayName: 'Task Tracker',
+      template: '',
+      createdAt: '',
+    }))
+    const authorizeDevelopmentPreview = vi.fn<() => Promise<{ ready: boolean; previewURL?: string }>>(async () => ({
+      ready: true,
+      previewURL: 'https://task-tracker-dev.apps.dev.kyrosos.com',
+    }))
+    const listDevelopmentTemplates = vi.fn(async () => [
+      { name: 'simple-webapp', displayName: 'Simple Web App', description: 'SPA', browserPreview: true },
+    ])
+    const setProjectTemplate = vi.fn<(_ctx: unknown, _name: string, _input: { template?: string; auto?: boolean }) => Promise<{ template: string }>>(async () => {
+      throw new Error('policy denied')
+    })
+    const emit = vi.fn((event: string) => {
+      if (event === 'template-changed') props.refreshTick += 1
+    })
+
+    const { state, unmount } = mountPreviewState({
+      props,
+      getProjectView,
+      authorizeDevelopmentPreview,
+      listDevelopmentTemplates,
+      setProjectTemplate,
+      emit,
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.needsTemplate.value).toBe(true)
+    expect(authorizeDevelopmentPreview).toHaveBeenCalledTimes(1)
+
+    // Manual refresh on a known template-less project skips authorizeDevelopmentPreview.
+    await state.refresh({ resetBackoff: true })
+    expect(authorizeDevelopmentPreview).toHaveBeenCalledTimes(1)
+
+    // Action error is stored in templateActionError without affecting templatesLoadError.
+    await state.applyTemplate()
+    expect(state.templateActionError.value).toBe('policy denied')
+    expect(state.templatesLoadError.value).toBe('')
+
+    // When parent increments refreshTick on template-changed, applyTemplate does not double-refresh.
+    setProjectTemplate.mockResolvedValueOnce({ template: 'simple-webapp' })
+    getProjectView.mockResolvedValueOnce({
+      name: 'task-tracker',
+      displayName: 'Task Tracker',
+      template: 'simple-webapp',
+      createdAt: '',
+    })
+    const viewCallsBefore = getProjectView.mock.calls.length
+    await state.applyTemplate()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.templateActionError.value).toBe('')
+    expect(getProjectView.mock.calls.length - viewCallsBefore).toBe(1)
+    expect(authorizeDevelopmentPreview).toHaveBeenCalledTimes(2)
     unmount()
   })
 })

@@ -101,6 +101,7 @@ function mountModalScript(initialProps = {}) {
     return {
       createMode, cloudStep, attachedSource, cloudDisplayName, showTargetSwitch, effectiveMode,
       canImportHosted, isCloudSubView, showCloudNameInput, showStartBlank, cloudSubmitLabel,
+      templateMode, devTemplates, showTemplateSelector, templateOptions, selectedTemplateHint,
       importRepos, codeConnections, gitSearch, inlineGitCandidate, showGitEmptyState,
       saving, removing, busy, formError,
       emptyCopyLead, emptyLinkPrefix, emptyLinkLabel, emptyLinkSuffix, emptyFallbackText,
@@ -292,7 +293,18 @@ test('LocalProjectModal uses Variant B source-first flow with Start blank, Git i
   const createdCalls = []
   const registeredCalls = []
   const uploadedCalls = []
+  const templateCalls = []
+  const eventOrder = []
   const client = {
+    listDevelopmentTemplates: async () => [
+      { name: 'simple-webapp', displayName: 'Simple Web App', description: 'Single-container web app' },
+      { name: 'application', displayName: 'Application', description: 'Full-stack web + api + Postgres' },
+    ],
+    setHostedProjectTemplate: async (projectName, input) => {
+      eventOrder.push(`template:${projectName}:${input.auto ? 'auto' : input.template}`)
+      templateCalls.push({ projectName, input })
+      return { template: input.auto ? 'application' : input.template, source: input.auto ? 'inferred' : undefined }
+    },
     listImportRepositories: async () => [{ ref: 'billing-ui', name: 'acme/billing-ui', connectionRef: 'github-acme' }],
     listCodeConnections: async () => [{ name: 'github-acme', owner: 'acme', ready: true }],
     registerExistingRepository: async (input) => {
@@ -300,10 +312,12 @@ test('LocalProjectModal uses Variant B source-first flow with Start blank, Git i
       return { ref: 'ops-portal', name: 'ops-portal' }
     },
     createHostedProject: async (input) => {
+      eventOrder.push('create')
       createdCalls.push(input)
       return { name: 'proj-1', displayName: typeof input === 'string' ? input : input.displayName }
     },
     uploadHostedProjectFiles: async (projectName, files) => {
+      eventOrder.push(`upload:${projectName}`)
       uploadedCalls.push({ projectName, files })
       return { files: [] }
     },
@@ -316,37 +330,63 @@ test('LocalProjectModal uses Variant B source-first flow with Start blank, Git i
   assert.equal(m.showCloudNameInput.value, false)
   assert.equal(m.showStartBlank.value, true)
 
-  // Start blank reveals name input inline
+  // Start blank reveals name input inline and defaults template to none
   m.startBlankCloud()
   assert.equal(m.cloudStep.value, 'blank')
   assert.equal(m.showCloudNameInput.value, true)
   assert.equal(m.showStartBlank.value, false)
+  assert.equal(m.templateMode.value, '')
 
-  // Selecting an unclaimed workspace repo attaches it and emits imported: true
+  // Selecting an unclaimed workspace repo attaches it, defaults to auto-detect, and runs post-import assessment
   m.selectWorkspaceRepo({ ref: 'billing-ui', name: 'acme/billing-ui', connectionRef: 'github-acme' })
   assert.equal(m.attachedSource.value.kind, 'git')
+  assert.equal(m.templateMode.value, 'auto')
   assert.equal(m.cloudSubmitLabel.value, 'Import Project')
+  eventOrder.length = 0
   await m.saveHosted()
   assert.equal(createdCalls[0].existingRepositoryRef, 'billing-ui')
+  assert.equal(createdCalls[0].templateName, undefined)
+  assert.deepEqual(eventOrder, ['create', 'template:proj-1:auto'])
+  assert.deepEqual(templateCalls[0], { projectName: 'proj-1', input: { auto: true } })
   assert.deepEqual(m.emitted.find(e => e.event === 'created-hosted')?.args, ['proj-1', { imported: true }])
 
-  // Inline GitHub repo registration creates existing-only repo first
+  // Inline GitHub repo registration with explicit template passes templateName directly
   const m2 = mountModalScript({ canCreateHosted: true, client })
   m2.codeConnections.value = [{ name: 'github-acme', owner: 'acme', ready: true }]
   m2.gitSearch.value = 'https://github.com/acme/ops-portal'
   assert.deepEqual(m2.inlineGitCandidate.value, { owner: 'acme', repo: 'ops-portal', fullName: 'acme/ops-portal' })
   m2.selectInlineGitRepo()
+  m2.templateMode.value = 'application'
+  eventOrder.length = 0
   await m2.saveHosted()
   assert.deepEqual(registeredCalls[0], { connectionRef: 'github-acme', owner: 'acme', repo: 'ops-portal' })
+  assert.equal(createdCalls[1].templateName, 'application')
+  assert.deepEqual(eventOrder, ['create'])
 
-  // Upload folder attaches prepared upload and posts files after creating project
+  // Upload folder creates project WITHOUT templateName, uploads files, then auto-assesses template
   const m3 = mountModalScript({ canCreateHosted: true, client })
   await m3.acceptUploadSelection([{ file: new File(['hello'], 'index.ts'), relativePath: 'my-app/index.ts' }], true)
   assert.equal(m3.attachedSource.value.kind, 'upload')
+  assert.equal(m3.templateMode.value, 'auto')
   assert.equal(m3.cloudSubmitLabel.value, 'Create & Upload')
   m3.cloudDisplayName.value = 'My App'
+  eventOrder.length = 0
   await m3.saveHosted()
+  assert.equal(createdCalls[2].templateName, undefined)
   assert.equal(uploadedCalls.length, 1)
   assert.equal(uploadedCalls[0].projectName, 'proj-1')
+  assert.deepEqual(eventOrder, ['create', 'upload:proj-1', 'template:proj-1:auto'])
   assert.deepEqual(m3.emitted.find(e => e.event === 'created-hosted')?.args, ['proj-1', { imported: true }])
+
+  // Skip template leaves project without calling setHostedProjectTemplate
+  const m4 = mountModalScript({ canCreateHosted: true, client })
+  m4.selectWorkspaceRepo({ ref: 'billing-ui', name: 'acme/billing-ui', connectionRef: 'github-acme' })
+  m4.templateMode.value = ''
+  eventOrder.length = 0
+  await m4.saveHosted()
+  assert.equal(createdCalls[3].templateName, undefined)
+  assert.deepEqual(eventOrder, ['create'])
+
+  // Switching Cloud (blank with explicit template) -> Local -> Cloud preserves the explicit template
+  assert.match(modalSFC.template, /if \(!attachedSource && cloudStep === 'blank' && templateMode === 'auto'\) templateMode = ''/)
 })

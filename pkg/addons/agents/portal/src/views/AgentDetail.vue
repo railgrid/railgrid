@@ -386,6 +386,11 @@ function onProjectUpdated(_projectName: string): void {
   projectRefreshTick.value++
 }
 
+function onProjectTemplateChanged(_templateName: string): void {
+  void props.store.refresh('projects')
+  projectRefreshTick.value++
+}
+
 function startThreadInProject(projectName: string): void {
   anchoredProjectName.value = projectName
   sessionProjectName.value = ''
@@ -781,13 +786,13 @@ async function remove(): Promise<void> {
             <template #workbench>
               <AgentWorkbench :active="workbenchTab" :tabs="workbench.tabs" :has-project="!!activeProjectName" include-agent-tabs :subagent-tabs="openSubagentTabs">
                 <template v-if="activeProjectName" #preview>
-                  <ProjectPreviewPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'preview'" :refresh-tick="projectRefreshTick" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" />
+                  <ProjectPreviewPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'preview'" :refresh-tick="projectRefreshTick" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" @template-changed="onProjectTemplateChanged" />
                 </template>
                 <template v-if="activeProjectName" #code>
                   <ProjectCodePane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'code'" :refresh-tick="projectRefreshTick" />
                 </template>
                 <template v-if="activeProjectName" #publishing>
-                  <ProjectPublishingPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'publishing'" @open-share="shareDialogOpen = true" @promoted="store.refresh('projects')" />
+                  <ProjectPublishingPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'publishing'" :refresh-tick="projectRefreshTick" @open-share="shareDialogOpen = true" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" @promoted="store.refresh('projects')" />
                 </template>
                 <template v-if="activeProjectName" #history>
                   <ProjectHistoryPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'history'" :refresh-tick="projectRefreshTick" @restored="projectRefreshTick++" />
@@ -796,7 +801,7 @@ async function remove(): Promise<void> {
                   <ProjectIntegrationsPane :store="store" :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'integrations'" @open-share="shareDialogOpen = true" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" />
                 </template>
                 <template v-if="activeProjectName" #project-settings>
-                  <ProjectSettingsPane :store="store" :api="api" :project-name="activeProjectName" @unlink="unlinkActiveProject" @deleted="unlinkActiveProject" />
+                  <ProjectSettingsPane :store="store" :api="api" :project-name="activeProjectName" :refresh-tick="projectRefreshTick" @unlink="unlinkActiveProject" @deleted="unlinkActiveProject" @template-changed="onProjectTemplateChanged" />
                 </template>
                 <template #config>
                   <AgentConfig v-if="configMounted" :store="store" :api="api" :name="name" workbench-sections :automation-active="workspaceOpen && workbenchTab === 'automation'" @navigate="handleChildNavigate">

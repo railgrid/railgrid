@@ -197,6 +197,7 @@ var appBuilderAllowedVerbs = map[string][]string{
 	"projects/files-content":                 {"get", "update", "delete"},
 	"projects/files-raw":                     {"get"},
 	"projects/files-upload":                  {"create"},
+	"projects/set-template":                  {"create"},
 	"projects/scaffold":                      {"create"},
 	"projects/hydrate-workspace":             {"create"},
 	"projects/restore-workspace":             {"create"},

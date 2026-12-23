@@ -197,7 +197,7 @@ describe('Project workbench panes redesign', () => {
       'toast', 'getPromotion', 'listReleases', 'promoteProject',
       'useProjectAuthentication', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
       `${compiledPublishing}
-      return { authentication, authBadge, authSubtitle, canToggleAuth, error, load, toggleAuthentication }`,
+      return { authentication, authBadge, authSubtitle, canToggleAuth, error, missingTemplate, load, toggleAuthentication }`,
     )(
       computed, () => {}, ref, watch,
       {}, {}, {}, {}, {}, {}, {},
@@ -244,10 +244,17 @@ describe('Project workbench panes redesign', () => {
     expect(state.authBadge.value).toEqual({ label: 'ENABLED', tone: 'success' })
     expect(state.canToggleAuth.value).toBe(true)
 
-    // Promotion error leaves Railgrid Auth state loaded and toggleable.
+    // Promotion error leaves Railgrid Auth state loaded and toggleable, and does not falsely claim missingTemplate.
     getPromotion.mockRejectedValueOnce(new Error('Infrastructure required'))
     await state.load()
     expect(state.error.value).toBe('Infrastructure required')
+    expect(state.missingTemplate.value).toBe(false)
+
+    // Omitted template key (Go omitempty when unbound) is detected as missingTemplate.
+    getPromotion.mockResolvedValueOnce({ promotable: false } as never)
+    await state.load()
+    expect(state.error.value).toBe('')
+    expect(state.missingTemplate.value).toBe(true)
     expect(state.authentication.value?.enabled).toBe(false)
     expect(state.canToggleAuth.value).toBe(true)
 
@@ -391,5 +398,97 @@ describe('Project workbench panes redesign', () => {
     await state.toggleAuthentication()
     expect(setProjectAuthentication).toHaveBeenCalledWith(props.api.ctx, 'chicago-weather-hub', true)
     expect(state.authBadge.value).toEqual({ label: 'ENABLED', tone: 'success' })
+  })
+
+  it('ProjectSettingsPane never shows Default scaffold and supports manual and auto template selection', async () => {
+    expect(settingsSource).not.toContain('Default scaffold')
+    expect(settingsSource).toContain('None selected')
+    expect(publishingSource).toContain('Development template required')
+
+    const settingsScript = settingsSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiledSettings = ts.transpileModule(
+      settingsScript.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const props = reactive({
+      store: { project: () => null, refresh: vi.fn(async () => {}) },
+      api: { ctx: { cluster: 'c1' } },
+      projectName: 'task-tracker',
+    })
+    const getProjectObject = vi.fn(async () => ({
+      metadata: { name: 'task-tracker', uid: 'u1' },
+      spec: { displayName: 'Task Tracker', description: '' },
+    }))
+    const getProjectView = vi.fn(async () => ({
+      name: 'task-tracker',
+      displayName: 'Task Tracker',
+      createdAt: '',
+      template: '',
+    }))
+    const listDevelopmentTemplates = vi.fn(async () => [
+      { name: 'simple-webapp', displayName: 'Simple Web App', description: 'SPA', browserPreview: true },
+      { name: 'application', displayName: 'Application', description: 'Full-stack', browserPreview: true },
+    ])
+    const setProjectTemplate = vi.fn(async (_ctx: unknown, _name: string, input: { template?: string; auto?: boolean }) => ({
+      template: input.auto ? 'simple-webapp' : (input.template ?? ''),
+      source: input.auto ? 'inferred' : undefined,
+    }))
+    const emit = vi.fn()
+    const toast = vi.fn()
+    const confirmDialog = vi.fn(async () => true)
+
+    const state = new Function(
+      'computed', 'onBeforeUnmount', 'ref', 'watch',
+      'Check', 'Layers', 'Loader2', 'Sparkles', 'Trash2', 'Unlink',
+      'AIWorkbenchPane', 'FormSelect', 'InlineNotification', 'StatusBadge',
+      'confirmDialog', 'toast',
+      'deleteProject', 'getProjectObject', 'getProjectView', 'listDevelopmentTemplates', 'projectStatusTag', 'setProjectTemplate', 'updateProjectDetails',
+      'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      `${compiledSettings}
+      return { currentTemplate, selectedTemplate, templates, templatesError, load, applyTemplate, autoDetectTemplate }`,
+    )(
+      computed, () => {}, ref, watch,
+      {}, {}, {}, {}, {}, {},
+      {}, {}, {}, {},
+      confirmDialog, toast,
+      vi.fn(), getProjectObject, getProjectView, listDevelopmentTemplates, () => ({ label: 'DEV', tone: 'warning' }), setProjectTemplate, vi.fn(),
+      {}, () => props, () => emit,
+    )
+
+    await new Promise(r => setTimeout(r, 0))
+    expect(state.currentTemplate.value).toBe('')
+    expect(state.selectedTemplate.value).toBe('simple-webapp')
+    expect(state.templatesError.value).toBe('')
+
+    state.selectedTemplate.value = 'application'
+    await state.applyTemplate()
+    expect(setProjectTemplate).toHaveBeenCalledWith(props.api.ctx, 'task-tracker', { template: 'application' })
+    expect(emit).toHaveBeenCalledWith('template-changed', 'application')
+    expect(toast).toHaveBeenCalledWith('ok', 'Template set to application.')
+
+    // Replacing an existing template via auto-detect asks for confirmation first.
+    confirmDialog.mockClear()
+    confirmDialog.mockResolvedValueOnce(false)
+    await state.autoDetectTemplate()
+    expect(confirmDialog).toHaveBeenCalledTimes(1)
+    expect(setProjectTemplate).toHaveBeenCalledTimes(1)
+
+    confirmDialog.mockResolvedValueOnce(true)
+    await state.autoDetectTemplate()
+    expect(setProjectTemplate).toHaveBeenCalledWith(props.api.ctx, 'task-tracker', { auto: true })
+    expect(state.currentTemplate.value).toBe('simple-webapp')
+    expect(emit).toHaveBeenCalledWith('template-changed', 'simple-webapp')
+
+    // When getProjectView fails, fallbackTemplate keeps currentTemplate accurate and templatesError surfaces failures.
+    getProjectObject.mockResolvedValueOnce({
+      metadata: { name: 'task-tracker', uid: 'u1' },
+      spec: { displayName: 'Task Tracker', description: '', template: { name: 'application' } },
+    } as never)
+    getProjectView.mockRejectedValueOnce(new Error('view timeout'))
+    listDevelopmentTemplates.mockRejectedValueOnce(new Error('catalog down'))
+    await state.load()
+    expect(state.currentTemplate.value).toBe('application')
+    expect(state.templatesError.value).toBe('catalog down')
   })
 })

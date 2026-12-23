@@ -307,6 +307,7 @@ export interface ToolProjectSignal {
 }
 
 const APPS_MUTATING_TOOLS = new Set([
+  'select_project_template',
   'write_file',
   'edit_file',
   'delete_file',

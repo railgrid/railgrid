@@ -363,12 +363,13 @@ describe('edge workspace workbench tab', () => {
     expect(traySource).toContain('ew-tray__gear')
   })
 
-  it('uses unified Cloud (display name only) + Local Create/Edit Project flow in LocalProjectModal', () => {
+  it('uses unified Cloud + Local Create/Edit Project flow with runtime template selection in LocalProjectModal', () => {
     expect(localProjectModalSource).toContain('Create Project')
     expect(localProjectModalSource).toContain('Railgrid Cloud')
     expect(localProjectModalSource).toContain('data-cloud-project-name')
+    expect(localProjectModalSource).toContain('data-cloud-template-field')
+    expect(localProjectModalSource).toContain('setHostedProjectTemplate')
     expect(localProjectModalSource).toContain('created-hosted')
-    expect(localProjectModalSource).not.toContain('templateName')
     expect(localProjectModalSource).toContain('Select Folder(s)')
     expect(localProjectModalSource).toContain('Add Folder')
     expect(localProjectModalSource).toContain('editingProject')

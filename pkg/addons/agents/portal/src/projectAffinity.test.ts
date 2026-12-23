@@ -51,6 +51,13 @@ describe('projectAffinity', () => {
     expect(extractProjectFromToolItem({
       type: 'tool_call',
       status: 'completed',
+      content: JSON.stringify({ project: 'todo-app', template: 'simple-webapp' }),
+      data: { name: 'apps__select_project_template', arguments: JSON.stringify({ project: 'todo-app', template: 'simple-webapp' }) },
+    })).toEqual({ project: 'todo-app', mutated: true, created: false })
+
+    expect(extractProjectFromToolItem({
+      type: 'tool_call',
+      status: 'completed',
       content: JSON.stringify({ files: [] }),
       data: { name: 'apps__list_files', arguments: JSON.stringify({ project: 'todo-app' }) },
     })).toEqual({ project: 'todo-app', mutated: false, created: false })

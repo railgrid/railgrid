@@ -160,8 +160,23 @@ export interface CodeConnectionOption {
   ready: boolean
 }
 
+export interface DevelopmentTemplateOption {
+  name: string
+  displayName?: string
+  description?: string
+  category?: string
+  browserPreview?: boolean
+}
+
+export interface SetHostedProjectTemplateResult {
+  template: string
+  source?: string
+  reason?: string
+}
+
 export interface CreateHostedProjectInput {
   displayName?: string
+  templateName?: string
   existingRepositoryRef?: string
   onStatus?: (message: string) => void
   signal?: AbortSignal
@@ -198,6 +213,8 @@ export interface EdgeWorkspaceClient {
   ): Promise<void>
   refreshEdges(): Promise<void>
   createHostedProject?: (input: string | CreateHostedProjectInput) => Promise<{ name: string; displayName?: string }>
+  listDevelopmentTemplates?: () => Promise<DevelopmentTemplateOption[]>
+  setHostedProjectTemplate?: (projectName: string, input: { template?: string; auto?: boolean }) => Promise<SetHostedProjectTemplateResult>
   listImportRepositories?: () => Promise<ImportRepositoryOption[]>
   listCodeConnections?: () => Promise<CodeConnectionOption[]>
   registerExistingRepository?: (input: { connectionRef: string; owner: string; repo: string }) => Promise<{ ref: string; name: string }>
@@ -707,6 +724,7 @@ export function createClusterEdgeWorkspaceClient(
       await ensureStudioExists()
       const bodyInput: Record<string, unknown> = {}
       if (cleanName) bodyInput.displayName = cleanName
+      if (opts.templateName?.trim()) bodyInput.templateName = opts.templateName.trim()
       if (existingRepositoryRef) bodyInput.existingRepositoryRef = existingRepositoryRef
 
       if (opts.onStatus) {
@@ -768,6 +786,51 @@ export function createClusterEdgeWorkspaceClient(
         ? result.displayName.trim()
         : (cleanName || name)
       return { name, displayName: returnedDisplayName }
+    },
+    async listDevelopmentTemplates(): Promise<DevelopmentTemplateOption[]> {
+      await ensureStudioExists()
+      const response = await fetchFn(`${appsBase}/studios/studio/development-templates`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      })
+      if (!response.ok) throw await readFailure(response)
+      const parsed = (await response.json()) as {
+        result?: { templates?: DevelopmentTemplateOption[] }
+        templates?: DevelopmentTemplateOption[]
+        error?: { message?: string; code?: string }
+      }
+      if (parsed.error) throw new Error(parsed.error.message || parsed.error.code || 'Could not load development templates.')
+      return parsed.result?.templates ?? parsed.templates ?? []
+    },
+    async setHostedProjectTemplate(
+      projectName: string,
+      input: { template?: string; auto?: boolean },
+    ): Promise<SetHostedProjectTemplateResult> {
+      const response = await fetchFn(`${appsBase}/projects/${encodeURIComponent(projectName)}/set-template`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ input }),
+      })
+      const text = await response.text().catch(() => '')
+      let parsed: {
+        result?: SetHostedProjectTemplateResult
+        error?: { message?: string; code?: string }
+        message?: string
+      } | null = null
+      if (text) {
+        try {
+          parsed = JSON.parse(text)
+        } catch {
+          parsed = null
+        }
+      }
+      if (!response.ok || parsed?.error) {
+        const msg = parsed?.error?.message || parsed?.error?.code || parsed?.message || text.slice(0, 240) || `Could not set template (HTTP ${response.status})`
+        const err = new Error(msg) as Error & { status?: number }
+        err.status = response.status
+        throw err
+      }
+      return parsed?.result ?? (parsed as unknown as SetHostedProjectTemplateResult)
     },
     async listImportRepositories(): Promise<ImportRepositoryOption[]> {
       await ensureStudioExists()

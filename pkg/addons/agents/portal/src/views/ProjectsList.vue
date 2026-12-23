@@ -25,6 +25,7 @@ import {
   listDevelopmentTemplates,
   listImportRepositories,
   registerExistingRepository,
+  setProjectTemplate,
   uploadProjectFiles,
   type DevelopmentTemplate,
   type ProjectDevelopmentAddon,
@@ -374,6 +375,7 @@ const importClient = computed<EdgeWorkspaceClient>(() => ({
         props.api.ctx,
         {
           ...(opts.displayName ? { displayName: opts.displayName } : {}),
+          ...(opts.templateName ? { templateName: opts.templateName } : {}),
           ...(opts.existingRepositoryRef ? { existingRepositoryRef: opts.existingRepositoryRef } : {}),
         },
         opts.onStatus,
@@ -381,10 +383,13 @@ const importClient = computed<EdgeWorkspaceClient>(() => ({
       )
       : await createProject(props.api.ctx, {
         ...(opts.displayName ? { displayName: opts.displayName } : {}),
+        ...(opts.templateName ? { templateName: opts.templateName } : {}),
         ...(opts.existingRepositoryRef ? { existingRepositoryRef: opts.existingRepositoryRef } : {}),
       })
     return { name: view.name, displayName: view.displayName || opts.displayName || view.name }
   },
+  listDevelopmentTemplates: () => listDevelopmentTemplates(props.api.ctx),
+  setHostedProjectTemplate: (projectName, input) => setProjectTemplate(props.api.ctx, projectName, input),
   listImportRepositories: () => listImportRepositories(props.api.ctx),
   listCodeConnections: () => listCodeConnections(props.api.ctx),
   registerExistingRepository: (input) => registerExistingRepository(props.api.ctx, input),
