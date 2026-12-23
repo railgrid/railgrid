@@ -985,7 +985,7 @@ onBeforeUnmount(() => {
         :popover="modalPopover ? 'manual' : undefined"
         data-action-menu-panel
         role="menu"
-        :aria-label="currentDrilldownSubmenu ? currentDrilldownSubmenu.label : label"
+        :aria-label="currentDrilldownSubmenu ? currentDrilldownSubmenu.label : undefined"
         :aria-labelledby="currentDrilldownSubmenu ? undefined : triggerID"
         @keydown="handleMenuKeydown"
       >
