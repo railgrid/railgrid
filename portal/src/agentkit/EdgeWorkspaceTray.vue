@@ -406,8 +406,8 @@ watch(
     branchesLoading.value = {}
     branchesByFolder.value = {}
     branchesError.value = ''
-    const edgeJustLoaded = nextAgent === prevAgent && !prevEdgeName && Boolean(nextEdgeName)
-    if (edgeJustLoaded) return
+    const edgeFlicker = nextAgent === prevAgent && (!prevEdgeName || !nextEdgeName)
+    if (edgeFlicker) return
     openMenu.value = null
     modalOpen.value = false
     editingProject.value = null

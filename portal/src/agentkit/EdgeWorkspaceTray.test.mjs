@@ -221,6 +221,41 @@ test('EdgeWorkspaceTray does not close an open Create Project modal when catalog
   assert.equal(t.modalOpen.value, true)
 })
 
+test('EdgeWorkspaceTray preserves modal and menu when catalog transiently drops to null and recovers on the same agent', async () => {
+  const t = mountTrayScript()
+  const project = t.props.catalog.projects[0]
+
+  // Create mode: transient null drop clears cached lists but keeps modal and menu open.
+  t.openCreateProject()
+  t.openMenu.value = 'project'
+  t.worktrees.value = [{ name: 'wt-1', path: '/tmp/wt-1' }]
+  t.branchesByFolder.value = { app: { currentBranch: 'main', branches: ['main'] } }
+
+  t.props.catalog = null
+  await nextTick()
+  assert.equal(t.modalOpen.value, true)
+  assert.equal(t.openMenu.value, 'project')
+  assert.equal(t.worktrees.value.length, 0)
+  assert.deepEqual(t.branchesByFolder.value, {})
+
+  t.props.catalog = makeCatalog('LinuxServer', 'deathstar')
+  await nextTick()
+  assert.equal(t.modalOpen.value, true)
+  assert.equal(t.openMenu.value, 'project')
+
+  // Edit mode: transient null drop and recovery preserves modal and editingProject.
+  t.openEditProject(project)
+  t.props.catalog = null
+  await nextTick()
+  assert.equal(t.modalOpen.value, true)
+  assert.equal(t.editingProject.value, project)
+
+  t.props.catalog = makeCatalog('LinuxServer', 'deathstar')
+  await nextTick()
+  assert.equal(t.modalOpen.value, true)
+  assert.equal(t.editingProject.value, project)
+})
+
 test('EdgeWorkspaceTray preserves branches modal and cache when modelValue is replaced with same project selection', async () => {
   const t = mountTrayScript({
     modelValue: { primaryFolderId: 'app', additionalFolderIds: ['lib'], mode: 'worktree' },
