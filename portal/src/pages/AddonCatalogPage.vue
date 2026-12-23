@@ -116,7 +116,12 @@ function dismissMissingAddon() {
 
 <template>
   <AppLayout>
-    <div class="w-full space-y-5">
+    <!--
+      Constrain Add-ons to a centered reading/discovery column inside the fluid
+      shell so ultrawide/4K displays stay balanced and scannable while keeping
+      Catalog, Enabled, Detail, and missing-addon notices locked to one width.
+    -->
+    <div class="mx-auto w-full max-w-[900px] space-y-5">
       <InlineNotification
         v-if="showMissingNotice && missingNotice"
         :tone="missingNotice.state === 'unpublished' ? 'warning' : 'info'"

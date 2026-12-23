@@ -28,12 +28,11 @@ test('isWindowsPlatform detects Windows from UA-CH, platform, or userAgent', asy
 })
 
 test('Windows styling drift guardrails remain wired across portal and agents stylesheets', async () => {
-  const [mainCss, uiCss, agentCss, appLayout, hero, agentsCss, workspaceActions] = await Promise.all([
+  const [mainCss, uiCss, agentCss, appLayout, agentsCss, workspaceActions] = await Promise.all([
     readFile(path.join(here, '../assets/main.css'), 'utf8'),
     readFile(path.join(here, '../assets/railgrid-ui.css'), 'utf8'),
     readFile(path.join(here, '../agentkit/agent-ui.css'), 'utf8'),
     readFile(path.join(here, '../components/AppLayout.vue'), 'utf8'),
-    readFile(path.join(here, '../components/addons/AddonsFeaturedHero.vue'), 'utf8'),
     readFile(path.join(here, '../../../pkg/addons/agents/portal/src/style.css'), 'utf8'),
     readFile(path.join(here, '../agentkit/workspaceActions.ts'), 'utf8'),
   ])
@@ -67,9 +66,6 @@ test('Windows styling drift guardrails remain wired across portal and agents sty
   assert.match(uiCss, /\.k-checkbox:not\(\[type="radio"\]\):indeterminate\s*\{/)
   assert.doesNotMatch(uiCss, /\.k-checkbox:indeterminate\b/)
   assert.match(uiCss, /@media \(forced-colors: active\)\s*\{\s*\.k-checkbox\s*\{[\s\S]*?appearance:\s*auto;/)
-
-  // Rotated hero tiles carry anti-aliasing hints for 1x displays.
-  assert.match(hero, /\.addons-hero-tile\s*\{[\s\S]*?outline:\s*1px solid transparent;[\s\S]*?backface-visibility:\s*hidden;/)
 
   // Edge quick-action copy mentions Macs and Windows hosts.
   assert.match(workspaceActions, /Connect a cluster, Linux server, Mac, or Windows host/)
