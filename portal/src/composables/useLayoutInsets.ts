@@ -21,6 +21,8 @@ import { reactive, readonly } from 'vue'
 // these rather than restating them.
 export const NAV_RAIL_COLLAPSED_PX = 56
 export const NAV_RAIL_EXPANDED_PX = 240
+export const NAV_DRAWER_MOBILE_PX = 260
+export const MOBILE_HEADER_HEIGHT_PX = 52
 
 // Shared, app-lifetime insets describing how much room the nav chrome
 // (side/bottom docks) occupies. AppLayout is the single writer; app-root

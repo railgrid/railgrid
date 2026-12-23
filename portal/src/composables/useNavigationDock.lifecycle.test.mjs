@@ -113,3 +113,40 @@ test('the sidebar inset survives a router-view swap between AppLayout pages', as
   app.unmount()
   assert.equal(listeners.size, 0, 'the dock removed every window listener it added')
 })
+
+test('mobileMode forces vertical drawer layout, zeroes rail insets, ignores drags, and restores desktop mode', async () => {
+  const mobileMode = ref(true)
+  let dock
+  const MobileShell = defineComponent({
+    name: 'MobileShell',
+    setup() {
+      dock = useNavigationDock(ref(true), ref(0), mobileMode)
+      return () => h('div')
+    },
+  })
+  const app = createApp({ setup: () => () => h(MobileShell) })
+  app.mount({})
+  await nextTick()
+
+  assert.equal(dock.isDocked.value, true)
+  assert.equal(dock.isVerticalDock.value, true)
+  assert.equal(dock.isHorizontalDock.value, false)
+  assert.equal(dock.showFloat.value, false)
+  assert.equal(dock.layoutClass.value, 'flex-col')
+  assert.deepEqual(snapshot(), { left: '0px', right: '0px', bottom: '0px' })
+  assert.equal(insets.useLayoutInsets().navigationWidth, 0)
+
+  // Drag handle calls are ignored in mobile mode.
+  dock.onDragStart({ button: 0, pointerId: 1, clientX: 10, clientY: 10, preventDefault() {} })
+  assert.equal(dock.isDragging.value, false)
+
+  // Leaving mobileMode restores the desktop rail inset and flex-row layout.
+  mobileMode.value = false
+  await nextTick()
+  assert.equal(dock.layoutClass.value, 'flex-row')
+  assert.equal(snapshot().left, '240px')
+  assert.equal(insets.useLayoutInsets().navigationWidth, 240)
+
+  app.unmount()
+  assert.equal(listeners.size, 0)
+})

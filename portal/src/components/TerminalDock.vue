@@ -226,15 +226,20 @@ function handleTabKeydown(event: KeyboardEvent, index: number): void {
 
 // ---- Panel resize ------------------------------------------------------------
 const resizing = ref(false)
+let resizePointerId: number | null = null
 let resizeStartY = 0
 let resizeStartHeight = 0
 
-function startResize(e: MouseEvent) {
+function startResize(e: PointerEvent) {
+  if (e.button !== 0 && e.pointerType === 'mouse') return
+  e.preventDefault()
   resizing.value = true
+  resizePointerId = e.pointerId
   resizeStartY = e.clientY
   resizeStartHeight = store.panelState.height
-  document.addEventListener('mousemove', onResize)
-  document.addEventListener('mouseup', stopResize)
+  document.addEventListener('pointermove', onResize)
+  document.addEventListener('pointerup', stopResize)
+  document.addEventListener('pointercancel', stopResize)
   document.body.style.cursor = 'ns-resize'
   document.body.style.userSelect = 'none'
 }
@@ -262,15 +267,18 @@ function handlePanelResizeKeydown(event: KeyboardEvent): void {
   }
 }
 
-function onResize(e: MouseEvent) {
-  if (!resizing.value) return
+function onResize(e: PointerEvent) {
+  if (!resizing.value || (resizePointerId !== null && e.pointerId !== resizePointerId)) return
   const delta = resizeStartY - e.clientY
   setPanelHeight(resizeStartHeight + delta)
 }
-function stopResize() {
+function stopResize(e?: PointerEvent) {
+  if (e && resizePointerId !== null && e.pointerId !== resizePointerId) return
   resizing.value = false
-  document.removeEventListener('mousemove', onResize)
-  document.removeEventListener('mouseup', stopResize)
+  resizePointerId = null
+  document.removeEventListener('pointermove', onResize)
+  document.removeEventListener('pointerup', stopResize)
+  document.removeEventListener('pointercancel', stopResize)
   document.body.style.cursor = ''
   document.body.style.userSelect = ''
   nextTick(refocusActive)
@@ -278,22 +286,27 @@ function stopResize() {
 
 // ---- Pane resize -------------------------------------------------------------
 const paneResizing = ref(false)
+let paneResizePointerId: number | null = null
 let paneIndex = 0
 let paneStartPos = 0
 let paneStartSizes: number[] = []
 
-function startPaneResize(e: MouseEvent, idx: number) {
+function startPaneResize(e: PointerEvent, idx: number) {
+  if (e.button !== 0 && e.pointerType === 'mouse') return
+  e.preventDefault()
   paneResizing.value = true
+  paneResizePointerId = e.pointerId
   paneIndex = idx
   paneStartPos = store.panelState.splitLayout === 'vertical' ? e.clientX : e.clientY
   paneStartSizes = [...store.panelState.paneSizes]
-  document.addEventListener('mousemove', onPaneResize)
-  document.addEventListener('mouseup', stopPaneResize)
+  document.addEventListener('pointermove', onPaneResize)
+  document.addEventListener('pointerup', stopPaneResize)
+  document.addEventListener('pointercancel', stopPaneResize)
   document.body.style.cursor = store.panelState.splitLayout === 'vertical' ? 'ew-resize' : 'ns-resize'
   document.body.style.userSelect = 'none'
 }
-function onPaneResize(e: MouseEvent) {
-  if (!paneResizing.value) return
+function onPaneResize(e: PointerEvent) {
+  if (!paneResizing.value || (paneResizePointerId !== null && e.pointerId !== paneResizePointerId)) return
   const isVertical = store.panelState.splitLayout === 'vertical'
   const pos = isVertical ? e.clientX : e.clientY
   const delta = pos - paneStartPos
@@ -335,10 +348,13 @@ function handlePaneResizeKeydown(event: KeyboardEvent, idx: number): void {
   event.preventDefault()
   adjustPaneSizes(idx, delta)
 }
-function stopPaneResize() {
+function stopPaneResize(e?: PointerEvent) {
+  if (e && paneResizePointerId !== null && e.pointerId !== paneResizePointerId) return
   paneResizing.value = false
-  document.removeEventListener('mousemove', onPaneResize)
-  document.removeEventListener('mouseup', stopPaneResize)
+  paneResizePointerId = null
+  document.removeEventListener('pointermove', onPaneResize)
+  document.removeEventListener('pointerup', stopPaneResize)
+  document.removeEventListener('pointercancel', stopPaneResize)
   document.body.style.cursor = ''
   document.body.style.userSelect = ''
   nextTick(refocusActive)
@@ -368,13 +384,13 @@ onUnmounted(() => {
     v-if="store.isVisible && store.sessions.length > 0"
     :inert="!gettingStartedFocused && agentsOverlay.sidePanelFullscreen"
     class="terminal-dock fixed flex flex-col border-t border-border-default bg-surface-raised shadow-[0_-8px_24px_-8px_rgba(0,0,0,0.5)]"
-    :class="store.panelState.isFullscreen ? 'z-(--k-layer-fullscreen)' : 'z-40 rounded-t-lg'"
+    :class="store.panelState.isFullscreen ? 'terminal-dock--fullscreen z-(--k-layer-fullscreen)' : 'z-40 rounded-t-lg'"
     :style="panelStyle"
   >
     <!-- Resize handle (top edge) -->
     <div
       v-if="!store.panelState.isMinimized && !store.panelState.isFullscreen"
-      class="absolute -top-1 left-0 right-0 h-2 cursor-ns-resize transition-colors hover:bg-accent/30 focus-visible:bg-accent/30 focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
+      class="terminal-resize-handle absolute -top-1 left-0 right-0 h-2 cursor-ns-resize touch-none transition-colors hover:bg-accent/30 focus-visible:bg-accent/30 focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
       role="separator"
       aria-orientation="horizontal"
       aria-label="Resize terminal panel"
@@ -382,7 +398,7 @@ onUnmounted(() => {
       :aria-valuemax="panelHeightMax"
       :aria-valuenow="Math.round(store.panelState.height)"
       tabindex="0"
-      @mousedown="startResize"
+      @pointerdown="startResize"
       @keydown="handlePanelResizeKeydown"
     />
 
@@ -525,7 +541,7 @@ onUnmounted(() => {
           :aria-valuemax="90"
           :aria-valuenow="Math.round(store.panelState.paneSizes[getVisibleIndex(session)] ?? 50)"
           tabindex="0"
-          @mousedown="startPaneResize($event, getVisibleIndex(session))"
+          @pointerdown="startPaneResize($event, getVisibleIndex(session))"
           @keydown="handlePaneResizeKeydown($event, getVisibleIndex(session))"
         />
       </template>
@@ -542,6 +558,7 @@ onUnmounted(() => {
  * whole subtree picks these up.
  */
 .terminal-dock {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   --color-surface: #0a0b12;
   --color-surface-raised: #111320;
   --color-surface-overlay: #171927;
@@ -609,8 +626,13 @@ onUnmounted(() => {
   outline-offset: -1px;
 }
 
+.terminal-dock--fullscreen {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
 .pane-resize-handle {
   background: transparent;
+  touch-action: none;
   z-index: 10;
   position: relative;
   transition: background 0.15s;
@@ -633,6 +655,11 @@ onUnmounted(() => {
  * the hybrid target contract authoritative for the tab row and its resource
  * actions, including the actions that are hover-revealed on desktop. */
 @media (pointer: coarse), (any-pointer: coarse) {
+  .terminal-resize-handle {
+    top: -8px;
+    height: 16px;
+  }
+
   .terminal-tab,
   .terminal-tab-button,
   .terminal-tab-action {
