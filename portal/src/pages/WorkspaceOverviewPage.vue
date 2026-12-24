@@ -85,6 +85,7 @@ function onMeteringChange(installed: boolean): void {
 }
 
 function onSurfaceScroll(): void {
+  if (usageObserver) return
   updateUsageVisibilityFromScroll()
 }
 

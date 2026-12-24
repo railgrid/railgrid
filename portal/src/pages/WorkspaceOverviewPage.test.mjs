@@ -305,15 +305,22 @@ test('WorkspaceOverviewPage gates scroll cue on meteringEnabled, aligns IO/scrol
     assert.equal(mounted.showUsageCue.value, false)
 
     const scrollCalls = []
+    let rectReads = 0
     let anchorTop = 924
     const surfaceEl = {
       scrollTop: 0,
-      getBoundingClientRect: () => ({ top: 0, bottom: 900, height: 900 }),
+      getBoundingClientRect: () => {
+        rectReads++
+        return { top: 0, bottom: 900, height: 900 }
+      },
       scrollTo: (opts) => scrollCalls.push({ kind: 'scrollTo', opts }),
     }
     const anchorEl = {
       offsetTop: 924,
-      getBoundingClientRect: () => ({ top: anchorTop, bottom: anchorTop + 400, height: 400 }),
+      getBoundingClientRect: () => {
+        rectReads++
+        return { top: anchorTop, bottom: anchorTop + 400, height: 400 }
+      },
       scrollIntoView: (opts) => scrollCalls.push({ kind: 'scrollIntoView', opts }),
       querySelector: (selector) => (selector === 'h2[tabindex="-1"]' ? headingEl : null),
     }
@@ -377,21 +384,14 @@ test('WorkspaceOverviewPage gates scroll cue on meteringEnabled, aligns IO/scrol
     assert.equal(mounted.usageVisible.value, false)
     assert.equal(mounted.showUsageCue.value, true)
 
-    // Scroll check uses the same -24px inset (including notched safe-area case where top is 10px inside border box).
-    anchorTop = 890
-    mounted.onSurfaceScroll()
-    assert.equal(mounted.usageVisible.value, false)
-    assert.equal(mounted.showUsageCue.value, true)
-
+    // While IntersectionObserver is active, passive scroll events skip redundant bounding-rect reads.
+    const rectReadsBeforeScroll = rectReads
     anchorTop = 860
     mounted.onSurfaceScroll()
-    assert.equal(mounted.usageVisible.value, true)
-    assert.equal(mounted.showUsageCue.value, false)
-
-    anchorTop = 924
-    mounted.onSurfaceScroll()
+    assert.equal(rectReads, rectReadsBeforeScroll)
     assert.equal(mounted.usageVisible.value, false)
     assert.equal(mounted.showUsageCue.value, true)
+    anchorTop = 924
 
     // Switching workspaces within the same org keeps meteringEnabled true.
     mounted.tenant.activeWorkspace = { uuid: 'ws-2', displayName: 'Infra', type: 'Workspace', clusterName: 'c-2' }
@@ -425,19 +425,22 @@ test('WorkspaceOverviewPage gates scroll cue on meteringEnabled, aligns IO/scrol
   }
 })
 
-test('WorkspaceOverviewPage falls back to scrollTop threshold when IntersectionObserver and layout rects are unavailable', async () => {
+test('WorkspaceOverviewPage falls back to scroll rect and scrollTop thresholds when IntersectionObserver is unavailable', async () => {
   const hadIO = Object.prototype.hasOwnProperty.call(globalThis, 'IntersectionObserver')
   const originalIO = globalThis.IntersectionObserver
   delete globalThis.IntersectionObserver
 
   try {
     const mounted = mountOverviewPage()
+    let surfaceHeight = 900
+    let anchorHeight = 400
+    let anchorTop = 924
     const surfaceEl = {
       scrollTop: 0,
-      getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0 }),
+      getBoundingClientRect: () => ({ top: 0, bottom: surfaceHeight, height: surfaceHeight }),
     }
     const anchorEl = {
-      getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0 }),
+      getBoundingClientRect: () => ({ top: anchorTop, bottom: anchorTop + anchorHeight, height: anchorHeight }),
     }
     mounted.surfaceRef.value = surfaceEl
     mounted.usageAnchorRef.value = anchorEl
@@ -447,6 +450,25 @@ test('WorkspaceOverviewPage falls back to scrollTop threshold when IntersectionO
     assert.equal(mounted.usageVisible.value, false)
     assert.equal(mounted.showUsageCue.value, true)
 
+    // Uses the same -24px inset (including notched safe-area case where top is 10px inside border box).
+    anchorTop = 890
+    mounted.onSurfaceScroll()
+    assert.equal(mounted.usageVisible.value, false)
+    assert.equal(mounted.showUsageCue.value, true)
+
+    anchorTop = 860
+    mounted.onSurfaceScroll()
+    assert.equal(mounted.usageVisible.value, true)
+    assert.equal(mounted.showUsageCue.value, false)
+
+    anchorTop = 924
+    mounted.onSurfaceScroll()
+    assert.equal(mounted.usageVisible.value, false)
+    assert.equal(mounted.showUsageCue.value, true)
+
+    // Falls back to scrollTop > 48 when layout rects report zero height.
+    surfaceHeight = 0
+    anchorHeight = 0
     surfaceEl.scrollTop = 64
     mounted.onSurfaceScroll()
     assert.equal(mounted.usageVisible.value, true)
