@@ -175,18 +175,26 @@ func TestSyncRoutesTheWorkingCopy(t *testing.T) {
 	if !reflect.DeepEqual(wc.checkpoints, []SourceChange{{ThreadID: "t1", RunID: "r1", SourceRevision: 7}}) {
 		t.Errorf("checkpoints %+v", wc.checkpoints)
 	}
-	// Regression check: skipped files fall back to explicitSourceDigest so the agent preserves them.
+	// Regression check: 300 KiB text files sync through, while files above
+	// maxTextBytes (2 MiB) are skipped and fall back to explicitSourceDigest.
 	wc.revision = 8
 	wc.change.SourceRevision = 8
+	wc.files["web/templates.json"] = strings.Repeat("t", 300<<10)
 	wc.files["web/big.txt"] = strings.Repeat("x", maxTextBytes+1)
 	var skippedResp syncAnswer
 	result(t, e.syncNow(), &skippedResp)
 	resMap := map[string]json.RawMessage{}
 	_ = json.Unmarshal(skippedResp.Result, &resMap)
+	if strings.Contains(string(resMap["web"]), `"templates.json"`) {
+		t.Errorf("expected 300 KiB templates.json to sync, got skipped %s", resMap["web"])
+	}
 	if !strings.Contains(string(resMap["web"]), `"big.txt"`) {
 		t.Errorf("expected big.txt in web skipped list, got %s", resMap["web"])
 	}
 	afterSkip := sentSyncs(t, e.runtime.recorded())
+	if !sameSet(paths(afterSkip["web"]), []string{"package.json", "src/app.js", "templates.json"}) {
+		t.Errorf("web synced files = %v, want templates.json included", paths(afterSkip["web"]))
+	}
 	if afterSkip["web"].ExplicitSourceDigest == "" || afterSkip["web"].SourceDigest != "" {
 		t.Errorf("expected explicitSourceDigest when files are skipped, got %+v", afterSkip["web"])
 	}
