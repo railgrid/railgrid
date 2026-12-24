@@ -4961,7 +4961,7 @@ railgrid-addon-agents .agents-project-template-option {
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 railgrid-addon-agents .agents-project-template-option:hover {
-  border-color: var(--color-border);
+  border-color: var(--color-border-default);
 }
 railgrid-addon-agents .agents-project-template-option.is-selected {
   border-color: var(--color-accent, #8b6bff);
