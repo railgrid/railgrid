@@ -109,28 +109,31 @@ func (s *Server) annotationCapture(w http.ResponseWriter, r *http.Request, c *ca
 	if !read(r.Context(), w, c, &agent) {
 		return
 	}
-	// Verify the caller may read the target project before capturing its preview.
-	if s.opts.Reviewer != nil {
-		who, ok := virtualworkspace.CallerFrom(r.Context())
-		if !ok {
-			writeStatus(w, http.StatusUnauthorized, "Unauthorized", "an authenticated caller is required for annotation capture")
-			return
-		}
-		allowed, err := s.opts.Reviewer.Allowed(r.Context(), c.Cluster, who, authorizationv1.ResourceAttributes{
-			Verb:     "get",
-			Group:    appsv1alpha1.GroupName,
-			Version:  appsv1alpha1.Version,
-			Resource: "projects",
-			Name:     in.ProjectName,
-		})
-		if err != nil {
-			writeStatus(w, http.StatusInternalServerError, "InternalError", "could not verify access to project "+in.ProjectName)
-			return
-		}
-		if !allowed {
-			writeStatus(w, http.StatusForbidden, "Forbidden", "you do not have permission to view project "+in.ProjectName)
-			return
-		}
+	// Verify the caller may view the target project's preview before capturing it.
+	if s.opts.Reviewer == nil {
+		writeStatus(w, http.StatusServiceUnavailable, "Unavailable", "project preview authorization is not configured")
+		return
+	}
+	who, ok := virtualworkspace.CallerFrom(r.Context())
+	if !ok {
+		writeStatus(w, http.StatusUnauthorized, "Unauthorized", "an authenticated caller is required for annotation capture")
+		return
+	}
+	allowed, err := s.opts.Reviewer.Allowed(r.Context(), c.Cluster, who, authorizationv1.ResourceAttributes{
+		Verb:        "get",
+		Group:       appsv1alpha1.GroupName,
+		Version:     appsv1alpha1.Version,
+		Resource:    "projects",
+		Subresource: "preview",
+		Name:        in.ProjectName,
+	})
+	if err != nil {
+		writeStatus(w, http.StatusInternalServerError, "InternalError", "could not verify access to project "+in.ProjectName)
+		return
+	}
+	if !allowed {
+		writeStatus(w, http.StatusForbidden, "Forbidden", "you do not have permission to preview project "+in.ProjectName)
+		return
 	}
 
 	region := preview.Region{

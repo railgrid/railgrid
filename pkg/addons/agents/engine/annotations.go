@@ -185,7 +185,7 @@ func normalizeAnnotation(raw PreviewAnnotation) (PreviewAnnotation, error) {
 		return PreviewAnnotation{}, err
 	}
 	if raw.ProjectName != "" {
-		proj, err := annotationString(raw.ProjectName, "projectName", maxAnnotationProjectBytes, false, false, true)
+		proj, err := annotationString(raw.ProjectName, "projectName", maxAnnotationProjectBytes, false, false)
 		if err != nil {
 			return PreviewAnnotation{}, err
 		}
@@ -195,8 +195,8 @@ func normalizeAnnotation(raw PreviewAnnotation) (PreviewAnnotation, error) {
 		out.ProjectName = proj
 	}
 	// The note is the person's own request: bounded, but words like
-	// "password:" in it are theirs to use. The captured facts fail closed.
-	if out.Comment, err = annotationString(raw.Comment, "comment", MaxAnnotationCommentBytes, true, true, false); err != nil {
+	// "password:" in it are theirs to use.
+	if out.Comment, err = annotationString(raw.Comment, "comment", MaxAnnotationCommentBytes, true, true); err != nil {
 		return PreviewAnnotation{}, err
 	}
 	out.Comment = strings.ReplaceAll(strings.ReplaceAll(out.Comment, "\r\n", "\n"), "\r", "\n")
@@ -227,19 +227,14 @@ func normalizeAnnotation(raw PreviewAnnotation) (PreviewAnnotation, error) {
 		{&t.Locator, "target.locator", maxAnnotationLocatorBytes, false, false},
 	}
 	for _, f := range fields {
-		if f.redactSensitive {
-			if *f.value, err = annotationString(*f.value, f.name, f.max, false, f.lines, false); err != nil {
-				return PreviewAnnotation{}, err
-			}
-			// Redact sensitive visible DOM text (e.g. emails or tokens) instead of
-			// dropping the whole annotation so UI and model stay in sync.
-			if sensitiveAnnotationValue(*f.value) {
-				*f.value = ""
-			}
-			continue
-		}
-		if *f.value, err = annotationString(*f.value, f.name, f.max, false, f.lines, true); err != nil {
+		if *f.value, err = annotationString(*f.value, f.name, f.max, false, f.lines); err != nil {
 			return PreviewAnnotation{}, err
+		}
+		// Redact sensitive visible DOM text (e.g. emails or tokens) instead of
+		// dropping the whole annotation so UI and model stay in sync. Structural
+		// fields (locator, tag, role, path, ancestors) are never checked here.
+		if f.redactSensitive && sensitiveAnnotationValue(*f.value) {
+			*f.value = ""
 		}
 	}
 	if t.LocatorStrategy, err = locatorStrategy(t.LocatorStrategy); err != nil {
@@ -253,7 +248,7 @@ func normalizeAnnotation(raw PreviewAnnotation) (PreviewAnnotation, error) {
 	}
 	ancestors := make([]string, 0, len(t.Ancestors))
 	for i, ancestor := range t.Ancestors {
-		cleaned, err := annotationString(ancestor, fmt.Sprintf("target.ancestors[%d]", i), maxAnnotationAncestorBytes, false, false, true)
+		cleaned, err := annotationString(ancestor, fmt.Sprintf("target.ancestors[%d]", i), maxAnnotationAncestorBytes, false, false)
 		if err != nil {
 			return PreviewAnnotation{}, err
 		}
@@ -303,7 +298,7 @@ func normalizeAnnotation(raw PreviewAnnotation) (PreviewAnnotation, error) {
 	return out, nil
 }
 
-func annotationString(value, field string, maxBytes int, required, allowNewlines, rejectSensitive bool) (string, error) {
+func annotationString(value, field string, maxBytes int, required, allowNewlines bool) (string, error) {
 	if !utf8.ValidString(value) {
 		return "", fmt.Errorf("%s must be valid UTF-8", field)
 	}
@@ -320,34 +315,32 @@ func annotationString(value, field string, maxBytes int, required, allowNewlines
 			return "", fmt.Errorf("%s contains control characters", field)
 		}
 	}
-	if rejectSensitive && sensitiveAnnotationValue(value) {
-		return "", fmt.Errorf("%s contains sensitive data", field)
-	}
 	return value, nil
 }
+
+var (
+	sensitiveKVPattern        = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])(?:password|passwd|secret|token|api[_-]?key|access[_-]?token|private[_-]?key|client[_-]?secret|authorization|set-cookie|cookie)\s*[:=]\s*\S+`)
+	sensitivePEMPattern       = regexp.MustCompile(`(?i)-----begin\s+[a-z0-9 ]+-----`)
+	sensitiveTokenPattern     = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{16,}|sk_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})(?:$|[^A-Za-z0-9_-])`)
+	sensitiveBearerPattern    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])bearer\s+[A-Za-z0-9._~+/=-]{12,}`)
+	sensitiveBasicAuthPattern = regexp.MustCompile(`(?:^|[^A-Za-z0-9])Basic\s+[A-Za-z0-9+/]{12,}={0,2}(?:$|[^A-Za-z0-9+/=])`)
+	sensitiveEmailPattern     = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+)
 
 // sensitiveAnnotationValue matches captured application text that looks like a
 // credential or personal email address, which an annotation does not need to
 // say where an element is.
 func sensitiveAnnotationValue(value string) bool {
-	lower := strings.ToLower(value)
-	for _, marker := range []string{
-		"password=", "password:", "passwd=", "passwd:", "secret=", "secret:",
-		"token=", "token:", "api_key=", "api_key:", "apikey=", "apikey:",
-		"access_token=", "access_token:", "authorization:", "cookie:",
-		"set-cookie:", "private_key=", "private_key:", "client_secret=", "client_secret:",
-		"-----begin ", "sk-", "sk_live_", "ghp_", "github_pat_", "xoxb-", "xoxp-", "akia",
-		"bearer ", "basic ",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return strings.Contains(value, "@") && strings.Contains(value, ".")
+	return sensitiveKVPattern.MatchString(value) ||
+		sensitivePEMPattern.MatchString(value) ||
+		sensitiveTokenPattern.MatchString(value) ||
+		sensitiveBearerPattern.MatchString(value) ||
+		sensitiveBasicAuthPattern.MatchString(value) ||
+		sensitiveEmailPattern.MatchString(value)
 }
 
 func annotationID(value, field string) (string, error) {
-	value, err := annotationString(value, field, maxAnnotationIDBytes, true, false, true)
+	value, err := annotationString(value, field, maxAnnotationIDBytes, true, false)
 	if err != nil {
 		return "", err
 	}
@@ -358,7 +351,7 @@ func annotationID(value, field string) (string, error) {
 }
 
 func annotationPagePath(value string) (string, error) {
-	value, err := annotationString(value, "pagePath", maxAnnotationPagePathBytes, true, false, true)
+	value, err := annotationString(value, "pagePath", maxAnnotationPagePathBytes, true, false)
 	if err != nil {
 		return "", err
 	}
@@ -372,7 +365,7 @@ func annotationPagePath(value string) (string, error) {
 }
 
 func locatorStrategy(value string) (string, error) {
-	value, err := annotationString(value, "target.locatorStrategy", maxAnnotationStrategyBytes, false, false, true)
+	value, err := annotationString(value, "target.locatorStrategy", maxAnnotationStrategyBytes, false, false)
 	if err != nil || value == "" {
 		return value, err
 	}

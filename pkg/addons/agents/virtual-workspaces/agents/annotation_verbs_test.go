@@ -123,11 +123,47 @@ func TestAnnotationCaptureVerb(t *testing.T) {
 		if receipt.ID == "" || receipt.Filename != "annotation-ann-abc1.png" || receipt.ContentType != "image/png" {
 			t.Errorf("unexpected receipt: %+v", receipt)
 		}
-		if rev.got.Group != "apps.ai.railgrid.ai" || rev.got.Resource != "projects" || rev.got.Name != "demo-app" || rev.got.Verb != "get" {
+		if rev.got.Group != "apps.ai.railgrid.ai" || rev.got.Resource != "projects" || rev.got.Subresource != "preview" || rev.got.Name != "demo-app" || rev.got.Verb != "get" {
 			t.Errorf("unexpected SAR check: %+v", rev.got)
 		}
 		if capturedProject != "demo-app" || capturedRegion.Path != "/todos" || capturedRegion.Locator != "#add" {
 			t.Errorf("unexpected capture args: project=%q region=%+v", capturedProject, capturedRegion)
+		}
+
+		// Structural names/paths containing "sk-" are accepted.
+		taskReq := map[string]any{
+			"projectName": "task-board",
+			"pagePath":    "/task-board",
+			"viewport":    map[string]int{"width": 1280, "height": 800},
+			"target": map[string]any{
+				"tag":             "div",
+				"locator":         "#task-list",
+				"locatorStrategy": "css",
+			},
+		}
+		w = f.as(t, "alice", http.MethodPost, "agents", "builder", "annotation-capture", "", "", makeBody(taskReq), "application/json")
+		if w.Code != http.StatusCreated {
+			t.Fatalf("task-board status %d: %s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("fails closed when reviewer is nil", func(t *testing.T) {
+		f := newFixture(builder)
+		var called bool
+		f.server = New(Options{
+			Clusters:    fakes.Manager{C: f.client},
+			Attachments: &policy.Service{Turns: f.turns, Blobs: objectstore.NewMemory()},
+			AnnotationCapture: func(context.Context, string, string, preview.Region) ([]byte, error) {
+				called = true
+				return pngData, nil
+			},
+		})
+		w := f.as(t, "alice", http.MethodPost, "agents", "builder", "annotation-capture", "", "", makeBody(validReq), "application/json")
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		if called {
+			t.Error("capture must not run when reviewer is nil")
 		}
 	})
 

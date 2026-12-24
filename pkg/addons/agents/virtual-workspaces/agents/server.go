@@ -85,12 +85,12 @@ var (
 // them equal).
 var verbs = map[string]map[string]verb{
 	"agents": {
-		"run":           {methods: methodPost, handler: (*Server).runAgent},
-		"inbox":         {methods: methodGet, handler: (*Server).inbox},
+		"run":                {methods: methodPost, handler: (*Server).runAgent},
+		"inbox":              {methods: methodGet, handler: (*Server).inbox},
 		"attachments":        {methods: methodAny, tail: true, handler: (*Server).attachments},
 		"annotation-capture": {methods: methodPost, handler: (*Server).annotationCapture},
-		"skill-catalog": {methods: methodGet, handler: (*Server).skillCatalog},
-		"skill-detail":  {methods: methodGet, handler: (*Server).skillDetail},
+		"skill-catalog":      {methods: methodGet, handler: (*Server).skillCatalog},
+		"skill-detail":       {methods: methodGet, handler: (*Server).skillDetail},
 		// An attended MCP App result view (mcp_app_verbs.go).
 		"mcp-app": {methods: methodPost, handler: (*Server).mcpApp},
 		// Local folder workspace git status/diff & worktree discard (edge_workspace_verbs.go).

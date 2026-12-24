@@ -71,7 +71,11 @@ func TestAnnotationsFromTurnDataValidation(t *testing.T) {
 			valid,
 			valid, // duplicate ID skipped
 			func() PreviewAnnotation { a := sampleAnnotation("ann-2"); a.AttachmentID = "att-missing"; return a }(),
-			func() PreviewAnnotation { a := sampleAnnotation("ann-bad-path"); a.PagePath = "//evil.example/"; return a }(),
+			func() PreviewAnnotation {
+				a := sampleAnnotation("ann-bad-path")
+				a.PagePath = "//evil.example/"
+				return a
+			}(),
 			func() PreviewAnnotation {
 				a := sampleAnnotation("ann-secret")
 				a.Target.Text = "token: abc123"
@@ -89,7 +93,11 @@ func TestAnnotationsFromTurnDataValidation(t *testing.T) {
 			}(),
 			func() PreviewAnnotation { a := sampleAnnotation(`ann"bad>`); return a }(),
 			func() PreviewAnnotation { a := sampleAnnotation("ann-empty-note"); a.Comment = "   "; return a }(),
-			func() PreviewAnnotation { a := sampleAnnotation("ann-bad-strategy"); a.Target.LocatorStrategy = "magic"; return a }(),
+			func() PreviewAnnotation {
+				a := sampleAnnotation("ann-bad-strategy")
+				a.Target.LocatorStrategy = "magic"
+				return a
+			}(),
 		},
 	})
 	if err != nil {
@@ -130,6 +138,82 @@ func TestValidateAnnotationCapture(t *testing.T) {
 	}
 	if _, _, _, err := ValidateAnnotationCapture("/", AnnotationViewport{Width: 0, Height: 100}, target); err == nil {
 		t.Error("expected zero viewport rejection")
+	}
+	// Structural fields containing ordinary substrings like "sk-" must be accepted.
+	if gotPath, _, gotTarget, err := ValidateAnnotationCapture(
+		"/task-board",
+		vp,
+		AnnotationTarget{
+			Tag:             "div",
+			Locator:         "#task-list",
+			LocatorStrategy: "css",
+			Ancestors:       []string{".desk-panel", `[data-testid="risk-score"]`},
+		},
+	); err != nil {
+		t.Fatalf("expected structural fields with sk- substring to be accepted: %v", err)
+	} else if gotPath != "/task-board" || gotTarget.Locator != "#task-list" {
+		t.Fatalf("unexpected normalized output: %q %+v", gotPath, gotTarget)
+	}
+}
+
+func TestAnnotationSensitiveValueBoundaries(t *testing.T) {
+	for _, value := range []string{
+		"token: abc123",
+		"alice@example.com",
+		"sk-proj-1234567890abcdef",
+		"ghp_1234567890abcdef",
+		"AKIAIOSFODNN7EXAMPLE",
+		"Basic dXNlcjpwYXNz",
+		"Bearer eyJhbGciOiJIUzI1NiJ9",
+	} {
+		if !sensitiveAnnotationValue(value) {
+			t.Errorf("expected sensitiveAnnotationValue(%q) = true", value)
+		}
+	}
+	for _, value := range []string{
+		"Basic Plan",
+		"Slovakia",
+		"#task-list",
+		"/task-board",
+		"Password:",
+	} {
+		if sensitiveAnnotationValue(value) {
+			t.Errorf("expected sensitiveAnnotationValue(%q) = false", value)
+		}
+	}
+
+	raw, err := json.Marshal(map[string]any{
+		"annotations": []PreviewAnnotation{
+			{
+				ID:          "ann-structure",
+				ProjectName: "task-board",
+				Comment:     "Tighten card spacing",
+				DocumentID:  "doc-1",
+				PagePath:    "/task-board",
+				Viewport:    AnnotationViewport{Width: 1280, Height: 800},
+				Target: AnnotationTarget{
+					Tag:             "section",
+					Name:            "Basic Plan",
+					Text:            "Slovakia task-board overview",
+					Locator:         "#task-list",
+					LocatorStrategy: "css",
+					Ancestors:       []string{".desk-panel", `[data-testid="risk-score"]`},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := annotationsFromTurnData(raw)
+	if len(got) != 1 {
+		t.Fatalf("got %d annotations (%+v), want 1", len(got), got)
+	}
+	if got[0].ProjectName != "task-board" || got[0].PagePath != "/task-board" || got[0].Target.Locator != "#task-list" {
+		t.Errorf("structural fields altered: %+v", got[0])
+	}
+	if got[0].Target.Name != "Basic Plan" || got[0].Target.Text != "Slovakia task-board overview" {
+		t.Errorf("non-sensitive free text unexpectedly redacted: %+v", got[0].Target)
 	}
 }
 
