@@ -19,7 +19,7 @@ import { useReactiveTimestampNow } from '@portal/portalkit/timestampClock'
 import { Check, Loader2, Play, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { api, errorMessage } from '../api'
-import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, harnessAuthCommandTarget, presetFor } from '../conn-defs'
+import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, harnessNativeLoginCommand, presetFor } from '../conn-defs'
 import { endpointInputError, isValidEndpoint } from '../endpoint'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
 import { mayReportUsage, presentProviderUsage } from '../provider-usage'
@@ -77,7 +77,7 @@ const needsNewCredential = computed(() => {
   if (!value || !isHarness(value.type) || isHostAuth.value) return false
   return value.authMode === 'host' || !value.secretName || harnessMode.value !== value.secretKey
 })
-const hostAuthCommand = computed(() => `railgrid-agent harness login ${harnessAuthCommandTarget(p.value?.type)}`)
+const hostAuthCommand = computed(() => harnessNativeLoginCommand(p.value?.type))
 const changed = computed(() => {
   const value = p.value
   if (!value) return false
@@ -346,7 +346,7 @@ async function remove(value: ModelProvider) {
               <label v-else-if="p.type === 'antigravity'" class="k-model-form-field"><span id="ai-detail-key-label">Authentication mode</span>
                 <FormSelect id="ai-detail-key" v-model="harnessMode" labelledby="ai-detail-key-label" :options="ANTIGRAVITY_CREDENTIAL_OPTIONS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" @update:model-value="credential = ''; saveError = ''" />
               </label>
-              <p v-if="isHostAuth" class="k-model-form-hint">Uses the cached host session on each opted-in edge. Run <code>{{ hostAuthCommand }}</code> on the edge machine.</p>
+              <p v-if="isHostAuth" class="k-model-form-hint">Uses the edge host account’s native CLI session (enabled by default). If not signed in, run <code>{{ hostAuthCommand }}</code> on the edge machine.</p>
               <label v-else class="k-model-form-field">{{ harness ? 'New credential' : 'New API key' }}
                 <textarea v-if="p.type === 'codex' || (p.type === 'antigravity' && harnessMode === 'adc.json')" v-model="credential" class="k-input ai-mono" rows="5" spellcheck="false" :placeholder="needsNewCredential ? (p.type === 'antigravity' ? 'Paste application_default_credentials.json (required)' : 'Paste Codex auth.json (required)') : (p.type === 'antigravity' ? 'Leave blank to keep the current ADC JSON (or paste application_default_credentials.json)' : 'Leave blank to keep the current login')" :disabled="saving" />
                 <input v-else v-model="credential" class="k-input" type="password" autocomplete="new-password" :placeholder="needsNewCredential ? 'Enter the new credential (required)' : 'Leave blank to keep the saved key'" :disabled="saving">

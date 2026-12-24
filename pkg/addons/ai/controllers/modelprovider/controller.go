@@ -175,7 +175,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		} else {
 			status.Models = nil
 		}
-		setReady(status, &provider, "", fmt.Sprintf("uses host-managed %s login on edges that opt into hostAuthHarnesses", provider.Spec.Type))
+		setReady(status, &provider, "", fmt.Sprintf("uses the edge's native %s login (enabled by default unless disabled in spec.harness.disabledHostAuthHarnesses)", provider.Spec.Type))
 	} else if provider.Spec.SecretRef == nil || provider.Spec.SecretRef.Name == "" {
 		setReady(status, &provider, aiv1alpha1.ReasonSecretUnresolved, "spec.secretRef is required unless authMode is \"host\"")
 	} else {

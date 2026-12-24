@@ -14,7 +14,7 @@ import { api, errorMessage, type ProviderDraft } from '../api'
 import ModelPickerList from '../components/ModelPickerList.vue'
 import ModelSettingsFields from '../components/ModelSettingsFields.vue'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
-import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, PROVIDER_PRESETS, harnessAuthCommandTarget, providerPreset, type ProviderFamily } from '../conn-defs'
+import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, PROVIDER_PRESETS, harnessNativeLoginCommand, providerPreset, type ProviderFamily } from '../conn-defs'
 import { endpointInputError, isValidEndpoint } from '../endpoint'
 import { addonHref } from '../links'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
@@ -105,7 +105,7 @@ const isHostAuth = computed(() =>
   (current.value.type === 'codex' && codexCredential.value === 'host') ||
   (current.value.type === 'antigravity' && antigravityCredential.value === 'host'),
 )
-const hostAuthCommand = computed(() => `railgrid-agent harness login ${harnessAuthCommandTarget(current.value.type)}`)
+const hostAuthCommand = computed(() => harnessNativeLoginCommand(current.value.type))
 const draft = computed<ProviderDraft>(() => ({
   type: current.value.type,
   authMode: harness.value ? (isHostAuth.value ? 'host' : 'secret') : undefined,
@@ -538,7 +538,7 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
             </div>
 
             <div v-if="isHostAuth" class="k-model-form-field">
-              <p class="k-model-form-hint">No secret is stored in the workspace. Opt each Linux or macOS edge into host login on its Edges page and sign in once with <code>{{ hostAuthCommand }}</code>.</p>
+              <p class="k-model-form-hint">No secret is stored in the workspace. Edges use the host account’s native CLI session by default; if not signed in, run <code>{{ hostAuthCommand }}</code> on that machine.</p>
               <div class="ai-form-actions ai-self-start">
                 <button type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="discover">
                   <Loader2 v-if="discovering" :size="14" class="k-spin" aria-hidden="true" />

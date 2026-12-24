@@ -137,7 +137,7 @@ const (
 	// the configured harness ready in status.harnesses.
 	ReasonHarnessNotReady = "HarnessNotReady"
 	// ReasonHarnessHostAuthDisabled: an Agent using host-authenticated harness
-	// auth targets an edge that has not enabled hostAuthHarnesses for that harness.
+	// auth targets an edge that disabled host auth in disabledHostAuthHarnesses.
 	ReasonHarnessHostAuthDisabled = "HarnessHostAuthDisabled"
 	// ReasonHarnessHostAuthRequired: an Agent using host-authenticated harness
 	// auth targets an edge whose runner is not signed in.

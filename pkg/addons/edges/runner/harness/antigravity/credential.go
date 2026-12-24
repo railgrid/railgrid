@@ -91,6 +91,7 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 		}
 		prep.home = a.cfg.Home
 		prep.modelProvider = ""
+		// Never overwrite the host user's ~/.gemini/antigravity-cli/settings.json.
 		return prep, "", nil
 
 	case harness.CredentialAntigravityAPIKey:
@@ -103,12 +104,15 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 			_ = prep.cleanup()
 			return nil, "Antigravity API key has an invalid shape", nil
 		}
-		// Separate stateless home so host OAuth credentials in a.cfg.Home are
-		// never visible to an API-key launch.
-		statelessHome := filepath.Clean(a.cfg.Home) + ".apikey-home"
-		if err := ensureHomeDir(statelessHome); err != nil {
+		// Separate stateless home so host OAuth credentials are never visible
+		// to an API-key launch.
+		statelessHome, cleanHome, err := harness.BYOHome("antigravity", a.cfg.CredentialStateDir, a.cfg.Home, "apikey-home")
+		if err != nil {
 			_ = prep.cleanup()
 			return nil, "", err
+		}
+		if cleanHome != nil {
+			prep.clean = append(prep.clean, cleanHome)
 		}
 		prep.home = statelessHome
 		prep.modelProvider = "gemini"
@@ -131,10 +135,13 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 			_ = prep.cleanup()
 			return nil, "Antigravity ADC credential is not a JSON object", nil
 		}
-		statelessHome := filepath.Clean(a.cfg.Home) + ".adc-home"
-		if err := ensureHomeDir(statelessHome); err != nil {
+		statelessHome, cleanHome, err := harness.BYOHome("antigravity", a.cfg.CredentialStateDir, a.cfg.Home, "adc-home")
+		if err != nil {
 			_ = prep.cleanup()
 			return nil, "", err
+		}
+		if cleanHome != nil {
+			prep.clean = append(prep.clean, cleanHome)
 		}
 		prep.home = statelessHome
 		prep.modelProvider = ""
@@ -198,7 +205,6 @@ func (a *Adapter) writeRunnerSettings(home, modelProvider string) error {
 	}
 	settings := map[string]any{
 		"enableTerminalSandbox": true,
-		"disableSlashCommands":  true,
 	}
 	if modelProvider != "" {
 		settings["modelProvider"] = modelProvider

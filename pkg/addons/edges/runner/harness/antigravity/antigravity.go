@@ -27,9 +27,9 @@ limitations under the License.
 //     per-launch scratch directory, sets GOOGLE_APPLICATION_CREDENTIALS and
 //     AGY_ADC_AUTH=true inside a separate stateless home, and deletes the file
 //     before returning.
-//   - antigravity-host: explicitly opted-in host-managed login cached inside
-//     Config.Home via `railgrid-agent harness login antigravity`. Refused
-//     unless Config.AllowHostAuth is true.
+//   - antigravity-host: uses the host account's native Antigravity login and
+//     config (~/.gemini, or Config.Home when explicitly overridden). Refused
+//     only when Config.AllowHostAuth is false.
 package antigravity
 
 import (
@@ -85,24 +85,16 @@ const (
 
 var versionPattern = regexp.MustCompile(`([0-9]+\.[0-9]+\.[0-9]+)`) //nolint:gochecknoglobals
 
-// unsafeHomeEntries are interactive customization entries refused at the root
-// of the runner home and directly inside .gemini, .gemini/antigravity-cli,
-// and .agents (along with any symlinks in those directories). agy's own
-// auto-managed .gemini/config and .gemini/antigravity-cli/builtin trees are
-// left alone.
-var unsafeHomeEntries = map[string]struct{}{ //nolint:gochecknoglobals // immutable worker-home policy
-	"hooks.json":      {},
-	"mcp_config.json": {},
-	"plugins":         {},
-}
-
-// Config selects the Antigravity CLI executable and its isolated worker home.
+// Config selects the Antigravity CLI executable and optional overrides.
 type Config struct {
 	Environment harness.EnvironmentConfig
 	Binary      string
-	// Home is a runner-owned directory holding host-auth state and settings.
-	// It must be absolute, non-symlink, and 0700.
+	// Home is an optional HOME override. Empty uses the host account's native
+	// HOME and ~/.gemini directory.
 	Home string
+	// CredentialStateDir holds isolated per-credential homes used only for
+	// explicit BYO-credential turns (antigravity-apikey, antigravity-adc).
+	CredentialStateDir string
 	// WorktreeRoot is the managed checkout root; Launch.Workdir must sit under it
 	// (or under AllowedWorkdirs) when configured.
 	WorktreeRoot string
@@ -114,8 +106,8 @@ type Config struct {
 	ExpectedVersion string
 	PermissionMode  PermissionMode
 	AllowedTools    []string
-	// AllowHostAuth permits CredentialAntigravityHost launches using cached
-	// credentials in Home. False (default) refuses host-auth launches.
+	// AllowHostAuth permits CredentialAntigravityHost launches using the host
+	// account's native login (or cached login in Home when overridden).
 	AllowHostAuth bool
 }
 
@@ -133,8 +125,15 @@ type Adapter struct {
 	hostAuthCacheModelsAt  time.Time
 }
 
+func (a *Adapter) hostLockKey() string {
+	if h := a.hostHomeDir(); h != "" {
+		return h
+	}
+	return "__native_host__"
+}
+
 func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
-	return a.homeLocks.Acquire(ctx, a.cfg.Home)
+	return a.homeLocks.Acquire(ctx, a.hostLockKey())
 }
 
 var (
@@ -172,11 +171,13 @@ func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode
 // host-auth status (without making a model call).
 func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	info := harness.Info{Name: HarnessName, HostAuth: hostAuthDisabled}
-	if err := ensureHomeDir(a.cfg.Home); err != nil {
-		return info, err
-	}
 	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
 		return info, err
+	}
+	if strings.TrimSpace(a.cfg.Home) != "" {
+		if err := harness.EnsureIsolatedDir("antigravity", a.cfg.Home); err != nil {
+			return info, err
+		}
 	}
 	if _, err := a.permissionMode(); err != nil {
 		info.Reasons = append(info.Reasons, err.Error())
@@ -190,11 +191,13 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		info.Reasons = append(info.Reasons, fmt.Sprintf("expected Antigravity %s, found %s", a.cfg.ExpectedVersion, version))
 	}
 
-	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
-	if err := ensureHomeDir(probeHome); err != nil {
-		return info, err
+	probeDir, err := os.MkdirTemp("", "railgrid-agy-probe-*")
+	if err != nil {
+		return info, fmt.Errorf("creating antigravity probe directory: %w", err)
 	}
-	homeForProbe := probeHome
+	defer func() { _ = os.RemoveAll(probeDir) }()
+
+	homeForProbe := probeDir
 	if a.cfg.AllowHostAuth {
 		releaseHostHome, lockErr := a.acquireHostHome(ctx)
 		if lockErr != nil {
@@ -203,8 +206,8 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		defer releaseHostHome()
 		homeForProbe = a.cfg.Home
 	}
-	env := a.cfg.Environment.Apply(safeEnv(homeForProbe))
-	procHandle, err := a.startServer(ctx, probeHome, []string{"acp", "--disable-telemetry", "--log-file", os.DevNull}, env)
+	env := a.probeEnv(homeForProbe)
+	procHandle, err := a.startServer(ctx, probeDir, []string{"acp", "--disable-telemetry", "--log-file", os.DevNull}, env)
 	if err != nil {
 		return info, err
 	}
@@ -214,7 +217,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		return info, fmt.Errorf("probing Antigravity ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
 	}
 	if a.cfg.AllowHostAuth {
-		sig := hostAuthFileSignature(a.cfg.Home)
+		sig := hostAuthFileSignature(a.hostHomeDir())
 		if state, definitive := a.probeHostAuth(ctx, procHandle.Conn, env); definitive {
 			info.HostAuth = state
 			var models []harness.Model
@@ -242,9 +245,31 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	return info, nil
 }
 
+func (a *Adapter) probeEnv(overrideHome string) []string {
+	if strings.TrimSpace(overrideHome) != "" {
+		return a.cfg.Environment.Apply(safeEnv(overrideHome))
+	}
+	return a.cfg.Environment.Apply(safeHostEnv())
+}
+
+func (a *Adapter) hostHomeDir() string {
+	if override := strings.TrimSpace(a.cfg.Home); override != "" {
+		return override
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		return strings.TrimSpace(h)
+	}
+	return ""
+}
+
 func (a *Adapter) probeVersion(ctx context.Context) (string, error) {
+	probeDir, err := os.MkdirTemp("", "railgrid-agy-version-*")
+	if err != nil {
+		return "", fmt.Errorf("creating antigravity version probe directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(probeDir) }()
 	cmd := exec.CommandContext(ctx, a.cfg.Binary, "--version") //nolint:gosec // operator-configured binary
-	cmd.Env = a.cfg.Environment.Apply(safeEnv(filepath.Clean(a.cfg.Home) + ".probe-home"))
+	cmd.Env = a.probeEnv(probeDir)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("running Antigravity version probe: %w: %s", err, trimOutput(output))
@@ -264,7 +289,7 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 		return hostAuthDisabled
 	}
 	a.hostAuthMu.Lock()
-	sig := hostAuthFileSignature(a.cfg.Home)
+	sig := hostAuthFileSignature(a.hostHomeDir())
 	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
 		cached := a.hostAuthCacheState
 		a.hostAuthMu.Unlock()
@@ -280,7 +305,7 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 
 	// Re-check cache after acquiring the lock (double-checked locking).
 	a.hostAuthMu.Lock()
-	sig = hostAuthFileSignature(a.cfg.Home)
+	sig = hostAuthFileSignature(a.hostHomeDir())
 	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
 		cached := a.hostAuthCacheState
 		a.hostAuthMu.Unlock()
@@ -289,24 +314,21 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	a.hostAuthMu.Unlock()
 
 	state, definitive := "", false
-	var env []string
-	if err := ensureHomeDir(a.cfg.Home); err == nil {
-		probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
-		if err := ensureHomeDir(probeHome); err == nil {
-			env = a.cfg.Environment.Apply(safeEnv(a.cfg.Home))
-			if procHandle, err := a.startServer(ctx, probeHome, []string{"acp", "--disable-telemetry", "--log-file", os.DevNull}, env); err == nil {
-				func() {
-					defer func() { _ = procHandle.Stop() }()
-					if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(nil), nil); err == nil {
-						state, definitive = a.probeHostAuth(ctx, procHandle.Conn, env)
-					}
-				}()
-			}
+	if probeDir, err := os.MkdirTemp("", "railgrid-agy-auth-probe-*"); err == nil {
+		defer func() { _ = os.RemoveAll(probeDir) }()
+		env := a.probeEnv(a.cfg.Home)
+		if procHandle, err := a.startServer(ctx, probeDir, []string{"acp", "--disable-telemetry", "--log-file", os.DevNull}, env); err == nil {
+			func() {
+				defer func() { _ = procHandle.Stop() }()
+				if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(nil), nil); err == nil {
+					state, definitive = a.probeHostAuth(ctx, procHandle.Conn, env)
+				}
+			}()
 		}
 	}
 
 	if definitive && ctx.Err() == nil {
-		sigAfter := hostAuthFileSignature(a.cfg.Home)
+		sigAfter := hostAuthFileSignature(a.hostHomeDir())
 		a.hostAuthMu.Lock()
 		prevSig := a.hostAuthCacheSig
 		a.hostAuthCacheState = state
@@ -354,7 +376,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	if !a.cfg.AllowHostAuth {
 		return nil, nil
 	}
-	sig := hostAuthFileSignature(a.cfg.Home)
+	sig := hostAuthFileSignature(a.hostHomeDir())
 	a.hostAuthMu.Lock()
 	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && !a.hostAuthCacheModelsAt.IsZero() {
 		cached := harness.CloneModels(a.hostAuthCacheModels)
@@ -370,7 +392,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	defer releaseHostHome()
 
 	// Re-check cache after acquiring the lock (double-checked locking).
-	sig = hostAuthFileSignature(a.cfg.Home)
+	sig = hostAuthFileSignature(a.hostHomeDir())
 	a.hostAuthMu.Lock()
 	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && !a.hostAuthCacheModelsAt.IsZero() {
 		cached := harness.CloneModels(a.hostAuthCacheModels)
@@ -379,16 +401,18 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	}
 	a.hostAuthMu.Unlock()
 
-	if err := ensureHomeDir(a.cfg.Home); err != nil {
-		return nil, err
+	if strings.TrimSpace(a.cfg.Home) != "" {
+		if err := harness.EnsureIsolatedDir("antigravity", a.cfg.Home); err != nil {
+			return nil, err
+		}
 	}
-	env := a.cfg.Environment.Apply(safeEnv(a.cfg.Home))
+	env := a.probeEnv(a.cfg.Home)
 	models, err := a.probeModels(ctx, env)
 	if err != nil {
 		return nil, err
 	}
 	if ctx.Err() == nil {
-		sigAfter := hostAuthFileSignature(a.cfg.Home)
+		sigAfter := hostAuthFileSignature(a.hostHomeDir())
 		a.hostAuthMu.Lock()
 		if a.hostAuthCacheState == hostAuthReady {
 			a.hostAuthCacheModels = harness.CloneModels(models)
@@ -438,8 +462,10 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []strin
 
 // Run executes one ACP turn (`session/new` or `session/resume` + `session/prompt`).
 func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.Emit) (result harness.Result, err error) {
-	if err := ensureHomeDir(a.cfg.Home); err != nil {
-		return result, err
+	if strings.TrimSpace(a.cfg.Home) != "" {
+		if err := harness.EnsureIsolatedDir("antigravity", a.cfg.Home); err != nil {
+			return result, err
+		}
 	}
 	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
 		return result, err
@@ -499,10 +525,15 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		launch.Instructions += "\n\nAdditional workspace folders attached to this session:\n- " + strings.Join(launch.AdditionalDirs, "\n- ")
 	}
 
-	args := a.acpArgs(mode, prep.logPath, prep.home)
+	isolateCustomizations := launch.Credential.Kind != harness.CredentialAntigravityHost
+	args := a.acpArgs(mode, prep.logPath, prep.home, isolateCustomizations)
 	env := acp.OverrideEnv(a.cfg.Environment.Apply(safeHostEnv()), prep.env)
 
-	releaseHome, lockErr := a.homeLocks.Acquire(ctx, prep.home)
+	lockKey := prep.home
+	if strings.TrimSpace(lockKey) == "" {
+		lockKey = a.hostLockKey()
+	}
+	releaseHome, lockErr := a.homeLocks.Acquire(ctx, lockKey)
 	if lockErr != nil {
 		if ctx.Err() != nil {
 			return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
@@ -510,8 +541,15 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, lockErr
 	}
 	defer releaseHome()
-	if err := a.writeRunnerSettings(prep.home, prep.modelProvider); err != nil {
-		return result, err
+	// Host-auth turns intentionally preserve ~/.gemini/antigravity-cli/settings.json:
+	// agy acp has no CLI/ACP override for permissions.allow, host workstation mode omits
+	// --sandbox, and permissionMode + ACP session/request_permission still gate tool
+	// execution. BYO turns write enableTerminalSandbox, modelProvider, and
+	// permissions.allow into their isolated home.
+	if isolateCustomizations {
+		if err := a.writeRunnerSettings(prep.home, prep.modelProvider); err != nil {
+			return result, err
+		}
 	}
 	procHandle, err := a.startServer(ctx, launch.Workdir, args, env)
 	if err != nil {
@@ -703,7 +741,7 @@ func clientCapabilities() map[string]any {
 	}
 }
 
-func (a *Adapter) acpArgs(mode PermissionMode, logPath, home string) []string {
+func (a *Adapter) acpArgs(mode PermissionMode, logPath, home string, isolateCustomizations bool) []string {
 	args := []string{
 		"acp",
 		"--process-per-session",
@@ -712,7 +750,9 @@ func (a *Adapter) acpArgs(mode PermissionMode, logPath, home string) []string {
 	if strings.TrimSpace(home) != "" {
 		args = append(args, "--gemini-dir", filepath.Join(home, ".gemini"))
 	}
-	args = append(args, "--include-default-customizations=false")
+	if isolateCustomizations {
+		args = append(args, "--include-default-customizations=false")
+	}
 	if mode == PermissionBypass {
 		args = append(args, "--dangerously-skip-permissions")
 	}
@@ -967,73 +1007,6 @@ func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requested
 	return model, "", nil
 }
 
-func ensureHomeDir(home string) error {
-	home = strings.TrimSpace(home)
-	if home == "" {
-		return errors.New("antigravity runner home is required and must be dedicated to the worker")
-	}
-	if !filepath.IsAbs(home) {
-		return fmt.Errorf("antigravity runner home must be absolute: %q", home)
-	}
-	if info, err := os.Lstat(home); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("antigravity runner home must not be a symlink: %q", home)
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect antigravity runner home: %w", err)
-	}
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		return fmt.Errorf("creating antigravity runner home: %w", err)
-	}
-	if err := os.Chmod(home, 0o700); err != nil {
-		return fmt.Errorf("protecting antigravity runner home: %w", err)
-	}
-	for _, rel := range []string{"", ".gemini", filepath.Join(".gemini", "antigravity-cli"), ".agents"} {
-		dir := home
-		if rel != "" {
-			dir = filepath.Join(home, rel)
-		}
-		if err := inspectHomeEntries(dir, rel); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func inspectHomeEntries(dir, rel string) error {
-	info, err := os.Lstat(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("inspecting antigravity runner home %s: %w", rel, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("antigravity runner home contains symlink %q; use a dedicated worker home", rel)
-	}
-	if !info.IsDir() {
-		return nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return fmt.Errorf("reading antigravity runner home: %w", err)
-	}
-	for _, entry := range entries {
-		display := entry.Name()
-		if rel != "" {
-			display = filepath.Join(rel, display)
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			if isAllowedAgyLogSymlink(dir, rel, entry.Name()) {
-				continue
-			}
-			return fmt.Errorf("antigravity runner home contains symlink %q; use a dedicated worker home", display)
-		}
-		if _, unsafe := unsafeHomeEntries[strings.ToLower(entry.Name())]; unsafe {
-			return fmt.Errorf("antigravity runner home contains interactive configuration %q; use a dedicated worker home", display)
-		}
-	}
-	return nil
-}
-
 func validateLaunch(launch harness.Launch) error {
 	if err := harness.ValidateReasoningEffort(HarnessName, launch.ReasoningEffort); err != nil {
 		return err
@@ -1045,18 +1018,6 @@ func validateLaunch(launch harness.Launch) error {
 		return errors.New("antigravity launch instructions are required")
 	}
 	return nil
-}
-
-func isAllowedAgyLogSymlink(dir, rel, name string) bool {
-	if rel != filepath.Join(".gemini", "antigravity-cli") || name != "cli.log" {
-		return false
-	}
-	target, err := os.Readlink(filepath.Join(dir, name))
-	if err != nil || filepath.IsAbs(target) {
-		return false
-	}
-	clean := filepath.Clean(target)
-	return strings.HasPrefix(clean, "log"+string(filepath.Separator))
 }
 
 func (a *Adapter) validateWorkdir(workdir string) error {

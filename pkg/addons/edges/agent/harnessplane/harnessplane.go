@@ -28,14 +28,15 @@ limitations under the License.
 //   - The edge object wins over flags, always. `--harness` only SEEDS the on-disk cache
 //     and only when no cache exists; the first observed spec overwrites it, and
 //     no code path feeds a flag value back in afterwards. See Manager.Run.
-//   - No harness credential ever lands on this host. The caller sends its own
-//     credential with each runner/v1 attempt (see runner/harness.Launch), so
-//     this package writes a bearer token, an enrollment and harness homes — and
-//     nothing else.
+//   - Native host auth is enabled by default. Host-authenticated turns use the
+//     host account's native CLI homes (~/.claude, ~/.codex, ~/.gemini)
+//     unless disabled in spec.harness.disabledHostAuthHarnesses. Explicit
+//     per-turn BYO credentials run inside isolated directories under
+//     stateRoot/credentials/.
 //   - A stop keeps state. Disabling a harness, or shutting the agent down,
 //     signals the child's process group and lets it drain; the token, the
-//     enrollment, the harness home and the runner's own clones stay on disk so
-//     re-enabling resumes the same sessions.
+//     enrollment, the isolated BYO credential dirs and the runner's own
+//     clones stay on disk so re-enabling resumes the same sessions.
 //
 // The agent needs nothing of the add-on but agentapi, so this package decodes
 // the object as unstructured into local mirror structs rather than importing
@@ -86,9 +87,9 @@ const (
 // Setting is the effective harness selection: the mirror of the edge object's
 // spec.harness, and the shape written to the on-disk cache.
 type Setting struct {
-	Mode              Mode     `json:"mode,omitempty"`
-	Enabled           []string `json:"enabled,omitempty"`
-	HostAuthHarnesses []string `json:"hostAuthHarnesses,omitempty"`
+	Mode                      Mode     `json:"mode,omitempty"`
+	Enabled                   []string `json:"enabled,omitempty"`
+	DisabledHostAuthHarnesses []string `json:"disabledHostAuthHarnesses,omitempty"`
 	// PermissionMode and AllowedTools are the MACHINE's ceiling on what a turn
 	// may do without asking. They are the machine owner's to set, which is why
 	// they live on the edge: a tenant asking for more cannot grant themselves
@@ -116,6 +117,13 @@ func (s Setting) ResolvePermissionMode() string {
 		return PermissionBypass
 	}
 	return PermissionAcceptEdits
+}
+
+// HostAuthEnabled reports whether host-authenticated runs are allowed for the
+// named harness on this edge. By default every harness allows host auth unless
+// explicitly listed in DisabledHostAuthHarnesses.
+func (s Setting) HostAuthEnabled(name string) bool {
+	return !slices.Contains(s.DisabledHostAuthHarnesses, name)
 }
 
 // DefaultSetting is what an edge with no spec.harness means, and what a machine
@@ -183,9 +191,9 @@ func (s Setting) Validate() error {
 	default:
 		return fmt.Errorf("unknown harness mode %q; must be %s, %s or %s", s.Mode, ModeAuto, ModeNone, ModeExplicit)
 	}
-	for _, name := range s.HostAuthHarnesses {
+	for _, name := range s.DisabledHostAuthHarnesses {
 		if !slices.Contains(Names, name) {
-			return fmt.Errorf("hostAuthHarnesses does not support harness %q (supported: %s)", name, strings.Join(Names, ", "))
+			return fmt.Errorf("disabledHostAuthHarnesses does not support harness %q (supported: %s)", name, strings.Join(Names, ", "))
 		}
 	}
 	return nil

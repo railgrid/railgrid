@@ -47,7 +47,31 @@ func TestCodexHostEnvironmentMode(t *testing.T) {
 		return m
 	}
 
-	// Default (host workstation) mode keeps real HOME/git/SSH/AWS, isolates CODEX_HOME & LLM keys, strips Railgrid secrets.
+	// Native host mode keeps real HOME/git/SSH/AWS and ambient CODEX_HOME, strips LLM keys & Railgrid secrets.
+	t.Setenv("CODEX_HOME", "/real/alice/.codex-custom")
+	nativeAdapter := New(Config{PermissionMode: PermissionAcceptEdits}).(*Adapter)
+	nativeBase := nativeAdapter.baseEnv("", "")
+	native := toMap(nativeBase)
+	for k, want := range map[string]string{
+		"HOME":              "/real/alice",
+		"XDG_CONFIG_HOME":   "/real/alice/.config",
+		"GIT_CONFIG_GLOBAL": "/real/alice/.gitconfig",
+		"GIT_AUTHOR_NAME":   "Alice",
+		"SSH_AUTH_SOCK":     "/tmp/ssh.sock",
+		"AWS_PROFILE":       "work",
+		"CODEX_HOME":        "/real/alice/.codex-custom",
+	} {
+		if native[k] != want {
+			t.Errorf("native[%s] = %q, want %q", k, native[k], want)
+		}
+	}
+	for _, k := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "RAILGRID_AGENT_SECRET"} {
+		if _, ok := native[k]; ok {
+			t.Errorf("native mode leaked %s", k)
+		}
+	}
+
+	// Override / BYO mode keeps real HOME/git/SSH/AWS, isolates CODEX_HOME & LLM keys, strips Railgrid secrets.
 	hostAdapter := New(Config{Home: runnerHome, PermissionMode: PermissionAcceptEdits}).(*Adapter)
 	base := hostAdapter.baseEnv(runnerHome, "")
 	env := acp.OverrideEnv(base, []string{"GH_TOKEN=explicit-gh-token"})
@@ -73,9 +97,9 @@ func TestCodexHostEnvironmentMode(t *testing.T) {
 	}
 
 	// CODEX_CONFIG uses danger-full-access + shell_environment_policy inherit=all, while keeping approval_policy=on-request for acceptEdits.
-	rawCfg, err := hostAdapter.buildCodexConfigJSON(PermissionAcceptEdits, nil)
+	rawCfg, err := hostAdapter.buildCodexConfigJSON(PermissionAcceptEdits, false)
 	if err != nil {
-		t.Fatalf("buildCodexConfigJSON: %v", err)
+		t.Fatalf("buildCodexConfigJSON (host): %v", err)
 	}
 	var cfg map[string]any
 	if err := json.Unmarshal([]byte(rawCfg), &cfg); err != nil {
@@ -87,9 +111,30 @@ func TestCodexHostEnvironmentMode(t *testing.T) {
 	if cfg["approval_policy"] != "on-request" {
 		t.Errorf("host acceptEdits approval_policy = %v, want on-request", cfg["approval_policy"])
 	}
+	hostFeatures := cfg["features"].(map[string]any)
+	for _, flag := range []string{"apps", "plugins", "hooks"} {
+		if _, ok := hostFeatures[flag]; ok {
+			t.Errorf("host CODEX_CONFIG should omit feature %q: %+v", flag, hostFeatures)
+		}
+	}
 	sep, ok := cfg["shell_environment_policy"].(map[string]any)
 	if !ok || sep["inherit"] != "all" || sep["ignore_default_excludes"] != true {
 		t.Errorf("host shell_environment_policy = %#v, want inherit=all & ignore_default_excludes=true", cfg["shell_environment_policy"])
+	}
+
+	rawBYOCfg, err := hostAdapter.buildCodexConfigJSON(PermissionAcceptEdits, true)
+	if err != nil {
+		t.Fatalf("buildCodexConfigJSON (byo): %v", err)
+	}
+	var byoCfg map[string]any
+	if err := json.Unmarshal([]byte(rawBYOCfg), &byoCfg); err != nil {
+		t.Fatalf("unmarshal BYO CODEX_CONFIG: %v", err)
+	}
+	byoFeatures := byoCfg["features"].(map[string]any)
+	for _, flag := range []string{"apps", "plugins", "hooks"} {
+		if byoFeatures[flag] != false {
+			t.Errorf("BYO CODEX_CONFIG feature %q = %v, want false", flag, byoFeatures[flag])
+		}
 	}
 
 	// OverrideEnv ensures CODEX_CONFIG appears once.

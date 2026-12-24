@@ -527,7 +527,7 @@ export interface CodeFileOpenRequest {
 export type LinuxServer = KObject<
   {
     displayName?: string
-    harness?: { mode?: string; permissionMode?: HarnessPermissionMode | string; hostAuthHarnesses?: string[] }
+    harness?: { mode?: string; permissionMode?: HarnessPermissionMode | string; disabledHostAuthHarnesses?: string[] }
     folders?: EdgeFolderSpec[]
     folderSets?: EdgeFolderSetSpec[]
   },

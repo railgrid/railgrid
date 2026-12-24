@@ -71,16 +71,27 @@ func TestAntigravityHostEnvironmentMode(t *testing.T) {
 		}
 	}
 
-	hostArgs := hostAdapter.acpArgs(PermissionAcceptEdits, "/tmp/acp.log", runnerHome)
-	if slices.Contains(hostArgs, "--sandbox") {
-		t.Errorf("host acpArgs should omit --sandbox: %v", hostArgs)
+	nativeArgs := hostAdapter.acpArgs(PermissionAcceptEdits, "/tmp/acp.log", "", false)
+	if slices.Contains(nativeArgs, "--sandbox") {
+		t.Errorf("native acpArgs should omit --sandbox: %v", nativeArgs)
 	}
-	idx := slices.Index(hostArgs, "--gemini-dir")
+	if slices.Contains(nativeArgs, "--gemini-dir") {
+		t.Errorf("native acpArgs should omit --gemini-dir: %v", nativeArgs)
+	}
+	if slices.Contains(nativeArgs, "--include-default-customizations=false") {
+		t.Errorf("native acpArgs should omit --include-default-customizations=false: %v", nativeArgs)
+	}
+
+	byoArgs := hostAdapter.acpArgs(PermissionAcceptEdits, "/tmp/acp.log", runnerHome, true)
+	if slices.Contains(byoArgs, "--sandbox") {
+		t.Errorf("byo acpArgs should omit --sandbox: %v", byoArgs)
+	}
+	idx := slices.Index(byoArgs, "--gemini-dir")
 	wantGemini := filepath.Join(runnerHome, ".gemini")
-	if idx < 0 || idx+1 >= len(hostArgs) || hostArgs[idx+1] != wantGemini {
-		t.Errorf("host acpArgs missing --gemini-dir %q: %v", wantGemini, hostArgs)
+	if idx < 0 || idx+1 >= len(byoArgs) || byoArgs[idx+1] != wantGemini {
+		t.Errorf("byo acpArgs missing --gemini-dir %q: %v", wantGemini, byoArgs)
 	}
-	if !slices.Contains(hostArgs, "--include-default-customizations=false") {
-		t.Errorf("host acpArgs missing --include-default-customizations=false: %v", hostArgs)
+	if !slices.Contains(byoArgs, "--include-default-customizations=false") {
+		t.Errorf("byo acpArgs missing --include-default-customizations=false: %v", byoArgs)
 	}
 }

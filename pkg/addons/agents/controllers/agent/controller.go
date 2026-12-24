@@ -646,6 +646,19 @@ func resolveChannels(ctx context.Context, c client.Client, agent *agentsv1alpha1
 	return shared.OK("every Channel the agent names is its own"), nil
 }
 
+func nativeHarnessLoginCommand(harness string) string {
+	switch harness {
+	case "claude":
+		return "claude auth login"
+	case "codex":
+		return "codex login"
+	case "antigravity":
+		return "agy acp --login"
+	default:
+		return harness
+	}
+}
+
 // backendReady is whether a harness Agent's edge is there and reports the
 // configured harness ready in status.harnesses. When the agent uses host login
 // (no providerRef, or a ModelProvider with authMode=host), the edge must also
@@ -703,10 +716,10 @@ func backendReady(ctx context.Context, c client.Client, spec *agentsv1alpha1.Age
 				return shared.OK(fmt.Sprintf("the agent runs on %s %q, whose %s harness is ready (host-authenticated)", h.EdgeRef.Kind, h.EdgeRef.Name, want)), nil
 			case "login_required":
 				return shared.Fail(agentsv1alpha1.ReasonHarnessHostAuthRequired,
-					fmt.Sprintf("%s %q has host-authenticated %s enabled but is not signed in: run `railgrid-agent harness login %s` on the machine", h.EdgeRef.Kind, h.EdgeRef.Name, want, want)), nil
+					fmt.Sprintf("%s %q is not signed in to %s: run `%s` on the machine", h.EdgeRef.Kind, h.EdgeRef.Name, want, nativeHarnessLoginCommand(want))), nil
 			default:
 				return shared.Fail(agentsv1alpha1.ReasonHarnessHostAuthDisabled,
-					fmt.Sprintf("%s %q does not allow host-authenticated %s: enable it in spec.harness.hostAuthHarnesses on the edge", h.EdgeRef.Kind, h.EdgeRef.Name, want)), nil
+					fmt.Sprintf("%s %q has host-authenticated %s disabled: remove %q from spec.harness.disabledHostAuthHarnesses on the edge", h.EdgeRef.Kind, h.EdgeRef.Name, want, want)), nil
 			}
 		}
 	}

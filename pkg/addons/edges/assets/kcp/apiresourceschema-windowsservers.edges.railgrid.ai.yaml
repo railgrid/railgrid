@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261222-2a96badae.windowsservers.edges.railgrid.ai
+  name: v261224-47a1d7576.windowsservers.edges.railgrid.ai
 spec:
   group: edges.railgrid.ai
   names:
@@ -176,6 +176,19 @@ spec:
                     type: string
                   maxItems: 64
                   type: array
+                disabledHostAuthHarnesses:
+                  description: |-
+                    DisabledHostAuthHarnesses lists harnesses on this machine that are
+                    prevented from using the host account's native CLI login. Empty (default)
+                    allows host auth for every enabled harness.
+                  items:
+                    enum:
+                    - claude
+                    - codex
+                    - antigravity
+                    type: string
+                  maxItems: 4
+                  type: array
                 enabled:
                   description: |-
                     Enabled names the harnesses to offer. It is required with mode
@@ -188,19 +201,6 @@ spec:
                     - antigravity
                     type: string
                   maxItems: 8
-                  type: array
-                hostAuthHarnesses:
-                  description: |-
-                    HostAuthHarnesses lists harnesses on this machine that are allowed to use
-                    a host-cached login inside the runner's isolated home instead of a
-                    per-launch caller credential. Empty (default) forbids host auth everywhere.
-                  items:
-                    enum:
-                    - claude
-                    - codex
-                    - antigravity
-                    type: string
-                  maxItems: 4
                   type: array
                 mode:
                   default: auto

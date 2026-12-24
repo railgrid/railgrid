@@ -42,8 +42,8 @@ func TestDefaultsAreTheCodexPath(t *testing.T) {
 	if opts.CodexBinary != "" {
 		t.Errorf("codex CLI binary override = %q, want empty (use adapter-bundled CLI)", opts.CodexBinary)
 	}
-	if opts.CodexHostAuth {
-		t.Error("CodexHostAuth must default to false")
+	if !opts.CodexHostAuth || !opts.ClaudeHostAuth || !opts.AntigravityHostAuth {
+		t.Error("host auth must default to true for all harnesses")
 	}
 
 	// An empty harness is the same as "codex": an Addon or a script written

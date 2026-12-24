@@ -73,3 +73,13 @@ func FilterHostEnv(environ []string, blocked func(upperKey string) bool, extra .
 	}
 	return append(out, extra...)
 }
+
+// AllowHostEnvKey wraps blocked so that allowedUpper is never filtered out.
+func AllowHostEnvKey(allowedUpper string, blocked func(upperKey string) bool) func(upperKey string) bool {
+	return func(upperKey string) bool {
+		if upperKey == allowedUpper {
+			return false
+		}
+		return blocked != nil && blocked(upperKey)
+	}
+}

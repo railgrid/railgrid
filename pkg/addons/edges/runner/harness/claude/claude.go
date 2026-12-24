@@ -25,17 +25,9 @@ limitations under the License.
 //     home so it can never fall back to host auth.
 //   - claude-apikey: injects ANTHROPIC_API_KEY inside a separate stateless home
 //     so it can never fall back to host auth.
-//   - claude-host: explicitly opted-in host-managed login cached inside
-//     Config.Home via `railgrid-agent harness login claude`. Refused unless
-//     Config.AllowHostAuth is true.
-//
-// Project isolation is enforced via `_meta.claudeCode.options`:
-//
-//   - settingSources: [] suppresses project .claude/settings.json hooks/rules.
-//   - extraArgs passes --strict-mcp-config, --disable-slash-commands, and
-//     --no-chrome so only runner-attached MCP servers can be reached.
-//   - mode is explicitly set to acceptEdits or bypassPermissions via
-//     session/set_config_option so Claude never stays on its default "auto".
+//   - claude-host: uses the host account's native Claude Code login and config
+//     (~/.claude, or Config.Home when explicitly overridden). Refused only when
+//     Config.AllowHostAuth is false.
 package claude
 
 import (
@@ -82,23 +74,6 @@ const (
 	hostAuthReady         = "ready"
 )
 
-// A Claude Code home may hold session state and auth credentials managed by
-// Claude Code, but never anything that would execute project-controlled code.
-var unsafeHomeEntries = map[string]struct{}{ //nolint:gochecknoglobals // immutable worker-home policy
-	".claude":          {},
-	".mcp.json":        {},
-	"agents":           {},
-	"claude.md":        {},
-	"commands":         {},
-	"hooks":            {},
-	"mcp.json":         {},
-	"mcp_servers.json": {},
-	"output-styles":    {},
-	"plugins":          {},
-	"settings.json":    {},
-	"skills":           {},
-}
-
 var versionPattern = regexp.MustCompile(`([0-9]+\.[0-9]+\.[0-9]+)`) //nolint:gochecknoglobals
 
 // PermissionMode names a Claude Code permission mode supported by the runner.
@@ -116,7 +91,7 @@ const (
 	PermissionBypass PermissionMode = harness.PermissionModeBypass
 )
 
-// Config selects the Claude Code ACP adapter executable and its isolated home.
+// Config selects the Claude Code ACP adapter executable and optional overrides.
 type Config struct {
 	Environment harness.EnvironmentConfig
 	// Binary is the `claude-agent-acp` executable.
@@ -124,9 +99,13 @@ type Config struct {
 	// CLIBinary optionally overrides the underlying `claude` CLI via
 	// CLAUDE_CODE_EXECUTABLE. Empty uses the CLI bundled beside claude-agent-acp.
 	CLIBinary string
-	// Home is a runner-owned CLAUDE_CONFIG_DIR. It must be dedicated to the
-	// worker and is created 0700.
+	// Home is an optional CLAUDE_CONFIG_DIR override. Empty uses the host
+	// account's native Claude config directory (~/.claude or ambient
+	// CLAUDE_CONFIG_DIR).
 	Home string
+	// CredentialStateDir holds isolated per-credential homes used only for
+	// explicit BYO-credential turns (claude-oauth, claude-apikey).
+	CredentialStateDir string
 	// WorktreeRoot is the managed checkout root; Launch.Workdir must sit under it
 	// (or under AllowedWorkdirs) when configured.
 	WorktreeRoot string
@@ -142,8 +121,8 @@ type Config struct {
 	// AllowedTools are Claude Code tool patterns granted for the session, e.g.
 	// "Bash(git *)".
 	AllowedTools []string
-	// AllowHostAuth permits CredentialClaudeHost launches using cached
-	// credentials in Home. False (default) refuses host-auth launches.
+	// AllowHostAuth permits CredentialClaudeHost launches using the host
+	// account's native login (or cached login in Home when overridden).
 	AllowHostAuth bool
 }
 
@@ -161,8 +140,15 @@ type Adapter struct {
 	hostAuthCacheModelsAt  time.Time
 }
 
+func (a *Adapter) hostLockKey() string {
+	if configDir, _ := a.hostConfigDir(); configDir != "" {
+		return configDir
+	}
+	return "__native_host__"
+}
+
 func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
-	return a.homeLocks.Acquire(ctx, a.cfg.Home)
+	return a.homeLocks.Acquire(ctx, a.hostLockKey())
 }
 
 var (
@@ -205,8 +191,13 @@ func (a *Adapter) effectivePermissionMode(launch harness.Launch) (PermissionMode
 // handshake, model catalog (via session/options), and host-auth status when enabled.
 func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	info := harness.Info{Name: HarnessName, HostAuth: hostAuthDisabled}
-	if err := a.ensureHome(a.cfg.Home); err != nil {
+	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
 		return info, err
+	}
+	if strings.TrimSpace(a.cfg.Home) != "" {
+		if err := harness.EnsureIsolatedDir("claude", a.cfg.Home); err != nil {
+			return info, err
+		}
 	}
 	if _, err := a.permissionMode(); err != nil {
 		info.Reasons = append(info.Reasons, err.Error())
@@ -220,11 +211,13 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		info.Reasons = append(info.Reasons, fmt.Sprintf("expected Claude Code %s, found %s", a.cfg.ExpectedVersion, version))
 	}
 
-	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
-	if err := a.ensureHome(probeHome); err != nil {
-		return info, err
+	probeDir, err := os.MkdirTemp("", "railgrid-claude-probe-*")
+	if err != nil {
+		return info, fmt.Errorf("creating claude probe directory: %w", err)
 	}
-	homeForProbe := probeHome
+	defer func() { _ = os.RemoveAll(probeDir) }()
+
+	homeForProbe := probeDir
 	if a.cfg.AllowHostAuth {
 		releaseHostHome, lockErr := a.acquireHostHome(ctx)
 		if lockErr != nil {
@@ -234,7 +227,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		homeForProbe = a.cfg.Home
 	}
 	env := a.baseEnv(homeForProbe)
-	procHandle, err := a.startServer(ctx, probeHome, env)
+	procHandle, err := a.startServer(ctx, probeDir, env)
 	if err != nil {
 		return info, err
 	}
@@ -244,7 +237,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		return info, fmt.Errorf("probing Claude Code ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
 	}
 
-	models := a.probeModelsFromConn(ctx, procHandle.Conn, probeHome)
+	models := a.probeModelsFromConn(ctx, procHandle.Conn, probeDir)
 	probedLiveModels := len(models) > 0
 	if !probedLiveModels {
 		models = defaultClaudeModels()
@@ -252,7 +245,8 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	info.Models = harness.CloneModels(models)
 
 	if a.cfg.AllowHostAuth {
-		sig := hostAuthFileSignature(a.cfg.Home)
+		configDir, userHome := a.hostConfigDir()
+		sig := hostAuthFileSignature(configDir, userHome)
 		if state, definitive := a.probeHostAuth(ctx, procHandle.Conn, env); definitive {
 			info.HostAuth = state
 			a.hostAuthMu.Lock()
@@ -274,9 +268,13 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 }
 
 func (a *Adapter) probeVersion(ctx context.Context) (string, error) {
-	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
+	probeDir, err := os.MkdirTemp("", "railgrid-claude-version-*")
+	if err != nil {
+		return "", fmt.Errorf("creating claude version probe directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(probeDir) }()
 	cmd := exec.CommandContext(ctx, a.cfg.Binary, "--version") //nolint:gosec // operator-configured binary
-	cmd.Env = a.baseEnv(probeHome)
+	cmd.Env = a.baseEnv(probeDir)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("running Claude Code ACP version probe: %w: %s", err, acp.TrimOutput(output))
@@ -294,7 +292,8 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	if !a.cfg.AllowHostAuth {
 		return hostAuthDisabled
 	}
-	sig := hostAuthFileSignature(a.cfg.Home)
+	configDir, userHome := a.hostConfigDir()
+	sig := hostAuthFileSignature(configDir, userHome)
 	a.hostAuthMu.Lock()
 	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
 		cached := a.hostAuthCacheState
@@ -310,7 +309,8 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	defer releaseHostHome()
 
 	// Re-check cache after acquiring the lock (double-checked locking).
-	sig = hostAuthFileSignature(a.cfg.Home)
+	configDir, userHome = a.hostConfigDir()
+	sig = hostAuthFileSignature(configDir, userHome)
 	a.hostAuthMu.Lock()
 	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
 		cached := a.hostAuthCacheState
@@ -321,7 +321,8 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 
 	state, definitive := a.probeHostAuthLocal(ctx)
 	if definitive && ctx.Err() == nil {
-		sigAfter := hostAuthFileSignature(a.cfg.Home)
+		configDirAfter, userHomeAfter := a.hostConfigDir()
+		sigAfter := hostAuthFileSignature(configDirAfter, userHomeAfter)
 		a.hostAuthMu.Lock()
 		prevSig := a.hostAuthCacheSig
 		a.hostAuthCacheState = state
@@ -370,7 +371,8 @@ func (a *Adapter) fallbackHostAuthState(sig string) string {
 // ProbeModels returns the normalized model families available from Claude Code ACP.
 // Once populated, cached models are reused until the credential file signature changes.
 func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
-	sig := hostAuthFileSignature(a.cfg.Home)
+	configDir, userHome := a.hostConfigDir()
+	sig := hostAuthFileSignature(configDir, userHome)
 	a.hostAuthMu.Lock()
 	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && len(a.hostAuthCacheModels) > 0 {
 		cached := harness.CloneModels(a.hostAuthCacheModels)
@@ -387,7 +389,8 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 		defer releaseHostHome()
 
 		// Re-check cache after acquiring the lock (double-checked locking).
-		sig = hostAuthFileSignature(a.cfg.Home)
+		configDir, userHome = a.hostConfigDir()
+		sig = hostAuthFileSignature(configDir, userHome)
 		a.hostAuthMu.Lock()
 		if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && len(a.hostAuthCacheModels) > 0 {
 			cached := harness.CloneModels(a.hostAuthCacheModels)
@@ -397,18 +400,17 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 		a.hostAuthMu.Unlock()
 	}
 
-	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
-	if err := a.ensureHome(probeHome); err != nil {
-		return nil, err
+	probeDir, err := os.MkdirTemp("", "railgrid-claude-models-*")
+	if err != nil {
+		return nil, fmt.Errorf("creating claude model probe directory: %w", err)
 	}
-	homeForProbe := probeHome
+	defer func() { _ = os.RemoveAll(probeDir) }()
+	homeForProbe := probeDir
 	if a.cfg.AllowHostAuth {
-		if err := a.ensureHome(a.cfg.Home); err == nil {
-			homeForProbe = a.cfg.Home
-		}
+		homeForProbe = a.cfg.Home
 	}
 	env := a.baseEnv(homeForProbe)
-	procHandle, err := a.startServer(ctx, probeHome, env)
+	procHandle, err := a.startServer(ctx, probeDir, env)
 	if err != nil {
 		return nil, err
 	}
@@ -416,12 +418,13 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil); err != nil {
 		return nil, err
 	}
-	models := a.probeModelsFromConn(ctx, procHandle.Conn, probeHome)
+	models := a.probeModelsFromConn(ctx, procHandle.Conn, probeDir)
 	if len(models) == 0 {
 		return nil, errors.New("claude ACP model probe returned no models")
 	}
 	if ctx.Err() == nil {
-		sigAfter := hostAuthFileSignature(a.cfg.Home)
+		configDirAfter, userHomeAfter := a.hostConfigDir()
+		sigAfter := hostAuthFileSignature(configDirAfter, userHomeAfter)
 		a.hostAuthMu.Lock()
 		if a.hostAuthCacheState == hostAuthReady {
 			a.hostAuthCacheModels = harness.CloneModels(models)
@@ -448,14 +451,12 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []strin
 }
 
 func (a *Adapter) probeHostAuthLocal(ctx context.Context) (string, bool) {
-	if err := a.ensureHome(a.cfg.Home); err != nil {
-		return "", false
-	}
 	env := a.baseEnv(a.cfg.Home)
 	if state, definitive := a.probeHostAuthCLI(ctx, env); definitive {
 		return state, true
 	}
-	return probeHostAuthCredentialFiles(a.cfg.Home)
+	configDir, userHome := a.hostConfigDir()
+	return probeHostAuthCredentialFiles(configDir, userHome)
 }
 
 func (a *Adapter) probeHostAuthCLI(ctx context.Context, env []string) (string, bool) {
@@ -485,10 +486,25 @@ func (a *Adapter) probeHostAuthCLI(ctx context.Context, env []string) (string, b
 	return "", false
 }
 
-func probeHostAuthCredentialFiles(home string) (string, bool) {
+func probeHostAuthCredentialFiles(configDir, userHome string) (string, bool) {
 	now := time.Now()
-	for _, name := range []string{".credentials.json", "credentials.json"} {
-		data, err := os.ReadFile(filepath.Join(home, name))
+	var credPaths []string
+	var accountPaths []string
+	if configDir != "" {
+		credPaths = append(credPaths,
+			filepath.Join(configDir, ".credentials.json"),
+			filepath.Join(configDir, "credentials.json"),
+		)
+		accountPaths = append(accountPaths, filepath.Join(configDir, ".claude.json"))
+	}
+	if userHome != "" {
+		p := filepath.Join(userHome, ".claude.json")
+		if !slices.Contains(accountPaths, p) {
+			accountPaths = append(accountPaths, p)
+		}
+	}
+	for _, path := range credPaths {
+		data, err := os.ReadFile(path)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -535,14 +551,30 @@ func probeHostAuthCredentialFiles(home string) (string, bool) {
 		}
 		return hostAuthReady, true
 	}
-	if claudeAccountSignature(filepath.Join(home, ".claude.json")) == "0;" {
+	hasAccount := false
+	hasOversized := false
+	for _, p := range accountPaths {
+		sig, oversized := claudeAccountSignature(p)
+		if oversized {
+			hasOversized = true
+			continue
+		}
+		if sig != "0;" {
+			hasAccount = true
+			break
+		}
+	}
+	if !hasAccount && hasOversized {
+		return "", false
+	}
+	if !hasAccount {
 		return hostAuthLoginRequired, true
 	}
 	return "", false
 }
 
 func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) []harness.Model {
-	meta := sessionMeta(PermissionAcceptEdits, nil, nil)
+	meta := sessionMeta(PermissionAcceptEdits, nil, nil, true)
 	raw, err := acp.ProbeSessionOptions(ctx, conn, cwd, meta)
 	if err != nil {
 		return nil
@@ -556,8 +588,13 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err := harness.ValidateReasoningEffort(HarnessName, launch.ReasoningEffort); err != nil {
 		return result, err
 	}
-	if err := a.ensureHome(a.cfg.Home); err != nil {
+	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
 		return result, err
+	}
+	if strings.TrimSpace(a.cfg.Home) != "" {
+		if err := harness.EnsureIsolatedDir("claude", a.cfg.Home); err != nil {
+			return result, err
+		}
 	}
 	if err := validateLaunch(launch); err != nil {
 		return result, err
@@ -594,6 +631,9 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 		return harness.Result{Phase: phase, SessionID: launch.SessionID, Blocker: blocker}, nil
 	}
+	if prep.cleanup != nil {
+		defer func() { _ = prep.cleanup() }()
+	}
 	if len(prep.secrets) > 0 {
 		emit = acp.RedactingEmit(emit, prep.secrets)
 		launch.Permissions = acp.RedactingPermissionAsker(launch.Permissions, prep.secrets)
@@ -614,7 +654,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	allowedTools := buildAllowedTools(configuredTools, attachedMCP)
 
 	env := acp.OverrideEnv(a.baseEnv(prep.home), prep.env)
-	releaseHome, lockErr := a.homeLocks.Acquire(ctx, prep.home)
+	lockKey := prep.home
+	if strings.TrimSpace(lockKey) == "" {
+		lockKey = a.hostLockKey()
+	}
+	releaseHome, lockErr := a.homeLocks.Acquire(ctx, lockKey)
 	if lockErr != nil {
 		if ctx.Err() != nil {
 			return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
@@ -644,7 +688,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		ShortName:    "claude",
 		DisplayName:  "Claude Code",
 		MsgIDPrefix:  "claude",
-		HostAuthHint: "Claude Code host login expired or missing; run `railgrid-agent harness login claude` on this edge",
+		HostAuthHint: "Claude Code host login expired or missing; sign in with `claude auth login` on this edge",
 		Emit:         emit,
 		SessionID:    launch.SessionID,
 		AttemptID:    launch.AttemptID,
@@ -671,11 +715,12 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if launch.InputDir != "" && !slices.Contains(launch.AdditionalDirs, launch.InputDir) {
 		extraDirs = append(append([]string(nil), launch.AdditionalDirs...), launch.InputDir)
 	}
+	isolateCustomizations := launch.Credential.Kind != harness.CredentialClaudeHost
 	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
 		SessionID:    launch.SessionID,
 		Cwd:          launch.Workdir,
 		MCPServers:   mcpServers,
-		Meta:         sessionMeta(mode, allowedTools, extraDirs),
+		Meta:         sessionMeta(mode, allowedTools, extraDirs, isolateCustomizations),
 		SystemPrompt: sysPrompt,
 	}, state.Handle)
 	if callErr != nil {
@@ -839,17 +884,19 @@ func clientCapabilities() map[string]any {
 	}
 }
 
-func sessionMeta(mode PermissionMode, allowedTools, additionalDirs []string) map[string]any {
+func sessionMeta(mode PermissionMode, allowedTools, additionalDirs []string, isolateCustomizations bool) map[string]any {
+	extraArgs := map[string]any{
+		"no-chrome": nil,
+	}
 	opts := map[string]any{
-		// Block repo-controlled .claude/settings.json hooks, skills, and rules.
-		"settingSources":                  []string{},
 		"permissionMode":                  string(mode),
 		"allowDangerouslySkipPermissions": mode == PermissionBypass,
-		"extraArgs": map[string]any{
-			"strict-mcp-config":      nil,
-			"disable-slash-commands": nil,
-			"no-chrome":              nil,
-		},
+		"extraArgs":                       extraArgs,
+	}
+	if isolateCustomizations {
+		opts["settingSources"] = []string{}
+		extraArgs["strict-mcp-config"] = nil
+		extraArgs["disable-slash-commands"] = nil
 	}
 	if len(allowedTools) > 0 {
 		opts["allowedTools"] = allowedTools
@@ -944,102 +991,20 @@ func validateEffortOption(raw json.RawMessage, effort string) (string, error) {
 	return optionID, fmt.Errorf("claude reasoningEffort %q is not supported (supported: %s)", effort, strings.Join(supported, ", "))
 }
 
-// ensureHome creates and validates a runner-owned CLAUDE_CONFIG_DIR.
-func (a *Adapter) ensureHome(home string) error {
-	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
-		return err
+// hostConfigDir returns the host account's Claude Code config directory and
+// user home directory (non-empty when native ~/.claude is used, because native
+// Claude Code stores account metadata in ~/.claude.json).
+func (a *Adapter) hostConfigDir() (configDir, userHome string) {
+	if override := strings.TrimSpace(a.cfg.Home); override != "" {
+		return override, ""
 	}
-	home = strings.TrimSpace(home)
-	if home == "" {
-		return errors.New("claude runner home is required and must be dedicated to the worker")
+	if envDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); envDir != "" {
+		return envDir, ""
 	}
-	if !filepath.IsAbs(home) {
-		return fmt.Errorf("claude runner home must be absolute: %q", home)
+	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+		return filepath.Join(h, ".claude"), h
 	}
-	if info, err := os.Lstat(home); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("claude runner home must not be a symlink: %q", home)
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect claude runner home: %w", err)
-	}
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		return fmt.Errorf("creating claude runner home: %w", err)
-	}
-	if err := os.Chmod(home, 0o700); err != nil {
-		return fmt.Errorf("protecting claude runner home: %w", err)
-	}
-	entries, err := os.ReadDir(home)
-	if err != nil {
-		return fmt.Errorf("reading claude runner home: %w", err)
-	}
-	for _, entry := range entries {
-		if strings.EqualFold(entry.Name(), "plugins") && entry.IsDir() && builtinPluginBookkeepingOnly(filepath.Join(home, entry.Name())) {
-			continue
-		}
-		if _, unsafe := unsafeHomeEntries[strings.ToLower(entry.Name())]; unsafe {
-			return fmt.Errorf("claude runner home contains interactive configuration %q; use a dedicated worker home", entry.Name())
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("claude runner home contains symlink %q; use a dedicated worker home", entry.Name())
-		}
-	}
-	return nil
-}
-
-func builtinPluginBookkeepingOnly(dir string) bool {
-	top, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, entry := range top {
-		if entry.Name() != "store" || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return false
-		}
-		files, err := os.ReadDir(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			return false
-		}
-		for _, f := range files {
-			if !f.Type().IsRegular() || !builtinPluginStatePattern.MatchString(f.Name()) {
-				return false
-			}
-			if !flatScalarJSONFile(filepath.Join(dir, entry.Name(), f.Name())) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-var builtinPluginStatePattern = regexp.MustCompile(`^[a-z0-9-]+_builtin-[0-9a-f]+\.json$`) //nolint:gochecknoglobals // immutable worker-home policy
-
-const maxBuiltinPluginStateBytes = 64 << 10
-
-func flatScalarJSONFile(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxBuiltinPluginStateBytes+1))
-	if err != nil || len(data) > maxBuiltinPluginStateBytes {
-		return false
-	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
-		return false
-	}
-	for _, v := range obj {
-		var scalar any
-		if err := json.Unmarshal(v, &scalar); err != nil {
-			return false
-		}
-		switch scalar.(type) {
-		case string, float64, bool, nil:
-		default:
-			return false
-		}
-	}
-	return true
+	return "", ""
 }
 
 func (a *Adapter) validateWorkdir(workdir string) error {
@@ -1110,36 +1075,57 @@ func validateLaunch(launch harness.Launch) error {
 	return nil
 }
 
-const maxClaudeJSONInspectBytes = 512 << 10
+const maxClaudeJSONInspectBytes = 8 << 20
 
-func claudeAccountSignature(path string) string {
+func claudeAccountSignature(path string) (string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "0;"
+		return "0;", false
 	}
 	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return "0;", false
+	}
+	if info.Size() > maxClaudeJSONInspectBytes {
+		return fmt.Sprintf("2:%d:%d;", info.Size(), info.ModTime().UnixNano()), true
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxClaudeJSONInspectBytes+1))
-	if err != nil || len(data) > maxClaudeJSONInspectBytes {
-		return "0;"
+	if err != nil {
+		return "0;", false
+	}
+	if len(data) > maxClaudeJSONInspectBytes {
+		return fmt.Sprintf("2:%d:%d;", info.Size(), info.ModTime().UnixNano()), true
 	}
 	var doc struct {
 		OAuthAccount json.RawMessage `json:"oauthAccount"`
 	}
 	if json.Unmarshal(data, &doc) != nil {
-		return "0;"
+		return "0;", false
 	}
 	trimmed := bytes.TrimSpace(doc.OAuthAccount)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return "0;"
+		return "0;", false
 	}
 	sum := sha256.Sum256(trimmed)
-	return "1:" + hex.EncodeToString(sum[:]) + ";"
+	return "1:" + hex.EncodeToString(sum[:]) + ";", false
 }
 
-func hostAuthFileSignature(home string) string {
-	paths := []string{
-		filepath.Join(home, ".credentials.json"),
-		filepath.Join(home, "credentials.json"),
+func hostAuthFileSignature(configDir, userHome string) string {
+	var paths []string
+	var accountPaths []string
+	if configDir != "" {
+		paths = append(paths,
+			filepath.Join(configDir, ".credentials.json"),
+			filepath.Join(configDir, "credentials.json"),
+		)
+		accountPaths = append(accountPaths, filepath.Join(configDir, ".claude.json"))
+	}
+	if userHome != "" {
+		p := filepath.Join(userHome, ".claude.json")
+		if !slices.Contains(accountPaths, p) {
+			accountPaths = append(accountPaths, p)
+		}
 	}
 	var b strings.Builder
 	for _, path := range paths {
@@ -1150,6 +1136,9 @@ func hostAuthFileSignature(home string) string {
 		}
 		fmt.Fprintf(&b, "1:%d:%d;", info.Size(), info.ModTime().UnixNano())
 	}
-	b.WriteString(claudeAccountSignature(filepath.Join(home, ".claude.json")))
+	for _, path := range accountPaths {
+		sig, _ := claudeAccountSignature(path)
+		b.WriteString(sig)
+	}
 	return b.String()
 }

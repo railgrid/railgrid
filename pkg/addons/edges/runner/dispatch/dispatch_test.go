@@ -263,8 +263,8 @@ func TestFollowSeparatesAuthHintFromStreamedDeltaWithoutNewline(t *testing.T) {
 		events: []runner.Event{
 			event(1, runner.EventStarted, "", ""),
 			event(2, runner.EventProgress, "Please contact your administrator.", `{"delta":"Please contact your administrator."}`),
-			event(3, runner.EventProgress, "Claude Code host login expired or missing; run `railgrid-agent harness login claude` on this edge", ""),
-			event(4, runner.EventNeedsInput, "Claude Code host login expired or missing; run `railgrid-agent harness login claude` on this edge", ""),
+			event(3, runner.EventProgress, "Claude Code host login expired or missing; sign in with `claude auth login` on this edge", ""),
+			event(4, runner.EventNeedsInput, "Claude Code host login expired or missing; sign in with `claude auth login` on this edge", ""),
 		},
 	}
 	rec := &recorder{}
@@ -275,7 +275,7 @@ func TestFollowSeparatesAuthHintFromStreamedDeltaWithoutNewline(t *testing.T) {
 	if strings.Contains(out.Summary.Text, "administrator.Claude Code") {
 		t.Fatalf("auth hint concatenated without separator: %q", out.Summary.Text)
 	}
-	want := "Please contact your administrator.\n\nClaude Code host login expired or missing; run `railgrid-agent harness login claude` on this edge"
+	want := "Please contact your administrator.\n\nClaude Code host login expired or missing; sign in with `claude auth login` on this edge"
 	if out.Summary.Text != want {
 		t.Fatalf("Summary.Text = %q, want %q", out.Summary.Text, want)
 	}
