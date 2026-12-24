@@ -704,6 +704,80 @@ func TestFiles(t *testing.T) {
 	}
 }
 
+func TestUploadLargeTextFileAndHeadRawVersion(t *testing.T) {
+	f := newFixture(t, previewTemplate("web", nil))
+	p := createProject(t, f, map[string]any{"name": "shop", "displayName": "Shop", "repositoryMode": "none"})
+	upload := func(req uploadRequest) *httptest.ResponseRecorder {
+		return f.call(http.MethodPost, "projects", p.Name, "files-upload", "", input(req), nil)
+	}
+
+	const filePath = "evaluation-2026-09-13/templates.json"
+	largeText := strings.Repeat("a", 300<<10)
+	var uploaded struct {
+		Files []fileWriteView `json:"files"`
+	}
+	result(t, upload(uploadRequest{Files: []uploadFile{
+		{Name: filePath, fileContent: fileContent{Content: largeText}},
+	}}), &uploaded)
+	if len(uploaded.Files) != 1 || uploaded.Files[0].Binary || uploaded.Files[0].Version == "" {
+		t.Fatalf("large text upload = %+v", uploaded.Files)
+	}
+	firstVersion := uploaded.Files[0].Version
+
+	var read fileContentView
+	result(t, f.call(http.MethodGet, "projects", p.Name, "files-content", "path="+url.QueryEscape(filePath), "", nil), &read)
+	if !read.Truncated || read.Version != "" || read.Binary || read.Size != int64(len(largeText)) {
+		t.Fatalf("truncated read = %+v", read)
+	}
+
+	head := f.call(http.MethodHead, "projects", p.Name, "files-raw", "path="+url.QueryEscape(filePath), "", nil)
+	headBody, _ := io.ReadAll(head.Body)
+	if head.Code != http.StatusOK || len(headBody) != 0 || head.Header().Get("ETag") != `"`+firstVersion+`"` {
+		t.Fatalf("HEAD files-raw = %d body=%d etag=%q, want 200 empty %q", head.Code, len(headBody), head.Header().Get("ETag"), `"`+firstVersion+`"`)
+	}
+
+	updatedText := strings.Repeat("b", 300<<10)
+	var overwritten struct {
+		Files []fileWriteView `json:"files"`
+	}
+	result(t, upload(uploadRequest{
+		Overwrite:        true,
+		ExpectedVersions: map[string]string{filePath: etagValue(head.Header().Get("ETag"))},
+		Files: []uploadFile{
+			{Name: filePath, fileContent: fileContent{Content: updatedText}},
+		},
+	}), &overwritten)
+	if len(overwritten.Files) != 1 || overwritten.Files[0].Version == "" || overwritten.Files[0].Version == firstVersion {
+		t.Fatalf("overwrite result = %+v", overwritten.Files)
+	}
+
+	oversized := strings.Repeat("c", workspace.MaxTextFileBytes+1)
+	if verr := failure(t, upload(uploadRequest{Files: []uploadFile{
+		{Name: "too-big.json", fileContent: fileContent{Content: oversized}},
+	}})); verr.Status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized text upload = %+v, want 413", verr)
+	}
+}
+
+func TestRawContentTypeImages(t *testing.T) {
+	cases := map[string]string{
+		"a.png":  "image/png",
+		"b.jpg":  "image/jpeg",
+		"c.jpeg": "image/jpeg",
+		"d.gif":  "image/gif",
+		"e.webp": "image/webp",
+		"f.avif": "image/avif",
+		"g.bmp":  "image/bmp",
+		"h.svg":  "image/svg+xml",
+		"i.ico":  "image/vnd.microsoft.icon",
+	}
+	for name, want := range cases {
+		if got := rawContentType(name); got != want {
+			t.Errorf("rawContentType(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
 // A project on its way out takes no write.
 func TestFilesRefuseADeletingProject(t *testing.T) {
 	f := newFixture(t, previewTemplate("web", nil))

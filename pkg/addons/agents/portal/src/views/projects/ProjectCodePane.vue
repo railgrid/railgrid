@@ -5,11 +5,14 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   FileText,
   FolderOpen,
   FolderUp,
   ListTree,
   Loader2,
+  Maximize2,
+  Minimize2,
   MoreVertical,
   RefreshCw,
   Search,
@@ -33,6 +36,8 @@ import type { CodeFileOpenRequest } from '../../types'
 import {
   listProjectFiles,
   readProjectFile,
+  readProjectFileBlob,
+  readProjectFileVersion,
   uploadProjectFiles,
   type ProjectFileEntry,
 } from '../../projectsApi'
@@ -53,8 +58,22 @@ const error = ref('')
 const fileError = ref('')
 const files = ref<ProjectFileEntry[]>([])
 const selectedPath = ref('')
+const IMAGE_PREVIEW_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico'])
+
+function isImagePreviewPath(filePath: string): boolean {
+  const dot = filePath.lastIndexOf('.')
+  if (dot < 0 || dot === filePath.length - 1) return false
+  return IMAGE_PREVIEW_EXTS.has(filePath.slice(dot + 1).toLowerCase())
+}
+
 const fileContent = ref('')
 const fileBinary = ref(false)
+const fileIsImage = ref(false)
+const imageUrl = ref('')
+const imageDimensions = ref<{ width: number; height: number } | null>(null)
+const imageActualSize = ref(false)
+const imageLoadFailed = ref(false)
+const fileTruncated = ref(false)
 const fileSize = ref<number | undefined>(undefined)
 
 const sidebarOpen = ref(true)
@@ -96,7 +115,33 @@ const uploadMenuRef = ref<HTMLElement | null>(null)
 
 let listSerial = 0
 let readSerial = 0
+let imageAbortController: AbortController | null = null
 let copyResetTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearImagePreview(): void {
+  if (imageAbortController) {
+    imageAbortController.abort()
+    imageAbortController = null
+  }
+  if (imageUrl.value && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(imageUrl.value)
+  }
+  imageUrl.value = ''
+  imageDimensions.value = null
+  imageActualSize.value = false
+  imageLoadFailed.value = false
+}
+
+function onImageLoad(event: Event): void {
+  const img = event.target as HTMLImageElement | null
+  if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+    imageDimensions.value = { width: img.naturalWidth, height: img.naturalHeight }
+  }
+}
+
+function onImageError(): void {
+  imageLoadFailed.value = true
+}
 
 const tree = computed(() => buildCodeTree(files.value))
 const treeRows = computed(() => rootExpanded.value ? flattenCodeTree(tree.value, expandedDirs.value) : [])
@@ -194,15 +239,43 @@ async function selectFile(path: string, opts: { preserveMenu?: boolean; preserve
   fileError.value = ''
   fileLoading.value = true
   fileBinary.value = false
+  fileIsImage.value = false
+  fileTruncated.value = false
+  clearImagePreview()
   fileSize.value = files.value.find(f => f.path === path)?.size
   rootExpanded.value = true
   expandAncestors(path)
   if (!opts.preserveMenu) menuOpen.value = false
 
+  if (isImagePreviewPath(path)) {
+    fileIsImage.value = true
+    fileContent.value = ''
+    const controller = new AbortController()
+    imageAbortController = controller
+    try {
+      const res = await readProjectFileBlob(props.api.ctx, targetProject, path, controller.signal)
+      if (serial !== readSerial || props.projectName !== targetProject) return
+      if (imageAbortController === controller) imageAbortController = null
+      fileSize.value = res.size
+      imageUrl.value = URL.createObjectURL(res.blob)
+    } catch (err) {
+      if (imageAbortController === controller) imageAbortController = null
+      if (serial !== readSerial || props.projectName !== targetProject) return
+      if ((err as { name?: string } | null)?.name === 'AbortError') return
+      fileError.value = err instanceof Error ? err.message : `Could not load ${path}.`
+    } finally {
+      if (serial === readSerial && props.projectName === targetProject) {
+        fileLoading.value = false
+      }
+    }
+    return
+  }
+
   try {
     const res = await readProjectFile(props.api.ctx, targetProject, path)
     if (serial !== readSerial || props.projectName !== targetProject) return
     fileBinary.value = Boolean(res.binary)
+    fileTruncated.value = Boolean(res.truncated)
     if (typeof res.size === 'number') fileSize.value = res.size
     fileContent.value = res.binary ? '' : (res.content ?? '')
     if (!res.binary && scrollTarget !== null && highlightRange.value?.path === path) {
@@ -239,6 +312,9 @@ async function loadFiles(): Promise<void> {
       selectedPath.value = ''
       fileContent.value = ''
       fileBinary.value = false
+      fileIsImage.value = false
+      clearImagePreview()
+      fileTruncated.value = false
       fileError.value = ''
       return
     }
@@ -285,6 +361,9 @@ function closeActiveFile(): void {
   fileContent.value = ''
   fileError.value = ''
   fileBinary.value = false
+  fileIsImage.value = false
+  clearImagePreview()
+  fileTruncated.value = false
   fileLoading.value = false
   menuOpen.value = false
 }
@@ -385,7 +464,7 @@ function setCopiedFeedback(kind: 'content' | 'path'): void {
 }
 
 async function copyFileContents(): Promise<void> {
-  if (!selectedPath.value || fileBinary.value) return
+  if (!selectedPath.value || fileBinary.value || fileIsImage.value) return
   try {
     await navigator.clipboard.writeText(fileContent.value)
     setCopiedFeedback('content')
@@ -506,7 +585,12 @@ async function executeUploadBatches(
           expectedVersions[fullPath] = known
         } else {
           const read = await readProjectFile(props.api.ctx, targetProject, fullPath)
-          if (read.version) expectedVersions[fullPath] = read.version
+          if (read.version) {
+            expectedVersions[fullPath] = read.version
+          } else {
+            const rawVersion = await readProjectFileVersion(props.api.ctx, targetProject, fullPath)
+            if (rawVersion) expectedVersions[fullPath] = rawVersion
+          }
         }
       }
     }
@@ -668,6 +752,9 @@ watch(() => props.projectName, () => {
   selectedPath.value = ''
   fileContent.value = ''
   fileBinary.value = false
+  fileIsImage.value = false
+  clearImagePreview()
+  fileTruncated.value = false
   fileSize.value = undefined
   fileError.value = ''
   error.value = ''
@@ -709,6 +796,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearImagePreview()
   if (copyResetTimer) clearTimeout(copyResetTimer)
   document.removeEventListener('pointerdown', handleDocumentPointerDown, true)
   document.removeEventListener('keydown', handleDocumentKeydown)
@@ -808,7 +896,7 @@ onBeforeUnmount(() => {
               type="button"
               class="agents-code-menu__item"
               role="menuitem"
-              :disabled="!selectedPath || fileBinary"
+              :disabled="!selectedPath || fileBinary || fileIsImage"
               @click="copyFileContents"
             >
               <Check v-if="copiedKind === 'content'" :size="14" aria-hidden="true" />
@@ -978,6 +1066,68 @@ onBeforeUnmount(() => {
             />
           </div>
 
+          <div v-else-if="fileIsImage" class="agents-code-image">
+            <div v-if="fileLoading" class="agents-code-loading-bar" aria-label="Loading image" />
+            <div v-if="imageLoadFailed" class="agents-code-binary">
+              <CodeFileIcon :name="leafName" :size="24" />
+              <div class="agents-code-binary__path">{{ selectedPath }}</div>
+              <div class="agents-code-binary__meta">
+                Could not preview image<template v-if="formatBytes(fileSize)"> · {{ formatBytes(fileSize) }}</template>
+              </div>
+              <a
+                v-if="imageUrl"
+                :href="imageUrl"
+                :download="leafName"
+                class="agents-code-image__btn"
+              >
+                <Download :size="13" aria-hidden="true" />
+                <span>Download</span>
+              </a>
+            </div>
+            <template v-else>
+              <div class="agents-code-image__stage" :class="{ 'is-actual-size': imageActualSize }">
+                <div v-if="imageUrl" class="agents-code-image__canvas">
+                  <img
+                    :src="imageUrl"
+                    :alt="selectedPath"
+                    class="agents-code-image__img"
+                    @load="onImageLoad"
+                    @error="onImageError"
+                  />
+                </div>
+              </div>
+              <footer v-if="imageUrl || fileSize !== undefined" class="agents-code-image__bar">
+                <span class="agents-code-image__meta">
+                  <template v-if="imageDimensions">{{ imageDimensions.width }} × {{ imageDimensions.height }}</template>
+                  <template v-if="imageDimensions && formatBytes(fileSize)"> · </template>
+                  <template v-if="formatBytes(fileSize)">{{ formatBytes(fileSize) }}</template>
+                </span>
+                <div class="agents-code-image__actions">
+                  <button
+                    v-if="imageDimensions"
+                    type="button"
+                    class="agents-code-image__btn"
+                    :aria-pressed="imageActualSize"
+                    @click="imageActualSize = !imageActualSize"
+                  >
+                    <Minimize2 v-if="imageActualSize" :size="13" aria-hidden="true" />
+                    <Maximize2 v-else :size="13" aria-hidden="true" />
+                    <span>{{ imageActualSize ? 'Fit' : '100%' }}</span>
+                  </button>
+                  <a
+                    v-if="imageUrl"
+                    :href="imageUrl"
+                    :download="leafName"
+                    class="agents-code-image__btn"
+                  >
+                    <Download :size="13" aria-hidden="true" />
+                    <span>Download</span>
+                  </a>
+                </div>
+              </footer>
+            </template>
+          </div>
+
           <div v-else-if="fileBinary" class="agents-code-binary">
             <CodeFileIcon :name="leafName" :size="24" />
             <div class="agents-code-binary__path">{{ selectedPath }}</div>
@@ -988,6 +1138,9 @@ onBeforeUnmount(() => {
 
           <div v-else class="agents-code-editor">
             <div v-if="fileLoading" class="agents-code-loading-bar" aria-label="Loading file" />
+            <div v-if="fileTruncated" class="agents-code-notice">
+              <InlineNotification tone="warning" message="File preview truncated at 256 KiB." />
+            </div>
             <div ref="scrollerRef" class="agents-code-scroller" :class="{ 'is-wrapped': wordWrap }">
               <div class="agents-code-lines" role="region" :aria-label="`Contents of ${selectedPath}`">
                 <div

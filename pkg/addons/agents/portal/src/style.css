@@ -5267,6 +5267,102 @@ railgrid-addon-agents .agents-code-binary__meta {
   color: var(--color-text-muted, #8587a1);
 }
 
+railgrid-addon-agents .agents-code-image {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+railgrid-addon-agents .agents-code-image__stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+railgrid-addon-agents .agents-code-image__canvas {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border-subtle, rgba(128, 128, 148, 0.18));
+  background-color: var(--color-surface, transparent);
+  background-image:
+    linear-gradient(45deg, color-mix(in srgb, var(--color-text-primary, #111827) 6%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--color-text-primary, #111827) 6%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--color-text-primary, #111827) 6%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--color-text-primary, #111827) 6%, transparent) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+railgrid-addon-agents .agents-code-image__stage.is-actual-size .agents-code-image__canvas {
+  max-width: none;
+  max-height: none;
+}
+railgrid-addon-agents .agents-code-image__img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 220px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 4px;
+}
+railgrid-addon-agents .agents-code-image__stage.is-actual-size .agents-code-image__img {
+  max-width: none;
+  max-height: none;
+}
+railgrid-addon-agents .agents-code-image__bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--color-border-subtle, rgba(128, 128, 148, 0.16));
+  font-size: 12px;
+  color: var(--color-text-muted, #8587a1);
+}
+railgrid-addon-agents .agents-code-image__meta {
+  font-family: var(--agents-mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+railgrid-addon-agents .agents-code-image__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+railgrid-addon-agents .agents-code-image__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-subtle, rgba(128, 128, 148, 0.2));
+  background: transparent;
+  color: var(--color-text-primary, #e9e9f2);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+railgrid-addon-agents .agents-code-image__btn:hover {
+  background: var(--color-surface-hover, rgba(128, 128, 148, 0.12));
+  border-color: var(--color-border-default, rgba(128, 128, 148, 0.34));
+}
+
 railgrid-addon-agents .agents-code-editor {
   position: relative;
   display: flex;

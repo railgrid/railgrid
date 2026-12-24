@@ -42,6 +42,7 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
 const (
@@ -49,8 +50,9 @@ const (
 	syncTimeout          = 10 * time.Minute
 	syncErrorMaxBytes    = 4096
 
-	// maxTextBytes is the largest text file a sync carries.
-	maxTextBytes = 256 << 10
+	// maxTextBytes is the largest text file a sync carries, matching the
+	// workspace and commit ceilings (2 MiB).
+	maxTextBytes = workspace.MaxTextFileBytes
 	// maxFiles is the most files a working copy holds.
 	maxFiles = 500
 	// binaryFileMaxBytes bounds one binary file.
