@@ -17,11 +17,22 @@ limitations under the License.
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 )
 
 func TestEdgeWorkspaceFromSettingsIsolationFromSidebarFolder(t *testing.T) {
@@ -107,4 +118,240 @@ func TestResolveEdgeFolderWorkspaceFromObject(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "not enrolled") {
 		t.Fatalf("expected unenrolled folder error, got %v", err)
 	}
+}
+
+type resolveCall struct {
+	workspaceKey string
+	folderID     string
+	mode         string
+	paths        []string
+}
+
+type fakeFolderFilesResolver struct {
+	calls []resolveCall
+	fn    func(ctx context.Context, workspaceKey, folderID, mode string, paths []string) (runner.WorkspaceFileResolveResponse, error)
+}
+
+func (f *fakeFolderFilesResolver) FolderFilesResolve(ctx context.Context, workspaceKey, folderID, mode string, paths []string) (runner.WorkspaceFileResolveResponse, error) {
+	cp := append([]string(nil), paths...)
+	f.calls = append(f.calls, resolveCall{workspaceKey: workspaceKey, folderID: folderID, mode: mode, paths: cp})
+	return f.fn(ctx, workspaceKey, folderID, mode, cp)
+}
+
+func newResolveTestAdapter(t *testing.T, sessionID string, settings, runtimeState json.RawMessage, resolver folderFilesResolver) (*Adapter, assistant.Scope, assistant.Viewer, *agentsv1alpha1.Agent) {
+	t.Helper()
+	ctx := t.Context()
+	store := assistantmemory.New()
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: "codex", OwnerUID: "agent-uid"}
+	viewer := assistant.Viewer{User: "u1"}
+	if _, err := store.CreateSession(ctx, assistant.Session{
+		Scope:        scope,
+		ID:           sessionID,
+		CreatedBy:    viewer.User,
+		Visibility:   assistant.VisibilityShared,
+		Settings:     settings,
+		RuntimeState: runtimeState,
+	}); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	edge := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "edges.railgrid.ai/v1alpha1",
+			"kind":       "LinuxServer",
+			"metadata":   map[string]any{"name": "dev-server"},
+			"spec": map[string]any{
+				"folders": []any{
+					map[string]any{"id": "primary", "path": "/repos/primary", "allowDirect": true},
+					map[string]any{"id": "secondary", "path": "/repos/secondary", "allowDirect": true},
+				},
+			},
+			"status": map[string]any{
+				"folders": []any{
+					map[string]any{"id": "primary", "path": "/repos/primary", "ready": true, "isGitRepo": true},
+					map[string]any{"id": "secondary", "path": "/repos/secondary", "ready": true, "isGitRepo": true},
+				},
+			},
+		},
+	}
+	agent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "codex", UID: "agent-uid"},
+		Spec: agentsv1alpha1.AgentSpec{
+			Runtime: agentsv1alpha1.AgentRuntime{
+				Type: agentsv1alpha1.RuntimeHarness,
+				Harness: &agentsv1alpha1.AgentHarnessRuntime{
+					EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "dev-server"},
+					Harness: agentsv1alpha1.HarnessCodex,
+				},
+			},
+		},
+	}
+	c := fakes.Client(edge, agent)
+	a := &Adapter{
+		store: store,
+		hooks: &Hooks{Clusters: fakes.Manager{C: c}},
+		sessionFilesResolver: func(context.Context, string, *agentsv1alpha1.Agent) (folderFilesResolver, error) {
+			return resolver, nil
+		},
+	}
+	return a, scope, viewer, agent
+}
+
+func TestAdapterSessionWorkspaceFilesResolve(t *testing.T) {
+	ctx := t.Context()
+	settings := json.RawMessage(`{"edgeWorkspace":{"primaryFolderId":"primary","additionalFolderIds":["secondary"],"mode":"worktree"}}`)
+	worktreeState := json.RawMessage(`{"harness":{"taskID":"ws-1","folderWorkspace":{"workspaceKey":"ws-1","mode":"worktree","primaryFolderId":"primary","additionalFolders":[{"id":"secondary","mode":"worktree"}]}}}`)
+
+	t.Run("primary matches are excluded from secondary lookup and unmatched inputs fall through", func(t *testing.T) {
+		fake := &fakeFolderFilesResolver{
+			fn: func(_ context.Context, _ string, folderID, _ string, paths []string) (runner.WorkspaceFileResolveResponse, error) {
+				if folderID == "primary" {
+					return runner.WorkspaceFileResolveResponse{
+						Matches: []runner.WorkspaceFileResolveMatch{
+							{Input: "a.go", FolderID: "primary", Path: "a.go"},
+						},
+					}, nil
+				}
+				return runner.WorkspaceFileResolveResponse{
+					Matches: []runner.WorkspaceFileResolveMatch{
+						{Input: "b.go", FolderID: "secondary", Path: "b.go"},
+					},
+				}, nil
+			},
+		}
+		a, scope, viewer, agent := newResolveTestAdapter(t, "s-merge", settings, worktreeState, fake)
+		got, err := a.SessionWorkspaceFilesResolve(ctx, scope, viewer, "c1", agent, "s-merge", []string{"a.go", "b.go", "missing.go"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(fake.calls) != 2 {
+			t.Fatalf("expected 2 resolver calls, got %d: %+v", len(fake.calls), fake.calls)
+		}
+		if fake.calls[0].folderID != "primary" || fake.calls[0].workspaceKey != "ws-1" || !slices.Equal(fake.calls[0].paths, []string{"a.go", "b.go", "missing.go"}) {
+			t.Fatalf("unexpected primary call: %+v", fake.calls[0])
+		}
+		if fake.calls[1].folderID != "secondary" || !slices.Equal(fake.calls[1].paths, []string{"b.go", "missing.go"}) {
+			t.Fatalf("expected secondary call without matched a.go, got: %+v", fake.calls[1])
+		}
+		if len(got.Matches) != 2 || got.Matches[0].FolderID != "primary" || got.Matches[0].Input != "a.go" || got.Matches[1].FolderID != "secondary" || got.Matches[1].Input != "b.go" {
+			t.Fatalf("unexpected merged matches: %+v", got.Matches)
+		}
+	})
+
+	t.Run("primary folder error is returned", func(t *testing.T) {
+		wantErr := errors.New("primary runner unavailable")
+		fake := &fakeFolderFilesResolver{
+			fn: func(context.Context, string, string, string, []string) (runner.WorkspaceFileResolveResponse, error) {
+				return runner.WorkspaceFileResolveResponse{}, wantErr
+			},
+		}
+		a, scope, viewer, agent := newResolveTestAdapter(t, "s-primary-err", settings, worktreeState, fake)
+		_, err := a.SessionWorkspaceFilesResolve(ctx, scope, viewer, "c1", agent, "s-primary-err", []string{"a.go"})
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("got err %v, want %v", err, wantErr)
+		}
+	})
+
+	t.Run("secondary folder error preserves primary matches", func(t *testing.T) {
+		fake := &fakeFolderFilesResolver{
+			fn: func(_ context.Context, _ string, folderID, _ string, _ []string) (runner.WorkspaceFileResolveResponse, error) {
+				if folderID == "primary" {
+					return runner.WorkspaceFileResolveResponse{
+						Matches: []runner.WorkspaceFileResolveMatch{
+							{Input: "a.go", FolderID: "primary", Path: "a.go"},
+						},
+					}, nil
+				}
+				return runner.WorkspaceFileResolveResponse{}, errors.New("secondary offline")
+			},
+		}
+		a, scope, viewer, agent := newResolveTestAdapter(t, "s-sec-err", settings, worktreeState, fake)
+		got, err := a.SessionWorkspaceFilesResolve(ctx, scope, viewer, "c1", agent, "s-sec-err", []string{"a.go", "b.go"})
+		if err != nil {
+			t.Fatalf("expected secondary error to be ignored, got %v", err)
+		}
+		if len(got.Matches) != 1 || got.Matches[0].Input != "a.go" {
+			t.Fatalf("expected primary match preserved, got %+v", got.Matches)
+		}
+	})
+
+	t.Run("blanks, duplicates, and inputs beyond 128 are trimmed", func(t *testing.T) {
+		fake := &fakeFolderFilesResolver{
+			fn: func(_ context.Context, _ string, _ string, _ string, paths []string) (runner.WorkspaceFileResolveResponse, error) {
+				return runner.WorkspaceFileResolveResponse{Matches: []runner.WorkspaceFileResolveMatch{}}, nil
+			},
+		}
+		inputs := make([]string, 0, 145)
+		inputs = append(inputs, "", "   ", "file-0.go", "file-0.go")
+		for i := range 140 {
+			inputs = append(inputs, fmt.Sprintf("file-%d.go", i))
+		}
+		a, scope, viewer, agent := newResolveTestAdapter(t, "s-cap", settings, worktreeState, fake)
+		if _, err := a.SessionWorkspaceFilesResolve(ctx, scope, viewer, "c1", agent, "s-cap", inputs); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(fake.calls) == 0 {
+			t.Fatal("expected resolver to be called")
+		}
+		if gotLen := len(fake.calls[0].paths); gotLen != maxWorkspaceResolveInputs {
+			t.Fatalf("expected %d capped paths, got %d", maxWorkspaceResolveInputs, gotLen)
+		}
+		seen := make(map[string]struct{}, len(fake.calls[0].paths))
+		for _, p := range fake.calls[0].paths {
+			if strings.TrimSpace(p) == "" {
+				t.Fatalf("expected blank input trimmed, got %q", p)
+			}
+			if _, dup := seen[p]; dup {
+				t.Fatalf("expected duplicate input removed, got %q", p)
+			}
+			seen[p] = struct{}{}
+		}
+	})
+
+	t.Run("mixed per-folder modes without workspaceKey resolve direct folders only", func(t *testing.T) {
+		mixedState := json.RawMessage(`{"harness":{"folderWorkspace":{"mode":"worktree","primaryFolderId":"primary","additionalFolders":[{"id":"secondary","mode":"direct"}]}}}`)
+		fake := &fakeFolderFilesResolver{
+			fn: func(_ context.Context, wsKey, folderID, mode string, _ []string) (runner.WorkspaceFileResolveResponse, error) {
+				if wsKey != "direct" || folderID != "secondary" || mode != "direct" {
+					t.Errorf("unexpected call: key=%q folder=%q mode=%q", wsKey, folderID, mode)
+				}
+				return runner.WorkspaceFileResolveResponse{
+					Matches: []runner.WorkspaceFileResolveMatch{
+						{Input: "sec.go", FolderID: "secondary", Path: "sec.go"},
+					},
+				}, nil
+			},
+		}
+		a, scope, viewer, agent := newResolveTestAdapter(t, "s-mixed", settings, mixedState, fake)
+		got, err := a.SessionWorkspaceFilesResolve(ctx, scope, viewer, "c1", agent, "s-mixed", []string{"sec.go"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(fake.calls) != 1 || fake.calls[0].folderID != "secondary" || fake.calls[0].workspaceKey != "direct" {
+			t.Fatalf("expected only direct secondary folder queried, got %+v", fake.calls)
+		}
+		if len(got.Matches) != 1 || got.Matches[0].FolderID != "secondary" {
+			t.Fatalf("unexpected matches: %+v", got.Matches)
+		}
+	})
+
+	t.Run("unresolvable folders skip runner call and return empty non-nil matches", func(t *testing.T) {
+		unboundState := json.RawMessage(`{"harness":{"folderWorkspace":{"mode":"worktree","primaryFolderId":"primary","additionalFolders":[{"id":"secondary","mode":"worktree"}]}}}`)
+		fake := &fakeFolderFilesResolver{
+			fn: func(context.Context, string, string, string, []string) (runner.WorkspaceFileResolveResponse, error) {
+				t.Fatal("resolver should not be called when no folder is resolvable")
+				return runner.WorkspaceFileResolveResponse{}, nil
+			},
+		}
+		a, scope, viewer, agent := newResolveTestAdapter(t, "s-unbound", settings, unboundState, fake)
+		got, err := a.SessionWorkspaceFilesResolve(ctx, scope, viewer, "c1", agent, "s-unbound", []string{"a.go"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Matches == nil || len(got.Matches) != 0 {
+			t.Fatalf("expected empty non-nil matches, got %#v", got.Matches)
+		}
+		if len(fake.calls) != 0 {
+			t.Fatalf("expected 0 resolver calls, got %d", len(fake.calls))
+		}
+	})
 }

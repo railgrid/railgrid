@@ -39,17 +39,17 @@ import (
 )
 
 type fakeEdgeWorkspaces struct {
-	statusRes    engine.SessionWorkspaceGitStatusResponse
-	statusErr    error
-	diffRes      runner.WorkspaceGitDiff
-	diffErr      error
-	deleteErr    error
-	browseRes    runner.FolderBrowseResponse
-	browseErr    error
-	branchesRes  runner.FolderBranchesResponse
-	branchesErr  error
-	worktreesRes runner.FolderWorktreesResponse
-	worktreesErr error
+	statusRes       engine.SessionWorkspaceGitStatusResponse
+	statusErr       error
+	diffRes         runner.WorkspaceGitDiff
+	diffErr         error
+	deleteErr       error
+	browseRes       runner.FolderBrowseResponse
+	browseErr       error
+	branchesRes     runner.FolderBranchesResponse
+	branchesErr     error
+	worktreesRes    runner.FolderWorktreesResponse
+	worktreesErr    error
 	filesListRes    runner.WorkspaceFileList
 	filesListErr    error
 	fileReadRes     runner.WorkspaceFileContent

@@ -472,6 +472,24 @@ type resolvedFolderCoords struct {
 	isGit        map[string]bool
 }
 
+func (c resolvedFolderCoords) folderKeyMode(id string) (key, mode string, ok bool) {
+	mode = c.folderModes[id]
+	if mode == "" {
+		mode = c.mode
+	}
+	if c.workspaceKey != "" {
+		return c.workspaceKey, mode, true
+	}
+	if mode == "direct" {
+		return "direct", mode, true
+	}
+	return "", mode, false
+}
+
+type folderFilesResolver interface {
+	FolderFilesResolve(ctx context.Context, workspaceKey, folderID, mode string, paths []string) (runner.WorkspaceFileResolveResponse, error)
+}
+
 func (a *Adapter) resolveSessionFolderCoords(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (resolvedFolderCoords, error) {
 	session, err := a.store.GetSession(ctx, scope, viewer, sessionID)
 	if err != nil {
@@ -700,16 +718,9 @@ func (a *Adapter) SessionWorkspaceGitDiff(ctx context.Context, scope assistant.S
 	if diffScope == "" {
 		diffScope = "working"
 	}
-	fm := coords.folderModes[folderID]
-	if fm == "" {
-		fm = coords.mode
-	}
-	wsKey := coords.workspaceKey
-	if wsKey == "" {
-		if fm != "direct" {
-			return runner.WorkspaceGitDiff{FolderID: folderID, Path: relPath, Scope: diffScope}, nil
-		}
-		wsKey = "direct"
+	wsKey, fm, ok := coords.folderKeyMode(folderID)
+	if !ok {
+		return runner.WorkspaceGitDiff{FolderID: folderID, Path: relPath, Scope: diffScope}, nil
 	}
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
@@ -730,16 +741,9 @@ func (a *Adapter) SessionWorkspaceFilesList(ctx context.Context, scope assistant
 	if !slices.Contains(coords.folderIDs, folderID) {
 		return runner.WorkspaceFileList{}, fmt.Errorf("%w: folder %q is not bound to session %q", ErrWorkspaceInvalid, folderID, sessionID)
 	}
-	fm := coords.folderModes[folderID]
-	if fm == "" {
-		fm = coords.mode
-	}
-	wsKey := coords.workspaceKey
-	if wsKey == "" {
-		if fm != "direct" {
-			return runner.WorkspaceFileList{FolderID: folderID, Path: relPath, Entries: []runner.WorkspaceFileEntry{}}, nil
-		}
-		wsKey = "direct"
+	wsKey, fm, ok := coords.folderKeyMode(folderID)
+	if !ok {
+		return runner.WorkspaceFileList{FolderID: folderID, Path: relPath, Entries: []runner.WorkspaceFileEntry{}}, nil
 	}
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
@@ -763,16 +767,9 @@ func (a *Adapter) SessionWorkspaceFileRead(ctx context.Context, scope assistant.
 	if !slices.Contains(coords.folderIDs, folderID) {
 		return runner.WorkspaceFileContent{}, fmt.Errorf("%w: folder %q is not bound to session %q", ErrWorkspaceInvalid, folderID, sessionID)
 	}
-	fm := coords.folderModes[folderID]
-	if fm == "" {
-		fm = coords.mode
-	}
-	wsKey := coords.workspaceKey
-	if wsKey == "" {
-		if fm != "direct" {
-			return runner.WorkspaceFileContent{}, ErrWorkspaceNotBound
-		}
-		wsKey = "direct"
+	wsKey, fm, ok := coords.folderKeyMode(folderID)
+	if !ok {
+		return runner.WorkspaceFileContent{}, ErrWorkspaceNotBound
 	}
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
@@ -809,32 +806,32 @@ func (a *Adapter) SessionWorkspaceFilesResolve(ctx context.Context, scope assist
 	if len(remaining) == 0 {
 		return runner.WorkspaceFileResolveResponse{Matches: matches}, nil
 	}
-	wsKey := coords.workspaceKey
-	if wsKey == "" && coords.mode != "direct" {
-		return runner.WorkspaceFileResolveResponse{Matches: matches}, nil
-	}
-	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
-	if err != nil {
-		return runner.WorkspaceFileResolveResponse{}, err
-	}
-	for i, id := range coords.folderIDs {
+	var rc folderFilesResolver
+	attempted := 0
+	for _, id := range coords.folderIDs {
 		if len(remaining) == 0 {
 			break
 		}
-		fm := coords.folderModes[id]
-		if fm == "" {
-			fm = coords.mode
+		fKey, fm, ok := coords.folderKeyMode(id)
+		if !ok {
+			continue
 		}
-		fKey := wsKey
-		if fKey == "" {
-			if fm != "direct" {
-				continue
+		if rc == nil {
+			var rErr error
+			if a.sessionFilesResolver != nil {
+				rc, rErr = a.sessionFilesResolver(ctx, cluster, agent)
+			} else {
+				rc, _, rErr = a.sessionRunnerClient(ctx, cluster, agent)
 			}
-			fKey = "direct"
+			if rErr != nil {
+				return runner.WorkspaceFileResolveResponse{}, rErr
+			}
 		}
+		isFirstAttempt := attempted == 0
+		attempted++
 		res, rErr := rc.FolderFilesResolve(ctx, fKey, id, fm, remaining)
 		if rErr != nil {
-			if i == 0 && len(matches) == 0 {
+			if isFirstAttempt && len(matches) == 0 {
 				return runner.WorkspaceFileResolveResponse{}, rErr
 			}
 			continue
