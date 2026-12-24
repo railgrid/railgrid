@@ -722,3 +722,108 @@ func TestDoesNotReallocatePortWhenChildFailsButPortIsFree(t *testing.T) {
 		t.Fatalf("assigned port = %d, want %d (must not churn when port is free)", assigned, DefaultBasePort)
 	}
 }
+
+// TestReallocatePortDropsChildWhenExhaustedAndRecovers: if every fallback port
+// in BasePort..BasePort+63 is occupied during reallocation, the manager drops
+// both the child and its port entry so a later reconcile can recover cleanly
+// once a port becomes free.
+func TestReallocatePortDropsChildWhenExhaustedAndRecovers(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	claudeBin := stubHarness(t, home, HarnessClaude)
+	var mu sync.Mutex
+	freePort := DefaultBasePort
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect:     func() (Detection, Blocked) { return Detection{HarnessClaude: claudeBin}, nil },
+		EnsureACP:  func(context.Context, string) (string, error) { return claudeBin, nil },
+		PortFree: func(port int) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return port == freePort
+		},
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "127.0.0.1:8787" {
+					return &http.Response{
+						StatusCode: http.StatusUnauthorized,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader(`{"code":"unauthorized"}`)),
+						Request:    req,
+					}, nil
+				}
+				if req.URL.Host == "127.0.0.1:8788" {
+					return capabilitiesHTTPResponse(req, "claude-code"), nil
+				}
+				return nil, fmt.Errorf("unexpected probe host %s", req.URL.Host)
+			}),
+		},
+		ProbeDeadline:  200 * time.Millisecond,
+		ProbeTimeout:   50 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.StopAll)
+
+	ctx := context.Background()
+	err = m.Reconcile(ctx)
+	if err == nil || !strings.Contains(err.Error(), "no free loopback port") {
+		t.Fatalf("expected port exhaustion error, got %v", err)
+	}
+	if _, _, ok := m.Runner(HarnessClaude); ok {
+		t.Fatal("Runner(claude) reported ok=true after port exhaustion")
+	}
+	m.mu.Lock()
+	_, hasPort := m.ports[HarnessClaude]
+	_, hasChild := m.children[HarnessClaude]
+	m.mu.Unlock()
+	if hasPort || hasChild {
+		t.Fatalf("expected port and child dropped after exhaustion, got hasPort=%v hasChild=%v", hasPort, hasChild)
+	}
+	var found bool
+	for _, st := range m.Statuses() {
+		if st.Name == HarnessClaude {
+			found = true
+			if st.Ready {
+				t.Fatalf("claude status = %+v, want Ready=false", st)
+			}
+			if len(st.Reasons) == 0 || !strings.Contains(st.Reasons[0], "no free loopback port") {
+				t.Fatalf("claude reasons = %v, want port exhaustion message", st.Reasons)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("claude missing from Statuses()")
+	}
+
+	mu.Lock()
+	freePort = DefaultBasePort + 1
+	mu.Unlock()
+
+	if err := m.Reconcile(ctx); err != nil {
+		t.Fatalf("recovery reconcile: %v", err)
+	}
+	port, _, ok := m.Runner(HarnessClaude)
+	if !ok || port != DefaultBasePort+1 {
+		t.Fatalf("Runner(claude) after recovery = (port=%d, ok=%v), want (%d, true)", port, ok, DefaultBasePort+1)
+	}
+	found = false
+	for _, st := range m.Statuses() {
+		if st.Name == HarnessClaude {
+			found = true
+			if !st.Ready {
+				t.Fatalf("claude status after recovery = %+v, want Ready=true", st)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("claude missing from Statuses() after recovery")
+	}
+}

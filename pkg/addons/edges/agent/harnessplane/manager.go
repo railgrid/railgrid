@@ -639,7 +639,7 @@ func (m *Manager) childFor(name string) (*child, error) {
 	defer m.mu.Unlock()
 	if c, ok := m.children[name]; ok {
 		if !c.supervised() && !m.opts.PortFree(c.listenPort()) {
-			port, err := m.allocateFreshPortLocked(name, map[int]bool{c.listenPort(): true})
+			port, err := m.allocatePortLocked(name, map[int]bool{c.listenPort(): true})
 			if err != nil {
 				return nil, err
 			}
@@ -647,7 +647,7 @@ func (m *Manager) childFor(name string) (*child, error) {
 		}
 		return c, nil
 	}
-	port, err := m.allocatePortLocked(name)
+	port, err := m.allocatePortLocked(name, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -676,7 +676,7 @@ func (m *Manager) reallocatePort(ctx context.Context, name string, c *child, ski
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	newPort, err := m.allocateFreshPortLocked(name, skipPorts)
+	newPort, err := m.allocatePortLocked(name, skipPorts)
 	if err != nil {
 		delete(m.ports, name)
 		delete(m.children, name)
@@ -686,26 +686,12 @@ func (m *Manager) reallocatePort(ctx context.Context, name string, c *child, ski
 	return newPort, nil
 }
 
-// allocatePortLocked reuses the harness's sticky port when it is still free,
-// otherwise picks a fresh loopback port from BasePort.
-func (m *Manager) allocatePortLocked(name string) (int, error) {
-	oldPort := m.ports[name]
-	if oldPort > 0 && m.opts.PortFree(oldPort) {
-		return oldPort, nil
-	}
-	var skip map[int]bool
-	if oldPort > 0 {
-		skip = map[int]bool{oldPort: true}
-	}
-	return m.allocateFreshPortLocked(name, skip)
-}
-
-// allocateFreshPortLocked picks the first free loopback port from BasePort that
+// allocatePortLocked picks the first free loopback port from BasePort that
 // this manager has not already handed out to another harness (and skipping any
 // port in skipPorts). Deterministic order (Names) means one machine's claude
 // runner lands on 8787 and its codex runner on 8788, which is what makes two
 // harnesses on one host work with no configuration.
-func (m *Manager) allocateFreshPortLocked(name string, skipPorts map[int]bool) (int, error) {
+func (m *Manager) allocatePortLocked(name string, skipPorts map[int]bool) (int, error) {
 	taken := map[int]bool{}
 	for port, skip := range skipPorts {
 		if skip && port > 0 {
