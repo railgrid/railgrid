@@ -48,6 +48,9 @@ const (
 	// MaxReplyMediaMarkdownBytes bounds the reply Markdown scanned for local
 	// image references so oversized replies cannot stall runner completion.
 	MaxReplyMediaMarkdownBytes = 512 << 10
+
+	// maxMarkdownRefLabelBytes matches CommonMark's 999-character link label cap.
+	maxMarkdownRefLabelBytes = 999
 )
 
 // ReplyMediaManifest describes raster images exported from a conversational
@@ -349,6 +352,10 @@ func parseMarkdownLinkDefinitions(src string) map[string]markdownDestSpan {
 			labelEnd := findClosingBracket(line, i)
 			if labelEnd > i+1 && labelEnd+1 < len(line) && line[labelEnd+1] == ':' {
 				rawLabel := line[i+1 : labelEnd]
+				if len(rawLabel) > maxMarkdownRefLabelBytes {
+					pos = nextPos
+					continue
+				}
 				norm := normalizeRefLabel(rawLabel)
 				if norm != "" {
 					if _, exists := defs[norm]; !exists {
@@ -609,24 +616,36 @@ func scanMarkdownMedia(src string, defs map[string]markdownDestSpan, includeLink
 				}
 			}
 			// Reference image/link: [alt][label], [alt][], or shortcut [alt].
-			if after < n && src[after] == '[' {
-				if refEnd, ok := bracketMatches[after]; ok {
-					label := src[after+1 : refEnd]
-					if strings.TrimSpace(label) == "" {
-						label = labelText
+			if len(defs) > 0 {
+				if after < n && src[after] == '[' {
+					if refEnd, ok := bracketMatches[after]; ok {
+						label := src[after+1 : refEnd]
+						if len(label) <= maxMarkdownRefLabelBytes {
+							if strings.TrimSpace(label) == "" {
+								if len(labelText) <= maxMarkdownRefLabelBytes {
+									label = labelText
+								} else {
+									label = ""
+								}
+							}
+							if label != "" {
+								if def, ok := defs[normalizeRefLabel(label)]; ok {
+									def.isImage = isImage
+									spans = append(spans, def)
+									pos = refEnd + 1
+									continue
+								}
+							}
+						}
 					}
-					if def, ok := defs[normalizeRefLabel(label)]; ok {
+				} else if len(labelText) <= maxMarkdownRefLabelBytes {
+					if def, ok := defs[normalizeRefLabel(labelText)]; ok {
 						def.isImage = isImage
 						spans = append(spans, def)
-						pos = refEnd + 1
+						pos = after
 						continue
 					}
 				}
-			} else if def, ok := defs[normalizeRefLabel(labelText)]; ok {
-				def.isImage = isImage
-				spans = append(spans, def)
-				pos = after
-				continue
 			}
 			if isLink {
 				pos++

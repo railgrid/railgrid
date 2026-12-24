@@ -41,7 +41,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -735,50 +734,12 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	res, callErr := state.completePrompt(promptResp.Result)
 	if callErr == nil && res.Phase == "completed" {
 		mediaHome := strings.TrimSpace(prep.home)
-		if mediaHome == "" {
-			mediaHome = strings.TrimSpace(a.cfg.Home)
-		}
 		if mediaHome == "" && launch.Credential.Kind == harness.CredentialAntigravityHost {
-			mediaHome = resolveHostHomeFromEnv(env)
+			mediaHome = a.hostHomeDir()
 		}
 		res.MediaRoots, res.MediaFreshRoots = antigravityMediaRoots(mediaHome, state.SessionID, state.Subagents, launchStartedAt)
 	}
 	return res, callErr
-}
-
-func resolveHostHomeFromEnv(env []string) string {
-	lookup := func(name string) string {
-		prefix := name + "="
-		for i := len(env) - 1; i >= 0; i-- {
-			entry := env[i]
-			if runtime.GOOS == "windows" {
-				if len(entry) >= len(prefix) && strings.EqualFold(entry[:len(prefix)], prefix) {
-					if v := strings.TrimSpace(entry[len(prefix):]); v != "" {
-						return v
-					}
-				}
-				continue
-			}
-			if strings.HasPrefix(entry, prefix) {
-				if v := strings.TrimSpace(entry[len(prefix):]); v != "" {
-					return v
-				}
-			}
-		}
-		return ""
-	}
-	if runtime.GOOS == "windows" {
-		if profile := lookup("USERPROFILE"); profile != "" {
-			return profile
-		}
-	}
-	if home := lookup("HOME"); home != "" {
-		return home
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		return strings.TrimSpace(home)
-	}
-	return ""
 }
 
 func antigravityMediaRoots(home, sessionID string, subagents map[string]*acp.Subagent, launchStartedAt time.Time) ([]string, []harness.MediaFreshRoot) {

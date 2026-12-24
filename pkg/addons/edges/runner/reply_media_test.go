@@ -196,7 +196,7 @@ func TestExtractMarkdownMediaReferencesAndRewriteReplyMedia(t *testing.T) {
 	linkOnly := "Here is your cat:\n- [cat.jpg](file:///work/cat.jpg)\n- [cozy.jpg](file:///brain/cozy.jpg)\n\n"
 	gotAppend := RewriteMarkdownReplyMedia(linkOnly,
 		map[string]string{
-			"file:///work/cat.jpg":  "railgrid-attachment://out-1",
+			"file:///work/cat.jpg":   "railgrid-attachment://out-1",
 			"file:///brain/cozy.jpg": "railgrid-attachment://out-1",
 		},
 		[]ReplyMediaEmbed{
@@ -248,6 +248,14 @@ func TestMarkdownScannerLinearOnAdversarialInput(t *testing.T) {
 	nestedLinks := strings.Repeat("[", 20000) + "![" + strings.Repeat("]", 20000) + "[ok](/a/ok.png)"
 	if got := ExtractMarkdownMediaReferences(nestedLinks); !reflect.DeepEqual(got, []MarkdownMediaRef{{Dest: "/a/ok.png", IsImage: false}}) {
 		t.Fatalf("nested brackets: got %#v, want [{Dest:/a/ok.png IsImage:false}]", got)
+	}
+	nestedTextNoDefs := strings.Repeat("[", 20000) + "x" + strings.Repeat("]", 20000) + "[ok](/a/ok.png)"
+	if got := ExtractMarkdownMediaReferences(nestedTextNoDefs); !reflect.DeepEqual(got, []MarkdownMediaRef{{Dest: "/a/ok.png", IsImage: false}}) {
+		t.Fatalf("nested text brackets (no defs): got %#v, want [{Dest:/a/ok.png IsImage:false}]", got)
+	}
+	nestedTextWithDefs := strings.Repeat("[", 20000) + "x" + strings.Repeat("]", 20000) + "[ok](/a/ok.png)\n\n[ref]: /a/ref.png\n"
+	if got := ExtractMarkdownMediaReferences(nestedTextWithDefs); !reflect.DeepEqual(got, []MarkdownMediaRef{{Dest: "/a/ok.png", IsImage: false}}) {
+		t.Fatalf("nested text brackets (with defs): got %#v, want [{Dest:/a/ok.png IsImage:false}]", got)
 	}
 	// Oversized input is skipped cleanly.
 	huge := strings.Repeat("a", MaxReplyMediaMarkdownBytes) + "![ok](/a/ok.png)"
