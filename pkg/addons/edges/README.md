@@ -271,7 +271,10 @@ runners as `--runner-user` (`RAILGRID_AGENT_RUNNER_USER`), creating
 and the workspace directories and clones its turns run in, are kept under
 `<state-dir>/runners/<edge>/<harness>` (as root, under the runner account's
 `~/.railgrid/runner/`); switching a harness off stops the runner and keeps
-them. No harness credential is kept on the machine: each turn brings its own.
+them. Host-authenticated turns use the host account's native CLI home and
+login (`~/.claude`, `~/.codex`, `~/.gemini`) by default unless disabled in
+`spec.harness.disabledHostAuthHarnesses`; per-turn BYO credentials use
+isolated directories under `<state-dir>/runners/<edge>/<harness>/state/credentials/`.
 
 The agent reports every harness it knows in `status.harnesses` (detected,
 enabled, ready, version, and why not), and sums them up in the `HarnessReady`

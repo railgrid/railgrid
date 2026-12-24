@@ -62,8 +62,8 @@ type ModelProviderAuthMode string
 const (
 	// ModelProviderAuthSecret reads credentials from spec.secretRef (default).
 	ModelProviderAuthSecret ModelProviderAuthMode = "secret"
-	// ModelProviderAuthHost uses an edge-managed harness login on edges
-	// that explicitly opted into hostAuthHarnesses.
+	// ModelProviderAuthHost uses the edge host account's native CLI login
+	// (enabled by default unless disabled in spec.harness.disabledHostAuthHarnesses).
 	ModelProviderAuthHost ModelProviderAuthMode = "host"
 )
 
@@ -137,8 +137,9 @@ type ModelProviderSpec struct {
 	Type ModelProviderType `json:"type"`
 
 	// AuthMode selects how a harness ModelProvider authenticates. Empty
-	// ("secret") reads credentials from secretRef; "host" uses an edge-managed
-	// login on edges that opted into hostAuthHarnesses (claude-code, codex, or
+	// ("secret") reads credentials from secretRef; "host" uses the edge host
+	// account's native CLI login (enabled by default unless disabled in
+	// spec.harness.disabledHostAuthHarnesses; claude-code, codex, or
 	// antigravity).
 	// +optional
 	AuthMode ModelProviderAuthMode `json:"authMode,omitempty"`

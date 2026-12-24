@@ -47,7 +47,31 @@ func TestCodexHostEnvironmentMode(t *testing.T) {
 		return m
 	}
 
-	// Default (host workstation) mode keeps real HOME/git/SSH/AWS, isolates CODEX_HOME & LLM keys, strips Railgrid secrets.
+	// Native host mode keeps real HOME/git/SSH/AWS and ambient CODEX_HOME, strips LLM keys & Railgrid secrets.
+	t.Setenv("CODEX_HOME", "/real/alice/.codex-custom")
+	nativeAdapter := New(Config{PermissionMode: PermissionAcceptEdits}).(*Adapter)
+	nativeBase := nativeAdapter.baseEnv("", "")
+	native := toMap(nativeBase)
+	for k, want := range map[string]string{
+		"HOME":              "/real/alice",
+		"XDG_CONFIG_HOME":   "/real/alice/.config",
+		"GIT_CONFIG_GLOBAL": "/real/alice/.gitconfig",
+		"GIT_AUTHOR_NAME":   "Alice",
+		"SSH_AUTH_SOCK":     "/tmp/ssh.sock",
+		"AWS_PROFILE":       "work",
+		"CODEX_HOME":        "/real/alice/.codex-custom",
+	} {
+		if native[k] != want {
+			t.Errorf("native[%s] = %q, want %q", k, native[k], want)
+		}
+	}
+	for _, k := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "RAILGRID_AGENT_SECRET"} {
+		if _, ok := native[k]; ok {
+			t.Errorf("native mode leaked %s", k)
+		}
+	}
+
+	// Override / BYO mode keeps real HOME/git/SSH/AWS, isolates CODEX_HOME & LLM keys, strips Railgrid secrets.
 	hostAdapter := New(Config{Home: runnerHome, PermissionMode: PermissionAcceptEdits}).(*Adapter)
 	base := hostAdapter.baseEnv(runnerHome, "")
 	env := acp.OverrideEnv(base, []string{"GH_TOKEN=explicit-gh-token"})
@@ -73,7 +97,7 @@ func TestCodexHostEnvironmentMode(t *testing.T) {
 	}
 
 	// CODEX_CONFIG uses danger-full-access + shell_environment_policy inherit=all, while keeping approval_policy=on-request for acceptEdits.
-	rawCfg, err := hostAdapter.buildCodexConfigJSON(PermissionAcceptEdits, nil)
+	rawCfg, err := hostAdapter.buildCodexConfigJSON(PermissionAcceptEdits)
 	if err != nil {
 		t.Fatalf("buildCodexConfigJSON: %v", err)
 	}

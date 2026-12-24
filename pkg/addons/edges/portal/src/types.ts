@@ -73,7 +73,7 @@ export interface EdgeObject {
     harness?: {
       mode?: string
       enabled?: string[]
-      hostAuthHarnesses?: string[]
+      disabledHostAuthHarnesses?: string[]
       permissionMode?: HarnessPermissionMode | string
       allowedTools?: string[]
     }

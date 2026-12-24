@@ -33,17 +33,17 @@ describe('harness config helpers', () => {
   })
 
   it('reports host auth blockers for claude, codex, and antigravity host-mode providers', () => {
-    for (const [providerType, name] of [
-      [MODEL_PROVIDER_CLAUDE_CODE, 'claude'],
-      [MODEL_PROVIDER_CODEX, 'codex'],
-      [MODEL_PROVIDER_ANTIGRAVITY, 'antigravity'],
+    for (const [providerType, name, cmd] of [
+      [MODEL_PROVIDER_CLAUDE_CODE, 'claude', 'claude auth login'],
+      [MODEL_PROVIDER_CODEX, 'codex', 'codex login'],
+      [MODEL_PROVIDER_ANTIGRAVITY, 'antigravity', 'agy acp --login'],
     ] as const) {
       const disabledEdge = edgeWithHarness([{ name, detected: true, enabled: true, ready: true, hostAuth: 'disabled' }])
       expect(harnessProblem(disabledEdge, providerType, false)).toBe('')
       expect(harnessProblem(disabledEdge, providerType, true)).toContain('host login is disabled')
 
       const loginRequiredEdge = edgeWithHarness([{ name, detected: true, enabled: true, ready: true, hostAuth: 'login_required' }])
-      expect(harnessProblem(loginRequiredEdge, providerType, true)).toContain(`railgrid-agent harness login ${name}`)
+      expect(harnessProblem(loginRequiredEdge, providerType, true)).toContain(cmd)
 
       const readyEdge = edgeWithHarness([{ name, detected: true, enabled: true, ready: true, hostAuth: 'ready' }])
       expect(harnessProblem(readyEdge, providerType, true)).toBe('')

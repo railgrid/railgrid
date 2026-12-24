@@ -31,12 +31,12 @@ import (
 // unreachable must run what it was last told rather than what its install flags
 // said, and rather than nothing at all.
 type cacheRecord struct {
-	Mode              Mode     `json:"mode"`
-	Enabled           []string `json:"enabled,omitempty"`
-	HostAuthHarnesses []string `json:"hostAuthHarnesses,omitempty"`
-	PermissionMode    string   `json:"permissionMode,omitempty"`
-	AllowedTools      []string `json:"allowedTools,omitempty"`
-	UpdatedAt         string   `json:"updatedAt"`
+	Mode                      Mode     `json:"mode"`
+	Enabled                   []string `json:"enabled,omitempty"`
+	DisabledHostAuthHarnesses []string `json:"disabledHostAuthHarnesses,omitempty"`
+	PermissionMode            string   `json:"permissionMode,omitempty"`
+	AllowedTools              []string `json:"allowedTools,omitempty"`
+	UpdatedAt                 string   `json:"updatedAt"`
 }
 
 // CachePath is <stateDir>/agents/<edge>.harness.json, next to what else the
@@ -64,11 +64,11 @@ func LoadCache(path string) (Setting, bool, error) {
 		return Setting{}, false, fmt.Errorf("decoding %s: %w", path, err)
 	}
 	setting := Setting{
-		Mode:              record.Mode,
-		Enabled:           record.Enabled,
-		HostAuthHarnesses: record.HostAuthHarnesses,
-		PermissionMode:    record.PermissionMode,
-		AllowedTools:      record.AllowedTools,
+		Mode:                      record.Mode,
+		Enabled:                   record.Enabled,
+		DisabledHostAuthHarnesses: record.DisabledHostAuthHarnesses,
+		PermissionMode:            record.PermissionMode,
+		AllowedTools:              record.AllowedTools,
 	}
 	if err := setting.Validate(); err != nil {
 		return Setting{}, false, fmt.Errorf("%s: %w", path, err)
@@ -83,12 +83,12 @@ func WriteCache(path string, setting Setting) error {
 		return err
 	}
 	body, err := json.Marshal(cacheRecord{
-		Mode:              setting.mode(),
-		Enabled:           setting.Enabled,
-		HostAuthHarnesses: setting.HostAuthHarnesses,
-		PermissionMode:    setting.PermissionMode,
-		AllowedTools:      setting.AllowedTools,
-		UpdatedAt:         time.Now().UTC().Format(time.RFC3339),
+		Mode:                      setting.mode(),
+		Enabled:                   setting.Enabled,
+		DisabledHostAuthHarnesses: setting.DisabledHostAuthHarnesses,
+		PermissionMode:            setting.PermissionMode,
+		AllowedTools:              setting.AllowedTools,
+		UpdatedAt:                 time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		return err

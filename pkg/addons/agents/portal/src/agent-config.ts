@@ -314,6 +314,13 @@ export function edgeHarnessSummary(edge: EdgeServer): string {
   return harnesses.map(h => `${h.name} ${h.ready ? 'ready' : h.enabled ? 'not ready' : h.detected ? 'off' : 'not installed'}`).join(', ')
 }
 
+function nativeLoginCommand(name: string): string {
+  if (name === 'claude') return 'claude auth login'
+  if (name === 'codex') return 'codex login'
+  if (name === 'antigravity') return 'agy acp --login'
+  return name
+}
+
 // harnessProblem says why the chosen harness cannot run on the chosen edge,
 // or '' when it can (or there is nothing to judge yet).
 export function harnessProblem(edge: EdgeServer | undefined, providerType: string, hostAuth = false): string {
@@ -330,9 +337,9 @@ export function harnessProblem(edge: EdgeServer | undefined, providerType: strin
   if (hostAuth) {
     if (status.hostAuth === 'ready') return ''
     if (status.hostAuth === 'login_required') {
-      return `${label} host login is enabled on ${edge.metadata.name} but not signed in; run "railgrid-agent harness login ${name}" on that machine.`
+      return `${label} is not signed in on ${edge.metadata.name}; run "${nativeLoginCommand(name)}" on that machine.`
     }
-    return `${label} host login is disabled on ${edge.metadata.name}; enable it under Harness host logins on the edge page.`
+    return `${label} host login is disabled on ${edge.metadata.name}; enable it under Coding harnesses on the edge page.`
   }
   return ''
 }

@@ -23,17 +23,16 @@ limitations under the License.
 // modes are supported:
 //
 //   - codex-auth: materializes the caller's auth.json inside a separate
-//     stateless home (.auth-home) for the duration of one launch and deletes it
-//     before returning, so it can never fall back to host auth.
-//   - codex-host: explicitly opted-in host-managed login cached inside
-//     Config.Home via `railgrid-agent harness login codex`. Refused unless
-//     Config.AllowHostAuth is true.
+//     stateless home (auth-home) for the duration of one launch and deletes it
+//     before returning, so it can never overwrite or fall back to host auth.
+//   - codex-host: uses the host account's native Codex login and config
+//     (~/.codex, or Config.Home when explicitly overridden). Refused only when
+//     Config.AllowHostAuth is false.
 //
 // Runner-owned execution policies are forwarded via CODEX_CONFIG:
 //
-//   - features: { apps: false, plugins: false, hooks: false, default_mode_request_user_input: true }
+//   - features: { default_mode_request_user_input: true }
 //   - sandbox_mode ("danger-full-access") and shell_environment_policy (inherit: "all")
-//   - projects trust table from validated runner-owned config.toml
 //   - CODEX_ACP_APP_SERVER_CRASH_LIMIT=0 so codex-acp never respawns an orphan
 //     app-server during shutdown or mid-turn failure.
 package codex
@@ -73,22 +72,6 @@ const (
 	maxCodexAuthBytes = 64 << 10
 )
 
-// Interactive config, MCP, and hook entries remain rejected in runner homes.
-var unsafeHomeEntries = map[string]struct{}{ //nolint:gochecknoglobals // immutable worker-home policy
-	".codex":      {},
-	".mcp.json":   {},
-	".mcp.toml":   {},
-	"config":      {},
-	"config.json": {},
-	"config.toml": {},
-	"hooks":       {},
-	"mcp":         {},
-	"mcp.json":    {},
-	"mcp.toml":    {},
-	"plugins":     {},
-	"prompts":     {},
-}
-
 var (
 	authTaskHomeRetention = 30 * 24 * time.Hour
 	maxAuthTaskHomes      = 200
@@ -122,7 +105,7 @@ const (
 	PermissionBypass PermissionMode = harness.PermissionModeBypass
 )
 
-// Config selects the Codex ACP adapter executable and its isolated worker home.
+// Config selects the Codex ACP adapter executable and optional overrides.
 type Config struct {
 	Environment harness.EnvironmentConfig
 	// Binary is the `codex-acp` executable.
@@ -130,10 +113,13 @@ type Config struct {
 	// CLIBinary optionally overrides the underlying `codex` executable via
 	// CODEX_PATH. Empty uses the @openai/codex binary bundled with codex-acp.
 	CLIBinary string
-	// Home is a runner-owned CODEX_HOME. It must be separate from an
-	// interactive user's Codex home.
+	// Home is an optional CODEX_HOME override. Empty uses the host account's
+	// native Codex home (~/.codex or ambient CODEX_HOME).
 	Home string
-	// WorktreeRoot permits trust-only configuration for managed task checkouts.
+	// CredentialStateDir holds the isolated auth-home used only for explicit
+	// BYO-credential turns (codex-auth).
+	CredentialStateDir string
+	// WorktreeRoot permits managed task checkouts under it.
 	WorktreeRoot string
 	// AllowedWorkdirs are additional host-validated enrolled directories allowed
 	// for direct folder-workspace launches and sibling folders.
@@ -141,8 +127,8 @@ type Config struct {
 	Model           string
 	ExpectedVersion string
 	PermissionMode  PermissionMode
-	// AllowHostAuth permits CredentialCodexHost launches using cached
-	// credentials in Home. False (default) refuses host-auth launches.
+	// AllowHostAuth permits CredentialCodexHost launches using the host
+	// account's native login (or cached login in Home when overridden).
 	AllowHostAuth bool
 	// RegistryURLs are HTTPS endpoints checked before launches.
 	RegistryURLs []string
@@ -164,8 +150,15 @@ type Adapter struct {
 	hostAuthCacheModelsAt  time.Time
 }
 
+func (a *Adapter) hostLockKey() string {
+	if dir := a.hostConfigDir(); dir != "" {
+		return dir
+	}
+	return "__native_host__"
+}
+
 func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
-	return a.homeLocks.Acquire(ctx, a.cfg.Home)
+	return a.homeLocks.Acquire(ctx, a.hostLockKey())
 }
 
 var (
@@ -204,21 +197,24 @@ func (a *Adapter) RecoverProcessCleanup(ctx context.Context, reference string) (
 // model catalog (via session/options), and host-auth status when enabled.
 func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	info := harness.Info{Name: HarnessName, HostAuth: hostAuthDisabled}
-	if err := a.ensureHome(a.cfg.Home); err != nil {
+	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
 		return info, err
 	}
-	// Clean up any stale ephemeral auth.json left behind by crashed codex-auth turns.
-	authRoot := filepath.Clean(a.cfg.Home) + ".auth-home"
-	_ = os.Remove(filepath.Join(authRoot, codexAuthFileName))
-	if staleAuthFiles, globErr := filepath.Glob(filepath.Join(authRoot, "tasks", "*", codexAuthFileName)); globErr == nil {
-		for _, path := range staleAuthFiles {
-			_ = os.Remove(path)
+	if strings.TrimSpace(a.cfg.Home) != "" {
+		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
+			return info, err
 		}
 	}
-	_ = os.RemoveAll(filepath.Join(authRoot, "launches"))
-	a.pruneAuthTaskHomes(time.Now())
-	if _, err := loadCodexConfig(a.cfg.Home, a.cfg.WorktreeRoot); err != nil {
-		return info, err
+	// Clean up any stale ephemeral auth.json left behind by crashed codex-auth turns.
+	if authRoot := a.persistentBYOAuthHome(); authRoot != "" {
+		_ = os.Remove(filepath.Join(authRoot, codexAuthFileName))
+		if staleAuthFiles, globErr := filepath.Glob(filepath.Join(authRoot, "tasks", "*", codexAuthFileName)); globErr == nil {
+			for _, path := range staleAuthFiles {
+				_ = os.Remove(path)
+			}
+		}
+		_ = os.RemoveAll(filepath.Join(authRoot, "launches"))
+		a.pruneAuthTaskHomes(time.Now())
 	}
 	info.SandboxMode = a.sandboxMode()
 	version, err := a.probeVersion(ctx)
@@ -233,11 +229,13 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		info.Reasons = append(info.Reasons, err.Error())
 	}
 
-	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
-	if err := a.ensureHome(probeHome); err != nil {
-		return info, err
+	probeDir, err := os.MkdirTemp("", "railgrid-codex-probe-*")
+	if err != nil {
+		return info, fmt.Errorf("creating codex probe directory: %w", err)
 	}
-	homeForProbe := probeHome
+	defer func() { _ = os.RemoveAll(probeDir) }()
+
+	homeForProbe := probeDir
 	if a.cfg.AllowHostAuth {
 		releaseHostHome, lockErr := a.acquireHostHome(ctx)
 		if lockErr != nil {
@@ -247,7 +245,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		homeForProbe = a.cfg.Home
 	}
 	env := a.baseEnv(homeForProbe, "")
-	procHandle, err := a.startServer(ctx, probeHome, env, nil)
+	procHandle, err := a.startServer(ctx, probeDir, env, nil)
 	if err != nil {
 		return info, err
 	}
@@ -257,11 +255,11 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		return info, fmt.Errorf("probing Codex ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
 	}
 
-	models, _ := a.probeModelsFromConn(ctx, procHandle.Conn, probeHome)
+	models, _ := a.probeModelsFromConn(ctx, procHandle.Conn, probeDir)
 	info.Models = harness.CloneModels(models)
 
 	if a.cfg.AllowHostAuth {
-		sig := hostAuthFileSignature(a.cfg.Home)
+		sig := hostAuthFileSignature(a.hostConfigDir())
 		if state, definitive := a.probeHostAuth(ctx, procHandle.Conn); definitive {
 			info.HostAuth = state
 			a.hostAuthMu.Lock()
@@ -281,9 +279,13 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 }
 
 func (a *Adapter) probeVersion(ctx context.Context) (string, error) {
-	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
+	probeDir, err := os.MkdirTemp("", "railgrid-codex-version-*")
+	if err != nil {
+		return "", fmt.Errorf("creating codex version probe directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(probeDir) }()
 	cmd := exec.CommandContext(ctx, a.cfg.Binary, "--version") //nolint:gosec // operator-configured binary
-	cmd.Env = a.baseEnv(probeHome, "")
+	cmd.Env = a.baseEnv(probeDir, "")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("running Codex ACP version probe: %w: %s", err, acp.TrimOutput(output))
@@ -301,7 +303,7 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	if !a.cfg.AllowHostAuth {
 		return hostAuthDisabled
 	}
-	sig := hostAuthFileSignature(a.cfg.Home)
+	sig := hostAuthFileSignature(a.hostConfigDir())
 	a.hostAuthMu.Lock()
 	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
 		cached := a.hostAuthCacheState
@@ -317,7 +319,7 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	defer releaseHostHome()
 
 	// Re-check cache after acquiring the lock (double-checked locking).
-	sig = hostAuthFileSignature(a.cfg.Home)
+	sig = hostAuthFileSignature(a.hostConfigDir())
 	a.hostAuthMu.Lock()
 	if a.hostAuthCacheState != "" && a.hostAuthCacheSig == sig && time.Since(a.hostAuthCacheAt) < hostAuthCacheTTL {
 		cached := a.hostAuthCacheState
@@ -327,23 +329,21 @@ func (a *Adapter) ProbeHostAuth(ctx context.Context) string {
 	a.hostAuthMu.Unlock()
 
 	state, definitive := "", false
-	if err := a.ensureHome(a.cfg.Home); err == nil {
-		probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
-		if err := a.ensureHome(probeHome); err == nil {
-			env := a.baseEnv(a.cfg.Home, "")
-			if procHandle, err := a.startServer(ctx, probeHome, env, nil); err == nil {
-				func() {
-					defer func() { _ = procHandle.Stop() }()
-					if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil); err == nil {
-						state, definitive = a.probeHostAuth(ctx, procHandle.Conn)
-					}
-				}()
-			}
+	if probeDir, err := os.MkdirTemp("", "railgrid-codex-auth-probe-*"); err == nil {
+		defer func() { _ = os.RemoveAll(probeDir) }()
+		env := a.baseEnv(a.cfg.Home, "")
+		if procHandle, err := a.startServer(ctx, probeDir, env, nil); err == nil {
+			func() {
+				defer func() { _ = procHandle.Stop() }()
+				if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil); err == nil {
+					state, definitive = a.probeHostAuth(ctx, procHandle.Conn)
+				}
+			}()
 		}
 	}
 
 	if definitive && ctx.Err() == nil {
-		sigAfter := hostAuthFileSignature(a.cfg.Home)
+		sigAfter := hostAuthFileSignature(a.hostConfigDir())
 		a.hostAuthMu.Lock()
 		prevSig := a.hostAuthCacheSig
 		a.hostAuthCacheState = state
@@ -391,7 +391,7 @@ func (a *Adapter) fallbackHostAuthState(sig string) string {
 
 // ProbeModels returns the normalized model families reported by codex-acp.
 func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
-	sig := hostAuthFileSignature(a.cfg.Home)
+	sig := hostAuthFileSignature(a.hostConfigDir())
 	a.hostAuthMu.Lock()
 	if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && len(a.hostAuthCacheModels) > 0 {
 		cached := harness.CloneModels(a.hostAuthCacheModels)
@@ -408,7 +408,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 		defer releaseHostHome()
 
 		// Re-check cache after acquiring the lock (double-checked locking).
-		sig = hostAuthFileSignature(a.cfg.Home)
+		sig = hostAuthFileSignature(a.hostConfigDir())
 		a.hostAuthMu.Lock()
 		if a.hostAuthCacheState == hostAuthReady && a.hostAuthCacheModelsSig == sig && !a.hostAuthCacheModelsAt.IsZero() && time.Since(a.hostAuthCacheModelsAt) < modelCatalogCacheTTL && len(a.hostAuthCacheModels) > 0 {
 			cached := harness.CloneModels(a.hostAuthCacheModels)
@@ -418,18 +418,17 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 		a.hostAuthMu.Unlock()
 	}
 
-	probeHome := filepath.Clean(a.cfg.Home) + ".probe-home"
-	if err := a.ensureHome(probeHome); err != nil {
-		return nil, err
+	probeDir, err := os.MkdirTemp("", "railgrid-codex-models-*")
+	if err != nil {
+		return nil, fmt.Errorf("creating codex model probe directory: %w", err)
 	}
-	homeForProbe := probeHome
+	defer func() { _ = os.RemoveAll(probeDir) }()
+	homeForProbe := probeDir
 	if a.cfg.AllowHostAuth {
-		if err := a.ensureHome(a.cfg.Home); err == nil {
-			homeForProbe = a.cfg.Home
-		}
+		homeForProbe = a.cfg.Home
 	}
 	env := a.baseEnv(homeForProbe, "")
-	procHandle, err := a.startServer(ctx, probeHome, env, nil)
+	procHandle, err := a.startServer(ctx, probeDir, env, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +436,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil); err != nil {
 		return nil, err
 	}
-	models, err := a.probeModelsFromConn(ctx, procHandle.Conn, probeHome)
+	models, err := a.probeModelsFromConn(ctx, procHandle.Conn, probeDir)
 	if err != nil {
 		return nil, err
 	}
@@ -445,7 +444,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 		return nil, errors.New("codex session/options returned no models")
 	}
 	if ctx.Err() == nil {
-		sigAfter := hostAuthFileSignature(a.cfg.Home)
+		sigAfter := hostAuthFileSignature(a.hostConfigDir())
 		a.hostAuthMu.Lock()
 		if a.hostAuthCacheState == hostAuthReady {
 			a.hostAuthCacheModels = harness.CloneModels(models)
@@ -505,8 +504,13 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if err != nil {
 		return result, err
 	}
-	if err := a.ensureHome(a.cfg.Home); err != nil {
+	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
 		return result, err
+	}
+	if strings.TrimSpace(a.cfg.Home) != "" {
+		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
+			return result, err
+		}
 	}
 	if err := validateLaunch(launch); err != nil {
 		return result, err
@@ -515,16 +519,16 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
-	if err := a.validateLaunchConfiguration(launch.Workdir); err != nil {
+	if err := a.validateWorkdir(launch.Workdir); err != nil {
 		return result, err
 	}
 	for _, dir := range launch.AdditionalDirs {
-		if err := a.validateLaunchConfiguration(dir); err != nil {
+		if err := a.validateWorkdir(dir); err != nil {
 			return result, fmt.Errorf("additional directory %q rejected: %w", dir, err)
 		}
 	}
 	if launch.InputDir != "" {
-		if err := a.validateLaunchConfiguration(launch.InputDir); err != nil {
+		if err := a.validateWorkdir(launch.InputDir); err != nil {
 			return result, fmt.Errorf("input directory %q rejected: %w", launch.InputDir, err)
 		}
 	}
@@ -544,9 +548,9 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return harness.Result{Phase: phase, SessionID: launch.SessionID, Blocker: blocker}, nil
 	}
 	if writeEphemeralAuth {
-		// Hold the per-home lock until ensureHome and ephemeral auth cleanup
-		// complete so concurrent launches with the same task ID cannot race on
-		// directory inspection or overwrite/remove each other's auth.json.
+		// Hold the per-home lock until ensureIsolatedDir and ephemeral auth
+		// cleanup complete so concurrent launches with the same task ID cannot
+		// race on directory inspection or overwrite/remove each other's auth.json.
 		// Distinct tasks use distinct targetHomes and run completely in parallel.
 		releaseAuthHome, lockErr := a.homeLocks.Acquire(ctx, targetHome)
 		if lockErr != nil {
@@ -574,13 +578,10 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			}
 		}()
 	}
-	if err := a.ensureHome(targetHome); err != nil {
-		return result, err
-	}
-
-	policy, err := loadCodexConfig(a.cfg.Home, a.cfg.WorktreeRoot)
-	if err != nil {
-		return result, err
+	if strings.TrimSpace(targetHome) != "" {
+		if err := ensureIsolatedDir(targetHome); err != nil {
+			return result, err
+		}
 	}
 	if err := a.prepareEnvironment(ctx); err != nil {
 		return result, err
@@ -615,7 +616,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	baseEnv := a.baseEnv(targetHome, scratchDir)
-	codexConfigJSON, err := a.buildCodexConfigJSON(effectiveMode, policy)
+	codexConfigJSON, err := a.buildCodexConfigJSON(effectiveMode)
 	if err != nil {
 		return result, err
 	}
@@ -665,7 +666,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		ShortName:    "codex",
 		DisplayName:  "Codex",
 		MsgIDPrefix:  "codex",
-		HostAuthHint: "Codex host login expired or missing; run `railgrid-agent harness login codex` on this edge",
+		HostAuthHint: "Codex host login expired or missing; sign in with `codex login` on this edge",
 		Emit:         emit,
 		SessionID:    launch.SessionID,
 		AttemptID:    launch.AttemptID,
@@ -840,7 +841,18 @@ func (a *Adapter) resolveLaunchAuth(launch harness.Launch) (home string, writeEp
 		if !isCodexAuthSession(cred.Value) {
 			return "", false, false, "Codex authentication payload is not a Codex auth.json object", nil
 		}
-		authRoot := filepath.Clean(a.cfg.Home) + ".auth-home"
+		authRoot := a.persistentBYOAuthHome()
+		if authRoot == "" {
+			launchHome, mkErr := os.MkdirTemp("", "railgrid-codex-auth-home-*")
+			if mkErr != nil {
+				return "", false, false, "", fmt.Errorf("creating codex launch home: %w", mkErr)
+			}
+			if chErr := os.Chmod(launchHome, 0o700); chErr != nil {
+				_ = os.RemoveAll(launchHome)
+				return "", false, false, "", fmt.Errorf("protecting codex launch home: %w", chErr)
+			}
+			return launchHome, true, true, "", nil
+		}
 		if err := ensureAuthContainerDir(authRoot); err != nil {
 			return "", false, false, "", err
 		}
@@ -879,16 +891,23 @@ func (a *Adapter) resolveLaunchAuth(launch harness.Launch) (home string, writeEp
 	}
 }
 
-func (a *Adapter) buildCodexConfigJSON(mode PermissionMode, policy *codexConfig) (string, error) {
+func (a *Adapter) persistentBYOAuthHome() string {
+	if base := strings.TrimSpace(a.cfg.CredentialStateDir); base != "" {
+		return filepath.Join(base, "auth-home")
+	}
+	if base := strings.TrimSpace(a.cfg.Home); base != "" {
+		return filepath.Clean(base) + ".auth-home"
+	}
+	return ""
+}
+
+func (a *Adapter) buildCodexConfigJSON(mode PermissionMode) (string, error) {
 	approvalPolicy := "on-request"
 	if mode == PermissionBypass {
 		approvalPolicy = "never"
 	}
 	cfg := map[string]any{
 		"features": map[string]any{
-			"apps":                            false,
-			"plugins":                         false,
-			"hooks":                           false,
 			"default_mode_request_user_input": true,
 		},
 		"suppress_unstable_features_warning": true,
@@ -898,13 +917,6 @@ func (a *Adapter) buildCodexConfigJSON(mode PermissionMode, policy *codexConfig)
 			"inherit":                 "all",
 			"ignore_default_excludes": true,
 		},
-	}
-	if policy != nil && len(policy.Projects) > 0 {
-		projects := make(map[string]any, len(policy.Projects))
-		for p, v := range policy.Projects {
-			projects[p] = map[string]string{"trust_level": v.TrustLevel}
-		}
-		cfg["projects"] = projects
 	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
@@ -1069,7 +1081,11 @@ func (a *Adapter) maybePruneAuthTaskHomes(now time.Time) {
 }
 
 func (a *Adapter) pruneAuthTaskHomes(now time.Time) {
-	tasksDir := filepath.Join(filepath.Clean(a.cfg.Home)+".auth-home", "tasks")
+	authRoot := a.persistentBYOAuthHome()
+	if authRoot == "" {
+		return
+	}
+	tasksDir := filepath.Join(authRoot, "tasks")
 	entries, err := os.ReadDir(tasksDir)
 	if err != nil {
 		return
@@ -1146,51 +1162,42 @@ func ensureAuthContainerDir(dir string) error {
 	return nil
 }
 
-func (a *Adapter) ensureHome(home string) error {
-	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
-		return err
+// ensureIsolatedDir creates a 0700 directory for BYO-credential runs or an
+// explicitly configured Home override. Native host homes are never inspected
+// or restricted.
+func ensureIsolatedDir(dir string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return errors.New("codex isolated directory is required")
 	}
-	home = strings.TrimSpace(home)
-	if home == "" {
-		return errors.New("codex runner home is required and must be dedicated to the worker")
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("codex isolated directory must be absolute: %q", dir)
 	}
-	if !filepath.IsAbs(home) {
-		return fmt.Errorf("codex runner home must be absolute: %q", home)
-	}
-	if info, err := os.Lstat(home); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("codex runner home must not be a symlink: %q", home)
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("codex isolated directory must not be a symlink: %q", dir)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect codex runner home: %w", err)
+		return fmt.Errorf("inspect codex isolated directory: %w", err)
 	}
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		return fmt.Errorf("creating codex runner home: %w", err)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating codex isolated directory: %w", err)
 	}
-	if err := os.Chmod(home, 0o700); err != nil {
-		return fmt.Errorf("protecting codex runner home: %w", err)
-	}
-	entries, err := os.ReadDir(home)
-	if err != nil {
-		return fmt.Errorf("reading codex runner home: %w", err)
-	}
-	for _, entry := range entries {
-		name := strings.ToLower(entry.Name())
-		if entry.Name() == "plugins" && entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
-			continue
-		}
-		if name == codexConfigName && entry.Name() == codexConfigName {
-			if _, err := validateCodexConfig(home, a.cfg.WorktreeRoot); err != nil {
-				return err
-			}
-			continue
-		}
-		if _, unsafe := unsafeHomeEntries[name]; unsafe {
-			return fmt.Errorf("codex runner home contains interactive configuration %q; use a dedicated worker home", entry.Name())
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("codex runner home contains symlink %q; use a dedicated worker home", entry.Name())
-		}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("protecting codex isolated directory: %w", err)
 	}
 	return nil
+}
+
+func (a *Adapter) hostConfigDir() string {
+	if override := strings.TrimSpace(a.cfg.Home); override != "" {
+		return override
+	}
+	if envDir := strings.TrimSpace(os.Getenv("CODEX_HOME")); envDir != "" {
+		return envDir
+	}
+	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+		return filepath.Join(h, ".codex")
+	}
+	return ""
 }
 
 func (a *Adapter) baseEnv(home, logDir string) []string {
@@ -1199,7 +1206,7 @@ func (a *Adapter) baseEnv(home, logDir string) []string {
 		"NO_BROWSER=1",
 		"CODEX_ACP_PROMPT_SUGGESTIONS=false",
 		"CODEX_ACP_APP_SERVER_CRASH_LIMIT=0",
-		`CODEX_CONFIG={"features":{"apps":false,"plugins":false,"hooks":false},"suppress_unstable_features_warning":true}`,
+		`CODEX_CONFIG={"suppress_unstable_features_warning":true}`,
 	)
 	if strings.TrimSpace(a.cfg.CLIBinary) != "" {
 		env = append(env, "CODEX_PATH="+a.cfg.CLIBinary)
@@ -1212,10 +1219,12 @@ func (a *Adapter) baseEnv(home, logDir string) []string {
 
 func safeHostEnv(home string) []string {
 	var extra []string
+	blocked := blockedHostEnvKeyForHost
 	if strings.TrimSpace(home) != "" {
+		blocked = blockedHostEnvKey
 		extra = append(extra, "CODEX_HOME="+home)
 	}
-	return harness.FilterHostEnv(os.Environ(), blockedHostEnvKey, extra...)
+	return harness.FilterHostEnv(os.Environ(), blocked, extra...)
 }
 
 func blockedHostEnvKey(key string) bool {
@@ -1229,6 +1238,13 @@ func blockedHostEnvKey(key string) bool {
 		return true
 	}
 	return key == "INITIAL_AGENT_MODE" || key == "APP_SERVER_LOGS"
+}
+
+func blockedHostEnvKeyForHost(key string) bool {
+	if key == "CODEX_HOME" {
+		return false
+	}
+	return blockedHostEnvKey(key)
 }
 
 func validateLaunch(launch harness.Launch) error {

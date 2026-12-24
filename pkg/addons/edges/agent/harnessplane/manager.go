@@ -557,7 +557,7 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 		if err := c.ensure(ctx, binary, permissionLimits{
 			mode:            setting.ResolvePermissionMode(),
 			allowedTools:    setting.AllowedTools,
-			hostAuth:        slices.Contains(setting.HostAuthHarnesses, name),
+			hostAuth:        setting.HostAuthEnabled(name),
 			enrolledFolders: enrolledFolders,
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("harness %s: %w", name, err))

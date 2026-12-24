@@ -16,6 +16,8 @@ limitations under the License.
 
 package v1alpha1
 
+import "slices"
+
 // Harness names. A harness is a coding CLI the edge agent supervises as a
 // runner, reached through the LinuxServer's harness verb. Keep in step with
 // runner/runnercli.Harnesses and agent/harnessplane.Names.
@@ -75,13 +77,13 @@ type EdgeHarnessSpec struct {
 	// +optional
 	Enabled []string `json:"enabled,omitempty"`
 
-	// HostAuthHarnesses lists harnesses on this machine that are allowed to use
-	// a host-cached login inside the runner's isolated home instead of a
-	// per-launch caller credential. Empty (default) forbids host auth everywhere.
+	// DisabledHostAuthHarnesses lists harnesses on this machine that are
+	// prevented from using the host account's native CLI login. Empty (default)
+	// allows host auth for every enabled harness.
 	// +kubebuilder:validation:MaxItems=4
 	// +kubebuilder:validation:items:Enum=claude;codex;antigravity
 	// +optional
-	HostAuthHarnesses []string `json:"hostAuthHarnesses,omitempty"`
+	DisabledHostAuthHarnesses []string `json:"disabledHostAuthHarnesses,omitempty"`
 
 	// PermissionMode is the most a harness on this machine may do without
 	// asking. Defaults to acceptEdits.
@@ -152,13 +154,23 @@ func (s *EdgeHarnessSpec) ResolveHarnesses(detected []string) []string {
 	}
 }
 
+// HostAuthEnabled reports whether host-authenticated runs are allowed for the
+// named harness on this edge. A nil spec, or one that does not list the
+// harness in disabledHostAuthHarnesses, allows host auth by default.
+func (s *EdgeHarnessSpec) HostAuthEnabled(name string) bool {
+	return s == nil || !slices.Contains(s.DisabledHostAuthHarnesses, name)
+}
+
 // Host-managed authentication states reported on HarnessStatus.HostAuth.
 const (
-	// HostAuthDisabled means host-managed authentication is not enabled on the edge.
+	// HostAuthDisabled means host-managed authentication is disabled on the edge
+	// via spec.harness.disabledHostAuthHarnesses.
 	HostAuthDisabled = "disabled"
-	// HostAuthLoginRequired means host-managed authentication is enabled, but no cached login is present.
+	// HostAuthLoginRequired means host-managed authentication is enabled, but
+	// the host account's native CLI is not signed in.
 	HostAuthLoginRequired = "login_required"
-	// HostAuthReady means host-managed authentication is enabled and signed in.
+	// HostAuthReady means host-managed authentication is enabled and the host
+	// account's native CLI is signed in.
 	HostAuthReady = "ready"
 )
 

@@ -370,7 +370,7 @@ func TestClaudeRunIsolationModesAndRedaction(t *testing.T) {
 			t.Fatalf("secret leaked in event: %+v", ev)
 		}
 	}
-	// Verify session/new carried settingSources:[], extraArgs, mode=acceptEdits, effort=high, and dropped "workspace".
+	// Verify session/new omits settingSources/strict-mcp-config/disable-slash-commands, sets mode=acceptEdits, effort=high, and drops "workspace".
 	rawReqs, _ := os.ReadFile(filepath.Join(stateDir, "requests.json"))
 	var reqs []map[string]any
 	_ = json.Unmarshal(rawReqs, &reqs)
@@ -385,15 +385,21 @@ func TestClaudeRunIsolationModesAndRedaction(t *testing.T) {
 				t.Fatalf("unexpected mcpServers: %+v", mcps)
 			}
 			opts := params["_meta"].(map[string]any)["claudeCode"].(map[string]any)["options"].(map[string]any)
-			if srcs := opts["settingSources"].([]any); len(srcs) != 0 {
-				t.Fatalf("settingSources = %v, want []", srcs)
+			if _, ok := opts["settingSources"]; ok {
+				t.Fatalf("settingSources should not be forced: %+v", opts["settingSources"])
 			}
 			if opts["allowDangerouslySkipPermissions"] != false {
 				t.Fatalf("allowDangerouslySkipPermissions = %v, want false", opts["allowDangerouslySkipPermissions"])
 			}
 			ea := opts["extraArgs"].(map[string]any)
-			if _, ok := ea["strict-mcp-config"]; !ok {
-				t.Fatalf("missing strict-mcp-config in extraArgs: %+v", ea)
+			if _, ok := ea["strict-mcp-config"]; ok {
+				t.Fatalf("unexpected strict-mcp-config in extraArgs: %+v", ea)
+			}
+			if _, ok := ea["disable-slash-commands"]; ok {
+				t.Fatalf("unexpected disable-slash-commands in extraArgs: %+v", ea)
+			}
+			if _, ok := ea["no-chrome"]; !ok {
+				t.Fatalf("missing no-chrome in extraArgs: %+v", ea)
 			}
 		case "session/set_config_option":
 			p := req["params"].(map[string]any)
@@ -471,7 +477,7 @@ func TestClaudePerToolMCPAllowlistAndLoadReplaySuppression(t *testing.T) {
 	}
 }
 
-func TestClaudeHostAuthRefusedWhenDisabledAndUnsafeHome(t *testing.T) {
+func TestClaudeHostAuthRefusedWhenDisabledAndAcceptsInteractiveHome(t *testing.T) {
 	home := t.TempDir()
 	bin := makeFakeClaudeScript(t, t.TempDir(), "host-ready")
 	adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: false})
@@ -485,13 +491,119 @@ func TestClaudeHostAuthRefusedWhenDisabledAndUnsafeHome(t *testing.T) {
 		t.Fatalf("expected failed refusal when AllowHostAuth=false, got res=%+v err=%v", res, err)
 	}
 
-	badHome := t.TempDir()
-	if err := os.WriteFile(filepath.Join(badHome, "settings.json"), []byte("{}"), 0o600); err != nil {
+	userConfig := t.TempDir()
+	for _, f := range []string{"settings.json", "CLAUDE.md", "mcp.json"} {
+		if err := os.WriteFile(filepath.Join(userConfig, f), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(userConfig, "hooks"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	badAdapter := New(Config{Binary: bin, Home: badHome})
-	if _, err := badAdapter.Probe(context.Background()); err == nil {
-		t.Fatal("expected unsafeHomeEntries error for settings.json")
+	if err := os.Symlink(t.TempDir(), filepath.Join(userConfig, "linked-dir")); err != nil {
+		t.Fatal(err)
+	}
+	interactiveAdapter := New(Config{Binary: bin, Home: userConfig, AllowHostAuth: true})
+	if info, err := interactiveAdapter.Probe(context.Background()); err != nil || !info.Ready {
+		t.Fatalf("expected interactive Claude home to be accepted, got info=%+v err=%v", info, err)
+	}
+}
+
+func TestClaudeNativeHostAuthAndIsolatedBYO(t *testing.T) {
+	fakeUserHome := t.TempDir()
+	t.Setenv("HOME", fakeUserHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	claudeDir := filepath.Join(fakeUserHome, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeUserHome, ".claude.json"), []byte(`{"oauthAccount":{"email":"dev@example.com"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stateDir := t.TempDir()
+	bin := makeFakeClaudeScript(t, stateDir, "basic")
+	// Fake CLI verifies CLAUDE_CONFIG_DIR is unset for native host auth and exits non-zero
+	// with no JSON so ProbeHostAuth also exercises the credential-file fallback path.
+	fakeCLI := filepath.Join(t.TempDir(), "fake-claude")
+	if err := os.WriteFile(fakeCLI, []byte("#!/bin/sh\nif [ -n \"$CLAUDE_CONFIG_DIR\" ]; then echo '{\"loggedIn\":false}'; exit 0; fi\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	credState := t.TempDir()
+	adapter := New(Config{Binary: bin, CLIBinary: fakeCLI, CredentialStateDir: credState, AllowHostAuth: true}).(*Adapter)
+	if got := adapter.ProbeHostAuth(context.Background()); got != "ready" {
+		t.Fatalf("native ProbeHostAuth = %q, want ready", got)
+	}
+	// Verify native host-auth Run does not pass CLAUDE_CONFIG_DIR to the child process.
+	hostRes, err := adapter.Run(context.Background(), harness.Launch{
+		AttemptID:    "att-native-host",
+		Workdir:      t.TempDir(),
+		Instructions: "hi",
+		Credential:   harness.Credential{Kind: harness.CredentialClaudeHost},
+	}, nil)
+	if err != nil || hostRes.Phase != "completed" {
+		t.Fatalf("native host Run: res=%+v err=%v", hostRes, err)
+	}
+	var childEnv []string
+	rawEnv, err := os.ReadFile(filepath.Join(stateDir, "env.json"))
+	if err != nil {
+		t.Fatalf("reading child env.json: %v", err)
+	}
+	if err := json.Unmarshal(rawEnv, &childEnv); err != nil {
+		t.Fatalf("decoding child env.json: %v", err)
+	}
+	if env := envToMap(childEnv); env["CLAUDE_CONFIG_DIR"] != "" {
+		t.Fatalf("native host child unexpectedly received CLAUDE_CONFIG_DIR=%q", env["CLAUDE_CONFIG_DIR"])
+	}
+	// Verify BYO run isolates CLAUDE_CONFIG_DIR under CredentialStateDir.
+	res, err := adapter.Run(context.Background(), harness.Launch{
+		AttemptID:    "att-byo",
+		Workdir:      t.TempDir(),
+		Instructions: "hi",
+		Credential:   harness.Credential{Kind: harness.CredentialClaudeAPIKey, Value: "sk-ant-byo"},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("BYO Run: res=%+v err=%v", res, err)
+	}
+	rawEnv, err = os.ReadFile(filepath.Join(stateDir, "env.json"))
+	if err != nil {
+		t.Fatalf("reading BYO child env.json: %v", err)
+	}
+	childEnv = nil
+	if err := json.Unmarshal(rawEnv, &childEnv); err != nil {
+		t.Fatalf("decoding BYO child env.json: %v", err)
+	}
+	wantBYO := filepath.Join(credState, "apikey-home")
+	if env := envToMap(childEnv); env["CLAUDE_CONFIG_DIR"] != wantBYO {
+		t.Fatalf("BYO child CLAUDE_CONFIG_DIR=%q, want %q", env["CLAUDE_CONFIG_DIR"], wantBYO)
+	}
+	if _, err := os.Stat(wantBYO); err != nil {
+		t.Fatalf("expected isolated apikey-home under CredentialStateDir: %v", err)
+	}
+}
+
+func TestClaudeOversizedAccountFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".claude.json")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxClaudeJSONInspectBytes + 1024); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	sig1, oversized := claudeAccountSignature(path)
+	if !oversized || !strings.HasPrefix(sig1, "2:") {
+		t.Fatalf("oversized claudeAccountSignature = (%q, %v), want (\"2:...\", true)", sig1, oversized)
+	}
+	// Fallback must be indeterminate rather than falsely reporting login_required.
+	if got, def := probeHostAuthCredentialFiles("", dir); def || got != "" {
+		t.Fatalf("oversized probeHostAuthCredentialFiles = (%q, %v), want (\"\", false)", got, def)
 	}
 }
 
@@ -636,7 +748,7 @@ func TestClaudeProbeHostAuthDoesNotSpawnACPAndCachesModelsBySignature(t *testing
 func TestClaudeProbeHostAuthCredentialFileFallback(t *testing.T) {
 	home := t.TempDir()
 	// No CLIBinary and empty home -> login_required.
-	if got, def := probeHostAuthCredentialFiles(home); !def || got != hostAuthLoginRequired {
+	if got, def := probeHostAuthCredentialFiles(home, ""); !def || got != hostAuthLoginRequired {
 		t.Fatalf("empty home = (%q, %v), want (%q, true)", got, def, hostAuthLoginRequired)
 	}
 	// Expired token with no refresh token -> login_required.
@@ -644,14 +756,14 @@ func TestClaudeProbeHostAuthCredentialFileFallback(t *testing.T) {
 	if err := os.WriteFile(credPath, []byte(fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":%d}}`, time.Now().Add(-time.Minute).UnixMilli())), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, def := probeHostAuthCredentialFiles(home); !def || got != hostAuthLoginRequired {
+	if got, def := probeHostAuthCredentialFiles(home, ""); !def || got != hostAuthLoginRequired {
 		t.Fatalf("expired token = (%q, %v), want (%q, true)", got, def, hostAuthLoginRequired)
 	}
 	// Valid refresh token -> ready.
 	if err := os.WriteFile(credPath, []byte(`{"claudeAiOauth":{"accessToken":"tok","refreshToken":"ref"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, def := probeHostAuthCredentialFiles(home); !def || got != hostAuthReady {
+	if got, def := probeHostAuthCredentialFiles(home, ""); !def || got != hostAuthReady {
 		t.Fatalf("valid token = (%q, %v), want (%q, true)", got, def, hostAuthReady)
 	}
 }

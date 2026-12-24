@@ -231,13 +231,20 @@ func TestSettingFromObjectDecodesSpecHarness(t *testing.T) {
 	}
 }
 
-func TestSettingValidateHostAuthHarnesses(t *testing.T) {
+func TestSettingValidateDisabledHostAuthHarnesses(t *testing.T) {
+	if !(Setting{Mode: ModeAuto}).HostAuthEnabled(HarnessClaude) {
+		t.Fatal("expected host auth to be enabled by default")
+	}
 	for _, name := range []string{HarnessClaude, HarnessCodex, HarnessAntigravity} {
-		if err := (Setting{Mode: ModeAuto, HostAuthHarnesses: []string{name}}).Validate(); err != nil {
-			t.Fatalf("%s hostAuthHarnesses rejected: %v", name, err)
+		s := Setting{Mode: ModeAuto, DisabledHostAuthHarnesses: []string{name}}
+		if err := s.Validate(); err != nil {
+			t.Fatalf("%s disabledHostAuthHarnesses rejected: %v", name, err)
+		}
+		if s.HostAuthEnabled(name) {
+			t.Fatalf("expected HostAuthEnabled(%s) to be false when disabled", name)
 		}
 	}
-	if err := (Setting{Mode: ModeAuto, HostAuthHarnesses: []string{"bogus"}}).Validate(); err == nil {
-		t.Fatal("expected unknown harness in hostAuthHarnesses to be rejected")
+	if err := (Setting{Mode: ModeAuto, DisabledHostAuthHarnesses: []string{"bogus"}}).Validate(); err == nil {
+		t.Fatal("expected unknown harness in disabledHostAuthHarnesses to be rejected")
 	}
 }

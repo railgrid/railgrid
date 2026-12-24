@@ -299,7 +299,7 @@ func TestReconcileHarnessHostAuth(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithStatusSubresource(&aiv1alpha1.ModelProvider{}).WithObjects(p).Build()
 		r := &Reconciler{Manager: fakeManager{c: c}}
 		requeue, got := reconcileOnce(t, r, c)
-		if cond := ready(got); cond == nil || cond.Status != metav1.ConditionTrue || requeue != 0 || !strings.Contains(cond.Message, "host-managed") {
+		if cond := ready(got); cond == nil || cond.Status != metav1.ConditionTrue || requeue != 0 || !strings.Contains(cond.Message, "native") {
 			t.Fatalf("%s host auth: Ready = %+v, requeue %s", providerType, cond, requeue)
 		}
 	}

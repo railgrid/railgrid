@@ -128,8 +128,8 @@ func (in *EdgeHarnessSpec) DeepCopyInto(out *EdgeHarnessSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
-	if in.HostAuthHarnesses != nil {
-		in, out := &in.HostAuthHarnesses, &out.HostAuthHarnesses
+	if in.DisabledHostAuthHarnesses != nil {
+		in, out := &in.DisabledHostAuthHarnesses, &out.DisabledHostAuthHarnesses
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}

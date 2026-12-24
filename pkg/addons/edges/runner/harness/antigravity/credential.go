@@ -91,6 +91,7 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 		}
 		prep.home = a.cfg.Home
 		prep.modelProvider = ""
+		// Never overwrite the host user's ~/.gemini/antigravity-cli/settings.json.
 		return prep, "", nil
 
 	case harness.CredentialAntigravityAPIKey:
@@ -103,12 +104,15 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 			_ = prep.cleanup()
 			return nil, "Antigravity API key has an invalid shape", nil
 		}
-		// Separate stateless home so host OAuth credentials in a.cfg.Home are
-		// never visible to an API-key launch.
-		statelessHome := filepath.Clean(a.cfg.Home) + ".apikey-home"
-		if err := ensureHomeDir(statelessHome); err != nil {
+		// Separate stateless home so host OAuth credentials are never visible
+		// to an API-key launch.
+		statelessHome, cleanHome, err := a.byoHome("apikey-home")
+		if err != nil {
 			_ = prep.cleanup()
 			return nil, "", err
+		}
+		if cleanHome != nil {
+			prep.clean = append(prep.clean, cleanHome)
 		}
 		prep.home = statelessHome
 		prep.modelProvider = "gemini"
@@ -131,10 +135,13 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 			_ = prep.cleanup()
 			return nil, "Antigravity ADC credential is not a JSON object", nil
 		}
-		statelessHome := filepath.Clean(a.cfg.Home) + ".adc-home"
-		if err := ensureHomeDir(statelessHome); err != nil {
+		statelessHome, cleanHome, err := a.byoHome("adc-home")
+		if err != nil {
 			_ = prep.cleanup()
 			return nil, "", err
+		}
+		if cleanHome != nil {
+			prep.clean = append(prep.clean, cleanHome)
 		}
 		prep.home = statelessHome
 		prep.modelProvider = ""
@@ -191,6 +198,32 @@ func ensureSafeSubdir(base string, parts ...string) (string, error) {
 	return cur, nil
 }
 
+func (a *Adapter) byoHome(suffix string) (string, func() error, error) {
+	if base := strings.TrimSpace(a.cfg.CredentialStateDir); base != "" {
+		dir := filepath.Join(base, suffix)
+		if err := ensureIsolatedDir(dir); err != nil {
+			return "", nil, err
+		}
+		return dir, nil, nil
+	}
+	if base := strings.TrimSpace(a.cfg.Home); base != "" {
+		dir := filepath.Clean(base) + "." + suffix
+		if err := ensureIsolatedDir(dir); err != nil {
+			return "", nil, err
+		}
+		return dir, nil, nil
+	}
+	dir, err := os.MkdirTemp("", "railgrid-agy-"+suffix+"-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("creating antigravity %s directory: %w", suffix, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", nil, fmt.Errorf("protecting antigravity %s directory: %w", suffix, err)
+	}
+	return dir, func() error { return os.RemoveAll(dir) }, nil
+}
+
 func (a *Adapter) writeRunnerSettings(home, modelProvider string) error {
 	cliDir, err := ensureSafeSubdir(home, ".gemini", "antigravity-cli")
 	if err != nil {
@@ -198,7 +231,6 @@ func (a *Adapter) writeRunnerSettings(home, modelProvider string) error {
 	}
 	settings := map[string]any{
 		"enableTerminalSandbox": true,
-		"disableSlashCommands":  true,
 	}
 	if modelProvider != "" {
 		settings["modelProvider"] = modelProvider

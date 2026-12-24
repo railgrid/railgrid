@@ -120,7 +120,7 @@ func matchesWindowsUser(current, requested string) bool {
 	return strings.EqualFold(current, requested) || (hasDomain && strings.EqualFold(shortUser, requested))
 }
 
-// resolveHostRunnerAccount resolves the local account runners or harness login
+// resolveHostRunnerAccount resolves the local account runners or harness install
 // commands execute as.
 //
 // On Windows, elevated and SYSTEM tokens are refused so runner children never

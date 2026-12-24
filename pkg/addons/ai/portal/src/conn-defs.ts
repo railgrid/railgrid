@@ -42,18 +42,18 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   { id: 'custom', label: 'Custom OpenAI-compatible', type: 'openai-compatible', family: 'chat', baseURL: '', editableURL: true, modelHint: 'model-name', guidance: 'Use a provider or gateway that implements OpenAI Chat Completions and GET /models.' },
   {
     id: 'claude-code', label: 'Claude Code (harness identity)', type: 'claude-code', family: 'harness', baseURL: '', editableURL: false, modelHint: '',
-    guidance: 'Runs Claude Code via ACP on an edge. Choose Host login (edge-managed) to use an edge’s cached session, or store a subscription token or Anthropic API key here.',
-    origin: 'For Host login, opt the edge in and run `railgrid-agent harness login claude` on that machine. Otherwise run claude setup-token or paste an Anthropic API key.',
+    guidance: 'Runs Claude Code via ACP on an edge. Uses the host’s native CLI login by default, or store a subscription token or Anthropic API key here.',
+    origin: 'For Host login, sign in directly on the edge with `claude auth login` if not already authenticated. Otherwise run claude setup-token or paste an Anthropic API key.',
   },
   {
     id: 'codex', label: 'Codex (harness identity)', type: 'codex', family: 'harness', baseURL: '', editableURL: false, modelHint: '',
-    guidance: 'Runs Codex via ACP on an edge. Choose Host login (edge-managed) to use an edge’s cached session, or paste an auth.json file here.',
-    origin: 'For Host login, opt the edge in and run `railgrid-agent harness login codex` on that machine. Otherwise run codex login and paste the contents of auth.json.',
+    guidance: 'Runs Codex via ACP on an edge. Uses the host’s native CLI login by default, or paste an auth.json file here.',
+    origin: 'For Host login, sign in directly on the edge with `codex login` if not already authenticated. Otherwise run codex login and paste the contents of auth.json.',
   },
   {
     id: 'antigravity', label: 'Antigravity (harness identity)', type: 'antigravity', family: 'harness', baseURL: '', editableURL: false, modelHint: '',
-    guidance: 'Runs Google Antigravity CLI (`agy acp`) on an edge. Choose Host login (edge-managed) to use an edge’s cached `agy acp --login` session, or store a Gemini API key or GCP ADC JSON credential here.',
-    origin: 'For Host login, opt the edge in and run `railgrid-agent harness login antigravity` on that machine. Otherwise paste a Gemini API key or `application_default_credentials.json`.',
+    guidance: 'Runs Google Antigravity CLI (`agy acp`) on an edge. Uses the host’s native CLI login by default, or store a Gemini API key or GCP ADC JSON credential here.',
+    origin: 'For Host login, sign in directly on the edge with `agy acp --login` if not already authenticated. Otherwise paste a Gemini API key or `application_default_credentials.json`.',
   },
 ]
 
@@ -95,11 +95,11 @@ export const ANTIGRAVITY_CREDENTIAL_OPTIONS = [
   { value: 'adc.json', label: 'GCP ADC JSON' },
 ] as const
 
-/** Harness provider CLI name used by `railgrid-agent harness login <name>`. */
-export function harnessAuthCommandTarget(type: string | undefined): string {
-  if (type === 'claude-code') return 'claude'
-  if (type === 'codex') return 'codex'
-  if (type === 'antigravity') return 'antigravity'
+/** Native CLI login command for a harness provider type. */
+export function harnessNativeLoginCommand(type: string | undefined): string {
+  if (type === 'claude-code') return 'claude auth login'
+  if (type === 'codex') return 'codex login'
+  if (type === 'antigravity') return 'agy acp --login'
   return ''
 }
 

@@ -364,8 +364,13 @@ func TestCodexEphemeralAuthIsolationConfigAndRedaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	features := cfg["features"].(map[string]any)
-	if features["apps"] != false || features["plugins"] != false || features["hooks"] != false || features["default_mode_request_user_input"] != true {
+	if features["default_mode_request_user_input"] != true {
 		t.Fatalf("unexpected features: %+v", features)
+	}
+	for _, forbidden := range []string{"apps", "plugins", "hooks"} {
+		if _, ok := features[forbidden]; ok {
+			t.Fatalf("feature %q should not be disabled: %+v", forbidden, features)
+		}
 	}
 	if cfg["suppress_unstable_features_warning"] != true {
 		t.Fatalf("suppress_unstable_features_warning = %v, want true", cfg["suppress_unstable_features_warning"])
@@ -395,6 +400,59 @@ func TestCodexEphemeralAuthIsolationConfigAndRedaction(t *testing.T) {
 			strings.Contains(string(ev.Data), "ghp_secret_tok") || strings.Contains(string(ev.Data), "mcp-secret-tok") {
 			t.Fatalf("secret leaked in event: %+v", ev)
 		}
+	}
+}
+
+func TestCodexNativeHostAuthOmitsCodexHomeAndBYOIsolates(t *testing.T) {
+	fakeUserHome := t.TempDir()
+	t.Setenv("HOME", fakeUserHome)
+	t.Setenv("CODEX_HOME", "")
+	codexDir := filepath.Join(fakeUserHome, ".codex")
+	if err := os.MkdirAll(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte("[mcp_servers.user]\ncommand = \"npx\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"host":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := t.TempDir()
+	bin := makeFakeCodexScript(t, stateDir, "host-ready")
+	credState := t.TempDir()
+	a := New(Config{Binary: bin, CredentialStateDir: credState, AllowHostAuth: true}).(*Adapter)
+	res, err := a.Run(context.Background(), harness.Launch{
+		AttemptID:    "native-host",
+		Workdir:      t.TempDir(),
+		Instructions: "hi",
+		Credential:   harness.Credential{Kind: harness.CredentialCodexHost},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("native host Run: res=%+v err=%v", res, err)
+	}
+	if env := readEnvMap(t, filepath.Join(stateDir, "env.json")); env["CODEX_HOME"] != "" {
+		t.Fatalf("native host child unexpectedly received CODEX_HOME=%q", env["CODEX_HOME"])
+	}
+	res, err = a.Run(context.Background(), harness.Launch{
+		TaskID:       "byo-task",
+		AttemptID:    "byo-codex",
+		Workdir:      t.TempDir(),
+		Instructions: "hi",
+		Credential:   harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("BYO Run: res=%+v err=%v", res, err)
+	}
+	wantBYOPrefix := filepath.Join(credState, "auth-home", "tasks") + string(filepath.Separator)
+	byoHome := readEnvMap(t, filepath.Join(stateDir, "env.json"))["CODEX_HOME"]
+	if !strings.HasPrefix(byoHome, wantBYOPrefix) {
+		t.Fatalf("BYO child CODEX_HOME=%q, want under %q", byoHome, wantBYOPrefix)
+	}
+	if _, err := os.Stat(filepath.Join(byoHome, "auth.json")); err == nil {
+		t.Fatal("BYO auth.json was not deleted after Run")
+	}
+	if data, err := os.ReadFile(filepath.Join(codexDir, "auth.json")); err != nil || string(data) != `{"host":true}` {
+		t.Fatalf("native host auth.json was modified: %q %v", data, err)
 	}
 }
 

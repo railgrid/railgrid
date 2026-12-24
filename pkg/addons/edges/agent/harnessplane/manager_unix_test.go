@@ -190,7 +190,6 @@ func TestModeNoneStopsTheChildrenAndKeepsState(t *testing.T) {
 	for _, path := range []string{
 		filepath.Join(stateDir, "token"),
 		filepath.Join(stateDir, "runner.json"),
-		filepath.Join(stateDir, "claude-home"),
 		filepath.Join(stateDir, "state"),
 	} {
 		if _, err := os.Stat(path); err != nil {
