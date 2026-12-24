@@ -24,6 +24,7 @@ import {
   activateAgentWorkbenchTab,
   closeAgentWorkbenchTab,
   createDefaultAgentWorkbenchState,
+  dismissAgentWorkbenchLauncher,
   enrichWorkbenchForProject,
   isProjectWorkbenchTab,
   isSubagentTab,
@@ -31,6 +32,7 @@ import {
   openAgentWorkbenchTab,
   openSubagentTab,
   reorderAgentWorkbenchTab,
+  selectAgentWorkbenchLauncherExistingTab,
   selectAgentWorkbenchLauncherTab,
   stripProjectWorkbenchTabs,
   stripSubagentTabs,
@@ -533,6 +535,8 @@ function closeWorkbench(): void {
 
 function selectWorkbenchTab(tab: WorkbenchTab): void {
   workbenchExplicitlyOpened.value = true
+  if (tab !== 'launcher') previousWorkbenchTabBeforeLauncher.value = null
+  else if (workbench.value.activeTabID !== 'launcher') previousWorkbenchTabBeforeLauncher.value = workbench.value.activeTabID
   workbench.value = activateAgentWorkbenchTab(workbench.value, tab)
   workspaceOpen.value = true
   ensureWorkbenchSurfaceMounted(tab)
@@ -550,8 +554,17 @@ function openSkillsTab(skillID?: string): void {
   selectWorkbenchTab('skills')
 }
 
+const previousWorkbenchTabBeforeLauncher = ref<WorkbenchTab | null>(null)
+
+watch([activeProjectName, activeSessionID], () => {
+  previousWorkbenchTabBeforeLauncher.value = null
+})
+
 function openWorkbenchLauncherTab(): void {
   workbenchExplicitlyOpened.value = true
+  if (workbench.value.activeTabID !== 'launcher') {
+    previousWorkbenchTabBeforeLauncher.value = workbench.value.activeTabID
+  }
   workspace.value?.open()
   workspaceOpen.value = true
   workbench.value = openAgentWorkbenchLauncher(workbench.value)
@@ -559,24 +572,42 @@ function openWorkbenchLauncherTab(): void {
 
 function selectWorkbenchLauncherTab(tab: AgentWorkbenchBuiltInTab): void {
   workbenchExplicitlyOpened.value = true
+  previousWorkbenchTabBeforeLauncher.value = null
   workbench.value = selectAgentWorkbenchLauncherTab(workbench.value, tab)
   workspaceOpen.value = true
   ensureWorkbenchSurfaceMounted(tab)
   navigateToTab(tab)
 }
 
+function selectWorkbenchLauncherExistingTab(tab: WorkbenchTab): void {
+  workbenchExplicitlyOpened.value = true
+  previousWorkbenchTabBeforeLauncher.value = null
+  workbench.value = selectAgentWorkbenchLauncherExistingTab(workbench.value, tab)
+  workspaceOpen.value = true
+  const targetTab = workbench.value.tabs.find(item => item.id === tab)
+  if (targetTab && !isSubagentTab(targetTab)) {
+    ensureWorkbenchSurfaceMounted(tab)
+    navigateToTab(tab)
+  }
+}
+
 function dismissWorkbenchLauncher(): void {
-  const fallback = workbench.value.tabs.find(tab => tab.id !== 'launcher')
-  if (!fallback) return
-  workbench.value = activateAgentWorkbenchTab(workbench.value, fallback.id)
-  if (!isSubagentTab(fallback)) {
-    ensureWorkbenchSurfaceMounted(fallback.id)
-    navigateToTab(fallback.id)
+  const next = dismissAgentWorkbenchLauncher(workbench.value, previousWorkbenchTabBeforeLauncher.value ?? undefined)
+  previousWorkbenchTabBeforeLauncher.value = null
+  if (next === workbench.value || next.activeTabID === 'launcher') return
+  workbench.value = next
+  const nextTab = next.tabs.find(tab => tab.id === next.activeTabID)
+  if (nextTab && !isSubagentTab(nextTab)) {
+    ensureWorkbenchSurfaceMounted(nextTab.id)
+    navigateToTab(nextTab.id)
   }
 }
 
 function closeWorkbenchTab(tab: WorkbenchTab): void {
   workbenchExplicitlyOpened.value = true
+  if (tab === 'launcher' || tab === previousWorkbenchTabBeforeLauncher.value) {
+    previousWorkbenchTabBeforeLauncher.value = null
+  }
   const wasActive = workbench.value.activeTabID === tab
   workbench.value = closeAgentWorkbenchTab(workbench.value, tab)
   if (wasActive && workbench.value.activeTabID !== 'launcher') {
@@ -880,6 +911,7 @@ async function remove(): Promise<void> {
                     :project-name="activeProjectName || undefined"
                     :agent-name="title"
                     include-agent-tabs
+                    :supports-artifacts="false"
                     :subagents="activeThreadSubagents.map(sub => ({
                       id: sub.id,
                       parentSubagentID: sub.parentSubagentID,
@@ -890,8 +922,9 @@ async function remove(): Promise<void> {
                       durationMS: sub.durationMS,
                     }))"
                     @select="selectWorkbenchLauncherTab"
-                    @select-existing-tab="selectWorkbenchTab"
+                    @select-existing-tab="selectWorkbenchLauncherExistingTab"
                     @open-subagent="openSubagentByID"
+                    @close-workbench="closeWorkbench"
                     @dismiss="dismissWorkbenchLauncher"
                   />
                 </template>

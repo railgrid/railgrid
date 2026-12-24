@@ -493,23 +493,29 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workspaceSource).toContain("navigateWithThreadReturn({ kind: 'agent', name: activeAgent, tab: 'config' })")
     expect(workspaceSource).toContain('return `/addons/agents/${pathFor({ kind: \'threads\', agent: activeAgent.value, threadID: activeSessionID.value || undefined })}`')
 
-    // AgentWorkbenchLauncher uses Violet Circuit palette mode with flattened Workspace/Project/Thread/Artifacts groups, Open badges, and a direct Configure button.
+    // AgentWorkbenchLauncher uses Violet Circuit palette mode with flattened Workspace/Project/Side Questions/Artifacts groups, quiet Open badges, and an explicit settings button.
     expect(workspaceSource).toContain(":active=\"workbenchVisible && workbenchTab === 'launcher'\"")
     expect(workspaceSource).toContain(':tabs="workbench.tabs"')
+    expect(workspaceSource).toContain('@select-existing-tab="selectWorkbenchLauncherExistingTab"')
+    expect(workspaceSource).toContain('@close-workbench="closeWorkbench"')
     expect(workspaceSource).toContain('@dismiss="dismissWorkbenchLauncher"')
+    expect(workspaceSource).toContain('dismissAgentWorkbenchLauncher')
+    expect(workspaceSource).toContain('selectAgentWorkbenchLauncherExistingTab')
     expect(workbenchLauncherSource).toContain('variant="palette"')
     expect(workbenchLauncherSource).toContain('hide-header')
     expect(workbenchLauncherSource).toContain('auto-focus')
     expect(workbenchLauncherSource).not.toContain('existing-tabs=')
     expect(workbenchLauncherSource).not.toContain('__drill:project-settings__')
     expect(workbenchLauncherSource).toContain("group: 'Artifacts'")
+    expect(workbenchLauncherSource).toContain("group: 'Side Questions'")
     expect(workbenchLauncherSource).toContain('k-ai-launcher__configure-btn')
-    expect(workbenchLauncherSource).toContain('__configure-agent__')
+    expect(workbenchLauncherSource).toContain('__configure-agent__:')
+    expect(workbenchLauncherSource).toContain('ArrowUpRight')
     expect(workbenchLauncherSource).toContain('includeAgentTabs: false')
     expect(workbenchLauncherSource).toContain('Filter tools, artifacts, and subagents…')
     expect(workbenchLauncherSource).not.toContain('Search tabs, files and more')
 
-    // Regression: launcher search matches admin keywords strictly, places fallback under Agent group, labels open items, and avoids duplicating open subagents.
+    // Regression: launcher search matches admin keywords strictly with canonical tab titles, unifies Side Questions, caps unfiltered sections, formats subagent duration, and avoids duplicating open subagents.
     const launcherScript = workbenchLauncherSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
     const compiledLauncher = ts.transpileModule(
       launcherScript
@@ -532,9 +538,10 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         canCreateSideQuestion: true,
         sideQuestions: [],
         uiMocks: [],
-        subagents: [{ id: 'sub-1', role: 'Researcher', status: 'completed', stepCount: 3 }],
+        subagents: [{ id: 'sub-1', role: 'Researcher', status: 'completed', stepCount: 3, durationMS: 12000 }],
         includeAgentTabs: false,
         canConfigureAgent: true,
+        supportsArtifacts: true,
         ...overrides,
       })
       const dummyIcon = { name: 'DummyIcon' }
@@ -542,30 +549,30 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       const builtIn: Record<string, { id: string; kind: string; title: string; subtitle: string; closeable: boolean }> = {
         preview: { id: 'preview', kind: 'preview', title: 'Preview', subtitle: 'Live dev runtime', closeable: true },
         code: { id: 'code', kind: 'code', title: 'Code', subtitle: 'Browse files', closeable: true },
-        publishing: { id: 'publishing', kind: 'publishing', title: 'Publishing', subtitle: 'Deploy app', closeable: true },
+        publishing: { id: 'publishing', kind: 'publishing', title: 'Publishing', subtitle: 'Deploy project', closeable: true },
         history: { id: 'history', kind: 'history', title: 'History', subtitle: 'Git history', closeable: true },
         integrations: { id: 'integrations', kind: 'integrations', title: 'Integrations', subtitle: 'Manage access', closeable: true },
-        'project-settings': { id: 'project-settings', kind: 'project-settings', title: 'Project Settings', subtitle: 'Identity & visibility', closeable: true },
+        'project-settings': { id: 'project-settings', kind: 'project-settings', title: 'Project Settings', subtitle: 'Name, visibility & thread link', closeable: true },
         config: { id: 'config', kind: 'config', title: 'Config', subtitle: 'Edit instructions', closeable: true },
         tools: { id: 'tools', kind: 'tools', title: 'Tools', subtitle: 'Tool connections', closeable: true },
         automation: { id: 'automation', kind: 'automation', title: 'Schedules & triggers', subtitle: 'When it runs', closeable: true },
         runs: { id: 'runs', kind: 'runs', title: 'Runs', subtitle: 'Past runs', closeable: true },
-        skills: { id: 'skills', kind: 'skills', title: 'Skills', subtitle: 'Skills', closeable: true },
+        skills: { id: 'skills', kind: 'skills', title: 'Skills', subtitle: 'Choose the skills the agent uses', closeable: true },
       }
       const state = new Function(
         'computed', 'ref', 'watch', 'defineProps', 'defineEmits', 'withDefaults',
-        'AlertCircle', 'Ban', 'CheckCircle2', 'Loader2', 'MessageSquare', 'SlidersHorizontal',
+        'AlertCircle', 'ArrowUpRight', 'Ban', 'CheckCircle2', 'ChevronDown', 'Loader2', 'MessageSquare',
         'AGENT_WORKBENCH_ORDER', 'EDGE_WORKSPACE_WORKBENCH_ORDER', 'PRIMARY_PROJECT_WORKBENCH_ORDER',
         'PROJECT_WORKBENCH_ORDER', 'SECONDARY_PROJECT_WORKBENCH_ORDER',
         'agentWorkbenchIcons', 'canonicalAgentWorkbenchTab',
         `${compiledLauncher}
-        return { query, suggestedItems, select }`,
+        return { query, suggestedItems, hasAnyUnfilteredItems, searchPlaceholder, searchLabel, canDismiss, select }`,
       )(
         computed, ref, watch,
         () => props,
         () => (event: string, ...args: unknown[]) => { emits.push({ event, args }) },
         (p: unknown) => p,
-        dummyIcon, dummyIcon, dummyIcon, dummyIcon, dummyIcon, dummyIcon,
+        dummyIcon, dummyIcon, dummyIcon, dummyIcon, dummyIcon, dummyIcon, dummyIcon,
         ['config', 'tools', 'automation', 'runs', 'skills'],
         ['code'],
         ['preview', 'code', 'publishing', 'history'],
@@ -575,40 +582,83 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         (kind: string) => builtIn[kind],
       ) as {
         query: { value: string }
-        suggestedItems: { value: Array<{ id: string; title: string; group?: string; badge?: string; iconTone?: string }> }
+        suggestedItems: { value: Array<{ id: string; title: string; subtitle?: string; meta?: string; group?: string; badge?: string; badgeTone?: string; badgeSrPrefix?: string; iconTone?: string; trailing?: string; subtle?: boolean }> }
+        hasAnyUnfilteredItems: { value: boolean }
+        searchPlaceholder: { value: string }
+        searchLabel: { value: string }
+        canDismiss: { value: boolean }
         select: (id: string) => void
       }
       return { state, emits }
     }
 
     const { state, emits } = makeLauncherState()
-    // Root groups flatten Project Settings & Integrations under Project, and mark open Preview tab with Open badge.
-    expect(state.suggestedItems.value.find(i => i.id === 'preview')?.badge).toBe('Open')
-    expect(state.suggestedItems.value.find(i => i.id === 'preview')?.group).toBe('Workspace')
+    // Root groups flatten Project Settings & Integrations under Project, unify New Side Question under Side Questions, and mark open Preview tab with quiet Open badge.
+    const previewItem = state.suggestedItems.value.find(i => i.id === 'preview')
+    expect(previewItem?.badge).toBe('Open')
+    expect(previewItem?.badgeTone).toBe('muted')
+    expect(previewItem?.badgeSrPrefix).toBe('Currently')
+    expect(previewItem?.group).toBe('Workspace')
     expect(state.suggestedItems.value.find(i => i.id === 'integrations')?.group).toBe('Project')
     expect(state.suggestedItems.value.find(i => i.id === 'project-settings')?.group).toBe('Project')
-    expect(state.suggestedItems.value.find(i => i.id === '__new-side-question__')?.group).toBe('Thread')
+    expect(state.suggestedItems.value.find(i => i.id === '__new-side-question__')?.group).toBe('Side Questions')
+    expect(state.canDismiss.value).toBe(true)
+
+    // Subagent durationMS is formatted into meta.
+    expect(state.suggestedItems.value.find(i => i.id === 'open-existing:subagent:sub-1')?.meta).toBe('Completed · 3 steps · 12s')
 
     // Searching "pr" should match Preview/Project Settings, NOT falsely trigger Configure agent via "approval".
     state.query.value = 'pr'
-    expect(state.suggestedItems.value.some(i => i.id === '__configure-agent__')).toBe(false)
+    expect(state.suggestedItems.value.some(i => i.id.startsWith('__configure-agent__:'))).toBe(false)
     expect(state.suggestedItems.value.some(i => i.id === 'preview')).toBe(true)
 
-    // Searching "sk" triggers Configure fallback in its own Agent group routing to skills.
+    // Searching "sk" triggers canonical Skills row in its own Agent group routing to skills.
     state.query.value = 'sk'
-    const fallback = state.suggestedItems.value.find(i => i.id === '__configure-agent__')
+    const fallback = state.suggestedItems.value.find(i => i.id === '__configure-agent__:skills')
     expect(fallback).toBeDefined()
+    expect(fallback?.title).toBe('Skills')
+    expect(fallback?.meta).toBe('Agent settings')
     expect(fallback?.group).toBe('Agent')
-    state.select('__configure-agent__')
+    expect(fallback?.trailing).toBe('external')
+    state.select('__configure-agent__:skills')
     expect(emits).toContainEqual({ event: 'configure-agent', args: ['skills'] })
 
-    // Open subagent tab is NOT duplicated during search and carries Open badge + semantic iconTone.
+    // Open subagent tab is NOT duplicated during search and carries quiet Open badge + semantic iconTone.
     state.query.value = 'research'
     const openSub = state.suggestedItems.value.filter(i => i.id === 'open-existing:subagent:sub-1')
     expect(openSub).toHaveLength(1)
     expect(openSub[0].badge).toBe('Open')
+    expect(openSub[0].badgeTone).toBe('muted')
     expect(openSub[0].iconTone).toBe('success')
     expect(state.suggestedItems.value.filter(i => i.id === 'open-sa:sub-1')).toHaveLength(0)
+
+    // Capping unfiltered dynamic sections at 4 items with an inline "Show all N" disclosure option.
+    const capped = makeLauncherState({
+      uiMocks: [1, 2, 3, 4, 5, 6].map(n => ({ id: `m-${n}`, title: `Mock ${n}` })),
+    }).state
+    expect(capped.suggestedItems.value.filter(i => i.group === 'Artifacts')).toHaveLength(5) // 4 mocks + Show all
+    expect(capped.suggestedItems.value.find(i => i.id === '__expand__:artifacts')?.subtle).toBe(true)
+    capped.select('__expand__:artifacts')
+    expect(capped.suggestedItems.value.filter(i => i.group === 'Artifacts')).toHaveLength(6)
+
+    // Pure-chat 0-item state hides search and sets canDismiss false when launcher is the sole tab.
+    const empty = makeLauncherState({
+      tabs: [{ id: 'launcher', kind: 'launcher', title: 'New tab', closeable: false }],
+      projectName: undefined,
+      hasEdgeWorkspace: false,
+      canCreateSideQuestion: false,
+      subagents: [],
+    }).state
+    expect(empty.hasAnyUnfilteredItems.value).toBe(false)
+    expect(empty.canDismiss.value).toBe(false)
+
+    // AgentDetail placeholder omits "artifacts" when supportsArtifacts is false.
+    const agentDetail = makeLauncherState({
+      includeAgentTabs: true,
+      supportsArtifacts: false,
+    }).state
+    expect(agentDetail.searchPlaceholder.value).not.toContain('artifacts')
+    expect(agentDetail.searchLabel.value).not.toContain('artifacts')
   })
 
   it('guards 0-agent empty state, agentless threads/<id> loading, unresolved threads, agent load errors, workbenchVisible, and submitNewFolder', async () => {
@@ -4044,7 +4094,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         activeProjectName: { value: string }
         anchoredProjectName: { value: string }
         toggleWorkbench: (event: MouseEvent) => void
+        selectWorkbenchTab: (tab: string) => void
         openWorkbenchLauncherTab: () => void
+        selectWorkbenchLauncherTab: (tab: string) => void
         dismissWorkbenchLauncher: () => void
         openLocalCodeTab: () => void
         openProjectInWorkbench: (name: string) => void
@@ -4163,6 +4215,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       expect(s.workbench.value.activeTabID).toBe('launcher')
       s.dismissWorkbenchLauncher()
       expect(s.workspaceOpen.value).toBe(true)
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['code'])
       expect(s.workbench.value.activeTabID).toBe('code')
 
       // 7. Binding a hosted project on an edge thread or switching hosted project while closed strips stale tabs to 'launcher'.
@@ -4184,6 +4237,20 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       expect(s.activeProjectName.value).toBe('beta-app')
       expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['launcher'])
       expect(s.workbench.value.activeTabID).toBe('launcher')
+
+      // 8. Re-selecting an already-open launcher tab records the tab the user switched from.
+      s.openProjectInWorkbench('alpha-app')
+      await nextTick()
+      s.openWorkbenchLauncherTab()
+      s.selectWorkbenchLauncherTab('code')
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['preview', 'code'])
+      s.openWorkbenchLauncherTab()
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['preview', 'code', 'launcher'])
+      s.selectWorkbenchTab('preview')
+      s.selectWorkbenchTab('launcher')
+      s.dismissWorkbenchLauncher()
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['preview', 'code'])
+      expect(s.workbench.value.activeTabID).toBe('preview')
     } finally {
       scope.stop()
       if (hadHTMLElement) Object.defineProperty(globalThis, 'HTMLElement', { value: origHTMLElement, configurable: true })

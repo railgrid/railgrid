@@ -29,6 +29,9 @@ const props = withDefaults(defineProps<{
   existingHeading?: string
   suggestedHeading?: string
   emptyLabel?: string
+  showSearch?: boolean
+  canDismiss?: boolean
+  showKeyboardHints?: boolean
 }>(), {
   existingTabs: () => [],
   suggestedItems: () => [],
@@ -44,6 +47,9 @@ const props = withDefaults(defineProps<{
   existingHeading: 'Jump to existing tab',
   suggestedHeading: 'Suggested',
   emptyLabel: 'No workbench tabs found.',
+  showSearch: true,
+  canDismiss: true,
+  showKeyboardHints: false,
 })
 
 const emit = defineEmits<{
@@ -87,15 +93,6 @@ const sections = computed<LauncherSection[]>(() => {
     const badge = items.find(item => item.groupBadge !== undefined)?.groupBadge
     return { existing: false, items, heading, badge, id: `${suggestedHeadingID}-${index}` }
   })
-  if (!suggested.length && !props.existingTabs.length) {
-    suggested.push({
-      existing: false,
-      items: [],
-      heading: isPalette.value ? '' : props.suggestedHeading,
-      badge: undefined,
-      id: suggestedHeadingID,
-    })
-  }
   return [
     ...(props.existingTabs.length ? [{ existing: true, items: [...props.existingTabs], heading: props.existingHeading, badge: undefined, id: existingHeadingID }] : []),
     ...suggested,
@@ -129,34 +126,43 @@ const activeOptionId = computed(() => {
 })
 
 function focusSearchIfNeeded(): void {
-  if (!props.autoFocus || !props.active) return
+  if (!props.autoFocus || !props.active || !props.showSearch) return
+  if (typeof document !== 'undefined' && document.activeElement?.closest('[role="tablist"]')) return
   void nextTick(() => {
+    if (!props.showSearch) return
+    if (typeof document !== 'undefined' && document.activeElement?.closest('[role="tablist"]')) return
     searchInputRef.value?.focus()
   })
+}
+
+function onSearchBlur(): void {
+  activeIndex.value = -1
 }
 
 onMounted(focusSearchIfNeeded)
 watch(() => props.active, (active) => {
   if (active) {
-    activeIndex.value = -1
+    activeIndex.value = isPalette.value && props.query.trim() && flatItems.value.length > 0 ? 0 : -1
     focusSearchIfNeeded()
   }
 })
-watch(() => props.query, () => {
-  activeIndex.value = -1
+watch(() => props.query, (q) => {
+  activeIndex.value = isPalette.value && q.trim() && flatItems.value.length > 0 ? 0 : -1
 })
 watch(() => props.backLabel, (next, prev) => {
-  activeIndex.value = -1
+  activeIndex.value = isPalette.value && props.query.trim() && flatItems.value.length > 0 ? 0 : -1
   if (!isPalette.value || next === prev) return
   liveAnnouncement.value = next ? `Showing ${next}` : 'Returned to workbench launcher'
-  if (props.active) {
+  if (props.active && props.showSearch) {
     void nextTick(() => {
       searchInputRef.value?.focus()
     })
   }
 })
 watch(() => flatItems.value.length, (len) => {
-  if (activeIndex.value >= len) activeIndex.value = len - 1
+  if (len === 0) activeIndex.value = -1
+  else if (activeIndex.value >= len) activeIndex.value = len - 1
+  else if (isPalette.value && props.query.trim() && activeIndex.value < 0) activeIndex.value = 0
 })
 
 function selectItem(existing: boolean, item: AIWorkbenchLauncherItemView, event: MouseEvent): void {
@@ -191,18 +197,24 @@ function handleKeydown(event: KeyboardEvent): void {
   if (!isPalette.value || event.isComposing) return
   const target = event.target as HTMLElement | null
   if (event.key === 'Escape') {
-    if (target?.closest('.k-ai-launcher__search-actions')) return
-    event.preventDefault()
-    event.stopPropagation()
+    if (target?.closest('[role="dialog"], [role="alertdialog"], [data-k-modal], [data-k-menu]')) return
     if (props.query) {
+      event.preventDefault()
+      event.stopPropagation()
       clearQuery()
       return
     }
     if (props.backLabel) {
+      event.preventDefault()
+      event.stopPropagation()
       emit('back')
       return
     }
-    emit('dismiss')
+    if (props.canDismiss) {
+      event.preventDefault()
+      event.stopPropagation()
+      emit('dismiss')
+    }
     return
   }
   if (target?.closest('.k-ai-launcher__search-actions, .k-ai-launcher__back, .k-ai-launcher__search-clear')) {
@@ -223,10 +235,23 @@ function handleKeydown(event: KeyboardEvent): void {
     scrollFocusedIntoView(activeIndex.value)
     return
   }
+  if (event.key === 'Home') {
+    if (!onSearchOrCard || !flatItems.value.length || (target === searchInputRef.value && Boolean(props.query))) return
+    event.preventDefault()
+    activeIndex.value = 0
+    scrollFocusedIntoView(0)
+    return
+  }
+  if (event.key === 'End') {
+    if (!onSearchOrCard || !flatItems.value.length || (target === searchInputRef.value && Boolean(props.query))) return
+    event.preventDefault()
+    activeIndex.value = flatItems.value.length - 1
+    scrollFocusedIntoView(activeIndex.value)
+    return
+  }
   if (event.key === 'Enter') {
     if (target !== searchInputRef.value) return
-    const idx = activeIndex.value >= 0 ? activeIndex.value : 0
-    const entry = flatItems.value[idx]
+    const entry = activeIndex.value >= 0 ? flatItems.value[activeIndex.value] : undefined
     if (!entry) return
     event.preventDefault()
     selectItem(entry.existing, entry.item, new MouseEvent('click', { bubbles: true }))
@@ -251,8 +276,7 @@ function optionAriaLabel(item: AIWorkbenchLauncherItemView): string | undefined 
 }
 
 function badgeClass(tone: AIWorkbenchLauncherItemView['badgeTone']): string {
-  if (tone === 'accent') return 'k-ai-launcher__status-tag--accent'
-  return `k-badge--${tone || 'muted'}`
+  return `k-ai-launcher__status-tag--${tone || 'muted'}`
 }
 </script>
 
@@ -274,7 +298,7 @@ function badgeClass(tone: AIWorkbenchLauncherItemView['badgeTone']): string {
       <h2 v-if="hideHeader && isPalette" class="k-ai-sr-only">New tab launcher</h2>
       <span v-if="isPalette" class="k-ai-sr-only" role="status" aria-live="polite">{{ liveAnnouncement }}</span>
 
-      <div class="k-ai-launcher__search-row">
+      <div v-if="showSearch" class="k-ai-launcher__search-row">
         <div
           class="k-ai-search k-ai-launcher__search"
           :class="{ 'k-ai-search--clearable': Boolean(props.query) }"
@@ -285,14 +309,15 @@ function badgeClass(tone: AIWorkbenchLauncherItemView['badgeTone']): string {
             type="search"
             class="k-input k-ai-search__input"
             :role="isPalette ? 'combobox' : undefined"
-            :aria-expanded="isPalette ? 'true' : undefined"
+            :aria-expanded="isPalette ? (flatItems.length ? 'true' : 'false') : undefined"
             :aria-autocomplete="isPalette ? 'list' : undefined"
-            :aria-controls="isPalette ? listboxID : undefined"
+            :aria-controls="isPalette && flatItems.length ? listboxID : undefined"
             :value="props.query"
             :placeholder="searchPlaceholder"
             :aria-label="searchLabel"
             :aria-activedescendant="activeOptionId"
             @input="updateQuery"
+            @blur="onSearchBlur"
           />
           <button
             v-if="props.query"
@@ -322,6 +347,7 @@ function badgeClass(tone: AIWorkbenchLauncherItemView['badgeTone']): string {
       </button>
 
       <div
+        v-if="flatItems.length"
         :id="isPalette ? listboxID : undefined"
         :role="isPalette ? 'listbox' : undefined"
         :aria-label="isPalette ? searchLabel : undefined"
@@ -348,6 +374,7 @@ function badgeClass(tone: AIWorkbenchLauncherItemView['badgeTone']): string {
             :class="{
               'k-ai-launcher__card--existing': section.existing,
               'k-ai-launcher__card--indented': (item.indent ?? 0) > 0,
+              'k-ai-launcher__card--subtle': Boolean(item.subtle),
               'k-ai-launcher__card--focused': isPalette && activeIndex === itemOffsetBySection[sectionIndex] + itemIndex,
             }"
             :style="item.indent ? { '--k-launcher-indent': String(item.indent) } : undefined"
@@ -355,11 +382,11 @@ function badgeClass(tone: AIWorkbenchLauncherItemView['badgeTone']): string {
             :aria-selected="isPalette ? (activeIndex === itemOffsetBySection[sectionIndex] + itemIndex ? 'true' : 'false') : undefined"
             :tabindex="isPalette ? -1 : undefined"
             :aria-label="optionAriaLabel(item)"
+            :title="item.subtitle ? `${item.title} — ${item.subtitle}` : item.title"
             :data-focused="isPalette && activeIndex === itemOffsetBySection[sectionIndex] + itemIndex ? 'true' : undefined"
             :data-k-workbench-launcher-existing="section.existing ? item.id : undefined"
             :data-k-workbench-launcher-option="section.existing ? undefined : item.id"
             @mousedown="isPalette ? $event.preventDefault() : undefined"
-            @mouseenter="isPalette ? (activeIndex = itemOffsetBySection[sectionIndex] + itemIndex) : undefined"
             @click="selectItem(section.existing, item, $event)"
           >
             <span
@@ -377,29 +404,35 @@ function badgeClass(tone: AIWorkbenchLauncherItemView['badgeTone']): string {
             <span v-if="isPalette && item.meta" class="k-ai-launcher__meta">{{ item.meta }}</span>
             <span
               v-if="isPalette && item.badge"
-              class="k-badge k-ai-launcher__status-tag"
+              class="k-ai-launcher__status-tag"
               :class="badgeClass(item.badgeTone)"
             >
-              {{ item.badge }}
+              <span class="k-ai-launcher__status-dot" aria-hidden="true" />
+              <span v-if="item.badgeSrPrefix" class="k-ai-sr-only">{{ item.badgeSrPrefix }} </span>
+              <span>{{ item.badge }}</span>
             </span>
             <kbd v-if="isPalette && item.shortcut" class="k-ai-launcher__shortcut">{{ item.shortcut }}</kbd>
             <component :is="trailingIcon(item)" v-if="trailingIcon(item)" class="k-ai-launcher__trailing" :stroke-width="1.75" aria-hidden="true" />
           </button>
-          <div v-if="!section.items.length" class="k-ai-launcher__empty" role="status">
-            <span>{{ emptyLabel }}</span>
-            <button
-              v-if="isPalette && props.query"
-              type="button"
-              class="k-dashboard-action k-ai-launcher__empty-clear"
-              @click="clearQuery"
-            >
-              Clear filter
-            </button>
-          </div>
         </section>
       </div>
 
-      <div v-if="isPalette" class="k-ai-launcher__footer" aria-hidden="true">
+      <div v-else class="k-ai-launcher__empty" role="status">
+        <span>{{ emptyLabel }}</span>
+        <div v-if="(isPalette && props.query) || $slots['empty-actions']" class="k-ai-launcher__empty-actions">
+          <button
+            v-if="isPalette && props.query"
+            type="button"
+            class="k-dashboard-action k-ai-launcher__empty-clear"
+            @click="clearQuery"
+          >
+            Clear filter
+          </button>
+          <slot name="empty-actions" />
+        </div>
+      </div>
+
+      <div v-if="isPalette && showKeyboardHints" class="k-ai-launcher__footer" aria-hidden="true">
         <span class="k-ai-launcher__hint"><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
         <span class="k-ai-launcher__hint"><kbd>↵</kbd> Open</span>
         <span class="k-ai-launcher__hint"><kbd>Esc</kbd> {{ props.query ? 'Clear' : props.backLabel ? 'Back' : 'Dismiss' }}</span>
