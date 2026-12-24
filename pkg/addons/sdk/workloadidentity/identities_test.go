@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -304,6 +305,15 @@ func TestMintFallsBackToLiveCachedTokenOnTransientRefreshError(t *testing.T) {
 		t.Fatalf("transient 503 during refresh: got=(%q, %s, %v), want (%q, %s, nil)", got, gotExp, err, first, firstExp)
 	}
 
+	// Past half-life, still valid: 500 InternalError must NOT fall back (matches dispatch.retryableRead).
+	api.mu.Lock()
+	api.failWith = writeStatus(http.StatusInternalServerError, string(metav1.StatusReasonInternalError), "internal")
+	api.mu.Unlock()
+
+	if _, _, err := i.Mint(t.Context(), testCluster, owner); err == nil || !apierrors.IsInternalError(err) {
+		t.Fatalf("500 during refresh: err=%v, want InternalError", err)
+	}
+
 	// Past half-life, still valid: 403 Forbidden must NOT fall back.
 	api.mu.Lock()
 	api.failWith = writeStatus(http.StatusForbidden, string(metav1.StatusReasonForbidden), "denied")
@@ -321,6 +331,101 @@ func TestMintFallsBackToLiveCachedTokenOnTransientRefreshError(t *testing.T) {
 
 	if _, _, err := i.Mint(t.Context(), testCluster, owner); err == nil || !apierrors.IsServiceUnavailable(err) {
 		t.Fatalf("503 after expiry: err=%v, want ServiceUnavailable", err)
+	}
+}
+
+type testTimeoutError struct{ timeout bool }
+
+func (e testTimeoutError) Error() string   { return fmt.Sprintf("net err timeout=%v", e.timeout) }
+func (e testTimeoutError) Timeout() bool   { return e.timeout }
+func (e testTimeoutError) Temporary() bool { return e.timeout }
+
+func TestIsTransientMintError(t *testing.T) {
+	if isTransientMintError(&url.Error{Op: "Post", URL: "https://kcp.example", Err: errors.New("x509: certificate signed by unknown authority")}) {
+		t.Fatal("non-timeout *url.Error must not be treated as transient")
+	}
+	if !isTransientMintError(&url.Error{Op: "Post", URL: "https://kcp.example", Err: testTimeoutError{timeout: true}}) {
+		t.Fatal("timeout *url.Error must be treated as transient")
+	}
+	if isTransientMintError(apierrors.NewInternalError(errors.New("boom"))) {
+		t.Fatal("InternalError must not be treated as transient")
+	}
+	if !isTransientMintError(apierrors.NewServiceUnavailable("busy")) {
+		t.Fatal("ServiceUnavailable must be treated as transient")
+	}
+}
+
+func TestMintCoalescesConcurrentRefreshes(t *testing.T) {
+	owner := newWidget("alpha", "uid-1")
+	ws := newWorkspace(testCluster, owner, account(owner, "sa-1"))
+	c := &clock{now: time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)}
+	api := newTokenAPI(t, ws)
+	i := NewIdentities(served{workspace: ws, api: api}, testPrefix)
+	i.now = c.Now
+	ws.expires.Store(&metav1.Time{Time: c.now.Add(TokenTTL)})
+
+	first, _, err := i.Mint(t.Context(), testCluster, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Move past half-life so the next Mint triggers a refresh, then block CreateToken.
+	c.now = c.now.Add(TokenTTL/2 + time.Second)
+	ws.expires.Store(&metav1.Time{Time: c.now.Add(TokenTTL)})
+	entered := make(chan struct{}, 8)
+	release := make(chan struct{})
+	api.mu.Lock()
+	api.failWith = func(http.ResponseWriter) bool {
+		entered <- struct{}{}
+		<-release
+		return false
+	}
+	api.mu.Unlock()
+
+	type result struct {
+		tok string
+		err error
+	}
+	results := make([]result, 8)
+	var wg sync.WaitGroup
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// First caller triggers the singleflight refresh; cancel it while in flight.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tok, _, err := i.Mint(cancelCtx, testCluster, owner)
+		results[0] = result{tok: tok, err: err}
+	}()
+	<-entered
+
+	// Seven sibling callers join the in-flight refresh.
+	for idx := 1; idx < len(results); idx++ {
+		wg.Add(1)
+		go func(j int) {
+			defer wg.Done()
+			tok, _, err := i.Mint(t.Context(), testCluster, owner)
+			results[j] = result{tok: tok, err: err}
+		}(idx)
+	}
+	// Give sibling goroutines a moment to wait on DoChan, cancel caller 0, then release kcp.
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+	time.Sleep(25 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if !errors.Is(results[0].err, context.Canceled) {
+		t.Fatalf("canceled caller err = %v, want context.Canceled", results[0].err)
+	}
+	if got := ws.minted.Load(); got != 2 {
+		t.Fatalf("minted %d total tokens (1 initial + 1 coalesced refresh expected)", got)
+	}
+	for idx := 1; idx < len(results); idx++ {
+		if results[idx].err != nil || results[idx].tok == "" || results[idx].tok == first {
+			t.Fatalf("sibling %d got (%q, %v), want fresh non-%q token", idx, results[idx].tok, results[idx].err, first)
+		}
 	}
 }
 

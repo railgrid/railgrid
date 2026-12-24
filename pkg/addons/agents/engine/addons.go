@@ -127,12 +127,13 @@ func (d *addonEndpoints) workspace(cluster, bearer string) *rest.Config {
 }
 
 // workspaceWithToken is a config for the cluster that obtains a fresh bearer
-// token from mint on every request via WrapTransport.
+// token from mint on every request via WrapTransport. We use a custom
+// RoundTripper instead of client-go's transport.TokenSourceWrapTransport
+// because oauth2.TokenSource.Token takes no context.Context and would lose
+// request-scoped cancellation and deadlines on Identities.Mint.
 func (d *addonEndpoints) workspaceWithToken(cluster string, mint func(context.Context) (string, time.Time, error)) *rest.Config {
-	cfg := rest.CopyConfig(d.anonymous)
-	u := *d.base
-	u.Path = d.base.Path + "/clusters/" + cluster
-	cfg.Host, cfg.APIPath, cfg.BearerToken, cfg.BearerTokenFile = u.String(), "", "", ""
+	cfg := d.workspace(cluster, "")
+	cfg.BearerTokenFile = ""
 	prev := cfg.WrapTransport
 	cfg.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
 		if rt == nil {
