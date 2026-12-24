@@ -422,7 +422,7 @@ railgrid-addon-edges .edge-harnesses__alerts {
 }
 railgrid-addon-edges .edge-harnesses__head {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(130px, 0.75fr) minmax(120px, 0.65fr) 64px;
+  grid-template-columns: minmax(0, 1.5fr) minmax(130px, 0.75fr) 64px;
   align-items: center;
   gap: 12px;
   padding: 9px 24px;
@@ -431,8 +431,7 @@ railgrid-addon-edges .edge-harnesses__head {
   font-size: 11px;
   font-weight: 500;
 }
-railgrid-addon-edges .edge-harnesses__head > :nth-child(3),
-railgrid-addon-edges .edge-harnesses__head > :nth-child(4) {
+railgrid-addon-edges .edge-harnesses__head > :nth-child(3) {
   text-align: right;
 }
 railgrid-addon-edges .edge-harness-row {
@@ -440,7 +439,7 @@ railgrid-addon-edges .edge-harness-row {
 }
 railgrid-addon-edges .edge-harness-row__main {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(130px, 0.75fr) minmax(120px, 0.65fr) 64px;
+  grid-template-columns: minmax(0, 1.5fr) minmax(130px, 0.75fr) 64px;
   align-items: center;
   gap: 12px;
   min-height: 56px;
@@ -511,21 +510,6 @@ railgrid-addon-edges .edge-harness-status {
   display: flex;
   align-items: center;
   min-width: 0;
-}
-railgrid-addon-edges .edge-harness-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  min-width: 0;
-  margin-inline-end: -10px;
-}
-railgrid-addon-edges .edge-harness-revoke {
-  color: var(--color-text-secondary);
-  font-weight: 500;
-}
-railgrid-addon-edges .edge-harness-revoke:hover {
-  background: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
-  color: var(--color-text-primary);
 }
 railgrid-addon-edges .edge-harness-toggle {
   display: flex;
@@ -704,14 +688,13 @@ railgrid-addon-edges .edge-segmented__btn--warn[aria-pressed="true"] {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
       "ident toggle"
-      "status actions";
+      "status status";
     gap: 8px 12px;
     padding: 13px 16px;
   }
   railgrid-addon-edges .edge-harness-ident { grid-area: ident; }
   railgrid-addon-edges .edge-harness-toggle { grid-area: toggle; }
   railgrid-addon-edges .edge-harness-status { grid-area: status; padding-inline-start: 39px; }
-  railgrid-addon-edges .edge-harness-actions { grid-area: actions; }
   railgrid-addon-edges .edge-harness-cmd { padding: 10px 16px 12px; }
   railgrid-addon-edges .edge-segmented { width: 100%; }
   railgrid-addon-edges .edge-segmented__btn { flex: 1 1 0; text-align: center; }

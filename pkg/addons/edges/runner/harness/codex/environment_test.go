@@ -61,8 +61,7 @@ func TestLaunchEnvPreservesHostAndIsolatesCodexHome(t *testing.T) {
 func TestOperatorEnvironmentReachesAppServer(t *testing.T) {
 	stateDir := t.TempDir()
 	binary := makeFakeCodexScript(t, stateDir, "host-ready")
-	home, root, work := trustFixture(t)
-	writeTrustConfig(t, home, "[sandbox_workspace_write]\nnetwork_access = true\n")
+	home, root, work := workdirFixture(t)
 	tools := t.TempDir()
 	if err := os.Chmod(tools, 0700); err != nil {
 		t.Fatal(err)

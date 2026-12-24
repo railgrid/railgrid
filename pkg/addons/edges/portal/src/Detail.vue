@@ -123,21 +123,25 @@ async function setPermissionMode(next: HarnessPermissionMode) {
 }
 
 const HOST_AUTH_HARNESSES = [
-  { name: 'claude', label: 'Claude Code', icon: Asterisk },
-  { name: 'codex', label: 'Codex', icon: Code2 },
-  { name: 'antigravity', label: 'Antigravity', icon: Triangle },
+  { name: 'claude', label: 'Claude Code', icon: Asterisk, loginCommand: 'claude auth login' },
+  { name: 'codex', label: 'Codex', icon: Code2, loginCommand: 'codex login' },
+  { name: 'antigravity', label: 'Antigravity', icon: Triangle, loginCommand: 'agy acp --login' },
 ] as const
 const harnessClipboard = useClipboardFeedback(() => edge.value?.uid)
-const revokeOpen = ref<Record<string, boolean>>({})
-watch(() => edge.value?.uid, () => { revokeOpen.value = {} })
 const hostAuthHarnesses = computed(() => {
   const harnessSpec = edge.value?.object.spec?.harness
   const mode = harnessSpec?.mode
   const explicitEnabled = harnessSpec?.enabled ?? []
   return HOST_AUTH_HARNESSES.map(entry => {
     const status = edge.value?.object.status?.harnesses?.find(h => h.name === entry.name)
-    const enabled = (harnessSpec?.hostAuthHarnesses ?? []).includes(entry.name)
-    const state = !enabled ? 'disabled' : status?.hostAuth === 'ready' ? 'ready' : 'login_required'
+    const enabled = !(harnessSpec?.disabledHostAuthHarnesses ?? []).includes(entry.name)
+    const state = !enabled || status?.hostAuth === 'disabled'
+      ? 'disabled'
+      : status?.hostAuth === 'ready'
+        ? 'ready'
+        : status?.hostAuth === 'login_required'
+          ? 'login_required'
+          : 'pending'
     const runnerState = status?.ready ? 'ready' : status?.detected || status?.enabled ? 'not_ready' : 'absent'
     const runnerLabel = runnerState === 'ready' ? 'Runner ready' : runnerState === 'not_ready' ? 'Runner not ready' : 'Not installed'
     const allowedByMode = mode === 'none'
@@ -145,7 +149,7 @@ const hostAuthHarnesses = computed(() => {
       : mode === 'explicit'
         ? explicitEnabled.includes(entry.name)
         : true
-    const show = isServer(props.kind) && !!edge.value && (enabled || (allowedByMode && (!!status?.detected || !!status?.enabled)))
+    const show = isServer(props.kind) && !!edge.value && allowedByMode && (!!status?.detected || !!status?.enabled)
     return {
       ...entry,
       status,
@@ -176,27 +180,19 @@ const hostAuthError = ref('')
 async function copyHarnessCommand(field: string, command: string, label: string) {
   await harnessClipboard.copy(command, field, `Could not copy the ${label}. Select the command and copy it by hand.`)
 }
-function toggleRevoke(harnessName: string) {
-  revokeOpen.value = { ...revokeOpen.value, [harnessName]: !revokeOpen.value[harnessName] }
-}
 async function toggleHostAuth(harnessName: string, label: string) {
   const current = edge.value
   if (!current || deleting.value || anyHostAuthBusy.value) return
   hostAuthBusy.value = { ...hostAuthBusy.value, [harnessName]: true }
   hostAuthError.value = ''
-  const existing = current.object.spec?.harness?.hostAuthHarnesses ?? []
-  const enabling = !existing.includes(harnessName)
-  const next = enabling ? [...existing, harnessName] : existing.filter(name => name !== harnessName)
-  if (!enabling && revokeOpen.value[harnessName]) {
-    const updated = { ...revokeOpen.value }
-    delete updated[harnessName]
-    revokeOpen.value = updated
-  }
+  const disabled = current.object.spec?.harness?.disabledHostAuthHarnesses ?? []
+  const enabling = disabled.includes(harnessName)
+  const next = enabling ? disabled.filter(name => name !== harnessName) : [...disabled, harnessName]
   try {
     await patchEdge(props.ctx, props.kind, props.name, {
       spec: {
         harness: {
-          hostAuthHarnesses: next.length ? next : null,
+          disabledHostAuthHarnesses: next.length ? next : null,
         },
       },
     })
@@ -640,7 +636,6 @@ const yaml = computed(() => {
                 <div class="edge-harnesses__head" aria-hidden="true">
                   <span>Harness</span>
                   <span>Host login</span>
-                  <span>Actions</span>
                   <span>Enabled</span>
                 </div>
 
@@ -666,21 +661,9 @@ const yaml = computed(() => {
 
                       <div class="edge-harness-status">
                         <StatusBadge
-                          :status="item.state === 'ready' ? 'Signed in' : item.state === 'login_required' ? 'Login required' : 'Off'"
+                          :status="item.state === 'ready' ? 'Signed in' : item.state === 'login_required' ? 'Login required' : item.state === 'pending' ? 'Checking…' : 'Off'"
                           :tone="item.state === 'ready' ? 'success' : item.state === 'login_required' ? 'warning' : 'muted'"
                         />
-                      </div>
-
-                      <div class="edge-harness-actions">
-                        <button
-                          v-if="item.enabled && item.state === 'ready'"
-                          type="button"
-                          class="k-btn k-btn--text k-btn--sm edge-harness-revoke"
-                          :aria-expanded="Boolean(revokeOpen[item.name])"
-                          @click="toggleRevoke(item.name)"
-                        >
-                          {{ revokeOpen[item.name] ? 'Close' : 'Revoke' }}
-                        </button>
                       </div>
 
                       <div class="edge-harness-toggle">
@@ -701,17 +684,17 @@ const yaml = computed(() => {
                     </div>
 
                     <!-- Progressive-disclosure CLI strip: auto-shown when login is required -->
-                    <div v-if="item.enabled && item.state !== 'ready'" class="edge-harness-cmd edge-harness-cmd--warn">
+                    <div v-if="item.enabled && item.runnerState === 'ready' && item.state === 'login_required'" class="edge-harness-cmd edge-harness-cmd--warn">
                       <div class="edge-harness-cmd__left">
                         <span class="edge-harness-cmd__hint">Run on host:</span>
-                        <code class="edge-harness-cmd__code mono">railgrid-agent harness login {{ item.name }}</code>
+                        <code class="edge-harness-cmd__code mono">{{ item.loginCommand }}</code>
                       </div>
                       <div class="edge-harness-cmd__actions">
                         <button
                           type="button"
                           class="k-btn k-btn--ghost k-btn--sm edge-harness-cmd__btn"
                           :aria-busy="harnessClipboard.pendingField.value === `login-${item.name}` || undefined"
-                          @click="copyHarnessCommand(`login-${item.name}`, `railgrid-agent harness login ${item.name}`, `${item.label} host login command`)"
+                          @click="copyHarnessCommand(`login-${item.name}`, item.loginCommand, `${item.label} host login command`)"
                         >
                           <Check v-if="harnessClipboard.copiedField.value === `login-${item.name}`" :size="12" class="edge-harness-cmd__ok" aria-hidden="true" />
                           <Copy v-else :size="12" aria-hidden="true" />
@@ -731,42 +714,10 @@ const yaml = computed(() => {
                         {{ harnessClipboard.errors.value[`login-${item.name}`] }}
                       </p>
                     </div>
-
-                    <!-- Progressive-disclosure CLI strip: shown on demand via Revoke -->
-                    <div v-else-if="item.enabled && item.state === 'ready' && revokeOpen[item.name]" class="edge-harness-cmd">
-                      <div class="edge-harness-cmd__left">
-                        <span class="edge-harness-cmd__hint">Clear cached CLI session:</span>
-                        <code class="edge-harness-cmd__code mono">railgrid-agent harness logout {{ item.name }}</code>
-                      </div>
-                      <div class="edge-harness-cmd__actions">
-                        <button
-                          type="button"
-                          class="k-btn k-btn--ghost k-btn--sm edge-harness-cmd__btn"
-                          :aria-busy="harnessClipboard.pendingField.value === `logout-${item.name}` || undefined"
-                          @click="copyHarnessCommand(`logout-${item.name}`, `railgrid-agent harness logout ${item.name}`, `${item.label} host logout command`)"
-                        >
-                          <Check v-if="harnessClipboard.copiedField.value === `logout-${item.name}`" :size="12" class="edge-harness-cmd__ok" aria-hidden="true" />
-                          <Copy v-else :size="12" aria-hidden="true" />
-                          {{ harnessClipboard.copiedField.value === `logout-${item.name}` ? 'Copied' : 'Copy' }}
-                        </button>
-                        <button
-                          v-if="shell"
-                          type="button"
-                          class="k-btn k-btn--ghost k-btn--sm edge-harness-cmd__btn"
-                          :disabled="deleting"
-                          @click="openTerminal"
-                        >
-                          <TerminalSquare :size="12" aria-hidden="true" /> Open terminal
-                        </button>
-                      </div>
-                      <p v-if="harnessClipboard.errors.value[`logout-${item.name}`]" class="edge-copy-feedback edge-copy-feedback--error edge-harness-cmd__error" role="status" aria-live="polite">
-                        {{ harnessClipboard.errors.value[`logout-${item.name}`] }}
-                      </p>
-                    </div>
                   </div>
                 </div>
 
-                <p class="edge-harnesses__footnote">Host login uses this machine’s cached CLI session and subscription quota.</p>
+                <p class="edge-harnesses__footnote">Host login uses this machine’s native CLI session (~/.claude, ~/.codex, ~/.gemini) and subscription quota.</p>
               </template>
               <p v-else class="edge-harnesses__empty">No coding harnesses detected on this machine yet.</p>
 

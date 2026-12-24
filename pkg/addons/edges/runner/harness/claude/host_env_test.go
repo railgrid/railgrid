@@ -47,7 +47,34 @@ func TestClaudeHostEnvironmentMode(t *testing.T) {
 
 	runnerHome := t.TempDir()
 
-	// Default (host workstation) mode preserves workstation env while keeping CLAUDE_CONFIG_DIR, LLM keys, and Railgrid secrets isolated.
+	// Native host mode preserves workstation env and ambient CLAUDE_CONFIG_DIR while stripping LLM keys and Railgrid secrets.
+	t.Setenv("CLAUDE_CONFIG_DIR", "/real/alice/.claude-custom")
+	nativeEnv := acp.OverrideEnv(
+		New(Config{}).(*Adapter).baseEnv(""),
+		[]string{"GH_TOKEN=explicit-gh-token"},
+	)
+	native := envToMap(nativeEnv)
+	for k, want := range map[string]string{
+		"HOME":              "/real/alice",
+		"XDG_CONFIG_HOME":   "/real/alice/.config",
+		"GIT_CONFIG_GLOBAL": "/real/alice/.gitconfig",
+		"GIT_AUTHOR_NAME":   "Alice",
+		"SSH_AUTH_SOCK":     "/tmp/ssh.sock",
+		"AWS_PROFILE":       "work",
+		"CLAUDE_CONFIG_DIR": "/real/alice/.claude-custom",
+		"GH_TOKEN":          "explicit-gh-token",
+	} {
+		if native[k] != want {
+			t.Errorf("native[%s] = %q, want %q", k, native[k], want)
+		}
+	}
+	for _, k := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "RAILGRID_AGENT_SECRET"} {
+		if _, ok := native[k]; ok {
+			t.Errorf("native mode leaked %s", k)
+		}
+	}
+
+	// Override / BYO mode forces CLAUDE_CONFIG_DIR to the isolated directory while keeping workstation env.
 	hostEnv := acp.OverrideEnv(
 		New(Config{Home: runnerHome}).(*Adapter).baseEnv(runnerHome),
 		[]string{"GH_TOKEN=explicit-gh-token", "ANTHROPIC_API_KEY=launch-anthropic-key"},

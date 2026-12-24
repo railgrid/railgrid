@@ -43,6 +43,7 @@ import { createAddonFetch } from '@/addons/addonFetch'
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
 import { coreAddonScript, loadAddonScript } from '@/addons/addonScript'
 import type { AddonOverlay } from '@/addons/overlayContext'
+import { notifySessionExpired } from '@/auth/session'
 import { gettingStartedFocused } from '@/composables/gettingStartedFocus'
 import { useConsolePage } from '@/composables/useConsolePage'
 import { useDockInsets } from '@/composables/useDockInsets'
@@ -318,6 +319,7 @@ function context(current: number): AddonContext {
       addon: AGENTS_ADDON,
       cluster: cluster.value,
       getToken: () => auth.getValidToken(),
+      onUnauthorized: () => notifySessionExpired(),
       isCurrent: () => current === epoch,
       ended: signalOf(ended),
     }),
@@ -370,6 +372,7 @@ async function attach() {
     addon: AGENTS_ADDON,
     cluster: targetCluster,
     getToken: () => auth.getValidToken(),
+    onUnauthorized: () => notifySessionExpired(),
     isCurrent: () => current === epoch,
     ended: signalOf(ended),
   })

@@ -153,7 +153,6 @@ func (c *child) stateDir() string {
 
 func (c *child) tokenPath() string   { return filepath.Join(c.stateDir(), "token") }
 func (c *child) configPath() string  { return filepath.Join(c.stateDir(), "runner.json") }
-func (c *child) harnessHome() string { return filepath.Join(c.stateDir(), c.harness+"-home") }
 func (c *child) runnerState() string { return filepath.Join(c.stateDir(), "state") }
 func (c *child) logPath() string     { return filepath.Join(c.stateDir(), "runner.log") }
 func (c *child) hubCAPath() string   { return filepath.Join(c.stateDir(), "hub-ca.crt") }
@@ -171,7 +170,7 @@ func (c *child) runnerID() string { return c.cfg.EdgeName + "-" + c.harness }
 func (c *child) ensure(ctx context.Context, binary string, limits permissionLimits) error {
 	c.permissionMode, c.allowedTools, c.hostAuth, c.enrolledFolders = limits.mode, limits.allowedTools, limits.hostAuth, limits.enrolledFolders
 	uid, gid := c.cfg.Account.chown()
-	for _, dir := range []string{c.stateDir(), c.harnessHome(), c.runnerState()} {
+	for _, dir := range []string{c.stateDir(), c.runnerState()} {
 		if err := safeio.EnsureDir(dir, 0700, uid, gid); err != nil {
 			return fmt.Errorf("preparing %s: %w", dir, err)
 		}
@@ -257,7 +256,7 @@ func (c *child) childEnv() []string {
 }
 
 // stop terminates the child and keeps everything on disk. The token, the
-// enrollment, the harness home, the runner's state and its clones all survive,
+// enrollment, the runner's state and its clones all survive,
 // so switching a harness off and on again resumes the same sessions instead of
 // destroying a developer's work.
 func (c *child) stop(ctx context.Context) error {
@@ -357,7 +356,6 @@ func (c *child) childArgs(binary string) []string {
 	}
 	switch c.harness {
 	case HarnessClaude:
-		args = append(args, "--claude-home", c.harnessHome())
 		if binary != "" {
 			args = append(args, "--claude-acp-binary", binary)
 		}
@@ -371,20 +369,14 @@ func (c *child) childArgs(binary string) []string {
 				args = append(args, "--claude-allowed-tool", tool)
 			}
 		}
-		if c.hostAuth {
-			args = append(args, "--claude-host-auth")
-		}
+		args = append(args, fmt.Sprintf("--claude-host-auth=%t", c.hostAuth))
 	case HarnessCodex:
-		args = append(args, "--codex-home", c.harnessHome())
 		if binary != "" {
 			args = append(args, "--codex-acp-binary", binary)
 		}
 		args = append(args, "--codex-permission-mode", c.permissionMode)
-		if c.hostAuth {
-			args = append(args, "--codex-host-auth")
-		}
+		args = append(args, fmt.Sprintf("--codex-host-auth=%t", c.hostAuth))
 	case HarnessAntigravity:
-		args = append(args, "--antigravity-home", c.harnessHome())
 		if binary != "" {
 			args = append(args, "--antigravity-binary", binary)
 		}
@@ -394,9 +386,7 @@ func (c *child) childArgs(binary string) []string {
 				args = append(args, "--antigravity-allowed-tool", tool)
 			}
 		}
-		if c.hostAuth {
-			args = append(args, "--antigravity-host-auth")
-		}
+		args = append(args, fmt.Sprintf("--antigravity-host-auth=%t", c.hostAuth))
 	}
 	return args
 }

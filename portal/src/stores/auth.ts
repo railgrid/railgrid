@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { AuthMode, StoredAuth } from '@/auth/types'
 import { loadAuth, saveAuth, clearAuth, parseClusterName, authSessionRevision, advanceAuthSessionRevision, assertAuthSession } from '@/auth/token'
-import { authFetch, getBearerToken, resetSessionExpired } from '@/auth/session'
+import { authFetch, getBearerToken, notifySessionExpired, resetSessionExpired } from '@/auth/session'
 import { fetchAuthConfig, fetchConsoleConfig, loginWithToken } from '@/lib/api'
 import { apiOrigin, setApiOrigin } from '@/lib/apiOrigin'
 import { setAddonsRelease } from '@/addons/addonScript'
@@ -234,8 +234,12 @@ export const useAuthStore = defineStore('auth', () => {
     // Every caller resolves its bearer here, so a page that fans
     // out N calls after the session died reaches this branch N times. Log
     // out once: a second clearAuth() would only bump the session revision
-    // again.
-    if (token.value !== null) logout()
+    // again. Notify the shell first so a cross-tab storage clear also
+    // redirects to /login instead of stranding the route in idle state.
+    if (token.value !== null) {
+      notifySessionExpired()
+      if (token.value !== null) logout()
+    }
     throw new Error('Session expired')
   }
 
@@ -278,7 +282,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  function syncFromStorage() {
+  function syncFromStorage(options?: { preserveCluster?: boolean }): 'signed-out' | 'account-changed' | 'refreshed' | 'unchanged' {
     const latest = loadAuth()
     if (latest?.idToken) {
       const accountChanged = token.value === null
@@ -292,11 +296,22 @@ export const useAuthStore = defineStore('auth', () => {
         advanceAuthSessionRevision()
         resetSessionExpired()
         user.value = null
+        token.value = latest.idToken
+        user.value = { email: latest.email, userId: latest.userId }
+        clusterName.value = latest.clusterName || null
+        return 'account-changed'
       }
+      const tokenChanged = latest.idToken !== token.value
       token.value = latest.idToken
       user.value = { email: latest.email, userId: latest.userId }
-      clusterName.value = latest.clusterName || null
-      return
+      if (!options?.preserveCluster) {
+        clusterName.value = latest.clusterName || null
+      }
+      if (tokenChanged) {
+        resetSessionExpired()
+        return 'refreshed'
+      }
+      return 'unchanged'
     }
     const hadSession = token.value !== null
       || user.value !== null
@@ -310,6 +325,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
     token.value = null
     user.value = null
+    return hadSession ? 'signed-out' : 'unchanged'
   }
 
   return {

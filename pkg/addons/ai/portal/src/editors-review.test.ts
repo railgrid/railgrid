@@ -5,7 +5,7 @@ import pickerSource from './components/ModelPickerList.vue?raw'
 import modelEditorSource from './views/ModelEditor.vue?raw'
 import providerDetailSource from './views/ProviderDetail.vue?raw'
 import providerEditorSource from './views/ProviderEditor.vue?raw'
-import { presetFor, ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, harnessAuthCommandTarget, PROVIDER_PRESETS, providerPreset } from './conn-defs'
+import { presetFor, ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, harnessNativeLoginCommand, PROVIDER_PRESETS, providerPreset } from './conn-defs'
 import { endpointInputError, isValidEndpoint } from './endpoint'
 import { failedProbe, presentModelProbeResult } from './model-probe-result'
 import { mayReportUsage, presentProviderUsage } from './provider-usage'
@@ -274,7 +274,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'ANTIGRAVITY_CREDENTIAL_OPTIONS',
       'CLAUDE_CODE_KEYS',
       'CODEX_CREDENTIAL_OPTIONS',
-      'harnessAuthCommandTarget',
+      'harnessNativeLoginCommand',
       'PROVIDER_PRESETS',
       'providerPreset',
       'endpointInputError',
@@ -312,7 +312,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       ANTIGRAVITY_CREDENTIAL_OPTIONS,
       CLAUDE_CODE_KEYS,
       CODEX_CREDENTIAL_OPTIONS,
-      harnessAuthCommandTarget,
+      harnessNativeLoginCommand,
       PROVIDER_PRESETS,
       providerPreset,
       endpointInputError,
@@ -450,7 +450,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'ANTIGRAVITY_CREDENTIAL_OPTIONS',
       'CLAUDE_CODE_KEYS',
       'CODEX_CREDENTIAL_OPTIONS',
-      'harnessAuthCommandTarget',
+      'harnessNativeLoginCommand',
       'PROVIDER_PRESETS',
       'providerPreset',
       'endpointInputError',
@@ -488,7 +488,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       ANTIGRAVITY_CREDENTIAL_OPTIONS,
       CLAUDE_CODE_KEYS,
       CODEX_CREDENTIAL_OPTIONS,
-      harnessAuthCommandTarget,
+      harnessNativeLoginCommand,
       PROVIDER_PRESETS,
       providerPreset,
       endpointInputError,
@@ -555,7 +555,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'ANTIGRAVITY_CREDENTIAL_OPTIONS',
       'CLAUDE_CODE_KEYS',
       'CODEX_CREDENTIAL_OPTIONS',
-      'harnessAuthCommandTarget',
+      'harnessNativeLoginCommand',
       'presetFor',
       'endpointInputError',
       'isValidEndpoint',
@@ -592,7 +592,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       ANTIGRAVITY_CREDENTIAL_OPTIONS,
       CLAUDE_CODE_KEYS,
       CODEX_CREDENTIAL_OPTIONS,
-      harnessAuthCommandTarget,
+      harnessNativeLoginCommand,
       presetFor,
       endpointInputError,
       isValidEndpoint,

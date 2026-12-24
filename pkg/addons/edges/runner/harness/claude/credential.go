@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
@@ -31,6 +30,7 @@ type preparedLaunch struct {
 	home    string
 	env     []string
 	secrets []string
+	cleanup func() error
 }
 
 var allowedBroughtEnvironment = map[string]struct{}{
@@ -66,11 +66,12 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 		if blocker != "" {
 			return nil, blocker, nil
 		}
-		statelessHome := filepath.Clean(a.cfg.Home) + ".oauth-home"
-		if err := a.ensureHome(statelessHome); err != nil {
+		statelessHome, cleanup, err := harness.BYOHome("claude", a.cfg.CredentialStateDir, a.cfg.Home, "oauth-home")
+		if err != nil {
 			return nil, "", err
 		}
 		prep.home = statelessHome
+		prep.cleanup = cleanup
 		prep.env = append(prep.env, "CLAUDE_CODE_OAUTH_TOKEN="+value)
 		prep.secrets = append(prep.secrets, value)
 		return prep, "", nil
@@ -80,11 +81,12 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 		if blocker != "" {
 			return nil, blocker, nil
 		}
-		statelessHome := filepath.Clean(a.cfg.Home) + ".apikey-home"
-		if err := a.ensureHome(statelessHome); err != nil {
+		statelessHome, cleanup, err := harness.BYOHome("claude", a.cfg.CredentialStateDir, a.cfg.Home, "apikey-home")
+		if err != nil {
 			return nil, "", err
 		}
 		prep.home = statelessHome
+		prep.cleanup = cleanup
 		prep.env = append(prep.env, "ANTHROPIC_API_KEY="+value)
 		prep.secrets = append(prep.secrets, value)
 		return prep, "", nil
@@ -111,10 +113,12 @@ func validateSecretValue(raw, label string) (string, string) {
 func (a *Adapter) baseEnv(home string) []string {
 	home = strings.TrimSpace(home)
 	var extra []string
+	blocked := harness.AllowHostEnvKey("CLAUDE_CONFIG_DIR", blockedHostEnvKey)
 	if home != "" {
+		blocked = blockedHostEnvKey
 		extra = append(extra, "CLAUDE_CONFIG_DIR="+home)
 	}
-	env := harness.FilterHostEnv(os.Environ(), blockedHostEnvKey, extra...)
+	env := harness.FilterHostEnv(os.Environ(), blocked, extra...)
 	env = append(env,
 		"DISABLE_AUTOUPDATER=1",
 		"DISABLE_TELEMETRY=1",

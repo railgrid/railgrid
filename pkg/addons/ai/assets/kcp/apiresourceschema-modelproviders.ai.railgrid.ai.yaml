@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261219-607fa8965.modelproviders.ai.railgrid.ai
+  name: v261224-47a1d7576.modelproviders.ai.railgrid.ai
 spec:
   group: ai.railgrid.ai
   names:
@@ -59,8 +59,9 @@ spec:
             authMode:
               description: |-
                 AuthMode selects how a harness ModelProvider authenticates. Empty
-                ("secret") reads credentials from secretRef; "host" uses an edge-managed
-                login on edges that opted into hostAuthHarnesses (claude-code, codex, or
+                ("secret") reads credentials from secretRef; "host" uses the edge host
+                account's native CLI login (enabled by default unless disabled in
+                spec.harness.disabledHostAuthHarnesses; claude-code, codex, or
                 antigravity).
               enum:
               - secret

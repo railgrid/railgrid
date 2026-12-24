@@ -46,7 +46,7 @@ describe('agentReadiness', () => {
     expect(edge).toMatchObject({ state: 'blocked', condition: 'BackendReady', reason: 'HarnessNotReady', fix: 'config', fixLabel: 'Open configuration' })
     const hostAuthDisabled = agentReadiness(agent([T('IdentityReady'), T('PermissionsReady'), T('ModelUsable'), F('BackendReady', 'HarnessHostAuthDisabled', 'Antigravity host login is disabled on box'), F('Ready', 'NotReady')]))
     expect(hostAuthDisabled).toMatchObject({ state: 'blocked', condition: 'BackendReady', reason: 'HarnessHostAuthDisabled', fix: 'config', fixLabel: 'Open configuration' })
-    const hostAuthRequired = agentReadiness(agent([T('IdentityReady'), T('PermissionsReady'), T('ModelUsable'), F('BackendReady', 'HarnessHostAuthRequired', 'Run railgrid-agent harness login antigravity on box'), F('Ready', 'NotReady')]))
+    const hostAuthRequired = agentReadiness(agent([T('IdentityReady'), T('PermissionsReady'), T('ModelUsable'), F('BackendReady', 'HarnessHostAuthRequired', 'Run agy acp --login on box'), F('Ready', 'NotReady')]))
     expect(hostAuthRequired).toMatchObject({ state: 'blocked', condition: 'BackendReady', reason: 'HarnessHostAuthRequired', fix: 'config', fixLabel: 'Open configuration' })
     const noModel = agentReadiness(agent([F('Validated', 'InvalidSpec', 'spec.runtime.model.modelRef names no Model'), F('ModelUsable', 'InvalidSpec', 'the agent names no Model')]))
     expect(noModel).toMatchObject({ state: 'blocked', condition: 'ModelUsable', reason: 'InvalidSpec', fix: 'config' })
