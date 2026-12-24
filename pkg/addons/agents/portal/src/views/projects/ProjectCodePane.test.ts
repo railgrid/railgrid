@@ -278,11 +278,116 @@ describe('ProjectCodePane defaults', () => {
     expect(state.uploadConflict.value?.files.map((f: { path: string }) => f.path)).toEqual(['b.ts', 'c.ts'])
     expect(state.uploadConflict.value?.existingPaths).toEqual(['b.ts', 'c.ts'])
   })
+
+  it('handles openRequest by opening the target file and highlighting the requested line range', async () => {
+    const listProjectFiles = vi.fn().mockResolvedValue({
+      files: [
+        { path: 'src/main.ts', dir: false },
+        { path: 'src/Modal.vue', dir: false },
+      ],
+    })
+    const readProjectFile = vi.fn().mockResolvedValue({
+      binary: false,
+      content: 'line1\nline2\nline3\nline4\n',
+      size: 24,
+    })
+    const state = mountCodePane({
+      active: true,
+      openRequest: { nonce: 1, path: 'src/Modal.vue', startLine: 2, endLine: 3 },
+      listProjectFiles,
+      readProjectFile,
+    })
+
+    await Promise.resolve()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(readProjectFile).toHaveBeenCalledWith({}, 'demo', 'src/Modal.vue')
+    expect(state.selectedPath.value).toBe('src/Modal.vue')
+    expect(state.isLineHighlighted(1)).toBe(false)
+    expect(state.isLineHighlighted(2)).toBe(true)
+    expect(state.isLineHighlighted(3)).toBe(true)
+    expect(state.isLineHighlighted(4)).toBe(false)
+  })
+
+  it('reloads files when openRequest targets a newly created file not yet in the cached list', async () => {
+    const listProjectFiles = vi.fn()
+      .mockResolvedValueOnce({ files: [{ path: 'src/main.ts', dir: false }] })
+      .mockResolvedValueOnce({ files: [{ path: 'src/main.ts', dir: false }, { path: 'src/NewFile.vue', dir: false }] })
+    const readProjectFile = vi.fn().mockResolvedValue({
+      binary: false,
+      content: 'a\nb\nc\n',
+      size: 6,
+    })
+    const state = mountCodePane({
+      active: true,
+      openRequest: null,
+      listProjectFiles,
+      readProjectFile,
+    })
+
+    await Promise.resolve()
+    await Promise.resolve()
+    await nextTick()
+    expect(state.selectedPath.value).toBe('src/main.ts')
+
+    state.props.openRequest = { nonce: 2, path: 'src/NewFile.vue', startLine: 2 }
+    await nextTick()
+    await Promise.resolve()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(listProjectFiles).toHaveBeenCalledTimes(2)
+    expect(readProjectFile).toHaveBeenCalledWith({}, 'demo', 'src/NewFile.vue')
+    expect(state.selectedPath.value).toBe('src/NewFile.vue')
+    expect(state.isLineHighlighted(2)).toBe(true)
+  })
+
+  it('applies an openRequest that arrives while loadFiles is still awaiting readProjectFile', async () => {
+    let resolveDefaultRead!: (val: unknown) => void
+    const listProjectFiles = vi.fn().mockResolvedValue({
+      files: [
+        { path: 'src/main.ts', dir: false },
+        { path: 'src/Modal.vue', dir: false },
+      ],
+    })
+    const readProjectFile = vi.fn().mockImplementation((_ctx: unknown, _proj: string, path: string) => {
+      if (path === 'src/main.ts') {
+        return new Promise(resolve => { resolveDefaultRead = resolve })
+      }
+      return Promise.resolve({ binary: false, content: 'x\ny\nz\n', size: 6 })
+    })
+    const state = mountCodePane({
+      active: true,
+      openRequest: null,
+      listProjectFiles,
+      readProjectFile,
+    })
+
+    await Promise.resolve()
+    await Promise.resolve()
+    // loadFiles is now awaiting readProjectFile('src/main.ts').
+    state.props.openRequest = { nonce: 3, path: 'src/Modal.vue', startLine: 2, endLine: 3 }
+    await nextTick()
+    resolveDefaultRead({ binary: false, content: 'default\n', size: 8 })
+    await Promise.resolve()
+    await Promise.resolve()
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(state.selectedPath.value).toBe('src/Modal.vue')
+    expect(state.isLineHighlighted(2)).toBe(true)
+    expect(state.isLineHighlighted(3)).toBe(true)
+  })
 })
 
 function mountCodePane(overrides: {
+  active?: boolean
+  openRequest?: { nonce: number; path: string; startLine?: number; endLine?: number } | null
   uploadProjectFiles?: ReturnType<typeof vi.fn>
   listProjectFiles?: ReturnType<typeof vi.fn>
+  readProjectFile?: ReturnType<typeof vi.fn>
   chunkProjectUploadFiles?: (items: unknown[]) => unknown[][]
   validatePreparedProjectUpload?: (prepared: { files: Array<{ path: string; size: number }> }) => Promise<unknown>
 } = {}) {
@@ -291,9 +396,22 @@ function mountCodePane(overrides: {
     script.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
     { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
   ).outputText
-  const props = reactive({ api: { ctx: {} }, projectName: 'demo', active: false, refreshTick: 0 })
+  const props = reactive<{
+    api: { ctx: Record<string, never> }
+    projectName: string
+    active: boolean
+    refreshTick: number
+    openRequest: { nonce: number; path: string; startLine?: number; endLine?: number } | null
+  }>({
+    api: { ctx: {} },
+    projectName: 'demo',
+    active: overrides.active ?? false,
+    refreshTick: 0,
+    openRequest: overrides.openRequest ?? null,
+  })
   const uploadProjectFiles = overrides.uploadProjectFiles ?? vi.fn(async () => ({ files: [] }))
   const listProjectFiles = overrides.listProjectFiles ?? vi.fn(async () => ({ files: [] }))
+  const readProjectFile = overrides.readProjectFile ?? vi.fn(async () => ({ path: 'a.ts', content: '', version: 'v1' }))
   const chunkProjectUploadFiles = overrides.chunkProjectUploadFiles ?? ((items: unknown[]) => (items.length ? [items] : []))
   const validatePreparedProjectUpload = overrides.validatePreparedProjectUpload ?? (async (prepared: unknown) => prepared)
   const formatOversizedUploadError = (items: Array<{ path: string; size: number; kind: string }>) => {
@@ -302,7 +420,7 @@ function mountCodePane(overrides: {
       ? `Text files must be 256 KiB or smaller: ${sample}.`
       : `Files must be 25 MiB or smaller: ${sample}.`
   }
-  return new Function(
+  const returned = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
     'Check', 'ChevronDown', 'ChevronRight', 'Copy', 'FileText', 'FolderOpen', 'FolderUp',
     'ListTree', 'Loader2', 'MoreVertical', 'RefreshCw', 'Search', 'Upload', 'WrapText', 'X',
@@ -312,7 +430,7 @@ function mountCodePane(overrides: {
     'highlightCodeLines', 'ancestorDirs', 'buildCodeTree', 'flattenCodeTree',
     'pickDefaultCodeFile', 'defineProps',
     `${compiled}
-    return { wordWrap, files, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite }`,
+    return { wordWrap, files, selectedPath, isLineHighlighted, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite }`,
   )(
     computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
     {}, {}, {}, {}, {}, {}, {},
@@ -329,10 +447,11 @@ function mountCodePane(overrides: {
       rootFolderName: '',
     }),
     validatePreparedProjectUpload,
-    listProjectFiles, vi.fn(async () => ({ path: 'a.ts', content: '', version: 'v1' })), uploadProjectFiles, {},
+    listProjectFiles, readProjectFile, uploadProjectFiles, {},
     highlightCodeLines, ancestorDirs, buildCodeTree, flattenCodeTree,
     pickDefaultCodeFile, () => props,
   )
+  return { ...returned, props }
 }
 
 describe('parseUnifiedDiff', () => {

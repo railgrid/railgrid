@@ -79,7 +79,7 @@ describe('resource citations in a conversation', () => {
   it('strips resource citations for plain-text copy and wires citation resolution into RunDetail, ChatMessage, and AgentChat', () => {
     expect(stripResourceCitations('Check [checkout](#resource=o_b4facd47351a) now.')).toBe('Check checkout now.')
     expect(chatMessageSource).toContain('stripResourceCitations(content)')
-    expect(chatMessageSource).toContain('renderAssistantReply(block.content, props.resourceCitations, subagentTargets.value)')
+    expect(chatMessageSource).toContain('renderAssistantReply(block.content, props.resourceCitations, subagentTargets.value, props.fileLinks)')
     expect(runDetailSource).toContain('renderAssistantReply(run.value.output, runCitations.value)')
     expect(runDetailSource).toContain('<AIResourceReferences')
     expect(agentChatSource).toContain('useResourceRouteCatalog(() => liveCtx.value)')

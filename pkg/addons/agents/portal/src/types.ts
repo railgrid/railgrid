@@ -505,6 +505,25 @@ export interface WorkspaceFileContent {
   truncated?: boolean
 }
 
+export interface WorkspaceFileResolveMatch {
+  input: string
+  folderId: string
+  path: string
+  hostPath?: string
+}
+
+export interface WorkspaceFileResolveResponse {
+  matches: WorkspaceFileResolveMatch[]
+}
+
+export interface CodeFileOpenRequest {
+  nonce: number
+  path: string
+  folderId?: string
+  startLine?: number
+  endLine?: number
+}
+
 export type LinuxServer = KObject<
   {
     displayName?: string

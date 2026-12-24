@@ -50,10 +50,12 @@ type fakeEdgeWorkspaces struct {
 	branchesErr  error
 	worktreesRes runner.FolderWorktreesResponse
 	worktreesErr error
-	filesListRes runner.WorkspaceFileList
-	filesListErr error
-	fileReadRes  runner.WorkspaceFileContent
-	fileReadErr  error
+	filesListRes    runner.WorkspaceFileList
+	filesListErr    error
+	fileReadRes     runner.WorkspaceFileContent
+	fileReadErr     error
+	filesResolveRes runner.WorkspaceFileResolveResponse
+	filesResolveErr error
 }
 
 func (f *fakeEdgeWorkspaces) SessionWorkspaceGitStatus(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string) (engine.SessionWorkspaceGitStatusResponse, error) {
@@ -70,6 +72,10 @@ func (f *fakeEdgeWorkspaces) SessionWorkspaceFilesList(context.Context, assistan
 
 func (f *fakeEdgeWorkspaces) SessionWorkspaceFileRead(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string, string, string) (runner.WorkspaceFileContent, error) {
 	return f.fileReadRes, f.fileReadErr
+}
+
+func (f *fakeEdgeWorkspaces) SessionWorkspaceFilesResolve(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string, []string) (runner.WorkspaceFileResolveResponse, error) {
+	return f.filesResolveRes, f.filesResolveErr
 }
 
 func (f *fakeEdgeWorkspaces) DiscardSessionWorkspace(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string) error {
@@ -89,13 +95,20 @@ func (f *fakeEdgeWorkspaces) ListEdgeFolderWorkspaces(context.Context, assistant
 }
 
 func callEdgeWorkspaceVerb(t *testing.T, svc EdgeWorkspaces, method, tail string) *httptest.ResponseRecorder {
+	return callEdgeWorkspaceVerbBody(t, svc, method, tail, "")
+}
+
+func callEdgeWorkspaceVerbBody(t *testing.T, svc EdgeWorkspaces, method, tail, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	agent := &agentsv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "codex", UID: "agent-uid"},
 	}
 	c := fakes.Client(agent)
 	s := New(Options{Clusters: fakes.Manager{C: c}, EdgeWorkspaces: svc})
-	req := httptest.NewRequest(method, "/workspace/"+tail, nil)
+	req := httptest.NewRequest(method, "/workspace/"+tail, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	tailPath, _, _ := strings.Cut(tail, "?")
 	ctx := virtualworkspace.WithRequest(req.Context(), virtualworkspace.Request{
 		Cluster:  "c1",
@@ -303,6 +316,45 @@ func TestEdgeWorkspaceVerbs(t *testing.T) {
 		}, http.MethodGet, "sess-1/files/read?folderId=railgrid&path=README.md")
 		if w.Code != http.StatusBadGateway {
 			t.Fatalf("non-policy 403 = %d %s, want 502", w.Code, w.Body)
+		}
+	})
+
+	t.Run("files resolve", func(t *testing.T) {
+		w := callEdgeWorkspaceVerbBody(t, &fakeEdgeWorkspaces{
+			filesResolveRes: runner.WorkspaceFileResolveResponse{
+				Matches: []runner.WorkspaceFileResolveMatch{{
+					Input:    "src/main.go",
+					FolderID: "railgrid",
+					Path:     "src/main.go",
+					HostPath: "/repos/railgrid/src/main.go",
+				}},
+			},
+		}, http.MethodPost, "sess-1/files/resolve", `{"paths":["src/main.go","missing.go"]}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("files resolve = %d %s", w.Code, w.Body)
+		}
+		var got runner.WorkspaceFileResolveResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Matches) != 1 || got.Matches[0].Path != "src/main.go" {
+			t.Fatalf("unexpected resolve response: %+v", got)
+		}
+	})
+
+	t.Run("files resolve invalid JSON 400", func(t *testing.T) {
+		w := callEdgeWorkspaceVerbBody(t, &fakeEdgeWorkspaces{}, http.MethodPost, "sess-1/files/resolve", `{bad`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("files resolve bad JSON = %d %s, want 400", w.Code, w.Body)
+		}
+	})
+
+	t.Run("files resolve unbound 400", func(t *testing.T) {
+		w := callEdgeWorkspaceVerbBody(t, &fakeEdgeWorkspaces{
+			filesResolveErr: engine.ErrWorkspaceNotBound,
+		}, http.MethodPost, "sess-1/files/resolve", `{"paths":["src/main.go"]}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("files resolve unbound = %d %s, want 400", w.Code, w.Body)
 		}
 	})
 }

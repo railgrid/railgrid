@@ -781,6 +781,83 @@ func (a *Adapter) SessionWorkspaceFileRead(ctx context.Context, scope assistant.
 	return rc.FolderFileRead(ctx, wsKey, folderID, fm, relPath)
 }
 
+const maxWorkspaceResolveInputs = 128
+
+// SessionWorkspaceFilesResolve checks which candidate paths resolve to existing regular files
+// across the folders bound to sessionID (primary folder first).
+func (a *Adapter) SessionWorkspaceFilesResolve(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string, paths []string) (runner.WorkspaceFileResolveResponse, error) {
+	coords, err := a.resolveSessionFolderCoords(ctx, scope, viewer, cluster, agent, sessionID)
+	if err != nil {
+		return runner.WorkspaceFileResolveResponse{}, err
+	}
+	remaining := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, raw := range paths {
+		if len(remaining) >= maxWorkspaceResolveInputs {
+			break
+		}
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if _, dup := seen[raw]; dup {
+			continue
+		}
+		seen[raw] = struct{}{}
+		remaining = append(remaining, raw)
+	}
+	matches := make([]runner.WorkspaceFileResolveMatch, 0)
+	if len(remaining) == 0 {
+		return runner.WorkspaceFileResolveResponse{Matches: matches}, nil
+	}
+	wsKey := coords.workspaceKey
+	if wsKey == "" && coords.mode != "direct" {
+		return runner.WorkspaceFileResolveResponse{Matches: matches}, nil
+	}
+	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
+	if err != nil {
+		return runner.WorkspaceFileResolveResponse{}, err
+	}
+	for i, id := range coords.folderIDs {
+		if len(remaining) == 0 {
+			break
+		}
+		fm := coords.folderModes[id]
+		if fm == "" {
+			fm = coords.mode
+		}
+		fKey := wsKey
+		if fKey == "" {
+			if fm != "direct" {
+				continue
+			}
+			fKey = "direct"
+		}
+		res, rErr := rc.FolderFilesResolve(ctx, fKey, id, fm, remaining)
+		if rErr != nil {
+			if i == 0 && len(matches) == 0 {
+				return runner.WorkspaceFileResolveResponse{}, rErr
+			}
+			continue
+		}
+		if len(res.Matches) == 0 {
+			continue
+		}
+		matched := make(map[string]struct{}, len(res.Matches))
+		for _, m := range res.Matches {
+			matched[m.Input] = struct{}{}
+			matches = append(matches, m)
+		}
+		next := remaining[:0]
+		for _, p := range remaining {
+			if _, ok := matched[p]; !ok {
+				next = append(next, p)
+			}
+		}
+		remaining = next
+	}
+	return runner.WorkspaceFileResolveResponse{Matches: matches}, nil
+}
+
 // DiscardSessionWorkspace deletes the managed git worktree(s) owned by sessionID.
 // Direct in-place workspaces, external git worktrees, active turns, and
 // worktrees owned by other sessions (referenced via reuseWorkspaceKey) are refused.

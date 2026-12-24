@@ -271,6 +271,27 @@ type WorkspaceFileContent struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
+// WorkspaceFileResolveRequest asks the runner to check which candidate paths
+// resolve to existing regular files inside a session folder workspace.
+type WorkspaceFileResolveRequest struct {
+	Paths []string `json:"paths"`
+}
+
+// WorkspaceFileResolveMatch describes one candidate path that resolved to an
+// existing regular file inside a session folder workspace.
+type WorkspaceFileResolveMatch struct {
+	Input    string `json:"input"`
+	FolderID string `json:"folderId"`
+	Path     string `json:"path"`
+	HostPath string `json:"hostPath,omitempty"`
+}
+
+// WorkspaceFileResolveResponse returns the subset of requested paths that exist
+// as regular, readable-confined files inside the session workspace.
+type WorkspaceFileResolveResponse struct {
+	Matches []WorkspaceFileResolveMatch `json:"matches"`
+}
+
 // HarnessCapability describes an installed harness and its readiness.
 type HarnessCapability struct {
 	Name     string          `json:"name"`

@@ -850,6 +850,41 @@ func (c *Client) FolderFileRead(ctx context.Context, workspaceKey, folderID, mod
 	return out, nil
 }
 
+// FolderFilesResolve asks the runner which candidate paths resolve to existing regular files
+// inside one folder of a session workspace.
+func (c *Client) FolderFilesResolve(ctx context.Context, workspaceKey, folderID, mode string, paths []string) (runner.WorkspaceFileResolveResponse, error) {
+	if !identifier.MatchString(workspaceKey) || !identifier.MatchString(folderID) {
+		return runner.WorkspaceFileResolveResponse{}, errors.New("runner client: workspaceKey and folderID must be valid identifiers")
+	}
+	if len(paths) == 0 {
+		return runner.WorkspaceFileResolveResponse{Matches: []runner.WorkspaceFileResolveMatch{}}, nil
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.WorkspaceFileResolveResponse{}, err
+	}
+	q := url.Values{"folderId": {folderID}}
+	if mode != "" {
+		q.Set("mode", mode)
+	}
+	body, err := json.Marshal(runner.WorkspaceFileResolveRequest{Paths: paths})
+	if err != nil {
+		return runner.WorkspaceFileResolveResponse{}, err
+	}
+	resp, err := c.do(ctx, http.MethodPost, base+"/runner/v1/folder-workspaces/"+workspaceKey+"/files/resolve?"+q.Encode(), body)
+	if err != nil {
+		return runner.WorkspaceFileResolveResponse{}, err
+	}
+	var out runner.WorkspaceFileResolveResponse
+	if err := readJSON(resp, &out); err != nil {
+		return runner.WorkspaceFileResolveResponse{}, err
+	}
+	if out.Matches == nil {
+		out.Matches = []runner.WorkspaceFileResolveMatch{}
+	}
+	return out, nil
+}
+
 // DeleteFolderWorkspace removes managed git worktree(s) for workspaceKey on the runner.
 func (c *Client) DeleteFolderWorkspace(ctx context.Context, workspaceKey string) error {
 	if !identifier.MatchString(workspaceKey) {

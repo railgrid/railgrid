@@ -29,7 +29,9 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -54,6 +56,7 @@ type EdgeWorkspaces interface {
 	SessionWorkspaceGitDiff(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath, diffScope string) (runner.WorkspaceGitDiff, error)
 	SessionWorkspaceFilesList(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath string) (runner.WorkspaceFileList, error)
 	SessionWorkspaceFileRead(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, folderID, relPath string) (runner.WorkspaceFileContent, error)
+	SessionWorkspaceFilesResolve(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string, paths []string) (runner.WorkspaceFileResolveResponse, error)
 	DiscardSessionWorkspace(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) error
 	BrowseEdgeFolders(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, dirPath string) (runner.FolderBrowseResponse, error)
 	ListEdgeFolderBranches(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (runner.FolderBranchesResponse, error)
@@ -185,6 +188,19 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 			return
 		}
 		res, err := s.opts.EdgeWorkspaces.SessionWorkspaceFileRead(r.Context(), scope, viewer, c.Cluster, &agent, sessionID, q.Get("folderId"), relPath)
+		if err != nil {
+			writeEdgeWorkspaceErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	case len(parts) == 3 && parts[1] == "files" && parts[2] == "resolve" && r.Method == http.MethodPost:
+		var req runner.WorkspaceFileResolveRequest
+		dec := json.NewDecoder(io.LimitReader(r.Body, 256<<10))
+		if err := dec.Decode(&req); err != nil {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "invalid resolve request JSON")
+			return
+		}
+		res, err := s.opts.EdgeWorkspaces.SessionWorkspaceFilesResolve(r.Context(), scope, viewer, c.Cluster, &agent, sessionID, req.Paths)
 		if err != nil {
 			writeEdgeWorkspaceErr(w, err)
 			return
