@@ -27,4 +27,12 @@ describe('ChatMessage whole-thread image gallery wiring', () => {
     expect(attachmentReceiptsSource).toContain("variant?: 'compact' | 'inline'")
     expect(attachmentReceiptsSource).toContain(':data-k-gallery-image="gallerySource"')
   })
+
+  it('wires attachment image hydration in ChatMessage, AgentChat, and RunDetail', () => {
+    expect(vueChatSource).toContain('createAttachmentImageHydrator')
+    expect(chatMessageSource).toContain('createAttachmentImageHydrator')
+    expect(chatMessageSource).toContain('attachmentHydrator.sync(root.value, effectiveAttachmentLoader.value)')
+    expect(chatMessageSource).toContain('attachmentHydrator.dispose()')
+    expect(agentChatSource).toContain(':load-attachment-by-id="loadChatAttachmentByID"')
+  })
 })

@@ -136,6 +136,20 @@ type Config struct {
 	// InputFiles are staged on the runner before a conversational turn
 	// starts (inputs.go). Dispatch data, like the credential.
 	InputFiles []InputFile
+	// StoreOutputImage persists raster images exported from a conversational
+	// turn's final reply and returns the attachment ID used in
+	// railgrid-attachment://<id> Markdown links. Optional; nil leaves reply
+	// image paths unchanged.
+	StoreOutputImage func(ctx context.Context, img OutputImage) (string, error)
+}
+
+// OutputImage is a verified raster image exported by a runner from a
+// conversational turn's final reply.
+type OutputImage struct {
+	Filename  string
+	MediaType string
+	Digest    string
+	Data      []byte
 }
 
 // Repository makes a turn a repository attempt: a fresh clone of an
@@ -709,6 +723,9 @@ func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *
 	}
 
 	final := out.Summary.Final
+	if t.cfg.Repository == nil && t.cfg.StoreOutputImage != nil && final != "" {
+		final = t.importReplyMedia(ctx, out.Position.AttemptID, out.Receipt.Artifacts, final)
+	}
 	var duration time.Duration
 	if obs != nil {
 		duration = obs.duration

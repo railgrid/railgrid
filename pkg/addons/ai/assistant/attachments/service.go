@@ -113,6 +113,9 @@ func (s *Service) Upload(ctx context.Context, scope assistant.Scope, actor strin
 	if up.ID == "" {
 		up.ID = "att-" + strings.ToLower(rand.Text())
 	}
+	if strings.HasPrefix(up.ID, OutputIDPrefix) {
+		return assistant.Attachment{}, false, fmt.Errorf("%w: attachment ID prefix %q is reserved", assistantstore.ErrInvalid, OutputIDPrefix)
+	}
 	if err := ValidateID(up.ID); err != nil {
 		return assistant.Attachment{}, false, fmt.Errorf("%w: %v", assistantstore.ErrInvalid, err)
 	}
@@ -205,6 +208,85 @@ func (s *Service) SaveTurnAttachment(ctx context.Context, scope assistant.Scope,
 		cleanCtx := context.WithoutCancel(ctx)
 		_, _ = s.Turns.DeleteAttachment(cleanCtx, scope, saved.ID)
 		_ = s.Blobs.Delete(cleanCtx, key)
+		return assistant.Attachment{}, err
+	}
+	return bound, nil
+}
+
+// StoreSessionImage persists a raster image emitted by an assistant turn and
+// binds it to sessionID/turnID so any viewer authorized to view the session can
+// load it via Open.
+func (s *Service) StoreSessionImage(ctx context.Context, scope assistant.Scope, sessionID, turnID string, up Upload) (assistant.Attachment, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnID) == "" {
+		return assistant.Attachment{}, fmt.Errorf("%w: sessionID and turnID are required", assistantstore.ErrInvalid)
+	}
+	if len(up.Data) == 0 || len(up.Data) > MaxImageBytes {
+		return assistant.Attachment{}, fmt.Errorf("%w: assistant image must be between 1 and %d bytes", assistantstore.ErrInvalid, MaxImageBytes)
+	}
+	contentType := DetectContentType(SanitizeOutputFilename(up.Filename, up.ContentType), up.ContentType, up.Data)
+	if Kind(contentType) != KindImage {
+		return assistant.Attachment{}, fmt.Errorf("%w: assistant output attachment must be a PNG, JPEG, or WebP image", assistantstore.ErrInvalid)
+	}
+	filename := SanitizeOutputFilename(up.Filename, contentType)
+	if err := ValidateContent(filename, contentType, up.Data); err != nil {
+		return assistant.Attachment{}, fmt.Errorf("%w: %v", assistantstore.ErrInvalid, err)
+	}
+	sum := sha256.Sum256(up.Data)
+	digest := hex.EncodeToString(sum[:])
+	id := strings.TrimSpace(up.ID)
+	if id == "" {
+		idSum := sha256.Sum256([]byte(turnID + "\x00" + digest))
+		id = OutputIDPrefix + hex.EncodeToString(idSum[:])[:24]
+	} else {
+		if !strings.HasPrefix(id, OutputIDPrefix) {
+			return assistant.Attachment{}, fmt.Errorf("%w: assistant output ID must start with %q", assistantstore.ErrInvalid, OutputIDPrefix)
+		}
+		if err := ValidateID(id); err != nil {
+			return assistant.Attachment{}, fmt.Errorf("%w: %v", assistantstore.ErrInvalid, err)
+		}
+	}
+	reconcileExisting := func() (assistant.Attachment, error) {
+		existing, err := s.Turns.GetAttachment(ctx, scope, id)
+		if err != nil {
+			return assistant.Attachment{}, err
+		}
+		if existing.CreatedBy != AssistantCreator || existing.SHA256 != digest {
+			return assistant.Attachment{}, ErrIdentityConflict
+		}
+		if existing.SessionID == "" {
+			return s.Turns.BindAttachment(ctx, scope, id, sessionID, turnID)
+		}
+		if existing.SessionID != sessionID {
+			return assistant.Attachment{}, ErrIdentityConflict
+		}
+		return existing, nil
+	}
+	if _, err := s.Turns.GetAttachment(ctx, scope, id); err == nil {
+		return reconcileExisting()
+	} else if !errors.Is(err, assistantstore.ErrNotFound) {
+		return assistant.Attachment{}, err
+	}
+	key := blobKey(scope, id)
+	if err := s.Blobs.Put(ctx, key, up.Data); err != nil {
+		return assistant.Attachment{}, fmt.Errorf("keeping assistant image: %w", err)
+	}
+	saved, err := s.Turns.PutAttachment(ctx, assistant.Attachment{
+		Scope: scope, ID: id, CreatedBy: AssistantCreator, Filename: filename, MediaType: contentType,
+		Size: int64(len(up.Data)), SHA256: digest, BlobRef: key, ExpiresAt: s.now().Add(DraftRetention),
+	})
+	if errors.Is(err, assistantstore.ErrExists) {
+		return reconcileExisting()
+	}
+	if err != nil {
+		_ = s.Blobs.Delete(context.WithoutCancel(ctx), key)
+		return assistant.Attachment{}, err
+	}
+	bound, err := s.Turns.BindAttachment(ctx, scope, saved.ID, sessionID, turnID)
+	if err != nil {
+		bg := context.WithoutCancel(ctx)
+		if deleted, delErr := s.Turns.DeleteAttachment(bg, scope, saved.ID); delErr == nil {
+			_ = s.Blobs.Delete(bg, deleted.BlobRef)
+		}
 		return assistant.Attachment{}, err
 	}
 	return bound, nil

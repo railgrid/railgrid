@@ -10,6 +10,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
 import type { AddonContext } from '../addons/addonContext'
 import { followAddonTarget } from '../addons/addonLinks'
+import { createAgentChatClient } from './agentClient'
 import AIComposer from './AIComposer.vue'
 import AIConversationStatus from './AIConversationStatus.vue'
 import AIConversationTurn from './AIConversationTurn.vue'
@@ -73,6 +74,14 @@ const pinnedToBottom = ref(true)
 const expandedProgress = ref<Record<string, boolean>>({})
 const expandedToolKeys = ref<Record<string, string[]>>({})
 const catalog = useResourceRouteCatalog(() => props.thread.ctx.value)
+const loadAttachmentByID = computed(() => {
+  const ctx = props.thread.ctx.value
+  const agentName = props.thread.agentName.value
+  const sid = props.thread.sessionID.value
+  if (!ctx?.fetch || !ctx?.cluster || !agentName || !sid) return undefined
+  const client = createAgentChatClient(ctx, agentName)
+  return (id: string, signal: AbortSignal): Promise<Blob> => client.attachmentBytes(sid, id, signal)
+})
 
 function detectTheme(): 'light' | 'dark' {
   if (typeof document === 'undefined') return 'light'
@@ -512,6 +521,7 @@ onBeforeUnmount(() => {
                     :ctx="thread.ctx.value"
                     :return-to="thread.returnTo.value"
                     :show-references="false"
+                    :load-attachment-by-id="loadAttachmentByID"
                     @navigate="(refObj, ev) => emit('navigate', refObj, ev)"
                   />
                 </slot>

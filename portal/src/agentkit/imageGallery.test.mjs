@@ -243,10 +243,33 @@ test('attachMarkdownImages wraps eligible images, excludes trace/linked/unsafe i
     // Error & load events toggle galleryState and button disabled state.
     first.imgA.dispatchEvent('error')
     assert.equal(first.imgA.parent.dataset.galleryState, 'error')
+    assert.equal(first.imgA.parent.title, 'Pool saturation (image unavailable)')
     assert.equal(expandBtn.disabled, true)
     first.imgA.dispatchEvent('load')
     assert.equal(first.imgA.parent.dataset.galleryState, undefined)
+    assert.equal(first.imgA.parent.title, 'Pool saturation · Double-click to view')
     assert.equal(expandBtn.disabled, false)
+
+    // Unhydrated railgrid-attachment images are skipped; hydrated ones use stable attachment IDs across blob URLs.
+    const pendingAtt = first.root.appendChild(new FakeElement('img'))
+    pendingAtt.setAttribute('src', 'blob:https://example.com/temp-1')
+    pendingAtt.dataset.railgridAttachment = 'out-abc123'
+    pendingAtt.dataset.railgridAttachmentState = 'loading'
+    markdown.attachMarkdownImages(first.root)
+    assert.equal(pendingAtt.dataset.galleryWired, undefined)
+
+    pendingAtt.dataset.railgridAttachmentState = 'ready'
+    markdown.attachMarkdownImages(first.root)
+    assert.equal(pendingAtt.dataset.galleryWired, '1')
+    const idWithBlob1 = pendingAtt.dataset.kGalleryId
+
+    const rehydrated = new FakeElement('div')
+    const readyAtt2 = rehydrated.appendChild(new FakeElement('img'))
+    readyAtt2.setAttribute('src', 'blob:https://example.com/temp-2')
+    readyAtt2.dataset.railgridAttachment = 'out-abc123'
+    readyAtt2.dataset.railgridAttachmentState = 'ready'
+    markdown.attachMarkdownImages(rehydrated)
+    assert.equal(readyAtt2.dataset.kGalleryId, idWithBlob1)
 
     // Simulated v-html streaming re-render produces identical deterministic IDs.
     const second = buildTree()
@@ -403,8 +426,8 @@ test('whole-thread gallery wires receipts, markdown images, and coalesced AITran
   assert.doesNotMatch(transcriptSrc, /@keydown="onKeydown"/, 'expand button provides native keyboard activation')
   assert.match(transcriptSrc, /<ImageGalleryViewer/)
 
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*96;/)
-  assert.match(stylesTs, /export const AGENT_UI_VERSION = 96\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*97;/)
+  assert.match(stylesTs, /export const AGENT_UI_VERSION = 97\b/)
   assert.match(agentUICss, /\.k-agentkit-attachment-preview--interactive\b/)
   assert.match(agentUICss, /\.k-agentkit-attachment-preview__frame--interactive\b/)
   assert.match(agentUICss, /\.k-ai-attachment-receipt--interactive\b/)

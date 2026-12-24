@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 96;
+  --railgrid-agent-ui-version: 97;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 720px;
   --k-ai-pane-enter-duration: 280ms;
@@ -1439,6 +1439,57 @@ html.light .k-ai-conversation-layout {
 }
 .k-ai-markdown-image-frame[data-gallery-state="error"] .k-ai-image-expand {
   display: none;
+}
+img[data-railgrid-attachment-state="pending"],
+img[data-railgrid-attachment-state="loading"],
+img[data-railgrid-attachment-state="error"] {
+  display: none;
+}
+.k-ai-markdown-image-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.12));
+  border-radius: 6px;
+  background: var(--color-surface-raised, rgba(255, 255, 255, 0.04));
+  color: var(--color-text-secondary, #a8abc2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.k-ai-markdown-image-placeholder.is-local {
+  border-style: dashed;
+}
+.k-ai-markdown-image-placeholder.is-error {
+  border-color: color-mix(in srgb, var(--color-danger, #e5534b) 35%, var(--color-border-default, transparent));
+}
+.k-ai-markdown-image-placeholder__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-ai-markdown-image-placeholder__note {
+  color: var(--color-text-muted, #8587a1);
+  white-space: nowrap;
+}
+.k-ai-markdown-image-retry {
+  padding: 2px 8px;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.16));
+  border-radius: 4px;
+  background: var(--color-surface-raised, transparent);
+  color: var(--color-text-primary, #e9e9f2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.k-ai-markdown-image-retry:hover {
+  border-color: var(--color-accent, #8b6bff);
+  color: var(--color-accent, #8b6bff);
+}
+.k-ai-markdown-image-retry:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 1px;
 }
 .k-ai-image-expand {
   position: absolute;

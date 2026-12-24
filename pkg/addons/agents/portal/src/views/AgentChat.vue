@@ -1855,6 +1855,9 @@ function loadMcpApp(app: ToolApp, signal: AbortSignal): Promise<VerifiedMcpAppVi
 function loadChatAttachment(receipt: AgentKitAttachmentReceipt, signal: AbortSignal): Promise<Blob> {
   return props.api.attachmentBytes(props.name, draftScope.value, receipt.id, signal)
 }
+function loadChatAttachmentByID(id: string, signal: AbortSignal): Promise<Blob> {
+  return props.api.attachmentBytes(props.name, draftScope.value, id, signal)
+}
 function messageReceipts(message: ChatMessage): AgentKitAttachmentReceipt[] {
   return (message.attachments ?? []).flatMap(id => receipts.value.get(id) ?? [])
 }
@@ -3233,6 +3236,7 @@ onBeforeUnmount(() => {
                     :skill-labels="skillLabels"
                     :skill-catalog="skillCatalog?.skills"
                     :load-attachment="loadChatAttachment"
+                    :load-attachment-by-id="loadChatAttachmentByID"
                     :resource-citations="resourceCitations"
                     :load-mcp-app="loadMcpApp"
                     :app-theme="api.ctx.theme"

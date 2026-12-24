@@ -123,4 +123,96 @@ describe('resource citations in a conversation', () => {
     expect(reply.html).toContain('href="#subagent=canon-1"')
     expect(reply.html).toContain('title="Open"')
   })
+
+  it('rewrites railgrid-attachment images for authenticated hydration and blocks host-local paths', () => {
+    const source = '![Generated cat](railgrid-attachment://out-0123456789abcdef) ![Local](/home/tarkin/cat.jpg) ![Asset](/assets/logo.png)'
+    const preDom = sanitizedMarkdown(source)
+    expect(preDom).toContain('src="#railgrid-attachment=out-0123456789abcdef"')
+    expect(preDom).not.toContain('src="railgrid-attachment://')
+    expect(preDom).toContain('src="#railgrid-local-image"')
+    expect(preDom).not.toContain('/home/tarkin/cat.jpg')
+    expect(preDom).toContain('src="/assets/logo.png"')
+
+    const prevDOMParser = (globalThis as { DOMParser?: unknown }).DOMParser
+    ;(globalThis as { DOMParser?: unknown }).DOMParser = class {
+      parseFromString(html: string) {
+        type FakeChild = { className: string; textContent: string }
+        type FakeNode = { className: string; attrs: Record<string, string>; children: FakeChild[] }
+        type FakeImg = {
+          src: string | null
+          alt: string
+          attrs: Record<string, string>
+          className: string
+          children: FakeChild[]
+          replacedHTML?: string
+          getAttribute: (name: string) => string | null
+          setAttribute: (name: string, value: string) => void
+          removeAttribute: (name: string) => void
+          replaceWith: (node: FakeNode) => void
+        }
+        const imgs: FakeImg[] = []
+        const re = /<img src="([^"]*)" alt="([^"]*)">/g
+        let m: RegExpExecArray | null
+        while ((m = re.exec(html)) !== null) {
+          const img: FakeImg = {
+            src: m[1],
+            alt: m[2],
+            attrs: {},
+            className: '',
+            children: [],
+            getAttribute(name: string) {
+              if (name === 'src') return img.src
+              if (name === 'alt') return img.alt
+              return img.attrs[name] ?? null
+            },
+            setAttribute(name: string, value: string) { img.attrs[name] = value },
+            removeAttribute(name: string) { if (name === 'src') img.src = null },
+            replaceWith(node: FakeNode) {
+              const attrText = Object.entries(node.attrs).map(([k, v]) => ` ${k}="${v}"`).join('')
+              const inner = node.children.map(c => `<span class="${c.className}">${c.textContent}</span>`).join('')
+              img.replacedHTML = `<span class="${node.className}"${attrText}>${inner}</span>`
+            },
+          }
+          imgs.push(img)
+        }
+        return {
+          createElement() {
+            const el = {
+              className: '',
+              textContent: '',
+              attrs: {} as Record<string, string>,
+              children: [] as Array<{ className: string; textContent: string }>,
+              setAttribute(name: string, value: string) { el.attrs[name] = value },
+              appendChild(child: { className: string; textContent: string }) { el.children.push(child) },
+            }
+            return el
+          },
+          createTextNode(text: string) { return { className: '', attrs: {}, children: [{ className: '', textContent: text }] } },
+          body: {
+            querySelectorAll: (sel: string) => (sel === 'img[src]' ? imgs.filter(img => img.src !== null) : []),
+            get innerHTML() {
+              return imgs.map(img => {
+                if (img.replacedHTML) return img.replacedHTML
+                const attrText = Object.entries(img.attrs).map(([k, v]) => ` ${k}="${v}"`).join('')
+                const srcAttr = img.src !== null ? ` src="${img.src}"` : ''
+                return `<img${srcAttr} alt="${img.alt}"${attrText}>`
+              }).join(' ')
+            },
+          },
+        }
+      }
+    }
+    try {
+      const html = sanitizedMarkdown(source)
+      expect(html).toContain('data-railgrid-attachment="out-0123456789abcdef"')
+      expect(html).toContain('data-railgrid-attachment-state="pending"')
+      expect(html).not.toContain('src="#railgrid-attachment=')
+      expect(html).toContain('data-railgrid-local-image="true"')
+      expect(html).toContain('Saved locally on edge')
+      expect(html).toContain('src="/assets/logo.png"')
+      expect(html).not.toContain('/home/tarkin/cat.jpg')
+    } finally {
+      ;(globalThis as { DOMParser?: unknown }).DOMParser = prevDOMParser
+    }
+  })
 })

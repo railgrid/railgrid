@@ -2318,3 +2318,58 @@ func TestAntigravityInputDirValidatedAndNotAddedAsWorkspaceFolder(t *testing.T) 
 		t.Fatalf("InputDir must not be listed as an additional workspace folder: %s", raw)
 	}
 }
+
+func TestAntigravityMediaRootsAndFinal(t *testing.T) {
+	bin, _ := fakeAgyBinary(t, "native-system-prompt")
+	home := t.TempDir()
+	res, err := New(Config{Binary: bin, Home: home}).Run(context.Background(), harness.Launch{
+		AttemptID:    "att-media",
+		Workdir:      t.TempDir(),
+		SystemPrompt: "Test.",
+		Instructions: "Generate a cat.",
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run: res=%+v err=%v", res, err)
+	}
+	if res.SessionID == "" {
+		t.Fatal("expected non-empty SessionID")
+	}
+	if res.Final == "" {
+		t.Fatalf("expected Final to be captured on completed result, got %+v", res)
+	}
+	if len(res.MediaRoots) == 0 {
+		t.Fatalf("expected MediaRoots to include session brain dir, got %+v", res.MediaRoots)
+	}
+	wantCLI := filepath.Join(home+".apikey-home", ".gemini", "antigravity-cli", "brain", res.SessionID)
+	wantLegacy := filepath.Join(home+".apikey-home", ".gemini", "antigravity", "brain", res.SessionID)
+	if res.MediaRoots[0] != wantCLI || res.MediaRoots[1] != wantLegacy {
+		t.Fatalf("MediaRoots = %v, want [%s %s]", res.MediaRoots, wantCLI, wantLegacy)
+	}
+	if len(res.MediaFreshRoots) != 2 {
+		t.Fatalf("MediaFreshRoots len = %d, want 2: %+v", len(res.MediaFreshRoots), res.MediaFreshRoots)
+	}
+	if res.MediaFreshRoots[0].Dir != filepath.Join(home+".apikey-home", ".gemini", "antigravity-cli", "brain") || res.MediaFreshRoots[0].NotBefore.IsZero() {
+		t.Fatalf("unexpected MediaFreshRoots[0]: %+v", res.MediaFreshRoots[0])
+	}
+
+	// Unit-check subagent conversation IDs and path-traversal rejection.
+	subs := map[string]*acp.Subagent{
+		"ok":  {ConversationID: "sub-uuid-1234"},
+		"bad": {ConversationID: "../escape"},
+		"sl":  {ConversationID: "a/b"},
+	}
+	roots, _ := antigravityMediaRoots(home, "root-sess", subs, res.MediaFreshRoots[0].NotBefore)
+	hasSub := false
+	for _, r := range roots {
+		if strings.Contains(r, "escape") || strings.Contains(r, "a/b") {
+			t.Fatalf("unsafe subagent conversation ID leaked into MediaRoots: %q", r)
+		}
+		if r == filepath.Join(home, ".gemini", "antigravity-cli", "brain", "sub-uuid-1234") {
+			hasSub = true
+		}
+	}
+	if !hasSub {
+		t.Fatalf("expected subagent brain dir in MediaRoots: %v", roots)
+	}
+}
