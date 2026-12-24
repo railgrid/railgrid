@@ -65,6 +65,7 @@ type Request struct {
 	Trigger        string
 	Input          string
 	SessionID      string
+	Session        *agentsv1alpha1.RunSessionSettings
 	Delivery       *agentsv1alpha1.RunDelivery
 	IdempotencyKey string
 	// HarnessSettings and Repository are a harness run's.
@@ -133,6 +134,7 @@ func Create(ctx context.Context, c client.Client, s store.Store, cluster string,
 			AgentRef:        req.Agent.Name,
 			Trigger:         req.Trigger,
 			SessionID:       req.SessionID,
+			Session:         NormalizeSession(req.Session),
 			Delivery:        req.Delivery,
 			IdempotencyKey:  req.IdempotencyKey,
 			InputPreview:    preview,
@@ -275,4 +277,20 @@ func Preview(input string) string {
 		n--
 	}
 	return input[:n]
+}
+
+// NormalizeSession trims whitespace from s and returns nil if every field is empty.
+func NormalizeSession(s *agentsv1alpha1.RunSessionSettings) *agentsv1alpha1.RunSessionSettings {
+	if s == nil {
+		return nil
+	}
+	out := &agentsv1alpha1.RunSessionSettings{
+		Title:   strings.TrimSpace(s.Title),
+		Folder:  strings.TrimSpace(s.Folder),
+		Project: strings.TrimSpace(s.Project),
+	}
+	if out.Title == "" && out.Folder == "" && out.Project == "" {
+		return nil
+	}
+	return out
 }

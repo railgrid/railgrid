@@ -114,10 +114,17 @@ export type Agent = KObject<AgentSpec, AgentStatus>
 
 export type RunPhase = 'Pending' | 'Running' | 'PendingApproval' | 'Succeeded' | 'Failed' | 'Aborted'
 
+export interface RunSessionSettings {
+  title?: string
+  folder?: string
+  project?: string
+}
+
 export interface RunSpec {
   agentRef: string
   trigger: string
   sessionID?: string
+  session?: RunSessionSettings
   delivery?: { kind?: string; sourceName?: string; replyTarget?: string; notifyChannel?: string }
   idempotencyKey?: string
   inputPreview?: string
@@ -215,6 +222,7 @@ export interface ScheduleSpec {
   runAt?: string
   task?: string
   channelRef?: string
+  session?: RunSessionSettings
   checklist?: string
   suspend?: boolean
 }
@@ -262,6 +270,7 @@ export interface TriggerSpec {
   filter?: Record<string, string>
   task?: string
   channelRef?: string
+  session?: RunSessionSettings
   suspend?: boolean
 }
 

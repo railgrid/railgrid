@@ -85,7 +85,7 @@ func (s *Server) runSchedule(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	run, _, err := runs.Create(r.Context(), c.client, s.opts.Store, c.Cluster, runs.Request{
-		Agent: agent, Trigger: trigger, Input: task, SessionID: schedule.SessionID(&sched),
+		Agent: agent, Trigger: trigger, Input: task, SessionID: schedule.SessionID(&sched), Session: sched.Spec.Session,
 		Delivery: &agentsv1alpha1.RunDelivery{Kind: agentsv1alpha1.DeliverySchedule, SourceName: sched.Name, NotifyChannel: sched.Spec.ChannelRef},
 	})
 	if err != nil {
@@ -167,7 +167,7 @@ func (s *Server) runTrigger(w http.ResponseWriter, r *http.Request, c *call) {
 			return
 		}
 		run, _, err := runs.Create(r.Context(), c.client, s.opts.Store, c.Cluster, runs.Request{
-			Agent: agent, Trigger: agentsv1alpha1.RunTriggerEvent, Input: trig.Spec.Task,
+			Agent: agent, Trigger: agentsv1alpha1.RunTriggerEvent, Input: trig.Spec.Task, Session: trig.Spec.Session,
 			Delivery: &agentsv1alpha1.RunDelivery{Kind: agentsv1alpha1.DeliveryTrigger, SourceName: trig.Name, NotifyChannel: trig.Spec.ChannelRef},
 		})
 		if err != nil {

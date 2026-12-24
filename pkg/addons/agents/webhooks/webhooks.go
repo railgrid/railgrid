@@ -346,6 +346,7 @@ func (r *Router) route(ctx context.Context, trig *agentsv1alpha1.Trigger, d stor
 		Agent:          agent,
 		Trigger:        agentsv1alpha1.RunTriggerEvent,
 		Input:          task,
+		Session:        trig.Spec.Session,
 		IdempotencyKey: RunKey(trig, d),
 		Delivery: &agentsv1alpha1.RunDelivery{
 			Kind: agentsv1alpha1.DeliveryTrigger, SourceName: trig.Name, NotifyChannel: trig.Spec.ChannelRef,

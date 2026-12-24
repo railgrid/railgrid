@@ -302,3 +302,53 @@ func TestWebhookRunAndDeliveries(t *testing.T) {
 		t.Errorf("a tail on a verb that takes none: %d", w.Code)
 	}
 }
+
+func TestRunSessionRouting(t *testing.T) {
+	f := newFixture(agent())
+	ctx := context.Background()
+
+	w := f.call(t, http.MethodPost, "agents", "helper", "run", "",
+		`{"task":"implement change","session":{"title":"  Implement: Add dark mode  ","folder":"  Factory / Web  "}}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("folder run: %d %s", w.Code, w.Body)
+	}
+	var res runResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &res)
+	run := &agentsv1alpha1.Run{}
+	if err := f.client.Get(ctx, client.ObjectKey{Name: res.RunID}, run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Spec.Session == nil || run.Spec.Session.Title != "Implement: Add dark mode" || run.Spec.Session.Folder != "Factory / Web" || run.Spec.Session.Project != "" {
+		t.Fatalf("run.Spec.Session = %+v", run.Spec.Session)
+	}
+
+	w = f.call(t, http.MethodPost, "agents", "helper", "run", "",
+		`{"task":"review app","session":{"project":"todo-app"}}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("project run: %d %s", w.Code, w.Body)
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &res)
+	if err := f.client.Get(ctx, client.ObjectKey{Name: res.RunID}, run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Spec.Session == nil || run.Spec.Session.Project != "todo-app" || run.Spec.Session.Folder != "" {
+		t.Fatalf("project run.Spec.Session = %+v", run.Spec.Session)
+	}
+
+	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"}
+	shared, err := f.turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		`{"task":"x","session":{"folder":"Factory","project":"todo-app"}}`,
+		`{"task":"x","sessionId":"` + shared.ID + `","session":{"folder":"Factory"}}`,
+		`{"task":"x","session":{"title":"` + strings.Repeat("a", 201) + `"}}`,
+		`{"task":"x","session":{"folder":"` + strings.Repeat("f", 129) + `"}}`,
+		`{"task":"x","session":{"project":"` + strings.Repeat("p", 254) + `"}}`,
+	} {
+		if w := f.call(t, http.MethodPost, "agents", "helper", "run", "", bad); w.Code != http.StatusBadRequest {
+			t.Errorf("bad session body %q: got %d (%s), want 400", bad, w.Code, w.Body)
+		}
+	}
+}

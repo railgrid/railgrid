@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,7 +51,9 @@ func (e *fakeEngine) Start(ctx context.Context, req engine.StartRequest) (assist
 	e.requests = append(e.requests, req)
 	session, err := e.turns.GetSession(ctx, req.Scope, assistant.Viewer{System: true}, req.SessionID)
 	if req.SessionID == "" || err != nil {
-		session, err = e.turns.CreateSession(ctx, assistant.Session{Scope: req.Scope, ID: req.SessionID, CreatedBy: req.Actor, Visibility: assistant.VisibilityShared})
+		session, err = e.turns.CreateSession(ctx, assistant.Session{
+			Scope: req.Scope, ID: req.SessionID, Title: req.Title, Settings: req.Settings, CreatedBy: req.Actor, Visibility: assistant.VisibilityShared,
+		})
 	}
 	if err != nil {
 		return assistant.Turn{}, err
@@ -155,5 +158,95 @@ func TestARunOfAGoneAgentFails(t *testing.T) {
 	run := reconcileRun(t, r, c, "helper-1")
 	if run.Status.Phase != agentsv1alpha1.RunPhaseFailed {
 		t.Errorf("phase = %s", run.Status.Phase)
+	}
+}
+
+func TestRunSessionMapsTitleFolderAndProjectToEngine(t *testing.T) {
+	agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"}}
+	c := fakes.Client(agent)
+	s := memory.New()
+	eng := &fakeEngine{turns: assistantmemory.New()}
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: s, Engine: eng, Turns: eng.turns, Key: []byte("test-key")}
+
+	if _, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+		Agent:   agent,
+		Name:    "helper-folder",
+		Trigger: agentsv1alpha1.RunTriggerAPI,
+		Input:   "long boilerplate prompt line\nmore lines",
+		Session: &agentsv1alpha1.RunSessionSettings{Title: "Implement: Dark mode", Folder: "Factory / Web"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRun(t, r, c, "helper-folder")
+
+	longFirstLine := strings.Repeat("x", 150) + "\nsecond line"
+	if _, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+		Agent:   agent,
+		Name:    "helper-project",
+		Trigger: agentsv1alpha1.RunTriggerAPI,
+		Input:   longFirstLine,
+		Session: &agentsv1alpha1.RunSessionSettings{Project: "todo-app"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRun(t, r, c, "helper-project")
+
+	if len(eng.requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(eng.requests))
+	}
+	folderReq := eng.requests[0]
+	if folderReq.Title != "Implement: Dark mode" {
+		t.Errorf("folder title = %q", folderReq.Title)
+	}
+	var folderSettings map[string]any
+	if err := json.Unmarshal(folderReq.Settings, &folderSettings); err != nil || folderSettings["folder"] != "Factory / Web" {
+		t.Errorf("folder settings = %s, err=%v", folderReq.Settings, err)
+	}
+
+	projReq := eng.requests[1]
+	if projReq.Title != strings.Repeat("x", 120) {
+		t.Errorf("fallback title len = %d (%q), want 120", len(projReq.Title), projReq.Title)
+	}
+	var projSettings map[string]any
+	if err := json.Unmarshal(projReq.Settings, &projSettings); err != nil || projSettings["project"] != "todo-app" {
+		t.Errorf("project settings = %s, err=%v", projReq.Settings, err)
+	}
+	projectsSlice, _ := projSettings["projects"].([]any)
+	if len(projectsSlice) != 1 || projectsSlice[0] != "todo-app" {
+		t.Errorf("project settings projects = %+v", projSettings["projects"])
+	}
+
+	cjk200 := strings.Repeat("漢", engine.MaxSessionTitleRunes)
+	if _, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+		Agent:   agent,
+		Name:    "helper-cjk-explicit",
+		Trigger: agentsv1alpha1.RunTriggerAPI,
+		Input:   "ignored prompt",
+		Session: &agentsv1alpha1.RunSessionSettings{Title: cjk200},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRun(t, r, c, "helper-cjk-explicit")
+
+	cjkFallback := strings.Repeat("漢", 150) + "\nsecond line"
+	if _, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+		Agent:   agent,
+		Name:    "helper-cjk-fallback",
+		Trigger: agentsv1alpha1.RunTriggerAPI,
+		Input:   cjkFallback,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRun(t, r, c, "helper-cjk-fallback")
+
+	if len(eng.requests) != 4 {
+		t.Fatalf("requests = %d, want 4", len(eng.requests))
+	}
+	if got := eng.requests[2].Title; got != cjk200 {
+		t.Errorf("explicit CJK title bytes = %d, want %d (200 runes)", len(got), len(cjk200))
+	}
+	wantFallback := strings.Repeat("漢", 120)
+	if got := eng.requests[3].Title; got != wantFallback {
+		t.Errorf("fallback CJK title bytes = %d, want %d (120 runes)", len(got), len(wantFallback))
 	}
 }

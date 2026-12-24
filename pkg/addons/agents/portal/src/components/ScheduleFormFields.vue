@@ -32,6 +32,7 @@ import { parseScheduleInstant } from '../schedule-time'
 
 const props = withDefaults(defineProps<{
   editing: boolean
+  hasExistingThread?: boolean
   disabled: boolean
   autofocusName?: boolean
   hydrationKey: number
@@ -42,8 +43,14 @@ const props = withDefaults(defineProps<{
   timeZone: string
   task: string
   channelRef: string
+  sessionMode?: 'none' | 'folder' | 'project'
+  sessionFolder?: string
+  sessionProject?: string
+  sessionTitle?: string
   suspend: boolean
   channelOptions: readonly { value: string; label: string }[]
+  sessionModeOptions?: readonly { value: string; label: string }[]
+  projectOptions?: readonly { value: string; label: string }[]
   nameError?: string
   timeZoneError?: string
   runAtError?: string
@@ -52,6 +59,17 @@ const props = withDefaults(defineProps<{
   domPrefix: string
 }>(), {
   autofocusName: false,
+  hasExistingThread: false,
+  sessionMode: 'none',
+  sessionFolder: '',
+  sessionProject: '',
+  sessionTitle: '',
+  sessionModeOptions: () => [
+    { value: 'none', label: 'None (No project)' },
+    { value: 'folder', label: 'Folder' },
+    { value: 'project', label: 'Apps Project' },
+  ],
+  projectOptions: () => [],
   nameError: '',
   timeZoneError: '',
   runAtError: '',
@@ -67,6 +85,10 @@ const emit = defineEmits<{
   'update:timeZone': [value: string]
   'update:task': [value: string]
   'update:channelRef': [value: string]
+  'update:sessionMode': [value: 'none' | 'folder' | 'project']
+  'update:sessionFolder': [value: string]
+  'update:sessionProject': [value: string]
+  'update:sessionTitle': [value: string]
   'update:suspend': [value: boolean]
   'clear-error': [field: 'name' | 'timeZone' | 'runAt' | 'cron']
 }>()
@@ -274,7 +296,14 @@ function syncFromProps(): void {
 
   tzOpen.value = false
   tzFiltering.value = false
-  disclosureOpen.value = props.editing && (Boolean(props.channelRef) || props.suspend)
+  disclosureOpen.value = props.editing && (
+    Boolean(props.channelRef)
+    || props.suspend
+    || props.sessionMode !== 'none'
+    || Boolean(props.sessionFolder)
+    || Boolean(props.sessionProject)
+    || Boolean(props.sessionTitle)
+  )
 }
 
 watch(() => props.hydrationKey, () => {
@@ -544,6 +573,38 @@ function onTaskInput(event: Event): void {
 function onChannelUpdate(value: string): void {
   emit('update:channelRef', value)
 }
+
+function onSessionModeUpdate(value: string): void {
+  emit('update:sessionMode', value as 'none' | 'folder' | 'project')
+}
+
+function onSessionFolderInput(event: Event): void {
+  emit('update:sessionFolder', (event.target as HTMLInputElement).value)
+}
+
+function onSessionProjectUpdate(value: string): void {
+  emit('update:sessionProject', value)
+}
+
+function onSessionProjectInput(event: Event): void {
+  emit('update:sessionProject', (event.target as HTMLInputElement).value)
+}
+
+function onSessionTitleInput(event: Event): void {
+  emit('update:sessionTitle', (event.target as HTMLInputElement).value)
+}
+
+const threadPlacementHint = computed(() => (
+  props.editing && props.hasExistingThread
+    ? 'Applies only when this schedule’s thread is first created. This schedule has already run — move its existing thread in Threads.'
+    : 'Where this schedule’s thread appears in Threads when first created.'
+))
+
+const threadTitleHint = computed(() => (
+  props.editing && props.hasExistingThread
+    ? 'Applies only when this schedule’s thread is first created. This schedule has already run — rename its existing thread in Threads.'
+    : 'Optional title applied when this schedule’s thread is first created.'
+))
 
 const idFor = (suffix: string) => `${props.domPrefix}-${suffix}`
 </script>
@@ -966,6 +1027,76 @@ const idFor = (suffix: string) => `${props.domPrefix}-${suffix}`
           />
           <span :id="idFor('channel-hint')" class="agents-hint">Where the agent posts results after each run.</span>
         </div>
+        <div class="agents-grid2">
+          <div class="agents-sched-group">
+            <span :id="idFor('thread-mode-label')" class="agents-sched-sublabel-text">Thread placement</span>
+            <FormSelect
+              :model-value="sessionMode"
+              :options="[...sessionModeOptions]"
+              :disabled="disabled"
+              :labelledby="idFor('thread-mode-label')"
+              :describedby="idFor('thread-mode-hint')"
+              @update:model-value="onSessionModeUpdate"
+            />
+            <span :id="idFor('thread-mode-hint')" class="agents-hint">{{ threadPlacementHint }}</span>
+          </div>
+          <label v-if="sessionMode === 'folder'" class="agents-sched-group">
+            <span class="agents-sched-sublabel-text">Folder name</span>
+            <input
+              :value="sessionFolder"
+              class="k-input"
+              name="sessionFolder"
+              aria-label="Folder name"
+              maxlength="128"
+              placeholder="Ops / Daily digest"
+              :disabled="disabled"
+              :aria-describedby="idFor('thread-folder-hint')"
+              @input="onSessionFolderInput"
+            />
+            <span :id="idFor('thread-folder-hint')" class="agents-hint">Grouped in a Threads sidebar folder</span>
+          </label>
+          <div v-else-if="sessionMode === 'project'" class="agents-sched-group">
+            <span :id="idFor('thread-project-label')" class="agents-sched-sublabel-text">Apps Project</span>
+            <FormSelect
+              v-if="projectOptions.length"
+              :model-value="sessionProject"
+              :options="[...projectOptions]"
+              placeholder="Choose a project"
+              :disabled="disabled"
+              :labelledby="idFor('thread-project-label')"
+              :describedby="idFor('thread-project-hint')"
+              @update:model-value="onSessionProjectUpdate"
+            />
+            <input
+              v-else
+              :value="sessionProject"
+              class="k-input"
+              name="sessionProject"
+              aria-label="Apps Project"
+              maxlength="253"
+              placeholder="my-app-project"
+              :disabled="disabled"
+              :aria-describedby="idFor('thread-project-hint')"
+              @input="onSessionProjectInput"
+            />
+            <span :id="idFor('thread-project-hint')" class="agents-hint">Linked under this project in Threads</span>
+          </div>
+        </div>
+        <label class="agents-sched-group">
+          <span class="agents-sched-sublabel-text">Thread title</span>
+          <input
+            :value="sessionTitle"
+            class="k-input"
+            name="sessionTitle"
+            aria-label="Thread title"
+            maxlength="200"
+            placeholder="Optional — defaults to run input"
+            :disabled="disabled"
+            :aria-describedby="idFor('thread-title-hint')"
+            @input="onSessionTitleInput"
+          />
+          <span :id="idFor('thread-title-hint')" class="agents-hint">{{ threadTitleHint }}</span>
+        </label>
         <div class="agents-sched-toggle-row">
           <div>
             <div :id="idFor('active-label')" class="agents-sched-toggle-row__title">{{ editing ? 'Active' : 'Start active' }}</div>

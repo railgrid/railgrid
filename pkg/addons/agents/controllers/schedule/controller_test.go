@@ -240,3 +240,42 @@ func TestAFireOnATerminatingRunIsNotCreated(t *testing.T) {
 		t.Errorf("RunCreated = %+v", cond)
 	}
 }
+
+func TestScheduleForwardsAndValidatesSessionSettings(t *testing.T) {
+	ctx := context.Background()
+	bad := &agentsv1alpha1.Schedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-session", UID: "bad-uid", Generation: 1},
+		Spec: agentsv1alpha1.ScheduleSpec{
+			AgentRef: "helper", Type: agentsv1alpha1.ScheduleTypeCron, Schedule: "* * * * *", Task: "x",
+			Session: &agentsv1alpha1.RunSessionSettings{Folder: "Ops", Project: "app-1"},
+		},
+	}
+	c := fakes.Client(agent(), bad)
+	clock := now
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: memory.New(), Now: func() time.Time { return clock }}
+	reconcileOnce(t, r, "bad-session")
+	_ = c.Get(ctx, client.ObjectKey{Name: "bad-session"}, bad)
+	if v := apimeta.FindStatusCondition(bad.Status.Conditions, agentsv1alpha1.ConditionValidated); v == nil || v.Status != metav1.ConditionFalse || v.Reason != agentsv1alpha1.ReasonInvalidSpec {
+		t.Errorf("mutual exclusion Validated = %+v, want False InvalidSpec", v)
+	}
+
+	good := &agentsv1alpha1.Schedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "good-session", UID: "good-uid", Generation: 1},
+		Spec: agentsv1alpha1.ScheduleSpec{
+			AgentRef: "helper", Type: agentsv1alpha1.ScheduleTypeCron, Schedule: "* * * * *", Task: "digest",
+			Session: &agentsv1alpha1.RunSessionSettings{Title: "Morning Digest", Folder: "Ops"},
+		},
+	}
+	_ = c.Create(ctx, good)
+	reconcileOnce(t, r, "good-session")
+	clock = clock.Add(time.Minute)
+	reconcileOnce(t, r, "good-session")
+	_ = c.Get(ctx, client.ObjectKey{Name: "good-session"}, good)
+	run := &agentsv1alpha1.Run{}
+	if err := c.Get(ctx, client.ObjectKey{Name: good.Status.LastRunName}, run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Spec.Session == nil || run.Spec.Session.Title != "Morning Digest" || run.Spec.Session.Folder != "Ops" {
+		t.Errorf("forwarded run.Spec.Session = %+v", run.Spec.Session)
+	}
+}

@@ -25,6 +25,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -62,6 +63,8 @@ type StartRequest struct {
 	SessionID string
 	// Title names a new session.
 	Title string
+	// Settings initializes a newly created session's settings JSON.
+	Settings json.RawMessage
 	// Actor is who the turn runs for: the person who started the run, or the
 	// Schedule, Trigger or Channel that did.
 	Actor string

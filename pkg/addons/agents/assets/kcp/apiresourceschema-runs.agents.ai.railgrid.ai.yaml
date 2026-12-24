@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261222-ce129a1801.runs.agents.ai.railgrid.ai
+  name: v261224-cd235ca0f.runs.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -291,6 +291,32 @@ spec:
               - baseCommit
               - repositoryRef
               type: object
+            session:
+              description: |-
+                Session configures a newly created assistant session (title, folder or
+                project placement). Ignored once a session already exists.
+              properties:
+                folder:
+                  description: Folder places the new session in a Threads sidebar
+                    custom folder (session.settings.folder).
+                  maxLength: 128
+                  type: string
+                project:
+                  description: |-
+                    Project associates the new session with an Apps Project (session.settings.project / projects).
+                    Soft metadata link: does not fail if the project does not exist.
+                  maxLength: 253
+                  type: string
+                title:
+                  description: Title names the new session. Empty falls back to the
+                    run's input preview.
+                  maxLength: 200
+                  type: string
+              type: object
+              x-kubernetes-validations:
+              - message: session folder and project are mutually exclusive
+                rule: '!(has(self.folder) && size(self.folder) > 0 && has(self.project)
+                  && size(self.project) > 0)'
             sessionID:
               description: |-
                 SessionID is the assistant session the turn continues. Empty starts a
