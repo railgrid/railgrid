@@ -18,6 +18,7 @@ package harnessplane
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -63,6 +64,9 @@ const (
 	// grace so the child gets its full drain window before the agent gives up
 	// waiting — an in-flight attempt is persisted and parked in that window.
 	stopTimeout = 30 * time.Second
+	// maxPortReallocAttempts bounds in-pass retries when another agent on the
+	// same host wins the loopback port between PortFree and bind.
+	maxPortReallocAttempts = 4
 )
 
 // Options configures a Manager.
@@ -227,6 +231,7 @@ func NewManager(hub dynamic.Interface, opts Options) (*Manager, error) {
 			ProbeTimeout:   opts.ProbeTimeout,
 			InitialBackoff: opts.InitialBackoff,
 			HTTPClient:     opts.HTTPClient,
+			PortFree:       opts.PortFree,
 		},
 		setting:  DefaultSetting(),
 		detected: Detection{},
@@ -554,23 +559,45 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 			reasons[name] = []string{err.Error()}
 			continue
 		}
-		if err := c.ensure(ctx, binary, permissionLimits{
+		limits := permissionLimits{
 			mode:            setting.ResolvePermissionMode(),
 			allowedTools:    setting.AllowedTools,
 			hostAuth:        setting.HostAuthEnabled(name),
 			enrolledFolders: enrolledFolders,
-		}); err != nil {
-			errs = append(errs, fmt.Errorf("harness %s: %w", name, err))
-			reasons[name] = []string{err.Error()}
-			continue
 		}
-		if err := c.probe(ctx); err != nil {
-			reason := err.Error()
+		var skipPorts map[int]bool
+		for attempt := 0; attempt <= maxPortReallocAttempts; attempt++ {
+			if err := c.ensure(ctx, binary, limits); err != nil {
+				errs = append(errs, fmt.Errorf("harness %s: %w", name, err))
+				reasons[name] = []string{err.Error()}
+				break
+			}
+			probeErr := c.probe(ctx)
+			if probeErr == nil {
+				break
+			}
+			oldPort := c.listenPort()
+			if attempt < maxPortReallocAttempts && m.portConflict(c, probeErr) {
+				if skipPorts == nil {
+					skipPorts = map[int]bool{}
+				}
+				skipPorts[oldPort] = true
+				newPort, allocErr := m.reallocatePort(ctx, name, c, skipPorts)
+				if allocErr != nil {
+					errs = append(errs, allocErr)
+					reasons[name] = []string{allocErr.Error()}
+					break
+				}
+				logger.Info("moved runner off an occupied loopback port", "harness", name, "oldPort", oldPort, "newPort", newPort)
+				continue
+			}
+			reason := probeErr.Error()
 			if last := c.lastError(); last != nil {
 				reason = last.Error()
 			}
 			reasons[name] = []string{reason}
-			logger.V(2).Info("runner not answering yet", "harness", name, "port", c.port, "err", reason)
+			logger.V(2).Info("runner not answering yet", "harness", name, "port", oldPort, "err", reason)
+			break
 		}
 	}
 
@@ -605,15 +632,22 @@ func (m *Manager) blockedReason(name, path string) string {
 }
 
 // childFor returns the supervised runner for a harness, creating it (and
-// allocating its port) on first use. The port is sticky: a harness switched off
-// and on again comes back on the same port.
+// allocating its port) on first use. The port is sticky unless another process
+// has taken it while the runner was stopped.
 func (m *Manager) childFor(name string) (*child, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if c, ok := m.children[name]; ok {
+		if !c.supervised() && !m.opts.PortFree(c.listenPort()) {
+			port, err := m.allocatePortLocked(name, map[int]bool{c.listenPort(): true})
+			if err != nil {
+				return nil, err
+			}
+			c.setPort(port)
+		}
 		return c, nil
 	}
-	port, err := m.allocatePortLocked(name)
+	port, err := m.allocatePortLocked(name, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -622,17 +656,52 @@ func (m *Manager) childFor(name string) (*child, error) {
 	return c, nil
 }
 
-// allocatePortLocked picks the first free loopback port from BasePort that this
-// manager has not already handed out. Deterministic order (Names) means one
-// machine's claude runner lands on 8787 and its codex runner on 8788, which is
-// what makes two harnesses on one host work with no configuration.
-func (m *Manager) allocatePortLocked(name string) (int, error) {
-	if port, ok := m.ports[name]; ok && port > 0 {
-		return port, nil
+// portConflict reports whether a failed probe indicates another process holds
+// the runner's loopback port rather than a transient startup or harness error.
+func (m *Manager) portConflict(c *child, probeErr error) bool {
+	if errors.Is(probeErr, errPortOccupied) {
+		return true
 	}
+	return !c.supervised() && !m.opts.PortFree(c.listenPort())
+}
+
+// reallocatePort stops the runner outside m.mu, selects a new free loopback
+// port excluding skipPorts, and updates the child's listen port.
+func (m *Manager) reallocatePort(ctx context.Context, name string, c *child, skipPorts map[int]bool) (int, error) {
+	occupiedPort := c.listenPort()
+	stopCtx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	defer cancel()
+	if err := c.stop(stopCtx); err != nil {
+		klog.FromContext(ctx).Error(err, "stopping a runner before moving off an occupied port", "harness", name, "port", occupiedPort)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	newPort, err := m.allocatePortLocked(name, skipPorts)
+	if err != nil {
+		delete(m.ports, name)
+		delete(m.children, name)
+		return 0, err
+	}
+	c.setPort(newPort)
+	return newPort, nil
+}
+
+// allocatePortLocked picks the first free loopback port from BasePort that
+// this manager has not already handed out to another harness (and skipping any
+// port in skipPorts). Deterministic order (Names) means one machine's claude
+// runner lands on 8787 and its codex runner on 8788, which is what makes two
+// harnesses on one host work with no configuration.
+func (m *Manager) allocatePortLocked(name string, skipPorts map[int]bool) (int, error) {
 	taken := map[int]bool{}
-	for _, port := range m.ports {
-		taken[port] = true
+	for port, skip := range skipPorts {
+		if skip && port > 0 {
+			taken[port] = true
+		}
+	}
+	for other, port := range m.ports {
+		if other != name {
+			taken[port] = true
+		}
 	}
 	for port := m.opts.BasePort; port < m.opts.BasePort+64; port++ {
 		if taken[port] || !m.opts.PortFree(port) {
@@ -729,7 +798,7 @@ func (m *Manager) Runner(name string) (int, string, bool) {
 	if token == "" {
 		return 0, "", false
 	}
-	return c.port, token, true
+	return c.listenPort(), token, true
 }
 
 // StopAll stops every supervised runner, keeping all durable state. It uses its

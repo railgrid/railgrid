@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -59,6 +60,11 @@ const InheritUID = supervisor.InheritUID
 // into a readable reason on the harness status.
 var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
+// errPortOccupied indicates that another process on the host holds the
+// runner's assigned loopback port (either another runner answered HTTP 401
+// to our bearer token, or our child exited while the port remains bound).
+var errPortOccupied = errors.New("loopback port is occupied by another process")
+
 // RunAsAccount is the local account the supervised runner runs as.
 type RunAsAccount struct {
 	// Home is the account's home directory; runner state lives under it.
@@ -92,6 +98,7 @@ type childConfig struct {
 	ProbeTimeout   time.Duration
 	InitialBackoff time.Duration
 	HTTPClient     *http.Client
+	PortFree       func(port int) bool
 }
 
 // child supervises one `railgrid-agent runner --harness <name>` process.
@@ -143,6 +150,18 @@ type observation struct {
 
 func newChild(harnessName string, port int, cfg childConfig) *child {
 	return &child{harness: harnessName, port: port, cfg: cfg}
+}
+
+func (c *child) listenPort() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.port
+}
+
+func (c *child) setPort(port int) {
+	c.mu.Lock()
+	c.port = port
+	c.mu.Unlock()
 }
 
 // stateDir is <state root>/<harness>. Everything this harness owns lives under
@@ -323,7 +342,7 @@ func (c *child) renderConfig() ([]byte, error) {
 	cfg := server.Config{
 		ProtocolVersion: runner.ProtocolVersion,
 		RunnerID:        id,
-		Listen:          net.JoinHostPort("127.0.0.1", strconv.Itoa(c.port)),
+		Listen:          net.JoinHostPort("127.0.0.1", strconv.Itoa(c.listenPort())),
 		StateDir:        c.runnerState(),
 		TokenFile:       c.tokenPath(),
 		// What this machine has, detected rather than declared: nobody writes
@@ -487,7 +506,8 @@ func (c *child) snapshot() observation {
 // answer, not merely a live process: a runner that is up but not serving
 // runner/v1 is not a harness anyone can use.
 func (c *child) probe(ctx context.Context) error {
-	url := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(c.port)) + "/runner/v1/capabilities"
+	port := c.listenPort()
+	url := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) + "/runner/v1/capabilities"
 	token := c.token()
 	deadline := time.Now().Add(c.cfg.ProbeDeadline)
 	var lastErr error
@@ -500,6 +520,18 @@ func (c *child) probe(ctx context.Context) error {
 			return nil
 		}
 		lastErr = err
+		if errors.Is(err, errPortOccupied) {
+			c.mu.Lock()
+			c.observed = observation{}
+			c.mu.Unlock()
+			return lastErr
+		}
+		if !c.supervised() && c.cfg.PortFree != nil && !c.cfg.PortFree(port) {
+			c.mu.Lock()
+			c.observed = observation{}
+			c.mu.Unlock()
+			return fmt.Errorf("%w: %w", lastErr, errPortOccupied)
+		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			c.mu.Lock()
 			c.observed = observation{}
@@ -530,6 +562,9 @@ func (c *child) probeOnce(ctx context.Context, url, token string) (observation, 
 		return observation{}, err
 	}
 	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode == http.StatusUnauthorized {
+		return observation{}, fmt.Errorf("capabilities probe returned HTTP %d: %w", resp.StatusCode, errPortOccupied)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return observation{}, fmt.Errorf("capabilities probe returned HTTP %d", resp.StatusCode)
 	}

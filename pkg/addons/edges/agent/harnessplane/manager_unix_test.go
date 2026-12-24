@@ -21,10 +21,14 @@ package harnessplane
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -80,8 +84,10 @@ func testManagerBlocked(t *testing.T, home string, detect func() (Detection, Blo
 		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
 		Detect:     detect,
 		// Every port is free: the stub child never listens, so binding is not
-		// what these cases are about.
+		// what these cases are about. Stub HTTPClient too so tests never hit
+		// a real railgrid-agent listening on 127.0.0.1:8787+ on this host.
 		PortFree:       func(int) bool { return true },
+		HTTPClient:     refusedHTTPClient(),
 		ProbeDeadline:  20 * time.Millisecond,
 		ProbeTimeout:   20 * time.Millisecond,
 		InitialBackoff: 20 * time.Millisecond,
@@ -412,6 +418,7 @@ func TestManagerEnsureACPForClaudeAndCodex(t *testing.T) {
 			return codexACP, nil
 		},
 		PortFree:       func(int) bool { return true },
+		HTTPClient:     refusedHTTPClient(),
 		ProbeDeadline:  20 * time.Millisecond,
 		ProbeTimeout:   20 * time.Millisecond,
 		InitialBackoff: 20 * time.Millisecond,
@@ -446,5 +453,377 @@ func TestManagerEnsureACPForClaudeAndCodex(t *testing.T) {
 	}
 	if _, _, ok := m.Runner(HarnessCodex); !ok {
 		t.Fatal("expected codex runner to start after EnsureACP succeeded")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func refusedHTTPClient() *http.Client {
+	return &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("connection refused")
+		}),
+	}
+}
+
+func capabilitiesHTTPResponse(req *http.Request, harnessName string) *http.Response {
+	body := fmt.Sprintf(`{"protocolVersion":"runner/v1","version":"test","runnerID":"build-01-%s","harnesses":[{"name":"%s","version":"1.0","ready":true}]}`, harnessName, harnessName)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}
+}
+
+// TestReallocatesPortWhenAnotherRunnerAnswersUnauthorized: if another agent's
+// runner won the loopback port between PortFree and bind, probing returns HTTP
+// 401 and this manager moves its runner to the next free port in the same pass.
+func TestReallocatesPortWhenAnotherRunnerAnswersUnauthorized(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	claudeBin := stubHarness(t, home, HarnessClaude)
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect:     func() (Detection, Blocked) { return Detection{HarnessClaude: claudeBin}, nil },
+		EnsureACP:  func(context.Context, string) (string, error) { return claudeBin, nil },
+		PortFree:   func(int) bool { return true },
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "127.0.0.1:8787" || req.URL.Host == "127.0.0.1:8788" {
+					return &http.Response{
+						StatusCode: http.StatusUnauthorized,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader(`{"code":"unauthorized"}`)),
+						Request:    req,
+					}, nil
+				}
+				if req.URL.Host == "127.0.0.1:8789" {
+					return capabilitiesHTTPResponse(req, "claude-code"), nil
+				}
+				return nil, fmt.Errorf("unexpected probe host %s", req.URL.Host)
+			}),
+		},
+		ProbeDeadline:  200 * time.Millisecond,
+		ProbeTimeout:   50 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.StopAll)
+
+	if err := m.Reconcile(context.Background()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	port, _, ok := m.Runner(HarnessClaude)
+	if !ok || port != DefaultBasePort+2 {
+		t.Fatalf("Runner(claude) = (port=%d, ok=%v), want (%d, true)", port, ok, DefaultBasePort+2)
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(home, ".railgrid", "runner", HarnessClaude, "runner.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfgBytes), `"listen": "127.0.0.1:8789"`) {
+		t.Fatalf("runner.json did not update listen port:\n%s", cfgBytes)
+	}
+	var found bool
+	for _, st := range m.Statuses() {
+		if st.Name == HarnessClaude {
+			found = true
+			if !st.Ready {
+				t.Fatalf("claude status = %+v, want Ready=true", st)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("claude missing from Statuses()")
+	}
+}
+
+// TestReallocatesPortWhenChildExitsAndPortIsHeldByNonRunner: if a non-runner
+// process steals the loopback port after PortFree succeeded, the child exits
+// while PortFree now reports the port busy; the manager moves to the next free
+// port in the same pass.
+func TestReallocatesPortWhenChildExitsAndPortIsHeldByNonRunner(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	claudeBin := stubHarness(t, home, HarnessClaude)
+	stub := filepath.Join(t.TempDir(), "port-check-agent")
+	script := "#!/bin/sh\nif grep -q '127.0.0.1:8787' \"$3\" 2>/dev/null; then exit 1; fi\nexec sleep 300\n"
+	if err := os.WriteFile(stub, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	calls8787 := 0
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stub,
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect:     func() (Detection, Blocked) { return Detection{HarnessClaude: claudeBin}, nil },
+		EnsureACP:  func(context.Context, string) (string, error) { return claudeBin, nil },
+		PortFree: func(port int) bool {
+			if port == DefaultBasePort {
+				mu.Lock()
+				calls8787++
+				first := calls8787 == 1
+				mu.Unlock()
+				return first
+			}
+			return true
+		},
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "127.0.0.1:8788" {
+					return capabilitiesHTTPResponse(req, "claude-code"), nil
+				}
+				return nil, errors.New("connection refused")
+			}),
+		},
+		ProbeDeadline:  1 * time.Second,
+		ProbeTimeout:   50 * time.Millisecond,
+		InitialBackoff: 500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.StopAll)
+
+	if err := m.Reconcile(context.Background()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	port, _, ok := m.Runner(HarnessClaude)
+	if !ok || port != DefaultBasePort+1 {
+		t.Fatalf("Runner(claude) = (port=%d, ok=%v), want (%d, true)", port, ok, DefaultBasePort+1)
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(home, ".railgrid", "runner", HarnessClaude, "runner.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfgBytes), `"listen": "127.0.0.1:8788"`) {
+		t.Fatalf("runner.json did not update listen port:\n%s", cfgBytes)
+	}
+}
+
+// TestReallocatesStickyPortIfOccupiedWhileStopped: when a harness is stopped
+// and another process takes its sticky port before it is re-enabled, it moves
+// to a free port while preserving its bearer token.
+func TestReallocatesStickyPortIfOccupiedWhileStopped(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	claudeBin := stubHarness(t, home, HarnessClaude)
+	var mu sync.Mutex
+	port8787Free := true
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect:     func() (Detection, Blocked) { return Detection{HarnessClaude: claudeBin}, nil },
+		EnsureACP:  func(context.Context, string) (string, error) { return claudeBin, nil },
+		PortFree: func(port int) bool {
+			if port == DefaultBasePort {
+				mu.Lock()
+				defer mu.Unlock()
+				return port8787Free
+			}
+			return true
+		},
+		HTTPClient:     refusedHTTPClient(),
+		ProbeDeadline:  20 * time.Millisecond,
+		ProbeTimeout:   20 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.StopAll)
+
+	ctx := context.Background()
+	if err := m.Reconcile(ctx); err != nil {
+		t.Fatalf("initial reconcile: %v", err)
+	}
+	portBefore, tokenBefore, ok := m.Runner(HarnessClaude)
+	if !ok || portBefore != DefaultBasePort || tokenBefore == "" {
+		t.Fatalf("initial Runner(claude) = (port=%d, hasToken=%v, ok=%v)", portBefore, tokenBefore != "", ok)
+	}
+
+	m.Observe(ctx, Setting{Mode: ModeNone})
+	mu.Lock()
+	port8787Free = false
+	mu.Unlock()
+	m.Observe(ctx, Setting{Mode: ModeAuto})
+
+	portAfter, tokenAfter, ok := m.Runner(HarnessClaude)
+	if !ok || portAfter != DefaultBasePort+1 {
+		t.Fatalf("Runner(claude) after port taken = (port=%d, ok=%v), want (%d, true)", portAfter, ok, DefaultBasePort+1)
+	}
+	if tokenAfter != tokenBefore {
+		t.Error("bearer token changed when reallocating sticky port")
+	}
+}
+
+// TestDoesNotReallocatePortWhenChildFailsButPortIsFree: unrelated runner crash
+// loops must keep their assigned port rather than churning through ports.
+func TestDoesNotReallocatePortWhenChildFailsButPortIsFree(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	claudeBin := stubHarness(t, home, HarnessClaude)
+	stub := filepath.Join(t.TempDir(), "failing-agent")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stub,
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect:     func() (Detection, Blocked) { return Detection{HarnessClaude: claudeBin}, nil },
+		EnsureACP:  func(context.Context, string) (string, error) { return claudeBin, nil },
+		PortFree:   func(int) bool { return true },
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("connection refused")
+			}),
+		},
+		ProbeDeadline:  60 * time.Millisecond,
+		ProbeTimeout:   20 * time.Millisecond,
+		InitialBackoff: 500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.StopAll)
+
+	if err := m.Reconcile(context.Background()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	m.mu.Lock()
+	assigned := m.ports[HarnessClaude]
+	m.mu.Unlock()
+	if assigned != DefaultBasePort {
+		t.Fatalf("assigned port = %d, want %d (must not churn when port is free)", assigned, DefaultBasePort)
+	}
+}
+
+// TestReallocatePortDropsChildWhenExhaustedAndRecovers: if every fallback port
+// in BasePort..BasePort+63 is occupied during reallocation, the manager drops
+// both the child and its port entry so a later reconcile can recover cleanly
+// once a port becomes free.
+func TestReallocatePortDropsChildWhenExhaustedAndRecovers(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	claudeBin := stubHarness(t, home, HarnessClaude)
+	var mu sync.Mutex
+	freePort := DefaultBasePort
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect:     func() (Detection, Blocked) { return Detection{HarnessClaude: claudeBin}, nil },
+		EnsureACP:  func(context.Context, string) (string, error) { return claudeBin, nil },
+		PortFree: func(port int) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return port == freePort
+		},
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "127.0.0.1:8787" {
+					return &http.Response{
+						StatusCode: http.StatusUnauthorized,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader(`{"code":"unauthorized"}`)),
+						Request:    req,
+					}, nil
+				}
+				if req.URL.Host == "127.0.0.1:8788" {
+					return capabilitiesHTTPResponse(req, "claude-code"), nil
+				}
+				return nil, fmt.Errorf("unexpected probe host %s", req.URL.Host)
+			}),
+		},
+		ProbeDeadline:  200 * time.Millisecond,
+		ProbeTimeout:   50 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.StopAll)
+
+	ctx := context.Background()
+	err = m.Reconcile(ctx)
+	if err == nil || !strings.Contains(err.Error(), "no free loopback port") {
+		t.Fatalf("expected port exhaustion error, got %v", err)
+	}
+	if _, _, ok := m.Runner(HarnessClaude); ok {
+		t.Fatal("Runner(claude) reported ok=true after port exhaustion")
+	}
+	m.mu.Lock()
+	_, hasPort := m.ports[HarnessClaude]
+	_, hasChild := m.children[HarnessClaude]
+	m.mu.Unlock()
+	if hasPort || hasChild {
+		t.Fatalf("expected port and child dropped after exhaustion, got hasPort=%v hasChild=%v", hasPort, hasChild)
+	}
+	var found bool
+	for _, st := range m.Statuses() {
+		if st.Name == HarnessClaude {
+			found = true
+			if st.Ready {
+				t.Fatalf("claude status = %+v, want Ready=false", st)
+			}
+			if len(st.Reasons) == 0 || !strings.Contains(st.Reasons[0], "no free loopback port") {
+				t.Fatalf("claude reasons = %v, want port exhaustion message", st.Reasons)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("claude missing from Statuses()")
+	}
+
+	mu.Lock()
+	freePort = DefaultBasePort + 1
+	mu.Unlock()
+
+	if err := m.Reconcile(ctx); err != nil {
+		t.Fatalf("recovery reconcile: %v", err)
+	}
+	port, _, ok := m.Runner(HarnessClaude)
+	if !ok || port != DefaultBasePort+1 {
+		t.Fatalf("Runner(claude) after recovery = (port=%d, ok=%v), want (%d, true)", port, ok, DefaultBasePort+1)
+	}
+	found = false
+	for _, st := range m.Statuses() {
+		if st.Name == HarnessClaude {
+			found = true
+			if !st.Ready {
+				t.Fatalf("claude status after recovery = %+v, want Ready=true", st)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("claude missing from Statuses() after recovery")
 	}
 }
