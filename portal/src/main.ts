@@ -26,7 +26,7 @@ if (typeof window !== 'undefined') {
     const attemptsBefore = chunkRecoveryAttemptCount()
     setTimeout(() => {
       if (chunkRecoveryAttemptCount() !== attemptsBefore) return
-      recoverFromChunkError(window.location.pathname + window.location.search + window.location.hash)
+      recoverFromChunkError(window.location.pathname + window.location.search)
     }, 0)
   })
 }

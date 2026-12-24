@@ -367,3 +367,50 @@ test('mid-flight account switch in another tab causes refreshToken and getBearer
   assert.deepEqual(JSON.parse(values.get('railgrid-auth')), bob)
   assert.equal(expiredEvents, 0)
 })
+
+test('anonymous initial load of a public share link from START_LOCATION never redirects to /login on chunk or non-chunk failure', async () => {
+  for (const mode of ['chunk-loop-guarded', 'non-chunk']) {
+    values.clear()
+    listeners.clear()
+    resetSessionExpired()
+    const recovered = []
+    globalThis.fetch = async (url) => {
+      const target = String(url)
+      if (target === '/config.json') return json({})
+      if (target.endsWith('/services/authentication/config')) return json({ oidc: true, tokenLogin: false })
+      return new Response('', { status: 404 })
+    }
+    const page = { render: () => null }
+    const stub = r => ({
+      ...r,
+      ...(r.component ? {
+        component: async () => {
+          if (r.name === 'public-addon-share') {
+            if (mode === 'chunk-loop-guarded') {
+              throw new TypeError('Failed to fetch dynamically imported module: /assets/PublicAddonSharePage-old.js')
+            }
+            throw new Error('Unexpected initialization failure')
+          }
+          return page
+        },
+      } : {}),
+      ...(r.children ? { children: r.children.map(stub) } : {}),
+    })
+    setActivePinia(createPinia())
+    const router = createRouter({ history: createMemoryHistory(), routes: routes.map(stub) })
+    installContextGuard(router, {
+      recoverNavigation: (href, options) => {
+        recovered.push({ href, options })
+        return false
+      },
+    })
+    const context = useRouteContextStore()
+
+    await router.push('/s/agents/abcdefghijklmnop').catch(() => {})
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    assert.equal(values.get('railgrid.portal-next'), undefined, mode)
+    assert.equal(recovered.some(item => item.href.startsWith('/login')), false, mode)
+    assert.equal(context.state, 'idle', mode)
+  }
+})

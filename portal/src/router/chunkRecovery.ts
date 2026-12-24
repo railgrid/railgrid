@@ -30,12 +30,17 @@ function isSafeRelativeUrl(value: string): boolean {
   )
 }
 
-function urlPathname(value: string): string {
+function parseRelativeUrl(value: string): { pathname: string; search: string; hash: string } | null {
   try {
-    return new URL(value, 'https://railgrid.invalid').pathname
+    const parsed = new URL(value, 'https://railgrid.invalid')
+    return { pathname: parsed.pathname, search: parsed.search, hash: parsed.hash }
   } catch {
-    return ''
+    return null
   }
+}
+
+function urlPathname(value: string): string {
+  return parseRelativeUrl(value)?.pathname ?? ''
 }
 
 export function isChunkLoadError(error: unknown): boolean {
@@ -50,7 +55,7 @@ export function isChunkLoadError(error: unknown): boolean {
 export interface RecoverFromChunkErrorOptions {
   replace?: boolean
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null
-  location?: Pick<Location, 'assign' | 'replace'> | null
+  location?: (Pick<Location, 'assign' | 'replace'> & Partial<Pick<Location, 'pathname' | 'search' | 'hash' | 'reload'>>) | null
   now?: () => number
 }
 
@@ -66,8 +71,30 @@ export function recoverFromChunkError(
     : (typeof window !== 'undefined' ? window.location : null)
   if (!loc) return false
 
-  const nav = options?.replace ? loc.replace : loc.assign
-  if (typeof nav !== 'function') return false
+  const parsedTarget = parseRelativeUrl(targetUrl)
+  if (!parsedTarget) return false
+
+  // Assigning/replacing a URL on the current document that includes a #hash is a
+  // same-document fragment navigation under the HTML spec, not a reload. Reload
+  // directly when targeting the exact same URL with hash, or strip the hash so
+  // the browser performs a real document fetch.
+  const sameDocumentWithHash =
+    parsedTarget.hash !== '' &&
+    typeof loc.pathname === 'string' &&
+    loc.pathname === parsedTarget.pathname &&
+    (loc.search ?? '') === parsedTarget.search
+
+  let performNavigation: (() => void) | null = null
+  if (sameDocumentWithHash && (loc.hash ?? '') === parsedTarget.hash && typeof loc.reload === 'function') {
+    performNavigation = () => loc.reload!()
+  } else {
+    const navUrl = sameDocumentWithHash ? (parsedTarget.pathname + parsedTarget.search) : targetUrl
+    const nav = options?.replace ? loc.replace : loc.assign
+    if (typeof nav === 'function') {
+      performNavigation = () => nav.call(loc, navUrl)
+    }
+  }
+  if (!performNavigation) return false
 
   recoveryAttempts++
 
@@ -75,7 +102,7 @@ export function recoverFromChunkError(
     ? options.storage
     : (typeof sessionStorage !== 'undefined' ? sessionStorage : null)
   const now = options?.now ? options.now() : Date.now()
-  const targetPath = urlPathname(targetUrl)
+  const targetPath = parsedTarget.pathname
 
   try {
     const raw = storage?.getItem(CHUNK_RELOAD_STORAGE_KEY)
@@ -105,6 +132,6 @@ export function recoverFromChunkError(
   if (!options?.location) {
     pendingHardNavigation = true
   }
-  nav.call(loc, targetUrl)
+  performNavigation()
   return true
 }

@@ -110,3 +110,31 @@ test('recoverFromChunkError rejects unsafe URLs and does not write storage when 
   assert.equal(storage.getItem(CHUNK_RELOAD_STORAGE_KEY), null)
   assert.equal(chunkRecoveryAttemptCount(), 0)
 })
+
+test('recoverFromChunkError performs a real reload or strips hash for same-document fragment URLs', () => {
+  resetChunkRecoveryState()
+  const storage = memoryStorage()
+  const calls = []
+  const location = {
+    pathname: '/org/ws',
+    search: '?tab=1',
+    hash: '#sec',
+    reload() { calls.push(['reload']) },
+    assign(url) { calls.push(['assign', url]) },
+    replace(url) { calls.push(['replace', url]) },
+  }
+  let now = 2_000_000
+
+  // Exact same URL including #hash uses reload() instead of same-document fragment navigation.
+  assert.equal(recoverFromChunkError('/org/ws?tab=1#sec', { location, storage, now: () => now }), true)
+  assert.deepEqual(calls, [['reload']])
+
+  // Different #hash on the same pathname+search strips the hash so assign/replace triggers a real document load.
+  now += CHUNK_RELOAD_WINDOW_MS
+  assert.equal(recoverFromChunkError('/org/ws?tab=1#other', { location, storage, now: () => now }), true)
+  assert.deepEqual(calls[1], ['assign', '/org/ws?tab=1'])
+
+  now += CHUNK_RELOAD_WINDOW_MS
+  assert.equal(recoverFromChunkError('/org/ws?tab=1#third', { replace: true, location, storage, now: () => now }), true)
+  assert.deepEqual(calls[2], ['replace', '/org/ws?tab=1'])
+})

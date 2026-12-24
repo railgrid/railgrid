@@ -1,4 +1,4 @@
-import { isNavigationFailure, NavigationFailureType, type Router, type RouteLocationNormalized, type RouteLocationRaw } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, START_LOCATION, type Router, type RouteLocationNormalized, type RouteLocationRaw } from 'vue-router'
 import { authFetch } from '@/auth/session'
 import { authSessionRevision } from '@/auth/token'
 import { organizationRow, organizationsURL } from '@/lib/tenancyApi'
@@ -197,7 +197,7 @@ export function installContextGuard(router: Router, options: ContextGuardOptions
     const scope = parsePortalScope(committed.path)
     if (scope && !committed.meta.public && useAuthStore().token) {
       void context.resolve(scope, true, { warmDashboard: committed.name === 'dashboard' })
-    } else if (!committed.meta.public && !useAuthStore().token) {
+    } else if (committed !== START_LOCATION && !committed.meta.public && !useAuthStore().token) {
       const dest = validPortalNext(committed.fullPath)
       if (!options?.skipLoginRecovery && dest) {
         rememberPortalNext(dest)
