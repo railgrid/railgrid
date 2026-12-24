@@ -12,10 +12,15 @@ import { canUpgradeDefaultPlan, scopedBillingSettingsLocation } from '@/lib/bill
 import MeteringUsageList from '@/components/MeteringUsageList.vue'
 import ResourceTimestamp from '@/portalkit/ResourceTimestamp.vue'
 
+const emit = defineEmits<{
+  'installed-change': [installed: boolean]
+}>()
+
 const tenant = useTenantStore()
 const auth = useAuthStore()
 const { scopePath } = useScopedNavigation()
 const billing = ref<OrgBilling | null>(null)
+const meteringInstalled = computed(() => Boolean(billing.value?.installed))
 const loading = ref(false)
 const failed = ref(false)
 const retryButton = ref<HTMLButtonElement | null>(null)
@@ -78,9 +83,14 @@ watch([() => tenant.orgUUID, () => auth.user?.userId], () => {
   void load()
 }, { immediate: true })
 
+watch(meteringInstalled, (installed) => {
+  emit('installed-change', installed)
+}, { immediate: true })
+
 onBeforeUnmount(() => {
   ++generation
   controller?.abort()
+  emit('installed-change', false)
 })
 </script>
 
