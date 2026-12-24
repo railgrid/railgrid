@@ -93,14 +93,67 @@ func IsLocalMarkdownImageDestination(dest string) bool {
 	return true
 }
 
-// markdownDestSpan records one replaceable image destination in Markdown source.
+// MayContainMarkdownMedia reports whether markdown may contain an image or
+// link reference worth scanning for reply media.
+func MayContainMarkdownMedia(markdown string) bool {
+	return strings.Contains(markdown, "[")
+}
+
+// MarkdownMediaRef describes a unique image or link destination extracted from
+// Markdown reply text.
+type MarkdownMediaRef struct {
+	Dest    string
+	IsImage bool
+}
+
+// ReplyMediaEmbed describes an image attachment to ensure is embedded inline
+// in the rewritten Markdown reply when not already rewritten into an existing
+// image marker.
+type ReplyMediaEmbed struct {
+	Alt string
+	URL string
+}
+
+// markdownDestSpan records one replaceable image or link destination in Markdown source.
 type markdownDestSpan struct {
 	destStart int
 	destEnd   int
 	angle     bool // true when source wrapped destination in <...>
 	dest      string
-	refLabel  string // non-empty for reference-style images
+	refLabel  string // non-empty for reference-style images/links
 	isDef     bool   // true when this span is a [label]: dest definition line
+	isImage   bool   // true when matched from ![...] syntax
+}
+
+// ExtractMarkdownMediaReferences returns unique raw image and link destinations
+// in first-seen order from Markdown outside fenced code blocks, inline code
+// spans, and backslash escapes (\!, \[). If a destination appears both as a
+// link and as an image, IsImage is upgraded to true.
+func ExtractMarkdownMediaReferences(markdown string) []MarkdownMediaRef {
+	if len(markdown) > MaxReplyMediaMarkdownBytes || !MayContainMarkdownMedia(markdown) {
+		return nil
+	}
+	defs := parseMarkdownLinkDefinitions(markdown)
+	spans := scanMarkdownMedia(markdown, defs, true)
+	var out []MarkdownMediaRef
+	seen := map[string]int{}
+	for _, sp := range spans {
+		if sp.dest == "" {
+			continue
+		}
+		if idx, dup := seen[sp.dest]; dup {
+			if sp.isImage {
+				out[idx].IsImage = true
+			}
+			continue
+		}
+		seen[sp.dest] = len(out)
+		out = append(out, MarkdownMediaRef{
+			Dest:    sp.dest,
+			IsImage: sp.isImage,
+		})
+	}
+	return out
 }
 
 // ExtractMarkdownImageDestinations returns unique raw image destinations in
@@ -131,8 +184,53 @@ func ExtractMarkdownImageDestinations(markdown string) []string {
 // reference definitions actually used by an image) outside fenced code blocks
 // and inline code spans, preserving alt text, titles, and surrounding prose.
 func RewriteMarkdownImageDestinations(markdown string, replacements map[string]string) string {
-	if len(replacements) == 0 || len(markdown) > MaxReplyMediaMarkdownBytes || !strings.Contains(markdown, "![") {
+	rewritten, _ := rewriteMarkdownImages(markdown, replacements)
+	return rewritten
+}
+
+// RewriteMarkdownReplyMedia rewrites matched image destinations in place and
+// appends any embed entries whose URL was not already rewritten into an
+// existing image marker.
+func RewriteMarkdownReplyMedia(markdown string, replacements map[string]string, embeds []ReplyMediaEmbed) string {
+	if len(markdown) > MaxReplyMediaMarkdownBytes {
 		return markdown
+	}
+	out, embedded := rewriteMarkdownImages(markdown, replacements)
+	if len(embeds) == 0 {
+		return out
+	}
+	var toAppend []string
+	for _, embed := range embeds {
+		url := strings.TrimSpace(embed.URL)
+		if url == "" || embedded[url] {
+			continue
+		}
+		embedded[url] = true
+		toAppend = append(toAppend, "!["+sanitizeMarkdownImageAlt(embed.Alt)+"]("+url+")")
+	}
+	if len(toAppend) == 0 {
+		return out
+	}
+	trimmed := strings.TrimRight(out, "\n")
+	if trimmed == "" {
+		return strings.Join(toAppend, "\n\n")
+	}
+	return trimmed + "\n\n" + strings.Join(toAppend, "\n\n")
+}
+
+func sanitizeMarkdownImageAlt(raw string) string {
+	cleaned := strings.NewReplacer("[", " ", "]", " ", "\r", " ", "\n", " ").Replace(raw)
+	fields := strings.Fields(cleaned)
+	if len(fields) == 0 {
+		return "image"
+	}
+	return strings.Join(fields, " ")
+}
+
+func rewriteMarkdownImages(markdown string, replacements map[string]string) (string, map[string]bool) {
+	embedded := map[string]bool{}
+	if len(replacements) == 0 || len(markdown) > MaxReplyMediaMarkdownBytes || !strings.Contains(markdown, "![") {
+		return markdown, embedded
 	}
 	defs := parseMarkdownLinkDefinitions(markdown)
 	imgSpans := scanMarkdownImages(markdown, defs)
@@ -144,6 +242,7 @@ func RewriteMarkdownImageDestinations(markdown string, replacements map[string]s
 		if !ok || repl == "" {
 			continue
 		}
+		embedded[repl] = true
 		if sp.isDef {
 			// Rewrite the definition line instead of the inline reference marker.
 			if _, already := usedDefLabels[sp.refLabel]; already {
@@ -156,7 +255,7 @@ func RewriteMarkdownImageDestinations(markdown string, replacements map[string]s
 		}
 	}
 	if len(edits) == 0 {
-		return markdown
+		return markdown, embedded
 	}
 	// Apply edits in ascending byte order (non-overlapping by construction).
 	// Sort defensively in case reference definitions appear before/after images.
@@ -182,7 +281,7 @@ func RewriteMarkdownImageDestinations(markdown string, replacements map[string]s
 		pos = ed.destEnd
 	}
 	b.WriteString(markdown[pos:])
-	return b.String()
+	return b.String(), embedded
 }
 
 func sortDestSpans(spans []markdownDestSpan) {
@@ -375,11 +474,30 @@ func matchBrackets(src string) map[int]int {
 // scanMarkdownImages finds all inline and reference-style image destinations
 // outside fenced code blocks, inline code spans, and escaped \![ sequences.
 func scanMarkdownImages(src string, defs map[string]markdownDestSpan) []markdownDestSpan {
+	return scanMarkdownMedia(src, defs, false)
+}
+
+// scanMarkdownMedia finds inline and reference-style image destinations (and
+// link destinations when includeLinks is true) outside fenced code blocks,
+// inline code spans, and backslash escapes.
+func scanMarkdownMedia(src string, defs map[string]markdownDestSpan, includeLinks bool) []markdownDestSpan {
 	var spans []markdownDestSpan
 	bracketMatches := matchBrackets(src)
 	failedBackticks := map[int]bool{}
 	var failedTitleClose [256]bool
 	n := len(src)
+	var nextImageMarker []int
+	if includeLinks {
+		nextImageMarker = make([]int, n+1)
+		nextPos := n
+		for i := n - 1; i >= 0; i-- {
+			if i+1 < n && src[i] == '!' && src[i+1] == '[' {
+				nextPos = i
+			}
+			nextImageMarker[i] = nextPos
+		}
+		nextImageMarker[n] = n
+	}
 	pos := 0
 	inFence := false
 	fenceChar := byte(0)
@@ -424,7 +542,7 @@ func scanMarkdownImages(src string, defs map[string]markdownDestSpan) []markdown
 			pos++
 			continue
 		}
-		// Skip backslash escapes (e.g. \![alt](path) or \`...).
+		// Skip backslash escapes (e.g. \![alt](path), \[label](path), or \`...).
 		if src[pos] == '\\' && pos+1 < n {
 			pos += 2
 			continue
@@ -446,14 +564,36 @@ func scanMarkdownImages(src string, defs map[string]markdownDestSpan) []markdown
 			pos = tickEnd
 			continue
 		}
-		if src[pos] == '!' && pos+1 < n && src[pos+1] == '[' {
-			altEnd, ok := bracketMatches[pos+1]
+		isImage := src[pos] == '!' && pos+1 < n && src[pos+1] == '['
+		isLink := includeLinks && src[pos] == '['
+		if isImage || isLink {
+			openIdx := pos
+			if isImage {
+				openIdx = pos + 1
+			}
+			labelEnd, ok := bracketMatches[openIdx]
 			if !ok {
-				pos += 2
+				if isImage {
+					pos += 2
+				} else {
+					pos++
+				}
 				continue
 			}
-			after := altEnd + 1
-			// Inline image: ![alt](...)
+			labelText := src[openIdx+1 : labelEnd]
+			after := labelEnd + 1
+			// For linked images ([![alt](img.png)](url)), keep scanning inside
+			// so the inner image marker is recorded as an image.
+			if isLink && nextImageMarker[openIdx+1] < labelEnd {
+				pos++
+				continue
+			}
+			// Ignore link reference definition lines ([label]: dest).
+			if isLink && after < n && src[after] == ':' {
+				pos = after + 1
+				continue
+			}
+			// Inline image or link: ![alt](...) / [label](...)
 			if after < n && src[after] == '(' {
 				dStart, dEnd, parenEnd, angle, dest, ok := parseInlineImageParen(src, after, &failedTitleClose)
 				if ok {
@@ -462,31 +602,37 @@ func scanMarkdownImages(src string, defs map[string]markdownDestSpan) []markdown
 						destEnd:   dEnd,
 						angle:     angle,
 						dest:      dest,
+						isImage:   isImage,
 					})
 					pos = parenEnd
 					continue
 				}
 			}
-			// Reference image: ![alt][label] or ![alt][] or shortcut ![alt].
-			altText := src[pos+2 : altEnd]
+			// Reference image/link: [alt][label], [alt][], or shortcut [alt].
 			if after < n && src[after] == '[' {
 				if refEnd, ok := bracketMatches[after]; ok {
 					label := src[after+1 : refEnd]
 					if strings.TrimSpace(label) == "" {
-						label = altText
+						label = labelText
 					}
 					if def, ok := defs[normalizeRefLabel(label)]; ok {
+						def.isImage = isImage
 						spans = append(spans, def)
 						pos = refEnd + 1
 						continue
 					}
 				}
-			} else if def, ok := defs[normalizeRefLabel(altText)]; ok {
+			} else if def, ok := defs[normalizeRefLabel(labelText)]; ok {
+				def.isImage = isImage
 				spans = append(spans, def)
 				pos = after
 				continue
 			}
-			pos = after
+			if isLink {
+				pos++
+			} else {
+				pos = after
+			}
 			continue
 		}
 		pos++

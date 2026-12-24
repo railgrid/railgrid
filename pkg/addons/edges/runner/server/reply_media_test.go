@@ -68,9 +68,9 @@ func TestExportReplyMediaRootsAndSafety(t *testing.T) {
 	writeFile(filepath.Join(workdir, ".git", "hidden.png"), testPNGBytes)
 	writeFile(filepath.Join(workdir, "fake.png"), []byte("not really a png"))
 	writeFile(filepath.Join(workdir, "vector.svg"), []byte("<svg></svg>"))
-	writeFile(filepath.Join(extraDir, "extra.jpg"), testJPEGBytes)
-	writeFile(filepath.Join(sessBrain, "cat.jpg"), testJPEGBytes)
-	writeFile(filepath.Join(freshSubBrain, "fresh.png"), testPNGBytes)
+	writeFile(filepath.Join(extraDir, "extra.jpg"), append(append([]byte(nil), testJPEGBytes...), "-extra"...))
+	writeFile(filepath.Join(sessBrain, "cat.jpg"), append(append([]byte(nil), testJPEGBytes...), "-cat"...))
+	writeFile(filepath.Join(freshSubBrain, "fresh.png"), append(append([]byte(nil), testPNGBytes...), "-fresh"...))
 	stalePath := filepath.Join(staleSubBrain, "stale.png")
 	writeFile(stalePath, testPNGBytes)
 	oldTime := launchStart.Add(-1 * time.Hour)
@@ -423,4 +423,97 @@ func TestRunnerReplyMediaCleanupOnCancelAndShutdown(t *testing.T) {
 			t.Fatalf("expected exported reply-media files to be cleaned up on shutdown, remaining: %v", entries)
 		}
 	})
+}
+
+func TestExportReplyMediaLinkedFreshAndDigestDedup(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state")
+	workdir := filepath.Join(base, "workdir")
+	sessBrain := filepath.Join(base, "home", ".gemini", "antigravity-cli", "brain", "sess-1")
+	for _, d := range []string{workdir, sessBrain} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	turnStart := time.Now().Add(-5 * time.Second)
+	catBytes := append(append([]byte(nil), testJPEGBytes...), "-same-cat"...)
+	staleBytes := append(append([]byte(nil), testPNGBytes...), "-stale-logo"...)
+
+	freshWorkCat := filepath.Join(workdir, "cat.jpg")
+	brainCat := filepath.Join(sessBrain, "cozy.jpg")
+	staleBrainCat := filepath.Join(sessBrain, "old-brain.png")
+	staleLogo := filepath.Join(workdir, "old.png")
+	mainGo := filepath.Join(workdir, "main.go")
+
+	for p, data := range map[string][]byte{
+		freshWorkCat:  catBytes,
+		brainCat:      catBytes,
+		staleBrainCat: append(append([]byte(nil), testPNGBytes...), "-stale-brain"...),
+		staleLogo:     staleBytes,
+		mainGo:        []byte("package main\n"),
+	} {
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTime := turnStart.Add(-1 * time.Hour)
+	if err := os.Chtimes(staleLogo, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(staleBrainCat, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Plain links: fresh workspace cat.jpg and fresh MediaRoots brain cozy.jpg
+	// should export and deduplicate by SHA-256 digest into 1 artifact with 2
+	// sources; stale old.png, stale brain image, and main.go must be skipped.
+	reply := fmt.Sprintf(
+		"Here is your cat:\n"+
+			"- Workspace: [cat.jpg](file://%s)\n"+
+			"- Artifact: [cozy.jpg](file://%s)\n"+
+			"- Old brain: [old-brain.png](file://%s)\n"+
+			"- Stale: [old.png](file://%s)\n"+
+			"- Code: [main.go](file://%s)\n",
+		filepath.ToSlash(freshWorkCat),
+		filepath.ToSlash(brainCat),
+		filepath.ToSlash(staleBrainCat),
+		filepath.ToSlash(staleLogo),
+		filepath.ToSlash(mainGo),
+	)
+	items := exportReplyMedia(Config{StateDir: stateDir}, "att-link-dedup", reply, replyMediaRoots{
+		Workdir:       workdir,
+		MediaRoots:    []string{sessBrain},
+		TurnStartedAt: turnStart,
+	})
+	if len(items) != 2 {
+		t.Fatalf("got %d artifacts (want 1 deduplicated image + 1 manifest): %+v", len(items), items)
+	}
+	manifestArt := items[len(items)-1]
+	manifestBytes, err := readImmutableArtifact(manifestArt.path, manifestArt.artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest runner.ReplyMediaManifest
+	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Items) != 1 {
+		t.Fatalf("manifest items = %+v, want 1", manifest.Items)
+	}
+	wantSources := 2
+	if len(manifest.Items[0].Sources) != wantSources {
+		t.Fatalf("sources = %v, want %d sources", manifest.Items[0].Sources, wantSources)
+	}
+
+	// Explicit ![old](...) syntax must still export stale workspace and session brain images.
+	explicitReply := fmt.Sprintf("![old](file://%s)\n![old-brain](file://%s)", filepath.ToSlash(staleLogo), filepath.ToSlash(staleBrainCat))
+	explicitItems := exportReplyMedia(Config{StateDir: stateDir}, "att-explicit-stale", explicitReply, replyMediaRoots{
+		Workdir:       workdir,
+		MediaRoots:    []string{sessBrain},
+		TurnStartedAt: turnStart,
+	})
+	if len(explicitItems) != 3 {
+		t.Fatalf("explicit images of stale files: got %d artifacts, want 3", len(explicitItems))
+	}
 }
