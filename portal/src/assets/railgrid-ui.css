@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 79;
+  --railgrid-ui-core-version: 80;
   --k-toast-top-offset: 16px;
   --k-toast-right-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
@@ -4266,6 +4266,11 @@ html.light .k-table__primary-tooltip {
 
 /* Compact collection headers and document sections are shared recipes. */
 .k-resource-page--collection { gap: 16px; }
+.k-resource-page--collection > .k-resource-page__body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
 .k-resource-page--collection > .k-resource-page__header .k-resource-page__title {
   font-size: 15px;
   line-height: normal;
