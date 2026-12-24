@@ -443,7 +443,7 @@ export function createAgentChatClient(
       const sid = sessionID.trim()
       const attID = encodeURIComponent(id.trim())
       if (!sid || !attID) throw new AgentChatError(0, 'attachmentBytes requires sessionID and id')
-      const url = `/clusters/${cluster}/apis/agents.ai.railgrid.ai/v1alpha1/agents/${agent}/attachments/${attID}?sessionID=${encodeURIComponent(sid)}`
+      const url = verbURL(`attachments/${attID}`, { sessionID: sid })
       const response = await ctx.fetch(url, { method: 'GET', headers: { Accept: '*/*' }, signal })
       if (!response.ok) {
         const text = await response.text().catch(() => '')

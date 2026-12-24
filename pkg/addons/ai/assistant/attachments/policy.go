@@ -72,12 +72,6 @@ const MaxContentTypeBytes = 127
 // OutputIDPrefix marks attachment IDs reserved for assistant-generated images.
 const OutputIDPrefix = "out-"
 
-// IsAssistantOutput reports whether a was persisted by an assistant turn
-// rather than uploaded by a user.
-func IsAssistantOutput(a assistant.Attachment) bool {
-	return a.CreatedBy == AssistantCreator && strings.HasPrefix(a.ID, OutputIDPrefix)
-}
-
 // SanitizeOutputFilename returns a single-segment, control-free filename with
 // a raster image extension matching mediaType.
 func SanitizeOutputFilename(filename, mediaType string) string {

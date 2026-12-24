@@ -523,11 +523,14 @@ function goBack(): void {
   emit('navigate', backRoute.value)
 }
 
+const runAttachmentAgent = computed(() => run.value?.agent || '')
+const runAttachmentSessionID = computed(() => run.value?.trace.sessionID || run.value?.sessionID || '')
 const loadRunAttachmentByID = computed(() => {
-  const agentName = run.value?.agent
-  const sid = run.value?.trace.sessionID || run.value?.sessionID || ''
-  if (!props.api || !agentName || !sid) return undefined
-  return (id: string, signal: AbortSignal): Promise<Blob> => props.api.attachmentBytes(agentName, sid, id, signal)
+  const api = props.api
+  const agentName = runAttachmentAgent.value
+  const sid = runAttachmentSessionID.value
+  if (!api || !agentName || !sid) return undefined
+  return (id: string, signal: AbortSignal): Promise<Blob> => api.attachmentBytes(agentName, sid, id, signal)
 })
 let runMounted = false
 const attachmentHydrator = createAttachmentImageHydrator({

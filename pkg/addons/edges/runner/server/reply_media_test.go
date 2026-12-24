@@ -281,3 +281,146 @@ func TestRunnerRepositoryRunSkipsReplyMedia(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerReplyMediaCleanupOnCancelAndShutdown(t *testing.T) {
+	t.Run("cancel during export", func(t *testing.T) {
+		brainDir := filepath.Join(t.TempDir(), "brain", "sess-cancel")
+		if err := os.MkdirAll(brainDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		catPath := filepath.Join(brainDir, "cat.jpg")
+		if err := os.WriteFile(catPath, testJPEGBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		adapter := &fakeAdapter{
+			run: func(_ context.Context, _ harness.Launch, _ harness.Emit) (harness.Result, error) {
+				return harness.Result{
+					Phase:      string(runner.PhaseCompleted),
+					SessionID:  "sess-cancel",
+					Final:      fmt.Sprintf("![cat](%s)", catPath),
+					MediaRoots: []string{brainDir},
+				}, nil
+			},
+		}
+		r := newTestRunner(t, adapter, "", "")
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		r.testAfterExportReplyMedia = func(string) {
+			close(entered)
+			<-release
+		}
+		req := runner.StartRequest{
+			ProtocolVersion:   runner.ProtocolVersion,
+			RequestID:         "req-media-cancel",
+			TaskID:            "task-media-cancel",
+			AttemptID:         "att-media-cancel",
+			AttemptEpoch:      1,
+			WorkspaceID:       "ws-media-cancel",
+			HarnessCredential: &runner.HarnessCredential{Kind: string(harness.CredentialCodexAuth), Value: "tok"},
+			Instructions:      "Generate a cat",
+			ApprovedInput:     json.RawMessage(`{"provenance":{"cluster":"c1","owner":"helper","turnID":"t1"}}`),
+		}
+		receipt, err := r.Start(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-entered
+		if _, err := r.Cancel(t.Context(), runner.CancelRequest{
+			ProtocolVersion: runner.ProtocolVersion,
+			RequestID:       "req-media-cancel-op",
+			TaskID:          req.TaskID,
+			AttemptID:       receipt.AttemptID,
+			AttemptEpoch:    req.AttemptEpoch,
+		}); err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		close(release)
+		waitForPhase(t, r, receipt.AttemptID, runner.PhaseCancelled)
+
+		entries, err := os.ReadDir(filepath.Join(r.cfg.StateDir, "artifacts", receipt.AttemptID))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected exported reply-media files to be cleaned up on cancel, remaining: %v", entries)
+		}
+	})
+
+	t.Run("shutdown during export", func(t *testing.T) {
+		brainDir := filepath.Join(t.TempDir(), "brain", "sess-shutdown")
+		if err := os.MkdirAll(brainDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		catPath := filepath.Join(brainDir, "cat.jpg")
+		if err := os.WriteFile(catPath, testJPEGBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		adapter := &fakeAdapter{
+			run: func(_ context.Context, _ harness.Launch, _ harness.Emit) (harness.Result, error) {
+				return harness.Result{
+					Phase:      string(runner.PhaseCompleted),
+					SessionID:  "sess-shutdown",
+					Final:      fmt.Sprintf("![cat](%s)", catPath),
+					MediaRoots: []string{brainDir},
+				}, nil
+			},
+		}
+		r := newTestRunner(t, adapter, "", "")
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		r.testAfterExportReplyMedia = func(string) {
+			close(entered)
+			<-release
+		}
+		req := runner.StartRequest{
+			ProtocolVersion:   runner.ProtocolVersion,
+			RequestID:         "req-media-shutdown",
+			TaskID:            "task-media-shutdown",
+			AttemptID:         "att-media-shutdown",
+			AttemptEpoch:      1,
+			WorkspaceID:       "ws-media-shutdown",
+			HarnessCredential: &runner.HarnessCredential{Kind: string(harness.CredentialCodexAuth), Value: "tok"},
+			Instructions:      "Generate a cat",
+			ApprovedInput:     json.RawMessage(`{"provenance":{"cluster":"c1","owner":"helper","turnID":"t1"}}`),
+		}
+		receipt, err := r.Start(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-entered
+		closeDone := make(chan error, 1)
+		go func() {
+			closeDone <- r.Close()
+		}()
+		// Wait briefly for Close to mark shutdown and cancel the attempt context.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			r.mu.Lock()
+			_, marked := r.shutdown[receipt.AttemptID]
+			r.mu.Unlock()
+			if marked {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		close(release)
+		if err := <-closeDone; err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.Inspect(t.Context(), receipt.AttemptID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Phase != runner.PhaseNeedsInput {
+			t.Fatalf("expected phase %s on shutdown during export, got %s", runner.PhaseNeedsInput, got.Phase)
+		}
+		entries, err := os.ReadDir(filepath.Join(r.cfg.StateDir, "artifacts", receipt.AttemptID))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected exported reply-media files to be cleaned up on shutdown, remaining: %v", entries)
+		}
+	})
+}

@@ -203,7 +203,7 @@ func TestStoreSessionImageAndOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !IsAssistantOutput(privImg) || privImg.Filename != "cat.png" || privImg.SessionID != privSess.ID {
+	if privImg.CreatedBy != AssistantCreator || !strings.HasPrefix(privImg.ID, OutputIDPrefix) || privImg.Filename != "cat.png" || privImg.SessionID != privSess.ID {
 		t.Fatalf("unexpected privImg: %+v", privImg)
 	}
 	// Idempotent retry returns the same record.
@@ -248,7 +248,7 @@ func TestStoreSessionImageAndOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, item := range listed {
-		if IsAssistantOutput(item) {
+		if item.CreatedBy == AssistantCreator && strings.HasPrefix(item.ID, OutputIDPrefix) {
 			t.Fatalf("List must not expose assistant output in user drafts: %+v", item)
 		}
 	}

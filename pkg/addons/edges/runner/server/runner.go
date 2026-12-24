@@ -93,24 +93,25 @@ type Runner struct {
 	// permissions holds each live attempt's permission gate, by attempt ID.
 	// Like credentials it is in-process only: it is the waiting state of a
 	// running child, and a restart takes the child with it.
-	permissions              map[string]*permissionGate
-	steers                   map[string]*steerGate
-	wg                       sync.WaitGroup
-	listener                 net.Listener
-	closed                   bool
-	closeDone                chan struct{}
-	closeErr                 error
-	shutdown                 map[string]struct{}
-	deletingWorkspaces       map[string]struct{}
-	preparingWorkspaces      map[string]struct{}
-	preparingAttempts        map[string]struct{}
-	testBeforeFolderRollback func()
-	folderRepoMuLock         sync.Mutex
-	folderRepoMu             map[string]*sync.Mutex
-	capabilities             runner.Capabilities
-	hostAuthCtx              context.Context
-	hostAuthCancel           context.CancelFunc
-	hostAuthRefreshing       bool
+	permissions               map[string]*permissionGate
+	steers                    map[string]*steerGate
+	wg                        sync.WaitGroup
+	listener                  net.Listener
+	closed                    bool
+	closeDone                 chan struct{}
+	closeErr                  error
+	shutdown                  map[string]struct{}
+	deletingWorkspaces        map[string]struct{}
+	preparingWorkspaces       map[string]struct{}
+	preparingAttempts         map[string]struct{}
+	testBeforeFolderRollback  func()
+	testAfterExportReplyMedia func(attemptID string)
+	folderRepoMuLock          sync.Mutex
+	folderRepoMu              map[string]*sync.Mutex
+	capabilities              runner.Capabilities
+	hostAuthCtx               context.Context
+	hostAuthCancel            context.CancelFunc
+	hostAuthRefreshing        bool
 	// lastPurge paces the retention sweep (retention.go).
 	lastPurge time.Time
 }
@@ -1396,8 +1397,9 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 	case runner.PhaseCompleted:
 		if !attempt.Start.ExportGitResult {
 			var exportedMedia []replyMediaArtifact
-			if hasLocalMarkdownImages(result.Final) {
+			if strings.Contains(result.Final, "![") {
 				cfgSnap := r.cfg
+				afterExport := r.testAfterExportReplyMedia
 				roots := replyMediaRoots{
 					Workdir:         attempt.Receipt.Workdir,
 					MediaRoots:      append([]string(nil), result.MediaRoots...),
@@ -1413,6 +1415,9 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 				replyText := result.Final
 				r.mu.Unlock()
 				exportedMedia = exportReplyMedia(cfgSnap, attemptID, replyText, roots)
+				if afterExport != nil {
+					afterExport(attemptID)
+				}
 				r.mu.Lock()
 				attempt, ok = r.state.Attempts[attemptID]
 				if !ok {

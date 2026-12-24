@@ -55,18 +55,6 @@ type resolvedMediaRoot struct {
 	notBefore time.Time
 }
 
-func hasLocalMarkdownImages(replyText string) bool {
-	if replyText == "" || !strings.Contains(replyText, "![") {
-		return false
-	}
-	for _, dest := range runner.ExtractMarkdownImageDestinations(replyText) {
-		if runner.IsLocalMarkdownImageDestination(dest) {
-			return true
-		}
-	}
-	return false
-}
-
 func cleanupReplyMediaArtifacts(items []replyMediaArtifact) {
 	for _, item := range items {
 		if item.path != "" {
@@ -343,23 +331,13 @@ func openAndReadRootImage(root resolvedMediaRoot, rel string, maxBytes int64) (k
 		return "", "", nil, "", false
 	}
 
-	openedRoot, err := os.OpenRoot(root.realDir)
+	f, info, err := openConfinedRegularFile(root.realDir, current)
 	if err != nil {
-		return "", "", nil, "", false
-	}
-	f, err := openedRoot.OpenFile(filepath.FromSlash(slashRel), openConfinedFileFlags, 0)
-	closeErr := openedRoot.Close()
-	if err != nil {
-		return "", "", nil, "", false
-	}
-	if closeErr != nil {
-		_ = f.Close()
 		return "", "", nil, "", false
 	}
 	defer func() { _ = f.Close() }()
 
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxBytes {
+	if info.Size() <= 0 || info.Size() > maxBytes {
 		return "", "", nil, "", false
 	}
 	if root.fresh && info.ModTime().Compare(root.notBefore) < 0 {
@@ -376,6 +354,9 @@ func openAndReadRootImage(root resolvedMediaRoot, rel string, maxBytes int64) (k
 	return filepath.Clean(current), filepath.Base(current), buf, detected, true
 }
 
+// detectRasterImageMIME intentionally accepts only PNG, JPEG, and WebP magic
+// bytes (excluding GIF/SVG/BMP accepted by http.DetectContentType) without
+// coupling edges/runner/server to ai/assistant/attachments.
 func detectRasterImageMIME(data []byte) string {
 	switch {
 	case bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):

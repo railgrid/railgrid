@@ -44,6 +44,10 @@ const (
 
 	// MaxReplyMediaManifestBytes caps the JSON manifest artifact size.
 	MaxReplyMediaManifestBytes = 256 << 10
+
+	// MaxReplyMediaMarkdownBytes bounds the reply Markdown scanned for local
+	// image references so oversized replies cannot stall runner completion.
+	MaxReplyMediaMarkdownBytes = 512 << 10
 )
 
 // ReplyMediaManifest describes raster images exported from a conversational
@@ -103,7 +107,7 @@ type markdownDestSpan struct {
 // first-seen order from Markdown outside fenced code blocks, inline code spans,
 // and escaped \![ markers. Both inline and referenced definitions are returned.
 func ExtractMarkdownImageDestinations(markdown string) []string {
-	if !strings.Contains(markdown, "![") {
+	if len(markdown) > MaxReplyMediaMarkdownBytes || !strings.Contains(markdown, "![") {
 		return nil
 	}
 	defs := parseMarkdownLinkDefinitions(markdown)
@@ -127,7 +131,7 @@ func ExtractMarkdownImageDestinations(markdown string) []string {
 // reference definitions actually used by an image) outside fenced code blocks
 // and inline code spans, preserving alt text, titles, and surrounding prose.
 func RewriteMarkdownImageDestinations(markdown string, replacements map[string]string) string {
-	if len(replacements) == 0 || !strings.Contains(markdown, "![") {
+	if len(replacements) == 0 || len(markdown) > MaxReplyMediaMarkdownBytes || !strings.Contains(markdown, "![") {
 		return markdown
 	}
 	defs := parseMarkdownLinkDefinitions(markdown)
@@ -283,10 +287,98 @@ func parseMarkdownLinkDefinitions(src string) map[string]markdownDestSpan {
 	return defs
 }
 
+// matchBrackets computes matching '[' -> ']' pairs in a single linear pass
+// outside fenced code blocks, backslash escapes, and inline code spans.
+func matchBrackets(src string) map[int]int {
+	matches := map[int]int{}
+	var stack []int
+	failedBackticks := map[int]bool{}
+	n := len(src)
+	pos := 0
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+
+	for pos < n {
+		if pos == 0 || src[pos-1] == '\n' {
+			lineEnd := strings.IndexByte(src[pos:], '\n')
+			if lineEnd < 0 {
+				lineEnd = n
+			} else {
+				lineEnd += pos
+			}
+			line := src[pos:lineEnd]
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+			if !inFence {
+				if fc, fl, ok := matchFenceOpen(line); ok {
+					inFence = true
+					fenceChar = fc
+					fenceLen = fl
+					pos = lineEnd
+					if pos < n {
+						pos++
+					}
+					continue
+				}
+			} else {
+				if matchFenceClose(line, fenceChar, fenceLen) {
+					inFence = false
+				}
+				pos = lineEnd
+				if pos < n {
+					pos++
+				}
+				continue
+			}
+		}
+		if inFence {
+			pos++
+			continue
+		}
+		if src[pos] == '\\' && pos+1 < n {
+			pos += 2
+			continue
+		}
+		if src[pos] == '`' {
+			tickEnd := pos
+			for tickEnd < n && src[tickEnd] == '`' {
+				tickEnd++
+			}
+			tickLen := tickEnd - pos
+			if !failedBackticks[tickLen] {
+				if closePos := findMatchingBackticks(src, tickEnd, tickLen); closePos >= 0 {
+					pos = closePos + tickLen
+					continue
+				}
+				failedBackticks[tickLen] = true
+			}
+			pos = tickEnd
+			continue
+		}
+		switch src[pos] {
+		case '[':
+			stack = append(stack, pos)
+		case ']':
+			if len(stack) > 0 {
+				openPos := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				matches[openPos] = pos
+			}
+		}
+		pos++
+	}
+	return matches
+}
+
 // scanMarkdownImages finds all inline and reference-style image destinations
 // outside fenced code blocks, inline code spans, and escaped \![ sequences.
 func scanMarkdownImages(src string, defs map[string]markdownDestSpan) []markdownDestSpan {
 	var spans []markdownDestSpan
+	bracketMatches := matchBrackets(src)
+	failedBackticks := map[int]bool{}
+	var failedTitleClose [256]bool
 	n := len(src)
 	pos := 0
 	inFence := false
@@ -344,23 +436,26 @@ func scanMarkdownImages(src string, defs map[string]markdownDestSpan) []markdown
 				tickEnd++
 			}
 			tickLen := tickEnd - pos
-			if closePos := findMatchingBackticks(src, tickEnd, tickLen); closePos >= 0 {
-				pos = closePos + tickLen
-				continue
+			if !failedBackticks[tickLen] {
+				if closePos := findMatchingBackticks(src, tickEnd, tickLen); closePos >= 0 {
+					pos = closePos + tickLen
+					continue
+				}
+				failedBackticks[tickLen] = true
 			}
 			pos = tickEnd
 			continue
 		}
 		if src[pos] == '!' && pos+1 < n && src[pos+1] == '[' {
-			altEnd := findClosingBracket(src, pos+1)
-			if altEnd < 0 {
+			altEnd, ok := bracketMatches[pos+1]
+			if !ok {
 				pos += 2
 				continue
 			}
 			after := altEnd + 1
 			// Inline image: ![alt](...)
 			if after < n && src[after] == '(' {
-				dStart, dEnd, parenEnd, angle, dest, ok := parseInlineImageParen(src, after)
+				dStart, dEnd, parenEnd, angle, dest, ok := parseInlineImageParen(src, after, &failedTitleClose)
 				if ok {
 					spans = append(spans, markdownDestSpan{
 						destStart: dStart,
@@ -375,8 +470,7 @@ func scanMarkdownImages(src string, defs map[string]markdownDestSpan) []markdown
 			// Reference image: ![alt][label] or ![alt][] or shortcut ![alt].
 			altText := src[pos+2 : altEnd]
 			if after < n && src[after] == '[' {
-				refEnd := findClosingBracket(src, after)
-				if refEnd >= 0 {
+				if refEnd, ok := bracketMatches[after]; ok {
 					label := src[after+1 : refEnd]
 					if strings.TrimSpace(label) == "" {
 						label = altText
@@ -505,7 +599,7 @@ func findClosingBracket(src string, openPos int) int {
 // parseInlineImageParen parses (...) starting at openParen and returns the byte
 // span of the destination (including enclosing <...> if angle-bracketed) and
 // the index immediately after the closing ')'.
-func parseInlineImageParen(src string, openParen int) (destStart, destEnd, parenEnd int, angle bool, dest string, ok bool) {
+func parseInlineImageParen(src string, openParen int, failedTitleClose *[256]bool) (destStart, destEnd, parenEnd int, angle bool, dest string, ok bool) {
 	n := len(src)
 	i := openParen + 1
 	for i < n && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n') {
@@ -535,7 +629,7 @@ func parseInlineImageParen(src string, openParen int) (destStart, destEnd, paren
 		return 0, 0, 0, false, "", false
 	}
 	// Optional title: "...", '...', or (...).
-	titleEnd, titleOK := skipMarkdownTitle(src, j)
+	titleEnd, titleOK := skipMarkdownTitle(src, j, failedTitleClose)
 	if !titleOK {
 		return 0, 0, 0, false, "", false
 	}
@@ -604,7 +698,7 @@ func parseDestination(src string, start int, isDef bool) (destStart, destEnd int
 	return start, i, false, src[start:i], true
 }
 
-func skipMarkdownTitle(src string, start int) (int, bool) {
+func skipMarkdownTitle(src string, start int, failedTitleClose *[256]bool) (int, bool) {
 	n := len(src)
 	if start >= n {
 		return 0, false
@@ -620,6 +714,9 @@ func skipMarkdownTitle(src string, start int) (int, bool) {
 	default:
 		return 0, false
 	}
+	if failedTitleClose != nil && failedTitleClose[closeCh] {
+		return 0, false
+	}
 	i := start + 1
 	for i < n {
 		if src[i] == '\\' && i+1 < n {
@@ -633,6 +730,9 @@ func skipMarkdownTitle(src string, start int) (int, bool) {
 			return i + 1, true
 		}
 		i++
+	}
+	if failedTitleClose != nil {
+		failedTitleClose[closeCh] = true
 	}
 	return 0, false
 }

@@ -18,6 +18,7 @@ package runner
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -155,5 +156,35 @@ func TestExtractAndRewriteMarkdownImageDestinations(t *testing.T) {
 	wantTitleRewritten := `![cat](railgrid-attachment://out-cat "title ![fake](/a/fake.png)")`
 	if gotTitleRewritten != wantTitleRewritten {
 		t.Fatalf("title rewrite mismatch:\ngot:  %s\nwant: %s", gotTitleRewritten, wantTitleRewritten)
+	}
+}
+
+func TestMarkdownScannerLinearOnAdversarialInput(t *testing.T) {
+	// Many unmatched "![" tokens should not trigger quadratic bracket rescans.
+	unmatched := strings.Repeat("![", 20000) + "]![ok](/a/ok.png)"
+	if got := ExtractMarkdownImageDestinations(unmatched); !reflect.DeepEqual(got, []string{"/a/ok.png"}) {
+		t.Fatalf("unmatched brackets: got %#v, want [/a/ok.png]", got)
+	}
+	// Many balanced backtick runs should also scan linearly and keep trailing image.
+	balancedTicks := strings.Repeat("` ", 10000) + "![ok](/a/ok.png)"
+	if got := ExtractMarkdownImageDestinations(balancedTicks); !reflect.DeepEqual(got, []string{"/a/ok.png"}) {
+		t.Fatalf("balanced ticks: got %#v, want [/a/ok.png]", got)
+	}
+	var oddTicks strings.Builder
+	for i := 1; i <= 200; i++ {
+		oddTicks.WriteString(strings.Repeat("`", i))
+		oddTicks.WriteByte(' ')
+	}
+	oddTicks.WriteString("![ok](/a/ok.png)")
+	if got := ExtractMarkdownImageDestinations(oddTicks.String()); !reflect.DeepEqual(got, []string{"/a/ok.png"}) {
+		t.Fatalf("odd unmatched ticks: got %#v, want [/a/ok.png]", got)
+	}
+	// Oversized input is skipped cleanly.
+	huge := strings.Repeat("a", MaxReplyMediaMarkdownBytes) + "![ok](/a/ok.png)"
+	if got := ExtractMarkdownImageDestinations(huge); got != nil {
+		t.Fatalf("expected nil for oversized input, got %#v", got)
+	}
+	if got := RewriteMarkdownImageDestinations(huge, map[string]string{"/a/ok.png": "railgrid-attachment://out-1"}); got != huge {
+		t.Fatal("expected oversized input to be returned unchanged")
 	}
 }
