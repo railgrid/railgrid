@@ -215,4 +215,38 @@ func TestRunSessionMapsTitleFolderAndProjectToEngine(t *testing.T) {
 	if len(projectsSlice) != 1 || projectsSlice[0] != "todo-app" {
 		t.Errorf("project settings projects = %+v", projSettings["projects"])
 	}
+
+	cjk200 := strings.Repeat("漢", engine.MaxSessionTitleRunes)
+	if _, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+		Agent:   agent,
+		Name:    "helper-cjk-explicit",
+		Trigger: agentsv1alpha1.RunTriggerAPI,
+		Input:   "ignored prompt",
+		Session: &agentsv1alpha1.RunSessionSettings{Title: cjk200},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRun(t, r, c, "helper-cjk-explicit")
+
+	cjkFallback := strings.Repeat("漢", 150) + "\nsecond line"
+	if _, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+		Agent:   agent,
+		Name:    "helper-cjk-fallback",
+		Trigger: agentsv1alpha1.RunTriggerAPI,
+		Input:   cjkFallback,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRun(t, r, c, "helper-cjk-fallback")
+
+	if len(eng.requests) != 4 {
+		t.Fatalf("requests = %d, want 4", len(eng.requests))
+	}
+	if got := eng.requests[2].Title; got != cjk200 {
+		t.Errorf("explicit CJK title bytes = %d, want %d (200 runes)", len(got), len(cjk200))
+	}
+	wantFallback := strings.Repeat("漢", 120)
+	if got := eng.requests[3].Title; got != wantFallback {
+		t.Errorf("fallback CJK title bytes = %d, want %d (120 runes)", len(got), len(wantFallback))
+	}
 }

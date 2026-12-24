@@ -73,6 +73,7 @@ function mountScheduleFields(overrides: Record<string, unknown> = {}) {
         builder, wakeupDate, wakeupTime, tzQuery, tzFiltering, lastCommittedTimeZone,
         tzOpen, tzHighlightedIndex, disclosureOpen, filteredZones, wakeupRFC3339,
         readoutSummary, readoutNext, readoutTone, disclosureSummary,
+        threadPlacementHint, threadTitleHint,
         syncFromProps, selectMode, selectCadence, onIntervalChange, onMonthlyDayChange, toggleWeekday,
         openTzList, closeTzList, selectTimeZone, onTzInput, onTzKeydown,
       }`,
@@ -541,6 +542,32 @@ describe('ScheduleFormFields reactive behavior', () => {
       }
     } finally {
       f.dispose()
+    }
+  })
+
+  it('explains that thread placement and title apply only when first created', () => {
+    const creating = mountScheduleFields({ editing: false, hasExistingThread: false })
+    try {
+      expect(creating.threadPlacementHint.value).toBe('Where this schedule’s thread appears in Threads when first created.')
+      expect(creating.threadTitleHint.value).toBe('Optional title applied when this schedule’s thread is first created.')
+    } finally {
+      creating.dispose()
+    }
+
+    const editingFresh = mountScheduleFields({ editing: true, hasExistingThread: false })
+    try {
+      expect(editingFresh.threadPlacementHint.value).toBe('Where this schedule’s thread appears in Threads when first created.')
+      expect(editingFresh.threadTitleHint.value).toBe('Optional title applied when this schedule’s thread is first created.')
+    } finally {
+      editingFresh.dispose()
+    }
+
+    const editingExisting = mountScheduleFields({ editing: true, hasExistingThread: true })
+    try {
+      expect(editingExisting.threadPlacementHint.value).toBe('Applies only when this schedule’s thread is first created. This schedule has already run — move its existing thread in Threads.')
+      expect(editingExisting.threadTitleHint.value).toBe('Applies only when this schedule’s thread is first created. This schedule has already run — rename its existing thread in Threads.')
+    } finally {
+      editingExisting.dispose()
     }
   })
 })

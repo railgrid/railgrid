@@ -187,6 +187,11 @@ const rows = computed<Automation[]>(() => {
 const agentRunReadiness = computed(() => { void revision.value; return agentReadiness(props.store.agent(props.agent)) })
 const runBlockedReason = computed(() => agentRunReadiness.value.ready ? '' : agentRunReadiness.value.line)
 const currentEdit = computed(() => rows.value.find(row => row.metadata.name === props.editName))
+const editingScheduleHasRun = computed(() => {
+  if (props.kind !== 'schedule' || !editing.value || !currentEdit.value) return false
+  const status = automationStatus(currentEdit.value)
+  return Boolean(status?.lastRun || status?.lastRunName)
+})
 const webhookSlice = computed(() => {
   void revision.value
   return { ...props.store.webhooks }
@@ -1231,6 +1236,7 @@ const cap = (value: string): string => value.charAt(0).toUpperCase() + value.sli
           v-model:session-title="draft.sessionTitle"
           v-model:suspend="draft.suspend"
           :editing="!!editing"
+          :has-existing-thread="editingScheduleHasRun"
           :disabled="formBusy"
           :hydration-key="scheduleHydrationKey"
           :channel-options="channelOptions"

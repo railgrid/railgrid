@@ -739,10 +739,10 @@ func clip(s string, n int) string {
 }
 
 func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
-	sessionTitle := firstLineClip(run.Spec.InputPreview, 120)
+	sessionTitle := engine.SessionTitle(run.Spec.InputPreview, 120)
 	var settingsMap map[string]any
 	if s := run.Spec.Session; s != nil {
-		if explicit := firstLineClip(s.Title, 200); explicit != "" {
+		if explicit := engine.SessionTitle(s.Title, engine.MaxSessionTitleRunes); explicit != "" {
 			sessionTitle = explicit
 		}
 		if folder := strings.TrimSpace(s.Folder); folder != "" {
@@ -759,12 +759,4 @@ func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
 		return sessionTitle, nil
 	}
 	return sessionTitle, raw
-}
-
-func firstLineClip(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = strings.TrimSpace(s[:i])
-	}
-	return clip(s, n)
 }

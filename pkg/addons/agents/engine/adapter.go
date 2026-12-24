@@ -208,7 +208,7 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 		}
 	case id == "" || errors.Is(err, assistantstore.ErrNotFound):
 		session, err := a.engine.CreateSession(ctx, req.Scope, viewer, assistantengine.SessionSpec{
-			ID: id, Title: title(req.Title), Visibility: assistant.VisibilityShared, Settings: req.Settings, CreatedBy: actor,
+			ID: id, Title: SessionTitle(req.Title, MaxSessionTitleRunes), Visibility: assistant.VisibilityShared, Settings: req.Settings, CreatedBy: actor,
 		})
 		if errors.Is(err, assistantstore.ErrExists) {
 			existing, gerr := a.engine.Session(ctx, req.Scope, viewer, id)
@@ -367,11 +367,26 @@ func (a *Adapter) Purge(ctx context.Context, cluster string, agent *agentsv1alph
 	return nil
 }
 
-// title returns the single-line session title clipped to 200 bytes.
-func title(s string) string {
+// MaxSessionTitleRunes bounds an explicit session title, matching the CRD
+// MaxLength and run API rune validation.
+const MaxSessionTitleRunes = 200
+
+// SessionTitle returns the trimmed first line of s clipped to at most maxRunes
+// Unicode code points without splitting a rune.
+func SessionTitle(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
 	s = strings.TrimSpace(s)
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
+		s = strings.TrimSpace(s[:i])
 	}
-	return clip(s, 200)
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return strings.TrimSpace(s[:i])
+		}
+		count++
+	}
+	return s
 }

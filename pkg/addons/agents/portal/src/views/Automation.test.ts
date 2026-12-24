@@ -64,7 +64,7 @@ function setupAutomation(opts?: {
       'isIntlTimeZone', 'slugifyScheduleName', 'parseScheduleInstant', 'agentReadiness',
       'defineProps', 'withDefaults', 'defineEmits',
       `${compiledAutomation}
-      return { draft, editing, hydrateEdit, draftSession, specOf, projectOptions }`,
+      return { draft, editing, editingScheduleHasRun, hydrateEdit, draftSession, specOf, projectOptions }`,
     )(
       {}, {}, () => false, () => ({ failures: ref({}), fail: vi.fn(), clear: vi.fn() }),
       {}, {}, {}, () => {},
@@ -98,6 +98,7 @@ describe('Automation thread placement and title settings', () => {
     expect(automationTemplate.match(/v-model:session-title="draft\.sessionTitle"/g)).toHaveLength(2)
     expect(automationTemplate.match(/:session-mode-options="sessionModeOptions"/g)).toHaveLength(2)
     expect(automationTemplate.match(/:project-options="projectOptions"/g)).toHaveLength(2)
+    expect(automationTemplate).toContain(':has-existing-thread="editingScheduleHasRun"')
 
     expect(scheduleFieldsTemplate).toContain('Thread placement')
     expect(scheduleFieldsTemplate).toContain(':model-value="sessionMode"')
@@ -164,6 +165,44 @@ describe('Automation thread placement and title settings', () => {
       expect(state.specOf('trigger', 'helper').session).toBeUndefined()
     } finally {
       dispose()
+    }
+  })
+
+  it('tracks whether the schedule being edited has already run', () => {
+    const neverRun = {
+      metadata: { name: 'fresh', uid: 's-fresh' },
+      spec: { agentRef: 'helper', type: 'cron', schedule: '0 2 * * *', task: 'audit' },
+      status: {},
+    }
+    const fresh = setupAutomation({ kind: 'schedule', editName: 'fresh', schedules: [neverRun] })
+    try {
+      expect(fresh.state.editingScheduleHasRun.value).toBe(false)
+    } finally {
+      fresh.dispose()
+    }
+
+    const withLastRun = {
+      metadata: { name: 'ran-time', uid: 's-time' },
+      spec: { agentRef: 'helper', type: 'cron', schedule: '0 2 * * *', task: 'audit' },
+      status: { lastRun: '2026-12-24T02:00:00Z' },
+    }
+    const ranByTime = setupAutomation({ kind: 'schedule', editName: 'ran-time', schedules: [withLastRun] })
+    try {
+      expect(ranByTime.state.editingScheduleHasRun.value).toBe(true)
+    } finally {
+      ranByTime.dispose()
+    }
+
+    const withLastRunName = {
+      metadata: { name: 'ran-name', uid: 's-name' },
+      spec: { agentRef: 'helper', type: 'cron', schedule: '0 2 * * *', task: 'audit' },
+      status: { lastRunName: 'ran-name-123' },
+    }
+    const ranByName = setupAutomation({ kind: 'schedule', editName: 'ran-name', schedules: [withLastRunName] })
+    try {
+      expect(ranByName.state.editingScheduleHasRun.value).toBe(true)
+    } finally {
+      ranByName.dispose()
     }
   })
 })

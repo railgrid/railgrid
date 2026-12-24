@@ -32,6 +32,7 @@ import { parseScheduleInstant } from '../schedule-time'
 
 const props = withDefaults(defineProps<{
   editing: boolean
+  hasExistingThread?: boolean
   disabled: boolean
   autofocusName?: boolean
   hydrationKey: number
@@ -58,6 +59,7 @@ const props = withDefaults(defineProps<{
   domPrefix: string
 }>(), {
   autofocusName: false,
+  hasExistingThread: false,
   sessionMode: 'none',
   sessionFolder: '',
   sessionProject: '',
@@ -592,6 +594,18 @@ function onSessionTitleInput(event: Event): void {
   emit('update:sessionTitle', (event.target as HTMLInputElement).value)
 }
 
+const threadPlacementHint = computed(() => (
+  props.editing && props.hasExistingThread
+    ? 'Applies only when this schedule’s thread is first created. This schedule has already run — move its existing thread in Threads.'
+    : 'Where this schedule’s thread appears in Threads when first created.'
+))
+
+const threadTitleHint = computed(() => (
+  props.editing && props.hasExistingThread
+    ? 'Applies only when this schedule’s thread is first created. This schedule has already run — rename its existing thread in Threads.'
+    : 'Optional title applied when this schedule’s thread is first created.'
+))
+
 const idFor = (suffix: string) => `${props.domPrefix}-${suffix}`
 </script>
 
@@ -1024,7 +1038,7 @@ const idFor = (suffix: string) => `${props.domPrefix}-${suffix}`
               :describedby="idFor('thread-mode-hint')"
               @update:model-value="onSessionModeUpdate"
             />
-            <span :id="idFor('thread-mode-hint')" class="agents-hint">Where runs appear in Threads</span>
+            <span :id="idFor('thread-mode-hint')" class="agents-hint">{{ threadPlacementHint }}</span>
           </div>
           <label v-if="sessionMode === 'folder'" class="agents-sched-group">
             <span class="agents-sched-sublabel-text">Folder name</span>
@@ -1081,7 +1095,7 @@ const idFor = (suffix: string) => `${props.domPrefix}-${suffix}`
             :aria-describedby="idFor('thread-title-hint')"
             @input="onSessionTitleInput"
           />
-          <span :id="idFor('thread-title-hint')" class="agents-hint">Optional title applied when a new thread is created</span>
+          <span :id="idFor('thread-title-hint')" class="agents-hint">{{ threadTitleHint }}</span>
         </label>
         <div class="agents-sched-toggle-row">
           <div>

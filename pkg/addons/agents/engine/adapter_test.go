@@ -1317,6 +1317,53 @@ func TestStartAppliesSessionTitleAndSettingsOnce(t *testing.T) {
 	if after.Title != longTitle || afterSettings["folder"] != "Factory / Web" {
 		t.Errorf("continued session mutated: title=%q settings=%s", after.Title, after.Settings)
 	}
+
+	cjkTitle := strings.Repeat("漢", engine.MaxSessionTitleRunes) // 600 bytes, 200 runes
+	f.model.script(text("cjk ok"))
+	turnCJK, err := f.adapter.Start(ctx, engine.StartRequest{
+		Scope:           scope,
+		SessionID:       "sched-session-cjk",
+		Title:           cjkTitle,
+		Actor:           "schedule/daily",
+		Trigger:         agentsv1alpha1.RunTriggerSchedule,
+		ClientRequestID: "run/sched-cjk",
+		Input:           "cjk run",
+	})
+	if err != nil {
+		t.Fatalf("cjk Start: %v", err)
+	}
+	f.waitTurn(turnCJK.ID, assistant.TurnCompleted)
+	cjkSess, err := f.turns.GetSession(ctx, scope, assistant.Viewer{System: true}, "sched-session-cjk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cjkSess.Title != cjkTitle {
+		t.Errorf("cjk session title len = %d bytes, want %d bytes (%d runes)", len(cjkSess.Title), len(cjkTitle), engine.MaxSessionTitleRunes)
+	}
+}
+
+func TestSessionTitleClipsByRunes(t *testing.T) {
+	cjk200 := strings.Repeat("漢", 200)
+	cjk210 := strings.Repeat("漢", 210)
+	cases := []struct {
+		name     string
+		in       string
+		maxRunes int
+		want     string
+	}{
+		{name: "200 CJK runes preserved", in: cjk200, maxRunes: 200, want: cjk200},
+		{name: "210 CJK runes clipped to 200", in: cjk210, maxRunes: 200, want: cjk200},
+		{name: "multiline CRLF trimmed first line", in: "  first line  \r\nsecond line", maxRunes: 200, want: "first line"},
+		{name: "non-positive maxRunes", in: "hello", maxRunes: 0, want: ""},
+		{name: "negative maxRunes", in: "hello", maxRunes: -5, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := engine.SessionTitle(tc.in, tc.maxRunes); got != tc.want {
+				t.Errorf("SessionTitle(%q, %d) = %q (bytes=%d), want %q (bytes=%d)", tc.in, tc.maxRunes, got, len(got), tc.want, len(tc.want))
+			}
+		})
+	}
 }
 
 func createRun(t *testing.T, f *fixture, name, trigger, input string, delivery *agentsv1alpha1.RunDelivery, mutate ...func(*agentsv1alpha1.Run)) *agentsv1alpha1.Run {
