@@ -176,6 +176,17 @@ func (r *Runner) serveAttemptMutation(w http.ResponseWriter, request *http.Reque
 			return
 		}
 		receipt, err = r.Steer(request.Context(), body)
+	case "mcp-tokens":
+		var body runner.RefreshMCPTokensRequest
+		if decodeErr := decodeJSONBody(request, &body, r.cfg.MaxBodyBytes); decodeErr != nil {
+			writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, decodeErr.Error(), nil))
+			return
+		}
+		if body.AttemptID != parts[0] {
+			writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, "attemptID must match the URL", nil))
+			return
+		}
+		receipt, err = r.RefreshMCPTokens(request.Context(), body)
 	default:
 		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, "runner route not found", nil))
 		return

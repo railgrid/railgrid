@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -113,7 +114,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	if chosenModel != "" && !agentsv1alpha1.ValidHarnessModelID(chosenModel) {
 		return assistantengine.Plan{}, fmt.Errorf("invalid harness model id %q", chosenModel)
 	}
-	token, _, err := tp.Token(ctx)
+	token, tokenExpires, err := tp.Token(ctx)
 	if err != nil {
 		return assistantengine.Plan{}, fmt.Errorf("minting the agent's token: %w", err)
 	}
@@ -152,10 +153,9 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		credential := resolved.Token
 		config.Environment = []runner.EnvironmentVariable{{Name: "GH_TOKEN", Value: credential}, {Name: "GITHUB_TOKEN", Value: credential}}
 	}
-	// ACP HTTP mcpServers carry a static Authorization header set at launch:
-	// normally 5–10m remaining (Identities.Mint caches until TokenTTL/2), or as
-	// little as ~5s after a transient refresh fallback. Runner-side MCP
-	// proxying and mid-turn token refresh are tracked in a dedicated follow-up PR.
+	// RefreshMCPTokens pushes updated bearer tokens mid-turn to runners that
+	// advertise mcp-token-refresh-v1; older runners keep the initial token
+	// passed at launch (5–10m normally, or ~5s after a transient fallback).
 	// Self-configuration reaches a harness over MCP (harness_selfconfig.go).
 	config.MCPServers = append(config.MCPServers, a.harnessSelfMCP(tp, cluster, turn, token)...)
 	// The workspace's add-on tools and its skills reach a harness over MCP
@@ -241,6 +241,24 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 				}
 				return att.ID, nil
 			}
+		}
+	}
+	if len(config.MCPServers) > 0 {
+		names := make([]string, len(config.MCPServers))
+		for i, s := range config.MCPServers {
+			names[i] = s.Name
+		}
+		config.MCPTokenExpiresAt = tokenExpires
+		config.RefreshMCPTokens = func(ctx context.Context) (map[string]string, time.Time, error) {
+			tok, exp, err := tp.Token(ctx)
+			if err != nil {
+				return nil, time.Time{}, err
+			}
+			out := make(map[string]string, len(names))
+			for _, name := range names {
+				out[name] = tok
+			}
+			return out, exp, nil
 		}
 	}
 	planModel := chosenModel

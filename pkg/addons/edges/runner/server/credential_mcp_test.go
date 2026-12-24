@@ -18,10 +18,13 @@ package server
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -31,16 +34,54 @@ import (
 )
 
 // Remote MCP servers ride inside the harness credential, so they are dispatch
-// data on exactly the same terms: the launch sees them, nothing the runner
-// writes down holds the bearer or the URL that carries it, a retry with a
-// freshly minted bearer is the same request, and a resume refreshes what the
-// relaunched harness is handed.
+// data on exactly the same terms: the launch sees a per-attempt loopback proxy
+// and random nonce (never the real upstream bearer token or URL), requests
+// through the proxy inject the upstream bearer on both start and resume,
+// nothing the runner writes down holds the bearer or the URL that carries it,
+// and a retry with a freshly minted bearer is the same request.
 func TestCredentialMCPServersReachTheLaunchAndNothingDurable(t *testing.T) {
 	source, commit := testGitSource(t)
+	var (
+		authMu   sync.Mutex
+		seenAuth []string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authMu.Lock()
+		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+		authMu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	serverURL := upstream.URL + "/services/agents/config/mcp-url-marker"
+
 	seen := make(chan []harness.MCPServer, 2)
 	var runs atomic.Int32
 	adapter := &fakeAdapter{run: func(_ context.Context, launch harness.Launch, _ harness.Emit) (harness.Result, error) {
-		seen <- append([]harness.MCPServer(nil), launch.Credential.MCPServers...)
+		servers := append([]harness.MCPServer(nil), launch.Credential.MCPServers...)
+		seen <- servers
+		if len(servers) == 1 {
+			// Verify proxy rejects wrong nonce and forwards valid nonce with upstream bearer.
+			badReq, _ := http.NewRequest(http.MethodPost, servers[0].URL, nil)
+			badReq.Header.Set("Authorization", "Bearer wrong-nonce")
+			if resp, err := http.DefaultClient.Do(badReq); err != nil {
+				t.Errorf("bad nonce request failed: %v", err)
+			} else {
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusUnauthorized {
+					t.Errorf("bad nonce status = %d, want 401", resp.StatusCode)
+				}
+			}
+			goodReq, _ := http.NewRequest(http.MethodPost, servers[0].URL, nil)
+			goodReq.Header.Set("Authorization", "Bearer "+servers[0].Token)
+			if resp, err := http.DefaultClient.Do(goodReq); err != nil {
+				t.Errorf("proxied request failed: %v", err)
+			} else {
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					t.Errorf("proxied status = %d, want 200", resp.StatusCode)
+				}
+			}
+		}
 		if runs.Add(1) == 1 {
 			return harness.Result{Phase: string(runner.PhaseNeedsInput), SessionID: "session-mcp", Clarification: &harness.Clarification{ID: "clarification-mcp", Text: "Which change?"}}, nil
 		}
@@ -52,7 +93,6 @@ func TestCredentialMCPServersReachTheLaunchAndNothingDurable(t *testing.T) {
 	const (
 		firstToken  = "mcp-bearer-for-the-first-launch"
 		secondToken = "mcp-bearer-for-the-resume"
-		serverURL   = "https://hub.example/services/agents/config/mcp-url-marker"
 	)
 	request := testStartRequest(commit)
 	request.HarnessCredential.MCPServers = []runner.MCPServer{{Name: "agent-config", URL: serverURL, Token: firstToken}}
@@ -62,8 +102,8 @@ func TestCredentialMCPServersReachTheLaunchAndNothingDurable(t *testing.T) {
 	}
 	waitForPhase(t, testRunner, receipt.AttemptID, runner.PhaseNeedsInput)
 	got := <-seen
-	if len(got) != 1 || !reflect.DeepEqual(got[0], harness.MCPServer{Name: "agent-config", URL: serverURL, Token: firstToken}) {
-		t.Fatalf("launch servers = %+v, want the brought server", got)
+	if len(got) != 1 || got[0].Name != "agent-config" || !strings.HasPrefix(got[0].URL, "http://127.0.0.1:") || !strings.HasSuffix(got[0].URL, "/mcp/agent-config") || got[0].Token == "" || got[0].Token == firstToken {
+		t.Fatalf("launch servers = %+v, want loopback proxy with attempt nonce", got)
 	}
 
 	// A retry carrying a freshly minted bearer is the same request.
@@ -93,8 +133,15 @@ func TestCredentialMCPServersReachTheLaunchAndNothingDurable(t *testing.T) {
 	}
 	waitForPhase(t, testRunner, receipt.AttemptID, runner.PhaseCompleted)
 	got = <-seen
-	if len(got) != 1 || got[0].Token != secondToken {
-		t.Fatalf("resumed launch servers = %+v, want the bearer the resume brought", got)
+	if len(got) != 1 || got[0].Token == "" || got[0].Token == secondToken {
+		t.Fatalf("resumed launch servers = %+v, want loopback proxy with attempt nonce", got)
+	}
+
+	authMu.Lock()
+	gotAuth := append([]string(nil), seenAuth...)
+	authMu.Unlock()
+	if !reflect.DeepEqual(gotAuth, []string{"Bearer " + firstToken, "Bearer " + secondToken}) {
+		t.Fatalf("upstream Authorization headers = %v, want [%q %q]", gotAuth, "Bearer "+firstToken, "Bearer "+secondToken)
 	}
 
 	// Nothing durable: not the journal, not the state, not a worktree.
@@ -121,7 +168,7 @@ func TestCredentialMCPServersAdvertised(t *testing.T) {
 	source, commit := testGitSource(t)
 	testRunner := newTestRunner(t, &fakeAdapter{}, source, commit)
 	capabilities := testRunner.Capabilities()
-	for _, want := range []string{RemoteMCPCapability, RemoteMCPToolsCapability} {
+	for _, want := range []string{RemoteMCPCapability, RemoteMCPToolsCapability, runner.MCPTokenRefreshCapability} {
 		found := false
 		for _, capability := range capabilities.Verification {
 			found = found || capability == want

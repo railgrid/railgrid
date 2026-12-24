@@ -118,6 +118,12 @@ type Config struct {
 	// Dispatch data like the credential.
 	Environment []runner.EnvironmentVariable
 	MCPServers  []runner.MCPServer
+	// RefreshMCPTokens returns updated bearer tokens keyed by MCP server name
+	// and when those tokens expire. Optional; when set on a runner advertising
+	// runner.MCPTokenRefreshCapability, the runtime pushes refreshed tokens
+	// mid-turn and refreshes tokens on Resume.
+	RefreshMCPTokens  func(ctx context.Context) (map[string]string, time.Time, error)
+	MCPTokenExpiresAt time.Time
 	// Provenance is added to the approved input every dispatch carries.
 	Provenance map[string]any
 	// MaxDurationSeconds bounds the attempt on the runner; zero is the
@@ -299,8 +305,12 @@ type run struct {
 	// pos is the attempt as far as it is known, for a cancel.
 	pos dispatch.Position
 	// caps caches the runner's advertised capabilities for this run.
+	capsMu      sync.Mutex
 	caps        *runner.Capabilities
 	capsChecked bool
+	// mcpTokenMu tracks the latest pushed MCP token expiry for this run.
+	mcpTokenMu        sync.Mutex
+	mcpTokenExpiresAt time.Time
 	// steer is whether the runner advertises runner.SteerCapability, once asked.
 	steerMu sync.Mutex
 	steer   *bool
@@ -504,7 +514,9 @@ func (t *run) follow(ctx context.Context, receipt runner.Receipt, rejoined bool)
 		return runtime.Outcome{Status: t.statusFor(ctx)}, err
 	}
 	stopSteer := t.startSteering(ctx, t.pos, nil)
+	stopMCPRefresh := t.startMCPTokenRefresh(ctx, t.pos)
 	out, err := dispatch.FollowSnapshot(ctx, t.runner, receipt, snapshot, obs)
+	stopMCPRefresh()
 	remaining := stopSteer()
 	return t.finish(ctx, out, err, obs, remaining)
 }
@@ -623,7 +635,9 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	if d == nil || st.Park == nil || d.CallID != st.Park.CallID {
 		obs := t.observer(ctx, false)
 		stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
+		stopMCPRefresh := t.startMCPTokenRefresh(ctx, t.pos)
 		out, err := dispatch.RejoinSnapshot(ctx, t.runner, snapshot, obs)
+		stopMCPRefresh()
 		remaining := stopSteer()
 		return t.finish(ctx, out, err, obs, remaining)
 	}
@@ -634,7 +648,9 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	if receipt.Phase != runner.PhaseNeedsInput || !st.Park.answers(receipt) {
 		obs := t.observer(ctx, false)
 		stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
+		stopMCPRefresh := t.startMCPTokenRefresh(ctx, t.pos)
 		out, err := dispatch.RejoinSnapshot(ctx, t.runner, snapshot, obs)
+		stopMCPRefresh()
 		remaining := stopSteer()
 		return t.finish(ctx, out, err, obs, remaining)
 	}
@@ -648,7 +664,9 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	req := dispatch.ResumeRequest(newID(), receipt, t.pos, answer, nil, &credential)
 	obs := t.observer(ctx, true)
 	stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
+	stopMCPRefresh := t.startMCPTokenRefresh(ctx, t.pos)
 	out, err := dispatch.ResumeSnapshot(ctx, t.runner, req, snapshot, obs)
+	stopMCPRefresh()
 	remaining := stopSteer()
 	return t.finish(ctx, out, err, obs, remaining)
 }
@@ -810,9 +828,13 @@ const RemoteMCPToolsCapability = "remote-mcp-tools-v1"
 // capabilities returns the runner's advertised capabilities, caching only a
 // successful response for this run so transient lookup errors are never cached.
 func (t *run) capabilities(ctx context.Context) (runner.Capabilities, bool, error) {
+	t.capsMu.Lock()
 	if t.capsChecked {
-		return *t.caps, true, nil
+		got := *t.caps
+		t.capsMu.Unlock()
+		return got, true, nil
 	}
+	t.capsMu.Unlock()
 	caps, ok := t.runner.(Capabilities)
 	if !ok {
 		return runner.Capabilities{}, false, nil
@@ -821,8 +843,10 @@ func (t *run) capabilities(ctx context.Context) (runner.Capabilities, bool, erro
 	if err != nil {
 		return runner.Capabilities{}, true, err
 	}
+	t.capsMu.Lock()
 	t.caps = &got
 	t.capsChecked = true
+	t.capsMu.Unlock()
 	return got, true, nil
 }
 
@@ -832,17 +856,28 @@ func (t *run) capabilities(ctx context.Context) (runner.Capabilities, bool, erro
 // pre-approve every tool of the server if it did not. The turn runs without
 // the server rather than fail.
 func (t *run) mcpServers(ctx context.Context) []runner.MCPServer {
+	servers := append([]runner.MCPServer(nil), t.cfg.MCPServers...)
+	if len(servers) > 0 && t.cfg.RefreshMCPTokens != nil {
+		if refreshed, expiresAt, err := t.cfg.RefreshMCPTokens(ctx); err == nil && len(refreshed) > 0 {
+			for i := range servers {
+				if tok := strings.TrimSpace(refreshed[servers[i].Name]); tok != "" {
+					servers[i].Token = tok
+				}
+			}
+			t.setMCPTokenExpiresAt(expiresAt)
+		}
+	}
 	scoped := false
-	for _, server := range t.cfg.MCPServers {
+	for _, server := range servers {
 		scoped = scoped || len(server.AllowedTools) > 0
 	}
 	if !scoped {
-		return append([]runner.MCPServer(nil), t.cfg.MCPServers...)
+		return servers
 	}
 	got, ok, err := t.capabilities(ctx)
 	honoured := ok && err == nil && slices.Contains(got.Verification, RemoteMCPToolsCapability)
-	out := make([]runner.MCPServer, 0, len(t.cfg.MCPServers))
-	for _, server := range t.cfg.MCPServers {
+	out := make([]runner.MCPServer, 0, len(servers))
+	for _, server := range servers {
 		if len(server.AllowedTools) > 0 && !honoured {
 			continue
 		}

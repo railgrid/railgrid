@@ -96,11 +96,16 @@ func (r *Remote) Steer(ctx context.Context, req runner.SteerRequest) (runner.Rec
 	return r.client.Steer(ctx, req)
 }
 
+func (r *Remote) RefreshMCPTokens(ctx context.Context, req runner.RefreshMCPTokensRequest) (runner.Receipt, error) {
+	return r.client.RefreshMCPTokens(ctx, req)
+}
+
 var (
-	_ Capabilities   = (*Remote)(nil)
-	_ InputStager    = (*Remote)(nil)
-	_ ArtifactReader = (*Remote)(nil)
-	_ Steerer        = (*Remote)(nil)
+	_ Capabilities      = (*Remote)(nil)
+	_ InputStager       = (*Remote)(nil)
+	_ ArtifactReader    = (*Remote)(nil)
+	_ Steerer           = (*Remote)(nil)
+	_ MCPTokenRefresher = (*Remote)(nil)
 )
 
 // preflight readies a start before it is dispatched: a repository attempt
