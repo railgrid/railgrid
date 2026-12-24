@@ -191,12 +191,12 @@ func (p *mcpAuthProxy) handler() http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		rest, ok := strings.CutPrefix(r.URL.Path, "/mcp/")
-		if !ok || rest == "" {
+		escaped := r.URL.EscapedPath()
+		name, ok := strings.CutPrefix(escaped, "/mcp/")
+		if !ok || name == "" || strings.Contains(name, "/") || r.URL.Path != "/mcp/"+name {
 			http.NotFound(w, r)
 			return
 		}
-		name, suffix, hasSlash := strings.Cut(rest, "/")
 		p.mu.RLock()
 		target := p.targets[name]
 		upstreamToken := p.tokens[name]
@@ -216,8 +216,8 @@ func (p *mcpAuthProxy) handler() http.Handler {
 				out.URL.Scheme = target.Scheme
 				out.URL.Host = target.Host
 				out.Host = target.Host
-				out.URL.Path = joinMCPProxyPath(target.Path, suffix, hasSlash)
-				out.URL.RawPath = ""
+				out.URL.Path = target.Path
+				out.URL.RawPath = target.RawPath
 				out.URL.RawQuery = mergeMCPProxyQuery(target.RawQuery, pr.In.URL.RawQuery)
 				out.Header.Del("Authorization")
 				out.Header.Set("Authorization", "Bearer "+upstreamToken)
@@ -228,16 +228,6 @@ func (p *mcpAuthProxy) handler() http.Handler {
 		}
 		proxy.ServeHTTP(w, r)
 	})
-}
-
-func joinMCPProxyPath(targetPath, suffix string, hasSlash bool) string {
-	if !hasSlash || suffix == "" {
-		if hasSlash && !strings.HasSuffix(targetPath, "/") {
-			return targetPath + "/"
-		}
-		return targetPath
-	}
-	return strings.TrimSuffix(targetPath, "/") + "/" + suffix
 }
 
 func mergeMCPProxyQuery(targetQuery, incomingQuery string) string {

@@ -38,7 +38,9 @@ func TestMCPAuthProxyRotatesTokensPreservesQueryAndFlushesSSE(t *testing.T) {
 	var requiredToken atomic.Value
 	requiredToken.Store("tok-1")
 
+	var upstreamHits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
 		want := "Bearer " + requiredToken.Load().(string)
 		if r.Header.Get("Authorization") != want {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -114,6 +116,28 @@ func TestMCPAuthProxyRotatesTokensPreservesQueryAndFlushesSSE(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("initial proxied status = %d, want 200", resp.StatusCode)
+	}
+
+	// Path suffixes, trailing slashes, and traversal attempts must be refused
+	// with 404 before reaching upstream.
+	hitsBefore := upstreamHits.Load()
+	for _, suffix := range []string{"/../other", "/../../api/v1/secrets", "/%2e%2e/%2e%2e/secrets", "/extra/subpath", "/"} {
+		badReq, err := http.NewRequest(http.MethodGet, platformProxy.URL+suffix, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badReq.Header.Set("Authorization", "Bearer "+platformProxy.Token)
+		badResp, err := http.DefaultClient.Do(badReq)
+		if err != nil {
+			t.Fatalf("suffix %q request error: %v", suffix, err)
+		}
+		_ = badResp.Body.Close()
+		if badResp.StatusCode != http.StatusNotFound {
+			t.Fatalf("suffix %q status = %d, want 404", suffix, badResp.StatusCode)
+		}
+	}
+	if got := upstreamHits.Load(); got != hitsBefore {
+		t.Fatalf("upstream was hit %d times by rejected path suffixes", got-hitsBefore)
 	}
 
 	// Redirect from upstream is returned as-is (not followed with bearer token).

@@ -18,13 +18,21 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"k8s.io/client-go/rest"
+
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/dispatch"
 )
 
@@ -190,5 +198,93 @@ func TestCredentialRefreshesMCPServerTokens(t *testing.T) {
 	cred = tr.credential(context.Background())
 	if len(cred.MCPServers) != 1 || cred.MCPServers[0].Token != "stale-tok" {
 		t.Fatalf("fallback credential MCPServers = %+v, want stale-tok", cred.MCPServers)
+	}
+}
+
+func TestRemoteRefreshMCPTokens(t *testing.T) {
+	const (
+		cluster = "c1"
+		edge    = "box"
+		hname   = "claude"
+	)
+	edgePath := "/clusters/" + cluster + "/apis/edges.railgrid.ai/v1alpha1/linuxservers/" + edge
+	capsPath := edgePath + "/harness/" + hname + "/runner/v1/capabilities"
+	refreshPath := edgePath + "/harness/" + hname + "/runner/v1/attempts/attempt-1/mcp-tokens"
+
+	var gotMethod, gotPath string
+	var gotBody runner.RefreshMCPTokensRequest
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case edgePath:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "edges.railgrid.ai/v1alpha1",
+				"kind":       "LinuxServer",
+				"metadata":   map[string]any{"name": edge},
+				"status":     map[string]any{"harnesses": []any{map[string]any{"name": hname, "enabled": true}}},
+			})
+		case capsPath:
+			_ = json.NewEncoder(w).Encode(runner.Capabilities{
+				ProtocolVersion: runner.ProtocolVersion,
+				RunnerID:        "runner-1",
+				Ready:           true,
+				Verification:    []string{runner.MCPTokenRefreshCapability},
+			})
+		case refreshPath:
+			gotMethod, gotPath = r.Method, r.URL.Path
+			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(runner.Receipt{
+				ProtocolVersion: runner.ProtocolVersion,
+				TaskID:          "task-1",
+				AttemptID:       "attempt-1",
+				AttemptEpoch:    3,
+				Phase:           runner.PhaseRunning,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	remote, err := NewRemote(Config{
+		REST: &rest.Config{
+			Host:            srv.URL + "/clusters/" + cluster,
+			BearerToken:     "tenant-token",
+			TLSClientConfig: rest.TLSClientConfig{CAData: caPEM},
+		},
+		Edge: client.EdgeRef{
+			Cluster:  cluster,
+			Kind:     client.KindLinuxServer,
+			Edge:     edge,
+			Harness:  hname,
+			RunnerID: "runner-1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRemote: %v", err)
+	}
+	var refresher MCPTokenRefresher = remote
+	receipt, err := refresher.RefreshMCPTokens(context.Background(), runner.RefreshMCPTokensRequest{
+		RequestID:    "req-remote",
+		TaskID:       "task-1",
+		AttemptID:    "attempt-1",
+		AttemptEpoch: 3,
+		Tokens:       map[string]string{"platform": "tok-remote"},
+	})
+	if err != nil {
+		t.Fatalf("Remote.RefreshMCPTokens: %v", err)
+	}
+	if gotMethod != http.MethodPost || !strings.HasSuffix(gotPath, "/attempts/attempt-1/mcp-tokens") {
+		t.Fatalf("request = %s %s", gotMethod, gotPath)
+	}
+	if gotBody.ProtocolVersion != runner.ProtocolVersion || gotBody.Tokens["platform"] != "tok-remote" {
+		t.Fatalf("body = %+v", gotBody)
+	}
+	if receipt.AttemptID != "attempt-1" || receipt.AttemptEpoch != 3 || receipt.Phase != runner.PhaseRunning {
+		t.Fatalf("receipt = %+v", receipt)
 	}
 }
