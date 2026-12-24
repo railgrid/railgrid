@@ -20,6 +20,7 @@ assert.deepEqual(template.errors, [])
 // menu loads the menu's real script and template for a caller in the given state.
 function menu({ token, isManager }) {
   const probes = []
+  const billingProbes = []
   const auth = Vue.reactive({ token, user: { userId: 'alice', email: 'alice@example.test' }, self: null, memberId: 'alice@example.test', fetchSelf() {} })
   const management = Vue.reactive({ isManager, checkAccess() { probes.push(auth.token) } })
   const icon = { render: () => null }
@@ -28,9 +29,18 @@ function menu({ token, isManager }) {
     'vue/server-renderer': ServerRenderer,
     'vue-router': { useRoute: () => ({ fullPath: '/org-a/ws/', path: '/org-a/ws/' }) },
     'lucide-vue-next': new Proxy({}, { get: () => icon }),
+    '@/auth/token': { authSessionRevision: () => 0 },
     '@/stores/auth': { useAuthStore: () => auth },
     '@/stores/management': { useManagementStore: () => management },
-    '@/stores/tenant': { useTenantStore: () => Vue.reactive({ orgUUID: 'org-a', workspaceUUID: 'ws', orgs: [] }) },
+    '@/stores/tenant': { useTenantStore: () => Vue.reactive({
+      orgUUID: 'org-a',
+      workspaceUUID: 'ws',
+      orgs: [],
+      fetchOrgBilling: async (org) => {
+        billingProbes.push({ org, token: auth.token })
+        return { installed: false, plans: [] }
+      },
+    }) },
     '@/stores/theme': { useThemeStore: () => ({ mode: 'light', setMode() {} }) },
     '@/portalkit/InlineNotification.vue': { default: { render: () => null } },
     '@/portalkit/useClipboardFeedback': { useClipboardFeedback: () => ({
@@ -51,7 +61,7 @@ function menu({ token, isManager }) {
   }
   const component = load(transpile(script.content)).default
   component.ssrRender = load(transpile(template.code)).ssrRender
-  return { component, probes, auth, management }
+  return { component, probes, billingProbes, auth, management }
 }
 
 // render returns the HTML of the open menu.
@@ -60,14 +70,20 @@ async function render(state) {
   const base = component.setup
   // Open the menu before the first render; the panel is closed by default.
   component.setup = (props, context) => {
-    const state = base(props, context)
-    state.isOpen.value = true
-    return state
+    const setupState = base(props, context)
+    setupState.isOpen.value = true
+    if (state.canUpgrade !== undefined) setupState.canUpgrade.value = state.canUpgrade
+    return setupState
   }
   const app = Vue.createSSRApp(component)
   app.component('router-link', {
     props: ['to'],
-    setup: (props, { slots }) => () => Vue.h('a', { href: typeof props.to === 'string' ? props.to : props.to.path }, slots.default?.()),
+    setup: (props, { slots }) => () => {
+      const href = typeof props.to === 'string'
+        ? props.to
+        : `${props.to.path}${props.to.query ? `?${new URLSearchParams(props.to.query).toString()}` : ''}`
+      return Vue.h('a', { href }, slots.default?.())
+    },
   })
   const context = {}
   await ServerRenderer.renderToString(app, context)
@@ -83,6 +99,16 @@ function run(state) {
 }
 
 const managementLink = /<a href="\/management"[^>]*>[\s\S]*?Management[\s\S]*?<\/a>/
+const upgradeLink = /<a href="\/org-a\/ws\/settings\/organizations\?panel=billing&amp;review=1"[^>]*>[\s\S]*?Upgrade plan[\s\S]*?<\/a>/
+
+test('the Upgrade plan CTA is rendered above Logout only when eligible', async () => {
+  const eligible = await render({ token: 'bearer-1', isManager: false, canUpgrade: true })
+  assert.match(eligible, upgradeLink)
+  assert.ok(eligible.indexOf('Upgrade plan') < eligible.indexOf('Logout'), 'Upgrade plan appears above Logout')
+
+  const ineligible = await render({ token: 'bearer-1', isManager: false, canUpgrade: false })
+  assert.doesNotMatch(ineligible, /Upgrade plan/)
+})
 
 test('the Management entry is offered to a platform manager only', async () => {
   const manager = await render({ token: 'bearer-1', isManager: true })
@@ -115,9 +141,11 @@ test('the menu asks once per signed-in identity, and never while signed out', as
 
   const signedOut = run({ token: null, isManager: null })
   assert.deepEqual(signedOut.probes, [])
+  assert.deepEqual(signedOut.billingProbes, [])
   // Signing in asks for the identity that signed in.
   signedOut.auth.token = 'bearer-2'
   await Vue.nextTick()
   assert.deepEqual(signedOut.probes, ['bearer-2'])
+  assert.deepEqual(signedOut.billingProbes, [{ org: 'org-a', token: 'bearer-2' }])
   signedOut.stop()
 })

@@ -19,7 +19,9 @@ import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { useMobileViewport } from '@/composables/useSidebarExpansion'
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type CSSProperties } from 'vue'
 import { useRoute } from 'vue-router'
+import { authSessionRevision } from '@/auth/token'
 import {
+  ArrowUpRight,
   Building2,
   Check,
   ChevronDown,
@@ -67,6 +69,76 @@ const theme = useThemeStore()
 const route = useRoute()
 
 const isOpen = ref(false)
+const canUpgrade = ref(false)
+const upgradeRegionRef = ref<HTMLElement | null>(null)
+const upgradeDestination = computed(() => ({
+  path: scopePath('/settings/organizations'),
+  query: { panel: 'billing', review: '1' },
+}))
+const billingIdentityKey = computed(() => {
+  if (!auth.token) return ''
+  const userId = auth.user?.userId?.trim()
+  if (userId) return `user:${userId}`
+  const email = auth.user?.email?.trim()
+  if (email) return `email:${email}`
+  // Static-token sessions may carry neither userId nor email; fall back to
+  // the token itself (which does not rotate on refresh).
+  return `token:${auth.token}`
+})
+
+// Preload independently of the flyout. Keep a verified result visible while
+// refreshing so opening the menu never clears and reinserts its upgrade action.
+let planRequest: AbortController | undefined
+async function refreshUpgradeEligibility() {
+  const org = tenant.orgUUID
+  const identity = billingIdentityKey.value
+  if (!org || !identity || planRequest) return
+  const controller = new AbortController()
+  planRequest = controller
+  const session = authSessionRevision()
+  try {
+    const billing = await tenant.fetchOrgBilling(
+      org,
+      AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+    )
+    if (
+      disposed ||
+      controller.signal.aborted ||
+      org !== tenant.orgUUID ||
+      identity !== billingIdentityKey.value ||
+      session !== authSessionRevision()
+    ) return
+    const activePlan = (billing.plan || billing.defaultPlan)?.trim().toLowerCase()
+    const hasOtherPlans = (billing.plans ?? []).some(
+      plan => !plan.current && plan.name?.trim().toLowerCase() !== activePlan,
+    )
+    canUpgrade.value = billing.installed && activePlan === 'free' && hasOtherPlans
+  } catch {
+    // Retain the last verified plan on transient failures.
+  } finally {
+    if (planRequest === controller) planRequest = undefined
+  }
+}
+
+watch([() => tenant.orgUUID, billingIdentityKey], () => {
+  planRequest?.abort()
+  planRequest = undefined
+  canUpgrade.value = false
+  void refreshUpgradeEligibility()
+}, { immediate: true, flush: 'sync' })
+
+watch(canUpgrade, (eligible, previous) => {
+  if (
+    previous && !eligible && isOpen.value && !disposed &&
+    typeof document !== 'undefined' &&
+    upgradeRegionRef.value?.contains(document.activeElement)
+  ) panelRef.value?.focus()
+}, { flush: 'sync' })
+
+watch(isOpen, open => {
+  if (open) void refreshUpgradeEligibility()
+})
+
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const panelRef = ref<HTMLElement | null>(null)
 const backdropRef = ref<HTMLElement | null>(null)
@@ -363,6 +435,8 @@ watch(() => props.expanded, positionPopover)
 
 onBeforeUnmount(() => {
   disposed = true
+  planRequest?.abort()
+  planRequest = undefined
   if (typeof window !== 'undefined' && positionFrame !== null) {
     window.cancelAnimationFrame(positionFrame)
   }
@@ -556,6 +630,19 @@ onBeforeUnmount(() => {
       </button>
 
       <div class="k-menu-sep" />
+      <template v-if="canUpgrade">
+        <div ref="upgradeRegionRef" class="px-1 py-1.5">
+          <router-link
+            :to="upgradeDestination"
+            class="account-menu-upgrade k-btn k-btn--primary min-h-11 w-full justify-center text-xs"
+            @click="closeMenu(true)"
+          >
+            Upgrade plan
+            <ArrowUpRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+          </router-link>
+        </div>
+        <div class="k-menu-sep" />
+      </template>
       <button type="button" class="account-menu-item k-menu-item k-menu-item--danger" @click="emitAndClose('logout')">
         <LogOut class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
         <span class="flex-1">Logout</span>
