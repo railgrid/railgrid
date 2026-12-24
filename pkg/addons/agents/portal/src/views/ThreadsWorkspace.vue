@@ -578,6 +578,7 @@ function submitNewFolder(name?: string): void {
 }
 
 function toggleGroup(key: string): void {
+  clearHoverCard()
   closeProjectMenu()
   collapsedGroups.value = { ...collapsedGroups.value, [key]: !collapsedGroups.value[key] }
 }
@@ -4562,68 +4563,77 @@ function isGroupExpanded(key: string): boolean {
                         </button>
                       </div>
                     </div>
-                    <p v-if="(group.kind === 'flat' || !collapsedGroups[group.key]) && !group.items.length" class="agents-threads-group-empty">{{ (group.kind === 'project' || group.kind === 'local-project') ? 'No threads yet' : 'Empty folder' }}</p>
-                    <ul v-else-if="group.kind === 'flat' || !collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
-                      <li v-for="entry in visibleGroupItems(group)" :key="`${entry.agentName}:${entry.session.id}`">
-                        <ThreadRailItem
-                          :entry="entry"
-                          :active="isEntryActiveInGroup(entry, group)"
-                          :running="isEntryRunning(entry)"
-                          :pinned="false"
-                          :unread="unreadKeySet.has(threadKey(entry.agentName, entry.session.id))"
-                          :menu-open="menuEntryKey === threadKey(entry.agentName, entry.session.id)"
-                          :renaming="renamingKey === threadKey(entry.agentName, entry.session.id)"
-                          :busy="actioningKey === threadKey(entry.agentName, entry.session.id)"
-                          :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
-                          :relative-time="compactRelativeTime(entry.session.updatedAt)"
-                          :title="entryTitle(entry)"
-                          :subtitle-mode="sidebarPrefs.subtitle"
-                          :subtitle-label="entrySubtitleLabel(entry)"
-                          :show-provider-icon="sidebarPrefs.showProviderIcon"
-                          :show-timestamp="sidebarPrefs.showTimestamp"
-                          draggable
-                          :dragging="draggedThreadKey === threadKey(entry.agentName, entry.session.id)"
-                          :drop-placement="dropRowGroupKey === group.key && dropRowKey === threadKey(entry.agentName, entry.session.id) ? dropRowPlacement : null"
-                          @select="selectThread(entry, group.kind === 'project' ? group.label : '')"
-                          @quick-archive="toggleArchiveThread(entry)"
-                          @open-menu="openRowMenu(entry, $event)"
-                          @open-context-menu="openRowContextMenu(entry, $event)"
-                          @hover-start="startRowHover(entry, $event)"
-                          @hover-end="clearHoverCard"
-                          @rename-start="startInlineRename(entry)"
-                          @rename-save="saveInlineRename(entry, $event)"
-                          @rename-cancel="cancelInlineRename"
-                          @dragstart="startThreadDrag(entry, group.key, $event)"
-                          @dragover="(e, p) => onThreadRowDragOver(entry, group, e, p)"
-                          @dragleave="onThreadRowDragLeave(entry, group.key)"
-                          @drop="(e, p) => dropThreadOnGroup(group, threadKey(entry.agentName, entry.session.id), p, e)"
-                          @dragend="clearThreadDragState"
-                        />
-                      </li>
-                      <li v-if="hiddenGroupCount(group) > 0" class="agents-threads-show-more-item">
-                        <button
-                          type="button"
-                          class="agents-threads-show-more"
-                          data-testid="thread-group-show-more"
-                          @click="setGroupExpanded(group.key, true)"
-                        >
-                          Show {{ hiddenGroupCount(group) }} More
-                        </button>
-                      </li>
-                      <li
-                        v-else-if="!searchQuery.trim() && expandedGroupLists[group.key] && group.items.length > groupPageLimit(group)"
-                        class="agents-threads-show-more-item"
+                    <Transition name="agents-threads-group-collapse">
+                      <div
+                        v-if="group.kind === 'flat' || !collapsedGroups[group.key]"
+                        class="agents-threads-group__body"
                       >
-                        <button
-                          type="button"
-                          class="agents-threads-show-more"
-                          data-testid="thread-group-show-less"
-                          @click="setGroupExpanded(group.key, false)"
-                        >
-                          Show Less
-                        </button>
-                      </li>
-                    </ul>
+                        <div class="agents-threads-group__inner">
+                          <p v-if="!group.items.length" class="agents-threads-group-empty">{{ (group.kind === 'project' || group.kind === 'local-project') ? 'No threads yet' : 'Empty folder' }}</p>
+                          <ul v-else class="is-grouped" :aria-label="group.label">
+                            <li v-for="entry in visibleGroupItems(group)" :key="`${entry.agentName}:${entry.session.id}`">
+                              <ThreadRailItem
+                                :entry="entry"
+                                :active="isEntryActiveInGroup(entry, group)"
+                                :running="isEntryRunning(entry)"
+                                :pinned="false"
+                                :unread="unreadKeySet.has(threadKey(entry.agentName, entry.session.id))"
+                                :menu-open="menuEntryKey === threadKey(entry.agentName, entry.session.id)"
+                                :renaming="renamingKey === threadKey(entry.agentName, entry.session.id)"
+                                :busy="actioningKey === threadKey(entry.agentName, entry.session.id)"
+                                :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
+                                :relative-time="compactRelativeTime(entry.session.updatedAt)"
+                                :title="entryTitle(entry)"
+                                :subtitle-mode="sidebarPrefs.subtitle"
+                                :subtitle-label="entrySubtitleLabel(entry)"
+                                :show-provider-icon="sidebarPrefs.showProviderIcon"
+                                :show-timestamp="sidebarPrefs.showTimestamp"
+                                draggable
+                                :dragging="draggedThreadKey === threadKey(entry.agentName, entry.session.id)"
+                                :drop-placement="dropRowGroupKey === group.key && dropRowKey === threadKey(entry.agentName, entry.session.id) ? dropRowPlacement : null"
+                                @select="selectThread(entry, group.kind === 'project' ? group.label : '')"
+                                @quick-archive="toggleArchiveThread(entry)"
+                                @open-menu="openRowMenu(entry, $event)"
+                                @open-context-menu="openRowContextMenu(entry, $event)"
+                                @hover-start="startRowHover(entry, $event)"
+                                @hover-end="clearHoverCard"
+                                @rename-start="startInlineRename(entry)"
+                                @rename-save="saveInlineRename(entry, $event)"
+                                @rename-cancel="cancelInlineRename"
+                                @dragstart="startThreadDrag(entry, group.key, $event)"
+                                @dragover="(e, p) => onThreadRowDragOver(entry, group, e, p)"
+                                @dragleave="onThreadRowDragLeave(entry, group.key)"
+                                @drop="(e, p) => dropThreadOnGroup(group, threadKey(entry.agentName, entry.session.id), p, e)"
+                                @dragend="clearThreadDragState"
+                              />
+                            </li>
+                            <li v-if="hiddenGroupCount(group) > 0" class="agents-threads-show-more-item">
+                              <button
+                                type="button"
+                                class="agents-threads-show-more"
+                                data-testid="thread-group-show-more"
+                                @click="setGroupExpanded(group.key, true)"
+                              >
+                                Show {{ hiddenGroupCount(group) }} More
+                              </button>
+                            </li>
+                            <li
+                              v-else-if="!searchQuery.trim() && expandedGroupLists[group.key] && group.items.length > groupPageLimit(group)"
+                              class="agents-threads-show-more-item"
+                            >
+                              <button
+                                type="button"
+                                class="agents-threads-show-more"
+                                data-testid="thread-group-show-less"
+                                @click="setGroupExpanded(group.key, false)"
+                              >
+                                Show Less
+                              </button>
+                            </li>
+                          </ul>
+                        </div>
+                      </div>
+                    </Transition>
                   </section>
                 </div>
               </div>

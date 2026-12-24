@@ -6554,7 +6554,7 @@ railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-togg
   gap: 7px;
   padding: 4px 6px;
   color: var(--color-text-muted);
-  transition: color 0.12s ease, opacity 0.12s ease;
+  transition: color 0.12s ease, opacity 180ms ease;
 }
 railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-toggle:hover {
   background: transparent;
@@ -6562,6 +6562,53 @@ railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-togg
 }
 railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-toggle.is-collapsed {
   opacity: 0.65;
+}
+railgrid-addon-agents .agents-threads-group__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  min-width: 0;
+}
+railgrid-addon-agents .agents-threads-group__inner {
+  min-height: 0;
+  min-width: 0;
+}
+railgrid-addon-agents .agents-threads-group-collapse-enter-active {
+  transition:
+    grid-template-rows 220ms var(--k-ai-pane-easing, cubic-bezier(0.16, 1, 0.3, 1)),
+    opacity 180ms ease-out;
+}
+railgrid-addon-agents .agents-threads-group-collapse-leave-active {
+  pointer-events: none;
+  transition:
+    grid-template-rows 180ms var(--k-ai-pane-easing, cubic-bezier(0.16, 1, 0.3, 1)),
+    opacity 130ms ease-out;
+}
+railgrid-addon-agents .agents-threads-group-collapse-enter-active > .agents-threads-group__inner {
+  overflow: hidden;
+  transition: transform 220ms var(--k-ai-pane-easing, cubic-bezier(0.16, 1, 0.3, 1));
+}
+railgrid-addon-agents .agents-threads-group-collapse-leave-active > .agents-threads-group__inner {
+  overflow: hidden;
+  transition: transform 180ms var(--k-ai-pane-easing, cubic-bezier(0.16, 1, 0.3, 1));
+}
+railgrid-addon-agents .agents-threads-group-collapse-enter-from,
+railgrid-addon-agents .agents-threads-group-collapse-leave-to {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+railgrid-addon-agents .agents-threads-group-collapse-enter-from > .agents-threads-group__inner,
+railgrid-addon-agents .agents-threads-group-collapse-leave-to > .agents-threads-group__inner {
+  transform: translateY(-4px);
+}
+@media (prefers-reduced-motion: reduce) {
+  railgrid-addon-agents .agents-threads-group-collapse-enter-active,
+  railgrid-addon-agents .agents-threads-group-collapse-leave-active,
+  railgrid-addon-agents .agents-threads-group-collapse-enter-active > .agents-threads-group__inner,
+  railgrid-addon-agents .agents-threads-group-collapse-leave-active > .agents-threads-group__inner,
+  railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-toggle {
+    transition: none;
+  }
 }
 railgrid-addon-agents .agents-threads-rail .k-ai-conversation-rail__project-icon {
   width: 14px;
