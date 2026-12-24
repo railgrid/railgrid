@@ -2960,7 +2960,7 @@ html.light .k-ai-conversation-layout {
   margin: 0 -1px;
   border-radius: 4px;
   color: var(--color-accent, #8b6bff);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
   font-size: 0.9em;
   line-height: 1.35;
   text-decoration: none;
