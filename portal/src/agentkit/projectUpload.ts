@@ -6,8 +6,8 @@
 /** Per-file ceiling for binary workspace writes (decoded bytes). */
 export const PROJECT_FILE_MAX_BYTES = 25 * 1024 * 1024
 
-/** Per-file ceiling for text (valid UTF-8, NUL-free) workspace writes; mirrors workspace.MaxWriteBytes. */
-export const PROJECT_TEXT_FILE_MAX_BYTES = 256 * 1024
+/** Per-file ceiling for text (valid UTF-8, NUL-free) workspace writes; mirrors workspace.MaxTextFileBytes and codecommit.TextFileMaxBytes. */
+export const PROJECT_TEXT_FILE_MAX_BYTES = 2 * 1024 * 1024
 
 /** Server ceiling on files per files-upload request. */
 export const PROJECT_UPLOAD_MAX_FILES_PER_BATCH = 100
@@ -285,7 +285,8 @@ function decodeUtf8Text(bytes: Uint8Array): string | null {
 
 /**
  * Inspect prepared files above PROJECT_TEXT_FILE_MAX_BYTES to enforce the
- * server's 256 KiB text-file limit (workspace.MaxWriteBytes) before uploading.
+ * server's 2 MiB text-file limit (workspace.MaxTextFileBytes /
+ * codecommit.TextFileMaxBytes) before uploading.
  * Binary files (containing NUL bytes or invalid UTF-8) stay allowed up to
  * PROJECT_FILE_MAX_BYTES (25 MiB).
  */
@@ -341,10 +342,10 @@ export function formatOversizedUploadError(oversized: readonly OversizedUploadFi
   const hasText = oversized.some(item => item.kind === 'text')
   const hasBinary = oversized.some(item => item.kind === 'binary')
   if (hasText && hasBinary) {
-    return `Some files exceed upload limits (256 KiB for text, 25 MiB for binary): ${sample}${suffix}.`
+    return `Some files exceed upload limits (2 MiB for text, 25 MiB for binary): ${sample}${suffix}.`
   }
   if (hasText) {
-    return `Text files must be 256 KiB or smaller: ${sample}${suffix}.`
+    return `Text files must be 2 MiB or smaller: ${sample}${suffix}.`
   }
   return `Files must be 25 MiB or smaller: ${sample}${suffix}.`
 }

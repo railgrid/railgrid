@@ -58,6 +58,21 @@ func (t fileStoreTree) Read(ctx context.Context, scope Scope, maxTextBytes int64
 	err := t.store.WithReadSnapshot(ctx, storeScope(scope), workspace.ListOptions{Limit: workspace.MaxListLimit}, func(snap workspace.ReadSnapshot) error {
 		out = Tree{SourceRevision: snap.SourceRevision, Truncated: snap.Files.Truncated}
 		for _, info := range snap.Files.Files {
+			// ReadFileWithoutVersion clamps MaxBytes to workspace.MaxReadMaxBytes
+			// (256 KiB). Read files between that read cap and maxTextBytes in full
+			// so 256 KiB–2 MiB text files still sync to development sandboxes.
+			if maxTextBytes > workspace.MaxReadMaxBytes && info.Size > workspace.MaxReadMaxBytes && info.Size <= maxTextBytes {
+				data, err := snap.ReadFileBytes(info.Path, maxTextBytes)
+				if err != nil {
+					return err
+				}
+				if workspace.IsBinaryContent(data) {
+					out.Files = append(out.Files, TreeFile{Path: info.Path, Binary: true, Size: int64(len(data))})
+				} else {
+					out.Files = append(out.Files, TreeFile{Path: info.Path, Size: int64(len(data)), Content: string(data)})
+				}
+				continue
+			}
 			read, err := snap.ReadFileWithoutVersion(info.Path, int(maxTextBytes))
 			if err != nil {
 				return err

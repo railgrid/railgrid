@@ -49,8 +49,15 @@ const (
 	workspaceTempFilePrefix = ".workspace-write-"
 )
 
+// MaxTextFileBytes bounds one whole-file UTF-8 text write, upload, or tree
+// replacement (PutFile, files-upload, ReplaceTree). It matches the code
+// add-on's 2 MiB per-text-file commit ceiling (codecommit.TextFileMaxBytes).
+// Bounded LLM/editor text reads (MaxReadMaxBytes) and diffed text mutations
+// (MaxWriteBytes) remain at 256 KiB.
+const MaxTextFileBytes = 2 << 20
+
 // MaxBinaryWriteBytes bounds one binary (non-UTF-8 or NUL-bearing) file. Text
-// files keep the MaxWriteBytes cap; binaries such as images, fonts, and 3D
+// files keep the MaxTextFileBytes cap; binaries such as images, fonts, and 3D
 // models are written whole and never returned as model content.
 const MaxBinaryWriteBytes = 25 << 20
 
@@ -935,7 +942,7 @@ func textPrefix(buf []byte) bool {
 }
 
 // ValidateFileBytes applies the per-file write bound for content of either
-// kind: MaxWriteBytes for text, MaxBinaryWriteBytes for binary. An over-bound
+// kind: MaxTextFileBytes for text, MaxBinaryWriteBytes for binary. An over-bound
 // file returns *FileTooLargeError.
 func ValidateFileBytes(path string, content []byte) error {
 	return validateFileBytes(path, content)
@@ -951,8 +958,8 @@ func validateFileBytes(path string, content []byte) error {
 		}
 		return nil
 	}
-	if len(content) > MaxWriteBytes {
-		return &FileTooLargeError{Path: path, Size: int64(len(content)), Limit: MaxWriteBytes}
+	if len(content) > MaxTextFileBytes {
+		return &FileTooLargeError{Path: path, Size: int64(len(content)), Limit: MaxTextFileBytes}
 	}
 	return nil
 }

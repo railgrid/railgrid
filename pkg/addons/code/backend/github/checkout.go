@@ -28,10 +28,10 @@ import (
 // App Studio workspace bounds the checked-out tree ultimately lands in.
 const (
 	defaultCheckoutMaxFiles                = 500
-	defaultCheckoutMaxFileBytes            = 256 << 10 // 256 KiB per text file
-	defaultCheckoutMaxBinaryFileBytes      = 25 << 20  // 25 MiB per binary file
-	defaultCheckoutMaxTotalBytes           = 16 << 20  // 16 MiB per text-only checkout
-	defaultCheckoutMaxTotalBytesWithBinary = 48 << 20  // 48 MiB per checkout with binaries
+	defaultCheckoutMaxFileBytes            = 2 << 20  // 2 MiB per text file
+	defaultCheckoutMaxBinaryFileBytes      = 25 << 20 // 25 MiB per binary file
+	defaultCheckoutMaxTotalBytes           = 16 << 20 // 16 MiB per text-only checkout
+	defaultCheckoutMaxTotalBytesWithBinary = 48 << 20 // 48 MiB per checkout with binaries
 )
 
 // CheckoutFiles reads the repository's tree at input.Ref without a local

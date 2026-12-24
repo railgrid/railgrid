@@ -64,15 +64,14 @@ func (r *Reconciler) now() time.Time {
 }
 
 // Checkout bounds, passed explicitly so every backend behaves consistently
-// (never backend defaults). They mirror the App Studio workspace limits the
-// checked-out tree ultimately lands in: 500 files, 256 KiB per text file and
-// 16 MiB total for a text-only checkout. A checkout annotated with
-// AnnotationCheckoutBinaryEncoding=base64 also keeps binaries of up to 25 MiB
-// each, 48 MiB total (decoded bytes) — the bundle store's own caps, so a
-// checkout that respects them always fits in its bundle.
+// (never backend defaults). They match the workspace and commit bundle limits:
+// 500 files, 2 MiB per text file and 16 MiB total for a text-only checkout. A
+// checkout annotated with AnnotationCheckoutBinaryEncoding=base64 also keeps
+// binaries of up to 25 MiB each, 48 MiB total (decoded bytes) — the bundle
+// store's own caps, so a checkout that respects them always fits in its bundle.
 const (
 	checkoutMaxFiles                = 500
-	checkoutMaxFileBytes            = 256 << 10
+	checkoutMaxFileBytes            = commitbundle.MaxFileBytes
 	checkoutMaxTotalBytes           = 16 << 20
 	checkoutMaxBinaryFileBytes      = commitbundle.MaxBinaryFileBytes
 	checkoutMaxTotalBytesWithBinary = commitbundle.MaxTotalBytes

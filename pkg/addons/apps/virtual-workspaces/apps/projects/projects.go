@@ -35,6 +35,7 @@ package projects
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	utilcache "k8s.io/apimachinery/pkg/util/cache"
@@ -145,7 +146,10 @@ func (s *Server) Table() verbs.Table {
 				"PUT":    s.writeFile,
 				"DELETE": s.deleteFile,
 			},
-			"files-raw":         verbs.Get(s.readFileRaw),
+			"files-raw": verbs.Route{
+				http.MethodGet:  s.readFileRaw,
+				http.MethodHead: s.readFileRaw,
+			},
 			"files-upload":      verbs.Post(s.uploadFiles),
 			"hydrate-workspace": verbs.Post(s.hydrateWorkspace),
 			"restore-workspace": verbs.Post(s.restoreWorkspace),

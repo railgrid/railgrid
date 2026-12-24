@@ -160,6 +160,7 @@ export interface ProjectFileContent {
   size?: number
   version?: string
   binary?: boolean
+  truncated?: boolean
 }
 
 export interface ProjectRestoreResult {
@@ -629,6 +630,44 @@ export async function listProjectFiles(ctx: RailgridContext, name: string): Prom
 
 export async function readProjectFile(ctx: RailgridContext, name: string, path: string): Promise<ProjectFileContent> {
   return callVerb<ProjectFileContent>(ctx, 'projects', name, 'files-content', { query: { path } })
+}
+
+export async function readProjectFileVersion(ctx: RailgridContext, name: string, filePath: string): Promise<string> {
+  const path = kubeVerbPath(ctx.cluster, APPS_R.projects, name, 'files-raw', { query: { path: filePath } })
+  const res = await ctx.fetch(path, { method: 'HEAD', cache: 'no-store' })
+  if (!res.ok) {
+    throw Object.assign(
+      new Error(res.statusText || `HTTP ${res.status}`),
+      { status: res.status },
+    )
+  }
+  const raw = (res.headers.get('etag') ?? '').trim()
+  return raw.replace(/^W\//, '').replace(/^"+|"+$/g, '').trim()
+}
+
+export async function readProjectFileBlob(
+  ctx: RailgridContext,
+  name: string,
+  filePath: string,
+  signal?: AbortSignal,
+): Promise<{ blob: Blob; size: number; contentType: string }> {
+  const path = kubeVerbPath(ctx.cluster, APPS_R.projects, name, 'files-raw', { query: { path: filePath } })
+  const res = await ctx.fetch(path, { method: 'GET', signal, cache: 'no-store' })
+  if (!res.ok) {
+    const msg = await res.text().catch(() => '')
+    throw Object.assign(
+      new Error(msg.trim() || res.statusText || `HTTP ${res.status}`),
+      { status: res.status },
+    )
+  }
+  const blob = await res.blob()
+  const contentLength = res.headers.get('content-length')
+  const parsedLength = contentLength ? Number(contentLength) : NaN
+  return {
+    blob,
+    size: Number.isFinite(parsedLength) ? parsedLength : blob.size,
+    contentType: res.headers.get('content-type') || blob.type || '',
+  }
 }
 
 export async function restoreProjectCheckpoint(

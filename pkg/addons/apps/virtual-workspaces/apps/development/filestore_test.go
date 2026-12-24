@@ -18,6 +18,7 @@ package development
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -66,5 +67,43 @@ func TestFileStoreTree(t *testing.T) {
 	}
 	if err := tree.RecordPreviewCheckpoint(t.Context(), scope, SourceChange{SourceRevision: revision}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFileStoreTreeReadsLargeTextUpToMaxTextBytes(t *testing.T) {
+	store := workspace.NewFileStore(t.TempDir())
+	store.SetLedger(workspace.NewMemoryLedger())
+	scope := Scope{Cluster: "ws1", Project: "shop", ProjectUID: "uid-2"}
+
+	largeText := strings.Repeat("a", 300<<10)
+	largeBin := make([]byte, 300<<10)
+	copy(largeBin, []byte{0x89, 'P', 'N', 'G', 0, 0, 1})
+	hugeText := strings.Repeat("b", maxTextBytes+1)
+
+	if err := store.ApplyFiles(t.Context(), storeScope(scope), []workspace.File{
+		{Path: "web/templates.json", Content: largeText},
+		{Path: "web/asset.bin", Content: string(largeBin)},
+		{Path: "web/huge.txt", Content: hugeText},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tree := FileStoreTree(store)
+	read, err := tree.Read(t.Context(), scope, maxTextBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := make(map[string]TreeFile, len(read.Files))
+	for _, f := range read.Files {
+		files[f.Path] = f
+	}
+	if f := files["web/templates.json"]; f.Binary || f.Truncated || f.Size != int64(len(largeText)) || f.Content != largeText {
+		t.Errorf("300 KiB text file = binary:%v truncated:%v size:%d contentLen:%d, want complete text", f.Binary, f.Truncated, f.Size, len(f.Content))
+	}
+	if f := files["web/asset.bin"]; !f.Binary || f.Truncated || f.Size != int64(len(largeBin)) {
+		t.Errorf("300 KiB binary file = binary:%v truncated:%v size:%d, want binary size %d", f.Binary, f.Truncated, f.Size, len(largeBin))
+	}
+	if f := files["web/huge.txt"]; f.Binary || !f.Truncated || f.Size != int64(len(hugeText)) {
+		t.Errorf("oversized text file = binary:%v truncated:%v size:%d, want truncated text", f.Binary, f.Truncated, f.Size)
 	}
 }
