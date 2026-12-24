@@ -521,6 +521,7 @@ function closeWorkbench(): void {
 function selectWorkbenchTab(tab: WorkbenchTab): void {
   workbenchExplicitlyOpened.value = true
   if (tab !== 'launcher') previousWorkbenchTabBeforeLauncher.value = null
+  else if (workbench.value.activeTabID !== 'launcher') previousWorkbenchTabBeforeLauncher.value = workbench.value.activeTabID
   workbench.value = activateAgentWorkbenchTab(workbench.value, tab)
   workspaceOpen.value = true
   ensureWorkbenchSurfaceMounted(tab)

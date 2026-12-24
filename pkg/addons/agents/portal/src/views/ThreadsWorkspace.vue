@@ -3345,6 +3345,7 @@ function toggleWorkbenchMaximize(): void {
 
 function selectWorkbenchTab(tab: WorkbenchTab): void {
   if (tab !== 'launcher') previousWorkbenchTabBeforeLauncher.value = null
+  else if (workbench.value.activeTabID !== 'launcher') previousWorkbenchTabBeforeLauncher.value = workbench.value.activeTabID
   workbench.value = activateAgentWorkbenchTab(workbench.value, tab)
   workspaceOpen.value = true
   if (tab.startsWith('side-question:')) {

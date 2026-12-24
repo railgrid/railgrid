@@ -4092,7 +4092,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         activeProjectName: { value: string }
         anchoredProjectName: { value: string }
         toggleWorkbench: (event: MouseEvent) => void
+        selectWorkbenchTab: (tab: string) => void
         openWorkbenchLauncherTab: () => void
+        selectWorkbenchLauncherTab: (tab: string) => void
         dismissWorkbenchLauncher: () => void
         openLocalCodeTab: () => void
         openProjectInWorkbench: (name: string) => void
@@ -4211,6 +4213,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       expect(s.workbench.value.activeTabID).toBe('launcher')
       s.dismissWorkbenchLauncher()
       expect(s.workspaceOpen.value).toBe(true)
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['code'])
       expect(s.workbench.value.activeTabID).toBe('code')
 
       // 7. Binding a hosted project on an edge thread or switching hosted project while closed strips stale tabs to 'launcher'.
@@ -4232,6 +4235,20 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       expect(s.activeProjectName.value).toBe('beta-app')
       expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['launcher'])
       expect(s.workbench.value.activeTabID).toBe('launcher')
+
+      // 8. Re-selecting an already-open launcher tab records the tab the user switched from.
+      s.openProjectInWorkbench('alpha-app')
+      await nextTick()
+      s.openWorkbenchLauncherTab()
+      s.selectWorkbenchLauncherTab('code')
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['preview', 'code'])
+      s.openWorkbenchLauncherTab()
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['preview', 'code', 'launcher'])
+      s.selectWorkbenchTab('preview')
+      s.selectWorkbenchTab('launcher')
+      s.dismissWorkbenchLauncher()
+      expect(s.workbench.value.tabs.map(t => t.id)).toEqual(['preview', 'code'])
+      expect(s.workbench.value.activeTabID).toBe('preview')
     } finally {
       scope.stop()
       if (hadHTMLElement) Object.defineProperty(globalThis, 'HTMLElement', { value: origHTMLElement, configurable: true })
