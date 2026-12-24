@@ -33,6 +33,7 @@ describe('ChatMessage whole-thread image gallery wiring', () => {
     expect(chatMessageSource).toContain('createAttachmentImageHydrator')
     expect(chatMessageSource).toContain('attachmentHydrator.sync(root.value, effectiveAttachmentLoader.value)')
     expect(chatMessageSource).toContain('attachmentHydrator.dispose()')
+    expect(agentChatSource).toContain('const loadChatAttachmentByID = computed(')
     expect(agentChatSource).toContain(':load-attachment-by-id="loadChatAttachmentByID"')
   })
 })

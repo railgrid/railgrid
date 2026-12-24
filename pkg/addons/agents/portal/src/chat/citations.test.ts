@@ -211,6 +211,12 @@ describe('resource citations in a conversation', () => {
       expect(html).toContain('Saved locally on edge')
       expect(html).toContain('src="/assets/logo.png"')
       expect(html).not.toContain('/home/tarkin/cat.jpg')
+
+      const rawHtml = sanitizedMarkdown('<img src="/home/tarkin/raw.jpg" alt="Raw local"> <img src="/assets/logo.png" alt="Asset">')
+      expect(rawHtml).toContain('data-railgrid-local-image="true"')
+      expect(rawHtml).toContain('Saved locally on edge')
+      expect(rawHtml).not.toContain('/home/tarkin/raw.jpg')
+      expect(rawHtml).toContain('src="/assets/logo.png"')
     } finally {
       ;(globalThis as { DOMParser?: unknown }).DOMParser = prevDOMParser
     }

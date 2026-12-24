@@ -256,7 +256,7 @@ func (s *Service) StoreSessionImage(ctx context.Context, scope assistant.Scope, 
 		if existing.SessionID == "" {
 			return s.Turns.BindAttachment(ctx, scope, id, sessionID, turnID)
 		}
-		if existing.SessionID != sessionID {
+		if existing.SessionID != sessionID || (existing.TurnID != "" && existing.TurnID != turnID) {
 			return assistant.Attachment{}, ErrIdentityConflict
 		}
 		return existing, nil

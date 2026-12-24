@@ -360,7 +360,7 @@ func scanMarkdownImages(src string, defs map[string]markdownDestSpan) []markdown
 			after := altEnd + 1
 			// Inline image: ![alt](...)
 			if after < n && src[after] == '(' {
-				dStart, dEnd, angle, dest, ok := parseInlineImageParen(src, after)
+				dStart, dEnd, parenEnd, angle, dest, ok := parseInlineImageParen(src, after)
 				if ok {
 					spans = append(spans, markdownDestSpan{
 						destStart: dStart,
@@ -368,7 +368,7 @@ func scanMarkdownImages(src string, defs map[string]markdownDestSpan) []markdown
 						angle:     angle,
 						dest:      dest,
 					})
-					pos = after + 1
+					pos = parenEnd
 					continue
 				}
 			}
@@ -503,19 +503,20 @@ func findClosingBracket(src string, openPos int) int {
 }
 
 // parseInlineImageParen parses (...) starting at openParen and returns the byte
-// span of the destination (including enclosing <...> if angle-bracketed).
-func parseInlineImageParen(src string, openParen int) (destStart, destEnd int, angle bool, dest string, ok bool) {
+// span of the destination (including enclosing <...> if angle-bracketed) and
+// the index immediately after the closing ')'.
+func parseInlineImageParen(src string, openParen int) (destStart, destEnd, parenEnd int, angle bool, dest string, ok bool) {
 	n := len(src)
 	i := openParen + 1
 	for i < n && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n') {
 		i++
 	}
 	if i >= n || src[i] == ')' {
-		return 0, 0, false, "", false
+		return 0, 0, 0, false, "", false
 	}
 	dStart, dEnd, isAngle, rawDest, valid := parseDestination(src, i, false)
 	if !valid {
-		return 0, 0, false, "", false
+		return 0, 0, 0, false, "", false
 	}
 	j := dEnd
 	// Skip whitespace before optional title or closing ')'.
@@ -525,27 +526,27 @@ func parseInlineImageParen(src string, openParen int) (destStart, destEnd int, a
 		j++
 	}
 	if j >= n {
-		return 0, 0, false, "", false
+		return 0, 0, 0, false, "", false
 	}
 	if src[j] == ')' {
-		return dStart, dEnd, isAngle, rawDest, true
+		return dStart, dEnd, j + 1, isAngle, rawDest, true
 	}
 	if !sawWS {
-		return 0, 0, false, "", false
+		return 0, 0, 0, false, "", false
 	}
 	// Optional title: "...", '...', or (...).
 	titleEnd, titleOK := skipMarkdownTitle(src, j)
 	if !titleOK {
-		return 0, 0, false, "", false
+		return 0, 0, 0, false, "", false
 	}
 	j = titleEnd
 	for j < n && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r' || src[j] == '\n') {
 		j++
 	}
 	if j >= n || src[j] != ')' {
-		return 0, 0, false, "", false
+		return 0, 0, 0, false, "", false
 	}
-	return dStart, dEnd, isAngle, rawDest, true
+	return dStart, dEnd, j + 1, isAngle, rawDest, true
 }
 
 func parseDestination(src string, start int, isDef bool) (destStart, destEnd int, angle bool, dest string, ok bool) {

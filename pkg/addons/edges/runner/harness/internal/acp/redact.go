@@ -201,6 +201,7 @@ func RedactResult(result harness.Result, err error, secrets []string) (harness.R
 		return result, err
 	}
 	result.Blocker = RedactSecrets(result.Blocker, expanded)
+	result.Final = RedactSecrets(result.Final, expanded)
 	if result.Clarification != nil {
 		result.Clarification = RedactClarification(result.Clarification, expanded)
 	}

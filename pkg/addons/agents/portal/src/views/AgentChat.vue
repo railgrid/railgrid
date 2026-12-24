@@ -1855,9 +1855,12 @@ function loadMcpApp(app: ToolApp, signal: AbortSignal): Promise<VerifiedMcpAppVi
 function loadChatAttachment(receipt: AgentKitAttachmentReceipt, signal: AbortSignal): Promise<Blob> {
   return props.api.attachmentBytes(props.name, draftScope.value, receipt.id, signal)
 }
-function loadChatAttachmentByID(id: string, signal: AbortSignal): Promise<Blob> {
-  return props.api.attachmentBytes(props.name, draftScope.value, id, signal)
-}
+const loadChatAttachmentByID = computed(() => {
+  const api = props.api
+  const name = props.name
+  const scope = draftScope.value
+  return (id: string, signal: AbortSignal): Promise<Blob> => api.attachmentBytes(name, scope, id, signal)
+})
 function messageReceipts(message: ChatMessage): AgentKitAttachmentReceipt[] {
   return (message.attachments ?? []).flatMap(id => receipts.value.get(id) ?? [])
 }

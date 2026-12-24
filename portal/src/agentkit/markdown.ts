@@ -840,7 +840,7 @@ function decorateAttachmentImagesInDoc(doc: Document): boolean {
       changed = true
       continue
     }
-    if (src === LOCAL_IMAGE_HASH_SENTINEL) {
+    if (src === LOCAL_IMAGE_HASH_SENTINEL || isHostLocalImagePath(src)) {
       const placeholder = doc.createElement('span')
       placeholder.className = 'k-ai-markdown-image-placeholder is-local'
       placeholder.setAttribute('data-railgrid-local-image', 'true')
@@ -868,7 +868,9 @@ function renderSanitizedHTML(
   ensureSanitizerHook()
   const { html: rawHTML, fileEntries } = rewriteConversationLinks(source || '', subagentTargets, fileLinks)
   const sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
-  const hasAttachmentImages = sanitized.includes(ATTACHMENT_IMAGE_HASH_PREFIX) || sanitized.includes(LOCAL_IMAGE_HASH_SENTINEL)
+  const hasAttachmentImages = sanitized.includes(ATTACHMENT_IMAGE_HASH_PREFIX)
+    || sanitized.includes(LOCAL_IMAGE_HASH_SENTINEL)
+    || sanitized.includes('<img')
   const hasSubagents = sanitized.includes(SUBAGENT_LINK_PREFIX)
   const hasFileLinks = sanitized.includes(FILE_LINK_HASH_PREFIX) || (Boolean(fileLinks) && sanitized.includes('<code'))
   const hasEntities = sanitized.includes('<code') || sanitized.includes('<a ')

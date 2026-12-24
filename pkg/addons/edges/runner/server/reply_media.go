@@ -373,7 +373,7 @@ func openAndReadRootImage(root resolvedMediaRoot, rel string, maxBytes int64) (k
 	if detected == "" {
 		return "", "", nil, "", false
 	}
-	return root.realDir + "\x00" + slashRel, filepath.Base(current), buf, detected, true
+	return filepath.Clean(current), filepath.Base(current), buf, detected, true
 }
 
 func detectRasterImageMIME(data []byte) string {

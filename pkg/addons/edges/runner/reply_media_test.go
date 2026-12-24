@@ -143,4 +143,17 @@ func TestExtractAndRewriteMarkdownImageDestinations(t *testing.T) {
 	if rewritten != wantRewritten {
 		t.Fatalf("RewriteMarkdownImageDestinations mismatch:\ngot:\n%s\nwant:\n%s", rewritten, wantRewritten)
 	}
+
+	titleMD := `![cat](/a/cat.png "title ![fake](/a/fake.png)")`
+	if gotTitle := ExtractMarkdownImageDestinations(titleMD); !reflect.DeepEqual(gotTitle, []string{"/a/cat.png"}) {
+		t.Fatalf("expected only outer image destination, got %#v", gotTitle)
+	}
+	gotTitleRewritten := RewriteMarkdownImageDestinations(titleMD, map[string]string{
+		"/a/cat.png":  "railgrid-attachment://out-cat",
+		"/a/fake.png": "railgrid-attachment://out-fake",
+	})
+	wantTitleRewritten := `![cat](railgrid-attachment://out-cat "title ![fake](/a/fake.png)")`
+	if gotTitleRewritten != wantTitleRewritten {
+		t.Fatalf("title rewrite mismatch:\ngot:  %s\nwant: %s", gotTitleRewritten, wantTitleRewritten)
+	}
 }
