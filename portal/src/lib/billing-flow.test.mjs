@@ -74,4 +74,41 @@ test('the billing panel is addressed by organization, optionally opened on one a
   assert.deepEqual(JSON.parse(JSON.stringify(api.billingSettingsLocation('org-a', 'workspaces'))), {
     path: '/org-a/settings/organizations', query: { panel: 'billing', review: '1', meter: 'workspaces' },
   })
+  const scopePath = path => `/org-a/ws-1${path}`
+  assert.deepEqual(JSON.parse(JSON.stringify(api.scopedBillingSettingsLocation(scopePath))), {
+    path: '/org-a/ws-1/settings/organizations', query: { panel: 'billing' },
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(api.scopedBillingSettingsLocation(scopePath, { review: true }))), {
+    path: '/org-a/ws-1/settings/organizations', query: { panel: 'billing', review: '1' },
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(api.scopedBillingSettingsLocation(scopePath, { meter: 'workspaces' }))), {
+    path: '/org-a/ws-1/settings/organizations', query: { panel: 'billing', review: '1', meter: 'workspaces' },
+  })
+})
+
+test('default-plan upgrade eligibility follows the configured default plan and requires another plan', () => {
+  const { api } = fixture()
+  const plans = [
+    { name: 'free', current: true },
+    { name: 'team', current: false },
+  ]
+  assert.equal(api.canUpgradeDefaultPlan({ installed: true, defaultPlan: 'free', plan: 'free', plans }), true)
+  assert.equal(api.canUpgradeDefaultPlan({ installed: true, defaultPlan: 'starter', plan: 'Starter', plans: [
+    { name: 'starter', current: true },
+    { name: 'pro', current: false },
+  ] }), true, 'respects custom configured default plan names')
+  assert.equal(api.canUpgradeDefaultPlan({ installed: true, defaultPlan: 'free', plans: [
+    { name: 'free', current: false },
+    { name: 'team', current: false },
+  ] }), true, 'falls back to defaultPlan when plan is omitted')
+  assert.equal(api.canUpgradeDefaultPlan({ installed: true, defaultPlan: 'free', plans: [
+    { name: 'free', current: false },
+  ] }), false, 'excludes the active default plan by name in single-plan catalogs')
+  assert.equal(api.canUpgradeDefaultPlan({ installed: true, defaultPlan: 'free', plan: 'team', plans: [
+    { name: 'free', current: false },
+    { name: 'team', current: true },
+  ] }), false)
+  assert.equal(api.canUpgradeDefaultPlan({ installed: true, plan: 'free', plans }), false, 'requires confirmed defaultPlan')
+  assert.equal(api.canUpgradeDefaultPlan({ installed: false, defaultPlan: 'free', plan: 'free', plans }), false)
+  assert.equal(api.canUpgradeDefaultPlan(null), false)
 })
