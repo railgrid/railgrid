@@ -368,7 +368,7 @@ type PutOptions struct {
 }
 
 // PutFile writes one whole file of text or binary bytes atomically. Text is
-// bounded by MaxWriteBytes and binary content by MaxBinaryWriteBytes; an
+// bounded by MaxTextFileBytes and binary content by MaxBinaryWriteBytes; an
 // over-bound write returns *FileTooLargeError. An unchanged write does not
 // advance the source revision. The result reports Created and Binary.
 func (s *FileStore) PutFile(ctx context.Context, scope Scope, opts PutOptions) (MutationResult, error) {
@@ -421,7 +421,7 @@ func (s *FileStore) PutFile(ctx context.Context, scope Scope, opts PutOptions) (
 // both sides are bounded text, otherwise a binary result without line data.
 func putMutationResult(clean string, current mutationTarget, data []byte) MutationResult {
 	var result MutationResult
-	if !isBinary(data) && (!current.existed || (current.content != nil && !current.binary)) {
+	if !isBinary(data) && len(data) <= MaxWriteBytes && (!current.existed || (current.content != nil && !current.binary)) {
 		result = mutationResult("put_file", clean, current.content, string(data), 0)
 	} else {
 		result = binaryMutationResult("put_file", clean, int64(len(data)), fileVersion(data))

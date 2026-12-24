@@ -161,12 +161,21 @@ func TestPutFilePreconditionsAndBounds(t *testing.T) {
 		t.Fatalf("replace revision = %d, want %d", after, revision+1)
 	}
 
+	largeText := []byte(strings.Repeat("x", 300<<10))
+	createdText, err := store.PutFile(ctx, scope, PutOptions{Path: "data/templates.json", Data: largeText, CreateOnly: true})
+	if err != nil {
+		t.Fatalf("300 KiB text put failed: %v", err)
+	}
+	if !createdText.Changed || !createdText.Created || createdText.Binary || createdText.Diff != "" || createdText.Size != int64(len(largeText)) || createdText.Version != fileVersion(largeText) {
+		t.Fatalf("large text put result = %#v", createdText)
+	}
+
 	var tooLarge *FileTooLargeError
 	if _, err := store.PutFile(ctx, scope, PutOptions{Path: "huge.bin", Data: pngBytes(MaxBinaryWriteBytes + 1)}); !errors.As(err, &tooLarge) || !tooLarge.Binary {
 		t.Fatalf("oversized binary = %v, want binary FileTooLargeError", err)
 	}
-	if _, err := store.PutFile(ctx, scope, PutOptions{Path: "huge.txt", Data: []byte(strings.Repeat("x", MaxWriteBytes+1))}); !errors.As(err, &tooLarge) || tooLarge.Binary {
-		t.Fatalf("oversized text = %v, want text FileTooLargeError", err)
+	if _, err := store.PutFile(ctx, scope, PutOptions{Path: "huge.txt", Data: []byte(strings.Repeat("x", MaxTextFileBytes+1))}); !errors.As(err, &tooLarge) || tooLarge.Binary || tooLarge.Limit != MaxTextFileBytes {
+		t.Fatalf("oversized text = %v, want text FileTooLargeError with limit %d", err, MaxTextFileBytes)
 	}
 
 	text, err := store.PutFile(ctx, scope, PutOptions{Path: "notes.txt", Data: []byte("a\nb\n")})

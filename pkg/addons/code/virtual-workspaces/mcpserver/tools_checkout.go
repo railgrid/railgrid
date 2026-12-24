@@ -50,7 +50,7 @@ func registerCheckoutTools(srv *mcp.Server, deps Deps, ident identity) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "checkout_repository",
 		Title:       "Read a repository's files",
-		Description: "Read the tree of a managed Repository at a ref (default branch by default) and return the files inline as JSON text {repositoryRef, name, phase, ref, commitSHA, files:[{path, content, encoding?}], skipped}. Text files are UTF-8 (256 KiB each, 500 files). Binary files are skipped unless binaryEncoding=base64, which returns them with encoding=base64. Files over a limit are skipped and listed. Used to import an existing repository or read one into a workspace.",
+		Description: "Read the tree of a managed Repository at a ref (default branch by default) and return the files inline as JSON text {repositoryRef, name, phase, ref, commitSHA, files:[{path, content, encoding?}], skipped}. Text files are UTF-8 (2 MiB each, 500 files). Binary files are skipped unless binaryEncoding=base64, which returns them with encoding=base64. Files over a limit are skipped and listed. Used to import an existing repository or read one into a workspace.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, OpenWorldHint: &yes},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in checkoutRepositoryInput) (*mcp.CallToolResult, any, error) {
 		dyn, err := tenantClient(deps, ident)

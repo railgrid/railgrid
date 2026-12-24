@@ -182,6 +182,9 @@ func (s *Server) readFileRaw(w http.ResponseWriter, r *http.Request, call verbs.
 	}
 	header.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": name}))
 	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
 	_, _ = io.Copy(w, contextReader{ctx: ctx, reader: f})
 }
 
@@ -200,6 +203,8 @@ func (r contextReader) Read(p []byte) (int, error) {
 // extensionTypes fills in web-asset types Go's table (and a minimal image's
 // mime.types) lacks.
 var extensionTypes = map[string]string{
+	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+	".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp", ".svg": "image/svg+xml",
 	".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".obj": "model/obj", ".stl": "model/stl",
 	".usdz": "model/vnd.usdz+zip", ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf",
 	".otf": "font/otf", ".ico": "image/vnd.microsoft.icon", ".mp3": "audio/mpeg", ".wav": "audio/wav",

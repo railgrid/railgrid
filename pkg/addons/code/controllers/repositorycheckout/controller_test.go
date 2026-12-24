@@ -76,7 +76,7 @@ func TestCheckoutInputOptsIntoBinariesByAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := backend.RepositoryCheckoutInput{Ref: "main", MaxFiles: 500, MaxFileBytes: 256 << 10, MaxTotalBytes: 16 << 20}
+	want := backend.RepositoryCheckoutInput{Ref: "main", MaxFiles: 500, MaxFileBytes: 2 << 20, MaxTotalBytes: 16 << 20}
 	if legacy != want {
 		t.Fatalf("unannotated input = %+v, want the text-only bounds %+v", legacy, want)
 	}
@@ -86,7 +86,7 @@ func TestCheckoutInputOptsIntoBinariesByAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = backend.RepositoryCheckoutInput{Ref: "main", MaxFiles: 500, MaxFileBytes: 256 << 10, IncludeBinary: true, MaxBinaryFileBytes: 25 << 20, MaxTotalBytes: 48 << 20}
+	want = backend.RepositoryCheckoutInput{Ref: "main", MaxFiles: 500, MaxFileBytes: 2 << 20, IncludeBinary: true, MaxBinaryFileBytes: 25 << 20, MaxTotalBytes: 48 << 20}
 	if binary != want {
 		t.Fatalf("annotated input = %+v, want %+v", binary, want)
 	}

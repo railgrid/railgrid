@@ -1257,7 +1257,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                 </div>
 
                 <p v-if="uploadInfoOpen && !attachedSource" class="lp-info-note">
-                  Import an unclaimed GitHub repository (or paste <span class="mono">owner/repo</span> to register it inline), or upload a local folder / code files in automatic 100-file batches (256 KiB per text file, 25 MiB per binary file).
+                  Import an unclaimed GitHub repository (or paste <span class="mono">owner/repo</span> to register it inline), or upload a local folder / code files in automatic 100-file batches (2 MiB per text file, 25 MiB per binary file).
                 </p>
               </div>
 

@@ -195,13 +195,14 @@ describe('ProjectCodePane defaults', () => {
 
   it('rejects oversized text files before uploading', async () => {
     const uploadProjectFiles = vi.fn(async () => ({ files: [] }))
-    const bigText = new File(['a'.repeat(300 * 1024)], 'package-lock.json')
+    const bigTextSize = Math.round(2.1 * 1024 * 1024)
+    const bigText = new File(['a'.repeat(bigTextSize)], 'package-lock.json')
     const state = mountCodePane({
       uploadProjectFiles,
       validatePreparedProjectUpload: async (prepared: { files: Array<{ path: string; size: number }> }) => ({
         ...prepared,
         files: [],
-        oversized: [{ path: 'package-lock.json', size: bigText.size, limit: 256 * 1024, kind: 'text' }],
+        oversized: [{ path: 'package-lock.json', size: bigText.size, limit: 2 * 1024 * 1024, kind: 'text' }],
         totalBytes: 0,
         batchCount: 0,
       }),
@@ -211,8 +212,76 @@ describe('ProjectCodePane defaults', () => {
     expect(uploadProjectFiles).not.toHaveBeenCalled()
     expect(state.uploadNotice.value).toEqual({
       tone: 'error',
-      message: 'Text files must be 256 KiB or smaller: package-lock.json (300 KiB).',
+      message: 'Text files must be 2 MiB or smaller: package-lock.json (2.1 MiB).',
     })
+  })
+
+  it('falls back to HEAD raw version when overwriting a truncated text file', async () => {
+    const uploadProjectFiles = vi.fn(async () => ({ files: [] }))
+    const readProjectFile = vi.fn(async () => ({ path: 'data/templates.json', content: '', truncated: true, version: '' }))
+    const readProjectFileVersion = vi.fn(async () => 'sha256:full-version')
+    const state = mountCodePane({
+      uploadProjectFiles,
+      readProjectFile,
+      readProjectFileVersion,
+    })
+    state.files.value = [{ path: 'data/templates.json' }]
+
+    await state.runUploadCandidates([
+      { file: new File(['{}'], 'templates.json'), relativePath: 'data/templates.json' },
+    ], '')
+    expect(state.uploadConflict.value?.existingPaths).toEqual(['data/templates.json'])
+
+    await state.resolveConflictOverwrite()
+    expect(readProjectFile).toHaveBeenCalledWith({}, 'demo', 'data/templates.json')
+    expect(readProjectFileVersion).toHaveBeenCalledWith({}, 'demo', 'data/templates.json')
+    expect(uploadProjectFiles).toHaveBeenCalledWith(
+      {},
+      'demo',
+      expect.objectContaining({
+        overwrite: true,
+        expectedVersions: { 'data/templates.json': 'sha256:full-version' },
+      }),
+    )
+  })
+
+  it('previews image files via readProjectFileBlob and revokes object URLs on switch or close', async () => {
+    const createObjectURL = vi.fn(() => 'blob:mock-image-1')
+    const revokeObjectURL = vi.fn()
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    URL.createObjectURL = createObjectURL
+    URL.revokeObjectURL = revokeObjectURL
+    try {
+      const readProjectFile = vi.fn(async () => ({ path: 'README.md', content: '# Hi', version: 'v1' }))
+      const readProjectFileBlob = vi.fn(async () => ({
+        blob: new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+        size: 64614,
+        contentType: 'image/png',
+      }))
+      const state = mountCodePane({ readProjectFile, readProjectFileBlob })
+
+      await state.selectFile('evaluation-2026-09-13/issues-dev-desktop.png')
+      expect(readProjectFileBlob).toHaveBeenCalledWith({}, 'demo', 'evaluation-2026-09-13/issues-dev-desktop.png', expect.any(AbortSignal))
+      expect(readProjectFile).not.toHaveBeenCalled()
+      expect(state.fileIsImage.value).toBe(true)
+      expect(state.fileBinary.value).toBe(false)
+      expect(state.imageUrl.value).toBe('blob:mock-image-1')
+      expect(createObjectURL).toHaveBeenCalledTimes(1)
+
+      await state.selectFile('README.md')
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-image-1')
+      expect(state.fileIsImage.value).toBe(false)
+      expect(state.imageUrl.value).toBe('')
+      expect(readProjectFile).toHaveBeenCalledWith({}, 'demo', 'README.md')
+
+      await state.selectFile('archive.zip')
+      expect(state.fileIsImage.value).toBe(false)
+      expect(readProjectFileBlob).toHaveBeenCalledTimes(1)
+    } finally {
+      URL.createObjectURL = origCreate
+      URL.revokeObjectURL = origRevoke
+    }
   })
 
   it('recomputes all colliding paths from refreshed files after a partial 409 target_exists', async () => {
@@ -283,6 +352,9 @@ describe('ProjectCodePane defaults', () => {
 function mountCodePane(overrides: {
   uploadProjectFiles?: ReturnType<typeof vi.fn>
   listProjectFiles?: ReturnType<typeof vi.fn>
+  readProjectFile?: ReturnType<typeof vi.fn>
+  readProjectFileBlob?: ReturnType<typeof vi.fn>
+  readProjectFileVersion?: ReturnType<typeof vi.fn>
   chunkProjectUploadFiles?: (items: unknown[]) => unknown[][]
   validatePreparedProjectUpload?: (prepared: { files: Array<{ path: string; size: number }> }) => Promise<unknown>
 } = {}) {
@@ -294,29 +366,32 @@ function mountCodePane(overrides: {
   const props = reactive({ api: { ctx: {} }, projectName: 'demo', active: false, refreshTick: 0 })
   const uploadProjectFiles = overrides.uploadProjectFiles ?? vi.fn(async () => ({ files: [] }))
   const listProjectFiles = overrides.listProjectFiles ?? vi.fn(async () => ({ files: [] }))
+  const readProjectFile = overrides.readProjectFile ?? vi.fn(async () => ({ path: 'a.ts', content: '', version: 'v1' }))
+  const readProjectFileBlob = overrides.readProjectFileBlob ?? vi.fn(async () => ({ blob: new Blob(), size: 0, contentType: 'image/png' }))
+  const readProjectFileVersion = overrides.readProjectFileVersion ?? vi.fn(async () => 'v1')
   const chunkProjectUploadFiles = overrides.chunkProjectUploadFiles ?? ((items: unknown[]) => (items.length ? [items] : []))
   const validatePreparedProjectUpload = overrides.validatePreparedProjectUpload ?? (async (prepared: unknown) => prepared)
   const formatOversizedUploadError = (items: Array<{ path: string; size: number; kind: string }>) => {
-    const sample = items.slice(0, 2).map(item => `${item.path} (${Math.round(item.size / 1024)} KiB)`).join(', ')
+    const sample = items.slice(0, 2).map(item => `${item.path} (${(item.size / (1024 * 1024)).toFixed(1)} MiB)`).join(', ')
     return items.every(i => i.kind === 'text')
-      ? `Text files must be 256 KiB or smaller: ${sample}.`
+      ? `Text files must be 2 MiB or smaller: ${sample}.`
       : `Files must be 25 MiB or smaller: ${sample}.`
   }
   return new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch',
-    'Check', 'ChevronDown', 'ChevronRight', 'Copy', 'FileText', 'FolderOpen', 'FolderUp',
-    'ListTree', 'Loader2', 'MoreVertical', 'RefreshCw', 'Search', 'Upload', 'WrapText', 'X',
+    'Check', 'ChevronDown', 'ChevronRight', 'Copy', 'Download', 'FileText', 'FolderOpen', 'FolderUp',
+    'ListTree', 'Loader2', 'Maximize2', 'Minimize2', 'MoreVertical', 'RefreshCw', 'Search', 'Upload', 'WrapText', 'X',
     'InlineNotification', 'dragCarriesFiles', 'chunkProjectUploadFiles', 'encodeProjectUploadFile',
     'extractDroppedProjectFiles', 'formatOversizedUploadError', 'prepareProjectUploadFiles', 'validatePreparedProjectUpload',
-    'listProjectFiles', 'readProjectFile', 'uploadProjectFiles', 'CodeFileIcon',
+    'listProjectFiles', 'readProjectFile', 'readProjectFileBlob', 'readProjectFileVersion', 'uploadProjectFiles', 'CodeFileIcon',
     'highlightCodeLines', 'ancestorDirs', 'buildCodeTree', 'flattenCodeTree',
     'pickDefaultCodeFile', 'defineProps',
     `${compiled}
-    return { wordWrap, files, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite }`,
+    return { wordWrap, files, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite, selectFile, closeActiveFile, fileIsImage, fileBinary, imageUrl, imageActualSize }`,
   )(
     computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
-    {}, {}, {}, {}, {}, {}, {},
     {}, {}, {}, {}, {}, {}, {}, {},
+    {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
     {}, () => false, chunkProjectUploadFiles, async (e: { path: string }) => ({ name: e.path, content: 'hi' }),
     async () => ({ files: [], hasDirectories: false }), formatOversizedUploadError,
     (c: Array<{ file: File; relativePath?: string }>) => ({
@@ -329,7 +404,7 @@ function mountCodePane(overrides: {
       rootFolderName: '',
     }),
     validatePreparedProjectUpload,
-    listProjectFiles, vi.fn(async () => ({ path: 'a.ts', content: '', version: 'v1' })), uploadProjectFiles, {},
+    listProjectFiles, readProjectFile, readProjectFileBlob, readProjectFileVersion, uploadProjectFiles, {},
     highlightCodeLines, ancestorDirs, buildCodeTree, flattenCodeTree,
     pickDefaultCodeFile, () => props,
   )
