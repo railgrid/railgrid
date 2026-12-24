@@ -329,6 +329,7 @@ export interface AgentChatClient {
   editSession(sessionID: string, input: { title?: string; model?: string; settings?: Record<string, unknown>; archived?: boolean }, signal?: AbortSignal): Promise<AgentSession>
   discardSession(sessionID: string, signal?: AbortSignal): Promise<void>
   getSnapshot(sessionID: string, input?: { after?: number; before?: number; limit?: number }, signal?: AbortSignal): Promise<AgentSessionSnapshot>
+  attachmentBytes(sessionID: string, id: string, signal?: AbortSignal): Promise<Blob>
   sendTurn(sessionID: string, content: string, opts?: { clientRequestID?: string; attachments?: string[]; skills?: string[]; data?: Record<string, unknown> }): Promise<AgentTurn | unknown>
   steer(sessionID: string, content: string, opts?: { turnID?: string; clientRequestID?: string }): Promise<Item>
   respond(sessionID: string, input: { requestID: string; approved?: boolean; answer?: string; note?: string }): Promise<Request>
@@ -436,6 +437,19 @@ export function createAgentChatClient(
     async getSnapshot(sessionID, input = {}, signal) {
       const res = await postVerb<unknown>('items', { sessionID, ...input }, signal)
       return unwrapSnapshot(res)
+    },
+
+    async attachmentBytes(sessionID, id, signal) {
+      const sid = sessionID.trim()
+      const attID = encodeURIComponent(id.trim())
+      if (!sid || !attID) throw new AgentChatError(0, 'attachmentBytes requires sessionID and id')
+      const url = verbURL(`attachments/${attID}`, { sessionID: sid })
+      const response = await ctx.fetch(url, { method: 'GET', headers: { Accept: '*/*' }, signal })
+      if (!response.ok) {
+        const text = await response.text().catch(() => '')
+        throw new AgentChatError(response.status, text.trim() || `HTTP ${response.status}`)
+      }
+      return await response.blob()
     },
 
     async sendTurn(sessionID, content, opts = {}) {

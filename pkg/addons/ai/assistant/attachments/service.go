@@ -113,6 +113,9 @@ func (s *Service) Upload(ctx context.Context, scope assistant.Scope, actor strin
 	if up.ID == "" {
 		up.ID = "att-" + strings.ToLower(rand.Text())
 	}
+	if strings.HasPrefix(up.ID, OutputIDPrefix) {
+		return assistant.Attachment{}, false, fmt.Errorf("%w: attachment ID prefix %q is reserved", assistantstore.ErrInvalid, OutputIDPrefix)
+	}
 	if err := ValidateID(up.ID); err != nil {
 		return assistant.Attachment{}, false, fmt.Errorf("%w: %v", assistantstore.ErrInvalid, err)
 	}
@@ -158,43 +161,93 @@ func (s *Service) Upload(ctx context.Context, scope assistant.Scope, actor strin
 	return saved, true, nil
 }
 
-// SaveTurnAttachment stores an image produced by a tool call during a turn and
-// immediately binds it to (sessionID, turnID) so the chat UI can serve it via
-// the authenticated attachment endpoint and session cleanup removes it.
-// Unlike Upload, it does not consume the user's draft quota and its visibility
-// follows the session it is bound to (shared sessions let any viewer open it).
-func (s *Service) SaveTurnAttachment(ctx context.Context, scope assistant.Scope, sessionID, turnID string, up Upload) (assistant.Attachment, error) {
+type assistantImageOptions struct {
+	sanitizeFilename bool
+	defaultFilename  string
+	requiredPrefix   string
+	deterministicID  bool
+	reconcileExists  bool
+}
+
+func (s *Service) saveAssistantImage(ctx context.Context, scope assistant.Scope, sessionID, turnID string, up Upload, opts assistantImageOptions) (assistant.Attachment, error) {
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnID) == "" {
-		return assistant.Attachment{}, fmt.Errorf("%w: a turn attachment needs a sessionID and turnID", assistantstore.ErrInvalid)
+		return assistant.Attachment{}, fmt.Errorf("%w: sessionID and turnID are required", assistantstore.ErrInvalid)
 	}
-	if up.ID == "" {
-		up.ID = "att-" + strings.ToLower(rand.Text())
+	if len(up.Data) == 0 || len(up.Data) > MaxImageBytes {
+		return assistant.Attachment{}, fmt.Errorf("%w: assistant image must be between 1 and %d bytes", assistantstore.ErrInvalid, MaxImageBytes)
 	}
-	if err := ValidateID(up.ID); err != nil {
-		return assistant.Attachment{}, fmt.Errorf("%w: %v", assistantstore.ErrInvalid, err)
+	rawFilename := strings.TrimSpace(up.Filename)
+	if rawFilename == "" && opts.defaultFilename != "" {
+		rawFilename = opts.defaultFilename
 	}
-	filename := strings.TrimSpace(up.Filename)
-	if filename == "" {
-		filename = "screenshot.png"
+	detectName := rawFilename
+	if opts.sanitizeFilename {
+		detectName = SanitizeOutputFilename(rawFilename, up.ContentType)
 	}
-	contentType := DetectContentType(filename, up.ContentType, up.Data)
+	contentType := DetectContentType(detectName, up.ContentType, up.Data)
+	if Kind(contentType) != KindImage {
+		return assistant.Attachment{}, fmt.Errorf("%w: assistant image must be a supported image", assistantstore.ErrInvalid)
+	}
+	filename := rawFilename
+	if opts.sanitizeFilename {
+		filename = SanitizeOutputFilename(rawFilename, contentType)
+	}
 	if err := ValidateContent(filename, contentType, up.Data); err != nil {
 		return assistant.Attachment{}, fmt.Errorf("%w: %v", assistantstore.ErrInvalid, err)
 	}
-	if KindFor(contentType, int64(len(up.Data))) != KindImage {
-		return assistant.Attachment{}, fmt.Errorf("%w: turn attachment must be a supported image", assistantstore.ErrInvalid)
-	}
 	sum := sha256.Sum256(up.Data)
 	digest := hex.EncodeToString(sum[:])
-	key := blobKey(scope, up.ID)
+	id := strings.TrimSpace(up.ID)
+	if id == "" {
+		if opts.deterministicID {
+			idSum := sha256.Sum256([]byte(turnID + "\x00" + digest))
+			id = opts.requiredPrefix + hex.EncodeToString(idSum[:])[:24]
+		} else {
+			id = "att-" + strings.ToLower(rand.Text())
+		}
+	} else {
+		if opts.requiredPrefix != "" && !strings.HasPrefix(id, opts.requiredPrefix) {
+			return assistant.Attachment{}, fmt.Errorf("%w: assistant output ID must start with %q", assistantstore.ErrInvalid, opts.requiredPrefix)
+		}
+		if err := ValidateID(id); err != nil {
+			return assistant.Attachment{}, fmt.Errorf("%w: %v", assistantstore.ErrInvalid, err)
+		}
+	}
+	reconcileExisting := func() (assistant.Attachment, error) {
+		existing, err := s.Turns.GetAttachment(ctx, scope, id)
+		if err != nil {
+			return assistant.Attachment{}, err
+		}
+		if existing.CreatedBy != AssistantCreator || existing.SHA256 != digest {
+			return assistant.Attachment{}, ErrIdentityConflict
+		}
+		if existing.SessionID == "" {
+			return s.Turns.BindAttachment(ctx, scope, id, sessionID, turnID)
+		}
+		if existing.SessionID != sessionID || (existing.TurnID != "" && existing.TurnID != turnID) {
+			return assistant.Attachment{}, ErrIdentityConflict
+		}
+		return existing, nil
+	}
+	if opts.reconcileExists {
+		if _, err := s.Turns.GetAttachment(ctx, scope, id); err == nil {
+			return reconcileExisting()
+		} else if !errors.Is(err, assistantstore.ErrNotFound) {
+			return assistant.Attachment{}, err
+		}
+	}
+	key := blobKey(scope, id)
 	if err := s.Blobs.Put(ctx, key, up.Data); err != nil {
-		return assistant.Attachment{}, fmt.Errorf("keeping the turn attachment: %w", err)
+		return assistant.Attachment{}, fmt.Errorf("keeping assistant image: %w", err)
 	}
 	saved, err := s.Turns.PutAttachment(ctx, assistant.Attachment{
-		Scope: scope, ID: up.ID, CreatedBy: AssistantCreator, Filename: filename, MediaType: contentType,
+		Scope: scope, ID: id, CreatedBy: AssistantCreator, Filename: filename, MediaType: contentType,
 		Size: int64(len(up.Data)), SHA256: digest, BlobRef: key, ExpiresAt: s.now().Add(DraftRetention),
 	})
 	if err != nil {
+		if opts.reconcileExists && errors.Is(err, assistantstore.ErrExists) {
+			return reconcileExisting()
+		}
 		if !errors.Is(err, assistantstore.ErrExists) {
 			_ = s.Blobs.Delete(context.WithoutCancel(ctx), key)
 		}
@@ -203,11 +256,35 @@ func (s *Service) SaveTurnAttachment(ctx context.Context, scope assistant.Scope,
 	bound, err := s.Turns.BindAttachment(ctx, scope, saved.ID, sessionID, turnID)
 	if err != nil {
 		cleanCtx := context.WithoutCancel(ctx)
-		_, _ = s.Turns.DeleteAttachment(cleanCtx, scope, saved.ID)
-		_ = s.Blobs.Delete(cleanCtx, key)
+		if deleted, delErr := s.Turns.DeleteAttachment(cleanCtx, scope, saved.ID); delErr == nil {
+			_ = s.Blobs.Delete(cleanCtx, deleted.BlobRef)
+		}
 		return assistant.Attachment{}, err
 	}
 	return bound, nil
+}
+
+// SaveTurnAttachment stores an image produced by a tool call during a turn and
+// immediately binds it to (sessionID, turnID) so the chat UI can serve it via
+// the authenticated attachment endpoint and session cleanup removes it.
+// Unlike Upload, it does not consume the user's draft quota and its visibility
+// follows the session it is bound to (shared sessions let any viewer open it).
+func (s *Service) SaveTurnAttachment(ctx context.Context, scope assistant.Scope, sessionID, turnID string, up Upload) (assistant.Attachment, error) {
+	return s.saveAssistantImage(ctx, scope, sessionID, turnID, up, assistantImageOptions{
+		defaultFilename: "screenshot.png",
+	})
+}
+
+// StoreSessionImage persists a raster image emitted by an assistant turn and
+// binds it to sessionID/turnID so any viewer authorized to view the session can
+// load it via Open.
+func (s *Service) StoreSessionImage(ctx context.Context, scope assistant.Scope, sessionID, turnID string, up Upload) (assistant.Attachment, error) {
+	return s.saveAssistantImage(ctx, scope, sessionID, turnID, up, assistantImageOptions{
+		sanitizeFilename: true,
+		requiredPrefix:   OutputIDPrefix,
+		deterministicID:  true,
+		reconcileExists:  true,
+	})
 }
 
 // List is actor's attachments of the session, and their drafts.

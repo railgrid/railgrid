@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import agentChatSource from './AgentChat.vue?raw'
 import chatMessageSource from './ChatMessage.vue?raw'
+import runDetailSource from './RunDetail.vue?raw'
 import vueChatSource from '../vue/chat.ts?raw'
 import attachmentReceiptsSource from '@portal/agentkit/AIAttachmentReceipts.vue?raw'
 
@@ -26,5 +27,16 @@ describe('ChatMessage whole-thread image gallery wiring', () => {
     expect(attachmentReceiptsSource).toContain("gallerySource?: 'user' | 'assistant'")
     expect(attachmentReceiptsSource).toContain("variant?: 'compact' | 'inline'")
     expect(attachmentReceiptsSource).toContain(':data-k-gallery-image="gallerySource"')
+  })
+
+  it('wires attachment image hydration in ChatMessage, AgentChat, and RunDetail', () => {
+    expect(vueChatSource).toContain('createAttachmentImageHydrator')
+    expect(chatMessageSource).toContain('createAttachmentImageHydrator')
+    expect(chatMessageSource).toContain('attachmentHydrator.sync(root.value, effectiveAttachmentLoader.value)')
+    expect(chatMessageSource).toContain('attachmentHydrator.dispose()')
+    expect(agentChatSource).toContain('const loadChatAttachmentByID = computed(')
+    expect(agentChatSource).toContain(':load-attachment-by-id="loadChatAttachmentByID"')
+    expect(runDetailSource).toContain('const runAttachmentAgent = computed(')
+    expect(runDetailSource).toContain('const runAttachmentSessionID = computed(')
   })
 })

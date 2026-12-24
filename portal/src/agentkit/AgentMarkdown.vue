@@ -6,9 +6,10 @@
   handles SPA citation clicks via ctx.navigateTo, and wires code-block copy buttons.
 -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { followAddonTarget } from '../addons/addonLinks'
 import AIResourceReferences from './AIResourceReferences.vue'
+import { createAttachmentImageHydrator, type AttachmentImageLoader } from './attachmentImages'
 import { attachCodeCopy, attachMarkdownImages, renderAssistantReply } from './markdown'
 import type { CitedObject, CitedResource, ResourceCitationContext } from './resourceCitations'
 import { ensureAgentUIStyles } from './styles'
@@ -21,12 +22,14 @@ const props = withDefaults(defineProps<{
   returnTo?: string
   showReferences?: boolean
   codeCopy?: boolean
+  loadAttachmentByID?: AttachmentImageLoader
 }>(), {
   citationIndex: undefined,
   ctx: undefined,
   returnTo: undefined,
   showReferences: true,
   codeCopy: true,
+  loadAttachmentByID: undefined,
 })
 
 const emit = defineEmits<{
@@ -67,17 +70,31 @@ function onBodyClick(event: MouseEvent): void {
   navigateReference(cited, event)
 }
 
+let mounted = false
+const attachmentHydrator = createAttachmentImageHydrator({
+  onImageReady: (target) => {
+    if (mounted) attachMarkdownImages(target, '.k-ai-markdown img')
+  },
+})
+
 function syncCodeCopy(): void {
   if (!wrapRef.value) return
   if (props.codeCopy) attachCodeCopy(wrapRef.value, '.k-ai-markdown pre')
+  attachmentHydrator.sync(wrapRef.value, props.loadAttachmentByID)
   attachMarkdownImages(wrapRef.value, '.k-ai-markdown img')
 }
 
 onMounted(() => {
+  mounted = true
   void nextTick(syncCodeCopy)
 })
 
-watch(renderedHtml, () => {
+onBeforeUnmount(() => {
+  mounted = false
+  attachmentHydrator.dispose()
+})
+
+watch([renderedHtml, () => props.loadAttachmentByID], () => {
   void nextTick(syncCodeCopy)
 })
 

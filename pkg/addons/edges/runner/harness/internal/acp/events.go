@@ -1215,6 +1215,7 @@ func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
 		SessionID:     s.SessionID,
 		Blocker:       blocker,
 		Clarification: clarification,
+		Final:         final,
 	}, nil
 }
 

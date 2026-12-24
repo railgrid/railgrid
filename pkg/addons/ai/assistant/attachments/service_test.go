@@ -165,3 +165,95 @@ func TestUploadAndSweep(t *testing.T) {
 		t.Errorf("a live draft was swept: %v", err)
 	}
 }
+
+func TestStoreSessionImageAndOpen(t *testing.T) {
+	ctx := context.Background()
+	s, turns := newService(t)
+	privSess, err := turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedSess, err := turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnPriv, _, err := turns.CreateTurn(ctx, assistant.Turn{Cluster: scope.Cluster, SessionID: privSess.ID, Actor: "alice", Status: assistant.TurnQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnShared, _, err := turns.CreateTurn(ctx, assistant.Turn{Cluster: scope.Cluster, SessionID: sharedSess.ID, Actor: "alice", Status: assistant.TurnQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Forged user uploads claiming assistant output creator or prefix are rejected.
+	if _, _, err := s.Upload(ctx, scope, AssistantCreator, Upload{Filename: "cat.png", ContentType: "image/png", Data: png}); !errors.Is(err, assistantstore.ErrInvalid) {
+		t.Errorf("expected reserved creator refusal, got %v", err)
+	}
+	if _, _, err := s.Upload(ctx, scope, "alice", Upload{ID: OutputIDPrefix + "forged", Filename: "cat.png", ContentType: "image/png", Data: png}); !errors.Is(err, assistantstore.ErrInvalid) {
+		t.Errorf("expected reserved prefix refusal, got %v", err)
+	}
+
+	// Non-image rejected.
+	if _, err := s.StoreSessionImage(ctx, scope, privSess.ID, turnPriv.ID, Upload{Filename: "notes.txt", ContentType: "text/plain", Data: []byte("hi")}); !errors.Is(err, assistantstore.ErrInvalid) {
+		t.Errorf("expected non-image refusal, got %v", err)
+	}
+
+	privImg, err := s.StoreSessionImage(ctx, scope, privSess.ID, turnPriv.ID, Upload{Filename: "../../dir/cat.jpeg", ContentType: "image/png", Data: png})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if privImg.CreatedBy != AssistantCreator || !strings.HasPrefix(privImg.ID, OutputIDPrefix) || privImg.Filename != "cat.png" || privImg.SessionID != privSess.ID {
+		t.Fatalf("unexpected privImg: %+v", privImg)
+	}
+	// Idempotent retry returns the same record.
+	retryImg, err := s.StoreSessionImage(ctx, scope, privSess.ID, turnPriv.ID, Upload{Filename: "cat.png", ContentType: "image/png", Data: png})
+	if err != nil || retryImg.ID != privImg.ID {
+		t.Fatalf("retry mismatch: got %+v err=%v", retryImg, err)
+	}
+
+	// Private session output image is readable by creator only, and only under its bound sessionID.
+	if _, data, err := s.Open(ctx, scope, "alice", privSess.ID, privImg.ID); err != nil || string(data) != string(png) {
+		t.Fatalf("alice open private output: err=%v len=%d", err, len(data))
+	}
+	if _, _, err := s.Open(ctx, scope, "bob", privSess.ID, privImg.ID); !errors.Is(err, assistantstore.ErrNotFound) {
+		t.Fatalf("bob should not read private session output: %v", err)
+	}
+	if _, _, err := s.Open(ctx, scope, "alice", sharedSess.ID, privImg.ID); !errors.Is(err, assistantstore.ErrNotFound) {
+		t.Fatalf("wrong sessionID should fail: %v", err)
+	}
+
+	// Shared session output image is readable by another authorized viewer.
+	sharedImg, err := s.StoreSessionImage(ctx, scope, sharedSess.ID, turnShared.ID, Upload{Filename: "shared.png", ContentType: "image/png", Data: png})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, data, err := s.Open(ctx, scope, "bob", sharedSess.ID, sharedImg.ID); err != nil || string(data) != string(png) {
+		t.Fatalf("bob open shared output: err=%v len=%d", err, len(data))
+	}
+	// User-uploaded attachment remains creator-only even in shared sessions.
+	userUpload, _, err := s.Upload(ctx, scope, "alice", Upload{Filename: "mine.png", ContentType: "image/png", Data: png})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := turns.BindAttachment(ctx, scope, userUpload.ID, sharedSess.ID, turnShared.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Open(ctx, scope, "bob", sharedSess.ID, userUpload.ID); !errors.Is(err, assistantstore.ErrNotFound) {
+		t.Fatalf("bob must not read alice's user upload in shared session: %v", err)
+	}
+	// List for alice excludes assistant outputs.
+	listed, err := s.List(ctx, scope, "alice", sharedSess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range listed {
+		if item.CreatedBy == AssistantCreator && strings.HasPrefix(item.ID, OutputIDPrefix) {
+			t.Fatalf("List must not expose assistant output in user drafts: %+v", item)
+		}
+	}
+	// Delete rejects assistant outputs.
+	if err := s.Delete(ctx, scope, "alice", sharedImg.ID); !errors.Is(err, assistantstore.ErrNotFound) {
+		t.Fatalf("Delete should reject assistant output: %v", err)
+	}
+}

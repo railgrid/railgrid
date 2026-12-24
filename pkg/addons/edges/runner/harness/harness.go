@@ -23,6 +23,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Model describes one model family supported by a harness adapter.
@@ -298,12 +299,23 @@ type ProcessCleanupRecovery interface {
 	RecoverProcessCleanup(context.Context, string) (bool, error)
 }
 
+// MediaFreshRoot names an adapter-managed parent directory (for example an
+// agent CLI's brain directory) whose files created or modified at or after
+// NotBefore may be exported when explicitly referenced by the reply.
+type MediaFreshRoot struct {
+	Dir       string
+	NotBefore time.Time
+}
+
 // Result is the terminal state of one adapter launch.
 type Result struct {
-	Phase         string         `json:"phase"`
-	SessionID     string         `json:"sessionID,omitempty"`
-	Blocker       string         `json:"blocker,omitempty"`
-	Clarification *Clarification `json:"clarification,omitempty"`
+	Phase           string           `json:"phase"`
+	SessionID       string           `json:"sessionID,omitempty"`
+	Blocker         string           `json:"blocker,omitempty"`
+	Clarification   *Clarification   `json:"clarification,omitempty"`
+	Final           string           `json:"final,omitempty"`
+	MediaRoots      []string         `json:"-"`
+	MediaFreshRoots []MediaFreshRoot `json:"-"`
 }
 
 // Emit receives adapter events. Implementations must treat an error as a

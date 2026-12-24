@@ -38,7 +38,7 @@ import { skippedQuestionResponse } from '../question-presentation'
 import RunFailureNotice from '../components/RunFailureNotice.vue'
 import type { FailureRecoveryTarget, RunFailurePhase } from '../failure-presentation'
 import { inboxResolutionFailureMessage, redactTechnicalSecrets, sanitizeTechnicalDiagnostic, stripRetryAfter } from '../failure-presentation'
-import { attachCodeCopy, renderAssistantReply, sanitizedMarkdown } from '../vue/chat'
+import { attachCodeCopy, attachMarkdownImages, createAttachmentImageHydrator, renderAssistantReply, sanitizedMarkdown } from '../vue/chat'
 import type { ChatState } from '../chat/reducer'
 import { LIVE_PHASES, phaseMeta, replyAnswer, runChecks, runDisplayTitle, runSummary, shortSha, traceState, traceView, type RunStep, type RunSummary, type RunTraceView } from '../runs'
 
@@ -523,7 +523,39 @@ function goBack(): void {
   emit('navigate', backRoute.value)
 }
 
-onMounted(() => { void load() })
+const runAttachmentAgent = computed(() => run.value?.agent || '')
+const runAttachmentSessionID = computed(() => run.value?.trace.sessionID || run.value?.sessionID || '')
+const loadRunAttachmentByID = computed(() => {
+  const api = props.api
+  const agentName = runAttachmentAgent.value
+  const sid = runAttachmentSessionID.value
+  if (!api || !agentName || !sid) return undefined
+  return (id: string, signal: AbortSignal): Promise<Blob> => api.attachmentBytes(agentName, sid, id, signal)
+})
+let runMounted = false
+const attachmentHydrator = createAttachmentImageHydrator({
+  onImageReady: (target) => {
+    if (runMounted) attachMarkdownImages(target)
+  },
+})
+
+function syncRunOutputEnhancements(): void {
+  void nextTick(() => {
+    if (runMounted && root.value) {
+      attachCodeCopy(root.value)
+      attachmentHydrator.sync(root.value, loadRunAttachmentByID.value)
+      attachMarkdownImages(root.value)
+    }
+  })
+}
+
+watch(loadRunAttachmentByID, syncRunOutputEnhancements)
+
+onMounted(() => {
+  runMounted = true
+  syncRunOutputEnhancements()
+  void load()
+})
 watch(runScope, () => {
   requestGeneration += 1
   activeRead = null
@@ -548,8 +580,10 @@ watch(runScope, () => {
   technicalIdsOpen.value = false
   void load()
 }, { flush: 'post' })
-onUpdated(() => { void nextTick(() => { if (root.value) attachCodeCopy(root.value) }) })
+onUpdated(syncRunOutputEnhancements)
 onBeforeUnmount(() => {
+  runMounted = false
+  attachmentHydrator.dispose()
   requestGeneration += 1
   activeRead = null
   stopLive()

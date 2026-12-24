@@ -69,6 +69,7 @@ import (
 	agentsvw "github.com/railgrid/railgrid/pkg/addons/agents/virtual-workspaces/agents"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/attachments"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
@@ -78,6 +79,7 @@ import (
 	assistantpostgres "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres/pgtest"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+	"github.com/railgrid/railgrid/pkg/addons/code/utils/objectstore"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/dispatch"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
@@ -1055,6 +1057,47 @@ func TestHarnessAutonomyMapsToPermissionMode(t *testing.T) {
 				t.Fatal("the harness runtime was never asked for the edge's runner")
 			}
 		})
+	}
+}
+
+func TestHarnessWiresStoreOutputImage(t *testing.T) {
+	f := newFixture(t, agent(func(s *agentsv1alpha1.AgentSpec) {
+		s.Runtime = agentsv1alpha1.AgentRuntime{Type: agentsv1alpha1.RuntimeHarness, Harness: &agentsv1alpha1.AgentHarnessRuntime{
+			EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+			Harness:     agentsv1alpha1.HarnessClaude,
+			ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "claude"},
+		}}
+	}))
+	attSvc := &attachments.Service{Turns: f.turns, Blobs: objectstore.NewMemory()}
+	f.hooks.Attachments = attSvc
+
+	run := createRun(t, f, "helper-media-1", agentsv1alpha1.RunTriggerAPI, "generate a cat", nil)
+	f.reconcileRun(run.Name)
+	f.waitRun(run.Name, agentsv1alpha1.RunPhaseFailed)
+	var cfg harness.Config
+	select {
+	case cfg = <-f.harnessConfigs:
+	default:
+		t.Fatal("the harness runtime was never asked for the edge's runner")
+	}
+	if cfg.StoreOutputImage == nil {
+		t.Fatal("expected StoreOutputImage to be wired for conversational harness turn")
+	}
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4}
+	id, err := cfg.StoreOutputImage(t.Context(), harness.OutputImage{
+		Filename: "cat.png", MediaType: "image/png", Data: png,
+	})
+	if err != nil || !strings.HasPrefix(id, attachments.OutputIDPrefix) {
+		t.Fatalf("StoreOutputImage = (%q, %v)", id, err)
+	}
+	var updated agentsv1alpha1.Run
+	if err := f.client.Get(t.Context(), types.NamespacedName{Name: run.Name}, &updated); err != nil {
+		t.Fatal(err)
+	}
+	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"}
+	_, data, err := attSvc.Open(t.Context(), scope, "bob", updated.Status.Turn.SessionID, id)
+	if err != nil || !bytes.Equal(data, png) {
+		t.Fatalf("Open on shared run session: err=%v len=%d", err, len(data))
 	}
 }
 

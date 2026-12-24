@@ -9,3 +9,4 @@ export {
   type FileLinkTarget,
   type ResolvedWorkspaceFile,
 } from '@portal/agentkit/markdown'
+export { createAttachmentImageHydrator, type AttachmentImageLoader } from '@portal/agentkit/attachmentImages'

@@ -287,8 +287,8 @@ func TestRedactionAndSubagentUpdate(t *testing.T) {
 	if strings.Contains(emitted.Message, secret) || strings.Contains(string(emitted.Data), secret) {
 		t.Fatalf("secret leaked in event: %+v", emitted)
 	}
-	res, err := RedactResult(harness.Result{Blocker: secret}, errors.New("fail "+secret), []string{secret})
-	if strings.Contains(res.Blocker, secret) || strings.Contains(err.Error(), secret) {
+	res, err := RedactResult(harness.Result{Blocker: secret, Final: "reply with " + secret}, errors.New("fail "+secret), []string{secret})
+	if strings.Contains(res.Blocker, secret) || strings.Contains(res.Final, secret) || strings.Contains(err.Error(), secret) {
 		t.Fatalf("secret leaked in result: %+v %v", res, err)
 	}
 

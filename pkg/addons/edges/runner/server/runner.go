@@ -93,24 +93,25 @@ type Runner struct {
 	// permissions holds each live attempt's permission gate, by attempt ID.
 	// Like credentials it is in-process only: it is the waiting state of a
 	// running child, and a restart takes the child with it.
-	permissions              map[string]*permissionGate
-	steers                   map[string]*steerGate
-	wg                       sync.WaitGroup
-	listener                 net.Listener
-	closed                   bool
-	closeDone                chan struct{}
-	closeErr                 error
-	shutdown                 map[string]struct{}
-	deletingWorkspaces       map[string]struct{}
-	preparingWorkspaces      map[string]struct{}
-	preparingAttempts        map[string]struct{}
-	testBeforeFolderRollback func()
-	folderRepoMuLock         sync.Mutex
-	folderRepoMu             map[string]*sync.Mutex
-	capabilities             runner.Capabilities
-	hostAuthCtx              context.Context
-	hostAuthCancel           context.CancelFunc
-	hostAuthRefreshing       bool
+	permissions               map[string]*permissionGate
+	steers                    map[string]*steerGate
+	wg                        sync.WaitGroup
+	listener                  net.Listener
+	closed                    bool
+	closeDone                 chan struct{}
+	closeErr                  error
+	shutdown                  map[string]struct{}
+	deletingWorkspaces        map[string]struct{}
+	preparingWorkspaces       map[string]struct{}
+	preparingAttempts         map[string]struct{}
+	testBeforeFolderRollback  func()
+	testAfterExportReplyMedia func(attemptID string)
+	folderRepoMuLock          sync.Mutex
+	folderRepoMu              map[string]*sync.Mutex
+	capabilities              runner.Capabilities
+	hostAuthCtx               context.Context
+	hostAuthCancel            context.CancelFunc
+	hostAuthRefreshing        bool
 	// lastPurge paces the retention sweep (retention.go).
 	lastPurge time.Time
 }
@@ -212,6 +213,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.WorkspaceGitCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.WorkspaceFilesCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.FolderCatalogCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.ReplyMediaCapability)
 	if adapterSupportsSteer(adapter) {
 		verificationCapabilities = appendUnique(verificationCapabilities, runner.SteerCapability)
 	}
@@ -1394,8 +1396,69 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 	switch runner.Phase(result.Phase) {
 	case runner.PhaseCompleted:
 		if !attempt.Start.ExportGitResult {
+			var exportedMedia []replyMediaArtifact
+			if strings.Contains(result.Final, "![") {
+				cfgSnap := r.cfg
+				afterExport := r.testAfterExportReplyMedia
+				roots := replyMediaRoots{
+					Workdir:         attempt.Receipt.Workdir,
+					MediaRoots:      append([]string(nil), result.MediaRoots...),
+					MediaFreshRoots: append([]harness.MediaFreshRoot(nil), result.MediaFreshRoots...),
+				}
+				if fw := attempt.Receipt.FolderWorkspace; fw != nil {
+					for _, f := range fw.AdditionalFolders {
+						if f.Path != "" {
+							roots.AdditionalDirs = append(roots.AdditionalDirs, f.Path)
+						}
+					}
+				}
+				replyText := result.Final
+				r.mu.Unlock()
+				exportedMedia = exportReplyMedia(cfgSnap, attemptID, replyText, roots)
+				if afterExport != nil {
+					afterExport(attemptID)
+				}
+				r.mu.Lock()
+				attempt, ok = r.state.Attempts[attemptID]
+				if !ok {
+					cleanupReplyMediaArtifacts(exportedMedia)
+					delete(r.running, attemptID)
+					delete(r.shutdown, attemptID)
+					r.mu.Unlock()
+					return
+				}
+				_, shutdown = r.shutdown[attemptID]
+				if attempt.CancelPending {
+					cleanupReplyMediaArtifacts(exportedMedia)
+					delete(r.running, attemptID)
+					delete(r.shutdown, attemptID)
+					r.finishLocked(attempt, runner.PhaseCancelled, legacyShutdownCancellationBlocker, nil)
+					r.mu.Unlock()
+					return
+				}
+				if shutdown && errors.Is(ctx.Err(), context.Canceled) {
+					cleanupReplyMediaArtifacts(exportedMedia)
+					delete(r.running, attemptID)
+					delete(r.shutdown, attemptID)
+					r.finishLocked(attempt, runner.PhaseNeedsInput, shutdownBlocker, nil)
+					r.mu.Unlock()
+					return
+				}
+			}
 			delete(r.running, attemptID)
 			delete(r.shutdown, attemptID)
+			for _, item := range exportedMedia {
+				if !pathWithin(r.cfg.StateDir, item.path) {
+					_ = os.Remove(item.path)
+					continue
+				}
+				if _, exists := r.state.Artifacts[item.artifact.ID]; exists {
+					_ = os.Remove(item.path)
+					continue
+				}
+				r.state.Artifacts[item.artifact.ID] = artifactRecord{Artifact: item.artifact, Path: item.path}
+				attempt.Receipt.Artifacts = append(attempt.Receipt.Artifacts, item.artifact)
+			}
 			if err := r.collectDeclaredArtifactsLocked(attempt); err != nil {
 				r.finishLocked(attempt, runner.PhaseFailed, declaredArtifactPersistBlocker, err)
 				r.mu.Unlock()

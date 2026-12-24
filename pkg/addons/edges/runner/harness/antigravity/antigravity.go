@@ -551,6 +551,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			return result, err
 		}
 	}
+	launchStartedAt := time.Now()
 	procHandle, err := a.startServer(ctx, launch.Workdir, args, env)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -730,7 +731,64 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return state.ErrorResult(detailed), detailed
 	}
 
-	return state.completePrompt(promptResp.Result)
+	res, callErr := state.completePrompt(promptResp.Result)
+	if callErr == nil && res.Phase == "completed" {
+		mediaHome := prep.home
+		if strings.TrimSpace(mediaHome) == "" {
+			mediaHome = a.cfg.Home
+		}
+		res.MediaRoots, res.MediaFreshRoots = antigravityMediaRoots(mediaHome, state.SessionID, state.Subagents, launchStartedAt)
+	}
+	return res, callErr
+}
+
+func antigravityMediaRoots(home, sessionID string, subagents map[string]*acp.Subagent, launchStartedAt time.Time) ([]string, []harness.MediaFreshRoot) {
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return nil, nil
+	}
+	brainDirs := []string{
+		filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
+		filepath.Join(home, ".gemini", "antigravity", "brain"),
+	}
+	var ids []string
+	seenIDs := map[string]struct{}{}
+	addID := func(raw string) {
+		id := strings.TrimSpace(raw)
+		if !isSafeSinglePathSegment(id) {
+			return
+		}
+		if _, dup := seenIDs[id]; dup {
+			return
+		}
+		seenIDs[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	addID(sessionID)
+	for _, sub := range subagents {
+		if sub != nil {
+			addID(sub.ConversationID)
+		}
+	}
+	var roots []string
+	for _, brainDir := range brainDirs {
+		for _, id := range ids {
+			roots = append(roots, filepath.Join(brainDir, id))
+		}
+	}
+	notBefore := launchStartedAt.Add(-2 * time.Second)
+	freshRoots := make([]harness.MediaFreshRoot, 0, len(brainDirs))
+	for _, brainDir := range brainDirs {
+		freshRoots = append(freshRoots, harness.MediaFreshRoot{Dir: brainDir, NotBefore: notBefore})
+	}
+	return roots, freshRoots
+}
+
+func isSafeSinglePathSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." {
+		return false
+	}
+	return !strings.ContainsAny(seg, `/\`+"\x00")
 }
 
 func clientCapabilities() map[string]any {

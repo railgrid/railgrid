@@ -42,6 +42,7 @@ import { questionPresentation, skippedQuestionResponse } from '../question-prese
 import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
 import { attachCodeCopy, attachMarkdownImages, renderAssistantReply, stripFileLinks, type FileLinkIndex, type FileLinkTarget } from '../vue/chat'
+import { createAttachmentImageHydrator, type AttachmentImageLoader } from '../vue/chat'
 import { sanitizedMarkdown } from '@portal/agentkit/markdown'
 import { useShowThinking } from '@portal/agentkit/thinkingPreference'
 import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
@@ -68,6 +69,8 @@ const props = withDefaults(defineProps<{
   /** Catalog metadata used for inline skill icons and descriptions. */
   skillCatalog?: ReadonlyArray<{ id: string; name: string; description?: string; scope?: string; icon?: string }>
   loadAttachment?: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal) => Promise<Blob>
+  /** Loads an assistant output image attachment by id for inline markdown hydration. */
+  loadAttachmentByID?: AttachmentImageLoader
   /** Evidence and routes for resource citations; absent disables them. */
   resourceCitations?: RenderResourceCitationsOptions
   /** Opens a tool call's MCP App result view; absent shows none. */
@@ -88,7 +91,7 @@ const props = withDefaults(defineProps<{
   fileLinks?: FileLinkIndex
   /** Enables opening verified inline file links in the workbench code view. */
   canOpenFile?: boolean
-}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined, fileLinks: undefined, canOpenFile: false })
+}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, loadAttachmentByID: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined, fileLinks: undefined, canOpenFile: false })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply }]
   'view-run': [runID: string]
@@ -809,14 +812,30 @@ function activityPanelID(message: ChatMessage, blockID: string): string {
   return `agents-activity-${message.id}-${blockID}`
 }
 
+const effectiveAttachmentLoader = computed<AttachmentImageLoader | undefined>(() => {
+  if (props.loadAttachmentByID) return props.loadAttachmentByID
+  if (!props.loadAttachment) return undefined
+  const load = props.loadAttachment
+  return (id: string, signal: AbortSignal): Promise<Blob> =>
+    load({ id, filename: '', contentType: '', sizeBytes: 0, sha256: '', createdAt: '' }, signal)
+})
+const attachmentHydrator = createAttachmentImageHydrator({
+  onImageReady: (target) => {
+    if (mounted) attachMarkdownImages(target)
+  },
+})
+
 function wireCopyActions(): void {
   void nextTick(() => {
     if (mounted && root.value) {
       attachCodeCopy(root.value)
+      attachmentHydrator.sync(root.value, effectiveAttachmentLoader.value)
       attachMarkdownImages(root.value)
     }
   })
 }
+
+watch(effectiveAttachmentLoader, wireCopyActions)
 
 onMounted(() => {
   mounted = true
@@ -825,6 +844,7 @@ onMounted(() => {
 onUpdated(wireCopyActions)
 onBeforeUnmount(() => {
   mounted = false
+  attachmentHydrator.dispose()
 })
 </script>
 

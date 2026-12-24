@@ -69,6 +69,64 @@ const (
 // MaxContentTypeBytes bounds a stored media type.
 const MaxContentTypeBytes = 127
 
+// OutputIDPrefix marks attachment IDs reserved for assistant-generated images.
+const OutputIDPrefix = "out-"
+
+// SanitizeOutputFilename returns a single-segment, control-free filename with
+// a raster image extension matching mediaType.
+func SanitizeOutputFilename(filename, mediaType string) string {
+	ext := ".png"
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "image/jpeg":
+		ext = ".jpg"
+	case "image/webp":
+		ext = ".webp"
+	}
+	base := strings.TrimSpace(strings.ReplaceAll(filename, "\\", "/"))
+	if base != "" {
+		base = path.Base(base)
+	}
+	base = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
+			return -1
+		}
+		return r
+	}, base)
+	base = strings.TrimSpace(base)
+	if base == "" || base == "." || base == ".." {
+		base = "image" + ext
+	}
+	curExt := strings.ToLower(path.Ext(base))
+	wantExt := curExt == ext || (ext == ".jpg" && curExt == ".jpeg")
+	if !wantExt {
+		stem := strings.TrimSuffix(base, path.Ext(base))
+		if stem == "" || stem == "." || stem == ".." {
+			stem = "image"
+		}
+		base = stem + ext
+	}
+	if len(base) > MaxFilenameBytes {
+		stem := strings.TrimSuffix(base, path.Ext(base))
+		finalExt := path.Ext(base)
+		maxStem := MaxFilenameBytes - len(finalExt)
+		if maxStem < 1 {
+			base = "image" + ext
+		} else {
+			cut := maxStem
+			for cut > 0 && !utf8.RuneStart(stem[cut]) {
+				cut--
+			}
+			if cut == 0 {
+				stem = "image"
+			} else {
+				stem = stem[:cut]
+			}
+			base = stem + finalExt
+		}
+	}
+	return base
+}
+
 // Receipt is an upload as a caller sees it: no bytes, no blob ref.
 type Receipt struct {
 	ID          string    `json:"id"`
