@@ -159,7 +159,6 @@
 .k-ai-request-card__label {
   color: var(--color-text-secondary, #565975);
   font-size: 13px;
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
 .k-ai-request-card__code {

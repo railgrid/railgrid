@@ -61,7 +61,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"html/template"
 	"io"
 	"net/http"
 	"net/url"
@@ -75,6 +74,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/klog/v2"
 
+	"github.com/railgrid/railgrid/pkg/addons/sdk/statuspage"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication/appauth"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
 )
@@ -754,19 +754,18 @@ func writeAppJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-var appErrorPage = template.Must(template.New("error").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{.Title}}</title>
-<style>body{font:15px/1.5 system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f6f6f7;color:#1c1c1f}main{max-width:28rem;padding:2rem}h1{font-size:1.25rem}@media(prefers-color-scheme:dark){body{background:#151517;color:#ececef}}</style>
-</head><body><main><h1>{{.Title}}</h1><p>{{.Message}}</p></main></body></html>`))
-
 // renderAppError is a small page for a browser: no detail of policy or of
 // which check failed.
 func renderAppError(w http.ResponseWriter, status int, title, message string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
 	w.WriteHeader(status)
-	_ = appErrorPage.Execute(w, struct{ Title, Message string }{title, message})
+	_ = statuspage.Render(w, statuspage.Page{
+		Title:   title,
+		Heading: title,
+		Message: message,
+		State:   statuspage.Error,
+	})
 }
 
 // bearerKey holds the bearer WithBearer kept.

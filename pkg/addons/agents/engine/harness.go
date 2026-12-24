@@ -116,9 +116,13 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	if err != nil {
 		return assistantengine.Plan{}, fmt.Errorf("minting the agent's token: %w", err)
 	}
+	tokenFn := func(ctx context.Context) (string, error) {
+		t, _, err := tp.Token(ctx)
+		return t, err
+	}
 	cluster := ws.Cluster
 	config := harness.Config{
-		REST:            a.addons.workspace(cluster, token),
+		REST:            a.addons.workspaceWithToken(cluster, tp.Token),
 		Edge:            client.EdgeRef{Cluster: cluster, Kind: h.EdgeRef.Kind, Edge: h.EdgeRef.Name, Harness: string(h.Harness)},
 		ReasoningEffort: effort,
 		Workspace:       harness.Workspace(h.Workspace),
@@ -147,6 +151,10 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		credential := resolved.Token
 		config.Environment = []runner.EnvironmentVariable{{Name: "GH_TOKEN", Value: credential}, {Name: "GITHUB_TOKEN", Value: credential}}
 	}
+	// ACP HTTP mcpServers carry a static Authorization header set at launch:
+	// normally 5–10m remaining (Identities.Mint caches until TokenTTL/2), or as
+	// little as ~5s after a transient refresh fallback. Runner-side MCP
+	// proxying and mid-turn token refresh are tracked in a dedicated follow-up PR.
 	// Self-configuration reaches a harness over MCP (harness_selfconfig.go).
 	config.MCPServers = append(config.MCPServers, a.harnessSelfMCP(tp, cluster, turn, token)...)
 	// The workspace's add-on tools and its skills reach a harness over MCP
@@ -167,7 +175,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		var hasApps bool
 		var addonInstructions []string
 		if a.addons != nil {
-			hasApps, addonInstructions = a.addons.instructions(ctx, cluster, true, func(context.Context) (string, error) { return token, nil }, skipGroups...)
+			hasApps, addonInstructions = a.addons.instructions(ctx, cluster, true, tokenFn, skipGroups...)
 		}
 		includeApps := hasApps && !hasLocalWorkspace && tp.Agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessWrite
 		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger), includeApps))
@@ -180,7 +188,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	if tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone {
 		skillAddons = a.addons
 	}
-	skillSrc, err := a.turnSkillsSource(tp, tc, skillAddons, func(context.Context) (string, error) { return token, nil }, !hasWorkspaceMCP)
+	skillSrc, err := a.turnSkillsSource(tp, tc, skillAddons, tokenFn, !hasWorkspaceMCP)
 	if err != nil {
 		return assistantengine.Plan{}, err
 	}

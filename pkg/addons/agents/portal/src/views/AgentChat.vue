@@ -67,7 +67,7 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, codePageHref, edgesPageHref, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
-import { createAgentsEdgeWorkspaceClient, edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
+import { createAgentsEdgeWorkspaceClient, edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, edgeWorkspaceFromSession, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
@@ -106,6 +106,8 @@ import type { ToolApp } from '../types'
 import type { ThreadNotificationEvent } from '../threadNotifications'
 import { citedObjectsFromItems, indexCitedObjects, type RenderResourceCitationsOptions } from '@portal/agentkit/resourceCitations'
 import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalog'
+import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
+import { useWorkspaceFileLinks } from '../chat/useWorkspaceFileLinks'
 
 // readiness is the Agent's, as the page follows it (vue/agentReadiness.ts):
 // the composer waits for it. not-ready: a turn was refused as not ready.
@@ -113,10 +115,10 @@ import { useResourceRouteCatalog } from '@portal/agentkit/useResourceRouteCatalo
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
-const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean }>(), {
+const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean; canOpenFileInWorkbench?: boolean }>(), {
   allowHostedProjectSwitch: true,
 })
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-file': [target: FileLinkTarget]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -867,9 +869,32 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
 // A turn ending changes what the rail shows (its time) and may link a run.
 watch(() => turn.value?.id, (current, previous) => {
   if (previous && !current) {
+    workspaceFileRefreshTick.value++
     void loadSessions()
     if (sessionID.value && chat.value && hasTriggeredTurns(chat.value.turns.values())) void loadRunLinks(sessionID.value)
   }
+})
+
+const workspaceFileRefreshTick = ref(0)
+const effectiveActiveProject = computed(() => {
+  const direct = props.activeProject?.trim()
+  if (direct) return direct
+  const current = activeSession.value ?? (chat.value?.session?.id === sessionID.value ? chat.value?.session : undefined)
+  if (!current) return ''
+  return resolveSessionProject(props.api.cluster, props.name, current) || ''
+})
+const effectiveHasEdgeWorkspace = computed(() => {
+  const current = activeSession.value ?? (chat.value?.session?.id === sessionID.value ? chat.value?.session : undefined)
+  return Boolean(edgeWorkspaceFromSession(current))
+})
+const { fileLinkIndex } = useWorkspaceFileLinks({
+  api: () => props.api,
+  agent: () => props.name,
+  sessionID: () => sessionID.value,
+  activeProject: () => effectiveActiveProject.value,
+  hasEdgeWorkspace: () => effectiveHasEdgeWorkspace.value,
+  messages: () => messages.value,
+  refreshToken: () => workspaceFileRefreshTick.value,
 })
 watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id ?? '', () => turn.value?.status ?? ''], ([id, hydrated, turnID, status]) => {
   if (!id || id !== sessionID.value || !hydrated) return
@@ -3215,6 +3240,8 @@ onBeforeUnmount(() => {
                     :can-open-project-in-workbench="canOpenProjectInWorkbench"
                     :can-open-skill="true"
                     :subagents="currentSubagents"
+                    :file-links="fileLinkIndex"
+                    :can-open-file="canOpenFileInWorkbench"
                     @approval="resolveApproval($event.inboxID, $event.decision, $event.response)"
                     @view-run="emit('navigate', { kind: 'agent', name, tab: 'runs', runID: $event })"
                     @recovery="navigateForFailure"
@@ -3222,6 +3249,7 @@ onBeforeUnmount(() => {
                     @open-project="emit('open-project', $event)"
                     @open-skill="emit('open-skills', $event)"
                     @open-subagent="emit('open-subagent', $event)"
+                    @open-file="emit('open-file', $event)"
                   />
                 </template>
                 <LoadingSkeleton v-if="sessionID && !messagesHasSnapshot && !loadError && messages.length === 0" label="Loading conversation…" />

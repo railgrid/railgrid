@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Check,
   ChevronDown,
@@ -22,6 +22,7 @@ import { toast } from '@portal/portalkit/toast'
 import type { ApiClient } from '../api'
 import { copyTextToClipboard } from '../threadActions'
 import type {
+  CodeFileOpenRequest,
   SessionWorkspaceGitStatus,
   WorkspaceFileEntry,
   WorkspaceGitDiff,
@@ -46,6 +47,7 @@ const props = defineProps<{
   refreshToken?: number
   projectTitle?: string
   edgeName?: string
+  openRequest?: CodeFileOpenRequest | null
 }>()
 
 const loading = ref(false)
@@ -82,6 +84,11 @@ const wordWrap = ref(false)
 const menuOpen = ref(false)
 const copiedKind = ref<'' | 'content' | 'path' | 'host' | 'branch'>('')
 const headerActionsRef = ref<HTMLElement | null>(null)
+const scrollerRef = ref<HTMLElement | null>(null)
+const highlightRange = ref<{ folderId: string; path: string; startLine: number; endLine: number } | null>(null)
+const pendingOpenRequest = ref<CodeFileOpenRequest | null>(null)
+const pendingScrollLine = ref<number | null>(null)
+let lastHandledOpenNonce = 0
 
 let statusSerial = 0
 let diffSerial = 0
@@ -330,6 +337,18 @@ async function loadStatus(opts: { resetDirs?: boolean } = {}): Promise<void> {
       selectedFolderID.value = firstDirty?.folderId || res.primaryFolderId || res.folders[0].folderId
     }
 
+    const pending = pendingOpenRequest.value
+    if (pending && res.folders.length > 0) {
+      if (opts.resetDirs) {
+        dirSerials.clear()
+        dirEntries.value = {}
+        dirLoading.value = {}
+        dirTruncated.value = {}
+      }
+      await applyOpenRequest(pending)
+      return
+    }
+
     const totalChanges = res.folders.reduce((sum, f) => sum + visibleFilesForFolder(f).length, 0)
     if (!userPickedMode.value && res.folders.length > 0) {
       const anyChanges = res.folders.reduce((sum, f) => sum + (f.files?.length ?? 0), 0)
@@ -389,7 +408,12 @@ async function loadStatus(opts: { resetDirs?: boolean } = {}): Promise<void> {
     if (serial !== statusSerial) return
     error.value = e instanceof Error ? e.message : 'Could not load workspace status.'
   } finally {
-    if (serial === statusSerial) loading.value = false
+    if (serial === statusSerial) {
+      loading.value = false
+      if (pendingOpenRequest.value && props.active !== false && folders.value.length > 0) {
+        void applyOpenRequest(pendingOpenRequest.value)
+      }
+    }
   }
 }
 
@@ -442,6 +466,9 @@ async function loadDiff(): Promise<void> {
 async function readFile(folderId: string, relPath: string): Promise<void> {
   if (!folderId || !relPath || !props.agent || !props.sessionId) return
   const serial = ++readSerial
+  const scrollTarget = pendingScrollLine.value !== null && highlightRange.value?.folderId === folderId && highlightRange.value?.path === relPath
+    ? pendingScrollLine.value
+    : null
   fileLoading.value = true
   fileError.value = ''
   fileBinary.value = false
@@ -456,6 +483,10 @@ async function readFile(folderId: string, relPath: string): Promise<void> {
     fileTruncated.value = Boolean(res.truncated)
     fileSize.value = res.size
     fileContent.value = res.binary ? '' : (res.content ?? '')
+    if (!res.binary && scrollTarget !== null && highlightRange.value?.folderId === folderId && highlightRange.value?.path === relPath) {
+      pendingScrollLine.value = null
+      void scrollToHighlightedLine(scrollTarget)
+    }
   } catch (e) {
     if (serial !== readSerial) return
     fileContent.value = ''
@@ -579,7 +610,54 @@ function toggleFileDir(folderId: string, dirPath: string): void {
   expandedFileDirs.value = next
 }
 
+function isLineHighlighted(lineNum: number): boolean {
+  const range = highlightRange.value
+  if (!range || range.folderId !== selectedFolderID.value || range.path !== selectedPath.value) return false
+  return lineNum >= range.startLine && lineNum <= range.endLine
+}
+
+async function scrollToHighlightedLine(startLine: number): Promise<void> {
+  await nextTick()
+  const el = scrollerRef.value?.querySelector<HTMLElement>(`[data-line="${startLine}"]`)
+  el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+}
+
+async function applyOpenRequest(req: CodeFileOpenRequest): Promise<void> {
+  if (!req.path) return
+  const targetFolderId = (req.folderId && folders.value.some(f => f.folderId === req.folderId) ? req.folderId : '')
+    || status.value?.primaryFolderId
+    || folders.value[0]?.folderId
+    || ''
+  if (!targetFolderId) {
+    pendingOpenRequest.value = req
+    return
+  }
+  pendingOpenRequest.value = null
+  userPickedMode.value = true
+  sidebarMode.value = 'files'
+  selectedFolderID.value = targetFolderId
+  selectedPath.value = req.path
+  const roots = new Set(expandedRoots.value)
+  roots.add(targetFolderId)
+  expandedRoots.value = roots
+  void ensureDirLoaded(targetFolderId, '')
+  const nextDirs = new Set(expandedFileDirs.value)
+  for (const anc of ancestorDirs(req.path)) {
+    nextDirs.add(dirKey(targetFolderId, anc))
+    void ensureDirLoaded(targetFolderId, anc)
+  }
+  expandedFileDirs.value = nextDirs
+  const range = req.startLine && req.startLine > 0
+    ? { folderId: targetFolderId, path: req.path, startLine: req.startLine, endLine: req.endLine && req.endLine >= req.startLine ? req.endLine : req.startLine }
+    : null
+  highlightRange.value = range
+  pendingScrollLine.value = range ? range.startLine : null
+  await readFile(targetFolderId, req.path)
+}
+
 function selectChangedFile(folderId: string, file: WorkspaceGitFile): void {
+  highlightRange.value = null
+  pendingScrollLine.value = null
   if (scope.value === 'branch') scope.value = 'working'
   selectedFolderID.value = folderId
   selectedPath.value = file.path
@@ -587,6 +665,8 @@ function selectChangedFile(folderId: string, file: WorkspaceGitFile): void {
 }
 
 function selectWorkspaceFile(folderId: string, relPath: string): void {
+  highlightRange.value = null
+  pendingScrollLine.value = null
   selectedFolderID.value = folderId
   selectedPath.value = relPath
   void readFile(folderId, relPath)
@@ -657,6 +737,9 @@ async function discardWorktree(): Promise<void> {
     scope.value = 'working'
     selectedFolderID.value = ''
     selectedPath.value = ''
+    highlightRange.value = null
+    pendingOpenRequest.value = null
+    pendingScrollLine.value = null
     diff.value = null
     diffError.value = ''
     diffLoading.value = false
@@ -732,9 +815,21 @@ watch(() => [props.agent, props.sessionId], () => {
   expandedRoots.value = new Set()
   expandedFileDirs.value = new Set()
   expandedChangeDirs.value = new Set()
+  highlightRange.value = null
+  pendingOpenRequest.value = null
+  pendingScrollLine.value = null
   error.value = ''
   if (props.active !== false) void loadStatus()
 })
+
+watch(() => props.openRequest, req => {
+  if (!req || !req.path || req.nonce === lastHandledOpenNonce) return
+  lastHandledOpenNonce = req.nonce
+  pendingOpenRequest.value = req
+  if (props.active !== false && status.value && folders.value.length > 0 && !loading.value) {
+    void applyOpenRequest(req)
+  }
+}, { immediate: true })
 
 watch([() => props.active, () => props.refreshToken], ([rawActive, token]) => {
   const active = rawActive !== false
@@ -1040,12 +1135,14 @@ onBeforeUnmount(() => {
               <div v-if="fileTruncated" class="agents-code-notice">
                 <InlineNotification tone="warning" message="File preview was truncated at 512 KiB." />
               </div>
-              <div class="agents-code-scroller" :class="{ 'is-wrapped': wordWrap }">
+              <div ref="scrollerRef" class="agents-code-scroller" :class="{ 'is-wrapped': wordWrap }">
                 <div class="agents-code-lines" role="region" :aria-label="`Contents of ${selectedPath}`">
                   <div
                     v-for="(lineHtml, idx) in highlightedLines"
                     :key="idx"
                     class="agents-code-line"
+                    :class="{ 'is-highlighted': isLineHighlighted(idx + 1) }"
+                    :data-line="idx + 1"
                   >
                     <span class="agents-code-line__num" aria-hidden="true">{{ idx + 1 }}</span>
                     <code class="agents-code-line__code" v-html="lineHtml || '\u200b'" />

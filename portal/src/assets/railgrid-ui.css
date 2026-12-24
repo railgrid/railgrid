@@ -150,8 +150,8 @@ html.light .k-card {
 }
 
 /* ── Badge / status tag ───────────────────────────────────────────────────
- * Square mono tag, not a pill: 3px corners, IBM Plex Mono, hairline border
- * derived from the semantic colour via currentColor. */
+ * Square tag, not a pill: 3px corners, hairline border derived from the
+ * semantic colour via currentColor. */
 .k-badge {
   display: inline-flex;
   align-items: center;
@@ -159,7 +159,7 @@ html.light .k-card {
   border-radius: 3px;
   border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
   padding: 3px 8px;
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
+  font-family: var(--font-sans, "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif);
   font-size: 10px;
   font-weight: 600;
   text-transform: uppercase;
@@ -182,6 +182,9 @@ html.light .k-card {
   line-height: 1;
   letter-spacing: 0;
   text-transform: none;
+}
+.k-badge.k-cell-mono {
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
 }
 .k-badge__dot {
   width: 6px;
@@ -607,7 +610,7 @@ html.light .k-create-surface {
 .k-create-guidance__section li { font-size: 12px; line-height: 1.5; padding-inline-start: 2px; }
 .k-create-guidance__section li::marker {
   color: var(--color-text-muted, #8587a1);
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
+  font-variant-numeric: tabular-nums;
   font-size: 10px;
 }
 .k-create-guidance__values { display: grid; gap: 8px 12px; grid-template-columns: minmax(0, 7rem) minmax(0, 1fr); margin: 10px 0 0; }
@@ -678,7 +681,8 @@ html.light .k-create-surface {
   border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
   border-radius: 3px;
   display: inline-flex;
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
   font-size: 10px;
   height: 20px;
   justify-content: center;
@@ -1648,7 +1652,7 @@ html.light .k-toggle__knob {
   .k-toggle, .k-toggle__knob { transition: none; }
 }
 
-/* ── Avatar (mono initials; prefer the email chip for identity) ───────────*/
+/* ── Avatar (initials; prefer the email chip for identity) ───────────────*/
 .k-avatar {
   display: inline-flex;
   align-items: center;
@@ -1659,7 +1663,6 @@ html.light .k-toggle__knob {
   border-radius: 9999px;
   background: var(--color-surface-overlay, #171927);
   border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 10px;
   font-weight: 600;
   text-transform: uppercase;
@@ -1809,7 +1812,6 @@ html.light .k-toggle__knob {
   border-radius: 3px;
   background: var(--color-surface-overlay, #171927);
   color: var(--color-text-secondary, #a7a9c2);
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
@@ -2243,7 +2245,6 @@ html.light .k-toast {
 }
 .k-toast__source {
   color: var(--color-text-muted, #8587a1);
-  font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 10px;
   overflow-wrap: anywhere;
 }
@@ -2854,7 +2855,6 @@ railgrid-resource-table-filter { display: contents; }
   border-radius: 3px;
   color: var(--color-on-accent, #0a0b12);
   display: inline-flex;
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
@@ -2947,7 +2947,6 @@ railgrid-resource-table-filter { display: contents; }
   border-bottom: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
   padding: 5px 16px;
   color: var(--color-text-muted, #8587a1);
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 10px;
   line-height: 1.4;
 }
@@ -3139,7 +3138,6 @@ railgrid-resource-table-filter { display: contents; }
   border-radius: 4px;
   box-shadow: 0 8px 24px color-mix(in srgb, var(--color-surface, #0a0b12) 70%, transparent);
   color: var(--color-text-primary, #e9e9f2);
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 11px;
   font-weight: 400;
   line-height: 1.4;
@@ -3159,7 +3157,6 @@ html.light .k-table__primary-tooltip {
   box-shadow: 0 8px 24px color-mix(in srgb, var(--color-text-primary, #14152a) 14%, transparent);
 }
 .k-table-action-tooltip {
-  font-family: var(--font-sans, "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif);
   pointer-events: auto;
 }
 .k-table.k-table--resource .k-table__heading--start,
@@ -3297,7 +3294,6 @@ html.light .k-table__primary-tooltip {
 .k-table__range,
 .k-table__page-indicator {
   color: var(--k-table-readable-muted, var(--color-text-muted, #8587a1));
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -3813,7 +3809,6 @@ html.light .k-table__primary-tooltip {
 .k-resource-section-card__eyebrow {
   margin: 0 0 4px;
   color: var(--color-text-muted, #8587a1);
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 10px;
   font-weight: 600;
   letter-spacing: .1em;
@@ -4230,8 +4225,9 @@ html.light .k-table__primary-tooltip {
 .k-wizard-steps > li {
   border-bottom: 2px solid transparent;
   color: var(--color-text-secondary, #a7a9c2);
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
   font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
   padding: 9px 4px 8px;
   text-align: center;
   text-transform: uppercase;
@@ -4671,7 +4667,6 @@ html.light .k-table__primary-tooltip {
   padding: 2px 6px;
   border-radius: 3px;
   border: 1px solid transparent;
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 11px;
   font-weight: 600;
   line-height: 1.2;
@@ -4960,7 +4955,7 @@ dialog.k-image-gallery::backdrop {
 }
 .k-image-gallery__meta {
   flex: none;
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace);
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   color: var(--color-text-secondary, #a7a9c2);
 }
@@ -5168,7 +5163,7 @@ dialog.k-image-gallery::backdrop {
   border-radius: 4px;
   background: transparent;
   color: var(--color-text-primary, #e9e9f2);
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace);
+  font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -5189,7 +5184,6 @@ dialog.k-image-gallery::backdrop {
   border-radius: 6px;
   background: var(--color-surface-overlay, #171927);
   color: var(--color-text-primary, #e9e9f2);
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace);
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;

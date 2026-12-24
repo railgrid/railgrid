@@ -88,15 +88,76 @@ const agentToken = "agent-sa-token"
 // testKey is the add-on's key in the tests: what signs a cancel.
 var testKey = []byte("test-key")
 
-// identities is the Agent's ServiceAccount: a fixed token, and `use` on
+// identities is the Agent's ServiceAccount: a rotatable token, and `use` on
 // everything but what denied names ("models/<name>").
 type identities struct {
 	mu     sync.Mutex
+	token  string
 	denied map[string]bool
 }
 
+func (i *identities) setToken(tok string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.token = tok
+}
+
 func (i *identities) Mint(context.Context, string, client.Object) (string, time.Time, error) {
-	return agentToken, time.Now().Add(time.Hour), nil
+	i.mu.Lock()
+	tok := i.token
+	i.mu.Unlock()
+	if tok == "" {
+		tok = agentToken
+	}
+	return tok, time.Now().Add(time.Hour), nil
+}
+
+type captureBearerRT struct {
+	auth string
+}
+
+func (c *captureBearerRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	c.auth = req.Header.Get("Authorization")
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader("")),
+		Header:     make(http.Header),
+		Request:    req,
+	}, nil
+}
+
+func extractBearer(ctx context.Context, cfg *rest.Config) (string, error) {
+	if cfg == nil {
+		return "", errors.New("nil rest.Config")
+	}
+	if cfg.WrapTransport == nil {
+		return cfg.BearerToken, nil
+	}
+	capture := &captureBearerRT{}
+	rt := cfg.WrapTransport(capture)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Host, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		return "", err
+	}
+	_ = resp.Body.Close()
+	tok, ok := strings.CutPrefix(capture.auth, "Bearer ")
+	if !ok {
+		return "", fmt.Errorf("expected Bearer Authorization header, got %q", capture.auth)
+	}
+	return tok, nil
+}
+
+func bearerFromREST(t *testing.T, cfg *rest.Config) string {
+	t.Helper()
+	tok, err := extractBearer(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("extracting bearer from rest.Config: %v", err)
+	}
+	return tok
 }
 
 func (i *identities) CanUse(_ context.Context, _ string, _ client.Object, resource schema.GroupResource, name string) (bool, error) {
@@ -918,8 +979,12 @@ func TestAHarnessAgentRunsOnTheHarness(t *testing.T) {
 	default:
 		t.Fatal("the harness runtime was never asked for the edge's runner")
 	}
-	if cfg.REST == nil || cfg.REST.Host != f.kcp.srv.URL+"/clusters/"+fakes.Cluster || cfg.REST.BearerToken != agentToken {
-		t.Errorf("the harness reaches kcp with %+v", cfg.REST)
+	if cfg.REST == nil {
+		t.Fatalf("expected cfg.REST to be non-nil")
+	}
+	gotBearer := bearerFromREST(t, cfg.REST)
+	if cfg.REST.Host != f.kcp.srv.URL+"/clusters/"+fakes.Cluster || cfg.REST.BearerToken != "" || cfg.REST.WrapTransport == nil || gotBearer != agentToken {
+		t.Errorf("the harness reaches kcp with %+v (bearer=%q)", cfg.REST, gotBearer)
 	}
 	if cfg.Edge.Cluster != fakes.Cluster || cfg.Edge.Edge != "box" || cfg.ReasoningEffort != "high" || cfg.Workspace != harness.WorkspaceEphemeral {
 		t.Errorf("config = %+v", cfg)
@@ -929,6 +994,32 @@ func TestAHarnessAgentRunsOnTheHarness(t *testing.T) {
 	}
 	if cfg.PermissionMode != runner.PermissionModeAcceptEdits {
 		t.Errorf("permissionMode = %q, want %q", cfg.PermissionMode, runner.PermissionModeAcceptEdits)
+	}
+}
+
+func TestAHarnessTurnRefreshesBearerTokenPerRequest(t *testing.T) {
+	f := newFixture(t, agent(func(s *agentsv1alpha1.AgentSpec) {
+		s.Runtime = agentsv1alpha1.AgentRuntime{Type: agentsv1alpha1.RuntimeHarness, Harness: &agentsv1alpha1.AgentHarnessRuntime{
+			EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+			Harness:     agentsv1alpha1.HarnessClaude,
+			ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "claude"},
+		}}
+	}))
+	run := createRun(t, f, "helper-refresh-token", agentsv1alpha1.RunTriggerAPI, "long running turn", nil)
+	f.reconcileRun(run.Name)
+	f.waitRun(run.Name, agentsv1alpha1.RunPhaseFailed)
+	var cfg harness.Config
+	select {
+	case cfg = <-f.harnessConfigs:
+	default:
+		t.Fatal("the harness runtime was never asked for the edge's runner")
+	}
+	if got := bearerFromREST(t, cfg.REST); got != agentToken {
+		t.Fatalf("initial bearer = %q, want %q", got, agentToken)
+	}
+	f.ids.setToken("rotated-agent-token")
+	if got := bearerFromREST(t, cfg.REST); got != "rotated-agent-token" {
+		t.Fatalf("rotated bearer = %q, want %q", got, "rotated-agent-token")
 	}
 }
 

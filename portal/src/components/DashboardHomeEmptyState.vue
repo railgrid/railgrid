@@ -192,7 +192,7 @@ function starterCardDescription(addon: AddonRow): string {
           <p v-if="mode === 'bare'" class="home-empty__subtitle">
             This cluster doesn't have any add-ons deployed yet. Install add-ons to bring capabilities into your workspace, or connect an external client right away.
           </p>
-          <p v-else-if="mode === 'fresh'" class="home-empty__meta font-mono">
+          <p v-else-if="mode === 'fresh'" class="home-empty__meta">
             New workspace · {{ addons.addons.length }} {{ addons.addons.length === 1 ? 'add-on' : 'add-ons' }} available in catalog
           </p>
           <p v-else class="home-empty__subtitle">

@@ -644,7 +644,7 @@ const contextStatus = computed<ContextStatus>(() => {
         <div v-if="group.label" class="mt-2 mb-1 flex h-4 shrink-0 items-center">
           <span
             v-if="isDrawerLabelsVisible"
-            class="px-2.5 font-mono text-[10px] font-semibold uppercase leading-none tracking-[0.12em] text-text-secondary/80 select-none"
+            class="px-2.5 text-[10px] font-semibold uppercase leading-none tracking-[0.12em] text-text-secondary/80 select-none"
           >
             {{ group.label }}
           </span>
@@ -673,7 +673,7 @@ const contextStatus = computed<ContextStatus>(() => {
               <span class="min-w-0 flex-1 truncate pr-2 transition-opacity duration-150" :class="isDrawerLabelsVisible ? 'opacity-100' : 'opacity-0'">{{ item.label }}</span>
               <span
                 v-if="item.badgeKey === 'agents' && isDrawerLabelsVisible && agentsOverlay.agentsScope === agentsOverlay.scope && agentsOverlay.agents.length"
-                class="pr-2 font-mono text-[11px] text-text-secondary tabular-nums"
+                class="pr-2 text-[11px] text-text-secondary tabular-nums"
               >
                 {{ agentsOverlay.agents.length }}
               </span>

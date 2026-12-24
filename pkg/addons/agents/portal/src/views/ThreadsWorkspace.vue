@@ -72,6 +72,7 @@ import {
   closeAgentWorkbenchTab,
   createDefaultAgentWorkbenchState,
   dismissAgentWorkbenchLauncher,
+  enrichWorkbenchForEdgeWorkspace,
   enrichWorkbenchForProject,
   formatSideQuestionHeading,
   isProjectWorkbenchTab,
@@ -190,7 +191,8 @@ import {
   type LocalProjectEntry,
   type WorkspaceLocalProject,
 } from '../agent-config'
-import { sessionLabel, type Agent, type EdgeServer, type EdgeWorkspaceSetting, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import { sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
 import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
@@ -580,6 +582,7 @@ function submitNewFolder(name?: string): void {
 }
 
 function toggleGroup(key: string): void {
+  clearHoverCard()
   closeProjectMenu()
   collapsedGroups.value = { ...collapsedGroups.value, [key]: !collapsedGroups.value[key] }
 }
@@ -2368,6 +2371,8 @@ const anchoredProjectName = ref('')
 const sessionProjectName = ref('')
 const sessionProjects = ref<string[]>([])
 const projectRefreshTick = ref(0)
+const codeFileOpenRequest = ref<CodeFileOpenRequest | null>(null)
+let codeFileOpenNonce = 0
 const shareDialogOpen = ref(false)
 const activeProjectName = computed(() => {
   if (anchoredProjectName.value) return anchoredProjectName.value
@@ -3664,6 +3669,25 @@ function startThreadInActiveLocalProject(): void {
   if (lp) startNewLocalProjectThread(lp)
 }
 
+function openFileInWorkbench(target: FileLinkTarget): void {
+  if (!target.path) return
+  if (activeProjectName.value) {
+    workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForProject(workbench.value, 'code'), 'code')
+    workspaceOpen.value = true
+    codeFileOpenRequest.value = { nonce: ++codeFileOpenNonce, ...target }
+    return
+  }
+  if (activeSessionHasEdgeWorkspace.value && activeSessionID.value) {
+    workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForEdgeWorkspace(workbench.value, 'code'), 'code')
+    workspaceOpen.value = true
+    codeFileOpenRequest.value = { nonce: ++codeFileOpenNonce, ...target }
+  }
+}
+
+watch([activeSessionID, activeProjectName], () => {
+  codeFileOpenRequest.value = null
+})
+
 function openProjectInWorkbench(projectName: string): void {
   const clean = projectName.trim()
   if (!clean) return
@@ -4214,6 +4238,7 @@ function isGroupExpanded(key: string): boolean {
           :side-question-count="activeSideQuestionCount"
           :can-open-ui-in-workbench="true"
           :can-open-project-in-workbench="true"
+          :can-open-file-in-workbench="true"
           hide-rail
           @not-ready="rearmReadiness"
           @select-agent="selectComposeAgent"
@@ -4236,6 +4261,7 @@ function isGroupExpanded(key: string): boolean {
           @side-question-quote="openSideQuestionWithQuote"
           @open-ui="openUIMock"
           @open-project="openProjectInWorkbench"
+          @open-file="openFileInWorkbench"
           @ui-artifacts-change="onUIArtifactsChange"
           @open-subagent="openSubagentByID"
           @subagents-change="onSubagentsChange"
@@ -4595,68 +4621,77 @@ function isGroupExpanded(key: string): boolean {
                         </button>
                       </div>
                     </div>
-                    <p v-if="(group.kind === 'flat' || !collapsedGroups[group.key]) && !group.items.length" class="agents-threads-group-empty">{{ (group.kind === 'project' || group.kind === 'local-project') ? 'No threads yet' : 'Empty folder' }}</p>
-                    <ul v-else-if="group.kind === 'flat' || !collapsedGroups[group.key]" class="is-grouped" :aria-label="group.label">
-                      <li v-for="entry in visibleGroupItems(group)" :key="`${entry.agentName}:${entry.session.id}`">
-                        <ThreadRailItem
-                          :entry="entry"
-                          :active="isEntryActiveInGroup(entry, group)"
-                          :running="isEntryRunning(entry)"
-                          :pinned="false"
-                          :unread="unreadKeySet.has(threadKey(entry.agentName, entry.session.id))"
-                          :menu-open="menuEntryKey === threadKey(entry.agentName, entry.session.id)"
-                          :renaming="renamingKey === threadKey(entry.agentName, entry.session.id)"
-                          :busy="actioningKey === threadKey(entry.agentName, entry.session.id)"
-                          :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
-                          :relative-time="compactRelativeTime(entry.session.updatedAt)"
-                          :title="entryTitle(entry)"
-                          :subtitle-mode="sidebarPrefs.subtitle"
-                          :subtitle-label="entrySubtitleLabel(entry)"
-                          :show-provider-icon="sidebarPrefs.showProviderIcon"
-                          :show-timestamp="sidebarPrefs.showTimestamp"
-                          draggable
-                          :dragging="draggedThreadKey === threadKey(entry.agentName, entry.session.id)"
-                          :drop-placement="dropRowGroupKey === group.key && dropRowKey === threadKey(entry.agentName, entry.session.id) ? dropRowPlacement : null"
-                          @select="selectThread(entry, group.kind === 'project' ? group.label : '')"
-                          @quick-archive="toggleArchiveThread(entry)"
-                          @open-menu="openRowMenu(entry, $event)"
-                          @open-context-menu="openRowContextMenu(entry, $event)"
-                          @hover-start="startRowHover(entry, $event)"
-                          @hover-end="clearHoverCard"
-                          @rename-start="startInlineRename(entry)"
-                          @rename-save="saveInlineRename(entry, $event)"
-                          @rename-cancel="cancelInlineRename"
-                          @dragstart="startThreadDrag(entry, group.key, $event)"
-                          @dragover="(e, p) => onThreadRowDragOver(entry, group, e, p)"
-                          @dragleave="onThreadRowDragLeave(entry, group.key)"
-                          @drop="(e, p) => dropThreadOnGroup(group, threadKey(entry.agentName, entry.session.id), p, e)"
-                          @dragend="clearThreadDragState"
-                        />
-                      </li>
-                      <li v-if="hiddenGroupCount(group) > 0" class="agents-threads-show-more-item">
-                        <button
-                          type="button"
-                          class="agents-threads-show-more"
-                          data-testid="thread-group-show-more"
-                          @click="setGroupExpanded(group.key, true)"
-                        >
-                          Show {{ hiddenGroupCount(group) }} More
-                        </button>
-                      </li>
-                      <li
-                        v-else-if="!searchQuery.trim() && expandedGroupLists[group.key] && group.items.length > groupPageLimit(group)"
-                        class="agents-threads-show-more-item"
+                    <Transition name="agents-threads-group-collapse">
+                      <div
+                        v-if="group.kind === 'flat' || !collapsedGroups[group.key]"
+                        class="agents-threads-group__body"
                       >
-                        <button
-                          type="button"
-                          class="agents-threads-show-more"
-                          data-testid="thread-group-show-less"
-                          @click="setGroupExpanded(group.key, false)"
-                        >
-                          Show Less
-                        </button>
-                      </li>
-                    </ul>
+                        <div class="agents-threads-group__inner">
+                          <p v-if="!group.items.length" class="agents-threads-group-empty">{{ (group.kind === 'project' || group.kind === 'local-project') ? 'No threads yet' : 'Empty folder' }}</p>
+                          <ul v-else class="is-grouped" :aria-label="group.label">
+                            <li v-for="entry in visibleGroupItems(group)" :key="`${entry.agentName}:${entry.session.id}`">
+                              <ThreadRailItem
+                                :entry="entry"
+                                :active="isEntryActiveInGroup(entry, group)"
+                                :running="isEntryRunning(entry)"
+                                :pinned="false"
+                                :unread="unreadKeySet.has(threadKey(entry.agentName, entry.session.id))"
+                                :menu-open="menuEntryKey === threadKey(entry.agentName, entry.session.id)"
+                                :renaming="renamingKey === threadKey(entry.agentName, entry.session.id)"
+                                :busy="actioningKey === threadKey(entry.agentName, entry.session.id)"
+                                :provider-brand="providerByEntryKey.get(threadKey(entry.agentName, entry.session.id)) ?? null"
+                                :relative-time="compactRelativeTime(entry.session.updatedAt)"
+                                :title="entryTitle(entry)"
+                                :subtitle-mode="sidebarPrefs.subtitle"
+                                :subtitle-label="entrySubtitleLabel(entry)"
+                                :show-provider-icon="sidebarPrefs.showProviderIcon"
+                                :show-timestamp="sidebarPrefs.showTimestamp"
+                                draggable
+                                :dragging="draggedThreadKey === threadKey(entry.agentName, entry.session.id)"
+                                :drop-placement="dropRowGroupKey === group.key && dropRowKey === threadKey(entry.agentName, entry.session.id) ? dropRowPlacement : null"
+                                @select="selectThread(entry, group.kind === 'project' ? group.label : '')"
+                                @quick-archive="toggleArchiveThread(entry)"
+                                @open-menu="openRowMenu(entry, $event)"
+                                @open-context-menu="openRowContextMenu(entry, $event)"
+                                @hover-start="startRowHover(entry, $event)"
+                                @hover-end="clearHoverCard"
+                                @rename-start="startInlineRename(entry)"
+                                @rename-save="saveInlineRename(entry, $event)"
+                                @rename-cancel="cancelInlineRename"
+                                @dragstart="startThreadDrag(entry, group.key, $event)"
+                                @dragover="(e, p) => onThreadRowDragOver(entry, group, e, p)"
+                                @dragleave="onThreadRowDragLeave(entry, group.key)"
+                                @drop="(e, p) => dropThreadOnGroup(group, threadKey(entry.agentName, entry.session.id), p, e)"
+                                @dragend="clearThreadDragState"
+                              />
+                            </li>
+                            <li v-if="hiddenGroupCount(group) > 0" class="agents-threads-show-more-item">
+                              <button
+                                type="button"
+                                class="agents-threads-show-more"
+                                data-testid="thread-group-show-more"
+                                @click="setGroupExpanded(group.key, true)"
+                              >
+                                Show {{ hiddenGroupCount(group) }} More
+                              </button>
+                            </li>
+                            <li
+                              v-else-if="!searchQuery.trim() && expandedGroupLists[group.key] && group.items.length > groupPageLimit(group)"
+                              class="agents-threads-show-more-item"
+                            >
+                              <button
+                                type="button"
+                                class="agents-threads-show-more"
+                                data-testid="thread-group-show-less"
+                                @click="setGroupExpanded(group.key, false)"
+                              >
+                                Show Less
+                              </button>
+                            </li>
+                          </ul>
+                        </div>
+                      </div>
+                    </Transition>
                   </section>
                 </div>
               </div>
@@ -4895,6 +4930,7 @@ function isGroupExpanded(key: string): boolean {
               :project-name="activeProjectName"
               :active="workbenchVisible && workbenchTab === 'code'"
               :refresh-tick="projectRefreshTick"
+              :open-request="codeFileOpenRequest"
             />
             <EdgeWorkspaceCodePane
               v-else-if="activeSessionHasEdgeWorkspace && activeSessionID"
@@ -4905,6 +4941,7 @@ function isGroupExpanded(key: string): boolean {
               :refresh-token="changesRefreshToken"
               :project-title="activeLocalProjectOverview?.displayName"
               :edge-name="activeLocalProjectOverview?.edgeName"
+              :open-request="codeFileOpenRequest"
             />
           </template>
           <template v-if="activeProjectName" #publishing>
@@ -5000,12 +5037,14 @@ function isGroupExpanded(key: string): boolean {
                 :side-question-visibility="activeSessionVisibility"
                 :draft-scope-suffix="tab.sideQuestion.draftKey"
                 :can-open-project-in-workbench="true"
+                :can-open-file-in-workbench="true"
                 @not-ready="rearmReadiness"
                 @session-created="onSideQuestionSessionCreated(tab.id, $event)"
                 @session-change="onSideQuestionSessionChange(tab.id, $event)"
                 @navigate="handleChatNavigate"
                 @open-skills="openSkillsRoute"
                 @open-project="openProjectInWorkbench"
+                @open-file="openFileInWorkbench"
                 @turn-notification="handleThreadNotification"
                 @turn-status="onAgentTurnStatus"
               />

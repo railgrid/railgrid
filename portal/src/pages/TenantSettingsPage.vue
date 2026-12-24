@@ -1886,7 +1886,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                   <div class="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Cluster</div>
                   <div class="mt-1">
                     <CopyValue v-if="selWs.clusterName" :value="selWs.clusterName" label="Copy cluster name" />
-                    <span v-else class="font-mono text-[12px] text-text-secondary">provisioning…</span>
+                    <span v-else class="text-[12px] text-text-secondary">provisioning…</span>
                   </div>
                 </div>
                 <div>

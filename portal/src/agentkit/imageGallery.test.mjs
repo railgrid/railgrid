@@ -23,10 +23,14 @@ async function loadGalleryModules() {
     "'../addons/addonLinks'": "'data:text/javascript,export const addonTargetHref=()=>\"\"'",
     "'../portalkit/navigation'": "'data:text/javascript,export const AGENT_THREAD_ORIGIN_QUERY=\"\";export const agentThreadReturnPath=()=>\"\"'",
   })
+  const fileLinksStubURL = `data:text/javascript;base64,${Buffer.from(
+    'export const FILE_LINK_HASH_PREFIX="#railgrid-file=";export const FILE_LINK_UNRESOLVED_SENTINEL="#railgrid-file=unresolved";export const buildDisambiguatedDisplayNames=()=>new Map();export const createFileLinkElement=()=>{};export const isPlausibleCodespanFileRef=()=>false;export const parseFileReference=()=>null;export const resolvedFileIdentity=f=>f.path;export const stripFileLinks=s=>s;export const stripForgedFileLinkAttributes=()=>{};',
+  ).toString('base64')}`
   const markdownURL = await transpileDataURL(path.join(here, 'markdown.ts'), {
     "'dompurify'": "'data:text/javascript,export default {addHook(){},sanitize(h){return h}}'",
     "'marked'": "'data:text/javascript,export class Marked { constructor(){} lexer(){return []} walkTokens(){} parser(){return \"\"} }'",
     "'./resourceCitations'": `'${resourceCitationsURL}'`,
+    "'./fileLinks'": `'${fileLinksStubURL}'`,
     "'../portalkit/imageGallery'": `'${imageGalleryURL}'`,
   })
   const transcriptGalleryURL = await transpileDataURL(path.join(here, 'transcriptGallery.ts'), {
@@ -399,8 +403,8 @@ test('whole-thread gallery wires receipts, markdown images, and coalesced AITran
   assert.doesNotMatch(transcriptSrc, /@keydown="onKeydown"/, 'expand button provides native keyboard activation')
   assert.match(transcriptSrc, /<ImageGalleryViewer/)
 
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*96;/)
-  assert.match(stylesTs, /export const AGENT_UI_VERSION = 96\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*97;/)
+  assert.match(stylesTs, /export const AGENT_UI_VERSION = 97\b/)
   assert.match(agentUICss, /\.k-agentkit-attachment-preview--interactive\b/)
   assert.match(agentUICss, /\.k-agentkit-attachment-preview__frame--interactive\b/)
   assert.match(agentUICss, /\.k-ai-attachment-receipt--interactive\b/)

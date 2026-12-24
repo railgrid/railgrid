@@ -10,7 +10,7 @@ describe('ChatMessage whole-thread image gallery wiring', () => {
   })
 
   it('wires attachMarkdownImages alongside attachCodeCopy in ChatMessage', () => {
-    expect(chatMessageSource).toContain("import { attachCodeCopy, attachMarkdownImages, renderAssistantReply } from '../vue/chat'")
+    expect(chatMessageSource).toContain("import { attachCodeCopy, attachMarkdownImages, renderAssistantReply, stripFileLinks, type FileLinkIndex, type FileLinkTarget } from '../vue/chat'")
     expect(chatMessageSource).toContain('attachMarkdownImages(root.value)')
   })
 

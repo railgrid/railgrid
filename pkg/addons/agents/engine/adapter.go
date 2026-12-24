@@ -97,8 +97,9 @@ type Adapter struct {
 	titleInFlight map[string]struct{}
 	titleWG       sync.WaitGroup
 
-	projectLockMu sync.Mutex
-	projectLocks  map[string]*sessionProjectLock
+	projectLockMu        sync.Mutex
+	projectLocks         map[string]*sessionProjectLock
+	sessionFilesResolver func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (folderFilesResolver, error)
 }
 
 type sessionProjectLock struct {

@@ -186,9 +186,9 @@ function memberPrimaryValue(row: Record<string, unknown>): string {
                   class="text-text-muted"
                 > · {{ memberDisplayName(row) }}</span>
               </div>
-              <div class="truncate font-mono text-[10px] text-text-muted">{{ memberUser(row) }}</div>
+              <div class="truncate text-[10px] text-text-muted">{{ memberUser(row) }}</div>
             </template>
-            <span v-else class="font-mono text-[12px] text-text-secondary">{{ memberUser(row) }}</span>
+            <span v-else class="text-[12px] text-text-secondary">{{ memberUser(row) }}</span>
           </div>
         </div>
       </template>

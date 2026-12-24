@@ -29,6 +29,7 @@ import (
 
 	"golang.org/x/net/http2"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
@@ -44,6 +45,12 @@ func retryableRead(err error) bool {
 	}
 	if refusal, ok := Refusal(err); ok {
 		return refusal.Code == runner.ErrorUnavailable && refusal.Retryable && !IsSnapshotRequired(err)
+	}
+	if apierrors.IsServiceUnavailable(err) ||
+		apierrors.IsServerTimeout(err) ||
+		apierrors.IsTimeout(err) ||
+		apierrors.IsTooManyRequests(err) {
+		return true
 	}
 	var httpErr *client.HTTPError
 	if errors.As(err, &httpErr) {

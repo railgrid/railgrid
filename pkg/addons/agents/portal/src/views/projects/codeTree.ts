@@ -1,4 +1,7 @@
 import type { ProjectFileEntry } from '../../projectsApi'
+import { fileIconDescriptor, type FileIconDescriptor } from '@portal/agentkit/fileLinks'
+
+export { fileIconDescriptor, type FileIconDescriptor }
 
 export interface CodeTreeNode {
   name: string
@@ -12,32 +15,6 @@ export interface CodeTreeRow {
   node: CodeTreeNode
   depth: number
   parentPath: string
-}
-
-export interface FileIconDescriptor {
-  kind: 'folder' | 'badge' | 'icon'
-  glyph?: string
-  tone:
-    | 'yaml'
-    | 'git'
-    | 'go'
-    | 'js'
-    | 'ts'
-    | 'vue'
-    | 'json'
-    | 'html'
-    | 'css'
-    | 'md'
-    | 'docker'
-    | 'shell'
-    | 'py'
-    | 'folder-github'
-    | 'folder-src'
-    | 'folder-config'
-    | 'folder-docs'
-    | 'folder-test'
-    | 'folder-default'
-    | 'default'
 }
 
 export function buildCodeTree(files: ProjectFileEntry[]): CodeTreeNode[] {
@@ -149,57 +126,4 @@ export function pickDefaultCodeFile(files: ProjectFileEntry[]): string {
   if (nonDot.length > 0) return nonDot[0]
 
   return [...paths].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))[0]
-}
-
-export function fileIconDescriptor(name: string, dir: boolean): FileIconDescriptor {
-  const low = name.toLowerCase()
-  if (dir) {
-    if (low === '.github' || low === 'workflows') return { kind: 'folder', tone: 'folder-github' }
-    if (low === 'src' || low === 'portal' || low === 'pkg') return { kind: 'folder', tone: 'folder-src' }
-    if (low === 'config' || low === '.vite' || low === 'deploy') return { kind: 'folder', tone: 'folder-config' }
-    if (low === 'docs') return { kind: 'folder', tone: 'folder-docs' }
-    if (low === 'test' || low === 'tests' || low === '__tests__') return { kind: 'folder', tone: 'folder-test' }
-    return { kind: 'folder', tone: 'folder-default' }
-  }
-
-  if (low === 'go.mod' || low === 'go.sum' || low.endsWith('.go')) {
-    return { kind: 'badge', glyph: 'GO', tone: 'go' }
-  }
-  if (low.endsWith('.yml') || low.endsWith('.yaml')) {
-    return { kind: 'badge', glyph: 'Y', tone: 'yaml' }
-  }
-  if (low.startsWith('.git')) {
-    return { kind: 'icon', tone: 'git' }
-  }
-  if (low === 'dockerfile' || low.startsWith('dockerfile.') || low === '.dockerignore') {
-    return { kind: 'icon', tone: 'docker' }
-  }
-  if (low.endsWith('.ts') || low.endsWith('.tsx') || low.endsWith('.mts')) {
-    return { kind: 'badge', glyph: 'TS', tone: 'ts' }
-  }
-  if (low.endsWith('.js') || low.endsWith('.mjs') || low.endsWith('.cjs') || low.endsWith('.jsx')) {
-    return { kind: 'badge', glyph: 'JS', tone: 'js' }
-  }
-  if (low.endsWith('.vue')) {
-    return { kind: 'badge', glyph: 'V', tone: 'vue' }
-  }
-  if (low.endsWith('.json') || low.endsWith('.jsonc')) {
-    return { kind: 'badge', glyph: '{}', tone: 'json' }
-  }
-  if (low.endsWith('.html') || low.endsWith('.htm')) {
-    return { kind: 'badge', glyph: '<>', tone: 'html' }
-  }
-  if (low.endsWith('.css') || low.endsWith('.scss') || low.endsWith('.less')) {
-    return { kind: 'badge', glyph: '#', tone: 'css' }
-  }
-  if (low.endsWith('.md') || low.endsWith('.mdx')) {
-    return { kind: 'badge', glyph: 'M', tone: 'md' }
-  }
-  if (low.endsWith('.sh') || low.endsWith('.bash') || low.endsWith('.zsh')) {
-    return { kind: 'badge', glyph: '$_', tone: 'shell' }
-  }
-  if (low.endsWith('.py')) {
-    return { kind: 'badge', glyph: 'PY', tone: 'py' }
-  }
-  return { kind: 'icon', tone: 'default' }
 }

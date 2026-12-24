@@ -426,7 +426,7 @@ defineExpose({ selectSlide, stepSlide, toggleUserPause, selectedName, isPaused, 
       </div>
 
       <div class="flex shrink-0 items-center gap-1">
-        <span class="mr-1.5 hidden font-mono text-xs text-text-muted tabular-nums sm:inline">
+        <span class="mr-1.5 hidden text-xs text-text-muted tabular-nums sm:inline">
           {{ activeIndex + 1 }} / {{ featured.length }}
         </span>
         <button

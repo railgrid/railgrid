@@ -267,9 +267,9 @@ const detailTabs = computed<PortalTabItem[]>(() => [
         <div>
           <div class="text-xs text-text-muted">Surfaces</div>
           <div class="mt-1 flex flex-wrap gap-1.5">
-            <span v-if="addon.hasUI" class="k-badge k-badge--muted k-badge--label font-mono">UI</span>
-            <span v-if="addon.exportName" class="k-badge k-badge--muted k-badge--label font-mono">API</span>
-            <span v-if="tools.length" class="k-badge k-badge--muted k-badge--label font-mono">MCP</span>
+            <span v-if="addon.hasUI" class="k-badge k-badge--muted k-badge--label">UI</span>
+            <span v-if="addon.exportName" class="k-badge k-badge--muted k-badge--label">API</span>
+            <span v-if="tools.length" class="k-badge k-badge--muted k-badge--label">MCP</span>
             <span v-if="!addon.hasUI && !addon.exportName && !tools.length" class="text-xs text-text-muted">—</span>
           </div>
         </div>

@@ -3122,6 +3122,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       'activeSessionID', 'activeEntries', 'projectRefreshTick', 'requestedSkill', 'skillRequestNonce',
       'props', 'workbench', 'workspaceOpen', 'normalizeProjectList',
       'openAgentWorkbenchTab', 'activateAgentWorkbenchTab', 'enrichWorkbenchForProject', 'ensureWorkbenchSurfaceMounted', 'loadAllThreads',
+      'watch', 'codeFileOpenRequest', 'codeFileOpenNonce', 'activeSessionHasEdgeWorkspace', 'enrichWorkbenchForEdgeWorkspace',
       `${compiledAnchor}
       return { onSessionProject, onSessionProjects, onProjectBound, selectWorkbenchProject, openProjectInWorkbench }`,
     )(
@@ -3130,6 +3131,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       { store }, workbench, workspaceOpen, (list: string[]) => Array.from(new Set(list)),
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
       activateAgentWorkbenchTab, enrichWorkbenchForProject, ensureWorkbenchSurfaceMounted, loadAllThreads,
+      () => {}, ref(null), 0, ref(false), (wb: unknown) => wb,
     )
 
     fn.openProjectInWorkbench('  chicago-weather-hub  ')
@@ -5123,6 +5125,127 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       expect(events).toEqual([])
     } finally {
       scope.stop()
+    }
+  })
+
+  it('animates sidebar group collapse/expand gently, respects reduced motion, and clears hover card on toggle', async () => {
+    // 1. Template wraps group body in Transition without `appear`.
+    expect(workspaceSource).toMatch(/<Transition name="agents-threads-group-collapse">/)
+    expect(workspaceSource).not.toMatch(/<Transition[^>]*name="agents-threads-group-collapse"[^>]*\bappear\b/)
+    expect(workspaceSource).toContain('class="agents-threads-group__body"')
+    expect(workspaceSource).toContain('class="agents-threads-group__inner"')
+    expect(workspaceSource).not.toContain('k-ai-conversation-rail__project-chevron')
+    expect(workspaceSource).not.toContain('k-ai-conversation-rail__project-status')
+
+    // 2. Styles use grid-row disclosure, pointer-events: none on leave, overflow: hidden only during transitions, and reduced-motion override.
+    expect(portalStyleSource).toMatch(/\.agents-threads-group__body\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*grid-template-rows:\s*1fr;/s)
+    expect(portalStyleSource).toMatch(/\.agents-threads-group__inner\s*\{[^}]*min-height:\s*0;[^}]*min-width:\s*0;/s)
+    expect(portalStyleSource).toMatch(/\.agents-threads-group-collapse-leave-active\s*\{[^}]*pointer-events:\s*none;/s)
+    expect(portalStyleSource).toMatch(/\.agents-threads-group-collapse-enter-active > \.agents-threads-group__inner\s*\{[^}]*overflow:\s*hidden;/s)
+    expect(portalStyleSource).toMatch(/\.agents-threads-group-collapse-leave-active > \.agents-threads-group__inner\s*\{[^}]*overflow:\s*hidden;/s)
+    expect(portalStyleSource).toMatch(/\.agents-threads-group-collapse-enter-from,\s*railgrid-addon-agents \.agents-threads-group-collapse-leave-to\s*\{[^}]*grid-template-rows:\s*0fr;[^}]*opacity:\s*0;/s)
+    expect(portalStyleSource).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*\.agents-threads-group-collapse-enter-active,[\s\S]*?\.agents-threads-group-collapse-leave-active,[\s\S]*?\.agents-threads-rail \.k-ai-conversation-rail__project-toggle\s*\{\s*transition:\s*none;/s)
+
+    // 3. Calling toggleGroup toggles collapsedGroups / isGroupExpanded and clears any open or pending hover card.
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const mockRect = { top: 40, left: 10, right: 220, bottom: 80, width: 210, height: 40, x: 10, y: 40, toJSON: () => ({}) } as DOMRect
+    const mockRowEl = { getBoundingClientRect: () => mockRect } as unknown as HTMLElement
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        innerWidth: 1200,
+        innerHeight: 800,
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      configurable: true,
+    })
+    vi.useFakeTimers()
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'codex', resourceVersion: '1', uid: 'u-codex' },
+          spec: { displayName: 'Codex', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const sessionA = {
+        id: 't-grp-a',
+        title: 'Group Thread A',
+        eventSeq: 1,
+        itemSeq: 1,
+        createdAt: '2026-12-01T00:01:00Z',
+        updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-group-toggle',
+        ctx: { cluster: 'c-group-toggle', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [sessionA],
+        })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      }
+      const props = reactive({ store: fakeStore, api: fakeApi })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        railOpen: { value: boolean }
+        collapsedGroups: { value: Record<string, boolean> }
+        isGroupExpanded: (key: string) => boolean
+        toggleGroup: (key: string) => void
+        hoverCardOpen: { value: boolean }
+        hoveredEntry: { value: unknown }
+        startRowHover: (entry: { agentName: string; agentDisplayName: string; session: typeof sessionA }, el: HTMLElement) => void
+      }
+
+      const entryA = { agentName: 'codex', agentDisplayName: 'Codex', session: sessionA }
+      setupState.railOpen.value = true
+      await nextTick()
+
+      // Open hover card, then collapse group -> clears hover card and collapses state.
+      setupState.startRowHover(entryA, mockRowEl)
+      vi.advanceTimersByTime(240)
+      expect(setupState.hoverCardOpen.value).toBe(true)
+      expect(setupState.isGroupExpanded('p:demo')).toBe(true)
+
+      setupState.toggleGroup('p:demo')
+      expect(setupState.collapsedGroups.value['p:demo']).toBe(true)
+      expect(setupState.isGroupExpanded('p:demo')).toBe(false)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+
+      // Pending hover timer is cancelled when expanding group.
+      setupState.startRowHover(entryA, mockRowEl)
+      setupState.toggleGroup('p:demo')
+      vi.advanceTimersByTime(300)
+      expect(setupState.collapsedGroups.value['p:demo']).toBe(false)
+      expect(setupState.isGroupExpanded('p:demo')).toBe(true)
+      expect(setupState.hoverCardOpen.value).toBe(false)
+      expect(setupState.hoveredEntry.value).toBeNull()
+    } finally {
+      scope.stop()
+      vi.useRealTimers()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
     }
   })
 })
