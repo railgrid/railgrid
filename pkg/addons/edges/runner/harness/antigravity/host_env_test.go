@@ -71,7 +71,7 @@ func TestAntigravityHostEnvironmentMode(t *testing.T) {
 		}
 	}
 
-	nativeArgs := hostAdapter.acpArgs(PermissionAcceptEdits, "/tmp/acp.log", "")
+	nativeArgs := hostAdapter.acpArgs(PermissionAcceptEdits, "/tmp/acp.log", "", false)
 	if slices.Contains(nativeArgs, "--sandbox") {
 		t.Errorf("native acpArgs should omit --sandbox: %v", nativeArgs)
 	}
@@ -82,7 +82,7 @@ func TestAntigravityHostEnvironmentMode(t *testing.T) {
 		t.Errorf("native acpArgs should omit --include-default-customizations=false: %v", nativeArgs)
 	}
 
-	byoArgs := hostAdapter.acpArgs(PermissionAcceptEdits, "/tmp/acp.log", runnerHome)
+	byoArgs := hostAdapter.acpArgs(PermissionAcceptEdits, "/tmp/acp.log", runnerHome, true)
 	if slices.Contains(byoArgs, "--sandbox") {
 		t.Errorf("byo acpArgs should omit --sandbox: %v", byoArgs)
 	}
@@ -91,7 +91,7 @@ func TestAntigravityHostEnvironmentMode(t *testing.T) {
 	if idx < 0 || idx+1 >= len(byoArgs) || byoArgs[idx+1] != wantGemini {
 		t.Errorf("byo acpArgs missing --gemini-dir %q: %v", wantGemini, byoArgs)
 	}
-	if slices.Contains(byoArgs, "--include-default-customizations=false") {
-		t.Errorf("byo acpArgs should omit --include-default-customizations=false: %v", byoArgs)
+	if !slices.Contains(byoArgs, "--include-default-customizations=false") {
+		t.Errorf("byo acpArgs missing --include-default-customizations=false: %v", byoArgs)
 	}
 }

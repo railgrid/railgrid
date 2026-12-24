@@ -106,7 +106,7 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 		}
 		// Separate stateless home so host OAuth credentials are never visible
 		// to an API-key launch.
-		statelessHome, cleanHome, err := a.byoHome("apikey-home")
+		statelessHome, cleanHome, err := harness.BYOHome("antigravity", a.cfg.CredentialStateDir, a.cfg.Home, "apikey-home")
 		if err != nil {
 			_ = prep.cleanup()
 			return nil, "", err
@@ -135,7 +135,7 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 			_ = prep.cleanup()
 			return nil, "Antigravity ADC credential is not a JSON object", nil
 		}
-		statelessHome, cleanHome, err := a.byoHome("adc-home")
+		statelessHome, cleanHome, err := harness.BYOHome("antigravity", a.cfg.CredentialStateDir, a.cfg.Home, "adc-home")
 		if err != nil {
 			_ = prep.cleanup()
 			return nil, "", err
@@ -196,32 +196,6 @@ func ensureSafeSubdir(base string, parts ...string) (string, error) {
 		}
 	}
 	return cur, nil
-}
-
-func (a *Adapter) byoHome(suffix string) (string, func() error, error) {
-	if base := strings.TrimSpace(a.cfg.CredentialStateDir); base != "" {
-		dir := filepath.Join(base, suffix)
-		if err := ensureIsolatedDir(dir); err != nil {
-			return "", nil, err
-		}
-		return dir, nil, nil
-	}
-	if base := strings.TrimSpace(a.cfg.Home); base != "" {
-		dir := filepath.Clean(base) + "." + suffix
-		if err := ensureIsolatedDir(dir); err != nil {
-			return "", nil, err
-		}
-		return dir, nil, nil
-	}
-	dir, err := os.MkdirTemp("", "railgrid-agy-"+suffix+"-*")
-	if err != nil {
-		return "", nil, fmt.Errorf("creating antigravity %s directory: %w", suffix, err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		_ = os.RemoveAll(dir)
-		return "", nil, fmt.Errorf("protecting antigravity %s directory: %w", suffix, err)
-	}
-	return dir, func() error { return os.RemoveAll(dir) }, nil
 }
 
 func (a *Adapter) writeRunnerSettings(home, modelProvider string) error {

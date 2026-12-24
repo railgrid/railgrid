@@ -16,8 +16,6 @@ limitations under the License.
 
 package v1alpha1
 
-import "slices"
-
 // Harness names. A harness is a coding CLI the edge agent supervises as a
 // runner, reached through the LinuxServer's harness verb. Keep in step with
 // runner/runnercli.Harnesses and agent/harnessplane.Names.
@@ -152,13 +150,6 @@ func (s *EdgeHarnessSpec) ResolveHarnesses(detected []string) []string {
 	default:
 		return append([]string(nil), detected...)
 	}
-}
-
-// HostAuthEnabled reports whether host-authenticated runs are allowed for the
-// named harness on this edge. A nil spec, or one that does not list the
-// harness in disabledHostAuthHarnesses, allows host auth by default.
-func (s *EdgeHarnessSpec) HostAuthEnabled(name string) bool {
-	return s == nil || !slices.Contains(s.DisabledHostAuthHarnesses, name)
 }
 
 // Host-managed authentication states reported on HarnessStatus.HostAuth.

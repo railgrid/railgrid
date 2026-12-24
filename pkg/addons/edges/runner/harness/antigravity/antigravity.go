@@ -175,7 +175,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		return info, err
 	}
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
+		if err := harness.EnsureIsolatedDir("antigravity", a.cfg.Home); err != nil {
 			return info, err
 		}
 	}
@@ -402,7 +402,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	a.hostAuthMu.Unlock()
 
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
+		if err := harness.EnsureIsolatedDir("antigravity", a.cfg.Home); err != nil {
 			return nil, err
 		}
 	}
@@ -463,7 +463,7 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []strin
 // Run executes one ACP turn (`session/new` or `session/resume` + `session/prompt`).
 func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.Emit) (result harness.Result, err error) {
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
+		if err := harness.EnsureIsolatedDir("antigravity", a.cfg.Home); err != nil {
 			return result, err
 		}
 	}
@@ -525,7 +525,8 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		launch.Instructions += "\n\nAdditional workspace folders attached to this session:\n- " + strings.Join(launch.AdditionalDirs, "\n- ")
 	}
 
-	args := a.acpArgs(mode, prep.logPath, prep.home)
+	isolateCustomizations := launch.Credential.Kind != harness.CredentialAntigravityHost
+	args := a.acpArgs(mode, prep.logPath, prep.home, isolateCustomizations)
 	env := acp.OverrideEnv(a.cfg.Environment.Apply(safeHostEnv()), prep.env)
 
 	lockKey := prep.home
@@ -540,7 +541,12 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, lockErr
 	}
 	defer releaseHome()
-	if launch.Credential.Kind != harness.CredentialAntigravityHost {
+	// Host-auth turns intentionally preserve ~/.gemini/antigravity-cli/settings.json:
+	// agy acp has no CLI/ACP override for permissions.allow, host workstation mode omits
+	// --sandbox, and permissionMode + ACP session/request_permission still gate tool
+	// execution. BYO turns write enableTerminalSandbox, modelProvider, and
+	// permissions.allow into their isolated home.
+	if isolateCustomizations {
 		if err := a.writeRunnerSettings(prep.home, prep.modelProvider); err != nil {
 			return result, err
 		}
@@ -735,7 +741,7 @@ func clientCapabilities() map[string]any {
 	}
 }
 
-func (a *Adapter) acpArgs(mode PermissionMode, logPath, home string) []string {
+func (a *Adapter) acpArgs(mode PermissionMode, logPath, home string, isolateCustomizations bool) []string {
 	args := []string{
 		"acp",
 		"--process-per-session",
@@ -743,6 +749,9 @@ func (a *Adapter) acpArgs(mode PermissionMode, logPath, home string) []string {
 	}
 	if strings.TrimSpace(home) != "" {
 		args = append(args, "--gemini-dir", filepath.Join(home, ".gemini"))
+	}
+	if isolateCustomizations {
+		args = append(args, "--include-default-customizations=false")
 	}
 	if mode == PermissionBypass {
 		args = append(args, "--dangerously-skip-permissions")
@@ -996,31 +1005,6 @@ func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requested
 		}
 	}
 	return model, "", nil
-}
-
-// ensureIsolatedDir creates a 0700 directory for BYO-credential runs or an
-// explicitly configured Home override. Native host homes are never inspected
-// or restricted.
-func ensureIsolatedDir(dir string) error {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return errors.New("antigravity isolated directory is required")
-	}
-	if !filepath.IsAbs(dir) {
-		return fmt.Errorf("antigravity isolated directory must be absolute: %q", dir)
-	}
-	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("antigravity isolated directory must not be a symlink: %q", dir)
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect antigravity isolated directory: %w", err)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("creating antigravity isolated directory: %w", err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("protecting antigravity isolated directory: %w", err)
-	}
-	return nil
 }
 
 func validateLaunch(launch harness.Launch) error {

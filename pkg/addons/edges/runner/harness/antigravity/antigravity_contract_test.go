@@ -647,7 +647,7 @@ func TestRunHostAuthOptInAndCredentialIsolation(t *testing.T) {
 		}
 		var mu sync.Mutex
 		var events []harness.Event
-		res, err := New(Config{Binary: bin, Home: home, AllowHostAuth: true}).Run(context.Background(), harness.Launch{
+		res, err := New(Config{Binary: bin, Home: home, AllowedTools: []string{"Bash(git *)"}, AllowHostAuth: true}).Run(context.Background(), harness.Launch{
 			AttemptID:    "a3",
 			Workdir:      t.TempDir(),
 			Instructions: "hello",
@@ -668,8 +668,20 @@ func TestRunHostAuthOptInAndCredentialIsolation(t *testing.T) {
 			t.Fatal("apikey launch saw host home OAuth marker!")
 		}
 		rawSettings, err := os.ReadFile(filepath.Join(stateDir, "seen-settings.json"))
-		if err != nil || !strings.Contains(string(rawSettings), `"modelProvider": "gemini"`) {
-			t.Fatalf("apikey settings = %q, err=%v", rawSettings, err)
+		if err != nil {
+			t.Fatalf("reading apikey settings: %v", err)
+		}
+		var settings map[string]any
+		if err := json.Unmarshal(rawSettings, &settings); err != nil {
+			t.Fatalf("decoding apikey settings %q: %v", rawSettings, err)
+		}
+		if settings["modelProvider"] != "gemini" || settings["enableTerminalSandbox"] != true {
+			t.Fatalf("apikey settings = %q, want modelProvider=gemini and enableTerminalSandbox=true", rawSettings)
+		}
+		perms, _ := settings["permissions"].(map[string]any)
+		allow, _ := perms["allow"].([]any)
+		if len(allow) != 1 || allow[0] != "Bash(git *)" {
+			t.Fatalf("apikey settings permissions.allow = %#v, want [\"Bash(git *)\"]", perms["allow"])
 		}
 		rawArgs, _ := os.ReadFile(filepath.Join(stateDir, "args.json"))
 		var launchArgs []string
@@ -682,8 +694,8 @@ func TestRunHostAuthOptInAndCredentialIsolation(t *testing.T) {
 		if !slices.Contains(launchArgs, "--gemini-dir") {
 			t.Fatalf("BYO launch args missing --gemini-dir: %v", launchArgs)
 		}
-		if slices.Contains(launchArgs, "--include-default-customizations=false") {
-			t.Fatalf("launch args unexpectedly included --include-default-customizations=false: %v", launchArgs)
+		if !slices.Contains(launchArgs, "--include-default-customizations=false") {
+			t.Fatalf("BYO launch args missing --include-default-customizations=false: %v", launchArgs)
 		}
 		for _, e := range events {
 			if strings.Contains(e.Message, "AIzaSuperSecretKey") || strings.Contains(string(e.Data), "AIzaSuperSecretKey") {
@@ -1219,7 +1231,7 @@ func TestIteration1RegressionFixes(t *testing.T) {
 
 		bin, stateDir := fakeAgyBinary(t, "success")
 		credState := t.TempDir()
-		a := New(Config{Binary: bin, CredentialStateDir: credState, AllowHostAuth: true})
+		a := New(Config{Binary: bin, CredentialStateDir: credState, PermissionMode: PermissionAcceptEdits, AllowedTools: []string{"Bash(git *)"}, AllowHostAuth: true})
 		info, err := a.Probe(context.Background())
 		if err != nil || !info.Ready {
 			t.Fatalf("native Probe failed: info=%+v err=%v", info, err)
@@ -1238,8 +1250,10 @@ func TestIteration1RegressionFixes(t *testing.T) {
 		if err := json.Unmarshal(rawArgs, &launchArgs); err != nil {
 			t.Fatalf("unmarshal args.json: %v", err)
 		}
-		if slices.Contains(launchArgs, "--gemini-dir") {
-			t.Fatalf("native host launch args unexpectedly included --gemini-dir: %v", launchArgs)
+		for _, forbidden := range []string{"--gemini-dir", "--include-default-customizations=false", "--sandbox", "--dangerously-skip-permissions"} {
+			if slices.Contains(launchArgs, forbidden) {
+				t.Fatalf("native host launch args unexpectedly included %s: %v", forbidden, launchArgs)
+			}
 		}
 		if got, err := os.ReadFile(settingsPath); err != nil || string(got) != string(originalSettings) {
 			t.Fatalf("host settings.json was modified: got=%q err=%v", got, err)

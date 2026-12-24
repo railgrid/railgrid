@@ -273,8 +273,19 @@ and the workspace directories and clones its turns run in, are kept under
 `~/.railgrid/runner/`); switching a harness off stops the runner and keeps
 them. Host-authenticated turns use the host account's native CLI home and
 login (`~/.claude`, `~/.codex`, `~/.gemini`) by default unless disabled in
-`spec.harness.disabledHostAuthHarnesses`; per-turn BYO credentials use
-isolated directories under `<state-dir>/runners/<edge>/<harness>/state/credentials/`.
+`spec.harness.disabledHostAuthHarnesses`, and load native user and project
+customizations (`CLAUDE.md`, `settings.json`, `config.toml`, hooks, skills,
+plugins, user MCPs). For Antigravity host turns, the runner leaves
+`~/.gemini/antigravity-cli/settings.json` untouched so terminal sandbox and
+pre-approved tools follow the host settings, while `permissionMode` and ACP
+`session/request_permission` continue to gate unapproved tools. Per-turn BYO
+credentials (`claude-oauth`, `claude-apikey`, `codex-auth`,
+`antigravity-apikey`, `antigravity-adc`) run in isolated directories under
+`<state-dir>/runners/<edge>/<harness>/state/credentials/` with repo/default
+customization isolation enabled (`settingSources: []`, `--strict-mcp-config`,
+and `--disable-slash-commands` for Claude; `features.{apps,plugins,hooks}=false`
+for Codex; `--include-default-customizations=false` and runner-written
+`settings.json` for Antigravity).
 
 The agent reports every harness it knows in `status.harnesses` (detected,
 enabled, ready, version, and why not), and sums them up in the `HarnessReady`

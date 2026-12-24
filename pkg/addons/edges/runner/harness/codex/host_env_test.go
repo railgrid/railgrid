@@ -97,9 +97,9 @@ func TestCodexHostEnvironmentMode(t *testing.T) {
 	}
 
 	// CODEX_CONFIG uses danger-full-access + shell_environment_policy inherit=all, while keeping approval_policy=on-request for acceptEdits.
-	rawCfg, err := hostAdapter.buildCodexConfigJSON(PermissionAcceptEdits)
+	rawCfg, err := hostAdapter.buildCodexConfigJSON(PermissionAcceptEdits, false)
 	if err != nil {
-		t.Fatalf("buildCodexConfigJSON: %v", err)
+		t.Fatalf("buildCodexConfigJSON (host): %v", err)
 	}
 	var cfg map[string]any
 	if err := json.Unmarshal([]byte(rawCfg), &cfg); err != nil {
@@ -111,9 +111,30 @@ func TestCodexHostEnvironmentMode(t *testing.T) {
 	if cfg["approval_policy"] != "on-request" {
 		t.Errorf("host acceptEdits approval_policy = %v, want on-request", cfg["approval_policy"])
 	}
+	hostFeatures := cfg["features"].(map[string]any)
+	for _, flag := range []string{"apps", "plugins", "hooks"} {
+		if _, ok := hostFeatures[flag]; ok {
+			t.Errorf("host CODEX_CONFIG should omit feature %q: %+v", flag, hostFeatures)
+		}
+	}
 	sep, ok := cfg["shell_environment_policy"].(map[string]any)
 	if !ok || sep["inherit"] != "all" || sep["ignore_default_excludes"] != true {
 		t.Errorf("host shell_environment_policy = %#v, want inherit=all & ignore_default_excludes=true", cfg["shell_environment_policy"])
+	}
+
+	rawBYOCfg, err := hostAdapter.buildCodexConfigJSON(PermissionAcceptEdits, true)
+	if err != nil {
+		t.Fatalf("buildCodexConfigJSON (byo): %v", err)
+	}
+	var byoCfg map[string]any
+	if err := json.Unmarshal([]byte(rawBYOCfg), &byoCfg); err != nil {
+		t.Fatalf("unmarshal BYO CODEX_CONFIG: %v", err)
+	}
+	byoFeatures := byoCfg["features"].(map[string]any)
+	for _, flag := range []string{"apps", "plugins", "hooks"} {
+		if byoFeatures[flag] != false {
+			t.Errorf("BYO CODEX_CONFIG feature %q = %v, want false", flag, byoFeatures[flag])
+		}
 	}
 
 	// OverrideEnv ensures CODEX_CONFIG appears once.

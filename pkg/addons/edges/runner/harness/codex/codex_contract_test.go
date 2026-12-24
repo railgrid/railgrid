@@ -364,13 +364,8 @@ func TestCodexEphemeralAuthIsolationConfigAndRedaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	features := cfg["features"].(map[string]any)
-	if features["default_mode_request_user_input"] != true {
-		t.Fatalf("unexpected features: %+v", features)
-	}
-	for _, forbidden := range []string{"apps", "plugins", "hooks"} {
-		if _, ok := features[forbidden]; ok {
-			t.Fatalf("feature %q should not be disabled: %+v", forbidden, features)
-		}
+	if features["apps"] != false || features["plugins"] != false || features["hooks"] != false || features["default_mode_request_user_input"] != true {
+		t.Fatalf("unexpected BYO features: %+v", features)
 	}
 	if cfg["suppress_unstable_features_warning"] != true {
 		t.Fatalf("suppress_unstable_features_warning = %v, want true", cfg["suppress_unstable_features_warning"])
@@ -430,8 +425,19 @@ func TestCodexNativeHostAuthOmitsCodexHomeAndBYOIsolates(t *testing.T) {
 	if err != nil || res.Phase != "completed" {
 		t.Fatalf("native host Run: res=%+v err=%v", res, err)
 	}
-	if env := readEnvMap(t, filepath.Join(stateDir, "env.json")); env["CODEX_HOME"] != "" {
-		t.Fatalf("native host child unexpectedly received CODEX_HOME=%q", env["CODEX_HOME"])
+	hostEnv := readEnvMap(t, filepath.Join(stateDir, "env.json"))
+	if hostEnv["CODEX_HOME"] != "" {
+		t.Fatalf("native host child unexpectedly received CODEX_HOME=%q", hostEnv["CODEX_HOME"])
+	}
+	var hostCfg map[string]any
+	if err := json.Unmarshal([]byte(hostEnv["CODEX_CONFIG"]), &hostCfg); err != nil {
+		t.Fatalf("unmarshal host CODEX_CONFIG: %v", err)
+	}
+	hostFeatures := hostCfg["features"].(map[string]any)
+	for _, flag := range []string{"apps", "plugins", "hooks"} {
+		if _, ok := hostFeatures[flag]; ok {
+			t.Fatalf("native host CODEX_CONFIG unexpectedly disabled %q: %+v", flag, hostFeatures)
+		}
 	}
 	res, err = a.Run(context.Background(), harness.Launch{
 		TaskID:       "byo-task",
@@ -444,9 +450,20 @@ func TestCodexNativeHostAuthOmitsCodexHomeAndBYOIsolates(t *testing.T) {
 		t.Fatalf("BYO Run: res=%+v err=%v", res, err)
 	}
 	wantBYOPrefix := filepath.Join(credState, "auth-home", "tasks") + string(filepath.Separator)
-	byoHome := readEnvMap(t, filepath.Join(stateDir, "env.json"))["CODEX_HOME"]
+	byoEnv := readEnvMap(t, filepath.Join(stateDir, "env.json"))
+	byoHome := byoEnv["CODEX_HOME"]
 	if !strings.HasPrefix(byoHome, wantBYOPrefix) {
 		t.Fatalf("BYO child CODEX_HOME=%q, want under %q", byoHome, wantBYOPrefix)
+	}
+	var byoCfg map[string]any
+	if err := json.Unmarshal([]byte(byoEnv["CODEX_CONFIG"]), &byoCfg); err != nil {
+		t.Fatalf("unmarshal BYO CODEX_CONFIG: %v", err)
+	}
+	byoFeatures := byoCfg["features"].(map[string]any)
+	for _, flag := range []string{"apps", "plugins", "hooks"} {
+		if byoFeatures[flag] != false {
+			t.Fatalf("BYO CODEX_CONFIG expected %q=false, got %+v", flag, byoFeatures)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(byoHome, "auth.json")); err == nil {
 		t.Fatal("BYO auth.json was not deleted after Run")

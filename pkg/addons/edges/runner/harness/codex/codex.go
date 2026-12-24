@@ -201,7 +201,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		return info, err
 	}
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
+		if err := harness.EnsureIsolatedDir("codex", a.cfg.Home); err != nil {
 			return info, err
 		}
 	}
@@ -508,7 +508,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
+		if err := harness.EnsureIsolatedDir("codex", a.cfg.Home); err != nil {
 			return result, err
 		}
 	}
@@ -579,7 +579,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}()
 	}
 	if strings.TrimSpace(targetHome) != "" {
-		if err := ensureIsolatedDir(targetHome); err != nil {
+		if err := harness.EnsureIsolatedDir("codex", targetHome); err != nil {
 			return result, err
 		}
 	}
@@ -616,7 +616,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	baseEnv := a.baseEnv(targetHome, scratchDir)
-	codexConfigJSON, err := a.buildCodexConfigJSON(effectiveMode)
+	codexConfigJSON, err := a.buildCodexConfigJSON(effectiveMode, launch.Credential.Kind != harness.CredentialCodexHost)
 	if err != nil {
 		return result, err
 	}
@@ -901,15 +901,21 @@ func (a *Adapter) persistentBYOAuthHome() string {
 	return ""
 }
 
-func (a *Adapter) buildCodexConfigJSON(mode PermissionMode) (string, error) {
+func (a *Adapter) buildCodexConfigJSON(mode PermissionMode, isolateCustomizations bool) (string, error) {
 	approvalPolicy := "on-request"
 	if mode == PermissionBypass {
 		approvalPolicy = "never"
 	}
+	features := map[string]any{
+		"default_mode_request_user_input": true,
+	}
+	if isolateCustomizations {
+		features["apps"] = false
+		features["plugins"] = false
+		features["hooks"] = false
+	}
 	cfg := map[string]any{
-		"features": map[string]any{
-			"default_mode_request_user_input": true,
-		},
+		"features":                           features,
 		"suppress_unstable_features_warning": true,
 		"approval_policy":                    approvalPolicy,
 		"sandbox_mode":                       a.sandboxMode(),
@@ -1162,31 +1168,6 @@ func ensureAuthContainerDir(dir string) error {
 	return nil
 }
 
-// ensureIsolatedDir creates a 0700 directory for BYO-credential runs or an
-// explicitly configured Home override. Native host homes are never inspected
-// or restricted.
-func ensureIsolatedDir(dir string) error {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return errors.New("codex isolated directory is required")
-	}
-	if !filepath.IsAbs(dir) {
-		return fmt.Errorf("codex isolated directory must be absolute: %q", dir)
-	}
-	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("codex isolated directory must not be a symlink: %q", dir)
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect codex isolated directory: %w", err)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("creating codex isolated directory: %w", err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("protecting codex isolated directory: %w", err)
-	}
-	return nil
-}
-
 func (a *Adapter) hostConfigDir() string {
 	if override := strings.TrimSpace(a.cfg.Home); override != "" {
 		return override
@@ -1219,7 +1200,7 @@ func (a *Adapter) baseEnv(home, logDir string) []string {
 
 func safeHostEnv(home string) []string {
 	var extra []string
-	blocked := blockedHostEnvKeyForHost
+	blocked := harness.AllowHostEnvKey("CODEX_HOME", blockedHostEnvKey)
 	if strings.TrimSpace(home) != "" {
 		blocked = blockedHostEnvKey
 		extra = append(extra, "CODEX_HOME="+home)
@@ -1238,13 +1219,6 @@ func blockedHostEnvKey(key string) bool {
 		return true
 	}
 	return key == "INITIAL_AGENT_MODE" || key == "APP_SERVER_LOGS"
-}
-
-func blockedHostEnvKeyForHost(key string) bool {
-	if key == "CODEX_HOME" {
-		return false
-	}
-	return blockedHostEnvKey(key)
 }
 
 func validateLaunch(launch harness.Launch) error {

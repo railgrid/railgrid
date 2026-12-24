@@ -195,7 +195,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		return info, err
 	}
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
+		if err := harness.EnsureIsolatedDir("claude", a.cfg.Home); err != nil {
 			return info, err
 		}
 	}
@@ -574,7 +574,7 @@ func probeHostAuthCredentialFiles(configDir, userHome string) (string, bool) {
 }
 
 func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) []harness.Model {
-	meta := sessionMeta(PermissionAcceptEdits, nil, nil)
+	meta := sessionMeta(PermissionAcceptEdits, nil, nil, true)
 	raw, err := acp.ProbeSessionOptions(ctx, conn, cwd, meta)
 	if err != nil {
 		return nil
@@ -592,7 +592,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
+		if err := harness.EnsureIsolatedDir("claude", a.cfg.Home); err != nil {
 			return result, err
 		}
 	}
@@ -715,11 +715,12 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if launch.InputDir != "" && !slices.Contains(launch.AdditionalDirs, launch.InputDir) {
 		extraDirs = append(append([]string(nil), launch.AdditionalDirs...), launch.InputDir)
 	}
+	isolateCustomizations := launch.Credential.Kind != harness.CredentialClaudeHost
 	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
 		SessionID:    launch.SessionID,
 		Cwd:          launch.Workdir,
 		MCPServers:   mcpServers,
-		Meta:         sessionMeta(mode, allowedTools, extraDirs),
+		Meta:         sessionMeta(mode, allowedTools, extraDirs, isolateCustomizations),
 		SystemPrompt: sysPrompt,
 	}, state.Handle)
 	if callErr != nil {
@@ -883,13 +884,19 @@ func clientCapabilities() map[string]any {
 	}
 }
 
-func sessionMeta(mode PermissionMode, allowedTools, additionalDirs []string) map[string]any {
+func sessionMeta(mode PermissionMode, allowedTools, additionalDirs []string, isolateCustomizations bool) map[string]any {
+	extraArgs := map[string]any{
+		"no-chrome": nil,
+	}
 	opts := map[string]any{
 		"permissionMode":                  string(mode),
 		"allowDangerouslySkipPermissions": mode == PermissionBypass,
-		"extraArgs": map[string]any{
-			"no-chrome": nil,
-		},
+		"extraArgs":                       extraArgs,
+	}
+	if isolateCustomizations {
+		opts["settingSources"] = []string{}
+		extraArgs["strict-mcp-config"] = nil
+		extraArgs["disable-slash-commands"] = nil
 	}
 	if len(allowedTools) > 0 {
 		opts["allowedTools"] = allowedTools
@@ -982,31 +989,6 @@ func validateEffortOption(raw json.RawMessage, effort string) (string, error) {
 		return optionID, nil
 	}
 	return optionID, fmt.Errorf("claude reasoningEffort %q is not supported (supported: %s)", effort, strings.Join(supported, ", "))
-}
-
-// ensureIsolatedDir creates a 0700 directory for BYO-credential runs or an
-// explicitly configured Home override. Native host homes are never inspected
-// or restricted.
-func ensureIsolatedDir(dir string) error {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return errors.New("claude isolated directory is required")
-	}
-	if !filepath.IsAbs(dir) {
-		return fmt.Errorf("claude isolated directory must be absolute: %q", dir)
-	}
-	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("claude isolated directory must not be a symlink: %q", dir)
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect claude isolated directory: %w", err)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("creating claude isolated directory: %w", err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("protecting claude isolated directory: %w", err)
-	}
-	return nil
 }
 
 // hostConfigDir returns the host account's Claude Code config directory and

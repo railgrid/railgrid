@@ -370,7 +370,7 @@ func TestClaudeRunIsolationModesAndRedaction(t *testing.T) {
 			t.Fatalf("secret leaked in event: %+v", ev)
 		}
 	}
-	// Verify session/new omits settingSources/strict-mcp-config/disable-slash-commands, sets mode=acceptEdits, effort=high, and drops "workspace".
+	// Verify BYO session/new keeps settingSources:[], strict-mcp-config, disable-slash-commands, no-chrome, sets mode=acceptEdits, effort=high, and drops "workspace".
 	rawReqs, _ := os.ReadFile(filepath.Join(stateDir, "requests.json"))
 	var reqs []map[string]any
 	_ = json.Unmarshal(rawReqs, &reqs)
@@ -385,18 +385,19 @@ func TestClaudeRunIsolationModesAndRedaction(t *testing.T) {
 				t.Fatalf("unexpected mcpServers: %+v", mcps)
 			}
 			opts := params["_meta"].(map[string]any)["claudeCode"].(map[string]any)["options"].(map[string]any)
-			if _, ok := opts["settingSources"]; ok {
-				t.Fatalf("settingSources should not be forced: %+v", opts["settingSources"])
+			srcs, ok := opts["settingSources"].([]any)
+			if !ok || len(srcs) != 0 {
+				t.Fatalf("settingSources = %#v, want empty slice", opts["settingSources"])
 			}
 			if opts["allowDangerouslySkipPermissions"] != false {
 				t.Fatalf("allowDangerouslySkipPermissions = %v, want false", opts["allowDangerouslySkipPermissions"])
 			}
 			ea := opts["extraArgs"].(map[string]any)
-			if _, ok := ea["strict-mcp-config"]; ok {
-				t.Fatalf("unexpected strict-mcp-config in extraArgs: %+v", ea)
+			if _, ok := ea["strict-mcp-config"]; !ok {
+				t.Fatalf("missing strict-mcp-config in extraArgs: %+v", ea)
 			}
-			if _, ok := ea["disable-slash-commands"]; ok {
-				t.Fatalf("unexpected disable-slash-commands in extraArgs: %+v", ea)
+			if _, ok := ea["disable-slash-commands"]; !ok {
+				t.Fatalf("missing disable-slash-commands in extraArgs: %+v", ea)
 			}
 			if _, ok := ea["no-chrome"]; !ok {
 				t.Fatalf("missing no-chrome in extraArgs: %+v", ea)
@@ -558,7 +559,38 @@ func TestClaudeNativeHostAuthAndIsolatedBYO(t *testing.T) {
 	if env := envToMap(childEnv); env["CLAUDE_CONFIG_DIR"] != "" {
 		t.Fatalf("native host child unexpectedly received CLAUDE_CONFIG_DIR=%q", env["CLAUDE_CONFIG_DIR"])
 	}
-	// Verify BYO run isolates CLAUDE_CONFIG_DIR under CredentialStateDir.
+	readSessionOpts := func(t *testing.T) map[string]any {
+		t.Helper()
+		rawReqs, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+		if err != nil {
+			t.Fatalf("reading requests.json: %v", err)
+		}
+		var reqs []map[string]any
+		if err := json.Unmarshal(rawReqs, &reqs); err != nil {
+			t.Fatalf("decoding requests.json: %v", err)
+		}
+		for _, req := range reqs {
+			if req["method"] == "session/new" {
+				return req["params"].(map[string]any)["_meta"].(map[string]any)["claudeCode"].(map[string]any)["options"].(map[string]any)
+			}
+		}
+		t.Fatal("missing session/new request")
+		return nil
+	}
+	hostOpts := readSessionOpts(t)
+	if _, ok := hostOpts["settingSources"]; ok {
+		t.Fatalf("native host session/new unexpectedly set settingSources: %+v", hostOpts["settingSources"])
+	}
+	hostExtra := hostOpts["extraArgs"].(map[string]any)
+	for _, flag := range []string{"strict-mcp-config", "disable-slash-commands"} {
+		if _, ok := hostExtra[flag]; ok {
+			t.Fatalf("native host session/new unexpectedly set %s: %+v", flag, hostExtra)
+		}
+	}
+	if _, ok := hostExtra["no-chrome"]; !ok {
+		t.Fatalf("native host session/new missing no-chrome: %+v", hostExtra)
+	}
+	// Verify BYO run isolates CLAUDE_CONFIG_DIR under CredentialStateDir and restores customization isolation.
 	res, err := adapter.Run(context.Background(), harness.Launch{
 		AttemptID:    "att-byo",
 		Workdir:      t.TempDir(),
@@ -579,6 +611,16 @@ func TestClaudeNativeHostAuthAndIsolatedBYO(t *testing.T) {
 	wantBYO := filepath.Join(credState, "apikey-home")
 	if env := envToMap(childEnv); env["CLAUDE_CONFIG_DIR"] != wantBYO {
 		t.Fatalf("BYO child CLAUDE_CONFIG_DIR=%q, want %q", env["CLAUDE_CONFIG_DIR"], wantBYO)
+	}
+	byoOpts := readSessionOpts(t)
+	if srcs, ok := byoOpts["settingSources"].([]any); !ok || len(srcs) != 0 {
+		t.Fatalf("BYO session/new settingSources = %#v, want empty slice", byoOpts["settingSources"])
+	}
+	byoExtra := byoOpts["extraArgs"].(map[string]any)
+	for _, flag := range []string{"strict-mcp-config", "disable-slash-commands", "no-chrome"} {
+		if _, ok := byoExtra[flag]; !ok {
+			t.Fatalf("BYO session/new missing %s: %+v", flag, byoExtra)
+		}
 	}
 	if _, err := os.Stat(wantBYO); err != nil {
 		t.Fatalf("expected isolated apikey-home under CredentialStateDir: %v", err)
