@@ -334,7 +334,7 @@ function send(): void {
 .agents-question-card__choice.is-selected { border-color: var(--color-accent); background: var(--color-accent-subtle); }
 .agents-question-card__choices:disabled .agents-question-card__choice { cursor: default; }
 .agents-question-card__radio { position: absolute; width: 1px; height: 1px; opacity: 0; }
-.agents-question-card__number { display: grid; place-items: center; box-sizing: border-box; width: 24px; height: 24px; border: 1px solid var(--color-border-default); border-radius: 3px; background: var(--color-surface-raised); color: var(--color-text-secondary); font-family: var(--font-mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.agents-question-card__number { display: grid; place-items: center; box-sizing: border-box; width: 24px; height: 24px; border: 1px solid var(--color-border-default); border-radius: 3px; background: var(--color-surface-raised); color: var(--color-text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
 .agents-question-card__choice strong { font-weight: 550; }
 .agents-question-card__description, .agents-question-card__status { color: var(--color-text-secondary); }
 .agents-question-card__status { margin: 0; }

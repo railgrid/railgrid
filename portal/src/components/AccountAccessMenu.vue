@@ -404,7 +404,7 @@ onBeforeUnmount(() => {
       :class="expanded ? 'opacity-100' : 'pointer-events-none opacity-0'"
       :aria-hidden="!expanded"
     >
-      <span class="block truncate font-mono text-[10px] text-text-secondary group-hover:text-text-primary">{{ email }}</span>
+      <span class="block truncate text-[10px] text-text-secondary group-hover:text-text-primary">{{ email }}</span>
       <span class="mt-0.5 block truncate text-[10px] text-text-secondary">{{ orgLabel }}</span>
     </span>
     <ChevronDown
@@ -444,7 +444,7 @@ onBeforeUnmount(() => {
           <span v-else>{{ initials }}</span>
         </span>
         <span class="min-w-0 flex-1">
-          <span class="block truncate font-mono text-[11px] text-text-primary" :title="auth.memberId || undefined">{{ email }}</span>
+          <span class="block truncate text-[11px] text-text-primary" :title="auth.memberId || undefined">{{ email }}</span>
           <span class="mt-0.5 block text-[10px] text-text-secondary">{{ identityLabel }}</span>
         </span>
         <button
@@ -488,7 +488,7 @@ onBeforeUnmount(() => {
           <Building2 class="h-3.5 w-3.5 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />
         </span>
         <span class="min-w-0 flex-1">
-          <span class="block truncate font-mono text-[11px] text-text-primary">{{ orgLabel }}</span>
+          <span class="block truncate text-[11px] text-text-primary">{{ orgLabel }}</span>
           <span class="mt-0.5 block text-[10px] text-text-secondary">{{ orgDetail }}</span>
         </span>
         <ChevronDown class="h-3 w-3 -rotate-90 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />

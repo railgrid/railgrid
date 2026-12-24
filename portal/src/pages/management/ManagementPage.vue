@@ -190,7 +190,7 @@ function handleLogout() {
       <div class="mt-2 mb-1 flex h-4 shrink-0 items-center">
         <span
           v-if="isDrawerLabelsVisible"
-          class="px-2.5 font-mono text-[10px] font-semibold uppercase leading-none tracking-[0.12em] text-text-secondary/80 select-none"
+          class="px-2.5 text-[10px] font-semibold uppercase leading-none tracking-[0.12em] text-text-secondary/80 select-none"
         >Platform</span>
         <span v-else class="mx-2 h-px w-full bg-border-default/60" role="separator" title="Platform" />
       </div>

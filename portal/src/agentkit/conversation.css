@@ -578,7 +578,6 @@ html.light .k-ai-welcome-canvas__contour {
   border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
   background: var(--color-surface-overlay, #171927);
   color: var(--color-text-muted, #8587a1);
-  font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 0.6875rem;
   line-height: 1.25;
 }

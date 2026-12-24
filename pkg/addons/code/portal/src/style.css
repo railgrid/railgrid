@@ -197,7 +197,6 @@ railgrid-addon-code .repo-section-card__facts {
 }
 railgrid-addon-code .repo-section-card__facts strong {
   color: var(--color-text-primary);
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, Menlo, monospace);
   font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
