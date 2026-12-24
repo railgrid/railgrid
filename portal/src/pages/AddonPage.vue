@@ -43,7 +43,7 @@ import { AssistantHandlers, showAssistantPage } from '@/addons/assistantEvents'
 import { clearActiveAddonViewState, setActiveAddonViewState } from '@/addons/viewStateRegistry'
 import { chatHandoffKey, takeChatHandoff, takeChatHandoffPayload } from '@/addons/chatHandoff'
 import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, type AddonUIStatus } from '@/addons/organizationAddonUI'
-import { authFetch } from '@/auth/session'
+import { authFetch, notifySessionExpired } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
 import AddonLogo from '@/components/AddonLogo.vue'
 import AppLayout from '@/components/AppLayout.vue'
@@ -313,6 +313,7 @@ function context(current: number): AddonContext {
       organization: organization.value,
       cluster: clusterName,
       getToken: () => auth.getValidToken(),
+      onUnauthorized: () => notifySessionExpired(),
       isCurrent: () => current === epoch,
       ended: signal,
     }),

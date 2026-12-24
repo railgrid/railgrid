@@ -23,6 +23,7 @@ const loadTS = (relPath, deps = {}) => {
 
 const navigationExports = loadTS('./portalkit/navigation.ts')
 const managementSectionsExports = loadTS('./pages/management/managementSections.ts')
+const portalNextExports = loadTS('./auth/portalNext.ts')
 const { routes: rawRoutes } = loadTS('./router/routes.ts', {
   '@/portalkit/navigation': navigationExports,
   '@/pages/management/managementSections': managementSectionsExports,
@@ -114,11 +115,13 @@ async function renderApp(url, stateOverrides = {}) {
     '@/composables/gettingStartedFocus': { gettingStartedFocused: Vue.ref(false) },
     '@/components/RouteContextState.vue': { default: emptyComponent },
     '@/stores/routeContext': { useRouteContextStore: () => routeContext },
-    '@/auth/portalNext': { rememberPortalNext() {} },
+    '@/auth/portalNext': { rememberPortalNext() {}, validPortalNext: (v) => v || null },
     '@/portalkit/navigation': navigationExports,
     '@/stores/auth': { useAuthStore: () => auth },
     '@/stores/tenant': { useTenantStore: () => tenant },
     '@/auth/session': { SESSION_EXPIRED_EVENT: 'railgrid:session-expired', resetSessionExpired() {} },
+    '@/lib/constants': { STORAGE_KEYS: { auth: 'railgrid-auth' } },
+    '@/router/chunkRecovery': { recoverFromChunkError: () => false },
     '@/addons/addonScript': { setAddonsRelease() {} },
     '@/lib/api': { loadConsoleRelease: async () => '' },
     '@/composables/useLayoutInsets': {
@@ -265,5 +268,304 @@ test('App does not render workspace overlays on public routes', async () => {
     assert.equal(html.includes('data-testid="agents-overlay"'), false, `${url}: AgentsOverlay must not render`)
     assert.equal(html.includes('data-testid="addon-docks"'), false, `${url}: AddonDocks must not render`)
     assert.equal(terminalDockTag(html), null, `${url}: TerminalDock must not render`)
+  }
+})
+
+function memoryStorage() {
+  const map = new Map()
+  return {
+    getItem: key => map.get(key) ?? null,
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: key => map.delete(key),
+    clear: () => map.clear(),
+  }
+}
+
+async function mountAppShell(url, overrides = {}) {
+  const resolved = routeResolver.resolve(url)
+  const route = Vue.reactive({
+    name: resolved.name,
+    path: resolved.path,
+    fullPath: resolved.fullPath,
+    params: { ...resolved.params },
+    query: { ...resolved.query },
+    meta: { ...resolved.meta },
+  })
+  const calls = {
+    logout: 0,
+    resetSessionExpired: 0,
+    invalidate: 0,
+    syncFromStorage: [],
+    replace: [],
+    recover: [],
+    addedListeners: [],
+    removedListeners: [],
+  }
+  const listeners = new Map()
+  const local = memoryStorage()
+  const session = memoryStorage()
+  const mockWindow = {
+    addEventListener(type, fn) {
+      calls.addedListeners.push([type, fn])
+      listeners.set(type, [...(listeners.get(type) ?? []), fn])
+    },
+    removeEventListener(type, fn) {
+      calls.removedListeners.push([type, fn])
+      listeners.set(type, (listeners.get(type) ?? []).filter(item => item !== fn))
+    },
+    dispatch(type, event = {}) {
+      for (const fn of [...(listeners.get(type) ?? [])]) fn(event)
+    },
+  }
+  const mockDocument = {
+    hidden: false,
+    documentElement: {
+      classList: { toggle() {}, remove() {} },
+      style: { setProperty() {}, removeProperty() {} },
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  const prevLocalStorage = globalThis.localStorage
+  const prevSessionStorage = globalThis.sessionStorage
+  globalThis.window = mockWindow
+  globalThis.document = mockDocument
+  globalThis.localStorage = local
+  globalThis.sessionStorage = session
+
+  const mountedHooks = []
+  const unmountedHooks = []
+  const auth = Vue.reactive({
+    token: overrides.token !== undefined ? overrides.token : 'bearer-1',
+    detectAuthMode: async () => {},
+    logout() {
+      calls.logout++
+      auth.token = null
+    },
+    setClusterName() {},
+    syncFromStorage(opts) {
+      calls.syncFromStorage.push(opts)
+      return overrides.syncResult ?? 'unchanged'
+    },
+  })
+  const tenant = Vue.reactive({
+    orgUUID: ORG_ID,
+    workspaceMode: 'workspace',
+    workspaceSelectionHydrated: true,
+    workspaceLoadState: 'ready',
+    activeWorkspace: { uuid: WS_ID, clusterName: 'root:org-ws' },
+    bootstrapState: 'ready',
+    bootstrapAttempts: 0,
+    error: null,
+    clearError() {},
+  })
+  const routeContext = Vue.reactive({
+    destination: overrides.destination ?? '',
+    blocksRoute: () => false,
+    invalidate() { calls.invalidate++ },
+  })
+  const router = {
+    isReady: async () => {},
+    resolve: (target) => routeResolver.resolve(target),
+    replace: async (target) => {
+      calls.replace.push(target)
+      if (overrides.rejectReplace) {
+        throw new TypeError('Failed to fetch dynamically imported module: /assets/LoginPage-old.js')
+      }
+    },
+  }
+  const vueWithLifecycle = {
+    ...Vue,
+    onMounted: (fn) => mountedHooks.push(fn),
+    onUnmounted: (fn) => unmountedHooks.push(fn),
+    watchEffect: () => {},
+    watch: () => {},
+  }
+  const modules = {
+    vue: vueWithLifecycle,
+    'vue/server-renderer': ServerRenderer,
+    'vue-router': { useRoute: () => route, useRouter: () => router },
+    '@/composables/gettingStartedFocus': { gettingStartedFocused: Vue.ref(false) },
+    '@/components/RouteContextState.vue': { default: emptyComponent },
+    '@/stores/routeContext': { useRouteContextStore: () => routeContext },
+    '@/auth/portalNext': portalNextExports,
+    '@/portalkit/navigation': navigationExports,
+    '@/stores/auth': { useAuthStore: () => auth },
+    '@/stores/tenant': { useTenantStore: () => tenant },
+    '@/auth/session': {
+      SESSION_EXPIRED_EVENT: 'railgrid-session-expired',
+      resetSessionExpired() { calls.resetSessionExpired++ },
+    },
+    '@/lib/constants': { STORAGE_KEYS: { auth: 'railgrid-auth' } },
+    '@/router/chunkRecovery': {
+      recoverFromChunkError(href, opts) {
+        calls.recover.push({ href, opts })
+        return true
+      },
+    },
+    '@/addons/addonScript': { setAddonsRelease() {} },
+    '@/lib/api': { loadConsoleRelease: async () => '' },
+    '@/composables/useLayoutInsets': {
+      useLayoutInsets: () => Vue.reactive({ left: '0px', right: '0px', bottom: '0px', navigationTop: '0px' }),
+    },
+    '@/composables/useToastBottomOffset': {
+      toastRightOffsetCss: () => '16px',
+      toastTopOffsetPx: () => 16,
+    },
+    '@/components/ControlPlaneProvisioning.vue': { default: emptyComponent },
+    '@/portalkit/ConfirmDialog.vue': { default: emptyComponent },
+    '@/portalkit/InlineNotification.vue': { default: emptyComponent },
+    '@/portalkit/ToastHost.vue': { default: emptyComponent },
+    '@/components/TerminalDock.vue': { default: marker('terminal-dock') },
+    '@/components/AgentsOverlay.vue': { default: agentsOverlayStub },
+    '@/components/AddonDocks.vue': { default: marker('addon-docks') },
+  }
+
+  const exports = {}
+  new Function('require', 'exports', scriptCode)((id) => {
+    assert.ok(id in modules, `Unexpected import: ${id}`)
+    return modules[id]
+  }, exports)
+  exports.default.setup({}, { expose() {} })
+  for (const fn of mountedHooks) await fn()
+
+  return {
+    calls,
+    local,
+    session,
+    mockWindow,
+    dispatchSessionExpired: () => mockWindow.dispatch('railgrid-session-expired'),
+    dispatchStorage: (event = {}) => mockWindow.dispatch('storage', { key: 'railgrid-auth', storageArea: local, ...event }),
+    unmount() {
+      for (const fn of unmountedHooks) fn()
+    },
+    restore() {
+      globalThis.window = prevWindow
+      globalThis.document = prevDocument
+      globalThis.localStorage = prevLocalStorage
+      globalThis.sessionStorage = prevSessionStorage
+    },
+  }
+}
+
+test('App onStorage redirects on signed-out and account-changed, ignores refreshed/unchanged/unrelated keys and public routes', async () => {
+  const target = `/${ORG_ID}/${WS_ID}`
+
+  // signed-out on protected route
+  {
+    const shell = await mountAppShell(target, { syncResult: 'signed-out' })
+    try {
+      shell.dispatchStorage()
+      assert.deepEqual(shell.calls.syncFromStorage, [{ preserveCluster: true }])
+      assert.equal(shell.session.getItem('railgrid.portal-next'), target)
+      assert.equal(shell.calls.invalidate, 1)
+      assert.deepEqual(shell.calls.replace, [{ name: 'login', query: { returnTo: target } }])
+    } finally {
+      shell.restore()
+    }
+  }
+
+  // account-changed on protected route (with fallback when router.replace rejects)
+  {
+    const shell = await mountAppShell(target, { syncResult: 'account-changed', rejectReplace: true })
+    try {
+      shell.dispatchStorage()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert.deepEqual(shell.calls.replace, ['/'])
+      assert.deepEqual(shell.calls.recover, [{ href: '/', opts: { replace: true } }])
+    } finally {
+      shell.restore()
+    }
+  }
+
+  // refreshed / unchanged do not navigate
+  for (const syncResult of ['refreshed', 'unchanged']) {
+    const shell = await mountAppShell(target, { syncResult })
+    try {
+      shell.dispatchStorage()
+      assert.equal(shell.calls.syncFromStorage.length, 1)
+      assert.equal(shell.calls.replace.length, 0)
+      assert.equal(shell.calls.invalidate, 0)
+    } finally {
+      shell.restore()
+    }
+  }
+
+  // unrelated key or foreign storageArea is ignored
+  {
+    const shell = await mountAppShell(target, { syncResult: 'signed-out' })
+    try {
+      shell.dispatchStorage({ key: 'railgrid-theme' })
+      shell.dispatchStorage({ storageArea: memoryStorage() })
+      assert.equal(shell.calls.syncFromStorage.length, 0)
+      assert.equal(shell.calls.replace.length, 0)
+    } finally {
+      shell.restore()
+    }
+  }
+
+  // public routes do not redirect on signed-out or account-changed
+  for (const pub of ['/login', '/s/agents/abcdefghijklmnop']) {
+    for (const syncResult of ['signed-out', 'account-changed']) {
+      const shell = await mountAppShell(pub, { syncResult })
+      try {
+        shell.dispatchStorage()
+        assert.equal(shell.calls.replace.length, 0, `${pub} (${syncResult})`)
+      } finally {
+        shell.restore()
+      }
+    }
+  }
+})
+
+test('App onSessionExpired handles login, auth-callback, public share, protected routes, replaceWithLogin fallback, and unmount cleanup', async () => {
+  // login and auth-callback only log out without navigating
+  for (const authRoute of ['/login', '/auth/callback']) {
+    const shell = await mountAppShell(authRoute)
+    try {
+      shell.dispatchSessionExpired()
+      assert.equal(shell.calls.logout, 1, authRoute)
+      assert.equal(shell.calls.replace.length, 0, authRoute)
+      assert.equal(shell.calls.invalidate, 0, authRoute)
+    } finally {
+      shell.restore()
+    }
+  }
+
+  // public share resets latch without logging out or redirecting
+  {
+    const shell = await mountAppShell('/s/agents/abcdefghijklmnop')
+    try {
+      shell.dispatchSessionExpired()
+      assert.equal(shell.calls.resetSessionExpired, 1)
+      assert.equal(shell.calls.logout, 0)
+      assert.equal(shell.calls.replace.length, 0)
+    } finally {
+      shell.restore()
+    }
+  }
+
+  // protected route logs out, remembers portalNext, redirects, and falls back to recoverFromChunkError if replace rejects
+  {
+    const target = `/${ORG_ID}/${WS_ID}`
+    const shell = await mountAppShell(target, { rejectReplace: true })
+    try {
+      shell.dispatchSessionExpired()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert.equal(shell.calls.logout, 1)
+      assert.equal(shell.calls.invalidate, 1)
+      assert.equal(shell.session.getItem('railgrid.portal-next'), target)
+      assert.deepEqual(shell.calls.replace, [{ name: 'login', query: { returnTo: target } }])
+      assert.deepEqual(shell.calls.recover, [{ href: `/login?returnTo=${target}`, opts: { replace: true } }])
+
+      shell.unmount()
+      const removedTypes = shell.calls.removedListeners.map(([type]) => type)
+      assert.ok(removedTypes.includes('railgrid-session-expired'))
+      assert.ok(removedTypes.includes('storage'))
+    } finally {
+      shell.restore()
+    }
   }
 })

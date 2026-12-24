@@ -30,6 +30,7 @@ import { workspaceSubPath } from '@/addons/addonKubeconfig'
 import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
 import { coreAddonScript, loadAddonScript } from '@/addons/addonScript'
 import { useAddonContextUser } from '@/addons/useAddonContextUser'
+import { notifySessionExpired } from '@/auth/session'
 import type { DockInsets } from '@/lib/dockLayout'
 import { useConsolePage } from '@/composables/useConsolePage'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
@@ -144,6 +145,7 @@ async function attach(): Promise<void> {
     addon: props.addon,
     cluster,
     getToken: () => auth.getValidToken(),
+    onUnauthorized: () => notifySessionExpired(),
     isCurrent: () => current === epoch,
     ended: ended.signal,
   })

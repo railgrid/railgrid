@@ -51,6 +51,8 @@ export interface AddonFetchOptions {
   cluster: string
   // getToken resolves the bearer for one request, refreshing it when expired.
   getToken: () => Promise<string | null>
+  // onUnauthorized notifies the host when a current request returns HTTP 401.
+  onUnauthorized?: () => void
   // isCurrent turns false once the host has replaced the context.
   isCurrent?: () => boolean
   // ended aborts with the context: every request still open then (a watch,
@@ -198,6 +200,7 @@ export function createAddonFetch(options: AddonFetchOptions): AddonFetch {
     const next: RequestInit = { ...init, credentials: 'same-origin', headers, ...(signal ? { signal } : {}) }
     const response = isRequest ? await fetchImpl(new Request(input as Request, next)) : await fetchImpl(url.toString(), next)
     assertCurrent()
+    if (response.status === 401) options.onUnauthorized?.()
     return response
   }
 }
