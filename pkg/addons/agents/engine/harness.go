@@ -151,9 +151,10 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		credential := resolved.Token
 		config.Environment = []runner.EnvironmentVariable{{Name: "GH_TOKEN", Value: credential}, {Name: "GITHUB_TOKEN", Value: credential}}
 	}
-	// ACP HTTP mcpServers carry a static Authorization header set at launch,
-	// so MCP server tokens remain bounded by a single workloadidentity.TokenTTL
-	// until runner-side refresh or turn-scoped token exchange is added separately.
+	// ACP HTTP mcpServers carry a static Authorization header set at launch:
+	// normally 5–10m remaining (Identities.Mint caches until TokenTTL/2), or as
+	// little as ~5s after a transient refresh fallback. Runner-side MCP
+	// proxying and mid-turn token refresh are tracked in a dedicated follow-up PR.
 	// Self-configuration reaches a harness over MCP (harness_selfconfig.go).
 	config.MCPServers = append(config.MCPServers, a.harnessSelfMCP(tp, cluster, turn, token)...)
 	// The workspace's add-on tools and its skills reach a harness over MCP
