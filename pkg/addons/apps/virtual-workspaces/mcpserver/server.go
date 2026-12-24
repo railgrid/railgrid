@@ -51,6 +51,7 @@ Workflow guidelines:
 - If you do not already have system:build-app loaded via agent skills, call read_guide("build-app/SKILL.md") (and list_guides) before creating or modifying an app project.
 - If the user's request is vague (for example, "I want to create an app" without saying what it does), ask what the app should do first. Only call create_project once you understand what to build and can choose a clean, descriptive kebab-case project slug (such as "todo-app" or "expense-hub") and display name.
 - Call list_templates first and pass templateName explicitly on create_project: pick "simple-webapp" for client-side SPAs, landing pages, or single-container web apps; pick "application" for full-stack web apps with a backend API and managed PostgreSQL; use "addon*" templates ONLY when explicitly asked to build a Railgrid platform add-on (and consult build-addon/SKILL.md).
+- For an existing or imported project that does not have a development template yet, inspect its files (list_files, read_file), check list_templates, and call select_project_template to bind the matching template before syncing or running the development sandbox.
 - After creating or opening a project, inspect its files with list_files and read_file (starting with AGENTS.md and package.json), and implement the application directly inside the project using edit_file, write_file, and delete_file rather than pasting standalone HTML/code blocks into chat.
 - Use sync_development, development_status, development_logs, restart_development, and exec_development to sync, build, test, and verify the live development sandbox.
 - Consult list_guides and read_guide (such as build-app/SKILL.md, railgrid-auth/SKILL.md, build-addon/SKILL.md, or grill-me/SKILL.md) whenever building apps or integrating Railgrid platform capabilities.`
@@ -142,6 +143,11 @@ type createProjectInput struct {
 	TemplateName   string `json:"templateName,omitempty" jsonschema:"template name from list_templates: pass 'simple-webapp' (SPA / single-container web app) or 'application' (full-stack web + api + Postgres) for web apps, or 'addon*' only for Railgrid add-ons; if omitted, defaults to a web app preview template"`
 	Prompt         string `json:"prompt,omitempty" jsonschema:"initial application goal or specification"`
 	RepositoryMode string `json:"repositoryMode,omitempty" jsonschema:"auto (default), create, or none"`
+}
+
+type selectProjectTemplateInput struct {
+	Project  string `json:"project" jsonschema:"the project's name (slug)"`
+	Template string `json:"template" jsonschema:"development template name from list_templates (e.g. 'simple-webapp' or 'application')"`
 }
 
 type writeFileInput struct {
@@ -524,6 +530,34 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 			"template":    templateName,
 			"status":      view["phase"],
 			"project":     view,
+		}, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "select_project_template",
+		Title:       "Select project template",
+		Description: "Bind or change a project's development template from list_templates (e.g. 'simple-webapp' or 'application') so its development sandbox and preview can start. Preserves existing project source files.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in selectProjectTemplateInput) (*mcp.CallToolResult, map[string]any, error) {
+		project := strings.TrimSpace(in.Project)
+		template := strings.TrimSpace(in.Template)
+		if project == "" || template == "" {
+			return nil, nil, errors.New("project and template are required")
+		}
+		cfg, client, err := callerClient(config)
+		if err != nil {
+			return nil, nil, err
+		}
+		var out struct {
+			Template   string            `json:"template"`
+			Components map[string]string `json:"components"`
+		}
+		if err := callVerbJSON(ctx, cfg, client, http.MethodPost, "projects", project, "set-template", nil, nil, map[string]any{"template": template}, &out); err != nil {
+			return nil, nil, err
+		}
+		return &mcp.CallToolResult{Meta: projectSource(ctx, cfg, project)}, map[string]any{
+			"project":    project,
+			"template":   firstNonEmpty(out.Template, template),
+			"components": out.Components,
 		}, nil
 	})
 

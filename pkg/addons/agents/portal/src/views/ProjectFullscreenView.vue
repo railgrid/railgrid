@@ -69,6 +69,11 @@ function reloadPreview(): void {
   refreshTick.value++
 }
 
+function onTemplateChanged(): void {
+  void props.store.refresh('projects')
+  refreshTick.value++
+}
+
 watch(
   () => props.api.ctx.onAssistantEvent,
   (subscribe, _prev, onCleanup) => {
@@ -217,6 +222,7 @@ watch(
         active
         :refresh-tick="refreshTick"
         hide-toolbar
+        @template-changed="onTemplateChanged"
         @status="previewStatus = $event"
       />
     </div>

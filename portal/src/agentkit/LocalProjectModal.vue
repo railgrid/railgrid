@@ -28,6 +28,7 @@ import {
   formatEdgeMutationError,
   removeLocalProjectFromSpec,
   type CodeConnectionOption,
+  type DevelopmentTemplateOption,
   type EdgeFolderCatalog,
   type EdgeFolderSetSpec,
   type EdgeFolderSpec,
@@ -120,6 +121,9 @@ const attachedSource = ref<AttachedCloudSource | null>(null)
 
 const importRepos = ref<ImportRepositoryOption[]>([])
 const codeConnections = ref<CodeConnectionOption[]>([])
+const devTemplates = ref<DevelopmentTemplateOption[]>([])
+const templatesLoading = ref(false)
+const templateMode = ref<string>('auto')
 const gitLoaded = ref(false)
 const gitLoading = ref(false)
 const gitError = ref('')
@@ -141,6 +145,7 @@ const removing = ref(false)
 const formError = ref('')
 const closingForNavigate = ref(false)
 let gitLoadSerial = 0
+let templateLoadSerial = 0
 let uploadSelectionSerial = 0
 
 const isEditing = computed(() => Boolean(props.editingProject))
@@ -176,6 +181,43 @@ const showCloudNameInput = computed(() =>
     || Boolean(attachedSource.value)
   ),
 )
+const showTemplateSelector = computed(() =>
+  effectiveMode.value === 'cloud'
+  && !isCloudSubView.value
+  && showCloudNameInput.value
+  && Boolean(props.client.setHostedProjectTemplate || props.client.listDevelopmentTemplates),
+)
+const templateOptions = computed(() => {
+  const catalogOptions = devTemplates.value.map(t => ({
+    value: t.name,
+    label: t.displayName ? `${t.displayName} (${t.name})` : t.name,
+  }))
+  if (attachedSource.value) {
+    return [
+      { value: 'auto', label: 'Auto-detect from code (recommended)' },
+      ...catalogOptions,
+      { value: '', label: 'Skip for now (no runtime)' },
+    ]
+  }
+  return [
+    { value: '', label: 'None (decide later)' },
+    ...catalogOptions,
+  ]
+})
+const selectedTemplateHint = computed(() => {
+  if (attachedSource.value) {
+    if (templateMode.value === 'auto') {
+      return 'Assesses your imported files after import and falls back to simple-webapp if needed.'
+    }
+    if (!templateMode.value) {
+      return 'You can pick a template anytime in Preview, Project Settings, or via an Agent.'
+    }
+  } else if (!templateMode.value) {
+    return 'Pick a runtime now or select one later in Preview or Project Settings.'
+  }
+  const match = devTemplates.value.find(t => t.name === templateMode.value)
+  return match?.description?.trim() || 'Configures the development sandbox with this template.'
+})
 const cloudSubmitLabel = computed(() => {
   if (saving.value) {
     if (attachedSource.value?.kind === 'git') return 'Importing…'
@@ -338,8 +380,24 @@ function startBlankCloud() {
   if (busy.value) return
   formError.value = ''
   attachedSource.value = null
+  templateMode.value = ''
   cloudStep.value = 'blank'
   void nextTick(() => cloudNameInputRef.value?.focus())
+}
+
+async function loadDevTemplates() {
+  if (!props.client.listDevelopmentTemplates) return
+  const serial = ++templateLoadSerial
+  templatesLoading.value = true
+  try {
+    const list = await props.client.listDevelopmentTemplates()
+    if (serial !== templateLoadSerial) return
+    devTemplates.value = Array.isArray(list) ? list : []
+  } catch {
+    if (serial === templateLoadSerial) devTemplates.value = []
+  } finally {
+    if (serial === templateLoadSerial) templatesLoading.value = false
+  }
 }
 
 function openGitPicker() {
@@ -401,6 +459,7 @@ function selectWorkspaceRepo(repo: ImportRepositoryOption) {
     meta: repo.connectionRef ? `${repo.connectionRef} · default branch` : 'default branch',
   }
   cloudDisplayName.value = displayName
+  if (!templateMode.value) templateMode.value = 'auto'
   formError.value = ''
   cloudStep.value = 'main'
   void nextTick(() => cloudNameInputRef.value?.focus())
@@ -422,6 +481,7 @@ function selectInlineGitRepo() {
     inlineRegister: true,
   }
   cloudDisplayName.value = displayName
+  if (!templateMode.value) templateMode.value = 'auto'
   formError.value = ''
   cloudStep.value = 'main'
   void nextTick(() => cloudNameInputRef.value?.focus())
@@ -473,6 +533,7 @@ async function acceptUploadSelection(candidates: ReadonlyArray<{ file: File; rel
   if (!cloudDisplayName.value.trim() && displayName) {
     cloudDisplayName.value = displayName
   }
+  if (!templateMode.value) templateMode.value = 'auto'
   formError.value = ''
   uploadDragActive.value = false
   uploadDragDepth = 0
@@ -533,6 +594,7 @@ function removeAttachedSource() {
   if (busy.value) return
   uploadSelectionSerial += 1
   attachedSource.value = null
+  templateMode.value = 'auto'
   formError.value = ''
   cloudStep.value = 'main'
 }
@@ -620,8 +682,11 @@ async function saveHosted() {
   }
 
   try {
+    const chosenTemplate = templateMode.value
     if (!source) {
-      const created = await props.client.createHostedProject(cleanName)
+      const created = chosenTemplate && chosenTemplate !== 'auto'
+        ? await props.client.createHostedProject({ displayName: cleanName, templateName: chosenTemplate })
+        : await props.client.createHostedProject(cleanName)
       await props.client.refreshProjects?.()
       emit('created-hosted', created.name, { imported: false })
       emit('close')
@@ -644,11 +709,26 @@ async function saveHosted() {
         repoRef = registered.ref
       }
       pushStep('Creating project and importing repository')
+      const explicitTemplate = chosenTemplate && chosenTemplate !== 'auto' ? chosenTemplate : undefined
       const created = await props.client.createHostedProject({
         displayName: cleanName,
+        ...(explicitTemplate ? { templateName: explicitTemplate } : {}),
         existingRepositoryRef: repoRef,
         onStatus: pushStep,
       })
+      if (chosenTemplate === 'auto' && props.client.setHostedProjectTemplate) {
+        pushStep('Assessing project files for runtime template…')
+        try {
+          const res = await props.client.setHostedProjectTemplate(created.name, { auto: true })
+          if (res?.template) {
+            pushStep(res.source === 'fallback'
+              ? `Selected fallback template: ${res.template}`
+              : `Selected template: ${res.template}`)
+          }
+        } catch {
+          // Non-fatal: project is imported; Preview/Settings lets the user pick.
+        }
+      }
       await props.client.refreshProjects?.()
       emit('created-hosted', created.name, { imported: true })
       emit('close')
@@ -660,6 +740,8 @@ async function saveHosted() {
     }
     progressHeading.value = `Creating & uploading ${cleanName}…`
     pushStep(`Creating project "${cleanName}"`)
+    // Never pass templateName before upload: seeding scaffold files first
+    // would conflict with uploaded files.
     const created = await props.client.createHostedProject({ displayName: cleanName })
     const batches = chunkProjectUploadFiles(source.prepared.files)
     let uploadedFiles = 0
@@ -677,6 +759,28 @@ async function saveHosted() {
       throw new Error(`Project "${created.name}" was created, but upload stopped after ${uploadedFiles}/${source.prepared.files.length} files: ${detail}`)
     }
     pushStep(`Uploaded ${uploadedFiles} ${uploadedFiles === 1 ? 'file' : 'files'}`)
+    if (props.client.setHostedProjectTemplate) {
+      if (chosenTemplate === 'auto') {
+        pushStep('Assessing uploaded files for runtime template…')
+        try {
+          const res = await props.client.setHostedProjectTemplate(created.name, { auto: true })
+          if (res?.template) {
+            pushStep(res.source === 'fallback'
+              ? `Selected fallback template: ${res.template}`
+              : `Selected template: ${res.template}`)
+          }
+        } catch {
+          // Non-fatal: project is uploaded; Preview/Settings lets the user pick.
+        }
+      } else if (chosenTemplate) {
+        pushStep(`Configuring runtime template (${chosenTemplate})`)
+        try {
+          await props.client.setHostedProjectTemplate(created.name, { template: chosenTemplate })
+        } catch {
+          // Non-fatal: project is uploaded; Preview/Settings lets the user pick.
+        }
+      }
+    }
     await props.client.refreshProjects?.()
     emit('created-hosted', created.name, { imported: true })
     emit('close')
@@ -894,6 +998,7 @@ watch(() => props.open, (isOpen) => {
   if (editing && props.catalog) {
     createMode.value = 'local'
     cloudStep.value = 'main'
+    templateMode.value = 'auto'
     projectName.value = editing.displayName
     dirs.value = editing.folders.map(f => {
       const sp = props.catalog!.allSpecFolders.find(x => x.id === f.id)
@@ -909,8 +1014,12 @@ watch(() => props.open, (isOpen) => {
   } else {
     createMode.value = props.canCreateHosted ? 'cloud' : 'local'
     cloudStep.value = canImportHosted.value ? (props.initialCloudStep ?? 'main') : 'blank'
+    templateMode.value = cloudStep.value === 'blank' ? '' : 'auto'
     projectName.value = ''
     dirs.value = []
+    if (createMode.value === 'cloud') {
+      void loadDevTemplates()
+    }
   }
   void nextTick(() => {
     void nextTick(() => {
@@ -918,6 +1027,12 @@ watch(() => props.open, (isOpen) => {
     })
   })
 }, { immediate: true })
+
+watch([() => props.open, effectiveMode], ([isOpen, mode]) => {
+  if (isOpen && mode === 'cloud' && !devTemplates.value.length && !templatesLoading.value) {
+    void loadDevTemplates()
+  }
+})
 
 onMounted(() => window.addEventListener('keydown', onKeydown, true))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
@@ -963,7 +1078,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
               :class="{ 'is-active': createMode === 'cloud' }"
               :disabled="busy"
               data-create-target-cloud
-              @click="createMode = 'cloud'; formError = ''; cloudStep = canImportHosted && !attachedSource ? (props.initialCloudStep ?? 'main') : cloudStep"
+              @click="createMode = 'cloud'; formError = ''; cloudStep = canImportHosted && !attachedSource ? (props.initialCloudStep ?? 'main') : cloudStep; if (!attachedSource && cloudStep === 'blank' && templateMode === 'auto') templateMode = ''"
             >
               <Cloud :size="13" aria-hidden="true" />
               <span>Railgrid Cloud</span>
@@ -1259,6 +1374,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                 <p v-if="uploadInfoOpen && !attachedSource" class="lp-info-note">
                   Import an unclaimed GitHub repository (or paste <span class="mono">owner/repo</span> to register it inline), or upload a local folder / code files in automatic 100-file batches (2 MiB per text file, 25 MiB per binary file).
                 </p>
+              </div>
+
+              <div v-if="showTemplateSelector" class="lp-field" data-cloud-template-field>
+                <span class="lp-label">Runtime template</span>
+                <FormSelect
+                  v-model="templateMode"
+                  :options="templateOptions"
+                  :disabled="busy"
+                  :placeholder="templatesLoading ? 'Loading templates…' : 'Select a template'"
+                  aria-label="Runtime template"
+                  over-fullscreen
+                />
+                <p class="lp-sub-hint">{{ selectedTemplateHint }}</p>
               </div>
 
               <button

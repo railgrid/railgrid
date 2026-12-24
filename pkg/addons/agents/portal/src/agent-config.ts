@@ -29,8 +29,10 @@ import {
   createProject,
   createProjectStream,
   listCodeConnections,
+  listDevelopmentTemplates,
   listImportRepositories,
   registerExistingRepository,
+  setProjectTemplate,
   uploadProjectFiles,
 } from './projectsApi'
 import type { AppStore } from './store'
@@ -83,6 +85,7 @@ export function createAgentsEdgeWorkspaceClient(
             const createOpts = typeof input === 'string' ? { displayName: input } : input
             const body = {
               ...(createOpts.displayName ? { displayName: createOpts.displayName } : {}),
+              ...(createOpts.templateName ? { templateName: createOpts.templateName } : {}),
               ...(createOpts.existingRepositoryRef ? { existingRepositoryRef: createOpts.existingRepositoryRef } : {}),
             }
             const view = createOpts.onStatus
@@ -90,6 +93,8 @@ export function createAgentsEdgeWorkspaceClient(
               : await createProject(api.ctx, body)
             return { name: view.name, displayName: view.displayName || createOpts.displayName || view.name }
           },
+          listDevelopmentTemplates: () => listDevelopmentTemplates(api.ctx),
+          setHostedProjectTemplate: (projectName, input) => setProjectTemplate(api.ctx, projectName, input),
           listImportRepositories: () => listImportRepositories(api.ctx),
           listCodeConnections: () => listCodeConnections(api.ctx),
           registerExistingRepository: (input) => registerExistingRepository(api.ctx, input),

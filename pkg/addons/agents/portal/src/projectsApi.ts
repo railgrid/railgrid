@@ -179,6 +179,7 @@ export interface ProjectRelease {
 }
 
 export interface ProjectPromotion {
+  template?: string
   production?: {
     url?: string
     status?: string
@@ -419,8 +420,27 @@ export async function getProjectView(ctx: RailgridContext, name: string): Promis
 }
 
 export async function listDevelopmentTemplates(ctx: RailgridContext): Promise<DevelopmentTemplate[]> {
+  await ensureStudio(ctx)
   const body = await callVerb<{ templates?: DevelopmentTemplate[] }>(ctx, 'studios', STUDIO_NAME, 'development-templates')
   return body?.templates ?? []
+}
+
+export interface SetProjectTemplateResult {
+  template: string
+  components?: Record<string, string>
+  source?: 'inferred' | 'fallback' | string
+  reason?: string
+}
+
+export async function setProjectTemplate(
+  ctx: RailgridContext,
+  name: string,
+  input: { template?: string; auto?: boolean },
+): Promise<SetProjectTemplateResult> {
+  return callVerb<SetProjectTemplateResult>(ctx, 'projects', name, 'set-template', {
+    method: 'POST',
+    input,
+  })
 }
 
 export async function getProjectThumbnail(

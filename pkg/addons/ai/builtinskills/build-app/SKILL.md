@@ -20,6 +20,8 @@ Always call `apps__list_templates` before `apps__create_project`, and always pas
 - **`application`**: Default choice for full-stack web apps needing persistence, shared state, or accounts: `web/` (Vite frontend) + `api/` (Node/Express server on `/api/*` with `/api/health`) + managed PostgreSQL (`DATABASE_URL`, same-origin `/api/*` proxied to `api`, static assets in `web/public/`). Do not provision a separate Postgres instance when `application` already supplies `DATABASE_URL`.
 - **`addon` / `addon-database` / `addon-backend`**: **Only** for Railgrid platform add-ons. Never pick an `addon*` template for a general web app.
 
+For an existing or imported project without a development template yet, inspect its files (`apps__list_files`, `apps__read_file`) and call `apps__select_project_template` to bind the matching template before syncing or starting its development sandbox.
+
 Load supporting resource `templates.md` with `skills_read` (`path`; or `apps__read_guide` with `build-app/templates.md`) for directory layout, `AGENTS.md`, port/bind rules, and PostgreSQL retry-loop requirements.
 
 ## 3. Create and implement inside project files

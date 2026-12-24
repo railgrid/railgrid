@@ -84,9 +84,10 @@ func TestAppsMCPToolsAndWorkflow(t *testing.T) {
 		files        = map[string]struct{ content, version string }{
 			"package.json": {content: `{"name":"todo-app","version":"0.0.1"}`, version: "v1"},
 		}
-		lastAuthHeader string
-		lastCreateBody map[string]any
-		deletedPath    string
+		lastAuthHeader      string
+		lastCreateBody      map[string]any
+		lastSetTemplateBody map[string]any
+		deletedPath         string
 	)
 
 	kcpStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +137,21 @@ func TestAppsMCPToolsAndWorkflow(t *testing.T) {
 					"displayName": env.Input["displayName"],
 					"template":    env.Input["templateName"],
 					"phase":       "Ready",
+				},
+			})
+		case r.Method == http.MethodPost && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/todo-app/set-template":
+			raw, _ := io.ReadAll(r.Body)
+			var env struct {
+				Input map[string]any `json:"input"`
+			}
+			_ = json.Unmarshal(raw, &env)
+			mu.Lock()
+			lastSetTemplateBody = env.Input
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"template":   env.Input["template"],
+					"components": map[string]string{"app": "."},
 				},
 			})
 		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/todo-app/files":
@@ -246,7 +262,7 @@ func TestAppsMCPToolsAndWorkflow(t *testing.T) {
 			t.Errorf("expected read-only tool %s to set ReadOnlyHint=true", wantRead)
 		}
 	}
-	for _, wantWrite := range []string{"create_project", "write_file", "edit_file", "delete_file", "sync_development", "restart_development", "promote_project"} {
+	for _, wantWrite := range []string{"create_project", "select_project_template", "write_file", "edit_file", "delete_file", "sync_development", "restart_development", "promote_project"} {
 		ro, ok := readOnly[wantWrite]
 		if !ok {
 			t.Fatalf("missing write tool %s", wantWrite)
@@ -304,6 +320,32 @@ func TestAppsMCPToolsAndWorkflow(t *testing.T) {
 	createSrcs, err := mcpsources.FromMeta(createRes.Meta)
 	if err != nil || len(createSrcs) != 1 || createSrcs[0].Object.Group != "apps.ai.railgrid.ai" || createSrcs[0].Object.Resource != "projects" || createSrcs[0].Object.UID != "11111111-2222-3333-4444-555555556666" {
 		t.Fatalf("create_project sources = %+v, err=%v", createSrcs, err)
+	}
+
+	// select_project_template forwards template and attaches project source.
+	selectRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "select_project_template",
+		Arguments: map[string]any{
+			"project":  "todo-app",
+			"template": "simple-webapp",
+		},
+	})
+	if err != nil || selectRes.IsError {
+		t.Fatalf("select_project_template failed: err=%v res=%+v", err, selectRes)
+	}
+	mu.Lock()
+	gotTemplateBody := lastSetTemplateBody
+	mu.Unlock()
+	if gotTemplateBody["template"] != "simple-webapp" {
+		t.Fatalf("expected set-template body template=simple-webapp, got %+v", gotTemplateBody)
+	}
+	selectJSON, _ := json.Marshal(selectRes)
+	if !strings.Contains(string(selectJSON), `"project":"todo-app"`) || !strings.Contains(string(selectJSON), `"template":"simple-webapp"`) || !strings.Contains(string(selectJSON), `"components":{"app":"."}`) {
+		t.Fatalf("unexpected select_project_template result: %s", selectJSON)
+	}
+	selectSrcs, err := mcpsources.FromMeta(selectRes.Meta)
+	if err != nil || len(selectSrcs) != 1 || selectSrcs[0].Object.UID != "11111111-2222-3333-4444-555555556666" {
+		t.Fatalf("select_project_template sources = %+v, err=%v", selectSrcs, err)
 	}
 
 	getRes, err := session.CallTool(ctx, &mcp.CallToolParams{

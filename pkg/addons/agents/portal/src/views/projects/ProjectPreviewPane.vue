@@ -1,10 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ExternalLink, Loader2, Monitor, RefreshCw, Smartphone } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { ExternalLink, Layers, Loader2, Monitor, RefreshCw, Smartphone, Sparkles } from 'lucide-vue-next'
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import type { ApiClient } from '../../api'
-import { authorizeDevelopmentPreview, getDevelopmentProcesses, getProjectView, requestDevelopmentAddon, type DevelopmentProcess, type ProjectView } from '../../projectsApi'
+import {
+  authorizeDevelopmentPreview,
+  getDevelopmentProcesses,
+  getProjectView,
+  listDevelopmentTemplates,
+  requestDevelopmentAddon,
+  setProjectTemplate,
+  type DevelopmentProcess,
+  type DevelopmentTemplate,
+  type ProjectView,
+} from '../../projectsApi'
 import { developmentAddonTarget, isAddonBound, pickServerProcess, shouldPollDevelopmentAddon } from './addonPreview'
 import ProjectAddonCard from './ProjectAddonCard.vue'
 
@@ -17,6 +27,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   'open-tab': [tab: string]
+  'template-changed': [templateName: string]
   status: [info: { previewURL: string; loading: boolean; ready: boolean; latestSHA: string }]
 }>()
 
@@ -34,9 +45,19 @@ const readinessMessage = ref('')
 const projectView = ref<ProjectView | null>(null)
 const viewport = ref<'desktop' | 'mobile'>('desktop')
 const frameKey = ref(0)
+const templates = ref<DevelopmentTemplate[]>([])
+const templatesLoading = ref(false)
+const templatesLoadError = ref('')
+const templateActionError = ref('')
+const selectedTemplate = ref('')
+const applyingTemplate = ref(false)
+const detectingTemplate = ref(false)
+const templateMissingFromError = ref(false)
 
 let authSerial = 0
 let requestSeq = 0
+let templateSeq = 0
+let templateActionSeq = 0
 let authRetryDelay = AUTH_RETRY_MS
 let authRetryAttempts = 0
 let authRetryTimer: ReturnType<typeof setTimeout> | undefined
@@ -48,17 +69,141 @@ const isAddonProject = computed(() => Boolean(developmentAddon.value))
 const addonBound = computed(() => isAddonBound(developmentAddon.value))
 const addonTarget = computed(() => developmentAddonTarget(developmentAddon.value))
 const addonHref = computed(() => addonTargetHref(props.api.ctx, addonTarget.value))
+const needsTemplate = computed(() =>
+  !isAddonProject.value && (
+    templateMissingFromError.value
+    || Boolean(projectView.value && !projectView.value.template?.trim())
+  ),
+)
+function templateSortRank(tmpl: DevelopmentTemplate): number {
+  if (tmpl.name === 'simple-webapp') return 0
+  if (!tmpl.name.startsWith('addon') && tmpl.browserPreview) return 1
+  if (!tmpl.name.startsWith('addon')) return 2
+  return 3
+}
+const orderedTemplates = computed(() =>
+  [...templates.value].sort((a, b) => {
+    const rankDiff = templateSortRank(a) - templateSortRank(b)
+    return rankDiff !== 0 ? rankDiff : a.name.localeCompare(b.name)
+  }),
+)
 const setupBlocker = computed(() => {
   const line = projectView.value?.setup?.line?.trim() || ''
   if (!line) return ''
   return /(?:without a runtime cluster|\b50[23]\b|failed|forbidden|error|unavailable)/i.test(line) ? line : ''
 })
 
+function isNoTemplateMessage(msg: string): boolean {
+  return /no development template/i.test(msg)
+}
+
 function isTerminalAuthError(err: unknown): boolean {
   const status = (err as { status?: number } | null)?.status
-  if (status === 403 || status === 404) return true
+  if (status === 400 || status === 403 || status === 404) return true
   const msg = err instanceof Error ? err.message : ''
-  return /\b(?:403|404)\b/.test(msg)
+  return /\b(?:400|403|404)\b/.test(msg)
+}
+
+function pickSuggestedTemplate(list: readonly DevelopmentTemplate[]): string {
+  return list.find(t => t.name === 'simple-webapp')?.name
+    ?? list.find(t => !t.name.startsWith('addon') && t.browserPreview)?.name
+    ?? list[0]?.name
+    ?? ''
+}
+
+function templateCapabilitySummary(tmpl: DevelopmentTemplate): string[] {
+  const chips: string[] = []
+  const compute = new Set(tmpl.provides?.compute ?? [])
+  const persistence = new Set(tmpl.provides?.persistence ?? [])
+  if (tmpl.browserPreview) chips.push('Preview')
+  if (compute.has('BackendTier')) chips.push('API')
+  if (persistence.has('RelationalDatabase')) chips.push('Postgres')
+  if (compute.has('AddonServer')) chips.push('Add-on')
+  return chips
+}
+
+async function ensureTemplatesLoaded(force = false): Promise<void> {
+  if (!force && (templates.value.length > 0 || templatesLoading.value)) return
+  const seq = ++templateSeq
+  const name = props.projectName
+  const cluster = props.api.cluster
+  templatesLoading.value = true
+  templatesLoadError.value = ''
+  try {
+    const list = await listDevelopmentTemplates(props.api.ctx)
+    if (seq !== templateSeq || unmounted || props.projectName !== name || props.api.cluster !== cluster) return
+    templates.value = list
+    if (!selectedTemplate.value || !list.some(t => t.name === selectedTemplate.value)) {
+      selectedTemplate.value = pickSuggestedTemplate(list)
+    }
+  } catch (err) {
+    if (seq !== templateSeq || unmounted || props.projectName !== name || props.api.cluster !== cluster) return
+    templatesLoadError.value = err instanceof Error ? err.message : 'Could not load development templates.'
+  } finally {
+    if (seq === templateSeq) templatesLoading.value = false
+  }
+}
+
+async function applyTemplate(): Promise<void> {
+  const name = props.projectName
+  const cluster = props.api.cluster
+  const chosen = selectedTemplate.value.trim()
+  if (!name || !chosen || applyingTemplate.value || detectingTemplate.value) return
+  const seq = ++templateActionSeq
+  applyingTemplate.value = true
+  templateActionError.value = ''
+  try {
+    const res = await setProjectTemplate(props.api.ctx, name, { template: chosen })
+    if (seq !== templateActionSeq || unmounted || props.projectName !== name || props.api.cluster !== cluster) return
+    const applied = res.template || chosen
+    templateMissingFromError.value = false
+    projectView.value = projectView.value
+      ? { ...projectView.value, template: applied }
+      : { name, displayName: name, createdAt: '', template: applied }
+    const prevTick = props.refreshTick
+    emit('template-changed', applied)
+    await nextTick()
+    if (seq === templateActionSeq && !unmounted && props.projectName === name && props.api.cluster === cluster && props.refreshTick === prevTick) {
+      await refresh({ resetBackoff: true })
+    }
+  } catch (err) {
+    if (seq !== templateActionSeq || unmounted || props.projectName !== name || props.api.cluster !== cluster) return
+    templateActionError.value = err instanceof Error ? err.message : 'Could not apply template.'
+  } finally {
+    if (seq === templateActionSeq) applyingTemplate.value = false
+  }
+}
+
+async function autoDetectTemplate(): Promise<void> {
+  const name = props.projectName
+  const cluster = props.api.cluster
+  if (!name || applyingTemplate.value || detectingTemplate.value) return
+  const seq = ++templateActionSeq
+  detectingTemplate.value = true
+  templateActionError.value = ''
+  try {
+    const res = await setProjectTemplate(props.api.ctx, name, { auto: true })
+    if (seq !== templateActionSeq || unmounted || props.projectName !== name || props.api.cluster !== cluster) return
+    const applied = res.template
+    if (applied) {
+      templateMissingFromError.value = false
+      selectedTemplate.value = applied
+      projectView.value = projectView.value
+        ? { ...projectView.value, template: applied }
+        : { name, displayName: name, createdAt: '', template: applied }
+      const prevTick = props.refreshTick
+      emit('template-changed', applied)
+      await nextTick()
+      if (seq === templateActionSeq && !unmounted && props.projectName === name && props.api.cluster === cluster && props.refreshTick === prevTick) {
+        await refresh({ resetBackoff: true })
+      }
+    }
+  } catch (err) {
+    if (seq !== templateActionSeq || unmounted || props.projectName !== name || props.api.cluster !== cluster) return
+    templateActionError.value = err instanceof Error ? err.message : 'Could not auto-detect template.'
+  } finally {
+    if (seq === templateActionSeq) detectingTemplate.value = false
+  }
 }
 
 function clearAuthRetry(): void {
@@ -132,11 +277,13 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
   }
   try {
     const knownAddon = projectView.value?.name === name && Boolean(projectView.value?.developmentAddon)
-    if (knownAddon) {
+    const knownTemplateMissing = projectView.value?.name === name && !projectView.value.developmentAddon && !projectView.value.template?.trim()
+    if (knownAddon || knownTemplateMissing) {
       const view = await getProjectView(props.api.ctx, name)
       if (serial !== authSerial || unmounted || !props.active || props.projectName !== name || props.api.cluster !== cluster) return
       projectView.value = view
       if (view?.developmentAddon) {
+        templateMissingFromError.value = false
         error.value = ''
         previewURL.value = ''
         readinessMessage.value = ''
@@ -147,6 +294,32 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
         }
         return
       }
+      if (!view?.template?.trim()) {
+        templateMissingFromError.value = false
+        error.value = ''
+        previewURL.value = ''
+        readinessMessage.value = ''
+        void ensureTemplatesLoaded()
+        return
+      }
+      templateMissingFromError.value = false
+      const auth = await authorizeDevelopmentPreview(props.api.ctx, name)
+      if (serial !== authSerial || unmounted || !props.active || props.projectName !== name || props.api.cluster !== cluster) return
+      error.value = ''
+      if (auth.ready && auth.previewURL) {
+        previewURL.value = auth.previewURL
+        readinessMessage.value = ''
+        authRetryDelay = AUTH_RETRY_MS
+        authRetryAttempts = 0
+        frameKey.value++
+      } else {
+        previewURL.value = ''
+        readinessMessage.value = auth.message || 'Development preview is starting…'
+        if (auth.reason !== 'addon_no_browser_preview') {
+          scheduleAuthRetry()
+        }
+      }
+      return
     }
 
     const [viewRes, authRes] = await Promise.allSettled([
@@ -157,6 +330,7 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
     if (viewRes.status === 'fulfilled') {
       projectView.value = viewRes.value
       if (viewRes.value?.developmentAddon) {
+        templateMissingFromError.value = false
         error.value = ''
         previewURL.value = ''
         readinessMessage.value = ''
@@ -167,6 +341,15 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
         }
         return
       }
+      if (!viewRes.value?.template?.trim()) {
+        templateMissingFromError.value = false
+        error.value = ''
+        previewURL.value = ''
+        readinessMessage.value = ''
+        void ensureTemplatesLoaded()
+        return
+      }
+      templateMissingFromError.value = false
     }
     if (authRes.status === 'fulfilled') {
       error.value = ''
@@ -184,7 +367,16 @@ async function refresh(options: { resetBackoff?: boolean } = {}): Promise<void> 
         }
       }
     } else {
-      error.value = authRes.reason instanceof Error ? authRes.reason.message : 'Preview runtime unavailable.'
+      const msg = authRes.reason instanceof Error ? authRes.reason.message : 'Preview runtime unavailable.'
+      if (isNoTemplateMessage(msg)) {
+        templateMissingFromError.value = true
+        error.value = ''
+        previewURL.value = ''
+        readinessMessage.value = ''
+        void ensureTemplatesLoaded()
+        return
+      }
+      error.value = msg
       if (!isTerminalAuthError(authRes.reason)) {
         scheduleAuthRetry()
       }
@@ -240,6 +432,16 @@ watch([() => props.projectName, () => props.api.cluster], () => {
   previewURL.value = ''
   readinessMessage.value = ''
   projectView.value = null
+  templateSeq += 1
+  templateActionSeq += 1
+  templates.value = []
+  templatesLoading.value = false
+  templatesLoadError.value = ''
+  templateActionError.value = ''
+  selectedTemplate.value = ''
+  applyingTemplate.value = false
+  detectingTemplate.value = false
+  templateMissingFromError.value = false
 })
 
 watch([() => props.projectName, () => props.api.cluster, () => props.active, () => props.refreshTick], ([name, , active]) => {
@@ -271,8 +473,8 @@ onBeforeUnmount(() => {
   <div class="agents-project-pane" :class="{ 'agents-project-pane--fullscreen': hideToolbar }">
     <div v-if="!hideToolbar" class="agents-project-toolbar agents-preview-toolbar">
       <div class="agents-preview-address">
-        <code :title="isAddonProject ? developmentAddon?.displayName : (previewURL || `https://${projectName}-dev.railgrid.local`)">
-          {{ isAddonProject ? developmentAddon?.displayName : (previewURL || `https://${projectName}-dev.railgrid.local`) }}
+        <code :title="isAddonProject ? developmentAddon?.displayName : (needsTemplate ? 'No runtime template' : (previewURL || `https://${projectName}-dev.railgrid.local`))">
+          {{ isAddonProject ? developmentAddon?.displayName : (needsTemplate ? 'No runtime template' : (previewURL || `https://${projectName}-dev.railgrid.local`)) }}
         </code>
         <button
           v-if="latestSHA"
@@ -367,6 +569,100 @@ onBeforeUnmount(() => {
           @refresh="refresh({ resetBackoff: true })"
           @request-addon="handleRequestAddon"
         />
+      </div>
+      <div v-else-if="needsTemplate" class="agents-project-template-setup-wrap">
+        <section class="agents-project-template-setup" aria-labelledby="agents-project-template-heading">
+          <div class="agents-project-template-setup__head">
+            <span class="agents-project-template-setup__icon" aria-hidden="true">
+              <Layers :size="18" :stroke-width="1.75" />
+            </span>
+            <div>
+              <h3 id="agents-project-template-heading">Choose a development template</h3>
+              <p>Select a runtime template to start this project's live preview and development sandbox. Your existing files stay untouched.</p>
+            </div>
+          </div>
+
+          <InlineNotification
+            v-if="templatesLoadError"
+            tone="error"
+            :message="templatesLoadError"
+            action-label="Retry"
+            @action="ensureTemplatesLoaded(true)"
+          />
+          <InlineNotification
+            v-if="templateActionError"
+            tone="error"
+            :message="templateActionError"
+          />
+
+          <div v-if="templatesLoading && !templates.length" class="agents-project-state">
+            <Loader2 class="k-spin" :size="18" aria-hidden="true" />
+            <span>Loading development templates…</span>
+          </div>
+
+          <div v-else-if="templates.length" class="agents-project-template-list" role="radiogroup" aria-label="Development templates">
+            <label
+              v-for="tmpl in orderedTemplates"
+              :key="tmpl.name"
+              class="agents-project-template-option"
+              :class="{ 'is-selected': selectedTemplate === tmpl.name }"
+            >
+              <input
+                v-model="selectedTemplate"
+                type="radio"
+                :name="`template-${projectName}`"
+                :value="tmpl.name"
+                :disabled="applyingTemplate || detectingTemplate"
+              />
+              <span class="agents-project-template-option__body">
+                <span class="agents-project-template-option__title-row">
+                  <span class="agents-project-template-option__name">{{ tmpl.displayName || tmpl.name }}</span>
+                  <code class="agents-project-template-option__slug">{{ tmpl.name }}</code>
+                </span>
+                <span v-if="tmpl.description" class="agents-project-template-option__desc">{{ tmpl.description }}</span>
+                <span v-if="templateCapabilitySummary(tmpl).length" class="agents-project-template-option__chips">
+                  <span v-for="chip in templateCapabilitySummary(tmpl)" :key="chip" class="agents-chip">{{ chip }}</span>
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <div v-else-if="!templatesLoadError" class="muted agents-empty-inline">
+            No development templates are available in this workspace.
+          </div>
+
+          <div class="agents-project-template-setup__actions">
+            <button
+              type="button"
+              class="k-btn k-btn--primary"
+              :disabled="!selectedTemplate || applyingTemplate || detectingTemplate"
+              @click="applyTemplate"
+            >
+              <Loader2 v-if="applyingTemplate" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
+              <Layers v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
+              <span>{{ applyingTemplate ? 'Applying…' : 'Apply template' }}</span>
+            </button>
+            <button
+              type="button"
+              class="k-btn k-btn--ghost"
+              :disabled="applyingTemplate || detectingTemplate"
+              @click="autoDetectTemplate"
+            >
+              <Loader2 v-if="detectingTemplate" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
+              <Sparkles v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
+              <span>{{ detectingTemplate ? 'Detecting…' : 'Auto-detect from files' }}</span>
+            </button>
+            <button
+              v-if="!hideToolbar"
+              type="button"
+              class="k-btn k-btn--ghost"
+              :disabled="applyingTemplate || detectingTemplate"
+              @click="emit('open-tab', 'code')"
+            >
+              Inspect code
+            </button>
+          </div>
+        </section>
       </div>
       <div v-else-if="authorizing && !previewURL && !readinessMessage && !error" class="agents-project-state">
         <Loader2 class="k-spin" :size="20" aria-hidden="true" />

@@ -3585,6 +3585,11 @@ function onProjectUpdated(_projectName: string): void {
   projectRefreshTick.value++
 }
 
+function onProjectTemplateChanged(_templateName: string): void {
+  void props.store.refresh('projects')
+  projectRefreshTick.value++
+}
+
 function selectWorkbenchProject(projectName: string): void {
   const clean = projectName.trim()
   if (!clean) return
@@ -4847,6 +4852,7 @@ function isGroupExpanded(key: string): boolean {
               :active="workbenchVisible && workbenchTab === 'preview'"
               :refresh-tick="projectRefreshTick"
               @open-tab="selectWorkbenchTab($event as WorkbenchTab)"
+              @template-changed="onProjectTemplateChanged"
             />
           </template>
           <template v-if="activeProjectName || (activeSessionHasEdgeWorkspace && activeSessionID)" #code>
@@ -4873,7 +4879,9 @@ function isGroupExpanded(key: string): boolean {
               :api="api"
               :project-name="activeProjectName"
               :active="workbenchVisible && workbenchTab === 'publishing'"
+              :refresh-tick="projectRefreshTick"
               @open-share="shareDialogOpen = true"
+              @open-tab="selectWorkbenchTab($event as WorkbenchTab)"
               @promoted="store.refresh('projects')"
             />
           </template>
@@ -4901,8 +4909,10 @@ function isGroupExpanded(key: string): boolean {
               :store="store"
               :api="api"
               :project-name="activeProjectName"
+              :refresh-tick="projectRefreshTick"
               @unlink="unlinkActiveProject"
               @deleted="handleProjectDeleted"
+              @template-changed="onProjectTemplateChanged"
             />
           </template>
           <template #side-question="{ tab }">
