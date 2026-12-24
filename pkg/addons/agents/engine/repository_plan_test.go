@@ -38,10 +38,14 @@ type preparer struct {
 	bearers []string
 }
 
-func (p *preparer) Prepare(_ context.Context, cfg *rest.Config, run *agentsv1alpha1.Run) (*harness.Repository, error) {
+func (p *preparer) Prepare(ctx context.Context, cfg *rest.Config, run *agentsv1alpha1.Run) (*harness.Repository, error) {
+	bearer, err := extractBearer(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.bearers = append(p.bearers, cfg.BearerToken)
+	p.bearers = append(p.bearers, bearer)
 	return &harness.Repository{RepositoryID: "code-uid", BaseCommit: run.Spec.Repository.BaseCommit,
 		Source: &runner.RepositorySource{RemoteURL: "https://github.com/octo/app.git", Token: "clone-token"}}, nil
 }

@@ -32,6 +32,9 @@ import (
 
 	"golang.org/x/net/http2"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 )
@@ -588,6 +591,42 @@ func TestReadRetryProxyRouteNotFound(t *testing.T) {
 	for _, body := range []string{"Not Found", "Not Found\n", "", `{"kind":"Status","reason":"NotFound"}`, "404 page not found"} {
 		if retryableRead(&client.HTTPError{StatusCode: http.StatusNotFound, Body: []byte(body)}) {
 			t.Fatalf("ambiguous 404 retried: %q", body)
+		}
+	}
+}
+
+func TestReadRetryTransientKCPAPIErrors(t *testing.T) {
+	gr := schema.GroupResource{Group: "", Resource: "serviceaccounts"}
+	retryable := []struct {
+		name string
+		err  error
+	}{
+		{"ServiceUnavailable", apierrors.NewServiceUnavailable("kcp busy")},
+		{"ServerTimeout", apierrors.NewServerTimeout(gr, "create", 1)},
+		{"Timeout", apierrors.NewTimeoutError("timed out", 1)},
+		{"TooManyRequests", apierrors.NewTooManyRequests("throttled", 1)},
+	}
+	for _, tc := range retryable {
+		wrapped := fmt.Errorf("minting workspace bearer token: %w", tc.err)
+		if !retryableRead(wrapped) {
+			t.Errorf("%s: expected retryableRead=true", tc.name)
+		}
+		if retryableRead(errors.Join(context.Canceled, wrapped)) {
+			t.Errorf("%s: expected retryableRead=false when canceled", tc.name)
+		}
+	}
+	permanent := []struct {
+		name string
+		err  error
+	}{
+		{"Unauthorized", apierrors.NewUnauthorized("expired")},
+		{"Forbidden", apierrors.NewForbidden(gr, "sa", errors.New("denied"))},
+		{"InternalError", apierrors.NewInternalError(errors.New("boom"))},
+	}
+	for _, tc := range permanent {
+		wrapped := fmt.Errorf("minting workspace bearer token: %w", tc.err)
+		if retryableRead(wrapped) {
+			t.Errorf("%s: expected retryableRead=false", tc.name)
 		}
 	}
 }

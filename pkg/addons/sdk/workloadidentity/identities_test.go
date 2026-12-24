@@ -80,6 +80,7 @@ type tokenAPI struct {
 	*httptest.Server
 	mu       sync.Mutex
 	requests []tokenCall
+	failWith func(w http.ResponseWriter) bool
 }
 
 type tokenCall struct {
@@ -99,6 +100,12 @@ func newTokenAPI(t *testing.T, ws *workspace) *tokenAPI {
 		name, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, prefix), "/token")
 		if r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, prefix) || !ok {
 			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		api.mu.Lock()
+		fail := api.failWith
+		api.mu.Unlock()
+		if fail != nil && fail(w) {
 			return
 		}
 		var sent authenticationv1.TokenRequest
@@ -254,6 +261,66 @@ func TestMintCachesUntilHalfLife(t *testing.T) {
 	}
 	if len(i.tokens) != 1 {
 		t.Errorf("%d tokens cached, want only the live one", len(i.tokens))
+	}
+}
+
+func TestMintFallsBackToLiveCachedTokenOnTransientRefreshError(t *testing.T) {
+	owner := newWidget("alpha", "uid-1")
+	ws := newWorkspace(testCluster, owner, account(owner, "sa-1"))
+	c := &clock{now: time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)}
+	api := newTokenAPI(t, ws)
+	i := NewIdentities(served{workspace: ws, api: api}, testPrefix)
+	i.now = c.Now
+	ws.expires.Store(&metav1.Time{Time: c.now.Add(TokenTTL)})
+
+	first, firstExp, err := i.Mint(t.Context(), testCluster, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeStatus := func(code int, reason, msg string) func(http.ResponseWriter) bool {
+		return func(w http.ResponseWriter) bool {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(code)
+			_ = json.NewEncoder(w).Encode(metav1.Status{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+				Status:   metav1.StatusFailure,
+				Reason:   metav1.StatusReason(reason),
+				Message:  msg,
+				Code:     int32(code),
+			})
+			return true
+		}
+	}
+
+	// Past half-life, still valid: transient 503 falls back to the cached token.
+	c.now = c.now.Add(TokenTTL/2 + time.Second)
+	api.mu.Lock()
+	api.failWith = writeStatus(http.StatusServiceUnavailable, string(metav1.StatusReasonServiceUnavailable), "kcp busy")
+	api.mu.Unlock()
+
+	got, gotExp, err := i.Mint(t.Context(), testCluster, owner)
+	if err != nil || got != first || !gotExp.Equal(firstExp) {
+		t.Fatalf("transient 503 during refresh: got=(%q, %s, %v), want (%q, %s, nil)", got, gotExp, err, first, firstExp)
+	}
+
+	// Past half-life, still valid: 403 Forbidden must NOT fall back.
+	api.mu.Lock()
+	api.failWith = writeStatus(http.StatusForbidden, string(metav1.StatusReasonForbidden), "denied")
+	api.mu.Unlock()
+
+	if _, _, err := i.Mint(t.Context(), testCluster, owner); err == nil || !apierrors.IsForbidden(err) {
+		t.Fatalf("403 during refresh: err=%v, want Forbidden", err)
+	}
+
+	// Past expiry: transient 503 must NOT return an expired token.
+	c.now = firstExp.Add(time.Second)
+	api.mu.Lock()
+	api.failWith = writeStatus(http.StatusServiceUnavailable, string(metav1.StatusReasonServiceUnavailable), "kcp busy")
+	api.mu.Unlock()
+
+	if _, _, err := i.Mint(t.Context(), testCluster, owner); err == nil || !apierrors.IsServiceUnavailable(err) {
+		t.Fatalf("503 after expiry: err=%v, want ServiceUnavailable", err)
 	}
 }
 

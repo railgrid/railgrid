@@ -118,7 +118,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	}
 	cluster := ws.Cluster
 	config := harness.Config{
-		REST:            a.addons.workspace(cluster, token),
+		REST:            a.addons.workspaceWithToken(cluster, tp.Token),
 		Edge:            client.EdgeRef{Cluster: cluster, Kind: h.EdgeRef.Kind, Edge: h.EdgeRef.Name, Harness: string(h.Harness)},
 		ReasoningEffort: effort,
 		Workspace:       harness.Workspace(h.Workspace),

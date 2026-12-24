@@ -20,8 +20,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -135,6 +138,9 @@ func (i *Identities) Mint(ctx context.Context, cluster string, owner client.Obje
 	}
 	issued, err := typed.CoreV1().ServiceAccounts(account.Namespace).CreateToken(ctx, account.Name, request, metav1.CreateOptions{})
 	if err != nil {
+		if ctx.Err() == nil && ok && cached.expires.Sub(now) > 5*time.Second && isTransientMintError(err) {
+			return cached.value, cached.expires, nil
+		}
 		return "", time.Time{}, fmt.Errorf("token for ServiceAccount %s/%s in %s: %w", account.Namespace, account.Name, cluster, err)
 	}
 	if issued.Status.Token == "" {
@@ -151,6 +157,27 @@ func (i *Identities) Mint(ctx context.Context, cluster string, owner client.Obje
 	}
 	i.tokens[key] = minted
 	return minted.value, minted.expires, nil
+}
+
+func isTransientMintError(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if apierrors.IsServiceUnavailable(err) ||
+		apierrors.IsServerTimeout(err) ||
+		apierrors.IsTimeout(err) ||
+		apierrors.IsTooManyRequests(err) ||
+		apierrors.IsInternalError(err) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNREFUSED)
 }
 
 // CanUse reports whether the owner's identity may "use" the object name of
