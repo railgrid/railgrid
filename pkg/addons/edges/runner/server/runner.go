@@ -41,7 +41,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
@@ -95,6 +94,7 @@ type Runner struct {
 	// running child, and a restart takes the child with it.
 	permissions               map[string]*permissionGate
 	steers                    map[string]*steerGate
+	mcpProxies                map[string]*mcpAuthProxy
 	wg                        sync.WaitGroup
 	listener                  net.Listener
 	closed                    bool
@@ -214,6 +214,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.WorkspaceFilesCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.FolderCatalogCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.ReplyMediaCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.MCPTokenRefreshCapability)
 	if adapterSupportsSteer(adapter) {
 		verificationCapabilities = appendUnique(verificationCapabilities, runner.SteerCapability)
 	}
@@ -254,6 +255,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		credentials:     map[string]harness.Credential{},
 		permissions:     map[string]*permissionGate{},
 		steers:          map[string]*steerGate{},
+		mcpProxies:      map[string]*mcpAuthProxy{},
 		closeDone:       make(chan struct{}),
 		shutdown:        map[string]struct{}{},
 		capabilities:    capabilities,
@@ -472,8 +474,16 @@ func (r *Runner) Close() error {
 	for _, sg := range r.steers {
 		sg.close()
 	}
+	proxies := make([]*mcpAuthProxy, 0, len(r.mcpProxies))
+	for id, proxy := range r.mcpProxies {
+		proxies = append(proxies, proxy)
+		delete(r.mcpProxies, id)
+	}
 	listener := r.listener
 	r.mu.Unlock()
+	for _, proxy := range proxies {
+		proxy.close()
+	}
 	if listener != nil {
 		_ = listener.Close()
 	}
@@ -1197,7 +1207,28 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 	attempt.Receipt.Phase = runner.PhaseStarting
 	attempt.Receipt.Blocker = ""
 	attempt.Receipt.UpdatedAt = eventNow()
+	var proxy *mcpAuthProxy
+	launchCredential := credential
+	if len(credential.MCPServers) > 0 {
+		proxy, err = startMCPAuthProxy(credential.MCPServers)
+		if err != nil {
+			cancel()
+			clock.stop()
+			delete(r.running, attemptID)
+			delete(r.permissions, attemptID)
+			attempt.Receipt.Phase = previousPhase
+			attempt.Receipt.Blocker = previousBlocker
+			attempt.Receipt.UpdatedAt = previousUpdatedAt
+			return err
+		}
+		r.mcpProxies[attemptID] = proxy
+		launchCredential.MCPServers = proxy.proxiedServers()
+	}
 	if err := r.persistLocked(); err != nil {
+		if proxy != nil {
+			delete(r.mcpProxies, attemptID)
+			proxy.close()
+		}
 		cancel()
 		clock.stop()
 		delete(r.running, attemptID)
@@ -1236,7 +1267,7 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		Instructions:    instructions,
 		Model:           model,
 		ReasoningEffort: attempt.Start.ReasoningEffort,
-		Credential:      credential,
+		Credential:      launchCredential,
 		InputFiles:      inputFiles,
 		InputDir:        inputDir,
 		PermissionMode:  attempt.Start.PermissionMode,
@@ -1306,13 +1337,23 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 		sg.close()
 		delete(r.steers, attemptID)
 	}
+	proxy := r.mcpProxies[attemptID]
+	delete(r.mcpProxies, attemptID)
 	attempt, ok := r.state.Attempts[attemptID]
 	if !ok {
 		delete(r.shutdown, attemptID)
 		delete(r.running, attemptID)
 		r.mu.Unlock()
+		if proxy != nil {
+			proxy.close()
+		}
 		return
 	}
+	r.mu.Unlock()
+	if proxy != nil {
+		proxy.close()
+	}
+	r.mu.Lock()
 	_, shutdown := r.shutdown[attemptID]
 	if errors.Is(runErr, harness.ErrProcessCleanupUnconfirmed) {
 		attempt.ProcessCleanupUnconfirmed = true
@@ -2421,16 +2462,8 @@ func credentialMCPServersOf(servers []runner.MCPServer) ([]harness.MCPServer, er
 		if err := validateMCPServerURL(server.URL); err != nil {
 			return nil, fmt.Errorf("harnessCredential mcpServers %s url: %w", name, err)
 		}
-		if server.Token == "" {
-			return nil, fmt.Errorf("harnessCredential mcpServers %s token is empty", name)
-		}
-		if len(server.Token) > maxMCPServerTokenBytes {
-			return nil, fmt.Errorf("harnessCredential mcpServers %s token is oversized", name)
-		}
-		for _, r := range server.Token {
-			if unicode.IsSpace(r) || unicode.IsControl(r) {
-				return nil, fmt.Errorf("harnessCredential mcpServers %s token contains invalid whitespace", name)
-			}
+		if err := validateMCPServerToken(name, server.Token); err != nil {
+			return nil, err
 		}
 		if len(server.AllowedTools) > maxMCPServerAllowedTools {
 			return nil, fmt.Errorf("harnessCredential mcpServers %s allows %d tools, more than %d", name, len(server.AllowedTools), maxMCPServerAllowedTools)

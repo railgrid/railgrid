@@ -107,6 +107,11 @@ const (
 // requests on POST /runner/v1/attempts/{id}/steer.
 const SteerCapability = "steer-v1"
 
+// MCPTokenRefreshCapability advertises that this runner proxies remote MCP
+// servers locally and accepts mid-attempt MCP bearer token updates on
+// POST /runner/v1/attempts/{id}/mcp-tokens.
+const MCPTokenRefreshCapability = "mcp-token-refresh-v1"
+
 // EnrolledFoldersCapability advertises that this runner accepts
 // StartRequest.FolderWorkspace and DELETE /runner/v1/folder-workspaces/{key}.
 const EnrolledFoldersCapability = "enrolled-folders-v1"
@@ -553,6 +558,17 @@ type SteerRequest struct {
 	AttemptEpoch    uint64 `json:"attemptEpoch"`
 	RequestID       string `json:"requestID"`
 	Instructions    string `json:"instructions"`
+}
+
+// RefreshMCPTokensRequest replaces the in-memory upstream bearer tokens used
+// by a live attempt's local MCP auth proxy without restarting the harness.
+type RefreshMCPTokensRequest struct {
+	ProtocolVersion string            `json:"protocolVersion,omitempty"`
+	TaskID          string            `json:"taskID"`
+	AttemptID       string            `json:"attemptID"`
+	AttemptEpoch    uint64            `json:"attemptEpoch"`
+	RequestID       string            `json:"requestID"`
+	Tokens          map[string]string `json:"tokens"`
 }
 
 // ResumeRequest continues a needs-input attempt in its existing session.

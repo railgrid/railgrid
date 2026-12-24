@@ -560,6 +560,22 @@ func (c *Client) Steer(ctx context.Context, req runner.SteerRequest) (runner.Rec
 	return c.post(ctx, base+"/steer", req)
 }
 
+// RefreshMCPTokens updates the in-memory upstream bearer tokens used by a live
+// attempt's local MCP auth proxy on the runner.
+func (c *Client) RefreshMCPTokens(ctx context.Context, req runner.RefreshMCPTokensRequest) (runner.Receipt, error) {
+	if err := stampProtocol(&req.ProtocolVersion); err != nil {
+		return runner.Receipt{}, err
+	}
+	if err := validateMutation(req.RequestID, req.TaskID, req.AttemptID, req.AttemptEpoch); err != nil {
+		return runner.Receipt{}, err
+	}
+	base, err := c.attemptBase(ctx, req.AttemptID)
+	if err != nil {
+		return runner.Receipt{}, err
+	}
+	return c.post(ctx, base+"/mcp-tokens", req)
+}
+
 // Artifact copies one artifact's bytes into w and returns its metadata as the
 // runner served it.
 //

@@ -1091,3 +1091,53 @@ func TestAnEnrollmentWithoutARunnerIDAcceptsTheEdgesRunner(t *testing.T) {
 		t.Fatalf("err = %v, want the protocol mismatch still refused", err)
 	}
 }
+
+func TestRefreshMCPTokens(t *testing.T) {
+	c, f := newFixtureClient(t, edgeObject(testEdge, testHarness), enrolledCapabilities())
+	f.operation = func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusAccepted, runner.Receipt{
+			ProtocolVersion: runner.ProtocolVersion,
+			TaskID:          "task-1",
+			AttemptID:       "attempt-1",
+			AttemptEpoch:    2,
+			Phase:           runner.PhaseRunning,
+		})
+	}
+
+	// Missing identity fields fail locally before any HTTP call.
+	if _, err := c.RefreshMCPTokens(context.Background(), runner.RefreshMCPTokensRequest{
+		AttemptID: "attempt-1",
+	}); err == nil {
+		t.Fatal("expected validation error for incomplete mutation identity")
+	}
+	if len(f.seen()) != 0 {
+		t.Fatalf("unexpected HTTP request on invalid identity: %+v", f.seen())
+	}
+
+	receipt, err := c.RefreshMCPTokens(context.Background(), runner.RefreshMCPTokensRequest{
+		RequestID:    "req-1",
+		TaskID:       "task-1",
+		AttemptID:    "attempt-1",
+		AttemptEpoch: 2,
+		Tokens:       map[string]string{"platform": "tok-2"},
+	})
+	if err != nil {
+		t.Fatalf("RefreshMCPTokens: %v", err)
+	}
+	reqs := f.seen()
+	last := reqs[len(reqs)-1]
+	wantSuffix := "/runner/v1/attempts/attempt-1/mcp-tokens"
+	if last.Method != http.MethodPost || !strings.HasSuffix(last.Path, wantSuffix) {
+		t.Fatalf("request = %s %s, want POST *%s", last.Method, last.Path, wantSuffix)
+	}
+	var gotBody runner.RefreshMCPTokensRequest
+	if err := json.Unmarshal(last.Body, &gotBody); err != nil {
+		t.Fatalf("unmarshal body: %v", err)
+	}
+	if gotBody.ProtocolVersion != runner.ProtocolVersion || gotBody.RequestID != "req-1" || gotBody.Tokens["platform"] != "tok-2" {
+		t.Fatalf("body = %+v", gotBody)
+	}
+	if receipt.AttemptID != "attempt-1" || receipt.AttemptEpoch != 2 || receipt.Phase != runner.PhaseRunning {
+		t.Fatalf("receipt = %+v", receipt)
+	}
+}

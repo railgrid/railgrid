@@ -111,7 +111,7 @@ func (i *identities) Mint(context.Context, string, client.Object) (string, time.
 	if tok == "" {
 		tok = agentToken
 	}
-	return tok, time.Now().Add(time.Hour), nil
+	return tok, time.Now().Add(10 * time.Minute), nil
 }
 
 type captureBearerRT struct {
@@ -1022,6 +1022,64 @@ func TestAHarnessTurnRefreshesBearerTokenPerRequest(t *testing.T) {
 	f.ids.setToken("rotated-agent-token")
 	if got := bearerFromREST(t, cfg.REST); got != "rotated-agent-token" {
 		t.Fatalf("rotated bearer = %q, want %q", got, "rotated-agent-token")
+	}
+}
+
+func TestAHarnessTurnWiresRefreshMCPTokens(t *testing.T) {
+	f := newFixture(t, agent(func(s *agentsv1alpha1.AgentSpec) {
+		s.Runtime = agentsv1alpha1.AgentRuntime{Type: agentsv1alpha1.RuntimeHarness, Harness: &agentsv1alpha1.AgentHarnessRuntime{
+			EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+			Harness:     agentsv1alpha1.HarnessClaude,
+			ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "claude"},
+		}}
+	}))
+	configs := make(chan harness.Config, 1)
+	mgr := fakes.Manager{C: f.client, Runs: f.runEvents}
+	adapter, err := engine.New(engine.Options{
+		Hooks:          &engine.Hooks{Clusters: mgr, Identities: f.ids, Store: f.own},
+		Store:          f.turns,
+		KCP:            &rest.Config{Host: f.kcp.srv.URL + "/clusters/addon-workspace"},
+		HubExternalURL: "https://hub.example",
+		Runtimes: map[string]runtime.Runtime{
+			harness.Name: harness.New(harness.Options{NewRunner: func(cfg harness.Config) (dispatch.Runner, error) {
+				configs <- cfg
+				return nil, errors.New("fake runner unavailable")
+			}}),
+		},
+		TitleModel: func(context.Context, resolve.Settings) (einomodel.BaseChatModel, error) {
+			return nil, errors.New("title model disabled")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(adapter.Close)
+	f.runs = &runcontroller.Reconciler{Manager: mgr, Store: f.own, Turns: f.turns, Engine: adapter, Key: testKey}
+
+	run := createRun(t, f, "helper-mcp-refresh", agentsv1alpha1.RunTriggerAPI, "use workspace tools", nil)
+	f.reconcileRun(run.Name)
+	f.waitRun(run.Name, agentsv1alpha1.RunPhaseFailed)
+	var cfg harness.Config
+	select {
+	case cfg = <-configs:
+	default:
+		t.Fatal("harness runtime was never invoked")
+	}
+	if len(cfg.MCPServers) == 0 {
+		t.Fatalf("expected MCP servers to be attached")
+	}
+	if cfg.RefreshMCPTokens == nil || cfg.MCPTokenExpiresAt.IsZero() {
+		t.Fatalf("expected RefreshMCPTokens and MCPTokenExpiresAt to be wired")
+	}
+	f.ids.setToken("rotated-mcp-token")
+	got, exp, err := cfg.RefreshMCPTokens(t.Context())
+	if err != nil || exp.IsZero() {
+		t.Fatalf("RefreshMCPTokens = (%v, %s, %v)", got, exp, err)
+	}
+	for _, s := range cfg.MCPServers {
+		if got[s.Name] != "rotated-mcp-token" {
+			t.Fatalf("RefreshMCPTokens[%q] = %q, want rotated-mcp-token", s.Name, got[s.Name])
+		}
 	}
 }
 
