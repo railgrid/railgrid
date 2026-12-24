@@ -18,6 +18,11 @@ new Function('require', 'exports', clipboardHelper)(id => {
   assert.equal(id, 'vue')
   return Vue
 }, clipboardExports)
+const billingFlowHelper = ts.transpileModule(readFileSync(new URL('../lib/billing-flow.ts', import.meta.url), 'utf8'), { compilerOptions: {
+  module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+} }).outputText
+const billingFlowExports = {}
+new Function('exports', billingFlowHelper)(billingFlowExports)
 
 function fixture(options = {}) {
   const previous = Object.fromEntries(['document', 'window', 'navigator'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
@@ -53,6 +58,7 @@ function fixture(options = {}) {
     '@/stores/management': { useManagementStore: () => ({ isManager: false, checkAccess() {} }) },
     '@/stores/tenant': { useTenantStore: () => tenant },
     '@/stores/theme': { useThemeStore: () => ({ mode: 'light' }) },
+    '@/lib/billing-flow': billingFlowExports,
     '@/portalkit/InlineNotification.vue': { default: {} },
     '@/portalkit/useClipboardFeedback': clipboardExports,
     '@/composables/useScopedNavigation': { useScopedNavigation: () => ({
@@ -142,11 +148,12 @@ test('late Free responses cannot cross an organization or account change', async
 
 test('missing metering, unknown plans, single-plan catalogs, and failed reads never imply upgrade eligibility', async () => {
   const cases = [
-    { installed: false, enabled: true, plan: 'free', plans: freeWithTeam.plans },
+    { installed: false, enabled: true, defaultPlan: 'free', plan: 'free', plans: freeWithTeam.plans },
     { installed: true, enabled: true, plans: freeWithTeam.plans },
-    { installed: true, enabled: true, plan: 'free', plans: [{ name: 'free', current: true }] },
+    { installed: true, enabled: true, plan: 'free', plans: freeWithTeam.plans },
+    { installed: true, enabled: true, defaultPlan: 'free', plan: 'free', plans: [{ name: 'free', current: true }] },
     { installed: true, enabled: true, defaultPlan: 'free', plans: [{ name: 'free', current: false }] },
-    { installed: true, enabled: true, plan: 'free', plans: [] },
+    { installed: true, enabled: true, defaultPlan: 'free', plan: 'free', plans: [] },
     new Error('offline'),
   ]
   for (const result of cases) {
@@ -160,6 +167,24 @@ test('missing metering, unknown plans, single-plan catalogs, and failed reads ne
       assert.equal(f.api.canUpgrade.value, false)
     } finally { f.close() }
   }
+})
+
+test('custom configured default plan names remain eligible for upgrade', async () => {
+  const f = fixture()
+  try {
+    f.calls[0].resolve({
+      installed: true,
+      enabled: true,
+      defaultPlan: 'starter',
+      plan: 'starter',
+      plans: [
+        { name: 'starter', current: true },
+        { name: 'pro', current: false },
+      ],
+    })
+    await flush()
+    assert.equal(f.api.canUpgrade.value, true)
+  } finally { f.close() }
 })
 
 test('read-only metering with other plans and org-only scope remain eligible', async () => {

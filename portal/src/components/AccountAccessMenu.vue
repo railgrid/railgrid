@@ -40,6 +40,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useManagementStore } from '@/stores/management'
 import { useTenantStore } from '@/stores/tenant'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
+import { canUpgradeDefaultPlan, scopedBillingSettingsLocation } from '@/lib/billing-flow'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import { useClipboardFeedback } from '@/portalkit/useClipboardFeedback'
 
@@ -71,10 +72,7 @@ const route = useRoute()
 const isOpen = ref(false)
 const canUpgrade = ref(false)
 const upgradeRegionRef = ref<HTMLElement | null>(null)
-const upgradeDestination = computed(() => ({
-  path: scopePath('/settings/organizations'),
-  query: { panel: 'billing', review: '1' },
-}))
+const upgradeDestination = computed(() => scopedBillingSettingsLocation(scopePath, { review: true }))
 const billingIdentityKey = computed(() => {
   if (!auth.token) return ''
   const userId = auth.user?.userId?.trim()
@@ -108,11 +106,7 @@ async function refreshUpgradeEligibility() {
       identity !== billingIdentityKey.value ||
       session !== authSessionRevision()
     ) return
-    const activePlan = (billing.plan || billing.defaultPlan)?.trim().toLowerCase()
-    const hasOtherPlans = (billing.plans ?? []).some(
-      plan => !plan.current && plan.name?.trim().toLowerCase() !== activePlan,
-    )
-    canUpgrade.value = billing.installed && activePlan === 'free' && hasOtherPlans
+    canUpgrade.value = canUpgradeDefaultPlan(billing)
   } catch {
     // Retain the last verified plan on transient failures.
   } finally {

@@ -11,6 +11,8 @@ const transpile = source => ts.transpileModule(source, { compilerOptions: {
   module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
 } }).outputText
 const script = compileScript(descriptor, { id: 'account-menu' })
+const billingFlowExports = {}
+new Function('exports', transpile(readFileSync(new URL('../lib/billing-flow.ts', import.meta.url), 'utf8')))(billingFlowExports)
 const template = compileTemplate({
   id: 'account-menu', filename: 'AccountAccessMenu.vue', source: descriptor.template.content, ssr: true, ssrCssVars: [],
   compilerOptions: { bindingMetadata: script.bindings },
@@ -42,6 +44,7 @@ function menu({ token, isManager }) {
       },
     }) },
     '@/stores/theme': { useThemeStore: () => ({ mode: 'light', setMode() {} }) },
+    '@/lib/billing-flow': billingFlowExports,
     '@/portalkit/InlineNotification.vue': { default: { render: () => null } },
     '@/portalkit/useClipboardFeedback': { useClipboardFeedback: () => ({
       copiedField: Vue.ref(null), pendingField: Vue.ref(null), errors: Vue.ref({}), copy: async () => true,

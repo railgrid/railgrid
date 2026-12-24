@@ -44,6 +44,34 @@ export function billingSettingsLocation(org: string, meter?: string) {
   }
 }
 
+// scopedBillingSettingsLocation addresses the organization's billing panel
+// while preserving the caller's active workspace scope when one is selected.
+export function scopedBillingSettingsLocation(
+  scopePath: (path: string) => string,
+  options?: { review?: boolean; meter?: string },
+) {
+  const query: Record<string, string> = { panel: 'billing' }
+  if (options?.review || options?.meter) query.review = '1'
+  if (options?.meter) query.meter = options.meter
+  return {
+    path: scopePath('/settings/organizations'),
+    query,
+  }
+}
+
+// Upgrade CTAs appear only when metering is installed, the organization is on
+// the deployment's configured default plan, and at least one other plan exists.
+export function canUpgradeDefaultPlan(billing: OrgBilling | null | undefined): boolean {
+  if (!billing?.installed) return false
+  const defaultPlan = billing.defaultPlan?.trim().toLowerCase()
+  if (!defaultPlan) return false
+  const activePlan = (billing.plan || billing.defaultPlan)?.trim().toLowerCase()
+  if (activePlan !== defaultPlan) return false
+  return (billing.plans ?? []).some(
+    plan => !plan.current && plan.name?.trim().toLowerCase() !== activePlan,
+  )
+}
+
 export function priceAvailable(price?: OrgBillingPrice): price is OrgBillingPrice {
   return !!price && /^\d+(?:\.\d+)?$/.test(price.amount) && Number.isFinite(Number(price.amount)) &&
     /^[A-Z]{3}$/.test(price.currency) && ['day', 'week', 'month', 'year'].includes(price.interval) &&

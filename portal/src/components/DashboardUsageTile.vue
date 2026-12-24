@@ -8,6 +8,7 @@ import { authSessionRevision } from '@/auth/token'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore, type OrgBilling } from '@/stores/tenant'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
+import { canUpgradeDefaultPlan, scopedBillingSettingsLocation } from '@/lib/billing-flow'
 import MeteringUsageList from '@/components/MeteringUsageList.vue'
 import ResourceTimestamp from '@/portalkit/ResourceTimestamp.vue'
 
@@ -24,11 +25,10 @@ let generation = 0
 let controller: AbortController | undefined
 
 const planName = computed(() => billing.value?.planDisplayName || billing.value?.plan || billing.value?.defaultPlan)
-const onDefaultPlan = computed(() => !!billing.value?.defaultPlan && (billing.value.plan || billing.value.defaultPlan) === billing.value.defaultPlan)
-const hasOtherPlans = computed(() => (billing.value?.plans ?? []).some(plan => !plan.current))
+const canUpgrade = computed(() => canUpgradeDefaultPlan(billing.value))
 // The billing panel of the organization's settings, without leaving the workspace.
-const billingPath = computed(() => ({ path: scopePath('/settings/organizations'), query: { panel: 'billing' } }))
-const upgradePath = computed(() => ({ ...billingPath.value, query: { panel: 'billing', review: '1' } }))
+const billingPath = computed(() => scopedBillingSettingsLocation(scopePath))
+const upgradePath = computed(() => scopedBillingSettingsLocation(scopePath, { review: true }))
 const recordedAt = computed(() => {
   const end = billing.value?.window?.end
   if (!end) return null
@@ -92,7 +92,7 @@ onBeforeUnmount(() => {
         <p class="mt-1 text-xs text-text-secondary">Shared across all workspaces in this organization.</p>
       </div>
       <div class="dashboard-usage__actions">
-        <router-link v-if="onDefaultPlan && hasOtherPlans" :to="upgradePath" class="k-btn k-btn--ghost text-xs">
+        <router-link v-if="canUpgrade" :to="upgradePath" class="k-btn k-btn--ghost text-xs">
           Upgrade plan <ArrowUpRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
         </router-link>
         <router-link v-else :to="billingPath" class="k-btn k-btn--ghost text-xs">Plan &amp; billing</router-link>
