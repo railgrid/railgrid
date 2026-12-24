@@ -78,11 +78,14 @@ export interface AIWorkbenchLauncherItemView {
   readonly iconTone?: 'default' | 'accent' | 'success' | 'warning' | 'danger' | 'muted'
   readonly badge?: string
   readonly badgeTone?: 'accent' | 'muted' | 'success' | 'warning' | 'danger'
+  readonly badgeSrPrefix?: string
   readonly ariaLabel?: string
   /** Optional task group. Omit to retain the single suggested section (or ungrouped top list in palette variant). */
   readonly group?: string
   readonly groupBadge?: string | number
   readonly indent?: number
+  /** Quiet disclosure row styling (e.g., "Show all N"). */
+  readonly subtle?: boolean
 }
 
 /** Group metadata for project-grouped threads in the conversation rail. */

@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 95;
+  --railgrid-agent-ui-version: 96;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 720px;
   --k-ai-pane-enter-duration: 280ms;
@@ -2471,7 +2471,14 @@ html.light .k-ai-conversation-layout {
   max-width: 680px;
   margin-inline: auto;
   gap: 10px;
-  padding-top: 2px;
+  padding-top: 0;
+}
+.k-ai-launcher--palette .k-ai-launcher__search-row {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--k-workbench-canvas, var(--color-surface));
+  padding-block: 4px 8px;
 }
 .k-ai-launcher--palette .k-ai-launcher__search {
   max-width: none;
@@ -2508,10 +2515,15 @@ html.light .k-ai-conversation-layout {
 }
 .k-ai-launcher__configure-btn {
   height: 36px;
+  gap: 5px;
   padding-inline: 10px;
+  color: var(--color-text-secondary);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
+}
+.k-ai-launcher__configure-btn:hover {
+  color: var(--color-text-primary);
 }
 .k-ai-launcher__back {
   display: inline-flex;
@@ -2587,6 +2599,18 @@ html.light .k-ai-conversation-layout {
 .k-ai-launcher--palette .k-ai-launcher__card--indented {
   padding-inline-start: calc(8px + var(--k-launcher-indent, 1) * 18px);
 }
+.k-ai-launcher--palette .k-ai-launcher__card--subtle {
+  min-height: 32px;
+  color: var(--color-text-secondary);
+}
+.k-ai-launcher--palette .k-ai-launcher__card--subtle .k-ai-launcher__copy strong {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.k-ai-launcher--palette .k-ai-launcher__card--subtle:hover .k-ai-launcher__copy strong {
+  color: var(--color-text-primary);
+}
 .k-ai-launcher--palette .k-ai-launcher__card:hover {
   background: var(--color-surface-hover);
 }
@@ -2617,9 +2641,13 @@ html.light .k-ai-conversation-layout {
   gap: 8px;
 }
 .k-ai-launcher--palette .k-ai-launcher__copy strong {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
+  max-width: 65%;
+  overflow: hidden;
   font-size: 13px;
   font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .k-ai-launcher__desc {
   overflow: hidden;
@@ -2640,15 +2668,35 @@ html.light .k-ai-conversation-layout {
   white-space: nowrap;
 }
 .k-ai-launcher__status-tag {
+  display: inline-flex;
   flex: none;
-  padding: 2px 5px;
-  font-size: 10px;
-  line-height: 1.1;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
 }
-.k-ai-launcher__status-tag--accent {
-  border-color: color-mix(in srgb, var(--color-accent) 40%, transparent);
-  background: var(--color-accent-subtle);
-  color: var(--color-accent-ink);
+.k-ai-launcher__status-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-accent) 65%, var(--color-text-muted));
+}
+.k-ai-launcher__status-tag--accent .k-ai-launcher__status-dot {
+  background: var(--color-accent);
+}
+.k-ai-launcher__status-tag--success .k-ai-launcher__status-dot {
+  background: var(--color-success);
+}
+.k-ai-launcher__status-tag--warning .k-ai-launcher__status-dot {
+  background: var(--color-warning);
+}
+.k-ai-launcher__status-tag--danger .k-ai-launcher__status-dot {
+  background: var(--color-danger);
 }
 .k-ai-launcher__shortcut {
   flex: none;
@@ -2681,6 +2729,33 @@ html.light .k-ai-conversation-layout {
 }
 .k-ai-launcher__empty-clear {
   font-size: 12px;
+}
+.k-ai-launcher__empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+@container ai-workbench-pane (max-width: 552px) {
+  .k-ai-launcher--palette .k-ai-launcher__copy {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1px;
+  }
+  .k-ai-launcher--palette .k-ai-launcher__copy strong {
+    max-width: 100%;
+  }
+}
+@container ai-workbench-pane (max-width: 452px) {
+  .k-ai-launcher--palette .k-ai-launcher__search-row {
+    flex-wrap: wrap;
+  }
+  .k-ai-launcher--palette .k-ai-launcher__search-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 .k-ai-launcher__footer {
   display: flex;

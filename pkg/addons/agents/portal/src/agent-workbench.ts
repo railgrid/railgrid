@@ -130,10 +130,10 @@ const builtInTabs: Record<AgentWorkbenchBuiltInTab, AgentWorkbenchTabDescriptor>
     id: 'preview', kind: 'preview', title: 'Preview', subtitle: 'Live dev runtime & interactive preview', closeable: true, projectOnly: true,
   },
   code: {
-    id: 'code', kind: 'code', title: 'Code', subtitle: 'Browse workspace files & changes', closeable: true, projectOnly: true,
+    id: 'code', kind: 'code', title: 'Code', subtitle: 'Browse files & changes', closeable: true, projectOnly: true,
   },
   publishing: {
-    id: 'publishing', kind: 'publishing', title: 'Publishing', subtitle: 'Deploy this app to production', closeable: true, projectOnly: true,
+    id: 'publishing', kind: 'publishing', title: 'Publishing', subtitle: 'Deploy this project to production', closeable: true, projectOnly: true,
   },
   history: {
     id: 'history', kind: 'history', title: 'History', subtitle: 'Git commit checkpoints & restore', closeable: true, projectOnly: true,
@@ -142,7 +142,7 @@ const builtInTabs: Record<AgentWorkbenchBuiltInTab, AgentWorkbenchTabDescriptor>
     id: 'integrations', kind: 'integrations', title: 'Integrations', subtitle: 'Manage what this project can access', closeable: true, projectOnly: true,
   },
   'project-settings': {
-    id: 'project-settings', kind: 'project-settings', title: 'Project Settings', subtitle: 'Project identity, visibility & affinity', closeable: true, projectOnly: true,
+    id: 'project-settings', kind: 'project-settings', title: 'Project Settings', subtitle: 'Name, visibility & thread link', closeable: true, projectOnly: true,
   },
   config: {
     id: 'config', kind: 'config', title: 'Config', subtitle: 'Edit instructions and the default model', closeable: true,
@@ -329,6 +329,32 @@ export function selectAgentWorkbenchLauncherTab(
   const tabs = [...state.tabs]
   tabs.splice(launcherIndex, 1, canonicalAgentWorkbenchTab(kind))
   return normalizeAgentWorkbenchState({ tabs, activeTabID: kind })
+}
+
+export function selectAgentWorkbenchLauncherExistingTab(
+  state: AgentWorkbenchState,
+  tabID: AgentWorkbenchTabID,
+): AgentWorkbenchState {
+  if (tabID === 'launcher' || !state.tabs.some(tab => tab.id === tabID)) {
+    return activateAgentWorkbenchTab(state, tabID)
+  }
+  const tabs = state.tabs.filter(tab => tab.id !== 'launcher')
+  return normalizeAgentWorkbenchState({ tabs, activeTabID: tabID })
+}
+
+export function dismissAgentWorkbenchLauncher(
+  state: AgentWorkbenchState,
+  preferredTabID?: AgentWorkbenchTabID,
+): AgentWorkbenchState {
+  const launcherIndex = state.tabs.findIndex(tab => tab.id === 'launcher')
+  if (launcherIndex < 0 || state.tabs.length <= 1) {
+    return normalizeAgentWorkbenchState(state)
+  }
+  const remaining = state.tabs.filter(tab => tab.id !== 'launcher')
+  const preferred = preferredTabID && preferredTabID !== 'launcher' && remaining.some(tab => tab.id === preferredTabID)
+    ? preferredTabID
+    : remaining[Math.max(0, launcherIndex - 1)]?.id ?? remaining[0]?.id
+  return normalizeAgentWorkbenchState({ tabs: remaining, activeTabID: preferred })
 }
 
 export function openSideQuestionTab(
@@ -624,11 +650,15 @@ export function reorderAgentWorkbenchTab(
   const draggedIndex = state.tabs.findIndex(tab => tab.id === draggedTabID)
   const targetIndex = state.tabs.findIndex(tab => tab.id === targetTabID)
   if (draggedIndex < 0 || targetIndex < 0) return state
+  if (state.tabs[draggedIndex]?.kind === 'launcher') return normalizeAgentWorkbenchState(state)
+
+  const target = state.tabs[targetIndex]
+  const effectivePlacement = target?.kind === 'launcher' && placement === 'after' ? 'before' : placement
 
   const tabs = [...state.tabs]
   const [dragged] = tabs.splice(draggedIndex, 1)
   const adjustedTargetIndex = targetIndex > draggedIndex ? targetIndex - 1 : targetIndex
-  const insertIndex = placement === 'after' ? adjustedTargetIndex + 1 : adjustedTargetIndex
+  const insertIndex = effectivePlacement === 'after' ? adjustedTargetIndex + 1 : adjustedTargetIndex
   tabs.splice(insertIndex, 0, dragged)
   return normalizeAgentWorkbenchState({ ...state, tabs })
 }

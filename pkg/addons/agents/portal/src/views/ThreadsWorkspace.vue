@@ -71,6 +71,7 @@ import {
   buildPromoteSideQuestionSettings,
   closeAgentWorkbenchTab,
   createDefaultAgentWorkbenchState,
+  dismissAgentWorkbenchLauncher,
   enrichWorkbenchForProject,
   formatSideQuestionHeading,
   isProjectWorkbenchTab,
@@ -83,6 +84,7 @@ import {
   openSubagentTab,
   openUIMockTab,
   reorderAgentWorkbenchTab,
+  selectAgentWorkbenchLauncherExistingTab,
   selectAgentWorkbenchLauncherTab,
   stripEdgeWorkspaceTabs,
   stripProjectWorkbenchTabs,
@@ -3342,6 +3344,7 @@ function toggleWorkbenchMaximize(): void {
 }
 
 function selectWorkbenchTab(tab: WorkbenchTab): void {
+  if (tab !== 'launcher') previousWorkbenchTabBeforeLauncher.value = null
   workbench.value = activateAgentWorkbenchTab(workbench.value, tab)
   workspaceOpen.value = true
   if (tab.startsWith('side-question:')) {
@@ -3350,6 +3353,9 @@ function selectWorkbenchTab(tab: WorkbenchTab): void {
 }
 
 function closeWorkbenchTab(tab: WorkbenchTab): void {
+  if (tab === 'launcher' || tab === previousWorkbenchTabBeforeLauncher.value) {
+    previousWorkbenchTabBeforeLauncher.value = null
+  }
   workbench.value = closeAgentWorkbenchTab(workbench.value, tab)
 }
 
@@ -3357,20 +3363,46 @@ function reorderWorkbenchTabs(draggedTab: WorkbenchTab, targetTab: WorkbenchTab,
   workbench.value = reorderAgentWorkbenchTab(workbench.value, draggedTab, targetTab, placement)
 }
 
+const previousWorkbenchTabBeforeLauncher = ref<WorkbenchTab | null>(null)
+
+watch([activeProjectName, activeSessionID], () => {
+  previousWorkbenchTabBeforeLauncher.value = null
+})
+
+function closeWorkbench(): void {
+  workbenchMaximized.value = false
+  workspaceRef.value?.close()
+  workspaceOpen.value = false
+}
+
 function openWorkbenchLauncherTab(): void {
+  if (workbench.value.activeTabID !== 'launcher') {
+    previousWorkbenchTabBeforeLauncher.value = workbench.value.activeTabID
+  }
   workspaceOpen.value = true
   workbench.value = openAgentWorkbenchLauncher(workbench.value)
 }
 
 function selectWorkbenchLauncherTab(tab: AgentWorkbenchBuiltInTab): void {
+  previousWorkbenchTabBeforeLauncher.value = null
   workbench.value = selectAgentWorkbenchLauncherTab(workbench.value, tab)
   workspaceOpen.value = true
 }
 
+function selectWorkbenchLauncherExistingTab(tab: WorkbenchTab): void {
+  previousWorkbenchTabBeforeLauncher.value = null
+  workbench.value = selectAgentWorkbenchLauncherExistingTab(workbench.value, tab)
+  workspaceOpen.value = true
+  if (tab.startsWith('side-question:')) {
+    void nextTick(() => sideQuestionChatRefs.get(tab)?.focusComposer?.())
+  }
+}
+
 function dismissWorkbenchLauncher(): void {
-  const fallback = workbench.value.tabs.find(tab => tab.id !== 'launcher')
-  if (fallback) {
-    workbench.value = activateAgentWorkbenchTab(workbench.value, fallback.id)
+  const previousTab = previousWorkbenchTabBeforeLauncher.value ?? undefined
+  previousWorkbenchTabBeforeLauncher.value = null
+  if (workbench.value.tabs.some(tab => tab.id !== 'launcher')) {
+    workbench.value = dismissAgentWorkbenchLauncher(workbench.value, previousTab)
     return
   }
   if (workbenchMaximized.value) {
@@ -4827,7 +4859,7 @@ function isGroupExpanded(key: string): boolean {
             data-agent-workbench-toggle
             aria-expanded="true"
             aria-label="Hide workbench"
-            title="Hide workbench"
+            data-k-tip="Hide workbench"
             @click="toggleWorkbench"
           >
             <PanelRight :stroke-width="1.75" aria-hidden="true" />
@@ -5028,12 +5060,13 @@ function isGroupExpanded(key: string): boolean {
                 durationMS: sub.durationMS,
               }))"
               @select="selectWorkbenchLauncherTab"
-              @select-existing-tab="selectWorkbenchTab"
+              @select-existing-tab="selectWorkbenchLauncherExistingTab"
               @new-side-question="openNewSideQuestion()"
               @open-side-question="reopenSideQuestion"
               @open-ui-mock="openUIMockByID"
               @open-subagent="openSubagentByID"
               @configure-agent="openAgentConfigFromWorkbench"
+              @close-workbench="closeWorkbench"
               @dismiss="dismissWorkbenchLauncher"
             />
           </template>

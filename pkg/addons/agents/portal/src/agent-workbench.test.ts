@@ -3,12 +3,16 @@ import {
   bindSideQuestionTabSession,
   buildPromoteSideQuestionSettings,
   createDefaultAgentWorkbenchState,
+  dismissAgentWorkbenchLauncher,
   enrichWorkbenchForProject,
   formatSideQuestionHeading,
+  openAgentWorkbenchLauncher,
   openAgentWorkbenchTab,
   openSideQuestionTab,
   openSubagentTab,
   openUIMockTab,
+  reorderAgentWorkbenchTab,
+  selectAgentWorkbenchLauncherExistingTab,
   stripProjectWorkbenchTabs,
   stripSideQuestionTabs,
   stripSubagentTabs,
@@ -191,5 +195,51 @@ describe('agent workbench ui-mock tabs', () => {
 
     const stripped = stripSubagentTabs(state, 'main-2')
     expect(stripped.tabs.map(t => t.id)).toEqual(['launcher'])
+  })
+})
+
+describe('agent workbench launcher lifecycle', () => {
+  it('closes launcher and restores previous tab on dismiss, and no-ops when sole tab', () => {
+    const sole = createDefaultAgentWorkbenchState()
+    expect(dismissAgentWorkbenchLauncher(sole, 'preview')).toEqual(sole)
+
+    let state = enrichWorkbenchForProject(createDefaultAgentWorkbenchState(), 'code')
+    state = openAgentWorkbenchTab(state, 'history')
+    state = openAgentWorkbenchLauncher(state)
+    expect(state.tabs.map(t => t.id)).toEqual(['preview', 'code', 'history', 'launcher'])
+    expect(state.activeTabID).toBe('launcher')
+
+    // Restores explicit preferredTabID rather than jumping to tabs[0].
+    const dismissedPreferred = dismissAgentWorkbenchLauncher(state, 'code')
+    expect(dismissedPreferred.tabs.map(t => t.id)).toEqual(['preview', 'code', 'history'])
+    expect(dismissedPreferred.activeTabID).toBe('code')
+
+    // Falls back to preceding tab when preferredTabID is absent.
+    const dismissedFallback = dismissAgentWorkbenchLauncher(state)
+    expect(dismissedFallback.tabs.map(t => t.id)).toEqual(['preview', 'code', 'history'])
+    expect(dismissedFallback.activeTabID).toBe('history')
+  })
+
+  it('closes launcher when selecting an already-open dynamic tab', () => {
+    let state = enrichWorkbenchForProject(createDefaultAgentWorkbenchState())
+    state = openUIMockTab(state, { parentSessionId: 'main-1', uiId: 'checkout', title: 'Checkout' })
+    state = openAgentWorkbenchLauncher(state)
+    expect(state.tabs.some(t => t.id === 'launcher')).toBe(true)
+
+    const switched = selectAgentWorkbenchLauncherExistingTab(state, 'ui-mock:checkout')
+    expect(switched.tabs.some(t => t.id === 'launcher')).toBe(false)
+    expect(switched.activeTabID).toBe('ui-mock:checkout')
+  })
+
+  it('refuses to drag launcher tab and keeps launcher pinned at the end', () => {
+    let state = enrichWorkbenchForProject(createDefaultAgentWorkbenchState(), 'code')
+    state = openAgentWorkbenchLauncher(state)
+    expect(state.tabs.map(t => t.id)).toEqual(['preview', 'code', 'launcher'])
+
+    const draggedLauncher = reorderAgentWorkbenchTab(state, 'launcher', 'preview', 'before')
+    expect(draggedLauncher.tabs.map(t => t.id)).toEqual(['preview', 'code', 'launcher'])
+
+    const droppedAfterLauncher = reorderAgentWorkbenchTab(state, 'preview', 'launcher', 'after')
+    expect(droppedAfterLauncher.tabs.map(t => t.id)).toEqual(['code', 'preview', 'launcher'])
   })
 })
