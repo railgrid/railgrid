@@ -7,7 +7,7 @@
 
 import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitAttachmentReceipt, type AgentKitComposerPart } from '../composer'
 import { formatAIMessageAuthor } from '../conversation'
-import type { ChatMessage, QuestionReply, Session, Turn } from './types'
+import type { ChatMessage, PreviewAnnotation, QuestionReply, Session, Turn } from './types'
 import { isTurnActive, type ChatState } from './reducer'
 
 // OptimisticMessage is a message sent and not yet in the journal. turnID is
@@ -19,6 +19,7 @@ export interface OptimisticMessage {
   actorID?: string
   turnID?: string
   attachments?: string[]
+  annotations?: PreviewAnnotation[]
   skills?: string[]
   contentParts?: AgentKitComposerPart[]
 }
@@ -42,6 +43,7 @@ export function mergeOptimistic(messages: readonly ChatMessage[], pending: reado
       actorID: message.actorID,
       tools: [],
       ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+      ...(message.annotations?.length ? { annotations: message.annotations } : {}),
       ...(message.skills?.length ? { skills: message.skills } : {}),
       ...(message.contentParts?.length ? { contentParts: message.contentParts } : {}),
     })

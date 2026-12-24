@@ -230,6 +230,7 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 				PublicURL:          publicURL,
 				Key:                key,
 				Attachments:        files,
+				AnnotationCapture:  projMod.CaptureAnnotationRegion,
 				OAuth:              signIn,
 				Repositories:       repos,
 				AppViews:           eng,

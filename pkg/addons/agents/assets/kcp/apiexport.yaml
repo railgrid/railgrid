@@ -340,6 +340,15 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: agents.ai.railgrid.ai
+    name: agents/annotation-capture
+    schema: v261224-1f523188e.annotation-capture.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
     name: agents/skill-catalog
     schema: v261205-7f985ee35.skill-catalog.agents.ai.railgrid.ai
     storage:

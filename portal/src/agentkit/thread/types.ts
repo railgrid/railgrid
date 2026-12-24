@@ -268,6 +268,36 @@ export function pendingIsQuestion(pending: PendingApproval | null | undefined): 
   return pending?.kind === 'question'
 }
 
+export interface PreviewAnnotationRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface PreviewAnnotationTarget {
+  tag?: string
+  role?: string
+  name?: string
+  text?: string
+  locator?: string
+  locatorStrategy?: string
+  ancestors?: string[]
+  rect?: PreviewAnnotationRect
+}
+
+export interface PreviewAnnotation {
+  id: string
+  projectName?: string
+  comment: string
+  documentID: string
+  pagePath: string
+  viewport: { width: number; height: number }
+  target: PreviewAnnotationTarget
+  anchor?: { x: number; y: number }
+  attachmentID?: string
+}
+
 export interface ChatMessage {
   actorID?: string
   questionPrompt?: string
@@ -279,6 +309,9 @@ export interface ChatMessage {
   // attachments are the ids of the files a person's message carried (the
   // user message item's data.attachments).
   attachments?: string[]
+  // annotations are the preview element annotations a person's message carried
+  // (the user message item's data.annotations).
+  annotations?: PreviewAnnotation[]
   // skills are the ids/names of the skills pinned to a user turn
   // (the user message item's data.skills).
   skills?: string[]

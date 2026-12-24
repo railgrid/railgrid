@@ -55,6 +55,7 @@ import (
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	assistantverbs "github.com/railgrid/railgrid/pkg/addons/ai/assistant/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
+	"github.com/railgrid/railgrid/pkg/addons/apps/preview"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -86,7 +87,8 @@ var verbs = map[string]map[string]verb{
 	"agents": {
 		"run":           {methods: methodPost, handler: (*Server).runAgent},
 		"inbox":         {methods: methodGet, handler: (*Server).inbox},
-		"attachments":   {methods: methodAny, tail: true, handler: (*Server).attachments},
+		"attachments":        {methods: methodAny, tail: true, handler: (*Server).attachments},
+		"annotation-capture": {methods: methodPost, handler: (*Server).annotationCapture},
 		"skill-catalog": {methods: methodGet, handler: (*Server).skillCatalog},
 		"skill-detail":  {methods: methodGet, handler: (*Server).skillDetail},
 		// An attended MCP App result view (mcp_app_verbs.go).
@@ -159,6 +161,9 @@ type Options struct {
 	// Attachments keeps the files attached to chats; nil answers the
 	// attachments verb 501.
 	Attachments *attachments.Service
+	// AnnotationCapture takes a cropped screenshot of an annotated element in
+	// a project's development preview; nil answers annotation-capture 501.
+	AnnotationCapture func(ctx context.Context, cluster, projectName string, region preview.Region) ([]byte, error)
 	// OAuth is the Channels' OAuth sign-in; nil answers the authorize verb
 	// 501.
 	OAuth *oauth.Flow

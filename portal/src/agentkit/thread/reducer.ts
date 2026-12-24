@@ -19,7 +19,7 @@
 // any point and the result tested.
 
 import type {
-  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolUI, Turn,
+  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, PreviewAnnotation, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolUI, Turn,
   TurnStatus, Usage,
 } from './types'
 import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
@@ -871,10 +871,46 @@ export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
   return out.some(part => part.type === 'skill' || part.type === 'quote') ? out : undefined
 }
 
+// annotationsOf extracts validated preview element annotations carried on
+// the user message's data.annotations (bounded to 8 entries).
+export function annotationsOf(item: Item): PreviewAnnotation[] | undefined {
+  const list = record(item.data).annotations
+  if (!Array.isArray(list)) return undefined
+  const out: PreviewAnnotation[] = []
+  const seen = new Set<string>()
+  for (const entry of list.slice(0, 8)) {
+    if (!entry || typeof entry !== 'object') continue
+    const a = entry as Partial<PreviewAnnotation>
+    if (
+      typeof a.id !== 'string' || !a.id.trim()
+      || seen.has(a.id)
+      || typeof a.comment !== 'string' || !a.comment.trim()
+      || typeof a.pagePath !== 'string' || !a.pagePath.startsWith('/')
+      || !a.target || typeof a.target !== 'object'
+      || !a.viewport || typeof a.viewport.width !== 'number' || typeof a.viewport.height !== 'number'
+    ) continue
+    seen.add(a.id)
+    out.push({
+      id: a.id,
+      ...(typeof a.projectName === 'string' && a.projectName.trim() ? { projectName: a.projectName.trim() } : {}),
+      comment: a.comment,
+      documentID: typeof a.documentID === 'string' ? a.documentID : '',
+      pagePath: a.pagePath,
+      viewport: { width: a.viewport.width, height: a.viewport.height },
+      target: a.target,
+      ...(a.anchor && typeof a.anchor.x === 'number' && typeof a.anchor.y === 'number' ? { anchor: { x: a.anchor.x, y: a.anchor.y } } : {}),
+      ...(typeof a.attachmentID === 'string' && a.attachmentID.trim() ? { attachmentID: a.attachmentID.trim() } : {}),
+    })
+  }
+  return out.length ? out : undefined
+}
+
 function userMessage(item: Item, fields: Omit<ChatMessage, 'id' | 'role' | 'content' | 'createdAt' | 'tools'>): ChatMessage {
   const message: ChatMessage = { id: item.id, role: 'user', content: item.content ?? '', createdAt: item.createdAt, tools: [], ...fields }
   const attachments = attachmentsOf(item)
   if (attachments) message.attachments = attachments
+  const annotations = annotationsOf(item)
+  if (annotations) message.annotations = annotations
   const skills = skillsOf(item)
   if (skills) message.skills = skills
   const contentParts = contentPartsOf(item)
@@ -935,7 +971,7 @@ export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessag
 
   const out: ChatMessage[] = []
   for (const item of loose) {
-    if (item.type === 'user_message' && (item.content || attachmentsOf(item) || skillsOf(item))) out.push(userMessage(item, {}))
+    if (item.type === 'user_message' && (item.content || attachmentsOf(item) || annotationsOf(item) || skillsOf(item))) out.push(userMessage(item, {}))
   }
   const knownSubagents: Array<{ id: string; conversationID?: string; role: string; agentType?: string; model?: string; aliases: Set<string> }> = []
   for (const { key: turnID } of order) {
@@ -980,7 +1016,7 @@ function projectTurn(
           steers.push({ id: item.id, role: 'user', content: item.content ?? '', createdAt: item.createdAt, turnID, steer: true, tools: [], actorID: turn?.actor })
         } else if (!sawInput) {
           sawInput = true
-          if (item.content || attachmentsOf(item) || skillsOf(item)) out.push(userMessage(item, { turnID, runID, actorID: turn?.actor }))
+          if (item.content || attachmentsOf(item) || annotationsOf(item) || skillsOf(item)) out.push(userMessage(item, { turnID, runID, actorID: turn?.actor }))
         }
         break
       case 'agent_message':

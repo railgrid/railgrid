@@ -4917,6 +4917,10 @@ function isGroupExpanded(key: string): boolean {
             <ProjectPreviewPane
               :api="api"
               :project-name="activeProjectName"
+              :agent-name="activeAgent"
+              :thread-scope="activeSessionID || chatRef?.draftScope || ''"
+              :can-annotate="Boolean(activeAgent)"
+              :assistant-busy="Boolean(chatRef?.hasActiveTurn?.())"
               :active="workbenchVisible && workbenchTab === 'preview'"
               :refresh-tick="projectRefreshTick"
               @open-tab="selectWorkbenchTab($event as WorkbenchTab)"

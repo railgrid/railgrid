@@ -28,6 +28,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/rest"
 
@@ -72,6 +73,7 @@ type Module struct {
 	Store              store.Store
 	Workspaces         verbs.Workspaces
 	Development        development.Options
+	devServer          *development.Server
 	Thumbnails         *thumbnail.Server
 	Backends           backend.Backends
 	Integrations       *integrations.Server
@@ -126,6 +128,7 @@ func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters wo
 		Store:              store,
 		Workspaces:         verbs.FromClusters(clusters, appsscheme.NewScheme()),
 		Development:        devOpts,
+		devServer:          dev,
 		Thumbnails:         thumbs,
 		Backends:           studioBackends,
 		Integrations:       intServer,
@@ -143,6 +146,31 @@ func (m *Module) Close() error {
 		return nil
 	}
 	return m.Store.Close()
+}
+
+func (m *Module) dev() *development.Server {
+	if m != nil && m.devServer != nil {
+		return m.devServer
+	}
+	return development.New(m.Development)
+}
+
+// CaptureAnnotationRegion opens projectName's development preview in the
+// Studio's browser and returns a cropped PNG of the requested region.
+func (m *Module) CaptureAnnotationRegion(ctx context.Context, cluster, projectName string, region preview.Region) ([]byte, error) {
+	if m == nil || m.Workspaces == nil {
+		return nil, fmt.Errorf("project module is not configured")
+	}
+	ws, err := m.Workspaces.For(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	var proj appsv1alpha1.Project
+	if err := ws.Client.Get(ctx, types.NamespacedName{Name: projectName}, &proj); err != nil {
+		return nil, err
+	}
+	call := verbs.Call{Workspace: ws}
+	return preview.CaptureRegion(ctx, call, &proj, preview.NewRegionOptions(m.dev(), m.Backends.Browser), region)
 }
 
 // ControllerOptions builds the controller configuration derived from this module.
@@ -167,7 +195,7 @@ func (m *Module) ControllerOptions(hasInfra, hasCode bool) ControllerOptions {
 // inside railgrid-agents. It serves no UI (agents serves the unified portal)
 // and no separate assistant/sessions verbs.
 func (m *Module) VirtualWorkspace(reviewer *virtualworkspace.Reviewer, ready func() error, prefix string) rootapiserver.NamedVirtualWorkspace {
-	dev := development.New(m.Development)
+	dev := m.dev()
 	projectOpts := appsprojects.Options{
 		Files:            m.Files,
 		Thumbnails:       m.Thumbnails,
