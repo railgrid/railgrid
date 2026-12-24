@@ -2,13 +2,15 @@
 import { gettingStartedFocused } from '@/composables/gettingStartedFocus'
 import RouteContextState from '@/components/RouteContextState.vue'
 import { useRouteContextStore } from '@/stores/routeContext'
-import { rememberPortalNext } from '@/auth/portalNext'
+import { rememberPortalNext, validPortalNext } from '@/auth/portalNext'
 import { parsePortalScope, portalRoutePath } from '@/portalkit/navigation'
 import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useRoute, useRouter } from 'vue-router'
 import { SESSION_EXPIRED_EVENT, resetSessionExpired } from '@/auth/session'
+import { STORAGE_KEYS } from '@/lib/constants'
+import { recoverFromChunkError } from '@/router/chunkRecovery'
 import { setAddonsRelease } from '@/addons/addonScript'
 import { loadConsoleRelease } from '@/lib/api'
 import { useLayoutInsets } from '@/composables/useLayoutInsets'
@@ -90,16 +92,50 @@ watchEffect(() => {
 // redirect.
 // `replace`, not `push`, so Back doesn't return to the page that just
 // failed to authenticate.
+function replaceWithLogin(destination: string | null) {
+  const next = validPortalNext(destination)
+  const loginTarget = next
+    ? { name: 'login' as const, query: { returnTo: next } }
+    : { name: 'login' as const }
+  void router.replace(loginTarget).catch(() => {
+    const href = router.resolve(loginTarget).href || '/login'
+    recoverFromChunkError(href, { replace: true })
+  })
+}
+
 function onSessionExpired() {
-  const destination = routeContext.destination || route.fullPath
-  if (isPublicShareRoute.value && (!destination || destination.startsWith('/s/'))) {
+  const rawDestination = routeContext.destination || route.fullPath
+  if (isPublicShareRoute.value && (!rawDestination || rawDestination.startsWith('/s/'))) {
     resetSessionExpired()
     return
   }
-  rememberPortalNext(destination)
+  if (route.name === 'login' || route.name === 'auth-callback') {
+    auth.logout()
+    return
+  }
+  const destination = validPortalNext(routeContext.destination) ?? validPortalNext(route.fullPath)
+  if (destination) rememberPortalNext(destination)
   routeContext.invalidate()
   auth.logout()
-  void router.replace({ name: 'login', query: { returnTo: destination } })
+  replaceWithLogin(destination)
+}
+
+function onStorage(event: StorageEvent) {
+  if (event.storageArea && event.storageArea !== localStorage) return
+  if (event.key !== null && event.key !== STORAGE_KEYS.auth) return
+  if (isPublicShareRoute.value) return
+
+  const destination = validPortalNext(routeContext.destination) ?? validPortalNext(route.fullPath)
+  const change = auth.syncFromStorage({ preserveCluster: true })
+  if (change === 'signed-out' && !isPublicRoute.value) {
+    if (destination) rememberPortalNext(destination)
+    routeContext.invalidate()
+    replaceWithLogin(destination)
+  } else if (change === 'account-changed' && !isPublicRoute.value) {
+    void router.replace('/').catch(() => {
+      recoverFromChunkError('/', { replace: true })
+    })
+  }
 }
 
 function syncDocumentVisibility() {
@@ -111,6 +147,7 @@ onMounted(async () => {
   syncDocumentVisibility()
   document.addEventListener('visibilitychange', syncDocumentVisibility)
   window.addEventListener(SESSION_EXPIRED_EVENT, onSessionExpired)
+  window.addEventListener('storage', onStorage)
   await router.isReady()
   routerReady.value = true
   if (!isPublicShareRoute.value) {
@@ -123,6 +160,7 @@ onMounted(async () => {
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', syncDocumentVisibility)
   window.removeEventListener(SESSION_EXPIRED_EVENT, onSessionExpired)
+  window.removeEventListener('storage', onStorage)
   if (typeof document !== 'undefined') {
     document.documentElement.classList.remove('is-tab-hidden')
     document.documentElement.style.removeProperty('--k-toast-top-offset')

@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import { router } from './router'
+import { chunkRecoveryAttemptCount, recoverFromChunkError } from './router/chunkRecovery'
 import { initTheme } from './stores/theme'
 import { initPlatformClass } from './lib/platform'
 // Self-hosted webfonts. Imported before main.css so @font-face rules are
@@ -19,6 +20,16 @@ import { installTelemetry } from './telemetry/install'
 initTheme()
 initPlatformClass()
 ensureTooltips()
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', () => {
+    const attemptsBefore = chunkRecoveryAttemptCount()
+    setTimeout(() => {
+      if (chunkRecoveryAttemptCount() !== attemptsBefore) return
+      recoverFromChunkError(window.location.pathname + window.location.search + window.location.hash)
+    }, 0)
+  })
+}
 
 const app = createApp(App)
 app.use(createPinia())

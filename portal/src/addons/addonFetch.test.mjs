@@ -184,3 +184,45 @@ test('the context ending cuts the requests still open, a watch included', async 
   await assert.rejects(() => fetch('/clusters/c1/api'), { name: 'AbortError' })
   assert.equal(sent.length, 1)
 })
+
+test('onUnauthorized fires on HTTP 401 for a current request only', async () => {
+  let unauthorizedCount = 0
+  let status = 200
+  let current = true
+  const fetchImpl = async () => new Response('', { status })
+  const fetch = createAddonFetch({
+    addon: 'agents',
+    cluster: 'c1',
+    origins: { api: origin, console: origin },
+    fetchImpl,
+    getToken: async () => 'host-token',
+    onUnauthorized: () => { unauthorizedCount++ },
+    isCurrent: () => current,
+  })
+
+  for (const okish of [200, 403, 404]) {
+    status = okish
+    await fetch('/clusters/c1/api')
+  }
+  assert.equal(unauthorizedCount, 0)
+
+  status = 401
+  const res = await fetch('/clusters/c1/api')
+  assert.equal(res.status, 401)
+  assert.equal(unauthorizedCount, 1)
+
+  const staleFetch = createAddonFetch({
+    addon: 'agents',
+    cluster: 'c1',
+    origins: { api: origin, console: origin },
+    fetchImpl: async () => {
+      current = false
+      return new Response('', { status: 401 })
+    },
+    getToken: async () => 'host-token',
+    onUnauthorized: () => { unauthorizedCount++ },
+    isCurrent: () => current,
+  })
+  await assert.rejects(() => staleFetch('/clusters/c1/api'), { name: 'AbortError' })
+  assert.equal(unauthorizedCount, 1)
+})

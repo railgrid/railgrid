@@ -17,17 +17,20 @@ import {
   WORKSPACE_PROVISIONING_TIMEOUT_MS,
 } from './workspaceEntry'
 import { readDestination } from './readDestination'
-import { rememberPortalNext } from '@/auth/portalNext'
+import { isChunkLoadError, recoverFromChunkError } from './chunkRecovery'
+import { rememberPortalNext, validPortalNext } from '@/auth/portalNext'
 import { readLandingScope, rememberLandingScope, readOrganizationWorkspace } from './landingPreference'
 
 export interface ContextGuardOptions {
   pollIntervalMs?: number
   provisioningTimeoutMs?: number
+  recoverNavigation?: (href: string, options?: { replace?: boolean }) => boolean
 }
 
 export function installContextGuard(router: Router, options: ContextGuardOptions = {}): void {
   const pollIntervalMs = options.pollIntervalMs ?? WORKSPACE_PROVISIONING_POLL_MS
   const provisioningTimeoutMs = options.provisioningTimeoutMs ?? WORKSPACE_PROVISIONING_TIMEOUT_MS
+  const recoverNavigation = options.recoverNavigation ?? recoverFromChunkError
   let navigation = 0
   let cancelPoll: (() => void) | null = null
   const attempts = new WeakMap<RouteLocationNormalized, number>()
@@ -185,7 +188,7 @@ export function installContextGuard(router: Router, options: ContextGuardOptions
     return false
   }
 
-  function restoreCommittedContext(): void {
+  function restoreCommittedContext(options?: { skipLoginRecovery?: boolean; loginHref?: string }): void {
     nextNavigation()
     const committed = router.currentRoute.value
     const context = useRouteContextStore()
@@ -194,15 +197,49 @@ export function installContextGuard(router: Router, options: ContextGuardOptions
     const scope = parsePortalScope(committed.path)
     if (scope && !committed.meta.public && useAuthStore().token) {
       void context.resolve(scope, true, { warmDashboard: committed.name === 'dashboard' })
+    } else if (!committed.meta.public && !useAuthStore().token) {
+      const dest = validPortalNext(committed.fullPath)
+      if (!options?.skipLoginRecovery && dest) {
+        rememberPortalNext(dest)
+      }
+      useAuthStore().setClusterName(null)
+      const fallbackTarget = dest
+        ? { name: 'login' as const, query: { returnTo: dest } }
+        : { name: 'login' as const }
+      const loginHref = options?.loginHref || router.resolve(fallbackTarget).href || '/login'
+      if (!options?.skipLoginRecovery && recoverNavigation(loginHref, { replace: true })) {
+        return
+      }
+      context.setSettled(
+        'error',
+        'Your session has expired. Reload the page to sign in again.',
+        () => {
+          if (typeof window !== 'undefined' && typeof window.location?.replace === 'function') {
+            window.location.replace(loginHref)
+          }
+        },
+      )
+    } else {
+      useAuthStore().setClusterName(null)
     }
-    else useAuthStore().setClusterName(null)
   }
 
   // Context resolution precedes lazy component loading. A failed import or
   // later guard rejection must restore the route Vue actually kept. Ignore
   // failures from superseded navigations so they cannot undo newer context.
-  router.onError((_error, to) => {
-    if (attempts.get(to) === navigation) restoreCommittedContext()
+  router.onError((error, to) => {
+    if (attempts.get(to) !== navigation) return
+    let attemptedLoginRecovery = false
+    let failedLoginHref: string | undefined
+    if (to.name === 'login') {
+      failedLoginHref = router.resolve(to).href || to.fullPath
+    }
+    if (isChunkLoadError(error)) {
+      const href = failedLoginHref ?? (router.resolve(to).href || to.fullPath)
+      if (to.name === 'login') attemptedLoginRecovery = true
+      if (recoverNavigation(href, { replace: to.name === 'login' })) return
+    }
+    restoreCommittedContext({ skipLoginRecovery: attemptedLoginRecovery, loginHref: failedLoginHref })
   })
   // Vue Router skips guards when the user returns to the already-current URL
   // while another navigation is pending. Cancel that pending authority read too.
