@@ -20,8 +20,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -43,6 +46,7 @@ import (
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	"github.com/kcp-dev/logicalcluster/v3"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -63,8 +67,9 @@ type Identities struct {
 	reviews  virtualworkspace.Reviews
 	now      func() time.Time
 
-	mu     sync.Mutex
-	tokens map[string]token
+	mu      sync.Mutex
+	tokens  map[string]token
+	minting singleflight.Group
 }
 
 type token struct {
@@ -133,24 +138,73 @@ func (i *Identities) Mint(ctx context.Context, cluster string, owner client.Obje
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("workspace %s: %w", cluster, err)
 	}
-	issued, err := typed.CoreV1().ServiceAccounts(account.Namespace).CreateToken(ctx, account.Name, request, metav1.CreateOptions{})
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("token for ServiceAccount %s/%s in %s: %w", account.Namespace, account.Name, cluster, err)
-	}
-	if issued.Status.Token == "" {
-		return "", time.Time{}, fmt.Errorf("token for ServiceAccount %s/%s in %s: kcp issued none", account.Namespace, account.Name, cluster)
-	}
-	minted := token{value: issued.Status.Token, expires: issued.Status.ExpirationTimestamp.Time}
-
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	for k, t := range i.tokens {
-		if !t.expires.After(now) {
-			delete(i.tokens, k)
+	// Coalesce concurrent refreshes for the same ServiceAccount UID so bursts
+	// past half-life issue a single CreateToken RPC. Use a detached bounded
+	// context so one caller canceling does not abort sibling waiters.
+	ch := i.minting.DoChan(key, func() (any, error) {
+		now := i.now()
+		i.mu.Lock()
+		if current, ok := i.tokens[key]; ok && current.expires.Sub(now) >= TokenTTL/2 {
+			i.mu.Unlock()
+			return current, nil
 		}
+		i.mu.Unlock()
+
+		mintCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		issued, err := typed.CoreV1().ServiceAccounts(account.Namespace).CreateToken(mintCtx, account.Name, request, metav1.CreateOptions{})
+		if err != nil {
+			return token{}, fmt.Errorf("token for ServiceAccount %s/%s in %s: %w", account.Namespace, account.Name, cluster, err)
+		}
+		if issued.Status.Token == "" {
+			return token{}, fmt.Errorf("token for ServiceAccount %s/%s in %s: kcp issued none", account.Namespace, account.Name, cluster)
+		}
+		minted := token{value: issued.Status.Token, expires: issued.Status.ExpirationTimestamp.Time}
+
+		i.mu.Lock()
+		for k, t := range i.tokens {
+			if !t.expires.After(now) {
+				delete(i.tokens, k)
+			}
+		}
+		i.tokens[key] = minted
+		i.mu.Unlock()
+		return minted, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return "", time.Time{}, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			if ctx.Err() == nil && ok && cached.expires.Sub(now) > 5*time.Second && isTransientMintError(res.Err) {
+				return cached.value, cached.expires, nil
+			}
+			return "", time.Time{}, res.Err
+		}
+		minted := res.Val.(token)
+		return minted.value, minted.expires, nil
 	}
-	i.tokens[key] = minted
-	return minted.value, minted.expires, nil
+}
+
+func isTransientMintError(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if apierrors.IsServiceUnavailable(err) ||
+		apierrors.IsServerTimeout(err) ||
+		apierrors.IsTimeout(err) ||
+		apierrors.IsTooManyRequests(err) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNREFUSED)
 }
 
 // CanUse reports whether the owner's identity may "use" the object name of
