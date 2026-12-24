@@ -366,7 +366,7 @@ for index, name in enumerate(repo_addons):
         mount_flags = []
         for mount in sidecar.get('mounts', []):
             parts = str(mount).split(':')
-            host_path = parts[0] if os.path.isabs(parts[0]) else os.path.abspath(os.path.join(source, parts[0]))
+            host_path = parts[0] if parts[0].startswith('/') else os.path.abspath(os.path.join(source, parts[0]))
             sidecar_deps.append(host_path)
             parts[0] = host_path
             mount_flags.append('-v ' + shlex.quote(':'.join(parts)))
