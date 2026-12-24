@@ -310,7 +310,7 @@ onBeforeUnmount(() => {
         :popover="modalPopover ? 'manual' : undefined"
       >
         <label v-if="isSearchable" class="k-table__filter-search">
-          <span class="sr-only">Search {{ definition.label }}</span>
+          <span class="k-sr-only">Search {{ definition.label }}</span>
           <Search :stroke-width="1.75" aria-hidden="true" />
           <input
             ref="searchInput"

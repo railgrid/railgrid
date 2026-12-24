@@ -4,7 +4,7 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Check, Info, TriangleAlert, X } from 'lucide-vue-next'
+import { Check, Info, Loader2, TriangleAlert, X } from 'lucide-vue-next'
 
 export type InlineNotificationTone = 'info' | 'success' | 'warning' | 'error'
 export type InlineNotificationAnnouncement = 'auto' | 'polite' | 'assertive' | 'off'
@@ -19,6 +19,7 @@ const props = withDefaults(defineProps<{
   actionBusy?: boolean
   /** Select the live channel; `off` leaves the notification silent. */
   announce?: InlineNotificationAnnouncement
+  busy?: boolean
   dismissible?: boolean
   dismissLabel?: string
 }>(), {
@@ -29,6 +30,7 @@ const props = withDefaults(defineProps<{
   actionBusyLabel: '',
   actionBusy: false,
   announce: 'auto',
+  busy: false,
   dismissible: false,
   dismissLabel: 'Dismiss notification',
 })
@@ -71,7 +73,8 @@ watch(() => props.actionBusy, busy => { if (!busy) actionRequested.value = false
     :aria-live="liveMode()"
     aria-atomic="true"
   >
-    <Check v-if="tone === 'success'" class="k-inline-notification__icon" :stroke-width="2.25" aria-hidden="true" />
+    <Loader2 v-if="busy" class="k-inline-notification__icon k-spin" :stroke-width="2" aria-hidden="true" />
+    <Check v-else-if="tone === 'success'" class="k-inline-notification__icon" :stroke-width="2.25" aria-hidden="true" />
     <TriangleAlert v-else-if="tone === 'warning'" class="k-inline-notification__icon" :stroke-width="2" aria-hidden="true" />
     <X v-else-if="tone === 'error'" class="k-inline-notification__icon" :stroke-width="2.25" aria-hidden="true" />
     <Info v-else class="k-inline-notification__icon" :stroke-width="2" aria-hidden="true" />

@@ -157,6 +157,7 @@ test('frontend sources do not reference undefined design tokens', () => {
     '--k-danger',
   ]
   const pattern = new RegExp(`(?:${forbiddenTokens.join('|')})\\b`)
+  const borderPattern = /var\(--color-border[),]/
   const violations = []
   for (const root of allFrontendRoots()) {
     for (const file of walkFiles(root)) {
@@ -166,18 +167,66 @@ test('frontend sources do not reference undefined design tokens', () => {
       if (match) {
         violations.push(`${rel(file)}: uses ${match[0]}`)
       }
+      if (borderPattern.test(content)) {
+        violations.push(`${rel(file)}: uses undefined --color-border`)
+      }
     }
   }
   assert.deepEqual(violations, [])
 })
 
-test('portal sources do not use backdrop-blur', () => {
+test('frontend sources do not use backdrop-blur or backdrop-filter', () => {
   const violations = []
-  for (const file of walkFiles(portalSrc)) {
-    if (isTestFile(file) || !/\.(?:vue|ts|js|mjs|css)$/.test(file)) continue
-    const content = fs.readFileSync(file, 'utf8')
-    if (/backdrop-blur\b/.test(content)) {
-      violations.push(rel(file))
+  for (const root of allFrontendRoots()) {
+    for (const file of walkFiles(root)) {
+      if (isTestFile(file) || !/\.(?:vue|ts|js|mjs|css)$/.test(file)) continue
+      const raw = fs.readFileSync(file, 'utf8')
+      const stripped = raw
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/<!--[\s\S]*?-->/g, '')
+      if (/backdrop-blur\b|(?:-webkit-)?backdrop-filter\s*:/i.test(stripped)) {
+        violations.push(rel(file))
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('frontend Vue components do not use unscoped <style> blocks', () => {
+  const violations = []
+  for (const root of allFrontendRoots()) {
+    for (const file of walkFiles(root)) {
+      if (isTestFile(file) || !file.endsWith('.vue')) continue
+      const raw = fs.readFileSync(file, 'utf8').replace(/<!--[\s\S]*?-->/g, '')
+      for (const match of raw.matchAll(/<style\b([^>]*)>/gi)) {
+        if (!/\bscoped\b/i.test(match[1] ?? '')) {
+          violations.push(rel(file))
+        }
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('frontend stylesheets do not use micro font sizes below 10px', () => {
+  const violations = []
+  const fontSizeRe = /font-size\s*:\s*([0-9]+(?:\.[0-9]+)?)px\b/gi
+  for (const root of allFrontendRoots()) {
+    for (const file of walkFiles(root)) {
+      if (isTestFile(file) || !/\.(?:css|vue)$/.test(file)) continue
+      const raw = fs.readFileSync(file, 'utf8')
+      const blocks = file.endsWith('.css')
+        ? [raw]
+        : [...raw.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(m => m[1] ?? '')
+      for (const block of blocks) {
+        const stripped = block.replace(/\/\*[\s\S]*?\*\//g, '')
+        for (const match of stripped.matchAll(fontSizeRe)) {
+          const size = Number(match[1])
+          if (size > 0 && size < 10) {
+            violations.push(`${rel(file)}: font-size: ${match[1]}px`)
+          }
+        }
+      }
     }
   }
   assert.deepEqual(violations, [])

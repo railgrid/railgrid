@@ -71,7 +71,7 @@
 }
 
 .k-ai-turn-progress__trigger:hover {
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 
 /* Keep quiet spacing below the header without a hard horizontal rule. */
@@ -136,7 +136,7 @@
 }
 
 .k-ai-turn-progress--interrupted .k-ai-turn-progress__label {
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 
 .k-ai-timestamp {
@@ -165,7 +165,7 @@
 }
 
 .k-ai-timestamp__button:hover {
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 
 .k-ai-timestamp__button:focus-visible {
@@ -189,7 +189,7 @@
   border-radius: 4px;
   background: var(--color-surface-raised, #111320);
   padding: 4px 8px;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   white-space: nowrap;
   box-shadow: 0 8px 20px color-mix(in srgb, var(--color-surface, #0a0b12) 55%, transparent);
   opacity: 0;
@@ -236,7 +236,7 @@
 }
 
 .k-ai-plan-disclosure__trigger:hover {
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 
 .k-ai-plan-disclosure__trigger:focus-visible {
@@ -260,7 +260,7 @@
 }
 
 .k-ai-plan-disclosure__title {
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-weight: 500;
 }
 
@@ -324,7 +324,7 @@
   align-items: center;
   gap: 8px;
   padding-block: 4px;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-size: 13px;
   font-weight: 500;
   line-height: 24px;
@@ -393,7 +393,7 @@
 .k-ai-welcome-hero__subtitle {
   margin: 0.625rem 0 0;
   max-width: 48ch;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-size: 13px;
   line-height: 1.55;
   text-wrap: balance;
@@ -585,7 +585,7 @@ html.light .k-ai-welcome-canvas__contour {
 
 .k-ai-model-setup__desc {
   margin: 0.375rem 0 0;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-size: 0.8125rem;
   line-height: 1.5;
 }

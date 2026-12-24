@@ -209,7 +209,7 @@ function starterCardDescription(addon: AddonRow): string {
               <span class="home-empty__icon-box home-empty__icon-box--muted" aria-hidden="true">
                 <Blocks class="h-4 w-4" :stroke-width="1.75" />
               </span>
-              <span class="home-empty__tag home-empty__tag--muted">0 deployed</span>
+              <span class="k-badge k-badge--muted">0 deployed</span>
             </div>
             <h2 class="home-empty__card-title">Add-ons</h2>
             <p class="home-empty__card-desc">
@@ -228,7 +228,7 @@ function starterCardDescription(addon: AddonRow): string {
               <span class="home-empty__icon-box home-empty__icon-box--accent" aria-hidden="true">
                 <Terminal class="h-4 w-4" :stroke-width="1.75" />
               </span>
-              <span class="home-empty__tag home-empty__tag--success">Ready now</span>
+              <span class="k-badge k-badge--success">Ready now</span>
             </div>
             <h2 class="home-empty__card-title">Connect via MCP</h2>
             <p class="home-empty__card-desc">
@@ -252,7 +252,7 @@ function starterCardDescription(addon: AddonRow): string {
             <div class="home-empty__focal-copy">
               <div class="home-empty__focal-head">
                 <h2 class="home-empty__card-title">Enable Agents for workspace home</h2>
-                <span class="home-empty__tag home-empty__tag--accent">Recommended</span>
+                <span class="k-badge k-badge--accent">Recommended</span>
               </div>
               <p class="home-empty__card-desc">{{ agentsPitch }}</p>
 
@@ -260,8 +260,8 @@ function starterCardDescription(addon: AddonRow): string {
                 <span
                   v-for="(step, idx) in bindingSteps"
                   :key="step"
-                  class="home-empty__tag"
-                  :class="idx < bindingIndex ? 'home-empty__tag--success' : idx === bindingIndex ? 'home-empty__tag--accent' : 'home-empty__tag--muted'"
+                  class="k-badge"
+                  :class="idx < bindingIndex ? 'k-badge--success' : idx === bindingIndex ? 'k-badge--accent' : 'k-badge--muted'"
                 >
                   {{ idx < bindingIndex ? '✓ ' : idx === bindingIndex ? '… ' : '' }}{{ step }}
                 </span>
@@ -311,11 +311,11 @@ function starterCardDescription(addon: AddonRow): string {
                     <span class="home-empty__starter-desc">{{ starterBlockedReason(starter) || starterCardDescription(starter) }}</span>
                   </span>
                 </span>
-                <span v-if="bindingTarget === starter.name" class="home-empty__tag home-empty__tag--accent inline-flex items-center gap-1">
+                <span v-if="bindingTarget === starter.name" class="k-badge k-badge--accent inline-flex items-center gap-1">
                   <Loader2 class="h-3 w-3 animate-spin" aria-hidden="true" />
                   Binding
                 </span>
-                <span v-else class="home-empty__tag home-empty__tag--muted">Available</span>
+                <span v-else class="k-badge k-badge--muted">Available</span>
               </button>
 
               <router-link
@@ -344,7 +344,7 @@ function starterCardDescription(addon: AddonRow): string {
                   <span class="home-empty__starter-desc">Claude Code &amp; Codex</span>
                 </span>
               </span>
-              <span class="home-empty__tag home-empty__tag--success">Ready</span>
+              <span class="k-badge k-badge--success">Ready</span>
             </router-link>
           </div>
         </div>
@@ -392,7 +392,7 @@ function starterCardDescription(addon: AddonRow): string {
             <button
               v-if="canBind"
               type="button"
-              class="home-empty__footer-action"
+              class="k-btn k-btn--text"
               :disabled="Boolean(bindingTarget) || Boolean(agentsBindBlockedReason)"
               :title="agentsBindBlockedReason || undefined"
               @click="enableAddon('agents')"
@@ -401,7 +401,7 @@ function starterCardDescription(addon: AddonRow): string {
               <span>{{ bindingTarget === 'agents' ? 'Enabling Agents…' : (agentsBindBlockedReason || 'Enable Agents') }}</span>
               <ArrowRight v-if="bindingTarget !== 'agents' && !agentsBindBlockedReason" class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
             </button>
-            <router-link v-else :to="scopePath('/addons')" class="home-empty__footer-action">
+            <router-link v-else :to="scopePath('/addons')" class="k-btn k-btn--text">
               <span>Enable in Add-ons</span>
               <ArrowRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
             </router-link>
@@ -530,38 +530,12 @@ function starterCardDescription(addon: AddonRow): string {
   border-color: color-mix(in srgb, var(--color-accent) 26%, transparent);
   color: var(--color-accent);
 }
-.home-empty__tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 6px;
-  border-radius: 3px;
-  border: 1px solid var(--color-border-default);
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  line-height: 1.25;
-  flex-shrink: 0;
-}
-.home-empty__tag--muted {
-  background: var(--color-surface-overlay);
-  color: var(--color-text-muted);
-}
-.home-empty__tag--accent {
-  background: var(--color-accent-subtle);
-  border-color: color-mix(in srgb, var(--color-accent) 25%, transparent);
-  color: var(--color-accent);
-}
-.home-empty__tag--success {
-  background: var(--color-success-subtle);
-  border-color: var(--color-success-border);
-  color: var(--color-success);
-}
 .home-empty__focal {
   inline-size: 100%;
   margin-top: 1.5rem;
   padding: 1rem 1.125rem;
   text-align: left;
   border-color: color-mix(in srgb, var(--color-accent) 32%, var(--color-border-default));
-  box-shadow: 0 2px 12px var(--color-accent-glow);
 }
 .home-empty__focal-inner {
   display: flex;
@@ -714,21 +688,6 @@ function starterCardDescription(addon: AddonRow): string {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
-}
-.home-empty__footer-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  font-weight: 500;
-  color: var(--color-accent);
-}
-.home-empty__footer-action:hover:not(:disabled) {
-  color: var(--color-accent-hover);
-  text-decoration: underline;
-}
-.home-empty__footer-action:disabled {
-  opacity: 0.65;
-  cursor: not-allowed;
 }
 .home-empty__error {
   inline-size: 100%;

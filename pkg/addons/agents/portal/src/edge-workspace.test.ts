@@ -391,7 +391,8 @@ describe('edge workspace workbench tab', () => {
     expect(localProjectModalSource).toContain('emptyFallbackText')
     expect(localProjectModalSource).not.toContain('lp-empty__link--btn')
     expect(localProjectModalSource).toContain("emit('connect-edge', event)")
-    expect(localProjectModalSource).toContain('previousFocus = null')
+    expect(localProjectModalSource).toContain(':restore-focus-on-close="!closingForNavigate"')
+    expect(localProjectModalSource).toContain('closingForNavigate.value = true')
 
     expect(traySource).toContain('connectEdgeHref?: string')
     expect(traySource).toContain('hasConnectedEdge?: boolean')

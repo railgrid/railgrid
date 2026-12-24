@@ -12,7 +12,7 @@ test('ActionMenu extends item contract with icon, shortcut, section, and checkab
   assert.match(source, /shortcut\?:\s*string/)
   assert.match(source, /section\?:\s*string/)
   assert.match(source, /checked\?:\s*boolean/)
-  assert.match(source, /width:\s*props\.primaryMenu\s*\?\s*288\s*:\s*216/)
+  assert.match(source, /props\.wide\s*\?\?\s*\(props\.primaryMenu\s*\?\s*288\s*:\s*216\)/)
   assert.match(source, /role="menuitemcheckbox"|'menuitemcheckbox'/)
   assert.match(source, /\[role="menuitem"\],\s*\[role="menuitemcheckbox"\]/)
   assert.match(source, /k-action-menu__section/)
@@ -47,14 +47,14 @@ test('ResourceTable renders instantly with docked toolbar slot, density prop, tr
   assert.match(source, /Reset filters/)
 })
 
-test('Violet Circuit tokens and railgrid-ui.css v77 craft styles are aligned', async () => {
+test('Violet Circuit tokens and railgrid-ui.css v79 craft styles are aligned', async () => {
   const [mainCSS, uiCSS] = await Promise.all([
     readFile(path.join(here, '../assets/main.css'), 'utf8'),
     readFile(path.join(here, '../assets/railgrid-ui.css'), 'utf8'),
   ])
   assert.match(mainCSS, /--color-text-secondary:\s*#a7a9c2;/)
   assert.match(mainCSS, /--color-text-secondary:\s*#454866;/)
-  assert.match(uiCSS, /--railgrid-ui-core-version:\s*77;/)
+  assert.match(uiCSS, /--railgrid-ui-core-version:\s*79;/)
   assert.match(uiCSS, /\.k-table__controls-start/)
   assert.match(uiCSS, /\.k-table__selection-count\s*\{[\s\S]*?font-size:\s*12px;/)
   assert.match(uiCSS, /\.k-table__row--selected\s*>\s*td:first-child\s*\{[^}]*inset 2px 0 0/)

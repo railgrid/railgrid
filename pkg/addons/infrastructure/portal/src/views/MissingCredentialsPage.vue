@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowLeft } from 'lucide-vue-next'
+import CopyValue from '@portal/portalkit/CopyValue.vue'
+import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
+import ResourcePage from '@portal/portalkit/ResourcePage.vue'
+import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
+import { addonHref } from '../links'
 
 const props = defineProps<{ tenantPath?: string | null }>()
 const emit = defineEmits<{ (e: 'navigate', view: string): void }>()
@@ -20,36 +24,33 @@ const cmd = computed(() => {
 
 <template>
   <section class="page">
-    <button type="button" class="k-btn k-btn--ghost k-back-action" @click="emit('navigate', 'catalog')"><ArrowLeft :size="14" aria-hidden="true" /> Back to templates</button>
-    <header class="page-head">
-      <div>
-        <h2 class="page-title">Cloud credentials missing</h2>
-        <p class="page-meta">
-          The provider needs a Secret named <code>cloud-credentials</code> in
-          your workspace's <code>default</code> namespace before it can
-          provision templates.
-        </p>
-      </div>
-    </header>
+    <ResourceBackLink :href="addonHref('templates')" @back="emit('navigate', 'catalog')">Back to templates</ResourceBackLink>
+    <ResourcePage
+      title="Cloud credentials missing"
+      subtitle="The provider needs a Secret named cloud-credentials in your workspace's default namespace before it can provision templates."
+      :loaded="true"
+    >
+      <template #body>
+        <div class="infra-detail-sections">
+          <ResourceSectionCard title="Create it">
+            <CopyValue :value="cmd" label="Copy kubectl command" select-all multiline />
+            <p class="page-meta">
+              Per-cloud key conventions (AWS, GCP, Azure, k8s) are documented in
+              the provider's <code>docs/credentials.md</code> — published RGD
+              templates assume those exact key names.
+            </p>
+          </ResourceSectionCard>
 
-    <section class="panel k-card">
-      <h3 class="panel-title">Create it</h3>
-      <pre>{{ cmd }}</pre>
-      <p class="page-meta">
-        Per-cloud key conventions (AWS, GCP, Azure, k8s) are documented in
-        the provider's <code>docs/credentials.md</code> — published RGD
-        templates assume those exact key names.
-      </p>
-    </section>
-
-    <section class="panel k-card">
-      <h3 class="panel-title">Why?</h3>
-      <p>
-        This provider is a broker: when you provision a template it creates the
-        underlying resource on your behalf. The provisioner needs cloud credentials to
-        actually talk to AWS / GCP / Azure. We resolve them per-request from your
-        workspace so credentials never leak across tenants.
-      </p>
-    </section>
+          <ResourceSectionCard title="Why?">
+            <p>
+              This provider is a broker: when you provision a template it creates the
+              underlying resource on your behalf. The provisioner needs cloud credentials to
+              actually talk to AWS / GCP / Azure. We resolve them per-request from your
+              workspace so credentials never leak across tenants.
+            </p>
+          </ResourceSectionCard>
+        </div>
+      </template>
+    </ResourcePage>
   </section>
 </template>

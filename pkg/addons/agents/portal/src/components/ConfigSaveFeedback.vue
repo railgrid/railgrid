@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Check, Loader2, TriangleAlert } from 'lucide-vue-next'
+import InlineNotification, { type InlineNotificationTone } from '@portal/portalkit/InlineNotification.vue'
 
 export type ConfigSaveStatus = 'idle' | 'dirty' | 'pending' | 'saved' | 'error'
 
@@ -12,11 +12,11 @@ const props = withDefaults(defineProps<{
   error?: string
 }>(), { newerEdits: false, id: undefined, error: undefined })
 
-const tone = computed(() => {
-  if (props.status === 'error') return 'k-inline-notification--error'
-  if (props.status === 'saved') return 'k-inline-notification--success'
-  if (props.status === 'dirty') return 'k-inline-notification--warning'
-  return 'k-inline-notification--info'
+const tone = computed<InlineNotificationTone>(() => {
+  if (props.status === 'error') return 'error'
+  if (props.status === 'saved') return 'success'
+  if (props.status === 'dirty') return 'warning'
+  return 'info'
 })
 
 const message = computed(() => {
@@ -31,22 +31,14 @@ const message = computed(() => {
 </script>
 
 <template>
-  <div
+  <InlineNotification
     v-if="status !== 'idle'"
     :id="id"
-    class="k-inline-notification agents-config-save-feedback"
-    :class="tone"
-    :role="status === 'error' ? 'alert' : 'status'"
-    :aria-live="status === 'error' ? 'assertive' : 'polite'"
-    aria-atomic="true"
+    class="agents-config-save-feedback"
+    :tone="tone"
+    :busy="status === 'pending'"
+    :announce="status === 'error' ? 'assertive' : 'polite'"
     :data-config-save-status="status"
-  >
-    <span class="k-inline-notification__icon" aria-hidden="true">
-      <Loader2 v-if="status === 'pending'" class="k-spin" :stroke-width="1.75" />
-      <TriangleAlert v-else-if="status === 'error'" :stroke-width="1.75" />
-      <TriangleAlert v-else-if="status === 'dirty'" :stroke-width="1.75" />
-      <Check v-else :stroke-width="1.75" />
-    </span>
-    <span class="k-inline-notification__body"><span class="k-inline-notification__message">{{ message }}</span></span>
-  </div>
+    :message="message"
+  />
 </template>

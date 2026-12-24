@@ -19,7 +19,9 @@ describe('Infrastructure back-navigation conformance', () => {
     expect(provision.match(/<ResourceBackLink\b/g)).toHaveLength(1)
     expect(provision).toContain('Back to templates')
     expect(provision).toContain(":href=\"addonHref('templates')\"")
-    expect(sources['./views/MissingCredentialsPage.vue']).toContain('k-btn k-btn--ghost k-back-action')
+    const missingCredentials = sources['./views/MissingCredentialsPage.vue']
+    expect(missingCredentials).toContain('<ResourceBackLink')
+    expect(missingCredentials).toContain('Back to templates')
 
     const instanceDetail = sources['./views/InstanceDetailPage.vue']
     expect(instanceDetail).toContain("import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'")

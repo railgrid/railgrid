@@ -33,7 +33,7 @@
   text-align: left;
   transition: color .15s ease;
 }
-.k-ai-activity-feed__group-toggle:hover { color: var(--color-text-secondary, #8a8ca6); }
+.k-ai-activity-feed__group-toggle:hover { color: var(--color-text-secondary, #a7a9c2); }
 .k-ai-activity-feed__group-toggle:focus-visible {
   outline: 2px solid var(--color-accent, #8b6bff);
   outline-offset: 2px;
@@ -100,7 +100,7 @@
   border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .07));
   border-radius: 6px;
   background: color-mix(in srgb, var(--color-surface-raised, #111320) 70%, transparent);
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-size: 11px;
   line-height: 1.25rem;
 }
@@ -186,7 +186,7 @@
 .k-ai-execution-details__output {
   overflow-x: auto;
   margin: 12px 0 0;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
   font-size: 12px;
   line-height: 1.5;
   white-space: pre;

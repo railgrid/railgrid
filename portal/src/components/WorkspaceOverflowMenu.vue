@@ -321,10 +321,10 @@ onBeforeUnmount(() => {
         role="menu"
         aria-label="Workspace add-ons"
         :style="isMobileSheet ? undefined : panelStyle"
-        class="fixed overflow-y-auto border border-border-default bg-surface-raised p-1.5 shadow-xl"
+        class="fixed overflow-y-auto"
         :class="isMobileSheet
-          ? 'k-mobile-sheet z-[1001] overscroll-contain'
-          : 'workspace-overflow-panel w-60 max-h-[calc(100dvh-24px)] rounded-xl'"
+          ? 'k-mobile-sheet z-[1001] overscroll-contain border border-border-default bg-surface-raised p-1.5 shadow-xl'
+          : 'k-menu workspace-overflow-panel w-60 max-h-[calc(100dvh-24px)]'"
         @mouseenter="clearCloseTimer"
         @mouseleave="onScheduleClose"
       >
@@ -334,7 +334,7 @@ onBeforeUnmount(() => {
           class="workspace-overflow-item"
         >
           <div
-            class="workspace-overflow-row group flex h-9 items-center rounded-lg transition-colors"
+            class="workspace-overflow-row group flex h-9 items-center rounded-md transition-colors"
             :class="isItemActive(item)
               ? 'bg-accent-subtle text-accent'
               : 'text-text-primary hover:bg-surface-overlay/70'"
@@ -342,7 +342,7 @@ onBeforeUnmount(() => {
             <router-link
               :to="item.to"
               role="menuitem"
-              class="flex h-9 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              class="flex h-9 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               :aria-current="isItemActive(item) ? 'page' : undefined"
               @click="closeMenu(false)"
             >

@@ -13,6 +13,7 @@ import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import ResourceTableDeleteButton from '@portal/portalkit/ResourceTableDeleteButton.vue'
 import ResourceTableEditButton from '@portal/portalkit/ResourceTableEditButton.vue'
+import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
@@ -1071,7 +1072,7 @@ const connectGuidance = computed(() => {
                 <p class="ai-hint ai-mono">{{ detectedHost }}</p>
               </div>
             </div>
-            <button type="button" class="ai-connect-actionlink" :disabled="createLocked" @click="switchShortcut('link')">Change</button>
+            <button type="button" class="k-btn k-btn--text" :disabled="createLocked" @click="switchShortcut('link')">Change</button>
           </div>
 
           <div class="ai-connect-section-divider">
@@ -1108,7 +1109,7 @@ const connectGuidance = computed(() => {
                 <p class="ai-hint ai-mono">{{ detectedHost }}</p>
               </div>
             </div>
-            <button type="button" class="ai-connect-actionlink" :disabled="createLocked" @click="switchShortcut('link')">Change</button>
+            <button type="button" class="k-btn k-btn--text" :disabled="createLocked" @click="switchShortcut('link')">Change</button>
           </div>
 
           <div class="ai-connect-section-divider">
@@ -1116,7 +1117,7 @@ const connectGuidance = computed(() => {
               <span>1. Add this redirect link in {{ detectedToolTitle }}</span>
               <div class="ai-connect-copybox">
                 <code class="ai-mono">{{ effectiveCallbackURL }}</code>
-                <button type="button" class="ai-connect-actionlink" :disabled="createLocked" @click="copyCallbackURI">
+                <button type="button" class="k-btn k-btn--text" :disabled="createLocked" @click="copyCallbackURI">
                   {{ callbackCopied ? 'Copied' : 'Copy' }}
                 </button>
               </div>
@@ -1161,7 +1162,7 @@ const connectGuidance = computed(() => {
                 <p class="ai-hint ai-mono">{{ detectedHost }}</p>
               </div>
             </div>
-            <button type="button" class="ai-connect-actionlink" :disabled="createLocked" @click="switchShortcut('link')">Change</button>
+            <button type="button" class="k-btn k-btn--text" :disabled="createLocked" @click="switchShortcut('link')">Change</button>
           </div>
 
           <div class="ai-connect-section-divider">
@@ -1201,7 +1202,7 @@ const connectGuidance = computed(() => {
                 <p class="ai-hint ai-mono">{{ detectedHost }}</p>
               </div>
             </div>
-            <button type="button" class="ai-connect-actionlink" :disabled="createLocked" @click="switchShortcut('link')">Change</button>
+            <button type="button" class="k-btn k-btn--text" :disabled="createLocked" @click="switchShortcut('link')">Change</button>
           </div>
           <div class="ai-connect-section-divider">
             <p class="ai-hint">This tool answered without requiring authentication. Click <strong>Connect</strong> below to save it.</p>
@@ -1212,7 +1213,7 @@ const connectGuidance = computed(() => {
         <template v-else-if="createScreen === 'github'">
           <div class="ai-connect-direct-head">
             <span class="ai-connect-kicker">Direct integration · GitHub</span>
-            <button type="button" class="ai-connect-actionlink" :disabled="createLocked" @click="switchShortcut('link')">Use a tool link instead</button>
+            <button type="button" class="k-btn k-btn--text" :disabled="createLocked" @click="switchShortcut('link')">Use a tool link instead</button>
           </div>
           <label for="ai-github-token" class="ai-field">
             <span>Personal access token *</span>
@@ -1240,7 +1241,7 @@ const connectGuidance = computed(() => {
         <template v-else-if="createScreen === 'websearch'">
           <div class="ai-connect-direct-head">
             <span class="ai-connect-kicker">Direct integration · Web search</span>
-            <button type="button" class="ai-connect-actionlink" :disabled="createLocked" @click="switchShortcut('link')">Use a tool link instead</button>
+            <button type="button" class="k-btn k-btn--text" :disabled="createLocked" @click="switchShortcut('link')">Use a tool link instead</button>
           </div>
           <div class="ai-choice-list" role="group" aria-label="Search provider">
             <button type="button" class="ai-choice-pill" :aria-pressed="createState.webMode === 'brave'" :disabled="createLocked" @click="createState.webMode = 'brave'">Brave API key</button>
@@ -1277,7 +1278,7 @@ const connectGuidance = computed(() => {
         <template v-else-if="createScreen === 'http'">
           <div class="ai-connect-direct-head">
             <span class="ai-connect-kicker">Direct integration · Custom API</span>
-            <button type="button" class="ai-connect-actionlink" :disabled="createLocked" @click="switchShortcut('link')">Use a tool link instead</button>
+            <button type="button" class="k-btn k-btn--text" :disabled="createLocked" @click="switchShortcut('link')">Use a tool link instead</button>
           </div>
           <label for="ai-http-url" class="ai-field">
             <span>Base URL *</span>
@@ -1333,7 +1334,7 @@ const connectGuidance = computed(() => {
         <div v-if="showHeadersInAdvanced" class="ai-connect-section-divider">
           <div class="k-model-form-row">
             <span class="ai-field"><span>Custom HTTP headers</span></span>
-            <button type="button" class="ai-connect-actionlink" :disabled="createLocked" @click="addHeaderRow(createHeaders)">+ Add header</button>
+            <button type="button" class="k-btn k-btn--text" :disabled="createLocked" @click="addHeaderRow(createHeaders)">+ Add header</button>
           </div>
           <div v-if="createHeaders.length" class="ai-headers-list">
             <div v-for="row in createHeaders" :key="row.id" class="ai-header-row">
@@ -1410,13 +1411,13 @@ const connectGuidance = computed(() => {
 
       <footer class="k-create-actions k-create-actions--split">
         <div class="ai-create-actions__left">
-          <button type="button" class="k-btn k-btn--quiet" :disabled="createLocked" @click="createAdvancedOpen = !createAdvancedOpen">
+          <button type="button" class="k-btn k-btn--ghost" :disabled="createLocked" @click="createAdvancedOpen = !createAdvancedOpen">
             {{ createAdvancedOpen ? 'Hide advanced' : 'Advanced' }}
           </button>
           <button
             v-if="createScreen === 'oauth-ready' || createScreen === 'oauth-appid'"
             type="button"
-            class="k-btn k-btn--quiet"
+            class="k-btn k-btn--ghost"
             :disabled="createLocked"
             @click="submitCreate('save-only')"
           >
@@ -1462,7 +1463,7 @@ const connectGuidance = computed(() => {
                     <span v-if="oauthStatusLoading && !oauthStatus" class="ai-muted">Checking authorization…</span>
                     <template v-else-if="oauthStatus">
                       <StatusBadge :status="oauthStatus.authorized ? 'Authorized' : oauthStatus.needsReconnect ? 'Not authorized' : 'Signed out'" :tone="oauthStatus.authorized ? 'success' : 'warning'" />
-                      <span v-if="oauthStatus.expiresAt" class="ai-hint"> Expires {{ new Date(oauthStatus.expiresAt).toLocaleString() }}</span>
+                      <span v-if="oauthStatus.expiresAt" class="ai-hint"> Expires <ResourceTimestamp :value="oauthStatus.expiresAt" label="OAuth token expires" :interactive="false" /></span>
                     </template>
                   </dd>
                 </div>

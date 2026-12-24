@@ -167,12 +167,9 @@ function switchAccount() {
     color: var(--color-text-secondary);
   }
 }
-</style>
-
-<style>
-html.is-tab-hidden .route-context-screen__mark,
-html.is-tab-hidden .route-context-screen__trace,
-html.is-tab-hidden .route-context-screen__label {
+:global(html.is-tab-hidden .route-context-screen__mark),
+:global(html.is-tab-hidden .route-context-screen__trace),
+:global(html.is-tab-hidden .route-context-screen__label) {
   animation-play-state: paused;
 }
 </style>

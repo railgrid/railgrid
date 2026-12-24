@@ -194,12 +194,11 @@ onBeforeUnmount(() => {
             <div
               v-for="folder in folders"
               :key="folder.id"
-              class="agents-overview-panel__row"
-              style="cursor: default"
+              class="agents-overview-panel__row agents-overview-panel__row--static"
             >
               <FolderGit2 :size="14" :stroke-width="1.75" aria-hidden="true" />
               <span class="agents-overview-panel__row-label">{{ folder.label }}</span>
-              <span v-if="folder.branch" class="agents-overview-panel__row-trail mono" style="font-size: 11px">{{ folder.branch }}</span>
+              <span v-if="folder.branch" class="agents-overview-panel__row-trail agents-overview-panel__row-branch mono">{{ folder.branch }}</span>
             </div>
           </div>
 

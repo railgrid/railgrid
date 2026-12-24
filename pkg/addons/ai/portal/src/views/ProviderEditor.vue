@@ -716,7 +716,7 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
       <footer class="k-create-actions k-create-actions--split">
         <InlineNotification v-if="saveError" tone="error" :message="saveError" />
         <div class="ai-create-actions__left">
-          <button v-if="!harness && verified" type="button" class="k-btn k-btn--quiet" :disabled="locked" @click="save({ skipModels: true })">Save provider only</button>
+          <button v-if="!harness && verified" type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="save({ skipModels: true })">Save provider only</button>
           <button v-else-if="result && !result.ok" type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="save({ skipVerification: true, skipModels: true })">Save without verifying</button>
         </div>
         <div class="ai-create-actions__right">

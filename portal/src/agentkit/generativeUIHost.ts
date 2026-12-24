@@ -197,7 +197,7 @@ ${embeddedFonts}:root {
   --border: rgba(255, 255, 255, 0.11);
   --card-border: rgba(255, 255, 255, 0.08);
   --foreground: #e9e9f2;
-  --muted-foreground: #8a8ca6;
+  --muted-foreground: #a7a9c2;
   --placeholder: #8587a1;
   --code-foreground: #d8d9ec;
   --primary: #8b6bff;

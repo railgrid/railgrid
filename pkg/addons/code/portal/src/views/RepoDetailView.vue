@@ -979,7 +979,7 @@ onUnmounted(() => {
                 <InlineNotification :tone="connectionsLoaded ? 'warning' : 'error'" :message="connectionsLoaded ? `Could not refresh connections. Showing cached connection choices. ${connectionsError}` : `Could not load connections. ${connectionsError}`" action-label="Retry" action-busy-label="Retrying…" :action-busy="connectionsLoading" @action="retryConnections" />
               </div>
               <span v-else-if="connectionsLoading && connectionsLoaded" class="sr-only" role="status" aria-live="polite">Updating connections…</span>
-              <p v-if="ownerWillChange" class="conn-warn"><AlertTriangle :size="15" class="warn-ic" aria-hidden="true" /> Owner <code>{{ newOwner }}</code> differs from current <code>{{ currentOwner }}</code> — this re-targets the repo to a different account and may create a new repo there.</p>
+              <p v-if="ownerWillChange" class="conn-warn"><AlertTriangle :size="15" aria-hidden="true" /> Owner <code>{{ newOwner }}</code> differs from current <code>{{ currentOwner }}</code> — this re-targets the repo to a different account and may create a new repo there.</p>
               <p v-else-if="selectedConn !== repo.connectionRef" class="muted">Same owner — only the managing credential changes.</p>
               <span v-if="connError" class="error" role="alert">{{ connError }}</span>
               </div>
