@@ -786,7 +786,7 @@ func (r *Runner) serveFolderWorkspace(w http.ResponseWriter, request *http.Reque
 		r.serveFolderGit(w, request, parts[0], parts[2])
 		return
 	}
-	if len(parts) == 3 && parts[0] != "" && parts[1] == "files" && request.Method == http.MethodGet {
+	if len(parts) == 3 && parts[0] != "" && parts[1] == "files" && (request.Method == http.MethodGet || (parts[2] == "resolve" && request.Method == http.MethodPost)) {
 		r.serveFolderFiles(w, request, parts[0], parts[2])
 		return
 	}

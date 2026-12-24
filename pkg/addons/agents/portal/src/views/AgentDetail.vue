@@ -41,7 +41,8 @@ import {
   type ProjectBuiltInTab,
 } from '../agent-workbench'
 import type { AppStore } from '../store'
-import { isReady, type SubagentCall } from '../types'
+import { isReady, type CodeFileOpenRequest, type SubagentCall } from '../types'
+import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
 import { sameDeleteTarget } from '../vue/tableDeletion'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import { useAgentReadiness } from '../vue/agentReadiness'
@@ -98,6 +99,8 @@ const anchoredProjectName = ref('')
 const sessionProjectName = ref('')
 const sessionProjects = ref<string[]>([])
 const projectRefreshTick = ref(0)
+const codeFileOpenRequest = ref<CodeFileOpenRequest | null>(null)
+let codeFileOpenNonce = 0
 const resolvedInitialThreadID = ref<string | undefined>(props.initialProject || props.newInProject ? '' : props.threadId)
 const resolvingProjectEntry = ref(Boolean(props.initialProject && !props.newInProject))
 const shareDialogOpen = ref(false)
@@ -372,6 +375,18 @@ function selectWorkbenchProject(projectName: string): void {
     void props.store.refresh('projects')
   }
 }
+
+function openFileInWorkbench(target: FileLinkTarget): void {
+  if (!target.path || !activeProjectName.value) return
+  workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForProject(workbench.value, 'code'), 'code')
+  workspaceOpen.value = true
+  workbenchExplicitlyOpened.value = true
+  codeFileOpenRequest.value = { nonce: ++codeFileOpenNonce, ...target }
+}
+
+watch([activeSessionID, activeProjectName], () => {
+  codeFileOpenRequest.value = null
+})
 
 function openProjectInWorkbench(projectName: string): void {
   const clean = projectName.trim()
@@ -679,6 +694,7 @@ async function remove(): Promise<void> {
                 :readiness="readiness"
                 :conversation-hidden="workspaceOpen && workspaceCompact"
                 :can-open-project-in-workbench="true"
+                :can-open-file-in-workbench="true"
                 @not-ready="rearmReadiness"
                 @select-pending-project="pendingProject = $event"
                 @session-change="onSessionChange"
@@ -692,6 +708,7 @@ async function remove(): Promise<void> {
                 @open-subagent="openSubagentByID"
                 @subagents-change="onSubagentsChange"
                 @open-project="openProjectInWorkbench"
+                @open-file="openFileInWorkbench"
               >
                 <template #leading>
                   <ResourceBackLink
@@ -789,7 +806,7 @@ async function remove(): Promise<void> {
                   <ProjectPreviewPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'preview'" :refresh-tick="projectRefreshTick" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" @template-changed="onProjectTemplateChanged" />
                 </template>
                 <template v-if="activeProjectName" #code>
-                  <ProjectCodePane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'code'" :refresh-tick="projectRefreshTick" />
+                  <ProjectCodePane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'code'" :refresh-tick="projectRefreshTick" :open-request="codeFileOpenRequest" />
                 </template>
                 <template v-if="activeProjectName" #publishing>
                   <ProjectPublishingPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'publishing'" :refresh-tick="projectRefreshTick" @open-share="shareDialogOpen = true" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" @promoted="store.refresh('projects')" />

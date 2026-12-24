@@ -370,6 +370,17 @@ async function loadMarkdownModule(hooks = [], { withDOM = false, useRealMarked =
       renderResourceCitations: html => ({ html, references: [] }),
       stripForgedResourceCitationAttributes: () => {},
     },
+    './fileLinks': {
+      FILE_LINK_HASH_PREFIX: '#railgrid-file=',
+      FILE_LINK_UNRESOLVED_SENTINEL: '#railgrid-file=unresolved',
+      buildDisambiguatedDisplayNames: () => new Map(),
+      createFileLinkElement: () => {},
+      isPlausibleCodespanFileRef: () => false,
+      parseFileReference: () => null,
+      resolvedFileIdentity: f => f.path,
+      stripFileLinks: s => s,
+      stripForgedFileLinkAttributes: () => {},
+    },
     '../portalkit/imageGallery': {
       sanitizeGalleryImageURL: () => '',
       stableMarkdownImageID: () => '',

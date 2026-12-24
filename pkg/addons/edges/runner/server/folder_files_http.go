@@ -18,9 +18,11 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -31,9 +33,12 @@ import (
 )
 
 const (
-	maxWorkspaceDirEntries    = 500
-	maxWorkspaceFileReadBytes = 512 << 10
-	workspaceBinaryProbeBytes = 8 << 10
+	maxWorkspaceDirEntries       = 500
+	maxWorkspaceFileReadBytes    = 512 << 10
+	workspaceBinaryProbeBytes    = 8 << 10
+	maxWorkspaceResolvePaths     = 128
+	maxWorkspaceResolveBodyBytes = 256 << 10
+	maxWorkspaceResolvePathLen   = 4096
 )
 
 var errWorkspacePathNotFound = errors.New("workspace path not found")
@@ -65,6 +70,10 @@ func (r *Runner) serveFolderFiles(w http.ResponseWriter, request *http.Request, 
 	relPath := strings.TrimSpace(q.Get("path"))
 	switch action {
 	case "list":
+		if request.Method != http.MethodGet {
+			writeHTTPError(w, http.StatusMethodNotAllowed, protocolError(runner.ErrorInvalidRequest, false, "method not allowed", nil))
+			return
+		}
 		res, err := inspectFolderFilesList(folderID, targetDir, relPath)
 		if err != nil {
 			writeFolderFilesError(w, err)
@@ -72,11 +81,32 @@ func (r *Runner) serveFolderFiles(w http.ResponseWriter, request *http.Request, 
 		}
 		writeJSON(w, http.StatusOK, res)
 	case "read":
+		if request.Method != http.MethodGet {
+			writeHTTPError(w, http.StatusMethodNotAllowed, protocolError(runner.ErrorInvalidRequest, false, "method not allowed", nil))
+			return
+		}
 		if relPath == "" {
 			writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, "path is required", nil))
 			return
 		}
 		res, err := inspectFolderFileRead(folderID, targetDir, relPath)
+		if err != nil {
+			writeFolderFilesError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	case "resolve":
+		if request.Method != http.MethodPost {
+			writeHTTPError(w, http.StatusMethodNotAllowed, protocolError(runner.ErrorInvalidRequest, false, "method not allowed", nil))
+			return
+		}
+		var req runner.WorkspaceFileResolveRequest
+		dec := json.NewDecoder(io.LimitReader(request.Body, maxWorkspaceResolveBodyBytes))
+		if err := dec.Decode(&req); err != nil {
+			writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, "invalid resolve request JSON", nil))
+			return
+		}
+		res, err := inspectFolderFilesResolve(folderID, targetDir, req.Paths)
 		if err != nil {
 			writeFolderFilesError(w, err)
 			return
@@ -333,4 +363,125 @@ func inspectFolderFileRead(folderID, targetDir, relPath string) (runner.Workspac
 		Size:      info.Size(),
 		Truncated: truncated,
 	}, nil
+}
+
+func normalizeResolveCandidatePath(raw string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if p == "" || len(p) > maxWorkspaceResolvePathLen {
+		return "", false
+	}
+	if strings.HasPrefix(strings.ToLower(p), "file://") {
+		u, err := url.Parse(p)
+		if err != nil {
+			return "", false
+		}
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			return "", false
+		}
+		p = u.Path
+		if p == "" {
+			return "", false
+		}
+	}
+	if strings.ContainsRune(p, 0) {
+		return "", false
+	}
+	return p, true
+}
+
+func relativeToRoot(root, candidate string) (string, bool) {
+	sep := string(filepath.Separator)
+	cleanRoot := filepath.Clean(root)
+	cleanCand := filepath.Clean(candidate)
+	if cleanCand == cleanRoot || !strings.HasPrefix(cleanCand, cleanRoot+sep) {
+		return "", false
+	}
+	rel, err := filepath.Rel(cleanRoot, cleanCand)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+sep) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+func inspectFolderFilesResolve(folderID, targetDir string, paths []string) (runner.WorkspaceFileResolveResponse, error) {
+	if len(paths) == 0 {
+		return runner.WorkspaceFileResolveResponse{Matches: []runner.WorkspaceFileResolveMatch{}}, nil
+	}
+	rootReal, err := filepath.EvalSymlinks(targetDir)
+	if err != nil {
+		return runner.WorkspaceFileResolveResponse{}, protocolError(runner.ErrorUnavailable, false, "workspace directory is unavailable", nil)
+	}
+	targetClean := filepath.Clean(targetDir)
+
+	matches := make([]runner.WorkspaceFileResolveMatch, 0)
+	seen := make(map[string]struct{}, len(paths))
+	count := 0
+	for _, raw := range paths {
+		if count >= maxWorkspaceResolvePaths {
+			break
+		}
+		if strings.TrimSpace(raw) == "" || len(raw) > maxWorkspaceResolvePathLen {
+			continue
+		}
+		if _, dup := seen[raw]; dup {
+			continue
+		}
+		seen[raw] = struct{}{}
+		count++
+
+		normalized, ok := normalizeResolveCandidatePath(raw)
+		if !ok {
+			continue
+		}
+		var probes []string
+		if filepath.IsAbs(normalized) {
+			if rel, ok := relativeToRoot(rootReal, normalized); ok {
+				probes = append(probes, rel)
+			} else if rel, ok := relativeToRoot(targetClean, normalized); ok {
+				probes = append(probes, rel)
+			} else if evalCand, eErr := filepath.EvalSymlinks(normalized); eErr == nil {
+				if rel, ok := relativeToRoot(rootReal, evalCand); ok {
+					probes = append(probes, rel)
+				} else {
+					continue
+				}
+			} else {
+				continue
+			}
+		} else {
+			rel := filepath.ToSlash(normalized)
+			for strings.HasPrefix(rel, "./") {
+				rel = strings.TrimPrefix(rel, "./")
+			}
+			if rel == "" {
+				continue
+			}
+			probes = append(probes, rel)
+			if folderPrefix := folderID + "/"; strings.HasPrefix(rel, folderPrefix) {
+				trimmed := strings.TrimPrefix(rel, folderPrefix)
+				if trimmed != "" {
+					probes = append(probes, trimmed)
+				}
+			}
+		}
+
+		for _, probe := range probes {
+			_, resolved, cleanRel, rErr := resolveConfinedWorkspacePath(targetDir, probe)
+			if rErr != nil || cleanRel == "" {
+				continue
+			}
+			info, sErr := os.Stat(resolved)
+			if sErr != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			matches = append(matches, runner.WorkspaceFileResolveMatch{
+				Input:    raw,
+				FolderID: folderID,
+				Path:     cleanRel,
+				HostPath: resolved,
+			})
+			break
+		}
+	}
+	return runner.WorkspaceFileResolveResponse{Matches: matches}, nil
 }

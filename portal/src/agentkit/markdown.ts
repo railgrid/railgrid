@@ -11,7 +11,23 @@ import {
   type RenderedResourceCitations,
   type RenderResourceCitationsOptions,
 } from './resourceCitations'
+import {
+  FILE_LINK_HASH_PREFIX,
+  FILE_LINK_UNRESOLVED_SENTINEL,
+  buildDisambiguatedDisplayNames,
+  createFileLinkElement,
+  isPlausibleCodespanFileRef,
+  parseFileReference,
+  resolvedFileIdentity,
+  stripFileLinks,
+  stripForgedFileLinkAttributes,
+  type FileLinkIndex,
+  type FileLinkTarget,
+  type ResolvedWorkspaceFile,
+} from './fileLinks'
 import { sanitizeGalleryImageURL, stableMarkdownImageID } from '../portalkit/imageGallery'
+
+export { stripFileLinks, type FileLinkIndex, type FileLinkTarget, type ResolvedWorkspaceFile }
 
 const markdown = new Marked({ gfm: true, breaks: true })
 const registeredPurifiers = new WeakSet<object>()
@@ -34,9 +50,10 @@ function ensureSanitizerHook(): void {
   if (registeredPurifiers.has(DOMPurify as object)) return
   registeredPurifiers.add(DOMPurify as object)
   DOMPurify.addHook('afterSanitizeAttributes', node => {
-    // Only rendering may mark a link as a resolved citation, subagent link, or inline entity, never the model.
+    // Only rendering may mark a link as a resolved citation, subagent link, file link, or inline entity, never the model.
     if (node instanceof Element) {
       stripForgedResourceCitationAttributes(node)
+      stripForgedFileLinkAttributes(node)
       node.removeAttribute('data-railgrid-subagent')
       node.removeAttribute('data-file-kind')
       node.classList.remove('k-ai-subagent-link')
@@ -211,25 +228,67 @@ export function attachMarkdownImages(
 const SUBAGENT_LINK_PREFIX = '#subagent='
 const CONVERSATION_LINK_PREFIX = 'conversation://'
 
-function rewriteConversationLinks(source: string, subagentTargets?: ReadonlyMap<string, string>): string {
-  if (!source) return ''
+interface ResolvedFileTokenEntry {
+  resolved: ResolvedWorkspaceFile
+  startLine?: number
+  endLine?: number
+}
+
+function rewriteConversationLinks(
+  source: string,
+  subagentTargets?: ReadonlyMap<string, string>,
+  fileLinks?: FileLinkIndex,
+): { html: string; fileEntries: Map<string, ResolvedFileTokenEntry> } {
+  const fileEntries = new Map<string, ResolvedFileTokenEntry>()
+  if (!source) return { html: '', fileEntries }
   const tokens = markdown.lexer(source)
-  if (source.includes(CONVERSATION_LINK_PREFIX)) {
+  const mayHaveSubagents = source.includes(CONVERSATION_LINK_PREFIX)
+  const mayHaveFileLinks = Boolean(fileLinks) || source.includes('file://') || source.includes(FILE_LINK_HASH_PREFIX)
+  if (mayHaveSubagents || mayHaveFileLinks) {
+    const renderNonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+    let nextFileKey = 0
     markdown.walkTokens(tokens, token => {
-      if (token.type !== 'link' || typeof token.href !== 'string' || !token.href.startsWith(CONVERSATION_LINK_PREFIX)) return
-      const rawRef = token.href.slice(CONVERSATION_LINK_PREFIX.length)
-      let target = subagentTargets?.get(rawRef)
-      if (!target && rawRef) {
-        try {
-          target = subagentTargets?.get(decodeURIComponent(rawRef))
-        } catch {
-          target = undefined
+      if (token.type !== 'link' || typeof token.href !== 'string') return
+      if (token.href.startsWith(FILE_LINK_HASH_PREFIX)) {
+        token.href = FILE_LINK_UNRESOLVED_SENTINEL
+        return
+      }
+      if (mayHaveSubagents && token.href.startsWith(CONVERSATION_LINK_PREFIX)) {
+        const rawRef = token.href.slice(CONVERSATION_LINK_PREFIX.length)
+        let target = subagentTargets?.get(rawRef)
+        if (!target && rawRef) {
+          try {
+            target = subagentTargets?.get(decodeURIComponent(rawRef))
+          } catch {
+            target = undefined
+          }
+        }
+        token.href = target ? `${SUBAGENT_LINK_PREFIX}${encodeURIComponent(target)}` : SUBAGENT_LINK_PREFIX
+        return
+      }
+      if (mayHaveFileLinks) {
+        const parsed = parseFileReference(token.href, { decodePercent: true })
+        if (parsed) {
+          const resolved = fileLinks?.resolve(parsed.rawPath) ?? null
+          if (resolved) {
+            const key = `${renderNonce}-${nextFileKey++}`
+            fileEntries.set(key, {
+              resolved,
+              ...(parsed.startLine !== undefined ? { startLine: parsed.startLine } : {}),
+              ...(parsed.endLine !== undefined ? { endLine: parsed.endLine } : {}),
+            })
+            token.href = `${FILE_LINK_HASH_PREFIX}${key}`
+            return
+          }
+          if (parsed.isFileURL) {
+            token.href = FILE_LINK_UNRESOLVED_SENTINEL
+            return
+          }
         }
       }
-      token.href = target ? `${SUBAGENT_LINK_PREFIX}${encodeURIComponent(target)}` : SUBAGENT_LINK_PREFIX
     })
   }
-  return markdown.parser(tokens)
+  return { html: markdown.parser(tokens), fileEntries }
 }
 
 export type InlineFileKind = 'vue' | 'ts' | 'js' | 'css' | 'go' | 'py' | 'data' | 'doc' | 'code'
@@ -564,6 +623,87 @@ function decorateSubagentLinksInDoc(doc: Document, subagentTargets?: ReadonlyMap
   return changed
 }
 
+function decorateFileLinksInDoc(
+  doc: Document,
+  fileEntries: ReadonlyMap<string, ResolvedFileTokenEntry>,
+  fileLinks?: FileLinkIndex,
+): boolean {
+  const hasFileAnchors = doc.body.innerHTML.includes(FILE_LINK_HASH_PREFIX)
+  const hasCodespans = Boolean(fileLinks)
+  if (!hasFileAnchors && !hasCodespans) return false
+
+  type PendingReplacement = {
+    node: Element
+    resolved: ResolvedWorkspaceFile
+    labelText: string
+    startLine?: number
+    endLine?: number
+  }
+  const unresolvedAnchors: HTMLAnchorElement[] = []
+  const replacements: PendingReplacement[] = []
+
+  if (hasFileAnchors) {
+    for (const anchor of Array.from(doc.body.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
+      const href = anchor.getAttribute('href') || ''
+      if (!href.startsWith(FILE_LINK_HASH_PREFIX)) continue
+      if (href === FILE_LINK_UNRESOLVED_SENTINEL) {
+        unresolvedAnchors.push(anchor)
+        continue
+      }
+      const key = href.slice(FILE_LINK_HASH_PREFIX.length)
+      const entry = fileEntries.get(key)
+      if (!entry) {
+        unresolvedAnchors.push(anchor)
+        continue
+      }
+      replacements.push({
+        node: anchor,
+        resolved: entry.resolved,
+        labelText: anchor.textContent ?? '',
+        startLine: entry.startLine,
+        endLine: entry.endLine,
+      })
+    }
+  }
+
+  if (hasCodespans && fileLinks) {
+    for (const code of Array.from(doc.body.querySelectorAll('code'))) {
+      if (code.closest('pre, a')) continue
+      if (code.children.length > 0) continue
+      const text = code.textContent ?? ''
+      if (!isPlausibleCodespanFileRef(text)) continue
+      const parsed = parseFileReference(text)
+      if (!parsed) continue
+      const resolved = fileLinks.resolve(parsed.rawPath)
+      if (!resolved) continue
+      replacements.push({
+        node: code,
+        resolved,
+        labelText: text,
+        startLine: parsed.startLine,
+        endLine: parsed.endLine,
+      })
+    }
+  }
+
+  if (!unresolvedAnchors.length && !replacements.length) return false
+
+  const displayNames = buildDisambiguatedDisplayNames(replacements.map(r => r.resolved))
+  for (const anchor of unresolvedAnchors) {
+    anchor.replaceWith(...Array.from(anchor.childNodes))
+  }
+  for (const item of replacements) {
+    const displayName = displayNames.get(resolvedFileIdentity(item.resolved)) ?? item.resolved.path
+    item.node.replaceWith(createFileLinkElement(doc, item.resolved, {
+      labelText: item.labelText,
+      displayName,
+      startLine: item.startLine,
+      endLine: item.endLine,
+    }))
+  }
+  return true
+}
+
 function decorateInlineEntitiesInDoc(doc: Document): boolean {
   let changed = false
 
@@ -582,7 +722,7 @@ function decorateInlineEntitiesInDoc(doc: Document): boolean {
   for (const anchor of Array.from(doc.body.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
     const href = anchor.getAttribute('href') || ''
     if (href.startsWith('#')) continue
-    if (anchor.hasAttribute('data-railgrid-subagent') || anchor.hasAttribute('data-railgrid-citation')) continue
+    if (anchor.hasAttribute('data-railgrid-subagent') || anchor.hasAttribute('data-railgrid-citation') || anchor.hasAttribute('data-railgrid-file')) continue
     if (anchor.querySelector('img, svg')) continue
 
     const ghKind = classifyGitHubEntityURL(href)
@@ -636,19 +776,25 @@ function wrapScrollableTablesInDoc(doc: Document): boolean {
   return changed
 }
 
-function renderSanitizedHTML(source: string, subagentTargets?: ReadonlyMap<string, string>): string {
+function renderSanitizedHTML(
+  source: string,
+  subagentTargets?: ReadonlyMap<string, string>,
+  fileLinks?: FileLinkIndex,
+): string {
   ensureSanitizerHook()
-  const rawHTML = rewriteConversationLinks(source || '', subagentTargets)
+  const { html: rawHTML, fileEntries } = rewriteConversationLinks(source || '', subagentTargets, fileLinks)
   const sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
   const hasSubagents = sanitized.includes(SUBAGENT_LINK_PREFIX)
+  const hasFileLinks = sanitized.includes(FILE_LINK_HASH_PREFIX) || (Boolean(fileLinks) && sanitized.includes('<code'))
   const hasEntities = sanitized.includes('<code') || sanitized.includes('<a ')
   const hasTables = sanitized.includes('<table')
-  if ((!hasSubagents && !hasEntities && !hasTables) || typeof DOMParser !== 'function') {
+  if ((!hasSubagents && !hasFileLinks && !hasEntities && !hasTables) || typeof DOMParser !== 'function') {
     return sanitized
   }
   const doc = new DOMParser().parseFromString(`<body>${sanitized}</body>`, 'text/html')
   let changed = false
   if (hasSubagents) changed = decorateSubagentLinksInDoc(doc, subagentTargets) || changed
+  if (hasFileLinks) changed = decorateFileLinksInDoc(doc, fileEntries, fileLinks) || changed
   if (hasEntities) changed = decorateInlineEntitiesInDoc(doc) || changed
   if (hasTables) changed = wrapScrollableTablesInDoc(doc) || changed
   return changed ? doc.body.innerHTML : sanitized
@@ -661,7 +807,8 @@ export function renderAssistantReply(
   source: string,
   resources?: RenderResourceCitationsOptions,
   subagentTargets?: ReadonlyMap<string, string>,
+  fileLinks?: FileLinkIndex,
 ): RenderedResourceCitations {
-  const html = renderSanitizedHTML(source, subagentTargets)
+  const html = renderSanitizedHTML(source, subagentTargets, fileLinks)
   return resources ? renderResourceCitations(html, resources) : { html, references: [] }
 }

@@ -41,7 +41,7 @@ import { runFailurePresentation, sanitizeTechnicalDiagnostic, type FailureRecove
 import { questionPresentation, skippedQuestionResponse } from '../question-presentation'
 import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
-import { attachCodeCopy, attachMarkdownImages, renderAssistantReply } from '../vue/chat'
+import { attachCodeCopy, attachMarkdownImages, renderAssistantReply, stripFileLinks, type FileLinkIndex, type FileLinkTarget } from '../vue/chat'
 import { sanitizedMarkdown } from '@portal/agentkit/markdown'
 import { useShowThinking } from '@portal/agentkit/thinkingPreference'
 import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
@@ -84,7 +84,11 @@ const props = withDefaults(defineProps<{
   subagents?: readonly SubagentCall[]
   /** Optional override for the viewer's thread thinking visibility preference. */
   showThinking?: boolean
-}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined })
+  /** Verified file-link resolver for the active sandbox or edge workspace. */
+  fileLinks?: FileLinkIndex
+  /** Enables opening verified inline file links in the workbench code view. */
+  canOpenFile?: boolean
+}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined, fileLinks: undefined, canOpenFile: false })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply }]
   'view-run': [runID: string]
@@ -93,6 +97,7 @@ const emit = defineEmits<{
   'open-project': [projectName: string]
   'open-skill': [skillID: string]
   'open-subagent': [subagentID: string]
+  'open-file': [target: FileLinkTarget]
 }>()
 
 const messageAuthor = computed(() => props.authorLabel || 'You')
@@ -428,7 +433,7 @@ const subagentTargets = computed(() => {
 })
 
 const renderedAssistant = computed(() => props.message.role === 'assistant'
-  ? renderAssistantReply(props.message.content, props.resourceCitations, subagentTargets.value)
+  ? renderAssistantReply(props.message.content, props.resourceCitations, subagentTargets.value, props.fileLinks)
   : { html: '', references: [] as CitedResource[] })
 const assistantHTML = computed(() => renderedAssistant.value.html)
 const citedResources = computed(() => renderedAssistant.value.references)
@@ -437,7 +442,7 @@ const commentaryRendered = computed(() => {
   const refs: CitedResource[] = []
   for (const block of traceBlocks.value) {
     if (block.kind !== 'commentary') continue
-    const rendered = renderAssistantReply(block.content, props.resourceCitations, subagentTargets.value)
+    const rendered = renderAssistantReply(block.content, props.resourceCitations, subagentTargets.value, props.fileLinks)
     byID.set(block.id, rendered.html)
     refs.push(...rendered.references)
   }
@@ -472,6 +477,22 @@ function openCitation(reference: CitedResource, event: MouseEvent): void {
 }
 function onBodyClick(event: MouseEvent): void {
   if (!(event.target instanceof Element)) return
+  const fileLink = event.target.closest<HTMLAnchorElement>('a[data-railgrid-file]')
+  if (fileLink?.dataset.railgridFile) {
+    event.preventDefault()
+    if (!props.canOpenFile) return
+    const startRaw = fileLink.dataset.railgridFileLine
+    const endRaw = fileLink.dataset.railgridFileEndLine
+    const startLine = startRaw ? Number.parseInt(startRaw, 10) : undefined
+    const endLine = endRaw ? Number.parseInt(endRaw, 10) : undefined
+    emit('open-file', {
+      path: fileLink.dataset.railgridFile,
+      ...(fileLink.dataset.railgridFileFolder ? { folderId: fileLink.dataset.railgridFileFolder } : {}),
+      ...(startLine && Number.isFinite(startLine) && startLine > 0 ? { startLine } : {}),
+      ...(endLine && Number.isFinite(endLine) && endLine > 0 ? { endLine } : {}),
+    })
+    return
+  }
   const subLink = event.target.closest<HTMLAnchorElement>('a[data-railgrid-subagent]')
   if (subLink?.dataset.railgridSubagent) {
     event.preventDefault()
@@ -503,7 +524,7 @@ const messageCopyText = computed(() => {
   if (role === 'user') return userText.value
   // Streamed text can still become commentary when the model calls a tool.
   if (streaming || (progress && progress.status !== 'completed')) return ''
-  return stripResourceCitations(content)
+  return stripFileLinks(stripResourceCitations(content))
 })
 const progressVisible = computed(() => {
   const progress = props.message.progress

@@ -3072,6 +3072,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       'activeSessionID', 'activeEntries', 'projectRefreshTick', 'requestedSkill', 'skillRequestNonce',
       'props', 'workbench', 'workspaceOpen', 'normalizeProjectList',
       'openAgentWorkbenchTab', 'activateAgentWorkbenchTab', 'enrichWorkbenchForProject', 'ensureWorkbenchSurfaceMounted', 'loadAllThreads',
+      'watch', 'codeFileOpenRequest', 'codeFileOpenNonce', 'activeSessionHasEdgeWorkspace', 'enrichWorkbenchForEdgeWorkspace',
       `${compiledAnchor}
       return { onSessionProject, onSessionProjects, onProjectBound, selectWorkbenchProject, openProjectInWorkbench }`,
     )(
@@ -3080,6 +3081,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       { store }, workbench, workspaceOpen, (list: string[]) => Array.from(new Set(list)),
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
       activateAgentWorkbenchTab, enrichWorkbenchForProject, ensureWorkbenchSurfaceMounted, loadAllThreads,
+      () => {}, ref(null), 0, ref(false), (wb: unknown) => wb,
     )
 
     fn.openProjectInWorkbench('  chicago-weather-hub  ')

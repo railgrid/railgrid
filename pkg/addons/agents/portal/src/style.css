@@ -5537,6 +5537,16 @@ railgrid-addon-agents .agents-code-line {
 railgrid-addon-agents .agents-code-line:hover {
   background: color-mix(in srgb, var(--color-surface-hover, rgba(255, 255, 255, 0.04)) 45%, transparent);
 }
+railgrid-addon-agents .agents-code-line.is-highlighted {
+  background: color-mix(in srgb, var(--color-accent, #8b6bff) 22%, transparent);
+}
+railgrid-addon-agents .agents-code-line.is-highlighted .agents-code-line__num {
+  box-shadow: inset 2px 0 0 var(--color-accent, #8b6bff);
+  color: var(--color-text-primary, #e9e9f2);
+}
+html.light railgrid-addon-agents .agents-code-line.is-highlighted {
+  background: color-mix(in srgb, var(--color-accent, #6d4aff) 14%, transparent);
+}
 
 railgrid-addon-agents .agents-code-line__num {
   display: table-cell;

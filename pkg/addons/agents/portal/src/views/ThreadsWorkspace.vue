@@ -71,6 +71,7 @@ import {
   buildPromoteSideQuestionSettings,
   closeAgentWorkbenchTab,
   createDefaultAgentWorkbenchState,
+  enrichWorkbenchForEdgeWorkspace,
   enrichWorkbenchForProject,
   formatSideQuestionHeading,
   isProjectWorkbenchTab,
@@ -188,7 +189,8 @@ import {
   type LocalProjectEntry,
   type WorkspaceLocalProject,
 } from '../agent-config'
-import { sessionLabel, type Agent, type EdgeServer, type EdgeWorkspaceSetting, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import { sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
 import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
@@ -2367,6 +2369,8 @@ const anchoredProjectName = ref('')
 const sessionProjectName = ref('')
 const sessionProjects = ref<string[]>([])
 const projectRefreshTick = ref(0)
+const codeFileOpenRequest = ref<CodeFileOpenRequest | null>(null)
+let codeFileOpenNonce = 0
 const shareDialogOpen = ref(false)
 const activeProjectName = computed(() => {
   if (anchoredProjectName.value) return anchoredProjectName.value
@@ -3632,6 +3636,25 @@ function startThreadInActiveLocalProject(): void {
   if (lp) startNewLocalProjectThread(lp)
 }
 
+function openFileInWorkbench(target: FileLinkTarget): void {
+  if (!target.path) return
+  if (activeProjectName.value) {
+    workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForProject(workbench.value, 'code'), 'code')
+    workspaceOpen.value = true
+    codeFileOpenRequest.value = { nonce: ++codeFileOpenNonce, ...target }
+    return
+  }
+  if (activeSessionHasEdgeWorkspace.value && activeSessionID.value) {
+    workbench.value = activateAgentWorkbenchTab(enrichWorkbenchForEdgeWorkspace(workbench.value, 'code'), 'code')
+    workspaceOpen.value = true
+    codeFileOpenRequest.value = { nonce: ++codeFileOpenNonce, ...target }
+  }
+}
+
+watch([activeSessionID, activeProjectName], () => {
+  codeFileOpenRequest.value = null
+})
+
 function openProjectInWorkbench(projectName: string): void {
   const clean = projectName.trim()
   if (!clean) return
@@ -4182,6 +4205,7 @@ function isGroupExpanded(key: string): boolean {
           :side-question-count="activeSideQuestionCount"
           :can-open-ui-in-workbench="true"
           :can-open-project-in-workbench="true"
+          :can-open-file-in-workbench="true"
           hide-rail
           @not-ready="rearmReadiness"
           @select-agent="selectComposeAgent"
@@ -4204,6 +4228,7 @@ function isGroupExpanded(key: string): boolean {
           @side-question-quote="openSideQuestionWithQuote"
           @open-ui="openUIMock"
           @open-project="openProjectInWorkbench"
+          @open-file="openFileInWorkbench"
           @ui-artifacts-change="onUIArtifactsChange"
           @open-subagent="openSubagentByID"
           @subagents-change="onSubagentsChange"
@@ -4872,6 +4897,7 @@ function isGroupExpanded(key: string): boolean {
               :project-name="activeProjectName"
               :active="workbenchVisible && workbenchTab === 'code'"
               :refresh-tick="projectRefreshTick"
+              :open-request="codeFileOpenRequest"
             />
             <EdgeWorkspaceCodePane
               v-else-if="activeSessionHasEdgeWorkspace && activeSessionID"
@@ -4882,6 +4908,7 @@ function isGroupExpanded(key: string): boolean {
               :refresh-token="changesRefreshToken"
               :project-title="activeLocalProjectOverview?.displayName"
               :edge-name="activeLocalProjectOverview?.edgeName"
+              :open-request="codeFileOpenRequest"
             />
           </template>
           <template v-if="activeProjectName" #publishing>
@@ -4977,12 +5004,14 @@ function isGroupExpanded(key: string): boolean {
                 :side-question-visibility="activeSessionVisibility"
                 :draft-scope-suffix="tab.sideQuestion.draftKey"
                 :can-open-project-in-workbench="true"
+                :can-open-file-in-workbench="true"
                 @not-ready="rearmReadiness"
                 @session-created="onSideQuestionSessionCreated(tab.id, $event)"
                 @session-change="onSideQuestionSessionChange(tab.id, $event)"
                 @navigate="handleChatNavigate"
                 @open-skills="openSkillsRoute"
                 @open-project="openProjectInWorkbench"
+                @open-file="openFileInWorkbench"
                 @turn-notification="handleThreadNotification"
                 @turn-status="onAgentTurnStatus"
               />

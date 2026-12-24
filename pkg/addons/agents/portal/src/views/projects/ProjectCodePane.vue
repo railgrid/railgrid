@@ -32,6 +32,7 @@ import {
   type PreparedUploadFile,
 } from '@portal/agentkit/projectUpload'
 import type { ApiClient } from '../../api'
+import type { CodeFileOpenRequest } from '../../types'
 import {
   listProjectFiles,
   readProjectFile,
@@ -49,7 +50,7 @@ import {
   pickDefaultCodeFile,
 } from './codeTree'
 
-const props = defineProps<{ api: ApiClient; projectName: string; active?: boolean; refreshTick?: number }>()
+const props = defineProps<{ api: ApiClient; projectName: string; active?: boolean; refreshTick?: number; openRequest?: CodeFileOpenRequest | null }>()
 
 const loading = ref(false)
 const fileLoading = ref(false)
@@ -88,6 +89,11 @@ const quickQuery = ref('')
 const quickIndex = ref(0)
 
 const headerActionsRef = ref<HTMLElement | null>(null)
+const scrollerRef = ref<HTMLElement | null>(null)
+const highlightRange = ref<{ path: string; startLine: number; endLine: number } | null>(null)
+const pendingOpenRequest = ref<CodeFileOpenRequest | null>(null)
+const pendingScrollLine = ref<number | null>(null)
+let lastHandledOpenNonce = 0
 const quickInputRef = ref<HTMLInputElement | null>(null)
 const treeElRef = ref<HTMLElement | null>(null)
 const uploadFilesInputRef = ref<HTMLInputElement | null>(null)
@@ -194,10 +200,40 @@ function revealInSidebar(dirPath = ''): void {
   focusedTreePath.value = dirPath
 }
 
-async function selectFile(path: string, opts: { preserveMenu?: boolean } = {}): Promise<void> {
+function isLineHighlighted(lineNum: number): boolean {
+  const range = highlightRange.value
+  if (!range || range.path !== selectedPath.value) return false
+  return lineNum >= range.startLine && lineNum <= range.endLine
+}
+
+async function scrollToHighlightedLine(startLine: number): Promise<void> {
+  await nextTick()
+  const el = scrollerRef.value?.querySelector<HTMLElement>(`[data-line="${startLine}"]`)
+  el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+}
+
+async function applyOpenRequest(req: CodeFileOpenRequest): Promise<void> {
+  if (!req.path) return
+  pendingOpenRequest.value = null
+  const range = req.startLine && req.startLine > 0
+    ? { path: req.path, startLine: req.startLine, endLine: req.endLine && req.endLine >= req.startLine ? req.endLine : req.startLine }
+    : null
+  highlightRange.value = range
+  pendingScrollLine.value = range ? range.startLine : null
+  await selectFile(req.path, { preserveMenu: false, preserveHighlight: true })
+}
+
+async function selectFile(path: string, opts: { preserveMenu?: boolean; preserveHighlight?: boolean } = {}): Promise<void> {
   if (!path || !props.projectName) return
   const targetProject = props.projectName
   const serial = ++readSerial
+  const scrollTarget = opts.preserveHighlight && pendingScrollLine.value !== null && highlightRange.value?.path === path
+    ? pendingScrollLine.value
+    : null
+  if (!opts.preserveHighlight) {
+    highlightRange.value = null
+    pendingScrollLine.value = null
+  }
   selectedPath.value = path
   focusedTreePath.value = path
   fileError.value = ''
@@ -242,6 +278,10 @@ async function selectFile(path: string, opts: { preserveMenu?: boolean } = {}): 
     fileTruncated.value = Boolean(res.truncated)
     if (typeof res.size === 'number') fileSize.value = res.size
     fileContent.value = res.binary ? '' : (res.content ?? '')
+    if (!res.binary && scrollTarget !== null && highlightRange.value?.path === path) {
+      pendingScrollLine.value = null
+      void scrollToHighlightedLine(scrollTarget)
+    }
   } catch (err) {
     if (serial !== readSerial || props.projectName !== targetProject) return
     fileContent.value = ''
@@ -257,6 +297,7 @@ async function loadFiles(): Promise<void> {
   if (!props.projectName) return
   const targetProject = props.projectName
   const serial = ++listSerial
+  const startedPendingNonce = pendingOpenRequest.value?.nonce ?? 0
   loading.value = true
   error.value = ''
 
@@ -278,9 +319,16 @@ async function loadFiles(): Promise<void> {
       return
     }
 
+    const pending = pendingOpenRequest.value
+    if (pending && nextFiles.some(f => f.path === pending.path)) {
+      await applyOpenRequest(pending)
+      return
+    }
+    if (pending) pendingOpenRequest.value = null
+
     const currentStillExists = selectedPath.value && nextFiles.some(f => f.path === selectedPath.value)
     if (currentStillExists) {
-      await selectFile(selectedPath.value, { preserveMenu: true })
+      await selectFile(selectedPath.value, { preserveMenu: true, preserveHighlight: true })
     } else {
       const def = pickDefaultCodeFile(nextFiles)
       if (def) await selectFile(def, { preserveMenu: true })
@@ -291,12 +339,24 @@ async function loadFiles(): Promise<void> {
   } finally {
     if (serial === listSerial && props.projectName === targetProject) {
       loading.value = false
+      const latePending = pendingOpenRequest.value
+      if (latePending && props.active) {
+        if (files.value.some(f => f.path === latePending.path)) {
+          void applyOpenRequest(latePending)
+        } else if (latePending.nonce !== startedPendingNonce) {
+          void loadFiles()
+        } else {
+          pendingOpenRequest.value = null
+        }
+      }
     }
   }
 }
 
 function closeActiveFile(): void {
   readSerial++
+  highlightRange.value = null
+  pendingScrollLine.value = null
   selectedPath.value = ''
   fileContent.value = ''
   fileError.value = ''
@@ -700,6 +760,9 @@ watch(() => props.projectName, () => {
   error.value = ''
   expandedDirs.value = new Set()
   focusedTreePath.value = ''
+  highlightRange.value = null
+  pendingOpenRequest.value = null
+  pendingScrollLine.value = null
   menuOpen.value = false
   uploadMenuOpen.value = false
   uploadConflict.value = null
@@ -709,6 +772,19 @@ watch(() => props.projectName, () => {
   dragDepth = 0
   quickOpen.value = false
 })
+
+watch(() => props.openRequest, req => {
+  if (!req || !req.path || req.nonce === lastHandledOpenNonce) return
+  lastHandledOpenNonce = req.nonce
+  pendingOpenRequest.value = req
+  if (props.projectName && props.active && !loading.value) {
+    if (files.value.some(f => f.path === req.path)) {
+      void applyOpenRequest(req)
+    } else {
+      void loadFiles()
+    }
+  }
+}, { immediate: true })
 
 watch([() => props.projectName, () => props.active, () => props.refreshTick], ([name, active]) => {
   if (name && active) void loadFiles()
@@ -1065,12 +1141,14 @@ onBeforeUnmount(() => {
             <div v-if="fileTruncated" class="agents-code-notice">
               <InlineNotification tone="warning" message="File preview truncated at 256 KiB." />
             </div>
-            <div class="agents-code-scroller" :class="{ 'is-wrapped': wordWrap }">
+            <div ref="scrollerRef" class="agents-code-scroller" :class="{ 'is-wrapped': wordWrap }">
               <div class="agents-code-lines" role="region" :aria-label="`Contents of ${selectedPath}`">
                 <div
                   v-for="(lineHtml, idx) in highlightedLines"
                   :key="idx"
                   class="agents-code-line"
+                  :class="{ 'is-highlighted': isLineHighlighted(idx + 1) }"
+                  :data-line="idx + 1"
                 >
                   <span class="agents-code-line__num" aria-hidden="true">{{ idx + 1 }}</span>
                   <code class="agents-code-line__code" v-html="lineHtml || '\u200b'" />

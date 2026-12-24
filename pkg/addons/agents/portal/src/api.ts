@@ -30,7 +30,7 @@ import type { AgentTemplate } from './agent-template'
 import type {
   Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
   Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, ToolConnection, Trigger,
-  TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceFileContent, WorkspaceFileList, WorkspaceGitDiff, RailgridContext,
+  TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceFileContent, WorkspaceFileList, WorkspaceFileResolveResponse, WorkspaceGitDiff, RailgridContext,
 } from './types'
 import { readSSE } from './chat/sse'
 import { fetchMcpAppView } from './mcp-apps/attended'
@@ -532,6 +532,20 @@ export class ApiClient {
     const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
     if (!response.ok) throw await failure(response)
     return (await response.json()) as WorkspaceFileContent
+  }
+  sessionWorkspaceFilesResolve = async (
+    agent: string,
+    sessionID: string,
+    paths: readonly string[],
+  ): Promise<WorkspaceFileResolveResponse> => {
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}/files/resolve`
+    const response = await this.ctx.fetch(path, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths }),
+    })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as WorkspaceFileResolveResponse
   }
   discardSessionWorkspace = async (agent: string, sessionID: string): Promise<void> => {
     const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}`
