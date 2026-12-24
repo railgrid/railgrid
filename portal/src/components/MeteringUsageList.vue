@@ -373,7 +373,7 @@ function barLabel(row: Row): string {
 .metering-numbers { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 7px; }
 .metering-numbers:last-child { margin-bottom: 0; }
 .metering-quantity { white-space: normal; overflow-wrap: anywhere; }
-.metering-state { font-family: var(--font-mono); font-size: 11px; }
+.metering-state { font-size: 11px; }
 .metering-controls { display: flex; flex-direction: column; gap: 12px; padding: 16px 0 8px; }
 .metering-search-input { width: 100%; }
 .metering-filters { display: flex; flex-wrap: wrap; gap: 6px; }

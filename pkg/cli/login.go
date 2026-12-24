@@ -42,6 +42,7 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/statuspage"
 )
 
 // The sign-in routes of railgrid's authentication service.
@@ -283,7 +284,15 @@ func browserLogin(ctx context.Context, out io.Writer, client *http.Client, opts 
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = io.WriteString(w, "<!doctype html><title>railgrid</title><p>Signed in. You can close this tab and go back to the terminal.</p>")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+		_ = statuspage.Render(w, statuspage.Page{
+			Title:   "Railgrid — Signed in",
+			Heading: "Signed in",
+			Message: "You can close this tab and go back to the terminal.",
+			State:   statuspage.Success,
+		})
 		select {
 		case answer <- r.URL.Query().Get("response"):
 		default:
