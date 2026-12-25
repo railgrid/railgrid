@@ -142,6 +142,12 @@ function outputLines(execution?: AIExecutionView): readonly string[] {
           <span role="status">{{ copyState }}</span>
         </div>
       </div>
+      <dl v-if="view.fields?.length" class="k-ai-execution-details__fields k-ai-execution-details__section">
+        <template v-for="(field, index) in view.fields" :key="`${field.label}-${index}`">
+          <dt>{{ field.label }}</dt>
+          <dd>{{ field.value }}</dd>
+        </template>
+      </dl>
       <div v-if="view.input" class="k-ai-execution-details__section">
         <div v-if="view.inputLabel" class="k-ai-execution-details__label">{{ view.inputLabel }}</div>
         <pre class="k-ai-execution-details__command">{{ view.input }}</pre>

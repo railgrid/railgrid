@@ -1,7 +1,7 @@
 <!-- Canonical: portal/src/agentkit (the console). Add-on bundles import it from source as @portal/agentkit/... -->
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { BookOpen, ChevronRight, Folder, GitCommitHorizontal, Image, Loader2, Pencil, Plug, Search, TerminalSquare, TriangleAlert } from 'lucide-vue-next'
+import { ArrowRightLeft, BookOpen, ChevronRight, Folder, GitCommitHorizontal, Globe, Image, Loader2, Pencil, Plug, Search, Sparkles, TerminalSquare, Trash2, TriangleAlert } from 'lucide-vue-next'
 import { activityCategory, activitySummaryTitle, type AIActivityRow } from '../agentkit/activity'
 import { useDisclosureScroll } from './useDisclosureScroll'
 import { ensureAgentUIStyles } from '../agentkit/styles'
@@ -11,14 +11,15 @@ const props = withDefaults(defineProps<{
   panelId: string
   rows: readonly AIActivityRow[]
   expandedRowKeys?: readonly string[]
-}>(), { expandedRowKeys: undefined })
+  flat?: boolean
+}>(), { expandedRowKeys: undefined, flat: false })
 const emit = defineEmits<{ toggleRow: [id: string] }>()
 const manualOpen = ref<boolean>()
 const list = ref<HTMLElement | null>(null)
 const follow = ref(true)
 const showAll = ref(false)
 const expandedRows = ref(new Set<string>())
-const single = computed(() => props.rows.length === 1)
+const single = computed(() => props.rows.length === 1 || props.flat)
 const busy = computed(() => props.rows.some(row => row.busy))
 const failures = computed(() => props.rows.filter(row => row.error || row.canceled).length)
 const nonzeroExits = computed(() => props.rows.filter(row => row.exitCode !== undefined && row.exitCode !== 0).length)
@@ -58,6 +59,10 @@ function icon(row: AIActivityRow) {
     case 'read': return BookOpen
     case 'search': case 'inspect': return Search
     case 'edit': return Pencil
+    case 'delete': return Trash2
+    case 'fetch': return Globe
+    case 'think': return Sparkles
+    case 'mode': return ArrowRightLeft
     case 'commit': return GitCommitHorizontal
     case 'image': return Image
     default: return Plug
@@ -69,7 +74,7 @@ ensureAgentUIStyles()
 </script>
 
 <template>
-  <section v-if="rows.length" @click.capture="compensateDisclosure" class="k-ai-transcript-activity" :class="{ 'k-ai-transcript-activity--single': single }" aria-label="Activity">
+  <section v-if="rows.length" @click.capture="compensateDisclosure" class="k-ai-transcript-activity" :class="{ 'k-ai-transcript-activity--single': single, 'k-ai-transcript-activity--flat': flat }" aria-label="Activity">
     <button v-if="!single" type="button" class="k-ai-transcript-activity__toggle" :aria-expanded="open" :aria-controls="panelId" @click="toggleGroup">
       <Loader2 v-if="busy" class="k-ai-transcript-activity__icon is-busy" aria-hidden="true" />
       <TriangleAlert v-else-if="failures || attention" class="k-ai-transcript-activity__icon is-attention" aria-hidden="true" />
@@ -86,7 +91,7 @@ ensureAgentUIStyles()
               <template v-if="$slots.details" #details><slot name="details" :row="row" /></template>
             </AIActionRow>
           </div>
-          <button v-if="!single && open && rows.length > 8" type="button" class="k-ai-transcript-activity__more" :aria-expanded="showAll" @click="showAll = !showAll">{{ showAll ? 'Show fewer activities' : 'Show all activities' }}</button>
+          <button v-if="(!single || flat) && (flat || open) && rows.length > 8" type="button" class="k-ai-transcript-activity__more" :aria-expanded="showAll" @click="showAll = !showAll">{{ showAll ? 'Show fewer activities' : 'Show all activities' }}</button>
         </div>
       </div>
     </Transition>

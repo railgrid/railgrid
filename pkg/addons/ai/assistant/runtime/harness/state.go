@@ -367,7 +367,55 @@ func (o *observer) note(err error) {
 	}
 }
 
-var _ dispatch.ReasoningObserver = (*observer)(nil)
+// PlanEvent and ModeEvent are journal extension events emitted for standard
+// ACP plan and mode updates.
+const (
+	PlanEvent assistant.EventType = "x.agents.plan"
+	ModeEvent assistant.EventType = "x.agents.mode"
+)
+
+func toRuntimeLocations(locs []dispatch.ToolLocation) []runtime.ToolLocation {
+	if len(locs) == 0 {
+		return nil
+	}
+	out := make([]runtime.ToolLocation, len(locs))
+	for i, l := range locs {
+		var line *int
+		if l.Line != nil {
+			v := *l.Line
+			line = &v
+		}
+		out[i] = runtime.ToolLocation{Path: l.Path, Line: line}
+	}
+	return out
+}
+
+func toRuntimeDiffs(diffs []dispatch.ToolDiff) []runtime.ToolDiff {
+	if len(diffs) == 0 {
+		return nil
+	}
+	out := make([]runtime.ToolDiff, len(diffs))
+	for i, d := range diffs {
+		out[i] = runtime.ToolDiff{Path: d.Path, Additions: d.Additions, Deletions: d.Deletions}
+	}
+	return out
+}
+
+func toRuntimeMeta(meta dispatch.ToolMeta) *runtime.ToolMeta {
+	locs := toRuntimeLocations(meta.Locations)
+	diffs := toRuntimeDiffs(meta.Diffs)
+	if len(locs) == 0 && len(diffs) == 0 {
+		return nil
+	}
+	return &runtime.ToolMeta{Locations: locs, Diffs: diffs}
+}
+
+var (
+	_ dispatch.ReasoningObserver = (*observer)(nil)
+	_ dispatch.ToolMetaObserver  = (*observer)(nil)
+	_ dispatch.PlanObserver      = (*observer)(nil)
+	_ dispatch.ModeObserver      = (*observer)(nil)
+)
 
 func (o *observer) Text(delta string) {
 	o.t.sink.Delta(delta)
@@ -378,19 +426,83 @@ func (o *observer) Reasoning(delta string) {
 	o.t.sink.Reasoning(delta)
 }
 
-var _ dispatch.ReasoningObserver = (*observer)(nil)
+func (o *observer) Plan(entries []dispatch.PlanEntry) {
+	es, ok := o.t.sink.(runtime.EventSink)
+	if !ok || len(entries) == 0 {
+		return
+	}
+	type planStep struct {
+		Content  string `json:"content"`
+		Status   string `json:"status"`
+		Priority string `json:"priority,omitempty"`
+	}
+	steps := make([]planStep, 0, len(entries))
+	for _, entry := range entries {
+		steps = append(steps, planStep{
+			Content:  entry.Content,
+			Status:   entry.Status,
+			Priority: entry.Priority,
+		})
+	}
+	data, err := json.Marshal(struct {
+		Steps []planStep `json:"steps"`
+	}{Steps: steps})
+	if err != nil {
+		o.note(err)
+		return
+	}
+	o.note(es.Event(o.ctx, PlanEvent, data))
+}
+
+func (o *observer) Mode(mode string) {
+	es, ok := o.t.sink.(runtime.EventSink)
+	if !ok || strings.TrimSpace(mode) == "" {
+		return
+	}
+	data, err := json.Marshal(struct {
+		Mode string `json:"mode"`
+	}{Mode: strings.TrimSpace(mode)})
+	if err != nil {
+		o.note(err)
+		return
+	}
+	o.note(es.Event(o.ctx, ModeEvent, data))
+}
 
 func (o *observer) ToolStart(id, name, args string) {
+	o.ToolStartWithMeta(id, name, args, dispatch.ToolMeta{})
+}
+
+func (o *observer) ToolStartWithMeta(id, name, args string, meta dispatch.ToolMeta) {
 	if o.open != nil {
-		o.open[id] = dispatch.ToolResult{ID: id, Name: name, Args: args}
+		o.open[id] = dispatch.ToolResult{ID: id, Name: name, Args: args, Meta: meta}
 	}
-	o.note(o.t.sink.ToolStart(o.ctx, runtime.ToolCall{ID: id, Name: name, Arguments: args}))
+	o.note(o.t.sink.ToolStart(o.ctx, runtime.ToolCall{
+		ID:        id,
+		Name:      name,
+		Arguments: args,
+		Title:     meta.Title,
+		Kind:      meta.Kind,
+		Meta:      toRuntimeMeta(meta),
+	}))
 }
 
 func (o *observer) ToolEnd(r dispatch.ToolResult) {
 	delete(o.open, r.ID)
 	o.note(o.t.sink.ToolEnd(o.ctx, runtime.ToolResult{
-		Call: runtime.ToolCall{ID: r.ID, Name: r.Name, Arguments: r.Args}, Result: r.Result, Error: r.Failed, Duration: r.Duration,
+		Call: runtime.ToolCall{
+			ID:        r.ID,
+			Name:      r.Name,
+			Arguments: r.Args,
+			Title:     r.Meta.Title,
+			Kind:      r.Meta.Kind,
+			Meta:      toRuntimeMeta(r.Meta),
+		},
+		Result:         r.Result,
+		Error:          r.Failed,
+		ExitCode:       r.ExitCode,
+		OutcomeUnknown: r.OutcomeUnknown,
+		Duration:       r.Duration,
 	}))
 }
 

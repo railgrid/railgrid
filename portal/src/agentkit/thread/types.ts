@@ -4,7 +4,7 @@
 // view-model types shared across agents and third-party add-ons.
 
 import type { AgentKitAttachmentReceipt, AgentKitComposerPart } from '../composer'
-import type { AITurnProgressStatus } from '../conversation'
+import type { AIPlanView, AITurnProgressStatus } from '../conversation'
 
 // ---- assistant engine (pkg/addons/ai/assistant/types.go) ----------------------
 
@@ -117,9 +117,24 @@ export interface Request {
 
 // ---- chat view model (what the chat components render) -----------------------
 
+export interface ToolLocation {
+  readonly path: string
+  readonly line?: number
+}
+
+export interface ToolDiff {
+  readonly path: string
+  readonly additions?: number
+  readonly deletions?: number
+}
+
 export interface ToolCall {
   id: string
   name: string
+  title?: string
+  kind?: string
+  locations?: readonly ToolLocation[]
+  diffs?: readonly ToolDiff[]
   args?: string
   result?: string
   error?: string | boolean
@@ -217,7 +232,7 @@ export interface SubagentCall {
 
 export type ChatTraceBlock =
   | { readonly id: string; readonly kind: 'commentary'; readonly content: string; readonly createdAt?: string }
-  | { readonly id: string; readonly kind: 'reasoning'; readonly content: string; readonly pending?: boolean; readonly createdAt?: string }
+  | { readonly id: string; readonly kind: 'reasoning'; readonly content: string; readonly pending?: boolean; readonly createdAt?: string; readonly updatedAt?: string; readonly durationMS?: number }
   | { readonly id: string; readonly kind: 'tool'; readonly tool: ToolCall; readonly createdAt?: string }
   | { readonly id: string; readonly kind: 'permission'; readonly decision: 'approved' | 'denied'; readonly tool: string; readonly args: string }
   | { readonly id: string; readonly kind: 'delegation'; readonly delegation: DelegatedCall; readonly tool: ToolCall; readonly createdAt?: string }
@@ -239,6 +254,8 @@ export interface ChatProgress {
   readonly status: AITurnProgressStatus
   readonly startedAt?: string
   readonly durationMS?: number
+  readonly plan?: AIPlanView
+  readonly mode?: string
   readonly trace: readonly ChatTraceBlock[]
 }
 

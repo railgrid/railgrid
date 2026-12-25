@@ -9,7 +9,7 @@
 // references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
-import { ChevronRight, Download, Info, MapPin } from 'lucide-vue-next'
+import { Check, ChevronRight, Circle, Download, Info, Loader2, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
 import AIHoverDetailCard from '@portal/agentkit/AIHoverDetailCard.vue'
@@ -29,7 +29,7 @@ import SubagentCallRow from '../components/SubagentCallRow.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
 import type { SubagentCall, ToolApp, ToolUI } from '../types'
 import type { AIActivityRow } from '@portal/agentkit/activity'
-import { aiTurnProgressLabel, formatAIWorkedDuration, type AITurnProgressStatus } from '@portal/agentkit/conversation'
+import { aiPlanProgress, aiTurnProgressLabel, formatAIWorkedDuration, type AITurnProgressStatus } from '@portal/agentkit/conversation'
 import { isValidTimestamp } from '@portal/agentkit/timestamp'
 import { useTurnWorkDuration } from '@portal/agentkit/turn-work-duration'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
@@ -41,7 +41,7 @@ import TechnicalDetails from '../components/TechnicalDetails.vue'
 import { ANNOTATION_FALLBACK_PROMPT, annotationSelectorLabel } from '../annotations'
 import { runFailurePresentation, sanitizeTechnicalDiagnostic, type FailureRecoveryTarget, type RunFailurePhase } from '../failure-presentation'
 import { questionPresentation, skippedQuestionResponse } from '../question-presentation'
-import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
+import { presentToolActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
 import { attachCodeCopy, attachMarkdownImages, renderAssistantReply, stripFileLinks, type FileLinkIndex, type FileLinkTarget } from '../vue/chat'
 import { createAttachmentImageHydrator, type AttachmentImageLoader } from '../vue/chat'
@@ -557,7 +557,7 @@ const progressVisible = computed(() => {
   if (props.message.role !== 'assistant') return false
   if (stoppedTurn.value || failurePhase.value) return true
   if (!progress) return fallbackTools.value.length > 0
-  return progressIsActive(progress.status) || traceBlocks.value.length > 0
+  return progressIsActive(progress.status) || traceBlocks.value.length > 0 || Boolean(progress.plan?.steps.length)
 })
 const progressStatus = computed<AITurnProgressStatus>(() =>
   props.message.progress?.status || failurePhase.value || (fallbackTools.value.some(tool => tool.pending) ? 'running' : 'completed'),
@@ -598,6 +598,13 @@ const progressLabel = computed(() => {
   const failure = failurePresentation.value
   if (!failure) {
     if (stoppedTurn.value) return stoppedLabel.value
+    const plan = props.message.progress?.plan
+    if (progressIsActive(progressStatus.value) && plan?.steps.length) {
+      const summary = aiPlanProgress(plan)
+      if (summary.activeLabel) {
+        return progressDuration.value ? `${summary.activeLabel} · ${progressDuration.value}` : summary.activeLabel
+      }
+    }
     if (activeThinkingHidden.value) {
       return progressDuration.value ? `Thinking for ${progressDuration.value}` : 'Thinking'
     }
@@ -657,9 +664,24 @@ function reasoningPreview(content: string): string {
   return stripped.length > 140 ? `${stripped.slice(0, 140).trimEnd()}…` : stripped
 }
 
+function reasoningLivePreview(content: string): string {
+  const lines = content
+    .split(/\r?\n/)
+    .map(line => line
+      .trim()
+      .replace(/^(?:#{1,6}\s+|>\s*)/, '')
+      .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
+      .replace(/`/g, '')
+      .trim())
+    .filter(Boolean)
+  if (!lines.length) return ''
+  const joined = lines.slice(-4).join('\n')
+  return joined.length > 400 ? `…${joined.slice(-400).trimStart()}` : joined
+}
+
 type TracePresentation =
   | { kind: 'commentary'; id: string; content: string }
-  | { kind: 'reasoning'; id: string; content: string; preview: string; pending?: boolean }
+  | { kind: 'reasoning'; id: string; content: string; preview: string; pending?: boolean; durationMS?: number }
   | { kind: 'tools'; id: string; tools: ToolCall[] }
   | Extract<ChatTraceBlock, { kind: 'permission' }>
   | Extract<ChatTraceBlock, { kind: 'delegation' }>
@@ -684,6 +706,7 @@ const traceBlocks = computed<TracePresentation[]>(() => {
           content: block.content,
           preview: reasoningPreview(block.content),
           ...(block.pending ? { pending: true } : {}),
+          ...(block.durationMS ? { durationMS: block.durationMS } : {}),
         })
       }
       continue
@@ -737,12 +760,12 @@ type AgentToolIconKey = 'inspect' | 'edit' | 'run' | 'commit' | 'clarify' | 'oth
 function toolIconKey(name: string): AgentToolIconKey {
   const normalized = name.trim().toLowerCase()
   // Memory tools are provider-neutral operations: keep the neutral icon.
-  if (!normalized || /^memory(?:[_:./-]|$)/.test(normalized)) return 'other'
-  if (/(^|[_:./-])(inspect|search|query|read|get|list|fetch)(?:$|[_:./-])/.test(normalized)) return 'inspect'
-  if (/(^|[_:./-])(edit|write|update|patch)(?:$|[_:./-])/.test(normalized)) return 'edit'
-  if (/(^|[_:./-])(run|exec|execute|command|shell)(?:$|[_:./-])/.test(normalized)) return 'run'
-  if (/(^|[_:./-])commit(?:$|[_:./-])/.test(normalized)) return 'commit'
-  if (/(^|[_:./-])(clarify|ask|approval)(?:$|[_:./-])/.test(normalized)) return 'clarify'
+  if (!normalized || /^memory(?:[\s_:./-]|$)/.test(normalized)) return 'other'
+  if (/(^|[\s_:./-])(inspect|search|query|read|get|list|fetch)(?:$|[\s_:./-])/.test(normalized)) return 'inspect'
+  if (/(^|[\s_:./-])(edit|write|update|patch)(?:$|[\s_:./-])/.test(normalized)) return 'edit'
+  if (/(^|[\s_:./-])(run|exec|execute|command|shell)(?:$|[\s_:./-])/.test(normalized)) return 'run'
+  if (/(^|[\s_:./-])commit(?:$|[\s_:./-])/.test(normalized)) return 'commit'
+  if (/(^|[\s_:./-])(clarify|ask|approval)(?:$|[\s_:./-])/.test(normalized)) return 'clarify'
   return 'other'
 }
 
@@ -804,22 +827,21 @@ function activityRowsFor(block: Extract<TracePresentation, { kind: 'tools' }>): 
     const outcome = toolOutcome(tool)
     const label = toolOutcomeLabel(outcome)
     const needsReview = outcome?.kind === 'unknown'
-    const command = toolCommand(tool)
     const status = actionStatus(tool)
     const statusLabel = actionStatusLabel(status)
-    const activity = command ? toolCommandActivity(command, outcome ? 'succeeded' : status, statusLabel) : undefined
+    const presented = presentToolActivity(tool, outcome ? (outcome.kind === 'unknown' ? 'failed' : (outcome.exitCode !== 0 ? 'failed' : 'succeeded')) : status, statusLabel)
+    const fallbackOutcome = tool.kind?.toLowerCase() === 'execute' ? '' : actionOutcome(tool)
     return {
       id: tool.id,
-      title: tool.ui
-        ? `Rendered UI: ${tool.ui.title}`
-        : outcome?.kind === 'unknown' && command ? command : activity?.title ?? formatToolLabel(tool.name),
-      category: activity?.category,
-      iconKey: activity?.iconKey || toolIconKey(tool.name),
-      status: outcome ? (outcome.kind === 'unknown' ? 'unknown' : 'succeeded') : status,
+      title: tool.ui ? `Rendered UI: ${tool.ui.title}` : presented.title,
+      ...(presented.target ? { target: presented.target } : {}),
+      category: presented.category,
+      iconKey: presented.iconKey || toolIconKey(tool.title || tool.name),
+      status: outcome ? (outcome.kind === 'unknown' ? 'unknown' : (outcome.exitCode !== 0 ? 'failed' : 'succeeded')) : status,
       statusLabel: label || statusLabel,
       outcome: tool.ui
         ? (tool.ui.placement === 'workbench' ? 'Workbench' : 'Inline')
-        : label || (command ? '' : actionOutcome(tool)),
+        : presented.outcome ?? (outcome?.kind === 'exit' && outcome.exitCode === 0 ? '' : (label || fallbackOutcome)),
       busy: !outcome && status === 'running',
       attention: needsReview,
       needsReview,
@@ -947,6 +969,23 @@ onBeforeUnmount(() => {
               </button>
               <TechnicalDetails :diagnostic="failureDiagnostic" compact copyable />
             </div>
+            <div v-if="message.progress?.mode" class="agents-trace-mode">
+              <span class="agents-trace-mode__label">Mode</span>
+              <span class="agents-trace-mode__value">{{ message.progress.mode }}</span>
+            </div>
+            <ol v-if="message.progress?.plan?.steps.length" class="agents-trace-plan" aria-label="Plan">
+              <li
+                v-for="(step, stepIdx) in message.progress.plan.steps"
+                :key="`${stepIdx}-${step.content}`"
+                class="agents-trace-plan__step"
+                :class="`is-${step.status}`"
+              >
+                <Check v-if="step.status === 'completed'" class="agents-trace-plan__icon" :size="12" :stroke-width="2" aria-hidden="true" />
+                <Loader2 v-else-if="step.status === 'in_progress'" class="agents-trace-plan__icon is-busy" :size="12" :stroke-width="2" aria-hidden="true" />
+                <Circle v-else class="agents-trace-plan__icon" :size="10" :stroke-width="1.75" aria-hidden="true" />
+                <span class="agents-trace-plan__text">{{ step.content }}</span>
+              </li>
+            </ol>
             <template v-for="block in traceBlocks" :key="block.id">
               <div
                 v-if="block.kind === 'commentary'"
@@ -967,9 +1006,9 @@ onBeforeUnmount(() => {
                   data-testid="trace-reasoning-toggle"
                   @click="toggleReasoning(block.id)"
                 >
-                  <span class="agents-trace-reasoning__heading">{{ block.pending ? 'Thinking' : 'Thought' }}</span>
-                  <span v-if="block.preview" class="agents-trace-reasoning__sep" aria-hidden="true">·</span>
-                  <span v-if="block.preview" class="agents-trace-reasoning__preview">{{ block.preview }}</span>
+                  <span class="agents-trace-reasoning__heading">{{ block.pending ? 'Thinking' : (block.durationMS ? `Thought for ${formatAIWorkedDuration(block.durationMS)}` : 'Thought') }}</span>
+                  <span v-if="block.preview && !block.pending" class="agents-trace-reasoning__sep" aria-hidden="true">·</span>
+                  <span v-if="block.preview && !block.pending" class="agents-trace-reasoning__preview">{{ block.preview }}</span>
                   <ChevronRight
                     class="agents-trace-reasoning__chevron"
                     :class="{ 'is-expanded': isReasoningExpanded(block.id) }"
@@ -978,6 +1017,11 @@ onBeforeUnmount(() => {
                     aria-hidden="true"
                   />
                 </button>
+                <div
+                  v-if="block.pending && !isReasoningExpanded(block.id)"
+                  class="agents-trace-reasoning__live-preview"
+                  aria-live="polite"
+                >{{ reasoningLivePreview(block.content) }}</div>
                 <div
                   v-if="isReasoningExpanded(block.id)"
                   :id="`agents-reasoning-${message.id}-${block.id}`"
@@ -994,6 +1038,7 @@ onBeforeUnmount(() => {
               </details>
               <AITranscriptActivity
                 v-else
+                flat
                 :panel-id="activityPanelID(message, block.id)"
                 :rows="activityRowsFor(block)"
                 :expanded-row-keys="[...expanded]"
@@ -1009,6 +1054,7 @@ onBeforeUnmount(() => {
 
             <AITranscriptActivity
               v-if="fallbackTools.length"
+              flat
               :panel-id="activityPanelID(message, fallbackActivity.id)"
               :rows="activityRowsFor(fallbackActivity)"
               :expanded-row-keys="[...expanded]"

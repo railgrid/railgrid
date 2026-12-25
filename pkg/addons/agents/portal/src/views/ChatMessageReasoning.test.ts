@@ -59,7 +59,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     'useShowThinking', 'inlineHover', 'sanitizedMarkdown',
     'stoppedTurn', 'stoppedLabel', 'runFailurePresentation',
     'sanitizeTechnicalDiagnostic', 'useTurnWorkDuration',
-    'formatAIWorkedDuration', 'aiTurnProgressLabel',
+    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'aiPlanProgress',
     `${compiled}
     return {
       showThinking,
@@ -67,6 +67,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
       isReasoningExpanded,
       toggleReasoning,
       reasoningPreview,
+      reasoningLivePreview,
       traceBlocks,
       reasoningRendered,
       progressVisible,
@@ -93,12 +94,21 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     (get: () => { measuredMs?: number }) => computed(() => get().measuredMs),
     (ms: number) => `${Math.max(1, Math.round(ms / 1000))}s`,
     (status: string, duration?: string) => duration ? `${status} for ${duration}` : status,
+    (plan: { steps: Array<{ content: string; activeForm?: string; status: string }> }) => {
+      const active = plan.steps.find(step => step.status === 'in_progress')
+      return {
+        completed: plan.steps.filter(step => step.status === 'completed').length,
+        total: plan.steps.length,
+        activeLabel: active?.activeForm || active?.content || '',
+      }
+    },
   )) as {
     showThinking: { value: boolean }
     expandedReasoning: { value: Set<string> }
     isReasoningExpanded: (id: string) => boolean
     toggleReasoning: (id: string) => void
     reasoningPreview: (content: string) => string
+    reasoningLivePreview: (content: string) => string
     traceBlocks: { value: Array<Record<string, unknown>> }
     reasoningRendered: { value: Map<string, string> }
     progressVisible: { value: boolean }
@@ -118,11 +128,11 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
 
 describe('ChatMessage reasoning trace rendering', () => {
   it('wires thinking preference, collapsed disclosure, and preserves gallery-exclusion classes', () => {
-    expect(chatMessageSource).toContain("import { ChevronRight, Download, Info, MapPin } from 'lucide-vue-next'")
+    expect(chatMessageSource).toContain("import { Check, ChevronRight, Circle, Download, Info, Loader2, MapPin } from 'lucide-vue-next'")
     expect(chatMessageSource).toContain("import { sanitizedMarkdown } from '@portal/agentkit/markdown'")
     expect(chatMessageSource).toContain("import { useShowThinking } from '@portal/agentkit/thinkingPreference'")
     expect(chatMessageSource).toContain('showThinking?: boolean')
-    expect(chatMessageSource).toContain("{ kind: 'reasoning'; id: string; content: string; preview: string; pending?: boolean }")
+    expect(chatMessageSource).toContain("{ kind: 'reasoning'; id: string; content: string; preview: string; pending?: boolean; durationMS?: number }")
     expect(chatMessageSource).toContain('data-testid="trace-reasoning-disclosure"')
     expect(chatMessageSource).toContain('data-testid="trace-reasoning-toggle"')
     expect(chatMessageSource).toContain('class="agents-trace-reasoning__sep" aria-hidden="true"')
@@ -350,6 +360,64 @@ describe('ChatMessage reasoning trace rendering', () => {
       expect(forcedOff.progressLabel.value).toBe('Thinking')
     } finally {
       forcedOff.stop()
+    }
+  })
+
+  it('promotes the active ACP plan step into the live progress headline and keeps reasoning durationMS', () => {
+    const message: ChatMessage = {
+      id: 'm-plan',
+      role: 'assistant',
+      content: '',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        durationMS: 12_000,
+        plan: {
+          steps: [
+            { content: 'Read files', status: 'completed' },
+            { content: 'Tracing ACP events', status: 'in_progress' },
+          ],
+        },
+        trace: [
+          { id: 'r-1', kind: 'reasoning', content: 'Checking payloads', durationMS: 6_000 },
+        ],
+      },
+    }
+
+    const r = setupReasoningRuntime(message, { showThinkingProp: true })
+    try {
+      expect(r.progressLabel.value).toBe('Tracing ACP events · 12s')
+      expect(r.traceBlocks.value[0]).toMatchObject({ kind: 'reasoning', id: 'r-1', durationMS: 6_000 })
+    } finally {
+      r.stop()
+    }
+  })
+
+  it('bounds live streaming reasoning preview to the last 4 non-empty lines and 400 chars', () => {
+    const r = setupReasoningRuntime({
+      id: 'm-live-preview',
+      role: 'assistant',
+      content: '',
+      tools: [],
+    })
+    try {
+      const sample = [
+        '## Line one',
+        '',
+        'Line two',
+        'Line **three**',
+        '> Line `four`',
+        'Line five',
+      ].join('\n')
+      expect(r.reasoningLivePreview(sample)).toBe('Line two\nLine three\nLine four\nLine five')
+      const long = `start ${'x'.repeat(500)} end`
+      const trimmed = r.reasoningLivePreview(long)
+      expect(trimmed.startsWith('…')).toBe(true)
+      expect(trimmed.length).toBeLessThanOrEqual(401)
+      expect(trimmed.endsWith('end')).toBe(true)
+    } finally {
+      r.stop()
     }
   })
 })

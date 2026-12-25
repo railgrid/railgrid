@@ -19,11 +19,11 @@
 // any point and the result tested.
 
 import type {
-  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, PreviewAnnotation, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolUI, Turn,
+  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, PreviewAnnotation, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolDiff, ToolLocation, ToolUI, Turn,
   TurnStatus, Usage,
 } from './types'
 import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
-import type { AITurnProgressStatus } from '../conversation'
+import type { AIPlanStepStatus, AIPlanStepView, AIPlanView, AITurnProgressStatus } from '../conversation'
 
 export interface ChatState {
   sessionID: string
@@ -34,6 +34,8 @@ export interface ChatState {
   items: Map<string, Item>
   turns: Map<string, Turn>
   requests: Map<string, Request>
+  plans: Map<string, AIPlanView>
+  modes: Map<string, string>
   // version changes on every applied change, for a view that holds the state
   // in a shallowRef.
   version: number
@@ -52,6 +54,8 @@ export function emptyChatState(sessionID: string): ChatState {
     items: new Map(),
     turns: new Map(),
     requests: new Map(),
+    plans: new Map(),
+    modes: new Map(),
     version: 0,
     ephemeralOrder: new Map(),
     ephemeralCounter: 0,
@@ -217,13 +221,48 @@ export function applyHistoryPage(state: ChatState, snapshot: SessionSnapshot): C
   return state
 }
 
+function parsePlanData(raw: Record<string, unknown>): AIPlanView | undefined {
+  const list = Array.isArray(raw.steps) ? raw.steps : (Array.isArray(raw.entries) ? raw.entries : undefined)
+  if (!list) return undefined
+  const steps: AIPlanStepView[] = []
+  for (const entry of list.slice(0, 32)) {
+    const obj = record(entry)
+    const content = typeof obj.content === 'string' ? obj.content.trim() : ''
+    if (!content) continue
+    const rawStatus = typeof obj.status === 'string' ? obj.status.trim().toLowerCase() : 'pending'
+    const status: AIPlanStepStatus = rawStatus === 'in_progress' ? 'in_progress' : rawStatus === 'completed' ? 'completed' : 'pending'
+    const activeForm = typeof obj.activeForm === 'string' && obj.activeForm.trim() ? obj.activeForm.trim() : undefined
+    steps.push({ content, status, ...(activeForm ? { activeForm } : {}) })
+  }
+  return steps.length ? { steps } : undefined
+}
+
+function parseModeData(raw: Record<string, unknown>): string | undefined {
+  const mode = typeof raw.mode === 'string' ? raw.mode.trim() : ''
+  return mode || undefined
+}
+
+function applyTurnMetaEvent(state: ChatState, event: SessionEvent): void {
+  const turnID = event.turnID?.trim()
+  if (!turnID) return
+  const data = record(event.data)
+  if (event.type === 'x.agents.plan' || event.type === 'x.apps.plan') {
+    const plan = parsePlanData(data)
+    if (plan) state.plans.set(turnID, plan)
+  } else if (event.type === 'x.agents.mode') {
+    const mode = parseModeData(data)
+    if (mode) state.modes.set(turnID, mode)
+  }
+}
+
 // applySnapshot folds an atomic session snapshot (session, turns, items,
-// pending requests, and eventSeq) in one pass.
+// pending requests, active-turn extension events, and eventSeq) in one pass.
 export function applySnapshot(state: ChatState, snapshot: SessionSnapshot): ChatState {
   if (snapshot.session) state.session = snapshot.session
   for (const turn of snapshot.turns ?? []) upsertTurn(state, turn)
   for (const item of snapshot.items ?? []) upsertItem(state, item)
   for (const request of snapshot.requests ?? []) upsertRequest(state, request)
+  for (const event of snapshot.events ?? []) applyTurnMetaEvent(state, event)
   if (typeof snapshot.eventSeq === 'number' && snapshot.eventSeq > state.lastSeq) {
     state.lastSeq = snapshot.eventSeq
   }
@@ -334,6 +373,11 @@ export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
       if (turn && data.usage) state.turns.set(turn.id, { ...turn, usage: data.usage as Usage })
       break
     }
+    case 'x.agents.plan':
+    case 'x.apps.plan':
+    case 'x.agents.mode':
+      applyTurnMetaEvent(state, event)
+      break
     default:
       break
   }
@@ -392,12 +436,53 @@ function argsText(value: unknown): string {
   try { return JSON.stringify(value) } catch { return String(value) }
 }
 
+function parseToolLocations(raw: unknown): ToolLocation[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: ToolLocation[] = []
+  for (const entry of raw.slice(0, 8)) {
+    const obj = record(entry)
+    const path = typeof obj.path === 'string' ? obj.path.trim() : ''
+    if (!path) continue
+    const line = typeof obj.line === 'number' && Number.isFinite(obj.line) && obj.line > 0 ? Math.trunc(obj.line) : undefined
+    out.push({ path, ...(line !== undefined ? { line } : {}) })
+  }
+  return out.length ? out : undefined
+}
+
+function parseToolDiffs(raw: unknown): ToolDiff[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: ToolDiff[] = []
+  for (const entry of raw.slice(0, 16)) {
+    const obj = record(entry)
+    const path = typeof obj.path === 'string' ? obj.path.trim() : ''
+    if (!path) continue
+    const additions = typeof obj.additions === 'number' && Number.isFinite(obj.additions) && obj.additions >= 0 ? Math.trunc(obj.additions) : undefined
+    const deletions = typeof obj.deletions === 'number' && Number.isFinite(obj.deletions) && obj.deletions >= 0 ? Math.trunc(obj.deletions) : undefined
+    out.push({ path, ...(additions !== undefined ? { additions } : {}), ...(deletions !== undefined ? { deletions } : {}) })
+  }
+  return out.length ? out : undefined
+}
+
 function toolOf(item: Item): ToolCall {
   const data = record(item.data)
   const failed = item.status === 'failed' || data.error === true
+  const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined
+  const kind = typeof data.kind === 'string' && data.kind.trim() ? data.kind.trim().toLowerCase() : undefined
+  const locations = parseToolLocations(data.locations)
+  const diffs = parseToolDiffs(data.diffs)
+  const exitCode = typeof data.exitCode === 'number' && Number.isSafeInteger(data.exitCode) ? data.exitCode : undefined
+  const outcomeUnknown = data.outcomeUnknown === true ? true : undefined
+  const durationMS = typeof data.durationMS === 'number' && Number.isFinite(data.durationMS) && data.durationMS > 0 ? data.durationMS : undefined
   return {
     id: typeof data.callID === 'string' && data.callID ? data.callID : item.id,
     name: typeof data.name === 'string' ? data.name : 'tool',
+    ...(title ? { title } : {}),
+    ...(kind ? { kind } : {}),
+    ...(locations ? { locations } : {}),
+    ...(diffs ? { diffs } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(outcomeUnknown ? { outcomeUnknown } : {}),
+    ...(durationMS !== undefined ? { durationMS } : {}),
     args: argsText(data.arguments),
     result: item.status === 'in_progress' ? undefined : item.content ?? '',
     error: failed ? (item.content || true) : undefined,
@@ -1043,12 +1128,22 @@ function projectTurn(
         if (item.content?.trim()) {
           segment.createdAt ??= item.createdAt
           settleMessages(segment)
+          let durationMS: number | undefined
+          if (item.status !== 'in_progress' && item.createdAt && item.updatedAt) {
+            const start = Date.parse(item.createdAt)
+            const end = Date.parse(item.updatedAt)
+            if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+              durationMS = end - start
+            }
+          }
           segment.trace.push({
             id: item.id,
             kind: 'reasoning',
             content: item.content,
             ...(item.status === 'in_progress' && !(turn && !isTurnActive(turn)) ? { pending: true } : {}),
             createdAt: item.createdAt,
+            ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
+            ...(durationMS !== undefined ? { durationMS } : {}),
           })
         }
         break
@@ -1117,7 +1212,7 @@ function projectTurn(
         const prompt = request.prompt || item.content || ''
         const questions = questionsOf(request)
         if (request.state === 'resolved') {
-          out.push(...flush([segment], turn, turnID, runID, false))
+          out.push(...flush(state, [segment], turn, turnID, runID, false))
           out.push({
             id: item.id, role: 'user', content: request.response?.answer ?? '', questionPrompt: prompt,
             ...(questions ? { questions } : {}),
@@ -1135,7 +1230,7 @@ function projectTurn(
         break
     }
   }
-  out.push(...flush([segment], turn, turnID, runID, true))
+  out.push(...flush(state, [segment], turn, turnID, runID, true))
   out.push(...steers)
   return out
 }
@@ -1245,7 +1340,7 @@ function dedupeRenderUI(segment: Segment): void {
   segment.trace = segment.trace.filter(entry => entry.kind !== 'tool' || !drop.has(entry.tool))
 }
 
-function flush(segments: Segment[], turn: Turn | undefined, turnID: string, runID: string | undefined, last: boolean): ChatMessage[] {
+function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, turnID: string, runID: string | undefined, last: boolean): ChatMessage[] {
   const out: ChatMessage[] = []
   segments.forEach((segment, index) => {
     dedupeRenderUI(segment)
@@ -1260,10 +1355,14 @@ function flush(segments: Segment[], turn: Turn | undefined, turnID: string, runI
     if (!final && !answer && segment.trace.length === 0) return
     const status = final ? progressStatus(turn?.status, turn?.cancelRequested) : 'completed'
     const active = final && isTurnActive(turn)
+    const plan = final ? state.plans?.get(turnID) : undefined
+    const mode = final ? state.modes?.get(turnID) : undefined
     const progress: ChatProgress = {
       status,
       startedAt: turn?.startedAt || turn?.createdAt,
       durationMS: final ? turn?.workedMS : undefined,
+      ...(plan ? { plan } : {}),
+      ...(mode ? { mode } : {}),
       trace: segment.trace,
     }
     const message: ChatMessage = {

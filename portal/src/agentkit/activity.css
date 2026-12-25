@@ -272,6 +272,7 @@
 .k-ai-execution-details__metadata dl { margin-top: 8px; }
 
 .k-ai-transcript-activity { min-width: 0; margin-block: 8px; font-size: 12px; line-height: 1.25rem; }
+.k-ai-transcript-activity--flat { margin-block: 2px; }
 .k-ai-transcript-activity .k-ai-action-row__toggle { font: inherit; }
 .k-ai-transcript-activity__toggle { display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 32px; border: 0; padding: 4px 0; background: transparent; color: var(--color-text-secondary); font: inherit; text-align: left; cursor: pointer; }
 .k-ai-transcript-activity__summary { min-width: 0; overflow-wrap: anywhere; }

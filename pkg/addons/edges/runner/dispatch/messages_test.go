@@ -181,3 +181,74 @@ func TestTurnSteeredFilteredAndCancelledToolStatusFails(t *testing.T) {
 		}
 	}
 }
+
+type metaPlanModeRecorder struct {
+	recorder
+	metaStarts []struct {
+		id, name, args string
+		meta           ToolMeta
+	}
+	plans [][]PlanEntry
+	modes []string
+}
+
+func (r *metaPlanModeRecorder) ToolStartWithMeta(id, name, args string, meta ToolMeta) {
+	r.metaStarts = append(r.metaStarts, struct {
+		id, name, args string
+		meta           ToolMeta
+	}{id, name, args, meta})
+}
+
+func (r *metaPlanModeRecorder) Plan(entries []PlanEntry) {
+	r.plans = append(r.plans, entries)
+}
+
+func (r *metaPlanModeRecorder) Mode(mode string) {
+	r.modes = append(r.modes, mode)
+}
+
+func TestPlanModeAndToolMetaRouteWithoutLeakingProse(t *testing.T) {
+	rec := &metaPlanModeRecorder{}
+	s := newStream(rec, 0)
+	s.observe(event(1, runner.EventProgress, "ignored plan", `{"type":"railgrid.plan","entries":[{"content":"Inspect files","status":"in_progress","priority":"high"}]}`))
+	s.observe(event(2, runner.EventProgress, "ignored mode", `{"type":"railgrid.mode","mode":"accept-edits"}`))
+	s.observe(event(3, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","name":"go test","title":"Run tests","kind":"execute","status":"in_progress","locations":[{"path":"pkg/a.go","line":4}],"diffs":[{"path":"pkg/a.go","additions":1,"deletions":0}]}}`))
+	s.observe(event(4, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","name":"go test","command":"go test ./...","status":"completed","exitCode":1,"diffs":[{"path":"pkg/a.go","additions":3,"deletions":1},{"path":"pkg/b.go","additions":2,"deletions":0}]}}`))
+
+	if s.text.Len() != 0 || len(rec.text) != 0 {
+		t.Fatalf("plan/mode leaked into prose: saved=%q live=%v", s.text.String(), rec.text)
+	}
+	if len(rec.plans) != 1 || len(rec.plans[0]) != 1 || rec.plans[0][0].Content != "Inspect files" {
+		t.Fatalf("unexpected plans: %+v", rec.plans)
+	}
+	if len(rec.modes) != 1 || rec.modes[0] != "accept-edits" {
+		t.Fatalf("unexpected modes: %+v", rec.modes)
+	}
+	if len(rec.metaStarts) != 1 || rec.metaStarts[0].meta.Title != "Run tests" || rec.metaStarts[0].meta.Kind != "execute" {
+		t.Fatalf("unexpected metaStarts: %+v", rec.metaStarts)
+	}
+	if len(rec.toolEnds) != 1 {
+		t.Fatalf("expected 1 toolEnd, got %d", len(rec.toolEnds))
+	}
+	end := rec.toolEnds[0]
+	if end.Args != "go test ./..." {
+		t.Fatalf("expected late-arriving args preserved, got %q", end.Args)
+	}
+	if !end.Failed || end.ExitCode == nil || *end.ExitCode != 1 {
+		t.Fatalf("expected failed exitCode=1, got %+v", end)
+	}
+	if end.Meta.Title != "Run tests" || len(end.Meta.Locations) != 1 || len(end.Meta.Diffs) != 2 {
+		t.Fatalf("expected merged meta on toolEnd, got %+v", end.Meta)
+	}
+	if end.Meta.Diffs[0].Path != "pkg/a.go" || end.Meta.Diffs[0].Additions != 3 || end.Meta.Diffs[1].Path != "pkg/b.go" {
+		t.Fatalf("expected diffs merged by path, got %+v", end.Meta.Diffs)
+	}
+
+	plain := &recorder{}
+	s2 := newStream(plain, 0)
+	s2.observe(event(1, runner.EventProgress, "should not leak", `{"type":"railgrid.plan","entries":[{"content":"Hidden","status":"pending"}]}`))
+	s2.observe(event(2, runner.EventProgress, "should not leak", `{"type":"railgrid.mode","mode":"plan"}`))
+	if s2.text.Len() != 0 || len(plain.text) != 0 {
+		t.Fatalf("plain observer received plan/mode prose: saved=%q live=%v", s2.text.String(), plain.text)
+	}
+}

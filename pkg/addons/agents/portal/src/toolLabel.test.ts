@@ -21,4 +21,11 @@ describe('formatToolLabel', () => {
     expect(formatToolLabel('worksuite__worksuite')).toBe('Worksuite worksuite')
     expect(formatToolLabel('mcp__worksuite__comment')).toBe('Mcp worksuite comment')
   })
+
+  it('preserves freeform titles, file paths, and shell commands containing whitespace', () => {
+    expect(formatToolLabel('File portal/src/agentkit/AITranscriptActivity.vue')).toBe('File portal/src/agentkit/AITranscriptActivity.vue')
+    expect(formatToolLabel('git check-ignore -v portal/node_modules')).toBe('git check-ignore -v portal/node_modules')
+    expect(formatToolLabel('Run update_steps')).toBe('Run update steps')
+    expect(formatToolLabel('Run exit_plan_mode')).toBe('Run exit plan mode')
+  })
 })

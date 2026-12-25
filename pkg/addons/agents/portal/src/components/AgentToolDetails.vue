@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import AIExecutionDetails from '@portal/agentkit/AIExecutionDetails.vue'
 import type { AIExecutionView } from '@portal/agentkit/activity'
 import { redactTechnicalSecrets } from '../failure-presentation'
-import { toolCommand, toolOutcome } from '../toolExecution'
+import { formatDiffSummary, toolCommand, toolOutcome } from '../toolExecution'
 import { prettyJSON, type ToolCall } from '../types'
 
 const props = defineProps<{
@@ -23,11 +23,23 @@ const execution = computed<AIExecutionView>(() => {
   const output = text
     ? [command || outcome || props.tool.error ? redactTechnicalSecrets(text) : prettyJSON(text)]
     : undefined
+  const fields = [
+    ...(props.tool.locations?.length ? [{
+      label: props.tool.locations.length === 1 ? 'Location' : 'Locations',
+      value: props.tool.locations.map(loc => loc.line ? `${loc.path}:${loc.line}` : loc.path).join(', '),
+    }] : []),
+    ...(props.tool.diffs?.length ? [{
+      label: 'Changes',
+      value: formatDiffSummary(props.tool.diffs) || props.tool.diffs.map(d => d.path).join(', '),
+    }] : []),
+  ]
+  const headingLabel = props.tool.title?.trim() || props.tool.name
   return {
     ...(command ? {
       command,
     } : {}),
-    heading: command ? 'Shell' : `Tool · ${props.tool.name}`,
+    heading: command ? (props.tool.title?.trim() || 'Shell') : `Tool · ${headingLabel}`,
+    ...(fields.length ? { fields } : {}),
     ...(!command && props.tool.args ? { input: prettyJSON(props.tool.args), inputLabel: 'Arguments' } : {}),
     output,
     outputLabel: command || !output ? undefined : !outcome && props.tool.error ? 'Error' : 'Output',

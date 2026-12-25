@@ -1212,6 +1212,64 @@ railgrid-addon-agents .agents-trace-reasoning-disclosure {
   min-width: 0;
   gap: 4px;
 }
+railgrid-addon-agents .agents-trace-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-block-end: 6px;
+  font-size: 11px;
+  color: var(--color-text-muted, #8587a1);
+}
+railgrid-addon-agents .agents-trace-mode__label {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.8;
+}
+railgrid-addon-agents .agents-trace-mode__value {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border-subtle, rgba(138, 140, 166, 0.25));
+  color: var(--color-text-secondary, #8a8ca6);
+}
+railgrid-addon-agents .agents-trace-plan {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.4;
+}
+railgrid-addon-agents .agents-trace-plan__step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-muted, #8587a1);
+}
+railgrid-addon-agents .agents-trace-plan__step.is-in_progress {
+  color: var(--color-text-primary, inherit);
+}
+railgrid-addon-agents .agents-trace-plan__step.is-completed {
+  opacity: 0.7;
+}
+railgrid-addon-agents .agents-trace-plan__icon {
+  flex: none;
+}
+railgrid-addon-agents .agents-trace-plan__icon.is-busy {
+  animation: k-ai-activity-spin 0.9s linear infinite;
+}
+railgrid-addon-agents .agents-trace-reasoning__live-preview {
+  max-height: 4.5em;
+  overflow: hidden;
+  padding-inline-start: 10px;
+  border-left: 2px solid var(--color-border-subtle, rgba(138, 140, 166, 0.25));
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--color-text-secondary, #8a8ca6);
+  white-space: pre-wrap;
+  -webkit-mask-image: linear-gradient(to bottom, black 0, black 55%, transparent 100%);
+  mask-image: linear-gradient(to bottom, black 0, black 55%, transparent 100%);
+}
 railgrid-addon-agents .agents-trace-reasoning__toggle {
   display: inline-flex;
   align-items: center;

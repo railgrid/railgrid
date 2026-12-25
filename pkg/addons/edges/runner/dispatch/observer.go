@@ -56,6 +56,34 @@ type Observer interface {
 	Aborted(ctx context.Context) error
 }
 
+// ToolLocation represents a file path and optional line referenced by a tool call.
+type ToolLocation struct {
+	Path string `json:"path"`
+	Line *int   `json:"line,omitempty"`
+}
+
+// ToolDiff summarizes a file diff emitted by a tool call.
+type ToolDiff struct {
+	Path      string `json:"path"`
+	Additions int    `json:"additions,omitempty"`
+	Deletions int    `json:"deletions,omitempty"`
+}
+
+// ToolMeta carries optional standard ACP presentation metadata for a tool call.
+type ToolMeta struct {
+	Title     string         `json:"title,omitempty"`
+	Kind      string         `json:"kind,omitempty"`
+	Locations []ToolLocation `json:"locations,omitempty"`
+	Diffs     []ToolDiff     `json:"diffs,omitempty"`
+}
+
+// PlanEntry is one step of an ACP execution plan.
+type PlanEntry struct {
+	Content  string `json:"content"`
+	Status   string `json:"status"`
+	Priority string `json:"priority,omitempty"`
+}
+
 // ToolResult is one finished tool call.
 type ToolResult struct {
 	ID     string
@@ -68,6 +96,8 @@ type ToolResult struct {
 	OutcomeUnknown bool
 	// Duration is the elapsed time reported by the harness, when available.
 	Duration time.Duration
+	// Meta carries optional structured ACP presentation metadata.
+	Meta ToolMeta
 }
 
 // AssistantResult is the completed assistant response and its active model
@@ -91,6 +121,25 @@ type AssistantObserver interface {
 // Summary.Text or Summary.Final.
 type ReasoningObserver interface {
 	Reasoning(delta string)
+}
+
+// ToolMetaObserver is an optional Observer extension receiving structured ACP
+// tool metadata on tool start. It is deliberately not implemented on Noop so
+// observers that embed Noop and override ToolStart continue to receive calls.
+type ToolMetaObserver interface {
+	ToolStartWithMeta(id, name, args string, meta ToolMeta)
+}
+
+// PlanObserver is an optional Observer extension receiving ACP session plan
+// updates separately from assistant prose.
+type PlanObserver interface {
+	Plan(entries []PlanEntry)
+}
+
+// ModeObserver is an optional Observer extension receiving ACP session mode
+// changes separately from assistant prose.
+type ModeObserver interface {
+	Mode(mode string)
 }
 
 // SubagentStatus names where a harness-spawned subagent stands.
@@ -146,6 +195,8 @@ type Noop struct{}
 
 func (Noop) Text(string)                      {}
 func (Noop) Reasoning(string)                 {}
+func (Noop) Plan([]PlanEntry)                 {}
+func (Noop) Mode(string)                      {}
 func (Noop) ToolStart(string, string, string) {}
 func (Noop) ToolEnd(ToolResult)               {}
 func (Noop) Checkpoint(Snapshot)              {}
