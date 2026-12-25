@@ -15,6 +15,7 @@ const props = withDefaults(defineProps<{
 }>(), { expandedRowKeys: undefined, flat: false })
 const emit = defineEmits<{ toggleRow: [id: string] }>()
 const manualOpen = ref<boolean>()
+const animateDisclosure = ref(false)
 const list = ref<HTMLElement | null>(null)
 const follow = ref(true)
 const showAll = ref(false)
@@ -28,7 +29,7 @@ const attention = computed(() => props.rows.some(row => row.attention))
 const title = computed(() => activitySummaryTitle(props.rows))
 const categories = computed(() => new Set(props.rows.map(activityCategory)))
 const summaryIcon = computed(() => categories.value.has('edit') ? Pencil : categories.value.has('inspect') ? (props.rows.some(row => activityCategory(row) === 'inspect' && !['read', 'list', 'search'].includes(row.iconKey || '')) ? Search : Folder) : categories.value.has('run') ? TerminalSquare : Plug)
-const open = computed(() => manualOpen.value ?? (busy.value || props.rows.some(isExpanded)))
+const open = computed(() => manualOpen.value ?? props.rows.some(isExpanded))
 const bounded = computed(() => props.rows.length > 8 && !showAll.value && !props.rows.some(isExpanded))
 function isExpanded(row: AIActivityRow): boolean {
   return Boolean(row.expandable && (props.expandedRowKeys ? props.expandedRowKeys.includes(row.id) : expandedRows.value.has(row.id)))
@@ -42,7 +43,16 @@ function toggleRow(row: AIActivityRow): void {
   }
   emit('toggleRow', row.id)
 }
-function toggleGroup(): void { manualOpen.value = !open.value }
+function toggleGroup(): void {
+  animateDisclosure.value = true
+  manualOpen.value = !open.value
+}
+watch(single, (isSingle, wasSingle) => {
+  animateDisclosure.value = false
+  if (!isSingle && wasSingle && manualOpen.value === undefined && props.rows.some(isExpanded)) {
+    manualOpen.value = true
+  }
+})
 function onScroll(): void {
   const el = list.value
   if (el) follow.value = el.scrollHeight - el.scrollTop - el.clientHeight < 36
@@ -82,7 +92,7 @@ ensureAgentUIStyles()
       <span class="k-ai-transcript-activity__summary">{{ title }} · {{ rows.length }} calls<span v-if="nonzeroExits"> · {{ nonzeroExits }} nonzero {{ nonzeroExits === 1 ? 'exit' : 'exits' }}</span><span v-if="failures"> · {{ failures }} failed or canceled</span><span v-if="reviewCount"> · {{ reviewCount }} to review</span><span v-else-if="attention && !failures"> · Needs attention</span></span>
       <ChevronRight class="k-ai-transcript-activity__chevron" :class="{ 'is-expanded': open }" aria-hidden="true" />
     </button>
-    <Transition name="k-ai-disclosure">
+    <Transition :css="animateDisclosure" name="k-ai-disclosure">
       <div v-show="single || open" class="k-ai-disclosure">
         <div class="k-ai-disclosure__inner">
           <div ref="list" :id="panelId" @scroll="onScroll" class="k-ai-transcript-activity__list" :class="{ 'is-bounded': bounded, 'is-grouped': !single }">
