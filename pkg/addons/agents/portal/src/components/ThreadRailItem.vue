@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Archive, ArchiveRestore, CircleHelp, Loader2, MoreVertical, Pin, Users } from 'lucide-vue-next'
 import AIProviderBrandIcon from '@portal/agentkit/AIProviderBrandIcon.vue'
 import type { ProviderBrand } from '../providerBrand'
@@ -44,6 +44,7 @@ const showInlineProviderIcon = computed(() =>
 
 const emit = defineEmits<{
   select: []
+  prefetch: []
   'quick-archive': []
   'open-menu': [anchor: HTMLElement]
   'open-context-menu': [payload: { anchor: HTMLElement; point: { x: number; y: number } }]
@@ -66,6 +67,19 @@ const renameInputRef = ref<HTMLInputElement | null>(null)
 const renameDraft = ref('')
 const composing = ref(false)
 let renameSettled = false
+const PREFETCH_HOVER_DWELL_MS = 120
+let prefetchTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearPrefetchTimer(): void {
+  if (prefetchTimer !== null) {
+    clearTimeout(prefetchTimer)
+    prefetchTimer = null
+  }
+}
+
+onBeforeUnmount(() => {
+  clearPrefetchTimer()
+})
 
 watch(() => props.renaming, async active => {
   composing.value = false
@@ -85,7 +99,14 @@ function startRename(): void {
 function onSelectClick(event: MouseEvent): void {
   if (event.detail > 1) return
   emit('hover-end')
+  clearPrefetchTimer()
   emit('select')
+}
+
+function onSelectPointerDown(event: PointerEvent): void {
+  if (props.active || props.renaming || event.button !== 0) return
+  clearPrefetchTimer()
+  emit('prefetch')
 }
 
 function commitRename(restoreFocus = false): void {
@@ -126,6 +147,18 @@ function onRenameKeydown(event: KeyboardEvent): void {
 function onMouseEnter(): void {
   if (props.renaming || props.menuOpen || !rowRef.value) return
   emit('hover-start', rowRef.value)
+  if (!props.active) {
+    clearPrefetchTimer()
+    prefetchTimer = setTimeout(() => {
+      prefetchTimer = null
+      if (!props.active && !props.renaming && !props.menuOpen) emit('prefetch')
+    }, PREFETCH_HOVER_DWELL_MS)
+  }
+}
+
+function onMouseLeave(): void {
+  clearPrefetchTimer()
+  emit('hover-end')
 }
 
 function openMenu(): void {
@@ -167,6 +200,7 @@ function onDragStart(event: DragEvent): void {
     return
   }
   emit('hover-end')
+  clearPrefetchTimer()
   emit('dragstart', event)
 }
 </script>
@@ -189,7 +223,7 @@ function onDragStart(event: DragEvent): void {
     }"
     :draggable="draggable && !renaming && !busy ? 'true' : undefined"
     @mouseenter="onMouseEnter"
-    @mouseleave="emit('hover-end')"
+    @mouseleave="onMouseLeave"
     @contextmenu="onContextMenu"
     @dragstart="onDragStart"
     @dragover="emit('dragover', $event, computeDropPlacement($event))"
@@ -217,6 +251,7 @@ function onDragStart(event: DragEvent): void {
         type="button"
         class="k-ai-conversation-rail__item-select agents-threads-item__btn"
         :aria-current="active ? 'page' : undefined"
+        @pointerdown="onSelectPointerDown"
         @click="onSelectClick"
       >
         <span class="agents-threads-item__row">

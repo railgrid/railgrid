@@ -3126,9 +3126,11 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(loadEarlierMatch).toContain('seenTerminalTurnIDs.add')
     expect(loadEarlierMatch).toContain('seenPendingRequestIDs.add')
 
+    const seedSeenMatch = chatSource.match(/function seedSeenSetsFromState[\s\S]*?(?=\nfunction hydrateSnapshotMetadata)/)?.[0] ?? ''
+    expect(seedSeenMatch).toContain('pendingRequests(state)')
     const openSessionMatch = chatSource.match(/function openSession[\s\S]*?(?=\n\/\/ A turn a Run started)/)?.[0] ?? ''
     expect(openSessionMatch).toContain('opts?: { fresh?: boolean }')
-    expect(openSessionMatch).toContain('pendingRequests(state)')
+    expect(openSessionMatch).toContain('seedSeenSetsFromState(state, opts)')
 
     const submitMatch = chatSource.match(/async function submitMessage[\s\S]*?(?=\nfunction send)/)?.[0] ?? ''
     expect(submitMatch).toContain('openSession(session, { fresh: true })')
@@ -3232,11 +3234,11 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const setProjectsSlice = chatSource.match(
       /async function setSessionProjects\([\s\S]*?(?=\nasync function setSessionProject\()/,
     )?.[0] ?? ''
-    const healSlice = chatSource.match(
-      /const serverProjects = projectsFromSession\(snapshot\.session\)[\s\S]*?persistedProjectsBySession\.set\(id, boundProjects\)\n        \}/,
+    const hydrateSlice = chatSource.match(
+      /function hydrateSnapshotMetadata\([\s\S]*?(?=\nconst seenProjectToolItems)/,
     )?.[0] ?? ''
     expect(setProjectsSlice).toBeTruthy()
-    expect(healSlice).toBeTruthy()
+    expect(hydrateSlice).toBeTruthy()
 
     const normalize = (list: string[]) => {
       const seen = new Set<string>()
@@ -3251,26 +3253,40 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     }
     const sameProjectList = (a: readonly string[] | undefined, b: readonly string[]) =>
       Boolean(a && a.length === b.length && a.every((v, i) => v === b[i]))
-    const compiled = ts.transpileModule(`${setProjectsSlice}\nasync function runHeal() {\n${healSlice}\n}\n`, {
+    const compiled = ts.transpileModule(`${setProjectsSlice}\n${hydrateSlice}\n`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText
 
-    const editSession = vi.fn(async (_agent: string, patch: { sessionID: string; settings: Record<string, unknown> }) => ({
-      id: patch.sessionID,
-      settings: patch.settings,
-    }))
+    const editSession = vi.fn(async (_agent: string, patch: { sessionID: string; settings: Record<string, unknown> }) => {
+      const current = sessions.value.find(item => item.id === patch.sessionID)
+      return { ...current, id: patch.sessionID, settings: patch.settings }
+    })
     const persistedProjectsBySession = new Map<string, string[]>()
     const setSessionProjectsCache = vi.fn()
     const emitSessionProjects = vi.fn()
-    const sessions = ref<Array<{ id: string; settings?: Record<string, unknown> }>>([])
+    const seenProjectToolItems = new Set<string>()
+    const seenLiveUIMocks = new Set<string>()
+    const sessions = ref<Array<{ id: string; title?: string; settings?: Record<string, unknown> }>>([])
     const sessionID = ref('chat-3432')
     const snapshotSession = {
       id: 'chat-3432',
+      title: 'Older snapshot title',
       settings: { project: 'chicago-weather', reasoningEffortByModel: { m1: 'high' } },
     }
-    const state = { sessionID: 'chat-3432', session: snapshotSession }
-    const chat = ref<typeof state | null>(null)
-    const snapshot = { session: snapshotSession, items: [] as unknown[] }
+    const previousState = {
+      sessionID: 'chat-prev',
+      session: {
+        id: 'chat-prev',
+        settings: { project: 'other-project', reasoningEffortByModel: { m1: 'low' } },
+      },
+    }
+    const chat = ref<typeof previousState | null>(previousState)
+    const snapshot = {
+      session: snapshotSession,
+      items: [
+        { id: 'tool-1', type: 'tool_call', status: 'completed' },
+      ] as unknown[],
+    }
 
     const projectsFromSession = (s?: { settings?: Record<string, unknown> }) => {
       if (!s?.settings) return []
@@ -3281,26 +3297,25 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       return normalize([primary, ...arr])
     }
 
+    const api = { cluster: 'c1', editSession }
     const runner = new Function(
-      'api', 'props', 'name', 'id', 'snapshot', 'snapshotProjects', 'state', 'chat', 'sessions', 'sessionID',
-      'persistedProjectsBySession', 'projectsFromSession', 'isSessionProjectUnlinked', 'resolveSessionProjects',
+      'props', 'chat', 'sessions', 'sessionID',
+      'persistedProjectsBySession', 'seenProjectToolItems', 'seenLiveUIMocks',
+      'extractProjectFromToolItem', 'projectsFromSession', 'isSessionProjectUnlinked', 'resolveSessionProjects',
       'normalizeProjectList', 'sameProjectList', 'extractProjectFromPageContext', 'setSessionProjectsCache', 'emitSessionProjects',
       `${compiled}
-      return { runHeal, setSessionProjects }`,
+      return { hydrateSnapshotMetadata, setSessionProjects }`,
     )(
-      { cluster: 'c1', editSession },
-      { name: 'workspace-assistant', api: { cluster: 'c1', editSession } },
-      'workspace-assistant',
-      'chat-3432',
-      snapshot,
-      ['chicago-weather-hub', 'chicago-weather'],
-      state,
+      { name: 'workspace-assistant', api },
       chat,
       sessions,
       sessionID,
       persistedProjectsBySession,
+      seenProjectToolItems,
+      seenLiveUIMocks,
+      (item: { id: string }) => item.id === 'tool-1' ? { project: 'chicago-weather-hub', created: true, mutated: false } : null,
       projectsFromSession,
-      () => false,
+      (_c: string, _n: string, s?: { settings?: Record<string, unknown> }) => s?.settings?.projectUnlinked === true,
       (_c: string, _n: string, s?: { settings?: Record<string, unknown> }) => projectsFromSession(s),
       normalize,
       sameProjectList,
@@ -3309,11 +3324,15 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       emitSessionProjects,
     )
 
-    await runner.runHeal()
+    runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-3432', snapshot)
     await Promise.resolve()
     await Promise.resolve()
 
-    expect(chat.value?.sessionID).toBe('chat-3432')
+    expect(chat.value?.sessionID).toBe('chat-prev')
+    expect(chat.value?.session.settings).toEqual({
+      project: 'other-project',
+      reasoningEffortByModel: { m1: 'low' },
+    })
     expect(editSession).toHaveBeenCalledTimes(1)
     expect(editSession).toHaveBeenCalledWith('workspace-assistant', {
       sessionID: 'chat-3432',
@@ -3324,6 +3343,41 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       },
     })
     expect(emitSessionProjects).toHaveBeenCalledWith('chat-3432', ['chicago-weather-hub', 'chicago-weather'])
+
+    // Speculative prefetched snapshots must not overwrite newer rail metadata,
+    // and self-heal must run against the current rail entry instead of stale snapshot settings.
+    sessions.value = [
+      { id: 'chat-3432', title: 'Newer rail title', settings: { project: 'chicago-weather', reasoningEffortByModel: { m1: 'medium' } } },
+    ]
+    persistedProjectsBySession.clear()
+    editSession.mockClear()
+    runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-3432', snapshot, { prefetched: true })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(sessions.value[0].title).toBe('Newer rail title')
+    expect(editSession).toHaveBeenCalledTimes(1)
+    expect(editSession).toHaveBeenCalledWith('workspace-assistant', {
+      sessionID: 'chat-3432',
+      settings: {
+        project: 'chicago-weather-hub',
+        projects: ['chicago-weather-hub', 'chicago-weather'],
+        reasoningEffortByModel: { m1: 'medium' },
+      },
+    })
+
+    // If the rail entry was unlinked after hover, a prefetched snapshot must not re-link it.
+    sessions.value = [
+      { id: 'chat-3432', title: 'Unlinked title', settings: { projectUnlinked: true } },
+    ]
+    persistedProjectsBySession.clear()
+    editSession.mockClear()
+    runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-3432', snapshot, { prefetched: true })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(editSession).not.toHaveBeenCalled()
+    expect(sessions.value[0].title).toBe('Unlinked title')
     expect(chatSource).toContain('const boundProjectForContext = props.activeProject?.trim()')
     expect(workspaceSource).toContain(':active-project="activeProjectName || undefined"')
     expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"')
@@ -4361,11 +4415,11 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       const state = scope.run(() =>
         new Function(
           'ref', 'watch', 'props', 'pendingProject', 'anchoredProjectName',
-          'takePendingProjectHandoff', 'takePendingProjectTabHandoff',
+          'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'clearOptimisticSelection',
           `${compiledClusterWatch}\nreturn { resumeProject, pendingWorkbenchTab }`,
         )(
           ref, watch, props, pendingProject, anchoredProjectName,
-          takePendingProjectHandoff, takePendingProjectTabHandoff,
+          takePendingProjectHandoff, takePendingProjectTabHandoff, () => {},
         ),
       ) as { resumeProject: { value: string }; pendingWorkbenchTab: { value: string } }
       expect(pendingProject.value).toBe('imported-app')

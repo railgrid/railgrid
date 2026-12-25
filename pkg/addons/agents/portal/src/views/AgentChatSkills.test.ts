@@ -88,6 +88,7 @@ function setupAgentChatSkills(options: {
     'sessionID', 'messagesHasSnapshot', 'selectingSessionID', 'chat', 'turn', 'stopping',
     'draft', 'contentParts', 'attachmentsUnavailable', 'sending', 'agentReady', 'draftLoading',
     'draftReceipts', 'draftSkillIDs', 'toast', 'captureAuthority', 'authorityIsCurrent',
+    'getCachedSkillCatalog', 'loadOrDedupeSkillCatalog',
     `return (() => {
       const propsProxy = new Proxy({}, { get: (_t, k) => props.value[k] });
       ${compiledSkills.replace(/props\./g, 'propsProxy.')}
@@ -104,6 +105,7 @@ function setupAgentChatSkills(options: {
     draft, contentParts, attachmentsUnavailable, sending, agentReady, draftLoading,
     () => [], draftSkillIDs, (kind: string, message: string) => toasts.push({ kind, message }),
     () => ({ api: props.value.api }), () => true,
+    () => undefined, (_c: string, _a: string, _k: string, load: () => Promise<unknown>) => load(),
   )
 
   return { props, agent, draft, contentParts, attachmentsUnavailable, toasts, ...state }

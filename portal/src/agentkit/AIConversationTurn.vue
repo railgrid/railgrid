@@ -5,40 +5,12 @@
   retain transport, projection, ordering, sanitization, and lifecycle state;
   each presentation surface arrives through a named slot.
 -->
-<script setup lang="ts">
-import { Comment, Fragment, Text, computed, useSlots, type VNode } from 'vue'
+<script lang="ts">
+import { Comment, Fragment, Text, computed, defineComponent, h, type PropType, type VNode } from 'vue'
 import AIMessage from './AIMessage.vue'
 import { ensureAgentUIStyles } from '../agentkit/styles'
 import type { AIConversationTurnRole } from './conversation'
 import { safeConversationID } from './conversation'
-
-const props = withDefaults(defineProps<{
-  /** Stable provider-owned turn identity. */
-  turnId?: string
-  /** Compatibility alias for adapters that already call the identity `id`. */
-  id?: string
-  /** Compatibility alias for message-oriented projections. */
-  messageId?: string
-  role: AIConversationTurnRole
-  bubble?: boolean
-  ariaLabel?: string
-  copyText?: string
-}>(), {
-  turnId: '',
-  id: '',
-  messageId: '',
-  bubble: false,
-  ariaLabel: '',
-  copyText: '',
-})
-
-const generatedTurnID = safeConversationID('k-ai-conversation-turn')
-const resolvedTurnID = computed(() => {
-  const value = props.turnId || props.id || props.messageId
-  return value ? safeConversationID('k-ai-conversation-turn', value) : generatedTurnID
-})
-
-const slots = useSlots()
 
 /**
  * Vue keeps a declared conditional slot as a comment vnode while its
@@ -63,60 +35,110 @@ function hasRenderableNodes(nodes: readonly unknown[]): boolean {
   })
 }
 
-function hasRenderableSlot(name: string): boolean {
-  const slot = slots[name]
-  return Boolean(slot && hasRenderableNodes(slot()))
-}
+export default defineComponent({
+  name: 'AIConversationTurn',
+  props: {
+    /** Stable provider-owned turn identity. */
+    turnId: { type: String, default: '' },
+    /** Compatibility alias for adapters that already call the identity `id`. */
+    id: { type: String, default: '' },
+    /** Compatibility alias for message-oriented projections. */
+    messageId: { type: String, default: '' },
+    role: { type: String as PropType<AIConversationTurnRole>, required: true },
+    bubble: { type: Boolean, default: false },
+    ariaLabel: { type: String, default: '' },
+    copyText: { type: String, default: '' },
+  },
+  setup(props, { slots }) {
+    const generatedTurnID = safeConversationID('k-ai-conversation-turn')
+    const resolvedTurnID = computed(() => {
+      const value = props.turnId || props.id || props.messageId
+      return value ? safeConversationID('k-ai-conversation-turn', value) : generatedTurnID
+    })
 
-function outputSlotName(): 'output' | 'default' | undefined {
-  if (hasRenderableSlot('output')) return 'output'
-  if (hasRenderableSlot('default')) return 'default'
-  return undefined
-}
+    // Evaluate each slot at most once per render and reuse the resulting VNodes
+    // so conditional slot checks never duplicate child vnode creation.
+    function renderableSlot(name: string): VNode[] | undefined {
+      const slot = slots[name]
+      if (!slot) return undefined
+      const nodes = slot()
+      return hasRenderableNodes(nodes) ? nodes : undefined
+    }
 
-ensureAgentUIStyles()
+    ensureAgentUIStyles()
+
+    return () => {
+      const beforeNodes = renderableSlot('before')
+      const progressNodes = renderableSlot('progress')
+      const traceNodes = renderableSlot('trace')
+      const outputSlotName = (() => {
+        const out = renderableSlot('output')
+        if (out) return { name: 'output' as const, nodes: out }
+        const def = renderableSlot('default')
+        if (def) return { name: 'default' as const, nodes: def }
+        return undefined
+      })()
+      const interruptNodes = renderableSlot('interrupt')
+      const metadataNodes = renderableSlot('metadata')
+      const afterNodes = renderableSlot('after')
+
+      // Reuse each pre-evaluated VNode[] only on AIMessage's initial call for
+      // this render pass; if AIMessage re-renders independently (e.g. Copy
+      // button state change), re-invoke the parent slots so mounted VNodes
+      // are never recycled across independent child renders.
+      const messageSlots: Record<string, () => VNode[]> = {}
+      if (beforeNodes || progressNodes || traceNodes) {
+        let beforeUsed = false
+        messageSlots.before = () => {
+          const b = beforeUsed ? renderableSlot('before') : beforeNodes
+          const p = beforeUsed ? renderableSlot('progress') : progressNodes
+          const t = beforeUsed ? renderableSlot('trace') : traceNodes
+          beforeUsed = true
+          const children: VNode[] = []
+          if (b) children.push(h('div', { class: 'k-ai-conversation-turn__before' }, b))
+          if (p) children.push(h('div', { class: 'k-ai-conversation-turn__progress' }, p))
+          if (t) children.push(h('div', { class: 'k-ai-conversation-turn__trace' }, t))
+          return children
+        }
+      }
+      if (outputSlotName) {
+        let outputUsed = false
+        messageSlots.default = () => {
+          if (!outputUsed) {
+            outputUsed = true
+            return outputSlotName.nodes
+          }
+          return renderableSlot('output') ?? renderableSlot('default') ?? []
+        }
+      }
+      if (interruptNodes || metadataNodes || afterNodes) {
+        let afterUsed = false
+        messageSlots.after = () => {
+          const i = afterUsed ? renderableSlot('interrupt') : interruptNodes
+          const m = afterUsed ? renderableSlot('metadata') : metadataNodes
+          const a = afterUsed ? renderableSlot('after') : afterNodes
+          afterUsed = true
+          const children: VNode[] = []
+          if (i) children.push(h('div', { class: 'k-ai-conversation-turn__interrupt' }, i))
+          if (m) children.push(h('div', { class: 'k-ai-conversation-turn__metadata' }, m))
+          if (a) children.push(h('div', { class: 'k-ai-conversation-turn__after' }, a))
+          return children
+        }
+      }
+
+      return h(
+        AIMessage,
+        {
+          id: resolvedTurnID.value,
+          class: 'k-ai-conversation-turn',
+          role: props.role,
+          bubble: props.bubble,
+          copyText: props.copyText,
+          ariaLabel: props.ariaLabel || undefined,
+        },
+        messageSlots,
+      )
+    }
+  },
+})
 </script>
-
-<template>
-  <AIMessage
-    :id="resolvedTurnID"
-    class="k-ai-conversation-turn"
-    :role="role"
-    :bubble="bubble"
-    :copy-text="copyText"
-    :aria-label="ariaLabel || undefined"
-  >
-    <template v-if="hasRenderableSlot('before') || hasRenderableSlot('progress') || hasRenderableSlot('trace')" #before>
-      <div v-if="hasRenderableSlot('before')" class="k-ai-conversation-turn__before">
-        <slot name="before" />
-      </div>
-      <div v-if="hasRenderableSlot('progress')" class="k-ai-conversation-turn__progress">
-        <slot name="progress" />
-      </div>
-      <div v-if="hasRenderableSlot('trace')" class="k-ai-conversation-turn__trace">
-        <slot name="trace" />
-      </div>
-    </template>
-
-    <template v-if="outputSlotName()" #default>
-      <template v-if="outputSlotName() === 'output'">
-        <slot name="output" />
-      </template>
-      <template v-else>
-        <slot />
-      </template>
-    </template>
-
-    <template v-if="hasRenderableSlot('interrupt') || hasRenderableSlot('metadata') || hasRenderableSlot('after')" #after>
-      <div v-if="hasRenderableSlot('interrupt')" class="k-ai-conversation-turn__interrupt">
-        <slot name="interrupt" />
-      </div>
-      <div v-if="hasRenderableSlot('metadata')" class="k-ai-conversation-turn__metadata">
-        <slot name="metadata" />
-      </div>
-      <div v-if="hasRenderableSlot('after')" class="k-ai-conversation-turn__after">
-        <slot name="after" />
-      </div>
-    </template>
-  </AIMessage>
-</template>

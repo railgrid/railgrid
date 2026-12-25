@@ -153,7 +153,7 @@ function mountChatDraftLogic() {
     'sessionID', 'pendingSessionID', 'user', 'draftKey',
     'sending', 'draft', 'contentParts', 'attachmentsPending',
     'readChatDraft', 'writeChatDraft', 'pendingAutoSend', 'pendingPrimedFocus',
-    'agentReady', 'sessionInputReady', 'firstSelection', 'openSession', 'focusComposer',
+    'agentReady', 'sessionInputReady', 'firstSelection', 'openSession', 'focusComposer', 'syncThreadCacheUser',
     `${compiled}
     return { applyDraft, sendPrompt, sessionID, draft, contentParts, pendingAutoSend, attachmentsPending }`,
   )(
@@ -163,7 +163,7 @@ function mountChatDraftLogic() {
     sending, draft, contentParts, attachmentsPending,
     (k: string) => savedDrafts[k] ?? { content: '', contentParts: [] },
     (k: string, v: { content: string; contentParts: Array<{ type: string; text?: string }> }) => { savedDrafts[k] = v },
-    pendingAutoSend, pendingPrimedFocus, agentReady, sessionInputReady, firstSelection, openSession, focusComposer,
+    pendingAutoSend, pendingPrimedFocus, agentReady, sessionInputReady, firstSelection, openSession, focusComposer, () => {},
   )
 
   return { ...result, openSession, focusComposer }

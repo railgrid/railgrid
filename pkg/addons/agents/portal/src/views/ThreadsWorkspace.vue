@@ -70,6 +70,7 @@ import ThreadsZeroAgentsState from '../components/ThreadsZeroAgentsState.vue'
 import ThreadSidebarMenu from '../components/ThreadSidebarMenu.vue'
 import { ApiError, type ApiClient } from '../api'
 import { deleteProject } from '../projectsApi'
+import { cancelPendingPrefetchesForCluster, invalidateCachedThread, prefetchThreadSnapshot, syncThreadCacheUser, THREAD_SNAPSHOT_LIMIT } from '../chat/threadCache'
 import { bootstrapWorkspaceAssistant } from '../workspaceBootstrap'
 import {
   activateAgentWorkbenchTab,
@@ -243,6 +244,9 @@ const edgesList = computed(() => { revision.value; return props.store.edges?.dat
 const workspaceLocalProjects = computed(() => localProjectCatalogForEdges(edgesList.value))
 const declaredLocalProjectKeys = computed(() => declaredLocalProjectKeysForEdges(edgesList.value))
 const userKey = computed(() => props.api.ctx.user?.id || props.api.ctx.user?.email || '')
+watch(userKey, next => {
+  syncThreadCacheUser(next)
+}, { immediate: true })
 
 const defaultAgentName = computed(() => preferredAgentName(agentsList.value))
 
@@ -720,11 +724,12 @@ const sidebarAgentOptions = computed(() =>
 )
 const filteredActive = computed(() => {
   const allowRemoved = showRemovedProjects.value || Boolean(searchQuery.value.trim())
+  const hasRemoved = !allowRemoved && sourceEntries.value.some(isEntryOnlyInRemovedProject)
   return sortAggregateThreads(
     sourceEntries.value.filter(entry =>
       matchesFilter(entry)
       && (!unreadOnly.value || unreadKeySet.value.has(threadKey(entry.agentName, entry.session.id)))
-      && (allowRemoved || !isEntryOnlyInRemovedProject(entry) || isActiveSelectedEntry(entry)),
+      && (!hasRemoved || !isEntryOnlyInRemovedProject(entry) || isActiveSelectedEntry(entry)),
     ),
     sidebarPrefs.value.sortBy,
   )
@@ -789,16 +794,19 @@ function allKnownProjectGroups(
     includeEmptyFolders: true,
   }).filter(isProjectGroup)
 }
-const groupedActive = computed(() => {
+const rawGroupedActive = computed(() => {
   folderRevision.value
-  const allowRemoved = showRemovedProjects.value || Boolean(searchQuery.value.trim())
-  const groups = groupAggregateThreadsByMode(unpinnedActive.value, props.api.cluster, allFolderNames.value, sidebarPrefs.value.groupBy, {
+  return groupAggregateThreadsByMode(unpinnedActive.value, props.api.cluster, allFolderNames.value, sidebarPrefs.value.groupBy, {
     ...projectGroupingOptions.value,
     includeEmptyFolders: !archivedOnly.value && !unreadOnly.value && !searchQuery.value.trim() && !agentFilter.value,
     sortBy: sidebarPrefs.value.sortBy,
     manualOrder: manualThreadOrder.value,
   })
-  if (allowRemoved) return groups
+})
+const groupedActive = computed(() => {
+  const groups = rawGroupedActive.value
+  const allowRemoved = showRemovedProjects.value || Boolean(searchQuery.value.trim())
+  if (allowRemoved || !groups.some(group => group.removed)) return groups
   return groups.filter(group => !group.removed || group.items.some(entry => isEntryActiveInGroup(entry, group)))
 })
 
@@ -815,6 +823,17 @@ function isEntryActiveInGroup(entry: AggregateThread, group: ThreadFolderGroup):
   const projects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
   if (projects.length <= 1) return true
   return activeProjectName.value === group.label
+}
+
+function isEntryActiveInRailGroup(entry: AggregateThread, group: ThreadFolderGroup): boolean {
+  if (railActiveSessionID.value !== entry.session.id || railActiveAgent.value !== entry.agentName) return false
+  if (group.kind !== 'project') return true
+  const projects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
+  if (projects.length <= 1) return true
+  const anchored = optimisticSelection.value?.agent === entry.agentName && optimisticSelection.value?.threadID === entry.session.id
+    ? anchoredProjectName.value
+    : activeProjectName.value
+  return anchored === group.label
 }
 
 function entrySubtitleLabel(entry: AggregateThread): string {
@@ -2083,6 +2102,7 @@ async function deleteThread(entry: AggregateThread): Promise<void> {
   try {
     await props.api.discardSession(entry.agentName, entry.session.id)
     if (unmounted) return
+    invalidateCachedThread(props.api.cluster, entry.agentName, entry.session.id)
     clearPendingTitle(entry.session.id)
     activeEntries.value = activeEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
     settledEntries.value = settledEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
@@ -2256,7 +2276,10 @@ async function deleteRemovedGroupThreads(group: ThreadFolderGroup): Promise<void
       return
     }
     const deletedKeySet = new Set(deletedEntries.map(entry => threadKey(entry.agentName, entry.session.id)))
-    for (const entry of deletedEntries) clearPendingTitle(entry.session.id)
+    for (const entry of deletedEntries) {
+      invalidateCachedThread(props.api.cluster, entry.agentName, entry.session.id)
+      clearPendingTitle(entry.session.id)
+    }
     activeEntries.value = activeEntries.value.filter(e => !deletedKeySet.has(threadKey(e.agentName, e.session.id)))
     settledEntries.value = settledEntries.value.filter(e => !deletedKeySet.has(threadKey(e.agentName, e.session.id)))
     const childSideQuestions = [...sideQuestionEntries.value, ...archivedSideQuestionEntries.value].filter(sq =>
@@ -2480,6 +2503,37 @@ watch(
 )
 
 let preserveAnchoredOnNextNav = false
+const optimisticSelection = ref<{ agent: string; threadID: string } | null>(null)
+let optimisticSelectionTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearOptimisticSelection(): void {
+  if (optimisticSelectionTimer !== null) {
+    clearTimeout(optimisticSelectionTimer)
+    optimisticSelectionTimer = null
+  }
+  optimisticSelection.value = null
+}
+
+function setOptimisticSelection(agent: string, threadID: string): void {
+  clearOptimisticSelection()
+  optimisticSelection.value = { agent, threadID }
+  optimisticSelectionTimer = setTimeout(() => {
+    optimisticSelectionTimer = null
+    optimisticSelection.value = null
+  }, 2000)
+}
+
+const railActiveAgent = computed(() => optimisticSelection.value?.agent ?? activeAgent.value)
+const railActiveSessionID = computed(() => optimisticSelection.value?.threadID ?? activeSessionID.value)
+
+function prefetchThread(entry: AggregateThread): void {
+  if (railActiveSessionID.value === entry.session.id && railActiveAgent.value === entry.agentName) return
+  prefetchThreadSnapshot(props.api, entry.agentName, entry.session.id, THREAD_SNAPSHOT_LIMIT)
+}
+watch(() => props.api.cluster, (_next, prev) => {
+  if (prev) cancelPendingPrefetchesForCluster(prev)
+})
+
 function selectThread(entry: AggregateThread, projectContext = ''): void {
   clearHoverCard()
   const alreadyActive = activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName
@@ -2492,8 +2546,11 @@ function selectThread(entry: AggregateThread, projectContext = ''): void {
   if (mobileViewport.value || (narrowViewport.value && !alreadyActive)) railOpen.value = false
   if (mobileViewport.value) mobileComposeView.value = false
   if (!alreadyActive) {
+    setOptimisticSelection(entry.agentName, entry.session.id)
     if (anchor) preserveAnchoredOnNextNav = true
     emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
+  } else {
+    clearOptimisticSelection()
   }
 }
 
@@ -2518,6 +2575,7 @@ function resolveComposeAgentForNewThread(): boolean {
 }
 
 function startNewThread(presetFolder = ''): void {
+  clearOptimisticSelection()
   pendingEdgePreset.value = null
   pendingProject.value = ''
   pendingFolder.value = presetFolder
@@ -2538,6 +2596,7 @@ function startNewThread(presetFolder = ''): void {
 watch(
   [() => props.agent, () => props.threadId],
   ([nextAgent, nextThreadID], prev) => {
+    clearOptimisticSelection()
     const [prevAgent, prevThreadID] = prev ?? [undefined, undefined]
     const preservePending = preservePendingOnNextNav
     preservePendingOnNextNav = false
@@ -2584,6 +2643,7 @@ const resumeProject = ref('')
 const pendingWorkbenchTab = ref<'code' | 'preview' | ''>('')
 
 watch(() => props.api.cluster, cluster => {
+  clearOptimisticSelection()
   const handedProject = takePendingProjectHandoff(cluster)
   const handedTab = takePendingProjectTabHandoff(cluster)
   if (handedProject && !props.threadId) {
@@ -2743,6 +2803,10 @@ watch(() => activeSessionID.value, id => {
 })
 
 // ---- responsive rail + collapsible right-hand workbench (closed by default) -
+onBeforeUnmount(() => {
+  clearOptimisticSelection()
+  cancelPendingPrefetchesForCluster(props.api.cluster)
+})
 
 // A project handed over by "Open in Thread" opens its latest thread once the
 // thread list is in; one with no thread keeps the new chat in the project.
@@ -3362,6 +3426,7 @@ async function deleteSideQuestion(tab: AgentWorkbenchTabDescriptor): Promise<voi
   try {
     await props.api.discardSession(agentName, sessionId)
     if (unmounted || props.api.cluster !== cluster) return
+    invalidateCachedThread(props.api.cluster, agentName, sessionId)
     clearPendingTitle(sessionId)
     sideQuestionEntries.value = sideQuestionEntries.value.filter(
       e => !(e.session.id === sessionId && e.agentName === agentName),
@@ -4710,7 +4775,7 @@ function isGroupExpanded(key: string): boolean {
                       <li v-for="entry in pinnedActive" :key="`pin:${entry.agentName}:${entry.session.id}`">
                         <ThreadRailItem
                           :entry="entry"
-                          :active="activeSessionID === entry.session.id && activeAgent === entry.agentName"
+                          :active="railActiveSessionID === entry.session.id && railActiveAgent === entry.agentName"
                           :running="isEntryRunning(entry)"
                           :blocked-on-question="isEntryBlockedOnQuestion(entry)"
                           pinned
@@ -4729,6 +4794,7 @@ function isGroupExpanded(key: string): boolean {
                           :dragging="draggedThreadKey === threadKey(entry.agentName, entry.session.id)"
                           :drop-placement="dropRowGroupKey === '__pinned__' && dropRowKey === threadKey(entry.agentName, entry.session.id) ? dropRowPlacement : null"
                           @select="selectThread(entry)"
+                          @prefetch="prefetchThread(entry)"
                           @quick-archive="toggleArchiveThread(entry)"
                           @open-menu="openRowMenu(entry, $event)"
                           @open-context-menu="openRowContextMenu(entry, $event)"
@@ -4850,7 +4916,7 @@ function isGroupExpanded(key: string): boolean {
                             <li v-for="entry in visibleGroupItems(group)" :key="`${entry.agentName}:${entry.session.id}`">
                               <ThreadRailItem
                                 :entry="entry"
-                                :active="isEntryActiveInGroup(entry, group)"
+                                :active="isEntryActiveInRailGroup(entry, group)"
                                 :running="isEntryRunning(entry)"
                                 :blocked-on-question="isEntryBlockedOnQuestion(entry)"
                                 :pinned="false"
@@ -4869,6 +4935,7 @@ function isGroupExpanded(key: string): boolean {
                                 :dragging="draggedThreadKey === threadKey(entry.agentName, entry.session.id)"
                                 :drop-placement="dropRowGroupKey === group.key && dropRowKey === threadKey(entry.agentName, entry.session.id) ? dropRowPlacement : null"
                                 @select="selectThread(entry, group.kind === 'project' ? group.label : '')"
+                                @prefetch="prefetchThread(entry)"
                                 @quick-archive="toggleArchiveThread(entry)"
                                 @open-menu="openRowMenu(entry, $event)"
                                 @open-context-menu="openRowContextMenu(entry, $event)"

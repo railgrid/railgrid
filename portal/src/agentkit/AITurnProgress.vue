@@ -25,6 +25,8 @@ const props = withDefaults(defineProps<{
   interrupted?: boolean
   /** Expansion is controlled by the provider; this component emits `toggle`. */
   expanded?: boolean
+  /** Optional fast-path hint so collapsed turns skip invoking the details slot. */
+  hasDetails?: boolean
   /** Provider-owned outcome wording, including interruption when applicable. */
   label?: string
   announce?: boolean
@@ -37,6 +39,7 @@ const props = withDefaults(defineProps<{
   duration: '',
   interrupted: false,
   expanded: false,
+  hasDetails: undefined,
   ariaLabel: '',
 })
 
@@ -74,14 +77,24 @@ function hasRenderableSlot(name: string): boolean {
   return Boolean(slot && hasRenderableNodes(slot()))
 }
 
-function detailsSlotName(): 'details' | 'default' | undefined {
-  if (hasRenderableSlot('details')) return 'details'
-  if (hasRenderableSlot('default')) return 'default'
-  return undefined
+interface DetailsSlotState {
+  hasDetails: boolean
+  slotName: 'details' | 'default' | undefined
 }
 
-function hasDetails(): boolean {
-  return detailsSlotName() !== undefined
+function resolveDetailsSlotState(): DetailsSlotState {
+  if (typeof props.hasDetails === 'boolean') {
+    if (!props.hasDetails) return { hasDetails: false, slotName: undefined }
+    if (!props.expanded) return { hasDetails: true, slotName: undefined }
+    const slotName = slots.details ? 'details' : slots.default ? 'default' : undefined
+    return { hasDetails: slotName !== undefined, slotName }
+  }
+  const slotName = hasRenderableSlot('details')
+    ? 'details'
+    : hasRenderableSlot('default')
+      ? 'default'
+      : undefined
+  return { hasDetails: slotName !== undefined, slotName }
 }
 const generatedProgressRegionID = safeConversationID('k-ai-turn-progress')
 const progressRegionID = computed(() => {
@@ -93,10 +106,10 @@ const statusClass = computed(() => sanitizeStatusClass(props.status))
 const isRunning = computed(() => isAITurnProgressRunning(props.status))
 const showInterrupted = computed(() => props.interrupted || (props.status === 'interrupted' && !props.label))
 const progressLabel = computed(() => props.label || aiTurnProgressLabel(props.status, props.duration))
-function accessibleLabel(): string {
+function accessibleLabel(hasDetails: boolean): string {
   if (props.ariaLabel.trim()) return props.ariaLabel.trim()
   const prefix = `${progressLabel.value}${showInterrupted.value ? '. Interrupted' : ''}`
-  return hasDetails() ? `${prefix}. ${props.expanded ? 'Hide' : 'Show'} task details.` : prefix
+  return hasDetails ? `${prefix}. ${props.expanded ? 'Hide' : 'Show'} task details.` : prefix
 }
 
 function toggle(): void {
@@ -119,59 +132,60 @@ ensureAgentUIStyles()
     :class="[`k-ai-turn-progress--${statusClass}`, { 'k-ai-turn-progress--interrupted': showInterrupted }]"
     :data-status="status"
   >
-    <span v-if="announce" class="k-ai-sr-only" role="status">{{ progressLabel }}</span>
-    <div class="k-ai-turn-progress__header">
-      <button
-        v-if="hasDetails()"
-        type="button"
-        class="k-ai-turn-progress__trigger"
-        :aria-expanded="expanded"
-        :aria-controls="progressRegionID"
-        :aria-label="accessibleLabel()"
-        @click="toggle"
-      >
-        <span class="k-ai-turn-progress__label">{{ progressLabel }}</span>
-        <span v-if="showInterrupted" class="k-ai-turn-progress__interrupted">
-          <span aria-hidden="true">·</span>
-          <TriangleAlert :stroke-width="2" aria-hidden="true" />
-          <span>Interrupted</span>
+    <template v-for="slotState in [resolveDetailsSlotState()]" :key="0">
+      <span v-if="announce" class="k-ai-sr-only" role="status">{{ progressLabel }}</span>
+      <div class="k-ai-turn-progress__header">
+        <button
+          v-if="slotState.hasDetails"
+          type="button"
+          class="k-ai-turn-progress__trigger"
+          :aria-expanded="expanded"
+          :aria-controls="progressRegionID"
+          :aria-label="accessibleLabel(slotState.hasDetails)"
+          @click="toggle"
+        >
+          <span class="k-ai-turn-progress__label">{{ progressLabel }}</span>
+          <span v-if="showInterrupted" class="k-ai-turn-progress__interrupted">
+            <span aria-hidden="true">·</span>
+            <TriangleAlert :stroke-width="2" aria-hidden="true" />
+            <span>Interrupted</span>
+          </span>
+          <ChevronRight
+            class="k-ai-turn-progress__chevron"
+            :class="{ 'is-expanded': expanded }"
+            :stroke-width="1.75"
+            aria-hidden="true"
+          />
+        </button>
+        <span v-else class="k-ai-turn-progress__status" :aria-label="accessibleLabel(slotState.hasDetails)">
+          <span class="k-ai-turn-progress__label">{{ progressLabel }}</span>
+          <span v-if="showInterrupted" class="k-ai-turn-progress__interrupted">
+            <span aria-hidden="true">·</span>
+            <TriangleAlert :stroke-width="2" aria-hidden="true" />
+            <span>Interrupted</span>
+          </span>
         </span>
-        <ChevronRight
-          class="k-ai-turn-progress__chevron"
-          :class="{ 'is-expanded': expanded }"
-          :stroke-width="1.75"
-          aria-hidden="true"
-        />
-      </button>
-      <span v-else class="k-ai-turn-progress__status" :aria-label="accessibleLabel()">
-        <span class="k-ai-turn-progress__label">{{ progressLabel }}</span>
-        <span v-if="showInterrupted" class="k-ai-turn-progress__interrupted">
-          <span aria-hidden="true">·</span>
-          <TriangleAlert :stroke-width="2" aria-hidden="true" />
-          <span>Interrupted</span>
-        </span>
-      </span>
-      <slot name="actions" />
-    </div>
+        <slot name="actions" />
+      </div>
 
-    <Transition name="k-ai-disclosure">
-      <div
-        v-if="hasDetails()"
-        v-show="expanded"
-        :id="progressRegionID"
-        class="k-ai-turn-progress__details k-ai-disclosure"
-        :role="isRunning ? 'log' : undefined"
-        :aria-live="isRunning ? 'polite' : undefined"
-        :aria-relevant="isRunning ? 'additions' : undefined"
-        aria-atomic="false"
-      >
-        <div class="k-ai-disclosure__inner">
-          <div class="k-ai-turn-progress__content">
-            <slot v-if="detailsSlotName() === 'details'" name="details" />
-            <slot v-else />
+      <Transition name="k-ai-disclosure">
+        <div
+          v-if="expanded && slotState.hasDetails"
+          :id="progressRegionID"
+          class="k-ai-turn-progress__details k-ai-disclosure"
+          :role="isRunning ? 'log' : undefined"
+          :aria-live="isRunning ? 'polite' : undefined"
+          :aria-relevant="isRunning ? 'additions' : undefined"
+          aria-atomic="false"
+        >
+          <div class="k-ai-disclosure__inner">
+            <div class="k-ai-turn-progress__content">
+              <slot v-if="slotState.slotName === 'details'" name="details" />
+              <slot v-else />
+            </div>
           </div>
         </div>
-      </div>
-    </Transition>
+      </Transition>
+    </template>
   </section>
 </template>

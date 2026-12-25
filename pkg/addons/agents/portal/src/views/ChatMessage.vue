@@ -8,7 +8,7 @@
 // the object a tool read (@portal/agentkit/resourceCitations), with its
 // references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
-import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Check, ChevronRight, Circle, Download, Info, Loader2, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
@@ -546,7 +546,10 @@ function onBodyClick(event: MouseEvent): void {
   const link = event.target.closest<HTMLAnchorElement>('a[data-railgrid-citation]')
   const refID = link?.dataset.railgridCitation
   const reference = refID
-    ? (citedResources.value.find(item => item.ref === refID) ?? commentaryRendered.value.refs.find(item => item.ref === refID))
+    ? (citedResources.value.find(item => item.ref === refID)
+      ?? (link?.closest('.agents-trace-commentary') || progressExpanded.value
+        ? commentaryRendered.value.refs.find(item => item.ref === refID)
+        : undefined))
     : undefined
   if (reference) openCitation(reference, event)
 }
@@ -583,6 +586,14 @@ const progressVisible = computed(() => {
   if (!progress) return fallbackTools.value.length > 0
   return isAITurnProgressActive(progress.status) || traceBlocks.value.length > 0 || Boolean(progress.plan?.steps.length)
 })
+const hasProgressDetails = computed(() =>
+  Boolean(
+    failurePresentation.value
+    || props.message.progress?.plan?.steps.length
+    || traceBlocks.value.length
+    || fallbackTools.value.length,
+  ),
+)
 const progressStatus = computed<AITurnProgressStatus>(() =>
   props.message.progress?.status || failurePhase.value || (fallbackTools.value.some(tool => tool.pending) ? 'running' : 'completed'),
 )
@@ -907,7 +918,16 @@ onMounted(() => {
   mounted = true
   wireCopyActions()
 })
-onUpdated(wireCopyActions)
+watch(
+  [
+    assistantHTML,
+    progressExpanded,
+    () => (progressExpanded.value ? commentaryRendered.value.byID : null),
+    () => (progressExpanded.value ? reasoningRendered.value : null),
+  ],
+  wireCopyActions,
+  { flush: 'post' },
+)
 onBeforeUnmount(() => {
   mounted = false
   attachmentHydrator.dispose()
@@ -969,6 +989,7 @@ onBeforeUnmount(() => {
           :label="progressLabel"
           :announce="stoppedTurn || (!announce && progressStatus === 'stopping')"
           :expanded="progressExpanded"
+          :has-details="hasProgressDetails"
           @toggle="progressChoice = $event"
         >
           <template v-if="message.runID && showRunLink && isAITurnProgressActive(progressStatus)" #actions>

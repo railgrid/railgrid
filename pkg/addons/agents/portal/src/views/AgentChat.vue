@@ -73,6 +73,17 @@ import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery 
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
 import {
+  getCachedSkillCatalog,
+  getCachedThread,
+  invalidateCachedThread,
+  loadOrDedupeSkillCatalog,
+  MAX_SSE_CATCHUP_EVENTS,
+  putCachedThread,
+  syncThreadCacheUser,
+  takeOrJoinPrefetch,
+  THREAD_SNAPSHOT_LIMIT,
+} from '../chat/threadCache'
+import {
   activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, oldestItemSeq,
   pendingRequests, project, pullRequestsFromSession, pullRequestsOf, subagentsOf, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
@@ -108,7 +119,7 @@ import { buildThreadHref, isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
-import { activeRequestKindForTurn, isWaitingOnQuestion, pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type EdgeWorkspaceSetting, type InputCapabilities, type QuestionReply, type RequestKind, type Session, type SubagentCall, type ToolUI, type TrackedPullRequest, type TurnStatus } from '../types'
+import { activeRequestKindForTurn, isWaitingOnQuestion, pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type EdgeWorkspaceSetting, type InputCapabilities, type QuestionReply, type RequestKind, type Session, type SessionSnapshot, type SubagentCall, type ToolUI, type TrackedPullRequest, type TurnStatus } from '../types'
 import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
@@ -257,9 +268,11 @@ const pendingHandoff = ref<PendingHandoff | null>(null)
 const handoffOptimistic = ref<OptimisticMessage | null>(null)
 const handoffSending = ref(false)
 const runIDs = ref(new Map<string, string>())
-const SNAPSHOT_LIMIT = 1000
+const SNAPSHOT_LIMIT = THREAD_SNAPSHOT_LIMIT
+const COLD_SKELETON_DELAY_MS = 120
 let follow: AbortController | null = null
 let earlierController: AbortController | null = null
+let coldSkeletonTimer: ReturnType<typeof setTimeout> | null = null
 const hasEarlierMessages = ref(false)
 const loadingEarlier = ref(false)
 const earlierError = ref('')
@@ -269,12 +282,118 @@ const approvalBusy = ref<Record<string, 'approve' | 'deny' | 'answer'>>({})
 const isFatalStreamError = (error: unknown): boolean =>
   isNotFound(error) || isForbidden(error) || (error instanceof ApiError && error.status === 400)
 
+function clearColdSkeletonTimer(): void {
+  if (coldSkeletonTimer !== null) {
+    clearTimeout(coldSkeletonTimer)
+    coldSkeletonTimer = null
+  }
+}
+
 function closeFollow(): void {
+  clearColdSkeletonTimer()
   follow?.abort()
   follow = null
   earlierController?.abort()
   earlierController = null
   loadingEarlier.value = false
+}
+
+function persistCurrentThreadToCache(): void {
+  const state = chat.value
+  if (!sessionHydrated.value || !state?.sessionID || !props.api.cluster || !props.name) return
+  putCachedThread(props.api.cluster, props.name, state.sessionID, {
+    state,
+    hasEarlierMessages: hasEarlierMessages.value,
+    runIDs: new Map(runIDs.value),
+    boundProjects: [...(persistedProjectsBySession.get(state.sessionID) ?? [])],
+    cachedAt: Date.now(),
+  })
+}
+
+function seedSeenSetsFromState(state: ChatState, opts?: { fresh?: boolean }): void {
+  for (const item of state.items.values()) {
+    if (item.type !== 'tool_call' || item.status !== 'completed') continue
+    seenProjectToolItems.add(item.id)
+    seenLiveUIMocks.add(item.id)
+  }
+  if (!opts?.fresh) {
+    for (const t of state.turns.values()) {
+      if ((t.status === 'completed' || t.status === 'failed') && !locallyStartedTurnIDs.has(t.id)) {
+        seenTerminalTurnIDs.add(t.id)
+      }
+    }
+    for (const r of pendingRequests(state)) {
+      if (!locallyStartedTurnIDs.has(r.turnID)) {
+        seenPendingRequestIDs.add(r.id)
+      }
+    }
+  }
+}
+
+function hydrateSnapshotMetadata(
+  api: ApiClient,
+  name: string,
+  id: string,
+  snapshot: SessionSnapshot,
+  opts?: { prefetched?: boolean },
+): string[] {
+  let snapshotProjects: string[] = []
+  for (const item of snapshot.items) {
+    if (item.type !== 'tool_call' || item.status !== 'completed') continue
+    seenProjectToolItems.add(item.id)
+    seenLiveUIMocks.add(item.id)
+    const sig = extractProjectFromToolItem(item)
+    if (!sig) continue
+    snapshotProjects = (sig.created || sig.mutated || snapshotProjects.length === 0)
+      ? normalizeProjectList([sig.project, ...snapshotProjects])
+      : normalizeProjectList([...snapshotProjects, sig.project])
+  }
+  if (!opts?.prefetched && snapshot.session?.id) {
+    const index = sessions.value.findIndex(item => item.id === snapshot.session!.id)
+    if (index >= 0) {
+      sessions.value.splice(index, 1, {
+        ...sessions.value[index],
+        ...snapshot.session,
+        activeTurnID: snapshot.session.activeTurnID || undefined,
+        activeTurnStatus: snapshot.session.activeTurnStatus || undefined,
+        activeRequestKind: snapshot.session.activeRequestKind || undefined,
+      })
+    }
+  }
+  const currentSession = sessions.value.find(item => item.id === id)
+  const effectiveSession = opts?.prefetched ? (currentSession ?? snapshot.session) : snapshot.session
+  const serverProjects = projectsFromSession(effectiveSession)
+  const unlinked = isSessionProjectUnlinked(api.cluster, name, effectiveSession ?? currentSession)
+  const cachedProjects = resolveSessionProjects(api.cluster, name, currentSession ?? snapshot.session)
+  const baseProjects = serverProjects.length ? serverProjects : cachedProjects
+  const hasExplicitProjectsList = Array.isArray(effectiveSession?.settings?.projects)
+  const pageCtxProject = extractProjectFromPageContext(snapshot.items)
+  const boundProjects = unlinked
+    ? []
+    : !hasExplicitProjectsList
+      ? normalizeProjectList([...snapshotProjects, ...baseProjects, ...(pageCtxProject ? [pageCtxProject] : [])])
+      : (baseProjects.length
+          ? baseProjects
+          : normalizeProjectList([...snapshotProjects, ...(pageCtxProject ? [pageCtxProject] : [])]))
+  if (boundProjects.length) {
+    setSessionProjectsCache(api.cluster, name, id, boundProjects)
+    emitSessionProjects(id, boundProjects)
+    const needsSelfHeal = !hasExplicitProjectsList && snapshotProjects.some(p => !serverProjects.includes(p))
+    if (needsSelfHeal) {
+      if (serverProjects.length) persistedProjectsBySession.set(id, serverProjects)
+      else persistedProjectsBySession.delete(id)
+      void setSessionProjects(id, boundProjects, effectiveSession)
+    } else {
+      persistedProjectsBySession.set(id, boundProjects)
+    }
+  } else {
+    if (unlinked) {
+      setSessionProjectsCache(api.cluster, name, id, null)
+      persistedProjectsBySession.set(id, [])
+    }
+    emitSessionProjects(id, [])
+  }
+  return boundProjects
 }
 
 const seenProjectToolItems = new Set<string>()
@@ -382,8 +501,12 @@ function startFollow(api: ApiClient, name: string, id: string, state: ChatState,
       if (follow !== controller) return
       followStatus.value = status
       if (status === 'live') loadError.value = ''
-      else if (status === 'closed' && error) loadError.value = (error as Error).message
-      else if (status === 'reconnecting' && error && !messagesHasSnapshot.value) loadError.value = (error as Error).message
+      else if (status === 'closed' && error) {
+        if (isNotFound(error) || isForbidden(error)) {
+          invalidateCachedThread(api.cluster, name, id)
+        }
+        loadError.value = (error as Error).message
+      } else if (status === 'reconnecting' && error && !messagesHasSnapshot.value) loadError.value = (error as Error).message
     },
     fatal: isFatalStreamError,
   }, controller.signal)
@@ -451,6 +574,9 @@ async function loadEarlierMessages(): Promise<void> {
 }
 
 function openSession(id: string, opts?: { fresh?: boolean }): void {
+  if (chat.value?.sessionID && chat.value.sessionID !== id) {
+    persistCurrentThreadToCache()
+  }
   closeFollow()
   loadError.value = ''
   sessionHydrated.value = false
@@ -471,44 +597,112 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     emit('pull-requests-change', [])
     return
   }
+  const api = props.api
+  const name = props.name
+  const cached = opts?.fresh ? undefined : getCachedThread(api.cluster, name, id)
   const existingSession = sessions.value.find(item => item.id === id)
     ?? (props.selectedSession?.id === id ? props.selectedSession : undefined)
     ?? (chat.value?.session?.id === id ? chat.value.session : { id })
-  const knownProjects = resolveSessionProjects(props.api.cluster, props.name, existingSession)
+  const knownProjects = resolveSessionProjects(api.cluster, name, existingSession)
   if (knownProjects.length) persistedProjectsBySession.set(id, knownProjects)
-  emitSessionProjects(id, knownProjects)
   const knownPullRequests = existingSession && 'settings' in existingSession ? pullRequestsFromSession(existingSession) : []
-  if (knownPullRequests.length) emitPullRequests(knownPullRequests)
+  if (!cached) {
+    emitSessionProjects(id, knownProjects)
+    if (knownPullRequests.length) emitPullRequests(knownPullRequests)
+  }
   const controller = new AbortController()
   follow = controller
   followStatus.value = 'connecting'
-  const api = props.api
-  const name = props.name
-  const keepPreviousVisible = Boolean(chat.value && chat.value.sessionID !== id)
+
   let eagerState: ChatState | null = null
-  if (!keepPreviousVisible) {
+  if (cached) {
     clearTransientState()
+    seedSeenSetsFromState(cached.state, opts)
+    const pendingSnapshot = cached.prefetchedSnapshot
+    if (pendingSnapshot) {
+      cached.prefetchedSnapshot = undefined
+      cached.boundProjects = hydrateSnapshotMetadata(api, name, id, pendingSnapshot, { prefetched: true })
+      putCachedThread(api.cluster, name, id, cached)
+    } else {
+      const restoredProjects = cached.boundProjects.length ? cached.boundProjects : knownProjects
+      if (restoredProjects.length) {
+        setSessionProjectsCache(api.cluster, name, id, restoredProjects)
+        persistedProjectsBySession.set(id, restoredProjects)
+      }
+      emitSessionProjects(id, restoredProjects)
+    }
+    emitUIArtifacts(uiArtifactsOf(cached.state))
+    emitSubagents(subagentsOf(cached.state))
+    emitPullRequests(pullRequestsOf(cached.state))
+    hasEarlierMessages.value = cached.hasEarlierMessages
+    runIDs.value = new Map(cached.runIDs)
+    chat.value = cached.state
     selectingSessionID.value = ''
-    eagerState = emptyChatState(id)
-    chat.value = eagerState
+    sessionHydrated.value = true
+    messagesHasSnapshot.value = true
     chatVersion.value++
-    messagesHasSnapshot.value = false
+
+    const knownSeq = 'eventSeq' in existingSession && typeof existingSession.eventSeq === 'number'
+      ? existingSession.eventSeq
+      : 0
+    const behindBy = knownSeq > cached.state.lastSeq ? knownSeq - cached.state.lastSeq : 0
+    if (cached.state.lastSeq > 0 && behindBy <= MAX_SSE_CATCHUP_EVENTS) {
+      startFollow(api, name, id, cached.state, controller)
+      if (hasTriggeredTurns(cached.state.turns.values()) && runIDs.value.size === 0) void loadRunLinks(id)
+      return
+    }
   } else {
-    selectingSessionID.value = id
+    const keepPreviousVisible = Boolean(chat.value && chat.value.sessionID !== id)
+    if (!keepPreviousVisible) {
+      clearTransientState()
+      selectingSessionID.value = ''
+      eagerState = emptyChatState(id)
+      chat.value = eagerState
+      chatVersion.value++
+      messagesHasSnapshot.value = false
+    } else {
+      selectingSessionID.value = id
+      coldSkeletonTimer = setTimeout(() => {
+        if (follow !== controller || controller.signal.aborted) return
+        coldSkeletonTimer = null
+        clearTransientState()
+        eagerState = emptyChatState(id)
+        chat.value = eagerState
+        messagesHasSnapshot.value = false
+        selectingSessionID.value = ''
+        chatVersion.value++
+      }, COLD_SKELETON_DELAY_MS)
+    }
   }
+
+  let joinedPrefetch = opts?.fresh ? null : takeOrJoinPrefetch(api.cluster, name, id, controller.signal)
   void loadWithRetry({
-    load: signal => api.snapshot(name, { sessionID: id, limit: SNAPSHOT_LIMIT }, signal),
+    load: signal => {
+      if (joinedPrefetch) {
+        const pending = joinedPrefetch
+        joinedPrefetch = null
+        return pending.catch(err => {
+          if (signal.aborted || isFatalStreamError(err)) throw err
+          return api.snapshot(name, { sessionID: id, limit: SNAPSHOT_LIMIT }, signal)
+        })
+      }
+      return api.snapshot(name, { sessionID: id, limit: SNAPSHOT_LIMIT }, signal)
+    },
     fatal: isFatalStreamError,
     onStatus: (status, error) => {
       if (follow !== controller) return
       followStatus.value = status
       if (error && (status === 'reconnecting' || status === 'closed')) {
-        if (!eagerState && chat.value?.sessionID !== id) {
+        clearColdSkeletonTimer()
+        const unavailable = status === 'closed' && (isNotFound(error) || isForbidden(error))
+        if (unavailable || (!cached && !eagerState && chat.value?.sessionID !== id)) {
           clearTransientState()
           chat.value = emptyChatState(id)
           chatVersion.value++
         }
-        messagesHasSnapshot.value = false
+        if (unavailable || !cached) {
+          messagesHasSnapshot.value = false
+        }
         selectingSessionID.value = ''
         loadError.value = (error as Error).message
       }
@@ -516,6 +710,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
   }, controller.signal).then(
     snapshot => {
       if (follow !== controller) return
+      clearColdSkeletonTimer()
       loadError.value = ''
       const state = eagerState && chat.value === eagerState ? eagerState : emptyChatState(id)
       if (!eagerState || chat.value !== eagerState) {
@@ -524,94 +719,43 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
       applySnapshot(state, snapshot)
       // Seed seen tool items BEFORE tail-only SSE starts so historical items
       // never fire live edit-session calls or creation toasts on reload.
-      let snapshotProjects: string[] = []
-      for (const item of snapshot.items) {
-        if (item.type !== 'tool_call' || item.status !== 'completed') continue
-        seenProjectToolItems.add(item.id)
-        seenLiveUIMocks.add(item.id)
-        const sig = extractProjectFromToolItem(item)
-        if (!sig) continue
-        snapshotProjects = (sig.created || sig.mutated || snapshotProjects.length === 0)
-          ? normalizeProjectList([sig.project, ...snapshotProjects])
-          : normalizeProjectList([...snapshotProjects, sig.project])
-      }
-      if (!opts?.fresh) {
-        for (const t of state.turns.values()) {
-          if ((t.status === 'completed' || t.status === 'failed') && !locallyStartedTurnIDs.has(t.id)) {
-            seenTerminalTurnIDs.add(t.id)
-          }
-        }
-        for (const r of pendingRequests(state)) {
-          if (!locallyStartedTurnIDs.has(r.turnID)) {
-            seenPendingRequestIDs.add(r.id)
-          }
-        }
-      }
+      seedSeenSetsFromState(state, opts)
       emitUIArtifacts(uiArtifactsOf(state))
       emitSubagents(subagentsOf(state))
       emitPullRequests(pullRequestsOf(state))
       const oldest = oldestItemSeq(state)
       hasEarlierMessages.value = snapshot.items.length >= SNAPSHOT_LIMIT && oldest > 1
-      if (snapshot.session?.id) {
-        const index = sessions.value.findIndex(item => item.id === snapshot.session!.id)
-        if (index >= 0) {
-          sessions.value.splice(index, 1, {
-            ...sessions.value[index],
-            ...snapshot.session,
-            activeTurnID: snapshot.session.activeTurnID || undefined,
-            activeTurnStatus: snapshot.session.activeTurnStatus || undefined,
-            activeRequestKind: snapshot.session.activeRequestKind || undefined,
-          })
-        }
-      }
-      const serverProjects = projectsFromSession(snapshot.session)
-      const currentSession = sessions.value.find(item => item.id === id)
-      const unlinked = isSessionProjectUnlinked(api.cluster, name, snapshot.session ?? currentSession)
-      const cachedProjects = resolveSessionProjects(api.cluster, name, currentSession ?? snapshot.session)
-      const baseProjects = serverProjects.length ? serverProjects : cachedProjects
-      const hasExplicitProjectsList = Array.isArray(snapshot.session?.settings?.projects)
-      const pageCtxProject = extractProjectFromPageContext(snapshot.items)
-      const boundProjects = unlinked
-        ? []
-        : !hasExplicitProjectsList
-          ? normalizeProjectList([...snapshotProjects, ...baseProjects, ...(pageCtxProject ? [pageCtxProject] : [])])
-          : (baseProjects.length
-              ? baseProjects
-              : normalizeProjectList([...snapshotProjects, ...(pageCtxProject ? [pageCtxProject] : [])]))
+      const boundProjects = hydrateSnapshotMetadata(api, name, id, snapshot)
       chat.value = state
-      if (boundProjects.length) {
-        setSessionProjectsCache(api.cluster, name, id, boundProjects)
-        emitSessionProjects(id, boundProjects)
-        const needsSelfHeal = !hasExplicitProjectsList && snapshotProjects.some(p => !serverProjects.includes(p))
-        if (needsSelfHeal) {
-          if (serverProjects.length) persistedProjectsBySession.set(id, serverProjects)
-          else persistedProjectsBySession.delete(id)
-          void setSessionProjects(id, boundProjects, snapshot.session)
-        } else {
-          persistedProjectsBySession.set(id, boundProjects)
-        }
-      } else {
-        if (unlinked) {
-          setSessionProjectsCache(api.cluster, name, id, null)
-          persistedProjectsBySession.set(id, [])
-        }
-        emitSessionProjects(id, [])
-      }
       sessionHydrated.value = true
       messagesHasSnapshot.value = true
       selectingSessionID.value = ''
+      putCachedThread(api.cluster, name, id, {
+        state,
+        hasEarlierMessages: hasEarlierMessages.value,
+        runIDs: new Map(runIDs.value),
+        boundProjects,
+        cachedAt: Date.now(),
+      })
       chatVersion.value++
       startFollow(api, name, id, state, controller)
       if (hasTriggeredTurns(state.turns.values())) void loadRunLinks(id)
     },
     error => {
       if (follow !== controller || controller.signal.aborted) return
-      if (!eagerState && chat.value?.sessionID !== id) {
+      clearColdSkeletonTimer()
+      const unavailable = isNotFound(error) || isForbidden(error)
+      if (unavailable) {
+        invalidateCachedThread(api.cluster, name, id)
+      }
+      if (unavailable || (!cached && !eagerState && chat.value?.sessionID !== id)) {
         clearTransientState()
         chat.value = emptyChatState(id)
         chatVersion.value++
       }
-      messagesHasSnapshot.value = false
+      if (unavailable || !cached) {
+        messagesHasSnapshot.value = false
+      }
       selectingSessionID.value = ''
       loadError.value = (error as Error).message
       followStatus.value = 'closed'
@@ -1120,6 +1264,10 @@ function toggleSessionPin(id: string): void {
   pinnedSessionIDs.value = toggleAssistantThreadPin(sessionRailScope.value, id, pinnedSessionIDs.value)
 }
 function forgetSession(id: string): void {
+  invalidateCachedThread(props.api.cluster, props.name, id)
+  if (chat.value?.sessionID === id) {
+    sessionHydrated.value = false
+  }
   clearPendingTitle(id)
   removeAssistantThreadReadState(sessionRailScope.value, id)
   removeAssistantThreadPin(sessionRailScope.value, id)
@@ -1833,6 +1981,9 @@ const stopping = ref(false)
 const pendingSessionID = ref(newSessionID())
 const draftScope = computed(() => sessionID.value || pendingSessionID.value)
 const userKey = computed(() => user.value?.id || user.value?.email || '')
+watch(userKey, next => {
+  syncThreadCacheUser(next)
+}, { immediate: true })
 const composerOwnerKey = computed(() => JSON.stringify([props.api.cluster, userKey.value, props.name]))
 const currentDraftKey = computed(() => draftKey(props.api.cluster, userKey.value, props.name, sessionID.value || props.draftScopeSuffix || ''))
 let draftLoading = false
@@ -1867,14 +2018,18 @@ const inputCapabilities = ref<InputCapabilities | undefined>(undefined)
 // (501), or what the agent's runtime says (e.g. an unconfigured harness).
 const attachmentsUnavailable = ref('')
 let attachmentSerial = 0
+let attachmentController: AbortController | null = null
 
 async function loadAttachments(scope = draftScope.value): Promise<void> {
   const serial = ++attachmentSerial
+  attachmentController?.abort()
+  const controller = new AbortController()
+  attachmentController = controller
   const authority = captureAuthority()
   const name = props.name
   try {
-    const list = await authority.api.listAttachments(name, scope)
-    if (serial !== attachmentSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name || draftScope.value !== scope) return
+    const list = await authority.api.listAttachments(name, scope, controller.signal)
+    if (serial !== attachmentSerial || controller.signal.aborted || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name || draftScope.value !== scope) return
     const map = new Map(receipts.value)
     for (const receipt of list.items) map.set(receipt.id, receipt)
     receipts.value = map
@@ -1894,10 +2049,12 @@ async function loadAttachments(scope = draftScope.value): Promise<void> {
   } catch (error) {
     // Unread, whose files a message carries is unknown: none is called
     // someone else's.
-    if (serial !== attachmentSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name || draftScope.value !== scope) return
+    if (controller.signal.aborted || serial !== attachmentSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name || draftScope.value !== scope) return
     if (error instanceof ApiError && error.status === 501) {
       attachmentsUnavailable.value = 'File attachments are not available: the agents add-on has no attachment storage configured.'
     }
+  } finally {
+    if (attachmentController === controller) attachmentController = null
   }
 }
 watch([() => props.api, () => props.name], () => {
@@ -1950,8 +2107,16 @@ async function loadSkillCatalog(): Promise<void> {
   const authority = captureAuthority()
   const name = props.name
   if (!name) return
+  const cluster = props.api.cluster || ''
+  const cachedCatalog = getCachedSkillCatalog(cluster, name, agentSkillsKey.value)
+  if (cachedCatalog) {
+    skillCatalog.value = cachedCatalog
+    skillCatalogAgent.value = name
+    skillCatalogSettled.value = true
+    return
+  }
   try {
-    const catalog = await authority.api.skillCatalog(name)
+    const catalog = await loadOrDedupeSkillCatalog(cluster, name, agentSkillsKey.value, () => authority.api.skillCatalog(name))
     if (serial !== skillCatalogSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
     skillCatalog.value = catalog
     skillCatalogAgent.value = name
@@ -3150,7 +3315,7 @@ async function loadProviderUsage(options: { background?: boolean } = {}): Promis
 const providerUsage = computed(() =>
   providerUsageEntries.value.find(entry => entry.provider === activeProviderName.value) ?? null,
 )
-watch([() => props.name, sessionID, usageProviderNamesKey], () => {
+watch([() => props.name, usageProviderNamesKey], () => {
   void loadProviderUsage()
 }, { immediate: true })
 watch([sessionID, composerHasActiveRun], ([nextSession, active], [prevSession, wasActive]) => {
@@ -3177,7 +3342,10 @@ onMounted(() => {
   syncHeroHazeCenter()
 })
 onBeforeUnmount(() => {
+  persistCurrentThreadToCache()
   closeFollow()
+  attachmentController?.abort()
+  attachmentController = null
   window.removeEventListener('resize', syncMobileRailViewport)
   logResizeObserver?.disconnect()
 })
