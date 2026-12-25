@@ -5248,6 +5248,24 @@ dialog.k-image-gallery::backdrop {
   padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
 }
+.shell-sidebar-overlay--left {
+  box-shadow: 12px 0 32px -8px rgba(10, 11, 18, 0.55);
+}
+.shell-sidebar-overlay--right {
+  box-shadow: -12px 0 32px -8px rgba(10, 11, 18, 0.55);
+}
+html.light .shell-sidebar-overlay--left {
+  box-shadow: 12px 0 32px -8px rgba(10, 11, 18, 0.22);
+}
+html.light .shell-sidebar-overlay--right {
+  box-shadow: -12px 0 32px -8px rgba(10, 11, 18, 0.22);
+}
+.shell-nav-active {
+  box-shadow: 0 0 14px var(--color-accent-glow);
+}
+html.light .shell-nav-active {
+  box-shadow: none;
+}
 .shell-mobile-header {
   padding-top: env(safe-area-inset-top, 0px);
 }

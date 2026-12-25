@@ -291,7 +291,7 @@ onBeforeUnmount(() => {
       type="button"
       class="shell-nav-link workspace-overflow-trigger flex h-8 w-full items-center rounded-md border-0 bg-transparent p-0 text-xs font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       :class="isOpen || anyItemActive
-        ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]'
+        ? 'bg-accent-subtle text-accent shell-nav-active'
         : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
       aria-haspopup="menu"
       :aria-expanded="isOpen ? 'true' : 'false'"
