@@ -426,8 +426,8 @@ test('whole-thread gallery wires receipts, markdown images, and coalesced AITran
   assert.doesNotMatch(transcriptSrc, /@keydown="onKeydown"/, 'expand button provides native keyboard activation')
   assert.match(transcriptSrc, /<ImageGalleryViewer/)
 
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*97;/)
-  assert.match(stylesTs, /export const AGENT_UI_VERSION = 97\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*98;/)
+  assert.match(stylesTs, /export const AGENT_UI_VERSION = 98\b/)
   assert.match(agentUICss, /\.k-agentkit-attachment-preview--interactive\b/)
   assert.match(agentUICss, /\.k-agentkit-attachment-preview__frame--interactive\b/)
   assert.match(agentUICss, /\.k-ai-attachment-receipt--interactive\b/)

@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 97;
+  --railgrid-agent-ui-version: 98;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 720px;
   --k-ai-pane-enter-duration: 280ms;
@@ -1082,7 +1082,7 @@ html.light .k-ai-conversation-layout {
 .k-ai-action-row__line {
   display: flex;
   min-width: 0;
-  min-height: 28px;
+  min-height: 24px;
   align-items: center;
   gap: 6px;
   color: var(--color-text-muted, #8587a1);
@@ -1104,21 +1104,23 @@ html.light .k-ai-conversation-layout {
 .k-ai-action-row__icon--attention { width: 10px; height: 10px; color: var(--color-warning, #f0a63a); }
 .k-ai-action-row__icon--error { color: var(--color-danger, #ff5d5d); }
 .k-ai-action-row__toggle {
-  display: flex;
+  display: inline-flex;
   min-width: 0;
-  min-height: 28px;
-  flex: 1;
+  max-width: 100%;
+  min-height: 24px;
+  flex: 0 1 auto;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   border: 0;
   background: transparent;
-  padding: 4px 0;
+  padding: 2px 0;
   color: var(--color-text-secondary, #a7a9c2);
   text-align: left;
+  cursor: pointer;
 }
 .k-ai-action-row__title {
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1126,12 +1128,14 @@ html.light .k-ai-conversation-layout {
 }
 .k-ai-action-row__toggle:hover .k-ai-action-row__title { color: var(--color-text-primary, #e9e9f2); }
 .k-ai-action-row__chevron {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   flex: none;
-  margin-inline-start: auto;
   color: var(--color-text-muted, #8587a1);
   transition: transform .15s ease;
+}
+@media (pointer: coarse), (any-pointer: coarse) {
+  .k-ai-action-row__toggle { min-height: 44px; }
 }
 .k-ai-action-row__chevron.is-expanded { transform: rotate(90deg); }
 .k-ai-action-row__target {

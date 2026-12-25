@@ -98,6 +98,8 @@ export interface AIExecutionView {
   output?: readonly string[]
   /** Optional label rendered above activity output (for example, `Error`). */
   outputLabel?: string
+  /** Optional error message rendered separately from output with error styling. */
+  error?: string
   status?: string
   /** Caller copy is accepted only for known statuses. */
   statusLabel?: string
@@ -291,4 +293,49 @@ export function activitySummaryTitle(rows: readonly AIActivityRow[]): string {
   return (['edit', 'inspect', 'run', 'commit', 'other'] as const)
     .filter(category => categories.has(category))
     .map((category, index) => index ? labels(category).toLowerCase() : labels(category)).join(', ')
+}
+
+/**
+ * Format JSON tool payloads cleanly for compact inspection. Compact objects
+ * stay pretty-printed JSON, while objects containing multiline or long string
+ * values (for example, plans or file contents) unwrap those strings so users
+ * do not have to read escaped `\n` walls.
+ */
+export function formatToolPayload(raw: string | undefined): string {
+  if (!raw || !raw.trim()) return ''
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return raw
+  }
+  if (typeof parsed === 'string') return parsed
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const entries = Object.entries(parsed as Record<string, unknown>)
+    const hasRichString = entries.some(([, val]) => typeof val === 'string' && (val.includes('\n') || val.length > 160))
+    if (!hasRichString) return JSON.stringify(parsed, null, 2)
+    const blocks: string[] = []
+    let scalars: string[] = []
+    const flushScalars = (): void => {
+      if (scalars.length) {
+        blocks.push(scalars.join('\n'))
+        scalars = []
+      }
+    }
+    for (const [key, val] of entries) {
+      if (typeof val === 'string' && (val.includes('\n') || val.length > 160)) {
+        flushScalars()
+        blocks.push(`${key}:\n${val}`)
+      } else if (val !== null && typeof val === 'object') {
+        flushScalars()
+        blocks.push(`${key}:\n${JSON.stringify(val, null, 2)}`)
+      } else {
+        const formatted = val === null ? 'null' : val === '' ? '""' : String(val)
+        scalars.push(`${key}: ${formatted}`)
+      }
+    }
+    flushScalars()
+    return blocks.join('\n\n')
+  }
+  return JSON.stringify(parsed, null, 2)
 }

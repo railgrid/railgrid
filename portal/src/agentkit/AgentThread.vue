@@ -14,6 +14,7 @@ import { createAgentChatClient } from './agentClient'
 import AIComposer from './AIComposer.vue'
 import AIConversationStatus from './AIConversationStatus.vue'
 import AIConversationTurn from './AIConversationTurn.vue'
+import AIExecutionDetails from './AIExecutionDetails.vue'
 import AIPrimaryAction from './AIPrimaryAction.vue'
 import AIResourceReferences from './AIResourceReferences.vue'
 import AITranscript from './AITranscript.vue'
@@ -27,7 +28,7 @@ import { renderAssistantReply } from './markdown'
 import { CITATION_LINK_PREFIX, stripResourceCitations, type CitedObject, type CitedResource, type ResourceCitationContext } from './resourceCitations'
 import type { AddonResourceRoutes } from '../addons/addonResourceRoutes'
 import { ensureAgentUIStyles } from './styles'
-import { formatToolDetails, toolCallToActivityRow } from './thread/activity'
+import { toolCallToActivityRow, toolCallToExecutionView } from './thread/activity'
 import type { ChatMessage, QuestionReply, ToolCall } from './thread/types'
 import type { AgentThreadController } from './thread/useAgentThread'
 import { useResourceRouteCatalog } from './useResourceRouteCatalog'
@@ -482,22 +483,7 @@ onBeforeUnmount(() => {
                             :row="row"
                             :message="message"
                           >
-                            <div class="k-ai-thread__tool-details">
-                              <template v-for="formatted in [formatToolDetails(tool)]" :key="tool.id">
-                                <div v-if="formatted.args" class="k-ai-thread__tool-section">
-                                  <span class="k-ai-thread__tool-label">Arguments</span>
-                                  <pre class="k-ai-thread__tool-pre">{{ formatted.args }}</pre>
-                                </div>
-                                <div v-if="formatted.output" class="k-ai-thread__tool-section">
-                                  <span class="k-ai-thread__tool-label">Output</span>
-                                  <pre class="k-ai-thread__tool-pre">{{ formatted.output }}</pre>
-                                </div>
-                                <div v-if="formatted.error" class="k-ai-thread__tool-section">
-                                  <span class="k-ai-thread__tool-label">Error</span>
-                                  <pre class="k-ai-thread__tool-pre">{{ formatted.error }}</pre>
-                                </div>
-                              </template>
-                            </div>
+                            <AIExecutionDetails :execution="toolCallToExecutionView(tool)" variant="activity" />
                           </slot>
                         </template>
                       </template>
