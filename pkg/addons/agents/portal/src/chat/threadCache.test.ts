@@ -11,12 +11,14 @@ import {
   loadOrDedupeSkillCatalog,
   MAX_CACHED_THREADS,
   MAX_CONCURRENT_PREFETCHES,
+  PREFETCH_TTL_MS,
   prefetchThreadSnapshot,
   putCachedSkillCatalog,
   putCachedThread,
   SKILL_CATALOG_TTL_MS,
   syncThreadCacheUser,
   takeOrJoinPrefetch,
+  THREAD_SNAPSHOT_LIMIT,
 } from './threadCache'
 import type { AgentSkillCatalog, SessionSnapshot } from '../types'
 
@@ -258,5 +260,35 @@ describe('threadCache', () => {
     resolveStale(makeCatalog('d-stale'))
     await stalePromise
     expect(getCachedSkillCatalog('c1', 'agent-c', 'k')).toBeUndefined()
+  })
+
+  it('expires stale prefetched snapshots after PREFETCH_TTL_MS without expiring hydrated threads', async () => {
+    const baseTime = 1_000_000
+    putCachedThread('c1', 'agent-a', 's-prefetched', {
+      ...makeEntry('s-prefetched'),
+      cachedAt: baseTime,
+      prefetchedSnapshot: makeSnapshot('s-prefetched', 7),
+    })
+    putCachedThread('c1', 'agent-a', 's-hydrated', {
+      ...makeEntry('s-hydrated'),
+      cachedAt: baseTime,
+    })
+
+    expect(getCachedThread('c1', 'agent-a', 's-prefetched', baseTime + PREFETCH_TTL_MS)?.state.sessionID).toBe('s-prefetched')
+    expect(getCachedThread('c1', 'agent-a', 's-prefetched', baseTime + PREFETCH_TTL_MS + 1)).toBeUndefined()
+    expect(getCachedThread('c1', 'agent-a', 's-hydrated', baseTime + PREFETCH_TTL_MS + 1)?.state.sessionID).toBe('s-hydrated')
+
+    // Expired prefetched entries are refetched on the next prefetch trigger.
+    putCachedThread('c1', 'agent-a', 's-expired', {
+      ...makeEntry('s-expired'),
+      cachedAt: baseTime,
+      prefetchedSnapshot: makeSnapshot('s-expired', 3),
+    })
+    const snapshot = vi.fn(async (_agent: string, _opts: { sessionID: string }) => makeSnapshot('s-expired', 9))
+    prefetchThreadSnapshot({ cluster: 'c1', snapshot }, 'agent-a', 's-expired', THREAD_SNAPSHOT_LIMIT, baseTime + PREFETCH_TTL_MS + 1)
+    expect(snapshot).toHaveBeenCalledTimes(1)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(getCachedThread('c1', 'agent-a', 's-expired')?.prefetchedSnapshot?.eventSeq).toBe(9)
   })
 })

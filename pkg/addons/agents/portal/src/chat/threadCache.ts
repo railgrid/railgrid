@@ -5,6 +5,8 @@ import { applySnapshot, emptyChatState, oldestItemSeq, type ChatState } from './
 export const MAX_CACHED_THREADS = 25
 export const MAX_CONCURRENT_PREFETCHES = 2
 export const MAX_SSE_CATCHUP_EVENTS = 200
+export const THREAD_SNAPSHOT_LIMIT = 1000
+export const PREFETCH_TTL_MS = 30 * 1000
 export const MAX_SKILL_CATALOGS = 20
 export const SKILL_CATALOG_TTL_MS = 5 * 60 * 1000
 
@@ -64,11 +66,20 @@ function evictLRU<K, V>(cache: Map<K, V>, maxEntries: number): void {
   }
 }
 
-export function getCachedThread(cluster: string, agent: string, sessionID: string): CachedThreadEntry | undefined {
+export function getCachedThread(
+  cluster: string,
+  agent: string,
+  sessionID: string,
+  now = Date.now(),
+): CachedThreadEntry | undefined {
   if (!cluster || !agent || !sessionID) return undefined
   const key = threadCacheKey(cluster, agent, sessionID)
   const entry = threadCache.get(key)
   if (!entry) return undefined
+  if (entry.prefetchedSnapshot && now - entry.cachedAt > PREFETCH_TTL_MS) {
+    threadCache.delete(key)
+    return undefined
+  }
   promoteLRU(threadCache, key, entry)
   return entry
 }
@@ -131,12 +142,21 @@ export function prefetchThreadSnapshot(
   api: Pick<ApiClient, 'cluster' | 'snapshot'>,
   agent: string,
   sessionID: string,
-  limit: number,
+  limit = THREAD_SNAPSHOT_LIMIT,
+  now = Date.now(),
 ): void {
   const cluster = api.cluster
   if (!cluster || !agent || !sessionID) return
   const key = threadCacheKey(cluster, agent, sessionID)
-  if (threadCache.has(key) || inFlightPrefetches.has(key)) return
+  const existing = threadCache.get(key)
+  if (existing) {
+    if (existing.prefetchedSnapshot && now - existing.cachedAt > PREFETCH_TTL_MS) {
+      threadCache.delete(key)
+    } else {
+      return
+    }
+  }
+  if (inFlightPrefetches.has(key)) return
   if (inFlightPrefetches.size >= MAX_CONCURRENT_PREFETCHES) return
 
   const controller = new AbortController()

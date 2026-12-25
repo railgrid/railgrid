@@ -64,7 +64,7 @@ import ThreadsZeroAgentsState from '../components/ThreadsZeroAgentsState.vue'
 import ThreadSidebarMenu from '../components/ThreadSidebarMenu.vue'
 import { ApiError, type ApiClient } from '../api'
 import { deleteProject } from '../projectsApi'
-import { cancelPendingPrefetchesForCluster, invalidateCachedThread, prefetchThreadSnapshot, syncThreadCacheUser } from '../chat/threadCache'
+import { cancelPendingPrefetchesForCluster, invalidateCachedThread, prefetchThreadSnapshot, syncThreadCacheUser, THREAD_SNAPSHOT_LIMIT } from '../chat/threadCache'
 import { bootstrapWorkspaceAssistant } from '../workspaceBootstrap'
 import {
   activateAgentWorkbenchTab,
@@ -2500,10 +2500,9 @@ function setOptimisticSelection(agent: string, threadID: string): void {
 const railActiveAgent = computed(() => optimisticSelection.value?.agent ?? activeAgent.value)
 const railActiveSessionID = computed(() => optimisticSelection.value?.threadID ?? activeSessionID.value)
 
-const PREFETCH_SNAPSHOT_LIMIT = 1000
 function prefetchThread(entry: AggregateThread): void {
   if (railActiveSessionID.value === entry.session.id && railActiveAgent.value === entry.agentName) return
-  prefetchThreadSnapshot(props.api, entry.agentName, entry.session.id, PREFETCH_SNAPSHOT_LIMIT)
+  prefetchThreadSnapshot(props.api, entry.agentName, entry.session.id, THREAD_SNAPSHOT_LIMIT)
 }
 watch(() => props.api.cluster, (_next, prev) => {
   if (prev) cancelPendingPrefetchesForCluster(prev)

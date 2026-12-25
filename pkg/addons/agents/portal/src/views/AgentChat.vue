@@ -81,6 +81,7 @@ import {
   putCachedThread,
   syncThreadCacheUser,
   takeOrJoinPrefetch,
+  THREAD_SNAPSHOT_LIMIT,
 } from '../chat/threadCache'
 import {
   activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, oldestItemSeq,
@@ -267,7 +268,7 @@ const pendingHandoff = ref<PendingHandoff | null>(null)
 const handoffOptimistic = ref<OptimisticMessage | null>(null)
 const handoffSending = ref(false)
 const runIDs = ref(new Map<string, string>())
-const SNAPSHOT_LIMIT = 1000
+const SNAPSHOT_LIMIT = THREAD_SNAPSHOT_LIMIT
 const COLD_SKELETON_DELAY_MS = 120
 let follow: AbortController | null = null
 let earlierController: AbortController | null = null
@@ -329,7 +330,13 @@ function seedSeenSetsFromState(state: ChatState, opts?: { fresh?: boolean }): vo
   }
 }
 
-function hydrateSnapshotMetadata(api: ApiClient, name: string, id: string, snapshot: SessionSnapshot): string[] {
+function hydrateSnapshotMetadata(
+  api: ApiClient,
+  name: string,
+  id: string,
+  snapshot: SessionSnapshot,
+  opts?: { prefetched?: boolean },
+): string[] {
   let snapshotProjects: string[] = []
   for (const item of snapshot.items) {
     if (item.type !== 'tool_call' || item.status !== 'completed') continue
@@ -341,7 +348,7 @@ function hydrateSnapshotMetadata(api: ApiClient, name: string, id: string, snaps
       ? normalizeProjectList([sig.project, ...snapshotProjects])
       : normalizeProjectList([...snapshotProjects, sig.project])
   }
-  if (snapshot.session?.id) {
+  if (!opts?.prefetched && snapshot.session?.id) {
     const index = sessions.value.findIndex(item => item.id === snapshot.session!.id)
     if (index >= 0) {
       sessions.value.splice(index, 1, {
@@ -374,7 +381,7 @@ function hydrateSnapshotMetadata(api: ApiClient, name: string, id: string, snaps
     if (needsSelfHeal) {
       if (serverProjects.length) persistedProjectsBySession.set(id, serverProjects)
       else persistedProjectsBySession.delete(id)
-      void setSessionProjects(id, boundProjects, snapshot.session)
+      if (!opts?.prefetched) void setSessionProjects(id, boundProjects, snapshot.session)
     } else {
       persistedProjectsBySession.set(id, boundProjects)
     }
@@ -595,7 +602,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     const pendingSnapshot = cached.prefetchedSnapshot
     if (pendingSnapshot) {
       cached.prefetchedSnapshot = undefined
-      cached.boundProjects = hydrateSnapshotMetadata(api, name, id, pendingSnapshot)
+      cached.boundProjects = hydrateSnapshotMetadata(api, name, id, pendingSnapshot, { prefetched: true })
       putCachedThread(api.cluster, name, id, cached)
     } else {
       const restoredProjects = cached.boundProjects.length ? cached.boundProjects : knownProjects
@@ -692,18 +699,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
       applySnapshot(state, snapshot)
       // Seed seen tool items BEFORE tail-only SSE starts so historical items
       // never fire live edit-session calls or creation toasts on reload.
-      if (!opts?.fresh) {
-        for (const t of state.turns.values()) {
-          if ((t.status === 'completed' || t.status === 'failed') && !locallyStartedTurnIDs.has(t.id)) {
-            seenTerminalTurnIDs.add(t.id)
-          }
-        }
-        for (const r of pendingRequests(state)) {
-          if (!locallyStartedTurnIDs.has(r.turnID)) {
-            seenPendingRequestIDs.add(r.id)
-          }
-        }
-      }
+      seedSeenSetsFromState(state, opts)
       emitUIArtifacts(uiArtifactsOf(state))
       emitSubagents(subagentsOf(state))
       const oldest = oldestItemSeq(state)
