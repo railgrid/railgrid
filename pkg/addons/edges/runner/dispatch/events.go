@@ -311,11 +311,27 @@ func (s *stream) progress(event runner.Event) {
 		}
 		return
 	}
-	if mode, ok := modeUpdate(event.Data); ok {
+	if mode, inPrompt, ok := modeUpdate(event.Data); ok {
 		if mode != "" {
-			if mo, ok := s.obs.(ModeObserver); ok {
+			if mto, ok := s.obs.(ModeTransitionObserver); ok {
+				mto.ModeChanged(mode, inPrompt)
+			} else if mo, ok := s.obs.(ModeObserver); ok {
 				mo.Mode(mode)
 			}
+		}
+		return
+	}
+	if opts, ok := configOptionsUpdate(event.Data); ok {
+		if len(opts) > 0 {
+			if smo, ok := s.obs.(SessionMetaObserver); ok {
+				smo.ConfigOptions(opts)
+			}
+		}
+		return
+	}
+	if cmds, ok := availableCommandsUpdate(event.Data); ok {
+		if smo, ok := s.obs.(SessionMetaObserver); ok {
+			smo.AvailableCommands(cmds)
 		}
 		return
 	}
@@ -445,18 +461,47 @@ func planUpdate(data json.RawMessage) ([]PlanEntry, bool) {
 	return rec.Entries, true
 }
 
-func modeUpdate(data json.RawMessage) (string, bool) {
+func modeUpdate(data json.RawMessage) (string, bool, bool) {
 	if len(data) == 0 {
-		return "", false
+		return "", false, false
 	}
 	var rec struct {
-		Type string `json:"type"`
-		Mode string `json:"mode"`
+		Type     string `json:"type"`
+		Mode     string `json:"mode"`
+		InPrompt bool   `json:"inPrompt"`
 	}
 	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.mode" {
-		return "", false
+		return "", false, false
 	}
-	return strings.TrimSpace(rec.Mode), true
+	return strings.TrimSpace(rec.Mode), rec.InPrompt, true
+}
+
+func configOptionsUpdate(data json.RawMessage) ([]ConfigOption, bool) {
+	if len(data) == 0 {
+		return nil, false
+	}
+	var rec struct {
+		Type    string         `json:"type"`
+		Options []ConfigOption `json:"options"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.config_options" {
+		return nil, false
+	}
+	return rec.Options, true
+}
+
+func availableCommandsUpdate(data json.RawMessage) ([]AvailableCommand, bool) {
+	if len(data) == 0 {
+		return nil, false
+	}
+	var rec struct {
+		Type     string             `json:"type"`
+		Commands []AvailableCommand `json:"commands"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.available_commands" {
+		return nil, false
+	}
+	return rec.Commands, true
 }
 
 // codexMessageDelta recognizes the data shape Codex's app-server emits for

@@ -203,7 +203,7 @@ func TestRunnerConversationalReplyMediaEndToEnd(t *testing.T) {
 		AttemptID:         "att-media-1",
 		AttemptEpoch:      1,
 		WorkspaceID:       "ws-media-1",
-		HarnessCredential: &runner.HarnessCredential{Kind: string(harness.CredentialCodexAuth), Value: "tok"},
+		HarnessCredential: &runner.HarnessCredential{Kind: string(harness.CredentialCodexHost)},
 		Instructions:      "Generate a cat",
 		ApprovedInput:     json.RawMessage(`{"provenance":{"cluster":"c1","owner":"helper","turnID":"t1"}}`),
 	}
@@ -316,7 +316,7 @@ func TestRunnerReplyMediaCleanupOnCancelAndShutdown(t *testing.T) {
 			AttemptID:         "att-media-cancel",
 			AttemptEpoch:      1,
 			WorkspaceID:       "ws-media-cancel",
-			HarnessCredential: &runner.HarnessCredential{Kind: string(harness.CredentialCodexAuth), Value: "tok"},
+			HarnessCredential: &runner.HarnessCredential{Kind: string(harness.CredentialCodexHost)},
 			Instructions:      "Generate a cat",
 			ApprovedInput:     json.RawMessage(`{"provenance":{"cluster":"c1","owner":"helper","turnID":"t1"}}`),
 		}
@@ -380,7 +380,7 @@ func TestRunnerReplyMediaCleanupOnCancelAndShutdown(t *testing.T) {
 			AttemptID:         "att-media-shutdown",
 			AttemptEpoch:      1,
 			WorkspaceID:       "ws-media-shutdown",
-			HarnessCredential: &runner.HarnessCredential{Kind: string(harness.CredentialCodexAuth), Value: "tok"},
+			HarnessCredential: &runner.HarnessCredential{Kind: string(harness.CredentialCodexHost)},
 			Instructions:      "Generate a cat",
 			ApprovedInput:     json.RawMessage(`{"provenance":{"cluster":"c1","owner":"helper","turnID":"t1"}}`),
 		}

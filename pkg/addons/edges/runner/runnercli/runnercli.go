@@ -269,50 +269,46 @@ func (o Options) adapter(stateRoot string, enrolledFolders []server.EnrolledFold
 			allowedWorkdirs = append(allowedWorkdirs, f.Path)
 		}
 	}
-	credentialStateDir := filepath.Join(stateRoot, "credentials")
 	switch o.Harness {
 	case HarnessClaude:
 		return claude.New(claude.Config{
-			Binary:             o.ClaudeACPBinary,
-			CLIBinary:          o.ClaudeBinary,
-			Environment:        environment,
-			Home:               o.ClaudeHome,
-			CredentialStateDir: credentialStateDir,
-			WorktreeRoot:       worktreeRoot,
-			AllowedWorkdirs:    allowedWorkdirs,
-			Model:              o.ClaudeModel,
-			ExpectedVersion:    o.VersionPin,
-			PermissionMode:     claude.PermissionMode(o.ClaudePermissionMode),
-			AllowedTools:       o.ClaudeAllowedTools,
-			AllowHostAuth:      o.ClaudeHostAuth,
+			Binary:          o.ClaudeACPBinary,
+			CLIBinary:       o.ClaudeBinary,
+			Environment:     environment,
+			Home:            o.ClaudeHome,
+			WorktreeRoot:    worktreeRoot,
+			AllowedWorkdirs: allowedWorkdirs,
+			Model:           o.ClaudeModel,
+			ExpectedVersion: o.VersionPin,
+			PermissionMode:  claude.PermissionMode(o.ClaudePermissionMode),
+			AllowedTools:    o.ClaudeAllowedTools,
+			AllowHostAuth:   o.ClaudeHostAuth,
 		}), nil
 	case HarnessCodex:
 		return codex.New(codex.Config{
-			Binary:             o.CodexACPBinary,
-			CLIBinary:          o.CodexBinary,
-			Environment:        environment,
-			RegistryURLs:       o.CodexRegistryURLs,
-			Home:               o.CodexHome,
-			CredentialStateDir: credentialStateDir,
-			WorktreeRoot:       worktreeRoot,
-			AllowedWorkdirs:    allowedWorkdirs,
-			ExpectedVersion:    o.VersionPin,
-			PermissionMode:     codex.PermissionMode(o.CodexPermissionMode),
-			AllowHostAuth:      o.CodexHostAuth,
+			Binary:          o.CodexACPBinary,
+			CLIBinary:       o.CodexBinary,
+			Environment:     environment,
+			RegistryURLs:    o.CodexRegistryURLs,
+			Home:            o.CodexHome,
+			WorktreeRoot:    worktreeRoot,
+			AllowedWorkdirs: allowedWorkdirs,
+			ExpectedVersion: o.VersionPin,
+			PermissionMode:  codex.PermissionMode(o.CodexPermissionMode),
+			AllowHostAuth:   o.CodexHostAuth,
 		}), nil
 	case HarnessAntigravity:
 		return antigravity.New(antigravity.Config{
-			Binary:             o.AntigravityBinary,
-			Environment:        environment,
-			Home:               o.AntigravityHome,
-			CredentialStateDir: credentialStateDir,
-			WorktreeRoot:       worktreeRoot,
-			AllowedWorkdirs:    allowedWorkdirs,
-			Model:              o.AntigravityModel,
-			ExpectedVersion:    o.VersionPin,
-			PermissionMode:     antigravity.PermissionMode(o.AntigravityPermissionMode),
-			AllowedTools:       o.AntigravityAllowedTools,
-			AllowHostAuth:      o.AntigravityHostAuth,
+			Binary:          o.AntigravityBinary,
+			Environment:     environment,
+			Home:            o.AntigravityHome,
+			WorktreeRoot:    worktreeRoot,
+			AllowedWorkdirs: allowedWorkdirs,
+			Model:           o.AntigravityModel,
+			ExpectedVersion: o.VersionPin,
+			PermissionMode:  antigravity.PermissionMode(o.AntigravityPermissionMode),
+			AllowedTools:    o.AntigravityAllowedTools,
+			AllowHostAuth:   o.AntigravityHostAuth,
 		}), nil
 	default:
 		return nil, fmt.Errorf("unknown harness %q", o.Harness)

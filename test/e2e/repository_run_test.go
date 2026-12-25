@@ -107,7 +107,7 @@ func repositoryAttempt(t *testing.T, remote *client.Client, bin string) {
 		Artifacts:         []runner.ArtifactSpec{{Name: "report", Path: "artifacts/report.md", CollectOnCompletion: true}},
 		Instructions:      "Change the repository.",
 		ApprovedInput:     json.RawMessage(`{"provenance":{"source":"e2e","run":"repository"}}`),
-		HarnessCredential: &runner.HarnessCredential{Kind: "claude-apikey", Value: "not-a-real-key"},
+		HarnessCredential: &runner.HarnessCredential{Kind: "claude-host"},
 		Limits:            runner.ExecutionLimits{MaxTurns: 1},
 	})
 	if err != nil {

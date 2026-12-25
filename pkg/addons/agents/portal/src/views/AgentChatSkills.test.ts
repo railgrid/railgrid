@@ -80,13 +80,14 @@ function setupAgentChatSkills(options: {
   const attachmentsUnavailable = ref('')
   const sending = ref(false)
   const agentReady = ref(true)
+  const sessionPlanMode = ref(false)
   const draftLoading = false
   const toasts: Array<{ kind: string; message: string }> = []
 
   const state = new Function(
     'computed', 'ref', 'watch', 'props', 'agent',
     'sessionID', 'messagesHasSnapshot', 'selectingSessionID', 'chat', 'turn', 'stopping',
-    'draft', 'contentParts', 'attachmentsUnavailable', 'sending', 'agentReady', 'draftLoading',
+    'draft', 'contentParts', 'attachmentsUnavailable', 'sending', 'agentReady', 'sessionPlanMode', 'draftLoading',
     'draftReceipts', 'draftSkillIDs', 'toast', 'captureAuthority', 'authorityIsCurrent',
     'getCachedSkillCatalog', 'loadOrDedupeSkillCatalog',
     `return (() => {
@@ -102,7 +103,7 @@ function setupAgentChatSkills(options: {
   )(
     computed, ref, watch, props, agent,
     sessionID, messagesHasSnapshot, selectingSessionID, chat, turn, stopping,
-    draft, contentParts, attachmentsUnavailable, sending, agentReady, draftLoading,
+    draft, contentParts, attachmentsUnavailable, sending, agentReady, sessionPlanMode, draftLoading,
     () => [], draftSkillIDs, (kind: string, message: string) => toasts.push({ kind, message }),
     () => ({ api: props.value.api }), () => true,
     () => undefined, (_c: string, _a: string, _k: string, load: () => Promise<unknown>) => load(),
@@ -119,6 +120,13 @@ describe('AgentChat /skill command palette integration', () => {
 
     expect(s.skillsAvailable.value).toBe(true)
     expect(s.composerCommands.value).toEqual([
+      {
+        id: 'plan',
+        label: 'plan',
+        description: 'Enter read-only plan mode to design before making changes.',
+        action: true,
+        icon: 'plan',
+      },
       { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' },
     ])
     expect(s.enabledComposerSkills.value.map((sk: { id: string }) => sk.id)).toEqual([
@@ -165,7 +173,15 @@ describe('AgentChat /skill command palette integration', () => {
 
     expect(s.skillsAvailable.value).toBe(false)
     expect(s.skillsUnavailableReason.value).toBe('Harness agents manage skills on the runner.')
-    expect(s.composerCommands.value).toEqual([])
+    expect(s.composerCommands.value).toEqual([
+      {
+        id: 'plan',
+        label: 'plan',
+        description: 'Enter read-only plan mode to design before making changes.',
+        action: true,
+        icon: 'plan',
+      },
+    ])
     expect(s.contentParts.value).toEqual([])
     expect(s.toasts[0]?.kind).toBe('info')
   })
@@ -181,6 +197,13 @@ describe('AgentChat /skill command palette integration', () => {
 
     expect(s.skillsAvailable.value).toBe(true)
     expect(s.composerCommands.value).toEqual([
+      {
+        id: 'plan',
+        label: 'plan',
+        description: 'Enter read-only plan mode to design before making changes.',
+        action: true,
+        icon: 'plan',
+      },
       { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' },
     ])
     expect(s.composerAttachmentsUnavailableLabel.value).toBe('Files')
@@ -322,7 +345,7 @@ describe('AgentChat /skill command palette integration', () => {
 
   it('wires handed-off sessionID and attachments from Home into pendingSessionID, optimistic message, and submitMessage', () => {
     expect(chatSource).toContain('pendingSessionID.value = handoffPayload.sessionID')
-    expect(chatSource).toContain('const files = handoff ? (handoff.attachments ?? []) : draftAttachments.value')
+    expect(chatSource).toContain('const files = (isDirect || isHandoff) ? (handoff?.attachments ?? []) : draftAttachments.value')
     expect(chatSource).toContain('attachments: handedAttachments.map(receipt => receipt.id)')
   })
 })

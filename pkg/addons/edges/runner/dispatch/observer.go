@@ -133,6 +133,41 @@ type ModeObserver interface {
 	Mode(mode string)
 }
 
+// ModeTransitionObserver is an optional Observer extension receiving ACP mode
+// updates along with whether the update occurred while a prompt was in flight.
+type ModeTransitionObserver interface {
+	ModeChanged(mode string, inPrompt bool)
+}
+
+// ConfigOptionValue is one selectable value for an ACP config option.
+type ConfigOptionValue struct {
+	Value       string `json:"value"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// ConfigOption describes one live ACP configuration option reported by a session.
+type ConfigOption struct {
+	ID           string              `json:"id"`
+	Name         string              `json:"name,omitempty"`
+	Category     string              `json:"category,omitempty"`
+	CurrentValue string              `json:"currentValue"`
+	Options      []ConfigOptionValue `json:"options,omitempty"`
+}
+
+// AvailableCommand describes one slash command advertised by an ACP session.
+type AvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// SessionMetaObserver is an optional Observer extension receiving live ACP
+// config options and advertised slash commands.
+type SessionMetaObserver interface {
+	ConfigOptions(options []ConfigOption)
+	AvailableCommands(commands []AvailableCommand)
+}
+
 // SubagentStatus names where a harness-spawned subagent stands.
 type SubagentStatus string
 

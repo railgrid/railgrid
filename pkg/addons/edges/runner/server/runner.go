@@ -215,6 +215,9 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.FolderCatalogCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.ReplyMediaCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.MCPTokenRefreshCapability)
+	if _, ok := adapter.(harness.SessionController); ok {
+		verificationCapabilities = appendUnique(verificationCapabilities, runner.ACPSessionsCapability)
+	}
 	if adapterSupportsSteer(adapter) {
 		verificationCapabilities = appendUnique(verificationCapabilities, runner.SteerCapability)
 	}
@@ -488,10 +491,14 @@ func (r *Runner) Close() error {
 		_ = listener.Close()
 	}
 	r.wg.Wait()
+	var adapterCloseErr error
+	if closer, ok := r.adapter.(io.Closer); ok {
+		adapterCloseErr = closer.Close()
+	}
 	r.mu.Lock()
 	journalErr := r.store.closeJournals()
 	r.mu.Unlock()
-	closeErr := errors.Join(journalErr, r.lock.Close())
+	closeErr := errors.Join(adapterCloseErr, journalErr, r.lock.Close())
 	r.mu.Lock()
 	r.closeErr = closeErr
 	close(r.closeDone)
@@ -995,10 +1002,78 @@ func (r *Runner) Resume(ctx context.Context, request runner.ResumeRequest) (runn
 // caller goes on to process. Every other combination is decided here, including
 // the mismatches, because answering the wrong request is exactly what the id is
 // there to prevent.
+// SetSessionConfig applies a live configuration update to an idle pooled ACP
+// session managed by the adapter.
+func (r *Runner) SetSessionConfig(ctx context.Context, sessionID string, req runner.SessionConfigRequest) (runner.SessionConfigResponse, error) {
+	r.mu.Lock()
+	closed := r.closed
+	r.mu.Unlock()
+	if closed {
+		return runner.SessionConfigResponse{}, protocolError(runner.ErrorUnavailable, false, "runner is shutting down", nil)
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if !validSessionID(sessionID) || strings.ContainsAny(sessionID, "/\\ \t\r\n") || strings.Contains(sessionID, "..") {
+		return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, "sessionID is invalid", nil)
+	}
+	configID := strings.TrimSpace(req.ConfigID)
+	value := strings.TrimSpace(req.Value)
+	if configID == "" || value == "" {
+		return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, "configId and value are required", nil)
+	}
+	ctrl, ok := r.adapter.(harness.SessionController)
+	if !ok {
+		return runner.SessionConfigResponse{}, protocolError(runner.ErrorUnsupportedCapability, false, "adapter does not support live session configuration", nil)
+	}
+	if err := ctrl.SetSessionConfig(ctx, sessionID, configID, value); err != nil {
+		if errors.Is(err, harness.ErrSessionNotFound) {
+			return runner.SessionConfigResponse{}, protocolError(runner.ErrorNotFound, false, err.Error(), nil)
+		}
+		if errors.Is(err, harness.ErrSessionBusy) {
+			return runner.SessionConfigResponse{}, protocolError(runner.ErrorBusy, true, err.Error(), nil)
+		}
+		if errors.Is(err, harness.ErrPermissionCeilingExceeded) {
+			return runner.SessionConfigResponse{}, protocolError(runner.ErrorForbidden, false, "requested permission mode exceeds edge ceiling", nil)
+		}
+		if strings.Contains(err.Error(), "pool is closed") {
+			return runner.SessionConfigResponse{}, protocolError(runner.ErrorUnavailable, false, "runner session pool is closed", nil)
+		}
+		return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, "session config update rejected", nil)
+	}
+	return runner.SessionConfigResponse{SessionID: sessionID, ConfigID: configID, Value: value}, nil
+}
+
+// CloseSession stops and evicts an idle pooled ACP session managed by the adapter.
+func (r *Runner) CloseSession(_ context.Context, sessionID string) error {
+	r.mu.Lock()
+	closed := r.closed
+	r.mu.Unlock()
+	if closed {
+		return protocolError(runner.ErrorUnavailable, false, "runner is shutting down", nil)
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if !validSessionID(sessionID) || strings.ContainsAny(sessionID, "/\\ \t\r\n") || strings.Contains(sessionID, "..") {
+		return protocolError(runner.ErrorInvalidRequest, false, "sessionID is invalid", nil)
+	}
+	ctrl, ok := r.adapter.(harness.SessionController)
+	if !ok {
+		return protocolError(runner.ErrorUnsupportedCapability, false, "adapter does not support live session eviction", nil)
+	}
+	if err := ctrl.CloseSession(sessionID); err != nil {
+		if errors.Is(err, harness.ErrSessionNotFound) {
+			return protocolError(runner.ErrorNotFound, false, err.Error(), nil)
+		}
+		if errors.Is(err, harness.ErrSessionBusy) {
+			return protocolError(runner.ErrorBusy, true, err.Error(), nil)
+		}
+		return protocolError(runner.ErrorUnavailable, false, "session eviction failed", nil)
+	}
+	return nil
+}
+
 func (r *Runner) resumePermissionLocked(attempt *attemptRecord, request runner.ResumeRequest, opKey, fingerprint string) (runner.Receipt, bool, error) {
 	outstanding := attempt.Receipt.Permission
 	if request.PermissionID == "" && outstanding == nil {
-		if request.PermissionDecision != "" {
+		if request.PermissionDecision != "" || request.PermissionOptionID != "" {
 			return runner.Receipt{}, true, protocolError(runner.ErrorInvalidRequest, false, "permissionDecision requires permissionID", &attempt.Receipt)
 		}
 		return runner.Receipt{}, false, nil
@@ -1022,13 +1097,48 @@ func (r *Runner) resumePermissionLocked(attempt *attemptRecord, request runner.R
 		return runner.Receipt{}, true, protocolError(runner.ErrorCheckpointUnavailable, false, "attempt has no outstanding clarification", &attempt.Receipt)
 	}
 	var verdict harness.PermissionVerdict
-	switch request.PermissionDecision {
-	case runner.PermissionAllow:
-		verdict.Allow = true
-	case runner.PermissionDeny:
-		verdict.Allow = false
-	default:
-		return runner.Receipt{}, true, protocolError(runner.ErrorInvalidRequest, false, "permissionDecision must be allow or deny", &attempt.Receipt)
+	optionID := strings.TrimSpace(request.PermissionOptionID)
+	if optionID != "" {
+		var matched *runner.PermissionOption
+		for i := range outstanding.Options {
+			if outstanding.Options[i].OptionID == optionID {
+				matched = &outstanding.Options[i]
+				break
+			}
+		}
+		if matched == nil {
+			return runner.Receipt{}, true, protocolError(runner.ErrorInvalidRequest, false, "permissionOptionID is not an advertised option for this request", &attempt.Receipt)
+		}
+		optAllow, optKnown := harness.ClassifyPermissionOptionKind(matched.Kind)
+		if !optKnown {
+			return runner.Receipt{}, true, protocolError(runner.ErrorInvalidRequest, false, "permissionOptionID has an unsupported option kind", &attempt.Receipt)
+		}
+		switch request.PermissionDecision {
+		case runner.PermissionAllow:
+			if !optAllow {
+				return runner.Receipt{}, true, protocolError(runner.ErrorInvalidRequest, false, "permissionDecision allow conflicts with reject optionID", &attempt.Receipt)
+			}
+			verdict.Allow = true
+		case runner.PermissionDeny:
+			if optAllow {
+				return runner.Receipt{}, true, protocolError(runner.ErrorInvalidRequest, false, "permissionDecision deny conflicts with allow optionID", &attempt.Receipt)
+			}
+			verdict.Allow = false
+		case "":
+			verdict.Allow = optAllow
+		default:
+			return runner.Receipt{}, true, protocolError(runner.ErrorInvalidRequest, false, "permissionDecision must be allow or deny", &attempt.Receipt)
+		}
+		verdict.OptionID = matched.OptionID
+	} else {
+		switch request.PermissionDecision {
+		case runner.PermissionAllow:
+			verdict.Allow = true
+		case runner.PermissionDeny:
+			verdict.Allow = false
+		default:
+			return runner.Receipt{}, true, protocolError(runner.ErrorInvalidRequest, false, "permissionDecision must be allow or deny", &attempt.Receipt)
+		}
 	}
 	// Resolution is the human's own words and the only thing they say that
 	// reaches the model. It is optional: a bare verdict is a complete answer.
@@ -1271,6 +1381,7 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		InputFiles:      inputFiles,
 		InputDir:        inputDir,
 		PermissionMode:  attempt.Start.PermissionMode,
+		Ephemeral:       attempt.Start.WorkspaceID == "" && attempt.Start.FolderWorkspace == nil,
 		RegisterProcessScope: func(reference string) error {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -2286,63 +2397,31 @@ func validateStartRequest(request runner.StartRequest) error {
 		return errors.New("execution limits cannot be negative")
 	}
 	if !harness.ValidPermissionMode(request.PermissionMode) {
-		return fmt.Errorf("permissionMode %q is invalid (use %s, %s, or %s)", request.PermissionMode, harness.PermissionModeDefault, harness.PermissionModeAcceptEdits, harness.PermissionModeBypass)
+		return fmt.Errorf("permissionMode %q is invalid (use %s, %s, %s, or %s)", request.PermissionMode, harness.PermissionModePlan, harness.PermissionModeDefault, harness.PermissionModeAcceptEdits, harness.PermissionModeBypass)
 	}
 	return nil
 }
 
-// maxHarnessCredentialBytes bounds a credential value. A Codex login session
-// is the largest shape, and it is a small JSON document.
+// maxHarnessCredentialBytes bounds each brought environment variable value.
 const maxHarnessCredentialBytes = 64 << 10
 
-// harnessCredentialOf validates the caller's harness identity and converts it
-// to the adapter-facing type.
+// harnessCredentialOf validates the caller's host-managed harness identity and
+// converts it to the adapter-facing type.
 //
-// It is required on every start and resume. A runner that would fall back to
-// something on the host — an environment variable, a file somebody left in the
-// harness home — would be a shared billable identity, which is exactly what
-// per-attempt dispatch exists to prevent. There is no fallback.
+// It is required on every start and resume. Only host-auth sentinels are
+// supported; non-empty credential values are rejected.
 func harnessCredentialOf(value *runner.HarnessCredential) (harness.Credential, error) {
 	if value == nil {
 		return harness.Credential{}, errors.New("harnessCredential is required")
 	}
 	kind := harness.CredentialKind(strings.TrimSpace(value.Kind))
 	switch kind {
-	case harness.CredentialClaudeOAuth, harness.CredentialClaudeAPIKey, harness.CredentialClaudeHost,
-		harness.CredentialCodexAuth, harness.CredentialCodexHost,
-		harness.CredentialAntigravityAPIKey, harness.CredentialAntigravityADC, harness.CredentialAntigravityHost:
+	case harness.CredentialClaudeHost, harness.CredentialCodexHost, harness.CredentialAntigravityHost:
 	default:
 		return harness.Credential{}, fmt.Errorf("harnessCredential kind %q is not supported", value.Kind)
 	}
-	raw := strings.TrimSpace(value.Value)
-	if kind.IsHostAuth() {
-		if raw != "" {
-			return harness.Credential{}, fmt.Errorf("%s credential must not carry a secret value", kind)
-		}
-	} else {
-		if raw == "" {
-			return harness.Credential{}, errors.New("harnessCredential value is empty")
-		}
-		if len(raw) > maxHarnessCredentialBytes {
-			return harness.Credential{}, errors.New("harnessCredential value is oversized")
-		}
-		// A NUL cannot survive either channel the adapters use (an environment
-		// value or a JSON file), and a value carrying one would be silently
-		// truncated into something that authenticates as nobody. Newlines are
-		// legal inside JSON session/ADC files and refused for the env-injected
-		// kinds, where they would truncate the variable.
-		if strings.ContainsRune(raw, 0) {
-			return harness.Credential{}, errors.New("harnessCredential value contains a NUL")
-		}
-		if kind != harness.CredentialCodexAuth && kind != harness.CredentialAntigravityADC && strings.ContainsAny(raw, "\r\n") {
-			return harness.Credential{}, errors.New("harnessCredential value contains invalid whitespace")
-		}
-		if kind == harness.CredentialAntigravityADC {
-			var doc map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(raw), &doc); err != nil || doc == nil {
-				return harness.Credential{}, errors.New("antigravity-adc credential must be a JSON object")
-			}
-		}
+	if strings.TrimSpace(value.Value) != "" {
+		return harness.Credential{}, fmt.Errorf("%s credential must not carry a secret value", kind)
 	}
 	environment, err := credentialEnvironmentOf(value.Environment)
 	if err != nil {
@@ -2352,7 +2431,7 @@ func harnessCredentialOf(value *runner.HarnessCredential) (harness.Credential, e
 	if err != nil {
 		return harness.Credential{}, err
 	}
-	return harness.Credential{Kind: kind, Value: raw, Environment: environment, MCPServers: servers}, nil
+	return harness.Credential{Kind: kind, Environment: environment, MCPServers: servers}, nil
 }
 
 // maxCredentialEnvironment bounds how many variables an identity may bring.

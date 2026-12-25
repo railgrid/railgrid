@@ -478,7 +478,7 @@ func TestPermissionParksWithTheCallAndResumesWithAVerdict(t *testing.T) {
 	if out.Position.PermissionID != "p-1" || out.Position.ClarificationID != "" {
 		t.Errorf("position ids = %+v", out.Position)
 	}
-	req := ResumeRequest("req-1", out.Receipt, out.Position, Answer{Allow: true, Resolution: "go ahead"}, json.RawMessage(`{"provenance":{}}`), &runner.HarnessCredential{Kind: "claude-oauth", Value: "x"})
+	req := ResumeRequest("req-1", out.Receipt, out.Position, Answer{Allow: true, Resolution: "go ahead"}, json.RawMessage(`{"provenance":{}}`), &runner.HarnessCredential{Kind: "claude-host"})
 	if req.PermissionID != "p-1" || req.PermissionDecision != runner.PermissionAllow || req.ClarificationID != "" || req.Resolution != "go ahead" {
 		t.Errorf("resume = %+v", req)
 	}

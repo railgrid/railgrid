@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -231,6 +232,12 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 	}
 	if extra.approver != nil {
 		plan.Approver = extra.approver(plan.Approver)
+	}
+	if chat(tc.Turn.Trigger) && !tp.Background && sessionMode(tc.Session.Settings) == SessionModePlan {
+		var planExited atomic.Bool
+		plan.System = append(plan.System, planModeSystemPrompt())
+		add(a.planModeTools(tc, &planExited))
+		plan.Approver = PlanModeApprover(plan.Approver, &planExited)
 	}
 	a.scheduleTitle(tc.Session, tc.Turn, true)
 	return plan, nil

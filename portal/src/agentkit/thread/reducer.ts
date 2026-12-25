@@ -19,7 +19,7 @@
 // any point and the result tested.
 
 import type {
-  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, PreviewAnnotation, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolDiff, ToolLocation, ToolUI, Turn,
+  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, PlanReviewCard, PreviewAnnotation, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolDiff, ToolLocation, ToolUI, Turn,
   TurnStatus, Usage,
 } from './types'
 import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
@@ -870,10 +870,27 @@ function currentRequest(state: ChatState, item: Item): Request | null {
   return state.requests.get(fromItem.id) ?? fromItem
 }
 
-function approvalPayload(request: Request): { tool: string; args: string } {
+function approvalPayload(request: Request): { tool: string; args: string; options?: { optionId: string; name: string; kind: string }[] } {
   const payload = record(request.payload)
   // A tool gate carries args; a harness permission prompt carries input.
-  return { tool: typeof payload.tool === 'string' ? payload.tool : '', args: argsText(payload.args ?? payload.input) }
+  const rawOptions = Array.isArray(payload.options) ? payload.options : undefined
+  const seenOptionIDs = new Set<string>()
+  const options = rawOptions
+    ? rawOptions.slice(0, 8).flatMap(entry => {
+      const opt = record(entry)
+      const optionId = typeof opt.optionId === 'string' ? opt.optionId.trim() : ''
+      const name = typeof opt.name === 'string' ? opt.name.trim() : ''
+      const kind = typeof opt.kind === 'string' ? opt.kind.trim() : ''
+      if (!optionId || !name || seenOptionIDs.has(optionId)) return []
+      seenOptionIDs.add(optionId)
+      return [{ optionId, name, kind }]
+    })
+    : undefined
+  return {
+    tool: typeof payload.tool === 'string' ? payload.tool : '',
+    args: argsText(payload.args ?? payload.input),
+    ...(options?.length ? { options } : {}),
+  }
 }
 
 // A harness question may come as several (payload.questions).
@@ -1236,12 +1253,12 @@ function projectTurn(
       case 'approval': {
         const request = currentRequest(state, item)
         if (!request) break
-        const { tool, args } = approvalPayload(request)
+        const { tool, args, options } = approvalPayload(request)
         if (request.state === 'resolved') {
           settleMessages(segment)
           segment.trace.push({ id: item.id, kind: 'permission', decision: request.response?.approved ? 'approved' : 'denied', tool, args })
         } else if (request.state === 'pending' && isTurnActive(turn ?? inferredTurn(turnID, items))) {
-          segment.approval = { turnID, runID, inboxID: request.id, kind: 'approval', tool, args }
+          segment.approval = { turnID, runID, inboxID: request.id, kind: 'approval', tool, args, ...(options?.length ? { options } : {}) }
         }
         break
       }
@@ -1471,10 +1488,133 @@ function dedupeRenderUI(segment: Segment): void {
   segment.trace = segment.trace.filter(entry => entry.kind !== 'tool' || !drop.has(entry.tool))
 }
 
+function isPresentPlanToolName(name: string, args?: string): boolean {
+  const trimmed = name.trim()
+  if (
+    trimmed === 'present_plan'
+    || trimmed === 'Run present_plan'
+    || trimmed === 'mcp__platform__present_plan'
+    || trimmed === 'platform: present_plan'
+    || trimmed === 'platform:present_plan'
+    || trimmed === 'platform/present_plan'
+    || trimmed === 'platform.present_plan'
+    || trimmed === 'platform__present_plan'
+  ) {
+    return true
+  }
+  if (trimmed === 'MCP Tool present_plan' && args) {
+    try {
+      const parsed = JSON.parse(args) as Record<string, unknown> | null
+      const server = parsed && (parsed.ServerName ?? parsed.serverName)
+      return server === 'platform'
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+function clampText(raw: string, maxChars: number): string {
+  const trimmed = raw.trim()
+  if (trimmed.length <= maxChars) return trimmed
+  return `${trimmed.slice(0, maxChars - 1).trimEnd()}…`
+}
+
+function parsePlanReviewObject(raw: unknown, requireType: boolean): PlanReviewCard | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const obj = raw as Record<string, unknown>
+  if (requireType && obj.type !== 'railgrid.plan_review') return undefined
+  const summary = typeof obj.summary === 'string' ? clampText(obj.summary, 600) : ''
+  if (!summary) return undefined
+  const title = typeof obj.title === 'string' && obj.title.trim() ? clampText(obj.title, 80) : 'Implementation Plan'
+  const steps = Array.isArray(obj.steps)
+    ? obj.steps
+      .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      .slice(0, 16)
+      .map(s => clampText(s, 200))
+    : undefined
+  return {
+    title,
+    summary,
+    ...(steps?.length ? { steps } : {}),
+  }
+}
+
+function parsePlanReviewFromResult(raw: unknown, depth = 0): PlanReviewCard | undefined {
+  if (depth > 8 || raw == null) return undefined
+  if (typeof raw === 'string') {
+    try {
+      return parsePlanReviewFromResult(JSON.parse(raw), depth + 1)
+    } catch {
+      return undefined
+    }
+  }
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      const card = parsePlanReviewFromResult(entry, depth + 1)
+      if (card) return card
+    }
+    return undefined
+  }
+  if (typeof raw === 'object') {
+    const direct = parsePlanReviewObject(raw, true)
+    if (direct) return direct
+    const obj = raw as Record<string, unknown>
+    if (obj.type === 'text' && typeof obj.text === 'string') {
+      return parsePlanReviewFromResult(obj.text, depth + 1)
+    }
+    if (obj.content != null) {
+      return parsePlanReviewFromResult(obj.content, depth + 1)
+    }
+  }
+  return undefined
+}
+
+function parsePlanReview(tool: ToolCall): PlanReviewCard | undefined {
+  if (tool.result) {
+    return parsePlanReviewFromResult(tool.result)
+  }
+  if (tool.args) {
+    try {
+      let parsed: unknown = JSON.parse(tool.args)
+      for (let depth = 0; depth < 3 && parsed && typeof parsed === 'object'; depth++) {
+        const obj = parsed as Record<string, unknown>
+        const card = parsePlanReviewObject(obj, false)
+        if (card) return card
+        const nested = obj.arguments ?? obj.Arguments
+        if (typeof nested === 'string') parsed = JSON.parse(nested)
+        else if (nested && typeof nested === 'object') parsed = nested
+        else break
+      }
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+function extractPresentPlan(segment: Segment): PlanReviewCard | undefined {
+  const drop = new Set<ToolCall>()
+  let card: PlanReviewCard | undefined
+  for (const t of segment.tools) {
+    if (t.pending || t.error || segment.cancelledTools.has(t) || !isPresentPlanToolName(t.name, t.args)) continue
+    const parsed = parsePlanReview(t)
+    if (!parsed) continue
+    card = parsed
+    drop.add(t)
+  }
+  if (drop.size > 0) {
+    segment.tools = segment.tools.filter(t => !drop.has(t))
+    segment.trace = segment.trace.filter(entry => entry.kind !== 'tool' || !drop.has(entry.tool))
+  }
+  return card
+}
+
 function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, turnID: string, runID: string | undefined, last: boolean): ChatMessage[] {
   const out: ChatMessage[] = []
   segments.forEach((segment, index) => {
     dedupeRenderUI(segment)
+    const planReview = extractPresentPlan(segment)
     const final = last && index === segments.length - 1
     // Of the messages still in the segment, commentary-phase ones are trace;
     // the last of the rest is the answer.
@@ -1483,7 +1623,7 @@ function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, tu
     for (const item of segment.messages) {
       if (item !== answer && item.content) segment.trace.push({ id: item.id, kind: 'commentary', content: item.content, createdAt: item.createdAt })
     }
-    if (!final && !answer?.content && segment.trace.length === 0) return
+    if (!final && !answer?.content && !planReview && segment.trace.length === 0) return
     const status = final
       ? progressStatus(turn?.status, turn?.cancelRequested)
       : ((!turn || isTurnActive(turn)) && segmentHasInFlightWork(segment)
@@ -1511,6 +1651,7 @@ function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, tu
       streaming: active,
       progress,
     }
+    if (planReview) message.planReview = planReview
     if (segment.approval) message.approval = segment.approval
     const stopReason = typeof record(answer?.data).stopReason === 'string' ? (record(answer?.data).stopReason as string).trim() : ''
     if (stopReason) message.stopReason = stopReason

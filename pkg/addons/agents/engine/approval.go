@@ -38,6 +38,8 @@ var exempt = map[string]bool{
 	// join only waits for tasks already handed over, and the reads of the
 	// agent's own configuration change nothing.
 	JoinToolName: true, SelfConfigGetTool: true,
+	// Plan mode control tools present the approval card or exit plan mode.
+	PresentPlanToolName: true, ExitPlanModeToolName: true,
 }
 
 // Approver is an Agent's approval posture over its turn's tools:

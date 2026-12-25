@@ -982,3 +982,44 @@ func (c *Client) ListFolderWorkspaces(ctx context.Context, primaryFolderID strin
 	}
 	return out, nil
 }
+
+// SetSessionConfig updates a live configuration option on an idle pooled ACP session.
+func (c *Client) SetSessionConfig(ctx context.Context, sessionID string, req runner.SessionConfigRequest) (runner.SessionConfigResponse, error) {
+	if !identifier.MatchString(sessionID) {
+		return runner.SessionConfigResponse{}, errors.New("runner client: sessionID must be a valid identifier")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.SessionConfigResponse{}, err
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return runner.SessionConfigResponse{}, err
+	}
+	resp, err := c.do(ctx, http.MethodPost, base+"/runner/v1/sessions/"+url.PathEscape(sessionID)+"/config", body)
+	if err != nil {
+		return runner.SessionConfigResponse{}, err
+	}
+	var out runner.SessionConfigResponse
+	if err := readJSON(resp, &out); err != nil {
+		return runner.SessionConfigResponse{}, err
+	}
+	return out, nil
+}
+
+// CloseSession stops and evicts a pooled ACP session on the runner.
+func (c *Client) CloseSession(ctx context.Context, sessionID string) error {
+	if !identifier.MatchString(sessionID) {
+		return errors.New("runner client: sessionID must be a valid identifier")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, http.MethodDelete, base+"/runner/v1/sessions/"+url.PathEscape(sessionID), nil)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}

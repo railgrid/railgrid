@@ -98,10 +98,33 @@ const InputFilesCapability = "input-files-v1"
 // Per-attempt permission mode values, ordered from strictest to most
 // permissive. Requests are always capped by the edge's configured ceiling.
 const (
+	PermissionModePlan        = harness.PermissionModePlan
 	PermissionModeDefault     = harness.PermissionModeDefault
 	PermissionModeAcceptEdits = harness.PermissionModeAcceptEdits
 	PermissionModeBypass      = harness.PermissionModeBypass
 )
+
+// ACPSessionsCapability advertises that this runner pools persistent ACP
+// sessions and exposes live config/eviction endpoints under
+// /runner/v1/sessions/{id}.
+const ACPSessionsCapability = "acp-sessions-v1"
+
+// SessionConfigRequest updates one live config option on an idle pooled ACP session.
+type SessionConfigRequest struct {
+	ConfigID string `json:"configId"`
+	Value    string `json:"value"`
+}
+
+// SessionConfigResponse echoes the updated config option for a pooled ACP session.
+type SessionConfigResponse struct {
+	SessionID string `json:"sessionId"`
+	ConfigID  string `json:"configId"`
+	Value     string `json:"value"`
+}
+
+// PermissionOption describes one ceiling-filtered choice offered on an ACP
+// permission request (for example ExitPlanMode options).
+type PermissionOption = harness.PermissionOption
 
 // SteerCapability advertises that this runner accepts mid-turn steering
 // requests on POST /runner/v1/attempts/{id}/steer.
@@ -416,13 +439,10 @@ type RepositorySource struct {
 // A runner has no identity of its own. Every start must carry one, which is
 // what keeps a machine that hosts a harness from being a shared model account.
 type HarnessCredential struct {
-	// Kind is one of the harness.Credential kinds: claude-oauth,
-	// claude-apikey, codex-auth, antigravity-apikey, antigravity-adc, or
-	// antigravity-host.
+	// Kind is one of the host-managed harness.Credential kinds: claude-host,
+	// codex-host, or antigravity-host.
 	Kind string `json:"kind"`
-	// Value is the credential itself. It is never logged, never written to
-	// disk by the runner, and never placed on a command line. Empty only for
-	// antigravity-host when host auth is opted in on the edge.
+	// Value is unused for host-managed credentials and must be empty.
 	Value string `json:"value"`
 	// Environment is what else the identity brings: further credentials the
 	// turn runs with, exported into the harness child's environment under the
@@ -521,8 +541,8 @@ type StartRequest struct {
 	// of the field — gets exactly the behaviour it had before: anything that
 	// would have prompted is denied and the turn carries on.
 	AskPermission bool `json:"askPermission,omitempty"`
-	// PermissionMode optionally requests a per-attempt permission mode (default,
-	// acceptEdits, or bypassPermissions). Empty keeps the edge's configured
+	// PermissionMode optionally requests a per-attempt permission mode (plan,
+	// default, acceptEdits, or bypassPermissions). Empty keeps the edge's configured
 	// ceiling; requests more permissive than the ceiling are capped to it.
 	PermissionMode  string `json:"permissionMode,omitempty"`
 	ExportGitResult bool   `json:"exportGitResult,omitempty"`
@@ -600,6 +620,9 @@ type ResumeRequest struct {
 	// the SAME turn continues. Resolution, when present, is the human's own
 	// words and is passed to the harness as the reason for a denial.
 	PermissionDecision string `json:"permissionDecision,omitempty"`
+	// PermissionOptionID optionally selects one advertised option from
+	// Receipt.Permission.Options (for example ExitPlanMode choices).
+	PermissionOptionID string `json:"permissionOptionID,omitempty"`
 }
 
 // Error describes a structured protocol failure.
@@ -642,6 +665,9 @@ type PermissionRequest struct {
 	// Input is a bounded JSON rendering of the tool's input, and it is what the
 	// verdict authorizes: that call, those arguments.
 	Input string `json:"input,omitempty"`
+	// Options carries ceiling-filtered ACP permission choices when the prompt
+	// offers more than binary Allow/Deny.
+	Options []PermissionOption `json:"options,omitempty"`
 }
 
 // Event is an ordered, durable attempt event. Data is bounded by the runner

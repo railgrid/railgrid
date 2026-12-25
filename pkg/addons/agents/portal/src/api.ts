@@ -654,7 +654,7 @@ export class ApiClient {
     (await this.chat<{ item: Item }>(agent, 'steer', input)).item
   interrupt = async (agent: string, input: { sessionID: string; turnID?: string }) =>
     (await this.chat<{ turn: Turn }>(agent, 'interrupt', input)).turn
-  respond = async (agent: string, input: { sessionID: string; requestID: string; approved?: boolean; answer?: string; note?: string }) =>
+  respond = async (agent: string, input: { sessionID: string; requestID: string; approved?: boolean; optionID?: string; answer?: string; note?: string }) =>
     (await this.chat<{ request: Request }>(agent, 'respond', input)).request
   turnStatus = (agent: string, input: { sessionID: string; turnID?: string }) =>
     this.chat<{ turn: Turn; requests: Request[] }>(agent, 'turn-status', input)

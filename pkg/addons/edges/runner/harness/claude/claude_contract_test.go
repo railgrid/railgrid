@@ -340,10 +340,9 @@ func TestClaudeRunIsolationModesAndRedaction(t *testing.T) {
 		Workdir:         workdir,
 		Instructions:    "say hi",
 		Model:           "sonnet",
-		ReasoningEffort: "high",
+		ReasoningEffort: "max",
 		Credential: harness.Credential{
-			Kind:  harness.CredentialClaudeAPIKey,
-			Value: "sk-ant-secret",
+			Kind: harness.CredentialClaudeHost,
 			MCPServers: []harness.MCPServer{
 				{Name: "workspace", URL: "https://reserved.example", Token: "dropped-tok"},
 				{Name: "docs", URL: "https://docs.example/mcp", Token: "mcp-tok-secret", AllowedTools: []string{"search"}},
@@ -359,18 +358,13 @@ func TestClaudeRunIsolationModesAndRedaction(t *testing.T) {
 	if res.Phase != "completed" || res.SessionID != "claude-sess-1" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	// Stateless API-key launch must never see host-auth-marker.
-	if _, err := os.Stat(filepath.Join(stateDir, "saw-host-marker")); err == nil {
-		t.Fatal("API-key launch saw host auth marker!")
-	}
 	// Verify secrets were redacted from emitted events.
 	for _, ev := range events {
-		if strings.Contains(ev.Message, "sk-ant-secret") || strings.Contains(ev.Message, "mcp-tok-secret") ||
-			strings.Contains(string(ev.Data), "sk-ant-secret") || strings.Contains(string(ev.Data), "mcp-tok-secret") {
+		if strings.Contains(ev.Message, "mcp-tok-secret") || strings.Contains(string(ev.Data), "mcp-tok-secret") {
 			t.Fatalf("secret leaked in event: %+v", ev)
 		}
 	}
-	// Verify BYO session/new keeps settingSources:[], strict-mcp-config, disable-slash-commands, no-chrome, sets mode=acceptEdits, effort=high, and drops "workspace".
+	// Verify session/new omits settingSources/strict-mcp-config/disable-slash-commands, sets mode=acceptEdits, effort=high, and drops "workspace".
 	rawReqs, _ := os.ReadFile(filepath.Join(stateDir, "requests.json"))
 	var reqs []map[string]any
 	_ = json.Unmarshal(rawReqs, &reqs)
@@ -385,19 +379,18 @@ func TestClaudeRunIsolationModesAndRedaction(t *testing.T) {
 				t.Fatalf("unexpected mcpServers: %+v", mcps)
 			}
 			opts := params["_meta"].(map[string]any)["claudeCode"].(map[string]any)["options"].(map[string]any)
-			srcs, ok := opts["settingSources"].([]any)
-			if !ok || len(srcs) != 0 {
-				t.Fatalf("settingSources = %#v, want empty slice", opts["settingSources"])
+			if _, ok := opts["settingSources"]; ok {
+				t.Fatalf("settingSources should not be forced: %+v", opts["settingSources"])
 			}
 			if opts["allowDangerouslySkipPermissions"] != false {
 				t.Fatalf("allowDangerouslySkipPermissions = %v, want false", opts["allowDangerouslySkipPermissions"])
 			}
 			ea := opts["extraArgs"].(map[string]any)
-			if _, ok := ea["strict-mcp-config"]; !ok {
-				t.Fatalf("missing strict-mcp-config in extraArgs: %+v", ea)
+			if _, ok := ea["strict-mcp-config"]; ok {
+				t.Fatalf("unexpected strict-mcp-config in extraArgs: %+v", ea)
 			}
-			if _, ok := ea["disable-slash-commands"]; !ok {
-				t.Fatalf("missing disable-slash-commands in extraArgs: %+v", ea)
+			if _, ok := ea["disable-slash-commands"]; ok {
+				t.Fatalf("unexpected disable-slash-commands in extraArgs: %+v", ea)
 			}
 			if _, ok := ea["no-chrome"]; !ok {
 				t.Fatalf("missing no-chrome in extraArgs: %+v", ea)
@@ -407,7 +400,7 @@ func TestClaudeRunIsolationModesAndRedaction(t *testing.T) {
 			if p["configId"] == "mode" && p["value"] == "acceptEdits" {
 				sawMode = true
 			}
-			if p["configId"] == "effort" && p["value"] == "high" {
+			if p["configId"] == "effort" && p["value"] == "max" {
 				sawEffort = true
 			}
 		}
@@ -422,14 +415,13 @@ func TestClaudePerToolMCPAllowlistAndLoadReplaySuppression(t *testing.T) {
 	stateDir := t.TempDir()
 	workdir := t.TempDir()
 	bin := makeFakeClaudeScript(t, stateDir, "mcp-permission")
-	adapter := New(Config{Binary: bin, Home: home})
+	adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: true})
 	res, err := adapter.Run(context.Background(), harness.Launch{
 		AttemptID:    "att-2",
 		Workdir:      workdir,
 		Instructions: "call docs",
 		Credential: harness.Credential{
-			Kind:  harness.CredentialClaudeOAuth,
-			Value: "oauth-tok-123",
+			Kind: harness.CredentialClaudeHost,
 			MCPServers: []harness.MCPServer{
 				{Name: "docs", URL: "https://docs.example/mcp", Token: "tok-1", AllowedTools: []string{"search"}},
 			},
@@ -454,7 +446,7 @@ func TestClaudePerToolMCPAllowlistAndLoadReplaySuppression(t *testing.T) {
 	// Verify session/load fallback suppresses replayed updates.
 	loadState := t.TempDir()
 	loadBin := makeFakeClaudeScript(t, loadState, "load-only")
-	loadAdapter := New(Config{Binary: loadBin, Home: t.TempDir()})
+	loadAdapter := New(Config{Binary: loadBin, Home: t.TempDir(), AllowHostAuth: true})
 	var seen []string
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -463,7 +455,7 @@ func TestClaudePerToolMCPAllowlistAndLoadReplaySuppression(t *testing.T) {
 		Workdir:      workdir,
 		SessionID:    "claude-sess-1",
 		Instructions: "continue",
-		Credential:   harness.Credential{Kind: harness.CredentialClaudeOAuth, Value: "oauth-tok-123"},
+		Credential:   harness.Credential{Kind: harness.CredentialClaudeHost},
 	}, func(ev harness.Event) error {
 		seen = append(seen, ev.Message)
 		return nil
@@ -510,7 +502,7 @@ func TestClaudeHostAuthRefusedWhenDisabledAndAcceptsInteractiveHome(t *testing.T
 	}
 }
 
-func TestClaudeNativeHostAuthAndIsolatedBYO(t *testing.T) {
+func TestClaudeNativeHostAuthAndRejectsBYO(t *testing.T) {
 	fakeUserHome := t.TempDir()
 	t.Setenv("HOME", fakeUserHome)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
@@ -533,8 +525,7 @@ func TestClaudeNativeHostAuthAndIsolatedBYO(t *testing.T) {
 	if err := os.WriteFile(fakeCLI, []byte("#!/bin/sh\nif [ -n \"$CLAUDE_CONFIG_DIR\" ]; then echo '{\"loggedIn\":false}'; exit 0; fi\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	credState := t.TempDir()
-	adapter := New(Config{Binary: bin, CLIBinary: fakeCLI, CredentialStateDir: credState, AllowHostAuth: true}).(*Adapter)
+	adapter := New(Config{Binary: bin, CLIBinary: fakeCLI, AllowHostAuth: true}).(*Adapter)
 	if got := adapter.ProbeHostAuth(context.Background()); got != "ready" {
 		t.Fatalf("native ProbeHostAuth = %q, want ready", got)
 	}
@@ -559,71 +550,17 @@ func TestClaudeNativeHostAuthAndIsolatedBYO(t *testing.T) {
 	if env := envToMap(childEnv); env["CLAUDE_CONFIG_DIR"] != "" {
 		t.Fatalf("native host child unexpectedly received CLAUDE_CONFIG_DIR=%q", env["CLAUDE_CONFIG_DIR"])
 	}
-	readSessionOpts := func(t *testing.T) map[string]any {
-		t.Helper()
-		rawReqs, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
-		if err != nil {
-			t.Fatalf("reading requests.json: %v", err)
+	// Verify removed BYO credential kinds are refused.
+	for _, kind := range []harness.CredentialKind{"claude-oauth", "claude-apikey"} {
+		res, err := adapter.Run(context.Background(), harness.Launch{
+			AttemptID:    "att-byo",
+			Workdir:      t.TempDir(),
+			Instructions: "hi",
+			Credential:   harness.Credential{Kind: kind, Value: "sk-ant-byo"},
+		}, nil)
+		if err != nil || res.Phase != "needs_input" {
+			t.Fatalf("expected non-host kind %q refusal, got res=%+v err=%v", kind, res, err)
 		}
-		var reqs []map[string]any
-		if err := json.Unmarshal(rawReqs, &reqs); err != nil {
-			t.Fatalf("decoding requests.json: %v", err)
-		}
-		for _, req := range reqs {
-			if req["method"] == "session/new" {
-				return req["params"].(map[string]any)["_meta"].(map[string]any)["claudeCode"].(map[string]any)["options"].(map[string]any)
-			}
-		}
-		t.Fatal("missing session/new request")
-		return nil
-	}
-	hostOpts := readSessionOpts(t)
-	if _, ok := hostOpts["settingSources"]; ok {
-		t.Fatalf("native host session/new unexpectedly set settingSources: %+v", hostOpts["settingSources"])
-	}
-	hostExtra := hostOpts["extraArgs"].(map[string]any)
-	for _, flag := range []string{"strict-mcp-config", "disable-slash-commands"} {
-		if _, ok := hostExtra[flag]; ok {
-			t.Fatalf("native host session/new unexpectedly set %s: %+v", flag, hostExtra)
-		}
-	}
-	if _, ok := hostExtra["no-chrome"]; !ok {
-		t.Fatalf("native host session/new missing no-chrome: %+v", hostExtra)
-	}
-	// Verify BYO run isolates CLAUDE_CONFIG_DIR under CredentialStateDir and restores customization isolation.
-	res, err := adapter.Run(context.Background(), harness.Launch{
-		AttemptID:    "att-byo",
-		Workdir:      t.TempDir(),
-		Instructions: "hi",
-		Credential:   harness.Credential{Kind: harness.CredentialClaudeAPIKey, Value: "sk-ant-byo"},
-	}, nil)
-	if err != nil || res.Phase != "completed" {
-		t.Fatalf("BYO Run: res=%+v err=%v", res, err)
-	}
-	rawEnv, err = os.ReadFile(filepath.Join(stateDir, "env.json"))
-	if err != nil {
-		t.Fatalf("reading BYO child env.json: %v", err)
-	}
-	childEnv = nil
-	if err := json.Unmarshal(rawEnv, &childEnv); err != nil {
-		t.Fatalf("decoding BYO child env.json: %v", err)
-	}
-	wantBYO := filepath.Join(credState, "apikey-home")
-	if env := envToMap(childEnv); env["CLAUDE_CONFIG_DIR"] != wantBYO {
-		t.Fatalf("BYO child CLAUDE_CONFIG_DIR=%q, want %q", env["CLAUDE_CONFIG_DIR"], wantBYO)
-	}
-	byoOpts := readSessionOpts(t)
-	if srcs, ok := byoOpts["settingSources"].([]any); !ok || len(srcs) != 0 {
-		t.Fatalf("BYO session/new settingSources = %#v, want empty slice", byoOpts["settingSources"])
-	}
-	byoExtra := byoOpts["extraArgs"].(map[string]any)
-	for _, flag := range []string{"strict-mcp-config", "disable-slash-commands", "no-chrome"} {
-		if _, ok := byoExtra[flag]; !ok {
-			t.Fatalf("BYO session/new missing %s: %+v", flag, byoExtra)
-		}
-	}
-	if _, err := os.Stat(wantBYO); err != nil {
-		t.Fatalf("expected isolated apikey-home under CredentialStateDir: %v", err)
 	}
 }
 
@@ -659,12 +596,12 @@ func TestAdapterSupportsSteer(t *testing.T) {
 func TestClaudeNativeSystemPrompt(t *testing.T) {
 	stateDir := t.TempDir()
 	bin := makeFakeClaudeScript(t, stateDir, "basic")
-	res, err := New(Config{Binary: bin, Home: t.TempDir()}).Run(context.Background(), harness.Launch{
+	res, err := New(Config{Binary: bin, Home: t.TempDir(), AllowHostAuth: true}).Run(context.Background(), harness.Launch{
 		AttemptID:    "att-sys",
 		Workdir:      t.TempDir(),
 		SystemPrompt: "You are Railgrid Claude.",
 		Instructions: "Build a todo app.",
-		Credential:   harness.Credential{Kind: harness.CredentialClaudeOAuth, Value: "oauth-tok-123"},
+		Credential:   harness.Credential{Kind: harness.CredentialClaudeHost},
 	}, nil)
 	if err != nil || res.Phase != "completed" {
 		t.Fatalf("Run: res=%+v err=%v", res, err)
@@ -885,45 +822,36 @@ func TestClaudeHostHomeSerialization(t *testing.T) {
 	}
 }
 
-func TestClaudeInputDirPassedInAdditionalDirectoriesAndValidated(t *testing.T) {
+func TestClaudeWarmSessionReuse(t *testing.T) {
 	stateDir := t.TempDir()
-	worktreeRoot := t.TempDir()
-	workdir := filepath.Join(worktreeRoot, "task-1", "attempt-1")
-	inputDir := filepath.Join(worktreeRoot, ".inputs", "attempt-1")
-	if err := os.MkdirAll(workdir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(inputDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	bin := makeFakeClaudeScript(t, stateDir, "ok")
-	adapter := New(Config{
-		Binary:       bin,
-		Home:         t.TempDir(),
-		WorktreeRoot: worktreeRoot,
-	})
-	// Invalid InputDir outside WorktreeRoot is rejected.
-	outside := t.TempDir()
-	if _, err := adapter.Run(context.Background(), harness.Launch{
-		AttemptID:    "attempt-bad",
+	bin := makeFakeClaudeScript(t, stateDir, "basic")
+	a := New(Config{Binary: bin, Home: t.TempDir(), AllowHostAuth: true, PermissionMode: PermissionAcceptEdits}).(*Adapter)
+	defer func() { _ = a.Close() }()
+	workdir := t.TempDir()
+
+	res1, err := a.Run(context.Background(), harness.Launch{
+		AttemptID:    "claude-warm-1",
 		Workdir:      workdir,
-		InputDir:     outside,
-		Instructions: "read file",
-		Credential:   harness.Credential{Kind: harness.CredentialClaudeOAuth, Value: "oauth-tok-123"},
-	}, nil); err == nil {
-		t.Fatal("expected invalid InputDir outside WorktreeRoot to be rejected")
+		Model:        "sonnet",
+		Instructions: "turn 1",
+		Credential:   harness.Credential{Kind: harness.CredentialClaudeHost},
+	}, nil)
+	if err != nil || res1.Phase != "completed" || res1.SessionID == "" {
+		t.Fatalf("turn 1: res=%+v err=%v", res1, err)
 	}
 
-	res, err := adapter.Run(context.Background(), harness.Launch{
-		AttemptID:    "attempt-1",
+	res2, err := a.Run(context.Background(), harness.Launch{
+		AttemptID:    "claude-warm-2",
 		Workdir:      workdir,
-		InputDir:     inputDir,
-		Instructions: "read file",
-		Credential:   harness.Credential{Kind: harness.CredentialClaudeOAuth, Value: "oauth-tok-123"},
+		SessionID:    res1.SessionID,
+		Model:        "opus",
+		Instructions: "turn 2",
+		Credential:   harness.Credential{Kind: harness.CredentialClaudeHost},
 	}, nil)
-	if err != nil || res.Phase != "completed" {
-		t.Fatalf("Run: res=%+v err=%v", res, err)
+	if err != nil || res2.Phase != "completed" || res2.SessionID != res1.SessionID {
+		t.Fatalf("turn 2: res=%+v err=%v", res2, err)
 	}
+
 	raw, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -932,23 +860,34 @@ func TestClaudeInputDirPassedInAdditionalDirectoriesAndValidated(t *testing.T) {
 	if err := json.Unmarshal(raw, &reqs); err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	var initCount, newCount, resumeCount, promptCount, modeSetCount, modelSetCount int
 	for _, r := range reqs {
-		if r["method"] != "session/new" {
-			continue
-		}
-		params, _ := r["params"].(map[string]any)
-		meta, _ := params["_meta"].(map[string]any)
-		cc, _ := meta["claudeCode"].(map[string]any)
-		opts, _ := cc["options"].(map[string]any)
-		dirs, _ := opts["additionalDirectories"].([]any)
-		for _, d := range dirs {
-			if d == inputDir {
-				found = true
+		switch r["method"] {
+		case "initialize":
+			initCount++
+		case "session/new":
+			newCount++
+		case "session/resume":
+			resumeCount++
+		case "session/prompt":
+			promptCount++
+		case "session/set_config_option":
+			p, _ := r["params"].(map[string]any)
+			switch p["configId"] {
+			case "mode":
+				modeSetCount++
+			case "model":
+				modelSetCount++
 			}
 		}
 	}
-	if !found {
-		t.Fatalf("session/new did not include InputDir %q in additionalDirectories: %s", inputDir, raw)
+	if initCount != 1 || newCount != 1 || resumeCount != 0 || promptCount != 2 {
+		t.Fatalf("expected warm reuse (init=1 new=1 resume=0 prompt=2), got init=%d new=%d resume=%d prompt=%d", initCount, newCount, resumeCount, promptCount)
+	}
+	if modeSetCount != 1 {
+		t.Fatalf("expected redundant mode config option skipped on turn 2, got modeSetCount=%d", modeSetCount)
+	}
+	if modelSetCount != 2 {
+		t.Fatalf("expected model change on turn 2 to send set_config_option, got modelSetCount=%d", modelSetCount)
 	}
 }

@@ -62,6 +62,9 @@ type ProcessSpec struct {
 	StopScope func() error
 	// KillGroup optionally overrides proc.KillGroup.
 	KillGroup func(*exec.Cmd) error
+	// OnStop runs once after the child process has stopped (e.g. removing
+	// per-process scratch/log directories owned by the process lifetime).
+	OnStop func()
 }
 
 // Process owns one running ACP child process and its stdio JSON-RPC connection.
@@ -76,6 +79,7 @@ type Process struct {
 	stopTimeout time.Duration
 	stopScope   func() error
 	killGroup   func(*exec.Cmd) error
+	onStop      func()
 	cleanup     func()
 	stopMu      sync.Mutex
 	stopped     bool
@@ -154,6 +158,7 @@ func StartProcess(ctx context.Context, spec ProcessSpec) (*Process, error) {
 		stopTimeout: timeout,
 		stopScope:   spec.StopScope,
 		killGroup:   killGroup,
+		onStop:      spec.OnStop,
 		cleanup:     proc.Track(cmd),
 	}
 	p.Conn = NewConn(label, stdin, stdoutR)
@@ -180,6 +185,11 @@ func (p *Process) Stop() error {
 		if p.cleanup != nil {
 			p.cleanup()
 			p.cleanup = nil
+		}
+		if p.onStop != nil {
+			onStop := p.onStop
+			p.onStop = nil
+			onStop()
 		}
 	}()
 	closeErr := p.Stdin.Close()

@@ -58,34 +58,18 @@ type Info struct {
 	Models      []Model  `json:"models,omitempty"`
 }
 
-// CredentialKind names which harness identity a launch carries, and therefore
-// how the adapter hands it to its child. The kinds are harness-specific on
-// purpose: an adapter that is given a credential it cannot use must refuse it
-// rather than guess.
+// CredentialKind names which host-managed harness identity a launch requests.
+// BYO per-turn credential injection has been removed; every harness launch uses
+// the edge host's native authenticated session.
 type CredentialKind string
 
 const (
-	// CredentialClaudeOAuth is a `claude setup-token` value, injected as
-	// CLAUDE_CODE_OAUTH_TOKEN.
-	CredentialClaudeOAuth CredentialKind = "claude-oauth"
-	// CredentialClaudeAPIKey is an Anthropic API key, injected as
-	// ANTHROPIC_API_KEY.
-	CredentialClaudeAPIKey CredentialKind = "claude-apikey"
 	// CredentialClaudeHost is an explicit sentinel requesting the edge's
 	// opted-in host-managed Claude Code login, carrying an empty Value.
 	CredentialClaudeHost CredentialKind = "claude-host"
-	// CredentialCodexAuth is a Codex login session file, materialized as the
-	// home's auth.json for the duration of one launch.
-	CredentialCodexAuth CredentialKind = "codex-auth"
 	// CredentialCodexHost is an explicit sentinel requesting the edge's
 	// opted-in host-managed Codex login, carrying an empty Value.
 	CredentialCodexHost CredentialKind = "codex-host"
-	// CredentialAntigravityAPIKey is a Gemini Developer API key, injected as
-	// GEMINI_API_KEY with modelProvider=gemini in an isolated home.
-	CredentialAntigravityAPIKey CredentialKind = "antigravity-apikey"
-	// CredentialAntigravityADC is a Google Cloud Application Default Credentials
-	// JSON document, materialized as a 0600 temp file for one launch.
-	CredentialAntigravityADC CredentialKind = "antigravity-adc"
 	// CredentialAntigravityHost is an explicit sentinel requesting the edge's
 	// opted-in host-managed Antigravity login, carrying an empty Value.
 	CredentialAntigravityHost CredentialKind = "antigravity-host"
@@ -210,12 +194,16 @@ type Launch struct {
 	// which is what every caller that predates this field gets, unchanged.
 	Permissions PermissionAsker `json:"-"`
 	// PermissionMode optionally lowers this launch below the adapter's
-	// configured edge ceiling (default, acceptEdits, or bypassPermissions).
+	// configured edge ceiling (plan, default, acceptEdits, or bypassPermissions).
 	// Empty keeps the edge ceiling; values above the ceiling are capped to it.
 	PermissionMode string `json:"permissionMode,omitempty"`
 	// Steer receives mid-turn steering messages while Run is active. It is nil
 	// for repository attempts or adapters that do not implement SteerCapable.
 	Steer <-chan SteerRequest `json:"-"`
+	// Ephemeral marks one-shot attempts (such as repository runs whose checkout
+	// is removed on completion) that should tear down their harness process
+	// instead of keeping it warm in a session pool.
+	Ephemeral bool `json:"-"`
 }
 
 // AppendInputFiles adds stable paths for the current turn's selected files to
@@ -357,4 +345,23 @@ type SteerRequest struct {
 // host-managed sign-in completes).
 type ModelCatalogProber interface {
 	ProbeModels(context.Context) ([]Model, error)
+}
+
+// WorkdirEvictor is optionally implemented by adapters that pool persistent
+// processes bound to a working directory and can evict them before worktree removal.
+type WorkdirEvictor interface {
+	EvictWorkdir(workdir string) error
+}
+
+// Sentinel errors returned by SessionController methods.
+var (
+	ErrSessionNotFound = errors.New("pooled session not found")
+	ErrSessionBusy     = errors.New("pooled session is busy with an active turn")
+)
+
+// SessionController is optionally implemented by adapters that pool persistent
+// ACP sessions and support live config updates or explicit eviction.
+type SessionController interface {
+	SetSessionConfig(ctx context.Context, sessionID, configID, value string) error
+	CloseSession(sessionID string) error
 }

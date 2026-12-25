@@ -270,6 +270,14 @@ export interface TurnUsage {
   usdMicros: number
 }
 
+// PermissionOptionView is one ceiling-filtered ACP permission option offered
+// on a pending approval (e.g. Claude's ExitPlanMode choices).
+export interface PermissionOptionView {
+  optionId: string
+  name: string
+  kind: string
+}
+
 // PendingApproval is what a turn waits on: a GATE (a tool call, resolved by a
 // verdict) or a QUESTION (ask_user or a harness prompt, resolved by an
 // answer). inboxID is the engine request's id, which `respond` takes.
@@ -280,6 +288,7 @@ export interface PendingApproval {
   kind: 'approval' | 'question'
   tool: string
   args: string
+  options?: PermissionOptionView[]
   question?: string
   // A harness may ask several questions at once (its payload's questions).
   questions?: AgentQuestion[]
@@ -288,6 +297,12 @@ export interface PendingApproval {
 
 export function pendingIsQuestion(pending: PendingApproval | null | undefined): boolean {
   return pending?.kind === 'question'
+}
+
+export interface PlanReviewCard {
+  title: string
+  summary: string
+  steps?: string[]
 }
 
 export function activeRequestKindForTurn(
@@ -362,6 +377,7 @@ export interface ChatMessage {
   tools: ToolCall[]
   usage?: TurnUsage
   approval?: PendingApproval
+  planReview?: PlanReviewCard
   streaming?: boolean
   progress?: ChatProgress
 }

@@ -130,9 +130,12 @@ type Config struct {
 	// runner's default.
 	MaxDurationSeconds int
 	// PermissionMode optionally lowers a conversational turn below the edge's
-	// configured ceiling (default, acceptEdits, or bypassPermissions). Empty
-	// keeps the edge ceiling; ignored on repository attempts.
+	// configured ceiling (plan, default, acceptEdits, or bypassPermissions).
+	// Empty keeps the edge ceiling; ignored on repository attempts.
 	PermissionMode string
+	// OnModeChanged is invoked when the ACP harness transitions mode while a
+	// prompt is actively executing (e.g. ExitPlanMode approving execution).
+	OnModeChanged func(ctx context.Context, mode string)
 	// Repository makes the turn a repository attempt; nil is a
 	// conversational turn in a workspace.
 	Repository *Repository
@@ -343,40 +346,21 @@ func (r *Runtime) prepare(ctx context.Context, turn runtime.Turn, in runtime.Inp
 	switch t.model.Type {
 	case aiv1alpha1.ModelProviderClaudeCode:
 		t.harness, edgeHarness = "claude-code", "claude"
-		switch {
-		case t.model.AuthMode == aiv1alpha1.ModelProviderAuthHost:
-			t.kind = runnerharness.CredentialClaudeHost
-		case t.model.SecretKey == aiv1alpha1.SecretKeyAPIKey:
-			t.kind = runnerharness.CredentialClaudeAPIKey
-		default:
-			t.kind = runnerharness.CredentialClaudeOAuth
-		}
+		t.kind = runnerharness.CredentialClaudeHost
 	case aiv1alpha1.ModelProviderCodex:
 		t.harness, edgeHarness = "codex", "codex"
-		if t.model.AuthMode == aiv1alpha1.ModelProviderAuthHost {
-			t.kind = runnerharness.CredentialCodexHost
-		} else {
-			t.kind = runnerharness.CredentialCodexAuth
-		}
+		t.kind = runnerharness.CredentialCodexHost
 	case aiv1alpha1.ModelProviderAntigravity:
 		t.harness, edgeHarness = "antigravity", "antigravity"
-		switch {
-		case t.model.AuthMode == aiv1alpha1.ModelProviderAuthHost:
-			t.kind = runnerharness.CredentialAntigravityHost
-		case t.model.SecretKey == aiv1alpha1.SecretKeyADC:
-			t.kind = runnerharness.CredentialAntigravityADC
-		default:
-			t.kind = runnerharness.CredentialAntigravityAPIKey
-		}
+		t.kind = runnerharness.CredentialAntigravityHost
 	default:
 		return nil, nil, nil, fmt.Errorf("harness runtime: model %q is a %s model, not a coding-harness credential", t.model.Model, t.model.Type)
 	}
-	if t.kind.IsHostAuth() {
-		if strings.TrimSpace(t.model.APIKey) != "" {
-			return nil, nil, nil, fmt.Errorf("harness runtime: host-authenticated model %q must not carry a credential", t.model.Model)
-		}
-	} else if strings.TrimSpace(t.model.APIKey) == "" {
-		return nil, nil, nil, fmt.Errorf("harness runtime: model %q carries no credential", t.model.Model)
+	if t.model.AuthMode != aiv1alpha1.ModelProviderAuthHost {
+		return nil, nil, nil, fmt.Errorf("harness runtime: model %q uses unsupported authMode %q; only host-authenticated harness credentials are supported", t.model.Model, t.model.AuthMode)
+	}
+	if strings.TrimSpace(t.model.APIKey) != "" {
+		return nil, nil, nil, fmt.Errorf("harness runtime: host-authenticated model %q must not carry a credential", t.model.Model)
 	}
 	switch {
 	case t.cfg.Edge.Harness == "":
@@ -659,7 +643,7 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	}
 	answer := dispatch.Answer{Resolution: strings.TrimSpace(d.Answer)}
 	if receipt.Permission != nil {
-		answer = dispatch.Answer{Allow: d.Approved, Resolution: strings.TrimSpace(d.Note)}
+		answer = dispatch.Answer{Allow: d.Approved, OptionID: strings.TrimSpace(d.OptionID), Resolution: strings.TrimSpace(d.Note)}
 	}
 	credential := t.credential(ctx)
 	// The runner holds the approved input it was started with; a resume
@@ -722,7 +706,11 @@ func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *
 		if q := parked.Permission; q != nil {
 			pk.Kind, pk.ID, pk.CallID = assistant.RequestApproval, q.ID, q.ID
 			p.Prompt = fmt.Sprintf("The harness asks to use %s.", q.Tool)
-			p.Payload, _ = json.Marshal(map[string]string{"tool": q.Tool, "input": q.Input})
+			payload := map[string]any{"tool": q.Tool, "input": q.Input}
+			if len(q.Options) > 0 {
+				payload["options"] = q.Options
+			}
+			p.Payload, _ = json.Marshal(payload)
 		} else {
 			q := parked.Question
 			pk.Kind, pk.ID, pk.CallID = assistant.RequestInput, q.ID, q.ID
