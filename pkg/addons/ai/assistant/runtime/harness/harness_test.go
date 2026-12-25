@@ -174,8 +174,8 @@ type sink struct {
 		typ  assistant.EventType
 		data json.RawMessage
 	}
-	abort       error
-	onAbort     func()
+	abort   error
+	onAbort func()
 }
 
 func (s *sink) Delta(text string) { s.mu.Lock(); s.deltas = append(s.deltas, text); s.mu.Unlock() }
