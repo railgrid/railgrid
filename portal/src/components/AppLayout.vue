@@ -757,7 +757,7 @@ const contextStatus = computed<ContextStatus>(() => {
         :key="consoleItem.to"
         :to="consoleItem.to"
         class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
-        :class="isActive(consoleItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+        :class="isActive(consoleItem.to, true) ? 'bg-accent-subtle text-accent shell-nav-active' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
         :title="isDrawerLabelsVisible ? undefined : consoleItem.label"
         :aria-label="isDrawerLabelsVisible ? undefined : consoleItem.label"
         :aria-current="isActive(consoleItem.to, true) ? 'page' : undefined"
@@ -784,7 +784,7 @@ const contextStatus = computed<ContextStatus>(() => {
           <div
             class="shell-nav-row flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
             :class="isActive(item.to, item.exact, item.excludePrefixes) && !inShownSection(item)
-              ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]'
+              ? 'bg-accent-subtle text-accent shell-nav-active'
               : isActive(item.to, item.exact, item.excludePrefixes)
                 ? 'text-text-primary'
                 : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
@@ -867,7 +867,7 @@ const contextStatus = computed<ContextStatus>(() => {
           v-if="catalogItem"
           :to="catalogItem.to"
           class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
-          :class="isActive(catalogItem.to, true) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+          :class="isActive(catalogItem.to, true) ? 'bg-accent-subtle text-accent shell-nav-active' : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
           :title="isDrawerLabelsVisible ? undefined : catalogItem.label"
           :aria-label="isDrawerLabelsVisible ? undefined : catalogItem.label"
           :aria-current="isActive(catalogItem.to, true) ? 'page' : undefined"
@@ -987,7 +987,7 @@ const contextStatus = computed<ContextStatus>(() => {
           :key="item.to"
           :to="item.to"
           class="shell-nav-link flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-200"
-          :class="isActive(item.to, item.exact, item.excludePrefixes) ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
+          :class="isActive(item.to, item.exact, item.excludePrefixes) ? 'bg-accent-subtle text-accent shell-nav-active' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
           :title="item.label"
           :aria-label="item.label"
           :aria-current="isActive(item.to, item.exact, item.excludePrefixes) ? 'page' : undefined"
@@ -1156,7 +1156,7 @@ const contextStatus = computed<ContextStatus>(() => {
             :key="item.to"
             :to="item.to"
             class="shell-nav-link island-nav flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-200"
-            :class="isActive(item.to, item.exact, item.excludePrefixes) ? 'active bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
+            :class="isActive(item.to, item.exact, item.excludePrefixes) ? 'active bg-accent-subtle text-accent shell-nav-active' : 'text-text-secondary hover:bg-surface-overlay/40 hover:text-text-primary'"
             :title="item.label"
             :aria-label="item.label"
             :aria-current="isActive(item.to, item.exact, item.excludePrefixes) ? 'page' : undefined"
@@ -1282,10 +1282,23 @@ const contextStatus = computed<ContextStatus>(() => {
 }
 
 .shell-sidebar-overlay--left {
-  box-shadow: 12px 0 32px -8px color-mix(in srgb, var(--color-surface) 65%, transparent);
+  box-shadow: 12px 0 32px -8px rgba(10, 11, 18, 0.55);
 }
 .shell-sidebar-overlay--right {
-  box-shadow: -12px 0 32px -8px color-mix(in srgb, var(--color-surface) 65%, transparent);
+  box-shadow: -12px 0 32px -8px rgba(10, 11, 18, 0.55);
+}
+html.light .shell-sidebar-overlay--left {
+  box-shadow: 12px 0 32px -8px rgba(10, 11, 18, 0.22);
+}
+html.light .shell-sidebar-overlay--right {
+  box-shadow: -12px 0 32px -8px rgba(10, 11, 18, 0.22);
+}
+
+.shell-nav-active {
+  box-shadow: 0 0 14px var(--color-accent-glow);
+}
+html.light .shell-nav-active {
+  box-shadow: none;
 }
 
 .shell-quick-search-clear[type="button"] {

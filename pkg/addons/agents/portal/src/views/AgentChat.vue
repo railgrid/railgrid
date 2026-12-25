@@ -2815,10 +2815,27 @@ const chatShellRef = ref<HTMLElement | null>(null)
 function handleMobileBlockedFix(): void {
   const root = chatShellRef.value
   if (showBlockedCard.value) {
-    root?.querySelector('.agents-blocked-card')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-    return
+    const card = root?.querySelector('.agents-blocked-card')
+    if (card) {
+      card.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      return
+    }
   }
-  root?.querySelector<HTMLButtonElement>('.k-ai-model-menu__trigger')?.click()
+  const recovery = blockedRecovery.value
+  if (recovery?.kind === 'missing-model-switch' && !hideComposerForMobileInterrupt.value) {
+    const trigger = root?.querySelector<HTMLButtonElement>('.k-ai-model-menu__trigger')
+    if (trigger && !trigger.disabled) {
+      trigger.click()
+      return
+    }
+  }
+  if (recovery?.kind === 'no-workspace-models' || recovery?.kind === 'model-not-ready') {
+    if (props.api.ctx.navigateTo) {
+      openAI('models')
+      return
+    }
+  }
+  openConfig()
 }
 
 async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | 'answer', response?: QuestionReply): Promise<void> {
@@ -3467,7 +3484,7 @@ onBeforeUnmount(() => {
           <ChatTitleControl v-bind="titleControl" />
         </div>
       </slot>
-      <span v-if="renameError && !renameTarget" class="agents-chat-rename-error" role="alert">{{ renameError }}</span>
+      <span v-if="renameError && !renameTarget && !mobileViewport" class="agents-chat-rename-error" role="alert">{{ renameError }}</span>
       <span v-if="sessionID && !messagesHasSnapshot && !loadError" class="muted agents-chat-head-loading" role="status">Loading conversation…</span>
       <span
         v-if="blockedHeaderBadge"
