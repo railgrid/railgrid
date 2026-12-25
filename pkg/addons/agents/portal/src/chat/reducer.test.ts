@@ -288,7 +288,7 @@ describe('reducer', () => {
     expect(replyMsg?.content).toBe('{"unit":"Celsius","1":null}')
   })
 
-  it('places steering messages after the turn they were sent into', () => {
+  it('places steering messages chronologically before subsequent turn work', () => {
     seq = 0
     itemSeq = 0
     const state = run([
@@ -299,9 +299,471 @@ describe('reducer', () => {
     const messages = project(state)
     expect(messages.map(m => [m.role, m.content, !!m.steer])).toEqual([
       ['user', 'summarize', false],
-      ['assistant', '', false],
       ['user', 'shorter please', true],
+      ['assistant', '', false],
     ])
+    expect(messages[2]).toMatchObject({ streaming: true, progress: { status: 'running' } })
+  })
+
+  it('splits a turn around a mid-turn steer so the steer renders before post-steer work and conclusion', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'investigate' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { content: 'Checking logs first.', phase: 'commentary' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('r1', 't1', 'reasoning', 'completed', { content: 'Need recent errors.' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('tc1', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'read_logs' } }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st1', 't1', 'user_message', 'completed', { content: 'focus on auth only', data: { steer: true } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('tc2', 't1', 'tool_call', 'completed', { content: 'auth err', data: { callID: 'c2', name: 'read_auth' } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m2', 't1', 'agent_message', 'completed', { content: 'Found an auth bug.', phase: 'final' }) }, { turnID: 't1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed', { workedMS: 3200, usage: { inputTokens: 100, outputTokens: 25, usdMicros: 500 } }) }, { turnID: 't1' }),
+    ])
+    const messages = project(state, { runIDs: new Map([['t1', 'run-7']]) })
+    expect(messages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'investigate', false],
+      ['assistant', '', false],
+      ['user', 'focus on auth only', true],
+      ['assistant', 'Found an auth bug.', false],
+    ])
+    expect(messages[1].progress?.trace.map(b => b.kind)).toEqual(['commentary', 'reasoning', 'tool'])
+    expect(messages[1].progress?.status).toBe('completed')
+    expect(messages[1].progress?.durationMS).toBeUndefined()
+    expect(messages[1].usage).toBeUndefined()
+    expect(messages[2]).toMatchObject({ runID: 'run-7', actorID: 'alice', turnID: 't1', steer: true })
+    expect(messages[3].progress?.trace.map(b => b.kind)).toEqual(['tool'])
+    expect(messages[3].progress?.durationMS).toBe(3200)
+    expect(messages[3].usage).toEqual({ inputTokens: 100, outputTokens: 25, usdMicros: 500 })
+    expect(messages[3].streaming).toBe(false)
+    expect(new Set(messages.map(m => m.id)).size).toBe(4)
+  })
+
+  it('omits empty pre-steer assistant segments before any assistant output both while running and after completion', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'summarize' }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st1', 't1', 'user_message', 'completed', { content: 'shorter', data: { steer: true } }) }, { turnID: 't1' }),
+    ])
+    const runningMessages = project(state)
+    expect(runningMessages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'summarize', false],
+      ['user', 'shorter', true],
+      ['assistant', '', false],
+    ])
+    expect(runningMessages[2]).toMatchObject({ streaming: true, progress: { status: 'running' } })
+
+    run([
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { content: 'Short answer.', phase: 'final' }) }, { turnID: 't1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed', { workedMS: 900 }) }, { turnID: 't1' }),
+    ], state)
+    expect(project(state).map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'summarize', false],
+      ['user', 'shorter', true],
+      ['assistant', 'Short answer.', false],
+    ])
+    expect(project(state)[2].progress?.durationMS).toBe(900)
+  })
+
+  it('handles consecutive and separated multiple steers without empty assistant messages', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'start' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('tc1', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'step1' } }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st1', 't1', 'user_message', 'completed', { content: 'steer A', data: { steer: true } }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st2', 't1', 'user_message', 'completed', { content: 'steer B', data: { steer: true } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('tc2', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c2', name: 'step2' } }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st3', 't1', 'user_message', 'completed', { content: 'steer C', data: { steer: true } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { content: 'All done.', phase: 'final' }) }, { turnID: 't1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed') }, { turnID: 't1' }),
+    ])
+    const messages = project(state)
+    expect(messages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'start', false],
+      ['assistant', '', false],
+      ['user', 'steer A', true],
+      ['user', 'steer B', true],
+      ['assistant', '', false],
+      ['user', 'steer C', true],
+      ['assistant', 'All done.', false],
+    ])
+    expect(messages[1].tools.map(t => t.id)).toEqual(['c1'])
+    expect(messages[4].tools.map(t => t.id)).toEqual(['c2'])
+    expect(new Set(messages.map(m => m.id)).size).toBe(7)
+  })
+
+  it('keeps pre-steer segment active without duplicating trailing Working headers and omits empty in_progress pre-steer messages', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'work' }) }, { turnID: 't1' }),
+      ev('item.started', { item: item('tc1', 't1', 'tool_call', 'in_progress', { seq: 2, data: { callID: 'c1', name: 'run_cmd' } }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st1', 't1', 'user_message', 'completed', { seq: 3, content: 'pivot', data: { steer: true } }) }, { turnID: 't1' }),
+    ])
+    let messages = project(state)
+    // Only the active pre-steer segment renders while trailing segment is empty.
+    expect(messages.map(m => [m.role, !!m.steer])).toEqual([
+      ['user', false],
+      ['assistant', false],
+      ['user', true],
+    ])
+    expect(messages[1].streaming).toBe(true)
+    expect(messages[1].progress?.status).toBe('running')
+
+    // Once the pre-steer tool settles while the turn is still running, the trailing Working segment appears.
+    applyEvent(state, ev('item.completed', { item: item('tc1', 't1', 'tool_call', 'completed', { seq: 2, content: 'done', data: { callID: 'c1', name: 'run_cmd' } }) }, { turnID: 't1' }))
+    messages = project(state)
+    expect(messages.map(m => [m.role, !!m.steer])).toEqual([
+      ['user', false],
+      ['assistant', false],
+      ['user', true],
+      ['assistant', false],
+    ])
+    expect(messages[1].streaming).toBe(false)
+    expect(messages[1].progress?.status).toBe('completed')
+    expect(messages[3]).toMatchObject({ streaming: true, progress: { status: 'running' } })
+
+    // Verify waiting/stopping accuracy for pre-steer segments: running subagent stays 'running' while turn waits,
+    // pending tool inherits 'waiting', and cancelRequested yields 'stopping'.
+    seq = 0
+    itemSeq = 0
+    const waitingToolState = run([
+      ev('turn.started', { turn: turn('t-wt', 'waiting') }, { turnID: 't-wt' }),
+      ev('item.completed', { item: item('in-wt', 't-wt', 'user_message', 'completed', { seq: 1, content: 'run' }) }, { turnID: 't-wt' }),
+      ev('item.started', { item: item('tc-wt', 't-wt', 'tool_call', 'in_progress', { seq: 2, data: { callID: 'c-wt', name: 'approve_me' } }) }, { turnID: 't-wt' }),
+      ev('turn.steered', { item: item('st-wt', 't-wt', 'user_message', 'completed', { seq: 3, content: 'careful', data: { steer: true } }) }, { turnID: 't-wt' }),
+    ])
+    expect(project(waitingToolState)[1]).toMatchObject({ streaming: true, progress: { status: 'waiting' } })
+
+    applyEvent(waitingToolState, ev('turn.running', { turn: turn('t-wt', 'running', { cancelRequested: true }) }, { turnID: 't-wt' }))
+    expect(project(waitingToolState)[1]).toMatchObject({ streaming: true, progress: { status: 'stopping' } })
+
+    // Empty in_progress pre-steer agent_message does not emit a blank pre-steer block.
+    seq = 0
+    itemSeq = 0
+    const blankStreamState = run([
+      ev('turn.started', { turn: turn('t-blank', 'running') }, { turnID: 't-blank' }),
+      ev('item.completed', { item: item('in-b', 't-blank', 'user_message', 'completed', { seq: 1, content: 'hello' }) }, { turnID: 't-blank' }),
+      ev('item.started', { item: item('m-empty', 't-blank', 'agent_message', 'in_progress', { seq: 2, content: '' }) }, { turnID: 't-blank' }),
+      ev('turn.steered', { item: item('st-b', 't-blank', 'user_message', 'completed', { seq: 3, content: 'wait', data: { steer: true } }) }, { turnID: 't-blank' }),
+    ])
+    const blankMessages = project(blankStreamState)
+    expect(blankMessages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'hello', false],
+      ['user', 'wait', true],
+      ['assistant', '', false],
+    ])
+    expect(blankMessages[2]).toMatchObject({ streaming: true, progress: { status: 'running' } })
+
+    // Reasoning and subagent in-flight checks stay active (even if turn waits), show both segments once post-steer work arrives, and settle on completion.
+    seq = 0
+    itemSeq = 0
+    const reasonState = run([
+      ev('turn.started', { turn: turn('t-r', 'running') }, { turnID: 't-r' }),
+      ev('item.completed', { item: item('in-r', 't-r', 'user_message', 'completed', { content: 'think' }) }, { turnID: 't-r' }),
+      ev('item.started', { item: item('r1', 't-r', 'reasoning', 'in_progress', { seq: 2, content: 'Considering…' }) }, { turnID: 't-r' }),
+      ev('turn.steered', { item: item('st-r', 't-r', 'user_message', 'completed', { seq: 3, content: 'keep it brief', data: { steer: true } }) }, { turnID: 't-r' }),
+    ])
+    expect(project(reasonState)[1]).toMatchObject({ streaming: true, progress: { status: 'running' } })
+    applyEvent(reasonState, ev('item.completed', { item: item('r1', 't-r', 'reasoning', 'completed', { seq: 2, content: 'Done thinking.' }) }, { turnID: 't-r' }))
+    expect(project(reasonState)[1]).toMatchObject({ streaming: false, progress: { status: 'completed' } })
+
+    seq = 0
+    itemSeq = 0
+    const subState = run([
+      ev('turn.started', { turn: turn('t2', 'running') }, { turnID: 't2' }),
+      ev('item.completed', { item: item('in2', 't2', 'user_message', 'completed', { seq: 1, content: 'go' }) }, { turnID: 't2' }),
+      ev('item.started', { item: item('sa1', 't2', 'subagent', 'in_progress', { seq: 2, data: { id: 'sub1', role: 'Helper', status: 'running' } }) }, { turnID: 't2' }),
+      ev('turn.steered', { item: item('st2', 't2', 'user_message', 'completed', { seq: 3, content: 'also check X', data: { steer: true } }) }, { turnID: 't2' }),
+    ])
+    expect(project(subState).map(m => [m.role, !!m.steer])).toEqual([
+      ['user', false],
+      ['assistant', false],
+      ['user', true],
+    ])
+    expect(project(subState)[1]).toMatchObject({ streaming: true, progress: { status: 'running' } })
+    applyEvent(subState, ev('turn.waiting', { turn: turn('t2', 'waiting') }, { turnID: 't2' }))
+    expect(project(subState)[1]).toMatchObject({ streaming: true, progress: { status: 'running' } })
+    applyEvent(subState, ev('item.completed', { item: item('tc-post', 't2', 'tool_call', 'completed', { seq: 4, content: 'ok', data: { callID: 'c-post', name: 'check_x' } }) }, { turnID: 't2' }))
+    const subWithPost = project(subState)
+    expect(subWithPost.map(m => [m.role, !!m.steer])).toEqual([
+      ['user', false],
+      ['assistant', false],
+      ['user', true],
+      ['assistant', false],
+    ])
+    expect(subWithPost[1]).toMatchObject({ streaming: false, progress: { status: 'running' } })
+    applyEvent(subState, ev('turn.completed', { turn: turn('t2', 'completed') }, { turnID: 't2' }))
+    expect(project(subState)[1]).toMatchObject({ streaming: false, progress: { status: 'completed' } })
+  })
+
+  it('places trailing late steers before a lower-seq concluding agent_message (both explicit final phase and omitted phase)', () => {
+    seq = 0
+    itemSeq = 0
+    const finalPhaseState = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { seq: 1, content: 'hello' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('tc1', 't1', 'tool_call', 'completed', { seq: 2, content: 'ok', data: { callID: 'c1', name: 'search' } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { seq: 3, content: 'Draft note.', phase: 'commentary' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m2', 't1', 'agent_message', 'completed', { seq: 4, content: 'Final answer.', phase: 'final' }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st1', 't1', 'user_message', 'completed', { seq: 5, content: 'late steer 1', data: { steer: true } }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st2', 't1', 'user_message', 'completed', { seq: 6, content: 'late steer 2', data: { steer: true } }) }, { turnID: 't1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed', { workedMS: 1500, usage: { inputTokens: 10, outputTokens: 5, usdMicros: 100 } }) }, { turnID: 't1' }),
+    ])
+    const finalMessages = project(finalPhaseState)
+    expect(finalMessages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'hello', false],
+      ['assistant', '', false],
+      ['user', 'late steer 1', true],
+      ['user', 'late steer 2', true],
+      ['assistant', 'Final answer.', false],
+    ])
+    expect(finalMessages[1].progress?.trace.map(b => b.kind)).toEqual(['tool', 'commentary'])
+    expect(finalMessages[4]).toMatchObject({
+      streaming: false,
+      progress: { durationMS: 1500, status: 'completed' },
+      usage: { inputTokens: 10, outputTokens: 5, usdMicros: 100 },
+    })
+
+    // Omitted phase on completed turn (e.g. model runtime without phase field).
+    seq = 0
+    itemSeq = 0
+    const omittedPhaseState = run([
+      ev('turn.started', { turn: turn('t2', 'running') }, { turnID: 't2' }),
+      ev('item.completed', { item: item('in2', 't2', 'user_message', 'completed', { seq: 1, content: 'ask' }) }, { turnID: 't2' }),
+      ev('item.completed', { item: item('m-pre', 't2', 'agent_message', 'completed', { seq: 2, content: 'First thought.' }) }, { turnID: 't2' }),
+      ev('item.completed', { item: item('m-end', 't2', 'agent_message', 'completed', { seq: 3, content: 'Concluding answer.' }) }, { turnID: 't2' }),
+      ev('turn.steered', { item: item('st-late', 't2', 'user_message', 'completed', { seq: 4, content: 'also note this', data: { steer: true } }) }, { turnID: 't2' }),
+      ev('turn.completed', { turn: turn('t2', 'completed', { workedMS: 800 }) }, { turnID: 't2' }),
+    ])
+    const omittedMessages = project(omittedPhaseState)
+    expect(omittedMessages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'ask', false],
+      ['assistant', '', false],
+      ['user', 'also note this', true],
+      ['assistant', 'Concluding answer.', false],
+    ])
+    expect(omittedMessages[1].progress?.trace).toEqual([{ id: 'm-pre', kind: 'commentary', content: 'First thought.', createdAt: at(2) }])
+    expect(omittedMessages[3].progress?.durationMS).toBe(800)
+  })
+
+  it('ignores non-visible items after a late steer so the concluding answer still renders after the steer', () => {
+    seq = 0
+    itemSeq = 0
+    const canceledReq: Request = {
+      id: 'ap-cancel', sessionID: S, turnID: 't1', kind: 'approval', callID: 'c-cancel',
+      payload: { tool: 'bash', args: { cmd: 'ls' } }, state: 'canceled', createdAt: at(10),
+    }
+    const pendingReq: Request = {
+      id: 'ap-stale', sessionID: S, turnID: 't1', kind: 'approval', callID: 'c-stale',
+      payload: { tool: 'bash', args: { cmd: 'pwd' } }, state: 'pending', createdAt: at(11),
+    }
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { seq: 1, content: 'check' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('sa-root', 't1', 'subagent', 'completed', { seq: 2, data: { id: 'root', role: 'Root', status: 'completed' } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m-final', 't1', 'agent_message', 'completed', { seq: 3, content: 'Conclusion.', phase: 'final' }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st1', 't1', 'user_message', 'completed', { seq: 4, content: 'late note', data: { steer: true } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('r-blank', 't1', 'reasoning', 'completed', { seq: 5, content: '   \n\t  ' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m-empty', 't1', 'agent_message', 'completed', { seq: 6, content: '' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('n-empty', 't1', 'notice', 'completed', { seq: 7, content: '' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('sa-child', 't1', 'subagent', 'completed', { seq: 8, data: { id: 'child', parentSubagentID: 'root', role: 'Child', status: 'completed' } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('ap-c', 't1', 'approval', 'completed', { seq: 9, data: canceledReq }) }, { turnID: 't1' }),
+      ev('item.started', { item: item('ap-p', 't1', 'approval', 'in_progress', { seq: 10, data: pendingReq }) }, { turnID: 't1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed', { workedMS: 2100, usage: { inputTokens: 30, outputTokens: 12, usdMicros: 75 } }) }, { turnID: 't1' }),
+    ])
+    const messages = project(state)
+    expect(messages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'check', false],
+      ['assistant', '', false],
+      ['user', 'late note', true],
+      ['assistant', 'Conclusion.', false],
+    ])
+    expect(messages[1].progress?.trace.map(b => b.kind)).toEqual(['subagent'])
+    expect(messages[3]).toMatchObject({
+      streaming: false,
+      progress: { durationMS: 2100, status: 'completed' },
+      usage: { inputTokens: 30, outputTokens: 12, usdMicros: 75 },
+    })
+  })
+
+  it('omits empty trailing assistant row on tool-only completed turn with trailing steer and preserves duration, usage, plan, and mode', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { seq: 1, content: 'run check' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('tc1', 't1', 'tool_call', 'completed', { seq: 2, content: 'ok', data: { callID: 'c1', name: 'check' } }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st1', 't1', 'user_message', 'completed', { seq: 3, content: 'late steer', data: { steer: true } }) }, { turnID: 't1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed', { workedMS: 1400, usage: { inputTokens: 50, outputTokens: 10, usdMicros: 200 } }) }, { turnID: 't1' }),
+    ])
+    state.plans.set('t1', { steps: [{ content: 'Run check', status: 'completed' }] })
+    state.modes.set('t1', 'plan')
+    const messages = project(state)
+    expect(messages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'run check', false],
+      ['assistant', '', false],
+      ['user', 'late steer', true],
+    ])
+    expect(messages[1]).toMatchObject({
+      progress: {
+        status: 'completed',
+        durationMS: 1400,
+        plan: { steps: [{ content: 'Run check', status: 'completed' }] },
+        mode: 'plan',
+      },
+      usage: { inputTokens: 50, outputTokens: 10, usdMicros: 200 },
+    })
+  })
+
+  it('carries a pending approval across a steer onto the active trailing segment', () => {
+    seq = 0
+    itemSeq = 0
+    const req: Request = {
+      id: 'req-1', sessionID: S, turnID: 't1', kind: 'approval', callID: 'c1',
+      payload: { tool: 'bash', args: { cmd: 'rm tmp' } }, state: 'pending', createdAt: at(3),
+    }
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'clean up' }) }, { turnID: 't1' }),
+      ev('item.started', { item: item('ap1', 't1', 'approval', 'in_progress', { data: req }) }, { turnID: 't1' }),
+      ev('turn.waiting', { turn: turn('t1', 'waiting'), request: req }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st1', 't1', 'user_message', 'completed', { content: 'only old logs', data: { steer: true } }) }, { turnID: 't1' }),
+    ])
+    const messages = project(state)
+    expect(messages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'clean up', false],
+      ['user', 'only old logs', true],
+      ['assistant', '', false],
+    ])
+    expect(messages[2].approval).toMatchObject({ inboxID: 'req-1', kind: 'approval', tool: 'bash' })
+  })
+
+  it('renders interrupted and failed outcomes after a steer', () => {
+    seq = 0
+    itemSeq = 0
+    const failedState = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'deploy' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('tc1', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'build' } }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st1', 't1', 'user_message', 'completed', { content: 'skip canary', data: { steer: true } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('tc2', 't1', 'tool_call', 'failed', { content: 'boom', data: { callID: 'c2', name: 'push', error: true } }) }, { turnID: 't1' }),
+      ev('turn.failed', { turn: turn('t1', 'failed', { error: { message: 'push failed' } }) }, { turnID: 't1' }),
+    ])
+    const failedMessages = project(failedState)
+    expect(failedMessages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'deploy', false],
+      ['assistant', '', false],
+      ['user', 'skip canary', true],
+      ['assistant', '', false],
+    ])
+    expect(failedMessages[1].progress?.status).toBe('completed')
+    expect(failedMessages[3].progress?.status).toBe('failed')
+    expect(failedMessages[3].error).toBe('push failed')
+
+    // Failed with no post-steer items still renders the failure after the steer.
+    seq = 0
+    itemSeq = 0
+    const failedNoPostState = run([
+      ev('turn.started', { turn: turn('t2', 'running') }, { turnID: 't2' }),
+      ev('item.completed', { item: item('in2', 't2', 'user_message', 'completed', { content: 'deploy' }) }, { turnID: 't2' }),
+      ev('item.completed', { item: item('tc3', 't2', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c3', name: 'build' } }) }, { turnID: 't2' }),
+      ev('turn.steered', { item: item('st2', 't2', 'user_message', 'completed', { content: 'abort now', data: { steer: true } }) }, { turnID: 't2' }),
+      ev('turn.failed', { turn: turn('t2', 'failed', { error: { message: 'network error' } }) }, { turnID: 't2' }),
+    ])
+    const failedNoPostMessages = project(failedNoPostState)
+    expect(failedNoPostMessages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'deploy', false],
+      ['assistant', '', false],
+      ['user', 'abort now', true],
+      ['assistant', '', false],
+    ])
+    expect(failedNoPostMessages[1].progress?.status).toBe('completed')
+    expect(failedNoPostMessages[3].progress?.status).toBe('failed')
+    expect(failedNoPostMessages[3].error).toBe('network error')
+
+    // Interrupted with no post-steer items still renders the stopped outcome after the steer.
+    seq = 0
+    itemSeq = 0
+    const interruptedState = run([
+      ev('turn.started', { turn: turn('t3', 'running') }, { turnID: 't3' }),
+      ev('item.completed', { item: item('in3', 't3', 'user_message', 'completed', { content: 'scan' }) }, { turnID: 't3' }),
+      ev('item.completed', { item: item('tc4', 't3', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c4', name: 'scan' } }) }, { turnID: 't3' }),
+      ev('turn.steered', { item: item('st3', 't3', 'user_message', 'completed', { content: 'stop soon', data: { steer: true } }) }, { turnID: 't3' }),
+      ev('turn.interrupted', { turn: turn('t3', 'interrupted') }, { turnID: 't3' }),
+    ])
+    const interruptedMessages = project(interruptedState)
+    expect(interruptedMessages.map(m => [m.role, m.content, !!m.steer])).toEqual([
+      ['user', 'scan', false],
+      ['assistant', '', false],
+      ['user', 'stop soon', true],
+      ['assistant', '', false],
+    ])
+    expect(interruptedMessages[1].progress?.status).toBe('completed')
+    expect(interruptedMessages[3].progress?.status).toBe('interrupted')
+  })
+
+  it('interleaves steers and resolved question replies chronologically in the same turn', () => {
+    seq = 0
+    itemSeq = 0
+    const req: Request = { id: 'q1', sessionID: S, turnID: 't1', kind: 'input', prompt: 'Which env?', state: 'pending', createdAt: at(4) }
+    const answered: Request = { ...req, state: 'resolved', response: { answer: 'staging' }, resolvedBy: 'alice', resolvedAt: at(6) }
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'deploy' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('tc1', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'inspect' } }) }, { turnID: 't1' }),
+      ev('turn.steered', { item: item('st1', 't1', 'user_message', 'completed', { content: 'dry run first', data: { steer: true } }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { content: 'Need target env.' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in-q1', 't1', 'input', 'completed', { content: 'Which env?', data: answered }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m2', 't1', 'agent_message', 'completed', { content: 'Dry run done on staging.', phase: 'final' }) }, { turnID: 't1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed') }, { turnID: 't1' }),
+    ])
+    const messages = project(state)
+    expect(messages.map(m => [m.role, m.content, !!m.steer, m.questionPrompt ?? ''])).toEqual([
+      ['user', 'deploy', false, ''],
+      ['assistant', '', false, ''],
+      ['user', 'dry run first', true, ''],
+      ['assistant', 'Need target env.', false, ''],
+      ['user', 'staging', false, 'Which env?'],
+      ['assistant', 'Dry run done on staging.', false, ''],
+    ])
+  })
+
+  it('drops empty trailing assistant row on a completed turn ending with an answered question and moves duration, usage, plan, and mode onto the pre-question message', () => {
+    seq = 0
+    itemSeq = 0
+    const req: Request = { id: 'q-end', sessionID: S, turnID: 't1', kind: 'input', prompt: 'Proceed?', state: 'pending', createdAt: at(3) }
+    const answered: Request = { ...req, state: 'resolved', response: { answer: 'no' }, resolvedBy: 'alice', resolvedAt: at(4) }
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'delete old data' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { content: 'Should I delete the archive?' }) }, { turnID: 't1' }),
+      ev('input.resolved', { request: answered }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in-q-end', 't1', 'input', 'completed', { content: 'Proceed?', data: answered }) }, { turnID: 't1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed', { workedMS: 1800, usage: { inputTokens: 60, outputTokens: 15, usdMicros: 300 } }) }, { turnID: 't1' }),
+    ])
+    state.plans.set('t1', { steps: [{ content: 'Ask confirmation', status: 'completed' }] })
+    state.modes.set('t1', 'plan')
+    const messages = project(state)
+    expect(messages.map(m => [m.role, m.content, m.questionPrompt ?? ''])).toEqual([
+      ['user', 'delete old data', ''],
+      ['assistant', 'Should I delete the archive?', ''],
+      ['user', 'no', 'Proceed?'],
+    ])
+    expect(messages[1]).toMatchObject({
+      streaming: false,
+      progress: {
+        status: 'completed',
+        durationMS: 1800,
+        plan: { steps: [{ content: 'Ask confirmation', status: 'completed' }] },
+        mode: 'plan',
+      },
+      usage: { inputTokens: 60, outputTokens: 15, usdMicros: 300 },
+    })
   })
 
   it('orders turns by their first item and shows an interrupted one', () => {

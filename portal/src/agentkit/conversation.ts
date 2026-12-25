@@ -73,6 +73,13 @@ export function safeConversationID(prefix: string, value?: string): string {
   return `${safePrefix}-${generatedConversationID}`
 }
 
+export function isAITurnProgressActive(status: AITurnProgressStatus | undefined): boolean {
+  return status === 'pending'
+    || status === 'running'
+    || status === 'waiting'
+    || status === 'stopping'
+}
+
 export function isAITurnProgressRunning(status: AITurnProgressStatus | undefined): boolean {
   return status === 'running'
 }

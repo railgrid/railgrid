@@ -232,6 +232,15 @@ function uiToolsFor(message: ChatMessage): ToolCall[] {
   return message.tools.filter(tool => Boolean(tool.ui))
 }
 
+function hasAssistantContent(message: ChatMessage): boolean {
+  if (slots['assistant-message'] || slots['message-actions']) return true
+  if (message.content || message.error || message.approval) return true
+  if (props.showActivity && message.tools.length) return true
+  if (uiToolsFor(message).length) return true
+  if (props.showReferences && refsFor(message).length) return true
+  return false
+}
+
 function onScroll(): void {
   const el = scrollEl.value
   if (!el) return
@@ -443,7 +452,7 @@ onBeforeUnmount(() => {
             </AIConversationTurn>
 
             <AIConversationTurn
-              v-else
+              v-else-if="hasAssistantContent(message)"
               role="assistant"
               :turn-id="message.id"
               :copy-text="stripResourceCitations(message.content)"

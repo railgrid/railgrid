@@ -287,6 +287,47 @@ func TestBoundedLogTruncatesInsteadOfGrowing(t *testing.T) {
 	}
 }
 
+// TestSnapshotAtomicAcrossFirstStart verifies that Snapshot never exposes a
+// torn {alive: false, starts: 1, lastErr: nil} state during the first
+// transition into setAlive(true), which child.supervised() relies on.
+func TestSnapshotAtomicAcrossFirstStart(t *testing.T) {
+	s := &Supervisor{}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 50000; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			s.mu.Lock()
+			s.alive = false
+			s.starts = 0
+			s.lastErr = nil
+			s.mu.Unlock()
+			s.setAlive(true)
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		snap := s.Snapshot()
+		if !snap.Alive && (snap.Starts != 0 || snap.LastError != nil) {
+			t.Fatalf("observed torn snapshot: %+v", snap)
+		}
+	}
+}
+
 func waitForFile(t *testing.T, path string, timeout time.Duration) []byte {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

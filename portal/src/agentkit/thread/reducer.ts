@@ -23,7 +23,7 @@ import type {
   TurnStatus, Usage,
 } from './types'
 import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
-import type { AIPlanStepStatus, AIPlanStepView, AIPlanView, AITurnProgressStatus } from '../conversation'
+import { isAITurnProgressActive, type AIPlanStepStatus, type AIPlanStepView, type AIPlanView, type AITurnProgressStatus } from '../conversation'
 
 export interface ChatState {
   sessionID: string
@@ -1037,8 +1037,8 @@ export interface ProjectOptions {
 // project is the conversation as ChatMessage[], oldest first: per turn the
 // person's message, then the assistant's answer with the work it did (tool
 // calls, commentary, approval decisions) as its trace. A question the turn
-// asked and the person answered splits the answer around the reply, as v1's
-// transcript did. Steering messages follow the turn they were sent into.
+// asked and the person answered, or a steering message sent while the turn
+// worked, splits the answer around the user message in chronological order.
 export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessage[] {
   const byTurn = new Map<string, Item[]>()
   const order: { key: string; seq: number; ordinal: number; at: string }[] = []
@@ -1087,9 +1087,9 @@ function projectTurn(
   const turn = state.turns.get(turnID)
   const runID = opts.runIDs?.get(turnID)
   const out: ChatMessage[] = []
-  const steers: ChatMessage[] = []
   let segment = newSegment(`turn:${turnID}`)
   let sawInput = false
+  const effectiveActive = turn ? isTurnActive(turn) : items.some(it => it.status === 'in_progress')
 
   const knownSubagentIDs = new Set<string>()
   for (const k of knownSubagents) {
@@ -1106,11 +1106,38 @@ function projectTurn(
       }
     }
   }
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
     switch (item.type) {
       case 'user_message':
         if (isSteer(item)) {
-          steers.push({ id: item.id, role: 'user', content: item.content ?? '', createdAt: item.createdAt, turnID, steer: true, tools: [], actorID: turn?.actor })
+          const hasLaterAssistant = hasVisibleAssistantItemAfter(state, items, i, effectiveActive, knownSubagentIDs)
+          let carriedAnswer: Item | undefined
+          if (!hasLaterAssistant) {
+            const answers = segment.messages.filter(m => m.phase !== 'commentary')
+            const concluding = answers[answers.length - 1]
+            if (concluding && (concluding.phase === 'final' || !effectiveActive)) {
+              carriedAnswer = concluding
+              for (const m of segment.messages) {
+                if (m !== concluding && m.content) {
+                  segment.trace.push({ id: m.id, kind: 'commentary', content: m.content, createdAt: m.createdAt })
+                }
+              }
+              segment.messages = []
+            }
+          }
+          const carriedApproval = segment.approval
+          segment.approval = undefined
+          out.push(...flush(state, [segment], turn, turnID, runID, false))
+          out.push(userMessage(item, { turnID, runID, steer: true, actorID: turn?.actor }))
+          segment = newSegment(`turn:${turnID}:${item.id}`)
+          if (carriedAnswer) {
+            segment.createdAt = carriedAnswer.createdAt
+            segment.messages.push(carriedAnswer)
+          }
+          if (carriedApproval) {
+            segment.approval = carriedApproval
+          }
         } else if (!sawInput) {
           sawInput = true
           if (item.content || attachmentsOf(item) || annotationsOf(item) || skillsOf(item)) out.push(userMessage(item, { turnID, runID, actorID: turn?.actor }))
@@ -1160,8 +1187,6 @@ function projectTurn(
         }
         break
       case 'subagent': {
-        segment.createdAt ??= item.createdAt
-        settleMessages(segment)
         let subagent = subagentOf(item, state)
         if (subagent) {
           const prior = knownSubagents.find(k =>
@@ -1201,6 +1226,8 @@ function projectTurn(
             if (subagent.conversationID) knownSubagentIDs.add(subagent.conversationID)
           }
           if (!subagent.parentSubagentID || !knownSubagentIDs.has(subagent.parentSubagentID)) {
+            segment.createdAt ??= item.createdAt
+            settleMessages(segment)
             segment.trace.push({ id: item.id, kind: 'subagent', subagent, createdAt: item.createdAt })
           }
         }
@@ -1242,9 +1269,101 @@ function projectTurn(
         break
     }
   }
+  const priorAssistant = findLastAssistant(out)
+  const trailingEmpty = !segmentHasVisibleContent(segment)
+  const priorRunning = priorAssistant !== undefined && isAITurnProgressActive(priorAssistant.progress?.status)
+  const completedTurn = turn ? turn.status === 'completed' : !effectiveActive
+  if (trailingEmpty && priorAssistant && ((effectiveActive && priorRunning) || (completedTurn && !effectiveActive))) {
+    if (effectiveActive && isTurnActive(turn)) priorAssistant.streaming = true
+    const plan = state.plans?.get(turnID)
+    const mode = state.modes?.get(turnID)
+    if (priorAssistant.progress && (plan || mode || (turn?.status === 'completed' && turn.workedMS !== undefined))) {
+      priorAssistant.progress = {
+        ...priorAssistant.progress,
+        ...(turn?.status === 'completed' && turn.workedMS !== undefined ? { durationMS: turn.workedMS } : {}),
+        ...(plan ? { plan } : {}),
+        ...(mode ? { mode } : {}),
+      }
+    }
+    if (turn?.status === 'completed' && turn.usage && (turn.usage.inputTokens || turn.usage.outputTokens || turn.usage.usdMicros)) {
+      priorAssistant.usage = { inputTokens: turn.usage.inputTokens, outputTokens: turn.usage.outputTokens, usdMicros: turn.usage.usdMicros }
+    }
+    return out
+  }
   out.push(...flush(state, [segment], turn, turnID, runID, true))
-  out.push(...steers)
   return out
+}
+
+function isVisibleAssistantTurnItem(
+  state: ChatState,
+  item: Item,
+  effectiveActive: boolean,
+  knownSubagentIDs: ReadonlySet<string>,
+): boolean {
+  switch (item.type) {
+    case 'tool_call':
+      return true
+    case 'agent_message':
+      return Boolean(item.content || item.status === 'in_progress')
+    case 'notice':
+      return Boolean(item.content)
+    case 'reasoning':
+      return Boolean(item.content?.trim())
+    case 'subagent': {
+      const sub = subagentOf(item, state)
+      return Boolean(sub && (!sub.parentSubagentID || !knownSubagentIDs.has(sub.parentSubagentID)))
+    }
+    case 'approval':
+    case 'input': {
+      const request = currentRequest(state, item)
+      return Boolean(request && (request.state === 'resolved' || (request.state === 'pending' && effectiveActive)))
+    }
+    default:
+      return false
+  }
+}
+
+function hasVisibleAssistantItemAfter(
+  state: ChatState,
+  items: readonly Item[],
+  index: number,
+  effectiveActive: boolean,
+  knownSubagentIDs: ReadonlySet<string>,
+): boolean {
+  for (let j = index + 1; j < items.length; j++) {
+    if (isVisibleAssistantTurnItem(state, items[j], effectiveActive, knownSubagentIDs)) return true
+  }
+  return false
+}
+
+function segmentHasInFlightWork(segment: Segment): boolean {
+  return segment.tools.some(tool => tool.pending)
+    || segment.messages.some(message => message.status === 'in_progress')
+    || segment.trace.some(block =>
+      (block.kind === 'reasoning' && block.pending === true)
+      || (block.kind === 'subagent' && block.subagent.status === 'running'),
+    )
+}
+
+function segmentHasVisibleContent(segment: Segment): boolean {
+  return Boolean(
+    segment.approval
+    || segment.trace.length > 0
+    || segment.messages.some(message => Boolean(message.content)),
+  )
+}
+
+function findLastAssistant(messages: readonly ChatMessage[]): ChatMessage | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'assistant') return messages[i]
+  }
+  return undefined
+}
+
+function inFlightSegmentStatus(turn: Turn | undefined, segment: Segment): AITurnProgressStatus {
+  if (turn?.cancelRequested) return 'stopping'
+  if (turn?.status === 'waiting' && segment.tools.some(tool => tool.pending)) return 'waiting'
+  return 'running'
 }
 
 // A turn the state has no record of: active while any of its items is.
@@ -1364,8 +1483,12 @@ function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, tu
     for (const item of segment.messages) {
       if (item !== answer && item.content) segment.trace.push({ id: item.id, kind: 'commentary', content: item.content, createdAt: item.createdAt })
     }
-    if (!final && !answer && segment.trace.length === 0) return
-    const status = final ? progressStatus(turn?.status, turn?.cancelRequested) : 'completed'
+    if (!final && !answer?.content && segment.trace.length === 0) return
+    const status = final
+      ? progressStatus(turn?.status, turn?.cancelRequested)
+      : ((!turn || isTurnActive(turn)) && segmentHasInFlightWork(segment)
+          ? inFlightSegmentStatus(turn, segment)
+          : 'completed')
     const active = final && isTurnActive(turn)
     const plan = final ? state.plans?.get(turnID) : undefined
     const mode = final ? state.modes?.get(turnID) : undefined

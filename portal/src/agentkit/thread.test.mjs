@@ -34,6 +34,7 @@ const agentClient = await load('agentClient.ts', {
 const baseActivity = await load('activity.ts')
 const activity = await load('thread/activity.ts', { '../agentClient': agentClient, '../activity': baseActivity })
 const composer = await load('composer.ts')
+const conversation = await load('conversation.ts')
 const threadView = await load('thread/view.ts', {
   '../composer': composer,
   '../conversation': { formatAIMessageAuthor: () => '' },
@@ -328,6 +329,7 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
   assert.match(threadSrc, /sameCitationIndex/, 'AgentThread referencesByMessageID should compare citationIndex structurally')
   assert.match(threadSrc, /draft\.value = text/, 'AgentThread submitDraft should restore draft when send or steer fails')
   assert.match(threadSrc, /cancelRequested/, 'AgentThread should render stopping state when interrupt was requested')
+  assert.match(threadSrc, /v-else-if="hasAssistantContent\(message\)"/, 'AgentThread must skip empty assistant turn wrappers')
   assert.doesNotMatch(threadSrc, /\bcanContinue\b|\bcontinueTurn\b|\bonContinue\b/, 'AgentThread must not render the removed Continue button')
 
   const requestCardSrc = await readFile(path.join(here, 'AgentRequestCard.vue'), 'utf8')
@@ -368,7 +370,7 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 })
 
 test('reducer folds item.updated, extracts top-level and grandchild subagents, and markdown resolves conversation:// links safely', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s1')
   reducer.applyEvent(state, {
     sessionID: 's1', seq: 1, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.started', createdAt: '2026-12-16T00:00:01Z',
@@ -476,7 +478,7 @@ test('reducer folds item.updated, extracts top-level and grandchild subagents, a
 })
 
 test('reducer normalizes multi-turn alias IDs, clears stale error/inferred, and nests cross-turn grandchildren', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-multi')
   // Turn 1 fails with an error and inferred: true, under ID toolu_1 and conversationID conv-1.
   reducer.applyEvent(state, {
@@ -528,7 +530,7 @@ test('reducer normalizes multi-turn alias IDs, clears stale error/inferred, and 
 })
 
 test('reducer unwraps Claude hand-back trailers and merges multi-turn subagents cleanly', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const cleaned = reducer.cleanSubagentFinal(
     `<tools-used-before-summary>Bash</tools-used-before-summary>\n  \n[Subagent hand-back] The text below is the final report of a subagent this session delegated to. The report follows:\n  I'm a subagent, and \`date -u\` printed: Wed Dec 16 02:13:14 UTC 2026.\nagentId: a9a2e3eb862e76305 (use SendMessage with to: 'a9a2e3eb862e76305')\n<usage>subagent_tokens: 10907\ntool_uses: 1\nduration_ms: 2183</usage>`,
   )
@@ -587,7 +589,7 @@ test('reducer unwraps Claude hand-back trailers and merges multi-turn subagents 
 })
 
 test('projectTurn preserves full alias set across Turn 3+ without leaking grandchildren or splitting rows', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s3')
   // Turn 1 starts toolu_1 with conv-1.
   reducer.applyEvent(state, {
@@ -618,7 +620,7 @@ test('projectTurn preserves full alias set across Turn 3+ without leaking grandc
 })
 
 test('projects reasoning items and subagent reasoning steps into trace without polluting final text', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-reason')
   reducer.applyEvent(state, {
     sessionID: 's-reason', seq: 1, turnID: 't1', itemID: 'r-1', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -645,7 +647,7 @@ test('projects reasoning items and subagent reasoning steps into trace without p
 })
 
 test('reasoning item settles preceding commentary message in chronological order', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-order')
   reducer.applyEvent(state, {
     sessionID: 's-order', seq: 1, turnID: 't1', itemID: 'm-pre', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -670,7 +672,7 @@ test('reasoning item settles preceding commentary message in chronological order
 })
 
 test('ephemeral seq 0 reasoning orders via afterSeq, synthesizes on late-join delta, leaves cursors untouched, and settles on turn end', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-eph')
   reducer.applyEvent(state, {
     sessionID: 's-eph', seq: 1, turnID: 't1', type: 'turn.started', createdAt: '2026-12-20T01:00:00Z',
@@ -731,7 +733,7 @@ test('ephemeral seq 0 reasoning orders via afterSeq, synthesizes on late-join de
 })
 
 test('applyTurn settles ephemeral reasoning and resumed-turn afterSeq places reasoning in second segment', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-eph-resume')
   reducer.applyTurn(state, { id: 't1', sessionID: 's-eph-resume', actor: 'alice', status: 'running', createdAt: '2026-12-20T01:00:00Z' })
   reducer.applyEvent(state, {
@@ -759,7 +761,7 @@ test('applyTurn settles ephemeral reasoning and resumed-turn afterSeq places rea
 })
 
 test('ephemeral subagent_reasoning deltas merge at afterStepID, append/replace, ignore settled subagents/terminal turns, and preserve cursors', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-sub-eph')
   reducer.applyEvent(state, {
     sessionID: 's-sub-eph', seq: 1, turnID: 't1', type: 'turn.started', createdAt: '2026-12-20T01:00:00Z',
@@ -823,7 +825,7 @@ test('ephemeral subagent_reasoning deltas merge at afterStepID, append/replace, 
 })
 
 test('dedupeRenderUI drops redundant receipt-less render_ui ACP rows when a ui receipt exists', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-ui-dedupe')
   reducer.applyEvent(state, {
     sessionID: 's-ui-dedupe', seq: 1, turnID: 't1', itemID: 'tc-acp', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -849,7 +851,7 @@ test('dedupeRenderUI drops redundant receipt-less render_ui ACP rows when a ui r
 })
 
 test('dedupeRenderUI preserves unmatched widget ids, cancelled calls, and non-platform render_ui', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-ui-dedupe-strict')
   reducer.applyEvent(state, {
     sessionID: 's-ui-dedupe-strict', seq: 1, turnID: 't1', itemID: 'tc-a', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -881,7 +883,7 @@ test('dedupeRenderUI preserves unmatched widget ids, cancelled calls, and non-pl
 })
 
 test('dedupeRenderUI unwraps outer envelope arguments.id and normalizes widget id', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-ui-dedupe-env')
   reducer.applyEvent(state, {
     sessionID: 's-ui-dedupe-env', seq: 1, turnID: 't1', itemID: 'tc-env', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -898,7 +900,7 @@ test('dedupeRenderUI unwraps outer envelope arguments.id and normalizes widget i
 })
 
 test('dedupeRenderUI handles Antigravity MCP Tool render_ui envelope and ignores other servers', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-ui-dedupe-agy')
   reducer.applyEvent(state, {
     sessionID: 's-ui-dedupe-agy', seq: 1, turnID: 't1', itemID: 'tc-agy-platform', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -919,8 +921,7 @@ test('dedupeRenderUI handles Antigravity MCP Tool render_ui envelope and ignores
 })
 
 test('annotationsOf projects valid preview annotations and mergeOptimistic preserves them', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, './pullRequests': pullRequests })
-  const conversation = await load('conversation.ts', {})
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const view = await load('thread/view.ts', { '../composer': composer, '../conversation': conversation, './reducer': reducer })
   const state = reducer.emptyChatState('s-ann-1')
   const valid = {
@@ -964,6 +965,117 @@ test('annotationsOf projects valid preview annotations and mergeOptimistic prese
   const optMsg = merged.find(m => m.id === 'u-opt')
   assert.ok(optMsg)
   assert.equal(optMsg.annotations?.[0]?.id, 'ann-1')
+})
+
+test('project splits steered messages chronologically and keeps late steers before the turn conclusion', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
+  const state = reducer.emptyChatState('s-steer')
+  const turnBase = { id: 't1', sessionID: 's-steer', actor: 'alice', status: 'completed', createdAt: '2026-12-25T10:00:00Z', workedMS: 1200, usage: { inputTokens: 12, outputTokens: 8, usdMicros: 50 } }
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 1, turnID: 't1', type: 'turn.started', createdAt: '2026-12-25T10:00:00Z',
+    data: { turn: { ...turnBase, status: 'running', workedMS: undefined, usage: undefined } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 2, turnID: 't1', itemID: 'in-1', type: 'item.completed', createdAt: '2026-12-25T10:00:01Z',
+    data: { item: { sessionID: 's-steer', seq: 1, id: 'in-1', turnID: 't1', type: 'user_message', status: 'completed', content: 'Check service', createdAt: '2026-12-25T10:00:01Z', updatedAt: '2026-12-25T10:00:01Z' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 3, turnID: 't1', itemID: 'tc-1', type: 'item.completed', createdAt: '2026-12-25T10:00:02Z',
+    data: { item: { sessionID: 's-steer', seq: 2, id: 'tc-1', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { callID: 'c1', name: 'inspect' }, createdAt: '2026-12-25T10:00:02Z', updatedAt: '2026-12-25T10:00:02Z' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 4, turnID: 't1', itemID: 'st-1', type: 'turn.steered', createdAt: '2026-12-25T10:00:03Z',
+    data: { item: { sessionID: 's-steer', seq: 3, id: 'st-1', turnID: 't1', type: 'user_message', status: 'completed', content: 'Focus on errors', data: { steer: true }, createdAt: '2026-12-25T10:00:03Z', updatedAt: '2026-12-25T10:00:03Z' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 5, turnID: 't1', itemID: 'm-final', type: 'item.completed', createdAt: '2026-12-25T10:00:04Z',
+    data: { item: { sessionID: 's-steer', seq: 4, id: 'm-final', turnID: 't1', type: 'agent_message', status: 'completed', phase: 'final', content: 'No errors found.', createdAt: '2026-12-25T10:00:04Z', updatedAt: '2026-12-25T10:00:04Z' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 6, turnID: 't1', type: 'turn.completed', createdAt: '2026-12-25T10:00:05Z',
+    data: { turn: turnBase },
+  })
+  assert.deepEqual(
+    reducer.project(state).map(m => [m.role, m.content, Boolean(m.steer)]),
+    [
+      ['user', 'Check service', false],
+      ['assistant', '', false],
+      ['user', 'Focus on errors', true],
+      ['assistant', 'No errors found.', false],
+    ],
+  )
+
+  const lateState = reducer.emptyChatState('s-steer-late')
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 1, turnID: 't2', type: 'turn.completed', createdAt: '2026-12-25T10:01:05Z',
+    data: { turn: { ...turnBase, id: 't2', sessionID: 's-steer-late' } },
+  })
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 2, turnID: 't2', itemID: 'in-2', type: 'item.completed', createdAt: '2026-12-25T10:01:01Z',
+    data: { item: { sessionID: 's-steer-late', seq: 1, id: 'in-2', turnID: 't2', type: 'user_message', status: 'completed', content: 'Start', createdAt: '2026-12-25T10:01:01Z', updatedAt: '2026-12-25T10:01:01Z' } },
+  })
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 3, turnID: 't2', itemID: 'm-2', type: 'item.completed', createdAt: '2026-12-25T10:01:02Z',
+    data: { item: { sessionID: 's-steer-late', seq: 2, id: 'm-2', turnID: 't2', type: 'agent_message', status: 'completed', phase: 'final', content: 'Done.', createdAt: '2026-12-25T10:01:02Z', updatedAt: '2026-12-25T10:01:02Z' } },
+  })
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 4, turnID: 't2', itemID: 'st-2', type: 'turn.steered', createdAt: '2026-12-25T10:01:03Z',
+    data: { item: { sessionID: 's-steer-late', seq: 3, id: 'st-2', turnID: 't2', type: 'user_message', status: 'completed', content: 'Late steer', data: { steer: true }, createdAt: '2026-12-25T10:01:03Z', updatedAt: '2026-12-25T10:01:03Z' } },
+  })
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 5, turnID: 't2', itemID: 'r-blank', type: 'item.completed', createdAt: '2026-12-25T10:01:04Z',
+    data: { item: { sessionID: 's-steer-late', seq: 4, id: 'r-blank', turnID: 't2', type: 'reasoning', status: 'completed', content: '   \n', createdAt: '2026-12-25T10:01:04Z', updatedAt: '2026-12-25T10:01:04Z' } },
+  })
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 6, turnID: 't2', itemID: 'ap-canceled', type: 'item.completed', createdAt: '2026-12-25T10:01:04Z',
+    data: { item: { sessionID: 's-steer-late', seq: 5, id: 'ap-canceled', turnID: 't2', type: 'approval', status: 'completed', data: { id: 'req-c', sessionID: 's-steer-late', turnID: 't2', kind: 'approval', state: 'canceled', createdAt: '2026-12-25T10:01:04Z' }, createdAt: '2026-12-25T10:01:04Z', updatedAt: '2026-12-25T10:01:04Z' } },
+  })
+  const lateMessages = reducer.project(lateState)
+  assert.deepEqual(
+    lateMessages.map(m => [m.role, m.content, Boolean(m.steer)]),
+    [
+      ['user', 'Start', false],
+      ['user', 'Late steer', true],
+      ['assistant', 'Done.', false],
+    ],
+  )
+  assert.equal(lateMessages[2].progress.durationMS, 1200)
+
+  for (const status of ['pending', 'running', 'waiting', 'stopping']) {
+    assert.equal(conversation.isAITurnProgressActive(status), true, `expected ${status} to be active`)
+  }
+  for (const status of ['completed', 'failed', 'interrupted', 'aborted', undefined]) {
+    assert.equal(conversation.isAITurnProgressActive(status), false, `expected ${status} to be inactive`)
+  }
+
+  const activeSteerState = reducer.emptyChatState('s-steer-active')
+  reducer.applyEvent(activeSteerState, {
+    sessionID: 's-steer-active', seq: 1, turnID: 't3', type: 'turn.started', createdAt: '2026-12-25T10:02:00Z',
+    data: { turn: { ...turnBase, id: 't3', sessionID: 's-steer-active', status: 'running', workedMS: undefined, usage: undefined } },
+  })
+  reducer.applyEvent(activeSteerState, {
+    sessionID: 's-steer-active', seq: 2, turnID: 't3', itemID: 'in-3', type: 'item.completed', createdAt: '2026-12-25T10:02:01Z',
+    data: { item: { sessionID: 's-steer-active', seq: 1, id: 'in-3', turnID: 't3', type: 'user_message', status: 'completed', content: 'Run checks', createdAt: '2026-12-25T10:02:01Z', updatedAt: '2026-12-25T10:02:01Z' } },
+  })
+  reducer.applyEvent(activeSteerState, {
+    sessionID: 's-steer-active', seq: 3, turnID: 't3', itemID: 'tc-3', type: 'item.started', createdAt: '2026-12-25T10:02:02Z',
+    data: { item: { sessionID: 's-steer-active', seq: 2, id: 'tc-3', turnID: 't3', type: 'tool_call', status: 'in_progress', data: { callID: 'c3', name: 'run_cmd' }, createdAt: '2026-12-25T10:02:02Z', updatedAt: '2026-12-25T10:02:02Z' } },
+  })
+  reducer.applyEvent(activeSteerState, {
+    sessionID: 's-steer-active', seq: 4, turnID: 't3', itemID: 'st-3', type: 'turn.steered', createdAt: '2026-12-25T10:02:03Z',
+    data: { item: { sessionID: 's-steer-active', seq: 3, id: 'st-3', turnID: 't3', type: 'user_message', status: 'completed', content: 'Also check lint', data: { steer: true }, createdAt: '2026-12-25T10:02:03Z', updatedAt: '2026-12-25T10:02:03Z' } },
+  })
+  const activeSteerMessages = reducer.project(activeSteerState)
+  assert.deepEqual(
+    activeSteerMessages.map(m => [m.role, Boolean(m.steer)]),
+    [
+      ['user', false],
+      ['assistant', false],
+      ['user', true],
+    ],
+  )
+  assert.equal(activeSteerMessages[1].streaming, true)
+  assert.equal(activeSteerMessages[1].progress.status, 'running')
 })
 
 test('AIConversationRail and AgentThreadWorkspace surface waiting-question icon with accent dot', async () => {

@@ -30,7 +30,7 @@ import SubagentCallRow from '../components/SubagentCallRow.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
 import type { SubagentCall, ToolApp, ToolUI } from '../types'
 import type { AIActivityRow } from '@portal/agentkit/activity'
-import { aiPlanProgress, aiTurnProgressLabel, formatAIWorkedDuration, type AITurnProgressStatus } from '@portal/agentkit/conversation'
+import { aiPlanProgress, aiTurnProgressLabel, formatAIWorkedDuration, isAITurnProgressActive, type AITurnProgressStatus } from '@portal/agentkit/conversation'
 import { isValidTimestamp } from '@portal/agentkit/timestamp'
 import { useTurnWorkDuration } from '@portal/agentkit/turn-work-duration'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
@@ -465,7 +465,7 @@ watch(() => props.message.id, () => {
 })
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
-const progressExpanded = computed(() => progressChoice.value ?? (progressIsActive(progressStatus.value) || stoppedTurn.value))
+const progressExpanded = computed(() => progressChoice.value ?? (isAITurnProgressActive(progressStatus.value) || stoppedTurn.value))
 const subagentTargets = computed(() => {
   const map = new Map<string, string>()
   for (const sub of props.subagents) {
@@ -560,7 +560,7 @@ watch(stoppedTurn, (stopped) => {
 const messageCreatedAt = computed(() => {
   if (stoppedTurn.value) return null
   const { role, progress, streaming, createdAt } = props.message
-  if (role === 'assistant' && (progress ? progressIsActive(progress.status) : streaming)) return null
+  if (role === 'assistant' && (progress ? isAITurnProgressActive(progress.status) : streaming)) return null
   return createdAt || null
 })
 const messageCopyText = computed(() => {
@@ -581,7 +581,7 @@ const progressVisible = computed(() => {
   if (props.message.role !== 'assistant') return false
   if (stoppedTurn.value || failurePhase.value) return true
   if (!progress) return fallbackTools.value.length > 0
-  return progressIsActive(progress.status) || traceBlocks.value.length > 0 || Boolean(progress.plan?.steps.length)
+  return isAITurnProgressActive(progress.status) || traceBlocks.value.length > 0 || Boolean(progress.plan?.steps.length)
 })
 const progressStatus = computed<AITurnProgressStatus>(() =>
   props.message.progress?.status || failurePhase.value || (fallbackTools.value.some(tool => tool.pending) ? 'running' : 'completed'),
@@ -623,7 +623,7 @@ const progressLabel = computed(() => {
   if (!failure) {
     if (stoppedTurn.value) return stoppedLabel.value
     const plan = props.message.progress?.plan
-    if (progressIsActive(progressStatus.value) && plan?.steps.length) {
+    if (isAITurnProgressActive(progressStatus.value) && plan?.steps.length) {
       const summary = aiPlanProgress(plan)
       if (summary.activeLabel) {
         return progressDuration.value ? `${summary.activeLabel} · ${progressDuration.value}` : summary.activeLabel
@@ -634,14 +634,11 @@ const progressLabel = computed(() => {
     }
     return undefined
   }
-  if (traceBlocks.value.length && progressDuration.value && !progressIsActive(progressStatus.value)) {
+  if (traceBlocks.value.length && progressDuration.value && !isAITurnProgressActive(progressStatus.value)) {
     return `${failure.title} · ${aiTurnProgressLabel(progressStatus.value, progressDuration.value)}`
   }
   return failure.title
 })
-function progressIsActive(status: AITurnProgressStatus): boolean {
-  return status === 'pending' || status === 'running' || status === 'waiting' || status === 'stopping'
-}
 
 let mounted = false
 
@@ -974,7 +971,7 @@ onBeforeUnmount(() => {
           :expanded="progressExpanded"
           @toggle="progressChoice = $event"
         >
-          <template v-if="message.runID && showRunLink && progressIsActive(progressStatus)" #actions>
+          <template v-if="message.runID && showRunLink && isAITurnProgressActive(progressStatus)" #actions>
             <div class="agents-progress-actions" role="group" aria-label="Run controls">
               <button class="k-ai-message-metadata__button k-ai-message-hover-action agents-message-run-link" type="button" @click="emit('view-run', message.runID!)">View run</button>
             </div>
@@ -1175,7 +1172,7 @@ onBeforeUnmount(() => {
 
       <template v-if="message.role === 'user' || (message.runID && showRunLink) || message.usage || citedResources.length || isValidTimestamp(messageCreatedAt)" #after>
         <AIResourceReferences v-if="citedResources.length" :references="citedResources" @navigate="openCitation" />
-        <div v-if="message.runID && showRunLink && !(progressVisible && progressIsActive(progressStatus))" class="k-ai-message-metadata agents-message-footer">
+        <div v-if="message.runID && showRunLink && !(progressVisible && isAITurnProgressActive(progressStatus))" class="k-ai-message-metadata agents-message-footer">
           <button :id="`agents-view-run-${message.id}`" class="k-ai-message-metadata__button k-ai-message-hover-action agents-message-run-link" type="button" @click="emit('view-run', message.runID!)">View run</button>
         </div>
         <span v-if="message.role === 'user'" class="k-ai-message-metadata k-ai-message-author">{{ message.steer ? `${messageAuthor} · sent while working` : messageAuthor }}</span>

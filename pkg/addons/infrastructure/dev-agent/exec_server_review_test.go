@@ -194,11 +194,8 @@ func TestStatelessExecutorCancellationWaitsForEscapedOutputDescendant(t *testing
 	waitForReviewFile(t, filepath.Join(workspace, "first.started"))
 	waitForReviewFile(t, filepath.Join(workspace, "escaped.pid"))
 	waitForReviewFile(t, filepath.Join(workspace, "sibling.started"))
-	firstExec := getTrackedExecution(&trackedMu, tracked, "first")
-	secondExec := getTrackedExecution(&trackedMu, tracked, "sibling")
-	if firstExec == nil || secondExec == nil {
-		t.Fatal("executor did not track both started helpers")
-	}
+	firstExec := waitForTrackedExecution(t, &trackedMu, tracked, "first")
+	secondExec := waitForTrackedExecution(t, &trackedMu, tracked, "sibling")
 
 	cancelReq := first
 	cancelReq.Action = "cancel"
@@ -260,6 +257,19 @@ func getTrackedExecution(mu *sync.Mutex, tracked map[string]*reviewTrackedExecut
 	mu.Lock()
 	defer mu.Unlock()
 	return tracked[key]
+}
+
+func waitForTrackedExecution(t *testing.T, mu *sync.Mutex, tracked map[string]*reviewTrackedExecution, key string) *reviewTrackedExecution {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if execution := getTrackedExecution(mu, tracked, key); execution != nil {
+			return execution
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("executor did not track started helper %q", key)
+	return nil
 }
 
 func TestWriteExecStartErrorUsesTypedSourceConflict(t *testing.T) {
