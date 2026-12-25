@@ -203,7 +203,7 @@ export function attachMarkdownImages(
     const frame = document.createElement('span')
     frame.className = 'k-ai-markdown-image-frame'
     const label = (img.alt || 'Image').trim()
-    frame.title = `${label} · Double-click to view`
+    frame.title = `${label} · Click to view`
 
     const expand = document.createElement('button')
     expand.type = 'button'
@@ -219,7 +219,7 @@ export function attachMarkdownImages(
     }
     const markLoaded = () => {
       if (frame.dataset.galleryState === 'error') delete frame.dataset.galleryState
-      frame.title = `${label} · Double-click to view`
+      frame.title = `${label} · Click to view`
       expand.disabled = false
     }
     img.addEventListener('error', markError)

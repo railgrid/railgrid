@@ -966,10 +966,6 @@ onBeforeUnmount(() => {
               </button>
               <TechnicalDetails :diagnostic="failureDiagnostic" compact copyable />
             </div>
-            <div v-if="message.progress?.mode" class="agents-trace-mode">
-              <span class="agents-trace-mode__label">Mode</span>
-              <span class="agents-trace-mode__value">{{ message.progress.mode }}</span>
-            </div>
             <ol v-if="message.progress?.plan?.steps.length" class="agents-trace-plan" aria-label="Plan">
               <li
                 v-for="(step, stepIdx) in message.progress.plan.steps"

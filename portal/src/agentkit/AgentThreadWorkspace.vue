@@ -14,7 +14,7 @@ import AgentThread from './AgentThread.vue'
 import type { AIConversationItem, AIConversationRailCapabilities, AIConversationRailLabels } from './ai'
 import type { CitedResource } from './resourceCitations'
 import { ensureAgentUIStyles } from './styles'
-import { sessionDisplayTitle, type AgentThreadController, type WorkspaceAgentInfo } from './thread'
+import { activeRequestKindForTurn, isWaitingOnQuestion, sessionDisplayTitle, type AgentThreadController, type WorkspaceAgentInfo } from './thread'
 
 const props = withDefaults(defineProps<{
   thread: AgentThreadController
@@ -102,19 +102,26 @@ const resolvedRailStorageScope = computed(() => {
 
 const railThreads = computed<AIConversationItem[]>(() =>
   props.thread.sessions.value.map((session) => {
-    const isLiveActive =
-      session.id === props.thread.sessionID.value && Boolean(props.thread.activeTurn.value)
+    const isCurrent =
+      session.id === props.thread.sessionID.value
+      && !props.thread.loading.value
+      && (!props.thread.error.value || Boolean(props.thread.activeTurn.value))
+    const liveTurn = isCurrent ? props.thread.activeTurn.value : undefined
+    const turnStatus = isCurrent ? liveTurn?.status : session.activeTurnStatus
+    const requestKind = isCurrent
+      ? activeRequestKindForTurn(liveTurn, props.thread.pendingRequests.value)
+      : session.activeRequestKind
+    const isWaitingQuestion = isWaitingOnQuestion(turnStatus, requestKind)
     const isTurnActive =
-      session.activeTurnStatus === 'running'
-      || session.activeTurnStatus === 'queued'
-      || session.activeTurnStatus === 'waiting'
-      || isLiveActive
+      turnStatus === 'running'
+      || turnStatus === 'queued'
+      || (turnStatus === 'waiting' && !isWaitingQuestion)
     return {
       id: session.id,
       title: sessionDisplayTitle(session),
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
-      status: isTurnActive ? 'active' : undefined,
+      status: isWaitingQuestion ? 'waiting-question' : isTurnActive ? 'active' : undefined,
     }
   }),
 )

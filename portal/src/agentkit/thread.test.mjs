@@ -1076,3 +1076,122 @@ test('project splits steered messages chronologically and keeps late steers befo
   assert.equal(activeSteerMessages[1].streaming, true)
   assert.equal(activeSteerMessages[1].progress.status, 'running')
 })
+
+test('AIConversationRail and AgentThreadWorkspace surface waiting-question icon with accent dot', async () => {
+  const [railSrc, workspaceSrc, cssSrc] = await Promise.all([
+    readFile(path.join(here, 'AIConversationRail.vue'), 'utf8'),
+    readFile(path.join(here, 'AgentThreadWorkspace.vue'), 'utf8'),
+    readFile(path.join(here, 'agent-ui.css'), 'utf8'),
+  ])
+
+  assert.match(railSrc, /\bCircleHelp\b/, 'AIConversationRail must import and render CircleHelp')
+  assert.match(railSrc, /'is-waiting-question': thread\.status === 'waiting-question'/)
+  assert.match(railSrc, /thread\.status !== 'active' && thread\.status !== 'waiting-question'/, 'unread dot must be suppressed while waiting on a question')
+  assert.match(railSrc, /v-else-if="thread\.status === 'waiting-question'"/)
+  assert.match(railSrc, /k-ai-conversation-rail__item-question-dot/)
+  assert.match(railSrc, /data-testid="conversation-rail-question-icon"/)
+
+  assert.match(workspaceSrc, /activeRequestKindForTurn\(liveTurn, props\.thread\.pendingRequests\.value\)/)
+  assert.match(workspaceSrc, /isWaitingOnQuestion\(turnStatus, requestKind\)/)
+  assert.match(workspaceSrc, /isWaitingQuestion \? 'waiting-question' : isTurnActive \? 'active' : undefined/)
+
+  assert.match(cssSrc, /\.k-ai-conversation-rail__item-question\s*\{/)
+  assert.match(cssSrc, /\.k-ai-conversation-rail__item-question-dot\s*\{/)
+  assert.match(cssSrc, /\.k-ai-conversation-rail__item\.is-waiting-question\s+\.k-ai-conversation-rail__item-select/)
+})
+
+test('activeRequestKindForTurn, isWaitingOnQuestion, and AgentThreadWorkspace railThreads resolve waiting state accurately', async () => {
+  const [{ computed, ref }, types, workspaceSrc] = await Promise.all([
+    import('vue'),
+    load('thread/types.ts', {}),
+    readFile(path.join(here, 'AgentThreadWorkspace.vue'), 'utf8'),
+  ])
+
+  const { activeRequestKindForTurn, isWaitingOnQuestion } = types
+
+  assert.equal(activeRequestKindForTurn(null, [{ turnID: 't1', kind: 'input' }]), undefined)
+  assert.equal(activeRequestKindForTurn(undefined, [{ turnID: 't1', kind: 'input' }]), undefined)
+  assert.equal(activeRequestKindForTurn({ id: 't1', status: 'running' }, [{ turnID: 't1', kind: 'input' }]), undefined)
+  assert.equal(activeRequestKindForTurn({ id: 't1', status: 'queued' }, [{ turnID: 't1', kind: 'input' }]), undefined)
+  assert.equal(activeRequestKindForTurn({ id: 't1', status: 'completed' }, [{ turnID: 't1', kind: 'input' }]), undefined)
+  assert.equal(activeRequestKindForTurn({ id: 't1', status: 'waiting' }, []), undefined)
+  assert.equal(activeRequestKindForTurn({ id: 't1', status: 'waiting' }, [{ turnID: 't1', kind: 'input' }]), 'input')
+  assert.equal(
+    activeRequestKindForTurn(
+      { id: 't2', status: 'waiting' },
+      [{ turnID: 't1', kind: 'input' }, { turnID: 't2', kind: 'approval' }],
+    ),
+    'approval',
+  )
+  assert.equal(
+    activeRequestKindForTurn(
+      { id: 't2', status: 'waiting' },
+      [{ turnID: 't2', kind: 'input' }, { turnID: 't2', kind: 'approval' }],
+    ),
+    'approval',
+  )
+  assert.equal(
+    activeRequestKindForTurn(
+      { id: 't2', status: 'waiting' },
+      [{ turnID: 't1', kind: 'input' }],
+    ),
+    'input',
+  )
+
+  assert.equal(isWaitingOnQuestion('waiting', 'input'), true)
+  assert.equal(isWaitingOnQuestion('waiting', 'approval'), false)
+  assert.equal(isWaitingOnQuestion('waiting', undefined), false)
+  assert.equal(isWaitingOnQuestion('running', 'input'), false)
+  assert.equal(isWaitingOnQuestion(undefined, 'input'), false)
+
+  const railThreadsMatch = workspaceSrc.match(/const railThreads = computed[\s\S]*?\n\)\n/)
+  assert.ok(railThreadsMatch, 'failed to extract railThreads computed from AgentThreadWorkspace.vue')
+  const { outputText } = ts.transpileModule(railThreadsMatch[0], {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  })
+  const sessions = ref([
+    { id: 's-current', title: 'Current', createdAt: '', updatedAt: '', activeTurnStatus: 'running' },
+    { id: 's-bg-q', title: 'BG Question', createdAt: '', updatedAt: '', activeTurnStatus: 'waiting', activeRequestKind: 'input' },
+    { id: 's-bg-a', title: 'BG Approval', createdAt: '', updatedAt: '', activeTurnStatus: 'waiting', activeRequestKind: 'approval' },
+    { id: 's-bg-r', title: 'BG Running', createdAt: '', updatedAt: '', activeTurnStatus: 'running' },
+    { id: 's-bg-i', title: 'BG Idle', createdAt: '', updatedAt: '' },
+  ])
+  const sessionID = ref('s-current')
+  const loading = ref(false)
+  const error = ref('')
+  const activeTurn = ref({ id: 't-cur', status: 'waiting' })
+  const pendingRequests = ref([
+    { turnID: 't-old', kind: 'input' },
+    { turnID: 't-cur', kind: 'approval' },
+  ])
+  const props = { thread: { sessions, sessionID, loading, error, activeTurn, pendingRequests } }
+  const railThreads = new Function(
+    'computed', 'props', 'sessionDisplayTitle', 'activeRequestKindForTurn', 'isWaitingOnQuestion',
+    `${outputText}\nreturn railThreads`,
+  )(computed, props, s => s.title || s.id, activeRequestKindForTurn, isWaitingOnQuestion)
+
+  const statusById = () => Object.fromEntries(railThreads.value.map(item => [item.id, item.status]))
+
+  assert.deepEqual(statusById(), {
+    's-current': 'active',
+    's-bg-q': 'waiting-question',
+    's-bg-a': 'active',
+    's-bg-r': 'active',
+    's-bg-i': undefined,
+  })
+
+  pendingRequests.value = [
+    { turnID: 't-old', kind: 'approval' },
+    { turnID: 't-cur', kind: 'input' },
+  ]
+  assert.equal(statusById()['s-current'], 'waiting-question')
+
+  // While loading, fall back to session summary fields instead of stale live turn/pending state.
+  loading.value = true
+  sessions.value = sessions.value.map(s =>
+    s.id === 's-current' ? { ...s, activeTurnStatus: 'waiting', activeRequestKind: 'input' } : s,
+  )
+  activeTurn.value = { id: 't-cur', status: 'waiting' }
+  pendingRequests.value = [{ turnID: 't-cur', kind: 'approval' }]
+  assert.equal(statusById()['s-current'], 'waiting-question')
+})

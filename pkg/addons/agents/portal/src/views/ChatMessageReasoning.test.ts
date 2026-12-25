@@ -422,4 +422,46 @@ describe('ChatMessage reasoning trace rendering', () => {
       r.stop()
     }
   })
+
+  it('does not render the ACP mode pill widget and keeps progressVisible false for settled mode-only messages', () => {
+    expect(chatMessageSource).not.toContain('agents-trace-mode')
+    expect(chatMessageSource).not.toMatch(/progress\??\.mode/)
+
+    const settledModeOnly = setupReasoningRuntime({
+      id: 'm-mode-settled',
+      role: 'assistant',
+      content: 'Done.',
+      tools: [],
+      progress: {
+        status: 'completed',
+        mode: 'accept-edits',
+        trace: [],
+      },
+    })
+    try {
+      expect(settledModeOnly.traceBlocks.value).toHaveLength(0)
+      expect(settledModeOnly.progressVisible.value).toBe(false)
+    } finally {
+      settledModeOnly.stop()
+    }
+
+    const runningModeOnly = setupReasoningRuntime({
+      id: 'm-mode-running',
+      role: 'assistant',
+      content: '',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        mode: 'accept-edits',
+        trace: [],
+      },
+    })
+    try {
+      expect(runningModeOnly.traceBlocks.value).toHaveLength(0)
+      expect(runningModeOnly.progressVisible.value).toBe(true)
+    } finally {
+      runningModeOnly.stop()
+    }
+  })
 })

@@ -33,6 +33,8 @@ vi.mock('../projectsApi', async importOriginal => {
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { deleteProject } from '../projectsApi'
 import { isSessionProjectUnlinked, syncSessionProjectFromServer } from '../projectAffinity'
+import { activeRequestKindForTurn, isWaitingOnQuestion, sessionLabel } from '../types'
+import { emptyChatState, pendingRequests } from '../chat/reducer'
 import { pathFor } from '../routes'
 import { activateAgentWorkbenchTab, enrichWorkbenchForProject } from '../agent-workbench'
 import { resetNotificationAudioContextForTest } from '../threadNotifications'
@@ -5246,6 +5248,404 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       vi.useRealTimers()
       if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
       else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('shows blocked-on-question icon in ThreadRailItem and tracks waiting question state in ThreadsWorkspace', async () => {
+    expect(railItemSource).toContain('CircleHelp')
+    expect(railItemSource).toContain('blockedOnQuestion?: boolean')
+    expect(railItemSource).toContain("'is-running': running && !blockedOnQuestion")
+    expect(railItemSource).toContain("'is-waiting-question': blockedOnQuestion")
+    expect(railItemSource).toContain('data-testid="thread-item-question-icon"')
+    expect(railItemSource).toContain('agents-threads-item__question-dot')
+    const questionIdx = railItemSource.indexOf('v-if="blockedOnQuestion"')
+    const spinnerIdx = railItemSource.indexOf('v-else-if="running"')
+    const unreadIdx = railItemSource.indexOf('v-else-if="unread && !active"')
+    expect(questionIdx).toBeGreaterThan(-1)
+    expect(spinnerIdx).toBeGreaterThan(questionIdx)
+    expect(unreadIdx).toBeGreaterThan(spinnerIdx)
+
+    expect(portalStyleSource).toMatch(/\.agents-threads-item\.is-waiting-question \.agents-threads-item__btn\s*\{[^}]*padding-right:\s*8px/s)
+    expect(portalStyleSource).toMatch(/\.agents-threads-item__question\s*\{/)
+    expect(portalStyleSource).toMatch(/\.agents-threads-item__question-dot\s*\{/)
+
+    expect(workspaceSource.match(/:blocked-on-question="isEntryBlockedOnQuestion\(entry\)"/g)).toHaveLength(2)
+
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const memStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    }
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      let resolveInitial!: (res: { items: Record<string, unknown>[] }) => void
+      const initialPromise = new Promise<{ items: Record<string, unknown>[] }>(resolve => {
+        resolveInitial = resolve
+      })
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = reactive({
+        cluster: 'c-q',
+        ctx: {
+          cluster: 'c-q',
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => opts?.archived ? { items: [] } : initialPromise),
+        snapshot: vi.fn(async () => ({ session: undefined, turns: [], items: [], requests: [] })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      })
+
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 's-live' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        activeEntries: { value: Array<{ agentName: string; agentDisplayName: string; session: Record<string, unknown> }> }
+        isEntryBlockedOnQuestion: (entry: { agentName: string; agentDisplayName: string; session: Record<string, unknown> }) => boolean
+        onSessionTurnChange: (info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: string; activeRequestKind?: string }) => void
+        onAgentTurnStatus: (info: { agent: string; sessionId: string; turnId?: string; status?: string; requestKind?: string }) => void
+      }
+
+      const flushAsync = async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve()
+      }
+
+      // Live status emitted while initial loadAllThreads is in flight survives stale snapshot.
+      setupState.onAgentTurnStatus({ agent: 'assistant-a', sessionId: 's-live', turnId: 't-live', status: 'waiting', requestKind: 'input' })
+      resolveInitial({
+        items: [
+          { id: 's-live', title: 'Live Q', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z', activeTurnID: 't-live', activeTurnStatus: 'running' },
+          { id: 's-q', title: 'Question', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z', activeTurnID: 't-q', activeTurnStatus: 'waiting', activeRequestKind: 'input' },
+          { id: 's-a', title: 'Approval', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z', activeTurnID: 't-a', activeTurnStatus: 'waiting', activeRequestKind: 'approval' },
+          { id: 's-r', title: 'Running', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z', activeTurnID: 't-r', activeTurnStatus: 'running' },
+          { id: 's-i', title: 'Idle', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+        ],
+      })
+      await flushAsync()
+
+      const byId = (id: string) => setupState.activeEntries.value.find(e => e.session.id === id)!
+      expect(setupState.isEntryBlockedOnQuestion(byId('s-live'))).toBe(true)
+      expect(setupState.isEntryBlockedOnQuestion(byId('s-q'))).toBe(true)
+      expect(setupState.isEntryBlockedOnQuestion(byId('s-a'))).toBe(false)
+      expect(setupState.isEntryBlockedOnQuestion(byId('s-r'))).toBe(false)
+      expect(setupState.isEntryBlockedOnQuestion(byId('s-i'))).toBe(false)
+
+      // Live transition via onSessionTurnChange overrides stale session data.
+      setupState.onSessionTurnChange({ id: 's-live', agent: 'assistant-a', activeTurnID: 't-live', activeTurnStatus: 'running', activeRequestKind: undefined })
+      expect(setupState.isEntryBlockedOnQuestion(byId('s-live'))).toBe(false)
+      setupState.onSessionTurnChange({ id: 's-live', agent: 'assistant-a', activeTurnID: 't-live', activeTurnStatus: 'waiting', activeRequestKind: 'input' })
+      expect(setupState.isEntryBlockedOnQuestion({
+        ...byId('s-live'),
+        session: { ...byId('s-live').session, activeTurnStatus: 'running', activeRequestKind: undefined },
+      })).toBe(true)
+      setupState.onSessionTurnChange({ id: 's-live', agent: 'assistant-a', activeTurnID: 't-live', activeTurnStatus: 'waiting', activeRequestKind: 'approval' })
+      expect(setupState.isEntryBlockedOnQuestion(byId('s-live'))).toBe(false)
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('computes waiting-question status behaviorally in AgentChat activeRequestKind and conversationItems', () => {
+    const activeRequestKindSlice = chatSource.match(/const activeRequestKind = computed[\s\S]*?\n\}\)\n/)?.[0] ?? ''
+    const isTurnSpinningSlice = chatSource.match(/function isTurnSpinning[\s\S]*?\n\}\n/)?.[0] ?? ''
+    const conversationItemsSlice = chatSource.match(/const conversationItems = computed[\s\S]*?\n\}\)\n/)?.[0] ?? ''
+    expect(activeRequestKindSlice).toContain('activeRequestKindForTurn')
+    expect(isTurnSpinningSlice).toContain("status === 'queued' || status === 'running'")
+    expect(conversationItemsSlice).toContain('isWaitingOnQuestion')
+
+    const compiledChat = ts.transpileModule(
+      `${activeRequestKindSlice}\n${isTurnSpinningSlice}\n${conversationItemsSlice}`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const chatVersion = ref(0)
+    const state = emptyChatState('s-cur')
+    state.turns.set('t-cur', { id: 't-cur', sessionID: 's-cur', actor: 'u-1', status: 'waiting', createdAt: '2026-12-01T00:01:00Z' })
+    state.requests.set('r-old', { id: 'r-old', sessionID: 's-cur', turnID: 't-old', kind: 'input', state: 'pending', createdAt: '2026-12-01T00:00:00Z' })
+    state.requests.set('r-cur', { id: 'r-cur', sessionID: 's-cur', turnID: 't-cur', kind: 'approval', state: 'pending', createdAt: '2026-12-01T00:01:00Z' })
+    const chat = ref(state)
+    const turn = ref<{ id: string; status: string } | undefined>({ id: 't-cur', status: 'waiting' })
+    const sessionHydrated = ref(true)
+    const sessionID = ref('s-cur')
+    const sessions = ref([
+      { id: 's-cur', title: 'Current', createdAt: '', updatedAt: '', activeTurnStatus: 'running' },
+      { id: 's-bg-q', title: 'BG Q', createdAt: '', updatedAt: '', activeTurnStatus: 'waiting', activeRequestKind: 'input' },
+      { id: 's-bg-a', title: 'BG A', createdAt: '', updatedAt: '', activeTurnStatus: 'waiting', activeRequestKind: 'approval' },
+      { id: 's-bg-r', title: 'BG R', createdAt: '', updatedAt: '', activeTurnStatus: 'running' },
+      { id: 's-bg-i', title: 'BG I', createdAt: '', updatedAt: '' },
+    ])
+    const props = reactive({ api: { cluster: 'c-1' }, name: 'assistant-a', projects: [], pendingProject: '' })
+
+    const hooks = new Function(
+      'computed', 'props', 'chatVersion', 'chat', 'turn', 'sessionHydrated', 'sessionID', 'sessions',
+      'activeRequestKindForTurn', 'isWaitingOnQuestion', 'pendingRequests', 'sessionDisplayTitle',
+      'resolveSessionProject', 'projectStatusTag',
+      `${compiledChat}
+      return { activeRequestKind, conversationItems }`,
+    )(
+      computed, props, chatVersion, chat, turn, sessionHydrated, sessionID, sessions,
+      activeRequestKindForTurn, isWaitingOnQuestion, pendingRequests, sessionLabel,
+      () => '', () => ({ label: 'DEV', tone: 'warning' }),
+    ) as {
+      activeRequestKind: { value: string | undefined }
+      conversationItems: { value: Array<{ id: string; status?: string }> }
+    }
+
+    const statusById = () => Object.fromEntries(hooks.conversationItems.value.map(item => [item.id, item.status]))
+
+    expect(hooks.activeRequestKind.value).toBe('approval')
+    expect(statusById()).toEqual({
+      's-cur': undefined,
+      's-bg-q': 'waiting-question',
+      's-bg-a': undefined,
+      's-bg-r': 'active',
+      's-bg-i': undefined,
+    })
+
+    chat.value.requests.set('r-cur', {
+      id: 'r-cur',
+      sessionID: 's-cur',
+      turnID: 't-cur',
+      kind: 'input',
+      state: 'pending',
+      createdAt: '2026-12-01T00:02:00Z',
+    })
+    chatVersion.value += 1
+    expect(hooks.activeRequestKind.value).toBe('input')
+    expect(statusById()['s-cur']).toBe('waiting-question')
+
+    // Unhydrated session falls back to session summary fields.
+    sessionHydrated.value = false
+    sessions.value = sessions.value.map(s =>
+      s.id === 's-cur' ? { ...s, activeTurnStatus: 'waiting', activeRequestKind: 'input' } : s,
+    )
+    chat.value.requests.set('r-cur', {
+      id: 'r-cur',
+      sessionID: 's-cur',
+      turnID: 't-cur',
+      kind: 'approval',
+      state: 'pending',
+      createdAt: '2026-12-01T00:03:00Z',
+    })
+    chatVersion.value += 1
+    expect(statusById()['s-cur']).toBe('waiting-question')
+  })
+
+  it('bounds ThreadsWorkspace background polling based on sound setting and document visibility', async () => {
+    vi.useFakeTimers()
+    const hadStorage = 'localStorage' in globalThis
+    const origStorage = (globalThis as { localStorage?: unknown }).localStorage
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const hadDocument = 'document' in globalThis
+    const origDocument = (globalThis as { document?: unknown }).document
+
+    const runScenario = async (opts: {
+      soundEnabled: boolean
+      initialHidden: boolean
+      responses: Array<Array<Record<string, unknown>>>
+    }) => {
+      const storeMap = new Map<string, string>()
+      if (opts.soundEnabled) storeMap.set('railgrid:agents:threads:notification-sound', '1')
+      else storeMap.set('railgrid:agents:threads:notification-sound', '0')
+      const memStorage = {
+        getItem: (k: string) => storeMap.get(k) ?? null,
+        setItem: (k: string, v: string) => { storeMap.set(k, v) },
+        removeItem: (k: string) => { storeMap.delete(k) },
+      }
+      const fakeDocument = {
+        hidden: opts.initialHidden,
+        hasFocus: () => !opts.initialHidden,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }
+      Object.defineProperty(globalThis, 'localStorage', { value: memStorage, configurable: true })
+      Object.defineProperty(globalThis, 'window', {
+        value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+        configurable: true,
+      })
+      Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true })
+
+      let callIndex = 0
+      const sessionsMock = vi.fn(async (_agent: string, reqOpts?: { archived?: boolean }) => {
+        if (reqOpts?.archived) return { items: [] }
+        const items = opts.responses[Math.min(callIndex, opts.responses.length - 1)]
+        callIndex += 1
+        return { items }
+      })
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = reactive({
+        cluster: `c-poll-${opts.soundEnabled}-${opts.initialHidden}`,
+        ctx: {
+          cluster: `c-poll-${opts.soundEnabled}-${opts.initialHidden}`,
+          fetch: vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }), text: async () => '{}' })),
+          user: { id: 'u-1', email: 'u1@example.com' },
+        },
+        sessions: sessionsMock,
+        snapshot: vi.fn(async () => ({ session: undefined, turns: [], items: [], requests: [] })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      })
+
+      const scope = effectScope()
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: 'assistant-a', threadId: 's-active' },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        activeEntries: { value: Array<{ agentName: string; agentDisplayName: string; session: Record<string, unknown> }> }
+        isEntryBlockedOnQuestion: (entry: { agentName: string; agentDisplayName: string; session: Record<string, unknown> }) => boolean
+      }
+
+      const activeCalls = () => sessionsMock.mock.calls.filter(c => !c[1]?.archived).length
+      const flushAsync = async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve()
+      }
+      await flushAsync()
+      return { scope, fakeDocument, setupState, activeCalls, flushAsync }
+    }
+
+    const baseSession = {
+      createdBy: 'u-1',
+      visibility: 'private',
+      eventSeq: 1,
+      itemSeq: 1,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:01:00Z',
+    }
+
+    try {
+      // 1. Sound OFF: polls while background thread is running, then stops once it transitions to waiting+input.
+      const s1 = await runScenario({
+        soundEnabled: false,
+        initialHidden: false,
+        responses: [
+          [
+            { ...baseSession, id: 's-active', title: 'Active' },
+            { ...baseSession, id: 's-bg', title: 'BG', activeTurnID: 't-bg', activeTurnStatus: 'running' },
+          ],
+          [
+            { ...baseSession, id: 's-active', title: 'Active' },
+            { ...baseSession, id: 's-bg', title: 'BG', activeTurnID: 't-bg', activeTurnStatus: 'waiting', activeRequestKind: 'input' },
+          ],
+        ],
+      })
+      try {
+        expect(s1.activeCalls()).toBe(1)
+        await vi.advanceTimersByTimeAsync(5000)
+        await s1.flushAsync()
+        expect(s1.activeCalls()).toBe(2)
+        const bgEntry = s1.setupState.activeEntries.value.find(e => e.session.id === 's-bg')!
+        expect(s1.setupState.isEntryBlockedOnQuestion(bgEntry)).toBe(true)
+
+        // Waiting thread with sound OFF must not keep polling every 5s.
+        await vi.advanceTimersByTimeAsync(15000)
+        await s1.flushAsync()
+        expect(s1.activeCalls()).toBe(2)
+      } finally {
+        s1.scope.stop()
+      }
+
+      // 2. Sound OFF + hidden tab: skips polling while hidden, resumes once visible.
+      const s2 = await runScenario({
+        soundEnabled: false,
+        initialHidden: true,
+        responses: [
+          [
+            { ...baseSession, id: 's-active', title: 'Active' },
+            { ...baseSession, id: 's-bg', title: 'BG', activeTurnID: 't-bg', activeTurnStatus: 'running' },
+          ],
+        ],
+      })
+      try {
+        expect(s2.activeCalls()).toBe(1)
+        await vi.advanceTimersByTimeAsync(5000)
+        await s2.flushAsync()
+        expect(s2.activeCalls()).toBe(1)
+
+        s2.fakeDocument.hidden = false
+        await vi.advanceTimersByTimeAsync(5000)
+        await s2.flushAsync()
+        expect(s2.activeCalls()).toBe(2)
+      } finally {
+        s2.scope.stop()
+      }
+
+      // 3. Sound ON + waiting background thread: continues polling every 5s.
+      const s3 = await runScenario({
+        soundEnabled: true,
+        initialHidden: false,
+        responses: [
+          [
+            { ...baseSession, id: 's-active', title: 'Active' },
+            { ...baseSession, id: 's-bg', title: 'BG', activeTurnID: 't-bg', activeTurnStatus: 'waiting', activeRequestKind: 'input' },
+          ],
+        ],
+      })
+      try {
+        expect(s3.activeCalls()).toBe(1)
+        await vi.advanceTimersByTimeAsync(5000)
+        await s3.flushAsync()
+        expect(s3.activeCalls()).toBe(2)
+      } finally {
+        s3.scope.stop()
+      }
+    } finally {
+      vi.useRealTimers()
+      if (!hadStorage) delete (globalThis as { localStorage?: unknown }).localStorage
+      else Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true })
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      if (!hadDocument) delete (globalThis as { document?: unknown }).document
+      else Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true })
     }
   })
 })

@@ -104,11 +104,30 @@ func (s *Store) session(scope assistant.Scope, id string) *assistant.Session {
 	return session
 }
 
+func (s *Store) pendingRequestKind(cluster, sessionID, turnID string) assistant.RequestKind {
+	var best *assistant.Request
+	for _, req := range s.requests {
+		if req.Scope.Cluster != cluster || req.SessionID != sessionID || req.TurnID != turnID || req.State != assistant.RequestPending {
+			continue
+		}
+		if best == nil || req.CreatedAt.After(best.CreatedAt) || (req.CreatedAt.Equal(best.CreatedAt) && req.ID > best.ID) {
+			best = req
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return best.Kind
+}
+
 func (s *Store) cloneSessionWithActiveTurn(session assistant.Session) assistant.Session {
 	out := cloneSession(session)
 	if active := s.activeTurn(session.Scope.Cluster, session.ID); active != nil {
 		out.ActiveTurnID = active.ID
 		out.ActiveTurnStatus = active.Status
+		if active.Status == assistant.TurnWaiting {
+			out.ActiveRequestKind = s.pendingRequestKind(session.Scope.Cluster, session.ID, active.ID)
+		}
 	}
 	return out
 }

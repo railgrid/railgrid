@@ -118,6 +118,10 @@ type Session struct {
 	// (queued, running, or waiting), empty when the session is idle.
 	ActiveTurnID     string     `json:"activeTurnID,omitempty"`
 	ActiveTurnStatus TurnStatus `json:"activeTurnStatus,omitempty"`
+	// ActiveRequestKind names the pending request the active waiting turn is
+	// blocked on ("input" for a question, "approval" for an approval), empty
+	// when the turn is not waiting on a pending request.
+	ActiveRequestKind RequestKind `json:"activeRequestKind,omitempty"`
 	// EventSeq and ItemSeq are the last sequence numbers allocated in the
 	// journal and the transcript. The store owns them.
 	EventSeq  int64     `json:"eventSeq"`

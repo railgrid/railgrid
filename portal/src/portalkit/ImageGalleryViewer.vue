@@ -15,6 +15,8 @@ import {
   reconcileGallerySelection,
   safeDownloadFilename,
   sanitizeGalleryImageURL,
+  shouldIgnoreGalleryBackdropClick,
+  shouldIgnoreGalleryDoubleClickZoom,
   stepGalleryZoom,
   type ImageGalleryItem,
 } from './imageGallery'
@@ -46,6 +48,7 @@ const objectUrlVersion = ref(0)
 
 let previousFocus: HTMLElement | null = null
 let activeImageID: string | null = null
+let sawPrimaryImageClick = false
 let panStartX = 0
 let panStartY = 0
 let panOriginX = 0
@@ -144,6 +147,17 @@ function handleClose(): void {
   emit('close')
 }
 
+function handleBackdropClick(event: MouseEvent): void {
+  if (shouldIgnoreGalleryBackdropClick(event.detail)) return
+  handleClose()
+}
+
+function handleStageImageClick(event: MouseEvent): void {
+  if (event.detail === 1) {
+    sawPrimaryImageClick = true
+  }
+}
+
 function onCancel(event: Event): void {
   event.preventDefault()
   handleClose()
@@ -153,6 +167,7 @@ function goPrev(): void {
   if (!canPrev.value) return
   currentIndex.value -= 1
   activeImageID = props.images[currentIndex.value]?.id ?? null
+  sawPrimaryImageClick = false
   imageError.value = false
   resetTransform()
 }
@@ -161,6 +176,7 @@ function goNext(): void {
   if (!canNext.value) return
   currentIndex.value += 1
   activeImageID = props.images[currentIndex.value]?.id ?? null
+  sawPrimaryImageClick = false
   imageError.value = false
   resetTransform()
 }
@@ -170,6 +186,7 @@ function goTo(index: number): void {
   if (next === currentIndex.value) return
   currentIndex.value = next
   activeImageID = props.images[next]?.id ?? null
+  sawPrimaryImageClick = false
   imageError.value = false
   resetTransform()
 }
@@ -183,7 +200,8 @@ function zoomBy(delta: number): void {
   }
 }
 
-function toggleDoubleClickZoom(): void {
+function toggleDoubleClickZoom(event: MouseEvent): void {
+  if (shouldIgnoreGalleryDoubleClickZoom(event.detail, sawPrimaryImageClick)) return
   if (zoom.value > 1) {
     resetTransform()
   } else {
@@ -340,6 +358,7 @@ watch(
         : null
       currentIndex.value = clampGalleryIndex(props.initialIndex, props.images.length)
       activeImageID = props.images[currentIndex.value]?.id ?? null
+      sawPrimaryImageClick = false
       imageError.value = false
       resetTransform()
       syncObjectUrls()
@@ -361,6 +380,7 @@ watch(
         dialogRef.value.close()
       }
       activeImageID = null
+      sawPrimaryImageClick = false
       revokeObjectUrls()
       imageError.value = false
       restoreFocus()
@@ -393,6 +413,7 @@ watch(
     currentIndex.value = result.index
     activeImageID = result.activeID
     if (!result.preserved) {
+      sawPrimaryImageClick = false
       imageError.value = false
       resetTransform()
     }
@@ -408,6 +429,7 @@ onBeforeUnmount(() => {
     dialogRef.value.close()
   }
   activeImageID = null
+  sawPrimaryImageClick = false
   revokeObjectUrls()
   if (isVisible.value) restoreFocus()
 })
@@ -425,7 +447,7 @@ onBeforeUnmount(() => {
       :aria-label="dialogAriaLabel"
       @cancel="onCancel"
       @keydown="containModalTab"
-      @click.self="handleClose"
+      @click.self="handleBackdropClick"
       @wheel="handleWheel"
     >
       <div class="k-image-gallery__header">
@@ -487,7 +509,7 @@ onBeforeUnmount(() => {
         <ChevronRight :size="20" :stroke-width="1.75" aria-hidden="true" />
       </button>
 
-      <div class="k-image-gallery__stage" @click.self="handleClose">
+      <div class="k-image-gallery__stage" @click.self="handleBackdropClick">
         <div v-if="imageError || !resolvedSrc" class="k-image-gallery__status" role="alert">
           Image preview unavailable
         </div>
@@ -499,6 +521,7 @@ onBeforeUnmount(() => {
           :class="{ 'is-zoomed': zoom > 1, 'is-panning': isPanning }"
           :style="{ transform: `translate(${panX}px, ${panY}px) scale(${zoom})` }"
           draggable="false"
+          @click="handleStageImageClick"
           @dblclick.stop="toggleDoubleClickZoom"
           @pointerdown="handlePanStart"
           @error="imageError = true"
