@@ -43,6 +43,42 @@ var RequirementTimeout = 2 * time.Minute
 // requirement before init treats it as absent on the platform.
 var OptionalRequirementTimeout = 15 * time.Second
 
+// ClaimBindTimeout bounds the extra wait once a required add-on's APIBinding
+// has settled with some bound resources but still omits a resource the export
+// claims (for example a virtual ClusterCachedResourceEndpointSlice resource
+// whose binding lags behind CRD-backed resources).
+var ClaimBindTimeout = 30 * time.Second
+
+type parsedClaim struct {
+	raw           map[string]any
+	group         string
+	resource      string
+	plural        schema.GroupResource
+	needsIdentity bool
+}
+
+// parsePermissionClaim parses one APIExport permissionClaim entry so the
+// pre-wait filter and final identity resolution always agree.
+func parsePermissionClaim(raw any, exportName string) (parsedClaim, error) {
+	claim, ok := raw.(map[string]any)
+	if !ok {
+		return parsedClaim{}, fmt.Errorf("APIExport %s: a permission claim is not a mapping", exportName)
+	}
+	// A verb ("instances/exec") is its resource's: one export may serve
+	// kinds of one group under different identities.
+	group, _ := claim["group"].(string)
+	resource, _ := claim["resource"].(string)
+	plural, _, _ := strings.Cut(resource, "/")
+	hash, _ := claim["identityHash"].(string)
+	return parsedClaim{
+		raw:           claim,
+		group:         group,
+		resource:      resource,
+		plural:        schema.GroupResource{Group: group, Resource: plural},
+		needsIdentity: hash == "" && !builtinGroup(group),
+	}, nil
+}
+
 // BindRequirements says, in the workspace's Addon, which add-ons this one
 // requires, waits for the hub to bind the export of each of them in the
 // add-on's own workspace, and writes the identity of each into the
@@ -83,10 +119,29 @@ func BindRequirements(ctx context.Context, cl dynamic.Interface, export *unstruc
 	if err != nil {
 		return err
 	}
+	claims, _, err := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
+	if err != nil {
+		return fmt.Errorf("reading the permission claims of APIExport %s: %w", export.GetName(), err)
+	}
+	parsed := make([]parsedClaim, 0, len(claims))
+	claimedByGroup := map[string][]string{}
+	for _, raw := range claims {
+		claim, err := parsePermissionClaim(raw, export.GetName())
+		if err != nil {
+			return err
+		}
+		parsed = append(parsed, claim)
+		if !claim.needsIdentity || identities[claim.plural] != "" {
+			continue
+		}
+		if !slices.Contains(claimedByGroup[claim.group], claim.plural.Resource) {
+			claimedByGroup[claim.group] = append(claimedByGroup[claim.group], claim.plural.Resource)
+		}
+	}
 	required := map[string]string{}
 	missingOptional := map[string]bool{}
 	for _, requirement := range requires {
-		bound, err := requirementIdentities(ctx, cl, requirement.Name, requirement.Optional)
+		bound, err := requirementIdentities(ctx, cl, requirement.Name, requirement.Optional, claimedByGroup)
 		if err != nil {
 			if requirement.Optional && errors.Is(err, errOptionalRequirementAbsent) {
 				missingOptional[requirement.Name] = true
@@ -102,37 +157,24 @@ func BindRequirements(ctx context.Context, cl dynamic.Interface, export *unstruc
 			identities[resource] = identity
 		}
 	}
-	claims, _, err := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
-	if err != nil {
-		return fmt.Errorf("reading the permission claims of APIExport %s: %w", export.GetName(), err)
-	}
-	kept := make([]any, 0, len(claims))
-	for _, raw := range claims {
-		claim, ok := raw.(map[string]any)
-		if !ok {
-			return fmt.Errorf("APIExport %s: a permission claim is not a mapping", export.GetName())
-		}
-		// A verb ("instances/exec") is its resource's: one export may serve
-		// kinds of one group under different identities.
-		group, _ := claim["group"].(string)
-		resource, _ := claim["resource"].(string)
-		plural, _, _ := strings.Cut(resource, "/")
-		if identity, ok := identities[schema.GroupResource{Group: group, Resource: plural}]; ok {
-			claim["identityHash"] = identity
-			kept = append(kept, claim)
+	kept := make([]any, 0, len(parsed))
+	for _, claim := range parsed {
+		if identity, ok := identities[claim.plural]; ok {
+			claim.raw["identityHash"] = identity
+			kept = append(kept, claim.raw)
 			continue
 		}
-		if hash, _ := claim["identityHash"].(string); hash != "" || builtinGroup(group) {
-			kept = append(kept, claim)
+		if !claim.needsIdentity {
+			kept = append(kept, claim.raw)
 			continue
 		}
-		if name, ok := required[group]; ok {
-			return fmt.Errorf("APIExport %s claims %s of %s, which the required add-on %s does not serve", export.GetName(), resource, group, name)
+		if name, ok := required[claim.group]; ok {
+			return fmt.Errorf("APIExport %s claims %s of %s, which the required add-on %s does not serve", export.GetName(), claim.resource, claim.group, name)
 		}
-		if matchesMissingOptional(group, missingOptional) {
+		if matchesMissingOptional(claim.group, missingOptional) {
 			continue
 		}
-		return fmt.Errorf("APIExport %s claims %s of %s, which no add-on it requires serves: require the add-on that serves %s (addon.Use, or spec.requires)", export.GetName(), resource, group, group)
+		return fmt.Errorf("APIExport %s claims %s of %s, which no add-on it requires serves: require the add-on that serves %s (addon.Use, or spec.requires)", export.GetName(), claim.resource, claim.group, claim.group)
 	}
 	return unstructured.SetNestedSlice(export.Object, kept, "spec", "permissionClaims")
 }
@@ -234,11 +276,16 @@ var errOptionalRequirementAbsent = errors.New("optional requirement absent")
 
 // requirementIdentities waits for the hub's binding of the required add-on
 // name in the workspace cl addresses, and returns the identity of each
-// resource it brings.
-func requirementIdentities(ctx context.Context, cl dynamic.Interface, name string, optional bool) (map[schema.GroupResource]string, error) {
+// resource it brings. It keeps waiting until the binding has settled and
+// covers every claimed resource for groups the binding serves (bounded by
+// ClaimBindTimeout once settled so a genuinely unserved claim still produces
+// BindRequirements' diagnostic error).
+func requirementIdentities(ctx context.Context, cl dynamic.Interface, name string, optional bool, claimedByGroup map[string][]string) (map[schema.GroupResource]string, error) {
 	var identities map[schema.GroupResource]string
 	var last string
 	seenBinding := false
+	settled := false
+	var partialSince time.Time
 	absentDeadline := time.Now().Add(OptionalRequirementTimeout)
 	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, RequirementTimeout, true, func(ctx context.Context) (bool, error) {
 		binding, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
@@ -246,6 +293,8 @@ func requirementIdentities(ctx context.Context, cl dynamic.Interface, name strin
 			if optional && !seenBinding && time.Now().After(absentDeadline) {
 				return false, errOptionalRequirementAbsent
 			}
+			settled = false
+			partialSince = time.Time{}
 			last = "the hub has not bound it here yet"
 			return false, nil
 		}
@@ -258,15 +307,101 @@ func requirementIdentities(ctx context.Context, cl dynamic.Interface, name strin
 		seenBinding = true
 		identities = boundIdentities(binding)
 		last = bindingProblem(binding)
-		return len(identities) > 0, nil
+		if len(identities) == 0 {
+			settled = false
+			partialSince = time.Time{}
+			return false, nil
+		}
+		if !bindingSettled(binding) {
+			settled = false
+			partialSince = time.Time{}
+			if phase, _, _ := unstructured.NestedString(binding.Object, "status", "phase"); last == "kcp has not bound it yet" && phase != "" {
+				last = "binding phase is " + phase
+			}
+			return false, nil
+		}
+		settled = true
+		missing := missingClaimedResources(identities, claimedByGroup)
+		if len(missing) == 0 {
+			return true, nil
+		}
+		if partialSince.IsZero() {
+			partialSince = time.Now()
+		}
+		last = fmt.Sprintf("binding has not bound claimed resources yet: %s", strings.Join(missing, ", "))
+		return time.Since(partialSince) >= ClaimBindTimeout, nil
 	})
 	if err != nil {
 		if errors.Is(err, errOptionalRequirementAbsent) {
 			return nil, errOptionalRequirementAbsent
 		}
+		if len(identities) > 0 && settled && ctx.Err() == nil {
+			return identities, nil
+		}
 		return nil, fmt.Errorf("waiting for the hub to bind its APIExport in this workspace (%s): the hub binds a published core add-on, or a published add-on of this organization, once the Addon requires it: %w", last, err)
 	}
 	return identities, nil
+}
+
+// bindingSettled reports whether kcp has finished reconciling binding's
+// boundResources. Fixtures that omit status.phase and binding conditions are
+// treated as settled. A permanent BindingUpToDate=False condition (such as
+// NamingConflicts on an unrelated resource) does not block a Bound binding.
+func bindingSettled(binding *unstructured.Unstructured) bool {
+	if phase, _, _ := unstructured.NestedString(binding.Object, "status", "phase"); phase != "" && phase != "Bound" {
+		return false
+	}
+	conditions, _, _ := unstructured.NestedSlice(binding.Object, "status", "conditions")
+	initialCompleted := false
+	upToDateFalse := false
+	upToDateReason := ""
+	for _, raw := range conditions {
+		condition, _ := raw.(map[string]any)
+		condType, _ := condition["type"].(string)
+		status, _ := condition["status"].(string)
+		switch condType {
+		case "InitialBindingCompleted":
+			if status != "True" {
+				return false
+			}
+			initialCompleted = true
+		case "BindingUpToDate":
+			if status != "True" {
+				upToDateFalse = true
+				upToDateReason, _ = condition["reason"].(string)
+			}
+		}
+	}
+	if upToDateFalse {
+		if initialCompleted {
+			return upToDateReason != "WaitingForEstablished"
+		}
+		return upToDateReason == "NamingConflicts"
+	}
+	return true
+}
+
+// missingClaimedResources returns sorted "<group>/<resource>" entries that
+// are claimed by the export for any group already present in identities but do
+// not yet have an identityHash in identities.
+func missingClaimedResources(identities map[schema.GroupResource]string, claimedByGroup map[string][]string) []string {
+	if len(claimedByGroup) == 0 {
+		return nil
+	}
+	groups := map[string]bool{}
+	for resource := range identities {
+		groups[resource.Group] = true
+	}
+	var missing []string
+	for group := range groups {
+		for _, plural := range claimedByGroup[group] {
+			if identities[schema.GroupResource{Group: group, Resource: plural}] == "" {
+				missing = append(missing, group+"/"+plural)
+			}
+		}
+	}
+	slices.Sort(missing)
+	return missing
 }
 
 // bindingProblem is what kcp says keeps binding from being bound, or that it
