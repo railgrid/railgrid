@@ -327,6 +327,7 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
   assert.match(threadSrc, /sameCitationIndex/, 'AgentThread referencesByMessageID should compare citationIndex structurally')
   assert.match(threadSrc, /draft\.value = text/, 'AgentThread submitDraft should restore draft when send or steer fails')
   assert.match(threadSrc, /cancelRequested/, 'AgentThread should render stopping state when interrupt was requested')
+  assert.match(threadSrc, /v-else-if="hasAssistantContent\(message\)"/, 'AgentThread must skip empty assistant turn wrappers')
   assert.doesNotMatch(threadSrc, /\bcanContinue\b|\bcontinueTurn\b|\bonContinue\b/, 'AgentThread must not render the removed Continue button')
 
   const requestCardSrc = await readFile(path.join(here, 'AgentRequestCard.vue'), 'utf8')
@@ -963,4 +964,79 @@ test('annotationsOf projects valid preview annotations and mergeOptimistic prese
   const optMsg = merged.find(m => m.id === 'u-opt')
   assert.ok(optMsg)
   assert.equal(optMsg.annotations?.[0]?.id, 'ann-1')
+})
+
+test('project splits steered messages chronologically and keeps late steers before the turn conclusion', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const state = reducer.emptyChatState('s-steer')
+  const turnBase = { id: 't1', sessionID: 's-steer', actor: 'alice', status: 'completed', createdAt: '2026-12-25T10:00:00Z', workedMS: 1200, usage: { inputTokens: 12, outputTokens: 8, usdMicros: 50 } }
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 1, turnID: 't1', type: 'turn.started', createdAt: '2026-12-25T10:00:00Z',
+    data: { turn: { ...turnBase, status: 'running', workedMS: undefined, usage: undefined } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 2, turnID: 't1', itemID: 'in-1', type: 'item.completed', createdAt: '2026-12-25T10:00:01Z',
+    data: { item: { sessionID: 's-steer', seq: 1, id: 'in-1', turnID: 't1', type: 'user_message', status: 'completed', content: 'Check service', createdAt: '2026-12-25T10:00:01Z', updatedAt: '2026-12-25T10:00:01Z' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 3, turnID: 't1', itemID: 'tc-1', type: 'item.completed', createdAt: '2026-12-25T10:00:02Z',
+    data: { item: { sessionID: 's-steer', seq: 2, id: 'tc-1', turnID: 't1', type: 'tool_call', status: 'completed', content: 'ok', data: { callID: 'c1', name: 'inspect' }, createdAt: '2026-12-25T10:00:02Z', updatedAt: '2026-12-25T10:00:02Z' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 4, turnID: 't1', itemID: 'st-1', type: 'turn.steered', createdAt: '2026-12-25T10:00:03Z',
+    data: { item: { sessionID: 's-steer', seq: 3, id: 'st-1', turnID: 't1', type: 'user_message', status: 'completed', content: 'Focus on errors', data: { steer: true }, createdAt: '2026-12-25T10:00:03Z', updatedAt: '2026-12-25T10:00:03Z' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 5, turnID: 't1', itemID: 'm-final', type: 'item.completed', createdAt: '2026-12-25T10:00:04Z',
+    data: { item: { sessionID: 's-steer', seq: 4, id: 'm-final', turnID: 't1', type: 'agent_message', status: 'completed', phase: 'final', content: 'No errors found.', createdAt: '2026-12-25T10:00:04Z', updatedAt: '2026-12-25T10:00:04Z' } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: 's-steer', seq: 6, turnID: 't1', type: 'turn.completed', createdAt: '2026-12-25T10:00:05Z',
+    data: { turn: turnBase },
+  })
+  assert.deepEqual(
+    reducer.project(state).map(m => [m.role, m.content, Boolean(m.steer)]),
+    [
+      ['user', 'Check service', false],
+      ['assistant', '', false],
+      ['user', 'Focus on errors', true],
+      ['assistant', 'No errors found.', false],
+    ],
+  )
+
+  const lateState = reducer.emptyChatState('s-steer-late')
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 1, turnID: 't2', type: 'turn.completed', createdAt: '2026-12-25T10:01:05Z',
+    data: { turn: { ...turnBase, id: 't2', sessionID: 's-steer-late' } },
+  })
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 2, turnID: 't2', itemID: 'in-2', type: 'item.completed', createdAt: '2026-12-25T10:01:01Z',
+    data: { item: { sessionID: 's-steer-late', seq: 1, id: 'in-2', turnID: 't2', type: 'user_message', status: 'completed', content: 'Start', createdAt: '2026-12-25T10:01:01Z', updatedAt: '2026-12-25T10:01:01Z' } },
+  })
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 3, turnID: 't2', itemID: 'm-2', type: 'item.completed', createdAt: '2026-12-25T10:01:02Z',
+    data: { item: { sessionID: 's-steer-late', seq: 2, id: 'm-2', turnID: 't2', type: 'agent_message', status: 'completed', phase: 'final', content: 'Done.', createdAt: '2026-12-25T10:01:02Z', updatedAt: '2026-12-25T10:01:02Z' } },
+  })
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 4, turnID: 't2', itemID: 'st-2', type: 'turn.steered', createdAt: '2026-12-25T10:01:03Z',
+    data: { item: { sessionID: 's-steer-late', seq: 3, id: 'st-2', turnID: 't2', type: 'user_message', status: 'completed', content: 'Late steer', data: { steer: true }, createdAt: '2026-12-25T10:01:03Z', updatedAt: '2026-12-25T10:01:03Z' } },
+  })
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 5, turnID: 't2', itemID: 'r-blank', type: 'item.completed', createdAt: '2026-12-25T10:01:04Z',
+    data: { item: { sessionID: 's-steer-late', seq: 4, id: 'r-blank', turnID: 't2', type: 'reasoning', status: 'completed', content: '   \n', createdAt: '2026-12-25T10:01:04Z', updatedAt: '2026-12-25T10:01:04Z' } },
+  })
+  reducer.applyEvent(lateState, {
+    sessionID: 's-steer-late', seq: 6, turnID: 't2', itemID: 'ap-canceled', type: 'item.completed', createdAt: '2026-12-25T10:01:04Z',
+    data: { item: { sessionID: 's-steer-late', seq: 5, id: 'ap-canceled', turnID: 't2', type: 'approval', status: 'completed', data: { id: 'req-c', sessionID: 's-steer-late', turnID: 't2', kind: 'approval', state: 'canceled', createdAt: '2026-12-25T10:01:04Z' }, createdAt: '2026-12-25T10:01:04Z', updatedAt: '2026-12-25T10:01:04Z' } },
+  })
+  const lateMessages = reducer.project(lateState)
+  assert.deepEqual(
+    lateMessages.map(m => [m.role, m.content, Boolean(m.steer)]),
+    [
+      ['user', 'Start', false],
+      ['user', 'Late steer', true],
+      ['assistant', 'Done.', false],
+    ],
+  )
+  assert.equal(lateMessages[2].progress.durationMS, 1200)
 })
