@@ -668,3 +668,121 @@ func TestBindRequirementsOptional(t *testing.T) {
 		t.Fatalf("code claim missing identityHash: %v", claims2[1])
 	}
 }
+
+func TestBindRequirementsWaitsForClaimedResources(t *testing.T) {
+	ctx := context.Background()
+	origReq := RequirementTimeout
+	RequirementTimeout = 5 * time.Second
+	t.Cleanup(func() { RequirementTimeout = origReq })
+	origClaim := ClaimBindTimeout
+	ClaimBindTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { ClaimBindTimeout = origClaim })
+
+	exportYAML := strings.Replace(testExportYAML,
+		"  permissionClaims:\n",
+		"  permissionClaims:\n  - group: ai.railgrid.ai\n    resource: models\n    verbs: [get]\n  - group: ai.railgrid.ai\n    resource: sharedskills\n    verbs: [get]\n", 1)
+	aiBinding := func(phase string, conditions []any, resources []any) *unstructured.Unstructured {
+		status := map[string]any{"boundResources": resources}
+		if phase != "" {
+			status["phase"] = phase
+		}
+		if conditions != nil {
+			status["conditions"] = conditions
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apis.kcp.io/v1alpha2",
+			"kind":       "APIBinding",
+			"metadata":   map[string]any{"name": "ai", "labels": map[string]any{extensionsv1alpha1.RequiredAddonLabel: "ai"}},
+			"status":     status,
+		}}
+	}
+	modelsOnly := []any{
+		map[string]any{"group": "ai.railgrid.ai", "resource": "models", "schema": map[string]any{"identityHash": "ai-hash"}},
+	}
+	modelsAndShared := []any{
+		map[string]any{"group": "ai.railgrid.ai", "resource": "models", "schema": map[string]any{"identityHash": "ai-hash"}},
+		map[string]any{"group": "ai.railgrid.ai", "resource": "sharedskills", "schema": map[string]any{"identityHash": "shared-hash"}},
+	}
+	reqs := []extensionsv1alpha1.AddonRequirement{{Name: "ai"}}
+
+	t.Run("waits for delayed claimed resource", func(t *testing.T) {
+		cl := workspaceClient(t, aiBinding("Bound", nil, modelsOnly), object(addonGVR, "Addon", "code"))
+		gets := 0
+		cl.PrependReactor("get", "apibindings", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			getAction, ok := action.(k8stesting.GetAction)
+			if !ok || getAction.GetName() != "ai" {
+				return false, nil, nil
+			}
+			gets++
+			if gets == 1 {
+				return true, aiBinding("Bound", nil, modelsOnly), nil
+			}
+			return true, aiBinding("Bound", nil, modelsAndShared), nil
+		})
+		export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, exportYAML, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := BindRequirements(ctx, cl, export, reqs); err != nil {
+			t.Fatalf("BindRequirements: %v", err)
+		}
+		if gets < 2 {
+			t.Fatalf("expected polling for delayed claimed resource, got %d get(s)", gets)
+		}
+		claims, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
+		if len(claims) != 3 ||
+			claims[0].(map[string]any)["identityHash"] != "ai-hash" ||
+			claims[1].(map[string]any)["identityHash"] != "shared-hash" {
+			t.Fatalf("unexpected resolved claims: %v", claims)
+		}
+	})
+
+	t.Run("waits while binding is still settling", func(t *testing.T) {
+		unsettled := aiBinding("Binding", []any{
+			map[string]any{"type": "BindingUpToDate", "status": "False"},
+		}, modelsOnly)
+		settled := aiBinding("Bound", []any{
+			map[string]any{"type": "InitialBindingCompleted", "status": "True"},
+			map[string]any{"type": "BindingUpToDate", "status": "True"},
+		}, modelsAndShared)
+		cl := workspaceClient(t, unsettled, object(addonGVR, "Addon", "code"))
+		gets := 0
+		cl.PrependReactor("get", "apibindings", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			getAction, ok := action.(k8stesting.GetAction)
+			if !ok || getAction.GetName() != "ai" {
+				return false, nil, nil
+			}
+			gets++
+			if gets == 1 {
+				return true, unsettled.DeepCopy(), nil
+			}
+			return true, settled.DeepCopy(), nil
+		})
+		export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, exportYAML, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := BindRequirements(ctx, cl, export, reqs); err != nil {
+			t.Fatalf("BindRequirements: %v", err)
+		}
+		if gets < 2 {
+			t.Fatalf("expected polling until binding settled, got %d get(s)", gets)
+		}
+	})
+
+	t.Run("reports unserved claimed resource after ClaimBindTimeout", func(t *testing.T) {
+		missingYAML := strings.Replace(testExportYAML,
+			"  permissionClaims:\n",
+			"  permissionClaims:\n  - group: ai.railgrid.ai\n    resource: nonexistent\n    verbs: [get]\n", 1)
+		cl := workspaceClient(t, aiBinding("Bound", nil, modelsOnly), object(addonGVR, "Addon", "code"))
+		export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, missingYAML, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = BindRequirements(ctx, cl, export, reqs)
+		want := "claims nonexistent of ai.railgrid.ai, which the required add-on ai does not serve"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got %v, want error containing %q", err, want)
+		}
+	})
+}
