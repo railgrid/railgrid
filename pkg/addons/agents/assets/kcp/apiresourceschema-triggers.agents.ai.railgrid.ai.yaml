@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261217-e8ec355b5.triggers.agents.ai.railgrid.ai
+  name: v261224-37b8323df.triggers.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -80,6 +80,31 @@ spec:
                 Session configures the assistant session created for each trigger run
                 (title, folder or project placement).
               properties:
+                edgeWorkspace:
+                  description: EdgeWorkspace binds the new session to a registered
+                    folder on the harness agent's edge.
+                  properties:
+                    baseRef:
+                      description: BaseRef is the git ref to base a worktree on (e.g.
+                        "main").
+                      maxLength: 255
+                      type: string
+                    mode:
+                      description: Mode is "worktree" (default) or "direct".
+                      enum:
+                      - worktree
+                      - direct
+                      type: string
+                    primaryFolderId:
+                      description: PrimaryFolderID names the registered folder ID
+                        on the agent's edge.
+                      maxLength: 128
+                      minLength: 1
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$
+                      type: string
+                  required:
+                  - primaryFolderId
+                  type: object
                 folder:
                   description: Folder places the new session in a Threads sidebar
                     custom folder (session.settings.folder).

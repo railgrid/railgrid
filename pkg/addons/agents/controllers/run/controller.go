@@ -363,7 +363,11 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	}
 	actor := "run/" + run.Name
 	if d := run.Spec.Delivery; d != nil && d.SourceName != "" {
-		actor = d.Kind + "/" + d.SourceName
+		if d.Kind != "" {
+			actor = d.Kind + "/" + d.SourceName
+		} else {
+			actor = d.SourceName
+		}
 	}
 	sessionTitle, sessionSettings := runSession(run)
 	turn, err := r.Engine.Start(ctx, engine.StartRequest{
@@ -749,6 +753,25 @@ func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
 			settingsMap = map[string]any{"folder": folder}
 		} else if project := strings.TrimSpace(s.Project); project != "" {
 			settingsMap = map[string]any{"project": project, "projects": []string{project}}
+		}
+		if ew := s.EdgeWorkspace; ew != nil {
+			if folderID := strings.TrimSpace(ew.PrimaryFolderID); folderID != "" {
+				if settingsMap == nil {
+					settingsMap = map[string]any{}
+				}
+				mode := strings.TrimSpace(ew.Mode)
+				if mode == "" {
+					mode = "worktree"
+				}
+				ewMap := map[string]any{
+					"primaryFolderId": folderID,
+					"mode":            mode,
+				}
+				if baseRef := strings.TrimSpace(ew.BaseRef); baseRef != "" {
+					ewMap["baseRef"] = baseRef
+				}
+				settingsMap[engine.EdgeWorkspaceSettingKey] = ewMap
+			}
 		}
 	}
 	if len(settingsMap) == 0 {

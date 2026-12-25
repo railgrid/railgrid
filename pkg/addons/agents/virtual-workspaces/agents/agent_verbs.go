@@ -82,8 +82,9 @@ const runWaitMax = 120 * time.Second
 
 // runResponse is what agents/{name}/run answers.
 type runResponse struct {
-	RunID string `json:"runId"`
-	Phase string `json:"phase"`
+	RunID     string `json:"runId"`
+	SessionID string `json:"sessionId,omitempty"`
+	Phase     string `json:"phase"`
 	// Reused reports an idempotency key that matched a run already there.
 	Reused bool `json:"reused,omitempty"`
 	// Run is the Run, once a wait saw it settle.
@@ -122,6 +123,24 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 			writeStatus(w, http.StatusBadRequest, "BadRequest", "session.project must be at most 253 characters")
 			return
 		}
+		if ew := session.EdgeWorkspace; ew != nil {
+			if !edgeIdentifierPattern.MatchString(ew.PrimaryFolderID) {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "session.edgeWorkspace.primaryFolderId must be a valid identifier")
+				return
+			}
+			if ew.Mode != "" && ew.Mode != "worktree" && ew.Mode != "direct" {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "session.edgeWorkspace.mode must be worktree or direct")
+				return
+			}
+			if utf8.RuneCountInString(ew.BaseRef) > 255 {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "session.edgeWorkspace.baseRef must be at most 255 characters")
+				return
+			}
+			if in.Repository != nil {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "session.edgeWorkspace and repository are mutually exclusive")
+				return
+			}
+		}
 	}
 	var opts store.RunOptions
 	if cb := in.Callback; cb != nil {
@@ -153,6 +172,10 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	if in.ExpectedAgentUID != "" && in.ExpectedAgentUID != string(agent.UID) {
 		writeStatus(w, http.StatusConflict, "Conflict", "the agent was recreated since it was read")
+		return
+	}
+	if session != nil && session.EdgeWorkspace != nil && agent.Spec.Runtime.Harness == nil {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", "session.edgeWorkspace is for a Harness agent")
 		return
 	}
 	var harness *agentsv1alpha1.RunHarnessSettings
@@ -226,7 +249,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 	if !created {
 		code = http.StatusOK
 	}
-	out := runResponse{RunID: run.Name, Phase: phase, Reused: !created}
+	out := runResponse{RunID: run.Name, SessionID: engine.RunSessionID(run), Phase: phase, Reused: !created}
 	if in.Wait > 0 {
 		// The run is going either way; a caller that asked to wait gets it
 		// settled, or the id to poll when time is up.

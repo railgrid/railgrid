@@ -194,6 +194,24 @@ type RunHarnessSettings struct {
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 }
 
+// RunEdgeWorkspaceSettings binds a newly created run session to a registered
+// folder on the harness agent's edge (defaulting to isolated worktree mode).
+type RunEdgeWorkspaceSettings struct {
+	// PrimaryFolderID names the registered folder ID on the agent's edge.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`
+	PrimaryFolderID string `json:"primaryFolderId"`
+	// Mode is "worktree" (default) or "direct".
+	// +optional
+	// +kubebuilder:validation:Enum=worktree;direct
+	Mode string `json:"mode,omitempty"`
+	// BaseRef is the git ref to base a worktree on (e.g. "main").
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	BaseRef string `json:"baseRef,omitempty"`
+}
+
 // RunSessionSettings configures the assistant session created for a new run.
 // Folder and Project are mutually exclusive.
 //
@@ -214,6 +232,10 @@ type RunSessionSettings struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	Project string `json:"project,omitempty"`
+
+	// EdgeWorkspace binds the new session to a registered folder on the harness agent's edge.
+	// +optional
+	EdgeWorkspace *RunEdgeWorkspaceSettings `json:"edgeWorkspace,omitempty"`
 }
 
 // RunRepository is what a repository run runs against: a code.railgrid.ai

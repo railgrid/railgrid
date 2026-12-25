@@ -161,6 +161,74 @@ func TestARunOfAGoneAgentFails(t *testing.T) {
 	}
 }
 
+func TestRunSessionMapsEdgeWorkspaceToEngine(t *testing.T) {
+	agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"}}
+	c := fakes.Client(agent)
+	s := memory.New()
+	eng := &fakeEngine{turns: assistantmemory.New()}
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: s, Engine: eng, Turns: eng.turns, Key: []byte("test-key")}
+
+	if _, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+		Agent:   agent,
+		Name:    "helper-ew",
+		Trigger: agentsv1alpha1.RunTriggerAPI,
+		Input:   "fix upgrade cta",
+		Session: &agentsv1alpha1.RunSessionSettings{
+			Title:  "Add upgrade CTA",
+			Folder: "Factory / railgrid",
+			EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{
+				PrimaryFolderID: "railgrid",
+				BaseRef:         "main",
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRun(t, r, c, "helper-ew")
+
+	if len(eng.requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(eng.requests))
+	}
+	req := eng.requests[0]
+	var settings map[string]any
+	if err := json.Unmarshal(req.Settings, &settings); err != nil {
+		t.Fatalf("unmarshal settings: %v (%s)", err, req.Settings)
+	}
+	if settings["folder"] != "Factory / railgrid" {
+		t.Errorf("folder = %v", settings["folder"])
+	}
+	ew, ok := engine.EdgeWorkspaceFromSettings(req.Settings)
+	if !ok {
+		t.Fatalf("EdgeWorkspaceFromSettings returned false for %s", req.Settings)
+	}
+	if ew.PrimaryFolderID != "railgrid" || ew.Mode != "worktree" || ew.BaseRef != "main" {
+		t.Errorf("edgeWorkspace = %+v", ew)
+	}
+}
+
+func TestRunActorOmitsLeadingSlashWhenDeliveryKindEmpty(t *testing.T) {
+	agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"}}
+	c := fakes.Client(agent)
+	s := memory.New()
+	eng := &fakeEngine{turns: assistantmemory.New()}
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: s, Engine: eng, Turns: eng.turns, Key: []byte("test-key")}
+
+	if _, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+		Agent:    agent,
+		Name:     "helper-sa",
+		Trigger:  agentsv1alpha1.RunTriggerAPI,
+		Input:    "hello",
+		Delivery: &agentsv1alpha1.RunDelivery{SourceName: "system:serviceaccount:default:factory"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRun(t, r, c, "helper-sa")
+
+	if len(eng.requests) != 1 || eng.requests[0].Actor != "system:serviceaccount:default:factory" {
+		t.Fatalf("actor = %+v, want system:serviceaccount:default:factory", eng.requests)
+	}
+}
+
 func TestRunSessionMapsTitleFolderAndProjectToEngine(t *testing.T) {
 	agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"}}
 	c := fakes.Client(agent)

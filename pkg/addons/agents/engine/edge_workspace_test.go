@@ -355,3 +355,43 @@ func TestAdapterSessionWorkspaceFilesResolve(t *testing.T) {
 		}
 	})
 }
+
+func TestDiscardSessionWorkspaceCreatorAuth(t *testing.T) {
+	ctx := t.Context()
+	settings := json.RawMessage(`{"edgeWorkspace":{"primaryFolderId":"primary","mode":"direct"}}`)
+	agent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "codex", UID: "agent-uid"},
+	}
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: "codex", OwnerUID: "agent-uid"}
+
+	tests := []struct {
+		name      string
+		createdBy string
+		caller    string
+		wantErr   error
+	}{
+		{name: "exact creator match", createdBy: "system:serviceaccount:default:factory", caller: "system:serviceaccount:default:factory", wantErr: ErrWorkspaceDirectMode},
+		{name: "legacy leading slash creator match", createdBy: "/system:serviceaccount:default:factory", caller: "system:serviceaccount:default:factory", wantErr: ErrWorkspaceDirectMode},
+		{name: "non-creator rejected", createdBy: "/system:serviceaccount:default:factory", caller: "system:serviceaccount:default:other", wantErr: ErrWorkspaceForbidden},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := assistantmemory.New()
+			if _, err := store.CreateSession(ctx, assistant.Session{
+				Scope:      scope,
+				ID:         "sess-discard",
+				CreatedBy:  tc.createdBy,
+				Visibility: assistant.VisibilityShared,
+				Settings:   settings,
+			}); err != nil {
+				t.Fatalf("create session: %v", err)
+			}
+			a := &Adapter{store: store}
+			err := a.DiscardSessionWorkspace(ctx, scope, assistant.Viewer{User: tc.caller}, "c1", agent, "sess-discard")
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("DiscardSessionWorkspace error = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
