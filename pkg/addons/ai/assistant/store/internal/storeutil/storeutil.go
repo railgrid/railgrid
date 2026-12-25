@@ -281,14 +281,14 @@ func BeginToolCall(c assistant.ToolCall) (assistant.ToolCall, error) {
 	default:
 		return c, invalid("unknown tool effect %q", c.Effect)
 	}
-	if err := JSON("tool args", c.Args); err == nil {
-		c.Args = SanitizeJSON(c.Args)
+	if err := JSON("tool args", c.Args); err != nil {
+		return c, err
 	}
 	canonical, digest, err := assistant.ArgsDigest(c.Tool, c.Args)
 	if err != nil {
 		return c, fmt.Errorf("%w: %v", store.ErrInvalid, err)
 	}
-	c.Args, c.ArgsDigest = canonical, digest
+	c.Args, c.ArgsDigest = SanitizeJSON(canonical), digest
 	c.State, c.Attempts = assistant.ToolCallStarted, 1
 	c.Result, c.Error, c.DurationMS, c.SettledAt = "", "", 0, time.Time{}
 	return c, nil

@@ -1661,20 +1661,33 @@ func testNULSanitization(t *testing.T, s store.Store) {
 		t.Fatal("did not receive ephemeral event")
 	}
 
+	rawArgs := json.RawMessage(`{"cmd":"echo\u0000hi","lit":"\\u0000"}`)
+	_, wantDigest, err := assistant.ArgsDigest("exec", rawArgs)
+	if err != nil {
+		t.Fatalf("ArgsDigest: %v", err)
+	}
 	call, _ := must3(s.BeginToolCall(c, assistant.ToolCall{
 		Cluster: scope.Cluster,
 		TurnID:  tr.ID,
 		CallID:  "call-nul",
 		Tool:    "exec",
 		Effect:  assistant.ToolWrite,
-		Args:    json.RawMessage(`{"cmd":"echo\u0000hi","lit":"\\u0000"}`),
+		Args:    rawArgs,
 	}))
+	if call.ArgsDigest != wantDigest {
+		t.Fatalf("BeginToolCall digest = %q, want raw digest %q", call.ArgsDigest, wantDigest)
+	}
 	jsonEqual(t, call.Args, json.RawMessage(`{"cmd":"echohi","lit":"\\u0000"}`))
 
-	call.State = assistant.ToolCallSucceeded
-	call.Result = viteOut
-	call.Error = "err\x00msg"
-	call = must(s.FinishToolCall(c, call))
+	call = must(s.FinishToolCall(c, assistant.ToolCall{
+		Cluster:    scope.Cluster,
+		TurnID:     tr.ID,
+		CallID:     "call-nul",
+		ArgsDigest: wantDigest,
+		State:      assistant.ToolCallSucceeded,
+		Result:     viteOut,
+		Error:      "err\x00msg",
+	}))
 	if call.Result != wantViteOut || call.Error != "errmsg" {
 		t.Fatalf("FinishToolCall got result=%q error=%q", call.Result, call.Error)
 	}
