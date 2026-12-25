@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261206-fa6ee3204.pullrequests.code.railgrid.ai
+  name: v261225-c60090c2d.pullrequests.code.railgrid.ai
 spec:
   group: code.railgrid.ai
   names:
@@ -818,6 +818,14 @@ spec:
                     type: string
                   id:
                     format: int64
+                    type: integer
+                  inlineComments:
+                    description: |-
+                      InlineComments is the number of inline diff review comments submitted
+                      with this review against the current head commit. Nil means the forge
+                      observation did not report a count.
+                    format: int32
+                    minimum: 0
                     type: integer
                   state:
                     description: 'State is the review''s verdict: APPROVED, CHANGES_REQUESTED

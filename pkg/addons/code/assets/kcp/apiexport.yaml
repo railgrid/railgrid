@@ -87,7 +87,7 @@ spec:
       crd: {}
   - group: code.railgrid.ai
     name: pullrequests
-    schema: v261206-fa6ee3204.pullrequests.code.railgrid.ai
+    schema: v261225-c60090c2d.pullrequests.code.railgrid.ai
     storage:
       crd: {}
   - group: code.railgrid.ai

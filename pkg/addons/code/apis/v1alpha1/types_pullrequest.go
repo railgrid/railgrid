@@ -353,6 +353,12 @@ type PullRequestReview struct {
 	// +optional
 	// +kubebuilder:validation:Enum=admin;write;read;none
 	AuthorPermission string `json:"authorPermission,omitempty"`
+	// InlineComments is the number of inline diff review comments submitted
+	// with this review against the current head commit. Nil means the forge
+	// observation did not report a count.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	InlineComments *int32 `json:"inlineComments,omitempty"`
 }
 
 // PullRequestComment is one conversation comment, as the forge reports it.

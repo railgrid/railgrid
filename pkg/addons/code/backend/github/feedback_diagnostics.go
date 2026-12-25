@@ -64,39 +64,41 @@ func checkDiagnostic(ctx context.Context, c *gh.Client, owner, repo string, chec
 	return "", errors.New("annotation pagination exceeds limit")
 }
 
-func reviewDiagnostic(ctx context.Context, c *gh.Client, owner, repo string, number int, review *gh.PullRequestReview, commit string) (string, error) {
+func reviewDiagnostic(ctx context.Context, c *gh.Client, owner, repo string, number int, review *gh.PullRequestReview, commit string) (string, int32, error) {
 	text := review.GetBody()
 	if err := diagnosticText(text); err != nil {
-		return "", err
+		return "", 0, err
 	}
+	var inlineCount int32
 	seen := map[int64]bool{}
 	for page := 1; page <= 20; page++ {
 		comments, response, err := c.PullRequests.ListReviewComments(ctx, owner, repo, number, review.GetID(), &gh.ListOptions{Page: page, PerPage: 50})
 		if err != nil {
-			return "", classify(response, err)
+			return "", 0, classify(response, err)
 		}
 		if len(comments) > 50 {
-			return "", errors.New("review comment page exceeds limit")
+			return "", 0, errors.New("review comment page exceeds limit")
 		}
 		for _, comment := range comments {
 			if comment.GetID() <= 0 || seen[comment.GetID()] || comment.GetPullRequestReviewID() != review.GetID() || !objectID.MatchString(comment.GetCommitID()) {
-				return "", errors.New("invalid review comment identity")
+				return "", 0, errors.New("invalid review comment identity")
 			}
 			seen[comment.GetID()] = true
 			if comment.GetCommitID() != commit {
 				continue
 			}
 			if comment.GetPath() == "" || comment.GetLine() < 0 {
-				return "", errors.New("invalid review comment location")
+				return "", 0, errors.New("invalid review comment location")
 			}
+			inlineCount++
 			text += fmt.Sprintf("\n\n%s:%d\n%s", comment.GetPath(), comment.GetLine(), comment.GetBody())
 			if err := diagnosticText(text); err != nil {
-				return "", err
+				return "", 0, err
 			}
 		}
 		if response == nil || response.NextPage == 0 {
-			return text, nil
+			return text, inlineCount, nil
 		}
 	}
-	return "", errors.New("review comment pagination exceeds limit")
+	return "", 0, errors.New("review comment pagination exceeds limit")
 }

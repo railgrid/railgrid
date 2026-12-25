@@ -213,6 +213,8 @@ func TestFeedbackChecksExactCommitAndRechecksPRHead(t *testing.T) {
 						head = strings.Repeat("b", 40)
 					}
 					output = map[string]any{"total_count": 1, "check_runs": []any{map[string]any{"id": 11, "name": "test", "head_sha": head, "status": "completed", "conclusion": "success", "app": map[string]any{"id": 22}, "output": map[string]any{"summary": "passed", "annotations_count": 1}}}}
+				case "/api/v3/repos/team/demo/commits/" + commit + "/status":
+					output = map[string]any{"sha": commit, "total_count": 0, "statuses": []any{}}
 				case "/api/v3/repos/team/demo/check-runs/11/annotations":
 					output = []any{map[string]any{"path": "main.go", "start_line": 1, "end_line": 1, "annotation_level": "failure", "message": "annotation context"}}
 					if kind == "missing annotation" {
@@ -265,6 +267,8 @@ func TestFeedbackRecordsChangesRequestedReviewerPermission(t *testing.T) {
 			output = collaborationPR(commit)
 		case "/api/v3/repos/team/demo/commits/" + commit + "/check-runs":
 			output = map[string]any{"total_count": 0, "check_runs": []any{}}
+		case "/api/v3/repos/team/demo/commits/" + commit + "/status":
+			output = map[string]any{"sha": commit, "total_count": 0, "statuses": []any{}}
 		case "/api/v3/repos/team/demo/pulls/1/reviews":
 			review := func(id int, login, kind, state string) map[string]any {
 				return map[string]any{"id": id, "user": map[string]any{"login": login, "type": kind}, "commit_id": commit, "state": state, "body": "please change", "submitted_at": "2026-09-13T11:00:00Z"}
@@ -310,6 +314,283 @@ func TestFeedbackRecordsChangesRequestedReviewerPermission(t *testing.T) {
 	}
 	if lookups["maintainer"] != 1 || lookups["drive-by"] != 1 || lookups["outsider"] != 1 || len(lookups) != 3 {
 		t.Fatalf("permission lookups = %v", lookups)
+	}
+}
+
+func TestFeedbackMergesCommitStatusesAndRecordsInlineCommentCount(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	runCase := func(t *testing.T, statusSHA string) (*backend.Feedback, error) {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var output any
+			switch r.URL.Path {
+			case "/api/v3/repos/team/demo":
+				output = map[string]any{"id": 42, "full_name": "team/demo"}
+			case "/api/v3/repos/team/demo/pulls/1":
+				output = collaborationPR(commit)
+			case "/api/v3/repos/team/demo/commits/" + commit + "/check-runs":
+				output = map[string]any{"total_count": 1, "check_runs": []any{
+					map[string]any{"id": 100, "name": "faros review", "head_sha": commit, "status": "completed", "conclusion": "success", "app": map[string]any{"id": 22}, "output": map[string]any{"summary": "ok", "annotations_count": 0}},
+				}}
+			case "/api/v3/repos/team/demo/commits/" + commit + "/status":
+				output = map[string]any{
+					"sha":         statusSHA,
+					"total_count": 4,
+					"statuses": []any{
+						map[string]any{"id": 100, "context": "pull-railgrid-v2-build", "state": "pending", "description": "Job triggered.", "target_url": "https://prow.example/build"},
+						map[string]any{"id": 101, "context": "pull-railgrid-v2-lint", "state": "success", "description": "Job succeeded.", "target_url": "https://prow.example/lint"},
+						map[string]any{"id": 102, "context": "pull-railgrid-v2-test", "state": "failure", "description": "Job failed.", "target_url": "https://prow.example/test"},
+						map[string]any{"id": 103, "context": "pull-railgrid-v2-e2e", "state": "error", "description": "Job errored.", "target_url": "https://prow.example/e2e"},
+					},
+				}
+			case "/api/v3/repos/team/demo/pulls/1/reviews":
+				output = []any{
+					map[string]any{"id": 1, "user": map[string]any{"login": "faros-pilot[bot]", "type": "Bot"}, "commit_id": commit, "state": "COMMENTED", "body": "All good", "submitted_at": "2026-09-13T11:00:00Z"},
+					map[string]any{"id": 2, "user": map[string]any{"login": "faros-pilot[bot]", "type": "Bot"}, "commit_id": commit, "state": "COMMENTED", "body": "2 findings", "submitted_at": "2026-09-13T11:01:00Z"},
+				}
+			case "/api/v3/repos/team/demo/pulls/1/reviews/1/comments":
+				output = []any{}
+			case "/api/v3/repos/team/demo/pulls/1/reviews/2/comments":
+				output = []any{
+					map[string]any{"id": 10, "pull_request_review_id": 2, "commit_id": commit, "path": "a.go", "line": 1, "body": "one"},
+					map[string]any{"id": 11, "pull_request_review_id": 2, "commit_id": commit, "path": "b.go", "line": 2, "body": "two"},
+				}
+			default:
+				t.Errorf("unexpected route %s", r.URL.Path)
+				w.WriteHeader(500)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(output)
+		}))
+		defer server.Close()
+		conn := &api.Connection{Spec: api.ConnectionSpec{Owner: "team", BaseURL: server.URL}}
+		repo := &api.Repository{Spec: api.RepositorySpec{Name: "demo"}, Status: api.RepositoryStatus{RepoID: "42"}}
+		return New().PullRequestFeedback(context.Background(), conn, backend.Credential{Token: "test-token"}, repo, 1, commit)
+	}
+
+	fb, err := runCase(t, commit)
+	if err != nil {
+		t.Fatalf("PullRequestFeedback: %v", err)
+	}
+	if len(fb.Checks) != 5 {
+		t.Fatalf("checks count = %d, want 5: %+v", len(fb.Checks), fb.Checks)
+	}
+	byName := map[string]backend.Check{}
+	for _, c := range fb.Checks {
+		byName[c.Name] = c
+	}
+	if c := byName["pull-railgrid-v2-build"]; c.ID != -100 || c.Status != "in_progress" || c.Conclusion != "" || c.DetailsURL != "https://prow.example/build" || c.Output != "Job triggered." {
+		t.Errorf("pending status = %+v", c)
+	}
+	if c := byName["pull-railgrid-v2-lint"]; c.ID != -101 || c.Status != "completed" || c.Conclusion != "success" {
+		t.Errorf("success status = %+v", c)
+	}
+	if c := byName["pull-railgrid-v2-test"]; c.ID != -102 || c.Status != "completed" || c.Conclusion != "failure" {
+		t.Errorf("failure status = %+v", c)
+	}
+	if c := byName["pull-railgrid-v2-e2e"]; c.ID != -103 || c.Status != "completed" || c.Conclusion != "failure" {
+		t.Errorf("error status = %+v", c)
+	}
+	if len(fb.Reviews) != 2 {
+		t.Fatalf("reviews count = %d, want 2", len(fb.Reviews))
+	}
+	if fb.Reviews[0].InlineComments == nil || *fb.Reviews[0].InlineComments != 0 {
+		t.Errorf("review 1 InlineComments = %v, want 0", fb.Reviews[0].InlineComments)
+	}
+	if fb.Reviews[1].InlineComments == nil || *fb.Reviews[1].InlineComments != 2 {
+		t.Errorf("review 2 InlineComments = %v, want 2", fb.Reviews[1].InlineComments)
+	}
+
+	if _, err := runCase(t, strings.Repeat("b", 40)); !errors.Is(err, backend.ErrRepositoryIdentityConflict) {
+		t.Fatalf("mismatched status SHA error = %v, want ErrRepositoryIdentityConflict", err)
+	}
+	if _, err := runCase(t, ""); !errors.Is(err, backend.ErrRepositoryIdentityConflict) {
+		t.Fatalf("empty status SHA error = %v, want ErrRepositoryIdentityConflict", err)
+	}
+}
+
+func TestFeedbackCommitStatusEdgeCases(t *testing.T) {
+	commit := strings.Repeat("c", 40)
+	run := func(t *testing.T, statusHandler func(w http.ResponseWriter, r *http.Request)) (*backend.Feedback, error) {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v3/repos/team/demo":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": 42, "full_name": "team/demo"})
+			case "/api/v3/repos/team/demo/pulls/1":
+				_ = json.NewEncoder(w).Encode(collaborationPR(commit))
+			case "/api/v3/repos/team/demo/commits/" + commit + "/check-runs":
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{
+					map[string]any{"id": 100, "name": "faros review", "head_sha": commit, "status": "completed", "conclusion": "success", "app": map[string]any{"id": 22}, "output": map[string]any{"summary": "ok", "annotations_count": 0}},
+				}})
+			case "/api/v3/repos/team/demo/commits/" + commit + "/status":
+				statusHandler(w, r)
+			case "/api/v3/repos/team/demo/pulls/1/reviews":
+				_ = json.NewEncoder(w).Encode([]any{
+					map[string]any{"id": 1, "user": map[string]any{"login": "faros-pilot[bot]", "type": "Bot"}, "commit_id": commit, "state": "COMMENTED", "body": "All good", "submitted_at": "2026-09-13T11:00:00Z"},
+				})
+			case "/api/v3/repos/team/demo/pulls/1/reviews/1/comments":
+				_ = json.NewEncoder(w).Encode([]any{})
+			default:
+				t.Errorf("unexpected route %s", r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		}))
+		defer server.Close()
+		conn := &api.Connection{Spec: api.ConnectionSpec{Owner: "team", BaseURL: server.URL}}
+		repo := &api.Repository{Spec: api.RepositorySpec{Name: "demo"}, Status: api.RepositoryStatus{RepoID: "42"}}
+		return New().PullRequestFeedback(context.Background(), conn, backend.Credential{Token: "test-token"}, repo, 1, commit)
+	}
+
+	t.Run("403 forbidden on page 1 is tolerated", func(t *testing.T) {
+		fb, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Resource not accessible by integration"})
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(fb.Checks) != 1 || len(fb.Reviews) != 1 {
+			t.Fatalf("got %d checks, %d reviews; want 1, 1", len(fb.Checks), len(fb.Reviews))
+		}
+	})
+
+	t.Run("404 not found on page 1 is tolerated", func(t *testing.T) {
+		fb, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Not Found"})
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(fb.Checks) != 1 || len(fb.Reviews) != 1 {
+			t.Fatalf("got %d checks, %d reviews; want 1, 1", len(fb.Checks), len(fb.Reviews))
+		}
+	})
+
+	t.Run("403 secondary rate limit is not swallowed", func(t *testing.T) {
+		_, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"message":           "You have exceeded a secondary rate limit.",
+				"documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits",
+			})
+		})
+		var limited *backend.RateLimitError
+		if !errors.As(err, &limited) {
+			t.Fatalf("error = %v, want *backend.RateLimitError", err)
+		}
+	})
+
+	t.Run("paginated commit statuses across two pages", func(t *testing.T) {
+		fb, err := run(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") == "2" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"sha":         commit,
+					"total_count": 2,
+					"statuses": []any{
+						map[string]any{"id": 202, "context": "ci/page-2", "state": "success", "description": "ok"},
+					},
+				})
+				return
+			}
+			w.Header().Set("Link", `<http://`+r.Host+r.URL.Path+`?page=2>; rel="next"`)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sha":         commit,
+				"total_count": 2,
+				"statuses": []any{
+					map[string]any{"id": 201, "context": "ci/page-1", "state": "success", "description": "ok"},
+				},
+			})
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(fb.Checks) != 3 {
+			t.Fatalf("checks count = %d, want 3: %+v", len(fb.Checks), fb.Checks)
+		}
+	})
+
+	t.Run("changed total_count across pages fails", func(t *testing.T) {
+		_, err := run(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") == "2" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"sha":         commit,
+					"total_count": 3,
+					"statuses": []any{
+						map[string]any{"id": 202, "context": "ci/page-2", "state": "success", "description": "ok"},
+					},
+				})
+				return
+			}
+			w.Header().Set("Link", `<http://`+r.Host+r.URL.Path+`?page=2>; rel="next"`)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sha":         commit,
+				"total_count": 2,
+				"statuses": []any{
+					map[string]any{"id": 201, "context": "ci/page-1", "state": "success", "description": "ok"},
+				},
+			})
+		})
+		if err == nil || !strings.Contains(err.Error(), "commit status count changed") {
+			t.Fatalf("error = %v, want commit status count changed", err)
+		}
+	})
+
+	invalidCases := []struct {
+		name     string
+		statuses []any
+		wantErr  string
+	}{
+		{
+			name:     "unknown state",
+			statuses: []any{map[string]any{"id": 1, "context": "ci/a", "state": "queued", "description": "ok"}},
+			wantErr:  "invalid commit status state",
+		},
+		{
+			name:     "empty context",
+			statuses: []any{map[string]any{"id": 1, "context": "", "state": "success", "description": "ok"}},
+			wantErr:  "invalid commit status identity",
+		},
+		{
+			name: "duplicate context",
+			statuses: []any{
+				map[string]any{"id": 1, "context": "ci/dup", "state": "success", "description": "ok"},
+				map[string]any{"id": 2, "context": "ci/dup", "state": "failure", "description": "fail"},
+			},
+			wantErr: "duplicate commit status identity",
+		},
+		{
+			name:     "zero ID",
+			statuses: []any{map[string]any{"id": 0, "context": "ci/a", "state": "success", "description": "ok"}},
+			wantErr:  "invalid commit status identity",
+		},
+		{
+			name:     "invalid control char description",
+			statuses: []any{map[string]any{"id": 1, "context": "ci/a", "state": "success", "description": "bad\x1bdesc"}},
+			wantErr:  "invalid or oversized diagnostic text",
+		},
+		{
+			name:     "oversized description",
+			statuses: []any{map[string]any{"id": 1, "context": "ci/a", "state": "success", "description": strings.Repeat("x", 16385)}},
+			wantErr:  "invalid or oversized diagnostic text",
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"sha":         commit,
+					"total_count": len(tc.statuses),
+					"statuses":    tc.statuses,
+				})
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
+			}
+		})
 	}
 }
 

@@ -102,6 +102,9 @@ type Review struct {
 	// repository — admin, write, read or none — read only for a person's
 	// CHANGES_REQUESTED review; empty when it was not read.
 	AuthorPermission string `json:"authorPermission,omitempty"`
+	// InlineComments is the number of inline diff comments submitted with
+	// this review against the current head commit.
+	InlineComments *int32 `json:"inlineComments,omitempty"`
 }
 type Feedback struct {
 	Checks  []Check  `json:"checks"`
