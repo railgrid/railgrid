@@ -92,6 +92,8 @@ const chatView = ref<{
   startNewChat: () => void
   setSessionProject: (projectName: string | null) => Promise<void>
   setSessionProjects?: (projects: readonly string[] | null) => Promise<void>
+  draftScope?: string
+  hasActiveTurn?: () => boolean
 } | null>(null)
 const projectsList = computed(() => { revision.value; return props.store.projects.data })
 const activeSessionID = ref(props.threadId || '')
@@ -834,7 +836,18 @@ async function remove(): Promise<void> {
             <template #workbench>
               <AgentWorkbench :active="workbenchTab" :tabs="workbench.tabs" :has-project="!!activeProjectName" include-agent-tabs :subagent-tabs="openSubagentTabs">
                 <template v-if="activeProjectName" #preview>
-                  <ProjectPreviewPane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'preview'" :refresh-tick="projectRefreshTick" @open-tab="selectWorkbenchTab($event as WorkbenchTab)" @template-changed="onProjectTemplateChanged" />
+                  <ProjectPreviewPane
+                    :api="api"
+                    :project-name="activeProjectName"
+                    :agent-name="name"
+                    :thread-scope="activeSessionID || chatView?.draftScope || ''"
+                    :can-annotate="true"
+                    :assistant-busy="Boolean(chatView?.hasActiveTurn?.())"
+                    :active="workspaceOpen && workbenchTab === 'preview'"
+                    :refresh-tick="projectRefreshTick"
+                    @open-tab="selectWorkbenchTab($event as WorkbenchTab)"
+                    @template-changed="onProjectTemplateChanged"
+                  />
                 </template>
                 <template v-if="activeProjectName" #code>
                   <ProjectCodePane :api="api" :project-name="activeProjectName" :active="workspaceOpen && workbenchTab === 'code'" :refresh-tick="projectRefreshTick" :open-request="codeFileOpenRequest" />

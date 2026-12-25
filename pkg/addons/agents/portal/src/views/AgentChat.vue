@@ -82,6 +82,17 @@ import {
   type OptimisticMessage,
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
+import PreviewAnnotationsList from '../components/PreviewAnnotationsList.vue'
+import {
+  ANNOTATION_FALLBACK_PROMPT,
+  annotationKey,
+  capturesPending,
+  emptyAnnotations,
+  removeDraftAnnotationAndCleanup,
+  setThreadAnnotations,
+  threadAnnotations,
+  turnInput as annotationTurnInput,
+} from '../annotations'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
 import AgentBlockedState from '../components/AgentBlockedState.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
@@ -1866,7 +1877,12 @@ function messageReceipts(message: ChatMessage): AgentKitAttachmentReceipt[] {
 }
 function foreignAttachments(message: ChatMessage): number {
   if (!receiptsLoaded.value) return 0
-  return (message.attachments ?? []).filter(id => !receipts.value.has(id)).length
+  const annotationAttachmentIDs = new Set(
+    (message.annotations ?? [])
+      .map(ann => ann.attachmentID)
+      .filter((id): id is string => Boolean(id)),
+  )
+  return (message.attachments ?? []).filter(id => !receipts.value.has(id) && !annotationAttachmentIDs.has(id)).length
 }
 
 // ---- skills (enabled catalog + per-turn /skill selection) -------------------
@@ -2014,7 +2030,24 @@ const composerHelp = computed(() => composerHasActiveRun.value
 const draftAttachments = computed(() => draftReceipts(contentParts.value))
 const draftSkills = computed(() => draftSkillIDs(contentParts.value))
 const draftQuotes = computed(() => contentParts.value.filter(part => part.type === 'quote' && Boolean(part.text.trim())))
-const composerHasContent = computed(() => Boolean(draft.value.trim()) || draftAttachments.value.length > 0 || draftSkills.value.length > 0 || draftQuotes.value.length > 0)
+const annotationScope = computed(() => annotationKey(props.api.cluster, props.name, draftScope.value))
+const pendingAnnotations = computed(() => threadAnnotations(annotationScope.value))
+function removeDraftAnnotation(id: string): void {
+  const scope = annotationScope.value
+  const session = draftScope.value
+  if (!scope) return
+  removeDraftAnnotationAndCleanup(scope, id, (attachmentID) => {
+    if (!session) return
+    void props.api.deleteAttachment(props.name, session, attachmentID).catch(() => {})
+  })
+}
+const composerHasContent = computed(() =>
+  Boolean(draft.value.trim())
+  || draftAttachments.value.length > 0
+  || draftSkills.value.length > 0
+  || draftQuotes.value.length > 0
+  || (!composerHasActiveRun.value && pendingAnnotations.value.drafts.length > 0),
+)
 const harnessProviderType = computed(() => {
   if (!harnessBacked.value) return ''
   return providerTypeForHarness(agent.value?.spec.runtime.harness?.harness) ?? ''
@@ -2148,16 +2181,25 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
   const inlineParts = inlineMessageParts(rawParts)
   const labelForSkill = (skillID: string) =>
     skillLabels.value[skillID] || (skillID.includes(':') ? skillID.slice(skillID.indexOf(':') + 1) : skillID)
-  const content = inlineParts
+  let activeAnnScope = annotationScope.value
+  const pendingAnns = isHandoff ? emptyAnnotations() : pendingAnnotations.value
+  const hasAnnotations = pendingAnns.drafts.length > 0
+  const rawContent = inlineParts
     ? sendableInlineContent(rawParts, text, files, labelForSkill)
     : sendableContent(text, files, [])
+  const content = rawContent || (hasAnnotations ? ANNOTATION_FALLBACK_PROMPT : '')
   if (!content || sending.value || attachmentsPending.value || !sessionInputReady.value || !agentReady.value) return
+  if (hasAnnotations && capturesPending(pendingAnns)) {
+    toast('info', 'Wait for the comment pictures to be taken, or remove those comments.')
+    return
+  }
   if (
     !isHandoff
     && props.allowBtw
     && !props.sideQuestion
     && !files.length
     && !skills.length
+    && !hasAnnotations
     && (!inlineParts || inlineParts.every(part => part.type === 'text'))
   ) {
     const cmd = parseAgentKitActionCommand(text, composerCommands.value)
@@ -2169,6 +2211,10 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
     }
   }
   if (composerHasActiveRun.value) {
+    if (hasAnnotations) {
+      toast('info', 'Comments are sent with a new message. Wait for the agent to finish, or stop it, then send.')
+      return
+    }
     // A steer is text only: files and pinned skills wait for the next message.
     if (files.length) {
       toast('info', 'Files are sent with a new message. Wait for the agent to finish, or stop it, then send.')
@@ -2183,7 +2229,9 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
   const authority = captureAuthority()
   const name = props.name
   const requestID = newRequestID()
-  const ids = files.map(receipt => receipt.id)
+  const annPayload = hasAnnotations ? annotationTurnInput(pendingAnns) : { annotations: [], attachmentIDs: [], receipts: [] }
+  const ids = [...new Set([...files.map(receipt => receipt.id), ...annPayload.attachmentIDs])]
+  const allReceipts = [...files, ...annPayload.receipts]
   // The page context goes with the message, read now; the chat shows it as
   // a chip, not as text.
   const outgoing = content + (props.pageContext?.() ?? '')
@@ -2194,6 +2242,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
     createdAt: new Date().toISOString(),
     actorID: user.value?.email || user.value?.id,
     attachments: ids,
+    ...(annPayload.annotations.length ? { annotations: annPayload.annotations } : {}),
     ...(skills.length ? { skills } : {}),
     ...(inlineParts?.length ? { contentParts: inlineParts } : {}),
   }
@@ -2204,7 +2253,10 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
   sendingDraftKey = draftAtSend
   sending.value = true
   handoffSending.value = isHandoff
-  if (!isHandoff) draft.value = ''
+  if (!isHandoff) {
+    draft.value = ''
+    if (hasAnnotations && activeAnnScope) setThreadAnnotations(activeAnnScope, emptyAnnotations())
+  }
   atBottom.value = true
   let session = sessionID.value
   let newlyCreatedSession = false
@@ -2251,7 +2303,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
           if (pendingSessionID.value === scope) pendingSessionID.value = fresh
           return fresh
         },
-        canRetry: () => !files.length && authorityIsCurrent(authority),
+        canRetry: () => !ids.length && authorityIsCurrent(authority),
       })
       // The draft's id is spent: the next new chat mints its own.
       if (pendingSessionID.value === scope || pendingSessionID.value === created.id) pendingSessionID.value = newSessionID()
@@ -2290,6 +2342,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       // Preserve any follow-up text typed while createSessionForDraft was in flight.
       skipNextDraftKeyLoad = true
       sessionID.value = session
+      activeAnnScope = annotationScope.value
       sendingDraftKey = currentDraftKey.value
       openSession(session, { fresh: true })
       firstSelection = false
@@ -2312,9 +2365,9 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       })
     }
     // The sent message shows its files from their receipts.
-    if (files.length) {
+    if (allReceipts.length) {
       const map = new Map(receipts.value)
-      for (const receipt of files) map.set(receipt.id, receipt)
+      for (const receipt of allReceipts) map.set(receipt.id, receipt)
       receipts.value = map
     }
     handoffOptimistic.value = null
@@ -2322,13 +2375,18 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
     const optimisticOutgoing = turnContent === outgoing ? pending : { ...pending, content: turnContent }
     optimistic.value = [...optimistic.value, optimisticOutgoing]
     scrollToBottom()
+    const turnData: Record<string, unknown> = {
+      ...(inlineParts?.length ? { contentParts: inlineParts } : {}),
+      ...(skillTags.length ? { skillTags } : {}),
+      ...(annPayload.annotations.length ? { annotations: annPayload.annotations } : {}),
+    }
     const started = await authority.api.turn(name, {
       sessionID: session,
       content: turnContent,
       clientRequestID: requestID,
       ...(ids.length ? { attachments: ids } : {}),
       ...(skills.length ? { skills } : {}),
-      ...(inlineParts?.length || skillTags.length ? { data: { ...(inlineParts?.length ? { contentParts: inlineParts } : {}), ...(skillTags.length ? { skillTags } : {}) } } : {}),
+      ...(Object.keys(turnData).length ? { data: turnData } : {}),
     })
     if (props.name === name && sessionID.value === session) {
       locallyStartedTurnIDs.add(started.id)
@@ -2359,6 +2417,9 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
         draft.value = text
         if (isHandoff) contentParts.value = rawParts
       }
+      if (hasAnnotations && activeAnnScope && !threadAnnotations(activeAnnScope).drafts.length) {
+        setThreadAnnotations(activeAnnScope, pendingAnns)
+      }
       emit('not-ready', notReadyText(error))
       return
     }
@@ -2367,6 +2428,9 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
     if (!draft.value) {
       draft.value = text
       if (isHandoff) contentParts.value = rawParts
+    }
+    if (hasAnnotations && activeAnnScope && !threadAnnotations(activeAnnScope).drafts.length) {
+      setThreadAnnotations(activeAnnScope, pendingAnns)
     }
     toast('error', error instanceof ApiError && error.code === 'turn_active'
       ? 'The agent is already working in this chat. Your message is back in the composer.'
@@ -2933,6 +2997,7 @@ defineExpose({
   currentModel: () => selectedModelID.value,
   currentReasoningEffortByModel: () => ({ ...sessionEffortMap.value }),
   hasActiveTurn: () => Boolean(turn.value),
+  draftScope,
 })
 
 // The providers behind the agent's configured models, and how much of each
@@ -3501,29 +3566,39 @@ onBeforeUnmount(() => {
                 :class="{ 'k-ai-composer--adaptive': !hasComposerActions }"
                 :disabled="!sessionInputReady || !agentReady"
               >
-                <template v-if="showEdgeWorkspaceTray" #tray>
-                  <EdgeWorkspaceTray
-                    :client="edgeWorkspaceClient"
-                    :agent-name="name"
-                    :catalog="edgeFolderCatalog"
-                    :hosted-projects="projects"
-                    :selected-hosted-project="pendingProject || ''"
-                    :allow-hosted-project-switch="allowHostedProjectSwitch"
-                    :can-create-hosted-project="projectsAvailable && allowHostedProjectSwitch"
-                    :connect-edge-href="connectEdgeHref"
-                    :connect-code-href="connectCodeHref"
-                    :has-connected-edge="hasConnectedEdge"
-                    :all-local-projects="workspaceLocalProjects"
-                    :can-switch-agent="canSwitchAgent"
-                    :model-value="pendingEdgeWorkspace"
-                    :disabled="sending || composerHasActiveRun"
-                    @update:model-value="updatePendingEdgeWorkspace"
-                    @select-hosted-project="emit('select-pending-project', $event)"
-                    @imported-hosted-project="emit('imported-project', $event)"
-                    @select-local-project-on-edge="emit('select-local-project-on-edge', $event)"
-                    @connect-edge="openConnectEdge"
-                    @connect-code="openConnectCode"
-                  />
+                <template v-if="showEdgeWorkspaceTray || pendingAnnotations.drafts.length" #tray>
+                  <div class="agents-composer-tray-row">
+                    <EdgeWorkspaceTray
+                      v-if="showEdgeWorkspaceTray"
+                      :client="edgeWorkspaceClient"
+                      :agent-name="name"
+                      :catalog="edgeFolderCatalog"
+                      :hosted-projects="projects"
+                      :selected-hosted-project="pendingProject || ''"
+                      :allow-hosted-project-switch="allowHostedProjectSwitch"
+                      :can-create-hosted-project="projectsAvailable && allowHostedProjectSwitch"
+                      :connect-edge-href="connectEdgeHref"
+                      :connect-code-href="connectCodeHref"
+                      :has-connected-edge="hasConnectedEdge"
+                      :all-local-projects="workspaceLocalProjects"
+                      :can-switch-agent="canSwitchAgent"
+                      :model-value="pendingEdgeWorkspace"
+                      :disabled="sending || composerHasActiveRun"
+                      @update:model-value="updatePendingEdgeWorkspace"
+                      @select-hosted-project="emit('select-pending-project', $event)"
+                      @imported-hosted-project="emit('imported-project', $event)"
+                      @select-local-project-on-edge="emit('select-local-project-on-edge', $event)"
+                      @connect-edge="openConnectEdge"
+                      @connect-code="openConnectCode"
+                    />
+                    <PreviewAnnotationsList
+                      v-if="pendingAnnotations.drafts.length"
+                      class="agents-composer-comments"
+                      :drafts="pendingAnnotations.drafts"
+                      :load-attachment="loadChatAttachment"
+                      @remove="removeDraftAnnotation"
+                    />
+                  </div>
                 </template>
                 <template #editor>
                   <AgentRichComposer

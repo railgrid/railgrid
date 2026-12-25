@@ -27,19 +27,23 @@ function mountPreviewState(deps: {
   const emit = deps.emit ?? vi.fn()
   const state = new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'ref', 'watch',
-    'ExternalLink', 'Layers', 'Loader2', 'Monitor', 'RefreshCw', 'Smartphone', 'Sparkles',
+    'ExternalLink', 'Layers', 'Loader2', 'Monitor', 'MousePointerClick', 'RefreshCw', 'Smartphone', 'Sparkles', 'Trash2',
     'addonTargetHref', 'followAddonTarget', 'InlineNotification',
+    'addAnnotation', 'annotationFromSelection', 'annotationKey', 'annotationLabel', 'captured', 'MAX_ANNOTATION_COMMENT', 'MAX_ANNOTATIONS', 'removeAnnotation', 'setThreadAnnotations', 'threadAnnotations', 'updateComment',
+    'PreviewBridgeController',
     'authorizeDevelopmentPreview', 'getDevelopmentProcesses', 'getProjectView', 'listDevelopmentTemplates', 'requestDevelopmentAddon', 'setProjectTemplate',
     'developmentAddonTarget', 'isAddonBound', 'pickServerProcess', 'shouldPollDevelopmentAddon',
     'ProjectAddonCard',
     'defineProps', 'defineEmits',
     `${compiledPreview}
-    return { previewURL, readinessMessage, setupBlocker, error, loading, requestError, developmentAddon, isAddonProject, addonBound, addonHref, handleRequestAddon, server, needsTemplate, templates, templatesLoadError, templateActionError, selectedTemplate, applyTemplate, autoDetectTemplate, refresh }`,
+    return { previewURL, readinessMessage, setupBlocker, error, loading, requestError, developmentAddon, isAddonProject, addonBound, addonHref, handleRequestAddon, server, needsTemplate, templates, templatesLoadError, templateActionError, selectedTemplate, applyTemplate, autoDetectTemplate, refresh, annotating, annotationAvailable, bridgeState, annotationDraft, annotationError, projectPendingCount }`,
   )(
     computed, nextTick, (cb: () => void) => { unmountCb = cb }, ref, watch,
-    {}, {}, {}, {}, {}, {}, {},
+    {}, {}, {}, {}, {}, {}, {}, {}, {},
     deps.addonTargetHref ?? ((_ctx: unknown, target: { addon?: string; console?: string }) => (target.addon ? `/ws/addons/${target.addon}` : '/ws')),
     vi.fn(), {},
+    vi.fn(s => s), vi.fn(), () => '', () => '', vi.fn(s => s), 2048, 8, vi.fn(s => s), vi.fn(), () => ({ drafts: [] }), vi.fn(s => s),
+    class { connect() {} disconnect() {} destroy() {} startAnnotationMode() { return true } stopAnnotationMode() {} setAnnotationPins() {} },
     deps.authorizeDevelopmentPreview,
     deps.getDevelopmentProcesses ?? vi.fn(async () => ({})),
     deps.getProjectView,
@@ -112,6 +116,10 @@ describe('ProjectPreviewPane polling and setup diagnostics', () => {
     unmount()
     expect(previewTemplate).toContain('Development sandbox needs attention')
     expect(previewTemplate).toContain('setupBlocker')
+    expect(previewTemplate).toContain('agents-preview-annotate-btn')
+    expect(previewTemplate).toContain('agents-annotation-popover')
+    expect(previewTemplate).toContain('agents-annotation-tooltip')
+    expect(previewTemplate).toContain('sandbox="allow-downloads allow-forms allow-modals allow-pointer-lock allow-popups allow-scripts allow-same-origin"')
   })
 
   it('skips browser preview authorization and links to the bound add-on for add-on projects', async () => {

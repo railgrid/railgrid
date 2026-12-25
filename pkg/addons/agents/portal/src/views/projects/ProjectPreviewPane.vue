@@ -1,9 +1,33 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ExternalLink, Layers, Loader2, Monitor, RefreshCw, Smartphone, Sparkles } from 'lucide-vue-next'
+import { ExternalLink, Layers, Loader2, Monitor, MousePointerClick, RefreshCw, Smartphone, Sparkles, Trash2 } from 'lucide-vue-next'
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import type { ApiClient } from '../../api'
+import {
+  addAnnotation,
+  annotationFromSelection,
+  annotationKey,
+  annotationLabel,
+  beginAnnotationCapture,
+  captured,
+  endAnnotationCapture,
+  hasThreadAnnotation,
+  MAX_ANNOTATION_COMMENT,
+  MAX_ANNOTATIONS,
+  removeDraftAnnotationAndCleanup,
+  setThreadAnnotations,
+  threadAnnotations,
+  updateComment,
+} from '../../annotations'
+import {
+  PreviewBridgeController,
+  type PreviewBridgeAnnotationPinHover,
+  type PreviewBridgeAnnotationPinSelection,
+  type PreviewBridgeAnnotationRect,
+  type PreviewBridgeAnnotationSelection,
+  type PreviewBridgeConnectionState,
+} from '../../previewBridge'
 import {
   authorizeDevelopmentPreview,
   getDevelopmentProcesses,
@@ -24,6 +48,10 @@ const props = defineProps<{
   active?: boolean
   refreshTick?: number
   hideToolbar?: boolean
+  agentName?: string
+  threadScope?: string
+  canAnnotate?: boolean
+  assistantBusy?: boolean
 }>()
 const emit = defineEmits<{
   'open-tab': [tab: string]
@@ -418,6 +446,124 @@ async function handleRequestAddon(): Promise<void> {
   }
 }
 
+// ---- preview annotations ----------------------------------------------------------
+
+const frameContainerRef = ref<HTMLElement | null>(null)
+const frameRef = ref<HTMLIFrameElement | null>(null)
+const bridgeState = ref<PreviewBridgeConnectionState>('disabled')
+const annotating = ref(false)
+const annotationDraft = ref<{
+  selection: PreviewBridgeAnnotationSelection
+  comment: string
+  editingID?: string
+  anchorRect?: PreviewBridgeAnnotationRect
+} | null>(null)
+const hoveredPin = ref<{ id: string; comment: string; label: string; x: number; y: number } | null>(null)
+const annotationError = ref('')
+const annotationInput = ref<HTMLTextAreaElement | null>(null)
+
+function resetAnnotationUI(): void {
+  annotationDraft.value = null
+  hoveredPin.value = null
+  annotationError.value = ''
+  annotating.value = false
+}
+
+const annotationScope = computed(() => annotationKey(props.api.cluster, props.agentName, props.threadScope))
+const allPendingAnnotations = computed(() => threadAnnotations(annotationScope.value).drafts)
+const projectPendingCount = computed(() =>
+  allPendingAnnotations.value.filter(draft => draft.annotation.projectName === props.projectName).length,
+)
+const annotationAvailable = computed(() =>
+  Boolean(props.canAnnotate && props.agentName && props.threadScope && bridgeState.value === 'connected' && previewURL.value),
+)
+const annotateButtonTitle = computed(() => {
+  if (props.assistantBusy) return 'Wait for the agent to finish before commenting'
+  if (bridgeState.value !== 'connected' || !previewURL.value) return 'Commenting becomes available when the preview connects'
+  return annotating.value ? 'Stop commenting' : 'Leave a comment on an element'
+})
+
+function anchoredPositionStyle(rect: PreviewBridgeAnnotationRect | undefined, width = 340, height = 130): Record<string, string> {
+  if (!rect) return {}
+  const box = frameContainerRef.value?.getBoundingClientRect()
+  const maxWidth = box?.width || 640
+  const maxHeight = box?.height || 480
+  if (maxWidth < 400) return {}
+  const margin = 12
+  const left = Math.max(margin, Math.min(rect.x, maxWidth - width - margin))
+  const below = rect.y + rect.height + 8
+  const top = below + height <= maxHeight - margin ? below : Math.max(margin, rect.y - height - 8)
+  return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, right: 'auto', bottom: 'auto' }
+}
+
+const annotationDraftStyle = computed(() =>
+  anchoredPositionStyle(annotationDraft.value?.anchorRect ?? annotationDraft.value?.selection.target.rect),
+)
+
+function handlePinHover(hover: PreviewBridgeAnnotationPinHover): void {
+  if (!hover.active || annotationDraft.value) {
+    if (!hover.active && hoveredPin.value?.id === hover.id) hoveredPin.value = null
+    return
+  }
+  const match = allPendingAnnotations.value.find(draft => draft.annotation.id === hover.id)
+  if (!match) {
+    hoveredPin.value = null
+    return
+  }
+  const box = frameContainerRef.value?.getBoundingClientRect()
+  const maxWidth = box?.width || 640
+  const maxHeight = box?.height || 480
+  const x = Math.max(12, Math.min(hover.rect.x, maxWidth - 260))
+  const y = Math.max(12, Math.min(hover.rect.y + hover.rect.height + 6, maxHeight - 84))
+  hoveredPin.value = {
+    id: match.annotation.id,
+    comment: match.annotation.comment,
+    label: annotationLabel(match.annotation),
+    x: Math.round(x),
+    y: Math.round(y),
+  }
+}
+
+function handlePinSelect(selection: PreviewBridgeAnnotationPinSelection): void {
+  hoveredPin.value = null
+  annotationError.value = ''
+  const match = allPendingAnnotations.value.find(draft => draft.annotation.id === selection.id)
+  if (!match) return
+  annotationDraft.value = {
+    selection: {
+      documentID: match.annotation.documentID,
+      pagePath: selection.pagePath,
+      viewport: selection.viewport,
+      target: match.annotation.target,
+      ...(match.annotation.anchor ? { anchor: match.annotation.anchor } : {}),
+    },
+    comment: match.annotation.comment,
+    editingID: match.annotation.id,
+    anchorRect: selection.rect,
+  }
+  void nextTick(() => annotationInput.value?.focus())
+}
+
+const bridge = new PreviewBridgeController({
+  getFrame: () => frameRef.value,
+  onState: (state) => {
+    bridgeState.value = state
+    if (state !== 'connected') {
+      annotating.value = false
+      hoveredPin.value = null
+    }
+  },
+  onAnnotationMode: (active) => { annotating.value = active },
+  onAnnotation: (selection) => {
+    hoveredPin.value = null
+    annotationError.value = ''
+    annotationDraft.value = { selection, comment: '', anchorRect: selection.target.rect }
+    void nextTick(() => annotationInput.value?.focus())
+  },
+  onAnnotationPinHover: handlePinHover,
+  onAnnotationPinSelect: handlePinSelect,
+})
+
 watch([() => props.projectName, () => props.api.cluster], () => {
   requestSeq += 1
   requesting.value = false
@@ -442,6 +588,125 @@ watch([() => props.projectName, () => props.api.cluster], () => {
   applyingTemplate.value = false
   detectingTemplate.value = false
   templateMissingFromError.value = false
+  resetAnnotationUI()
+  bridge.disconnect()
+})
+
+watch(frameKey, () => {
+  resetAnnotationUI()
+  bridge.disconnect()
+})
+
+watch([() => props.agentName, () => props.threadScope], () => {
+  if (annotating.value) bridge.stopAnnotationMode()
+  resetAnnotationUI()
+})
+
+function handleFrameLoad(): void {
+  hoveredPin.value = null
+  if (!props.canAnnotate || !previewURL.value) return
+  void bridge.connect(props.projectName)
+}
+
+function toggleAnnotation(): void {
+  annotationError.value = ''
+  if (annotating.value) {
+    bridge.stopAnnotationMode()
+    return
+  }
+  if (allPendingAnnotations.value.length >= MAX_ANNOTATIONS) {
+    annotationError.value = `A message carries at most ${MAX_ANNOTATIONS} comments. Send or remove some first.`
+    return
+  }
+  annotationDraft.value = null
+  if (!bridge.startAnnotationMode()) {
+    annotationError.value = 'The preview is not ready for annotation. Reload it and try again.'
+  }
+}
+
+function cancelAnnotation(): void {
+  annotationDraft.value = null
+}
+
+async function saveAnnotation(): Promise<void> {
+  const draft = annotationDraft.value
+  const comment = draft?.comment.trim() ?? ''
+  const scope = annotationScope.value
+  const agent = props.agentName?.trim() || ''
+  if (!draft || !comment || !scope || !agent) return
+  if (draft.editingID) {
+    setThreadAnnotations(scope, updateComment(threadAnnotations(scope), draft.editingID, comment))
+    annotationDraft.value = null
+    return
+  }
+  const project = props.projectName
+  const sessionID = props.threadScope?.trim() || undefined
+  const annotation = annotationFromSelection(draft.selection, comment, project)
+  setThreadAnnotations(scope, addAnnotation(threadAnnotations(scope), annotation))
+  annotationDraft.value = null
+  bridge.stopAnnotationMode()
+  const controller = beginAnnotationCapture(scope, annotation.id)
+  try {
+    const receipt = await props.api.captureAnnotation(agent, {
+      projectName: project,
+      annotationID: annotation.id,
+      ...(sessionID ? { sessionID } : {}),
+      pagePath: annotation.pagePath,
+      viewport: annotation.viewport,
+      target: { ...annotation.target },
+    }, controller.signal)
+    if (!hasThreadAnnotation(scope, annotation.id)) {
+      if (sessionID) {
+        void props.api.deleteAttachment(agent, sessionID, receipt.id).catch(() => {})
+      }
+      return
+    }
+    setThreadAnnotations(scope, captured(threadAnnotations(scope), annotation.id, { attachmentID: receipt.id, receipt }))
+  } catch (err) {
+    if (controller.signal.aborted || !hasThreadAnnotation(scope, annotation.id)) return
+    const message = err instanceof Error ? err.message : 'The picture could not be taken.'
+    setThreadAnnotations(scope, captured(threadAnnotations(scope), annotation.id, { error: message }))
+  } finally {
+    endAnnotationCapture(scope, annotation.id, controller)
+  }
+}
+
+function deleteDraftAnnotation(): void {
+  const editingID = annotationDraft.value?.editingID
+  const scope = annotationScope.value
+  const agent = props.agentName
+  const session = props.threadScope
+  if (!editingID || !scope) return
+  annotationDraft.value = null
+  removeDraftAnnotationAndCleanup(scope, editingID, (attachmentID) => {
+    if (!agent || !session) return
+    void props.api.deleteAttachment(agent, session, attachmentID).catch(() => {})
+  })
+}
+
+// Keep numbered pins synced inside the iframe (filtering to this project while preserving global 1..N numbering).
+watch([allPendingAnnotations, bridgeState, () => props.projectName], () => {
+  if (bridgeState.value !== 'connected') return
+  const pins = allPendingAnnotations.value
+    .map((draft, index) => ({ draft, number: index + 1 }))
+    .filter(({ draft }) => draft.annotation.projectName === props.projectName)
+    .map(({ draft, number }) => ({
+      id: draft.annotation.id,
+      number,
+      documentID: draft.annotation.documentID,
+      pagePath: draft.annotation.pagePath,
+      boundingRect: draft.annotation.target.rect ?? { x: 0, y: 0, width: 0, height: 0 },
+      target: draft.annotation.target,
+      ...(draft.annotation.anchor ? { anchor: draft.annotation.anchor } : {}),
+    }))
+  bridge.setAnnotationPins(pins)
+}, { deep: true })
+
+watch(previewURL, (next, prev) => {
+  if (next !== prev) {
+    resetAnnotationUI()
+    if (!next) bridge.disconnect()
+  }
 })
 
 watch([() => props.projectName, () => props.api.cluster, () => props.active, () => props.refreshTick], ([name, , active]) => {
@@ -464,6 +729,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  bridge.destroy()
   unmounted = true
   clearAuthRetry()
 })
@@ -487,6 +753,20 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div class="agents-project-toolbar__controls">
+        <button
+          v-if="canAnnotate && !isAddonProject && !needsTemplate"
+          type="button"
+          class="agents-preview-annotate-btn k-icon-action"
+          :class="{ 'is-annotating': annotating }"
+          :disabled="!annotationAvailable || Boolean(assistantBusy)"
+          :aria-pressed="annotating"
+          :aria-label="annotating ? 'Stop commenting' : 'Leave a comment on preview'"
+          :title="annotateButtonTitle"
+          @click="toggleAnnotation"
+        >
+          <MousePointerClick :size="14" :stroke-width="1.75" aria-hidden="true" />
+          <span v-if="projectPendingCount > 0" class="agents-preview-annotate-btn__count" aria-hidden="true">{{ projectPendingCount }}</span>
+        </button>
         <div v-if="!isAddonProject" class="agents-preview-viewport" role="group" aria-label="Preview viewport">
           <button
             type="button"
@@ -692,14 +972,77 @@ onBeforeUnmount(() => {
         action-label="Check again"
         @action="refresh({ resetBackoff: true })"
       />
-      <iframe
+      <div
         v-else-if="previewURL"
-        :key="`${projectName}:${frameKey}`"
-        :src="previewURL"
-        :title="`Preview for ${projectName}`"
-        class="agents-project-iframe"
+        ref="frameContainerRef"
+        class="agents-preview-frame-wrap"
         :class="{ 'is-mobile': viewport === 'mobile' }"
-      />
+      >
+        <InlineNotification
+          v-if="annotationError"
+          class="agents-annotation-banner"
+          tone="warning"
+          :message="annotationError"
+        />
+        <iframe
+          ref="frameRef"
+          :key="`${projectName}:${frameKey}`"
+          :src="previewURL"
+          :title="`Preview for ${projectName}`"
+          sandbox="allow-downloads allow-forms allow-modals allow-pointer-lock allow-popups allow-scripts allow-same-origin"
+          referrerpolicy="no-referrer"
+          class="agents-project-iframe"
+          :class="{ 'is-mobile': viewport === 'mobile' }"
+          @load="handleFrameLoad"
+        />
+        <div
+          v-if="hoveredPin && !annotationDraft"
+          class="agents-annotation-tooltip"
+          :style="{ left: `${hoveredPin.x}px`, top: `${hoveredPin.y}px` }"
+          role="tooltip"
+        >
+          <div class="agents-annotation-tooltip__label">{{ hoveredPin.label }}</div>
+          <div class="agents-annotation-tooltip__comment">{{ hoveredPin.comment }}</div>
+        </div>
+        <form
+          v-if="annotationDraft"
+          class="agents-annotation-popover"
+          :style="annotationDraftStyle"
+          :aria-label="annotationDraft.editingID ? 'Edit comment' : 'Leave a comment'"
+          @submit.prevent="saveAnnotation"
+          @keydown.esc.prevent="cancelAnnotation"
+        >
+          <label for="agents-preview-annotation-note" class="sr-only">Leave a comment</label>
+          <textarea
+            id="agents-preview-annotation-note"
+            ref="annotationInput"
+            v-model="annotationDraft.comment"
+            rows="2"
+            :maxlength="MAX_ANNOTATION_COMMENT"
+            class="k-input agents-annotation-popover__input"
+            placeholder="Leave a comment"
+            @keydown.enter.exact.prevent="saveAnnotation"
+          />
+          <div class="agents-annotation-popover__actions">
+            <div class="agents-annotation-popover__actions-left">
+              <button type="button" class="k-btn k-btn--ghost k-btn--sm" @click="cancelAnnotation">Cancel</button>
+              <button
+                v-if="annotationDraft.editingID"
+                type="button"
+                class="k-icon-action k-icon-action--quiet agents-annotation-popover__delete"
+                aria-label="Delete comment"
+                title="Delete comment"
+                @click="deleteDraftAnnotation"
+              >
+                <Trash2 :size="13" :stroke-width="1.75" aria-hidden="true" />
+              </button>
+            </div>
+            <button type="submit" class="k-btn k-btn--primary k-btn--sm" :disabled="!annotationDraft.comment.trim()">
+              {{ annotationDraft.editingID ? 'Save' : 'Add Comment' }}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   </div>
 </template>

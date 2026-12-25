@@ -36,7 +36,9 @@ import AgentApprovalCard from '../components/AgentApprovalCard.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import AgentToolDetails from '../components/AgentToolDetails.vue'
 import ApprovalDisclosure from '../components/ApprovalDisclosure.vue'
+import PreviewAnnotationsList from '../components/PreviewAnnotationsList.vue'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
+import { ANNOTATION_FALLBACK_PROMPT, annotationSelectorLabel } from '../annotations'
 import { runFailurePresentation, sanitizeTechnicalDiagnostic, type FailureRecoveryTarget, type RunFailurePhase } from '../failure-presentation'
 import { questionPresentation, skippedQuestionResponse } from '../question-presentation'
 import { toolCommand, toolCommandActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
@@ -128,9 +130,19 @@ async function download(receipt: AgentKitAttachmentReceipt): Promise<void> {
     downloading.value = ''
   }
 }
+const annotationAttachmentIDs = computed(() =>
+  new Set(
+    (props.message.annotations ?? [])
+      .map(ann => ann.attachmentID)
+      .filter((id): id is string => Boolean(id)),
+  ),
+)
+const visibleAttachmentReceipts = computed(() =>
+  props.attachmentReceipts.filter(receipt => !annotationAttachmentIDs.value.has(receipt.id)),
+)
 const downloadError = ref('')
 const downloadableFileReceipts = computed(() =>
-  props.attachmentReceipts.filter(
+  visibleAttachmentReceipts.value.filter(
     receipt => assistantAttachmentContentTypeKind(receipt.contentType, receipt.sizeBytes) !== 'image',
   ),
 )
@@ -222,7 +234,12 @@ const userInlineParts = computed<UserInlinePart[]>(() => {
   return out
 })
 
-const userHasBubbleContent = computed(() => Boolean(userText.value.trim() || userInlineParts.value.length))
+const userHasBubbleContent = computed(() => {
+  if (props.message.annotations?.length && !userInlineParts.value.length && userText.value.trim() === ANNOTATION_FALLBACK_PROMPT) {
+    return false
+  }
+  return Boolean(userText.value.trim() || userInlineParts.value.length)
+})
 
 const mounted_skillCatalogByID = computed(() => {
   const map = new Map<string, { id: string; name: string; description?: string; scope?: string; icon?: string }>()
@@ -523,8 +540,14 @@ const messageCreatedAt = computed(() => {
   return createdAt || null
 })
 const messageCopyText = computed(() => {
-  const { role, content, streaming, progress } = props.message
-  if (role === 'user') return userText.value
+  const { role, content, streaming, progress, annotations } = props.message
+  if (role === 'user') {
+    const trimmed = userText.value.trim()
+    if (!annotations?.length) return userText.value
+    const lines = annotations.map(ann => `- [${annotationSelectorLabel(ann)}] ${ann.comment}`)
+    const includeText = Boolean(trimmed) && (Boolean(userInlineParts.value.length) || trimmed !== ANNOTATION_FALLBACK_PROMPT)
+    return includeText ? `${userText.value}\n\n${lines.join('\n')}` : lines.join('\n')
+  }
   // Streamed text can still become commentary when the model calls a tool.
   if (streaming || (progress && progress.status !== 'completed')) return ''
   return stripFileLinks(stripResourceCitations(content))
@@ -865,9 +888,9 @@ onBeforeUnmount(() => {
       :bubble="message.role === 'user' && (userHasBubbleContent || message.questionPrompt !== undefined)"
       :aria-label="message.role === 'user' ? `Message from ${messageAuthor}` : 'Assistant message'"
     >
-      <template v-if="message.role === 'user' && (attachmentReceipts.length || foreignAttachments)" #before>
-        <div v-if="attachmentReceipts.length || foreignAttachments" class="agents-message-attachments">
-          <AIAttachmentReceipts :attachments="attachmentReceipts" :load-attachment="loadAttachment" />
+      <template v-if="message.role === 'user' && (visibleAttachmentReceipts.length || foreignAttachments || message.annotations?.length)" #before>
+        <div v-if="visibleAttachmentReceipts.length || foreignAttachments" class="agents-message-attachments">
+          <AIAttachmentReceipts :attachments="visibleAttachmentReceipts" :load-attachment="loadAttachment" />
           <div v-if="downloadableFileReceipts.length && loadAttachment" class="agents-message-attachment-actions" role="group" aria-label="Download attachments">
             <button
               v-for="receipt in downloadableFileReceipts"
@@ -884,6 +907,14 @@ onBeforeUnmount(() => {
           <p v-if="foreignAttachments" class="k-ai-message-metadata agents-message-attachment-note">{{ foreignAttachments === 1 ? 'A file was attached' : `${foreignAttachments} files were attached` }}; only the person who attached {{ foreignAttachments === 1 ? 'it' : 'them' }} can open {{ foreignAttachments === 1 ? 'it' : 'them' }}.</p>
           <p v-if="downloadError" class="k-ai-message-metadata agents-message-attachment-note" role="alert">{{ downloadError }}</p>
         </div>
+        <PreviewAnnotationsList
+          v-if="message.annotations?.length"
+          class="agents-message-comments"
+          :annotations="message.annotations"
+          :attachment-receipts="attachmentReceipts"
+          :load-attachment="loadAttachment"
+          :load-attachment-by-id="effectiveAttachmentLoader"
+        />
       </template>
       <template v-if="progressVisible" #progress>
         <span v-if="failurePresentation" class="sr-only" :role="failurePhase === 'failed' ? 'alert' : 'status'">{{ failurePresentation.title }}</span>

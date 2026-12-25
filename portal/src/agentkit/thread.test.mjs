@@ -909,3 +909,51 @@ test('dedupeRenderUI handles Antigravity MCP Tool render_ui envelope and ignores
   assert.ok(assistant)
   assert.deepEqual(assistant.tools.map(t => t.id), ['tc-agy-other', 'tc-agy-receipt'])
 })
+
+test('annotationsOf projects valid preview annotations and mergeOptimistic preserves them', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer })
+  const conversation = await load('conversation.ts', {})
+  const view = await load('thread/view.ts', { '../composer': composer, '../conversation': conversation, './reducer': reducer })
+  const state = reducer.emptyChatState('s-ann-1')
+  const valid = {
+    id: 'ann-1',
+    projectName: 'demo-app',
+    comment: 'Change color',
+    documentID: 'doc-1',
+    pagePath: '/todos',
+    viewport: { width: 1280, height: 720 },
+    target: { tag: 'button', locator: '#add', locatorStrategy: 'css' },
+    attachmentID: 'att-1',
+  }
+  reducer.applyEvent(state, {
+    sessionID: 's-ann-1', seq: 1, turnID: 't1', itemID: 'u-1', type: 'item.completed', createdAt: '2026-12-24T00:00:01Z',
+    data: {
+      item: {
+        cluster: 'c1', sessionID: 's-ann-1', seq: 1, id: 'u-1', turnID: 't1', type: 'user_message', status: 'completed',
+        content: 'Address my preview annotations.',
+        data: {
+          attachments: ['att-1'],
+          annotations: [valid, valid, { id: 'bad', comment: '', pagePath: '//evil', viewport: { width: 1, height: 1 }, target: {} }],
+        },
+      },
+    },
+  })
+  const messages = reducer.project(state)
+  const userMsg = messages.find(m => m.role === 'user')
+  assert.ok(userMsg)
+  assert.equal(userMsg.annotations?.length, 1)
+  assert.equal(userMsg.annotations[0].id, 'ann-1')
+  assert.equal(userMsg.annotations[0].projectName, 'demo-app')
+  assert.equal(userMsg.annotations[0].attachmentID, 'att-1')
+
+  const merged = view.mergeOptimistic(messages, [{
+    id: 'u-opt',
+    content: 'Address my preview annotations.',
+    createdAt: '2026-12-24T00:00:02Z',
+    turnID: 't2',
+    annotations: [valid],
+  }])
+  const optMsg = merged.find(m => m.id === 'u-opt')
+  assert.ok(optMsg)
+  assert.equal(optMsg.annotations?.[0]?.id, 'ann-1')
+})

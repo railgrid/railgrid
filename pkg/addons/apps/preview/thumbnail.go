@@ -35,7 +35,11 @@ import (
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication/appauth"
 )
 
-const accessVerb = "access"
+const (
+	accessVerb              = "access"
+	thumbnailViewportWidth  = 1280
+	thumbnailViewportHeight = 720
+)
 
 // Target is a project's development preview target as resolved by the
 // development sandbox.
@@ -174,6 +178,9 @@ func CaptureThumbnail(o ThumbnailOptions) thumbnail.Capturer {
 				return nil, fmt.Errorf("preview browser session handoff: %s", navigationSummary(appauth.RedactURLs(res.text), "the hub handoff did not load"))
 			}
 		}
+		// Reset the shared browser viewport so an earlier mobile annotation
+		// capture cannot affect subsequent project card thumbnails.
+		_, _ = s.call(ctx, toolResize, map[string]any{"width": thumbnailViewportWidth, "height": thumbnailViewportHeight})
 		nav, err := s.call(ctx, toolNavigate, map[string]any{"url": targetURL})
 		if err != nil {
 			return nil, err

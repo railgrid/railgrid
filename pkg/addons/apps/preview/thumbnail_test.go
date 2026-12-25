@@ -176,6 +176,7 @@ func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 type fakeBrowser struct {
 	mu          sync.Mutex
 	navURLs     []string
+	resizes     [][2]int
 	failHandoff bool
 	failNavText string
 }
@@ -190,6 +191,18 @@ func newFakeBrowserConfig(t *testing.T) (*fakeBrowser, *rest.Config) {
 	mux := http.NewServeMux()
 	mux.Handle("/apis/infrastructure.railgrid.ai/v1alpha1/instances/apps-browser/proxy", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		s := mcp.NewServer(&mcp.Implementation{Name: "fake-playwright"}, nil)
+		s.AddTool(&mcp.Tool{Name: toolResize, InputSchema: json.RawMessage(`{"type":"object"}`)},
+			func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				var args struct {
+					Width  int `json:"width"`
+					Height int `json:"height"`
+				}
+				_ = json.Unmarshal(req.Params.Arguments, &args)
+				fb.mu.Lock()
+				fb.resizes = append(fb.resizes, [2]int{args.Width, args.Height})
+				fb.mu.Unlock()
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Resized"}}}, nil
+			})
 		s.AddTool(&mcp.Tool{Name: toolNavigate, InputSchema: json.RawMessage(`{"type":"object"}`)},
 			func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				var args map[string]any
@@ -229,7 +242,7 @@ func newFakeBrowserConfig(t *testing.T) (*fakeBrowser, *rest.Config) {
 }
 
 func TestCaptureThumbnail(t *testing.T) {
-	_, config := newFakeBrowserConfig(t)
+	fb, config := newFakeBrowserConfig(t)
 	var initBody []byte
 	config = rest.CopyConfig(config)
 	config.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
@@ -259,6 +272,12 @@ func TestCaptureThumbnail(t *testing.T) {
 	}
 	if _, err := png.Decode(bytes.NewReader(shot)); err != nil {
 		t.Fatalf("not a PNG: %v", err)
+	}
+	fb.mu.Lock()
+	resizes := append([][2]int(nil), fb.resizes...)
+	fb.mu.Unlock()
+	if len(resizes) != 1 || resizes[0] != [2]int{thumbnailViewportWidth, thumbnailViewportHeight} {
+		t.Fatalf("resizes = %v, want [[%d %d]]", resizes, thumbnailViewportWidth, thumbnailViewportHeight)
 	}
 	var initReq struct {
 		Params struct {

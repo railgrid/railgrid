@@ -42,31 +42,9 @@ type PlanRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// AnnotationCaptureRequest is the payload of the "annotation-capture" custom
-// subresource on projects: it is the picture of an element of the
-// development preview a person annotated, kept as their draft attachment
-// (assistant/annotations.go).
-//
-// +kubebuilder:object:root=true
-// +kubebuilder:storageversion
-// +kubebuilder:resource:path=annotation-capture,scope=Cluster
-type AnnotationCaptureRequest struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	// Input is the request body's "input" member.
-	// +optional
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Input runtime.RawExtension `json:"input,omitempty"`
-	// Result is the response's "result" member.
-	// +optional
-	// +kubebuilder:pruning:PreserveUnknownFields
-	Result runtime.RawExtension `json:"result,omitempty"`
-}
-
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
-		scheme.AddKnownTypes(SchemeGroupVersion, &PlanRequest{}, &AnnotationCaptureRequest{})
+		scheme.AddKnownTypes(SchemeGroupVersion, &PlanRequest{})
 		return nil
 	})
 }

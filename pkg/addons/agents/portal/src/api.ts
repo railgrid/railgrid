@@ -25,6 +25,7 @@ import {
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import { buildAttachmentUploadForm } from '@portal/agentkit/attachmentTransport'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
+import type { PreviewAnnotationTarget } from '@portal/agentkit/thread/types'
 import { parseSupportedProviderUsage } from '@portal/agentkit/providerUsage'
 import type { AgentTemplate } from './agent-template'
 import type {
@@ -133,6 +134,15 @@ interface Envelope<T> {
 export interface SessionsPage {
   items: Session[]
   continue?: string
+}
+
+export interface CaptureAnnotationInput {
+  projectName: string
+  annotationID?: string
+  sessionID?: string
+  pagePath: string
+  viewport: { width: number; height: number }
+  target: PreviewAnnotationTarget
 }
 
 // The run verb's input (README, Verbs): the task, and what an API caller
@@ -394,6 +404,23 @@ export class ApiClient {
       method: 'DELETE', headers: { Accept: 'application/json' },
     })
     if (!response.ok && response.status !== 404) throw await failure(response)
+  }
+
+  // captureAnnotation takes a cropped PNG screenshot of an annotated element
+  // in a project's development preview and keeps it as a caller draft on the agent.
+  captureAnnotation = async (
+    agent: string,
+    input: CaptureAnnotationInput,
+    signal?: AbortSignal,
+  ): Promise<AgentKitAttachmentReceipt> => {
+    const response = await this.ctx.fetch(this.kube.verbPath(R.agents, agent, 'annotation-capture'), {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+      signal,
+    })
+    if (!response.ok) throw await failure(response)
+    return await response.json() as AgentKitAttachmentReceipt
   }
 
   // ---- skills (agents/{name}/skill-catalog, skill-detail) ----------------------

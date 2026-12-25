@@ -253,6 +253,25 @@ type AttachmentsRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// AnnotationCaptureRequest is the payload of the "annotation-capture" verb: capture a cropped screenshot of an annotated element in a project's development preview and keep it as a draft attachment on the agent.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=annotation-capture,scope=Cluster
+type AnnotationCaptureRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 // SkillCatalogRequest is the payload of the "skill-catalog" verb: the workspace's skills as the agent's chat offers them.
 //
 // +kubebuilder:object:root=true
@@ -597,6 +616,7 @@ func init() {
 			&TestRequest{},
 			&EnableInboundRequest{},
 			&AttachmentsRequest{},
+			&AnnotationCaptureRequest{},
 			&SkillCatalogRequest{},
 			&SkillDetailRequest{},
 			&McpAppRequest{},

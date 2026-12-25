@@ -125,6 +125,9 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		Limits:   runtime.Limits{MaxToolRounds: effectiveMaxToolTurns(tp)},
 		Timeout:  tp.Timeout,
 	}
+	if anns := annotationsFromTurnData(tc.Input.Data); len(anns) > 0 {
+		plan.System = append(plan.System, annotationPrompt(anns, nil))
+	}
 
 	// The turn's tools, in the order their names are claimed: a tool whose
 	// name an earlier source took is left out (unique).
