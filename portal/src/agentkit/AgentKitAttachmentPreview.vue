@@ -29,20 +29,11 @@ const previewLoadError = ref(false)
 let previewFile: File | null = null
 const canOpenGallery = computed(() => props.status === 'ready' && Boolean(previewURL.value) && !previewLoadError.value)
 
-function isCoarsePointer(): boolean {
-  return typeof window !== 'undefined'
-    && typeof window.matchMedia === 'function'
-    && window.matchMedia('(hover: none), (any-pointer: coarse)').matches
-}
-
-function onDblClick(event: MouseEvent): void {
-  if (!canOpenGallery.value) return
+function onClick(event: MouseEvent): void {
+  if (!canOpenGallery.value || event.defaultPrevented) return
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
-  emit('open')
-}
-
-function onClick(): void {
-  if (!canOpenGallery.value || !isCoarsePointer()) return
+  event.stopPropagation()
   emit('open')
 }
 
@@ -101,8 +92,7 @@ onBeforeUnmount(revokePreview)
       :role="canOpenGallery ? 'button' : undefined"
       :tabindex="canOpenGallery ? 0 : undefined"
       :aria-label="canOpenGallery ? `Open ${label} in image viewer` : undefined"
-      :title="canOpenGallery ? `${label} · Double-click to view` : undefined"
-      @dblclick="onDblClick"
+      :title="canOpenGallery ? `${label} · Click to view` : undefined"
       @click="onClick"
       @keydown="onKeydown"
     >

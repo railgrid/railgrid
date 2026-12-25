@@ -20,8 +20,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -91,7 +94,11 @@ func servedWorkspace(ws *tenancyv1alpha1.Workspace, role string) *tenancyv1alpha
 			CreationTimestamp: ws.CreationTimestamp,
 			Annotations:       map[string]string{tenancyv1alpha1.CallerRoleAnnotation: role},
 		},
-		Spec:   tenancyv1alpha1.WorkspaceSpec{DisplayName: ws.Spec.DisplayName, Type: ws.Spec.Type},
+		Spec: tenancyv1alpha1.WorkspaceSpec{
+			DisplayName: ws.Spec.DisplayName,
+			Type:        ws.Spec.Type,
+			Navigation:  ws.Spec.Navigation.DeepCopy(),
+		},
 		Status: tenancyv1alpha1.WorkspaceStatus{Phase: ws.Status.Phase, Message: ws.Status.Message},
 	}
 	if out.Spec.Type == "" {
@@ -362,6 +369,114 @@ func (m *Manager) createWorkspace(ctx context.Context, req *resource.Request, ob
 	return servedWorkspace(ws, tenancyv1alpha1.MembershipRoleAdmin), nil
 }
 
+const (
+	maxNavSections        = 24
+	maxNavItems           = 64
+	maxNavSectionIDLen    = 64
+	maxNavSectionLabelLen = 40
+	maxNavItemIDLen       = 128
+)
+
+var (
+	navSectionIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	navItemIDPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9:-]*$`)
+	reservedNavItemIDs  = map[string]bool{
+		"home":           true,
+		"agents:threads": true,
+		"catalog":        true,
+	}
+)
+
+func validateWorkspaceNavigation(nav *tenancyv1alpha1.WorkspaceNavigation) (*tenancyv1alpha1.WorkspaceNavigation, error) {
+	if nav == nil {
+		return nil, nil
+	}
+	if len(nav.Sections) > maxNavSections {
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("spec.navigation.sections may contain at most %d sections", maxNavSections))
+	}
+	if len(nav.Overflow) > maxNavItems {
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("spec.navigation.overflow may contain at most %d items", maxNavItems))
+	}
+
+	seenSections := make(map[string]bool, len(nav.Sections))
+	seenItems := make(map[string]bool)
+
+	validateItem := func(raw, location string) (string, error) {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			return "", apierrors.NewBadRequest(fmt.Sprintf("%s contains an empty item id", location))
+		}
+		if len(item) > maxNavItemIDLen {
+			return "", apierrors.NewBadRequest(fmt.Sprintf("%s item id %q exceeds %d characters", location, item, maxNavItemIDLen))
+		}
+		if !navItemIDPattern.MatchString(item) {
+			return "", apierrors.NewBadRequest(fmt.Sprintf("%s item id %q is invalid", location, item))
+		}
+		if reservedNavItemIDs[item] {
+			return "", apierrors.NewBadRequest(fmt.Sprintf("%s item id %q is anchored and cannot be moved", location, item))
+		}
+		if seenItems[item] {
+			return "", apierrors.NewBadRequest(fmt.Sprintf("spec.navigation contains duplicate item id %q", item))
+		}
+		seenItems[item] = true
+		return item, nil
+	}
+
+	var sections []tenancyv1alpha1.WorkspaceNavSection
+	for i, sec := range nav.Sections {
+		id := strings.TrimSpace(sec.ID)
+		if id == "" {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("spec.navigation.sections[%d].id is required", i))
+		}
+		if len(id) > maxNavSectionIDLen || !navSectionIDPattern.MatchString(id) {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("spec.navigation.sections[%d].id %q is invalid", i, id))
+		}
+		if seenSections[id] {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("spec.navigation.sections contains duplicate id %q", id))
+		}
+		seenSections[id] = true
+
+		label := strings.TrimSpace(sec.Label)
+		if label == "" {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("spec.navigation.sections[%d].label is required", i))
+		}
+		if utf8.RuneCountInString(label) > maxNavSectionLabelLen {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("spec.navigation.sections[%d].label exceeds %d characters", i, maxNavSectionLabelLen))
+		}
+		if len(sec.Items) > maxNavItems {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("spec.navigation.sections[%d].items may contain at most %d items", i, maxNavItems))
+		}
+
+		var items []string
+		for _, rawItem := range sec.Items {
+			item, err := validateItem(rawItem, fmt.Sprintf("spec.navigation.sections[%d].items", i))
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, item)
+		}
+		sections = append(sections, tenancyv1alpha1.WorkspaceNavSection{
+			ID:    id,
+			Label: label,
+			Items: items,
+		})
+	}
+
+	var overflow []string
+	for _, rawItem := range nav.Overflow {
+		item, err := validateItem(rawItem, "spec.navigation.overflow")
+		if err != nil {
+			return nil, err
+		}
+		overflow = append(overflow, item)
+	}
+
+	return &tenancyv1alpha1.WorkspaceNavigation{
+		Sections: sections,
+		Overflow: overflow,
+	}, nil
+}
+
 func (m *Manager) updateWorkspace(ctx context.Context, req *resource.Request, name string, modify func(runtime.Object) (runtime.Object, error)) (runtime.Object, error) {
 	if err := req.RequireOrgScope(workspacesResource); err != nil {
 		return nil, err
@@ -373,29 +488,31 @@ func (m *Manager) updateWorkspace(ctx context.Context, req *resource.Request, na
 	if kcp.IsAddonWorkspace(name) {
 		return nil, apierrors.NewBadRequest("an add-on workspace is named by its add-on request")
 	}
-	current, err := m.getWorkspace(ctx, req, name)
-	if err != nil {
-		return nil, err
-	}
-	modified, err := modify(current)
-	if err != nil {
-		return nil, err
-	}
-	displayName := modified.(*tenancyv1alpha1.Workspace).Spec.DisplayName
-	if displayName == "" {
-		return nil, apierrors.NewBadRequest("spec.displayName is required")
-	}
 	var updated *tenancyv1alpha1.Workspace
-	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		ws, err := m.storedWorkspace(ctx, orgName, name)
 		if err != nil {
 			return err
 		}
-		if ws.Spec.DisplayName == displayName {
+		modified, err := modify(servedWorkspace(ws, tenancyv1alpha1.MembershipRoleAdmin))
+		if err != nil {
+			return err
+		}
+		modifiedSpec := modified.(*tenancyv1alpha1.Workspace).Spec
+		displayName := modifiedSpec.DisplayName
+		if displayName == "" {
+			return apierrors.NewBadRequest("spec.displayName is required")
+		}
+		navigation, err := validateWorkspaceNavigation(modifiedSpec.Navigation)
+		if err != nil {
+			return err
+		}
+		if ws.Spec.DisplayName == displayName && equality.Semantic.DeepEqual(ws.Spec.Navigation, navigation) {
 			updated = ws
 			return nil
 		}
 		ws.Spec.DisplayName = displayName
+		ws.Spec.Navigation = navigation.DeepCopy()
 		updated, err = m.client.Workspaces().Update(ctx, ws, metav1.UpdateOptions{})
 		return err
 	})

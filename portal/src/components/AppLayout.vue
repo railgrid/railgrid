@@ -17,12 +17,23 @@ import { AGENTS_LAUNCHER_RESERVE_PX } from '@/lib/overlayResize'
 import { useAddonDocksStore } from '@/stores/addonDocks'
 import { normalizeNavFilterQuery, shouldHandleQuickSearchShortcut } from '@/composables/navFilter'
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
+import NavigationCustomizer from '@/components/NavigationCustomizer.vue'
 import WorkspaceOverflowMenu from '@/components/WorkspaceOverflowMenu.vue'
 import WorkspaceSwitcher from '@/components/WorkspaceSwitcher.vue'
 import FirstWorkspaceWizard from '@/components/FirstWorkspaceWizard.vue'
 import NavIcon from '@/components/NavIcon.vue'
-import { Blocks, ChevronRight, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Search, X, Command } from 'lucide-vue-next'
-import { activeChild, addonNavGroups, filterNavGroups, isActiveRoute, partitionWorkspaceItems, type NavGroup, type NavItem } from '@/lib/shellNavigation'
+import ModalDialog from '@/portalkit/ModalDialog.vue'
+import { toast } from '@/portalkit/toast'
+import { Blocks, ChevronRight, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Search, SlidersHorizontal, X, Command } from 'lucide-vue-next'
+import {
+  activeChild,
+  filterNavGroups,
+  isActiveRoute,
+  resolveWorkspaceNavigation,
+  type NavGroup,
+  type NavItem,
+  type WorkspaceNavigation,
+} from '@/lib/shellNavigation'
 
 const { scopePath, routePath } = useScopedNavigation()
 
@@ -139,10 +150,33 @@ watch(
   { immediate: true },
 )
 const consoleItems = computed<NavItem[]>(() => [{ label: 'Home', to: scopePath('/'), icon: Home, exact: true }])
-// The add-ons, grouped: the ones a person works in, then the ones those are
-// built on (lib/shellNavigation.ts). The sidebar lists each one's sections
-// below it; the horizontal and floating docks have room for the add-ons only.
-const addonGroups = computed(() => addonNavGroups(addonsStore.withPages, scopePath))
+// The add-ons, resolved from the workspace's saved layout (or out-of-box defaults).
+// The sidebar lists each entry's sections below it; the horizontal and floating
+// docks show the ordered entries flat.
+const canCustomizeNav = computed(() => {
+  const workspace = tenantStore.activeWorkspace
+  return Boolean(
+    tenantStore.orgUUID
+    && workspace?.clusterName
+    && workspace.type !== 'Addon'
+    && workspace.role === 'admin'
+    && addonsStore.loaded,
+  )
+})
+const resolvedNav = computed(() =>
+  resolveWorkspaceNavigation(addonsStore.withPages, scopePath, tenantStore.activeWorkspace?.navigation),
+)
+const searchableNavGroups = computed<NavGroup[]>(() => {
+  const groups: NavGroup[] = []
+  if (resolvedNav.value.topItems.length) {
+    groups.push({ key: 'top', items: resolvedNav.value.topItems })
+  }
+  groups.push(...resolvedNav.value.sections)
+  if (resolvedNav.value.overflowItems.length) {
+    groups.push({ key: 'overflow', label: 'MORE', items: resolvedNav.value.overflowItems })
+  }
+  return groups
+})
 // The add-on catalog, where the workspace has one (an add-on's own workspace
 // binds nothing). It sits at the foot of the dock, by the account menu.
 const catalogItem = computed<NavItem | null>(() => {
@@ -150,7 +184,13 @@ const catalogItem = computed<NavItem | null>(() => {
   if (!workspace?.clusterName || workspace.type === 'Addon') return null
   return { label: 'Add-ons', to: scopePath('/addons'), icon: Blocks, exact: true }
 })
-const staticNavItems = computed<NavItem[]>(() => [...consoleItems.value, ...addonGroups.value.flatMap(group => group.items), ...(catalogItem.value ? [catalogItem.value] : [])])
+const staticNavItems = computed<NavItem[]>(() => [
+  ...consoleItems.value,
+  ...resolvedNav.value.topItems,
+  ...resolvedNav.value.sections.flatMap(group => group.items),
+  ...resolvedNav.value.overflowItems,
+  ...(catalogItem.value ? [catalogItem.value] : []),
+])
 
 // Bind the browser route to the pure shell-navigation predicates. Keeping
 // this adapter local makes the template concise while the matching rules can
@@ -171,6 +211,9 @@ function handleLogout() {
 const { sidebarExpanded, sidebarHovered, narrow, toggleSidebar, closeNarrowSidebar } = useSidebarExpansion()
 
 const workspaceOverflowOpen = ref(false)
+const customizingNav = ref(false)
+const navSaving = ref(false)
+const navSaveError = ref('')
 const navFilterQuery = ref('')
 const navFilterInputRef = ref<HTMLInputElement | null>(null)
 const navFilterFocused = ref(false)
@@ -196,8 +239,8 @@ const {
   sidebarExpanded,
   sidebarHovered,
   narrow,
-  isBlocked: () => navFilterFocused.value || workspaceOverflowOpen.value,
-  extraExpanded: () => workspaceOverflowOpen.value,
+  isBlocked: () => navFilterFocused.value || workspaceOverflowOpen.value || customizingNav.value,
+  extraExpanded: () => workspaceOverflowOpen.value || customizingNav.value,
   isKeyboardFocusTarget: target => target === navFilterInputRef.value,
 })
 const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
@@ -278,7 +321,7 @@ const mobilePageTitle = computed(() => {
   for (const item of consoleItems.value) {
     if (isActive(item.to, item.exact, item.excludePrefixes)) return item.label
   }
-  for (const group of addonGroups.value) {
+  for (const group of searchableNavGroups.value) {
     for (const item of group.items) {
       const child = activeChild(route.path, item)
       if (child) return child.label
@@ -337,33 +380,16 @@ const activeNavFilterQuery = computed(() =>
 )
 
 const filteredConsoleItems = computed(() => consoleItems.value.filter(item => !activeNavFilterQuery.value || item.label.toLowerCase().includes(activeNavFilterQuery.value)))
-const filteredAddonGroups = computed(() => filterNavGroups(addonGroups.value, activeNavFilterQuery.value))
-
-const WORKSPACE_PINS_KEY = 'railgrid.sidebar.workspacePins'
-function loadWorkspacePins(): string[] {
-  if (typeof window === 'undefined') return []
-  try {
-    const raw = window.localStorage.getItem(WORKSPACE_PINS_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string' && v.length > 0) : []
-  } catch {
-    return []
+const filteredSearchGroups = computed(() => filterNavGroups(searchableNavGroups.value, activeNavFilterQuery.value))
+const displayedNavGroups = computed<NavGroup[]>(() => {
+  if (activeNavFilterQuery.value) return filteredSearchGroups.value
+  const groups: NavGroup[] = []
+  if (resolvedNav.value.topItems.length) {
+    groups.push({ key: 'top', items: resolvedNav.value.topItems })
   }
-}
-const workspacePinnedAddons = ref<string[]>(loadWorkspacePins())
-const workspacePinnedSet = computed(() => new Set(workspacePinnedAddons.value))
-
-function toggleWorkspacePin(addonName: string) {
-  const next = new Set(workspacePinnedAddons.value)
-  if (next.has(addonName)) next.delete(addonName)
-  else next.add(addonName)
-  const list = [...next]
-  workspacePinnedAddons.value = list
-  if (typeof window !== 'undefined') {
-    try { window.localStorage.setItem(WORKSPACE_PINS_KEY, JSON.stringify(list)) } catch {}
-  }
-}
+  groups.push(...resolvedNav.value.sections)
+  return groups
+})
 
 function onWorkspaceOverflowOpenChange(open: boolean) {
   workspaceOverflowOpen.value = open
@@ -372,15 +398,55 @@ function onWorkspaceOverflowOpenChange(open: boolean) {
   }
 }
 
-function groupVisibleItems(group: NavGroup): NavItem[] {
-  if (activeNavFilterQuery.value || group.key !== 'workspace') return group.items
-  return partitionWorkspaceItems(group.items, workspacePinnedSet.value).pinned
+function openCustomizer() {
+  if (!canCustomizeNav.value) return
+  navSaveError.value = ''
+  navFilterQuery.value = ''
+  workspaceOverflowOpen.value = false
+  customizingNav.value = true
+  if (isVerticalDock.value && narrow.value && !sidebarExpanded.value) {
+    toggleSidebar()
+  }
 }
 
-function groupOverflowItems(group: NavGroup): NavItem[] {
-  if (activeNavFilterQuery.value || group.key !== 'workspace') return []
-  return partitionWorkspaceItems(group.items, workspacePinnedSet.value).manageable
+function closeCustomizer() {
+  if (navSaving.value) return
+  customizingNav.value = false
+  navSaveError.value = ''
+  scheduleHoverIdleCheck()
 }
+
+async function handleSaveNavigation(nextNav: WorkspaceNavigation | null) {
+  const org = tenantStore.orgUUID
+  const ws = tenantStore.activeWorkspace?.uuid
+  if (!org || !ws || navSaving.value) return
+  navSaving.value = true
+  navSaveError.value = ''
+  try {
+    const result = await tenantStore.patchWorkspaceNavigation(org, ws, nextNav)
+    if (tenantStore.orgUUID !== org || tenantStore.activeWorkspace?.uuid !== ws) return
+    if (!result.ok) {
+      navSaveError.value = result.error || 'Could not save navigation layout.'
+      toast('error', navSaveError.value)
+      return
+    }
+    customizingNav.value = false
+    toast('ok', nextNav === null ? 'Navigation reset to defaults.' : 'Workspace navigation saved.')
+    scheduleHoverIdleCheck()
+  } finally {
+    navSaving.value = false
+  }
+}
+
+watch(
+  [() => tenantStore.orgUUID, () => tenantStore.activeWorkspace?.uuid, canCustomizeNav],
+  ([org, ws, allowed], [prevOrg, prevWs]) => {
+    if (org !== prevOrg || ws !== prevWs || !allowed) {
+      customizingNav.value = false
+      navSaveError.value = ''
+    }
+  },
+)
 
 // An add-on's sections show while a person is in it, and while a search
 // matches them. The chevron overrides that for as long as the page is open.
@@ -503,7 +569,7 @@ const contextStatus = computed<ContextStatus>(() => {
       @mouseleave="onSidebarMouseLeave"
       @focusin="onSidebarFocusIn"
       @focusout="onSidebarFocusOut"
-      @keydown.esc="narrow && sidebarExpanded ? closeMobileDrawerAndFocus() : (isHoverOverlay && resetSidebarHover())"
+      @keydown.esc="customizingNav ? closeCustomizer() : (narrow && sidebarExpanded ? closeMobileDrawerAndFocus() : (isHoverOverlay && resetSidebarHover()))"
     >
       <!-- Header: fixed 40px brand slot + always-mounted WorkspaceSwitcher so
            icons stay anchored and modals (CreateWorkspaceDialog) never unmount
@@ -549,7 +615,7 @@ const contextStatus = computed<ContextStatus>(() => {
         </button>
       </div>
 
-      <div v-if="contextStatus.visible && isDrawerLabelsVisible" class="shell-vertical-ops-row mt-1.5 flex min-w-0 items-center px-2">
+      <div v-if="contextStatus.visible && isDrawerLabelsVisible && !customizingNav" class="shell-vertical-ops-row mt-1.5 flex min-w-0 items-center px-2">
         <span
           class="shell-context-status shell-context-status--vertical flex min-w-0 flex-1 items-center gap-1 px-0 py-0"
           :class="contextStatus.textClass"
@@ -562,6 +628,19 @@ const contextStatus = computed<ContextStatus>(() => {
         </span>
       </div>
 
+      <NavigationCustomizer
+        v-if="customizingNav"
+        variant="sidebar"
+        :addons="addonsStore.withPages"
+        :scope-path="scopePath"
+        :saved-navigation="tenantStore.activeWorkspace?.navigation ?? null"
+        :saving="navSaving"
+        :error="navSaveError"
+        @save="handleSaveNavigation"
+        @cancel="closeCustomizer"
+      />
+
+      <template v-else>
       <!-- Quick search (Ctrl+K / Cmd+K): fixed 36px height + anchored icon
            column prevents vertical/horizontal jump on expand/collapse. -->
       <div class="py-1.5">
@@ -639,8 +718,8 @@ const contextStatus = computed<ContextStatus>(() => {
         <span class="min-w-0 truncate pr-2 transition-opacity duration-150" :class="isDrawerLabelsVisible ? 'opacity-100' : 'opacity-0'">{{ consoleItem.label }}</span>
       </router-link>
 
-      <!-- Navigation groups: unlabeled top items (Threads), then WORK and WORKSPACE dividers. -->
-      <template v-for="(group, groupIndex) in filteredAddonGroups" :key="group.key">
+      <!-- Navigation groups: unlabeled top items (Threads), then customizable sections and More overflow. -->
+      <template v-for="(group, groupIndex) in displayedNavGroups" :key="group.key">
         <div v-if="group.label" class="mt-2 mb-1 flex h-4 shrink-0 items-center">
           <span
             v-if="isDrawerLabelsVisible"
@@ -651,7 +730,7 @@ const contextStatus = computed<ContextStatus>(() => {
           <span v-else class="mx-2 h-px w-full bg-border-default/60" role="separator" :title="group.label" />
         </div>
         <div v-else-if="groupIndex > 0" class="mx-2 my-1.5 h-px shrink-0 bg-border-default/60" role="separator" />
-        <template v-for="item in groupVisibleItems(group)" :key="item.to">
+        <template v-for="item in group.items" :key="item.to">
           <div
             class="shell-nav-row flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
             :class="isActive(item.to, item.exact, item.excludePrefixes) && !inShownSection(item)
@@ -702,21 +781,28 @@ const contextStatus = computed<ContextStatus>(() => {
             </router-link>
           </div>
         </template>
+      </template>
+
+      <template v-if="!activeNavFilterQuery && (resolvedNav.overflowItems.length || canCustomizeNav)">
+        <div
+          v-if="resolvedNav.sections.length === 0"
+          class="mx-2 my-1.5 h-px shrink-0 bg-border-default/60"
+          role="separator"
+        />
         <WorkspaceOverflowMenu
-          v-if="groupOverflowItems(group).length"
-          :items="groupOverflowItems(group)"
-          :pinned-names="workspacePinnedSet"
+          :items="resolvedNav.overflowItems"
+          :can-customize="canCustomizeNav"
           :expanded="isDrawerLabelsVisible"
           :dock-side="dockState.mode === 'right' ? 'right' : 'left'"
           :is-item-active="item => isActive(item.to, item.exact, item.excludePrefixes)"
           :is-child-active="path => isActive(path)"
-          @toggle-pin="toggleWorkspacePin"
+          @customize="openCustomizer"
           @open-change="onWorkspaceOverflowOpenChange"
         />
       </template>
 
       <div
-        v-if="isDrawerLabelsVisible && navFilterQuery.trim() && !filteredConsoleItems.length && !filteredAddonGroups.length"
+        v-if="isDrawerLabelsVisible && navFilterQuery.trim() && !filteredConsoleItems.length && !filteredSearchGroups.length"
         class="px-3 py-4 text-xs text-text-secondary"
         role="status"
       >
@@ -785,6 +871,7 @@ const contextStatus = computed<ContextStatus>(() => {
           </div>
         </div>
       </div>
+      </template>
     </aside>
 
     <!-- HORIZONTAL BAR (top or bottom) -->
@@ -859,6 +946,17 @@ const contextStatus = computed<ContextStatus>(() => {
           <span>{{ item.label }}</span>
         </router-link>
       </div>
+
+      <button
+        v-if="canCustomizeNav"
+        type="button"
+        class="shell-nav-customize-btn flex h-7 w-7 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-surface-overlay/50 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        aria-label="Customize navigation"
+        title="Customize navigation"
+        @click="openCustomizer"
+      >
+        <SlidersHorizontal class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+      </button>
 
       <AccountAccessMenu
         :show-undock="dockState.mode !== 'float'"
@@ -1020,6 +1118,17 @@ const contextStatus = computed<ContextStatus>(() => {
 
         <div class="mx-0.5 h-5 w-px bg-border-default/40" />
 
+        <button
+          v-if="canCustomizeNav"
+          type="button"
+          class="shell-nav-customize-btn flex h-7 w-7 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-surface-overlay/50 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          aria-label="Customize navigation"
+          title="Customize navigation"
+          @click="openCustomizer"
+        >
+          <SlidersHorizontal class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+
         <AccountAccessMenu
           :show-undock="hasCustomPos && !isDragging"
           :undock-label="dockActionLabel"
@@ -1028,6 +1137,27 @@ const contextStatus = computed<ContextStatus>(() => {
         />
       </div>
     </div>
+
+    <ModalDialog
+      :open="customizingNav && !isVerticalDock"
+      title="Customize workspace navigation"
+      description="Sections and add-on placement apply to everyone in this workspace."
+      size="sm"
+      :busy="navSaving"
+      @close="closeCustomizer"
+    >
+      <NavigationCustomizer
+        v-if="customizingNav && !isVerticalDock"
+        variant="modal"
+        :addons="addonsStore.withPages"
+        :scope-path="scopePath"
+        :saved-navigation="tenantStore.activeWorkspace?.navigation ?? null"
+        :saving="navSaving"
+        :error="navSaveError"
+        @save="handleSaveNavigation"
+        @cancel="closeCustomizer"
+      />
+    </ModalDialog>
 
   </div>
 </template>
@@ -1126,6 +1256,7 @@ const contextStatus = computed<ContextStatus>(() => {
   .shell-nav-link,
   .shell-nav-row,
   .shell-nav-sections-toggle,
+  .shell-nav-customize-btn,
   .shell-quick-search-clear {
     min-height: 44px;
   }

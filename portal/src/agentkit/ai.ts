@@ -131,6 +131,7 @@ export interface AIConversationRailLabels {
   loading?: string
   list?: string
   unread?: string
+  waitingQuestion?: string
   updating?: string
   pin?: string
   unpin?: string

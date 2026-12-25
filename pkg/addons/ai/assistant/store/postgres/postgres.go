@@ -264,7 +264,13 @@ const sessionColumns = `cluster, id, owner_kind, owner_name, owner_uid, created_
 
 const sessionSelectColumns = `s.cluster, s.id, s.owner_kind, s.owner_name, s.owner_uid, s.created_by, s.visibility, s.title, s.runtime, s.model,
 	s.settings, s.runtime_state, s.archived, s.event_seq, s.item_seq, s.created_at, s.updated_at,
-	COALESCE(at.id, ''), COALESCE(at.status, '')`
+	COALESCE(at.id, ''), COALESCE(at.status, ''),
+	COALESCE(CASE WHEN at.status = 'waiting' THEN (
+		SELECT r.kind FROM assistant_requests r
+		WHERE r.cluster = s.cluster AND r.session_id = s.id AND r.turn_id = at.id AND r.state = 'pending'
+		ORDER BY r.created_at DESC, r.id DESC
+		LIMIT 1
+	) END, '')`
 
 const sessionActiveTurnJoin = `LEFT JOIN assistant_turns at ON at.cluster = s.cluster AND at.session_id = s.id AND at.status IN ` + activeStatuses
 
@@ -283,10 +289,12 @@ func scanSessionWithActiveTurn(row scanner) (assistant.Session, error) {
 	var s assistant.Session
 	var settings, runtimeState []byte
 	var activeTurnStatus string
+	var activeRequestKind string
 	err := row.Scan(&s.Scope.Cluster, &s.ID, &s.Scope.OwnerKind, &s.Scope.Owner, &s.Scope.OwnerUID, &s.CreatedBy,
 		&s.Visibility, &s.Title, &s.Runtime, &s.Model, &settings, &runtimeState, &s.Archived,
-		&s.EventSeq, &s.ItemSeq, &s.CreatedAt, &s.UpdatedAt, &s.ActiveTurnID, &activeTurnStatus)
+		&s.EventSeq, &s.ItemSeq, &s.CreatedAt, &s.UpdatedAt, &s.ActiveTurnID, &activeTurnStatus, &activeRequestKind)
 	s.ActiveTurnStatus = assistant.TurnStatus(activeTurnStatus)
+	s.ActiveRequestKind = assistant.RequestKind(activeRequestKind)
 	s.Settings, s.RuntimeState = settings, runtimeState
 	s.CreatedAt, s.UpdatedAt = s.CreatedAt.UTC(), s.UpdatedAt.UTC()
 	return s, err

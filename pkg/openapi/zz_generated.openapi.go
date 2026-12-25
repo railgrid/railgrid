@@ -98,6 +98,8 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.Workspace":                 schema_railgrid_apis_tenancy_v1alpha1_Workspace(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceAddonServer":      schema_railgrid_apis_tenancy_v1alpha1_WorkspaceAddonServer(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceList":             schema_railgrid_apis_tenancy_v1alpha1_WorkspaceList(ref),
+		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceNavSection":       schema_railgrid_apis_tenancy_v1alpha1_WorkspaceNavSection(ref),
+		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceNavigation":       schema_railgrid_apis_tenancy_v1alpha1_WorkspaceNavigation(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceSpec":             schema_railgrid_apis_tenancy_v1alpha1_WorkspaceSpec(ref),
 		"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceStatus":           schema_railgrid_apis_tenancy_v1alpha1_WorkspaceStatus(ref),
 		v1.APIGroup{}.OpenAPIModelName():                                               schema_pkg_apis_meta_v1_APIGroup(ref),
@@ -3227,6 +3229,92 @@ func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceList(ref common.ReferenceCal
 	}
 }
 
+func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceNavSection(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "WorkspaceNavSection is one named section in a workspace's navigation.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"id": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ID is the stable identifier for the section (for example \"work\", \"workspace\", or a slug generated for a custom section).",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"label": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Label is the display name shown in the navigation sidebar.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Items lists the item IDs displayed in this section, in order.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"id", "label"},
+			},
+		},
+	}
+}
+
+func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceNavigation(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "WorkspaceNavigation stores a workspace's shared sidebar navigation layout. Section order is significant, so Sections is intentionally a plain list.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"sections": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Sections are the visible navigation sections in display order.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceNavSection"),
+									},
+								},
+							},
+						},
+					},
+					"overflow": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Overflow lists item IDs tucked into the More overflow menu, in order.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceNavSection"},
+	}
+}
+
 func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3269,12 +3357,18 @@ func schema_railgrid_apis_tenancy_v1alpha1_WorkspaceSpec(ref common.ReferenceCal
 							Ref:         ref("github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceAddonServer"),
 						},
 					},
+					"navigation": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Navigation customizes how bound add-ons and built-in items are grouped and ordered in the console's workspace navigation. Unset, the console uses its built-in default sections (Work and Workspace) and ordering.",
+							Ref:         ref("github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceNavigation"),
+						},
+					},
 				},
 				Required: []string{"displayName"},
 			},
 		},
 		Dependencies: []string{
-			"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceAddonServer"},
+			"github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceAddonServer", "github.com/railgrid/railgrid/apis/tenancy/v1alpha1.WorkspaceNavigation"},
 	}
 }
 

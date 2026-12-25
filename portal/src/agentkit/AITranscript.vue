@@ -14,7 +14,7 @@ import {
   galleryItemsSignature,
   type ImageGalleryItem,
 } from '../portalkit/imageGallery'
-import { createTranscriptGallerySync } from './transcriptGallery'
+import { createTranscriptGallerySync, resolveTranscriptGalleryClickTarget } from './transcriptGallery'
 
 ensureAgentUIStyles()
 
@@ -22,8 +22,6 @@ const rootRef = ref<HTMLElement | null>(null)
 const galleryOpen = ref(false)
 const galleryImages = ref<ImageGalleryItem[]>([])
 const galleryIndex = ref(0)
-
-const GALLERY_TRIGGER_SELECTOR = '.k-ai-attachment-receipt[data-k-gallery-ready="true"], .k-ai-markdown-image-frame:not([data-gallery-state="error"])'
 
 let observer: MutationObserver | null = null
 
@@ -78,20 +76,10 @@ function openGalleryForTarget(container: Element | null): void {
   galleryOpen.value = true
 }
 
-function onDblClick(event: MouseEvent): void {
-  if (!(event.target instanceof Element)) return
-  if (event.target.closest('.k-ai-image-expand, .k-ai-attachment-receipt__retry')) return
-  const container = event.target.closest(GALLERY_TRIGGER_SELECTOR)
-  if (!container) return
-  event.preventDefault()
-  openGalleryForTarget(container)
-}
-
 function onClick(event: MouseEvent): void {
-  if (!(event.target instanceof Element)) return
-  const expandBtn = event.target.closest('.k-ai-image-expand')
-  if (!expandBtn) return
-  const container = expandBtn.closest(GALLERY_TRIGGER_SELECTOR)
+  if (galleryOpen.value) return
+  const selection = typeof window !== 'undefined' ? window.getSelection?.() : null
+  const container = resolveTranscriptGalleryClickTarget(event, selection)
   if (!container) return
   event.preventDefault()
   event.stopPropagation()
@@ -103,7 +91,6 @@ function onClick(event: MouseEvent): void {
   <div
     ref="rootRef"
     class="k-ai-transcript"
-    @dblclick="onDblClick"
     @click="onClick"
   >
     <slot />

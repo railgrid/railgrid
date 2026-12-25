@@ -112,6 +112,12 @@ function createFakeDOM() {
         if (part === '[data-message-id]') return Boolean(this.dataset.messageId)
         if (part === '.k-ai-conversation-turn[id]') return this.classListContains('k-ai-conversation-turn') && Boolean(this.id)
         if (part === '[data-gallery-state="error"]') return this.dataset.galleryState === 'error'
+        if (part === '.k-ai-attachment-receipt[data-k-gallery-ready="true"]') {
+          return this.classListContains('k-ai-attachment-receipt') && this.dataset.kGalleryReady === 'true'
+        }
+        if (part === '.k-ai-markdown-image-frame:not([data-gallery-state="error"])') {
+          return this.classListContains('k-ai-markdown-image-frame') && this.dataset.galleryState !== 'error'
+        }
         if (part.startsWith('.')) return this.classListContains(part.slice(1))
         return this.tagName === part.toUpperCase()
       })
@@ -224,6 +230,8 @@ test('attachMarkdownImages wraps eligible images, excludes trace/linked/unsafe i
     // Eligible images wrapped in plain <span> frame with native <button> expand control (no nested role="button").
     assert.equal(first.imgA.parent.className, 'k-ai-markdown-image-frame')
     assert.equal(first.imgA.parent.getAttribute('role'), null)
+    assert.equal(first.imgA.parent.title, 'Pool saturation · Click to view')
+    assert.doesNotMatch(first.imgA.parent.title, /Double-click/)
     const expandBtn = first.imgA.parent.children.find((c) => c.className === 'k-ai-image-expand')
     assert.ok(expandBtn)
     assert.equal(expandBtn.tagName, 'BUTTON')
@@ -247,7 +255,7 @@ test('attachMarkdownImages wraps eligible images, excludes trace/linked/unsafe i
     assert.equal(expandBtn.disabled, true)
     first.imgA.dispatchEvent('load')
     assert.equal(first.imgA.parent.dataset.galleryState, undefined)
-    assert.equal(first.imgA.parent.title, 'Pool saturation · Double-click to view')
+    assert.equal(first.imgA.parent.title, 'Pool saturation · Click to view')
     assert.equal(expandBtn.disabled, false)
 
     // Unhydrated railgrid-attachment images are skipped; hydrated ones use stable attachment IDs across blob URLs.
@@ -377,6 +385,112 @@ test('createTranscriptGallerySync coalesces burst mutations, waits for unwired s
   }
 })
 
+test('resolveTranscriptGalleryClickTarget handles single-click delegation, expand button, modifiers, links, and active text selection', async () => {
+  const { transcriptGallery } = await loadGalleryModules()
+  const { FakeElement } = createFakeDOM()
+
+  const makeEvent = (target, overrides = {}) => ({
+    target,
+    defaultPrevented: false,
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    ...overrides,
+  })
+
+  // Ready user receipt.
+  const readyReceipt = new FakeElement('div')
+  readyReceipt.className = 'k-ai-attachment-receipt k-ai-attachment-receipt--interactive'
+  readyReceipt.dataset.kGalleryReady = 'true'
+  const receiptImg = readyReceipt.appendChild(new FakeElement('img'))
+  const receiptExpand = readyReceipt.appendChild(new FakeElement('button'))
+  receiptExpand.className = 'k-ai-image-expand'
+  const receiptExpandIcon = receiptExpand.appendChild(new FakeElement('svg'))
+  assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(receiptImg)), readyReceipt)
+
+  // Unready user receipt.
+  const unreadyReceipt = new FakeElement('div')
+  unreadyReceipt.className = 'k-ai-attachment-receipt'
+  const unreadyImg = unreadyReceipt.appendChild(new FakeElement('img'))
+  const retryBtn = unreadyReceipt.appendChild(new FakeElement('button'))
+  retryBtn.className = 'k-ai-attachment-receipt__retry'
+  assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(unreadyImg)), null)
+  assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(retryBtn)), null)
+
+  // Retry button inside a ready receipt still does not open the gallery.
+  const readyRetryBtn = readyReceipt.appendChild(new FakeElement('button'))
+  readyRetryBtn.className = 'k-ai-attachment-receipt__retry'
+  assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(readyRetryBtn)), null)
+
+  // Markdown image frame (ready vs errored).
+  const mdFrame = new FakeElement('span')
+  mdFrame.className = 'k-ai-markdown-image-frame'
+  const mdImg = mdFrame.appendChild(new FakeElement('img'))
+  const mdExpand = mdFrame.appendChild(new FakeElement('button'))
+  mdExpand.className = 'k-ai-image-expand'
+  assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(mdImg)), mdFrame)
+
+  const errFrame = new FakeElement('span')
+  errFrame.className = 'k-ai-markdown-image-frame'
+  errFrame.dataset.galleryState = 'error'
+  const errImg = errFrame.appendChild(new FakeElement('img'))
+  const errExpand = errFrame.appendChild(new FakeElement('button'))
+  errExpand.className = 'k-ai-image-expand'
+  assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(errImg)), null)
+  assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(errExpand)), null)
+
+  // Linked image must not open the gallery.
+  const linkInsideFrame = mdFrame.appendChild(new FakeElement('a'))
+  linkInsideFrame.setAttribute('href', 'https://example.com')
+  const linkedImg = linkInsideFrame.appendChild(new FakeElement('img'))
+  assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(linkedImg)), null)
+
+  // Expand button (or its SVG child) opens enclosing container even with modifiers or active text selection.
+  const activeSelection = {
+    isCollapsed: false,
+    toString: () => 'selected text',
+    containsNode: () => true,
+  }
+  assert.equal(
+    transcriptGallery.resolveTranscriptGalleryClickTarget(
+      makeEvent(receiptExpand, { metaKey: true, ctrlKey: true }),
+      activeSelection,
+    ),
+    readyReceipt,
+  )
+  assert.equal(
+    transcriptGallery.resolveTranscriptGalleryClickTarget(
+      makeEvent(receiptExpandIcon, { shiftKey: true, altKey: true }),
+      activeSelection,
+    ),
+    readyReceipt,
+  )
+  assert.equal(
+    transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(mdExpand), activeSelection),
+    mdFrame,
+  )
+
+  // Modifier clicks and defaultPrevented skip opening on image surface.
+  for (const mod of ['metaKey', 'ctrlKey', 'shiftKey', 'altKey']) {
+    assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(mdImg, { [mod]: true })), null)
+    assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(receiptImg, { [mod]: true })), null)
+  }
+  assert.equal(
+    transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(mdImg, { defaultPrevented: true })),
+    null,
+  )
+
+  // Non-collapsed selection overlapping container suppresses opening; unrelated selection still opens.
+  assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(mdImg), activeSelection), null)
+  const unrelatedSelection = {
+    isCollapsed: false,
+    toString: () => 'selected elsewhere',
+    containsNode: () => false,
+  }
+  assert.equal(transcriptGallery.resolveTranscriptGalleryClickTarget(makeEvent(mdImg), unrelatedSelection), mdFrame)
+})
+
 test('composer image previews stay clean, avoid nested ARIA controls, and only open gallery when ready', async () => {
   const previewSrc = await readFile(path.join(here, 'AgentKitAttachmentPreview.vue'), 'utf8')
   const composerSrc = await readFile(path.join(here, 'AIConversationComposer.vue'), 'utf8')
@@ -385,15 +499,19 @@ test('composer image previews stay clean, avoid nested ARIA controls, and only o
   assert.match(previewSrc, /role="group"/)
   assert.match(previewSrc, /k-agentkit-attachment-preview__frame--interactive/)
   assert.match(previewSrc, /@error="previewLoadError = true"/)
-  assert.match(previewSrc, /@dblclick="onDblClick"/)
   assert.match(previewSrc, /@click="onClick"/)
+  assert.match(previewSrc, /Click to view/)
   assert.match(previewSrc, /@keydown="onKeydown"/)
+  assert.doesNotMatch(previewSrc, /@dblclick/)
+  assert.doesNotMatch(previewSrc, /Double-click/)
+  assert.doesNotMatch(previewSrc, /isCoarsePointer/)
   assert.doesNotMatch(previewSrc, /k-ai-image-expand/, '48x48 composer tile must stay visually clean')
 
   assert.match(composerSrc, /import ImageGalleryViewer from '\.\.\/portalkit\/ImageGalleryViewer\.vue'/)
   assert.match(composerSrc, /readyComposerGalleryImages/)
   assert.match(composerSrc, /chip\.status === 'ready' && chip\.file !== undefined && assistantAttachmentIsImage\(chip\.file\)/)
   assert.match(composerSrc, /sourceLabel:\s*'Composer draft'/)
+  assert.match(composerSrc, /function openComposerGallery\([^)]*\): void \{\s*if \(chip\.status !== 'ready' \|\| composerGalleryOpen\.value\) return/)
   assert.match(composerSrc, /watch\(\(\) => props\.draftScopeKey/)
   assert.match(composerSrc, /watch\(\(\) => props\.submitting/)
   assert.match(composerSrc, /@open="openComposerGallery\(chip\)"/)
@@ -412,16 +530,19 @@ test('whole-thread gallery wires receipts, markdown images, and coalesced AITran
   assert.match(receiptsSrc, /gallerySource:\s*'user'/)
   assert.match(receiptsSrc, /variant\?:\s*'compact'\s*\|\s*'inline'/)
   assert.match(receiptsSrc, /k-ai-image-expand/)
+  assert.match(receiptsSrc, /Click to view/)
+  assert.doesNotMatch(receiptsSrc, /Double-click/)
   assert.match(receiptsSrc, /@error="markPreviewError\(attachment\)"/)
   assert.doesNotMatch(receiptsSrc, /:role="[^"]*\?\s*'button'/, 'receipt wrapper must remain role="group"')
 
   assert.match(agentMarkdownSrc, /attachMarkdownImages\(wrapRef\.value, '\.k-ai-markdown img'\)/)
 
   assert.match(transcriptSrc, /createTranscriptGallerySync/)
+  assert.match(transcriptSrc, /resolveTranscriptGalleryClickTarget/)
   assert.match(transcriptSrc, /MutationObserver/)
   assert.match(transcriptSrc, /sync\.notifyMutation\(\)/)
   assert.match(transcriptSrc, /sync\.setSignature\(/)
-  assert.match(transcriptSrc, /@dblclick="onDblClick"/)
+  assert.doesNotMatch(transcriptSrc, /@dblclick/)
   assert.match(transcriptSrc, /@click="onClick"/)
   assert.doesNotMatch(transcriptSrc, /@keydown="onKeydown"/, 'expand button provides native keyboard activation')
   assert.match(transcriptSrc, /<ImageGalleryViewer/)
