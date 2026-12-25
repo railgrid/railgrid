@@ -591,42 +591,6 @@
   width: 100%;
 }
 
-.k-ai-thread__tool-details {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  padding: 2px 0 4px;
-}
-
-.k-ai-thread__tool-section {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.k-ai-thread__tool-label {
-  color: var(--color-text-muted, #60637b);
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.k-ai-thread__tool-pre {
-  margin: 0;
-  padding: 4px 0;
-  max-block-size: 192px;
-  overflow: auto;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--color-text-primary, #14152a);
-  font-size: 11.5px;
-  line-height: 1.4;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .k-ai-thread__turn-error {
   margin-top: 8px;
   padding: 8px 10px;

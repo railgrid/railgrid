@@ -110,6 +110,7 @@ watch(
 
 const fullOutput = computed(() => outputLines(view.value).join('\n'))
 const hasOutput = computed(() => outputLines(view.value).length > 0)
+const hasError = computed(() => Boolean(view.value?.error))
 const showTerminalStatus = computed(() => {
   const s = status.value
   const code = view.value?.exitCode
@@ -124,7 +125,7 @@ const showMeta = computed(() => Boolean(
 ))
 
 watch(
-  [() => view.value?.command, () => view.value?.input, fullOutput, wrapOutput, expandedViewport, showArguments],
+  [() => view.value?.command, () => view.value?.input, fullOutput, () => view.value?.error, wrapOutput, expandedViewport, showArguments],
   () => {
     void nextTick(syncScrollFades)
   },
@@ -135,7 +136,7 @@ async function copyExecution(): Promise<void> {
   resetCopy()
   const generation = copyGeneration
   try {
-    await navigator.clipboard.writeText([view.value?.command || view.value?.input, fullOutput.value].filter(Boolean).join('\n\n'))
+    await navigator.clipboard.writeText([view.value?.command || view.value?.input, fullOutput.value, view.value?.error].filter(Boolean).join('\n\n'))
     if (generation !== copyGeneration) return
     copyState.value = 'Copied'
     copyTimer = setTimeout(() => { copyState.value = '' }, 2000)
@@ -248,7 +249,7 @@ function outputLines(execution?: AIExecutionView): readonly string[] {
         <div v-if="view.command" class="k-ai-execution-details__command" :class="{ 'is-wrapped': wrapOutput }">
           <span aria-hidden="true" class="k-ai-execution-details__prompt">$ </span>{{ view.command }}
         </div>
-        <div v-if="view.input && hasOutput" class="k-ai-execution-details__args-group">
+        <div v-if="view.input && (hasOutput || hasError)" class="k-ai-execution-details__args-group">
           <button
             type="button"
             class="k-ai-execution-details__subtoggle"
@@ -268,10 +269,14 @@ function outputLines(execution?: AIExecutionView): readonly string[] {
         </div>
         <pre v-else-if="view.input" class="k-ai-execution-details__input" :class="{ 'is-wrapped': wrapOutput }">{{ view.input }}</pre>
         <template v-if="hasOutput">
-          <div v-if="view.outputLabel === 'Error' || (showArguments && view.outputLabel)" class="k-ai-execution-details__label" :class="{ 'is-error': view.outputLabel === 'Error' }">{{ view.outputLabel }}</div>
+          <div v-if="view.outputLabel === 'Error' || ((showArguments || hasError) && view.outputLabel)" class="k-ai-execution-details__label" :class="{ 'is-error': view.outputLabel === 'Error' }">{{ view.outputLabel }}</div>
           <pre class="k-ai-execution-details__output" :class="{ 'is-wrapped': wrapOutput, 'is-error': view.outputLabel === 'Error' }">{{ fullOutput }}</pre>
         </template>
-        <div v-else-if="status.busy || (!view.input && !view.command)" class="k-ai-execution-details__no-output">{{ status.busy ? 'Waiting for output…' : 'No output' }}</div>
+        <template v-if="hasError">
+          <div class="k-ai-execution-details__label is-error">Error</div>
+          <pre class="k-ai-execution-details__output is-error" :class="{ 'is-wrapped': wrapOutput }">{{ view.error }}</pre>
+        </template>
+        <div v-if="!hasOutput && !hasError && (status.busy || (!view.input && !view.command))" class="k-ai-execution-details__no-output">{{ status.busy ? 'Waiting for output…' : 'No output' }}</div>
       </div>
 
       <div v-if="showMeta" class="k-ai-execution-details__meta">

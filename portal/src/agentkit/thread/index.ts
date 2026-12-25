@@ -16,7 +16,7 @@ export {
   sanitizedMarkdown,
 } from '../markdown'
 
-export { formatToolDetails, toolCallToActivityRow, type FormattedToolDetails } from './activity'
+export { formatToolDetails, toolCallToActivityRow, toolCallToExecutionView, type FormattedToolDetails } from './activity'
 
 export {
   defaultSessionTitle,

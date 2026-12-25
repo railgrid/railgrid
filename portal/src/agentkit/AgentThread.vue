@@ -23,13 +23,12 @@ import AITurnProgress from './AITurnProgress.vue'
 import AgentGenerativeUIView from './AgentGenerativeUIView.vue'
 import AgentMarkdown from './AgentMarkdown.vue'
 import AgentRequestCard from './AgentRequestCard.vue'
-import type { AIExecutionView } from './activity'
 import { formatAIWorkedDuration, type AITurnProgressStatus } from './conversation'
 import { renderAssistantReply } from './markdown'
 import { CITATION_LINK_PREFIX, stripResourceCitations, type CitedObject, type CitedResource, type ResourceCitationContext } from './resourceCitations'
 import type { AddonResourceRoutes } from '../addons/addonResourceRoutes'
 import { ensureAgentUIStyles } from './styles'
-import { formatToolDetails, toolCallToActivityRow } from './thread/activity'
+import { toolCallToActivityRow, toolCallToExecutionView } from './thread/activity'
 import type { ChatMessage, QuestionReply, ToolCall } from './thread/types'
 import type { AgentThreadController } from './thread/useAgentThread'
 import { useResourceRouteCatalog } from './useResourceRouteCatalog'
@@ -226,30 +225,6 @@ function toggleToolRow(messageID: string, rowID: string): void {
 
 function toolByID(tools: readonly ToolCall[], id: string): ToolCall | undefined {
   return tools.find(tool => tool.id === id)
-}
-
-function executionViewFor(tool: ToolCall): AIExecutionView {
-  const formatted = formatToolDetails(tool)
-  const output: string[] = []
-  if (formatted.output) output.push(formatted.output)
-  if (formatted.error && formatted.error !== formatted.output) output.push(formatted.error)
-  const status = tool.outcomeUnknown
-    ? 'outcome_unknown'
-    : formatted.error
-      ? 'failed'
-      : tool.pending ? 'running' : 'succeeded'
-  const durationMs = typeof tool.durationMS === 'number' && Number.isFinite(tool.durationMS) && tool.durationMS >= 0
-    ? tool.durationMS
-    : undefined
-  return {
-    heading: tool.name ? `Tool · ${tool.name}` : 'Tool',
-    ...(formatted.args ? { input: formatted.args, inputLabel: 'Arguments' } : {}),
-    ...(output.length ? { output } : {}),
-    outputLabel: formatted.error && !formatted.output ? 'Error' : output.length ? 'Output' : undefined,
-    status,
-    ...(tool.exitCode !== undefined ? { exitCode: tool.exitCode } : {}),
-    ...(durationMs !== undefined ? { durationMs } : {}),
-  }
 }
 
 function uiToolsFor(message: ChatMessage): ToolCall[] {
@@ -508,7 +483,7 @@ onBeforeUnmount(() => {
                             :row="row"
                             :message="message"
                           >
-                            <AIExecutionDetails :execution="executionViewFor(tool)" variant="activity" />
+                            <AIExecutionDetails :execution="toolCallToExecutionView(tool)" variant="activity" />
                           </slot>
                         </template>
                       </template>

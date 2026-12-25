@@ -98,6 +98,8 @@ export interface AIExecutionView {
   output?: readonly string[]
   /** Optional label rendered above activity output (for example, `Error`). */
   outputLabel?: string
+  /** Optional error message rendered separately from output with error styling. */
+  error?: string
   status?: string
   /** Caller copy is accepted only for known statuses. */
   statusLabel?: string
