@@ -162,7 +162,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	config.MCPServers = append(config.MCPServers, a.harnessSelfMCP(tp, cluster, turn, token)...)
 	// The workspace's add-on tools and its skills reach a harness over MCP
 	// too (harness_workspace.go).
-	system := append(systemPrompt(tp, turn.Trigger), a.sideQuestionSystemPrompts(ctx, tc)...)
+	system := append(systemPrompt(tp, turn.Trigger, false), a.sideQuestionSystemPrompts(ctx, tc)...)
 	if folderWorkspacePrompt != "" {
 		system = append(system, folderWorkspacePrompt)
 	}

@@ -36,9 +36,10 @@ import (
 
 var volatilePromptTimeRe = regexp.MustCompile(`The time is \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\.`)
 
-// StableSystemPrompt replaces volatile per-turn RFC3339 timestamps injected by
-// coordinators so consecutive turns with identical instructions reuse the warm
-// pooled ACP session instead of churning processes every second.
+// StableSystemPrompt defensively replaces volatile per-turn RFC3339 timestamps
+// still injected by older coordinators or callers so consecutive turns with
+// identical instructions reuse the warm pooled ACP session instead of churning
+// processes every second.
 func StableSystemPrompt(prompt string) string {
 	return volatilePromptTimeRe.ReplaceAllString(prompt, "The time is <timestamp>.")
 }
@@ -86,9 +87,9 @@ type SessionSpec struct {
 	// AdditionalDirs tracks extra directories mounted into the session so
 	// EvictWorkdir removes pooled sessions holding any of them open.
 	AdditionalDirs []string
-	SystemPrompt       string
-	Meta               map[string]any
-	MCPServers         []harness.MCPServer
+	SystemPrompt   string
+	Meta           map[string]any
+	MCPServers     []harness.MCPServer
 	// Fingerprint identifies process-scoped invariants (workdir, additionalDirs,
 	// env, sandbox mode, systemPrompt, MCP server names). When a warm handle's
 	// Fingerprint differs, the pool recycles the process and resumes SessionID.
@@ -100,17 +101,17 @@ type SessionSpec struct {
 // SessionHandle represents one persistent ACP child process and its cached
 // live session state.
 type SessionHandle struct {
-	Key         string
-	ProxyKey    string
-	SessionID   string
-	Fingerprint string
+	Key            string
+	ProxyKey       string
+	SessionID      string
+	Fingerprint    string
 	Workdir        string
 	AdditionalDirs []string
 	Process        *Process
-	Conn        *Conn
-	Caps        Capabilities
-	ProxySecret string
-	OpenResult  json.RawMessage
+	Conn           *Conn
+	Caps           Capabilities
+	ProxySecret    string
+	OpenResult     json.RawMessage
 
 	mu                sync.RWMutex
 	configOptions     []ConfigOption
@@ -523,7 +524,7 @@ func (p *SessionPool) Acquire(
 		}
 	}
 	if evictHandle != nil {
-		stopAndLeave(evictHandle, evictLeave)
+		_ = stopAndLeave(evictHandle, evictLeave)
 		if p.mcpProxy != nil {
 			p.mcpProxy.RemoveSession(FirstNonEmpty(evictHandle.ProxyKey, evictKey))
 		}
@@ -584,7 +585,7 @@ func (p *SessionPool) Acquire(
 	p.mu.Unlock()
 	p.startingWG.Done()
 	if replaceOld != nil {
-		stopAndLeave(replaceOld, replaceLv)
+		_ = stopAndLeave(replaceOld, replaceLv)
 		if p.mcpProxy != nil {
 			p.mcpProxy.RemoveSession(FirstNonEmpty(replaceOld.ProxyKey, replaceOld.Key))
 		}
@@ -723,10 +724,10 @@ func (p *SessionPool) coldStart(
 		Workdir:        filepath.Clean(spec.Cwd),
 		AdditionalDirs: cleanDirSlice(spec.AdditionalDirs),
 		Process:        procHandle,
-		Conn:        procHandle.Conn,
-		Caps:        caps,
-		ProxySecret: proxySecret,
-		OpenResult:  append(json.RawMessage(nil), sessionResp.Result...),
+		Conn:           procHandle.Conn,
+		Caps:           caps,
+		ProxySecret:    proxySecret,
+		OpenResult:     append(json.RawMessage(nil), sessionResp.Result...),
 	}
 	if len(opts) > 0 {
 		h.UpdateConfigOptions(opts)

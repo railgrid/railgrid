@@ -34,7 +34,6 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -136,7 +135,6 @@ func TestHarnessAgentAttachments(t *testing.T) {
 	)
 
 	ws := alice.cluster(t, teamCluster)
-	kube := alice.kube(t, teamCluster)
 	httpClient := &http.Client{
 		Timeout:   30 * time.Second,
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, //nolint:gosec // self-signed e2e hub cert
@@ -347,14 +345,8 @@ func TestHarnessAgentAttachments(t *testing.T) {
 		}, "--credential", cred.encoded, "--state-dir", stateDir, "--ssh-port", "22", "--ssh-user", "tester", "--ssh-password", "secret", "--insecure-skip-tls-verify")
 		waitForEdgeReady(t, "coder", "claude")
 
-		if _, err := kube.CoreV1().Secrets("default").Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "claude-key", Labels: map[string]string{"railgrid.ai/owner": "ai"}},
-			StringData: map[string]string{"apiKey": "not-a-real-key"},
-		}, metav1.CreateOptions{}); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := ws.Resource(modelProvidersGVR).Create(ctx, object("ai.railgrid.ai/v1alpha1", "ModelProvider", "claude-prov", map[string]any{
-			"type": "claude-code", "secretRef": map[string]any{"name": "claude-key", "key": "apiKey"},
+			"type": "claude-code", "authMode": "host",
 		}), metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -474,9 +466,8 @@ func TestHarnessAgentAttachments(t *testing.T) {
 	})
 
 	t.Run("LiveAntigravityACP", func(t *testing.T) {
-		liveKey := strings.TrimSpace(os.Getenv("RAILGRID_E2E_LIVE_AGY_KEY"))
-		if liveKey == "" {
-			t.Skip("RAILGRID_E2E_LIVE_AGY_KEY not set")
+		if strings.TrimSpace(os.Getenv("RAILGRID_E2E_LIVE_AGY_HOST")) == "" && strings.TrimSpace(os.Getenv("RAILGRID_E2E_LIVE_AGY_KEY")) == "" {
+			t.Skip("RAILGRID_E2E_LIVE_AGY_HOST / RAILGRID_E2E_LIVE_AGY_KEY not set")
 		}
 		repoDir := t.TempDir()
 		initRepo(t, repoDir)
@@ -491,14 +482,8 @@ func TestHarnessAgentAttachments(t *testing.T) {
 		startAgentEnv(t, "live-agy", nil, "--credential", cred.encoded, "--state-dir", t.TempDir(), "--ssh-port", "22", "--ssh-user", "tester", "--ssh-password", "secret", "--insecure-skip-tls-verify")
 		waitForEdgeReady(t, "live-agy", "antigravity")
 
-		if _, err := kube.CoreV1().Secrets("default").Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "live-agy-key", Labels: map[string]string{"railgrid.ai/owner": "ai"}},
-			StringData: map[string]string{"apiKey": liveKey},
-		}, metav1.CreateOptions{}); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := ws.Resource(modelProvidersGVR).Create(ctx, object("ai.railgrid.ai/v1alpha1", "ModelProvider", "live-agy-prov", map[string]any{
-			"type": "antigravity", "secretRef": map[string]any{"name": "live-agy-key", "key": "apiKey"},
+			"type": "antigravity", "authMode": "host",
 		}), metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}

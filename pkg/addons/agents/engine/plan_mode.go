@@ -30,6 +30,7 @@ import (
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	runnerharness "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 const (
@@ -162,11 +163,15 @@ func sessionMode(raw json.RawMessage) string {
 }
 
 // isExplicitExecutionMode reports whether an ACP mode string explicitly
-// represents exiting Plan Mode into an execution posture (never matching
-// "plan", "read-only", or lazy "default" startup updates).
+// represents exiting Plan Mode into an execution posture. OnModeChanged is
+// strictly gated on inPrompt == true (ai/assistant/runtime/harness/state.go:463),
+// so pre-prompt startup "default" notifications do not trigger it, while an
+// in-prompt switch to "default" (used by Codex, Antigravity, and Claude's
+// manual-approve option) is an intentional Plan Mode exit. "plan" and
+// "read-only" remain false.
 func isExplicitExecutionMode(mode string) bool {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "accept-edits", "acceptedits", "bypasspermissions", "bypass", "agent-full-access", "full-auto", "code", "agent":
+	case "default", "accept-edits", "acceptedits", "bypasspermissions", "bypass", "agent-full-access", "full-auto", "code", "agent":
 		return true
 	default:
 		return false
@@ -337,31 +342,7 @@ func isPlanModeReadOnlyTool(tool tools.Tool) bool {
 	if n == "web_search" || n == "web_fetch" {
 		return true
 	}
-	if idx := strings.LastIndex(n, "__"); idx >= 0 && idx+2 < len(n) {
-		n = n[idx+2:]
-	}
-	tokens := strings.FieldsFunc(n, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
-	})
-	if len(tokens) == 0 {
-		return false
-	}
-	for _, tok := range tokens {
-		switch tok {
-		case "create", "update", "delete", "remove", "purge", "drop", "truncate",
-			"write", "edit", "replace", "patch", "modify", "mutate", "put", "post",
-			"exec", "execute", "run", "apply", "merge", "deploy", "sync", "reset",
-			"rebuild", "clear", "revoke", "send", "trigger", "set", "approve", "grant",
-			"insert", "upsert", "add", "append", "rename", "move", "copy", "close",
-			"cancel", "kill", "stop", "start", "restart", "publish", "push", "commit":
-			return false
-		}
-	}
-	switch tokens[0] {
-	case "get", "list", "read", "search", "find", "inspect", "describe", "show", "view", "lookup":
-		return true
-	}
-	return false
+	return runnerharness.IsReadOnlyToolName(n)
 }
 
 // PlanModeApprover wraps a native model-runtime or workspace-MCP approver so

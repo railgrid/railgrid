@@ -1179,34 +1179,6 @@ func isSHA256Hex(s string) bool {
 
 var errWorkdirRejected = errors.New("antigravity launch workdir is not a managed task checkout")
 
-func sessionSupportsMode(raw json.RawMessage, want string) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	if opt, ok := acp.FindConfigOption(acp.ExtractConfigOptions(raw), "mode", "mode"); ok {
-		for _, o := range opt.Options {
-			if strings.TrimSpace(o.Value) == want {
-				return true
-			}
-		}
-	}
-	var resp struct {
-		Modes *struct {
-			AvailableModes []struct {
-				ID string `json:"id"`
-			} `json:"availableModes"`
-		} `json:"modes"`
-	}
-	if json.Unmarshal(raw, &resp) != nil || resp.Modes == nil {
-		return false
-	}
-	return slices.ContainsFunc(resp.Modes.AvailableModes, func(m struct {
-		ID string `json:"id"`
-	}) bool {
-		return m.ID == want
-	})
-}
-
 func hostAuthFileSignature(home string) string {
 	paths := []string{
 		filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),

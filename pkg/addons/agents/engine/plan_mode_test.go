@@ -157,12 +157,12 @@ func TestPlanModeApproverRecheck(t *testing.T) {
 }
 
 func TestIsExplicitExecutionModeAndToolEffect(t *testing.T) {
-	for _, m := range []string{"", "default", "plan", "read-only"} {
+	for _, m := range []string{"", "plan", "read-only"} {
 		if isExplicitExecutionMode(m) {
 			t.Errorf("isExplicitExecutionMode(%q) = true, want false", m)
 		}
 	}
-	for _, m := range []string{"accept-edits", "acceptEdits", "agent-full-access", "bypassPermissions"} {
+	for _, m := range []string{"default", "accept-edits", "acceptEdits", "agent-full-access", "bypassPermissions"} {
 		if !isExplicitExecutionMode(m) {
 			t.Errorf("isExplicitExecutionMode(%q) = false, want true", m)
 		}

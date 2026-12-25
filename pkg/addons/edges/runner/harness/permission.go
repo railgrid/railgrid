@@ -195,3 +195,38 @@ func EffectivePermissionMode(ceiling, requested string) string {
 	}
 	return maxMode
 }
+
+// IsReadOnlyToolName reports whether a tool name (optionally prefixed with an
+// MCP server namespace such as "server__") looks read-only and contains no
+// mutating verb tokens.
+func IsReadOnlyToolName(name string) bool {
+	t := strings.ToLower(strings.TrimSpace(name))
+	if t == "" {
+		return false
+	}
+	if idx := strings.LastIndex(t, "__"); idx >= 0 && idx+2 < len(t) {
+		t = t[idx+2:]
+	}
+	tokens := strings.FieldsFunc(t, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	if len(tokens) == 0 {
+		return false
+	}
+	for _, tok := range tokens {
+		switch tok {
+		case "create", "update", "delete", "remove", "purge", "drop", "truncate",
+			"write", "edit", "replace", "patch", "modify", "mutate", "put", "post",
+			"exec", "execute", "run", "apply", "merge", "deploy", "sync", "reset",
+			"rebuild", "clear", "revoke", "send", "trigger", "set", "approve", "grant",
+			"insert", "upsert", "add", "append", "rename", "move", "copy", "close",
+			"cancel", "kill", "stop", "start", "restart", "publish", "push", "commit":
+			return false
+		}
+	}
+	switch tokens[0] {
+	case "get", "list", "read", "search", "find", "inspect", "describe", "show", "view", "lookup":
+		return true
+	}
+	return false
+}

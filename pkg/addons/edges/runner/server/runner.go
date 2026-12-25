@@ -994,14 +994,6 @@ func (r *Runner) Resume(ctx context.Context, request runner.ResumeRequest) (runn
 	return receiptForResponse(attempt.Receipt), nil
 }
 
-// resumePermissionLocked handles a resume that carries a verdict on an
-// outstanding permission request, and reports whether it did.
-//
-// handled is false only when the resume names no permission AND the attempt is
-// not parked on one — the ordinary clarification-or-plain resume, which the
-// caller goes on to process. Every other combination is decided here, including
-// the mismatches, because answering the wrong request is exactly what the id is
-// there to prevent.
 // SetSessionConfig applies a live configuration update to an idle pooled ACP
 // session managed by the adapter.
 func (r *Runner) SetSessionConfig(ctx context.Context, sessionID string, req runner.SessionConfigRequest) (runner.SessionConfigResponse, error) {
@@ -1070,6 +1062,14 @@ func (r *Runner) CloseSession(_ context.Context, sessionID string) error {
 	return nil
 }
 
+// resumePermissionLocked handles a resume that carries a verdict on an
+// outstanding permission request, and reports whether it did.
+//
+// handled is false only when the resume names no permission AND the attempt is
+// not parked on one — the ordinary clarification-or-plain resume, which the
+// caller goes on to process. Every other combination is decided here, including
+// the mismatches, because answering the wrong request is exactly what the id is
+// there to prevent.
 func (r *Runner) resumePermissionLocked(attempt *attemptRecord, request runner.ResumeRequest, opKey, fingerprint string) (runner.Receipt, bool, error) {
 	outstanding := attempt.Receipt.Permission
 	if request.PermissionID == "" && outstanding == nil {

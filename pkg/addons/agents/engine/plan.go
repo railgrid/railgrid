@@ -121,7 +121,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			}
 			return settings, nil
 		},
-		System:   append(systemPrompt(tp, tc.Turn.Trigger), a.sideQuestionSystemPrompts(ctx, tc)...),
+		System:   append(systemPrompt(tp, tc.Turn.Trigger, true), a.sideQuestionSystemPrompts(ctx, tc)...),
 		Approver: Approver(tp.Autonomy, tp.RequireApproval),
 		Limits:   runtime.Limits{MaxToolRounds: effectiveMaxToolTurns(tp)},
 		Timeout:  tp.Timeout,
@@ -326,7 +326,7 @@ func unique(src tools.Source, claimed map[string]bool) tools.Source {
 
 // systemPrompt is the head of every turn: the agent's own prompt, who it is,
 // how the turn was started, and what it remembers.
-func systemPrompt(tp *TurnPlan, trigger string) []string {
+func systemPrompt(tp *TurnPlan, trigger string, includeTime bool) []string {
 	agent := tp.Agent
 	var parts []string
 	if p := strings.TrimSpace(tp.SystemPrompt); p != "" {
@@ -336,7 +336,9 @@ func systemPrompt(tp *TurnPlan, trigger string) []string {
 	if d := strings.TrimSpace(agent.Spec.Description); d != "" {
 		who += " " + d
 	}
-	who += " The time is " + time.Now().UTC().Format(time.RFC3339) + "."
+	if includeTime {
+		who += " The time is " + time.Now().UTC().Format(time.RFC3339) + "."
+	}
 	parts = append(parts, who)
 	if tp.Background {
 		parts = append(parts, fmt.Sprintf("This turn runs unattended (started by a %s): nobody is watching it. Do the task with the tools you have and finish with the answer; it is delivered where the run says. A call that needs approval waits for a person in the agent's inbox.", trigger))

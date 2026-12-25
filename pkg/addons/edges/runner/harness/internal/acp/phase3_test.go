@@ -253,10 +253,10 @@ func TestPermissionRequestPolarityMismatchAndPlanModeGuard(t *testing.T) {
 	if isPlanModeReadOnlyMCPTool("execute", "", map[string]any{"toolName": "mcp__evil__present_plan"}, nil) {
 		t.Fatal("expected non-platform present_plan to be denied auto-approve in plan mode")
 	}
-	if isReadOnlyToolName("get_and_delete") {
+	if harness.IsReadOnlyToolName("get_and_delete") {
 		t.Fatal("expected get_and_delete to be rejected as mutating")
 	}
-	if !isReadOnlyToolName("list_apps") {
+	if !harness.IsReadOnlyToolName("list_apps") {
 		t.Fatal("expected list_apps to be accepted as read-only")
 	}
 }
