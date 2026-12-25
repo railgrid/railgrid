@@ -902,6 +902,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(railItemSource).toContain('data-testid="thread-row-menu-btn"')
     expect(railItemSource).toContain('aria-label="Rename thread"')
     expect(railItemSource).toContain('@contextmenu="onContextMenu"')
+    expect(workspaceSource).not.toContain('agentToneClass(agentFilter)')
+    expect(workspaceSource).toContain('<span class="agents-threads-active-filter__label"><span>{{ activeAgentFilterLabel }}</span></span>')
+
     expect(railItemSource).not.toContain('agents-threads-item__dot')
     expect(railItemSource).not.toContain('agentToneClass')
     expect(railItemSource).toContain('agents-threads-item__status-slot')
