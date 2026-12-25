@@ -1212,25 +1212,6 @@ railgrid-addon-agents .agents-trace-reasoning-disclosure {
   min-width: 0;
   gap: 4px;
 }
-railgrid-addon-agents .agents-trace-mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-block-end: 6px;
-  font-size: 11px;
-  color: var(--color-text-muted, #8587a1);
-}
-railgrid-addon-agents .agents-trace-mode__label {
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  opacity: 0.8;
-}
-railgrid-addon-agents .agents-trace-mode__value {
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--color-border-subtle, rgba(138, 140, 166, 0.25));
-  color: var(--color-text-secondary, #8a8ca6);
-}
 railgrid-addon-agents .agents-trace-plan {
   display: grid;
   gap: 4px;
