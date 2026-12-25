@@ -1577,6 +1577,21 @@ func TestHandleSessionUpdateStandardACPMetadataPlanAndMode(t *testing.T) {
 	if modeData.Type != "railgrid.mode" || modeData.Mode != "accept-edits" {
 		t.Fatalf("unexpected mode payload: %+v", modeData)
 	}
+
+	// 4. Empty plan update emits railgrid.plan with non-nil empty entries to clear prior plan.
+	emitted = nil
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-acp",
+		"update":{"sessionUpdate":"plan","entries":[]}
+	}`)); err != nil {
+		t.Fatalf("empty plan update: %v", err)
+	}
+	if len(emitted) != 1 || emitted[0].Type != "progress" || emitted[0].Message != "" {
+		t.Fatalf("unexpected empty plan event: %+v", emitted)
+	}
+	if string(emitted[0].Data) != `{"entries":[],"type":"railgrid.plan"}` {
+		t.Fatalf("unexpected empty plan payload: %s", string(emitted[0].Data))
+	}
 }
 
 func TestCountDiffLinesTrailingNewline(t *testing.T) {
@@ -1589,5 +1604,20 @@ func TestCountDiffLinesTrailingNewline(t *testing.T) {
 	adds, dels = countDiffLines(&created, &empty)
 	if adds != 0 || dels != 2 {
 		t.Fatalf("deleted file diff = (+%d, -%d), want (+0, -2)", adds, dels)
+	}
+
+	// Two separated edits at the start and end of a 1000-line file must count only 2/2.
+	baseLines := make([]string, 1000)
+	for i := range baseLines {
+		baseLines[i] = "same line"
+	}
+	newLines := append([]string(nil), baseLines...)
+	newLines[0] = "changed first"
+	newLines[999] = "changed last"
+	oldBig := strings.Join(baseLines, "\n") + "\n"
+	newBig := strings.Join(newLines, "\n") + "\n"
+	adds, dels = countDiffLines(&oldBig, &newBig)
+	if adds != 2 || dels != 2 {
+		t.Fatalf("separated edits diff = (+%d, -%d), want (+2, -2)", adds, dels)
 	}
 }

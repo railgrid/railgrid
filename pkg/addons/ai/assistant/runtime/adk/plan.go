@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 )
 
 // writeTodosTool is the deep agent's checklist tool, registered when
@@ -42,18 +43,11 @@ const (
 	maxPlanBytes     = 64 << 10
 )
 
-// Plan is the model's checklist as a PlanEvent carries it.
-type Plan struct {
-	Steps []PlanStep `json:"steps"`
-}
+// Plan aliases the shared runtime checklist carried by PlanEvent.
+type Plan = runtime.Plan
 
-// PlanStep is one item of the checklist; Status is pending, in_progress or
-// completed, and at most one step is in progress.
-type PlanStep struct {
-	Content    string `json:"content"`
-	ActiveForm string `json:"activeForm"`
-	Status     string `json:"status"`
-}
+// PlanStep aliases one item of the shared runtime plan checklist.
+type PlanStep = runtime.PlanStep
 
 type planStep = PlanStep
 

@@ -19,6 +19,8 @@ package dispatch
 import (
 	"context"
 	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 // Observer receives what an attempt's stream says, as it says it.
@@ -56,18 +58,11 @@ type Observer interface {
 	Aborted(ctx context.Context) error
 }
 
-// ToolLocation represents a file path and optional line referenced by a tool call.
-type ToolLocation struct {
-	Path string `json:"path"`
-	Line *int   `json:"line,omitempty"`
-}
+// ToolLocation aliases the shared harness file location type.
+type ToolLocation = harness.ToolLocation
 
-// ToolDiff summarizes a file diff emitted by a tool call.
-type ToolDiff struct {
-	Path      string `json:"path"`
-	Additions int    `json:"additions,omitempty"`
-	Deletions int    `json:"deletions,omitempty"`
-}
+// ToolDiff aliases the shared harness file diff summary type.
+type ToolDiff = harness.ToolDiff
 
 // ToolMeta carries optional standard ACP presentation metadata for a tool call.
 type ToolMeta struct {
@@ -77,12 +72,8 @@ type ToolMeta struct {
 	Diffs     []ToolDiff     `json:"diffs,omitempty"`
 }
 
-// PlanEntry is one step of an ACP execution plan.
-type PlanEntry struct {
-	Content  string `json:"content"`
-	Status   string `json:"status"`
-	Priority string `json:"priority,omitempty"`
-}
+// PlanEntry aliases the shared harness plan entry type.
+type PlanEntry = harness.PlanEntry
 
 // ToolResult is one finished tool call.
 type ToolResult struct {

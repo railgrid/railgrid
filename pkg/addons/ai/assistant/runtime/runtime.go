@@ -91,6 +91,19 @@ type Hydrated struct {
 	Images []Image
 }
 
+// Plan is a turn's checklist as carried by x.*.plan journal events.
+type Plan struct {
+	Steps []PlanStep `json:"steps"`
+}
+
+// PlanStep is one item of a turn's plan checklist.
+type PlanStep struct {
+	Content    string `json:"content"`
+	ActiveForm string `json:"activeForm,omitempty"`
+	Status     string `json:"status"`
+	Priority   string `json:"priority,omitempty"`
+}
+
 // ToolLocation represents a file path and optional line referenced by a tool call.
 type ToolLocation struct {
 	Path string `json:"path"`

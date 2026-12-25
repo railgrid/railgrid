@@ -26,6 +26,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/pmezard/go-difflib/difflib"
+
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
@@ -64,26 +66,14 @@ type Subagent struct {
 	ReasoningSeq          int
 }
 
-// ToolCallLocation represents a file location referenced by an ACP tool call.
-type ToolCallLocation struct {
-	Path string `json:"path"`
-	Line *int   `json:"line,omitempty"`
-}
+// ToolCallLocation aliases the shared harness file location type.
+type ToolCallLocation = harness.ToolLocation
 
-// ToolCallDiff summarizes a structured ACP diff content block without storing
-// full patch payloads inside tool metadata.
-type ToolCallDiff struct {
-	Path      string `json:"path"`
-	Additions int    `json:"additions,omitempty"`
-	Deletions int    `json:"deletions,omitempty"`
-}
+// ToolCallDiff aliases the shared harness file diff summary type.
+type ToolCallDiff = harness.ToolDiff
 
-// PlanEntry represents one step of an ACP session plan notification.
-type PlanEntry struct {
-	Content  string `json:"content"`
-	Status   string `json:"status"`
-	Priority string `json:"priority,omitempty"`
-}
+// PlanEntry aliases the shared harness plan entry type.
+type PlanEntry = harness.PlanEntry
 
 // ToolCallUpdate holds parsed fields of an ACP tool_call / tool_call_update event.
 type ToolCallUpdate struct {
@@ -346,31 +336,30 @@ const (
 	maxPlanEntries    = 32
 	maxPlanEntryRunes = 200
 	maxToolLocations  = 8
-	maxToolDiffs      = 16
 )
 
 func (s *RunState) handlePlanUpdate(raw json.RawMessage) error {
+	type rawPlanEntry struct {
+		Content  string `json:"content"`
+		Status   string `json:"status"`
+		Priority string `json:"priority"`
+	}
 	var payload struct {
-		Entries []struct {
-			Content  string `json:"content"`
-			Status   string `json:"status"`
-			Priority string `json:"priority"`
-		} `json:"entries"`
-		Steps []struct {
-			Content  string `json:"content"`
-			Status   string `json:"status"`
-			Priority string `json:"priority"`
-		} `json:"steps"`
+		Entries *[]rawPlanEntry `json:"entries"`
+		Steps   *[]rawPlanEntry `json:"steps"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil
 	}
-	rawEntries := payload.Entries
-	if len(rawEntries) == 0 {
-		rawEntries = payload.Steps
-	}
-	if len(rawEntries) == 0 {
+	if payload.Entries == nil && payload.Steps == nil {
 		return nil
+	}
+	var rawEntries []rawPlanEntry
+	if payload.Entries != nil {
+		rawEntries = *payload.Entries
+	}
+	if len(rawEntries) == 0 && payload.Steps != nil {
+		rawEntries = *payload.Steps
 	}
 	entries := make([]PlanEntry, 0, min(len(rawEntries), maxPlanEntries))
 	for _, entry := range rawEntries {
@@ -403,9 +392,7 @@ func (s *RunState) handlePlanUpdate(raw json.RawMessage) error {
 			Priority: priority,
 		})
 	}
-	if len(entries) == 0 {
-		return nil
-	}
+	// Emit explicit empty plans too so callers clear the previous plan.
 	data, err := json.Marshal(map[string]any{
 		"type":    "railgrid.plan",
 		"entries": entries,
@@ -574,10 +561,10 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		}
 	}
 	if diffs := s.extractContentDiffs(tc.Content); len(diffs) > 0 {
-		snap.Diffs = mergeToolDiffs(snap.Diffs, diffs)
+		snap.Diffs = harness.MergeToolDiffs(snap.Diffs, diffs)
 	}
 	if diffs := s.extractContentDiffs(tc.RawOutput); len(diffs) > 0 {
-		snap.Diffs = mergeToolDiffs(snap.Diffs, diffs)
+		snap.Diffs = harness.MergeToolDiffs(snap.Diffs, diffs)
 	}
 	s.toolCalls[id] = snap
 	_, known := s.ToolNames[id]
@@ -1669,7 +1656,7 @@ func (s *RunState) extractContentDiffs(raw json.RawMessage) []ToolCallDiff {
 }
 
 func (s *RunState) collectContentDiffs(raw json.RawMessage, depth int, out *[]ToolCallDiff) {
-	if depth > 4 || len(*out) >= maxToolDiffs {
+	if depth > 4 || len(*out) >= harness.MaxToolDiffs {
 		return
 	}
 	trimmed := bytes.TrimSpace(raw)
@@ -1680,7 +1667,7 @@ func (s *RunState) collectContentDiffs(raw json.RawMessage, depth int, out *[]To
 	if json.Unmarshal(trimmed, &asBlocks) == nil {
 		for _, blk := range asBlocks {
 			s.collectContentDiffs(blk, depth+1, out)
-			if len(*out) >= maxToolDiffs {
+			if len(*out) >= harness.MaxToolDiffs {
 				return
 			}
 		}
@@ -1722,36 +1709,19 @@ func countDiffLines(oldText, newText *string) (additions, deletions int) {
 	if len(oldLines) == 0 && len(newLines) == 0 {
 		return 0, 0
 	}
-	prefix := 0
-	for prefix < len(oldLines) && prefix < len(newLines) && oldLines[prefix] == newLines[prefix] {
-		prefix++
-	}
-	oldEnd, newEnd := len(oldLines), len(newLines)
-	for oldEnd > prefix && newEnd > prefix && oldLines[oldEnd-1] == newLines[newEnd-1] {
-		oldEnd--
-		newEnd--
-	}
-	return newEnd - prefix, oldEnd - prefix
-}
-
-func mergeToolDiffs(existing, incoming []ToolCallDiff) []ToolCallDiff {
-	if len(incoming) == 0 {
-		return existing
-	}
-	out := append([]ToolCallDiff(nil), existing...)
-	index := make(map[string]int, len(out))
-	for i, d := range out {
-		index[d.Path] = i
-	}
-	for _, d := range incoming {
-		if idx, ok := index[d.Path]; ok {
-			out[idx] = d
-		} else if len(out) < maxToolDiffs {
-			index[d.Path] = len(out)
-			out = append(out, d)
+	// Disable autoJunk so repeated lines (e.g. blank lines or braces) in large files are matched accurately.
+	for _, op := range difflib.NewMatcherWithJunk(oldLines, newLines, false, nil).GetOpCodes() {
+		switch op.Tag {
+		case 'i':
+			additions += op.J2 - op.J1
+		case 'd':
+			deletions += op.I2 - op.I1
+		case 'r':
+			additions += op.J2 - op.J1
+			deletions += op.I2 - op.I1
 		}
 	}
-	return out
+	return additions, deletions
 }
 
 func extractMetaToolOutputDelta(meta map[string]any) (string, bool) {

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 // stream accumulates what one attempt's event stream said, so the terminal
@@ -305,10 +306,8 @@ func (s *stream) progress(event runner.Event) {
 		return
 	}
 	if entries, ok := planUpdate(event.Data); ok {
-		if len(entries) > 0 {
-			if po, ok := s.obs.(PlanObserver); ok {
-				po.Plan(entries)
-			}
+		if po, ok := s.obs.(PlanObserver); ok {
+			po.Plan(entries)
 		}
 		return
 	}
@@ -527,28 +526,6 @@ func (s *stream) observeClarification(event runner.Event) {
 	}
 }
 
-const maxMergedToolDiffs = 16
-
-func mergeToolDiffsByPath(existing, incoming []ToolDiff) []ToolDiff {
-	if len(incoming) == 0 {
-		return existing
-	}
-	out := append([]ToolDiff(nil), existing...)
-	index := make(map[string]int, len(out))
-	for i, d := range out {
-		index[d.Path] = i
-	}
-	for _, d := range incoming {
-		if idx, ok := index[d.Path]; ok {
-			out[idx] = d
-		} else if len(out) < maxMergedToolDiffs {
-			index[d.Path] = len(out)
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
 func mergeToolMeta(base, next ToolMeta) ToolMeta {
 	if next.Title != "" {
 		base.Title = next.Title
@@ -560,7 +537,7 @@ func mergeToolMeta(base, next ToolMeta) ToolMeta {
 		base.Locations = next.Locations
 	}
 	if len(next.Diffs) > 0 {
-		base.Diffs = mergeToolDiffsByPath(base.Diffs, next.Diffs)
+		base.Diffs = harness.MergeToolDiffs(base.Diffs, next.Diffs)
 	}
 	return base
 }

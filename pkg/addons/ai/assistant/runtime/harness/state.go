@@ -428,25 +428,18 @@ func (o *observer) Reasoning(delta string) {
 
 func (o *observer) Plan(entries []dispatch.PlanEntry) {
 	es, ok := o.t.sink.(runtime.EventSink)
-	if !ok || len(entries) == 0 {
+	if !ok {
 		return
 	}
-	type planStep struct {
-		Content  string `json:"content"`
-		Status   string `json:"status"`
-		Priority string `json:"priority,omitempty"`
-	}
-	steps := make([]planStep, 0, len(entries))
+	steps := make([]runtime.PlanStep, 0, len(entries))
 	for _, entry := range entries {
-		steps = append(steps, planStep{
+		steps = append(steps, runtime.PlanStep{
 			Content:  entry.Content,
 			Status:   entry.Status,
 			Priority: entry.Priority,
 		})
 	}
-	data, err := json.Marshal(struct {
-		Steps []planStep `json:"steps"`
-	}{Steps: steps})
+	data, err := json.Marshal(runtime.Plan{Steps: steps})
 	if err != nil {
 		o.note(err)
 		return

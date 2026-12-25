@@ -247,8 +247,11 @@ function applyTurnMetaEvent(state: ChatState, event: SessionEvent): void {
   if (!turnID) return
   const data = record(event.data)
   if (event.type === 'x.agents.plan' || event.type === 'x.apps.plan') {
-    const plan = parsePlanData(data)
-    if (plan) state.plans.set(turnID, plan)
+    if (Array.isArray(data.steps) || Array.isArray(data.entries)) {
+      const plan = parsePlanData(data)
+      if (plan) state.plans.set(turnID, plan)
+      else state.plans.delete(turnID)
+    }
   } else if (event.type === 'x.agents.mode') {
     const mode = parseModeData(data)
     if (mode) state.modes.set(turnID, mode)

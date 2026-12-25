@@ -1007,5 +1007,17 @@ describe('reducer', () => {
     })
     const updated = project(state).find(m => m.role === 'assistant')!
     expect(updated.progress?.plan?.steps[1]).toEqual({ content: 'Fix failure', status: 'in_progress' })
+
+    // Explicit empty plan clears the prior plan.
+    applyEvent(state, {
+      sessionID: S,
+      seq: 7,
+      turnID: 't1',
+      type: 'x.agents.plan',
+      data: { steps: [] },
+      createdAt: at(7),
+    })
+    const cleared = project(state).find(m => m.role === 'assistant')!
+    expect(cleared.progress?.plan).toBeUndefined()
   })
 })

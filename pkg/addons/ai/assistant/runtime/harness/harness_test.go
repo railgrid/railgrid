@@ -931,8 +931,9 @@ func TestACPPlanModeAndToolMetaForwardedToSink(t *testing.T) {
 			event(2, runner.EventProgress, "", `{"type":"railgrid.mode","mode":"accept-edits"}`),
 			event(3, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","name":"go test","title":"Run tests","kind":"execute","status":"in_progress","locations":[{"path":"pkg/a.go","line":7}]}}`),
 			event(4, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","name":"go test","status":"failed","exitCode":1,"output":"FAIL","diffs":[{"path":"pkg/a.go","additions":2,"deletions":1}]}}`),
-			event(5, runner.EventProgress, "Done.", `{"type":"result","result":"Done."}`),
-			event(6, runner.EventCompleted, "", ""),
+			event(5, runner.EventProgress, "", `{"type":"railgrid.plan","entries":[]}`),
+			event(6, runner.EventProgress, "Done.", `{"type":"result","result":"Done."}`),
+			event(7, runner.EventCompleted, "", ""),
 		},
 	}
 	s := &sink{}
@@ -940,11 +941,14 @@ func TestACPPlanModeAndToolMetaForwardedToSink(t *testing.T) {
 	if err != nil || out.Status != runtime.StatusCompleted {
 		t.Fatalf("Start = %+v, %v", out, err)
 	}
-	if len(s.events) != 2 || s.events[0].typ != PlanEvent || s.events[1].typ != ModeEvent {
+	if len(s.events) != 3 || s.events[0].typ != PlanEvent || s.events[1].typ != ModeEvent || s.events[2].typ != PlanEvent {
 		t.Fatalf("unexpected journaled events: %+v", s.events)
 	}
 	if !strings.Contains(string(s.events[0].data), "Inspect handlers") || !strings.Contains(string(s.events[1].data), "accept-edits") {
 		t.Fatalf("unexpected event payloads: plan=%s mode=%s", string(s.events[0].data), string(s.events[1].data))
+	}
+	if string(s.events[2].data) != `{"steps":[]}` {
+		t.Fatalf("expected empty plan clear payload {\"steps\":[]}, got %s", string(s.events[2].data))
 	}
 	if len(s.ended) != 1 {
 		t.Fatalf("expected 1 tool end, got %d", len(s.ended))

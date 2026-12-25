@@ -251,4 +251,13 @@ func TestPlanModeAndToolMetaRouteWithoutLeakingProse(t *testing.T) {
 	if s2.text.Len() != 0 || len(plain.text) != 0 {
 		t.Fatalf("plain observer received plan/mode prose: saved=%q live=%v", s2.text.String(), plain.text)
 	}
+
+	// Empty plan update must still invoke PlanObserver to clear the previous plan.
+	s.observe(event(5, runner.EventProgress, "ignored clear", `{"type":"railgrid.plan","entries":[]}`))
+	if len(rec.plans) != 2 || len(rec.plans[1]) != 0 {
+		t.Fatalf("expected empty plan clear forwarded, got %+v", rec.plans)
+	}
+	if s.text.Len() != 0 || len(rec.text) != 0 {
+		t.Fatalf("empty plan leaked into prose: saved=%q live=%v", s.text.String(), rec.text)
+	}
 }
