@@ -164,3 +164,116 @@ func TestImportReplyMediaRewritesMarkdownAndDegradesGracefully(t *testing.T) {
 		t.Fatal("repository run must not invoke StoreOutputImage")
 	}
 }
+
+func TestImportReplyMediaAppendsLinkOnlyImageOnce(t *testing.T) {
+	workCat := "file:///work/cat.jpg"
+	brainCat := "file:///home/user/.gemini/antigravity-cli/brain/sess-1/cozy_tabby.jpg"
+	jpg := append([]byte{0xff, 0xd8, 0xff, 0xe0}, []byte("cat-jpeg-link")...)
+
+	imgArt := makeArt("art-cat", "reply-media-1", "image/jpeg", jpg)
+	manifestBytes, err := json.Marshal(runner.ReplyMediaManifest{
+		Version: runner.ReplyMediaManifestVersion,
+		Items: []runner.ReplyMediaItem{
+			{
+				ArtifactID: imgArt.ID,
+				Filename:   "cat.jpg",
+				MediaType:  "image/jpeg",
+				Digest:     imgArt.Digest,
+				Size:       imgArt.Length,
+				Sources:    []string{workCat, brainCat},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestArt := makeArt("art-manifest", runner.ReplyMediaManifestName, "application/json", manifestBytes)
+	finalReply := "Here's your cat picture:\n\n- Workspace copy: [cat.jpg](" + workCat + ")\n- Artifact original: [cozy_tabby.jpg](" + brainCat + ")"
+	resJSON, _ := json.Marshal(map[string]any{"type": "result", "result": finalReply})
+
+	f := &mediaFakeRunner{
+		fakeRunner: &fakeRunner{
+			receipt: runner.Receipt{
+				AttemptID: "t-link", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1",
+				Artifacts: []runner.Artifact{imgArt, manifestArt},
+			},
+			events: []runner.Event{
+				event(1, runner.EventProgress, finalReply, string(resJSON)),
+				event(2, runner.EventCompleted, "", ""),
+			},
+		},
+		artifacts: map[string][]byte{
+			imgArt.ID:      jpg,
+			manifestArt.ID: manifestBytes,
+		},
+	}
+
+	in := input("draw a cat", nil)
+	cfg := in.Config.(Config)
+	cfg.StoreOutputImage = func(context.Context, OutputImage) (string, error) {
+		return "out-cat-link", nil
+	}
+	in.Config = cfg
+
+	rt := New(Options{NewRunner: func(Config) (dispatch.Runner, error) { return f, nil }})
+	s := &sink{}
+	out, err := rt.Start(context.Background(), turnOf("t-link"), in, s)
+	if err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("Start = %+v, %v", out, err)
+	}
+	want := finalReply + "\n\n![cat.jpg](railgrid-attachment://out-cat-link)"
+	if out.Final != want {
+		t.Fatalf("out.Final = %q, want %q", out.Final, want)
+	}
+
+	// Manifest items containing only empty sources must be skipped without calling StoreOutputImage.
+	emptySrcBytes, err := json.Marshal(runner.ReplyMediaManifest{
+		Version: runner.ReplyMediaManifestVersion,
+		Items: []runner.ReplyMediaItem{
+			{
+				ArtifactID: imgArt.ID,
+				Filename:   "cat.jpg",
+				MediaType:  "image/jpeg",
+				Digest:     imgArt.Digest,
+				Size:       imgArt.Length,
+				Sources:    []string{""},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyManifestArt := makeArt("art-manifest-empty", runner.ReplyMediaManifestName, "application/json", emptySrcBytes)
+	fEmpty := &mediaFakeRunner{
+		fakeRunner: &fakeRunner{
+			receipt: runner.Receipt{
+				AttemptID: "t-empty", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1",
+				Artifacts: []runner.Artifact{imgArt, emptyManifestArt},
+			},
+			events: []runner.Event{
+				event(1, runner.EventProgress, finalReply, string(resJSON)),
+				event(2, runner.EventCompleted, "", ""),
+			},
+		},
+		artifacts: map[string][]byte{
+			imgArt.ID:           jpg,
+			emptyManifestArt.ID: emptySrcBytes,
+		},
+	}
+	calledEmpty := false
+	inEmpty := input("draw a cat", nil)
+	cfgEmpty := inEmpty.Config.(Config)
+	cfgEmpty.StoreOutputImage = func(context.Context, OutputImage) (string, error) {
+		calledEmpty = true
+		return "out-should-not-store", nil
+	}
+	inEmpty.Config = cfgEmpty
+	rtEmpty := New(Options{NewRunner: func(Config) (dispatch.Runner, error) { return fEmpty, nil }})
+	outEmpty, err := rtEmpty.Start(context.Background(), turnOf("t-empty"), inEmpty, &sink{})
+	if err != nil || outEmpty.Status != runtime.StatusCompleted || outEmpty.Final != finalReply {
+		t.Fatalf("empty sources run: out=%+v err=%v", outEmpty, err)
+	}
+	if calledEmpty {
+		t.Fatal("must not call StoreOutputImage when item.Sources contains only empty strings")
+	}
+}

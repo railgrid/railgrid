@@ -28,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,6 +41,7 @@ type replyMediaRoots struct {
 	AdditionalDirs  []string
 	MediaRoots      []string
 	MediaFreshRoots []harness.MediaFreshRoot
+	TurnStartedAt   time.Time
 }
 
 type replyMediaArtifact struct {
@@ -106,13 +108,17 @@ func prepareMediaRoots(raw replyMediaRoots) []resolvedMediaRoot {
 // Missing, unsafe, invalid, or oversize candidates are skipped without failing
 // the turn.
 func exportReplyMedia(cfg Config, attemptID, replyText string, rawRoots replyMediaRoots) []replyMediaArtifact {
-	dests := runner.ExtractMarkdownImageDestinations(replyText)
-	if len(dests) == 0 {
+	refs := runner.ExtractMarkdownMediaReferences(replyText)
+	if len(refs) == 0 {
 		return nil
 	}
 	roots := prepareMediaRoots(rawRoots)
 	if len(roots) == 0 {
 		return nil
+	}
+	var turnNotBefore time.Time
+	if !rawRoots.TurnStartedAt.IsZero() {
+		turnNotBefore = rawRoots.TurnStartedAt.Add(-2 * time.Second)
 	}
 
 	artifactDir := filepath.Join(cfg.StateDir, "artifacts", attemptID)
@@ -123,10 +129,12 @@ func exportReplyMedia(cfg Config, attemptID, replyText string, rawRoots replyMed
 	var totalBytes int64
 	var exported []replyMediaArtifact
 	var manifestItems []runner.ReplyMediaItem
-	byCanonical := map[string]int{} // canonical key -> index in manifestItems
+	byCanonical := map[string]int{} // canonical path -> index in manifestItems
+	byDigest := map[string]int{}    // sha256 digest -> index in manifestItems
 	createdDir := false
 
-	for _, rawDest := range dests {
+	for _, ref := range refs {
+		rawDest := ref.Dest
 		if !runner.IsLocalMarkdownImageDestination(rawDest) {
 			continue
 		}
@@ -134,6 +142,7 @@ func exportReplyMedia(cfg Config, attemptID, replyText string, rawRoots replyMed
 		if len(candidates) == 0 {
 			continue
 		}
+		requireFresh := !ref.IsImage
 
 		var (
 			foundKey  string
@@ -142,7 +151,10 @@ func exportReplyMedia(cfg Config, attemptID, replyText string, rawRoots replyMed
 			foundMIME string
 		)
 		for _, cand := range candidates {
-			key, name, data, mimeType, ok := readConfinedReplyImage(cand, roots, perItemLimit)
+			if requireFresh && !hasRasterImageExtension(cand) {
+				continue
+			}
+			key, name, data, mimeType, ok := readConfinedReplyImage(cand, roots, perItemLimit, requireFresh, turnNotBefore)
 			if ok {
 				foundKey, foundName, foundData, foundMIME = key, name, data, mimeType
 				break
@@ -151,8 +163,19 @@ func exportReplyMedia(cfg Config, attemptID, replyText string, rawRoots replyMed
 		if foundKey == "" {
 			continue
 		}
+		sum := sha256.Sum256(foundData)
+		digest := "sha256:" + hex.EncodeToString(sum[:])
 		if idx, exists := byCanonical[foundKey]; exists {
-			manifestItems[idx].Sources = append(manifestItems[idx].Sources, rawDest)
+			if !slices.Contains(manifestItems[idx].Sources, rawDest) {
+				manifestItems[idx].Sources = append(manifestItems[idx].Sources, rawDest)
+			}
+			continue
+		}
+		if idx, exists := byDigest[digest]; exists {
+			if !slices.Contains(manifestItems[idx].Sources, rawDest) {
+				manifestItems[idx].Sources = append(manifestItems[idx].Sources, rawDest)
+			}
+			byCanonical[foundKey] = idx
 			continue
 		}
 		if len(manifestItems) >= runner.MaxReplyMediaItems {
@@ -169,13 +192,15 @@ func exportReplyMedia(cfg Config, attemptID, replyText string, rawRoots replyMed
 			createdDir = true
 		}
 		name := fmt.Sprintf("reply-media-%d", len(manifestItems)+1)
-		item, err := writeReplyMediaFile(artifactDir, name, foundMIME, foundData)
+		item, err := writeReplyMediaFile(artifactDir, name, foundMIME, foundData, digest)
 		if err != nil {
 			log.Printf("attempt %s: reply media write failed for %q: %v", attemptID, rawDest, err)
 			continue
 		}
 		totalBytes += int64(len(foundData))
-		byCanonical[foundKey] = len(manifestItems)
+		idx := len(manifestItems)
+		byCanonical[foundKey] = idx
+		byDigest[digest] = idx
 		exported = append(exported, item)
 		manifestItems = append(manifestItems, runner.ReplyMediaItem{
 			ArtifactID: item.artifact.ID,
@@ -208,7 +233,7 @@ func exportReplyMedia(cfg Config, attemptID, replyText string, rawRoots replyMed
 		cleanupReplyMediaArtifacts(exported)
 		return nil
 	}
-	manifestArt, err := writeReplyMediaFile(artifactDir, runner.ReplyMediaManifestName, "application/json", manifestBytes)
+	manifestArt, err := writeReplyMediaFile(artifactDir, runner.ReplyMediaManifestName, "application/json", manifestBytes, "")
 	if err != nil {
 		log.Printf("attempt %s: reply media manifest write failed: %v", attemptID, err)
 		cleanupReplyMediaArtifacts(exported)
@@ -255,7 +280,16 @@ func mediaPathCandidates(rawDest string) []string {
 	return out
 }
 
-func readConfinedReplyImage(candidate string, roots []resolvedMediaRoot, maxBytes int64) (key, filename string, data []byte, mediaType string, ok bool) {
+func hasRasterImageExtension(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func readConfinedReplyImage(candidate string, roots []resolvedMediaRoot, maxBytes int64, requireFresh bool, turnNotBefore time.Time) (key, filename string, data []byte, mediaType string, ok bool) {
 	if candidate == "" || strings.ContainsRune(candidate, 0) {
 		return "", "", nil, "", false
 	}
@@ -267,7 +301,7 @@ func readConfinedReplyImage(candidate string, roots []resolvedMediaRoot, maxByte
 			if !match {
 				continue
 			}
-			if key, name, data, mt, ok := openAndReadRootImage(root, rel, maxBytes); ok {
+			if key, name, data, mt, ok := openAndReadRootImage(root, rel, maxBytes, requireFresh, turnNotBefore); ok {
 				return key, name, data, mt, true
 			}
 		}
@@ -283,7 +317,7 @@ func readConfinedReplyImage(candidate string, roots []resolvedMediaRoot, maxByte
 		if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) || filepath.IsAbs(cleanRel) {
 			return "", "", nil, "", false
 		}
-		if key, name, data, mt, ok := openAndReadRootImage(root, cleanRel, maxBytes); ok {
+		if key, name, data, mt, ok := openAndReadRootImage(root, cleanRel, maxBytes, requireFresh, turnNotBefore); ok {
 			return key, name, data, mt, true
 		}
 	}
@@ -301,7 +335,7 @@ func relativeWithinRoot(cleanAbs string, root resolvedMediaRoot) (string, bool) 
 	return "", false
 }
 
-func openAndReadRootImage(root resolvedMediaRoot, rel string, maxBytes int64) (key, filename string, data []byte, mediaType string, ok bool) {
+func openAndReadRootImage(root resolvedMediaRoot, rel string, maxBytes int64, requireFresh bool, turnNotBefore time.Time) (key, filename string, data []byte, mediaType string, ok bool) {
 	slashRel := filepath.ToSlash(rel)
 	if slashRel == "" || slashRel == "." || slashRel == ".." || strings.HasPrefix(slashRel, "../") || strings.Contains(slashRel, "/../") {
 		return "", "", nil, "", false
@@ -343,6 +377,9 @@ func openAndReadRootImage(root resolvedMediaRoot, rel string, maxBytes int64) (k
 	if root.fresh && info.ModTime().Compare(root.notBefore) < 0 {
 		return "", "", nil, "", false
 	}
+	if requireFresh && (turnNotBefore.IsZero() || info.ModTime().Compare(turnNotBefore) < 0) {
+		return "", "", nil, "", false
+	}
 	buf, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil || len(buf) == 0 || int64(len(buf)) > maxBytes {
 		return "", "", nil, "", false
@@ -370,7 +407,7 @@ func detectRasterImageMIME(data []byte) string {
 	}
 }
 
-func writeReplyMediaFile(artifactDir, name, mediaType string, data []byte) (replyMediaArtifact, error) {
+func writeReplyMediaFile(artifactDir, name, mediaType string, data []byte, digest string) (replyMediaArtifact, error) {
 	artifactID := newArtifactID(name)
 	dest := filepath.Join(artifactDir, artifactID+".bin")
 	tmp, err := os.CreateTemp(artifactDir, ".reply-media-*.tmp")
@@ -385,7 +422,10 @@ func writeReplyMediaFile(artifactDir, name, mediaType string, data []byte) (repl
 			_ = os.Remove(tmpName)
 		}
 	}()
-	sum := sha256.Sum256(data)
+	if digest == "" {
+		sum := sha256.Sum256(data)
+		digest = "sha256:" + hex.EncodeToString(sum[:])
+	}
 	if _, err := tmp.Write(data); err != nil {
 		return replyMediaArtifact{}, err
 	}
@@ -402,7 +442,7 @@ func writeReplyMediaFile(artifactDir, name, mediaType string, data []byte) (repl
 	artifact := runner.Artifact{
 		ID:        artifactID,
 		Name:      name,
-		Digest:    "sha256:" + hex.EncodeToString(sum[:]),
+		Digest:    digest,
 		Length:    int64(len(data)),
 		MediaType: mediaType,
 		CreatedAt: eventNow(),

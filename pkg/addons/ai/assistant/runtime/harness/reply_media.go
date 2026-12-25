@@ -105,13 +105,24 @@ func (t *run) importReplyMedia(ctx context.Context, attemptID string, artifacts 
 	}
 
 	replacements := map[string]string{}
+	embeds := make([]runner.ReplyMediaEmbed, 0, min(len(manifest.Items), runner.MaxReplyMediaItems))
 	var totalBytes int64
 	limit := min(len(manifest.Items), runner.MaxReplyMediaItems)
 	for _, item := range manifest.Items[:limit] {
 		if ctx.Err() != nil {
 			break
 		}
-		if len(item.Sources) == 0 || !allowedReplyImageMIME(item.MediaType) {
+		if !allowedReplyImageMIME(item.MediaType) {
+			continue
+		}
+		hasSource := false
+		for _, src := range item.Sources {
+			if src != "" {
+				hasSource = true
+				break
+			}
+		}
+		if !hasSource {
 			continue
 		}
 		ref, exists := byID[item.ArtifactID]
@@ -138,14 +149,19 @@ func (t *run) importReplyMedia(ctx context.Context, attemptID string, artifacts 
 			continue
 		}
 		totalBytes += int64(len(data))
+		attachURL := "railgrid-attachment://" + id
 		for _, src := range item.Sources {
 			if src != "" {
-				replacements[src] = "railgrid-attachment://" + id
+				replacements[src] = attachURL
 			}
 		}
+		embeds = append(embeds, runner.ReplyMediaEmbed{
+			Alt: item.Filename,
+			URL: attachURL,
+		})
 	}
 	if len(replacements) == 0 {
 		return final
 	}
-	return runner.RewriteMarkdownImageDestinations(final, replacements)
+	return runner.RewriteMarkdownReplyMedia(final, replacements, embeds)
 }

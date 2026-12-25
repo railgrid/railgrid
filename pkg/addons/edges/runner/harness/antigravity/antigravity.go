@@ -733,9 +733,9 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 
 	res, callErr := state.completePrompt(promptResp.Result)
 	if callErr == nil && res.Phase == "completed" {
-		mediaHome := prep.home
-		if strings.TrimSpace(mediaHome) == "" {
-			mediaHome = a.cfg.Home
+		mediaHome := strings.TrimSpace(prep.home)
+		if mediaHome == "" && launch.Credential.Kind == harness.CredentialAntigravityHost {
+			mediaHome = a.hostHomeDir()
 		}
 		res.MediaRoots, res.MediaFreshRoots = antigravityMediaRoots(mediaHome, state.SessionID, state.Subagents, launchStartedAt)
 	}

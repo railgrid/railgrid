@@ -159,6 +159,71 @@ func TestExtractAndRewriteMarkdownImageDestinations(t *testing.T) {
 	}
 }
 
+func TestExtractMarkdownMediaReferencesAndRewriteReplyMedia(t *testing.T) {
+	md := "" +
+		"Here is your cat:\n" +
+		"- Workspace: [cat.jpg](file:///work/cat.jpg)\n" +
+		"- Original: [cozy.jpg](file:///brain/cozy.jpg)\n" +
+		"- Upgraded: [same.png](/tmp/same.png) and ![Same](/tmp/same.png)\n" +
+		"- Ref: [reflink][imgref]\n" +
+		"- Shortcut: [shortimg]\n" +
+		"- Linked img: [![thumb](/tmp/thumb.webp)](https://example.com/full)\n" +
+		"- Nested: [Note: see [nested.jpg](file:///work/nested.jpg)]\n" +
+		"- Escaped: \\[esc](/tmp/esc.png)\n" +
+		"- Code: `[code](/tmp/code.png)`\n" +
+		"```\n" +
+		"[fenced](/tmp/fenced.png)\n" +
+		"```\n" +
+		"[imgref]: /tmp/ref.png\n" +
+		"[shortimg]: /tmp/short.jpg\n" +
+		"[unuseddef]: /tmp/unused.png\n"
+
+	got := ExtractMarkdownMediaReferences(md)
+	want := []MarkdownMediaRef{
+		{Dest: "file:///work/cat.jpg", IsImage: false},
+		{Dest: "file:///brain/cozy.jpg", IsImage: false},
+		{Dest: "/tmp/same.png", IsImage: true},
+		{Dest: "/tmp/ref.png", IsImage: false},
+		{Dest: "/tmp/short.jpg", IsImage: false},
+		{Dest: "/tmp/thumb.webp", IsImage: true},
+		{Dest: "file:///work/nested.jpg", IsImage: false},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ExtractMarkdownMediaReferences mismatch:\ngot:  %#v\nwant: %#v", got, want)
+	}
+
+	// Link-only reply appends one clean block image and deduplicates repeated URLs.
+	linkOnly := "Here is your cat:\n- [cat.jpg](file:///work/cat.jpg)\n- [cozy.jpg](file:///brain/cozy.jpg)\n\n"
+	gotAppend := RewriteMarkdownReplyMedia(linkOnly,
+		map[string]string{
+			"file:///work/cat.jpg":   "railgrid-attachment://out-1",
+			"file:///brain/cozy.jpg": "railgrid-attachment://out-1",
+		},
+		[]ReplyMediaEmbed{
+			{Alt: "cat [final]\n.jpg", URL: "railgrid-attachment://out-1"},
+			{Alt: "dup", URL: "railgrid-attachment://out-1"},
+			{Alt: "   ", URL: "railgrid-attachment://out-2"},
+		},
+	)
+	wantAppend := "Here is your cat:\n- [cat.jpg](file:///work/cat.jpg)\n- [cozy.jpg](file:///brain/cozy.jpg)\n\n" +
+		"![cat final .jpg](railgrid-attachment://out-1)\n\n" +
+		"![image](railgrid-attachment://out-2)"
+	if gotAppend != wantAppend {
+		t.Fatalf("RewriteMarkdownReplyMedia link-only mismatch:\ngot:\n%q\nwant:\n%q", gotAppend, wantAppend)
+	}
+
+	// Explicit image marker is rewritten in place without appending a duplicate.
+	withImg := "Look: ![Cat](/brain/cat.jpg)\n"
+	gotInline := RewriteMarkdownReplyMedia(withImg,
+		map[string]string{"/brain/cat.jpg": "railgrid-attachment://out-cat"},
+		[]ReplyMediaEmbed{{Alt: "cat.jpg", URL: "railgrid-attachment://out-cat"}},
+	)
+	wantInline := "Look: ![Cat](railgrid-attachment://out-cat)\n"
+	if gotInline != wantInline {
+		t.Fatalf("RewriteMarkdownReplyMedia inline mismatch:\ngot:  %q\nwant: %q", gotInline, wantInline)
+	}
+}
+
 func TestMarkdownScannerLinearOnAdversarialInput(t *testing.T) {
 	// Many unmatched "![" tokens should not trigger quadratic bracket rescans.
 	unmatched := strings.Repeat("![", 20000) + "]![ok](/a/ok.png)"
@@ -179,6 +244,19 @@ func TestMarkdownScannerLinearOnAdversarialInput(t *testing.T) {
 	if got := ExtractMarkdownImageDestinations(oddTicks.String()); !reflect.DeepEqual(got, []string{"/a/ok.png"}) {
 		t.Fatalf("odd unmatched ticks: got %#v, want [/a/ok.png]", got)
 	}
+	// Many nested "[" brackets followed by "![" should also scan linearly.
+	nestedLinks := strings.Repeat("[", 20000) + "![" + strings.Repeat("]", 20000) + "[ok](/a/ok.png)"
+	if got := ExtractMarkdownMediaReferences(nestedLinks); !reflect.DeepEqual(got, []MarkdownMediaRef{{Dest: "/a/ok.png", IsImage: false}}) {
+		t.Fatalf("nested brackets: got %#v, want [{Dest:/a/ok.png IsImage:false}]", got)
+	}
+	nestedTextNoDefs := strings.Repeat("[", 20000) + "x" + strings.Repeat("]", 20000) + "[ok](/a/ok.png)"
+	if got := ExtractMarkdownMediaReferences(nestedTextNoDefs); !reflect.DeepEqual(got, []MarkdownMediaRef{{Dest: "/a/ok.png", IsImage: false}}) {
+		t.Fatalf("nested text brackets (no defs): got %#v, want [{Dest:/a/ok.png IsImage:false}]", got)
+	}
+	nestedTextWithDefs := strings.Repeat("[", 20000) + "x" + strings.Repeat("]", 20000) + "[ok](/a/ok.png)\n\n[ref]: /a/ref.png\n"
+	if got := ExtractMarkdownMediaReferences(nestedTextWithDefs); !reflect.DeepEqual(got, []MarkdownMediaRef{{Dest: "/a/ok.png", IsImage: false}}) {
+		t.Fatalf("nested text brackets (with defs): got %#v, want [{Dest:/a/ok.png IsImage:false}]", got)
+	}
 	// Oversized input is skipped cleanly.
 	huge := strings.Repeat("a", MaxReplyMediaMarkdownBytes) + "![ok](/a/ok.png)"
 	if got := ExtractMarkdownImageDestinations(huge); got != nil {
@@ -186,5 +264,8 @@ func TestMarkdownScannerLinearOnAdversarialInput(t *testing.T) {
 	}
 	if got := RewriteMarkdownImageDestinations(huge, map[string]string{"/a/ok.png": "railgrid-attachment://out-1"}); got != huge {
 		t.Fatal("expected oversized input to be returned unchanged")
+	}
+	if got := RewriteMarkdownReplyMedia(huge, map[string]string{"/a/ok.png": "railgrid-attachment://out-1"}, []ReplyMediaEmbed{{Alt: "ok.png", URL: "railgrid-attachment://out-1"}}); got != huge {
+		t.Fatal("expected oversized input in RewriteMarkdownReplyMedia to be returned unchanged")
 	}
 }

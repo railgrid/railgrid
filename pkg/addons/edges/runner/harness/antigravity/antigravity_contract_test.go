@@ -2355,3 +2355,56 @@ func TestAntigravityMediaRootsAndFinal(t *testing.T) {
 		t.Fatalf("expected subagent brain dir in MediaRoots: %v", roots)
 	}
 }
+
+func TestAntigravityMediaRootsNativeHostAuth(t *testing.T) {
+	bin, _ := fakeAgyBinary(t, "native-system-prompt")
+	nativeHome := t.TempDir()
+	t.Setenv("HOME", nativeHome)
+	res, err := New(Config{Binary: bin, Home: "", AllowHostAuth: true}).Run(context.Background(), harness.Launch{
+		AttemptID:    "att-media-host",
+		Workdir:      t.TempDir(),
+		SystemPrompt: "Test.",
+		Instructions: "Generate a cat.",
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityHost},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run: res=%+v err=%v", res, err)
+	}
+	if res.SessionID == "" {
+		t.Fatal("expected non-empty SessionID")
+	}
+	wantCLI := filepath.Join(nativeHome, ".gemini", "antigravity-cli", "brain", res.SessionID)
+	wantLegacy := filepath.Join(nativeHome, ".gemini", "antigravity", "brain", res.SessionID)
+	if len(res.MediaRoots) < 2 || res.MediaRoots[0] != wantCLI || res.MediaRoots[1] != wantLegacy {
+		t.Fatalf("MediaRoots = %v, want [%s %s]", res.MediaRoots, wantCLI, wantLegacy)
+	}
+	wantFreshCLI := filepath.Join(nativeHome, ".gemini", "antigravity-cli", "brain")
+	wantFreshLegacy := filepath.Join(nativeHome, ".gemini", "antigravity", "brain")
+	if len(res.MediaFreshRoots) != 2 ||
+		res.MediaFreshRoots[0].Dir != wantFreshCLI || res.MediaFreshRoots[0].NotBefore.IsZero() ||
+		res.MediaFreshRoots[1].Dir != wantFreshLegacy || res.MediaFreshRoots[1].NotBefore.IsZero() {
+		t.Fatalf("unexpected MediaFreshRoots: %+v", res.MediaFreshRoots)
+	}
+
+	// BYO credentials with empty Home must never leak nativeHome into MediaRoots or MediaFreshRoots.
+	byoRes, err := New(Config{Binary: bin, Home: "", CredentialStateDir: t.TempDir()}).Run(context.Background(), harness.Launch{
+		AttemptID:    "att-media-byo-no-leak",
+		Workdir:      t.TempDir(),
+		SystemPrompt: "Test.",
+		Instructions: "Generate a cat.",
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityAPIKey, Value: "k"},
+	}, nil)
+	if err != nil || byoRes.Phase != "completed" {
+		t.Fatalf("BYO Run: res=%+v err=%v", byoRes, err)
+	}
+	for _, r := range byoRes.MediaRoots {
+		if strings.HasPrefix(r, nativeHome) {
+			t.Fatalf("BYO credential leaked nativeHome into MediaRoots: %q (nativeHome=%q)", r, nativeHome)
+		}
+	}
+	for _, fr := range byoRes.MediaFreshRoots {
+		if strings.HasPrefix(fr.Dir, nativeHome) {
+			t.Fatalf("BYO credential leaked nativeHome into MediaFreshRoots: %q (nativeHome=%q)", fr.Dir, nativeHome)
+		}
+	}
+}

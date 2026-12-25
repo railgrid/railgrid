@@ -1438,13 +1438,14 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 	case runner.PhaseCompleted:
 		if !attempt.Start.ExportGitResult {
 			var exportedMedia []replyMediaArtifact
-			if strings.Contains(result.Final, "![") {
+			if runner.MayContainMarkdownMedia(result.Final) {
 				cfgSnap := r.cfg
 				afterExport := r.testAfterExportReplyMedia
 				roots := replyMediaRoots{
 					Workdir:         attempt.Receipt.Workdir,
 					MediaRoots:      append([]string(nil), result.MediaRoots...),
 					MediaFreshRoots: append([]harness.MediaFreshRoot(nil), result.MediaFreshRoots...),
+					TurnStartedAt:   attempt.Receipt.AcceptedAt,
 				}
 				if fw := attempt.Receipt.FolderWorkspace; fw != nil {
 					for _, f := range fw.AdditionalFolders {
