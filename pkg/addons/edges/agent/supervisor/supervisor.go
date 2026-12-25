@@ -289,6 +289,27 @@ func (s *Supervisor) Stop(ctx context.Context) error {
 	}
 }
 
+// Snapshot is an atomic view of a supervisor's lifecycle state, read under a
+// single lock so callers combining Alive, Starts, and LastError cannot observe
+// a torn transition (such as Alive()==false just before setAlive(true)
+// increments Starts() to 1).
+type Snapshot struct {
+	Alive     bool
+	Starts    int
+	LastError error
+}
+
+// Snapshot returns Alive, Starts, and LastError taken under one lock.
+func (s *Supervisor) Snapshot() Snapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Snapshot{
+		Alive:     s.alive,
+		Starts:    s.starts,
+		LastError: s.lastErr,
+	}
+}
+
 // Alive reports whether a child process is currently running.
 func (s *Supervisor) Alive() bool {
 	s.mu.Lock()

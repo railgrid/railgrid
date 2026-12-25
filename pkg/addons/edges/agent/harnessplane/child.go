@@ -477,11 +477,13 @@ func (c *child) ensureSupervisor(ctx context.Context, args []string, config []by
 // advertised as a service.
 func (c *child) supervised() bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.sup == nil {
+	sup := c.sup
+	c.mu.Unlock()
+	if sup == nil {
 		return false
 	}
-	return c.sup.Alive() || (c.sup.Starts() == 0 && c.sup.LastError() == nil)
+	snap := sup.Snapshot()
+	return snap.Alive || (snap.Starts == 0 && snap.LastError == nil)
 }
 
 // lastError is the most recent child failure, for a reason on the status.
