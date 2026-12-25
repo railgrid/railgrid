@@ -61,6 +61,7 @@ import ChatTitleControl from '../components/ChatTitleControl.vue'
 import LocalProjectOverviewPopover from '../components/LocalProjectOverviewPopover.vue'
 import ProjectGroupMenu from '../components/ProjectGroupMenu.vue'
 import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
+import ThreadOverviewPopover from '../components/ThreadOverviewPopover.vue'
 import ThreadHoverCard from '../components/ThreadHoverCard.vue'
 import ThreadNewFolderDialog from '../components/ThreadNewFolderDialog.vue'
 import ThreadRailItem from '../components/ThreadRailItem.vue'
@@ -196,9 +197,9 @@ import {
   type LocalProjectEntry,
   type WorkspaceLocalProject,
 } from '../agent-config'
-import { isWaitingOnQuestion, sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type RequestKind, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import { isWaitingOnQuestion, sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type RequestKind, type Session, type SubagentCall, type ToolUI, type TrackedPullRequest, type TurnStatus } from '../types'
 import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
-import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
+import { applySnapshot, emptyChatState, openPullRequestExternal, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 import { useAgentReadiness } from '../vue/agentReadiness'
@@ -2979,6 +2980,7 @@ const openUIMockTabs = computed(() => workbench.value.tabs.filter(isUIMockTab))
 const openSubagentTabs = computed(() => workbench.value.tabs.filter(isSubagentTab))
 const activeThreadUIMocks = ref<ToolUI[]>([])
 const activeThreadSubagents = ref<SubagentCall[]>([])
+const activeThreadPullRequests = ref<TrackedPullRequest[]>([])
 const activeThreadSideQuestions = computed(() => {
   const sid = activeSessionID.value
   const ag = activeAgent.value
@@ -3036,6 +3038,7 @@ watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionI
     activeThreadUIMocks.value = []
     if (prevSessionID || !nextSessionID || nextAgent !== prevAgent) {
       activeThreadSubagents.value = []
+      activeThreadPullRequests.value = []
     }
   }
 })
@@ -3098,6 +3101,10 @@ function onSubagentsChange(items: SubagentCall[]): void {
     return { ...tab, title: fresh.role, subagent: { ...tab.subagent, title: fresh.role } }
   })
   if (changed) workbench.value = { ...workbench.value, tabs: nextTabs }
+}
+
+function onPullRequestsChange(items: TrackedPullRequest[]): void {
+  activeThreadPullRequests.value = items
 }
 
 function openSubagentByID(subagentID: string): void {
@@ -4434,6 +4441,7 @@ function isGroupExpanded(key: string): boolean {
           @ui-artifacts-change="onUIArtifactsChange"
           @open-subagent="openSubagentByID"
           @subagents-change="onSubagentsChange"
+          @pull-requests-change="onPullRequestsChange"
           @turn-notification="handleThreadNotification"
           @turn-status="onAgentTurnStatus"
         >
@@ -4936,6 +4944,7 @@ function isGroupExpanded(key: string): boolean {
               :project-name="activeProjectName"
               :project="activeProject"
               :projects="activeThreadProjects"
+              :pull-requests="activeThreadPullRequests"
               :can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"
               @open-project="emit('navigate', { kind: 'project', name: activeProjectName })"
               @select-project="selectWorkbenchProject"
@@ -4950,12 +4959,18 @@ function isGroupExpanded(key: string): boolean {
               :mode="activeLocalProjectOverview.mode"
               :branch="activeLocalProjectOverview.branch"
               :folders="activeLocalProjectOverview.folders"
+              :pull-requests="activeThreadPullRequests"
               :can-open-code="Boolean(activeSessionID)"
               :allow-new-thread="Boolean(activeLocalProjectOverview.localProject)"
               :can-manage-on-edge="Boolean(activeLocalProjectOverview.edgeName)"
               @open-code="openLocalCodeTab"
               @new-thread="startThreadInActiveLocalProject"
               @manage-edge="openActiveEdgeDetail"
+            />
+            <ThreadOverviewPopover
+              v-else-if="activeThreadPullRequests.length && !mobileViewport"
+              :pull-requests="activeThreadPullRequests"
+              :session-key="activeSessionID"
             />
 
             <button
@@ -5352,6 +5367,7 @@ function isGroupExpanded(key: string): boolean {
                 title: mock.title,
                 summary: mock.summary,
               }))"
+              :pull-requests="activeThreadPullRequests"
               :subagents="activeThreadSubagents.map(sub => ({
                 id: sub.id,
                 parentSubagentID: sub.parentSubagentID,
@@ -5366,6 +5382,7 @@ function isGroupExpanded(key: string): boolean {
               @new-side-question="openNewSideQuestion()"
               @open-side-question="reopenSideQuestion"
               @open-ui-mock="openUIMockByID"
+              @open-pull-request="openPullRequestExternal"
               @open-subagent="openSubagentByID"
               @configure-agent="openAgentConfigFromWorkbench"
               @close-workbench="closeWorkbench"

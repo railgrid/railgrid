@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { AlertCircle, ArrowUpRight, Ban, CheckCircle2, ChevronDown, Loader2, MessageSquare } from 'lucide-vue-next'
+import { AlertCircle, ArrowUpRight, Ban, CheckCircle2, ChevronDown, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Loader2, MessageSquare } from 'lucide-vue-next'
 import AIWorkbenchLauncher from '@portal/agentkit/AIWorkbenchLauncher.vue'
 import type { AIWorkbenchLauncherItemView } from '@portal/agentkit/ai'
+import { formatPullRequestNumber, pullRequestStateLabel } from '../chat/reducer'
+import type { TrackedPullRequest } from '../types'
 import {
   AGENT_WORKBENCH_ORDER,
   EDGE_WORKSPACE_WORKBENCH_ORDER,
@@ -48,6 +50,7 @@ const props = withDefaults(defineProps<{
   canCreateSideQuestion?: boolean
   sideQuestions?: readonly SideQuestionLauncherSummary[]
   uiMocks?: readonly UIMockLauncherSummary[]
+  pullRequests?: readonly TrackedPullRequest[]
   subagents?: readonly SubagentLauncherSummary[]
   includeAgentTabs?: boolean
   canConfigureAgent?: boolean
@@ -64,6 +67,7 @@ const emit = defineEmits<{
   'new-side-question': []
   'open-side-question': [sessionId: string]
   'open-ui-mock': [uiId: string]
+  'open-pull-request': [pr: TrackedPullRequest]
   'open-subagent': [subagentId: string]
   'configure-agent': [tab?: AgentBuiltInTab]
   'close-workbench': []
@@ -76,6 +80,7 @@ const EXPAND_SECTION_PREFIX = '__expand__:'
 const OPEN_EXISTING_PREFIX = 'open-existing:'
 const OPEN_SIDE_QUESTION_PREFIX = 'open-sq:'
 const OPEN_UI_MOCK_PREFIX = 'open-ui:'
+const OPEN_PR_PREFIX = 'open-pr:'
 const OPEN_SUBAGENT_PREFIX = 'open-sa:'
 const SECTION_CAP = 4
 
@@ -132,6 +137,7 @@ const hasAnyUnfilteredItems = computed(() =>
     || props.canCreateSideQuestion
     || props.includeAgentTabs
     || props.uiMocks?.length
+    || props.pullRequests?.length
     || props.sideQuestions?.length
     || props.subagents?.length,
   ),
@@ -289,6 +295,58 @@ const suggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => {
         id: `${EXPAND_SECTION_PREFIX}artifacts`,
         title: `Show all ${matchedMocks.length} artifacts`,
         group: 'Artifacts',
+        icon: ChevronDown,
+        subtle: true,
+        trailing: 'none',
+      })
+    }
+  }
+
+  // Counted Pull Requests section, capped when unfiltered.
+  if (props.pullRequests?.length) {
+    const matchedPRs = props.pullRequests.filter(pr => {
+      if (!q) return true
+      const num = formatPullRequestNumber(pr)
+      const stateLabel = pullRequestStateLabel(pr.state) ?? ''
+      return `${num} ${pr.number} ${pr.title ?? ''} ${pr.owner}/${pr.repo} ${stateLabel} pull request pr`.toLowerCase().includes(q)
+    })
+    const capped = !q && !expandedSections.value.has('pull-requests') && matchedPRs.length > SECTION_CAP
+    const visiblePRs = capped ? matchedPRs.slice(0, SECTION_CAP) : matchedPRs
+    visiblePRs.forEach((pr, idx) => {
+      const num = formatPullRequestNumber(pr)
+      const cleanTitle = pr.title?.trim() || ''
+      const repo = `${pr.owner}/${pr.repo}`
+      const icon = pr.state === 'merged'
+        ? GitMerge
+        : pr.state === 'closed'
+          ? GitPullRequestClosed
+          : pr.state === 'draft'
+            ? GitPullRequestDraft
+            : GitPullRequest
+      const iconTone = pr.state === 'merged'
+        ? 'accent'
+        : pr.state === 'open'
+          ? 'success'
+          : pr.state === 'closed'
+            ? 'danger'
+            : 'muted'
+      out.push({
+        id: `${OPEN_PR_PREFIX}${pr.key}`,
+        title: cleanTitle ? `${num} ${cleanTitle}` : `${num} ${repo}`,
+        ...(cleanTitle ? { subtitle: repo } : {}),
+        ...(pullRequestStateLabel(pr.state) ? { meta: pullRequestStateLabel(pr.state) } : {}),
+        group: 'Pull Requests',
+        ...(idx === 0 ? { groupBadge: matchedPRs.length } : {}),
+        icon,
+        iconTone,
+        trailing: 'external',
+      })
+    })
+    if (capped) {
+      out.push({
+        id: `${EXPAND_SECTION_PREFIX}pull-requests`,
+        title: `Show all ${matchedPRs.length} pull requests`,
+        group: 'Pull Requests',
         icon: ChevronDown,
         subtle: true,
         trailing: 'none',
@@ -478,6 +536,12 @@ function select(id: string): void {
   if (id.startsWith(OPEN_UI_MOCK_PREFIX)) {
     const uiId = id.slice(OPEN_UI_MOCK_PREFIX.length)
     if (uiId) emit('open-ui-mock', uiId)
+    return
+  }
+  if (id.startsWith(OPEN_PR_PREFIX)) {
+    const prKey = id.slice(OPEN_PR_PREFIX.length)
+    const match = props.pullRequests?.find(pr => pr.key === prKey)
+    if (match) emit('open-pull-request', match)
     return
   }
   if (id.startsWith(OPEN_SUBAGENT_PREFIX)) {

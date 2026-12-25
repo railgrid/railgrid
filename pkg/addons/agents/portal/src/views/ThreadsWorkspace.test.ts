@@ -564,7 +564,10 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       }
       const state = new Function(
         'computed', 'ref', 'watch', 'defineProps', 'defineEmits', 'withDefaults',
-        'AlertCircle', 'ArrowUpRight', 'Ban', 'CheckCircle2', 'ChevronDown', 'Loader2', 'MessageSquare',
+        'AlertCircle', 'ArrowUpRight', 'Ban', 'CheckCircle2', 'ChevronDown',
+        'GitMerge', 'GitPullRequest', 'GitPullRequestClosed', 'GitPullRequestDraft',
+        'Loader2', 'MessageSquare',
+        'formatPullRequestNumber', 'pullRequestStateLabel',
         'AGENT_WORKBENCH_ORDER', 'EDGE_WORKSPACE_WORKBENCH_ORDER', 'PRIMARY_PROJECT_WORKBENCH_ORDER',
         'PROJECT_WORKBENCH_ORDER', 'SECONDARY_PROJECT_WORKBENCH_ORDER',
         'agentWorkbenchIcons', 'canonicalAgentWorkbenchTab',
@@ -575,7 +578,11 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
         () => props,
         () => (event: string, ...args: unknown[]) => { emits.push({ event, args }) },
         (p: unknown) => p,
-        dummyIcon, dummyIcon, dummyIcon, dummyIcon, dummyIcon, dummyIcon, dummyIcon,
+        dummyIcon, dummyIcon, dummyIcon, dummyIcon, dummyIcon,
+        dummyIcon, dummyIcon, dummyIcon, dummyIcon,
+        dummyIcon, dummyIcon,
+        (pr: { provider: string; number: number }) => pr.provider === 'gitlab' ? `!${pr.number}` : `#${pr.number}`,
+        (state?: string) => state ? state[0].toUpperCase() + state.slice(1) : undefined,
         ['config', 'tools', 'automation', 'runs', 'skills'],
         ['code'],
         ['preview', 'code', 'publishing', 'history'],
@@ -662,6 +669,46 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     }).state
     expect(agentDetail.searchPlaceholder.value).not.toContain('artifacts')
     expect(agentDetail.searchLabel.value).not.toContain('artifacts')
+
+    // Counted Pull Requests group renders, filters, caps at 4 items, expands, and emits open-pull-request.
+    const prItem = {
+      key: 'github:github.com/railgrid/railgrid#1412',
+      url: 'https://github.com/railgrid/railgrid/pull/1412',
+      provider: 'github',
+      host: 'github.com',
+      owner: 'railgrid',
+      repo: 'railgrid',
+      number: 1412,
+      title: 'feat(edges,portal): remove single-edge limit',
+      state: 'merged',
+    }
+    const { state: prState, emits: prEmits } = makeLauncherState({ pullRequests: [prItem] })
+    const prOption = prState.suggestedItems.value.find(i => i.id === `open-pr:${prItem.key}`)
+    expect(prOption).toMatchObject({
+      group: 'Pull Requests',
+      title: '#1412 feat(edges,portal): remove single-edge limit',
+      subtitle: 'railgrid/railgrid',
+      meta: 'Merged',
+      iconTone: 'accent',
+      trailing: 'external',
+    })
+    prState.query.value = '1412'
+    expect(prState.suggestedItems.value.some(i => i.id === `open-pr:${prItem.key}`)).toBe(true)
+    prState.select(`open-pr:${prItem.key}`)
+    expect(prEmits).toContainEqual({ event: 'open-pull-request', args: [prItem] })
+
+    const manyPRs = [1, 2, 3, 4, 5, 6].map(n => ({
+      ...prItem,
+      key: `github:github.com/railgrid/railgrid#${1400 + n}`,
+      url: `https://github.com/railgrid/railgrid/pull/${1400 + n}`,
+      number: 1400 + n,
+      title: `PR ${n}`,
+    }))
+    const cappedPRs = makeLauncherState({ pullRequests: manyPRs }).state
+    expect(cappedPRs.suggestedItems.value.filter(i => i.group === 'Pull Requests')).toHaveLength(5)
+    expect(cappedPRs.suggestedItems.value.find(i => i.id === '__expand__:pull-requests')?.subtle).toBe(true)
+    cappedPRs.select('__expand__:pull-requests')
+    expect(cappedPRs.suggestedItems.value.filter(i => i.group === 'Pull Requests')).toHaveLength(6)
   })
 
   it('guards 0-agent empty state, agentless threads/<id> loading, unresolved threads, agent load errors, workbenchVisible, and submitNewFolder', async () => {
@@ -1511,6 +1558,25 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(agentDetailSource).toContain('<SubagentWorkbenchView')
     expect(agentDetailSource).toContain(':subagents="activeThreadSubagents.map(')
     expect(chatMessageSource).toContain('agents-subagent-list')
+  })
+
+  it('wires tracked Pull Requests in AgentChat, Overview popovers, ThreadsWorkspace, and AgentDetail without auto-opening the workbench', () => {
+    expect(chatSource).toContain('pullRequestsOf')
+    expect(chatSource).toContain("emit('pull-requests-change', [])")
+    expect(chatSource).toContain("emit('pull-requests-change', items)")
+
+    expect(workspaceSource).toContain('@pull-requests-change="onPullRequestsChange"')
+    expect(workspaceSource).toContain(':pull-requests="activeThreadPullRequests"')
+    expect(workspaceSource).toContain('<ThreadOverviewPopover')
+    expect(workspaceSource).toContain('@open-pull-request="openPullRequestExternal"')
+    const onPRsFn = workspaceSource.match(/function onPullRequestsChange\([\s\S]*?\n\}\n/)?.[0] ?? ''
+    expect(onPRsFn).toBeTruthy()
+    expect(onPRsFn).not.toContain('workspaceOpen.value = true')
+
+    expect(agentDetailSource).toContain('@pull-requests-change="onPullRequestsChange"')
+    expect(agentDetailSource).toContain(':pull-requests="activeThreadPullRequests"')
+    expect(agentDetailSource).toContain('<ThreadOverviewPopover')
+    expect(agentDetailSource).toContain('@open-pull-request="openPullRequestExternal"')
   })
 
   it('defers session title persistence to the server while keeping a first-line preview locally', () => {
