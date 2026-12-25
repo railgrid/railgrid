@@ -667,7 +667,7 @@ spec:
   # projects & studios, workspace mcp endpoint, and non-assistant project verbs.
   - group: apps.ai.railgrid.ai
     name: projects
-    schema: v261213-253909d66.projects.apps.ai.railgrid.ai
+    schema: v261218-d406626cc.projects.apps.ai.railgrid.ai
     storage:
       crd: {}
   - group: apps.ai.railgrid.ai
@@ -1065,6 +1065,24 @@ spec:
   - group: apps.ai.railgrid.ai
     name: projects/integration-actions
     schema: v261205-0eef8fd59.integration-actions.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: apps.ai.railgrid.ai
+    name: studios/embeddable-projects
+    schema: v261218-ba93a291b.embeddable-projects.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: apps.ai.railgrid.ai
+    name: projects/embed
+    schema: v261218-ba93a291b.embed.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:

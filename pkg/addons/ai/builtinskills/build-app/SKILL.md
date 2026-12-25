@@ -32,7 +32,8 @@ Load supporting resource `templates.md` with `skills_read` (`path`; or `apps__re
 4. Keep previewable source inside the template's declared component directories (`web/` and `api/` on `application`; repo root / `src/` / `public/` on `simple-webapp`). Keep `package.json` `dev` and `start` scripts working and listening on `0.0.0.0:$PORT`.
 5. Wait for `apps__write_file` / `apps__edit_file` receipts (`version`) before replacing/updating the same path; if an edit fails due to a stale version, re-read the file and retry.
 6. If the app needs first-party user sign-in or per-user data ownership, load `system:railgrid-auth` (or `apps__read_guide` `railgrid-auth/SKILL.md`) before writing auth code.
-7. Never invent commits: Railgrid's reconciler commits workspace edits to the project repository automatically. Check `apps__list_checkpoints` when inspecting history.
+7. If the app or specific routes will be embedded inside Documents or Slides, load `system:railgrid-embed` (or `apps__read_guide` `railgrid-embed/SKILL.md`) to author `railgrid-embed.json` and wire `@railgrid/embed`.
+8. Never invent commits: Railgrid's reconciler commits workspace edits to the project repository automatically. Check `apps__list_checkpoints` when inspecting history.
 
 ## 4. Sync, verify, and report evidence honestly
 

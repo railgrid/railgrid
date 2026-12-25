@@ -264,7 +264,7 @@ func TestSkillCatalog(t *testing.T) {
 	w := f.as(t, "alice", http.MethodGet, "agents", "helper", "skill-catalog", "", "", nil, "")
 	var catalog skillCatalogResponse
 	_ = json.Unmarshal(w.Body.Bytes(), &catalog)
-	if w.Code != http.StatusOK || len(catalog.Skills) != 9 || catalog.CatalogDigest == "" {
+	if w.Code != http.StatusOK || len(catalog.Skills) != 10 || catalog.CatalogDigest == "" {
 		t.Fatalf("catalog: %d %s", w.Code, w.Body)
 	}
 	enabled := map[string]bool{}
@@ -276,7 +276,7 @@ func TestSkillCatalog(t *testing.T) {
 		ids[s.ID] = s.ID
 	}
 	// Every skill of the workspace is on; the one the agent names is pinned.
-	for _, wantEnabled := range []string{"system:build-app", "system:build-addon", "system:generative-ui", "system:grill-me", "system:humanize", "system:railgrid-auth", "system:slide-design", "workspace:deploy", "workspace:review"} {
+	for _, wantEnabled := range []string{"system:build-app", "system:build-addon", "system:generative-ui", "system:grill-me", "system:humanize", "system:railgrid-auth", "system:railgrid-embed", "system:slide-design", "workspace:deploy", "workspace:review"} {
 		if !enabled[wantEnabled] {
 			t.Errorf("expected %s enabled in catalog; enabled=%v", wantEnabled, enabled)
 		}
