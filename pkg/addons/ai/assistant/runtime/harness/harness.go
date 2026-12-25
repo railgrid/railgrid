@@ -558,6 +558,9 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 		req.FolderWorkspace = &fw
 		req.SessionID = t.session.SessionID
 		req.AskPermission = true
+		if t.cfg.PermissionMode != "" {
+			req.PermissionMode = t.cfg.PermissionMode
+		}
 	} else {
 		req.WorkspaceID = t.workspaceID()
 		req.SessionID = t.session.SessionID

@@ -196,6 +196,20 @@ func TestPermissionModeSentForConversationalTurnsOnly(t *testing.T) {
 		t.Fatalf("plain runner start = %+v, want PermissionMode=%q and AskPermission=true", plain.starts, runner.PermissionModeDefault)
 	}
 
+	// FolderWorkspace conversational turn: must also forward PermissionMode.
+	folderRunner := &fullRunner{fakeRunner: completed(), staged: map[string][]client.InputUpload{}, caps: runner.Capabilities{Verification: []string{runner.EnrolledFoldersCapability}}}
+	folderCfg := config()
+	folderCfg.FolderWorkspace = &runner.FolderWorkspaceRequest{PrimaryFolderID: "railgrid", Mode: "worktree"}
+	folderCfg.PermissionMode = runner.PermissionModeAcceptEdits
+	folderIn := input("fix it", nil)
+	folderIn.Config = folderCfg
+	if _, err := fullRuntime(folderRunner).Start(context.Background(), turnOf("t1"), folderIn, &sink{}); err != nil {
+		t.Fatalf("folder workspace runner failed: %v", err)
+	}
+	if len(folderRunner.starts) != 1 || folderRunner.starts[0].FolderWorkspace == nil || !folderRunner.starts[0].AskPermission || folderRunner.starts[0].PermissionMode != runner.PermissionModeAcceptEdits {
+		t.Fatalf("folder workspace runner start = %+v, want non-nil FolderWorkspace, AskPermission=true, and PermissionMode=%q", folderRunner.starts, runner.PermissionModeAcceptEdits)
+	}
+
 	// Repository run: always leaves PermissionMode empty even when configured.
 	repoRunner := &fullRunner{fakeRunner: &fakeRunner{
 		inspectErr: &runner.Error{Code: runner.ErrorUnavailable, Message: "attempt not found"},

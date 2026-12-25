@@ -20,6 +20,7 @@ limitations under the License.
 package storeutil
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -95,21 +97,33 @@ func Session(s assistant.Session) (assistant.Session, error) {
 	if err := JSON("runtime state", s.RuntimeState); err != nil {
 		return s, err
 	}
+	s.Title = SanitizeText(s.Title)
+	s.Settings = SanitizeJSON(s.Settings)
+	s.RuntimeState = SanitizeJSON(s.RuntimeState)
 	s.EventSeq, s.ItemSeq = 0, 0
 	return s, nil
 }
 
-// SessionUpdate validates a partial update.
-func SessionUpdate(u store.SessionUpdate) error {
+// SessionUpdate validates a partial update and returns a sanitized copy.
+func SessionUpdate(u store.SessionUpdate) (store.SessionUpdate, error) {
 	if u.Visibility != nil {
 		if err := Visibility(*u.Visibility); err != nil {
-			return err
+			return u, err
 		}
 	}
 	if err := JSON("settings", u.Settings); err != nil {
-		return err
+		return u, err
 	}
-	return JSON("runtime state", u.RuntimeState)
+	if err := JSON("runtime state", u.RuntimeState); err != nil {
+		return u, err
+	}
+	if u.Title != nil {
+		title := SanitizeText(*u.Title)
+		u.Title = &title
+	}
+	u.Settings = SanitizeJSON(u.Settings)
+	u.RuntimeState = SanitizeJSON(u.RuntimeState)
+	return u, nil
 }
 
 // Visibility validates a session visibility value.
@@ -160,7 +174,8 @@ func Turn(t assistant.Turn) (assistant.Turn, error) {
 	if t.Status == "" {
 		t.Status = assistant.TurnQueued
 	}
-	if err := TurnFields(t); err != nil {
+	t, err := TurnFields(t)
+	if err != nil {
 		return t, err
 	}
 	if t.ID == "" {
@@ -171,17 +186,20 @@ func Turn(t assistant.Turn) (assistant.Turn, error) {
 	return t, nil
 }
 
-// TurnFields validates what UpdateTurn writes.
-func TurnFields(t assistant.Turn) error {
+// TurnFields validates what UpdateTurn writes and returns a sanitized copy.
+func TurnFields(t assistant.Turn) (assistant.Turn, error) {
 	if !t.Status.Valid() {
-		return invalid("unknown turn status %q", t.Status)
+		return t, invalid("unknown turn status %q", t.Status)
 	}
 	for name, raw := range map[string]json.RawMessage{"checkpoint": t.Checkpoint, "result": t.Result, "error": t.Error} {
 		if err := JSON(name, raw); err != nil {
-			return err
+			return t, err
 		}
 	}
-	return nil
+	t.Checkpoint = SanitizeJSON(t.Checkpoint)
+	t.Result = SanitizeJSON(t.Result)
+	t.Error = SanitizeJSON(t.Error)
+	return t, nil
 }
 
 // Item validates a new item and fills its defaults.
@@ -195,7 +213,8 @@ func Item(it assistant.Item) (assistant.Item, error) {
 	if it.Status == "" {
 		it.Status = assistant.ItemCompleted
 	}
-	if err := ItemFields(it); err != nil {
+	it, err := ItemFields(it)
+	if err != nil {
 		return it, err
 	}
 	switch {
@@ -213,33 +232,42 @@ func Item(it assistant.Item) (assistant.Item, error) {
 	return it, nil
 }
 
-// ItemFields validates what UpdateItem writes.
-func ItemFields(it assistant.Item) error {
+// ItemFields validates what UpdateItem writes and returns a sanitized copy.
+func ItemFields(it assistant.Item) (assistant.Item, error) {
 	switch it.Status {
 	case assistant.ItemInProgress, assistant.ItemCompleted, assistant.ItemFailed:
 	default:
-		return invalid("unknown item status %q", it.Status)
+		return it, invalid("unknown item status %q", it.Status)
 	}
 	if it.Phase != "" && it.Phase != assistant.PhaseCommentary && it.Phase != assistant.PhaseFinal {
-		return invalid("unknown phase %q", it.Phase)
+		return it, invalid("unknown phase %q", it.Phase)
 	}
-	return JSON("item data", it.Data)
+	if err := JSON("item data", it.Data); err != nil {
+		return it, err
+	}
+	it.Content = SanitizeText(it.Content)
+	it.Data = SanitizeJSON(it.Data)
+	return it, nil
 }
 
-// Event validates a new event.
-func Event(e assistant.Event) error {
+// Event validates a new event and returns a sanitized copy.
+func Event(e assistant.Event) (assistant.Event, error) {
 	if err := Required("cluster", e.Cluster, "session id", e.SessionID); err != nil {
-		return err
+		return e, err
 	}
 	if !e.Type.Valid() {
-		return invalid("unknown event type %q", e.Type)
+		return e, invalid("unknown event type %q", e.Type)
 	}
 	if e.Type == assistant.EventItemCompleted || e.Type == assistant.EventItemDelta || e.Type == assistant.EventItemUpdated || e.Type == assistant.EventItemStarted {
 		if e.ItemID == "" {
-			return invalid("%s needs an item id", e.Type)
+			return e, invalid("%s needs an item id", e.Type)
 		}
 	}
-	return JSON("event data", e.Data)
+	if err := JSON("event data", e.Data); err != nil {
+		return e, err
+	}
+	e.Data = SanitizeJSON(e.Data)
+	return e, nil
 }
 
 // BeginToolCall validates a call and computes its canonical arguments and
@@ -253,6 +281,9 @@ func BeginToolCall(c assistant.ToolCall) (assistant.ToolCall, error) {
 	default:
 		return c, invalid("unknown tool effect %q", c.Effect)
 	}
+	if err := JSON("tool args", c.Args); err == nil {
+		c.Args = SanitizeJSON(c.Args)
+	}
 	canonical, digest, err := assistant.ArgsDigest(c.Tool, c.Args)
 	if err != nil {
 		return c, fmt.Errorf("%w: %v", store.ErrInvalid, err)
@@ -263,15 +294,17 @@ func BeginToolCall(c assistant.ToolCall) (assistant.ToolCall, error) {
 	return c, nil
 }
 
-// FinishToolCall validates a settlement.
-func FinishToolCall(c assistant.ToolCall) error {
+// FinishToolCall validates a settlement and returns a sanitized copy.
+func FinishToolCall(c assistant.ToolCall) (assistant.ToolCall, error) {
 	if err := Required("cluster", c.Cluster, "turn id", c.TurnID, "call id", c.CallID, "args digest", c.ArgsDigest); err != nil {
-		return err
+		return c, err
 	}
 	if !c.State.Settled() {
-		return invalid("a tool call settles as succeeded or failed, not %q", c.State)
+		return c, invalid("a tool call settles as succeeded or failed, not %q", c.State)
 	}
-	return nil
+	c.Result = SanitizeText(c.Result)
+	c.Error = SanitizeText(c.Error)
+	return c, nil
 }
 
 // Request validates a new request and fills its defaults.
@@ -288,6 +321,8 @@ func Request(r assistant.Request) (assistant.Request, error) {
 	if err := JSON("request payload", r.Payload); err != nil {
 		return r, err
 	}
+	r.Prompt = SanitizeText(r.Prompt)
+	r.Payload = SanitizeJSON(r.Payload)
 	if r.ID == "" {
 		r.ID = NewID()
 	}
@@ -295,12 +330,16 @@ func Request(r assistant.Request) (assistant.Request, error) {
 	return r, nil
 }
 
-// Resolution validates a resolution.
-func Resolution(res store.Resolution) error {
+// Resolution validates a resolution and returns a sanitized copy.
+func Resolution(res store.Resolution) (store.Resolution, error) {
 	if res.State != assistant.RequestResolved && res.State != assistant.RequestCanceled {
-		return invalid("a request resolves as resolved or canceled, not %q", res.State)
+		return res, invalid("a request resolves as resolved or canceled, not %q", res.State)
 	}
-	return JSON("request response", res.Response)
+	if err := JSON("request response", res.Response); err != nil {
+		return res, err
+	}
+	res.Response = SanitizeJSON(res.Response)
+	return res, nil
 }
 
 // Attachment validates a new attachment receipt.
@@ -314,12 +353,96 @@ func Attachment(a assistant.Attachment) (assistant.Attachment, error) {
 	if a.Size < 0 {
 		return a, invalid("attachment size is negative")
 	}
+	a.Filename = SanitizeText(a.Filename)
 	if a.ID == "" {
 		a.ID = NewID()
 	}
 	a.SessionID, a.TurnID = "", ""
 	a.ExpiresAt = Truncate(a.ExpiresAt)
 	return a, nil
+}
+
+// SanitizeText strips NUL bytes and replaces invalid UTF-8 sequences with
+// U+FFFD so values can be stored cleanly in PostgreSQL text columns.
+func SanitizeText(s string) string {
+	if !strings.ContainsRune(s, 0) && utf8.ValidString(s) {
+		return s
+	}
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "")
+}
+
+var escapedNUL = []byte(`\u0000`)
+
+// SanitizeJSON strips raw 0x00 bytes and JSON \u0000 escapes inside JSON
+// strings (while preserving literal \\u0000 sequences) and replaces invalid
+// UTF-8 sequences with U+FFFD so values can be stored in PostgreSQL jsonb.
+func SanitizeJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	if !bytes.ContainsRune(raw, 0) && !bytes.Contains(raw, escapedNUL) && utf8.Valid(raw) {
+		return raw
+	}
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	inString := false
+	for i := 0; i < len(raw); {
+		b := raw[i]
+		if b == 0 {
+			i++
+			continue
+		}
+		if b >= utf8.RuneSelf {
+			r, size := utf8.DecodeRune(raw[i:])
+			if r == utf8.RuneError && size == 1 {
+				out.WriteString("\uFFFD")
+				i++
+				continue
+			}
+			out.Write(raw[i : i+size])
+			i += size
+			continue
+		}
+		if inString {
+			if b == '\\' {
+				if i+6 <= len(raw) && bytes.Equal(raw[i+1:i+6], escapedNUL[1:]) {
+					i += 6
+					continue
+				}
+				if i+1 < len(raw) {
+					next := raw[i+1]
+					if next == 0 {
+						i += 2
+						continue
+					}
+					if next >= utf8.RuneSelf {
+						out.WriteByte(b)
+						i++
+						continue
+					}
+					out.WriteByte(b)
+					out.WriteByte(next)
+					i += 2
+					continue
+				}
+				out.WriteByte(b)
+				i++
+				continue
+			}
+			if b == '"' {
+				inString = false
+			}
+			out.WriteByte(b)
+			i++
+			continue
+		}
+		if b == '"' {
+			inString = true
+		}
+		out.WriteByte(b)
+		i++
+	}
+	return out.Bytes()
 }
 
 // JSON accepts an empty or well-formed JSON value.
