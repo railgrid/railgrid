@@ -1642,6 +1642,7 @@ func testNULSanitization(t *testing.T, s store.Store) {
 	}))
 	jsonEqual(t, ev.Data, json.RawMessage(`{"output":"ef","escaped":"e\\u0000f"}`))
 
+	// Ephemeral events go over pg_notify as TEXT (never jsonb), so JSON \u0000 escapes are preserved.
 	ephCh, cancelEph := must3(s.WatchEphemeral(c, scope.Cluster, sess.ID))
 	defer cancelEph()
 	if err := s.PublishEphemeral(c, assistant.Event{
@@ -1656,7 +1657,7 @@ func testNULSanitization(t *testing.T, s store.Store) {
 	}
 	select {
 	case got := <-ephCh:
-		jsonEqual(t, got.Data, json.RawMessage(`{"delta":"gh","escaped":"g\\u0000h"}`))
+		jsonEqual(t, got.Data, json.RawMessage(`{"delta":"g\u0000h","escaped":"g\\u0000h"}`))
 	case <-time.After(5 * time.Second):
 		t.Fatal("did not receive ephemeral event")
 	}

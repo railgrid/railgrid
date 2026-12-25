@@ -250,20 +250,26 @@ func ItemFields(it assistant.Item) (assistant.Item, error) {
 	return it, nil
 }
 
-// Event validates a new event and returns a sanitized copy.
-func Event(e assistant.Event) (assistant.Event, error) {
+// ValidateEvent checks an event's required fields and JSON data without
+// modifying its payload.
+func ValidateEvent(e assistant.Event) error {
 	if err := Required("cluster", e.Cluster, "session id", e.SessionID); err != nil {
-		return e, err
+		return err
 	}
 	if !e.Type.Valid() {
-		return e, invalid("unknown event type %q", e.Type)
+		return invalid("unknown event type %q", e.Type)
 	}
 	if e.Type == assistant.EventItemCompleted || e.Type == assistant.EventItemDelta || e.Type == assistant.EventItemUpdated || e.Type == assistant.EventItemStarted {
 		if e.ItemID == "" {
-			return e, invalid("%s needs an item id", e.Type)
+			return invalid("%s needs an item id", e.Type)
 		}
 	}
-	if err := JSON("event data", e.Data); err != nil {
+	return JSON("event data", e.Data)
+}
+
+// Event validates a new durable event and returns a sanitized copy.
+func Event(e assistant.Event) (assistant.Event, error) {
+	if err := ValidateEvent(e); err != nil {
 		return e, err
 	}
 	e.Data = SanitizeJSON(e.Data)

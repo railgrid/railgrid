@@ -1091,8 +1091,7 @@ func (s *Store) Watch(_ context.Context, cluster, sessionID string) (<-chan stru
 // immediately and notifies other replicas via pg_notify without writing to any
 // table or advancing EventSeq.
 func (s *Store) PublishEphemeral(ctx context.Context, event assistant.Event) error {
-	event, err := storeutil.Event(event)
-	if err != nil {
+	if err := storeutil.ValidateEvent(event); err != nil {
 		return err
 	}
 	event.Seq = 0

@@ -765,8 +765,7 @@ func (s *Store) Watch(_ context.Context, cluster, sessionID string) (<-chan stru
 }
 
 func (s *Store) PublishEphemeral(_ context.Context, event assistant.Event) error {
-	event, err := storeutil.Event(event)
-	if err != nil {
+	if err := storeutil.ValidateEvent(event); err != nil {
 		return err
 	}
 	event.Seq = 0
