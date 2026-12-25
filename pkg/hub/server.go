@@ -82,6 +82,9 @@ type Server struct {
 	billing *metering.Billing
 	// clientIP resolves the caller's address from trusted proxy headers.
 	clientIP func(*http.Request) string
+	// servingCertMu serializes self-signed cert generation shared by
+	// runRootAPIServer and runWebServer when no serving cert flags are set.
+	servingCertMu sync.Mutex
 }
 
 // NewServer creates a new hub server.
