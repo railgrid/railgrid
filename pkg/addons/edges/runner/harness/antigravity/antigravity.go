@@ -18,18 +18,10 @@ limitations under the License.
 // runner harness.
 //
 // Each Run launches an isolated `agy acp` process speaking ACP v1 JSON-RPC 2.0
-// over stdin/stdout and stops the process group when the turn ends. Three
-// authentication modes are supported:
-//
-//   - antigravity-apikey: injects GEMINI_API_KEY and sets modelProvider=gemini
-//     inside a separate stateless home so it can never fall back to host auth.
-//   - antigravity-adc: materializes an ephemeral 0600 ADC JSON file in a
-//     per-launch scratch directory, sets GOOGLE_APPLICATION_CREDENTIALS and
-//     AGY_ADC_AUTH=true inside a separate stateless home, and deletes the file
-//     before returning.
-//   - antigravity-host: uses the host account's native Antigravity login and
-//     config (~/.gemini, or Config.Home when explicitly overridden). Refused
-//     only when Config.AllowHostAuth is false.
+// over stdin/stdout and stops the process group when the turn ends.
+// Authentication uses the host account's native Antigravity login and config
+// (~/.gemini, or Config.Home when explicitly overridden), refused only when
+// Config.AllowHostAuth is false.
 package antigravity
 
 import (
@@ -37,6 +29,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,6 +58,9 @@ const (
 type PermissionMode string
 
 const (
+	// PermissionPlan runs in read-only planning mode, gating mutating tool
+	// calls until the user approves execution.
+	PermissionPlan PermissionMode = harness.PermissionModePlan
 	// PermissionDefault keeps ACP in its default mode, prompting on edits and
 	// commands/tools.
 	PermissionDefault PermissionMode = harness.PermissionModeDefault
@@ -92,9 +88,6 @@ type Config struct {
 	// Home is an optional HOME override. Empty uses the host account's native
 	// HOME and ~/.gemini directory.
 	Home string
-	// CredentialStateDir holds isolated per-credential homes used only for
-	// explicit BYO-credential turns (antigravity-apikey, antigravity-adc).
-	CredentialStateDir string
 	// WorktreeRoot is the managed checkout root; Launch.Workdir must sit under it
 	// (or under AllowedWorkdirs) when configured.
 	WorktreeRoot string
@@ -115,7 +108,11 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
-	homeLocks              acp.HomeLocks
+	hostHomeLockOnce       sync.Once
+	hostHomeLock           *acp.HostHomeLock
+	poolMu                 sync.Mutex
+	poolClosed             bool
+	pool                   *acp.SessionPool
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -125,15 +122,132 @@ type Adapter struct {
 	hostAuthCacheModelsAt  time.Time
 }
 
-func (a *Adapter) hostLockKey() string {
-	if h := a.hostHomeDir(); h != "" {
-		return h
+func (a *Adapter) ensurePool() (*acp.SessionPool, error) {
+	a.poolMu.Lock()
+	defer a.poolMu.Unlock()
+	if a.poolClosed {
+		return nil, acp.ErrPoolClosed
 	}
-	return "__native_host__"
+	if a.pool != nil {
+		return a.pool, nil
+	}
+	pool, err := acp.NewSessionPool(acp.PoolConfig{EnableMCPProxy: true})
+	if err != nil {
+		return nil, err
+	}
+	a.pool = pool
+	return pool, nil
+}
+
+// Close shuts down all pooled ACP processes and the local MCP proxy.
+func (a *Adapter) Close() error {
+	a.poolMu.Lock()
+	a.poolClosed = true
+	pool := a.pool
+	a.pool = nil
+	a.poolMu.Unlock()
+	if pool == nil {
+		return nil
+	}
+	return pool.Close()
+}
+
+// EvictWorkdir stops and removes any pooled ACP session bound to workdir.
+func (a *Adapter) EvictWorkdir(workdir string) error {
+	a.poolMu.Lock()
+	pool := a.pool
+	a.poolMu.Unlock()
+	if pool == nil {
+		return nil
+	}
+	return pool.EvictWorkdir(workdir)
+}
+
+// SetSessionConfig applies a live configuration option update to an idle pooled
+// Antigravity session, enforcing the edge's permission ceiling for mode changes.
+func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, value string) error {
+	configID = strings.TrimSpace(configID)
+	value = strings.TrimSpace(value)
+	a.poolMu.Lock()
+	closed := a.poolClosed
+	pool := a.pool
+	a.poolMu.Unlock()
+	if closed {
+		return acp.ErrPoolClosed
+	}
+	if pool == nil {
+		return harness.ErrSessionNotFound
+	}
+	isMode, logicalMode, err := pool.ValidateLiveConfigUpdate(sessionID, configID, value, "Antigravity", string(a.cfg.PermissionMode))
+	if err != nil {
+		return err
+	}
+	if isMode {
+		configID = "mode"
+		switch logicalMode {
+		case harness.PermissionModeBypass:
+			return fmt.Errorf("antigravity cannot switch to %q on a live session; start a new session to change --dangerously-skip-permissions", logicalMode)
+		case harness.PermissionModePlan:
+			if opts, ok := pool.ConfigOptions(sessionID); ok && !hasModeOption(opts, "plan") && hasModeOption(opts, "default") {
+				value = "default"
+			} else {
+				value = "plan"
+			}
+		case harness.PermissionModeAcceptEdits:
+			if opts, ok := pool.ConfigOptions(sessionID); ok && !hasModeOption(opts, "accept-edits") && hasModeOption(opts, "default") {
+				value = "default"
+			} else {
+				value = "accept-edits"
+			}
+		case harness.PermissionModeDefault:
+			value = "default"
+		default:
+			value = logicalMode
+		}
+	}
+	_, err = pool.SetConfigOption(ctx, sessionID, configID, value)
+	return err
+}
+
+func hasModeOption(opts []acp.ConfigOption, want string) bool {
+	opt, ok := acp.FindConfigOption(opts, "mode", "mode")
+	if !ok {
+		return false
+	}
+	for _, v := range opt.Options {
+		if strings.TrimSpace(v.Value) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// CloseSession stops and removes an idle pooled Antigravity session for sessionID.
+func (a *Adapter) CloseSession(sessionID string) error {
+	a.poolMu.Lock()
+	closed := a.poolClosed
+	pool := a.pool
+	a.poolMu.Unlock()
+	if closed {
+		return acp.ErrPoolClosed
+	}
+	if pool == nil {
+		return harness.ErrSessionNotFound
+	}
+	return pool.EvictIdle(strings.TrimSpace(sessionID))
+}
+
+func (a *Adapter) ensureHostHomeLock() *acp.HostHomeLock {
+	a.hostHomeLockOnce.Do(func() {
+		if a.hostHomeLock == nil {
+			a.hostHomeLock = &acp.HostHomeLock{}
+		}
+	})
+	return a.hostHomeLock
 }
 
 func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
-	return a.homeLocks.Acquire(ctx, a.hostLockKey())
+	return a.ensureHostHomeLock().Acquire(ctx)
 }
 
 var (
@@ -141,6 +255,9 @@ var (
 	_ harness.HostAuthProber     = (*Adapter)(nil)
 	_ harness.ModelCatalogProber = (*Adapter)(nil)
 	_ harness.SteerCapable       = (*Adapter)(nil)
+	_ harness.WorkdirEvictor     = (*Adapter)(nil)
+	_ harness.SessionController  = (*Adapter)(nil)
+	_ io.Closer                  = (*Adapter)(nil)
 )
 
 // SupportsSteer reports that Antigravity ACP accepts concurrent session/prompt
@@ -154,7 +271,7 @@ func New(cfg Config) harness.Adapter {
 	}
 	cfg.Binary = harness.ResolveBinary(cfg.Binary)
 	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
-	return &Adapter{cfg: cfg}
+	return &Adapter{cfg: cfg, hostHomeLock: &acp.HostHomeLock{}}
 }
 
 func (a *Adapter) permissionMode() (PermissionMode, error) {
@@ -175,7 +292,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		return info, err
 	}
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := harness.EnsureIsolatedDir("antigravity", a.cfg.Home); err != nil {
+		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
 			return info, err
 		}
 	}
@@ -402,7 +519,7 @@ func (a *Adapter) ProbeModels(ctx context.Context) ([]harness.Model, error) {
 	a.hostAuthMu.Unlock()
 
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := harness.EnsureIsolatedDir("antigravity", a.cfg.Home); err != nil {
+		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
 			return nil, err
 		}
 	}
@@ -463,7 +580,7 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn, env []strin
 // Run executes one ACP turn (`session/new` or `session/resume` + `session/prompt`).
 func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.Emit) (result harness.Result, err error) {
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := harness.EnsureIsolatedDir("antigravity", a.cfg.Home); err != nil {
+		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
 			return result, err
 		}
 	}
@@ -510,235 +627,141 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		launch.Permissions = acp.RedactingPermissionAsker(launch.Permissions, prep.secrets)
 		defer func() { result, err = acp.RedactResult(result, err, prep.secrets) }()
 	}
-	defer func() {
-		if cleanErr := prep.cleanup(); cleanErr != nil {
-			if err == nil {
-				err = cleanErr
-			} else {
-				err = errors.Join(err, cleanErr)
-			}
-		}
-	}()
 
 	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
 	if len(launch.AdditionalDirs) > 0 {
 		launch.Instructions += "\n\nAdditional workspace folders attached to this session:\n- " + strings.Join(launch.AdditionalDirs, "\n- ")
 	}
 
-	isolateCustomizations := launch.Credential.Kind != harness.CredentialAntigravityHost
-	args := a.acpArgs(mode, prep.logPath, prep.home, isolateCustomizations)
-	env := acp.OverrideEnv(a.cfg.Environment.Apply(safeHostEnv()), prep.env)
-
-	lockKey := prep.home
-	if strings.TrimSpace(lockKey) == "" {
-		lockKey = a.hostLockKey()
-	}
-	releaseHome, lockErr := a.homeLocks.Acquire(ctx, lockKey)
-	if lockErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
-		}
-		return result, lockErr
-	}
-	defer releaseHome()
-	// Host-auth turns intentionally preserve ~/.gemini/antigravity-cli/settings.json:
-	// agy acp has no CLI/ACP override for permissions.allow, host workstation mode omits
-	// --sandbox, and permissionMode + ACP session/request_permission still gate tool
-	// execution. BYO turns write enableTerminalSandbox, modelProvider, and
-	// permissions.allow into their isolated home.
-	if isolateCustomizations {
-		if err := a.writeRunnerSettings(prep.home, prep.modelProvider); err != nil {
-			return result, err
-		}
-	}
-	launchStartedAt := time.Now()
-	procHandle, err := a.startServer(ctx, launch.Workdir, args, env)
-	if err != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
-		}
-		return result, err
-	}
-	defer func() {
-		stopErr := procHandle.Stop()
-		// The turn's outcome is already known from the ACP response; the child's
-		// exit status after stdin closes must not turn a completed turn into a
-		// failed one. Surface stop problems only when the turn itself failed.
-		if stopErr != nil && err != nil {
-			err = errors.Join(err, stopErr)
-		}
-		if ctx.Err() != nil && err == nil {
-			result.Phase = "cancelled"
-		}
-	}()
-
-	state := newRunState(emit, launch.SessionID, launch.AttemptID, launch.Permissions, ctx, procHandle.Conn, launch.Credential.Kind == harness.CredentialAntigravityHost)
-	state.Secrets = acp.ExpandSecrets(prep.secrets)
-
-	initResp, callErr := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), state.handle)
-	if callErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, nil
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return state.ErrorResult(detailed), detailed
-	}
-	caps := acp.ParseCapabilities(initResp.Result)
-
 	// Nothing here tells an MCP tool call's permission prompt from any other
 	// and pre-approves by tool name, so a server that pre-approves only some
 	// of its tools is not attached.
 	attachedMCP := harness.SelfGated(launch.Credential.MCPServers)
-	mcpServers, err := acp.EncodeMCPServers(attachedMCP)
+	env := acp.OverrideEnv(a.cfg.Environment.Apply(safeHostEnv()), prep.env)
+
+	pool, err := a.ensurePool()
 	if err != nil {
 		return result, err
 	}
+
+	launchStartedAt := time.Now()
+	ceiling, _ := a.permissionMode()
+	state := newRunState(emit, launch.SessionID, launch.AttemptID, launch.Permissions, ctx, nil, launch.Credential.Kind == harness.CredentialAntigravityHost)
+	state.PermissionCeiling = string(ceiling)
+	state.EffectivePermissionMode = string(mode)
+	state.Secrets = acp.ExpandSecrets(prep.secrets)
 	state.MCPPolicy = acp.NewMCPToolPolicy(attachedMCP)
 
-	sysPrompt, userPrompt := acp.BuildSystemAndUserPrompts(caps, launch.SystemPrompt, launch.Instructions)
-	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
-		SessionID:    launch.SessionID,
-		Cwd:          launch.Workdir,
-		MCPServers:   mcpServers,
-		SystemPrompt: sysPrompt,
-	}, state.handle)
-	if callErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.sessionID}, nil
-		}
-		if acp.NeedsInput(callErr) {
-			return acp.NeedsInputResult(state.RunState, callErr), nil
-		}
-		if acp.IsAuthRPCError(callErr) {
-			return state.AuthResult(callErr), nil
-		}
-		if launch.SessionID != "" && acp.IsMissingSessionError(callErr) {
-			return state.MissingSessionResult(callErr), nil
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return state.ErrorResult(detailed), detailed
-	}
-
-	responseSessionID := acp.ExtractSessionID(sessionResp.Result)
-	if launch.SessionID != "" && responseSessionID == "" {
-		responseSessionID = launch.SessionID
-	}
-	if responseSessionID == "" {
-		return state.ErrorResult(errors.New("antigravity ACP session response did not include a sessionId")), nil
-	}
-	if state.SessionID != "" && state.SessionID != responseSessionID {
-		return state.ErrorResult(fmt.Errorf("antigravity ACP session response referenced foreign session %q", responseSessionID)), nil
-	}
-	state.SessionID = responseSessionID
-	state.sessionID = responseSessionID
-	releaseHome()
-
-	if err := state.EmitEvent(harness.Event{
-		Type:      "session",
-		SessionID: state.SessionID,
-		Message:   "Antigravity session ready",
-		Data:      acp.JSONSystemInitPayload(),
-	}); err != nil {
-		return result, err
-	}
-
-	setConfigOption := func(configID, value string) (harness.Result, bool, error) {
-		_, callErr := acp.SetConfigOption(ctx, procHandle.Conn, state.SessionID, configID, value, state.handle)
-		if callErr == nil {
-			return harness.Result{}, false, nil
-		}
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, true, nil
-		}
-		if acp.NeedsInput(callErr) {
-			return acp.NeedsInputResult(state.RunState, callErr), true, nil
-		}
-		if acp.IsAuthRPCError(callErr) {
-			return state.AuthResult(callErr), true, nil
-		}
-		if configID == "mode" && acp.IsRPCMethodNotFound(callErr) {
-			return harness.Result{}, false, nil
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return state.ErrorResult(detailed), true, detailed
-	}
-
-	switch mode {
-	case PermissionAcceptEdits:
-		if sessionSupportsMode(sessionResp.Result, "accept-edits") {
-			if res, stop, err := setConfigOption("mode", "accept-edits"); stop {
-				return res, err
-			}
-		}
-	case PermissionDefault:
-		if sessionSupportsMode(sessionResp.Result, "default") {
-			if res, stop, err := setConfigOption("mode", "default"); stop {
-				return res, err
-			}
-		}
-	}
-
-	wireModel, wireThinking, err := resolveSessionModelAndEffort(sessionResp.Result, a.model(launch), launch.ReasoningEffort)
-	if err != nil {
-		return state.ErrorResult(err), err
-	}
-	if wireModel != "" {
-		if res, stop, err := setConfigOption("model", wireModel); stop {
-			return res, err
-		}
-	}
-
-	if wireThinking != "" {
-		if res, stop, err := setConfigOption("thinking_level", wireThinking); stop {
-			return res, err
-		}
-	}
-
-	promptParams := map[string]any{
-		"sessionId": state.SessionID,
-		"prompt": []map[string]any{{
-			"type": "text",
-			"text": userPrompt,
-		}},
-	}
-	promptResp, callErr := procHandle.Conn.PromptWithSteer(
-		ctx,
-		promptParams,
-		launch.Steer,
-		func(instructions string) map[string]any {
-			return map[string]any{
-				"sessionId": state.SessionID,
-				"prompt":    []map[string]any{{"type": "text", "text": instructions}},
-			}
-		},
-		state.onSteerAccepted,
-		state.handle,
-		func() {
-			_ = procHandle.Conn.Notify("session/cancel", map[string]any{"sessionId": state.SessionID})
-		},
+	fingerprint := acp.SessionFingerprint(
+		launch.Workdir,
+		strings.Join(launch.AdditionalDirs, "\x00"),
+		fmt.Sprint(mode == PermissionBypass),
+		prep.home,
+		strings.Join(prep.env, "\x00"),
+		acp.StableSystemPrompt(launch.SystemPrompt),
+		acp.MCPServerNames(attachedMCP),
 	)
-	if callErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
-		}
-		if acp.NeedsInput(callErr) {
-			return acp.NeedsInputResult(state.RunState, callErr), nil
-		}
-		if acp.IsAuthRPCError(callErr) {
-			return state.AuthResult(callErr), nil
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return state.ErrorResult(detailed), detailed
-	}
 
-	res, callErr := state.completePrompt(promptResp.Result)
-	if callErr == nil && res.Phase == "completed" {
-		mediaHome := strings.TrimSpace(prep.home)
-		if mediaHome == "" && launch.Credential.Kind == harness.CredentialAntigravityHost {
-			mediaHome = a.hostHomeDir()
-		}
-		res.MediaRoots, res.MediaFreshRoots = antigravityMediaRoots(mediaHome, state.SessionID, state.Subagents, launchStartedAt)
-	}
+	res, callErr := acp.RunTurn(ctx, acp.TurnSpec{
+		Pool:       pool,
+		SessionKey: launch.SessionID,
+		Session: acp.SessionSpec{
+			PrepareProcess: func() (acp.ProcessSpec, error) {
+				scratchDir, err := os.MkdirTemp("", "railgrid-agy-launch-*")
+				if err != nil {
+					return acp.ProcessSpec{}, fmt.Errorf("creating antigravity launch scratch directory: %w", err)
+				}
+				if err := os.Chmod(scratchDir, 0o700); err != nil {
+					_ = os.RemoveAll(scratchDir)
+					return acp.ProcessSpec{}, fmt.Errorf("protecting antigravity launch scratch directory: %w", err)
+				}
+				logPath := filepath.Join(scratchDir, "acp.log")
+				return acp.ProcessSpec{
+					Label:       "antigravity ACP",
+					Binary:      a.cfg.Binary,
+					Args:        a.acpArgs(mode, logPath, prep.home),
+					Env:         env,
+					Workdir:     launch.Workdir,
+					StopGrace:   processStopGrace,
+					StopTimeout: processStopTimeout,
+					OnStop:      func() { _ = os.RemoveAll(scratchDir) },
+				}, nil
+			},
+			ColdStartLock:      a.acquireHostHome,
+			ClientCapabilities: clientCapabilities(),
+			SessionID:          launch.SessionID,
+			Cwd:                launch.Workdir,
+			AdditionalDirs:     launch.AdditionalDirs,
+			SystemPrompt:       launch.SystemPrompt,
+			MCPServers:         attachedMCP,
+			Fingerprint:        fingerprint,
+		},
+		State:               state.RunState,
+		Ephemeral:           launch.Ephemeral,
+		RawInstructions:     launch.Instructions,
+		Steer:               launch.Steer,
+		SteerMode:           acp.SteerConcurrent,
+		SessionReadyMessage: "Antigravity session ready",
+		OnSteerAccepted:     state.onSteerAccepted,
+		CompletePrompt:      state.completePrompt,
+		Handle:              state.handle,
+		OnSessionBound: func(h *acp.SessionHandle) {
+			state.sessionID = h.SessionID
+			state.conn = h.Conn
+		},
+		Configure: func(ctx context.Context, h *acp.SessionHandle, _ bool, handle func(acp.WireMessage) error) error {
+			switch mode {
+			case PermissionPlan:
+				if h.SupportsMode("plan") {
+					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "plan", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
+						return err
+					}
+				} else if h.SupportsMode("default") {
+					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "default", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
+						return err
+					}
+				}
+			case PermissionAcceptEdits:
+				if h.SupportsMode("accept-edits") {
+					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "accept-edits", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
+						return err
+					}
+				} else if h.CurrentMode() == "plan" && h.SupportsMode("default") {
+					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "default", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
+						return err
+					}
+				}
+			case PermissionDefault:
+				if h.SupportsMode("default") {
+					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "default", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
+						return err
+					}
+				}
+			}
+			wireModel, wireThinking, err := resolveModelAndEffortFromOptions(h.ConfigOptions(), a.model(launch), launch.ReasoningEffort)
+			if err != nil {
+				return err
+			}
+			if wireModel != "" {
+				if _, _, err := h.SetConfigOptionIfChanged(ctx, "model", wireModel, handle); err != nil {
+					return err
+				}
+			}
+			if wireThinking != "" {
+				if _, _, err := h.SetConfigOptionIfChanged(ctx, "thinking_level", wireThinking, handle); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		OnPromptComplete: func(h *acp.SessionHandle, res *harness.Result) {
+			mediaHome := prep.home
+			if strings.TrimSpace(mediaHome) == "" {
+				mediaHome = a.hostHomeDir()
+			}
+			res.MediaRoots, res.MediaFreshRoots = antigravityMediaRoots(mediaHome, h.SessionID, state.Subagents, launchStartedAt)
+		},
+	})
 	return res, callErr
 }
 
@@ -799,7 +822,7 @@ func clientCapabilities() map[string]any {
 	}
 }
 
-func (a *Adapter) acpArgs(mode PermissionMode, logPath, home string, isolateCustomizations bool) []string {
+func (a *Adapter) acpArgs(mode PermissionMode, logPath, home string) []string {
 	args := []string{
 		"acp",
 		"--process-per-session",
@@ -807,9 +830,6 @@ func (a *Adapter) acpArgs(mode PermissionMode, logPath, home string, isolateCust
 	}
 	if strings.TrimSpace(home) != "" {
 		args = append(args, "--gemini-dir", filepath.Join(home, ".gemini"))
-	}
-	if isolateCustomizations {
-		args = append(args, "--include-default-customizations=false")
 	}
 	if mode == PermissionBypass {
 		args = append(args, "--dangerously-skip-permissions")
@@ -974,12 +994,15 @@ func parseModelsCatalog(output []byte) []harness.Model {
 }
 
 func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requestedEffort string) (wireModel, wireThinkingLevel string, err error) {
+	if len(raw) == 0 {
+		return resolveModelAndEffortFromOptions(nil, requestedModel, requestedEffort)
+	}
+	return resolveModelAndEffortFromOptions(acp.ExtractConfigOptions(raw), requestedModel, requestedEffort)
+}
+
+func resolveModelAndEffortFromOptions(opts []acp.ConfigOption, requestedModel, requestedEffort string) (wireModel, wireThinkingLevel string, err error) {
 	model := strings.TrimSpace(requestedModel)
 	effort := strings.TrimSpace(requestedEffort)
-	if len(raw) == 0 {
-		return model, mapThinkingLevel(effort), nil
-	}
-	opts := acp.ExtractConfigOptions(raw)
 	if len(opts) == 0 {
 		return model, mapThinkingLevel(effort), nil
 	}
@@ -1065,6 +1088,31 @@ func resolveSessionModelAndEffort(raw json.RawMessage, requestedModel, requested
 	return model, "", nil
 }
 
+// ensureIsolatedDir creates a 0700 directory for BYO-credential runs or an
+// explicitly configured Home override. Native host homes are never inspected
+// or restricted.
+func ensureIsolatedDir(dir string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return errors.New("antigravity isolated directory is required")
+	}
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("antigravity isolated directory must be absolute: %q", dir)
+	}
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("antigravity isolated directory must not be a symlink: %q", dir)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect antigravity isolated directory: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating antigravity isolated directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("protecting antigravity isolated directory: %w", err)
+	}
+	return nil
+}
+
 func validateLaunch(launch harness.Launch) error {
 	if err := harness.ValidateReasoningEffort(HarnessName, launch.ReasoningEffort); err != nil {
 		return err
@@ -1135,34 +1183,6 @@ func isSHA256Hex(s string) bool {
 }
 
 var errWorkdirRejected = errors.New("antigravity launch workdir is not a managed task checkout")
-
-func sessionSupportsMode(raw json.RawMessage, want string) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	if opt, ok := acp.FindConfigOption(acp.ExtractConfigOptions(raw), "mode", "mode"); ok {
-		for _, o := range opt.Options {
-			if strings.TrimSpace(o.Value) == want {
-				return true
-			}
-		}
-	}
-	var resp struct {
-		Modes *struct {
-			AvailableModes []struct {
-				ID string `json:"id"`
-			} `json:"availableModes"`
-		} `json:"modes"`
-	}
-	if json.Unmarshal(raw, &resp) != nil || resp.Modes == nil {
-		return false
-	}
-	return slices.ContainsFunc(resp.Modes.AvailableModes, func(m struct {
-		ID string `json:"id"`
-	}) bool {
-		return m.ID == want
-	})
-}
 
 func hostAuthFileSignature(home string) string {
 	paths := []string{

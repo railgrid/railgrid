@@ -10,8 +10,8 @@ import type { ProviderType, ToolConnectionAuthSpec, ToolConnectionType } from '.
  * other (apis/v1alpha1/types_modelprovider.go):
  *
  *   - "chat": a base URL plus a key, asked which models it serves.
- *   - "harness": the login a coding harness on an edge runs as. No endpoint,
- *     nothing to ask; the Secret's shape is the whole verdict.
+ *   - "harness": the host-managed CLI login a coding harness on an edge runs
+ *     as. No endpoint and no workspace Secret.
  */
 export type ProviderFamily = 'chat' | 'harness'
 
@@ -42,18 +42,18 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   { id: 'custom', label: 'Custom OpenAI-compatible', type: 'openai-compatible', family: 'chat', baseURL: '', editableURL: true, modelHint: 'model-name', guidance: 'Use a provider or gateway that implements OpenAI Chat Completions and GET /models.' },
   {
     id: 'claude-code', label: 'Claude Code (harness identity)', type: 'claude-code', family: 'harness', baseURL: '', editableURL: false, modelHint: '',
-    guidance: 'Runs Claude Code via ACP on an edge. Uses the host’s native CLI login by default, or store a subscription token or Anthropic API key here.',
-    origin: 'For Host login, sign in directly on the edge with `claude auth login` if not already authenticated. Otherwise run claude setup-token or paste an Anthropic API key.',
+    guidance: 'Runs Claude Code via ACP on an edge using the host’s native CLI login.',
+    origin: 'Uses the host account’s native Claude Code login on the edge. If not already signed in, run `claude auth login` on the edge machine.',
   },
   {
     id: 'codex', label: 'Codex (harness identity)', type: 'codex', family: 'harness', baseURL: '', editableURL: false, modelHint: '',
-    guidance: 'Runs Codex via ACP on an edge. Uses the host’s native CLI login by default, or paste an auth.json file here.',
-    origin: 'For Host login, sign in directly on the edge with `codex login` if not already authenticated. Otherwise run codex login and paste the contents of auth.json.',
+    guidance: 'Runs Codex via ACP on an edge using the host’s native CLI login.',
+    origin: 'Uses the host account’s native Codex login on the edge. If not already signed in, run `codex login` on the edge machine.',
   },
   {
     id: 'antigravity', label: 'Antigravity (harness identity)', type: 'antigravity', family: 'harness', baseURL: '', editableURL: false, modelHint: '',
-    guidance: 'Runs Google Antigravity CLI (`agy acp`) on an edge. Uses the host’s native CLI login by default, or store a Gemini API key or GCP ADC JSON credential here.',
-    origin: 'For Host login, sign in directly on the edge with `agy acp --login` if not already authenticated. Otherwise paste a Gemini API key or `application_default_credentials.json`.',
+    guidance: 'Runs Google Antigravity CLI (`agy acp`) on an edge using the host’s native CLI login.',
+    origin: 'Uses the host account’s native Antigravity login on the edge. If not already signed in, run `agy acp --login` on the edge machine.',
   },
 ]
 
@@ -74,26 +74,6 @@ export function presetFor(provider: { type?: string; baseURL?: string } | undefi
   const url = (provider.baseURL || '').trim().replace(/\/+$/, '')
   return PROVIDER_PRESETS.find(item => item.type === 'openai-compatible' && item.baseURL && item.baseURL === url) || providerPreset('custom')
 }
-
-/** The credential modes a claude-code identity offers, in the order shown. */
-export const CLAUDE_CODE_KEYS = [
-  { value: 'host', label: 'Host login (edge-managed)' },
-  { value: 'oauthToken', label: 'Subscription token (claude setup-token)' },
-  { value: 'apiKey', label: 'Anthropic API key' },
-] as const
-
-/** The credential modes a codex identity offers, in the order shown. */
-export const CODEX_CREDENTIAL_OPTIONS = [
-  { value: 'host', label: 'Host login (edge-managed)' },
-  { value: 'auth.json', label: 'Codex auth.json' },
-] as const
-
-/** The credential modes an antigravity identity offers, in the order shown. */
-export const ANTIGRAVITY_CREDENTIAL_OPTIONS = [
-  { value: 'host', label: 'Host login (edge-managed)' },
-  { value: 'apiKey', label: 'Gemini API key' },
-  { value: 'adc.json', label: 'GCP ADC JSON' },
-] as const
 
 /** Native CLI login command for a harness provider type. */
 export function harnessNativeLoginCommand(type: string | undefined): string {

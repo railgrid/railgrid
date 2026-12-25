@@ -96,10 +96,10 @@ func TestDraft(t *testing.T) {
 
 	for body, want := range map[string]string{
 		`{"input":{"type":"openai-compatible","apiKey":"k"}}`:                     "needs baseURL",
-		`{"input":{"type":"codex","apiKey":"not json"}}`:                          "not a codex credential",
-		`{"input":{"type":"claude-code","secretKey":"password","apiKey":"k"}}`:    "oauthToken or an apiKey",
-		`{"input":{"type":"antigravity","secretKey":"password","apiKey":"k"}}`:    "apiKey or an adc.json",
-		`{"input":{"type":"antigravity","secretKey":"adc.json","apiKey":"bad"}}`:  "not a JSON object",
+		`{"input":{"type":"codex","apiKey":"not json"}}`:                          `requires authMode "host"`,
+		`{"input":{"type":"claude-code","secretKey":"password","apiKey":"k"}}`:    `requires authMode "host"`,
+		`{"input":{"type":"antigravity","secretKey":"password","apiKey":"k"}}`:    `requires authMode "host"`,
+		`{"input":{"type":"antigravity","secretKey":"adc.json","apiKey":"bad"}}`:  `requires authMode "host"`,
 		`{"input":{"type":"openai","authMode":"host"}}`:                           "only supported for harness providers",
 		`{"input":{"type":"antigravity","authMode":"bogus","apiKey":"k"}}`:        `authMode must be "secret" or "host"`,
 		`{"input":{"type":"antigravity","authMode":"host","apiKey":"k"}}`:         "takes no baseURL, secretKey, or apiKey",
@@ -131,7 +131,7 @@ func TestDraft(t *testing.T) {
 		t.Fatalf("codex host draft: %d %+v", code, env)
 	}
 	code, env = call(t, s, http.MethodPost, "agy-adc", `{"input":{"type":"antigravity","secretKey":"adc.json","apiKey":"{\"type\":\"authorized_user\"}"}}`)
-	if code != http.StatusOK || !strings.Contains(string(env.Result), "antigravity credential") {
+	if code != http.StatusBadRequest || env.Error == nil || !strings.Contains(env.Error.Message, `requires authMode "host"`) {
 		t.Fatalf("antigravity adc draft: %d %+v", code, env)
 	}
 }
@@ -163,6 +163,11 @@ func TestSaved(t *testing.T) {
 			TypeMeta:   metav1.TypeMeta{APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider"},
 			ObjectMeta: metav1.ObjectMeta{Name: "codex-host"},
 			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderCodex, AuthMode: aiv1alpha1.ModelProviderAuthHost},
+		},
+		&aiv1alpha1.ModelProvider{
+			TypeMeta:   metav1.TypeMeta{APIVersion: aiv1alpha1.SchemeGroupVersion.String(), Kind: "ModelProvider"},
+			ObjectMeta: metav1.ObjectMeta{Name: "codex-secret"},
+			Spec:       aiv1alpha1.ModelProviderSpec{Type: aiv1alpha1.ModelProviderCodex, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "codex-key", Key: aiv1alpha1.SecretKeyCodexAuth}},
 		},
 		&corev1.Secret{
 			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
@@ -205,6 +210,9 @@ func TestSaved(t *testing.T) {
 	}
 	if code, env := call(t, s, http.MethodPost, "codex-host", `{"input":{}}`); code != http.StatusOK || !strings.Contains(string(env.Result), "host-managed codex") {
 		t.Fatalf("saved codex host: %d %+v", code, env)
+	}
+	if code, env := call(t, s, http.MethodPost, "codex-secret", `{"input":{}}`); code != http.StatusBadRequest || env.Error == nil || !strings.Contains(env.Error.Message, `requires authMode "host"`) {
+		t.Fatalf("saved codex secret: %d %+v", code, env)
 	}
 }
 

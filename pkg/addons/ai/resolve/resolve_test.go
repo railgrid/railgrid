@@ -97,9 +97,8 @@ func TestModelHarness(t *testing.T) {
 	cc := provider("claude", aiv1alpha1.ModelProviderClaudeCode, "")
 	cc.Spec.SecretRef.Key = "apiKey"
 	c := workspace(cc, key("claude-key", map[string]string{"apiKey": "sk-ant"}), model("sonnet", "claude", "sonnet"))
-	got, err := Model(context.Background(), c, "sonnet")
-	if err != nil || got.SecretKey != "apiKey" || got.APIKey != "sk-ant" || got.BaseURL != "" || got.Wire != "" {
-		t.Fatalf("Model = %#v, %v, want the API key, said to be one, and no endpoint or wire", got, err)
+	if _, err := Model(context.Background(), c, "sonnet"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("Model(secret-backed claude) = %v, want ErrNotReady", err)
 	}
 
 	for _, tc := range []struct {
@@ -252,7 +251,7 @@ func TestProvider(t *testing.T) {
 	deleting := provider("deleting", aiv1alpha1.ModelProviderClaudeCode, "")
 	deleting.DeletionTimestamp = &now
 	deleting.Finalizers = []string{"test/finalizer"}
-	missingSecret := provider("missing-secret", aiv1alpha1.ModelProviderClaudeCode, "")
+	missingSecret := provider("missing-secret", aiv1alpha1.ModelProviderOpenAI, "")
 
 	c := workspace(
 		claudeOAuth, key("claude-oauth-key", map[string]string{"oauthToken": "sk-ant-oat01-abc"}),
@@ -263,27 +262,12 @@ func TestProvider(t *testing.T) {
 		host, unready, deleting, missingSecret,
 	)
 
-	got, err := Provider(context.Background(), c, "claude-oauth")
-	if err != nil || got.Provider != "claude-oauth" || got.Type != aiv1alpha1.ModelProviderClaudeCode || got.SecretKey != "oauthToken" || got.APIKey != "sk-ant-oat01-abc" || got.Model != "" || got.ModelID != "" {
-		t.Fatalf("Provider(claude-oauth) = %#v, %v", got, err)
+	for _, name := range []string{"claude-oauth", "claude-api", "codex", "agy-api", "agy-adc"} {
+		if _, err := Provider(context.Background(), c, name); !errors.Is(err, ErrNotReady) {
+			t.Errorf("Provider(%s) = %v, want ErrNotReady", name, err)
+		}
 	}
-	got, err = Provider(context.Background(), c, "claude-api")
-	if err != nil || got.SecretKey != "apiKey" || got.APIKey != "sk-ant-api03-xyz" {
-		t.Fatalf("Provider(claude-api) = %#v, %v", got, err)
-	}
-	got, err = Provider(context.Background(), c, "codex")
-	if err != nil || got.Type != aiv1alpha1.ModelProviderCodex || got.SecretKey != "auth.json" {
-		t.Fatalf("Provider(codex) = %#v, %v", got, err)
-	}
-	got, err = Provider(context.Background(), c, "agy-api")
-	if err != nil || got.Type != aiv1alpha1.ModelProviderAntigravity || got.SecretKey != "apiKey" || got.APIKey != "AIza-123" {
-		t.Fatalf("Provider(agy-api) = %#v, %v", got, err)
-	}
-	got, err = Provider(context.Background(), c, "agy-adc")
-	if err != nil || got.SecretKey != aiv1alpha1.SecretKeyADC {
-		t.Fatalf("Provider(agy-adc) = %#v, %v", got, err)
-	}
-	got, err = Provider(context.Background(), c, "claude-host")
+	got, err := Provider(context.Background(), c, "claude-host")
 	if err != nil || got.AuthMode != aiv1alpha1.ModelProviderAuthHost || got.APIKey != "" || got.SecretKey != "" {
 		t.Fatalf("Provider(claude-host) = %#v, %v", got, err)
 	}

@@ -34,6 +34,7 @@ import { aiPlanProgress, aiTurnProgressLabel, formatAIWorkedDuration, isAITurnPr
 import { isValidTimestamp } from '@portal/agentkit/timestamp'
 import { useTurnWorkDuration } from '@portal/agentkit/turn-work-duration'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
+import AgentPlanReviewCard from '../components/AgentPlanReviewCard.vue'
 import AgentQuestionCard from '../components/AgentQuestionCard.vue'
 import AgentToolDetails from '../components/AgentToolDetails.vue'
 import ApprovalDisclosure from '../components/ApprovalDisclosure.vue'
@@ -60,7 +61,7 @@ const props = withDefaults(defineProps<{
   announce?: boolean
   questionDocked?: boolean
   approvalDocked?: boolean
-  approvalBusy?: 'approve' | 'deny' | 'answer'
+  approvalBusy?: 'approve' | 'deny' | 'answer' | string
   /** The parent chooses one stable message per run for navigation metadata. */
   showRunLink?: boolean
   /** The receipts of the files this message carried that the viewer uploaded. */
@@ -94,9 +95,14 @@ const props = withDefaults(defineProps<{
   fileLinks?: FileLinkIndex
   /** Enables opening verified inline file links in the workbench code view. */
   canOpenFile?: boolean
-}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, loadAttachmentByID: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined, fileLinks: undefined, canOpenFile: false })
+  /** Shows active Proceed/Exit actions on this message's inline plan review card. */
+  planReviewActive?: boolean
+  planReviewBusy?: boolean
+  planReviewDisabled?: boolean
+  planReviewShortcutEnabled?: boolean
+}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, loadAttachmentByID: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined, fileLinks: undefined, canOpenFile: false, planReviewActive: false, planReviewBusy: false, planReviewDisabled: false, planReviewShortcutEnabled: false })
 const emit = defineEmits<{
-  approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply }]
+  approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply; optionID?: string }]
   'view-run': [runID: string]
   recovery: [target: FailureRecoveryTarget]
   'open-ui': [ui: ToolUI]
@@ -104,6 +110,8 @@ const emit = defineEmits<{
   'open-skill': [skillID: string]
   'open-subagent': [subagentID: string]
   'open-file': [target: FileLinkTarget]
+  'plan-proceed': []
+  'plan-exit': []
 }>()
 
 const messageAuthor = computed(() => props.authorLabel || 'You')
@@ -1167,6 +1175,20 @@ onBeforeUnmount(() => {
         @open-in-workbench="emit('open-ui', $event)"
       />
 
+      <AgentPlanReviewCard
+        v-if="message.role === 'assistant' && message.planReview"
+        class="agents-inline-plan-card"
+        :title="message.planReview.title"
+        :summary="message.planReview.summary"
+        :step-count="message.planReview.steps?.length ?? 0"
+        :active="planReviewActive"
+        :busy="planReviewBusy"
+        :disabled="planReviewDisabled"
+        :shortcut-enabled="planReviewShortcutEnabled"
+        @proceed="emit('plan-proceed')"
+        @exit="emit('plan-exit')"
+      />
+
       <template v-if="message.approval" #interrupt>
         <AgentQuestionCard
           v-if="message.approval && !questionDocked && pendingIsQuestion(message.approval)"
@@ -1185,9 +1207,10 @@ onBeforeUnmount(() => {
           :data-chat-interrupt="message.approval.inboxID"
           :tool="message.approval.tool"
           :args="message.approval.args"
-          :busy="approvalBusy === 'approve' || approvalBusy === 'deny' ? approvalBusy : undefined"
+          :options="message.approval.options"
+          :busy="approvalBusy"
           :disabled="!!approvalBusy"
-          @decide="decision => emit('approval', { inboxID: message.approval!.inboxID, decision })"
+          @decide="(decision, optionID) => emit('approval', { inboxID: message.approval!.inboxID, decision, ...(optionID ? { optionID } : {}) })"
         />
       </template>
 

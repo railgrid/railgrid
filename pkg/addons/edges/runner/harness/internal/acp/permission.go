@@ -261,14 +261,19 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 		return fmt.Errorf("%s permission request referenced foreign session %q", s.shortName(), params.SessionID)
 	}
 
-	allowOption := PickPermissionOption(params.Options, true)
-	denyOption := PickPermissionOption(params.Options, false)
+	filtered := FilterPermissionOptions(params.Options, s.PermissionCeiling, s.EffectivePermissionMode)
+	allowOption := PickPermissionOption(filtered, true)
+	denyOption := PickPermissionOption(filtered, false)
+	if denyOption == "" {
+		denyOption = PickPermissionOption(params.Options, false)
+	}
 
 	kind := params.ToolCall.Kind
 	title := params.ToolCall.Title
 	meta := params.ToolCall.Meta
 	rawInput := params.ToolCall.RawInput
-	if id := strings.TrimSpace(params.ToolCall.ToolCallID); id != "" && s.toolCalls != nil {
+	isParentSession := params.SessionID == "" || s.SessionID == "" || params.SessionID == s.SessionID
+	if id := strings.TrimSpace(params.ToolCall.ToolCallID); isParentSession && id != "" && s.toolCalls != nil {
 		if snap, ok := s.toolCalls[id]; ok {
 			if strings.TrimSpace(kind) == "" {
 				kind = snap.Kind
@@ -285,22 +290,38 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 		}
 	}
 
-	// Pre-approved remote MCP tools run without asking a human.
+	// Pre-approved remote MCP tools run without asking a human, except when
+	// Plan Mode is active where only explicitly safe read/plan-control tools auto-approve.
 	if allowOption != "" && s.MCPPolicy.Allows(kind, title, meta, rawInput) {
-		return s.respondPermission(msg.ID, true, allowOption, denyOption)
+		if !s.isPlanMode() || isPlanModeReadOnlyMCPTool(kind, title, meta, rawInput) {
+			return s.respondPermission(msg.ID, true, allowOption, denyOption)
+		}
 	}
 
 	if s.Permissions == nil || allowOption == "" {
 		return s.respondPermission(msg.ID, false, allowOption, denyOption)
 	}
 
+	var reqOptions []harness.PermissionOption
+	if len(filtered) > 0 {
+		reqOptions = make([]harness.PermissionOption, len(filtered))
+		for i, opt := range filtered {
+			reqOptions[i] = harness.PermissionOption{
+				OptionID: s.redactText(opt.OptionID),
+				Name:     s.redactText(opt.Name),
+				Kind:     s.redactText(opt.Kind),
+			}
+		}
+	}
+
 	tool := normalizePermissionToolName(s.redactText(FirstNonEmpty(title, kind, "Tool")))
 	input := BoundedPermissionInput(json.RawMessage(s.redactText(string(rawInput))))
 	permSessionID := FirstNonEmpty(params.SessionID, s.SessionID)
 	req := harness.PermissionRequest{
-		ID:    StablePermissionID(s.AttemptID, permSessionID, params.ToolCall.ToolCallID, tool),
-		Tool:  tool,
-		Input: input,
+		ID:      StablePermissionID(s.AttemptID, permSessionID, params.ToolCall.ToolCallID, tool),
+		Tool:    tool,
+		Input:   input,
+		Options: reqOptions,
 	}
 
 	ctx := s.Ctx
@@ -327,8 +348,178 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 		_ = s.Conn.Respond(msg.ID, CancelledPermissionOutcome())
 		return permErr
 	}
+	if err == nil && verdict.OptionID != "" {
+		for _, opt := range filtered {
+			if opt.OptionID == verdict.OptionID {
+				optAllow, optKnown := harness.ClassifyPermissionOptionKind(opt.Kind)
+				if !optKnown || optAllow != verdict.Allow {
+					return s.Conn.Respond(msg.ID, CancelledPermissionOutcome())
+				}
+				return s.Conn.Respond(msg.ID, map[string]any{
+					"outcome": map[string]any{
+						"outcome":  "selected",
+						"optionId": opt.OptionID,
+					},
+				})
+			}
+		}
+		// Never silently fall back to a different allow option when the caller
+		// requested a specific optionID that is unavailable or filtered out.
+		return s.Conn.Respond(msg.ID, CancelledPermissionOutcome())
+	}
 	allow := err == nil && verdict.Allow
 	return s.respondPermission(msg.ID, allow, allowOption, denyOption)
+}
+
+func (s *RunState) isPlanMode() bool {
+	return strings.EqualFold(strings.TrimSpace(s.EffectivePermissionMode), harness.PermissionModePlan)
+}
+
+func isPlanModeReadOnlyMCPTool(kind, title string, meta map[string]any, rawInput json.RawMessage) bool {
+	server, tool, ok := extractMCPToolIdentity(kind, title, meta, rawInput)
+	if !ok {
+		return false
+	}
+	t := strings.ToLower(strings.TrimSpace(tool))
+	if server == "platform" && (t == "present_plan" || t == "exit_plan_mode" || t == "ask_user") {
+		return true
+	}
+	return harness.IsReadOnlyToolName(t)
+}
+
+const (
+	maxPermissionOptions         = 8
+	maxPermissionOptionIDBytes   = 128
+	maxPermissionOptionNameBytes = 160
+	maxPermissionOptionKindBytes = 32
+)
+
+func normalizeOptionFilterText(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	replacer := strings.NewReplacer(
+		"\u2019", "'",
+		"\u2018", "'",
+	)
+	s = replacer.Replace(s)
+	tokens := strings.FieldsFunc(s, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '\''
+	})
+	return strings.Join(tokens, " ")
+}
+
+func hasAnySubstring(s string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(s, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasWordPhrase(field, phrase string) bool {
+	if field == "" {
+		return false
+	}
+	return strings.Contains(" "+field+" ", " "+phrase+" ")
+}
+
+func anyFieldHasWordPhrase(fields []string, phrases ...string) bool {
+	for _, f := range fields {
+		for _, p := range phrases {
+			if hasWordPhrase(f, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func anyFieldHasSubstring(fields []string, needles ...string) bool {
+	for _, f := range fields {
+		if hasAnySubstring(f, needles...) {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterPermissionOptions removes ACP permission choices that clear conversation
+// context (breaking session/resume continuity) or escalate past the configured
+// ceiling (and effective mode when tighter than bypassPermissions).
+func FilterPermissionOptions(options []PermissionOption, ceiling string, effectiveMode ...string) []PermissionOption {
+	if len(options) == 0 {
+		return nil
+	}
+	var eff string
+	if len(effectiveMode) > 0 {
+		eff = strings.TrimSpace(effectiveMode[0])
+	}
+	seen := make(map[string]struct{}, len(options))
+	out := make([]PermissionOption, 0, min(len(options), maxPermissionOptions))
+	for _, opt := range options {
+		if len(out) >= maxPermissionOptions {
+			break
+		}
+		rawID := strings.TrimSpace(opt.OptionID)
+		if rawID == "" || len(rawID) > maxPermissionOptionIDBytes {
+			// Reject oversized option IDs instead of truncating and corrupting them.
+			continue
+		}
+		if _, dup := seen[rawID]; dup {
+			continue
+		}
+		rawName := strings.TrimSpace(opt.Name)
+		rawKind := strings.TrimSpace(opt.Kind)
+
+		normID := normalizeOptionFilterText(rawID)
+		normName := normalizeOptionFilterText(rawName)
+		normKind := normalizeOptionFilterText(rawKind)
+		fields := []string{normID, normName, normKind}
+
+		// Clear-context plan-exit options break ACP session/load & session/resume.
+		if anyFieldHasWordPhrase(fields, "exit plan clear", "clear context") {
+			continue
+		}
+		if ceiling != harness.PermissionModeBypass {
+			if anyFieldHasSubstring(fields,
+				"bypass",
+				"dontask",
+				"fullaccess",
+				"yolo",
+				"unrestricted",
+				"autoapprove",
+				"dangerously",
+				"skip permissions",
+			) || anyFieldHasWordPhrase(fields,
+				"dont ask",
+				"don't ask",
+				"full access",
+				"auto approve",
+				"allow all",
+				"skip permission",
+				"trust all",
+			) {
+				continue
+			}
+		}
+		if eff == harness.PermissionModePlan || eff == harness.PermissionModeDefault {
+			if normKind == "allow always" || normKind == "always allow" ||
+				anyFieldHasWordPhrase([]string{normID, normName}, "allow always", "always allow") ||
+				anyFieldHasSubstring(fields, "allowalways", "alwaysallow") {
+				continue
+			}
+		}
+		seen[rawID] = struct{}{}
+		out = append(out, PermissionOption{
+			OptionID: rawID,
+			Name:     strings.TrimSpace(harness.TruncateUTF8(rawName, maxPermissionOptionNameBytes, "")),
+			Kind:     strings.TrimSpace(harness.TruncateUTF8(rawKind, maxPermissionOptionKindBytes, "")),
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (s *RunState) respondPermission(id json.RawMessage, allow bool, allowOption, denyOption string) error {
@@ -381,11 +572,22 @@ func PickPermissionOption(options []PermissionOption, wantAllow bool) string {
 	}
 	// Pass 3: fall back to option display name.
 	for _, opt := range options {
-		name := strings.ToLower(strings.TrimSpace(opt.Name))
-		if wantAllow && strings.Contains(name, "allow") {
+		name := normalizeOptionFilterText(opt.Name)
+		if wantAllow && hasWordPhrase(name, "allow") &&
+			!hasWordPhrase(name, "don't allow") &&
+			!hasWordPhrase(name, "dont allow") &&
+			!hasWordPhrase(name, "do not allow") &&
+			!hasWordPhrase(name, "never allow") &&
+			!hasWordPhrase(name, "cannot allow") &&
+			!hasWordPhrase(name, "can't allow") &&
+			!hasWordPhrase(name, "cant allow") &&
+			!hasWordPhrase(name, "won't allow") &&
+			!hasWordPhrase(name, "wont allow") &&
+			!hasWordPhrase(name, "not allow") &&
+			!hasWordPhrase(name, "disallow") {
 			return opt.OptionID
 		}
-		if !wantAllow && (strings.Contains(name, "deny") || strings.Contains(name, "reject")) {
+		if !wantAllow && (hasWordPhrase(name, "deny") || hasWordPhrase(name, "reject")) {
 			return opt.OptionID
 		}
 	}

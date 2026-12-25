@@ -34,6 +34,8 @@ type Answer struct {
 	Resolution string
 	// Allow is the verdict on a permission prompt. Ignored for a question.
 	Allow bool
+	// OptionID optionally selects one advertised permission option (e.g. ExitPlanMode choices).
+	OptionID string
 }
 
 // ResumeRequest builds the resume that answers the park the receipt describes.
@@ -66,8 +68,14 @@ func ResumeRequest(requestID string, receipt runner.Receipt, pos Position, answe
 	if id := permissionID(receipt, pos); id != "" {
 		req.ClarificationID = ""
 		req.PermissionID = id
-		req.PermissionDecision = runner.PermissionDeny
-		if answer.Allow {
+		optionID := strings.TrimSpace(answer.OptionID)
+		req.PermissionOptionID = optionID
+		if optionID == "" {
+			req.PermissionDecision = runner.PermissionDeny
+			if answer.Allow {
+				req.PermissionDecision = runner.PermissionAllow
+			}
+		} else if answer.Allow {
 			req.PermissionDecision = runner.PermissionAllow
 		}
 		req.Resolution = strings.TrimSpace(answer.Resolution)

@@ -70,9 +70,38 @@ func (r *Runner) serveHTTP(w http.ResponseWriter, request *http.Request) {
 		r.serveListFolderWorkspaces(w, request)
 	case strings.HasPrefix(path, "/runner/v1/folder-workspaces/"):
 		r.serveFolderWorkspace(w, request, path)
+	case strings.HasPrefix(path, "/runner/v1/sessions/"):
+		r.serveSession(w, request, path)
 	default:
 		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, "runner route not found", nil))
 	}
+}
+
+func (r *Runner) serveSession(w http.ResponseWriter, request *http.Request, path string) {
+	parts := strings.Split(strings.TrimPrefix(path, "/runner/v1/sessions/"), "/")
+	if len(parts) == 2 && parts[0] != "" && parts[1] == "config" && request.Method == http.MethodPost {
+		var body runner.SessionConfigRequest
+		if err := decodeJSONBody(request, &body, r.cfg.MaxBodyBytes); err != nil {
+			writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, err.Error(), nil))
+			return
+		}
+		resp, err := r.SetSessionConfig(request.Context(), parts[0], body)
+		if err != nil {
+			writeRunnerError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	if len(parts) == 1 && parts[0] != "" && request.Method == http.MethodDelete {
+		if err := r.CloseSession(request.Context(), parts[0]); err != nil {
+			writeRunnerError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, "runner route not found", nil))
 }
 
 func (r *Runner) serveAttemptInputPut(w http.ResponseWriter, request *http.Request, path string) {

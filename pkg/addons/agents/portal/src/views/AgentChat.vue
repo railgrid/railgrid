@@ -14,7 +14,7 @@
 //
 // Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
-import { ArrowDown, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, TriangleAlert } from 'lucide-vue-next'
+import { ArrowDown, ArrowRight, Check, Circle, ClipboardList, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, TriangleAlert, X } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
@@ -94,6 +94,8 @@ import {
   type OptimisticMessage,
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
+import AgentPlanReviewCard from '../components/AgentPlanReviewCard.vue'
+import { extractPlanSummary } from '../plan-summary'
 import PreviewAnnotationsList from '../components/PreviewAnnotationsList.vue'
 import {
   ANNOTATION_FALLBACK_PROMPT,
@@ -278,7 +280,7 @@ const hasEarlierMessages = ref(false)
 const loadingEarlier = ref(false)
 const earlierError = ref('')
 // Declared before the route watcher below opens a session (which clears it).
-const approvalBusy = ref<Record<string, 'approve' | 'deny' | 'answer'>>({})
+const approvalBusy = ref<Record<string, 'approve' | 'deny' | 'answer' | string>>({})
 
 const isFatalStreamError = (error: unknown): boolean =>
   isNotFound(error) || isForbidden(error) || (error instanceof ApiError && error.status === 400)
@@ -2231,6 +2233,17 @@ const enabledComposerSkills = computed<AgentKitSkill[]>(() => {
 })
 const composerCommands = computed<AgentKitSlashCommand[]>(() => {
   const cmds: AgentKitSlashCommand[] = []
+  if (!props.sideQuestion) {
+    cmds.push({
+      id: 'plan',
+      label: 'plan',
+      description: sessionPlanMode.value
+        ? 'Exit plan mode and return to normal execution.'
+        : 'Enter read-only plan mode to design before making changes.',
+      action: true,
+      icon: 'plan',
+    })
+  }
   if (props.allowBtw && !props.sideQuestion) {
     cmds.push({
       id: 'btw',
@@ -2245,10 +2258,27 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
   }
   return cmds
 })
-function handleComposerInvokeCommand(detail: { id: string; argument: string }): void {
+async function handleComposerInvokeCommand(detail: { id: string; argument: string }): Promise<boolean> {
+  if (detail.id === 'plan' && !props.sideQuestion) {
+    if (composerHasActiveRun.value) {
+      toast('info', 'Wait for the current turn to finish before changing plan mode.')
+      return false
+    }
+    const arg = detail.argument.trim()
+    if (arg) {
+      if (!sessionPlanMode.value) {
+        const ok = await setPlanMode(true)
+        if (!ok) return false
+      }
+      return submitMessage(undefined, { directText: arg })
+    }
+    return setPlanMode(!sessionPlanMode.value)
+  }
   if (detail.id === 'btw' && props.allowBtw && !props.sideQuestion) {
     emit('invoke-btw', detail.argument)
+    return true
   }
+  return false
 }
 const skillLabels = computed<Record<string, string>>(() => {
   if (skillCatalogAgent.value !== props.name || !skillCatalog.value) return {}
@@ -2447,30 +2477,33 @@ function updatePendingEdgeWorkspace(next: EdgeWorkspaceSetting | null): void {
   }
 }
 
-async function submitMessage(handoff?: PendingHandoff): Promise<void> {
+async function submitMessage(handoff?: PendingHandoff, options?: { directText?: string }): Promise<boolean> {
   const isHandoff = Boolean(handoff)
-  const text = handoff ? handoff.text : draft.value
-  const files = handoff ? (handoff.attachments ?? []) : draftAttachments.value
-  const skills = handoff ? handoff.skills : draftSkills.value
-  const rawParts = handoff ? (handoff.contentParts ?? []) : contentParts.value
+  const isDirect = options?.directText !== undefined
+  const text = isDirect ? options.directText! : (handoff ? handoff.text : draft.value)
+  const files = (isDirect || isHandoff) ? (handoff?.attachments ?? []) : draftAttachments.value
+  const skills = isDirect ? [] : (handoff ? handoff.skills : draftSkills.value)
+  const rawParts = isDirect
+    ? (text ? [{ type: 'text' as const, text }] : [])
+    : (handoff ? (handoff.contentParts ?? []) : contentParts.value)
   const inlineParts = inlineMessageParts(rawParts)
   const labelForSkill = (skillID: string) =>
     skillLabels.value[skillID] || (skillID.includes(':') ? skillID.slice(skillID.indexOf(':') + 1) : skillID)
   let activeAnnScope = annotationScope.value
-  const pendingAnns = isHandoff ? emptyAnnotations() : pendingAnnotations.value
+  const pendingAnns = (isHandoff || isDirect) ? emptyAnnotations() : pendingAnnotations.value
   const hasAnnotations = pendingAnns.drafts.length > 0
   const rawContent = inlineParts
     ? sendableInlineContent(rawParts, text, files, labelForSkill)
     : sendableContent(text, files, [])
   const content = rawContent || (hasAnnotations ? ANNOTATION_FALLBACK_PROMPT : '')
-  if (!content || sending.value || attachmentsPending.value || !sessionInputReady.value || !agentReady.value) return
+  if (!content || sending.value || (!isDirect && attachmentsPending.value) || !sessionInputReady.value || !agentReady.value) return false
   if (hasAnnotations && capturesPending(pendingAnns)) {
     toast('info', 'Wait for the comment pictures to be taken, or remove those comments.')
-    return
+    return false
   }
   if (
     !isHandoff
-    && props.allowBtw
+    && !isDirect
     && !props.sideQuestion
     && !files.length
     && !skills.length
@@ -2478,28 +2511,49 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
     && (!inlineParts || inlineParts.every(part => part.type === 'text'))
   ) {
     const cmd = parseAgentKitActionCommand(text, composerCommands.value)
-    if (cmd?.id === 'btw') {
+    if (cmd?.id === 'plan') {
+      const commandDraftKey = currentDraftKey.value
+      const commandText = draft.value
+      const commandSessionBefore = sessionID.value
+      const commandAgentBefore = props.name
+      const ok = await handleComposerInvokeCommand({ id: 'plan', argument: cmd.argument })
+      if (ok) {
+        const transitionedFromNewChat = !commandSessionBefore && Boolean(sessionID.value) && props.name === commandAgentBefore
+        if (currentDraftKey.value !== commandDraftKey) {
+          writeChatDraft(commandDraftKey, { content: '', contentParts: [] })
+        }
+        if (draft.value === commandText && (currentDraftKey.value === commandDraftKey || transitionedFromNewChat)) {
+          draft.value = ''
+          contentParts.value = []
+        }
+      }
+      return ok
+    }
+    if (cmd?.id === 'btw' && props.allowBtw) {
       draft.value = ''
       contentParts.value = []
       emit('invoke-btw', cmd.argument)
-      return
+      return true
     }
   }
   if (composerHasActiveRun.value) {
+    if (isDirect) return false
     if (hasAnnotations) {
       toast('info', 'Comments are sent with a new message. Wait for the agent to finish, or stop it, then send.')
-      return
+      return false
     }
     // A steer is text only: files and pinned skills wait for the next message.
     if (files.length) {
       toast('info', 'Files are sent with a new message. Wait for the agent to finish, or stop it, then send.')
-      return
+      return false
     }
     if (skills.length) {
       toast('info', 'Skills cannot be added while steering an active turn. Wait for the agent to finish, or stop it, then send.')
-      return
+      return false
     }
-    return steer(content)
+    if (steerUnsupported.value) return false
+    await steer(content)
+    return true
   }
   const authority = captureAuthority()
   const name = props.name
@@ -2525,10 +2579,10 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
   const owner = composerOwnerKey.value
   const draftAtSend = currentDraftKey.value
   const requestComposer = composer.value
-  sendingDraftKey = draftAtSend
+  sendingDraftKey = isDirect ? '' : draftAtSend
   sending.value = true
   handoffSending.value = isHandoff
-  if (!isHandoff) {
+  if (!isHandoff && !isDirect) {
     draft.value = ''
     if (hasAnnotations && activeAnnScope) setThreadAnnotations(activeAnnScope, emptyAnnotations())
   }
@@ -2555,6 +2609,8 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
         initialSettings.kind = 'side-question'
         initialSettings.parentSessionId = props.sideQuestion.parentSessionId
         initialSettings.parentItemSeq = props.sideQuestion.parentItemSeq
+      } else if (pendingPlanMode.value) {
+        initialSettings.mode = 'plan'
       }
       const draftEfforts = normalizeReasoningEffortMap(draftReasoningEffortByModel.value)
       if (Object.keys(draftEfforts).length) initialSettings.reasoningEffortByModel = draftEfforts
@@ -2582,7 +2638,8 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       })
       // The draft's id is spent: the next new chat mints its own.
       if (pendingSessionID.value === scope || pendingSessionID.value === created.id) pendingSessionID.value = newSessionID()
-      if (!authorityIsCurrent(authority)) return
+      if (initialSettings.mode === 'plan') pendingPlanMode.value = false
+      if (!authorityIsCurrent(authority)) return false
       if (submittedEdgeWorkspace && pendingEdgeWorkspace.value === submittedEdgeWorkspace) {
         pendingEdgeWorkspace.value = stripTransientWorkspaceFields(submittedEdgeWorkspace)
       }
@@ -2618,7 +2675,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       skipNextDraftKeyLoad = true
       sessionID.value = session
       activeAnnScope = annotationScope.value
-      sendingDraftKey = currentDraftKey.value
+      sendingDraftKey = isDirect ? '' : currentDraftKey.value
       openSession(session, { fresh: true })
       firstSelection = false
       if (!props.sideQuestion) {
@@ -2668,16 +2725,21 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
     }
     // The turn took the files: they are the session's now, not the
     // composer's to delete.
-    requestComposer?.commitAttachments(ids, scope, owner)
-    writeChatDraft(draftAtSend, { content: '', contentParts: [] })
-    if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || sessionID.value !== session) return
-    if (!isHandoff) contentParts.value = []
-    attachmentsPending.value = false
+    if (!isDirect) {
+      requestComposer?.commitAttachments(ids, scope, owner)
+      writeChatDraft(draftAtSend, { content: '', contentParts: [] })
+    }
+    if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || sessionID.value !== session) return true
+    if (!isHandoff && !isDirect) {
+      contentParts.value = []
+      attachmentsPending.value = false
+    }
     optimistic.value = optimistic.value.map(m => m.id === pending.id ? { ...m, turnID: started.id } : m)
     if (chat.value) {
       applyTurn(chat.value, started)
       chatVersion.value++
     }
+    return true
   } catch (error) {
     if (newlyCreatedSession && session) clearPendingTitle(session)
     handoffOptimistic.value = null
@@ -2688,7 +2750,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
     // navigated to, so this holds for the same agent, not the same client.
     if (isNotReadyAnswer(error) && props.name === name) {
       optimistic.value = optimistic.value.filter(m => m.id !== pending.id)
-      if (!draft.value) {
+      if (!isDirect && !draft.value) {
         draft.value = text
         if (isHandoff) contentParts.value = rawParts
       }
@@ -2696,11 +2758,11 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
         setThreadAnnotations(activeAnnScope, pendingAnns)
       }
       emit('not-ready', notReadyText(error))
-      return
+      return false
     }
-    if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || (session && sessionID.value !== session)) return
+    if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || (session && sessionID.value !== session)) return false
     optimistic.value = optimistic.value.filter(m => m.id !== pending.id)
-    if (!draft.value) {
+    if (!isDirect && !draft.value) {
       draft.value = text
       if (isHandoff) contentParts.value = rawParts
     }
@@ -2710,6 +2772,7 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
     toast('error', error instanceof ApiError && error.code === 'turn_active'
       ? 'The agent is already working in this chat. Your message is back in the composer.'
       : `Could not send: ${(error as Error).message}`)
+    return false
   } finally {
     sendingDraftKey = ''
     sending.value = false
@@ -2718,14 +2781,16 @@ async function submitMessage(handoff?: PendingHandoff): Promise<void> {
       && props.name === name
       && (!session ? currentDraftKey.value === draftAtSend : sessionID.value === session)
     if (stillHere && sessionID.value) {
-      writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
+      if (!isDirect) {
+        writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
+      }
     }
     if (stillHere) focusComposer()
   }
 }
 
-function send(): Promise<void> {
-  return submitMessage()
+async function send(): Promise<void> {
+  await submitMessage()
 }
 
 async function steer(content: string): Promise<void> {
@@ -2838,15 +2903,15 @@ function handleMobileBlockedFix(): void {
   openConfig()
 }
 
-async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | 'answer', response?: QuestionReply): Promise<void> {
+async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | 'answer', response?: QuestionReply, optionID?: string): Promise<void> {
   const sid = chat.value?.sessionID
   if (approvalBusy.value[inboxID] || !sid || sid !== sessionID.value || selectingSessionID.value) return
   const authority = captureAuthority()
-  approvalBusy.value = { ...approvalBusy.value, [inboxID]: decision }
+  approvalBusy.value = { ...approvalBusy.value, [inboxID]: optionID || decision }
   try {
     const input = decision === 'answer'
       ? { sessionID: sid, requestID: inboxID, answer: replyText(response) }
-      : { sessionID: sid, requestID: inboxID, approved: decision === 'approve' }
+      : { sessionID: sid, requestID: inboxID, approved: decision === 'approve', ...(optionID ? { optionID } : {}) }
     const request = await authority.api.respond(props.name, input)
     if (!authorityIsCurrent(authority) || sessionID.value !== sid) return
     if (chat.value?.sessionID === sid && request) {
@@ -2864,6 +2929,141 @@ async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | '
     approvalBusy.value = next
   }
 }
+
+// ---- plan mode --------------------------------------------------------------------
+
+const pendingPlanMode = ref(false)
+const planModeSaving = ref(false)
+const planCycleFloorMessageID = ref('')
+let planModeRequestSerial = 0
+const sessionPlanMode = computed(() => {
+  if (props.sideQuestion) return false
+  if (!sessionID.value) return pendingPlanMode.value
+  return effectiveActiveSession.value?.settings?.mode === 'plan'
+})
+async function setPlanMode(enabled: boolean, options?: { restoreCycleFloor?: string }): Promise<boolean> {
+  if (props.sideQuestion) return false
+  if (!sessionID.value) {
+    pendingPlanMode.value = enabled
+    return true
+  }
+  const targetSessionID = sessionID.value
+  const targetAgent = props.name
+  const authority = captureAuthority()
+  const serial = ++planModeRequestSerial
+  const nextSettings: Record<string, unknown> = { ...(effectiveActiveSession.value?.settings ?? {}) }
+  if (enabled) nextSettings.mode = 'plan'
+  else delete nextSettings.mode
+  planModeSaving.value = true
+  try {
+    const updated = await authority.api.editSession(targetAgent, {
+      sessionID: targetSessionID,
+      settings: nextSettings,
+    })
+    if (serial !== planModeRequestSerial || !authorityIsCurrent(authority)) return false
+    if (sessionID.value === targetSessionID && props.name === targetAgent) {
+      if (enabled) {
+        planCycleFloorMessageID.value = options?.restoreCycleFloor !== undefined
+          ? options.restoreCycleFloor
+          : (messages.value[messages.value.length - 1]?.id ?? '')
+      } else {
+        planCycleFloorMessageID.value = ''
+      }
+      applyUpdatedSessionRecord(updated)
+      persistCurrentThreadToCache()
+      return true
+    }
+    return false
+  } catch (error) {
+    if (authorityIsCurrent(authority) && serial === planModeRequestSerial) {
+      toast('error', `Could not update plan mode: ${(error as Error).message}`)
+    }
+    return false
+  } finally {
+    if (serial === planModeRequestSerial) planModeSaving.value = false
+  }
+}
+const latestAssistantMessage = computed(() => {
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    const m = messages.value[i]
+    if (m?.role === 'assistant') return m
+  }
+  return undefined
+})
+const PLAN_EXECUTION_MODES = new Set([
+  'accept-edits', 'acceptedits', 'bypasspermissions', 'bypass',
+  'agent-full-access', 'full-auto', 'code', 'agent',
+])
+const hasInlinePlanReviewInCurrentCycle = computed(() => {
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    const m = messages.value[i]
+    if (!m) continue
+    if (planCycleFloorMessageID.value && m.id === planCycleFloorMessageID.value) return false
+    if (m.role === 'assistant' && m.planReview) return true
+    if (m.role === 'user' && m.content.trim() === 'Execute the plan above.') return false
+    if (m.role === 'assistant') {
+      const mode = m.progress?.mode?.trim().toLowerCase() ?? ''
+      if (PLAN_EXECUTION_MODES.has(mode)) return false
+      if (m.tools?.some(t => !t.pending && !t.error && /(?:^|__|[:./\s-])exit[_-]?plan[_-]?mode$/i.test(t.name.trim()))) return false
+    }
+  }
+  return false
+})
+const latestPlanStepCount = computed(() => latestAssistantMessage.value?.progress?.plan?.steps?.length ?? 0)
+const latestPlanSummary = computed(() => extractPlanSummary(
+  latestAssistantMessage.value?.content ?? '',
+  latestAssistantMessage.value?.progress?.plan?.steps,
+))
+const planExecuteOffered = computed(() => (
+  sessionPlanMode.value
+  && !composerHasActiveRun.value
+  && !dockedInterrupt.value
+  && !props.sideQuestion
+  && latestAssistantMessage.value?.progress?.status === 'completed'
+  && !latestAssistantMessage.value?.streaming
+  && !latestAssistantMessage.value?.error
+))
+const activePlanReviewMessageID = computed(() => {
+  if (!planExecuteOffered.value) return ''
+  const latestTurnID = latestAssistantMessage.value?.turnID
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    const m = messages.value[i]
+    if (!m) continue
+    if (latestTurnID && m.turnID && m.turnID !== latestTurnID) break
+    if (m.role === 'assistant' && m.planReview) return m.id
+  }
+  return ''
+})
+const showFallbackPlanDock = computed(() => (
+  planExecuteOffered.value && !hasInlinePlanReviewInCurrentCycle.value
+))
+async function approveAndExecutePlan(): Promise<void> {
+  if (
+    !sessionPlanMode.value
+    || planModeSaving.value
+    || sending.value
+    || composerHasActiveRun.value
+    || !sessionInputReady.value
+    || !agentReady.value
+  ) return
+  const targetSessionID = sessionID.value
+  const targetAgent = props.name
+  const prevCycleFloor = planCycleFloorMessageID.value
+  const ok = await setPlanMode(false)
+  if (!ok) return
+  const sent = await submitMessage(undefined, { directText: 'Execute the plan above.' })
+  if (!sent && !composerHasActiveRun.value && !sending.value && sessionID.value === targetSessionID && props.name === targetAgent) {
+    await setPlanMode(true, { restoreCycleFloor: prevCycleFloor })
+  }
+}
+watch([sessionID, () => props.name], ([nextSession, nextAgent], [prevSession, prevAgent]) => {
+  planModeRequestSerial++
+  planModeSaving.value = false
+  planCycleFloorMessageID.value = ''
+  if ((prevSession && !nextSession) || nextAgent !== prevAgent) {
+    pendingPlanMode.value = false
+  }
+})
 
 // ---- status line ---------------------------------------------------------------------
 
@@ -3651,7 +3851,13 @@ onBeforeUnmount(() => {
                     :subagents="currentSubagents"
                     :file-links="fileLinkIndex"
                     :can-open-file="canOpenFileInWorkbench"
-                    @approval="resolveApproval($event.inboxID, $event.decision, $event.response)"
+                    :plan-review-active="Boolean(activePlanReviewMessageID && message.id === activePlanReviewMessageID)"
+                    :plan-review-busy="planModeSaving || sending"
+                    :plan-review-disabled="!sessionInputReady || !agentReady"
+                    :plan-review-shortcut-enabled="!composerHasContent && !dockedInterrupt && !conversationHidden"
+                    @approval="resolveApproval($event.inboxID, $event.decision, $event.response, $event.optionID)"
+                    @plan-proceed="approveAndExecutePlan"
+                    @plan-exit="setPlanMode(false)"
                     @view-run="emit('navigate', { kind: 'agent', name, tab: 'runs', runID: $event })"
                     @recovery="navigateForFailure"
                     @open-ui="emit('open-ui', $event)"
@@ -3756,9 +3962,21 @@ onBeforeUnmount(() => {
               <AgentApprovalCard
                 :tool="dockedApproval.tool"
                 :args="dockedApproval.args"
-                :busy="approvalBusy[dockedApproval.inboxID] === 'approve' ? 'approve' : approvalBusy[dockedApproval.inboxID] === 'deny' ? 'deny' : undefined"
+                :options="dockedApproval.options"
+                :busy="approvalBusy[dockedApproval.inboxID]"
                 :disabled="!!approvalBusy[dockedApproval.inboxID]"
-                @decide="resolveApproval(dockedApproval.inboxID, $event)"
+                @decide="(decision, optionID) => resolveApproval(dockedApproval!.inboxID, decision, undefined, optionID)"
+              />
+            </div>
+            <div v-if="showFallbackPlanDock" class="agents-plan-dock k-ai-composer-dock">
+              <AgentPlanReviewCard
+                :summary="latestPlanSummary"
+                :step-count="latestPlanStepCount"
+                :busy="planModeSaving || sending"
+                :disabled="!sessionInputReady || !agentReady"
+                :shortcut-enabled="!composerHasContent && !dockedInterrupt && !conversationHidden"
+                @proceed="approveAndExecutePlan"
+                @exit="setPlanMode(false)"
               />
             </div>
             <div v-if="!sessionInputReady && !loadError" class="k-ai-composer-dock">
@@ -3901,7 +4119,7 @@ onBeforeUnmount(() => {
               <AIComposer
                 :compact="compact"
                 class="agents-composer-surface"
-                :class="{ 'k-ai-composer--adaptive': !hasComposerActions }"
+                :class="{ 'k-ai-composer--adaptive': !(hasComposerActions || sessionPlanMode) }"
                 :disabled="!sessionInputReady || !agentReady"
               >
                 <template v-if="showEdgeWorkspaceTray || pendingAnnotations.drafts.length" #tray>
@@ -3969,7 +4187,20 @@ onBeforeUnmount(() => {
                     @invoke-command="handleComposerInvokeCommand"
                     @submit="send"
                   >
-                    <template v-if="hasComposerActions" #actions>
+                    <template v-if="hasComposerActions || sessionPlanMode" #actions>
+                      <button
+                        v-if="sessionPlanMode"
+                        type="button"
+                        class="agents-plan-pill"
+                        :disabled="planModeSaving || sending || composerHasActiveRun"
+                        title="Exit plan mode"
+                        aria-label="Exit plan mode"
+                        @click="setPlanMode(false)"
+                      >
+                        <ClipboardList :size="13" :stroke-width="1.75" aria-hidden="true" />
+                        <span>Plan</span>
+                        <X :size="12" :stroke-width="2" class="agents-plan-pill__dismiss" aria-hidden="true" />
+                      </button>
                       <slot name="composer-actions" />
                       <AIAgentModelMenu
                         v-if="showUnifiedModelMenu"
@@ -4036,5 +4267,50 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .agents-chat-rename-error { color: var(--color-text-error); font-size: 12px; }
+.agents-plan-dock { padding-block: 8px 0; }
+.agents-plan-dock + .agents-composer { padding-top: 8px; }
+.agents-plan-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--color-accent, #8b6bff) 28%, transparent);
+  border-radius: 4px;
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  color: var(--color-accent-ink, #c2b2ff);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.agents-plan-pill:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent, #8b6bff) 20%, transparent);
+  border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 44%, transparent);
+}
+.agents-plan-pill:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 2px;
+}
+.agents-plan-pill:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.agents-plan-pill__dismiss {
+  opacity: 0.72;
+  transition: opacity 120ms ease;
+}
+.agents-plan-pill:hover:not(:disabled) .agents-plan-pill__dismiss {
+  opacity: 1;
+}
+@media (pointer: coarse) {
+  .agents-plan-pill {
+    height: auto;
+    min-height: 44px;
+    padding: 0 10px;
+  }
+}
 .agents-load-earlier { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-block: 4px 8px; }
 </style>

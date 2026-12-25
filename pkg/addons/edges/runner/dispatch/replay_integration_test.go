@@ -147,7 +147,7 @@ func testHTTPReplayPreservesFinalScreenshotDescription(t *testing.T, large bool)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	receipt, err := remote.Start(ctx, runner.StartRequest{RequestID: "start", TaskID: "task", AttemptID: "attempt", AttemptEpoch: 1, RepositoryID: "repo", BaseCommit: commit, Instructions: "change copy", ApprovedInput: json.RawMessage(`{"provenance":{"source":"test"}}`), HarnessCredential: &runner.HarnessCredential{Kind: string(harness.CredentialClaudeOAuth), Value: "test-credential"}})
+	receipt, err := remote.Start(ctx, runner.StartRequest{RequestID: "start", TaskID: "task", AttemptID: "attempt", AttemptEpoch: 1, RepositoryID: "repo", BaseCommit: commit, Instructions: "change copy", ApprovedInput: json.RawMessage(`{"provenance":{"source":"test"}}`), HarnessCredential: &runner.HarnessCredential{Kind: string(harness.CredentialClaudeHost)}})
 	if err != nil {
 		t.Fatal(err)
 	}

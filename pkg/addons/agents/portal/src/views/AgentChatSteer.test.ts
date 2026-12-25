@@ -128,7 +128,7 @@ describe('AgentChat capability-gated steering', () => {
     expect(body).toContain('authorityIsCurrent(authority) && props.name === name && sessionID.value === session && currentDraftKey.value === draftAtSend')
     expect(body).toContain('sendingDraftKey = draftAtSend')
     expect(agentChatSource).not.toContain('creatingSession')
-    expect(agentChatSource).toContain('skipNextDraftKeyLoad = true\n      sessionID.value = session\n      sendingDraftKey = currentDraftKey.value')
+    expect(agentChatSource).toContain('skipNextDraftKeyLoad = true\n      sessionID.value = session\n      activeAnnScope = annotationScope.value\n      sendingDraftKey = isDirect ? \'\' : currentDraftKey.value')
     expect(agentChatSource).toContain('if (stillHere && sessionID.value)')
     expect(agentChatSource).toContain('if (draftLoading || (sending.value && currentDraftKey.value === sendingDraftKey)) return')
   })

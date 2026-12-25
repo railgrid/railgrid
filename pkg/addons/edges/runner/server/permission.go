@@ -255,7 +255,12 @@ func (r *Runner) parkOnPermission(attemptID string, request harness.PermissionRe
 	// stale clarification alongside a permission park would be answered with
 	// text that goes nowhere.
 	attempt.Receipt.Clarification = nil
-	attempt.Receipt.Permission = &runner.PermissionRequest{ID: request.ID, Tool: request.Tool, Input: request.Input}
+	attempt.Receipt.Permission = &runner.PermissionRequest{
+		ID:      request.ID,
+		Tool:    request.Tool,
+		Input:   request.Input,
+		Options: append([]runner.PermissionOption(nil), request.Options...),
+	}
 	attempt.Receipt.UpdatedAt = eventNow()
 	if _, err := r.appendEventLocked(attemptID, runner.EventNeedsInput, attempt.Receipt.Blocker, nil); err != nil {
 		gate.close()
@@ -353,6 +358,35 @@ func boundedPermissionRequest(request harness.PermissionRequest) harness.Permiss
 	request.Tool = strings.TrimSpace(request.Tool)
 	request.Tool = strings.TrimSpace(harness.TruncateUTF8(request.Tool, maxIdentifierBytes, ""))
 	request.Input = harness.TruncateUTF8(request.Input, harness.MaxPermissionInputBytes, "")
+	if len(request.Options) > 0 {
+		const maxOpts = 8
+		seen := make(map[string]struct{}, min(len(request.Options), maxOpts))
+		opts := make([]harness.PermissionOption, 0, min(len(request.Options), maxOpts))
+		for _, opt := range request.Options {
+			if len(opts) >= maxOpts {
+				break
+			}
+			id := strings.TrimSpace(opt.OptionID)
+			if id == "" || len(id) > 128 {
+				// Drop oversized option IDs rather than truncating and corrupting them.
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			opts = append(opts, harness.PermissionOption{
+				OptionID: id,
+				Name:     strings.TrimSpace(harness.TruncateUTF8(opt.Name, 160, "")),
+				Kind:     strings.TrimSpace(harness.TruncateUTF8(opt.Kind, 32, "")),
+			})
+		}
+		if len(opts) > 0 {
+			request.Options = opts
+		} else {
+			request.Options = nil
+		}
+	}
 	return request
 }
 
@@ -371,5 +405,8 @@ func clonePermission(value *runner.PermissionRequest) *runner.PermissionRequest 
 		return nil
 	}
 	copied := *value
+	if len(value.Options) > 0 {
+		copied.Options = append([]runner.PermissionOption(nil), value.Options...)
+	}
 	return &copied
 }

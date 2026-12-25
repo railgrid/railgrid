@@ -41,10 +41,13 @@ func TestLiveReasoningEffortSessionMetadata(t *testing.T) {
 		t.Fatal("cannot read live credential")
 	}
 	home, workdir := t.TempDir(), t.TempDir()
-	adapter := New(Config{Home: home})
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), auth, 0o600); err != nil {
+		t.Fatal("cannot write live credential")
+	}
+	adapter := New(Config{Home: home, AllowHostAuth: true})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	launch := harness.Launch{AttemptID: "effort-acceptance", Workdir: workdir, Instructions: "Reply with OK. Do not use any tools.", Model: "gpt-6-luna", ReasoningEffort: "max", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: string(auth)}}
+	launch := harness.Launch{AttemptID: "effort-acceptance", Workdir: workdir, Instructions: "Reply with OK. Do not use any tools.", Model: "gpt-6-luna", ReasoningEffort: "max", Credential: harness.Credential{Kind: harness.CredentialCodexHost}}
 	for turn := 0; turn < 2; turn++ {
 		result, err := adapter.Run(ctx, launch, func(harness.Event) error { return nil })
 		if err != nil {

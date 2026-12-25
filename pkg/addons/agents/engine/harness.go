@@ -21,10 +21,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
@@ -160,7 +162,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	config.MCPServers = append(config.MCPServers, a.harnessSelfMCP(tp, cluster, turn, token)...)
 	// The workspace's add-on tools and its skills reach a harness over MCP
 	// too (harness_workspace.go).
-	system := append(systemPrompt(tp, turn.Trigger), a.sideQuestionSystemPrompts(ctx, tc)...)
+	system := append(systemPrompt(tp, turn.Trigger, false), a.sideQuestionSystemPrompts(ctx, tc)...)
 	if folderWorkspacePrompt != "" {
 		system = append(system, folderWorkspacePrompt)
 	}
@@ -217,7 +219,34 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		}
 		config.Repository = repo
 	} else {
-		config.PermissionMode = harnessPermissionMode(tp.Autonomy)
+		inPlanMode := chat(turn.Trigger) && !tp.Background && sessionMode(tc.Session.Settings) == SessionModePlan
+		if inPlanMode {
+			config.PermissionMode = runner.PermissionModePlan
+			system = append(system, planModeSystemPrompt())
+			scope := tc.Session.Scope
+			sid := tc.Session.ID
+			var cleared atomic.Bool
+			config.OnModeChanged = func(cbCtx context.Context, mode string) {
+				if !isExplicitExecutionMode(mode) || cbCtx.Err() != nil {
+					return
+				}
+				if !cleared.CompareAndSwap(false, true) {
+					return
+				}
+				// Run asynchronously so the SSE/event observer never blocks on DB RPCs.
+				// Detach from the turn context (clearSessionPlanMode bounds itself to 5s)
+				// so a mode transition right before turn completion isn't canceled mid-write.
+				detachedCtx := context.WithoutCancel(cbCtx)
+				go func() {
+					if err := a.clearSessionPlanMode(detachedCtx, scope, sid); err != nil {
+						klog.FromContext(detachedCtx).V(2).Info("Failed to clear plan mode after ACP mode change", "cluster", scope.Cluster, "sessionID", sid, "mode", mode, "err", err)
+						cleared.Store(false)
+					}
+				}()
+			}
+		} else {
+			config.PermissionMode = harnessPermissionMode(tp.Autonomy)
+		}
 		inputFiles, err := a.harnessInputFiles(ctx, tc)
 		if err != nil {
 			return assistantengine.Plan{}, err

@@ -142,6 +142,25 @@ func (s *Server) runWebServer(ctx context.Context, handler http.Handler) error {
 	return nil
 }
 
+// configureServingCert configures the serving certificate on serving,
+// serializing self-signed certificate generation because runRootAPIServer
+// and runWebServer start concurrently against the same PairName in DataDir.
+func (s *Server) configureServingCert(serving *genericoptions.SecureServingOptions) error {
+	if s.opts.ServingCertFile != "" && s.opts.ServingKeyFile != "" {
+		serving.ServerCert.CertKey.CertFile = s.opts.ServingCertFile
+		serving.ServerCert.CertKey.KeyFile = s.opts.ServingKeyFile
+		return nil
+	}
+	s.servingCertMu.Lock()
+	defer s.servingCertMu.Unlock()
+	serving.ServerCert.CertDirectory = filepath.Join(s.opts.DataDir, "serving-certs")
+	serving.ServerCert.PairName = "railgrid-hub"
+	if err := serving.MaybeDefaultWithSelfSignedCerts("localhost", nil, []net.IP{net.ParseIP("127.0.0.1")}); err != nil {
+		return fmt.Errorf("creating a self-signed serving certificate: %w", err)
+	}
+	return nil
+}
+
 // webServingOptions turns Options.WebListenAddr and the serving certificate
 // flags into the public listener. Without a certificate it serves the same
 // self-signed one the virtual workspace listener keeps under the data
@@ -163,15 +182,8 @@ func (s *Server) webServingOptions() (*genericoptions.SecureServingOptions, erro
 			return nil, fmt.Errorf("--web-listen-addr %q: host must be an IP address", s.opts.WebListenAddr)
 		}
 	}
-	if s.opts.ServingCertFile != "" && s.opts.ServingKeyFile != "" {
-		serving.ServerCert.CertKey.CertFile = s.opts.ServingCertFile
-		serving.ServerCert.CertKey.KeyFile = s.opts.ServingKeyFile
-		return serving, nil
-	}
-	serving.ServerCert.CertDirectory = filepath.Join(s.opts.DataDir, "serving-certs")
-	serving.ServerCert.PairName = "railgrid-hub"
-	if err := serving.MaybeDefaultWithSelfSignedCerts("localhost", nil, []net.IP{net.ParseIP("127.0.0.1")}); err != nil {
-		return nil, fmt.Errorf("creating a self-signed serving certificate: %w", err)
+	if err := s.configureServingCert(serving); err != nil {
+		return nil, err
 	}
 	return serving, nil
 }

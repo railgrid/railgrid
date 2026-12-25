@@ -239,8 +239,11 @@ func mergeMCPProxyQuery(targetQuery, incomingQuery string) string {
 	}
 	targetVals, err1 := url.ParseQuery(targetQuery)
 	incomingVals, err2 := url.ParseQuery(incomingQuery)
-	if err1 != nil || err2 != nil {
-		return targetQuery + "&" + incomingQuery
+	if err1 != nil {
+		return targetQuery
+	}
+	if err2 != nil {
+		return targetVals.Encode()
 	}
 	merged := make(url.Values, len(targetVals)+len(incomingVals))
 	for k, v := range incomingVals {

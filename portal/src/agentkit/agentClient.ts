@@ -361,7 +361,7 @@ export interface AgentChatClient {
   attachmentBytes(sessionID: string, id: string, signal?: AbortSignal): Promise<Blob>
   sendTurn(sessionID: string, content: string, opts?: { clientRequestID?: string; attachments?: string[]; skills?: string[]; data?: Record<string, unknown> }): Promise<AgentTurn | unknown>
   steer(sessionID: string, content: string, opts?: { turnID?: string; clientRequestID?: string }): Promise<Item>
-  respond(sessionID: string, input: { requestID: string; approved?: boolean; answer?: string; note?: string }): Promise<Request>
+  respond(sessionID: string, input: { requestID: string; approved?: boolean; optionID?: string; answer?: string; note?: string }): Promise<Request>
   interrupt(sessionID: string, turnID?: string): Promise<unknown>
   events(
     sessionID: string,

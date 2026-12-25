@@ -171,6 +171,9 @@ railgrid-addon-agents .agents-genui-card {
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
+railgrid-addon-agents .agents-inline-plan-card {
+  margin-top: 12px;
+}
 railgrid-addon-agents .agents-genui-card:hover {
   background: var(--color-surface-hover);
   border-color: var(--color-border-default);

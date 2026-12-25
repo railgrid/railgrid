@@ -17,10 +17,14 @@ limitations under the License.
 package hub
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+
+	genericapiserver "k8s.io/apiserver/pkg/server"
 )
 
 // TestWebHandler: the hub's public address is the console, its configuration
@@ -125,6 +129,74 @@ func TestOriginOf(t *testing.T) {
 		got, err := originOf(raw)
 		if (err != nil) != (want == "") || got != want {
 			t.Errorf("originOf(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+}
+
+func TestConcurrentServingCertGeneration(t *testing.T) {
+	t.Parallel()
+	for i := range 5 {
+		rootLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("iter %d: listen root: %v", i, err)
+		}
+		webLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			_ = rootLn.Close()
+			t.Fatalf("iter %d: listen web: %v", i, err)
+		}
+		s := &Server{
+			opts: &Options{
+				DataDir:       t.TempDir(),
+				ListenAddr:    rootLn.Addr().String(),
+				WebListenAddr: webLn.Addr().String(),
+			},
+		}
+		start := make(chan struct{})
+		errs := make(chan error, 2)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			serving, err := s.secureServingOptions()
+			if err != nil {
+				_ = rootLn.Close()
+				errs <- err
+				return
+			}
+			serving.Listener = rootLn
+			var info *genericapiserver.SecureServingInfo
+			if err := serving.ApplyTo(&info, nil); err != nil {
+				_ = rootLn.Close()
+				errs <- err
+				return
+			}
+			_ = info.Listener.Close()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			serving, err := s.webServingOptions()
+			if err != nil {
+				_ = webLn.Close()
+				errs <- err
+				return
+			}
+			serving.Listener = webLn
+			var info *genericapiserver.SecureServingInfo
+			if err := serving.ApplyTo(&info); err != nil {
+				_ = webLn.Close()
+				errs <- err
+				return
+			}
+			_ = info.Listener.Close()
+		}()
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("iter %d: concurrent serving cert setup failed: %v", i, err)
 		}
 	}
 }

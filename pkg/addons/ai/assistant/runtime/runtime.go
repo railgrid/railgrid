@@ -189,6 +189,8 @@ type Decision struct {
 	CallID string
 	// Approved is the verdict on an approval.
 	Approved bool
+	// OptionID optionally selects one advertised permission option (e.g. ExitPlanMode choices).
+	OptionID string
 	// Answer is the reply to a question.
 	Answer string
 	// Note is a person's reason, shown to the model with a denial.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Request, SessionEvent, Turn } from '../types'
-import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, contentPartsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, uiArtifactsOf, type ChatState } from './reducer'
+import { activeTurn, applyEvent, applyHistoryPage, applyItems, applyRequests, applySnapshot, attachmentsOf, contentPartsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, uiArtifactsOf, type ChatState } from './reducer'
 
 const S = 's1'
 let seq = 0
@@ -1481,5 +1481,75 @@ describe('reducer', () => {
     })
     const cleared = project(state).find(m => m.role === 'assistant')!
     expect(cleared.progress?.plan).toBeUndefined()
+  })
+
+  it('dedupes optionId in approvals and parses/clamps MCP-wrapped railgrid.plan_review results', () => {
+    seq = 0
+    itemSeq = 0
+    const state = emptyChatState(S)
+    const req: Request = {
+      id: 'req-1',
+      sessionID: S,
+      turnID: 't2',
+      kind: 'approval',
+      callID: 'c3',
+      prompt: 'Allow bash?',
+      state: 'pending',
+      payload: {
+        tool: 'bash',
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'allow', name: 'Allow Duplicate', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      createdAt: at(3),
+    }
+    applySnapshot(state, {
+      eventSeq: 3,
+      turns: [turn('t1', 'completed'), turn('t2', 'waiting')],
+      items: [
+        item('tc1', 't1', 'tool_call', 'completed', {
+          content: JSON.stringify({
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                type: 'railgrid.plan_review',
+                title: 'T'.repeat(120),
+                summary: 'S'.repeat(700),
+                steps: Array.from({ length: 20 }, (_, i) => `Step ${i} ${'x'.repeat(250)}`),
+              }),
+            }],
+          }),
+          data: {
+            callID: 'c1',
+            name: 'platform__present_plan',
+            args: {},
+          },
+        }),
+        item('tc2', 't2', 'tool_call', 'completed', {
+          content: JSON.stringify({ title: 'Spoofed', summary: 'Missing type marker' }),
+          data: {
+            callID: 'c2',
+            name: 'platform__present_plan',
+            arguments: { title: 'Fallback Bypass Attempt', summary: 'Should not override invalid result' },
+          },
+        }),
+        item('q-req-1', 't2', 'approval', 'in_progress', { content: req.prompt, data: req }),
+      ],
+      requests: [req],
+    })
+    applyRequests(state, [req])
+
+    const messages = project(state).filter(m => m.role === 'assistant')
+    expect(messages[0]?.planReview).toBeDefined()
+    expect(messages[0]!.planReview!.title.length).toBeLessThanOrEqual(80)
+    expect(messages[0]!.planReview!.summary.length).toBeLessThanOrEqual(600)
+    expect(messages[0]!.planReview!.steps).toHaveLength(16)
+    expect(messages[0]!.planReview!.steps![0]!.length).toBeLessThanOrEqual(200)
+    expect(messages[1]?.planReview).toBeUndefined()
+
+    const opts = messages[1]?.approval?.options ?? []
+    expect(opts.map(o => o.optionId)).toEqual(['allow', 'deny'])
   })
 })

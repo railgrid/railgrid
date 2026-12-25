@@ -152,6 +152,17 @@ type redactingPermissionAsker struct {
 func (a redactingPermissionAsker) AskPermission(ctx context.Context, req harness.PermissionRequest) (harness.PermissionVerdict, error) {
 	req.Tool = RedactSecrets(req.Tool, a.expanded)
 	req.Input = RedactSecrets(req.Input, a.expanded)
+	if len(req.Options) > 0 {
+		redacted := make([]harness.PermissionOption, len(req.Options))
+		for i, opt := range req.Options {
+			redacted[i] = harness.PermissionOption{
+				OptionID: RedactSecrets(opt.OptionID, a.expanded),
+				Name:     RedactSecrets(opt.Name, a.expanded),
+				Kind:     RedactSecrets(opt.Kind, a.expanded),
+			}
+		}
+		req.Options = redacted
+	}
 	return a.inner.AskPermission(ctx, req)
 }
 
@@ -188,6 +199,18 @@ func (e *redactedError) As(target any) bool {
 			return true
 		}
 		return false
+	case **RPCError:
+		var orig *RPCError
+		if errors.As(e.cause, &orig) && orig != nil {
+			cp := *orig
+			cp.Message = RedactSecrets(cp.Message, e.expanded)
+			if len(cp.Data) > 0 {
+				cp.Data = json.RawMessage(RedactSecrets(string(cp.Data), e.expanded))
+			}
+			*t = &cp
+			return true
+		}
+		return false
 	default:
 		return false
 	}
@@ -206,9 +229,15 @@ func RedactResult(result harness.Result, err error, secrets []string) (harness.R
 		result.Clarification = RedactClarification(result.Clarification, expanded)
 	}
 	if err != nil {
-		if msg := err.Error(); RedactSecrets(msg, expanded) != msg {
+		msg := err.Error()
+		redactedMsg := RedactSecrets(msg, expanded)
+		var cleanupErr *harness.ProcessCleanupError
+		refDirty := errors.As(err, &cleanupErr) && cleanupErr != nil && RedactSecrets(cleanupErr.Reference, expanded) != cleanupErr.Reference
+		var rpcErr *RPCError
+		rpcDirty := errors.As(err, &rpcErr) && rpcErr != nil && (RedactSecrets(rpcErr.Message, expanded) != rpcErr.Message || (len(rpcErr.Data) > 0 && RedactSecrets(string(rpcErr.Data), expanded) != string(rpcErr.Data)))
+		if redactedMsg != msg || refDirty || rpcDirty {
 			err = &redactedError{
-				msg:      RedactSecrets(msg, expanded),
+				msg:      redactedMsg,
 				cause:    err,
 				expanded: expanded,
 			}

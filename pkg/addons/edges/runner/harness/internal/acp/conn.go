@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
@@ -78,7 +79,7 @@ type Conn struct {
 	stdin     io.Writer
 	closer    io.Closer
 	writeMu   sync.Mutex
-	nextID    uint64
+	nextID    atomic.Uint64
 	messages  chan WireMessage
 	done      chan struct{}
 	readMu    sync.Mutex
@@ -111,6 +112,51 @@ func NewConn(label string, stdin io.Writer, stdout io.Reader) *Conn {
 // Done is closed once the stdout reader loop exits (EOF, decode error, or Drain).
 func (c *Conn) Done() <-chan struct{} {
 	return c.done
+}
+
+// Alive reports whether the underlying stdout reader loop is still running.
+func (c *Conn) Alive() bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// EnterIdle starts draining incoming JSON-RPC frames while no RPC call is
+// active on the connection, forwarding them to handler (or replying -32601 to
+// unexpected server-initiated requests when handler is nil). Calling the
+// returned leave function stops the idle loop and waits for it to exit so no
+// concurrent reader touches c.messages after leave returns.
+func (c *Conn) EnterIdle(handler func(WireMessage)) (leave func()) {
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		for {
+			select {
+			case <-stopCh:
+				return
+			case msg, ok := <-c.messages:
+				if !ok {
+					return
+				}
+				if handler != nil {
+					handler(msg)
+				} else if msg.Method != "" && HasID(msg.ID) {
+					_ = c.RespondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported while session is idle", msg.Method))
+				}
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(stopCh)
+			<-doneCh
+		})
+	}
 }
 
 func (c *Conn) getReadErr() error {
@@ -227,8 +273,7 @@ func (c *Conn) Call(ctx context.Context, method string, params any, handle func(
 
 // CallWithCancel invokes method and runs onCancel if ctx is cancelled while waiting.
 func (c *Conn) CallWithCancel(ctx context.Context, method string, params any, handle func(WireMessage) error, onCancel func()) (WireMessage, error) {
-	c.nextID++
-	id := c.nextID
+	id := c.nextID.Add(1)
 	if err := c.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 		return WireMessage{}, err
 	}
@@ -317,8 +362,7 @@ func (c *Conn) PromptWithSteer(
 	handle func(WireMessage) error,
 	onCancel func(),
 ) (WireMessage, error) {
-	c.nextID++
-	activeID := c.nextID
+	activeID := c.nextID.Add(1)
 	if err := c.send(map[string]any{"jsonrpc": "2.0", "id": activeID, "method": "session/prompt", "params": initialParams}); err != nil {
 		return WireMessage{}, err
 	}
@@ -446,8 +490,7 @@ func (c *Conn) PromptWithSteer(
 				steerCh = nil
 				continue
 			}
-			c.nextID++
-			steerID := c.nextID
+			steerID := c.nextID.Add(1)
 			params := buildSteerParams(req.Instructions)
 			if err := c.send(map[string]any{"jsonrpc": "2.0", "id": steerID, "method": "session/prompt", "params": params}); err != nil {
 				if req.Reply != nil {
@@ -500,8 +543,7 @@ func (c *Conn) PromptWithExtSteer(
 	handle func(WireMessage) error,
 	onCancel func(),
 ) (WireMessage, error) {
-	c.nextID++
-	activeID := c.nextID
+	activeID := c.nextID.Add(1)
 	if err := c.send(map[string]any{"jsonrpc": "2.0", "id": activeID, "method": "session/prompt", "params": initialParams}); err != nil {
 		return WireMessage{}, err
 	}
@@ -638,8 +680,7 @@ func (c *Conn) PromptWithExtSteer(
 				steerCh = nil
 				continue
 			}
-			c.nextID++
-			steerID := c.nextID
+			steerID := c.nextID.Add(1)
 			params := buildSteerParams(req.Instructions)
 			if err := c.send(map[string]any{"jsonrpc": "2.0", "id": steerID, "method": steerMethod, "params": params}); err != nil {
 				if req.Reply != nil {
@@ -707,14 +748,21 @@ func WithStderr(err error, stderr *LimitedBuffer) error {
 	return WithRedactedStderr(err, stderr, nil)
 }
 
-// WithRedactedStderr redacts secrets before truncating diagnostic stderr output.
+// WithRedactedStderr redacts secrets from both err and stderr before appending
+// bounded diagnostic stderr output.
 func WithRedactedStderr(err error, stderr *LimitedBuffer, secrets []string) error {
-	if err == nil || stderr == nil {
+	if err == nil {
+		return nil
+	}
+	if len(secrets) > 0 {
+		_, err = RedactResult(harness.Result{}, err, secrets)
+	}
+	if stderr == nil {
 		return err
 	}
 	raw := stderr.String()
 	if len(secrets) > 0 {
-		raw = RedactSecrets(raw, secrets)
+		raw = RedactSecrets(raw, ExpandSecrets(secrets))
 	}
 	text := TrimOutput([]byte(raw))
 	if text == "" || strings.Contains(err.Error(), text) {

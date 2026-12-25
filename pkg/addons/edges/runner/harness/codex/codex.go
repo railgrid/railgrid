@@ -19,15 +19,9 @@ limitations under the License.
 //
 // Each Run launches an isolated `codex-acp` process speaking ACP v1 JSON-RPC 2.0
 // over stdin/stdout (bridging to `codex app-server` internally) and stops the
-// process group or systemd user scope when the turn ends. Two authentication
-// modes are supported:
-//
-//   - codex-auth: materializes the caller's auth.json inside a separate
-//     stateless home (auth-home) for the duration of one launch and deletes it
-//     before returning, so it can never overwrite or fall back to host auth.
-//   - codex-host: uses the host account's native Codex login and config
-//     (~/.codex, or Config.Home when explicitly overridden). Refused only when
-//     Config.AllowHostAuth is false.
+// process group or systemd user scope when the turn ends. Authentication uses
+// the host account's native Codex login and config (~/.codex, or Config.Home
+// when explicitly overridden), refused only when Config.AllowHostAuth is false.
 //
 // Runner-owned execution policies are forwarded via CODEX_CONFIG:
 //
@@ -39,8 +33,6 @@ package codex
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,13 +61,6 @@ const (
 	modelCatalogCacheTTL = 5 * time.Minute
 
 	codexAuthFileName = "auth.json"
-	maxCodexAuthBytes = 64 << 10
-)
-
-var (
-	authTaskHomeRetention = 30 * 24 * time.Hour
-	maxAuthTaskHomes      = 200
-	authTaskPruneInterval = 10 * time.Minute
 )
 
 var versionPattern = regexp.MustCompile(`v?([0-9]+\.[0-9]+\.[0-9]+)`) //nolint:gochecknoglobals
@@ -91,6 +76,9 @@ const (
 type PermissionMode string
 
 const (
+	// PermissionPlan runs in read-only planning mode, gating mutating tool
+	// calls until the user approves execution.
+	PermissionPlan PermissionMode = harness.PermissionModePlan
 	// PermissionDefault requests prompts for edits and commands/tools. Codex CLI
 	// only exposes "on-request" and "never" approval policies ("untrusted" was
 	// removed), so Codex maps both default and acceptEdits to "on-request".
@@ -116,9 +104,6 @@ type Config struct {
 	// Home is an optional CODEX_HOME override. Empty uses the host account's
 	// native Codex home (~/.codex or ambient CODEX_HOME).
 	Home string
-	// CredentialStateDir holds the isolated auth-home used only for explicit
-	// BYO-credential turns (codex-auth).
-	CredentialStateDir string
 	// WorktreeRoot permits managed task checkouts under it.
 	WorktreeRoot string
 	// AllowedWorkdirs are additional host-validated enrolled directories allowed
@@ -138,9 +123,11 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
-	homeLocks              acp.HomeLocks
-	authPruneMu            sync.Mutex
-	lastAuthPrune          time.Time
+	hostHomeLockOnce       sync.Once
+	hostHomeLock           *acp.HostHomeLock
+	poolMu                 sync.Mutex
+	poolClosed             bool
+	pool                   *acp.SessionPool
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -150,15 +137,144 @@ type Adapter struct {
 	hostAuthCacheModelsAt  time.Time
 }
 
-func (a *Adapter) hostLockKey() string {
-	if dir := a.hostConfigDir(); dir != "" {
-		return dir
+func (a *Adapter) ensurePool() (*acp.SessionPool, error) {
+	a.poolMu.Lock()
+	defer a.poolMu.Unlock()
+	if a.poolClosed {
+		return nil, acp.ErrPoolClosed
 	}
-	return "__native_host__"
+	if a.pool != nil {
+		return a.pool, nil
+	}
+	pool, err := acp.NewSessionPool(acp.PoolConfig{EnableMCPProxy: true})
+	if err != nil {
+		return nil, err
+	}
+	a.pool = pool
+	return pool, nil
+}
+
+// Close shuts down all pooled ACP processes and the local MCP proxy.
+func (a *Adapter) Close() error {
+	a.poolMu.Lock()
+	a.poolClosed = true
+	pool := a.pool
+	a.pool = nil
+	a.poolMu.Unlock()
+	if pool == nil {
+		return nil
+	}
+	return pool.Close()
+}
+
+// EvictWorkdir stops and removes any pooled ACP session bound to workdir.
+func (a *Adapter) EvictWorkdir(workdir string) error {
+	a.poolMu.Lock()
+	pool := a.pool
+	a.poolMu.Unlock()
+	if pool == nil {
+		return nil
+	}
+	return pool.EvictWorkdir(workdir)
+}
+
+// SetSessionConfig applies a live configuration option update to an idle pooled
+// Codex session, enforcing the edge's permission ceiling for mode changes.
+func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, value string) error {
+	configID = strings.TrimSpace(configID)
+	value = strings.TrimSpace(value)
+	a.poolMu.Lock()
+	closed := a.poolClosed
+	pool := a.pool
+	a.poolMu.Unlock()
+	if closed {
+		return acp.ErrPoolClosed
+	}
+	if pool == nil {
+		return harness.ErrSessionNotFound
+	}
+	isMode, logicalMode, err := pool.ValidateLiveConfigUpdate(sessionID, configID, value, "Codex", string(a.cfg.PermissionMode))
+	if err != nil {
+		return err
+	}
+	if isMode {
+		configID = "mode"
+		if logicalMode == harness.PermissionModeBypass {
+			return fmt.Errorf("codex cannot switch to %q on a live session; start a new session to change approval_policy", logicalMode)
+		}
+		if curMode, ok := pool.CurrentMode(sessionID); ok && (curMode == "agent-full-access" || curMode == "full-auto") {
+			return fmt.Errorf("codex cannot switch from %q to %q on a live session; start a new session to change approval_policy", curMode, logicalMode)
+		}
+		if opts, ok := pool.ConfigOptions(sessionID); ok {
+			if modeOpt, found := acp.FindConfigOption(opts, "mode", "mode"); found &&
+				(modeOpt.CurrentValue == "agent-full-access" || modeOpt.CurrentValue == "full-auto") {
+				return fmt.Errorf("codex cannot switch from %q to %q on a live session; start a new session to change approval_policy", modeOpt.CurrentValue, logicalMode)
+			}
+			switch logicalMode {
+			case harness.PermissionModePlan:
+				switch {
+				case hasConfigOptionValue(opts, "mode", "plan"):
+					value = "plan"
+				case hasConfigOptionValue(opts, "mode", "read-only"):
+					value = "read-only"
+				default:
+					value = "default"
+				}
+			case harness.PermissionModeAcceptEdits, harness.PermissionModeDefault:
+				value = "default"
+			}
+		} else {
+			switch logicalMode {
+			case harness.PermissionModeAcceptEdits, harness.PermissionModeDefault:
+				value = "default"
+			default:
+				value = logicalMode
+			}
+		}
+	}
+	_, err = pool.SetConfigOption(ctx, sessionID, configID, value)
+	return err
+}
+
+func hasConfigOptionValue(opts []acp.ConfigOption, id, want string) bool {
+	opt, ok := acp.FindConfigOption(opts, id, "mode")
+	if !ok {
+		return false
+	}
+	for _, v := range opt.Options {
+		if strings.TrimSpace(v.Value) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// CloseSession stops and removes an idle pooled Codex session for sessionID.
+func (a *Adapter) CloseSession(sessionID string) error {
+	a.poolMu.Lock()
+	closed := a.poolClosed
+	pool := a.pool
+	a.poolMu.Unlock()
+	if closed {
+		return acp.ErrPoolClosed
+	}
+	if pool == nil {
+		return harness.ErrSessionNotFound
+	}
+	return pool.EvictIdle(strings.TrimSpace(sessionID))
+}
+
+func (a *Adapter) ensureHostHomeLock() *acp.HostHomeLock {
+	a.hostHomeLockOnce.Do(func() {
+		if a.hostHomeLock == nil {
+			a.hostHomeLock = &acp.HostHomeLock{}
+		}
+	})
+	return a.hostHomeLock
 }
 
 func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
-	return a.homeLocks.Acquire(ctx, a.hostLockKey())
+	return a.ensureHostHomeLock().Acquire(ctx)
 }
 
 var (
@@ -166,6 +282,9 @@ var (
 	_ harness.HostAuthProber     = (*Adapter)(nil)
 	_ harness.ModelCatalogProber = (*Adapter)(nil)
 	_ harness.SteerCapable       = (*Adapter)(nil)
+	_ harness.WorkdirEvictor     = (*Adapter)(nil)
+	_ harness.SessionController  = (*Adapter)(nil)
+	_ io.Closer                  = (*Adapter)(nil)
 )
 
 // SupportsSteer reports that Codex ACP accepts mid-turn steering via the
@@ -182,7 +301,7 @@ func New(cfg Config) harness.Adapter {
 		cfg.CLIBinary = harness.ResolveBinary(trimmed)
 	}
 	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
-	return &Adapter{cfg: cfg}
+	return &Adapter{cfg: cfg, hostHomeLock: &acp.HostHomeLock{}}
 }
 
 // RecoverProcessCleanup retries cleanup of a previously saved systemd scope.
@@ -201,20 +320,9 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		return info, err
 	}
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := harness.EnsureIsolatedDir("codex", a.cfg.Home); err != nil {
+		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
 			return info, err
 		}
-	}
-	// Clean up any stale ephemeral auth.json left behind by crashed codex-auth turns.
-	if authRoot := a.persistentBYOAuthHome(); authRoot != "" {
-		_ = os.Remove(filepath.Join(authRoot, codexAuthFileName))
-		if staleAuthFiles, globErr := filepath.Glob(filepath.Join(authRoot, "tasks", "*", codexAuthFileName)); globErr == nil {
-			for _, path := range staleAuthFiles {
-				_ = os.Remove(path)
-			}
-		}
-		_ = os.RemoveAll(filepath.Join(authRoot, "launches"))
-		a.pruneAuthTaskHomes(time.Now())
 	}
 	info.SandboxMode = a.sandboxMode()
 	version, err := a.probeVersion(ctx)
@@ -488,9 +596,6 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			return result, errors.New("unsupported Codex credential environment variable")
 		}
 	}
-	if launch.Credential.Kind == harness.CredentialCodexAuth && launch.Credential.Value != "" {
-		secrets = append(secrets, extractCodexAuthSecrets(launch.Credential.Value)...)
-	}
 	if len(secrets) > 0 {
 		emit = acp.RedactingEmit(emit, secrets)
 		launch.Permissions = acp.RedactingPermissionAsker(launch.Permissions, secrets)
@@ -500,15 +605,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	// Codex app-server asks before commands and file changes, never before MCP
 	// tool calls, so only self-gated servers are attached.
 	attachedMCP := harness.SelfGated(launch.Credential.MCPServers)
-	mcpServers, err := acp.EncodeMCPServers(attachedMCP)
-	if err != nil {
-		return result, err
-	}
 	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
 		return result, err
 	}
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := harness.EnsureIsolatedDir("codex", a.cfg.Home); err != nil {
+		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
 			return result, err
 		}
 	}
@@ -533,7 +634,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 	}
 
-	targetHome, writeEphemeralAuth, removeTargetHome, blocker, err := a.resolveLaunchAuth(launch)
+	targetHome, blocker, err := a.resolveLaunchAuth(launch.Credential)
 	if err != nil {
 		return result, err
 	}
@@ -547,375 +648,187 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 		return harness.Result{Phase: phase, SessionID: launch.SessionID, Blocker: blocker}, nil
 	}
-	if writeEphemeralAuth {
-		// Hold the per-home lock until ensureIsolatedDir and ephemeral auth
-		// cleanup complete so concurrent launches with the same task ID cannot
-		// race on directory inspection or overwrite/remove each other's auth.json.
-		// Distinct tasks use distinct targetHomes and run completely in parallel.
-		releaseAuthHome, lockErr := a.homeLocks.Acquire(ctx, targetHome)
-		if lockErr != nil {
-			if removeTargetHome {
-				_ = os.RemoveAll(targetHome)
-			}
-			if ctx.Err() != nil {
-				return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
-			}
-			return result, lockErr
-		}
-		defer func() { a.maybePruneAuthTaskHomes(time.Now()) }()
-		defer releaseAuthHome()
-	}
-	if removeTargetHome {
-		defer func() {
-			removeErr := os.RemoveAll(targetHome)
-			if removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
-				return
-			}
-			if err == nil {
-				err = fmt.Errorf("removing codex launch home: %w", removeErr)
-			} else {
-				err = errors.Join(err, removeErr)
-			}
-		}()
-	}
-	if strings.TrimSpace(targetHome) != "" {
-		if err := harness.EnsureIsolatedDir("codex", targetHome); err != nil {
-			return result, err
-		}
-	}
 	if err := a.prepareEnvironment(ctx); err != nil {
 		return result, err
 	}
-
-	if writeEphemeralAuth {
-		authPath, authErr := writeAuthSession(targetHome, launch.Credential.Value)
-		if authErr != nil {
-			return result, authErr
-		}
-		defer func() {
-			removeErr := os.Remove(authPath)
-			if removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
-				return
-			}
-			if err == nil {
-				err = fmt.Errorf("removing codex auth session: %w", removeErr)
-			} else {
-				err = errors.Join(err, removeErr)
-			}
-		}()
-	}
-
-	scratchDir, err := os.MkdirTemp("", "railgrid-codex-launch-*")
-	if err != nil {
-		return result, fmt.Errorf("creating codex launch scratch directory: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(scratchDir) }()
 
 	effectiveMode, err := a.effectivePermissionMode(launch)
 	if err != nil {
 		return result, err
 	}
-	baseEnv := a.baseEnv(targetHome, scratchDir)
-	codexConfigJSON, err := a.buildCodexConfigJSON(effectiveMode, launch.Credential.Kind != harness.CredentialCodexHost)
+	codexConfigJSON, err := a.buildCodexConfigJSON(effectiveMode)
 	if err != nil {
 		return result, err
 	}
-	overrides := make([]string, 0, len(githubEnv)+2)
-	overrides = append(overrides, githubEnv...)
-	overrides = append(overrides, "CODEX_CONFIG="+codexConfigJSON)
-	if mode := a.acpAgentModeFor(effectiveMode); mode != "" {
-		overrides = append(overrides, "INITIAL_AGENT_MODE="+mode)
-	}
-	env := acp.OverrideEnv(baseEnv, overrides)
 
-	releaseHostHome := func() {}
-	if launch.Credential.Kind == harness.CredentialCodexHost {
-		var lockErr error
-		releaseHostHome, lockErr = a.acquireHostHome(ctx)
-		if lockErr != nil {
-			if ctx.Err() != nil {
-				return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
-			}
-			return result, lockErr
-		}
-		defer releaseHostHome()
-	}
-	procHandle, err := a.startServer(ctx, launch.Workdir, env, launch.RegisterProcessScope)
+	pool, err := a.ensurePool()
 	if err != nil {
-		if ctx.Err() != nil && !errors.Is(err, harness.ErrProcessCleanupUnconfirmed) {
-			return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
-		}
 		return result, err
 	}
-	defer func() {
-		stopErr := procHandle.Stop()
-		if stopErr != nil {
-			if err != nil {
-				err = errors.Join(err, stopErr)
-			} else if errors.Is(stopErr, harness.ErrProcessCleanupUnconfirmed) {
-				err = stopErr
-			}
-		}
-		if ctx.Err() != nil && err == nil {
-			result.Phase = "cancelled"
-		}
-	}()
 
+	ceiling, _ := a.permissionMode()
 	expandedSecrets := acp.ExpandSecrets(secrets)
 	state := &acp.RunState{
-		ShortName:    "codex",
-		DisplayName:  "Codex",
-		MsgIDPrefix:  "codex",
-		HostAuthHint: "Codex host login expired or missing; sign in with `codex login` on this edge",
-		Emit:         emit,
-		SessionID:    launch.SessionID,
-		AttemptID:    launch.AttemptID,
-		Permissions:  launch.Permissions,
-		MCPPolicy:    acp.NewMCPToolPolicy(attachedMCP),
-		Ctx:          ctx,
-		Conn:         procHandle.Conn,
-		HostAuth:     launch.Credential.Kind == harness.CredentialCodexHost,
-		Secrets:      expandedSecrets,
+		ShortName:               "codex",
+		DisplayName:             "Codex",
+		MsgIDPrefix:             "codex",
+		HostAuthHint:            "Codex host login expired or missing; sign in with `codex login` on this edge",
+		Emit:                    emit,
+		SessionID:               launch.SessionID,
+		AttemptID:               launch.AttemptID,
+		Permissions:             launch.Permissions,
+		PermissionCeiling:       string(ceiling),
+		EffectivePermissionMode: string(effectiveMode),
+		MCPPolicy:               acp.NewMCPToolPolicy(attachedMCP),
+		Ctx:                     ctx,
+		HostAuth:                launch.Credential.Kind == harness.CredentialCodexHost,
+		Secrets:                 expandedSecrets,
 	}
 
-	initResp, callErr := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), state.Handle)
-	if callErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return state.ErrorResult(detailed), detailed
-	}
-	caps := acp.ParseCapabilities(initResp.Result)
-
-	sysPrompt, userPrompt := acp.BuildSystemAndUserPrompts(caps, launch.SystemPrompt, launch.Instructions)
-	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
-		SessionID:    launch.SessionID,
-		Cwd:          launch.Workdir,
-		MCPServers:   mcpServers,
-		SystemPrompt: sysPrompt,
-	}, state.Handle)
-	if callErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
-		}
-		if acp.NeedsInput(callErr) {
-			return acp.NeedsInputResult(state, callErr), nil
-		}
-		if acp.IsAuthRPCError(callErr) {
-			return state.AuthResult(callErr), nil
-		}
-		if launch.SessionID != "" && acp.IsMissingSessionError(callErr) {
-			return state.MissingSessionResult(callErr), nil
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return state.ErrorResult(detailed), detailed
-	}
-
-	responseSessionID := acp.ExtractSessionID(sessionResp.Result)
-	if launch.SessionID != "" && responseSessionID == "" {
-		responseSessionID = launch.SessionID
-	}
-	if responseSessionID == "" {
-		return state.ErrorResult(errors.New("codex ACP session response did not include a sessionId")), nil
-	}
-	if state.SessionID != "" && state.SessionID != responseSessionID {
-		return state.ErrorResult(fmt.Errorf("codex ACP session response referenced foreign session %q", responseSessionID)), nil
-	}
-	state.SessionID = responseSessionID
-	releaseHostHome()
-
-	if err := state.EmitEvent(harness.Event{
-		Type:      "session",
-		SessionID: state.SessionID,
-		Message:   "Codex session ready",
-		Data:      acp.JSONSystemInitPayload(),
-	}); err != nil {
-		return result, err
-	}
-
-	setConfigOption := func(configID, value string) (json.RawMessage, harness.Result, bool, error) {
-		resp, callErr := acp.SetConfigOption(ctx, procHandle.Conn, state.SessionID, configID, value, state.Handle)
-		if callErr == nil {
-			return resp.Result, harness.Result{}, false, nil
-		}
-		if ctx.Err() != nil {
-			return nil, harness.Result{Phase: "cancelled", SessionID: state.SessionID}, true, nil
-		}
-		if acp.NeedsInput(callErr) {
-			return nil, acp.NeedsInputResult(state, callErr), true, nil
-		}
-		if acp.IsAuthRPCError(callErr) {
-			return nil, state.AuthResult(callErr), true, nil
-		}
-		if configID == "mode" && acp.IsRPCMethodNotFound(callErr) {
-			return nil, harness.Result{}, false, nil
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return nil, state.ErrorResult(detailed), true, detailed
-	}
-
-	configOptionsRaw := sessionResp.Result
-	if mode := a.acpAgentModeFor(effectiveMode); mode != "" {
-		if respRaw, res, stop, err := setConfigOption("mode", mode); stop {
-			return res, err
-		} else if len(acp.ExtractConfigOptions(respRaw)) > 0 {
-			configOptionsRaw = respRaw
-		}
-	}
-
-	if model := a.model(launch); model != "" {
-		if respRaw, res, stop, err := setConfigOption("model", model); stop {
-			return res, err
-		} else if len(acp.ExtractConfigOptions(respRaw)) > 0 {
-			configOptionsRaw = respRaw
-		}
-	}
-
-	if effort := strings.TrimSpace(launch.ReasoningEffort); effort != "" {
-		effortOptionID, err := validateEffortOption(configOptionsRaw, effort)
-		if err != nil {
-			return state.ErrorResult(err), err
-		}
-		if _, res, stop, err := setConfigOption(effortOptionID, effort); stop {
-			return res, err
-		}
-	}
-
-	promptParams := map[string]any{
-		"sessionId": state.SessionID,
-		"prompt": []map[string]any{{
-			"type": "text",
-			"text": userPrompt,
-		}},
-	}
-	promptResp, callErr := procHandle.Conn.PromptWithExtSteer(
-		ctx,
-		promptParams,
-		launch.Steer,
-		acp.SteerExtMethod,
-		func(instructions string) map[string]any {
-			return acp.ExtSteerParams(state.SessionID, instructions)
-		},
-		state.OnSteerAccepted,
-		state.Handle,
-		func() {
-			_ = procHandle.Conn.Notify("session/cancel", map[string]any{"sessionId": state.SessionID})
-		},
+	ephemeral := launch.Ephemeral || (a.cfg.Environment.ProcessScope == "systemd-user" && launch.RegisterProcessScope != nil)
+	fingerprint := acp.SessionFingerprint(
+		launch.Workdir,
+		strings.Join(launch.AdditionalDirs, "\x00"),
+		fmt.Sprint(effectiveMode == PermissionBypass),
+		targetHome,
+		strings.Join(githubEnv, "\x00"),
+		acp.StableSystemPrompt(launch.SystemPrompt),
+		acp.MCPServerNames(attachedMCP),
 	)
-	if callErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
-		}
-		if acp.NeedsInput(callErr) {
-			return acp.NeedsInputResult(state, callErr), nil
-		}
-		if acp.IsAuthRPCError(callErr) {
-			return state.AuthResult(callErr), nil
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return state.ErrorResult(detailed), detailed
-	}
 
-	return state.CompletePrompt(promptResp.Result)
+	return acp.RunTurn(ctx, acp.TurnSpec{
+		Pool:       pool,
+		SessionKey: launch.SessionID,
+		Session: acp.SessionSpec{
+			PrepareProcess: func() (acp.ProcessSpec, error) {
+				scratchDir, err := os.MkdirTemp("", "railgrid-codex-launch-*")
+				if err != nil {
+					return acp.ProcessSpec{}, fmt.Errorf("creating codex launch scratch directory: %w", err)
+				}
+				baseEnv := a.baseEnv(targetHome, scratchDir)
+				overrides := make([]string, 0, len(githubEnv)+2)
+				overrides = append(overrides, githubEnv...)
+				overrides = append(overrides, "CODEX_CONFIG="+codexConfigJSON)
+				if mode := a.acpAgentModeFor(effectiveMode); mode != "" {
+					overrides = append(overrides, "INITIAL_AGENT_MODE="+mode)
+				}
+				env := acp.OverrideEnv(baseEnv, overrides)
+				spec := acp.ProcessSpec{
+					Label:       "codex ACP",
+					Binary:      a.cfg.Binary,
+					Env:         env,
+					Workdir:     launch.Workdir,
+					StopGrace:   processStopGrace,
+					StopTimeout: processStopTimeout,
+					KillGroup:   killProcessGroup,
+					OnStop:      func() { _ = os.RemoveAll(scratchDir) },
+				}
+				if a.cfg.Environment.ProcessScope == "systemd-user" {
+					scope, err := newUserSystemdScope(env)
+					if err != nil {
+						_ = os.RemoveAll(scratchDir)
+						return acp.ProcessSpec{}, err
+					}
+					if launch.RegisterProcessScope != nil {
+						if err := launch.RegisterProcessScope(scope.unit); err != nil {
+							_ = os.RemoveAll(scratchDir)
+							return acp.ProcessSpec{}, err
+						}
+					}
+					spec.BuildCommand = func() (*exec.Cmd, error) {
+						return scope.command(a.cfg.Binary, nil, env), nil
+					}
+					spec.OnStarted = func() { scope.started = true }
+					spec.StopScope = scope.stop
+				}
+				return spec, nil
+			},
+			ColdStartLock:      a.acquireHostHome,
+			ClientCapabilities: clientCapabilities(),
+			SessionID:          launch.SessionID,
+			Cwd:                launch.Workdir,
+			AdditionalDirs:     launch.AdditionalDirs,
+			SystemPrompt:       launch.SystemPrompt,
+			MCPServers:         attachedMCP,
+			Fingerprint:        fingerprint,
+		},
+		State:               state,
+		Ephemeral:           ephemeral,
+		RawInstructions:     launch.Instructions,
+		Steer:               launch.Steer,
+		SteerMode:           acp.SteerExtension,
+		SessionReadyMessage: "Codex session ready",
+		Configure: func(ctx context.Context, h *acp.SessionHandle, _ bool, handle func(acp.WireMessage) error) error {
+			if effectiveMode == PermissionPlan {
+				targetMode := ""
+				switch {
+				case h.SupportsMode("plan"):
+					targetMode = "plan"
+				case h.SupportsMode("read-only"):
+					targetMode = "read-only"
+				case h.SupportsMode("default"):
+					targetMode = "default"
+				}
+				if targetMode != "" {
+					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", targetMode, handle); err != nil && !acp.IsRPCMethodNotFound(err) {
+						return err
+					}
+				}
+			} else if mode := a.acpAgentModeFor(effectiveMode); mode != "" {
+				if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", mode, handle); err != nil && !acp.IsRPCMethodNotFound(err) {
+					return err
+				}
+			} else if cur := h.CurrentMode(); (cur == "plan" || cur == "read-only") && h.SupportsMode("default") {
+				if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "default", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
+					return err
+				}
+			}
+			if model := a.model(launch); model != "" {
+				if _, _, err := h.SetConfigOptionIfChanged(ctx, "model", model, handle); err != nil {
+					return err
+				}
+			}
+			if effort := strings.TrimSpace(launch.ReasoningEffort); effort != "" {
+				effortOptionID, err := validateEffortFromOptions(h.ConfigOptions(), effort)
+				if err != nil {
+					return err
+				}
+				if _, _, err := h.SetConfigOptionIfChanged(ctx, effortOptionID, effort, handle); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
 }
 
-func (a *Adapter) resolveLaunchAuth(launch harness.Launch) (home string, writeEphemeral, removeTargetHome bool, blocker string, err error) {
-	cred := launch.Credential
+func (a *Adapter) resolveLaunchAuth(cred harness.Credential) (home string, blocker string, err error) {
 	switch cred.Kind {
 	case harness.CredentialCodexHost:
 		if !a.cfg.AllowHostAuth {
-			return "", false, false, "host-authenticated Codex is not enabled on this edge", nil
+			return "", "host-authenticated Codex is not enabled on this edge", nil
 		}
 		if strings.TrimSpace(cred.Value) != "" {
-			return "", false, false, "", errors.New("codex-host credential must not carry a secret value")
+			return "", "", errors.New("codex-host credential must not carry a secret value")
 		}
-		return a.cfg.Home, false, false, "", nil
-	case harness.CredentialCodexAuth:
-		if cred.Empty() {
-			return "", false, false, "Codex authentication was not supplied with this attempt", nil
-		}
-		if len(cred.Value) > maxCodexAuthBytes {
-			return "", false, false, "Codex authentication payload exceeds the supported size", nil
-		}
-		if !isCodexAuthSession(cred.Value) {
-			return "", false, false, "Codex authentication payload is not a Codex auth.json object", nil
-		}
-		authRoot := a.persistentBYOAuthHome()
-		if authRoot == "" {
-			launchHome, mkErr := os.MkdirTemp("", "railgrid-codex-auth-home-*")
-			if mkErr != nil {
-				return "", false, false, "", fmt.Errorf("creating codex launch home: %w", mkErr)
-			}
-			if chErr := os.Chmod(launchHome, 0o700); chErr != nil {
-				_ = os.RemoveAll(launchHome)
-				return "", false, false, "", fmt.Errorf("protecting codex launch home: %w", chErr)
-			}
-			return launchHome, true, true, "", nil
-		}
-		if err := ensureAuthContainerDir(authRoot); err != nil {
-			return "", false, false, "", err
-		}
-		if taskID := strings.TrimSpace(launch.TaskID); taskID != "" {
-			tasksDir := filepath.Join(authRoot, "tasks")
-			if err := ensureAuthContainerDir(tasksDir); err != nil {
-				return "", false, false, "", err
-			}
-			sum := sha256.Sum256([]byte(taskID))
-			taskHome := filepath.Join(tasksDir, hex.EncodeToString(sum[:12]))
-			if strings.TrimSpace(launch.SessionID) != "" {
-				if _, statErr := os.Stat(taskHome); errors.Is(statErr, os.ErrNotExist) && hasLegacyCodexSessions(authRoot) {
-					return authRoot, true, false, "", nil
-				}
-			}
-			return taskHome, true, false, "", nil
-		}
-		launchesDir := filepath.Join(authRoot, "launches")
-		if err := ensureAuthContainerDir(launchesDir); err != nil {
-			return "", false, false, "", err
-		}
-		launchHome, mkErr := os.MkdirTemp(launchesDir, "launch-*")
-		if mkErr != nil {
-			return "", false, false, "", fmt.Errorf("creating codex launch home: %w", mkErr)
-		}
-		if chErr := os.Chmod(launchHome, 0o700); chErr != nil {
-			_ = os.RemoveAll(launchHome)
-			return "", false, false, "", fmt.Errorf("protecting codex launch home: %w", chErr)
-		}
-		return launchHome, true, true, "", nil
+		return a.cfg.Home, "", nil
 	default:
 		if cred.Empty() {
-			return "", false, false, "Codex authentication was not supplied with this attempt", nil
+			return "", "Codex authentication was not supplied with this attempt", nil
 		}
-		return "", false, false, fmt.Sprintf("Codex authentication requires a %s or %s credential", harness.CredentialCodexAuth, harness.CredentialCodexHost), nil
+		return "", fmt.Sprintf("Codex authentication requires a %s credential", harness.CredentialCodexHost), nil
 	}
 }
 
-func (a *Adapter) persistentBYOAuthHome() string {
-	if base := strings.TrimSpace(a.cfg.CredentialStateDir); base != "" {
-		return filepath.Join(base, "auth-home")
-	}
-	if base := strings.TrimSpace(a.cfg.Home); base != "" {
-		return filepath.Clean(base) + ".auth-home"
-	}
-	return ""
-}
-
-func (a *Adapter) buildCodexConfigJSON(mode PermissionMode, isolateCustomizations bool) (string, error) {
+func (a *Adapter) buildCodexConfigJSON(mode PermissionMode) (string, error) {
 	approvalPolicy := "on-request"
 	if mode == PermissionBypass {
 		approvalPolicy = "never"
 	}
-	features := map[string]any{
-		"default_mode_request_user_input": true,
-	}
-	if isolateCustomizations {
-		features["apps"] = false
-		features["plugins"] = false
-		features["hooks"] = false
-	}
 	cfg := map[string]any{
-		"features":                           features,
+		"features": map[string]any{
+			"default_mode_request_user_input": true,
+		},
 		"suppress_unstable_features_warning": true,
 		"approval_policy":                    approvalPolicy,
 		"sandbox_mode":                       a.sandboxMode(),
@@ -997,38 +910,7 @@ func (a *Adapter) model(launch harness.Launch) string {
 	return a.cfg.Model
 }
 
-func extractCodexAuthSecrets(raw string) []string {
-	out := []string{raw}
-	var parsed any
-	if json.Unmarshal([]byte(raw), &parsed) != nil {
-		return out
-	}
-	var walk func(v any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			for k, val := range x {
-				lk := strings.ToLower(k)
-				if s, ok := val.(string); ok {
-					if len(s) >= 8 && (strings.Contains(lk, "key") || strings.Contains(lk, "token") || strings.Contains(lk, "secret") || strings.Contains(lk, "auth")) {
-						out = append(out, s)
-					}
-					continue
-				}
-				walk(val)
-			}
-		case []any:
-			for _, elem := range x {
-				walk(elem)
-			}
-		}
-	}
-	walk(parsed)
-	return out
-}
-
-func validateEffortOption(raw json.RawMessage, effort string) (string, error) {
-	opts := acp.ExtractConfigOptions(raw)
+func validateEffortFromOptions(opts []acp.ConfigOption, effort string) (string, error) {
 	effortOpt, found := acp.FindConfigOption(opts, "reasoning_effort", "thought_level")
 	if !found {
 		return "reasoning_effort", nil
@@ -1055,115 +937,27 @@ func validateEffortOption(raw json.RawMessage, effort string) (string, error) {
 	return optionID, fmt.Errorf("reasoningEffort %q is not supported by Codex model (supported: %s)", effort, strings.Join(supported, ", "))
 }
 
-func hasLegacyCodexSessions(authRoot string) bool {
-	entries, err := os.ReadDir(authRoot)
-	if err != nil {
-		return false
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == "sessions" && entry.IsDir() {
-			return true
-		}
-		if name == "history.jsonl" {
-			return true
-		}
-		if strings.HasPrefix(name, "state") && strings.Contains(name, ".sqlite") {
-			return true
-		}
-	}
-	return false
-}
-
-func (a *Adapter) maybePruneAuthTaskHomes(now time.Time) {
-	a.authPruneMu.Lock()
-	if !a.lastAuthPrune.IsZero() && now.Sub(a.lastAuthPrune) < authTaskPruneInterval {
-		a.authPruneMu.Unlock()
-		return
-	}
-	a.lastAuthPrune = now
-	a.authPruneMu.Unlock()
-	a.pruneAuthTaskHomes(now)
-}
-
-func (a *Adapter) pruneAuthTaskHomes(now time.Time) {
-	authRoot := a.persistentBYOAuthHome()
-	if authRoot == "" {
-		return
-	}
-	tasksDir := filepath.Join(authRoot, "tasks")
-	entries, err := os.ReadDir(tasksDir)
-	if err != nil {
-		return
-	}
-	type candidate struct {
-		path    string
-		modTime time.Time
-		expired bool
-	}
-	var candidates []candidate
-	for _, entry := range entries {
-		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		mod := info.ModTime()
-		candidates = append(candidates, candidate{
-			path:    filepath.Join(tasksDir, entry.Name()),
-			modTime: mod,
-			expired: authTaskHomeRetention > 0 && now.Sub(mod) > authTaskHomeRetention,
-		})
-	}
-	var remove []string
-	var active []candidate
-	for _, c := range candidates {
-		if c.expired {
-			remove = append(remove, c.path)
-		} else {
-			active = append(active, c)
-		}
-	}
-	if maxAuthTaskHomes >= 0 && len(active) > maxAuthTaskHomes {
-		slices.SortFunc(active, func(a, b candidate) int {
-			return a.modTime.Compare(b.modTime)
-		})
-		for _, c := range active[:len(active)-maxAuthTaskHomes] {
-			remove = append(remove, c.path)
-		}
-	}
-	for _, path := range remove {
-		release, ok := a.homeLocks.TryAcquire(path)
-		if !ok {
-			continue
-		}
-		_ = os.RemoveAll(path)
-		release()
-	}
-}
-
-func ensureAuthContainerDir(dir string) error {
+// ensureIsolatedDir creates a 0700 directory for BYO-credential runs or an
+// explicitly configured Home override. Native host homes are never inspected
+// or restricted.
+func ensureIsolatedDir(dir string) error {
 	dir = strings.TrimSpace(dir)
-	if dir == "" || !filepath.IsAbs(dir) {
-		return fmt.Errorf("codex auth container directory must be absolute: %q", dir)
+	if dir == "" {
+		return errors.New("codex isolated directory is required")
 	}
-	if info, err := os.Lstat(dir); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("codex auth container directory must not be a symlink: %q", dir)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("codex auth container path is not a directory: %q", dir)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect codex auth container directory: %w", err)
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("codex isolated directory must be absolute: %q", dir)
+	}
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("codex isolated directory must not be a symlink: %q", dir)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect codex isolated directory: %w", err)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("creating codex auth container directory: %w", err)
+		return fmt.Errorf("creating codex isolated directory: %w", err)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("protecting codex auth container directory: %w", err)
+		return fmt.Errorf("protecting codex isolated directory: %w", err)
 	}
 	return nil
 }
@@ -1200,7 +994,7 @@ func (a *Adapter) baseEnv(home, logDir string) []string {
 
 func safeHostEnv(home string) []string {
 	var extra []string
-	blocked := harness.AllowHostEnvKey("CODEX_HOME", blockedHostEnvKey)
+	blocked := blockedHostEnvKeyForHost
 	if strings.TrimSpace(home) != "" {
 		blocked = blockedHostEnvKey
 		extra = append(extra, "CODEX_HOME="+home)
@@ -1221,6 +1015,13 @@ func blockedHostEnvKey(key string) bool {
 	return key == "INITIAL_AGENT_MODE" || key == "APP_SERVER_LOGS"
 }
 
+func blockedHostEnvKeyForHost(key string) bool {
+	if key == "CODEX_HOME" {
+		return false
+	}
+	return blockedHostEnvKey(key)
+}
+
 func validateLaunch(launch harness.Launch) error {
 	if err := harness.ValidateReasoningEffort(HarnessName, launch.ReasoningEffort); err != nil {
 		return err
@@ -1232,35 +1033,6 @@ func validateLaunch(launch harness.Launch) error {
 		return errors.New("codex launch instructions are required")
 	}
 	return nil
-}
-
-func isCodexAuthSession(value string) bool {
-	decoder := json.NewDecoder(strings.NewReader(value))
-	var payload map[string]json.RawMessage
-	if err := decoder.Decode(&payload); err != nil || payload == nil {
-		return false
-	}
-	var extra any
-	return errors.Is(decoder.Decode(&extra), io.EOF)
-}
-
-func writeAuthSession(home, value string) (string, error) {
-	path := filepath.Join(home, codexAuthFileName)
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("codex runner home entry %q must be a regular file", codexAuthFileName)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("inspecting codex auth session: %w", err)
-	}
-	if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
-		return "", fmt.Errorf("writing codex auth session: %w", err)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		_ = os.Remove(path)
-		return "", fmt.Errorf("protecting codex auth session: %w", err)
-	}
-	return path, nil
 }
 
 func hostAuthFileSignature(home string) string {

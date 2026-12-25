@@ -54,57 +54,6 @@ func TestEnsureIsolatedDir(t *testing.T) {
 	}
 }
 
-func TestBYOHome(t *testing.T) {
-	credState := t.TempDir()
-	homeOverride := filepath.Join(t.TempDir(), "override")
-
-	dir, cleanup, err := BYOHome("claude", credState, homeOverride, "apikey-home")
-	if err != nil {
-		t.Fatalf("BYOHome with credentialStateDir: %v", err)
-	}
-	if cleanup != nil {
-		t.Fatal("expected nil cleanup for persistent credentialStateDir")
-	}
-	if want := filepath.Join(credState, "apikey-home"); dir != want {
-		t.Fatalf("dir = %q, want %q", dir, want)
-	}
-
-	dir, cleanup, err = BYOHome("codex", "", homeOverride, "auth-home")
-	if err != nil {
-		t.Fatalf("BYOHome with homeOverride: %v", err)
-	}
-	if cleanup != nil {
-		t.Fatal("expected nil cleanup for homeOverride")
-	}
-	if want := homeOverride + ".auth-home"; dir != want {
-		t.Fatalf("dir = %q, want %q", dir, want)
-	}
-
-	dir, cleanup, err = BYOHome("antigravity", "", "", "adc-home")
-	if err != nil {
-		t.Fatalf("BYOHome temp fallback: %v", err)
-	}
-	if cleanup == nil {
-		t.Fatal("expected cleanup function for temp fallback")
-	}
-	if !strings.Contains(filepath.Base(dir), "railgrid-antigravity-adc-home-") {
-		t.Fatalf("unexpected temp dir name: %q", dir)
-	}
-	info, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o700 {
-		t.Fatalf("temp dir mode = %v, want 0700", info.Mode().Perm())
-	}
-	if err := cleanup(); err != nil {
-		t.Fatalf("cleanup: %v", err)
-	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("expected temp dir removed, stat err = %v", err)
-	}
-}
-
 func TestAllowHostEnvKey(t *testing.T) {
 	baseBlocked := func(key string) bool {
 		return key == "CLAUDE_CONFIG_DIR" || key == "ANTHROPIC_API_KEY"

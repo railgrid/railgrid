@@ -367,11 +367,13 @@ func (o *observer) note(err error) {
 	}
 }
 
-// PlanEvent and ModeEvent are journal extension events emitted for standard
-// ACP plan and mode updates.
+// PlanEvent, ModeEvent, ConfigOptionsEvent, and AvailableCommandsEvent are
+// journal extension events emitted for standard ACP session metadata updates.
 const (
-	PlanEvent assistant.EventType = "x.agents.plan"
-	ModeEvent assistant.EventType = "x.agents.mode"
+	PlanEvent              assistant.EventType = "x.agents.plan"
+	ModeEvent              assistant.EventType = "x.agents.mode"
+	ConfigOptionsEvent     assistant.EventType = "x.agents.config_options"
+	AvailableCommandsEvent assistant.EventType = "x.agents.available_commands"
 )
 
 func toRuntimeLocations(locs []dispatch.ToolLocation) []runtime.ToolLocation {
@@ -411,10 +413,12 @@ func toRuntimeMeta(meta dispatch.ToolMeta) *runtime.ToolMeta {
 }
 
 var (
-	_ dispatch.ReasoningObserver = (*observer)(nil)
-	_ dispatch.ToolMetaObserver  = (*observer)(nil)
-	_ dispatch.PlanObserver      = (*observer)(nil)
-	_ dispatch.ModeObserver      = (*observer)(nil)
+	_ dispatch.ReasoningObserver      = (*observer)(nil)
+	_ dispatch.ToolMetaObserver       = (*observer)(nil)
+	_ dispatch.PlanObserver           = (*observer)(nil)
+	_ dispatch.ModeObserver           = (*observer)(nil)
+	_ dispatch.ModeTransitionObserver = (*observer)(nil)
+	_ dispatch.SessionMetaObserver    = (*observer)(nil)
 )
 
 func (o *observer) Text(delta string) {
@@ -448,18 +452,65 @@ func (o *observer) Plan(entries []dispatch.PlanEntry) {
 }
 
 func (o *observer) Mode(mode string) {
+	o.ModeChanged(mode, false)
+}
+
+func (o *observer) ModeChanged(mode string, inPrompt bool) {
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return
+	}
+	if inPrompt && o.t.cfg.OnModeChanged != nil {
+		o.t.cfg.OnModeChanged(o.ctx, mode)
+	}
 	es, ok := o.t.sink.(runtime.EventSink)
-	if !ok || strings.TrimSpace(mode) == "" {
+	if !ok {
 		return
 	}
 	data, err := json.Marshal(struct {
 		Mode string `json:"mode"`
-	}{Mode: strings.TrimSpace(mode)})
+	}{Mode: mode})
 	if err != nil {
 		o.note(err)
 		return
 	}
 	o.note(es.Event(o.ctx, ModeEvent, data))
+}
+
+func (o *observer) ConfigOptions(options []dispatch.ConfigOption) {
+	if o.t.cfg.Repository != nil {
+		return
+	}
+	es, ok := o.t.sink.(runtime.EventSink)
+	if !ok || len(options) == 0 {
+		return
+	}
+	data, err := json.Marshal(struct {
+		Options []dispatch.ConfigOption `json:"options"`
+	}{Options: options})
+	if err != nil {
+		return
+	}
+	// Informational metadata must never fail an otherwise healthy turn.
+	_ = es.Event(o.ctx, ConfigOptionsEvent, data)
+}
+
+func (o *observer) AvailableCommands(commands []dispatch.AvailableCommand) {
+	if o.t.cfg.Repository != nil {
+		return
+	}
+	es, ok := o.t.sink.(runtime.EventSink)
+	if !ok || commands == nil {
+		return
+	}
+	data, err := json.Marshal(struct {
+		Commands []dispatch.AvailableCommand `json:"commands"`
+	}{Commands: commands})
+	if err != nil {
+		return
+	}
+	// Informational metadata must never fail an otherwise healthy turn.
+	_ = es.Event(o.ctx, AvailableCommandsEvent, data)
 }
 
 func (o *observer) ToolStart(id, name, args string) {
