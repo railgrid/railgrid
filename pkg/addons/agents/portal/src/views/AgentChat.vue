@@ -1278,31 +1278,7 @@ function handleRailSearchChange(rawQuery: string): void {
 
 const conversationItems = computed<AIConversationItem[]>(() => {
   const projectByName = new Map((props.projects ?? []).map(p => [p.name, p]))
-  const items: AIConversationItem[] = sessions.value.map(session => {
-    const projectKey = resolveSessionProject(props.api.cluster, props.name, session)
-    const project = projectKey ? projectByName.get(projectKey) : undefined
-    const tag = project ? projectStatusTag(project) : undefined
-    const isLive = session.id === chat.value?.sessionID && sessionHydrated.value
-    const effectiveStatus = isLive ? turn.value?.status : session.activeTurnStatus
-    const effectiveRequestKind = isLive ? activeRequestKind.value : session.activeRequestKind
-    return {
-      id: session.id,
-      title: sessionDisplayTitle(session),
-      status: isWaitingOnQuestion(effectiveStatus, effectiveRequestKind)
-        ? 'waiting-question'
-        : isTurnSpinning(effectiveStatus)
-          ? 'active'
-          : undefined,
-      createdAt: session.createdAt,
-      updatedAt: session.updatedAt,
-      ...(projectKey ? {
-        groupKey: projectKey,
-        groupLabel: projectKey,
-        groupStatus: tag?.label ?? 'DEV',
-        groupStatusTone: tag?.tone ?? 'warning',
-      } : {}),
-    }
-  })
+  const items: AIConversationItem[] = sessions.value.map(session => sessionToConversationItem(session, projectByName))
   if (!sessionID.value) {
     const pKey = props.pendingProject
     const project = pKey ? projectByName.get(pKey) : undefined

@@ -679,6 +679,25 @@ func testSessionSearch(t *testing.T, s store.Store) {
 	if m := punctPage.Matches[sPunct.ID]; m.MatchedIn != "content" || m.Snippet == "" {
 		t.Fatalf("punctuation match = %+v", m)
 	}
+
+	// 10. Search results preserve active turn status and pending request kind.
+	sWaiting := create(scope, "alice", assistant.VisibilityShared, "Waiting question", nil)
+	appendMsg(sWaiting, assistant.ItemAgentMessage, "waitingquestionneedle please answer")
+	tr := turn(t, s, sWaiting)
+	tr.Status = assistant.TurnWaiting
+	tr = must(s.UpdateTurn(ctx(t), tr))
+	must(s.CreateRequest(ctx(t), assistant.Request{
+		Scope: scope, SessionID: sWaiting.ID, TurnID: tr.ID,
+		Kind: assistant.RequestInput, Prompt: "pick an option", State: assistant.RequestPending,
+	}))
+	waitPage := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "waitingquestionneedle"}))
+	if len(waitPage.Sessions) != 1 || waitPage.Sessions[0].ID != sWaiting.ID {
+		t.Fatalf("waiting search = %+v, want [%s]", waitPage.Sessions, sWaiting.ID)
+	}
+	gotWait := waitPage.Sessions[0]
+	if gotWait.ActiveTurnID != tr.ID || gotWait.ActiveTurnStatus != assistant.TurnWaiting || gotWait.ActiveRequestKind != assistant.RequestInput {
+		t.Fatalf("waiting search session = %+v, want turn=%s status=waiting requestKind=input", gotWait, tr.ID)
+	}
 }
 
 func testSessionDeleteCascades(t *testing.T, s store.Store) {

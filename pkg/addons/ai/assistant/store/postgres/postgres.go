@@ -264,13 +264,13 @@ const sessionColumns = `cluster, id, owner_kind, owner_name, owner_uid, created_
 
 const sessionSelectColumns = `s.cluster, s.id, s.owner_kind, s.owner_name, s.owner_uid, s.created_by, s.visibility, s.title, s.runtime, s.model,
 	s.settings, s.runtime_state, s.archived, s.event_seq, s.item_seq, s.created_at, s.updated_at,
-	COALESCE(at.id, ''), COALESCE(at.status, ''),
+	COALESCE(at.id, '') AS active_turn_id, COALESCE(at.status, '') AS active_turn_status,
 	COALESCE(CASE WHEN at.status = 'waiting' THEN (
 		SELECT r.kind FROM assistant_requests r
 		WHERE r.cluster = s.cluster AND r.session_id = s.id AND r.turn_id = at.id AND r.state = 'pending'
 		ORDER BY r.created_at DESC, r.id DESC
 		LIMIT 1
-	) END, '')`
+	) END, '') AS active_request_kind`
 
 const sessionActiveTurnJoin = `LEFT JOIN assistant_turns at ON at.cluster = s.cluster AND at.session_id = s.id AND at.status IN ` + activeStatuses
 
@@ -286,13 +286,22 @@ func scanSession(row scanner) (assistant.Session, error) {
 }
 
 func scanSessionWithActiveTurn(row scanner) (assistant.Session, error) {
+	return scanSessionWithActiveTurnExtra(row)
+}
+
+func scanSessionWithActiveTurnExtra(row scanner, extra ...any) (assistant.Session, error) {
 	var s assistant.Session
 	var settings, runtimeState []byte
 	var activeTurnStatus string
 	var activeRequestKind string
-	err := row.Scan(&s.Scope.Cluster, &s.ID, &s.Scope.OwnerKind, &s.Scope.Owner, &s.Scope.OwnerUID, &s.CreatedBy,
+	dest := make([]any, 0, 20+len(extra))
+	dest = append(dest,
+		&s.Scope.Cluster, &s.ID, &s.Scope.OwnerKind, &s.Scope.Owner, &s.Scope.OwnerUID, &s.CreatedBy,
 		&s.Visibility, &s.Title, &s.Runtime, &s.Model, &settings, &runtimeState, &s.Archived,
-		&s.EventSeq, &s.ItemSeq, &s.CreatedAt, &s.UpdatedAt, &s.ActiveTurnID, &activeTurnStatus, &activeRequestKind)
+		&s.EventSeq, &s.ItemSeq, &s.CreatedAt, &s.UpdatedAt, &s.ActiveTurnID, &activeTurnStatus, &activeRequestKind,
+	)
+	dest = append(dest, extra...)
+	err := row.Scan(dest...)
 	s.ActiveTurnStatus = assistant.TurnStatus(activeTurnStatus)
 	s.ActiveRequestKind = assistant.RequestKind(activeRequestKind)
 	s.Settings, s.RuntimeState = settings, runtimeState
@@ -420,17 +429,8 @@ type sessionSearchRow struct {
 
 func scanSessionSearchRow(row scanner) (sessionSearchRow, error) {
 	var r sessionSearchRow
-	var settings, runtimeState []byte
-	var activeTurnStatus string
-	err := row.Scan(
-		&r.session.Scope.Cluster, &r.session.ID, &r.session.Scope.OwnerKind, &r.session.Scope.Owner, &r.session.Scope.OwnerUID, &r.session.CreatedBy,
-		&r.session.Visibility, &r.session.Title, &r.session.Runtime, &r.session.Model, &settings, &runtimeState, &r.session.Archived,
-		&r.session.EventSeq, &r.session.ItemSeq, &r.session.CreatedAt, &r.session.UpdatedAt, &r.session.ActiveTurnID, &activeTurnStatus,
-		&r.titleMatch, &r.hitSeq, &r.hitType, &r.hitContent,
-	)
-	r.session.ActiveTurnStatus = assistant.TurnStatus(activeTurnStatus)
-	r.session.Settings, r.session.RuntimeState = settings, runtimeState
-	r.session.CreatedAt, r.session.UpdatedAt = r.session.CreatedAt.UTC(), r.session.UpdatedAt.UTC()
+	var err error
+	r.session, err = scanSessionWithActiveTurnExtra(row, &r.titleMatch, &r.hitSeq, &r.hitType, &r.hitContent)
 	return r, err
 }
 
@@ -515,9 +515,7 @@ func (s *Store) searchSessions(
 
 	query := `
 		WITH matched AS (
-			SELECT s.cluster, s.id, s.owner_kind, s.owner_name, s.owner_uid, s.created_by, s.visibility, s.title, s.runtime, s.model,
-				s.settings, s.runtime_state, s.archived, s.event_seq, s.item_seq, s.created_at, s.updated_at,
-				COALESCE(at.id, '') AS active_turn_id, COALESCE(at.status, '') AS active_turn_status,
+			SELECT ` + sessionSelectColumns + `,
 				` + titleMatchExpr + ` AS title_match
 			FROM assistant_sessions s
 			` + sessionActiveTurnJoin + `
@@ -529,10 +527,7 @@ func (s *Store) searchSessions(
 			ORDER BY s.updated_at DESC, s.id DESC
 			LIMIT $12
 		)
-		SELECT m.cluster, m.id, m.owner_kind, m.owner_name, m.owner_uid, m.created_by, m.visibility, m.title, m.runtime, m.model,
-			m.settings, m.runtime_state, m.archived, m.event_seq, m.item_seq, m.created_at, m.updated_at,
-			m.active_turn_id, m.active_turn_status,
-			m.title_match, COALESCE(hit.seq, 0), COALESCE(hit.type, ''), COALESCE(hit.content, '')
+		SELECT m.*, COALESCE(hit.seq, 0), COALESCE(hit.type, ''), COALESCE(hit.content, '')
 		FROM matched m` + lateralSQL + `
 		ORDER BY m.updated_at DESC, m.id DESC`
 

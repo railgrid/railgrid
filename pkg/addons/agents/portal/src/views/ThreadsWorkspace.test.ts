@@ -5498,13 +5498,15 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
   it('computes waiting-question status behaviorally in AgentChat activeRequestKind and conversationItems', () => {
     const activeRequestKindSlice = chatSource.match(/const activeRequestKind = computed[\s\S]*?\n\}\)\n/)?.[0] ?? ''
     const isTurnSpinningSlice = chatSource.match(/function isTurnSpinning[\s\S]*?\n\}\n/)?.[0] ?? ''
+    const sessionToConversationItemSlice = chatSource.match(/function sessionToConversationItem[\s\S]*?\n\}\n/)?.[0] ?? ''
     const conversationItemsSlice = chatSource.match(/const conversationItems = computed[\s\S]*?\n\}\)\n/)?.[0] ?? ''
     expect(activeRequestKindSlice).toContain('activeRequestKindForTurn')
     expect(isTurnSpinningSlice).toContain("status === 'queued' || status === 'running'")
-    expect(conversationItemsSlice).toContain('isWaitingOnQuestion')
+    expect(sessionToConversationItemSlice).toContain('isWaitingOnQuestion')
+    expect(conversationItemsSlice).toContain('sessionToConversationItem')
 
     const compiledChat = ts.transpileModule(
-      `${activeRequestKindSlice}\n${isTurnSpinningSlice}\n${conversationItemsSlice}`,
+      `${activeRequestKindSlice}\n${isTurnSpinningSlice}\n${sessionToConversationItemSlice}\n${conversationItemsSlice}`,
       { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
     ).outputText
 

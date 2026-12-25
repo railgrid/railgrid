@@ -96,14 +96,6 @@ export interface AIConversationGroup {
   statusTone?: 'success' | 'warning' | 'neutral'
 }
 
-/** Search match metadata returned alongside a session listing query. */
-export interface AIConversationSearchMatch {
-  matchedIn: 'title' | 'content' | 'both' | (string & {})
-  snippet?: string
-  itemSeq?: number
-  itemType?: string
-}
-
 /** One plain-text segment for XSS-safe search-term highlighting. */
 export interface HighlightSegment {
   text: string

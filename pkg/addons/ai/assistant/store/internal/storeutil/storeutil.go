@@ -186,7 +186,10 @@ func IsSearchableItemType(t assistant.ItemType) bool {
 // TruncateRunes returns s shortened to at most maxRunes Unicode code points,
 // matching Postgres left(text, n).
 func TruncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 || len(s) <= maxRunes {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if len(s) <= maxRunes {
 		return s
 	}
 	count := 0

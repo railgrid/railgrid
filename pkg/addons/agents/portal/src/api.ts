@@ -24,6 +24,7 @@ import {
 } from '@portal/portalkit/agentIdentity'
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import { buildAttachmentUploadForm } from '@portal/agentkit/attachmentTransport'
+import type { AgentSessionMatch } from '@portal/agentkit/agentClient'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import type { PreviewAnnotationTarget } from '@portal/agentkit/thread/types'
 import { parseSupportedProviderUsage } from '@portal/agentkit/providerUsage'
@@ -131,12 +132,7 @@ interface Envelope<T> {
   error?: { code: string; message: string; retryable?: boolean }
 }
 
-export interface SessionSearchMatch {
-  matchedIn: 'title' | 'content' | 'both' | (string & {})
-  snippet?: string
-  itemSeq?: number
-  itemType?: string
-}
+export type SessionSearchMatch = AgentSessionMatch
 
 export interface SessionsPage {
   items: Session[]
