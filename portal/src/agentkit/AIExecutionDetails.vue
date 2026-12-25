@@ -6,14 +6,14 @@
   component only escapes text and applies the same-origin link guard.
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Check, Copy, CircleHelp, ExternalLink, Loader2, Terminal, X } from 'lucide-vue-next'
-import { ensureAgentUIStyles } from '../agentkit/styles'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { Check, ChevronRight, Copy, CircleHelp, ExternalLink, Loader2, Maximize2, Minimize2, Terminal, WrapText, X } from 'lucide-vue-next'
+import { ensureAgentUIStyles } from './styles'
 import {
   executionStatusPresentation,
   safeExecutionURL,
-} from '../agentkit/activity'
-import type { AIExecutionVariant, AIExecutionView } from '../agentkit/activity'
+} from './activity'
+import type { AIExecutionVariant, AIExecutionView } from './activity'
 
 const props = withDefaults(defineProps<{
   execution?: AIExecutionView
@@ -51,32 +51,92 @@ const statusIcon = computed(() => {
   }
 })
 
-const expandedOutput = ref(false)
-const wrapOutput = ref(false)
+const wrapOutput = ref(true)
+const expandedViewport = ref(false)
+const showArguments = ref(false)
+const viewportRef = ref<HTMLElement | null>(null)
+const fadeTop = ref(false)
+const fadeBottom = ref(false)
+const isOverflowing = ref(false)
 const copyState = ref('')
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let copyGeneration = 0
+let resizeObserver: ResizeObserver | undefined
+
 function resetCopy(): void {
   copyGeneration += 1
   clearTimeout(copyTimer)
   copyState.value = ''
 }
-onBeforeUnmount(resetCopy)
+
+function syncScrollFades(): void {
+  const el = viewportRef.value
+  if (!el) {
+    fadeTop.value = false
+    fadeBottom.value = false
+    isOverflowing.value = expandedViewport.value
+    return
+  }
+  const overflow = el.scrollHeight - el.clientHeight > 2
+  isOverflowing.value = overflow || expandedViewport.value
+  fadeTop.value = overflow && el.scrollTop > 2
+  fadeBottom.value = overflow && (el.scrollHeight - el.scrollTop - el.clientHeight) > 2
+}
+
+watch(viewportRef, (el) => {
+  resizeObserver?.disconnect()
+  resizeObserver = undefined
+  if (el && typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(syncScrollFades)
+    resizeObserver.observe(el)
+  }
+  void nextTick(syncScrollFades)
+}, { flush: 'post' })
+
+onBeforeUnmount(() => {
+  resetCopy()
+  resizeObserver?.disconnect()
+  resizeObserver = undefined
+})
+
 watch(
   [() => view.value?.command, () => view.value?.input],
   () => {
-    expandedOutput.value = false
+    expandedViewport.value = false
+    showArguments.value = false
     resetCopy()
   },
 )
+
 const fullOutput = computed(() => outputLines(view.value).join('\n'))
-const previewOutput = computed(() => fullOutput.value.split('\n').slice(0, 12).map(line => line.slice(0, 2000)).join('\n'))
-const hasMoreOutput = computed(() => previewOutput.value !== fullOutput.value)
+const hasOutput = computed(() => outputLines(view.value).length > 0)
+const hasError = computed(() => Boolean(view.value?.error))
+const showTerminalStatus = computed(() => {
+  const s = status.value
+  const code = view.value?.exitCode
+  return (!s.busy && !s.success && s.known && s.state !== 'exited')
+    || (code !== undefined && code !== null && code !== 0)
+})
+const showMeta = computed(() => Boolean(
+  view.value?.outputTruncated
+  || view.value?.detail
+  || detailURL.value
+  || showTerminalStatus.value,
+))
+
+watch(
+  [() => view.value?.command, () => view.value?.input, fullOutput, () => view.value?.error, wrapOutput, expandedViewport, showArguments],
+  () => {
+    void nextTick(syncScrollFades)
+  },
+  { flush: 'post' },
+)
+
 async function copyExecution(): Promise<void> {
   resetCopy()
   const generation = copyGeneration
   try {
-    await navigator.clipboard.writeText([view.value?.command || view.value?.input, fullOutput.value].filter(Boolean).join('\n\n'))
+    await navigator.clipboard.writeText([view.value?.command || view.value?.input, fullOutput.value, view.value?.error].filter(Boolean).join('\n\n'))
     if (generation !== copyGeneration) return
     copyState.value = 'Copied'
     copyTimer = setTimeout(() => { copyState.value = '' }, 2000)
@@ -134,44 +194,107 @@ function outputLines(execution?: AIExecutionView): readonly string[] {
     </template>
 
     <template v-else>
-      <div class="k-ai-execution-details__toolbar">
-        <span>{{ view.heading || 'Shell' }}</span>
-        <div class="k-ai-execution-details__controls" :class="{ 'is-error': copyState.startsWith('Could not copy') }">
-          <button type="button" :aria-pressed="wrapOutput" @click="wrapOutput = !wrapOutput">Wrap lines</button>
-          <button type="button" aria-label="Copy command and output" @click="copyExecution"><Copy :size="14" aria-hidden="true" /> Copy</button>
-          <span role="status">{{ copyState }}</span>
-        </div>
-      </div>
-      <div v-if="view.input" class="k-ai-execution-details__section">
-        <div v-if="view.inputLabel" class="k-ai-execution-details__label">{{ view.inputLabel }}</div>
-        <pre class="k-ai-execution-details__command">{{ view.input }}</pre>
-      </div>
-      <div v-if="view.command" class="k-ai-execution-details__command k-ai-execution-details__section">
-        <span aria-hidden="true" class="k-ai-execution-details__prompt">$ </span>{{ view.command }}
-      </div>
-      <div v-if="outputLines(view).length" class="k-ai-execution-details__section">
-        <div v-if="view.outputLabel" class="k-ai-execution-details__label">{{ view.outputLabel }}</div>
-        <pre class="k-ai-execution-details__output" :class="{ 'is-wrapped': wrapOutput }" tabindex="0" aria-label="Command output">{{ expandedOutput ? fullOutput : previewOutput }}</pre>
-      </div>
-      <div v-else class="k-ai-execution-details__no-output">{{ status.busy ? 'Waiting for output…' : 'No output' }}</div>
-      <div v-if="view.outputTruncated" class="k-ai-execution-details__truncated">Output truncated to the latest bounded lines.</div>
-      <div v-if="view.detail || detailURL" class="k-ai-execution-details__detail">
-        <span v-if="view.detail">{{ view.detail }}</span>
-        <a
-          v-if="detailURL"
-          class="k-ai-execution-details__detail-link"
-          :href="detailURL"
-          target="_blank"
-          rel="noreferrer"
+      <div
+        class="k-ai-execution-details__controls"
+        :class="{ 'is-error': copyState.startsWith('Could not copy'), 'is-copied': copyState === 'Copied' }"
+      >
+        <button
+          type="button"
+          class="k-ai-execution-details__control-btn"
+          :class="{ 'is-active': wrapOutput }"
+          :aria-pressed="wrapOutput"
+          aria-label="Wrap lines"
+          :title="wrapOutput ? 'Disable line wrap' : 'Wrap lines'"
+          @click="wrapOutput = !wrapOutput"
         >
-          Details
-          <ExternalLink :stroke-width="2" aria-hidden="true" />
-        </a>
+          <WrapText :size="12" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="k-ai-execution-details__control-btn"
+          :aria-label="view.command ? 'Copy command and output' : 'Copy tool details'"
+          :title="copyState === 'Copied' ? 'Copied' : 'Copy'"
+          @click="copyExecution"
+        >
+          <Check v-if="copyState === 'Copied'" :size="12" aria-hidden="true" />
+          <Copy v-else :size="12" aria-hidden="true" />
+        </button>
+        <button
+          v-if="isOverflowing"
+          type="button"
+          class="k-ai-execution-details__control-btn"
+          :aria-expanded="expandedViewport"
+          :aria-label="expandedViewport ? 'Compact output height' : 'Expand output height'"
+          :title="expandedViewport ? 'Compact height' : 'Expand height'"
+          @click="expandedViewport = !expandedViewport"
+        >
+          <Minimize2 v-if="expandedViewport" :size="12" aria-hidden="true" />
+          <Maximize2 v-else :size="12" aria-hidden="true" />
+        </button>
+        <span class="k-ai-execution-details__copy-status" :class="{ 'k-ai-sr-only': !copyState }" role="status">{{ copyState }}</span>
       </div>
-      <div class="k-ai-execution-details__footer">
-        <button v-if="hasMoreOutput" type="button" :aria-expanded="expandedOutput" @click="expandedOutput = !expandedOutput">{{ expandedOutput ? 'Show less output' : 'Show full output' }}</button>
-        <span v-else />
-        <span class="k-ai-execution-details__status" :class="`k-ai-execution-details__status--${status.tone}`">
+
+      <div
+        ref="viewportRef"
+        class="k-ai-execution-details__viewport"
+        :class="{
+          'is-expanded': expandedViewport,
+          'has-fade-top': fadeTop,
+          'has-fade-bottom': fadeBottom,
+        }"
+        tabindex="0"
+        :aria-label="view.heading || 'Execution details'"
+        @scroll="syncScrollFades"
+      >
+        <div v-if="view.command" class="k-ai-execution-details__command" :class="{ 'is-wrapped': wrapOutput }">
+          <span aria-hidden="true" class="k-ai-execution-details__prompt">$ </span>{{ view.command }}
+        </div>
+        <div v-if="view.input && (hasOutput || hasError)" class="k-ai-execution-details__args-group">
+          <button
+            type="button"
+            class="k-ai-execution-details__subtoggle"
+            :aria-expanded="showArguments"
+            @click="showArguments = !showArguments"
+          >
+            <ChevronRight
+              class="k-ai-execution-details__subchevron"
+              :class="{ 'is-expanded': showArguments }"
+              :size="12"
+              :stroke-width="1.75"
+              aria-hidden="true"
+            />
+            <span>{{ view.inputLabel || 'Arguments' }}</span>
+          </button>
+          <pre v-if="showArguments" class="k-ai-execution-details__input" :class="{ 'is-wrapped': wrapOutput }">{{ view.input }}</pre>
+        </div>
+        <pre v-else-if="view.input" class="k-ai-execution-details__input" :class="{ 'is-wrapped': wrapOutput }">{{ view.input }}</pre>
+        <template v-if="hasOutput">
+          <div v-if="view.outputLabel === 'Error' || ((showArguments || hasError) && view.outputLabel)" class="k-ai-execution-details__label" :class="{ 'is-error': view.outputLabel === 'Error' }">{{ view.outputLabel }}</div>
+          <pre class="k-ai-execution-details__output" :class="{ 'is-wrapped': wrapOutput, 'is-error': view.outputLabel === 'Error' }">{{ fullOutput }}</pre>
+        </template>
+        <template v-if="hasError">
+          <div class="k-ai-execution-details__label is-error">Error</div>
+          <pre class="k-ai-execution-details__output is-error" :class="{ 'is-wrapped': wrapOutput }">{{ view.error }}</pre>
+        </template>
+        <div v-if="!hasOutput && !hasError && (status.busy || (!view.input && !view.command))" class="k-ai-execution-details__no-output">{{ status.busy ? 'Waiting for output…' : 'No output' }}</div>
+      </div>
+
+      <div v-if="showMeta" class="k-ai-execution-details__meta">
+        <span v-if="view.outputTruncated" class="k-ai-execution-details__truncated">Output truncated to the latest bounded lines.</span>
+        <span v-if="view.detail || detailURL" class="k-ai-execution-details__detail">
+          <span v-if="view.detail">{{ view.detail }}</span>
+          <a
+            v-if="detailURL"
+            class="k-ai-execution-details__detail-link"
+            :href="detailURL"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Details
+            <ExternalLink :stroke-width="2" aria-hidden="true" />
+          </a>
+        </span>
+        <span v-if="showTerminalStatus" class="k-ai-execution-details__status" :class="`k-ai-execution-details__status--${status.tone}`">
           <component
             v-if="statusIcon"
             :is="statusIcon"
