@@ -23,6 +23,21 @@ export function clampGalleryIndex(index: number, length: number): number {
   return Math.max(0, Math.min(length - 1, Math.trunc(index)))
 }
 
+// Ignore backdrop clicks belonging to a multi-click sequence (e.g. a user
+// double-clicking a thumbnail out of habit): click 1 opens the modal and
+// click 2 (detail >= 2) lands on the newly opened backdrop.
+export function shouldIgnoreGalleryBackdropClick(detail: number): boolean {
+  return Number.isFinite(detail) && detail > 1
+}
+
+// Ignore an image double-click zoom if the viewer never observed a primary
+// click (detail === 1) on the stage image since opening or navigating — which
+// happens when click 1 opened the viewer from a thumbnail and click 2 landed
+// on the enlarged image at the same screen coordinates.
+export function shouldIgnoreGalleryDoubleClickZoom(detail: number, sawPrimaryImageClick: boolean): boolean {
+  return Number.isFinite(detail) && detail > 1 && !sawPrimaryImageClick
+}
+
 function fnv1aHex(input: string): string {
   let hash = 0x811c9dc5
   for (let i = 0; i < input.length; i += 1) {
