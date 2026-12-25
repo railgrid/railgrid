@@ -287,6 +287,22 @@ export function pendingIsQuestion(pending: PendingApproval | null | undefined): 
   return pending?.kind === 'question'
 }
 
+export function activeRequestKindForTurn(
+  turn: Pick<Turn, 'id' | 'status'> | null | undefined,
+  pending: readonly Pick<Request, 'turnID' | 'kind'>[],
+): RequestKind | undefined {
+  if (!turn || turn.status !== 'waiting') return undefined
+  const matching = pending.filter(request => request.turnID === turn.id)
+  return (matching[matching.length - 1] ?? pending[pending.length - 1])?.kind
+}
+
+export function isWaitingOnQuestion(
+  status: TurnStatus | string | undefined,
+  requestKind: RequestKind | string | undefined,
+): boolean {
+  return status === 'waiting' && requestKind === 'input'
+}
+
 export interface PreviewAnnotationRect {
   x: number
   y: number

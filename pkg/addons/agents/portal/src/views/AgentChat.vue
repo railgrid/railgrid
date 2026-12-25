@@ -108,7 +108,7 @@ import { buildThreadHref, isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
-import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type EdgeWorkspaceSetting, type InputCapabilities, type QuestionReply, type RequestKind, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import { activeRequestKindForTurn, isWaitingOnQuestion, pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type EdgeWorkspaceSetting, type InputCapabilities, type QuestionReply, type RequestKind, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
@@ -910,11 +910,8 @@ const { fileLinkIndex } = useWorkspaceFileLinks({
 const activeRequestKind = computed<RequestKind | undefined>(() => {
   void chatVersion.value
   const state = chat.value
-  const active = turn.value
-  if (!state || !active || active.status !== 'waiting') return undefined
-  const reqs = pendingRequests(state)
-  const matching = reqs.filter(r => r.turnID === active.id)
-  return (matching.length ? matching : reqs).at(-1)?.kind
+  if (!state) return undefined
+  return activeRequestKindForTurn(turn.value, pendingRequests(state))
 })
 watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id ?? '', () => turn.value?.status ?? '', () => activeRequestKind.value ?? ''], ([id, hydrated, turnID, status, requestKind]) => {
   if (!id || id !== sessionID.value || !hydrated) return
@@ -1049,7 +1046,7 @@ const conversationItems = computed<AIConversationItem[]>(() => {
     return {
       id: session.id,
       title: sessionDisplayTitle(session),
-      status: effectiveStatus === 'waiting' && effectiveRequestKind === 'input'
+      status: isWaitingOnQuestion(effectiveStatus, effectiveRequestKind)
         ? 'waiting-question'
         : isTurnSpinning(effectiveStatus)
           ? 'active'

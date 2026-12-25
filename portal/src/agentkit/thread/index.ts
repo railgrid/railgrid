@@ -38,6 +38,8 @@ export {
 } from './useWorkspaceAgents'
 
 export {
+  activeRequestKindForTurn,
+  isWaitingOnQuestion,
   pendingIsQuestion,
   type AgentQuestion,
   type ChatMessage,

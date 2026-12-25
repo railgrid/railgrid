@@ -191,7 +191,7 @@ import {
   type LocalProjectEntry,
   type WorkspaceLocalProject,
 } from '../agent-config'
-import { sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type RequestKind, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import { isWaitingOnQuestion, sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type RequestKind, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
 import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
@@ -3785,7 +3785,7 @@ function isEntryBlockedOnQuestion(entry: AggregateThread): boolean {
   const isLive = Boolean(live && live.agent === entry.agentName && live.id === entry.session.id)
   const status = isLive ? live?.activeTurnStatus : entry.session.activeTurnStatus
   const requestKind = isLive ? live?.activeRequestKind : entry.session.activeRequestKind
-  return status === 'waiting' && requestKind === 'input'
+  return isWaitingOnQuestion(status, requestKind)
 }
 
 function isTurnStatusActive(status?: TurnStatus): boolean {
@@ -4023,9 +4023,27 @@ const backgroundInFlightCount = computed(() => {
   return activeBg + sideBg
 })
 
+const backgroundRunningCount = computed(() => {
+  const activeKey = activeThreadKey.value
+  const mountedSQ = mountedSideQuestionKeys.value
+  const isRunning = (e: AggregateThread) =>
+    e.session.activeTurnStatus === 'running' || e.session.activeTurnStatus === 'queued'
+  const activeBg = activeEntries.value.filter(
+    e => isRunning(e) && threadKey(e.agentName, e.session.id) !== activeKey,
+  ).length
+  const sideBg = sideQuestionEntries.value.filter(
+    e => isRunning(e) && !mountedSQ.has(threadKey(e.agentName, e.session.id)),
+  ).length
+  return activeBg + sideBg
+})
+
+const shouldPollBackgroundTurns = computed(() =>
+  notificationSoundEnabled.value ? backgroundInFlightCount.value > 0 : backgroundRunningCount.value > 0,
+)
+
 function scheduleBackgroundTurnPoll(): void {
   stopBackgroundTurnPoll()
-  if (unmounted || backgroundInFlightCount.value <= 0 || typeof window === 'undefined') {
+  if (unmounted || !shouldPollBackgroundTurns.value || typeof window === 'undefined') {
     return
   }
   backgroundPollTimer = setTimeout(() => {
@@ -4036,15 +4054,15 @@ function scheduleBackgroundTurnPoll(): void {
       return
     }
     void loadAllThreads({ silent: true }).finally(() => {
-      if (!unmounted && backgroundInFlightCount.value > 0) {
+      if (!unmounted && shouldPollBackgroundTurns.value) {
         scheduleBackgroundTurnPoll()
       }
     })
   }, 5000)
 }
 
-watch(backgroundInFlightCount, count => {
-  if (count > 0 && typeof window !== 'undefined') {
+watch(shouldPollBackgroundTurns, shouldPoll => {
+  if (shouldPoll && typeof window !== 'undefined') {
     if (backgroundPollTimer === undefined && activeSilentSerial === 0) {
       scheduleBackgroundTurnPoll()
     }

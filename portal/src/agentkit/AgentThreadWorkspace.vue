@@ -14,7 +14,7 @@ import AgentThread from './AgentThread.vue'
 import type { AIConversationItem, AIConversationRailCapabilities, AIConversationRailLabels } from './ai'
 import type { CitedResource } from './resourceCitations'
 import { ensureAgentUIStyles } from './styles'
-import { sessionDisplayTitle, type AgentThreadController, type WorkspaceAgentInfo } from './thread'
+import { activeRequestKindForTurn, isWaitingOnQuestion, sessionDisplayTitle, type AgentThreadController, type WorkspaceAgentInfo } from './thread'
 
 const props = withDefaults(defineProps<{
   thread: AgentThreadController
@@ -108,13 +108,10 @@ const railThreads = computed<AIConversationItem[]>(() =>
       && (!props.thread.error.value || Boolean(props.thread.activeTurn.value))
     const liveTurn = isCurrent ? props.thread.activeTurn.value : undefined
     const turnStatus = isCurrent ? liveTurn?.status : session.activeTurnStatus
-    const pending = props.thread.pendingRequests.value
-    const matching = liveTurn ? pending.filter((r) => r.turnID === liveTurn.id) : pending
-    const liveRequestKind = isCurrent && turnStatus === 'waiting'
-      ? (matching[matching.length - 1] ?? pending[pending.length - 1])?.kind
-      : undefined
-    const requestKind = isCurrent ? liveRequestKind : session.activeRequestKind
-    const isWaitingQuestion = turnStatus === 'waiting' && requestKind === 'input'
+    const requestKind = isCurrent
+      ? activeRequestKindForTurn(liveTurn, props.thread.pendingRequests.value)
+      : session.activeRequestKind
+    const isWaitingQuestion = isWaitingOnQuestion(turnStatus, requestKind)
     const isTurnActive =
       turnStatus === 'running'
       || turnStatus === 'queued'
