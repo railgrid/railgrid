@@ -3190,10 +3190,10 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText
 
-    const editSession = vi.fn(async (_agent: string, patch: { sessionID: string; settings: Record<string, unknown> }) => ({
-      id: patch.sessionID,
-      settings: patch.settings,
-    }))
+    const editSession = vi.fn(async (_agent: string, patch: { sessionID: string; settings: Record<string, unknown> }) => {
+      const current = sessions.value.find(item => item.id === patch.sessionID)
+      return { ...current, id: patch.sessionID, settings: patch.settings }
+    })
     const persistedProjectsBySession = new Map<string, string[]>()
     const setSessionProjectsCache = vi.fn()
     const emitSessionProjects = vi.fn()
@@ -3248,7 +3248,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       seenLiveUIMocks,
       (item: { id: string }) => item.id === 'tool-1' ? { project: 'chicago-weather-hub', created: true, mutated: false } : null,
       projectsFromSession,
-      () => false,
+      (_c: string, _n: string, s?: { settings?: Record<string, unknown> }) => s?.settings?.projectUnlinked === true,
       (_c: string, _n: string, s?: { settings?: Record<string, unknown> }) => projectsFromSession(s),
       normalize,
       sameProjectList,
@@ -3277,7 +3277,8 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     })
     expect(emitSessionProjects).toHaveBeenCalledWith('chat-3432', ['chicago-weather-hub', 'chicago-weather'])
 
-    // Speculative prefetched snapshots must not overwrite newer rail metadata or trigger self-heal writes.
+    // Speculative prefetched snapshots must not overwrite newer rail metadata,
+    // and self-heal must run against the current rail entry instead of stale snapshot settings.
     sessions.value = [
       { id: 'chat-3432', title: 'Newer rail title', settings: { project: 'chicago-weather', reasoningEffortByModel: { m1: 'medium' } } },
     ]
@@ -3287,8 +3288,29 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    expect(editSession).not.toHaveBeenCalled()
     expect(sessions.value[0].title).toBe('Newer rail title')
+    expect(editSession).toHaveBeenCalledTimes(1)
+    expect(editSession).toHaveBeenCalledWith('workspace-assistant', {
+      sessionID: 'chat-3432',
+      settings: {
+        project: 'chicago-weather-hub',
+        projects: ['chicago-weather-hub', 'chicago-weather'],
+        reasoningEffortByModel: { m1: 'medium' },
+      },
+    })
+
+    // If the rail entry was unlinked after hover, a prefetched snapshot must not re-link it.
+    sessions.value = [
+      { id: 'chat-3432', title: 'Unlinked title', settings: { projectUnlinked: true } },
+    ]
+    persistedProjectsBySession.clear()
+    editSession.mockClear()
+    runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-3432', snapshot, { prefetched: true })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(editSession).not.toHaveBeenCalled()
+    expect(sessions.value[0].title).toBe('Unlinked title')
     expect(chatSource).toContain('const boundProjectForContext = props.activeProject?.trim()')
     expect(workspaceSource).toContain(':active-project="activeProjectName || undefined"')
     expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"')

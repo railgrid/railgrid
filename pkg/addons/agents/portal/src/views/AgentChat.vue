@@ -360,12 +360,13 @@ function hydrateSnapshotMetadata(
       })
     }
   }
-  const serverProjects = projectsFromSession(snapshot.session)
   const currentSession = sessions.value.find(item => item.id === id)
-  const unlinked = isSessionProjectUnlinked(api.cluster, name, snapshot.session ?? currentSession)
+  const effectiveSession = opts?.prefetched ? (currentSession ?? snapshot.session) : snapshot.session
+  const serverProjects = projectsFromSession(effectiveSession)
+  const unlinked = isSessionProjectUnlinked(api.cluster, name, effectiveSession ?? currentSession)
   const cachedProjects = resolveSessionProjects(api.cluster, name, currentSession ?? snapshot.session)
   const baseProjects = serverProjects.length ? serverProjects : cachedProjects
-  const hasExplicitProjectsList = Array.isArray(snapshot.session?.settings?.projects)
+  const hasExplicitProjectsList = Array.isArray(effectiveSession?.settings?.projects)
   const pageCtxProject = extractProjectFromPageContext(snapshot.items)
   const boundProjects = unlinked
     ? []
@@ -381,7 +382,7 @@ function hydrateSnapshotMetadata(
     if (needsSelfHeal) {
       if (serverProjects.length) persistedProjectsBySession.set(id, serverProjects)
       else persistedProjectsBySession.delete(id)
-      if (!opts?.prefetched) void setSessionProjects(id, boundProjects, snapshot.session)
+      void setSessionProjects(id, boundProjects, effectiveSession)
     } else {
       persistedProjectsBySession.set(id, boundProjects)
     }
