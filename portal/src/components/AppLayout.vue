@@ -27,10 +27,8 @@ import { toast } from '@/portalkit/toast'
 import { Blocks, ChevronRight, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Search, SlidersHorizontal, X, Command } from 'lucide-vue-next'
 import {
   activeChild,
-  buildEditableNavigation,
   filterNavGroups,
   isActiveRoute,
-  moveNavItem,
   resolveWorkspaceNavigation,
   type NavGroup,
   type NavItem,
@@ -168,10 +166,6 @@ const canCustomizeNav = computed(() => {
 const resolvedNav = computed(() =>
   resolveWorkspaceNavigation(addonsStore.withPages, scopePath, tenantStore.activeWorkspace?.navigation),
 )
-const editableSectionsSummary = computed(() =>
-  buildEditableNavigation(addonsStore.withPages, tenantStore.activeWorkspace?.navigation)
-    .sections.map(({ id, label }) => ({ id, label })),
-)
 const searchableNavGroups = computed<NavGroup[]>(() => {
   const groups: NavGroup[] = []
   if (resolvedNav.value.topItems.length) {
@@ -220,7 +214,6 @@ const workspaceOverflowOpen = ref(false)
 const customizingNav = ref(false)
 const navSaving = ref(false)
 const navSaveError = ref('')
-const quickMoveBusyId = ref('')
 const navFilterQuery = ref('')
 const navFilterInputRef = ref<HTMLInputElement | null>(null)
 const navFilterFocused = ref(false)
@@ -445,34 +438,12 @@ async function handleSaveNavigation(nextNav: WorkspaceNavigation | null) {
   }
 }
 
-async function quickMoveOverflowItem(itemId: string, sectionId: string) {
-  const org = tenantStore.orgUUID
-  const ws = tenantStore.activeWorkspace?.uuid
-  if (!org || !ws || !canCustomizeNav.value || quickMoveBusyId.value) return
-  const current = buildEditableNavigation(addonsStore.withPages, tenantStore.activeWorkspace?.navigation)
-  const next = moveNavItem(current, itemId, { kind: 'section', sectionId })
-  quickMoveBusyId.value = itemId
-  try {
-    const result = await tenantStore.patchWorkspaceNavigation(org, ws, next)
-    if (tenantStore.orgUUID !== org || tenantStore.activeWorkspace?.uuid !== ws) return
-    if (!result.ok) {
-      toast('error', result.error || 'Could not move item.')
-      return
-    }
-    const targetLabel = current.sections.find(sec => sec.id === sectionId)?.label || 'section'
-    toast('ok', `Moved to ${targetLabel}.`)
-  } finally {
-    quickMoveBusyId.value = ''
-  }
-}
-
 watch(
   [() => tenantStore.orgUUID, () => tenantStore.activeWorkspace?.uuid, canCustomizeNav],
   ([org, ws, allowed], [prevOrg, prevWs]) => {
     if (org !== prevOrg || ws !== prevWs || !allowed) {
       customizingNav.value = false
       navSaveError.value = ''
-      quickMoveBusyId.value = ''
     }
   },
 )
@@ -812,7 +783,7 @@ const contextStatus = computed<ContextStatus>(() => {
         </template>
       </template>
 
-      <template v-if="!activeNavFilterQuery && resolvedNav.overflowItems.length">
+      <template v-if="!activeNavFilterQuery && (resolvedNav.overflowItems.length || canCustomizeNav)">
         <div
           v-if="resolvedNav.sections.length === 0"
           class="mx-2 my-1.5 h-px shrink-0 bg-border-default/60"
@@ -820,14 +791,11 @@ const contextStatus = computed<ContextStatus>(() => {
         />
         <WorkspaceOverflowMenu
           :items="resolvedNav.overflowItems"
-          :sections="editableSectionsSummary"
           :can-customize="canCustomizeNav"
-          :busy-item-id="quickMoveBusyId"
           :expanded="isDrawerLabelsVisible"
           :dock-side="dockState.mode === 'right' ? 'right' : 'left'"
           :is-item-active="item => isActive(item.to, item.exact, item.excludePrefixes)"
           :is-child-active="path => isActive(path)"
-          @move-to-section="quickMoveOverflowItem"
           @customize="openCustomizer"
           @open-change="onWorkspaceOverflowOpenChange"
         />
@@ -884,20 +852,10 @@ const contextStatus = computed<ContextStatus>(() => {
             </button>
           </div>
           <div
-            class="flex items-center gap-0.5 pr-1 transition-opacity duration-150"
+            class="flex items-center pr-1 transition-opacity duration-150"
             :class="effectiveSidebarExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'"
             :inert="!effectiveSidebarExpanded"
           >
-            <button
-              v-if="canCustomizeNav"
-              type="button"
-              class="shell-nav-customize-btn flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary/70 transition-colors hover:bg-surface-overlay/50 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              aria-label="Customize navigation"
-              title="Customize navigation"
-              @click="openCustomizer"
-            >
-              <SlidersHorizontal class="h-3 w-3" :stroke-width="1.75" aria-hidden="true" />
-            </button>
             <button
               type="button"
               class="shell-drag-handle flex h-6 w-6 shrink-0 touch-none cursor-grab items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary/70 transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"

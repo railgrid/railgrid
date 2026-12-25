@@ -17,26 +17,21 @@ limitations under the License.
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, type CSSProperties } from 'vue'
 import { useRoute } from 'vue-router'
-import { ChevronRight, Loader2, MoreHorizontal, Pin, SlidersHorizontal } from 'lucide-vue-next'
+import { ChevronRight, MoreHorizontal, SlidersHorizontal } from 'lucide-vue-next'
 import NavIcon from '@/components/NavIcon.vue'
 import { useMobileViewport } from '@/composables/useSidebarExpansion'
 import type { NavItem } from '@/lib/shellNavigation'
 
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   items: readonly NavItem[]
-  sections: readonly { id: string; label: string }[]
   canCustomize: boolean
-  busyItemId?: string
   expanded: boolean
   dockSide: 'left' | 'right'
   isItemActive: (item: NavItem) => boolean
   isChildActive: (path: string) => boolean
-}>(), {
-  busyItemId: '',
-})
+}>()
 
 const emit = defineEmits<{
-  moveToSection: [itemId: string, sectionId: string]
   customize: []
   openChange: [open: boolean]
 }>()
@@ -51,7 +46,6 @@ const positionReady = ref(false)
 const position = ref({ top: 0, left: 0 })
 const expandedSections = ref<Record<string, boolean>>({})
 const isMobileSheet = useMobileViewport()
-const pickerItemId = ref<string | null>(null)
 
 let hoverOpenTimer: ReturnType<typeof setTimeout> | undefined
 let hoverCloseTimer: ReturnType<typeof setTimeout> | undefined
@@ -152,7 +146,6 @@ function setOpen(next: boolean, restoreFocus = false) {
     schedulePosition()
   } else {
     positionReady.value = false
-    pickerItemId.value = null
     if (restoreFocus) void nextTick(() => triggerRef.value?.focus())
   }
   emit('openChange', next)
@@ -203,22 +196,6 @@ function isSectionsOpen(item: NavItem): boolean {
 function toggleSections(item: NavItem) {
   expandedSections.value = { ...expandedSections.value, [item.to]: !isSectionsOpen(item) }
   schedulePosition()
-}
-
-function onQuickMoveClick(item: NavItem) {
-  if (!props.canCustomize || !item.id || props.busyItemId || props.sections.length === 0) return
-  if (props.sections.length === 1) {
-    emit('moveToSection', item.id, props.sections[0].id)
-    return
-  }
-  pickerItemId.value = pickerItemId.value === item.id ? null : item.id
-  schedulePosition()
-}
-
-function onPickSection(itemId: string, sectionId: string) {
-  if (props.busyItemId) return
-  pickerItemId.value = null
-  emit('moveToSection', itemId, sectionId)
 }
 
 function onCustomize() {
@@ -273,8 +250,8 @@ watch(() => props.expanded, (expanded) => {
   }, 210)
 })
 
-watch(() => props.items.length, (len) => {
-  if (len === 0) closeMenu()
+watch(() => [props.items.length, props.canCustomize] as const, ([len, canCustomize]) => {
+  if (len === 0 && !canCustomize) closeMenu()
   else if (isOpen.value) schedulePosition()
 })
 
@@ -362,7 +339,7 @@ onBeforeUnmount(() => {
           class="workspace-overflow-item"
         >
           <div
-            class="workspace-overflow-row group flex h-9 items-center rounded-md transition-colors"
+            class="workspace-overflow-row flex h-9 items-center rounded-md transition-colors"
             :class="isItemActive(item)
               ? 'bg-accent-subtle text-accent'
               : 'text-text-primary hover:bg-surface-overlay/70'"
@@ -386,41 +363,6 @@ onBeforeUnmount(() => {
               @click.stop="toggleSections(item)"
             >
               <ChevronRight class="h-3 w-3 transition-transform duration-150 motion-reduce:transition-none" :class="isSectionsOpen(item) ? 'rotate-90' : ''" :stroke-width="2" aria-hidden="true" />
-            </button>
-            <button
-              v-if="canCustomize && sections.length > 0 && item.id"
-              type="button"
-              class="workspace-overflow-pin mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-              :class="pickerItemId === item.id || busyItemId === item.id
-                ? 'opacity-100 text-accent hover:bg-surface-overlay'
-                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 text-text-secondary/80 hover:bg-surface-overlay hover:text-text-primary'"
-              :aria-label="sections.length === 1 ? `Move ${item.label} to ${sections[0].label}` : `Move ${item.label} to a section`"
-              :aria-expanded="sections.length > 1 ? pickerItemId === item.id : undefined"
-              :title="sections.length === 1 ? `Move to ${sections[0].label}` : 'Move to section'"
-              :disabled="Boolean(busyItemId)"
-              @click.stop.prevent="onQuickMoveClick(item)"
-            >
-              <Loader2 v-if="busyItemId === item.id" class="h-3.5 w-3.5 animate-spin" :stroke-width="1.75" aria-hidden="true" />
-              <Pin v-else class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div
-            v-if="canCustomize && item.id && pickerItemId === item.id && sections.length > 1"
-            role="group"
-            :aria-label="`Move ${item.label} to section`"
-            class="mx-1.5 mb-1 flex flex-wrap items-center gap-1 rounded-md border border-border-default/80 bg-surface-overlay/70 p-1.5"
-          >
-            <span class="mr-0.5 text-[10px] font-medium text-text-muted">Move to:</span>
-            <button
-              v-for="sec in sections"
-              :key="sec.id"
-              type="button"
-              class="rounded-sm border border-border-default bg-surface-raised px-1.5 py-0.5 text-[11px] font-medium text-text-primary transition-colors hover:border-accent hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-              :disabled="Boolean(busyItemId)"
-              @click.stop.prevent="onPickSection(item.id, sec.id)"
-            >
-              {{ sec.label }}
             </button>
           </div>
 
@@ -446,11 +388,11 @@ onBeforeUnmount(() => {
         </div>
 
         <template v-if="canCustomize">
-          <div class="my-1 border-t border-border-default/60" />
+          <div v-if="items.length" class="my-1 border-t border-border-default/60" />
           <button
             type="button"
             role="menuitem"
-            class="workspace-overflow-customize flex h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2 text-left text-xs font-medium text-text-secondary transition-colors hover:bg-surface-overlay/70 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            class="workspace-overflow-customize flex h-8 w-full items-center gap-2 rounded-md border-0 bg-transparent px-2 text-left text-xs font-medium text-text-secondary transition-colors hover:bg-surface-overlay/70 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             @click="onCustomize"
           >
             <SlidersHorizontal class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
@@ -472,27 +414,11 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
-.workspace-overflow-row:hover .workspace-overflow-pin,
-.workspace-overflow-row:focus-within .workspace-overflow-pin {
-  opacity: 1;
-}
-
-@media (hover: none) {
-  .workspace-overflow-pin {
-    opacity: 1;
-  }
-}
-
 @media (pointer: coarse) {
   .workspace-overflow-trigger,
   .workspace-overflow-row,
   .workspace-overflow-customize {
     min-height: 44px;
-  }
-  .workspace-overflow-pin {
-    opacity: 1;
-    min-height: 36px;
-    min-width: 36px;
   }
 }
 </style>
