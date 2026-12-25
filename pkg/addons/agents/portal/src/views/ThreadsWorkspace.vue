@@ -1949,15 +1949,15 @@ async function copyThreadTranscript(entry: AggregateThread): Promise<void> {
   }
 }
 
-async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
+async function toggleArchiveThread(entry: AggregateThread): Promise<boolean> {
   const key = threadKey(entry.agentName, entry.session.id)
-  if (actioningKey.value) return
+  if (actioningKey.value) return false
   const nextArchived = !entry.session.archived
   clearHoverCard()
   actioningKey.value = key
   try {
     const updated = await props.api.editSession(entry.agentName, { sessionID: entry.session.id, archived: nextArchived })
-    if (unmounted) return
+    if (unmounted) return false
     const merged: AggregateThread = { ...entry, session: { ...entry.session, ...updated, archived: nextArchived } }
     if (nextArchived) {
       const wasPinned = pinnedKeys.value.includes(key)
@@ -1978,7 +1978,7 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
         const results = await Promise.allSettled(
           childSideQuestions.map(sq => props.api.editSession(sq.agentName, { sessionID: sq.session.id, archived: true })),
         )
-        if (unmounted) return
+        if (unmounted) return false
         const succeeded = childSideQuestions.filter((_, i) => results[i]?.status === 'fulfilled')
         const failedCount = childSideQuestions.length - succeeded.length
         if (succeeded.length) {
@@ -2005,7 +2005,8 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
         action: {
           label: 'Undo',
           run: async () => {
-            await toggleArchiveThread(merged)
+            const restored = await toggleArchiveThread(merged)
+            if (!restored) throw new Error('Could not restore thread.')
             if (wasPinned && !pinnedKeys.value.includes(key)) {
               pinnedKeys.value = toggleAssistantThreadPin(threadsRailScope.value, key, pinnedKeys.value)
             }
@@ -2028,7 +2029,7 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
         const results = await Promise.allSettled(
           archivedChildren.map(sq => props.api.editSession(sq.agentName, { sessionID: sq.session.id, archived: false })),
         )
-        if (unmounted) return
+        if (unmounted) return false
         const succeeded = archivedChildren.filter((_, i) => results[i]?.status === 'fulfilled')
         const failedCount = archivedChildren.length - succeeded.length
         if (succeeded.length) {
@@ -2050,8 +2051,10 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
     if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
       chatRef.value?.applyExternalSessionUpdate?.(merged.session)
     }
+    return true
   } catch (error) {
     if (!unmounted) toast('error', `Could not ${nextArchived ? 'archive' : 'restore'} thread: ${(error as Error).message}`)
+    return false
   } finally {
     if (actioningKey.value === key) actioningKey.value = ''
   }
