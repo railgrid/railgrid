@@ -1224,6 +1224,7 @@ func testSessionSnapshot(t *testing.T, s store.Store) {
 	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, Type: "x.agents.focus", Data: json.RawMessage(`{"focus":"Old settled focus"}`)}))
 	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr2.ID, Type: "x.agents.focus", Data: json.RawMessage(`{"focus":"Active focus"}`)}))
 	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, Type: "x.agents.commands", Data: json.RawMessage(`{"commands":[{"name":"compact"}]}`)}))
+	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, Type: "x.agents.context_usage", Data: json.RawMessage(`{"used":600,"size":10000}`)}))
 	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, Type: "x.agents.context_usage", Data: json.RawMessage(`{"used":1200,"size":10000}`)}))
 	metaSnap := must(s.SessionSnapshot(ctx(t), scope, alice, sess.ID, store.ListOptions{Limit: 100}))
 	if !metaSnap.Turns[1].RunningSince.Equal(now) {
@@ -1244,6 +1245,19 @@ func testSessionSnapshot(t *testing.T, s store.Store) {
 	}
 	if !bytes.Contains(seenMeta["x.agents.context_usage"], []byte("1200")) {
 		t.Fatalf("missing x.agents.context_usage in snapshot events: %+v", metaSnap.Events)
+	}
+	allEvs := must(s.ListEvents(ctx(t), c, sess.ID, 0, store.MaxLimit))
+	var usageRows int
+	for _, ev := range allEvs {
+		if ev.Type == "x.agents.context_usage" {
+			usageRows++
+			if !bytes.Contains(ev.Data, []byte("1200")) {
+				t.Fatalf("stale x.agents.context_usage row was not pruned: %+v", ev)
+			}
+		}
+	}
+	if usageRows != 1 {
+		t.Fatalf("got %d x.agents.context_usage rows, want 1 (older rows pruned)", usageRows)
 	}
 
 	// ActiveRequestKind is empty while running, then surfaces the pending request kind while waiting.

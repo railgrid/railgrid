@@ -781,16 +781,6 @@ func (s *Store) SessionSnapshot(_ context.Context, scope assistant.Scope, viewer
 	})
 
 	var extEvents []assistant.Event
-	bySeq := map[int64]assistant.Event{}
-	for _, ev := range sessionEvents {
-		typ := ev.Type
-		if !strings.HasPrefix(string(typ), "x.") {
-			continue
-		}
-		if snapSess.ActiveTurnID != "" && ev.TurnID == snapSess.ActiveTurnID {
-			bySeq[ev.Seq] = cloneEvent(*ev)
-		}
-	}
 	latestByType := map[assistant.EventType]assistant.Event{}
 	latestSessionMeta := map[assistant.EventType]assistant.Event{}
 	for _, ev := range sessionEvents {
@@ -806,7 +796,7 @@ func (s *Store) SessionSnapshot(_ context.Context, scope assistant.Scope, viewer
 			latestSessionMeta[typ] = cloneEvent(*ev)
 		}
 	}
-	clear(bySeq)
+	bySeq := map[int64]assistant.Event{}
 	for _, ev := range latestByType {
 		bySeq[ev.Seq] = ev
 	}
@@ -887,6 +877,10 @@ func (s *Store) AppendEvent(_ context.Context, event assistant.Event) (assistant
 	case assistant.EventItemCompleted:
 		events = slices.DeleteFunc(events, func(e *assistant.Event) bool {
 			return e.ItemID == event.ItemID && (e.Type == assistant.EventItemDelta || e.Type == assistant.EventItemUpdated)
+		})
+	case "x.agents.commands", "x.agents.config_options", "x.agents.context_usage":
+		events = slices.DeleteFunc(events, func(e *assistant.Event) bool {
+			return e.Type == event.Type
 		})
 	}
 	saved := event

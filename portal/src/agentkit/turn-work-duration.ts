@@ -66,9 +66,16 @@ export function useTurnWorkDuration(readTurn: () => TurnWorkDuration | undefined
       return
     }
     const nowMs = Date.now()
-    const previous = id === previousValues?.[0] ? estimate.value : undefined
+    const sameTurn = id === previousValues?.[0]
+    const previous = sameTurn ? estimate.value : undefined
     const previousMs = previous ? estimateAt(previous, nowMs) : 0
-    const serverMs = serverElapsedMs(status, measuredMs, runningSinceMs, startedAtMs, nowMs)
+    // Only seed from server runningSince/startedAt on initial mount or turn switch
+    // (e.g. reload onto an already-running turn). Live transitions on the same turn
+    // stay purely client-monotonic so browser/server clock skew never inflates or
+    // clamps the running timer.
+    const serverMs = sameTurn
+      ? (measuredMs ?? 0)
+      : serverElapsedMs(status, measuredMs, runningSinceMs, startedAtMs, nowMs)
     // New measurements may include work already counted by the live estimate.
     estimate.value = {
       baseMs: Math.max(previousMs, serverMs),

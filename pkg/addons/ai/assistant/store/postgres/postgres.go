@@ -1237,6 +1237,13 @@ func (s *Store) AppendEvent(ctx context.Context, event assistant.Event) (assista
 				event.Cluster, event.SessionID, event.ItemID); err != nil {
 				return err
 			}
+		case "x.agents.commands", "x.agents.config_options", "x.agents.context_usage":
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM assistant_events
+				WHERE cluster = $1 AND session_id = $2 AND type = $3`,
+				event.Cluster, event.SessionID, event.Type); err != nil {
+				return err
+			}
 		}
 		saved, err = scanEvent(tx.QueryRowContext(ctx, `
 			INSERT INTO assistant_events (`+eventColumns+`)

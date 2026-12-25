@@ -361,15 +361,25 @@ const (
 	maxToolLocations  = 8
 )
 
+// normalizeBoundedRunes collapses whitespace and truncates s to at most maxRunes
+// Unicode code points with a trailing ellipsis.
+func normalizeBoundedRunes(s string, maxRunes int) string {
+	clean := strings.Join(strings.Fields(s), " ")
+	if clean == "" || maxRunes <= 0 {
+		return ""
+	}
+	if runes := []rune(clean); len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+	}
+	return clean
+}
+
 // EmitFocus emits a normalized, bounded focus sentence describing what the
 // agent is currently working on.
 func (s *RunState) EmitFocus(focus string) error {
-	clean := strings.Join(strings.Fields(s.redactText(focus)), " ")
+	clean := normalizeBoundedRunes(s.redactText(focus), maxFocusRunes)
 	if clean == "" {
 		return nil
-	}
-	if runes := []rune(clean); len(runes) > maxFocusRunes {
-		clean = strings.TrimSpace(string(runes[:maxFocusRunes-1])) + "…"
 	}
 	if clean == s.lastFocus {
 		return nil
@@ -543,12 +553,9 @@ func (s *RunState) handlePlanUpdate(raw json.RawMessage) error {
 		if len(entries) >= maxPlanEntries {
 			break
 		}
-		content := strings.Join(strings.Fields(s.redactText(entry.Content)), " ")
+		content := normalizeBoundedRunes(s.redactText(entry.Content), maxPlanEntryRunes)
 		if content == "" {
 			continue
-		}
-		if runes := []rune(content); len(runes) > maxPlanEntryRunes {
-			content = strings.TrimSpace(string(runes[:maxPlanEntryRunes-1])) + "…"
 		}
 		status := "pending"
 		switch strings.ToLower(strings.TrimSpace(entry.Status)) {

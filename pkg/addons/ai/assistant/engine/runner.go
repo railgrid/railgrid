@@ -128,14 +128,15 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 	}
 	runner := e.newRunner(session, leased)
 	// The turn is running from here: whoever waits on it after this call
-	// returns sees it so.
+	// returns sees it so. RunningSince stays zero until startWork() so
+	// tool/model preparation time is not counted as active work.
 	if err := runner.update(ctx, func(t *assistant.Turn) {
 		now := time.Now()
 		t.Status = assistant.TurnRunning
 		if t.StartedAt.IsZero() {
 			t.StartedAt = now
 		}
-		t.RunningSince = now
+		t.RunningSince = time.Time{}
 	}); err != nil {
 		runner.close()
 		release()
@@ -503,7 +504,7 @@ func (r *runner) drive(decision *runtime.Decision) {
 		return
 	}
 
-	r.startWork()
+	r.startWork(ctx)
 	var out runtime.Outcome
 	if len(state) == 0 {
 		// A fresh turn, or one that died before its first checkpoint: the
@@ -572,10 +573,12 @@ func (r *runner) findInput(ctx context.Context) (assistant.Item, error) {
 	}
 }
 
-// startWork starts counting the runtime's work.
-func (r *runner) startWork() {
+// startWork starts counting the runtime's work and persists RunningSince so
+// reloads match WorkedMS without including preparation time.
+func (r *runner) startWork(ctx context.Context) {
 	r.mu.Lock()
 	r.workSince = time.Now()
+	_ = r.updateLocked(ctx, func(*assistant.Turn) {})
 	r.mu.Unlock()
 }
 
@@ -1292,9 +1295,7 @@ func (r *runner) writeToolUpdate(ctx context.Context, callID string, data json.R
 		}
 		return err
 	}
-	if saved.Status != assistant.ItemInProgress {
-		return nil
-	}
+	// toolMu + settledTools serialize writes against ToolEnd, so saved is always in_progress.
 	return r.event(ctx, saved.ID, assistant.EventItemUpdated, map[string]any{"item": saved})
 }
 

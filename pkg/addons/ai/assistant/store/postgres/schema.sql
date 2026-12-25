@@ -120,6 +120,10 @@ CREATE INDEX IF NOT EXISTS assistant_events_transient
     ON assistant_events (cluster, session_id, item_id)
     WHERE type IN ('item.delta', 'item.updated');
 
+CREATE INDEX IF NOT EXISTS assistant_events_session_meta
+    ON assistant_events (cluster, session_id, type, seq DESC)
+    WHERE type IN ('x.agents.commands', 'x.agents.config_options', 'x.agents.context_usage');
+
 DROP INDEX IF EXISTS assistant_events_deltas;
 
 CREATE TABLE IF NOT EXISTS assistant_tool_calls (

@@ -2028,12 +2028,13 @@ func TestRunnerToolUpdateTrailingFlushAndSettledGuard(t *testing.T) {
 	if err != nil || len(items) != 2 || items[1].Status != assistant.ItemCompleted || items[1].Content != "streamed output\n" {
 		t.Fatalf("expected ToolEnd to preserve streamed output, got %+v err=%v", items, err)
 	}
-	r.startWork()
-	if err := r.update(ctx, func(t *assistant.Turn) { t.Status = assistant.TurnRunning }); err != nil {
-		t.Fatal(err)
-	}
+	r.startWork(ctx)
 	if r.current().RunningSince.IsZero() {
-		t.Fatalf("expected RunningSince set while running")
+		t.Fatalf("expected RunningSince persisted immediately by startWork")
+	}
+	storedTurn, err := st.GetTurn(ctx, scope.Cluster, turn.ID)
+	if err != nil || storedTurn.RunningSince.IsZero() {
+		t.Fatalf("expected stored RunningSince set by startWork, got %+v err=%v", storedTurn.RunningSince, err)
 	}
 	if err := r.update(ctx, func(t *assistant.Turn) { t.Status = assistant.TurnCompleted }); err != nil {
 		t.Fatal(err)
