@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { ExternalLink, Loader2, Search, TriangleAlert, X } from 'lucide-vue-next'
+import { ExternalLink, Loader2, Search, Sparkles, TriangleAlert, X } from 'lucide-vue-next'
 import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import { filterAssistantSkills } from '@portal/agentkit/composerSkillsSearch'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
@@ -24,8 +24,9 @@ const props = withDefaults(defineProps<{
   name: string
   active?: boolean
   requestedSkill?: { id: string; nonce: number } | null
-}>(), { active: true, requestedSkill: null })
-const emit = defineEmits<{ 'requested-skill-handled': [nonce: number] }>()
+  canBuildSkill?: boolean
+}>(), { active: true, requestedSkill: null, canBuildSkill: false })
+const emit = defineEmits<{ 'requested-skill-handled': [nonce: number]; 'build-skill': [] }>()
 
 type SkillConsoleRow =
   | { rowKey: string; kind: 'unverified'; id: string; skill?: undefined }
@@ -320,6 +321,14 @@ watch([() => props.name, () => props.api], () => {
     description="Toggle which workspace skills this agent can load on demand. Changes save instantly."
   >
     <template #actions>
+      <button
+        v-if="canBuildSkill"
+        type="button"
+        class="k-btn k-btn--ghost"
+        @click="emit('build-skill')"
+      >
+        <Sparkles :size="14" aria-hidden="true" /> Build skill
+      </button>
       <a
         class="k-btn k-btn--ghost"
         :href="aiPageHref(api.ctx, 'skills')"

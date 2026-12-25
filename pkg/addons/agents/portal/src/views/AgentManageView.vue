@@ -21,6 +21,7 @@ import { toast } from '@portal/portalkit/toast'
 import { isHarnessAgent, runtimeSummary } from '../agent-config'
 import type { ApiClient } from '../api'
 import { mutate } from '../mutate'
+import { BUILD_SKILL_PRIMED_DRAFT, offerAgentDraftHandoff } from '../projectAffinity'
 import { pathFor, type AgentTab, type Route } from '../routes'
 import type { AppStore } from '../store'
 import { isReady } from '../types'
@@ -186,6 +187,11 @@ function selectTab(id: string): void {
 }
 
 function openChat(): void {
+  emit('navigate', { kind: 'threads', agent: props.name })
+}
+
+function buildSkill(): void {
+  offerAgentDraftHandoff(props.api.cluster, props.name, BUILD_SKILL_PRIMED_DRAFT)
   emit('navigate', { kind: 'threads', agent: props.name })
 }
 
@@ -468,6 +474,8 @@ async function remove(): Promise<void> {
                 :name="name"
                 :active="activeTab === 'skills'"
                 :requested-skill="requestedSkill"
+                can-build-skill
+                @build-skill="buildSkill"
                 @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }"
               />
             </div>

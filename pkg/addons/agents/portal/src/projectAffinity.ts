@@ -264,6 +264,27 @@ export function takeNewProjectDraftHandoff(cluster: string): string | undefined 
   return entry.draft
 }
 
+export const BUILD_SKILL_PRIMED_DRAFT = 'Use the system:build-skill skill to help me design and create a new workspace skill.'
+
+const agentDraftHandoffs = new Map<string, { draft: string; expiresAt: number }>()
+
+/** Leave a one-shot primed draft for a specific agent's new chat composer without auto-sending. */
+export function offerAgentDraftHandoff(cluster: string, agentName: string, draft: string): void {
+  const cleanAgent = agentName.trim()
+  if (!cluster || !cleanAgent || !draft.trim()) return
+  agentDraftHandoffs.set(`${cluster}:${cleanAgent}`, { draft, expiresAt: Date.now() + 30_000 })
+}
+
+export function takeAgentDraftHandoff(cluster: string, agentName: string): string | undefined {
+  const cleanAgent = agentName.trim()
+  if (!cluster || !cleanAgent) return undefined
+  const key = `${cluster}:${cleanAgent}`
+  const entry = agentDraftHandoffs.get(key)
+  agentDraftHandoffs.delete(key)
+  if (!entry || Date.now() > entry.expiresAt) return undefined
+  return entry.draft
+}
+
 const pendingProjectHandoffs = new Map<string, { projectName: string; expiresAt: number }>()
 const pendingProjectTabHandoffs = new Map<string, { tab: 'code' | 'preview'; expiresAt: number }>()
 

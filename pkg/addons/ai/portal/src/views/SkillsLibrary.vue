@@ -17,18 +17,19 @@ import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { isKubeConflict } from '@portal/portalkit/kube'
-import { BookOpen, Download, FileUp, Loader2, Package, Pencil, Plus, Trash2, X } from 'lucide-vue-next'
+import { BookOpen, Download, FileUp, Loader2, Package, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-vue-next'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api, errorMessage, isForbidden } from '../api'
 import { addonHref } from '../links'
+import { buildNewSkillDraft, customizeReadOnlySkillDraft, improveWorkspaceSkillDraft } from '../skill-assistant'
 import { creditLine, formatBytes, parseTagInput, RECOMMENDED_TAGS, routeSkillID, skillRouteName, sourceLabel, userSkillID, userSkillName, MAX_SKILL_TAGS, type SkillDetail, type SkillSource, type SkillView } from '../skill-catalog'
 import { createSkillDocument, parseSkillDocument, setSkillDocumentTags, skillPackageName, validateSkillResources } from '../skill-document'
 import { importSkillFile, skillExport } from '../skill-io'
 import type { Skill, SkillResource } from '../types'
 import { useRead } from '../useRead'
 
-const props = defineProps<{ mode: 'list' | 'create' | 'edit'; name?: string }>()
-const emit = defineEmits<{ navigate: [subPath: string, replace?: boolean] }>()
+const props = defineProps<{ mode: 'list' | 'create' | 'edit'; name?: string; assistantAvailable?: boolean }>()
+const emit = defineEmits<{ navigate: [subPath: string, replace?: boolean]; 'ask-assistant': [draft: string] }>()
 
 // The library is the catalog and, beside it, the workspace's own Skill
 // objects: an object is what is edited, exported and deleted, and one whose
@@ -458,6 +459,9 @@ function follow(event: MouseEvent, subPath: string) {
   <ResourcePage v-else title="Skills library" variant="collection" subtitle="The instructions agents and apps in this workspace can find and load: the platform's, the ones your add-ons bring, and your own."
     :loaded="skills.loaded.value" :loading="skills.loading.value" :error="skills.loaded.value ? null : skills.error.value" retryable @retry="skills.reload">
     <template v-if="!firstRun" #actions>
+      <button v-if="assistantAvailable" type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="emit('ask-assistant', buildNewSkillDraft())">
+        <Sparkles :size="14" aria-hidden="true" /> Build with Agent
+      </button>
       <button type="button" class="k-btn k-btn--ghost" :disabled="locked" :aria-busy="importing ? 'true' : undefined" @click="openImport">
         <Loader2 v-if="importing" class="k-spin" :size="14" aria-hidden="true" /><FileUp v-else :size="14" aria-hidden="true" /> {{ importing ? 'Importing…' : 'Import skill' }}
       </button>
@@ -471,6 +475,7 @@ function follow(event: MouseEvent, subPath: string) {
       <template #icon><Package :stroke-width="1.5" aria-hidden="true" /></template>
       <template #actions>
         <a class="k-btn k-btn--primary" :href="addonHref('create/skill')" @click="follow($event, 'create/skill')"><Plus :size="14" aria-hidden="true" /> Create skill</a>
+        <button v-if="assistantAvailable" type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="emit('ask-assistant', buildNewSkillDraft())"><Sparkles :size="14" aria-hidden="true" /> Build with Agent</button>
         <button type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="openImport"><FileUp :size="14" aria-hidden="true" /> Import skill</button>
       </template>
     </FirstRunGuide>
@@ -526,12 +531,32 @@ function follow(event: MouseEvent, subPath: string) {
       </section>
       <div v-if="selected" role="region" aria-label="Skill details" class="ai-skill-columns__detail">
         <ResourceSectionCard :title="selected.name" :description="selected.description">
-          <template v-if="selected.skill" #actions>
-            <button type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="exportSkill(selected)"><Download :size="14" aria-hidden="true" /> Export</button>
-            <a class="k-btn k-btn--ghost" :href="addonHref(`skills/${encodeURIComponent(selected.skill.name)}/edit`)" @click="follow($event, `skills/${encodeURIComponent(selected.skill.name)}/edit`)"><Pencil :size="14" aria-hidden="true" /> Edit</a>
-            <button type="button" class="k-icon-action ai-danger" :disabled="locked" :aria-busy="deleting || undefined" :aria-label="deleting ? 'Deleting workspace skill…' : 'Delete workspace skill'" title="Delete workspace skill" @click="removeSkill(selected)">
-              <Loader2 v-if="deleting" class="k-spin" aria-hidden="true" /><Trash2 v-else :stroke-width="1.75" aria-hidden="true" />
+          <template v-if="selected.skill || (assistantAvailable && selected.source !== 'user')" #actions>
+            <button
+              v-if="assistantAvailable && selected.skill"
+              type="button"
+              class="k-btn k-btn--ghost"
+              :disabled="locked"
+              @click="emit('ask-assistant', improveWorkspaceSkillDraft(selected.skill.name, selected.name))"
+            >
+              <Sparkles :size="14" aria-hidden="true" /> Improve with Agent
             </button>
+            <button
+              v-else-if="assistantAvailable && selected.source !== 'user'"
+              type="button"
+              class="k-btn k-btn--ghost"
+              :disabled="locked"
+              @click="emit('ask-assistant', customizeReadOnlySkillDraft(selected.id, selected.name))"
+            >
+              <Sparkles :size="14" aria-hidden="true" /> Customize copy with Agent
+            </button>
+            <template v-if="selected.skill">
+              <button type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="exportSkill(selected)"><Download :size="14" aria-hidden="true" /> Export</button>
+              <a class="k-btn k-btn--ghost" :href="addonHref(`skills/${encodeURIComponent(selected.skill.name)}/edit`)" @click="follow($event, `skills/${encodeURIComponent(selected.skill.name)}/edit`)"><Pencil :size="14" aria-hidden="true" /> Edit</a>
+              <button type="button" class="k-icon-action ai-danger" :disabled="locked" :aria-busy="deleting || undefined" :aria-label="deleting ? 'Deleting workspace skill…' : 'Delete workspace skill'" title="Delete workspace skill" @click="removeSkill(selected)">
+                <Loader2 v-if="deleting" class="k-spin" aria-hidden="true" /><Trash2 v-else :stroke-width="1.75" aria-hidden="true" />
+              </button>
+            </template>
           </template>
           <p class="ai-hint ai-skill-meta">
             <span class="k-badge k-badge--muted k-badge--label">{{ sourceLabel(selected) }}</span>
