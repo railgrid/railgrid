@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { computed, effectScope, nextTick, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, effectScope, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import railItemSource from './ThreadRailItem.vue?raw'
 import titleControlSource from './ChatTitleControl.vue?raw'
@@ -35,7 +35,7 @@ function mountThreadRailItem(initial: { title?: string; renaming?: boolean; busy
   })
   const scope = effectScope()
   const state = scope.run(() => new Function(
-    'computed', 'nextTick', 'ref', 'watch',
+    'computed', 'nextTick', 'onBeforeUnmount', 'ref', 'watch',
     'Archive', 'ArchiveRestore', 'Loader2', 'MoreVertical', 'Pin', 'AIProviderBrandIcon',
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiled}
@@ -44,7 +44,7 @@ function mountThreadRailItem(initial: { title?: string; renaming?: boolean; busy
       startRename, onSelectClick, commitRename, cancelRename, onRenameKeydown,
     }`,
   )(
-    computed, nextTick, ref, watch,
+    computed, nextTick, onBeforeUnmount, ref, watch,
     {}, {}, {}, {}, {}, {},
     (d: unknown) => d,
     () => props,

@@ -860,13 +860,43 @@ function decorateAttachmentImagesInDoc(doc: Document): boolean {
   return changed
 }
 
+const MAX_SANITIZED_HTML_CACHE = 500
+const sanitizedHTMLCache = new Map<string, string>()
+
+function subagentTargetsKey(subagentTargets?: ReadonlyMap<string, string>): string {
+  if (!subagentTargets || subagentTargets.size === 0) return ''
+  return Array.from(subagentTargets.entries())
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\0')
+}
+
+export function clearSanitizedMarkdownCacheForTest(): void {
+  sanitizedHTMLCache.clear()
+}
+
 function renderSanitizedHTML(
   source: string,
   subagentTargets?: ReadonlyMap<string, string>,
   fileLinks?: FileLinkIndex,
 ): string {
+  const input = source || ''
+  if (!input) return ''
+  const useCache = !fileLinks && typeof DOMParser === 'function'
+  const hasSubagentSyntax = input.includes(CONVERSATION_LINK_PREFIX) || input.includes(SUBAGENT_LINK_PREFIX)
+  const key = useCache
+    ? (hasSubagentSyntax ? `${input}\0${subagentTargetsKey(subagentTargets)}` : input)
+    : ''
+  if (useCache) {
+    const cached = sanitizedHTMLCache.get(key)
+    if (cached !== undefined) {
+      sanitizedHTMLCache.delete(key)
+      sanitizedHTMLCache.set(key, cached)
+      return cached
+    }
+  }
   ensureSanitizerHook()
-  const { html: rawHTML, fileEntries } = rewriteConversationLinks(source || '', subagentTargets, fileLinks)
+  const { html: rawHTML, fileEntries } = rewriteConversationLinks(input, subagentTargets, fileLinks)
   const sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
   const hasAttachmentImages = sanitized.includes(ATTACHMENT_IMAGE_HASH_PREFIX)
     || sanitized.includes(LOCAL_IMAGE_HASH_SENTINEL)
@@ -875,17 +905,25 @@ function renderSanitizedHTML(
   const hasFileLinks = sanitized.includes(FILE_LINK_HASH_PREFIX) || (Boolean(fileLinks) && sanitized.includes('<code'))
   const hasEntities = sanitized.includes('<code') || sanitized.includes('<a ')
   const hasTables = sanitized.includes('<table')
-  if ((!hasAttachmentImages && !hasSubagents && !hasFileLinks && !hasEntities && !hasTables) || typeof DOMParser !== 'function') {
-    return sanitized
+  let rendered = sanitized
+  if ((hasAttachmentImages || hasSubagents || hasFileLinks || hasEntities || hasTables) && typeof DOMParser === 'function') {
+    const doc = new DOMParser().parseFromString(`<body>${sanitized}</body>`, 'text/html')
+    let changed = false
+    if (hasAttachmentImages) changed = decorateAttachmentImagesInDoc(doc) || changed
+    if (hasSubagents) changed = decorateSubagentLinksInDoc(doc, subagentTargets) || changed
+    if (hasFileLinks) changed = decorateFileLinksInDoc(doc, fileEntries, fileLinks) || changed
+    if (hasEntities) changed = decorateInlineEntitiesInDoc(doc) || changed
+    if (hasTables) changed = wrapScrollableTablesInDoc(doc) || changed
+    if (changed) rendered = doc.body.innerHTML
   }
-  const doc = new DOMParser().parseFromString(`<body>${sanitized}</body>`, 'text/html')
-  let changed = false
-  if (hasAttachmentImages) changed = decorateAttachmentImagesInDoc(doc) || changed
-  if (hasSubagents) changed = decorateSubagentLinksInDoc(doc, subagentTargets) || changed
-  if (hasFileLinks) changed = decorateFileLinksInDoc(doc, fileEntries, fileLinks) || changed
-  if (hasEntities) changed = decorateInlineEntitiesInDoc(doc) || changed
-  if (hasTables) changed = wrapScrollableTablesInDoc(doc) || changed
-  return changed ? doc.body.innerHTML : sanitized
+  if (useCache) {
+    sanitizedHTMLCache.set(key, rendered)
+    if (sanitizedHTMLCache.size > MAX_SANITIZED_HTML_CACHE) {
+      const oldest = sanitizedHTMLCache.keys().next().value
+      if (oldest !== undefined) sanitizedHTMLCache.delete(oldest)
+    }
+  }
+  return rendered
 }
 
 // renderAssistantReply renders an assistant reply and resolves its resource

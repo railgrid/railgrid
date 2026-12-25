@@ -93,7 +93,7 @@ ensureAgentUIStyles()
       <ChevronRight class="k-ai-transcript-activity__chevron" :class="{ 'is-expanded': open }" aria-hidden="true" />
     </button>
     <Transition :css="animateDisclosure" name="k-ai-disclosure">
-      <div v-show="single || open" class="k-ai-disclosure">
+      <div v-if="single || open" class="k-ai-disclosure">
         <div class="k-ai-disclosure__inner">
           <div ref="list" :id="panelId" @scroll="onScroll" class="k-ai-transcript-activity__list" :class="{ 'is-bounded': bounded, 'is-grouped': !single }">
             <AIActionRow v-for="row in rows" :key="row.id" :id="row.id" :title="row.title" :status="row.status" :status-label="row.statusLabel" :target="row.target" :outcome="row.outcome" :busy="row.busy" :attention="row.attention" :error="row.error" :canceled="row.canceled" :expandable="row.expandable" :expanded="isExpanded(row)" :details-id="row.detailsId || `${panelId}-${row.id}-details`" @toggle="toggleRow(row)">

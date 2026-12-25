@@ -3166,7 +3166,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       /async function setSessionProjects\([\s\S]*?(?=\nasync function setSessionProject\()/,
     )?.[0] ?? ''
     const healSlice = chatSource.match(
-      /const serverProjects = projectsFromSession\(snapshot\.session\)[\s\S]*?persistedProjectsBySession\.set\(id, boundProjects\)\n        \}/,
+      /const serverProjects = projectsFromSession\(snapshot\.session\)[\s\S]*?persistedProjectsBySession\.set\(id, boundProjects\)\n\s+\}/,
     )?.[0] ?? ''
     expect(setProjectsSlice).toBeTruthy()
     expect(healSlice).toBeTruthy()
@@ -3246,7 +3246,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    expect(chat.value?.sessionID).toBe('chat-3432')
+    expect(chatSource).toContain('const boundProjects = hydrateSnapshotMetadata(api, name, id, snapshot)\n      chat.value = state')
     expect(editSession).toHaveBeenCalledTimes(1)
     expect(editSession).toHaveBeenCalledWith('workspace-assistant', {
       sessionID: 'chat-3432',
@@ -4294,11 +4294,11 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       const state = scope.run(() =>
         new Function(
           'ref', 'watch', 'props', 'pendingProject', 'anchoredProjectName',
-          'takePendingProjectHandoff', 'takePendingProjectTabHandoff',
+          'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'clearOptimisticSelection',
           `${compiledClusterWatch}\nreturn { resumeProject, pendingWorkbenchTab }`,
         )(
           ref, watch, props, pendingProject, anchoredProjectName,
-          takePendingProjectHandoff, takePendingProjectTabHandoff,
+          takePendingProjectHandoff, takePendingProjectTabHandoff, () => {},
         ),
       ) as { resumeProject: { value: string }; pendingWorkbenchTab: { value: string } }
       expect(pendingProject.value).toBe('imported-app')

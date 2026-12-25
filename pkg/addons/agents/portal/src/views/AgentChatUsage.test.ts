@@ -165,8 +165,8 @@ describe('AgentChat provider usage loading', () => {
     ctx.sessionID.value = 'sess-2'
     ctx.composerHasActiveRun.value = false
     await flush()
-    // Exactly one refresh per provider (from the sessionID watcher), not two.
-    expect(ctx.providerUsageApi.mock.calls).toEqual([['railgrid-cloud'], ['openrouter']])
+    // Provider usage is provider-level, so switching threads on the same agent triggers zero refetches.
+    expect(ctx.providerUsageApi.mock.calls).toEqual([])
   })
 
   it('uses runtime.harness.providerRef.name for harness-backed agents', async () => {
