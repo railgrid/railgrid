@@ -213,6 +213,8 @@ func TestFeedbackChecksExactCommitAndRechecksPRHead(t *testing.T) {
 						head = strings.Repeat("b", 40)
 					}
 					output = map[string]any{"total_count": 1, "check_runs": []any{map[string]any{"id": 11, "name": "test", "head_sha": head, "status": "completed", "conclusion": "success", "app": map[string]any{"id": 22}, "output": map[string]any{"summary": "passed", "annotations_count": 1}}}}
+				case "/api/v3/repos/team/demo/commits/" + commit + "/status":
+					output = map[string]any{"sha": commit, "total_count": 0, "statuses": []any{}}
 				case "/api/v3/repos/team/demo/check-runs/11/annotations":
 					output = []any{map[string]any{"path": "main.go", "start_line": 1, "end_line": 1, "annotation_level": "failure", "message": "annotation context"}}
 					if kind == "missing annotation" {
@@ -265,6 +267,8 @@ func TestFeedbackRecordsChangesRequestedReviewerPermission(t *testing.T) {
 			output = collaborationPR(commit)
 		case "/api/v3/repos/team/demo/commits/" + commit + "/check-runs":
 			output = map[string]any{"total_count": 0, "check_runs": []any{}}
+		case "/api/v3/repos/team/demo/commits/" + commit + "/status":
+			output = map[string]any{"sha": commit, "total_count": 0, "statuses": []any{}}
 		case "/api/v3/repos/team/demo/pulls/1/reviews":
 			review := func(id int, login, kind, state string) map[string]any {
 				return map[string]any{"id": id, "user": map[string]any{"login": login, "type": kind}, "commit_id": commit, "state": state, "body": "please change", "submitted_at": "2026-09-13T11:00:00Z"}
@@ -310,6 +314,98 @@ func TestFeedbackRecordsChangesRequestedReviewerPermission(t *testing.T) {
 	}
 	if lookups["maintainer"] != 1 || lookups["drive-by"] != 1 || lookups["outsider"] != 1 || len(lookups) != 3 {
 		t.Fatalf("permission lookups = %v", lookups)
+	}
+}
+
+func TestFeedbackMergesCommitStatusesAndRecordsInlineCommentCount(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	runCase := func(t *testing.T, statusSHA string) (*backend.Feedback, error) {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var output any
+			switch r.URL.Path {
+			case "/api/v3/repos/team/demo":
+				output = map[string]any{"id": 42, "full_name": "team/demo"}
+			case "/api/v3/repos/team/demo/pulls/1":
+				output = collaborationPR(commit)
+			case "/api/v3/repos/team/demo/commits/" + commit + "/check-runs":
+				output = map[string]any{"total_count": 1, "check_runs": []any{
+					map[string]any{"id": 100, "name": "faros review", "head_sha": commit, "status": "completed", "conclusion": "success", "app": map[string]any{"id": 22}, "output": map[string]any{"summary": "ok", "annotations_count": 0}},
+				}}
+			case "/api/v3/repos/team/demo/commits/" + commit + "/status":
+				output = map[string]any{
+					"sha":         statusSHA,
+					"total_count": 4,
+					"statuses": []any{
+						map[string]any{"id": 100, "context": "pull-railgrid-v2-build", "state": "pending", "description": "Job triggered.", "target_url": "https://prow.example/build"},
+						map[string]any{"id": 101, "context": "pull-railgrid-v2-lint", "state": "success", "description": "Job succeeded.", "target_url": "https://prow.example/lint"},
+						map[string]any{"id": 102, "context": "pull-railgrid-v2-test", "state": "failure", "description": "Job failed.", "target_url": "https://prow.example/test"},
+						map[string]any{"id": 103, "context": "pull-railgrid-v2-e2e", "state": "error", "description": "Job errored.", "target_url": "https://prow.example/e2e"},
+					},
+				}
+			case "/api/v3/repos/team/demo/pulls/1/reviews":
+				output = []any{
+					map[string]any{"id": 1, "user": map[string]any{"login": "faros-pilot[bot]", "type": "Bot"}, "commit_id": commit, "state": "COMMENTED", "body": "All good", "submitted_at": "2026-09-13T11:00:00Z"},
+					map[string]any{"id": 2, "user": map[string]any{"login": "faros-pilot[bot]", "type": "Bot"}, "commit_id": commit, "state": "COMMENTED", "body": "2 findings", "submitted_at": "2026-09-13T11:01:00Z"},
+				}
+			case "/api/v3/repos/team/demo/pulls/1/reviews/1/comments":
+				output = []any{}
+			case "/api/v3/repos/team/demo/pulls/1/reviews/2/comments":
+				output = []any{
+					map[string]any{"id": 10, "pull_request_review_id": 2, "commit_id": commit, "path": "a.go", "line": 1, "body": "one"},
+					map[string]any{"id": 11, "pull_request_review_id": 2, "commit_id": commit, "path": "b.go", "line": 2, "body": "two"},
+				}
+			default:
+				t.Errorf("unexpected route %s", r.URL.Path)
+				w.WriteHeader(500)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(output)
+		}))
+		defer server.Close()
+		conn := &api.Connection{Spec: api.ConnectionSpec{Owner: "team", BaseURL: server.URL}}
+		repo := &api.Repository{Spec: api.RepositorySpec{Name: "demo"}, Status: api.RepositoryStatus{RepoID: "42"}}
+		return New().PullRequestFeedback(context.Background(), conn, backend.Credential{Token: "test-token"}, repo, 1, commit)
+	}
+
+	fb, err := runCase(t, commit)
+	if err != nil {
+		t.Fatalf("PullRequestFeedback: %v", err)
+	}
+	if len(fb.Checks) != 5 {
+		t.Fatalf("checks count = %d, want 5: %+v", len(fb.Checks), fb.Checks)
+	}
+	byName := map[string]backend.Check{}
+	for _, c := range fb.Checks {
+		byName[c.Name] = c
+	}
+	if c := byName["pull-railgrid-v2-build"]; c.ID != -100 || c.Status != "in_progress" || c.Conclusion != "" || c.DetailsURL != "https://prow.example/build" || c.Output != "Job triggered." {
+		t.Errorf("pending status = %+v", c)
+	}
+	if c := byName["pull-railgrid-v2-lint"]; c.ID != -101 || c.Status != "completed" || c.Conclusion != "success" {
+		t.Errorf("success status = %+v", c)
+	}
+	if c := byName["pull-railgrid-v2-test"]; c.ID != -102 || c.Status != "completed" || c.Conclusion != "failure" {
+		t.Errorf("failure status = %+v", c)
+	}
+	if c := byName["pull-railgrid-v2-e2e"]; c.ID != -103 || c.Status != "completed" || c.Conclusion != "failure" {
+		t.Errorf("error status = %+v", c)
+	}
+	if len(fb.Reviews) != 2 {
+		t.Fatalf("reviews count = %d, want 2", len(fb.Reviews))
+	}
+	if fb.Reviews[0].InlineComments == nil || *fb.Reviews[0].InlineComments != 0 {
+		t.Errorf("review 1 InlineComments = %v, want 0", fb.Reviews[0].InlineComments)
+	}
+	if fb.Reviews[1].InlineComments == nil || *fb.Reviews[1].InlineComments != 2 {
+		t.Errorf("review 2 InlineComments = %v, want 2", fb.Reviews[1].InlineComments)
+	}
+
+	if _, err := runCase(t, strings.Repeat("b", 40)); !errors.Is(err, backend.ErrRepositoryIdentityConflict) {
+		t.Fatalf("mismatched status SHA error = %v, want ErrRepositoryIdentityConflict", err)
+	}
+	if _, err := runCase(t, ""); !errors.Is(err, backend.ErrRepositoryIdentityConflict) {
+		t.Fatalf("empty status SHA error = %v, want ErrRepositoryIdentityConflict", err)
 	}
 }
 

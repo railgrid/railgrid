@@ -304,6 +304,67 @@ func (b *Backend) PullRequestFeedback(ctx context.Context, conn *api.Connection,
 	if len(result.Checks) != expectedChecks {
 		return nil, errors.New("incomplete check listing")
 	}
+	// Merge GitHub Commit Statuses (used by Prow and legacy CI systems) into
+	// Checks with negated IDs so they cannot collide with Check Run IDs.
+	expectedStatuses := -1
+	statusCount := 0
+	seenStatusContexts := map[string]bool{}
+	for page := 1; page <= 20; page++ {
+		combined, response, err := c.Repositories.GetCombinedStatus(ctx, owner(conn, repo), repo.Spec.Name, commit, &gh.ListOptions{Page: page, PerPage: 50})
+		if err != nil {
+			return nil, classify(response, err)
+		}
+		if combined == nil || len(combined.Statuses) > 50 || combined.GetTotalCount() < 0 {
+			return nil, errors.New("invalid commit status page")
+		}
+		if combined.GetSHA() != commit {
+			return nil, backend.ErrRepositoryIdentityConflict
+		}
+		if expectedStatuses < 0 {
+			expectedStatuses = combined.GetTotalCount()
+		} else if expectedStatuses != combined.GetTotalCount() {
+			return nil, errors.New("commit status count changed")
+		}
+		for _, st := range combined.Statuses {
+			if st.GetID() <= 0 || st.GetContext() == "" {
+				return nil, errors.New("invalid commit status identity")
+			}
+			id := -st.GetID()
+			if seenChecks[id] || seenStatusContexts[st.GetContext()] {
+				return nil, errors.New("duplicate commit status identity")
+			}
+			seenChecks[id] = true
+			seenStatusContexts[st.GetContext()] = true
+			var status, conclusion string
+			switch strings.ToLower(st.GetState()) {
+			case "pending":
+				status = "in_progress"
+			case "success":
+				status = "completed"
+				conclusion = "success"
+			case "failure", "error":
+				status = "completed"
+				conclusion = "failure"
+			default:
+				return nil, errors.New("invalid commit status state")
+			}
+			desc := st.GetDescription()
+			if err := diagnosticText(desc); err != nil {
+				return nil, err
+			}
+			result.Checks = append(result.Checks, backend.Check{ID: id, Name: st.GetContext(), Head: commit, Status: status, Conclusion: conclusion, DetailsURL: st.GetTargetURL(), Output: desc})
+			statusCount++
+		}
+		if response == nil || response.NextPage == 0 {
+			break
+		}
+		if page == 20 {
+			return nil, errors.New("commit status pagination exceeds limit")
+		}
+	}
+	if statusCount != expectedStatuses {
+		return nil, errors.New("incomplete commit status listing")
+	}
 	for page := 1; page <= 20; page++ {
 		reviews, response, err := c.PullRequests.ListReviews(ctx, owner(conn, repo), repo.Spec.Name, number, &gh.ListOptions{Page: page, PerPage: 50})
 		if err != nil {
@@ -323,7 +384,7 @@ func (b *Backend) PullRequestFeedback(ctx context.Context, conn *api.Connection,
 			if review.GetSubmittedAt().IsZero() {
 				return nil, errors.New("review timestamp missing")
 			}
-			body, err := reviewDiagnostic(ctx, c, owner(conn, repo), repo.Spec.Name, number, review, commit)
+			body, inlineCount, err := reviewDiagnostic(ctx, c, owner(conn, repo), repo.Spec.Name, number, review, commit)
 			if err != nil {
 				return nil, err
 			}
@@ -334,7 +395,7 @@ func (b *Backend) PullRequestFeedback(ctx context.Context, conn *api.Connection,
 					return nil, err
 				}
 			}
-			result.Reviews = append(result.Reviews, backend.Review{ID: review.GetID(), Login: review.GetUser().GetLogin(), ActorType: review.GetUser().GetType(), Commit: review.GetCommitID(), State: review.GetState(), Body: body, SubmittedAt: review.GetSubmittedAt().Time, AuthorPermission: permission})
+			result.Reviews = append(result.Reviews, backend.Review{ID: review.GetID(), Login: review.GetUser().GetLogin(), ActorType: review.GetUser().GetType(), Commit: review.GetCommitID(), State: review.GetState(), Body: body, SubmittedAt: review.GetSubmittedAt().Time, AuthorPermission: permission, InlineComments: &inlineCount})
 		}
 		if response == nil || response.NextPage == 0 {
 			break

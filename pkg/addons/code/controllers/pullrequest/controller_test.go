@@ -328,8 +328,10 @@ func TestOpenAdoptsAnExistingPullRequest(t *testing.T) {
 func TestObserveConversationCarriesReviewsAndComments(t *testing.T) {
 	r := &Reconciler{}
 	at := time.Date(2026, 10, 3, 6, 0, 0, 0, time.UTC)
+	inline := int32(2)
 	forge := &fakeForge{
-		reviews:  []backend.Review{{ID: 5, Login: "alice", ActorType: "User", Commit: headA, State: "COMMENTED", Body: "make it part of readme", SubmittedAt: at}},
+		checks:   []backend.Check{{ID: -42, Name: "pull-railgrid-v2-test", Head: headA, Status: "completed", Conclusion: "failure"}},
+		reviews:  []backend.Review{{ID: 5, Login: "alice", ActorType: "User", Commit: headA, State: "COMMENTED", Body: "make it part of readme", SubmittedAt: at, InlineComments: &inline}},
 		comments: []backend.Comment{{ID: 9, Author: "factory[bot]", AuthorType: "Bot", Body: "Factory implementation", UpdatedAt: at}, {ID: 10, Author: "alice", AuthorType: "User", Body: strings.Repeat("x", maxBody+10), UpdatedAt: at}},
 	}
 	pr := resource(nil)
@@ -338,7 +340,10 @@ func TestObserveConversationCarriesReviewsAndComments(t *testing.T) {
 	if err := r.observeConversation(context.Background(), forge, nil, backend.Credential{}, nil, pr); err != nil {
 		t.Fatal(err)
 	}
-	if len(pr.Status.Reviews) != 1 || pr.Status.Reviews[0].Author != "alice" || pr.Status.Reviews[0].State != "COMMENTED" || pr.Status.Reviews[0].Commit != headA {
+	if len(pr.Status.Checks) != 1 || pr.Status.Checks[0].ID != -42 || pr.Status.Checks[0].Conclusion != "failure" {
+		t.Fatalf("checks = %+v", pr.Status.Checks)
+	}
+	if len(pr.Status.Reviews) != 1 || pr.Status.Reviews[0].Author != "alice" || pr.Status.Reviews[0].State != "COMMENTED" || pr.Status.Reviews[0].Commit != headA || pr.Status.Reviews[0].InlineComments == nil || *pr.Status.Reviews[0].InlineComments != 2 {
 		t.Fatalf("reviews = %+v", pr.Status.Reviews)
 	}
 	if len(pr.Status.Comments) != 2 || pr.Status.Comments[0].AuthorType != "Bot" || len(pr.Status.Comments[1].Body) != maxBody || pr.Status.CommentsTruncated {
