@@ -190,7 +190,7 @@ const readyComposerGalleryImages = computed<ImageGalleryItem[]>(() =>
     })),
 )
 function openComposerGallery(chip: AssistantAttachmentChip): void {
-  if (chip.status !== 'ready') return
+  if (chip.status !== 'ready' || composerGalleryOpen.value) return
   const index = readyComposerGalleryImages.value.findIndex((item) => item.id === chip.clientID)
   if (index < 0) return
   composerGalleryIndex.value = index
