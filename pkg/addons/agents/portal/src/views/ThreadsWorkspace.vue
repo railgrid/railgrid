@@ -4826,10 +4826,7 @@ function isGroupExpanded(key: string): boolean {
                     </button>
                   </div>
                   <div v-if="agentFilter" class="agents-threads-active-filter">
-                    <span class="agents-threads-active-filter__label">
-                      <span class="agents-threads-item__dot" :class="agentToneClass(agentFilter)" aria-hidden="true" />
-                      <span>{{ activeAgentFilterLabel }}</span>
-                    </span>
+                    <span class="agents-threads-active-filter__label"><span>{{ activeAgentFilterLabel }}</span></span>
                     <button
                       type="button"
                       class="agents-threads-active-filter__clear"
