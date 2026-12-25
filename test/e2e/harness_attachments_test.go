@@ -44,10 +44,10 @@ import (
 const fakeInspectingClaude = `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9"; exit 0; fi
 exec python3 -u -c '
-import json, os, re, sys
+import json, os, re, sys, uuid
 
 log_path = os.environ.get("FAKE_CLAUDE_LOG", "")
-session_id = "11111111-2222-3333-4444-777777777777"
+session_id = str(uuid.uuid4())
 
 def emit(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -71,6 +71,10 @@ for raw in sys.stdin:
     elif method == "auth/status":
         emit({"jsonrpc": "2.0", "id": mid, "result": {"state": "authenticated"}})
     elif method in ("session/new", "session/resume", "session/load"):
+        if method == "session/new":
+            session_id = str(uuid.uuid4())
+        else:
+            session_id = msg.get("params", {}).get("sessionId") or session_id
         emit({"jsonrpc": "2.0", "id": mid, "result": {
             "sessionId": session_id,
             "configOptions": [{"id": "mode", "category": "mode", "currentValue": "bypassPermissions",
