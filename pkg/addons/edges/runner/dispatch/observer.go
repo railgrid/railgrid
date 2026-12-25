@@ -168,6 +168,12 @@ type SessionMetaObserver interface {
 	AvailableCommands(commands []AvailableCommand)
 }
 
+// SessionTitleObserver is an optional Observer extension receiving live ACP
+// session title updates separately from assistant prose.
+type SessionTitleObserver interface {
+	SessionTitle(title string)
+}
+
 // SubagentStatus names where a harness-spawned subagent stands.
 type SubagentStatus string
 

@@ -253,6 +253,9 @@ func (e *Engine) CreateSession(ctx context.Context, scope assistant.Scope, viewe
 	if spec.Runtime != "" && e.cfg.Runtimes[spec.Runtime] == nil {
 		return assistant.Session{}, fmt.Errorf("%w: unknown runtime %q", ErrInvalid, spec.Runtime)
 	}
+	if !viewer.System && len(spec.Settings) > 0 {
+		spec.Settings = stripAutoTitleSetting(spec.Settings)
+	}
 	session, err := e.cfg.Store.CreateSession(ctx, assistant.Session{
 		Scope: scope, ID: spec.ID, CreatedBy: createdBy, Visibility: spec.Visibility,
 		Title: spec.Title, Runtime: spec.Runtime, Model: spec.Model, Settings: spec.Settings,
@@ -317,6 +320,9 @@ func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer 
 			}
 		}
 	}
+	if !viewer.System {
+		update.Settings = reconcileAutoTitleSettings(before.Settings, update.Settings, update.Title != nil)
+	}
 	session, err := e.cfg.Store.UpdateSession(ctx, scope, id, update)
 	if err != nil {
 		return assistant.Session{}, err
@@ -330,6 +336,73 @@ func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer 
 		}
 	}
 	return session, nil
+}
+
+func stripAutoTitleSetting(raw json.RawMessage) json.RawMessage {
+	var obj map[string]any
+	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return raw
+	}
+	if _, exists := obj["autoTitle"]; !exists {
+		return raw
+	}
+	delete(obj, "autoTitle")
+	next, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return next
+}
+
+// reconcileAutoTitleSettings protects server-owned "autoTitle" metadata from
+// non-system EditSession callers:
+//   - Any non-system title edit strips "autoTitle" so manual renames lock out
+//     subsequent auto-title refinements (even if renamed to the same text).
+//   - Settings-only edits preserve an existing non-empty "autoTitle" and reject
+//     forged "autoTitle" values, leaving non-object/invalid JSON untouched so
+//     storeutil.SessionUpdate reports ErrInvalid.
+func reconcileAutoTitleSettings(beforeRaw, updateRaw json.RawMessage, titleEdited bool) json.RawMessage {
+	beforeAuto := ""
+	beforeHasAuto := false
+	var beforeObj map[string]any
+	if len(beforeRaw) > 0 && json.Unmarshal(beforeRaw, &beforeObj) == nil && beforeObj != nil {
+		if v, exists := beforeObj["autoTitle"]; exists {
+			beforeHasAuto = true
+			if s, ok := v.(string); ok {
+				beforeAuto = strings.TrimSpace(s)
+			}
+		}
+	}
+
+	if titleEdited {
+		if len(updateRaw) == 0 {
+			if !beforeHasAuto {
+				return updateRaw
+			}
+			return stripAutoTitleSetting(beforeRaw)
+		}
+		return stripAutoTitleSetting(updateRaw)
+	}
+
+	if len(updateRaw) == 0 {
+		return updateRaw
+	}
+	var obj map[string]any
+	if json.Unmarshal(updateRaw, &obj) != nil || obj == nil {
+		return updateRaw
+	}
+	if beforeAuto != "" {
+		if cur, ok := obj["autoTitle"].(string); ok && cur == beforeAuto {
+			return updateRaw
+		}
+		obj["autoTitle"] = beforeAuto
+		next, err := json.Marshal(obj)
+		if err != nil {
+			return updateRaw
+		}
+		return next
+	}
+	return stripAutoTitleSetting(updateRaw)
 }
 
 // DiscardSession deletes a session that has no active turn.

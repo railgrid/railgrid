@@ -90,12 +90,14 @@ type Adapter struct {
 	hubURL      string
 	titleModel  assistanttitle.ModelFunc
 
-	titleCtx      context.Context
-	titleCancel   context.CancelFunc
-	titleMu       sync.Mutex
-	titleClosed   bool
-	titleInFlight map[string]struct{}
-	titleWG       sync.WaitGroup
+	titleCtx            context.Context
+	titleCancel         context.CancelFunc
+	titleMu             sync.Mutex
+	titleClosed         bool
+	titleInFlight       map[string]struct{}
+	harnessTitleActive  map[string]bool
+	harnessTitlePending map[string]harnessTitleJob
+	titleWG             sync.WaitGroup
 
 	projectLockMu        sync.Mutex
 	projectLocks         map[string]*sessionProjectLock
@@ -116,16 +118,18 @@ func New(opts Options) (*Adapter, error) {
 	}
 	titleCtx, titleCancel := context.WithCancel(context.Background())
 	a := &Adapter{
-		store:         opts.Store,
-		hooks:         opts.Hooks,
-		runtimes:      opts.Runtimes,
-		fetchClient:   opts.FetchClient,
-		backends:      opts.Backends,
-		hubURL:        strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/"),
-		titleModel:    opts.TitleModel,
-		titleCtx:      titleCtx,
-		titleCancel:   titleCancel,
-		titleInFlight: map[string]struct{}{},
+		store:               opts.Store,
+		hooks:               opts.Hooks,
+		runtimes:            opts.Runtimes,
+		fetchClient:         opts.FetchClient,
+		backends:            opts.Backends,
+		hubURL:              strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/"),
+		titleModel:          opts.TitleModel,
+		titleCtx:            titleCtx,
+		titleCancel:         titleCancel,
+		titleInFlight:       map[string]struct{}{},
+		harnessTitleActive:  map[string]bool{},
+		harnessTitlePending: map[string]harnessTitleJob{},
 	}
 	if opts.KCP != nil {
 		addons, err := newAddonEndpoints(opts.KCP)

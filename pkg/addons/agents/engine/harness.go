@@ -219,6 +219,13 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		}
 		config.Repository = repo
 	} else {
+		if chat(turn.Trigger) && !tp.Background {
+			scope := tc.Session.Scope
+			sid := tc.Session.ID
+			config.OnSessionTitle = func(_ context.Context, title string) {
+				a.scheduleHarnessTitle(scope, sid, title)
+			}
+		}
 		inPlanMode := chat(turn.Trigger) && !tp.Background && sessionMode(tc.Session.Settings) == SessionModePlan
 		if inPlanMode {
 			config.PermissionMode = runner.PermissionModePlan

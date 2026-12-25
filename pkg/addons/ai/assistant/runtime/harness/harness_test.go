@@ -960,3 +960,35 @@ func TestACPPlanModeAndToolMetaForwardedToSink(t *testing.T) {
 		t.Fatalf("expected error with exitCode 1, got %+v", tr)
 	}
 }
+
+func TestACPSessionTitleInvokesCallbackWithoutExtraEventsOrProse(t *testing.T) {
+	f := &fakeRunner{
+		receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+		events: []runner.Event{
+			event(1, runner.EventProgress, "", `{"type":"railgrid.session_title","title":"Debug ACP Titles"}`),
+			event(2, runner.EventProgress, "Done.", `{"type":"result","result":"Done."}`),
+			event(3, runner.EventCompleted, "", ""),
+		},
+	}
+	var got []string
+	in := input("hi", nil)
+	cfg := in.Config.(Config)
+	cfg.OnSessionTitle = func(_ context.Context, title string) {
+		got = append(got, title)
+	}
+	in.Config = cfg
+	s := &sink{}
+	out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), in, s)
+	if err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("Start = %+v, %v", out, err)
+	}
+	if len(got) != 1 || got[0] != "Debug ACP Titles" {
+		t.Fatalf("OnSessionTitle calls = %v, want [Debug ACP Titles]", got)
+	}
+	if len(s.events) != 0 {
+		t.Fatalf("expected no extra extension events for session title, got %+v", s.events)
+	}
+	if out.Final != "Done." {
+		t.Fatalf("Final = %q, want %q", out.Final, "Done.")
+	}
+}

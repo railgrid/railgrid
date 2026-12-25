@@ -144,6 +144,19 @@ func runFakeClaudeACP(args []string) int {
 		case "session/set_config_option":
 			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 		case "session/prompt":
+			if scenario == "session-title" {
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": "claude-sess-1",
+						"update": map[string]any{
+							"sessionUpdate": "session_info_update",
+							"title":         "Claude ACP Title",
+						},
+					},
+				})
+			}
 			if scenario == "secret-leak" {
 				writeRPC(map[string]any{
 					"jsonrpc": "2.0",
@@ -959,5 +972,35 @@ func TestClaudeInputDirPassedInAdditionalDirectoriesAndValidated(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("session/new did not include InputDir %q in additionalDirectories: %s", inputDir, raw)
+	}
+}
+
+func TestClaudeSessionInfoUpdateEmitsSessionTitle(t *testing.T) {
+	bin := makeFakeClaudeScript(t, t.TempDir(), "session-title")
+	a := New(Config{Binary: bin, Home: t.TempDir(), AllowHostAuth: true})
+	var titles []string
+	res, err := a.Run(context.Background(), harness.Launch{
+		AttemptID:    "claude-title-1",
+		Workdir:      t.TempDir(),
+		Instructions: "hello",
+		Credential:   harness.Credential{Kind: harness.CredentialClaudeHost},
+	}, func(ev harness.Event) error {
+		if ev.Message != "" && strings.Contains(ev.Message, "Claude ACP Title") {
+			t.Fatalf("session title leaked into Message: %+v", ev)
+		}
+		var data struct {
+			Type  string `json:"type"`
+			Title string `json:"title"`
+		}
+		if json.Unmarshal(ev.Data, &data) == nil && data.Type == "railgrid.session_title" {
+			titles = append(titles, data.Title)
+		}
+		return nil
+	})
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run: res=%+v err=%v", res, err)
+	}
+	if len(titles) != 1 || titles[0] != "Claude ACP Title" {
+		t.Fatalf("titles = %v, want [Claude ACP Title]", titles)
 	}
 }

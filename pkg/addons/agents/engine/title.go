@@ -18,11 +18,13 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"k8s.io/klog/v2"
 
@@ -196,11 +198,139 @@ func (a *Adapter) titleSession(ctx context.Context, session assistant.Session, a
 		return
 	}
 	// Never overwrite a title a person set while the turn or model call ran.
+	unlock := a.lockSessionProject(current.Scope.Cluster, current.ID)
+	defer unlock()
 	current, err = a.engine.Session(ctx, current.Scope, system("system"), current.ID)
 	if err != nil || strings.TrimSpace(current.Title) != "" {
 		return
 	}
-	_, _ = a.engine.EditSession(ctx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{Title: &generated})
+	expected := current.Title
+	update := assistantstore.SessionUpdate{Title: &generated, ExpectedTitle: &expected}
+	if patch, err := json.Marshal(map[string]string{"autoTitle": generated}); err == nil {
+		update.SettingsPatch = patch
+	}
+	_, _ = a.engine.EditSession(ctx, current.Scope, system("system"), current.ID, update)
+}
+
+const maxHarnessTitleRunes = 120
+
+type harnessTitleJob struct {
+	scope     assistant.Scope
+	sessionID string
+	title     string
+}
+
+func cleanHarnessTitle(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		switch {
+		case unicode.IsControl(r):
+			b.WriteByte(' ')
+		case unicode.IsGraphic(r) || unicode.IsSpace(r):
+			b.WriteRune(r)
+		}
+	}
+	clean := strings.Join(strings.Fields(b.String()), " ")
+	if clean == "" {
+		return ""
+	}
+	if runes := []rune(clean); len(runes) > maxHarnessTitleRunes {
+		clean = strings.TrimSpace(string(runes[:maxHarnessTitleRunes-1])) + "…"
+	}
+	return clean
+}
+
+func sessionAutoTitle(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var parsed struct {
+		AutoTitle string `json:"autoTitle"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.AutoTitle)
+}
+
+// scheduleHarnessTitle coalesces rapid ACP session_info_update titles per
+// session and applies them asynchronously under a.titleCtx/a.titleWG so the
+// runner event stream never blocks on database writes.
+func (a *Adapter) scheduleHarnessTitle(scope assistant.Scope, sessionID, rawTitle string) {
+	if a == nil || a.engine == nil || sessionID == "" {
+		return
+	}
+	title := cleanHarnessTitle(rawTitle)
+	if title == "" {
+		return
+	}
+	key := scope.Cluster + "/" + sessionID
+	a.titleMu.Lock()
+	if a.titleClosed {
+		a.titleMu.Unlock()
+		return
+	}
+	a.harnessTitlePending[key] = harnessTitleJob{scope: scope, sessionID: sessionID, title: title}
+	if a.harnessTitleActive[key] {
+		a.titleMu.Unlock()
+		return
+	}
+	a.harnessTitleActive[key] = true
+	a.titleWG.Add(1)
+	a.titleMu.Unlock()
+
+	go func() {
+		defer a.titleWG.Done()
+		for {
+			a.titleMu.Lock()
+			if a.titleClosed {
+				delete(a.harnessTitlePending, key)
+				delete(a.harnessTitleActive, key)
+				a.titleMu.Unlock()
+				return
+			}
+			job, ok := a.harnessTitlePending[key]
+			if !ok {
+				delete(a.harnessTitleActive, key)
+				a.titleMu.Unlock()
+				return
+			}
+			delete(a.harnessTitlePending, key)
+			a.titleMu.Unlock()
+
+			a.applyHarnessSessionTitle(a.titleCtx, job.scope, job.sessionID, job.title)
+		}
+	}()
+}
+
+func (a *Adapter) applyHarnessSessionTitle(ctx context.Context, scope assistant.Scope, sessionID, title string) {
+	if a == nil || a.engine == nil || sessionID == "" || title == "" || ctx.Err() != nil {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	unlock := a.lockSessionProject(scope.Cluster, sessionID)
+	defer unlock()
+	current, err := a.engine.Session(syncCtx, scope, system("system"), sessionID)
+	if err != nil {
+		return
+	}
+	curTitle := strings.TrimSpace(current.Title)
+	if curTitle == title {
+		return
+	}
+	autoTitle := sessionAutoTitle(current.Settings)
+	eligible := curTitle == "" || (autoTitle != "" && curTitle == autoTitle)
+	if !eligible {
+		return
+	}
+	expected := current.Title
+	update := assistantstore.SessionUpdate{Title: &title, ExpectedTitle: &expected}
+	if patch, err := json.Marshal(map[string]string{"autoTitle": title}); err == nil {
+		update.SettingsPatch = patch
+	}
+	_, _ = a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, update)
 }
 
 func (a *Adapter) modelTitle(ctx context.Context, session assistant.Session, message string) string {

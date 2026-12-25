@@ -115,6 +115,18 @@ func SessionUpdate(u store.SessionUpdate) (store.SessionUpdate, error) {
 	if err := JSON("settings", u.Settings); err != nil {
 		return u, err
 	}
+	if u.Settings != nil && len(u.SettingsPatch) > 0 {
+		return u, invalid("settings and settings patch cannot both be set")
+	}
+	if len(u.SettingsPatch) > 0 {
+		if err := JSON("settings patch", u.SettingsPatch); err != nil {
+			return u, err
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(u.SettingsPatch, &obj); err != nil || obj == nil {
+			return u, invalid("settings patch must be a JSON object")
+		}
+	}
 	if err := JSON("runtime state", u.RuntimeState); err != nil {
 		return u, err
 	}
@@ -123,6 +135,7 @@ func SessionUpdate(u store.SessionUpdate) (store.SessionUpdate, error) {
 		u.Title = &title
 	}
 	u.Settings = SanitizeJSON(u.Settings)
+	u.SettingsPatch = SanitizeJSON(u.SettingsPatch)
 	u.RuntimeState = SanitizeJSON(u.RuntimeState)
 	return u, nil
 }

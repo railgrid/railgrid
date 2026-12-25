@@ -335,6 +335,14 @@ func (s *stream) progress(event runner.Event) {
 		}
 		return
 	}
+	if title, ok := sessionTitleUpdate(event.Data); ok {
+		if title != "" {
+			if sto, ok := s.obs.(SessionTitleObserver); ok {
+				sto.SessionTitle(title)
+			}
+		}
+		return
+	}
 	// Classify completed assistant messages without replaying Codex deltas.
 	if message, ok := completedMessage(event.Data); ok {
 		if message.ID != "" && s.messages[s.codexTurnID+"/"+message.ID] {
@@ -502,6 +510,20 @@ func availableCommandsUpdate(data json.RawMessage) ([]AvailableCommand, bool) {
 		return nil, false
 	}
 	return rec.Commands, true
+}
+
+func sessionTitleUpdate(data json.RawMessage) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
+	var rec struct {
+		Type  string `json:"type"`
+		Title string `json:"title"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.session_title" {
+		return "", false
+	}
+	return strings.TrimSpace(rec.Title), true
 }
 
 // codexMessageDelta recognizes the data shape Codex's app-server emits for

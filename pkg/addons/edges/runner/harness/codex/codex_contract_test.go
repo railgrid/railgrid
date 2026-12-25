@@ -184,6 +184,19 @@ func runFakeCodexACP(args []string) int {
 				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": "end_turn"}})
 				continue
 			}
+			if scenario == "session-title" {
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": "codex-sess-1",
+						"update": map[string]any{
+							"sessionUpdate": "session_info_update",
+							"title":         "Codex ACP Title",
+						},
+					},
+				})
+			}
 			if scenario == "secret-leak" {
 				writeRPC(map[string]any{
 					"jsonrpc": "2.0",
@@ -747,5 +760,35 @@ func TestCodexInputDirValidated(t *testing.T) {
 	}, nil)
 	if err != nil || res.Phase != "completed" {
 		t.Fatalf("Run with valid InputDir: res=%+v err=%v", res, err)
+	}
+}
+
+func TestCodexSessionInfoUpdateEmitsSessionTitle(t *testing.T) {
+	bin := makeFakeCodexScript(t, t.TempDir(), "session-title")
+	a := New(Config{Binary: bin, Home: t.TempDir(), AllowHostAuth: true})
+	var titles []string
+	res, err := a.Run(context.Background(), harness.Launch{
+		AttemptID:    "codex-title-1",
+		Workdir:      t.TempDir(),
+		Instructions: "hello",
+		Credential:   harness.Credential{Kind: harness.CredentialCodexHost},
+	}, func(ev harness.Event) error {
+		if ev.Message != "" && strings.Contains(ev.Message, "Codex ACP Title") {
+			t.Fatalf("session title leaked into Message: %+v", ev)
+		}
+		var data struct {
+			Type  string `json:"type"`
+			Title string `json:"title"`
+		}
+		if json.Unmarshal(ev.Data, &data) == nil && data.Type == "railgrid.session_title" {
+			titles = append(titles, data.Title)
+		}
+		return nil
+	})
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run: res=%+v err=%v", res, err)
+	}
+	if len(titles) != 1 || titles[0] != "Codex ACP Title" {
+		t.Fatalf("titles = %v, want [Codex ACP Title]", titles)
 	}
 }

@@ -272,6 +272,65 @@ func testSessionCRUD(t *testing.T, s store.Store) {
 	_, err = s.UpdateSession(ctx(t), scope, "missing", store.SessionUpdate{Title: &title})
 	wantErr(t, err, store.ErrNotFound)
 
+	// ExpectedTitle CAS: matching succeeds, mismatching returns ErrConflict
+	// without mutating, and missing session returns ErrNotFound.
+	wrongExpected := "stale-title"
+	nextTitle := "should-not-apply"
+	_, err = s.UpdateSession(ctx(t), scope, created.ID, store.SessionUpdate{Title: &nextTitle, ExpectedTitle: &wrongExpected})
+	wantErr(t, err, store.ErrConflict)
+	stillRenamed := must(s.GetSession(ctx(t), scope, alice, created.ID))
+	if stillRenamed.Title != "renamed" {
+		t.Fatalf("conflicted ExpectedTitle mutated title to %q", stillRenamed.Title)
+	}
+	rightExpected := "renamed"
+	casTitle := "cas-updated"
+	casUpdated := must(s.UpdateSession(ctx(t), scope, created.ID, store.SessionUpdate{Title: &casTitle, ExpectedTitle: &rightExpected}))
+	if casUpdated.Title != "cas-updated" {
+		t.Fatalf("CAS update title = %q, want cas-updated", casUpdated.Title)
+	}
+	_, err = s.UpdateSession(ctx(t), scope, "missing", store.SessionUpdate{Title: &casTitle, ExpectedTitle: &rightExpected})
+	wantErr(t, err, store.ErrNotFound)
+
+	// SettingsPatch atomically merges top-level keys, initializes empty/null
+	// settings, and rejects conflicts or non-object JSON.
+	patched := must(s.UpdateSession(ctx(t), scope, created.ID, store.SessionUpdate{
+		SettingsPatch: json.RawMessage(`{"autoTitle":"First Auto","extra":true}`),
+	}))
+	jsonEqual(t, patched.Settings, json.RawMessage(`{"a":[true],"b":1,"autoTitle":"First Auto","extra":true}`))
+
+	patched2 := must(s.UpdateSession(ctx(t), scope, created.ID, store.SessionUpdate{
+		SettingsPatch: json.RawMessage(`{"autoTitle":"Refined Auto"}`),
+	}))
+	jsonEqual(t, patched2.Settings, json.RawMessage(`{"a":[true],"b":1,"autoTitle":"Refined Auto","extra":true}`))
+
+	emptySess := must(s.CreateSession(ctx(t), assistant.Session{Scope: scope, CreatedBy: "alice", Settings: json.RawMessage(`null`)}))
+	emptyPatched := must(s.UpdateSession(ctx(t), scope, emptySess.ID, store.SessionUpdate{
+		SettingsPatch: json.RawMessage(`{"autoTitle":"From Null"}`),
+	}))
+	jsonEqual(t, emptyPatched.Settings, json.RawMessage(`{"autoTitle":"From Null"}`))
+
+	_, err = s.UpdateSession(ctx(t), scope, created.ID, store.SessionUpdate{
+		Settings:      json.RawMessage(`{"a":1}`),
+		SettingsPatch: json.RawMessage(`{"b":2}`),
+	})
+	wantErr(t, err, store.ErrInvalid)
+	_, err = s.UpdateSession(ctx(t), scope, created.ID, store.SessionUpdate{
+		Settings:      json.RawMessage{},
+		SettingsPatch: json.RawMessage(`{"b":2}`),
+	})
+	wantErr(t, err, store.ErrInvalid)
+	for _, bad := range []string{`[1,2]`, `"str"`, `null`} {
+		_, err = s.UpdateSession(ctx(t), scope, created.ID, store.SessionUpdate{
+			SettingsPatch: json.RawMessage(bad),
+		})
+		wantErr(t, err, store.ErrInvalid)
+	}
+	nonObjSess := must(s.CreateSession(ctx(t), assistant.Session{Scope: scope, CreatedBy: "alice", Settings: json.RawMessage(`[1,2]`)}))
+	nonObjPatched := must(s.UpdateSession(ctx(t), scope, nonObjSess.ID, store.SessionUpdate{
+		SettingsPatch: json.RawMessage(`{"autoTitle":"Ignored"}`),
+	}))
+	jsonEqual(t, nonObjPatched.Settings, json.RawMessage(`[1,2]`))
+
 	if err := s.DeleteSession(ctx(t), scope, created.ID); err != nil {
 		t.Fatal(err)
 	}

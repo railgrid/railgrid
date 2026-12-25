@@ -22,6 +22,7 @@ limitations under the License.
 package memory
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -330,6 +331,9 @@ func (s *Store) UpdateSession(_ context.Context, scope assistant.Scope, id strin
 	if session == nil {
 		return assistant.Session{}, fmt.Errorf("session %s: %w", id, store.ErrNotFound)
 	}
+	if update.ExpectedTitle != nil && session.Title != *update.ExpectedTitle {
+		return assistant.Session{}, fmt.Errorf("session %s title changed: %w", id, store.ErrConflict)
+	}
 	if update.Title != nil {
 		session.Title = *update.Title
 	}
@@ -341,6 +345,27 @@ func (s *Store) UpdateSession(_ context.Context, scope assistant.Scope, id strin
 	}
 	if update.Settings != nil {
 		session.Settings = storeutil.Clone(update.Settings)
+	}
+	if len(update.SettingsPatch) > 0 {
+		if len(session.Settings) == 0 || bytes.Equal(bytes.TrimSpace(session.Settings), []byte("null")) {
+			session.Settings = storeutil.Clone(update.SettingsPatch)
+		} else {
+			var curObj map[string]any
+			if json.Unmarshal(session.Settings, &curObj) == nil && curObj != nil {
+				var patchObj map[string]any
+				if err := json.Unmarshal(update.SettingsPatch, &patchObj); err != nil {
+					return assistant.Session{}, fmt.Errorf("apply settings patch: %w", err)
+				}
+				for k, v := range patchObj {
+					curObj[k] = v
+				}
+				merged, err := json.Marshal(curObj)
+				if err != nil {
+					return assistant.Session{}, fmt.Errorf("encode patched settings: %w", err)
+				}
+				session.Settings = merged
+			}
+		}
 	}
 	if update.RuntimeState != nil {
 		session.RuntimeState = storeutil.Clone(update.RuntimeState)
