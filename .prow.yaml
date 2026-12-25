@@ -102,7 +102,7 @@ presubmits:
 
   # Portal unit tests, type check and build, then the hub with it embedded.
   - name: pull-railgrid-v2-portal
-    run_if_changed: '^(portal/|pkg/addons/[^/]+/portal/|pkg/addons/infrastructure/dev-agent/|pkg/virtual-workspaces/portal/|deploy/Dockerfile\.|hack/(verify-image-portals\.sh|compose-addon-portal\.sh|ci/prow/)|Makefile$|\.prow\.yaml$)'
+    run_if_changed: '^(portal/|pkg/addons/[^/]+/portal/|pkg/addons/infrastructure/dev-agent/|pkg/addons/sdk/mcpsources/|pkg/virtual-workspaces/portal/|deploy/Dockerfile\.|hack/(verify-image-portals\.sh|compose-addon-portal\.sh|ci/prow/)|Makefile$|\.prow\.yaml$)'
     branches:
       - ^main$
       - ^v2$
