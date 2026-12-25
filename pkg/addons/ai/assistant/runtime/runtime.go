@@ -91,12 +91,48 @@ type Hydrated struct {
 	Images []Image
 }
 
+// Plan is a turn's checklist as carried by x.*.plan journal events.
+type Plan struct {
+	Steps []PlanStep `json:"steps"`
+}
+
+// PlanStep is one item of a turn's plan checklist.
+type PlanStep struct {
+	Content    string `json:"content"`
+	ActiveForm string `json:"activeForm,omitempty"`
+	Status     string `json:"status"`
+	Priority   string `json:"priority,omitempty"`
+}
+
+// ToolLocation represents a file path and optional line referenced by a tool call.
+type ToolLocation struct {
+	Path string `json:"path"`
+	Line *int   `json:"line,omitempty"`
+}
+
+// ToolDiff summarizes a file diff emitted by a tool call.
+type ToolDiff struct {
+	Path      string `json:"path"`
+	Additions int    `json:"additions,omitempty"`
+	Deletions int    `json:"deletions,omitempty"`
+}
+
+// ToolMeta carries optional ACP presentation metadata (locations, diffs) on a
+// tool call without making runtime.ToolCall non-comparable.
+type ToolMeta struct {
+	Locations []ToolLocation `json:"locations,omitempty"`
+	Diffs     []ToolDiff     `json:"diffs,omitempty"`
+}
+
 // ToolCall is a call a model asked for. Arguments is the model's JSON text.
 type ToolCall struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	Arguments        string `json:"arguments"`
-	ThoughtSignature string `json:"thoughtSignature,omitempty"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Arguments        string    `json:"arguments"`
+	ThoughtSignature string    `json:"thoughtSignature,omitempty"`
+	Title            string    `json:"title,omitempty"`
+	Kind             string    `json:"kind,omitempty"`
+	Meta             *ToolMeta `json:"-"`
 }
 
 // Turn names the turn a runtime works on.
@@ -230,10 +266,12 @@ type AssistantMessage struct {
 
 // ToolResult is a call that finished.
 type ToolResult struct {
-	Call     ToolCall
-	Result   string
-	Error    bool
-	Duration time.Duration
+	Call           ToolCall
+	Result         string
+	Error          bool
+	ExitCode       *int64
+	OutcomeUnknown bool
+	Duration       time.Duration
 }
 
 // Sink is the engine's half of a turn in flight: progress out, and the

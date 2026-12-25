@@ -125,7 +125,7 @@ const showMeta = computed(() => Boolean(
 ))
 
 watch(
-  [() => view.value?.command, () => view.value?.input, fullOutput, () => view.value?.error, wrapOutput, expandedViewport, showArguments],
+  [() => view.value?.command, () => view.value?.input, () => view.value?.fields?.length, fullOutput, () => view.value?.error, wrapOutput, expandedViewport, showArguments],
   () => {
     void nextTick(syncScrollFades)
   },
@@ -246,6 +246,12 @@ function outputLines(execution?: AIExecutionView): readonly string[] {
         :aria-label="view.heading || 'Execution details'"
         @scroll="syncScrollFades"
       >
+        <dl v-if="view.fields?.length" class="k-ai-execution-details__fields">
+          <template v-for="(field, index) in view.fields" :key="`${field.label}-${index}`">
+            <dt>{{ field.label }}</dt>
+            <dd>{{ field.value }}</dd>
+          </template>
+        </dl>
         <div v-if="view.command" class="k-ai-execution-details__command" :class="{ 'is-wrapped': wrapOutput }">
           <span aria-hidden="true" class="k-ai-execution-details__prompt">$ </span>{{ view.command }}
         </div>
@@ -276,7 +282,7 @@ function outputLines(execution?: AIExecutionView): readonly string[] {
           <div class="k-ai-execution-details__label is-error">Error</div>
           <pre class="k-ai-execution-details__output is-error" :class="{ 'is-wrapped': wrapOutput }">{{ view.error }}</pre>
         </template>
-        <div v-if="!hasOutput && !hasError && (status.busy || (!view.input && !view.command))" class="k-ai-execution-details__no-output">{{ status.busy ? 'Waiting for output…' : 'No output' }}</div>
+        <div v-if="!hasOutput && !hasError && (status.busy || (!view.input && !view.command && !view.fields?.length))" class="k-ai-execution-details__no-output">{{ status.busy ? 'Waiting for output…' : 'No output' }}</div>
       </div>
 
       <div v-if="showMeta" class="k-ai-execution-details__meta">

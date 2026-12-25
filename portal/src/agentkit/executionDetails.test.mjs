@@ -224,6 +224,22 @@ test('AIExecutionDetails renders output and error separately and keeps arguments
   assert.doesNotMatch(argsOnlyHtml, /No output/)
   assert.doesNotMatch(argsOnlyHtml, /k-ai-execution-details__meta/)
 
+  const fieldsOnlyHtml = await renderToString(vue.createSSRApp(AIExecutionDetails, {
+    execution: {
+      heading: 'Tool · Update config',
+      fields: [
+        { label: 'Location', value: 'src/config.ts:12' },
+        { label: 'Changes', value: 'src/config.ts (+1 -0)' },
+      ],
+      status: 'succeeded',
+    },
+    variant: 'activity',
+  }))
+  assert.match(fieldsOnlyHtml, /<dl class="k-ai-execution-details__fields">/)
+  assert.match(fieldsOnlyHtml, /<dt>Location<\/dt><dd>src\/config\.ts:12<\/dd>/)
+  assert.match(fieldsOnlyHtml, /<dt>Changes<\/dt><dd>src\/config\.ts \(\+1 -0\)<\/dd>/)
+  assert.doesNotMatch(fieldsOnlyHtml, /No output/)
+
   const approvalHtml = await renderToString(vue.createSSRApp(AIExecutionDetails, {
     execution: { command: 'git status', status: 'running' },
     variant: 'approval',

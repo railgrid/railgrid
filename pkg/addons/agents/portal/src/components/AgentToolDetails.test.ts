@@ -3,7 +3,7 @@ import { computed, reactive } from 'vue'
 import { describe, expect, it } from 'vitest'
 import { formatToolPayload } from '@portal/agentkit/activity'
 import { redactTechnicalSecrets } from '../failure-presentation'
-import { toolCommand, toolOutcome } from '../toolExecution'
+import { formatDiffSummary, toolCommand, toolOutcome } from '../toolExecution'
 import type { ToolCall } from '../types'
 import toolDetailsSource from './AgentToolDetails.vue?raw'
 
@@ -19,6 +19,7 @@ function evaluateExecution(tool: ToolCall, failed = false) {
     'computed',
     'formatToolPayload',
     'redactTechnicalSecrets',
+    'formatDiffSummary',
     'toolCommand',
     'toolOutcome',
     'defineProps',
@@ -27,6 +28,7 @@ function evaluateExecution(tool: ToolCall, failed = false) {
     computed,
     formatToolPayload,
     redactTechnicalSecrets,
+    formatDiffSummary,
     toolCommand,
     toolOutcome,
     () => props,
@@ -95,5 +97,36 @@ describe('AgentToolDetails', () => {
     expect(view.outputLabel).toBe('Error')
     expect(view.output).toEqual(['permission denied'])
     expect(view.status).toBe('failed')
+  })
+
+  it('uses ACP title for heading and maps locations and diffs into fields', () => {
+    const view = evaluateExecution({
+      id: 't5',
+      name: 'edit_file',
+      title: 'Update config loader',
+      locations: [
+        { path: 'src/config.ts', line: 12 },
+        { path: 'src/env.ts' },
+      ],
+      diffs: [
+        { path: 'src/config.ts', additions: 2, deletions: 1 },
+      ],
+      pending: false,
+    })
+    expect(view.heading).toBe('Tool · Update config loader')
+    expect(view.fields).toEqual([
+      { label: 'Locations', value: 'src/config.ts:12, src/env.ts' },
+      { label: 'Changes', value: '+2 -1' },
+    ])
+
+    const singleLoc = evaluateExecution({
+      id: 't6',
+      name: 'read_file',
+      locations: [{ path: 'README.md', line: 4 }],
+      pending: false,
+    })
+    expect(singleLoc.fields).toEqual([
+      { label: 'Location', value: 'README.md:4' },
+    ])
   })
 })

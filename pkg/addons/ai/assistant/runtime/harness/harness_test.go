@@ -170,8 +170,12 @@ type sink struct {
 	checkpoints []json.RawMessage
 	sessions    []json.RawMessage
 	subagents   []runtime.Subagent
-	abort       error
-	onAbort     func()
+	events      []struct {
+		typ  assistant.EventType
+		data json.RawMessage
+	}
+	abort   error
+	onAbort func()
 }
 
 func (s *sink) Delta(text string) { s.mu.Lock(); s.deltas = append(s.deltas, text); s.mu.Unlock() }
@@ -223,6 +227,16 @@ func (s *sink) Subagent(_ context.Context, sub runtime.Subagent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.subagents = append(s.subagents, sub)
+	return nil
+}
+
+func (s *sink) Event(_ context.Context, typ assistant.EventType, data json.RawMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, struct {
+		typ  assistant.EventType
+		data json.RawMessage
+	}{typ: typ, data: append(json.RawMessage(nil), data...)})
 	return nil
 }
 
@@ -906,5 +920,44 @@ func TestReasoningEventsReachSinkWithoutAlteringFinal(t *testing.T) {
 	}
 	if out.Final != "Final answer." {
 		t.Fatalf("Final = %q, want %q", out.Final, "Final answer.")
+	}
+}
+
+func TestACPPlanModeAndToolMetaForwardedToSink(t *testing.T) {
+	f := &fakeRunner{
+		receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+		events: []runner.Event{
+			event(1, runner.EventProgress, "", `{"type":"railgrid.plan","entries":[{"content":"Inspect handlers","status":"in_progress","priority":"high"}]}`),
+			event(2, runner.EventProgress, "", `{"type":"railgrid.mode","mode":"accept-edits"}`),
+			event(3, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","name":"go test","title":"Run tests","kind":"execute","status":"in_progress","locations":[{"path":"pkg/a.go","line":7}]}}`),
+			event(4, runner.EventProgress, "", `{"item":{"id":"tc-1","type":"tool_call","name":"go test","status":"failed","exitCode":1,"output":"FAIL","diffs":[{"path":"pkg/a.go","additions":2,"deletions":1}]}}`),
+			event(5, runner.EventProgress, "", `{"type":"railgrid.plan","entries":[]}`),
+			event(6, runner.EventProgress, "Done.", `{"type":"result","result":"Done."}`),
+			event(7, runner.EventCompleted, "", ""),
+		},
+	}
+	s := &sink{}
+	out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("hi", nil), s)
+	if err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("Start = %+v, %v", out, err)
+	}
+	if len(s.events) != 3 || s.events[0].typ != PlanEvent || s.events[1].typ != ModeEvent || s.events[2].typ != PlanEvent {
+		t.Fatalf("unexpected journaled events: %+v", s.events)
+	}
+	if !strings.Contains(string(s.events[0].data), "Inspect handlers") || !strings.Contains(string(s.events[1].data), "accept-edits") {
+		t.Fatalf("unexpected event payloads: plan=%s mode=%s", string(s.events[0].data), string(s.events[1].data))
+	}
+	if string(s.events[2].data) != `{"steps":[]}` {
+		t.Fatalf("expected empty plan clear payload {\"steps\":[]}, got %s", string(s.events[2].data))
+	}
+	if len(s.ended) != 1 {
+		t.Fatalf("expected 1 tool end, got %d", len(s.ended))
+	}
+	tr := s.ended[0]
+	if tr.Call.Title != "Run tests" || tr.Call.Kind != "execute" || tr.Call.Meta == nil || len(tr.Call.Meta.Locations) != 1 || len(tr.Call.Meta.Diffs) != 1 {
+		t.Fatalf("tool metadata not forwarded: %+v", tr.Call)
+	}
+	if !tr.Error || tr.ExitCode == nil || *tr.ExitCode != 1 {
+		t.Fatalf("expected error with exitCode 1, got %+v", tr)
 	}
 }

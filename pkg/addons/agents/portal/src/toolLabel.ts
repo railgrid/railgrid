@@ -5,8 +5,19 @@
 // begins with the server's ("worksuite__worksuite_comment"), the server
 // prefix is dropped so the label does not say the add-on twice
 // ("Worksuite comment", not "Worksuite worksuite comment").
+// Freeform phrases, file paths, and shell commands that already contain
+// whitespace are preserved intact so flags, slashes, and dots are not stripped.
 export function formatToolLabel(name: string): string {
   const raw = name.trim()
+  if (!raw) return 'Tool'
+  if (/\s/.test(raw)) {
+    const runMatch = raw.match(/^(run)\s+([a-zA-Z0-9_]+)$/i)
+    if (runMatch) {
+      const target = runMatch[2]!.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
+      return `Run ${target}`
+    }
+    return raw
+  }
   const sep = raw.indexOf('__')
   const server = sep > 0 ? raw.slice(0, sep) : ''
   const tool = sep > 0 ? raw.slice(sep + 2) : ''

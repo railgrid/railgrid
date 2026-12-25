@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 // stream accumulates what one attempt's event stream said, so the terminal
@@ -78,15 +79,17 @@ type stream struct {
 type toolInFlight struct {
 	name  string
 	args  string
+	meta  ToolMeta
 	ended bool
 }
 
 const streamSnapshotVersion = 1
 
 type toolSnapshot struct {
-	Name  string `json:"name,omitempty"`
-	Args  string `json:"args,omitempty"`
-	Ended bool   `json:"ended,omitempty"`
+	Name  string   `json:"name,omitempty"`
+	Args  string   `json:"args,omitempty"`
+	Meta  ToolMeta `json:"meta,omitempty"`
+	Ended bool     `json:"ended,omitempty"`
 }
 
 type streamSnapshot struct {
@@ -139,7 +142,7 @@ func restoreStream(obs Observer, snap Snapshot) (*stream, error) {
 	s.lastTextClassified = restored.LastTextClassified
 	s.tools = make(map[string]toolInFlight, len(restored.Tools))
 	for id, tool := range restored.Tools {
-		s.tools[id] = toolInFlight{name: tool.Name, args: tool.Args, ended: tool.Ended}
+		s.tools[id] = toolInFlight{name: tool.Name, args: tool.Args, meta: tool.Meta, ended: tool.Ended}
 	}
 	if len(restored.Subagents) > 0 {
 		s.subagents = cloneSubagentsMap(restored.Subagents)
@@ -160,7 +163,7 @@ func restoreStream(obs Observer, snap Snapshot) (*stream, error) {
 func (s *stream) snapshot(pos Position) Snapshot {
 	tools := make(map[string]toolSnapshot, len(s.tools))
 	for id, tool := range s.tools {
-		tools[id] = toolSnapshot{Name: tool.name, Args: tool.args, Ended: tool.ended}
+		tools[id] = toolSnapshot{Name: tool.name, Args: tool.args, Meta: tool.meta, Ended: tool.ended}
 	}
 	state := streamSnapshot{
 		Messages: s.messages, LastTextID: s.lastTextID, LastTextClassified: s.lastTextClassified,
@@ -302,6 +305,20 @@ func (s *stream) progress(event runner.Event) {
 		}
 		return
 	}
+	if entries, ok := planUpdate(event.Data); ok {
+		if po, ok := s.obs.(PlanObserver); ok {
+			po.Plan(entries)
+		}
+		return
+	}
+	if mode, ok := modeUpdate(event.Data); ok {
+		if mode != "" {
+			if mo, ok := s.obs.(ModeObserver); ok {
+				mo.Mode(mode)
+			}
+		}
+		return
+	}
 	// Classify completed assistant messages without replaying Codex deltas.
 	if message, ok := completedMessage(event.Data); ok {
 		if message.ID != "" && s.messages[s.codexTurnID+"/"+message.ID] {
@@ -414,6 +431,34 @@ func reasoningDelta(data json.RawMessage) (string, bool) {
 	return *rec.Delta, true
 }
 
+func planUpdate(data json.RawMessage) ([]PlanEntry, bool) {
+	if len(data) == 0 {
+		return nil, false
+	}
+	var rec struct {
+		Type    string      `json:"type"`
+		Entries []PlanEntry `json:"entries"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.plan" {
+		return nil, false
+	}
+	return rec.Entries, true
+}
+
+func modeUpdate(data json.RawMessage) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
+	var rec struct {
+		Type string `json:"type"`
+		Mode string `json:"mode"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.mode" {
+		return "", false
+	}
+	return strings.TrimSpace(rec.Mode), true
+}
+
 // codexMessageDelta recognizes the data shape Codex's app-server emits for
 // item/agentMessage/delta. The type field was flattened to runner progress by
 // the adapter boundary, so this payload is how the normalizer distinguishes a
@@ -481,13 +526,40 @@ func (s *stream) observeClarification(event runner.Event) {
 	}
 }
 
+func mergeToolMeta(base, next ToolMeta) ToolMeta {
+	if next.Title != "" {
+		base.Title = next.Title
+	}
+	if next.Kind != "" {
+		base.Kind = next.Kind
+	}
+	if len(next.Locations) > 0 {
+		base.Locations = next.Locations
+	}
+	if len(next.Diffs) > 0 {
+		base.Diffs = harness.MergeToolDiffs(base.Diffs, next.Diffs)
+	}
+	return base
+}
+
 // tool announces a tool item, once as a start and once as an end.
 func (s *stream) tool(item harnessItem) {
 	seen, known := s.tools[item.ID]
 	if !known {
-		s.tools[item.ID] = toolInFlight{name: item.Name, args: item.Args}
-		s.obs.ToolStart(item.ID, item.Name, item.Args)
+		seen = toolInFlight{name: item.Name, args: item.Args, meta: item.Meta}
+		s.tools[item.ID] = seen
+		if tmo, ok := s.obs.(ToolMetaObserver); ok {
+			tmo.ToolStartWithMeta(item.ID, item.Name, item.Args, item.Meta)
+		} else {
+			s.obs.ToolStart(item.ID, item.Name, item.Args)
+		}
 		seen = s.tools[item.ID]
+	} else {
+		if seen.args == "" && item.Args != "" {
+			seen.args = item.Args
+		}
+		seen.meta = mergeToolMeta(seen.meta, item.Meta)
+		s.tools[item.ID] = seen
 	}
 	if !item.Done || seen.ended {
 		return
@@ -498,6 +570,7 @@ func (s *stream) tool(item harnessItem) {
 	s.obs.ToolEnd(ToolResult{
 		ID: item.ID, Name: seen.name, Args: seen.args,
 		Result: item.Result, Failed: item.Failed, ExitCode: item.ExitCode, Duration: item.Duration,
+		Meta: seen.meta,
 	})
 }
 
@@ -512,7 +585,8 @@ func (s *stream) endOpenTools() {
 		t.ended = true
 		s.tools[id] = t
 		s.obs.ToolEnd(ToolResult{ID: id, Name: t.name, Args: t.args,
-			Result: "the attempt ended before this tool call reported a result", Failed: true, OutcomeUnknown: true})
+			Result: "the attempt ended before this tool call reported a result", Failed: true, OutcomeUnknown: true,
+			Meta: t.meta})
 	}
 }
 
@@ -621,6 +695,7 @@ type harnessItem struct {
 	Result   string
 	Duration time.Duration
 	ExitCode *int64
+	Meta     ToolMeta
 	Done     bool
 	Failed   bool
 }
@@ -648,18 +723,22 @@ func toolItem(data json.RawMessage) (harnessItem, bool) {
 	}
 	var rec struct {
 		Item *struct {
-			ID               string `json:"id"`
-			Type             string `json:"type"`
-			Name             string `json:"name"`
-			Tool             string `json:"tool"`
-			Command          string `json:"command"`
-			Status           string `json:"status"`
-			Output           string `json:"output"`
-			Result           string `json:"result"`
-			AggregatedOutput string `json:"aggregatedOutput"`
-			ExitCode         *int64 `json:"exitCode"`
-			CLIExitCode      *int64 `json:"exit_code"`
-			DurationMS       *int64 `json:"durationMs"`
+			ID               string         `json:"id"`
+			Type             string         `json:"type"`
+			Name             string         `json:"name"`
+			Title            string         `json:"title"`
+			Kind             string         `json:"kind"`
+			Tool             string         `json:"tool"`
+			Command          string         `json:"command"`
+			Status           string         `json:"status"`
+			Output           string         `json:"output"`
+			Result           string         `json:"result"`
+			AggregatedOutput string         `json:"aggregatedOutput"`
+			Locations        []ToolLocation `json:"locations"`
+			Diffs            []ToolDiff     `json:"diffs"`
+			ExitCode         *int64         `json:"exitCode"`
+			CLIExitCode      *int64         `json:"exit_code"`
+			DurationMS       *int64         `json:"durationMs"`
 		} `json:"item"`
 	}
 	if json.Unmarshal(data, &rec) != nil || rec.Item == nil {
@@ -674,6 +753,12 @@ func toolItem(data json.RawMessage) (harnessItem, bool) {
 		Args:     strings.TrimSpace(rec.Item.Command),
 		Result:   firstNonBlank(rec.Item.AggregatedOutput, rec.Item.Output, rec.Item.Result),
 		Duration: durationFromMillis(rec.Item.DurationMS),
+		Meta: ToolMeta{
+			Title:     strings.TrimSpace(rec.Item.Title),
+			Kind:      strings.ToLower(strings.TrimSpace(rec.Item.Kind)),
+			Locations: rec.Item.Locations,
+			Diffs:     rec.Item.Diffs,
+		},
 	}
 	if item.ID == "" {
 		// Without an id there is nothing to correlate a start with an end, so
@@ -688,14 +773,15 @@ func toolItem(data json.RawMessage) (harnessItem, bool) {
 	case "failed", "error", "aborted", "cancelled", "canceled", "stopped":
 		item.Done, item.Failed = true, true
 	}
-	if rec.Item.Type == "commandExecution" || rec.Item.Type == "command_execution" {
-		item.ExitCode = rec.Item.ExitCode
-		if item.ExitCode == nil {
-			item.ExitCode = rec.Item.CLIExitCode
-		}
-		if item.ExitCode != nil {
+	exitCode := rec.Item.ExitCode
+	if exitCode == nil {
+		exitCode = rec.Item.CLIExitCode
+	}
+	if exitCode != nil {
+		item.ExitCode = exitCode
+		item.Failed = item.Failed || *exitCode != 0
+		if rec.Item.Type == "commandExecution" || rec.Item.Type == "command_execution" {
 			item.Done = true
-			item.Failed = item.Failed || *item.ExitCode != 0
 		}
 	}
 	return item, true

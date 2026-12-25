@@ -268,8 +268,8 @@ export function commandActivityPresentation(command: string, argv?: readonly str
 export function activityCategory(row: AIActivityRow): AIActivityCategory {
   if (row.category) return row.category
   switch (row.iconKey) {
-    case 'edit': return 'edit'
-    case 'inspect': case 'read': case 'list': case 'search': return 'inspect'
+    case 'edit': case 'delete': return 'edit'
+    case 'inspect': case 'read': case 'list': case 'search': case 'fetch': return 'inspect'
     case 'run': return 'run'
     case 'commit': return 'commit'
     default: return 'other'

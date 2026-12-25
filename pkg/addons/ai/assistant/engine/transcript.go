@@ -33,10 +33,17 @@ type messageData struct {
 
 // toolData is the Data of a tool call item.
 type toolData struct {
-	CallID    string `json:"callID"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments,omitempty"`
-	Error     bool   `json:"error,omitempty"`
+	CallID         string                 `json:"callID"`
+	Name           string                 `json:"name"`
+	Arguments      string                 `json:"arguments,omitempty"`
+	Title          string                 `json:"title,omitempty"`
+	Kind           string                 `json:"kind,omitempty"`
+	Locations      []runtime.ToolLocation `json:"locations,omitempty"`
+	Diffs          []runtime.ToolDiff     `json:"diffs,omitempty"`
+	Error          bool                   `json:"error,omitempty"`
+	ExitCode       *int64                 `json:"exitCode,omitempty"`
+	OutcomeUnknown bool                   `json:"outcomeUnknown,omitempty"`
+	DurationMS     int64                  `json:"durationMS,omitempty"`
 	// Receipt is what the call recorded besides its result (tools.Record):
 	// the objects it read. A failed call keeps none.
 	tools.Receipt

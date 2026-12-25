@@ -25,25 +25,26 @@ function makeRow(id, opts = {}) {
   }
 }
 
-function mountActivity(initialRows, initialExpandedRowKeys = undefined) {
+function mountActivity(initialRows, initialExpandedRowKeys = undefined, initialFlat = undefined) {
   const props = vue.reactive({
     panelId: 'test-activity',
     rows: initialRows,
     expandedRowKeys: initialExpandedRowKeys,
+    ...(initialFlat !== undefined ? { flat: initialFlat } : {}),
   })
   const emitted = []
   const iconStub = {}
   const scope = vue.effectScope()
   const state = scope.run(() => new Function(
     'computed', 'nextTick', 'ref', 'watch',
-    'BookOpen', 'ChevronRight', 'Folder', 'GitCommitHorizontal', 'Image', 'Loader2', 'Pencil', 'Plug', 'Search', 'TerminalSquare', 'TriangleAlert',
+    'ArrowRightLeft', 'BookOpen', 'ChevronRight', 'Folder', 'GitCommitHorizontal', 'Globe', 'Image', 'Loader2', 'Pencil', 'Plug', 'Search', 'Sparkles', 'TerminalSquare', 'Trash2', 'TriangleAlert',
     'activityCategory', 'activitySummaryTitle', 'useDisclosureScroll', 'ensureAgentUIStyles', 'AIActionRow',
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiledScript}
     return { manualOpen, animateDisclosure, expandedRows, single, busy, open, isExpanded, toggleRow, toggleGroup }`,
   )(
     vue.computed, vue.nextTick, vue.ref, vue.watch,
-    iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub,
+    iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub, iconStub,
     () => 'other', () => 'Tools', () => () => {}, () => {}, {},
     d => d,
     () => props,
@@ -211,6 +212,22 @@ test('expandedRowKeys opens a grouped list when manualOpen is unset and toggleGr
     assert.equal(ctx.open.value, false)
   } finally {
     ctx.scope.stop()
+  }
+})
+
+test('flat forces single mode with multiple rows and omitting flat yields strict false', () => {
+  const grouped = mountActivity([makeRow('1'), makeRow('2')])
+  try {
+    assert.strictEqual(grouped.single.value, false)
+  } finally {
+    grouped.scope.stop()
+  }
+
+  const flat = mountActivity([makeRow('1'), makeRow('2')], undefined, true)
+  try {
+    assert.strictEqual(flat.single.value, true)
+  } finally {
+    flat.scope.stop()
   }
 })
 

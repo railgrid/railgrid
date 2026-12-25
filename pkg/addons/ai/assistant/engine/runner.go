@@ -1104,9 +1104,23 @@ func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
 	}
 	r.closeReasoningLocked(ctx, assistant.ItemCompleted)
 	r.mu.Unlock()
+	var locs []runtime.ToolLocation
+	var diffs []runtime.ToolDiff
+	if call.Meta != nil {
+		locs = call.Meta.Locations
+		diffs = call.Meta.Diffs
+	}
 	saved, err := r.item(ctx, assistant.Item{
 		ID: toolItemID(r.turnID, call.ID), Type: assistant.ItemToolCall, Status: assistant.ItemInProgress,
-		Data: mustJSON(toolData{CallID: call.ID, Name: call.Name, Arguments: redactToolCallArguments(call)}),
+		Data: mustJSON(toolData{
+			CallID:    call.ID,
+			Name:      call.Name,
+			Arguments: redactToolCallArguments(call),
+			Title:     call.Title,
+			Kind:      call.Kind,
+			Locations: locs,
+			Diffs:     diffs,
+		}),
 	})
 	if err != nil {
 		return err
@@ -1146,9 +1160,32 @@ func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
 	if isToolNamed(res.Call.Name, tools.ReadUIName) {
 		content = tools.RedactReadUIResult(content)
 	}
+	var durationMS int64
+	if res.Duration > 0 {
+		durationMS = res.Duration.Milliseconds()
+	}
+	var locs []runtime.ToolLocation
+	var diffs []runtime.ToolDiff
+	if res.Call.Meta != nil {
+		locs = res.Call.Meta.Locations
+		diffs = res.Call.Meta.Diffs
+	}
 	return r.settle(ctx, assistant.Item{
 		ID: toolItemID(r.turnID, res.Call.ID), Status: status, Content: content,
-		Data: mustJSON(toolData{CallID: res.Call.ID, Name: res.Call.Name, Arguments: args, Error: res.Error, Receipt: receipt}),
+		Data: mustJSON(toolData{
+			CallID:         res.Call.ID,
+			Name:           res.Call.Name,
+			Arguments:      args,
+			Title:          res.Call.Title,
+			Kind:           res.Call.Kind,
+			Locations:      locs,
+			Diffs:          diffs,
+			Error:          res.Error,
+			ExitCode:       res.ExitCode,
+			OutcomeUnknown: res.OutcomeUnknown,
+			DurationMS:     durationMS,
+			Receipt:        receipt,
+		}),
 	})
 }
 

@@ -930,4 +930,94 @@ describe('reducer', () => {
       { role: 'assistant', turnID: 't2', content: 'Finished.' },
     ])
   })
+
+  it('projects ACP tool metadata, plan/mode events, snapshot extension events, and reasoning durations', () => {
+    seq = 0
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      eventSeq: 5,
+      turns: [turn('t1', 'running')],
+      items: [
+        item('r1', 't1', 'reasoning', 'completed', {
+          content: 'Checking the test harness',
+          createdAt: '2026-12-25T00:00:00Z',
+          updatedAt: '2026-12-25T00:00:06Z',
+        }),
+        item('tc1', 't1', 'tool_call', 'completed', {
+          content: 'FAIL',
+          data: {
+            callID: 'c1',
+            name: 'go test ./...',
+            title: 'Run unit tests',
+            kind: 'execute',
+            locations: [{ path: '/repo/pkg/a.go', line: 12 }],
+            diffs: [{ path: '/repo/pkg/a.go', additions: 3, deletions: 1 }],
+            exitCode: 1,
+            durationMS: 2400,
+            error: true,
+          },
+        }),
+      ],
+      requests: [],
+      events: [
+        {
+          sessionID: S,
+          seq: 4,
+          turnID: 't1',
+          type: 'x.agents.plan',
+          data: { steps: [{ content: 'Run tests', status: 'in_progress' }, { content: 'Fix failure', status: 'pending' }] },
+          createdAt: at(4),
+        },
+        {
+          sessionID: S,
+          seq: 5,
+          turnID: 't1',
+          type: 'x.agents.mode',
+          data: { mode: 'accept-edits' },
+          createdAt: at(5),
+        },
+      ],
+    })
+
+    const msg = project(state).find(m => m.role === 'assistant')!
+    expect(msg.progress?.plan?.steps).toEqual([
+      { content: 'Run tests', status: 'in_progress' },
+      { content: 'Fix failure', status: 'pending' },
+    ])
+    expect(msg.progress?.mode).toBe('accept-edits')
+    const reasoning = msg.progress?.trace.find(b => b.kind === 'reasoning')
+    expect(reasoning).toMatchObject({ kind: 'reasoning', durationMS: 6000 })
+    expect(msg.tools[0]).toMatchObject({
+      title: 'Run unit tests',
+      kind: 'execute',
+      locations: [{ path: '/repo/pkg/a.go', line: 12 }],
+      diffs: [{ path: '/repo/pkg/a.go', additions: 3, deletions: 1 }],
+      exitCode: 1,
+      durationMS: 2400,
+    })
+
+    applyEvent(state, {
+      sessionID: S,
+      seq: 6,
+      turnID: 't1',
+      type: 'x.agents.plan',
+      data: { steps: [{ content: 'Run tests', status: 'completed' }, { content: 'Fix failure', status: 'in_progress' }] },
+      createdAt: at(6),
+    })
+    const updated = project(state).find(m => m.role === 'assistant')!
+    expect(updated.progress?.plan?.steps[1]).toEqual({ content: 'Fix failure', status: 'in_progress' })
+
+    // Explicit empty plan clears the prior plan.
+    applyEvent(state, {
+      sessionID: S,
+      seq: 7,
+      turnID: 't1',
+      type: 'x.agents.plan',
+      data: { steps: [] },
+      createdAt: at(7),
+    })
+    const cleared = project(state).find(m => m.role === 'assistant')!
+    expect(cleared.progress?.plan).toBeUndefined()
+  })
 })

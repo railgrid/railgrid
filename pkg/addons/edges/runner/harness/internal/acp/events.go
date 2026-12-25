@@ -26,6 +26,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/pmezard/go-difflib/difflib"
+
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
@@ -63,6 +65,15 @@ type Subagent struct {
 	ActiveReasoningID     string
 	ReasoningSeq          int
 }
+
+// ToolCallLocation aliases the shared harness file location type.
+type ToolCallLocation = harness.ToolLocation
+
+// ToolCallDiff aliases the shared harness file diff summary type.
+type ToolCallDiff = harness.ToolDiff
+
+// PlanEntry aliases the shared harness plan entry type.
+type PlanEntry = harness.PlanEntry
 
 // ToolCallUpdate holds parsed fields of an ACP tool_call / tool_call_update event.
 type ToolCallUpdate struct {
@@ -307,6 +318,10 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 		return nil
 	case "tool_call", "tool_call_update":
 		return s.handleToolCallUpdate(kind, params.Update)
+	case "plan":
+		return s.handlePlanUpdate(params.Update)
+	case "current_mode_update":
+		return s.handleModeUpdate(params.Update)
 	case "subagent_update":
 		return s.handleRFDSubagentUpdate("", params.Update)
 	case "usage_update", "token_usage":
@@ -315,6 +330,113 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 	default:
 		return nil
 	}
+}
+
+const (
+	maxPlanEntries    = 32
+	maxPlanEntryRunes = 200
+	maxToolLocations  = 8
+)
+
+func (s *RunState) handlePlanUpdate(raw json.RawMessage) error {
+	type rawPlanEntry struct {
+		Content  string `json:"content"`
+		Status   string `json:"status"`
+		Priority string `json:"priority"`
+	}
+	var payload struct {
+		Entries *[]rawPlanEntry `json:"entries"`
+		Steps   *[]rawPlanEntry `json:"steps"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil
+	}
+	if payload.Entries == nil && payload.Steps == nil {
+		return nil
+	}
+	var rawEntries []rawPlanEntry
+	if payload.Entries != nil {
+		rawEntries = *payload.Entries
+	}
+	if len(rawEntries) == 0 && payload.Steps != nil {
+		rawEntries = *payload.Steps
+	}
+	entries := make([]PlanEntry, 0, min(len(rawEntries), maxPlanEntries))
+	for _, entry := range rawEntries {
+		if len(entries) >= maxPlanEntries {
+			break
+		}
+		content := strings.Join(strings.Fields(s.redactText(entry.Content)), " ")
+		if content == "" {
+			continue
+		}
+		if runes := []rune(content); len(runes) > maxPlanEntryRunes {
+			content = strings.TrimSpace(string(runes[:maxPlanEntryRunes-1])) + "…"
+		}
+		status := "pending"
+		switch strings.ToLower(strings.TrimSpace(entry.Status)) {
+		case "in_progress", "inprogress", "running", "active":
+			status = "in_progress"
+		case "completed", "done", "succeeded":
+			status = "completed"
+		}
+		priority := strings.ToLower(strings.TrimSpace(entry.Priority))
+		switch priority {
+		case "high", "medium", "low":
+		default:
+			priority = ""
+		}
+		entries = append(entries, PlanEntry{
+			Content:  content,
+			Status:   status,
+			Priority: priority,
+		})
+	}
+	// Emit explicit empty plans too so callers clear the previous plan.
+	data, err := json.Marshal(map[string]any{
+		"type":    "railgrid.plan",
+		"entries": entries,
+	})
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      BoundedData(data),
+	})
+}
+
+func (s *RunState) handleModeUpdate(raw json.RawMessage) error {
+	var payload struct {
+		CurrentModeID string `json:"currentModeId"`
+		ModeID        string `json:"modeId"`
+		Mode          string `json:"mode"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil
+	}
+	mode := strings.TrimSpace(s.redactText(FirstNonEmpty(payload.CurrentModeID, payload.ModeID, payload.Mode)))
+	if mode == "" {
+		return nil
+	}
+	if runes := []rune(mode); len(runes) > 80 {
+		mode = strings.TrimSpace(string(runes[:80]))
+	}
+	data, err := json.Marshal(map[string]any{
+		"type": "railgrid.mode",
+		"mode": mode,
+	})
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      BoundedData(data),
+	})
 }
 
 // FlushCommentary emits any buffered assistant prose as a completed commentary item.
@@ -355,22 +477,34 @@ func (s *RunState) FlushCommentary() error {
 }
 
 type toolCallSnapshot struct {
-	Kind     string
-	Title    string
-	RawInput json.RawMessage
-	Meta     map[string]any
+	Kind      string
+	Title     string
+	RawInput  json.RawMessage
+	Meta      map[string]any
+	Locations []ToolCallLocation
+	Diffs     []ToolCallDiff
+}
+
+func isGenericShellTitle(title string) bool {
+	switch strings.ToLower(strings.TrimSpace(title)) {
+	case "bash", "shell", "sh", "exec_command", "command_execution", "run_command":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error {
 	var tc struct {
-		ToolCallID string          `json:"toolCallId"`
-		Title      string          `json:"title"`
-		Kind       string          `json:"kind"`
-		Status     string          `json:"status"`
-		RawInput   json.RawMessage `json:"rawInput"`
-		RawOutput  json.RawMessage `json:"rawOutput"`
-		Content    json.RawMessage `json:"content"`
-		Meta       map[string]any  `json:"_meta"`
+		ToolCallID string             `json:"toolCallId"`
+		Title      string             `json:"title"`
+		Kind       string             `json:"kind"`
+		Status     string             `json:"status"`
+		Locations  []ToolCallLocation `json:"locations"`
+		RawInput   json.RawMessage    `json:"rawInput"`
+		RawOutput  json.RawMessage    `json:"rawOutput"`
+		Content    json.RawMessage    `json:"content"`
+		Meta       map[string]any     `json:"_meta"`
 	}
 	if err := json.Unmarshal(raw, &tc); err != nil {
 		return nil
@@ -389,7 +523,7 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		s.toolCalls = map[string]toolCallSnapshot{}
 	}
 	snap := s.toolCalls[id]
-	if k := strings.TrimSpace(tc.Kind); k != "" {
+	if k := strings.ToLower(strings.TrimSpace(tc.Kind)); k != "" {
 		snap.Kind = k
 	}
 	if t := strings.TrimSpace(tc.Title); t != "" {
@@ -405,6 +539,33 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		}
 		snap.Meta = copied
 	}
+	if len(tc.Locations) > 0 {
+		locs := make([]ToolCallLocation, 0, min(len(tc.Locations), maxToolLocations))
+		for _, loc := range tc.Locations {
+			if len(locs) >= maxToolLocations {
+				break
+			}
+			p := strings.TrimSpace(s.redactText(loc.Path))
+			if p == "" {
+				continue
+			}
+			var line *int
+			if loc.Line != nil && *loc.Line > 0 {
+				v := *loc.Line
+				line = &v
+			}
+			locs = append(locs, ToolCallLocation{Path: p, Line: line})
+		}
+		if len(locs) > 0 {
+			snap.Locations = locs
+		}
+	}
+	if diffs := s.extractContentDiffs(tc.Content); len(diffs) > 0 {
+		snap.Diffs = harness.MergeToolDiffs(snap.Diffs, diffs)
+	}
+	if diffs := s.extractContentDiffs(tc.RawOutput); len(diffs) > 0 {
+		snap.Diffs = harness.MergeToolDiffs(snap.Diffs, diffs)
+	}
 	s.toolCalls[id] = snap
 	_, known := s.ToolNames[id]
 	if kind == "tool_call" || !known {
@@ -419,6 +580,18 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 	} else if !known {
 		s.ToolNames[id] = ""
 	}
+	displayTitle := ""
+	if snap.Title != "" {
+		displayTitle = normalizeToolName(s.redactText(snap.Title))
+	}
+	if summary := s.redactText(rawInputSummary(snap.RawInput)); summary != "" {
+		cmd := s.redactText(rawInputCommand(snap.RawInput))
+		titleTrim := strings.TrimSpace(displayTitle)
+		matchesCmd := cmd != "" && titleTrim == strings.TrimSpace(cmd)
+		if displayTitle == "" || matchesCmd || (snap.Kind == "execute" && isGenericShellTitle(titleTrim)) {
+			displayTitle = normalizeToolName(summary)
+		}
+	}
 	status := strings.ToLower(strings.TrimSpace(tc.Status))
 	if status == "" {
 		status = "in_progress"
@@ -432,7 +605,9 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 			output = ""
 		}
 	}
+	var exitCode *int64
 	if isTerminalToolStatus(status) {
+		exitCode = extractMetaExitCode(tc.Meta, tc.RawOutput)
 		if buf := s.ToolOutputs[id]; buf != nil && buf.Len() > 0 {
 			if output == "" || isSyntheticExitCodeOutput(output, tc.Meta, tc.RawOutput) {
 				output = BoundedText(buf.String())
@@ -463,6 +638,21 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		"type":   "tool_call",
 		"name":   name,
 		"status": status,
+	}
+	if displayTitle != "" {
+		item["title"] = displayTitle
+	}
+	if snap.Kind != "" {
+		item["kind"] = snap.Kind
+	}
+	if len(snap.Locations) > 0 {
+		item["locations"] = snap.Locations
+	}
+	if len(snap.Diffs) > 0 {
+		item["diffs"] = snap.Diffs
+	}
+	if exitCode != nil {
+		item["exitCode"] = *exitCode
 	}
 	if len(bytes.TrimSpace(tc.RawInput)) > 0 && string(bytes.TrimSpace(tc.RawInput)) != "null" {
 		item["command"] = BoundedText(s.redactText(strings.TrimSpace(string(tc.RawInput))))
@@ -1425,6 +1615,113 @@ func rawInputDescription(raw json.RawMessage) string {
 		return ""
 	}
 	return strings.TrimSpace(in.Description)
+}
+
+func rawInputSummary(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var in struct {
+		ToolSummary string `json:"toolSummary"`
+		Description string `json:"description"`
+		Summary     string `json:"summary"`
+	}
+	if json.Unmarshal(trimmed, &in) != nil {
+		return ""
+	}
+	return FirstNonEmpty(in.ToolSummary, in.Description, in.Summary)
+}
+
+func rawInputCommand(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var in struct {
+		Command     string `json:"command"`
+		CommandLine string `json:"CommandLine"`
+		Cmd         string `json:"cmd"`
+	}
+	if json.Unmarshal(trimmed, &in) != nil {
+		return ""
+	}
+	return FirstNonEmpty(in.Command, in.CommandLine, in.Cmd)
+}
+
+func (s *RunState) extractContentDiffs(raw json.RawMessage) []ToolCallDiff {
+	var out []ToolCallDiff
+	s.collectContentDiffs(raw, 0, &out)
+	return out
+}
+
+func (s *RunState) collectContentDiffs(raw json.RawMessage, depth int, out *[]ToolCallDiff) {
+	if depth > 4 || len(*out) >= harness.MaxToolDiffs {
+		return
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return
+	}
+	var asBlocks []json.RawMessage
+	if json.Unmarshal(trimmed, &asBlocks) == nil {
+		for _, blk := range asBlocks {
+			s.collectContentDiffs(blk, depth+1, out)
+			if len(*out) >= harness.MaxToolDiffs {
+				return
+			}
+		}
+		return
+	}
+	var blk struct {
+		Type    string          `json:"type"`
+		Path    string          `json:"path"`
+		OldText *string         `json:"oldText"`
+		NewText *string         `json:"newText"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(trimmed, &blk) != nil {
+		return
+	}
+	if blk.Type == "diff" && strings.TrimSpace(blk.Path) != "" {
+		path := strings.TrimSpace(s.redactText(blk.Path))
+		if path != "" {
+			adds, dels := countDiffLines(blk.OldText, blk.NewText)
+			*out = append(*out, ToolCallDiff{Path: path, Additions: adds, Deletions: dels})
+		}
+		return
+	}
+	if len(bytes.TrimSpace(blk.Content)) > 0 && !bytes.Equal(bytes.TrimSpace(blk.Content), []byte("null")) {
+		s.collectContentDiffs(blk.Content, depth+1, out)
+	}
+}
+
+func countDiffLines(oldText, newText *string) (additions, deletions int) {
+	splitLines := func(p *string) []string {
+		if p == nil || *p == "" {
+			return nil
+		}
+		norm := strings.TrimSuffix(strings.ReplaceAll(*p, "\r\n", "\n"), "\n")
+		return strings.Split(norm, "\n")
+	}
+	oldLines := splitLines(oldText)
+	newLines := splitLines(newText)
+	if len(oldLines) == 0 && len(newLines) == 0 {
+		return 0, 0
+	}
+	// Disable autoJunk so repeated lines (e.g. blank lines or braces) in large files are matched accurately.
+	for _, op := range difflib.NewMatcherWithJunk(oldLines, newLines, false, nil).GetOpCodes() {
+		switch op.Tag {
+		case 'i':
+			additions += op.J2 - op.J1
+		case 'd':
+			deletions += op.I2 - op.I1
+		case 'r':
+			additions += op.J2 - op.J1
+			deletions += op.I2 - op.I1
+		}
+	}
+	return additions, deletions
 }
 
 func extractMetaToolOutputDelta(meta map[string]any) (string, bool) {

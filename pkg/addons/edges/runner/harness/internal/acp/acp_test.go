@@ -1396,3 +1396,228 @@ func TestCodexMCPIdentityAndToolCallIDCorrelation(t *testing.T) {
 		t.Fatalf("expected correlated Bash request with input, got %+v", asker.got)
 	}
 }
+
+func TestHandleSessionUpdateStandardACPMetadataPlanAndMode(t *testing.T) {
+	var emitted []harness.Event
+	state := &RunState{
+		ShortName:   "test",
+		DisplayName: "Test",
+		MsgIDPrefix: "t",
+		SessionID:   "sess-acp",
+		AttemptID:   "att-1",
+		Secrets:     []string{"sk-super-secret-token"},
+		Emit: func(ev harness.Event) error {
+			emitted = append(emitted, ev)
+			return nil
+		},
+	}
+
+	// 1. tool_call with kind, locations, diffs, execute summary, and exitCode on completion.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-acp",
+		"update":{
+			"sessionUpdate":"tool_call",
+			"toolCallId":"tc-exec",
+			"kind":"execute",
+			"title":"go test ./...",
+			"status":"in_progress",
+			"locations":[{"path":"/repo/pkg/foo.go","line":12}],
+			"rawInput":{"command":"go test ./...","toolSummary":"Run unit tests"}
+		}
+	}`)); err != nil {
+		t.Fatalf("tool_call start: %v", err)
+	}
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-acp",
+		"update":{
+			"sessionUpdate":"tool_call_update",
+			"toolCallId":"tc-exec",
+			"status":"failed",
+			"content":[{"type":"diff","path":"/repo/pkg/foo.go","oldText":"a\nb\n","newText":"a\nc\nd\n"}],
+			"rawOutput":{"exit_code":1,"output":"FAIL"}
+		}
+	}`)); err != nil {
+		t.Fatalf("tool_call_update finish: %v", err)
+	}
+	if len(emitted) != 2 {
+		t.Fatalf("expected 2 tool_use events, got %d", len(emitted))
+	}
+	var done struct {
+		Item struct {
+			Name      string             `json:"name"`
+			Title     string             `json:"title"`
+			Kind      string             `json:"kind"`
+			ExitCode  *int64             `json:"exitCode"`
+			Locations []ToolCallLocation `json:"locations"`
+			Diffs     []ToolCallDiff     `json:"diffs"`
+		} `json:"item"`
+	}
+	if err := json.Unmarshal(emitted[1].Data, &done); err != nil {
+		t.Fatalf("decode tool_use data: %v", err)
+	}
+	if done.Item.Name != "go test ./..." {
+		t.Fatalf("expected name preserved as go test ./..., got %q", done.Item.Name)
+	}
+	if done.Item.Title != "Run unit tests" {
+		t.Fatalf("expected display title from toolSummary, got %q", done.Item.Title)
+	}
+	if done.Item.Kind != "execute" {
+		t.Fatalf("expected kind execute, got %q", done.Item.Kind)
+	}
+	if done.Item.ExitCode == nil || *done.Item.ExitCode != 1 {
+		t.Fatalf("expected exitCode 1, got %v", done.Item.ExitCode)
+	}
+	if len(done.Item.Locations) != 1 || done.Item.Locations[0].Path != "/repo/pkg/foo.go" || done.Item.Locations[0].Line == nil || *done.Item.Locations[0].Line != 12 {
+		t.Fatalf("unexpected locations: %+v", done.Item.Locations)
+	}
+	if len(done.Item.Diffs) != 1 || done.Item.Diffs[0].Additions != 2 || done.Item.Diffs[0].Deletions != 1 {
+		t.Fatalf("unexpected diffs: %+v", done.Item.Diffs)
+	}
+
+	// 1b. Distinct server title on execute is preserved; generic shell title uses summary.
+	emitted = nil
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-acp",
+		"update":{
+			"sessionUpdate":"tool_call",
+			"toolCallId":"tc-distinct",
+			"kind":"execute",
+			"title":"Verify ACP server handshake",
+			"status":"completed",
+			"rawInput":{"command":"go test -run Handshake","toolSummary":"Fallback summary"}
+		}
+	}`)); err != nil {
+		t.Fatalf("distinct title tool_call: %v", err)
+	}
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-acp",
+		"update":{
+			"sessionUpdate":"tool_call",
+			"toolCallId":"tc-generic",
+			"kind":"execute",
+			"title":"Bash",
+			"status":"completed",
+			"rawInput":{"command":"npm test","description":"Run portal tests"}
+		}
+	}`)); err != nil {
+		t.Fatalf("generic title tool_call: %v", err)
+	}
+	var distinctItem, genericItem struct {
+		Item struct {
+			Title string `json:"title"`
+		} `json:"item"`
+	}
+	_ = json.Unmarshal(emitted[0].Data, &distinctItem)
+	_ = json.Unmarshal(emitted[1].Data, &genericItem)
+	if distinctItem.Item.Title != "Verify ACP server handshake" {
+		t.Fatalf("distinct server title was overwritten: %q", distinctItem.Item.Title)
+	}
+	if genericItem.Item.Title != "Run portal tests" {
+		t.Fatalf("generic Bash title should use description summary, got %q", genericItem.Item.Title)
+	}
+
+	// 2. plan notification is bounded, redacted, and emitted with empty Message.
+	emitted = nil
+	entries := make([]map[string]any, 0, 35)
+	for i := 0; i < 35; i++ {
+		entries = append(entries, map[string]any{
+			"content":  "Step with sk-super-secret-token and   extra  spaces",
+			"status":   "in_progress",
+			"priority": "high",
+		})
+	}
+	planRaw, _ := json.Marshal(map[string]any{
+		"sessionId": "sess-acp",
+		"update": map[string]any{
+			"sessionUpdate": "plan",
+			"entries":       entries,
+		},
+	})
+	if err := state.HandleSessionUpdate(planRaw); err != nil {
+		t.Fatalf("plan update: %v", err)
+	}
+	if len(emitted) != 1 || emitted[0].Type != "progress" || emitted[0].Message != "" {
+		t.Fatalf("unexpected plan event: %+v", emitted)
+	}
+	var planData struct {
+		Type    string      `json:"type"`
+		Entries []PlanEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(emitted[0].Data, &planData); err != nil {
+		t.Fatalf("decode plan data: %v", err)
+	}
+	if planData.Type != "railgrid.plan" || len(planData.Entries) != maxPlanEntries {
+		t.Fatalf("unexpected plan payload: type=%q len=%d", planData.Type, len(planData.Entries))
+	}
+	if strings.Contains(planData.Entries[0].Content, "sk-super-secret-token") {
+		t.Fatalf("plan content leaked secret: %q", planData.Entries[0].Content)
+	}
+	if strings.Contains(planData.Entries[0].Content, "  ") {
+		t.Fatalf("plan content whitespace not collapsed: %q", planData.Entries[0].Content)
+	}
+
+	// 3. current_mode_update emits railgrid.mode with empty Message.
+	emitted = nil
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-acp",
+		"update":{"sessionUpdate":"current_mode_update","currentModeId":"accept-edits"}
+	}`)); err != nil {
+		t.Fatalf("mode update: %v", err)
+	}
+	if len(emitted) != 1 || emitted[0].Type != "progress" || emitted[0].Message != "" {
+		t.Fatalf("unexpected mode event: %+v", emitted)
+	}
+	var modeData struct {
+		Type string `json:"type"`
+		Mode string `json:"mode"`
+	}
+	if err := json.Unmarshal(emitted[0].Data, &modeData); err != nil {
+		t.Fatalf("decode mode data: %v", err)
+	}
+	if modeData.Type != "railgrid.mode" || modeData.Mode != "accept-edits" {
+		t.Fatalf("unexpected mode payload: %+v", modeData)
+	}
+
+	// 4. Empty plan update emits railgrid.plan with non-nil empty entries to clear prior plan.
+	emitted = nil
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-acp",
+		"update":{"sessionUpdate":"plan","entries":[]}
+	}`)); err != nil {
+		t.Fatalf("empty plan update: %v", err)
+	}
+	if len(emitted) != 1 || emitted[0].Type != "progress" || emitted[0].Message != "" {
+		t.Fatalf("unexpected empty plan event: %+v", emitted)
+	}
+	if string(emitted[0].Data) != `{"entries":[],"type":"railgrid.plan"}` {
+		t.Fatalf("unexpected empty plan payload: %s", string(emitted[0].Data))
+	}
+}
+
+func TestCountDiffLinesTrailingNewline(t *testing.T) {
+	empty := ""
+	created := "line1\nline2\n"
+	adds, dels := countDiffLines(&empty, &created)
+	if adds != 2 || dels != 0 {
+		t.Fatalf("created file diff = (+%d, -%d), want (+2, -0)", adds, dels)
+	}
+	adds, dels = countDiffLines(&created, &empty)
+	if adds != 0 || dels != 2 {
+		t.Fatalf("deleted file diff = (+%d, -%d), want (+0, -2)", adds, dels)
+	}
+
+	// Two separated edits at the start and end of a 1000-line file must count only 2/2.
+	baseLines := make([]string, 1000)
+	for i := range baseLines {
+		baseLines[i] = "same line"
+	}
+	newLines := append([]string(nil), baseLines...)
+	newLines[0] = "changed first"
+	newLines[999] = "changed last"
+	oldBig := strings.Join(baseLines, "\n") + "\n"
+	newBig := strings.Join(newLines, "\n") + "\n"
+	adds, dels = countDiffLines(&oldBig, &newBig)
+	if adds != 2 || dels != 2 {
+		t.Fatalf("separated edits diff = (+%d, -%d), want (+2, -2)", adds, dels)
+	}
+}
