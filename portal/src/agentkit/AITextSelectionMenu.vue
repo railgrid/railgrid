@@ -46,6 +46,12 @@ const menuStyle = ref<Record<string, string> | null>(null)
 let rafID: number | null = null
 
 const hasAnyAction = computed(() => props.canQuote || props.canSideQuestion)
+const docked = ref(false)
+let coarseQuery: MediaQueryList | null = null
+
+function syncCoarseMode(): void {
+  docked.value = Boolean(coarseQuery?.matches)
+}
 
 function containerBounds(el: HTMLElement | null): SelectionRect | null {
   if (!el || typeof el.getBoundingClientRect !== 'function') return null
@@ -55,6 +61,10 @@ function containerBounds(el: HTMLElement | null): SelectionRect | null {
 }
 
 function updateMenuPosition(anchor: SelectionRect): void {
+  if (docked.value) {
+    menuStyle.value = null
+    return
+  }
   if (typeof window === 'undefined') return
   const menuEl = menuRef.value
   const measured = menuEl?.getBoundingClientRect()
@@ -130,9 +140,18 @@ function onKeyUp(event: KeyboardEvent): void {
 
 function onSelectionChange(): void {
   if (typeof window === 'undefined') return
+  if (!hasAnyAction.value) {
+    if (active.value) clearMenu()
+    return
+  }
   const extracted = extractSelectedQuoteText(window.getSelection(), props.container, props.sourceSelector)
   if (!extracted) {
     if (active.value) clearMenu()
+    return
+  }
+  if (docked.value) {
+    active.value = extracted
+    menuStyle.value = null
     return
   }
   if (active.value) {
@@ -142,13 +161,14 @@ function onSelectionChange(): void {
 }
 
 function onPointerDown(event: PointerEvent): void {
+  if (docked.value) return
   const target = event.target as Node | null
   if (target && menuRef.value?.contains(target)) return
   if (active.value) clearMenu()
 }
 
 function onViewportChange(): void {
-  if (!active.value || typeof window === 'undefined') return
+  if (docked.value || !active.value || typeof window === 'undefined') return
   const extracted = extractSelectedQuoteText(window.getSelection(), props.container, props.sourceSelector)
   if (!extracted) {
     clearMenu()
@@ -228,6 +248,11 @@ watch([() => props.canQuote, () => props.canSideQuestion], () => {
 })
 
 onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    coarseQuery = window.matchMedia('(pointer: coarse)')
+    syncCoarseMode()
+    coarseQuery.addEventListener?.('change', syncCoarseMode)
+  }
   if (typeof document !== 'undefined') {
     document.addEventListener('mouseup', onPointerUp, true)
     document.addEventListener('touchend', onPointerUp, true)
@@ -242,6 +267,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  coarseQuery?.removeEventListener?.('change', syncCoarseMode)
   cancelPendingFrame()
   attachScrollListener(null)
   if (typeof document !== 'undefined') {
@@ -261,10 +287,11 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div
-      v-if="active && menuStyle && hasAnyAction"
+      v-if="active && (docked || menuStyle) && hasAnyAction"
       ref="menuRef"
       class="k-ai-selection-menu"
-      :style="menuStyle"
+      :class="{ 'k-ai-selection-menu--docked': docked }"
+      :style="docked ? undefined : menuStyle"
       role="toolbar"
       aria-label="Selection actions"
       data-testid="text-selection-menu"

@@ -81,7 +81,7 @@ function setup(overrides = {}) {
     'ref', 'shallowRef', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
     'useRoute', 'useRouter', 'useAuthStore', 'useTenantStore', 'useThemeStore',
     'useAddonsStore', 'useAddonDocksStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
-    'useAgentThreadReturn', 'useExpectedObjectCheck',
+    'useAgentThreadReturn', 'useExpectedObjectCheck', 'requestOpenShellNavigation',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
     'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
     'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
@@ -99,7 +99,7 @@ function setup(overrides = {}) {
     ref, shallowRef, computed, overrides.watch ?? (() => {}), () => {}, overrides.onBeforeUnmount ?? (() => {}),
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
     () => addons.value, () => docksStore, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
-    overrides.useAgentThreadReturn ?? (() => ref(null)), () => ref(null),
+    overrides.useAgentThreadReturn ?? (() => ref(null)), () => ref(null), overrides.requestOpenShellNavigation ?? (() => {}),
     () => false, () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), () => null, loadAddonScript,
     () => async () => new Response(), () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
@@ -445,7 +445,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     'ref', 'shallowRef', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
     'useRoute', 'useRouter', 'useAuthStore', 'useTenantStore', 'useThemeStore',
     'useAddonsStore', 'useAddonDocksStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
-    'useAgentThreadReturn', 'useExpectedObjectCheck',
+    'useAgentThreadReturn', 'useExpectedObjectCheck', 'requestOpenShellNavigation',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
     'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
     'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
@@ -463,7 +463,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     ref, shallowRef, computed, watch, () => {}, () => {},
     () => routeRef.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
     () => addonsRef.value, () => ({ mounted: [], available: () => false, open() {}, mountedDocks: () => [], listMembers: async () => [] }), () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
-    () => ref(null), () => ref(null),
+    () => ref(null), () => ref(null), () => {},
     () => false, () => ({ tag: `railgrid-addon-${routeRef.value.params.addon}` }), () => null, async () => {},
     () => async () => new Response(), () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
@@ -552,4 +552,20 @@ test('AddonPage passes displayName in AddonContext.user and updates mounted elem
   await nextTick()
   assert.equal(fetchSelfCalls, 2)
   page.dispose()
+})
+
+test('openNavigation requests shell navigation only while epoch is current', () => {
+  let calls = 0
+  const page = setup({ requestOpenShellNavigation: () => { calls += 1 } })
+  const ctx1 = page.context(page.getEpoch())
+  ctx1.openNavigation()
+  assert.equal(calls, 1)
+
+  page.detach()
+  ctx1.openNavigation()
+  assert.equal(calls, 1)
+
+  const ctx2 = page.context(page.getEpoch())
+  ctx2.openNavigation()
+  assert.equal(calls, 2)
 })

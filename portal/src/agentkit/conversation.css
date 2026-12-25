@@ -295,7 +295,7 @@
 }
 
 .k-ai-plan-steps--mobile {
-  max-height: min(48vh, 360px);
+  max-height: min(48dvh, 360px);
   overflow: auto;
   gap: 2px;
   padding: 12px;

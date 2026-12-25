@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } fro
 import { AlertTriangle, Check, Copy, Lock, Share2, Users } from 'lucide-vue-next'
 import { middleTruncateUrl } from '@portal/portalkit/share'
 import { useClipboardFeedback } from '@portal/portalkit/useClipboardFeedback'
+import { trapTabInContainer } from '@portal/portalkit/focusTrap'
 
 const props = withDefaults(defineProps<{
   visibility: 'private' | 'shared'
@@ -34,6 +35,21 @@ const linkInputId = `agents-thread-share-url-${useId()}`
 const open = ref(false)
 const confirmingShare = ref(false)
 const linkInputFocused = ref(false)
+const desktopViewport = ref(typeof window === 'undefined' || typeof window.matchMedia !== 'function' ? true : window.matchMedia('(min-width: 768px)').matches)
+let visibilityViewportQuery: MediaQueryList | null = null
+function onVisibilityViewportChange(event: MediaQueryListEvent | MediaQueryList): void {
+  desktopViewport.value = event.matches
+}
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    visibilityViewportQuery = window.matchMedia('(min-width: 768px)')
+    desktopViewport.value = visibilityViewportQuery.matches
+    visibilityViewportQuery.addEventListener?.('change', onVisibilityViewportChange)
+  }
+})
+onBeforeUnmount(() => {
+  visibilityViewportQuery?.removeEventListener?.('change', onVisibilityViewportChange)
+})
 const rootRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const panelRef = ref<HTMLElement | null>(null)
@@ -149,6 +165,10 @@ function onDocPointerDown(event: PointerEvent): void {
 
 function onDocKeydown(event: KeyboardEvent): void {
   if (!open.value) return
+  if (event.key === 'Tab' && !desktopViewport.value) {
+    trapTabInContainer(event, panelRef.value)
+    return
+  }
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
@@ -227,13 +247,21 @@ onBeforeUnmount(() => {
     </button>
 
     <Teleport to="body">
+      <div
+        v-if="open && !desktopViewport"
+        class="k-ai-mobile-sheet-backdrop"
+        aria-hidden="true"
+        @click="close"
+      />
       <Transition name="agents-overview-pop">
         <div
           v-if="open"
           ref="panelRef"
           class="agents-visibility-popover"
-          :style="panelStyle"
+          :class="{ 'k-ai-mobile-sheet': !desktopViewport }"
+          :style="desktopViewport ? panelStyle : undefined"
           role="dialog"
+          :aria-modal="!desktopViewport ? 'true' : undefined"
           aria-label="Thread visibility"
           data-testid="thread-visibility-popover"
         >

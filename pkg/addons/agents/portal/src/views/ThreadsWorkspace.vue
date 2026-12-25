@@ -2,7 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import {
   AppWindow,
+  ArrowLeft,
   Bot,
+  ChevronRight,
   Folder,
   FolderGit2,
   FolderPlus,
@@ -10,8 +12,10 @@ import {
   Layers,
   Lock,
   Maximize,
+  Menu,
   MessageSquareShare,
   Minimize,
+  MoreHorizontal,
   MoreVertical,
   PanelLeft,
   PanelRight,
@@ -26,6 +30,7 @@ import {
 import { followAddonTarget } from '@portal/addons/addonLinks'
 import { type AIAgentMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
+import AIMobileSheet from '@portal/agentkit/AIMobileSheet.vue'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
 import { detectAIModelBrand, harnessLabelForName, providerTypeForHarness } from '@portal/agentkit/modelBrand'
 import {
@@ -197,7 +202,8 @@ import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 import { useAgentReadiness } from '../vue/agentReadiness'
-import { useAgentDOMID, useStoreRevision } from '../vue/runtime'
+import { useAgentDOMID, useAgentsRuntime, useStoreRevision } from '../vue/runtime'
+import { dockButtons, openDockForPage } from '../dockButtons'
 import AgentChat from './AgentChat.vue'
 import GenerativeUIView from '../components/GenerativeUIView.vue'
 import SubagentWorkbenchView from '../components/SubagentWorkbenchView.vue'
@@ -1943,17 +1949,19 @@ async function copyThreadTranscript(entry: AggregateThread): Promise<void> {
   }
 }
 
-async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
+async function toggleArchiveThread(entry: AggregateThread): Promise<boolean> {
   const key = threadKey(entry.agentName, entry.session.id)
-  if (actioningKey.value) return
+  if (actioningKey.value) return false
   const nextArchived = !entry.session.archived
   clearHoverCard()
   actioningKey.value = key
   try {
     const updated = await props.api.editSession(entry.agentName, { sessionID: entry.session.id, archived: nextArchived })
-    if (unmounted) return
+    if (unmounted) return false
     const merged: AggregateThread = { ...entry, session: { ...entry.session, ...updated, archived: nextArchived } }
     if (nextArchived) {
+      const wasPinned = pinnedKeys.value.includes(key)
+      const wasActive = activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName
       activeEntries.value = activeEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
       settledEntries.value = sortByUpdatedDesc([
         merged,
@@ -1970,7 +1978,7 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
         const results = await Promise.allSettled(
           childSideQuestions.map(sq => props.api.editSession(sq.agentName, { sessionID: sq.session.id, archived: true })),
         )
-        if (unmounted) return
+        if (unmounted) return false
         const succeeded = childSideQuestions.filter((_, i) => results[i]?.status === 'fulfilled')
         const failedCount = childSideQuestions.length - succeeded.length
         if (succeeded.length) {
@@ -1987,12 +1995,27 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
           toast('error', `Archived thread, but ${failedCount} side question${failedCount === 1 ? '' : 's'} could not be archived.`)
         }
       }
-      if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
+      if (wasActive) {
         workbench.value = stripSideQuestionTabs(workbench.value)
         sessionProjectName.value = ''
         emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' }, 'replace')
       }
-      toast('ok', 'Thread archived.')
+      toast('ok', 'Thread archived.', {
+        duration: 6000,
+        action: {
+          label: 'Undo',
+          run: async () => {
+            const restored = await toggleArchiveThread(merged)
+            if (!restored) throw new Error('Could not restore thread.')
+            if (wasPinned && !pinnedKeys.value.includes(key)) {
+              pinnedKeys.value = toggleAssistantThreadPin(threadsRailScope.value, key, pinnedKeys.value)
+            }
+            if (wasActive) {
+              emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
+            }
+          },
+        },
+      })
     } else {
       settledEntries.value = settledEntries.value.filter(e => !(e.session.id === entry.session.id && e.agentName === entry.agentName))
       activeEntries.value = sortByUpdatedDesc([
@@ -2006,7 +2029,7 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
         const results = await Promise.allSettled(
           archivedChildren.map(sq => props.api.editSession(sq.agentName, { sessionID: sq.session.id, archived: false })),
         )
-        if (unmounted) return
+        if (unmounted) return false
         const succeeded = archivedChildren.filter((_, i) => results[i]?.status === 'fulfilled')
         const failedCount = archivedChildren.length - succeeded.length
         if (succeeded.length) {
@@ -2028,8 +2051,10 @@ async function toggleArchiveThread(entry: AggregateThread): Promise<void> {
     if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
       chatRef.value?.applyExternalSessionUpdate?.(merged.session)
     }
+    return true
   } catch (error) {
     if (!unmounted) toast('error', `Could not ${nextArchived ? 'archive' : 'restore'} thread: ${(error as Error).message}`)
+    return false
   } finally {
     if (actioningKey.value === key) actioningKey.value = ''
   }
@@ -2464,6 +2489,7 @@ function selectThread(entry: AggregateThread, projectContext = ''): void {
   sessionProjects.value = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
   sessionProjectName.value = sessionProjects.value[0] || ''
   if (mobileViewport.value || (narrowViewport.value && !alreadyActive)) railOpen.value = false
+  if (mobileViewport.value) mobileComposeView.value = false
   if (!alreadyActive) {
     if (anchor) preserveAnchoredOnNextNav = true
     emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
@@ -2499,6 +2525,7 @@ function startNewThread(presetFolder = ''): void {
   sessionProjects.value = []
   const switchedAgent = resolveComposeAgentForNewThread()
   if (narrowViewport.value) railOpen.value = false
+  if (mobileViewport.value) mobileComposeView.value = true
   if (props.threadId) {
     if (presetFolder) preservePendingOnNextNav = true
     emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
@@ -2601,6 +2628,7 @@ function startNewAgentThread(agentName: string): void {
   userPickedComposeAgent.value = true
   try { localStorage.setItem(lastUsedAgentKey.value, agentName) } catch { /* ignore */ }
   if (narrowViewport.value) railOpen.value = false
+  if (mobileViewport.value) mobileComposeView.value = true
   if (props.threadId) {
     emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
   } else {
@@ -2617,6 +2645,7 @@ function startNewProjectThread(projectName: string): void {
   sessionProjects.value = []
   const switchedAgent = resolveComposeAgentForNewThread()
   if (narrowViewport.value) railOpen.value = false
+  if (mobileViewport.value) mobileComposeView.value = true
   if (props.threadId) {
     preservePendingOnNextNav = true
     preserveAnchoredOnNextNav = true
@@ -2688,6 +2717,7 @@ function startNewLocalProjectThread(lp: WorkspaceLocalProject): void {
     mode: lp.isGitProject ? lp.defaultMode : 'direct',
   }
   if (narrowViewport.value) railOpen.value = false
+  if (mobileViewport.value) mobileComposeView.value = true
   if (props.threadId) {
     preservePendingOnNextNav = true
     emit('navigate', agentFilter.value ? { kind: 'threads', agent: targetAgent.metadata.name } : { kind: 'threads' })
@@ -2729,19 +2759,96 @@ watch([resumeProject, activeEntries, loadingThreads], ([project, entries, loadin
   emit('navigate', { kind: 'threads', agent: latest.agentName, threadID: latest.session.id }, 'replace')
 })
 
+const agentsRuntime = useAgentsRuntime()
+const liveCtx = computed(() => agentsRuntime?.ctx.value ?? props.api.ctx)
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
 const narrowViewport = computed(() => viewportWidth.value < 1280)
-const mobileViewport = computed(() => viewportWidth.value < 768)
+const mobileViewportQuery = ref(
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(max-width: 767px)').matches
+    : (typeof window !== 'undefined' ? window.innerWidth < 768 : false),
+)
+const mobileViewport = computed(() => mobileViewportQuery.value)
+const workspaceCompact = ref(false)
+const mobileComposeView = ref(false)
+const mobileDetailsOpen = ref(false)
+const hasBrowseableThreads = computed(() =>
+  activeEntries.value.length > 0 || settledEntries.value.length > 0 || archivedOnly.value || loadingThreads.value,
+)
+const showMobileInbox = computed(() =>
+  mobileViewport.value && !props.threadId && !mobileComposeView.value && !noWorkspaceAgents.value && hasBrowseableThreads.value,
+)
+const activeSideQuestionTab = computed(() =>
+  workbench.value.tabs.find(t => t.id === workbenchTab.value && t.sideQuestion) ?? null,
+)
+const mountedDocksList = computed(() => dockButtons(liveCtx.value))
+function goBackToMobileInbox(): void {
+  mobileDetailsOpen.value = false
+  mobileComposeView.value = false
+  if (props.threadId) {
+    emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
+  }
+}
+function openMobileHeaderRename(): void {
+  mobileDetailsOpen.value = false
+  chatRef.value?.startRename?.()
+}
+function onMobileDetailsToggleDraftVisibility(): void {
+  const next = activeSessionVisibility.value === 'shared' ? 'private' : 'shared'
+  chatRef.value?.selectDraftVisibility?.(next)
+  mobileDetailsOpen.value = false
+}
+async function onMobileDetailsShareThread(): Promise<void> {
+  if (!activeChatVisibilityState.value?.canShare || activeChatVisibilityState.value?.busy) return
+  mobileDetailsOpen.value = false
+  if (selectedEntry.value) {
+    await shareThread(selectedEntry.value)
+    return
+  }
+  const ok = await confirmDialog({
+    title: 'Share thread with workspace?',
+    message: 'Everyone in this workspace will be able to read and reply to this conversation. Sharing cannot be undone.',
+    confirmLabel: 'Share with workspace',
+  })
+  if (!ok || unmounted) return
+  chatRef.value?.shareActiveSession?.()
+}
+async function onMobileDetailsCopyShareUrl(): Promise<void> {
+  const url = activeChatVisibilityState.value?.shareUrl
+  if (!url) return
+  const ok = await copyTextToClipboard(url)
+  toast(ok ? 'ok' : 'error', ok ? 'Copied link to shared thread.' : 'Could not copy link to clipboard.')
+  mobileDetailsOpen.value = false
+}
+watch(mobileViewport, isMobile => {
+  if (!isMobile) mobileDetailsOpen.value = false
+})
 const reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
   ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
   : false
 const initialDesktopAgentHandoff = viewportWidth.value >= 768 && Boolean(props.agent && !props.threadId) && !reducedMotion
 const railOpen = ref(viewportWidth.value >= 768 && !initialDesktopAgentHandoff)
+let mobileMediaQuery: MediaQueryList | null = null
+function syncMobileMedia(event?: MediaQueryListEvent | MediaQueryList): void {
+  if (event) {
+    mobileViewportQuery.value = event.matches
+  } else if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mobileViewportQuery.value = window.matchMedia('(max-width: 767px)').matches
+  } else {
+    mobileViewportQuery.value = viewportWidth.value < 768
+  }
+}
 function onResize(): void {
   clearHoverCard()
   viewportWidth.value = window.innerWidth
+  syncMobileMedia()
 }
 onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mobileMediaQuery = window.matchMedia('(max-width: 767px)')
+    syncMobileMedia(mobileMediaQuery)
+    mobileMediaQuery.addEventListener?.('change', syncMobileMedia)
+  }
   window.addEventListener('resize', onResize)
   window.addEventListener('blur', clearHoverCard)
   window.addEventListener('pointerdown', unlockNotificationAudioOnGesture, { passive: true })
@@ -2753,6 +2860,7 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  mobileMediaQuery?.removeEventListener?.('change', syncMobileMedia)
   window.removeEventListener('resize', onResize)
   window.removeEventListener('blur', clearHoverCard)
   window.removeEventListener('pointerdown', unlockNotificationAudioOnGesture)
@@ -2884,7 +2992,21 @@ const activeSideQuestionCount = computed(() =>
     ? countAttachedSideQuestions(activeAgent.value, activeSessionID.value)
     : 0,
 )
-const activeChatVisibility = ref<'private' | 'shared'>('private')
+const activeChatVisibilityState = ref<{
+  visibility: 'private' | 'shared'
+  persisted: boolean
+  ready: boolean
+  sessionKey: string
+  canShare: boolean
+  busy: boolean
+  createdBy: string
+  hasAttachments: boolean
+  error: string
+  shareUrl: string
+} | null>(null)
+const activeChatVisibility = computed<'private' | 'shared'>(() =>
+  activeChatVisibilityState.value?.visibility ?? 'private',
+)
 const activeSessionVisibility = computed<'private' | 'shared'>(() =>
   selectedEntry.value
     ? (selectedEntry.value.session.visibility === 'shared' ? 'shared' : 'private')
@@ -3003,7 +3125,7 @@ function childSubagentsOf(parentSubagentID: string): SubagentCall[] {
 
 function buildMockAsApp(ui: ToolUI): void {
   if (workbenchMaximized.value) workbenchMaximized.value = false
-  if (mobileViewport.value) workspaceOpen.value = false
+  if (mobileViewport.value || workspaceCompact.value) workspaceOpen.value = false
   void nextTick(() => {
     const chatHandle = chatRef.value as unknown as { setDraft?: (text: string) => void } | null
     chatHandle?.setDraft?.(
@@ -3091,6 +3213,7 @@ function onSideQuestionSessionCreated(
   if (info.title && info.title !== 'New chat') {
     pendingTitles.value = { ...pendingTitles.value, [info.id]: info.title }
   }
+  mobileComposeView.value = false
   const exists = sideQuestionEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
   if (!exists && parentSessionId) {
     const now = new Date().toISOString()
@@ -3547,6 +3670,7 @@ function onSessionCreated(info: { id: string; title: string; agent: string; proj
   if (info.title && info.title !== 'New chat') {
     pendingTitles.value = { ...pendingTitles.value, [info.id]: info.title }
   }
+  mobileComposeView.value = false
   if (!exists) {
     const now = new Date().toISOString()
     const initialSettings: Record<string, unknown> = {}
@@ -3587,7 +3711,9 @@ function onSessionUpdated(info: { agent: string; session: Session }): void {
 }
 
 watch(() => props.threadId, id => {
+  mobileDetailsOpen.value = false
   if (!id) return
+  mobileComposeView.value = false
   const exists = activeEntries.value.some(e => e.session.id === id) || settledEntries.value.some(e => e.session.id === id)
   if (!exists) void loadAllThreads()
 })
@@ -4253,6 +4379,7 @@ function isGroupExpanded(key: string): boolean {
       conversation-label="Thread conversation"
       workbench-label="Agent workbench"
       @update:maximized="workbenchMaximized = $event"
+      @compact-change="workspaceCompact = $event"
       @close="workspaceOpen = false"
     >
       <template #conversation>
@@ -4261,6 +4388,7 @@ function isGroupExpanded(key: string): boolean {
           ref="chatRef"
           :key="chatMountKey"
           class="agents-conversation-page"
+          :class="{ 'agents-threads-mobile-inbox-mode': showMobileInbox }"
           :store="store"
           :api="api"
           :name="activeAgent"
@@ -4280,6 +4408,7 @@ function isGroupExpanded(key: string): boolean {
           :can-open-project-in-workbench="true"
           :can-open-file-in-workbench="true"
           hide-rail
+          hide-desktop-header-actions-on-mobile
           @not-ready="rearmReadiness"
           @select-agent="selectComposeAgent"
           @select-pending-project="onSelectPendingProject"
@@ -4290,7 +4419,7 @@ function isGroupExpanded(key: string): boolean {
           @session-turn-change="onSessionTurnChange"
           @session-created="onSessionCreated"
           @session-updated="onSessionUpdated"
-          @visibility-state="activeChatVisibility = $event.visibility"
+          @visibility-state="activeChatVisibilityState = $event"
           @session-project="onSessionProject"
           @session-projects="onSessionProjects"
           @project-bound="onProjectBound"
@@ -4310,6 +4439,28 @@ function isGroupExpanded(key: string): boolean {
         >
           <template #leading>
             <button
+              v-if="mobileViewport && !props.threadId && !hasBrowseableThreads && liveCtx?.openNavigation"
+              type="button"
+              class="agents-desktop-rail-toggle agents-threads-rail-toggle"
+              title="Open workspace navigation"
+              aria-label="Open workspace navigation"
+              data-testid="threads-empty-portal-menu-btn"
+              @click="liveCtx?.openNavigation?.()"
+            >
+              <Menu aria-hidden="true" />
+            </button>
+            <button
+              v-else-if="mobileViewport"
+              type="button"
+              class="agents-desktop-rail-toggle agents-threads-rail-toggle"
+              title="Back to threads"
+              aria-label="Back to threads"
+              @click="goBackToMobileInbox"
+            >
+              <ArrowLeft aria-hidden="true" />
+            </button>
+            <button
+              v-else
               type="button"
               class="agents-desktop-rail-toggle agents-threads-rail-toggle"
               :aria-expanded="railOpen ? 'true' : 'false'"
@@ -4324,7 +4475,7 @@ function isGroupExpanded(key: string): boolean {
 
           <template #rail>
             <button
-              v-if="mobileViewport && railOpen"
+              v-if="mobileViewport && railOpen && !showMobileInbox"
               class="agents-mobile-rail-backdrop"
               type="button"
               aria-label="Close threads"
@@ -4332,10 +4483,17 @@ function isGroupExpanded(key: string): boolean {
             />
             <aside
               class="agents-threads-rail"
-              :class="{ 'is-open': railOpen, 'agents-threads-rail--mobile-open': mobileViewport && railOpen }"
-              :aria-hidden="!railOpen ? 'true' : undefined"
-              :inert="!railOpen"
+              :class="{
+                'is-open': railOpen || showMobileInbox,
+                'agents-threads-rail--mobile-open': mobileViewport && railOpen && !showMobileInbox,
+                'agents-threads-rail--mobile-inbox': showMobileInbox,
+              }"
+              :role="mobileViewport && railOpen && !showMobileInbox ? 'dialog' : undefined"
+              :aria-modal="mobileViewport && railOpen && !showMobileInbox ? 'true' : undefined"
+              :aria-hidden="!railOpen && !showMobileInbox ? 'true' : undefined"
+              :inert="!railOpen && !showMobileInbox"
               aria-label="Workspace threads"
+              @keydown.esc.stop="mobileViewport && railOpen && !showMobileInbox && (railOpen = false)"
             >
               <div class="agents-threads-rail__inner">
               <div class="agents-threads-top">
@@ -4362,6 +4520,17 @@ function isGroupExpanded(key: string): boolean {
                       </button>
                     </div>
                     <div v-else key="controls" class="agents-threads-header-row">
+                      <button
+                        v-if="mobileViewport && api.ctx?.openNavigation"
+                        type="button"
+                        class="agents-threads-header-btn agents-threads-portal-btn"
+                        title="Open workspace navigation"
+                        aria-label="Open workspace navigation"
+                        data-testid="threads-portal-menu-btn"
+                        @click="api.ctx?.openNavigation?.()"
+                      >
+                        <Menu :size="18" :stroke-width="1.75" aria-hidden="true" />
+                      </button>
                       <button
                         type="button"
                         class="k-ai-conversation-rail__create agents-threads-new-btn"
@@ -4763,7 +4932,7 @@ function isGroupExpanded(key: string): boolean {
 
           <template #actions>
             <ProjectOverviewPopover
-              v-if="activeProjectName"
+              v-if="activeProjectName && !mobileViewport"
               :project-name="activeProjectName"
               :project="activeProject"
               :projects="activeThreadProjects"
@@ -4774,7 +4943,7 @@ function isGroupExpanded(key: string): boolean {
               @unlink="unlinkActiveProject"
             />
             <LocalProjectOverviewPopover
-              v-else-if="activeLocalProjectOverview"
+              v-else-if="activeLocalProjectOverview && !mobileViewport"
               :display-name="activeLocalProjectOverview.displayName"
               :edge-name="activeLocalProjectOverview.edgeName"
               :edge-kind="activeLocalProjectOverview.edgeKind"
@@ -4801,6 +4970,18 @@ function isGroupExpanded(key: string): boolean {
               @click="toggleWorkbench"
             >
               <PanelRight :stroke-width="1.75" aria-hidden="true" />
+              <span v-if="mobileViewport && workbench.tabs.length > 0" class="agents-workbench-toggle__badge">{{ workbench.tabs.length }}</span>
+            </button>
+            <button
+              v-if="mobileViewport"
+              class="agents-workbench-toggle agents-mobile-details-btn"
+              type="button"
+              aria-label="Thread details"
+              aria-haspopup="dialog"
+              data-testid="threads-mobile-details-btn"
+              @click="mobileDetailsOpen = true"
+            >
+              <MoreHorizontal :stroke-width="1.9" aria-hidden="true" />
             </button>
           </template>
         </AgentChat>
@@ -4882,6 +5063,17 @@ function isGroupExpanded(key: string): boolean {
           <div class="agents-threads-zero-main">
             <div class="agents-threads-zero-topbar">
               <button
+                v-if="mobileViewport && api.ctx?.openNavigation"
+                type="button"
+                class="agents-desktop-rail-toggle agents-threads-rail-toggle"
+                title="Open workspace navigation"
+                aria-label="Open workspace navigation"
+                @click="api.ctx?.openNavigation?.()"
+              >
+                <Menu aria-hidden="true" />
+              </button>
+              <button
+                v-else
                 type="button"
                 class="agents-desktop-rail-toggle agents-threads-rail-toggle"
                 :aria-expanded="railOpen ? 'true' : 'false'"
@@ -4916,7 +5108,31 @@ function isGroupExpanded(key: string): boolean {
           @close="closeWorkbenchTab"
           @reorder="reorderWorkbenchTabs"
           @new-tab="openWorkbenchLauncherTab"
-        />
+        >
+          <template #mobile-sheet-extra="{ closeSheet }">
+            <template v-if="activeSideQuestionTab?.sideQuestion">
+              <div class="k-ai-mobile-sheet__desc">Side question actions</div>
+              <button
+                type="button"
+                class="k-ai-mobile-sheet__action-row"
+                :disabled="!activeSideQuestionTab.sideQuestion.sessionId || sideQuestionActioningID === activeSideQuestionTab.id"
+                @click="closeSheet(); continueSideQuestionAsConversation(activeSideQuestionTab)"
+              >
+                <MessageSquareShare :size="16" :stroke-width="1.75" aria-hidden="true" />
+                <span>Continue as conversation</span>
+              </button>
+              <button
+                type="button"
+                class="k-ai-mobile-sheet__action-row k-ai-mobile-sheet__action-row--danger"
+                :disabled="sideQuestionActioningID === activeSideQuestionTab.id"
+                @click="closeSheet(); deleteSideQuestion(activeSideQuestionTab)"
+              >
+                <Trash2 :size="16" :stroke-width="1.75" aria-hidden="true" />
+                <span>Delete side question</span>
+              </button>
+            </template>
+          </template>
+        </AgentWorkbenchHeader>
         <div v-if="!mobile" class="agents-workbench-header-actions">
           <button
             type="button"
@@ -5283,5 +5499,123 @@ function isGroupExpanded(key: string): boolean {
       @toggle-show-thinking="toggleShowThinking"
       @mark-all-read="markAllThreadsRead"
     />
+    <AIMobileSheet
+      :open="mobileDetailsOpen"
+      title="Thread details"
+      test-id="threads-mobile-details-sheet"
+      @close="mobileDetailsOpen = false"
+    >
+      <button
+        v-if="!activeSessionID"
+        type="button"
+        class="k-ai-mobile-sheet__action-row"
+        @click="onMobileDetailsToggleDraftVisibility"
+      >
+        <Users v-if="activeSessionVisibility === 'shared'" :size="16" :stroke-width="1.75" aria-hidden="true" />
+        <Lock v-else :size="16" :stroke-width="1.75" aria-hidden="true" />
+        <span>Visibility: {{ activeSessionVisibility === 'shared' ? 'Shared' : 'Private' }} (tap to switch)</span>
+      </button>
+      <button
+        v-else-if="activeSessionVisibility === 'private' && activeChatVisibilityState?.canShare"
+        type="button"
+        class="k-ai-mobile-sheet__action-row"
+        :disabled="Boolean(activeChatVisibilityState?.busy)"
+        @click="onMobileDetailsShareThread"
+      >
+        <MessageSquareShare :size="16" :stroke-width="1.75" aria-hidden="true" />
+        <span>Share thread (currently Private)</span>
+      </button>
+      <button
+        v-else-if="activeSessionVisibility === 'private'"
+        type="button"
+        class="k-ai-mobile-sheet__action-row"
+        disabled
+      >
+        <Lock :size="16" :stroke-width="1.75" aria-hidden="true" />
+        <span>Visibility: Private</span>
+      </button>
+      <button
+        v-else-if="activeChatVisibilityState?.shareUrl"
+        type="button"
+        class="k-ai-mobile-sheet__action-row"
+        @click="onMobileDetailsCopyShareUrl"
+      >
+        <Users :size="16" :stroke-width="1.75" aria-hidden="true" />
+        <span>Visibility: Shared · Copy link</span>
+      </button>
+      <button
+        v-else
+        type="button"
+        class="k-ai-mobile-sheet__action-row"
+        disabled
+      >
+        <Users :size="16" :stroke-width="1.75" aria-hidden="true" />
+        <span>Visibility: Shared</span>
+      </button>
+      <button
+        v-if="activeSessionID"
+        type="button"
+        class="k-ai-mobile-sheet__action-row"
+        @click="openMobileHeaderRename"
+      >
+        <span>Rename thread</span>
+      </button>
+      <template v-if="activeProjectName">
+        <button
+          type="button"
+          class="k-ai-mobile-sheet__action-row"
+          @click="mobileDetailsOpen = false; emit('navigate', { kind: 'project', name: activeProjectName })"
+        >
+          <AppWindow :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span>Open project: {{ activeProjectName }}</span>
+          <ChevronRight :size="15" aria-hidden="true" style="margin-left:auto" />
+        </button>
+        <button
+          type="button"
+          class="k-ai-mobile-sheet__action-row"
+          @click="mobileDetailsOpen = false; shareDialogOpen = true"
+        >
+          <MessageSquareShare :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span>Share project</span>
+        </button>
+      </template>
+      <template v-else-if="activeLocalProjectOverview">
+        <div class="k-ai-mobile-sheet__desc">
+          {{ activeLocalProjectOverview.displayName }} · {{ activeLocalProjectOverview.edgeName }}
+          <span v-if="activeLocalProjectOverview.branch"> ({{ activeLocalProjectOverview.branch }})</span>
+        </div>
+        <button
+          v-if="activeSessionID"
+          type="button"
+          class="k-ai-mobile-sheet__action-row"
+          @click="mobileDetailsOpen = false; openLocalCodeTab()"
+        >
+          <FolderGit2 :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span>Open code</span>
+        </button>
+      </template>
+      <template v-if="activeSessionID && mountedDocksList.length">
+        <button
+          v-for="dock in mountedDocksList"
+          :key="dock.addon"
+          type="button"
+          class="k-ai-mobile-sheet__action-row"
+          @click="mobileDetailsOpen = false; openDockForPage(liveCtx, dock.addon)"
+        >
+          <PanelRight :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span>{{ dock.displayName }}</span>
+        </button>
+      </template>
+      <button
+        v-if="activeAgent"
+        type="button"
+        class="k-ai-mobile-sheet__action-row"
+        @click="mobileDetailsOpen = false; navigateWithThreadReturn({ kind: 'agent', name: activeAgent, tab: 'config' })"
+      >
+        <Bot :size="16" :stroke-width="1.75" aria-hidden="true" />
+        <span>Configure {{ activeAgentDisplayName }}</span>
+        <ChevronRight :size="15" aria-hidden="true" style="margin-left:auto" />
+      </button>
+    </AIMobileSheet>
   </div>
 </template>

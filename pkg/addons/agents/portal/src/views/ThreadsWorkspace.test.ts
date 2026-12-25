@@ -20,7 +20,7 @@ vi.mock('vue', async importOriginal => {
   }
 })
 vi.mock('@portal/agentkit/styles', () => ({ ensureAgentUIStyles: () => {} }))
-vi.mock('@portal/portalkit/toast', () => ({ toast: () => {} }))
+vi.mock('@portal/portalkit/toast', () => ({ toast: vi.fn() }))
 vi.mock('@portal/portalkit/confirm', () => ({ confirmDialog: vi.fn(async () => true) }))
 vi.mock('dompurify', () => ({ default: { addHook: () => {}, sanitize: (html: string) => html } }))
 vi.mock('../projectsApi', async importOriginal => {
@@ -31,6 +31,7 @@ vi.mock('../projectsApi', async importOriginal => {
   }
 })
 import { confirmDialog } from '@portal/portalkit/confirm'
+import { toast } from '@portal/portalkit/toast'
 import { deleteProject } from '../projectsApi'
 import { isSessionProjectUnlinked, syncSessionProjectFromServer } from '../projectAffinity'
 import { activeRequestKindForTurn, isWaitingOnQuestion, sessionLabel } from '../types'
@@ -402,7 +403,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       'activeEntries', 'settledEntries', 'pendingProject', 'pendingFolder', 'agentsList',
       'props', 'userKey', 'loadAllThreads', 'setSessionProjectCache', 'setSessionFolderCache',
       'openAgentWorkbenchTab', 'isProjectWorkbenchTab', 'pathFor',
-      'pendingTitles', 'clearPendingTitle',
+      'pendingTitles', 'clearPendingTitle', 'mobileComposeView',
       `${compiledWorkbench}
       return { handleChatNavigate, openAgentConfigFromWorkbench, currentThreadReturnPath, onSessionChange, onSessionCreated }`,
     )(
@@ -412,7 +413,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
       (tab: string) => ['preview', 'code', 'publishing', 'history', 'integrations', 'project-settings'].includes(tab),
       pathFor,
-      pendingTitles, clearPendingTitle,
+      pendingTitles, clearPendingTitle, ref(false),
     )
 
     // onSessionChange on an uncached deep-linked session must NOT fabricate a fake entry or clobber pending caches.
@@ -5646,6 +5647,357 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
       if (!hadDocument) delete (globalThis as { document?: unknown }).document
       else Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true })
+    }
+  })
+
+  it('shows mobile master-detail inbox below 768px and emits a 6s Undo toast on archive', async () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const mockStorage = new Map<string, string>()
+    const listeners = new Map<string, Set<EventListener>>()
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        innerWidth: 390,
+        addEventListener: (type: string, fn: EventListener) => {
+          let set = listeners.get(type)
+          if (!set) { set = new Set(); listeners.set(type, set) }
+          set.add(fn)
+        },
+        removeEventListener: (type: string, fn: EventListener) => { listeners.get(type)?.delete(fn) },
+        matchMedia: (q: string) => ({ matches: q.includes('767px'), addEventListener: () => {}, removeEventListener: () => {} }),
+        localStorage: {
+          getItem: (k: string) => mockStorage.get(k) ?? null,
+          setItem: (k: string, v: string) => { mockStorage.set(k, v) },
+          removeItem: (k: string) => { mockStorage.delete(k) },
+        },
+      },
+      configurable: true,
+    })
+
+    const toastMock = vi.mocked(toast)
+    toastMock.mockClear()
+    const scope = effectScope()
+    try {
+      const agents = [{ metadata: { name: 'codex' }, spec: { displayName: 'Codex' }, status: { phase: 'Ready' } }]
+      const s1 = { id: 't-1', title: 'Mobile thread', updatedAt: '2026-12-20T10:00:00Z', visibility: 'private' as const }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-mobile-inbox',
+        ctx: { cluster: 'c-mobile-inbox', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [s1],
+        })),
+        editSession: vi.fn(async (_agent: string, req: { sessionID: string; archived?: boolean }) => ({
+          ...s1,
+          archived: Boolean(req.archived),
+        })),
+        discardSession: vi.fn(),
+      }
+      const props = reactive<{
+        store: typeof fakeStore
+        api: typeof fakeApi
+        agent?: string
+        threadId?: string
+      }>({
+        store: fakeStore,
+        api: fakeApi,
+        agent: undefined,
+        threadId: undefined,
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        mobileViewport: { value: boolean }
+        showMobileInbox: { value: boolean }
+        mobileComposeView: { value: boolean }
+        startNewThread: () => void
+        goBackToMobileInbox: () => void
+        activeEntries: { value: Array<{ agentName: string; agentDisplayName: string; session: typeof s1 }> }
+        toggleArchiveThread: (entry: { agentName: string; agentDisplayName: string; session: typeof s1 }) => Promise<void>
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      expect(setupState.mobileViewport.value).toBe(true)
+      expect(setupState.showMobileInbox.value).toBe(true)
+
+      setupState.startNewThread()
+      expect(setupState.mobileComposeView.value).toBe(true)
+      expect(setupState.showMobileInbox.value).toBe(false)
+
+      setupState.goBackToMobileInbox()
+      expect(setupState.mobileComposeView.value).toBe(false)
+      expect(setupState.showMobileInbox.value).toBe(true)
+
+      await setupState.toggleArchiveThread(setupState.activeEntries.value[0]!)
+      expect(toastMock).toHaveBeenCalledWith(
+        'ok',
+        'Thread archived.',
+        expect.objectContaining({
+          duration: 6000,
+          action: expect.objectContaining({ label: 'Undo', run: expect.any(Function) }),
+        }),
+      )
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('handles 0-threads mobile fallback, clears mobileComposeView on session creation, confirms share, and uses openDock({})', async () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const mockStorage = new Map<string, string>()
+    const openDock = vi.fn()
+    const confirmMock = vi.mocked(confirmDialog)
+    confirmMock.mockClear()
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        innerWidth: 390,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        matchMedia: (q: string) => ({ matches: q.includes('767px'), addEventListener: () => {}, removeEventListener: () => {} }),
+        localStorage: {
+          getItem: (k: string) => mockStorage.get(k) ?? null,
+          setItem: (k: string, v: string) => { mockStorage.set(k, v) },
+          removeItem: (k: string) => { mockStorage.delete(k) },
+        },
+      },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const agents = [{ metadata: { name: 'codex' }, spec: { displayName: 'Codex' }, status: { phase: 'Ready' } }]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-mobile-empty',
+        ctx: {
+          addon: 'agents',
+          cluster: 'c-mobile-empty',
+          fetch: vi.fn(),
+          user: { id: 'u-1', email: 'u1@example.com' },
+          docks: () => [{ addon: 'notes', displayName: 'Notes' }],
+          openDock,
+          openNavigation: vi.fn(),
+        },
+        sessions: vi.fn(async () => ({ items: [] })),
+        editSession: vi.fn(async (_agent: string, req: { sessionID: string; visibility?: string }) => ({ id: req.sessionID, visibility: req.visibility })),
+        discardSession: vi.fn(),
+      }
+      const props = reactive<{
+        store: typeof fakeStore
+        api: typeof fakeApi
+        agent?: string
+        threadId?: string
+      }>({
+        store: fakeStore,
+        api: fakeApi,
+        agent: undefined,
+        threadId: undefined,
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        showMobileInbox: { value: boolean }
+        hasBrowseableThreads: { value: boolean }
+        mobileComposeView: { value: boolean }
+        mountedDocksList: { value: Array<{ addon: string; displayName: string }> }
+        activeChatVisibilityState: { value: Record<string, unknown> | null }
+        onSessionCreated: (info: { id: string; title: string; agent: string; project: string; folder: string; visibility?: 'private' | 'shared' }) => void
+        onMobileDetailsShareThread: () => Promise<void>
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      expect(setupState.hasBrowseableThreads.value).toBe(false)
+      expect(setupState.showMobileInbox.value).toBe(false)
+      expect(setupState.mountedDocksList.value).toEqual([{ addon: 'notes', displayName: 'Notes', label: 'Open Notes for this thread' }])
+
+      setupState.mobileComposeView.value = true
+      setupState.onSessionCreated({ id: 't-new', title: 'Hello', agent: 'codex', project: '', folder: '', visibility: 'private' })
+      expect(setupState.mobileComposeView.value).toBe(false)
+
+      confirmMock.mockResolvedValueOnce(false)
+      setupState.activeChatVisibilityState.value = {
+        visibility: 'private',
+        persisted: true,
+        ready: true,
+        sessionKey: 't-new',
+        canShare: true,
+        busy: false,
+        createdBy: 'u-1',
+        hasAttachments: false,
+        error: '',
+        shareUrl: '',
+      }
+      await setupState.onMobileDetailsShareThread()
+      expect(confirmMock).toHaveBeenCalledTimes(1)
+      expect(fakeApi.editSession).not.toHaveBeenCalled()
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('guards archive Undo re-pin and navigation when restore fails or is skipped, and restores on success', async () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const mockStorage = new Map<string, string>()
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        innerWidth: 390,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        matchMedia: (q: string) => ({ matches: q.includes('767px'), addEventListener: () => {}, removeEventListener: () => {} }),
+        localStorage: {
+          getItem: (k: string) => mockStorage.get(k) ?? null,
+          setItem: (k: string, v: string) => { mockStorage.set(k, v) },
+          removeItem: (k: string) => { mockStorage.delete(k) },
+        },
+      },
+      configurable: true,
+    })
+
+    const toastMock = vi.mocked(toast)
+    toastMock.mockClear()
+    const emit = vi.fn()
+    const scope = effectScope()
+    try {
+      const agents = [{ metadata: { name: 'codex' }, spec: { displayName: 'Codex' }, status: { phase: 'Ready' } }]
+      const s1 = { id: 't-undo-1', title: 'Pinned active thread', updatedAt: '2026-12-20T10:00:00Z', visibility: 'private' as const }
+      let failRestore = true
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-undo-guard',
+        ctx: { cluster: 'c-undo-guard', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [s1],
+        })),
+        editSession: vi.fn(async (_agent: string, req: { sessionID: string; archived?: boolean }) => {
+          if (req.archived === false && failRestore) {
+            throw new Error('boom')
+          }
+          return { ...s1, archived: Boolean(req.archived) }
+        }),
+        discardSession: vi.fn(),
+      }
+      const props = reactive<{
+        store: typeof fakeStore
+        api: typeof fakeApi
+        agent?: string
+        threadId?: string
+      }>({
+        store: fakeStore,
+        api: fakeApi,
+        agent: 'codex',
+        threadId: 't-undo-1',
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit, expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        activeEntries: { value: Array<{ agentName: string; agentDisplayName: string; session: typeof s1 }> }
+        settledEntries: { value: Array<{ agentName: string; agentDisplayName: string; session: typeof s1 }> }
+        pinnedKeys: { value: string[] }
+        actioningKey: { value: string }
+        toggleArchiveThread: (entry: { agentName: string; agentDisplayName: string; session: typeof s1 }) => Promise<boolean>
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      const entry = setupState.activeEntries.value[0]!
+      const key = 'codex:t-undo-1'
+      setupState.pinnedKeys.value = [key]
+
+      const archived = await setupState.toggleArchiveThread(entry)
+      expect(archived).toBe(true)
+      expect(setupState.pinnedKeys.value).not.toContain(key)
+      expect(setupState.activeEntries.value.map(e => e.session.id)).toEqual([])
+      expect(setupState.settledEntries.value.map(e => e.session.id)).toEqual(['t-undo-1'])
+
+      const calls = toastMock.mock.calls as unknown as Array<unknown[]>
+      const archiveToastCall = calls.find(call => call[1] === 'Thread archived.')
+      const undoAction = (archiveToastCall?.[2] as { action?: { run: () => Promise<void> } } | undefined)?.action
+      expect(undoAction).toBeTruthy()
+      const navigateCallsAfterArchive = emit.mock.calls.filter(call => call[0] === 'navigate').length
+
+      // 1. Busy actioningKey causes Undo to reject without re-pinning or navigating.
+      setupState.actioningKey.value = 'other:busy'
+      await expect(undoAction!.run()).rejects.toThrow('Could not restore thread.')
+      expect(setupState.pinnedKeys.value).not.toContain(key)
+      expect(setupState.settledEntries.value.map(e => e.session.id)).toEqual(['t-undo-1'])
+      expect(emit.mock.calls.filter(call => call[0] === 'navigate')).toHaveLength(navigateCallsAfterArchive)
+      setupState.actioningKey.value = ''
+
+      // 2. Failed restore rejects without re-pinning or navigating back to the archived thread.
+      await expect(undoAction!.run()).rejects.toThrow('Could not restore thread.')
+      expect(toastMock).toHaveBeenCalledWith('error', 'Could not restore thread: boom')
+      expect(setupState.pinnedKeys.value).not.toContain(key)
+      expect(setupState.activeEntries.value.map(e => e.session.id)).toEqual([])
+      expect(setupState.settledEntries.value.map(e => e.session.id)).toEqual(['t-undo-1'])
+      expect(emit.mock.calls.filter(call => call[0] === 'navigate')).toHaveLength(navigateCallsAfterArchive)
+
+      // 3. Successful restore resolves, restores entry, re-pins, and navigates back.
+      failRestore = false
+      await expect(undoAction!.run()).resolves.toBeUndefined()
+      expect(setupState.activeEntries.value.map(e => e.session.id)).toEqual(['t-undo-1'])
+      expect(setupState.settledEntries.value.map(e => e.session.id)).toEqual([])
+      expect(setupState.pinnedKeys.value).toContain(key)
+      expect(emit).toHaveBeenLastCalledWith('navigate', { kind: 'threads', agent: 'codex', threadID: 't-undo-1' })
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
     }
   })
 })

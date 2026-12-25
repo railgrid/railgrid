@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { trapTabInContainer } from '@portal/portalkit/focusTrap'
 import {
   AppWindow,
   ArrowUpRight,
@@ -106,6 +107,10 @@ function onDocPointerDown(event: PointerEvent): void {
 
 function onDocKeydown(event: KeyboardEvent): void {
   if (!open.value) return
+  if (event.key === 'Tab' && !desktopViewport.value) {
+    trapTabInContainer(event, panelRef.value)
+    return
+  }
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
@@ -133,7 +138,17 @@ watch(() => props.projectName, () => {
   close()
 })
 
+const desktopViewport = ref(typeof window === 'undefined' || typeof window.matchMedia !== 'function' ? true : window.matchMedia('(min-width: 768px)').matches)
+let overviewViewportQuery: MediaQueryList | null = null
+function onOverviewViewportChange(event: MediaQueryListEvent | MediaQueryList): void {
+  desktopViewport.value = event.matches
+}
 onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    overviewViewportQuery = window.matchMedia('(min-width: 768px)')
+    desktopViewport.value = overviewViewportQuery.matches
+    overviewViewportQuery.addEventListener?.('change', onOverviewViewportChange)
+  }
   document.addEventListener('pointerdown', onDocPointerDown, { capture: true })
   document.addEventListener('keydown', onDocKeydown, { capture: true })
   window.addEventListener('blur', onWindowBlur)
@@ -142,6 +157,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  overviewViewportQuery?.removeEventListener?.('change', onOverviewViewportChange)
   document.removeEventListener('pointerdown', onDocPointerDown, { capture: true })
   document.removeEventListener('keydown', onDocKeydown, { capture: true })
   window.removeEventListener('blur', onWindowBlur)
@@ -166,13 +182,21 @@ onBeforeUnmount(() => {
     </button>
 
     <Teleport to="body">
+      <div
+        v-if="open && !desktopViewport"
+        class="k-ai-mobile-sheet-backdrop"
+        aria-hidden="true"
+        @click="close"
+      />
       <Transition name="agents-overview-pop">
         <div
           v-if="open"
           ref="panelRef"
           class="agents-overview-panel"
-          :style="panelStyle"
+          :class="{ 'k-ai-mobile-sheet': !desktopViewport }"
+          :style="desktopViewport ? panelStyle : undefined"
           role="dialog"
+          :aria-modal="!desktopViewport ? 'true' : undefined"
           aria-label="Project overview"
         >
           <div class="agents-overview-panel__head">

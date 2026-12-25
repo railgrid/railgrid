@@ -20,6 +20,7 @@ const buttonRef = ref<HTMLButtonElement | null>(null)
 const inputRef = ref<HTMLInputElement | null>(null)
 const draft = ref('')
 const composing = ref(false)
+const isCoarsePointer = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 let settled = false
 
 watch(() => props.editing, async active => {
@@ -102,8 +103,8 @@ function onButtonKeydown(event: KeyboardEvent): void {
     class="k-ai-conversation-title"
     :disabled="disabled"
     :aria-disabled="busy || undefined"
-    :title="disabled ? 'Send a message before renaming this chat' : `Double-click to rename: ${title}`"
-    aria-label="Rename chat"
+    :title="disabled ? 'Send a message before renaming this chat' : (isCoarsePointer ? title : `Double-click to rename: ${title}`)"
+    :aria-label="disabled ? title : `${title} — Rename chat`"
     @dblclick.stop.prevent="startEditing"
     @keydown="onButtonKeydown"
   ><span>{{ title }}</span></button>
