@@ -208,6 +208,7 @@ const (
 // Arguments and scanning.
 
 func nullJSON(raw []byte) any {
+	raw = storeutil.SanitizeJSON(raw)
 	if len(raw) == 0 {
 		return nil
 	}
@@ -357,7 +358,7 @@ func (s *Store) ListSessions(ctx context.Context, scope assistant.Scope, viewer 
 		if err != nil {
 			return store.SessionPage{}, fmt.Errorf("encode settings filter: %w", err)
 		}
-		settingsFilter = string(raw)
+		settingsFilter = nullJSON(raw)
 	}
 	var afterTime any
 	var afterID string
@@ -394,7 +395,8 @@ func (s *Store) UpdateSession(ctx context.Context, scope assistant.Scope, id str
 	if err := storeutil.Scope(scope); err != nil {
 		return assistant.Session{}, err
 	}
-	if err := storeutil.SessionUpdate(update); err != nil {
+	update, err := storeutil.SessionUpdate(update)
+	if err != nil {
 		return assistant.Session{}, err
 	}
 	args := scopeArgs(scope, id)
@@ -561,7 +563,8 @@ func (s *Store) UpdateTurn(ctx context.Context, turn assistant.Turn) (assistant.
 	if err := storeutil.Required("cluster", turn.Cluster, "turn id", turn.ID); err != nil {
 		return assistant.Turn{}, err
 	}
-	if err := storeutil.TurnFields(turn); err != nil {
+	turn, err := storeutil.TurnFields(turn)
+	if err != nil {
 		return assistant.Turn{}, err
 	}
 	saved, err := scanTurn(s.db.QueryRowContext(ctx, `
@@ -768,7 +771,8 @@ func (s *Store) UpdateItem(ctx context.Context, item assistant.Item) (assistant.
 	if err := storeutil.Required("cluster", item.Cluster, "session id", item.SessionID, "item id", item.ID); err != nil {
 		return assistant.Item{}, err
 	}
-	if err := storeutil.ItemFields(item); err != nil {
+	item, err := storeutil.ItemFields(item)
+	if err != nil {
 		return assistant.Item{}, err
 	}
 	saved, err := scanItem(s.db.QueryRowContext(ctx, `
@@ -999,12 +1003,13 @@ func scanEvent(row scanner) (assistant.Event, error) {
 }
 
 func (s *Store) AppendEvent(ctx context.Context, event assistant.Event) (assistant.Event, error) {
-	if err := storeutil.Event(event); err != nil {
+	event, err := storeutil.Event(event)
+	if err != nil {
 		return assistant.Event{}, err
 	}
 	watchKey := storeutil.WatchKey(event.Cluster, event.SessionID)
 	var saved assistant.Event
-	err := s.inTx(ctx, nil, func(tx *sql.Tx) error {
+	err = s.inTx(ctx, nil, func(tx *sql.Tx) error {
 		var seq int64
 		err := tx.QueryRowContext(ctx, `
 			UPDATE assistant_sessions SET event_seq = event_seq + 1, updated_at = now()
@@ -1086,7 +1091,7 @@ func (s *Store) Watch(_ context.Context, cluster, sessionID string) (<-chan stru
 // immediately and notifies other replicas via pg_notify without writing to any
 // table or advancing EventSeq.
 func (s *Store) PublishEphemeral(ctx context.Context, event assistant.Event) error {
-	if err := storeutil.Event(event); err != nil {
+	if err := storeutil.ValidateEvent(event); err != nil {
 		return err
 	}
 	event.Seq = 0
@@ -1316,11 +1321,12 @@ func (s *Store) BeginToolCall(ctx context.Context, call assistant.ToolCall) (ass
 }
 
 func (s *Store) FinishToolCall(ctx context.Context, call assistant.ToolCall) (assistant.ToolCall, error) {
-	if err := storeutil.FinishToolCall(call); err != nil {
+	call, err := storeutil.FinishToolCall(call)
+	if err != nil {
 		return assistant.ToolCall{}, err
 	}
 	var saved assistant.ToolCall
-	err := s.inTx(ctx, nil, func(tx *sql.Tx) error {
+	err = s.inTx(ctx, nil, func(tx *sql.Tx) error {
 		existing, err := scanToolCall(tx.QueryRowContext(ctx, `
 			SELECT `+toolCallColumns+` FROM assistant_tool_calls
 			WHERE cluster = $1 AND turn_id = $2 AND call_id = $3 FOR UPDATE`, call.Cluster, call.TurnID, call.CallID))
@@ -1427,7 +1433,8 @@ func (s *Store) ResolveRequest(ctx context.Context, scope assistant.Scope, id st
 	if err := storeutil.Scope(scope); err != nil {
 		return assistant.Request{}, err
 	}
-	if err := storeutil.Resolution(resolution); err != nil {
+	resolution, err := storeutil.Resolution(resolution)
+	if err != nil {
 		return assistant.Request{}, err
 	}
 	request, err := scanRequest(s.db.QueryRowContext(ctx, `

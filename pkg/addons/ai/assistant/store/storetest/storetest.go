@@ -77,6 +77,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"RequestsConcurrentResolve", testRequestsConcurrentResolve},
 		{"Attachments", testAttachments},
 		{"Validation", testValidation},
+		{"NULSanitization", testNULSanitization},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1552,4 +1553,176 @@ func testValidation(t *testing.T, s store.Store) {
 	wantErr(t, err, store.ErrInvalid)
 	_, _, err = s.Watch(c, scope.Cluster, "")
 	wantErr(t, err, store.ErrInvalid)
+}
+
+func testNULSanitization(t *testing.T, s store.Store) {
+	scope := newScope()
+	c := ctx(t)
+
+	sess := must(s.CreateSession(c, assistant.Session{
+		Scope:        scope,
+		CreatedBy:    "alice",
+		Title:        "title\x00one",
+		Settings:     json.RawMessage(`{"note":"a\u0000b","escaped":"a\\u0000b"}`),
+		RuntimeState: json.RawMessage(`{"state":"s\u0000t"}`),
+	}))
+	if sess.Title != "titleone" {
+		t.Fatalf("CreateSession title = %q, want %q", sess.Title, "titleone")
+	}
+	jsonEqual(t, sess.Settings, json.RawMessage(`{"note":"ab","escaped":"a\\u0000b"}`))
+	jsonEqual(t, sess.RuntimeState, json.RawMessage(`{"state":"st"}`))
+
+	callerTitle := "new\x00title"
+	sess = must(s.UpdateSession(c, scope, sess.ID, store.SessionUpdate{
+		Title:        &callerTitle,
+		Settings:     json.RawMessage(`{"k\u00001":"v\u00001"}`),
+		RuntimeState: json.RawMessage(`{"r":"x\u0000y"}`),
+	}))
+	if callerTitle != "new\x00title" {
+		t.Fatalf("UpdateSession mutated caller title pointer to %q", callerTitle)
+	}
+	if sess.Title != "newtitle" {
+		t.Fatalf("UpdateSession title = %q, want %q", sess.Title, "newtitle")
+	}
+	jsonEqual(t, sess.Settings, json.RawMessage(`{"k1":"v1"}`))
+	jsonEqual(t, sess.RuntimeState, json.RawMessage(`{"r":"xy"}`))
+
+	tr, _ := must3(s.CreateTurn(c, assistant.Turn{
+		Cluster:    scope.Cluster,
+		SessionID:  sess.ID,
+		Actor:      "alice",
+		Checkpoint: json.RawMessage(`{"cp":"a\u0000b"}`),
+		Result:     json.RawMessage(`{"res":"c\u0000d"}`),
+		Error:      json.RawMessage(`{"err":"e\u0000f"}`),
+	}))
+	jsonEqual(t, tr.Checkpoint, json.RawMessage(`{"cp":"ab"}`))
+	jsonEqual(t, tr.Result, json.RawMessage(`{"res":"cd"}`))
+	jsonEqual(t, tr.Error, json.RawMessage(`{"err":"ef"}`))
+
+	tr.Checkpoint = json.RawMessage(`{"cp":"1\u00002"}`)
+	tr.Result = json.RawMessage(`{"res":"3\u00004"}`)
+	tr.Error = json.RawMessage(`{"err":"5\u00006"}`)
+	tr = must(s.UpdateTurn(c, tr))
+	jsonEqual(t, tr.Checkpoint, json.RawMessage(`{"cp":"12"}`))
+	jsonEqual(t, tr.Result, json.RawMessage(`{"res":"34"}`))
+	jsonEqual(t, tr.Error, json.RawMessage(`{"err":"56"}`))
+
+	const viteOut = "transforming (3) \x00vite/modulepreload-polyfill.js"
+	const wantViteOut = "transforming (3) vite/modulepreload-polyfill.js"
+	it := must(s.AppendItem(c, assistant.Item{
+		Cluster:   scope.Cluster,
+		SessionID: sess.ID,
+		TurnID:    tr.ID,
+		Type:      assistant.ItemToolCall,
+		Status:    assistant.ItemInProgress,
+		Content:   viteOut,
+		Data:      json.RawMessage(`{"output":"a\u0000b","escaped":"a\\u0000b"}`),
+	}))
+	if it.Content != wantViteOut {
+		t.Fatalf("AppendItem content = %q, want %q", it.Content, wantViteOut)
+	}
+	jsonEqual(t, it.Data, json.RawMessage(`{"output":"ab","escaped":"a\\u0000b"}`))
+
+	it.Status = assistant.ItemCompleted
+	it.Content = viteOut
+	it.Data = json.RawMessage(`{"output":"c\u0000d","escaped":"c\\u0000d"}`)
+	it = must(s.UpdateItem(c, it))
+	if it.Content != wantViteOut {
+		t.Fatalf("UpdateItem content = %q, want %q", it.Content, wantViteOut)
+	}
+	jsonEqual(t, it.Data, json.RawMessage(`{"output":"cd","escaped":"c\\u0000d"}`))
+
+	ev := must(s.AppendEvent(c, assistant.Event{
+		Cluster:   scope.Cluster,
+		SessionID: sess.ID,
+		TurnID:    tr.ID,
+		ItemID:    it.ID,
+		Type:      assistant.EventItemCompleted,
+		Data:      json.RawMessage(`{"output":"e\u0000f","escaped":"e\\u0000f"}`),
+	}))
+	jsonEqual(t, ev.Data, json.RawMessage(`{"output":"ef","escaped":"e\\u0000f"}`))
+
+	// Ephemeral events go over pg_notify as TEXT (never jsonb), so JSON \u0000 escapes are preserved.
+	ephCh, cancelEph := must3(s.WatchEphemeral(c, scope.Cluster, sess.ID))
+	defer cancelEph()
+	if err := s.PublishEphemeral(c, assistant.Event{
+		Cluster:   scope.Cluster,
+		SessionID: sess.ID,
+		TurnID:    tr.ID,
+		ItemID:    it.ID,
+		Type:      assistant.EventItemDelta,
+		Data:      json.RawMessage(`{"delta":"g\u0000h","escaped":"g\\u0000h"}`),
+	}); err != nil {
+		t.Fatalf("PublishEphemeral: %v", err)
+	}
+	select {
+	case got := <-ephCh:
+		jsonEqual(t, got.Data, json.RawMessage(`{"delta":"g\u0000h","escaped":"g\\u0000h"}`))
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not receive ephemeral event")
+	}
+
+	rawArgs := json.RawMessage(`{"cmd":"echo\u0000hi","lit":"\\u0000"}`)
+	_, wantDigest, err := assistant.ArgsDigest("exec", rawArgs)
+	if err != nil {
+		t.Fatalf("ArgsDigest: %v", err)
+	}
+	call, _ := must3(s.BeginToolCall(c, assistant.ToolCall{
+		Cluster: scope.Cluster,
+		TurnID:  tr.ID,
+		CallID:  "call-nul",
+		Tool:    "exec",
+		Effect:  assistant.ToolWrite,
+		Args:    rawArgs,
+	}))
+	if call.ArgsDigest != wantDigest {
+		t.Fatalf("BeginToolCall digest = %q, want raw digest %q", call.ArgsDigest, wantDigest)
+	}
+	jsonEqual(t, call.Args, json.RawMessage(`{"cmd":"echohi","lit":"\\u0000"}`))
+
+	call = must(s.FinishToolCall(c, assistant.ToolCall{
+		Cluster:    scope.Cluster,
+		TurnID:     tr.ID,
+		CallID:     "call-nul",
+		ArgsDigest: wantDigest,
+		State:      assistant.ToolCallSucceeded,
+		Result:     viteOut,
+		Error:      "err\x00msg",
+	}))
+	if call.Result != wantViteOut || call.Error != "errmsg" {
+		t.Fatalf("FinishToolCall got result=%q error=%q", call.Result, call.Error)
+	}
+
+	req := must(s.CreateRequest(c, assistant.Request{
+		Scope:     scope,
+		SessionID: sess.ID,
+		TurnID:    tr.ID,
+		Kind:      assistant.RequestInput,
+		Prompt:    "ask\x00me",
+		Payload:   json.RawMessage(`{"q":"why\u0000?"}`),
+	}))
+	if req.Prompt != "askme" {
+		t.Fatalf("CreateRequest prompt = %q, want %q", req.Prompt, "askme")
+	}
+	jsonEqual(t, req.Payload, json.RawMessage(`{"q":"why?"}`))
+
+	req = must(s.ResolveRequest(c, scope, req.ID, store.Resolution{
+		State:      assistant.RequestResolved,
+		Response:   json.RawMessage(`{"ans":"ok\u0000!"}`),
+		ResolvedBy: "alice",
+	}))
+	jsonEqual(t, req.Response, json.RawMessage(`{"ans":"ok!"}`))
+
+	att := must(s.PutAttachment(c, assistant.Attachment{
+		Scope:     scope,
+		CreatedBy: "alice",
+		Filename:  "vite\x00.log",
+		MediaType: "text/plain",
+		Size:      1,
+		SHA256:    "abc",
+		BlobRef:   "blob-nul",
+	}))
+	if att.Filename != "vite.log" {
+		t.Fatalf("PutAttachment filename = %q, want %q", att.Filename, "vite.log")
+	}
 }

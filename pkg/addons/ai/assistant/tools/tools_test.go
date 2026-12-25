@@ -152,6 +152,51 @@ func TestLedgerReplaysSettledCalls(t *testing.T) {
 	}
 }
 
+func TestLedgerHandlesNULInArgsAndResult(t *testing.T) {
+	ctx := context.Background()
+	s, ledger := ledgerFixture(t)
+	var runs atomic.Int32
+	execTool := Tool{
+		Name:     "exec",
+		Effect:   assistant.ToolWrite,
+		Approval: ApprovalNever,
+		Exec: func(context.Context, json.RawMessage) (string, error) {
+			runs.Add(1)
+			return "out\x00put", nil
+		},
+	}
+	wrapped := ledger.Wrap(execTool)
+	const rawNULArgs = `{"cmd":"a\u0000b"}`
+
+	first, err := call(ctx, wrapped, "c1", rawNULArgs)
+	if err != nil || first != "output" || runs.Load() != 1 {
+		t.Fatalf("first call = %q (%v) after %d runs, want %q after 1 run", first, err, runs.Load(), "output")
+	}
+	// Replaying the same raw NUL args hits the recorded entry without re-running.
+	again, err := call(ctx, wrapped, "c1", rawNULArgs)
+	if err != nil || again != "output" || runs.Load() != 1 {
+		t.Fatalf("replay = %q (%v) after %d runs, want %q after 1 run", again, err, runs.Load(), "output")
+	}
+	// Args that differ only by NUL must still conflict on the raw digest.
+	if _, err := call(ctx, wrapped, "c1", `{"cmd":"ab"}`); !errors.Is(err, store.ErrToolCallConflict) {
+		t.Fatalf("conflicting args err = %v, want ErrToolCallConflict", err)
+	}
+	// An unsettled write call with NUL args settles as ErrUnsettled using the raw digest.
+	if _, _, err := s.BeginToolCall(ctx, assistant.ToolCall{
+		Cluster: "c",
+		TurnID:  ledger.TurnID,
+		CallID:  "c2",
+		Tool:    "exec",
+		Effect:  assistant.ToolWrite,
+		Args:    json.RawMessage(rawNULArgs),
+	}); err != nil {
+		t.Fatalf("seed unsettled call: %v", err)
+	}
+	if _, err := call(ctx, wrapped, "c2", rawNULArgs); !errors.Is(err, ErrUnsettled) || runs.Load() != 1 {
+		t.Fatalf("unsettled NUL write = %v after %d runs, want ErrUnsettled after 1 run", err, runs.Load())
+	}
+}
+
 func digest(t *testing.T, tool, args string) string {
 	_, d, err := assistant.ArgsDigest(tool, json.RawMessage(args))
 	if err != nil {

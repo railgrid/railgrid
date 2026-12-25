@@ -188,7 +188,8 @@ func (s *Store) UpdateSession(_ context.Context, scope assistant.Scope, id strin
 	if err := storeutil.Scope(scope); err != nil {
 		return assistant.Session{}, err
 	}
-	if err := storeutil.SessionUpdate(update); err != nil {
+	update, err := storeutil.SessionUpdate(update)
+	if err != nil {
 		return assistant.Session{}, err
 	}
 	s.mu.Lock()
@@ -323,7 +324,8 @@ func (s *Store) UpdateTurn(_ context.Context, turn assistant.Turn) (assistant.Tu
 	if err := storeutil.Required("cluster", turn.Cluster, "turn id", turn.ID); err != nil {
 		return assistant.Turn{}, err
 	}
-	if err := storeutil.TurnFields(turn); err != nil {
+	turn, err := storeutil.TurnFields(turn)
+	if err != nil {
 		return assistant.Turn{}, err
 	}
 	s.mu.Lock()
@@ -507,7 +509,8 @@ func (s *Store) UpdateItem(_ context.Context, item assistant.Item) (assistant.It
 	if err := storeutil.Required("cluster", item.Cluster, "session id", item.SessionID, "item id", item.ID); err != nil {
 		return assistant.Item{}, err
 	}
-	if err := storeutil.ItemFields(item); err != nil {
+	item, err := storeutil.ItemFields(item)
+	if err != nil {
 		return assistant.Item{}, err
 	}
 	s.mu.Lock()
@@ -701,7 +704,8 @@ func (s *Store) Transcript(_ context.Context, cluster, sessionID string) ([]assi
 // Events.
 
 func (s *Store) AppendEvent(_ context.Context, event assistant.Event) (assistant.Event, error) {
-	if err := storeutil.Event(event); err != nil {
+	event, err := storeutil.Event(event)
+	if err != nil {
 		return assistant.Event{}, err
 	}
 	s.mu.Lock()
@@ -761,7 +765,7 @@ func (s *Store) Watch(_ context.Context, cluster, sessionID string) (<-chan stru
 }
 
 func (s *Store) PublishEphemeral(_ context.Context, event assistant.Event) error {
-	if err := storeutil.Event(event); err != nil {
+	if err := storeutil.ValidateEvent(event); err != nil {
 		return err
 	}
 	event.Seq = 0
@@ -818,7 +822,8 @@ func (s *Store) BeginToolCall(_ context.Context, call assistant.ToolCall) (assis
 }
 
 func (s *Store) FinishToolCall(_ context.Context, call assistant.ToolCall) (assistant.ToolCall, error) {
-	if err := storeutil.FinishToolCall(call); err != nil {
+	call, err := storeutil.FinishToolCall(call)
+	if err != nil {
 		return assistant.ToolCall{}, err
 	}
 	s.mu.Lock()
@@ -900,7 +905,8 @@ func (s *Store) ResolveRequest(_ context.Context, scope assistant.Scope, id stri
 	if err := storeutil.Scope(scope); err != nil {
 		return assistant.Request{}, err
 	}
-	if err := storeutil.Resolution(resolution); err != nil {
+	resolution, err := storeutil.Resolution(resolution)
+	if err != nil {
 		return assistant.Request{}, err
 	}
 	s.mu.Lock()
