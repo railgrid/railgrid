@@ -24,7 +24,7 @@ const dir = dirname(fileURLToPath(import.meta.url))
 const vueURL = pathToFileURL(join(dir, '../../node_modules/vue/dist/vue.runtime.esm-bundler.js')).href
 const { computed, createRenderer, h, nextTick, ref } = await import(vueURL)
 const script = ts.transpileModule(readFileSync(join(dir, 'useSidebarExpansion.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText.replace("from 'vue'", `from '${vueURL}'`)
-const { MOBILE_VIEWPORT_QUERY, useMobileViewport, useMobileDrawer, useSidebarExpansion, useSidebarHoverOverlay } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(script)}`)
+const { MOBILE_VIEWPORT_QUERY, useMobileViewport, useMobileDrawer, useSidebarExpansion, useSidebarHoverOverlay, requestOpenShellNavigation, useShellNavigationOpenRequest } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(script)}`)
 const noop = () => {}
 const { createApp } = createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}), setText: noop, setElementText: noop, patchProp: noop, insert: noop, remove: noop, parentNode: () => null, nextSibling: () => null })
 
@@ -268,4 +268,34 @@ test('useMobileDrawer focuses close button on open, respects defaultPrevented Es
   app.unmount()
   assert.equal(listeners.size, 0)
   delete globalThis.document
+})
+
+test('narrow breakpoint uses 767px and openNarrowSidebar / requestOpenShellNavigation coordinate open state', () => {
+  const queries = []
+  const media = { matches: true, addEventListener: () => {}, removeEventListener: () => {} }
+  globalThis.window = {
+    matchMedia: (q) => { queries.push(q); return media },
+    localStorage: { getItem: () => '0', setItem: () => {} },
+  }
+  let state
+  let navReq
+  const app = createApp({
+    setup() {
+      state = useSidebarExpansion()
+      navReq = useShellNavigationOpenRequest()
+      return () => h('div')
+    },
+  })
+  app.mount({})
+  assert.ok(queries.includes('(max-width: 767px)'))
+  assert.equal(state.sidebarExpanded.value, false)
+  state.openNarrowSidebar()
+  assert.equal(state.sidebarExpanded.value, true)
+  state.closeNarrowSidebar()
+  assert.equal(state.sidebarExpanded.value, false)
+  const before = navReq.value
+  requestOpenShellNavigation()
+  assert.equal(navReq.value, before + 1)
+  app.unmount()
+  delete globalThis.window
 })

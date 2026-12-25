@@ -13,6 +13,7 @@ import { Check, ChevronRight, Circle, Download, Info, Loader2, MapPin } from 'lu
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
 import AIHoverDetailCard from '@portal/agentkit/AIHoverDetailCard.vue'
+import AIMobileSheet from '@portal/agentkit/AIMobileSheet.vue'
 import { useHoverDetailCard } from '@portal/agentkit/useHoverDetailCard'
 import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import { resolveSkillVisual } from '@portal/agentkit/skillIcons'
@@ -268,9 +269,32 @@ function triggerOpenSkill(): void {
   if (payload?.kind === 'skill') emit('open-skill', payload.skillID)
 }
 
+const mobileSkillSheet = ref<{ skillID: string; title: string; description: string } | null>(null)
+
+function isCoarseTouchPointer(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    && window.matchMedia('(pointer: coarse)').matches
+}
+
+function openMobileSkillSheet(): void {
+  const s = mobileSkillSheet.value
+  mobileSkillSheet.value = null
+  if (s && props.canOpenSkill) emit('open-skill', s.skillID)
+}
+
 function triggerInlineSkillClick(skillID: string): void {
-  if (!props.canOpenSkill) return
   inlineHover.close()
+  if (isCoarseTouchPointer()) {
+    const label = props.skillLabels?.[skillID] || skillID
+    const meta = props.skillCatalog?.find(s => s.id === skillID || s.name === skillID)
+    mobileSkillSheet.value = {
+      skillID,
+      title: meta?.name || label,
+      description: meta?.description || 'Skill referenced in this message.',
+    }
+    return
+  }
+  if (!props.canOpenSkill) return
   emit('open-skill', skillID)
 }
 
@@ -1251,5 +1275,21 @@ onBeforeUnmount(() => {
       @action="triggerOpenSkill"
       @close="inlineHover.close"
     />
+    <AIMobileSheet
+      :open="Boolean(mobileSkillSheet)"
+      :title="mobileSkillSheet ? `@${mobileSkillSheet.title}` : 'Skill'"
+      test-id="message-skill-mobile-sheet"
+      @close="mobileSkillSheet = null"
+    >
+      <p class="k-ai-mobile-sheet__desc">{{ mobileSkillSheet?.description }}</p>
+      <button
+        v-if="canOpenSkill"
+        type="button"
+        class="k-ai-mobile-sheet__action-row"
+        @click="openMobileSkillSheet"
+      >
+        Open skill
+      </button>
+    </AIMobileSheet>
   </div>
 </template>

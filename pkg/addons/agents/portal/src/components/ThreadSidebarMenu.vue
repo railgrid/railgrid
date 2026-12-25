@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, Lock, Users } from 'lucide-vue-next'
+import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, Lock, Users, X } from 'lucide-vue-next'
+import { trapTabInContainer } from '@portal/portalkit/focusTrap'
 import type {
   ThreadGroupBy,
   ThreadSidebarPrefs,
@@ -281,7 +282,12 @@ function onDocPointerDown(event: PointerEvent): void {
 }
 
 function onDocKeydown(event: KeyboardEvent): void {
-  if (!props.open || event.key !== 'Escape') return
+  if (!props.open) return
+  if (event.key === 'Tab' && !desktopViewport.value) {
+    trapTabInContainer(event, panelRef.value)
+    return
+  }
+  if (event.key !== 'Escape') return
   event.preventDefault()
   event.stopPropagation()
   if (inlineSubmenu.value) {
@@ -351,17 +357,31 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div
+      v-if="open && !desktopViewport"
+      class="k-ai-mobile-sheet-backdrop"
+      aria-hidden="true"
+      @click="onClose"
+    />
+    <div
       v-if="open"
       ref="panelRef"
       class="agents-thread-menu agents-sidebar-menu"
-      :style="panelStyle"
-      role="menu"
+      :class="{ 'k-ai-mobile-sheet': !desktopViewport }"
+      :style="desktopViewport ? panelStyle : undefined"
+      :role="!desktopViewport ? 'dialog' : 'menu'"
+      :aria-modal="!desktopViewport ? 'true' : undefined"
       aria-label="Customize sidebar"
       data-testid="threads-sidebar-menu"
       tabindex="-1"
       @mouseenter="cancelSubmenuClose"
       @mouseleave="scheduleSubmenuClose"
     >
+      <div v-if="!desktopViewport && !inlineSubmenu" class="k-ai-mobile-sheet__head">
+        <span class="k-ai-mobile-sheet__title">Customize sidebar</span>
+        <button type="button" class="k-ai-mobile-sheet__btn" aria-label="Close" @click="onClose">
+          <X :size="18" :stroke-width="1.9" aria-hidden="true" />
+        </button>
+      </div>
       <template v-if="inlineSubmenu">
         <div class="agents-thread-menu__subhead">
           <button

@@ -14,8 +14,10 @@ import {
   Monitor,
   Search,
   Settings,
+  X,
 } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from './styles'
+import { restoreFocusTarget, trapTabInContainer } from '../portalkit/focusTrap'
 import ConfigureBranchesModal from './ConfigureBranchesModal.vue'
 import LocalProjectModal, { type RemovedLocalProjectEvent } from './LocalProjectModal.vue'
 import type {
@@ -60,7 +62,14 @@ const emit = defineEmits<{
 ensureAgentUIStyles()
 
 const trayEl = ref<HTMLElement | null>(null)
+const projectTriggerRef = ref<HTMLElement | null>(null)
+const worktreeTriggerRef = ref<HTMLElement | null>(null)
+const projectMenuRef = ref<HTMLElement | null>(null)
+const worktreeMenuRef = ref<HTMLElement | null>(null)
 const openMenu = ref<'project' | 'worktree' | null>(null)
+const desktopViewport = ref(typeof window === 'undefined' || typeof window.matchMedia !== 'function' ? true : window.matchMedia('(min-width: 768px)').matches)
+const desktopMenuStyle = ref<Record<string, string>>({})
+let viewportQuery: MediaQueryList | null = null
 const branchesModalOpen = ref(false)
 const modalOpen = ref(false)
 const editingProject = ref<LocalProjectEntry | null>(null)
@@ -190,6 +199,28 @@ const filteredWorktrees = computed(() => {
   return worktrees.value.filter(w => w.name.toLowerCase().includes(q) || (w.branch ?? '').toLowerCase().includes(q))
 })
 
+function updateDesktopMenuPosition() {
+  if (!desktopViewport.value || !openMenu.value || typeof window === 'undefined') {
+    desktopMenuStyle.value = {}
+    return
+  }
+  const trigger = openMenu.value === 'project' ? projectTriggerRef.value : worktreeTriggerRef.value
+  if (!trigger) return
+  const rect = trigger.getBoundingClientRect()
+  const maxW = Math.min(openMenu.value === 'worktree' ? 340 : 300, window.innerWidth - 16)
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - maxW - 8))
+  const bottom = Math.max(8, window.innerHeight - rect.top + 8)
+  desktopMenuStyle.value = {
+    position: 'fixed',
+    left: `${Math.round(left)}px`,
+    bottom: `${Math.round(bottom)}px`,
+    top: 'auto',
+    right: 'auto',
+    maxWidth: `${Math.round(maxW)}px`,
+    maxHeight: `${Math.min(420, Math.max(120, Math.round(rect.top - 16)))}px`,
+  }
+}
+
 function toggleMenu(name: 'project' | 'worktree') {
   if (props.disabled) return
   if (openMenu.value === name) {
@@ -197,6 +228,7 @@ function toggleMenu(name: 'project' | 'worktree') {
     return
   }
   openMenu.value = name
+  updateDesktopMenuPosition()
   if (name === 'worktree') void loadWorktrees()
 }
 
@@ -385,17 +417,39 @@ function onRemoved(payload: RemovedLocalProjectEvent) {
   editingProject.value = null
 }
 
-function onDocClick(e: MouseEvent) {
-  if (openMenu.value && trayEl.value && !trayEl.value.contains(e.target as Node)) {
-    openMenu.value = null
+function onDocClick(e: Event) {
+  if (!openMenu.value) return
+  const target = e.target as Node | null
+  if (!target) return
+  if (trayEl.value?.contains(target)) return
+  if (projectMenuRef.value?.contains(target)) return
+  if (worktreeMenuRef.value?.contains(target)) return
+  openMenu.value = null
+}
+
+function onViewportChange(event: MediaQueryListEvent | MediaQueryList) {
+  desktopViewport.value = event.matches
+  updateDesktopMenuPosition()
+}
+
+function closeMenu(restoreFocus = false) {
+  const prev = openMenu.value
+  openMenu.value = null
+  if (restoreFocus && prev) {
+    restoreFocusTarget(prev === 'project' ? projectTriggerRef.value : worktreeTriggerRef.value)
   }
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && openMenu.value && !modalOpen.value && !branchesModalOpen.value) {
+  if (!openMenu.value || modalOpen.value || branchesModalOpen.value) return
+  if (e.key === 'Tab' && !desktopViewport.value) {
+    trapTabInContainer(e, openMenu.value === 'project' ? projectMenuRef.value : worktreeMenuRef.value)
+    return
+  }
+  if (e.key === 'Escape') {
     e.preventDefault()
     e.stopPropagation()
-    openMenu.value = null
+    closeMenu(true)
   }
 }
 
@@ -445,12 +499,22 @@ watch(
 )
 
 onMounted(() => {
-  document.addEventListener('mousedown', onDocClick)
+  if (typeof window.matchMedia === 'function') {
+    viewportQuery = window.matchMedia('(min-width: 768px)')
+    desktopViewport.value = viewportQuery.matches
+    viewportQuery.addEventListener?.('change', onViewportChange)
+  }
+  document.addEventListener('pointerdown', onDocClick, true)
   window.addEventListener('keydown', onKeydown, true)
+  window.addEventListener('resize', updateDesktopMenuPosition)
+  window.addEventListener('scroll', updateDesktopMenuPosition, true)
 })
 onBeforeUnmount(() => {
-  document.removeEventListener('mousedown', onDocClick)
+  viewportQuery?.removeEventListener?.('change', onViewportChange)
+  document.removeEventListener('pointerdown', onDocClick, true)
   window.removeEventListener('keydown', onKeydown, true)
+  window.removeEventListener('resize', updateDesktopMenuPosition)
+  window.removeEventListener('scroll', updateDesktopMenuPosition, true)
 })
 </script>
 
@@ -472,6 +536,7 @@ onBeforeUnmount(() => {
 
         <template v-else>
           <button
+            ref="projectTriggerRef"
             type="button"
             class="ew-tray__btn"
             :class="{ 'is-open': openMenu === 'project' }"
@@ -488,7 +553,25 @@ onBeforeUnmount(() => {
             <ChevronDown :size="12" aria-hidden="true" />
           </button>
 
-          <div v-if="openMenu === 'project'" class="ew-tray__menu ew-tray__menu--projects" role="dialog" aria-label="Choose Project">
+          <Teleport to="body">
+            <div v-if="openMenu === 'project' && !desktopViewport" class="k-ai-mobile-sheet-backdrop" aria-hidden="true" @click="closeMenu(true)" />
+            <div
+              v-if="openMenu === 'project'"
+              ref="projectMenuRef"
+              class="ew-tray__menu ew-tray__menu--projects"
+              :class="{ 'k-ai-mobile-sheet k-ai-mobile-sheet--framed': !desktopViewport }"
+              :style="desktopViewport ? desktopMenuStyle : undefined"
+              role="dialog"
+              :aria-modal="!desktopViewport ? 'true' : undefined"
+              aria-label="Choose Project"
+            >
+              <header v-if="!desktopViewport" class="k-ai-mobile-sheet__head">
+                <h2 class="k-ai-mobile-sheet__title">Choose project</h2>
+                <button type="button" class="k-ai-mobile-sheet__btn" aria-label="Close" @click="closeMenu(true)">
+                  <X :size="18" :stroke-width="1.9" aria-hidden="true" />
+                </button>
+              </header>
+              <div :class="{ 'k-ai-mobile-sheet__body': !desktopViewport }">
             <template v-if="showHostedProjects">
               <div class="ew-tray__section-head">Hosted Projects</div>
               <button
@@ -580,13 +663,16 @@ onBeforeUnmount(() => {
               <span class="ew-tray__item-title">No Project</span>
               <Check v-if="!selectedHostedProject && !modelValue" :size="14" aria-hidden="true" />
             </button>
-          </div>
+              </div>
+            </div>
+          </Teleport>
         </template>
       </div>
 
       <!-- 2. Checkout / Worktree selector -->
       <div v-if="showWorktreeControl" class="ew-tray__slot">
         <button
+          ref="worktreeTriggerRef"
           type="button"
           class="ew-tray__btn"
           :class="{ 'is-open': openMenu === 'worktree' }"
@@ -601,7 +687,25 @@ onBeforeUnmount(() => {
           <ChevronDown :size="12" aria-hidden="true" />
         </button>
 
-        <div v-if="openMenu === 'worktree'" class="ew-tray__menu ew-tray__menu--wide" role="dialog" aria-label="Choose checkout or worktree">
+        <Teleport to="body">
+          <div v-if="openMenu === 'worktree' && !desktopViewport" class="k-ai-mobile-sheet-backdrop" aria-hidden="true" @click="closeMenu(true)" />
+          <div
+            v-if="openMenu === 'worktree'"
+            ref="worktreeMenuRef"
+            class="ew-tray__menu ew-tray__menu--wide"
+            :class="{ 'k-ai-mobile-sheet k-ai-mobile-sheet--framed': !desktopViewport }"
+            :style="desktopViewport ? desktopMenuStyle : undefined"
+            role="dialog"
+            :aria-modal="!desktopViewport ? 'true' : undefined"
+            aria-label="Choose checkout or worktree"
+          >
+            <header v-if="!desktopViewport" class="k-ai-mobile-sheet__head">
+              <h2 class="k-ai-mobile-sheet__title">Checkout or worktree</h2>
+              <button type="button" class="k-ai-mobile-sheet__btn" aria-label="Close" @click="closeMenu(true)">
+                <X :size="18" :stroke-width="1.9" aria-hidden="true" />
+              </button>
+            </header>
+            <div :class="{ 'k-ai-mobile-sheet__body': !desktopViewport }">
           <button
             type="button"
             class="ew-tray__item"
@@ -638,7 +742,7 @@ onBeforeUnmount(() => {
           <div class="ew-tray__divider" />
           <div class="ew-tray__search">
             <Search :size="12" aria-hidden="true" />
-            <input v-model="worktreeQuery" type="text" placeholder="Search past worktrees…" />
+            <input v-model="worktreeQuery" type="text" aria-label="Search past worktrees" placeholder="Search past worktrees…" />
           </div>
 
           <div v-if="worktreesLoading" class="ew-tray__empty">
@@ -663,7 +767,9 @@ onBeforeUnmount(() => {
               <span v-else-if="wt.external" class="ew-tray__tag ew-tray__tag--ext">external</span>
             </button>
           </div>
-        </div>
+            </div>
+          </div>
+        </Teleport>
       </div>
       <span v-else-if="activeProject && !selectedGitFolders.length" class="ew-tray__static">Local folder (non-git)</span>
 

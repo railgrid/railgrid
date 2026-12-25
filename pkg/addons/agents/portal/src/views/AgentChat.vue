@@ -126,7 +126,7 @@ import { useWorkspaceFileLinks } from '../chat/useWorkspaceFileLinks'
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
-const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean; canOpenFileInWorkbench?: boolean }>(), {
+const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; hideDesktopHeaderActionsOnMobile?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean; canOpenFileInWorkbench?: boolean }>(), {
   allowHostedProjectSwitch: true,
 })
 const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus; activeRequestKind?: RequestKind }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-file': [target: FileLinkTarget]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'pull-requests-change': [items: TrackedPullRequest[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus; requestKind?: RequestKind }] }>()
@@ -1279,6 +1279,26 @@ const mobileRailOpen = ref(false)
 const mobileRailTrigger = ref<HTMLButtonElement | null>(null)
 const conversationRail = ref<ConversationRailHandle | null>(null)
 const conversationRailExpanded = computed(() => conversationRail.value?.expanded ?? true)
+const mobileViewport = ref(
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(max-width: 767px)').matches
+    : false,
+)
+let mobileViewportQuery: MediaQueryList | null = null
+function onMobileViewportChange(event: MediaQueryListEvent | MediaQueryList): void {
+  mobileViewport.value = event.matches
+}
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mobileViewportQuery = window.matchMedia('(max-width: 767px)')
+    mobileViewport.value = mobileViewportQuery.matches
+    mobileViewportQuery.addEventListener?.('change', onMobileViewportChange)
+  }
+})
+onBeforeUnmount(() => {
+  mobileViewportQuery?.removeEventListener?.('change', onMobileViewportChange)
+})
+const questionCollapsed = ref(false)
 
 function isNarrowViewport(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches
@@ -2558,6 +2578,22 @@ const dockedInterrupt = computed(() => {
 })
 const dockedQuestion = computed(() => dockedInterrupt.value && pendingIsQuestion(dockedInterrupt.value) ? dockedInterrupt.value : undefined)
 const dockedApproval = computed(() => dockedInterrupt.value && !pendingIsQuestion(dockedInterrupt.value) ? dockedInterrupt.value : undefined)
+const hideComposerForMobileInterrupt = computed(() =>
+  mobileViewport.value && (Boolean(dockedApproval.value) || (Boolean(dockedQuestion.value) && !questionCollapsed.value)),
+)
+watch(() => dockedQuestion.value?.inboxID, () => {
+  questionCollapsed.value = false
+})
+
+const chatShellRef = ref<HTMLElement | null>(null)
+function handleMobileBlockedFix(): void {
+  const root = chatShellRef.value
+  if (showBlockedCard.value) {
+    root?.querySelector('.agents-blocked-card')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    return
+  }
+  root?.querySelector<HTMLButtonElement>('.k-ai-model-menu__trigger')?.click()
+}
 
 async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | 'answer', response?: QuestionReply): Promise<void> {
   const sid = chat.value?.sessionID
@@ -3148,7 +3184,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="agents-chat-shell" :class="{ 'agents-chat-shell--compact': compact }">
+  <div ref="chatShellRef" class="agents-chat-shell" :class="{ 'agents-chat-shell--compact': compact, 'agents-chat-shell--mobile-details': hideDesktopHeaderActionsOnMobile }">
     <RenameChatDialog v-if="renameTarget" :title="renameTarget.title" :busy="renameBusy" :error="renameError" @save="saveRename($event)" @close="cancelRename" />
     <AIConversationHeader
       v-if="!compact"
@@ -3192,7 +3228,7 @@ onBeforeUnmount(() => {
         </div>
       </slot>
       <span v-if="renameError && !renameTarget" class="agents-chat-rename-error" role="alert">{{ renameError }}</span>
-      <span v-if="sessionID && !messagesHasSnapshot && !loadError" class="muted" role="status">Loading conversation…</span>
+      <span v-if="sessionID && !messagesHasSnapshot && !loadError" class="muted agents-chat-head-loading" role="status">Loading conversation…</span>
       <span
         v-if="blockedHeaderBadge"
         class="agents-blocked-header-badge"
@@ -3221,7 +3257,19 @@ onBeforeUnmount(() => {
         <ThreadDockButtons v-if="!sideQuestion && sessionID" :ctx="liveCtx" />
         <slot name="actions" :has-draft="!!draft.trim()" :streaming="composerHasActiveRun" />
       </div>
+      <div v-if="sessionID && !messagesHasSnapshot && !loadError" class="agents-chat-head-progress" aria-hidden="true" />
     </AIConversationHeader>
+    <div
+      v-if="!compact && blockedHeaderBadge && mobileViewport"
+      class="agents-blocked-mobile-strip"
+      :class="`is-${blockedHeaderBadge.tone}`"
+      role="status"
+      data-agent-mobile-blocked-strip
+    >
+      <TriangleAlert :size="14" :stroke-width="2" aria-hidden="true" />
+      <span class="agents-blocked-mobile-strip__label">{{ blockedHeaderBadge.label }}</span>
+      <button type="button" class="agents-blocked-mobile-strip__btn" @click="handleMobileBlockedFix">Fix</button>
+    </div>
 
     <AIConversationLayout v-show="!conversationHidden" class="agents-chat" aria-label="Agent conversation">
       <slot name="rail" />
@@ -3440,6 +3488,7 @@ onBeforeUnmount(() => {
                 collapsible
                 :busy="approvalBusy[dockedQuestion.inboxID] === 'answer'"
                 :disabled="!!approvalBusy[dockedQuestion.inboxID]"
+                @update:collapsed="questionCollapsed = $event"
                 @answer="resolveApproval(dockedQuestion.inboxID, 'answer', $event)"
               />
             </div>
@@ -3461,7 +3510,7 @@ onBeforeUnmount(() => {
             >
               <WorkspaceActionsNav :ctx="liveCtx" />
             </div>
-            <form class="agents-composer k-ai-composer-dock" @submit.prevent="send">
+            <form v-show="!hideComposerForMobileInterrupt" class="agents-composer k-ai-composer-dock" @submit.prevent="send">
               <div
                 v-if="agent && !agentReady && !showBlockedCard && readiness.state === 'blocked' && blockedRecovery"
                 :id="domID('agents-composer-readiness')"
