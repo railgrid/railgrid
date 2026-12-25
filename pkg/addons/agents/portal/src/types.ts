@@ -729,11 +729,11 @@ export interface TriggerFilterVerdict {
 
 // ---- assistant engine & chat view model (promoted to @portal/agentkit) ----
 
-export { pendingIsQuestion } from '@portal/agentkit/thread/types'
+export { activeRequestKindForTurn, isWaitingOnQuestion, pendingIsQuestion } from '@portal/agentkit/thread/types'
 export type {
   AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall,
   EventType, Item, ItemStatus, ItemType, PendingApproval, QuestionAnswers,
-  QuestionReply, Request, Session, SessionEvent, SessionSnapshot, SubagentCall,
+  QuestionReply, Request, RequestKind, Session, SessionEvent, SessionSnapshot, SubagentCall,
   SubagentStatus, SubagentStep, SubagentTurn, ToolApp, ToolCall, ToolUI, ToolUIPlacement, Turn,
   TurnStatus, TurnUsage, Usage,
 } from '@portal/agentkit/thread/types'

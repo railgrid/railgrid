@@ -108,7 +108,7 @@ import { buildThreadHref, isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
-import { pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type EdgeWorkspaceSetting, type InputCapabilities, type QuestionReply, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import { activeRequestKindForTurn, isWaitingOnQuestion, pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type EdgeWorkspaceSetting, type InputCapabilities, type QuestionReply, type RequestKind, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
@@ -129,7 +129,7 @@ import { useWorkspaceFileLinks } from '../chat/useWorkspaceFileLinks'
 const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean; canOpenFileInWorkbench?: boolean }>(), {
   allowHostedProjectSwitch: true,
 })
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-file': [target: FileLinkTarget]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus; activeRequestKind?: RequestKind }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-file': [target: FileLinkTarget]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus; requestKind?: RequestKind }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -543,6 +543,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
             ...snapshot.session,
             activeTurnID: snapshot.session.activeTurnID || undefined,
             activeTurnStatus: snapshot.session.activeTurnStatus || undefined,
+            activeRequestKind: snapshot.session.activeRequestKind || undefined,
           })
         }
       }
@@ -885,7 +886,6 @@ watch(() => turn.value?.id, (current, previous) => {
     if (sessionID.value && chat.value && hasTriggeredTurns(chat.value.turns.values())) void loadRunLinks(sessionID.value)
   }
 })
-
 const workspaceFileRefreshTick = ref(0)
 const effectiveActiveProject = computed(() => {
   const direct = props.activeProject?.trim()
@@ -907,11 +907,18 @@ const { fileLinkIndex } = useWorkspaceFileLinks({
   messages: () => messages.value,
   refreshToken: () => workspaceFileRefreshTick.value,
 })
-watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id ?? '', () => turn.value?.status ?? ''], ([id, hydrated, turnID, status]) => {
+const activeRequestKind = computed<RequestKind | undefined>(() => {
+  void chatVersion.value
+  const state = chat.value
+  if (!state) return undefined
+  return activeRequestKindForTurn(turn.value, pendingRequests(state))
+})
+watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id ?? '', () => turn.value?.status ?? '', () => activeRequestKind.value ?? ''], ([id, hydrated, turnID, status, requestKind]) => {
   if (!id || id !== sessionID.value || !hydrated) return
   const nextID = turnID || undefined
   const nextStatus = (status || undefined) as TurnStatus | undefined
-  const sig = `${props.name}:${id}:${nextID ?? ''}:${nextStatus ?? ''}`
+  const nextRequestKind = (nextStatus === 'waiting' && requestKind ? requestKind : undefined) as RequestKind | undefined
+  const sig = `${props.name}:${id}:${nextID ?? ''}:${nextStatus ?? ''}:${nextRequestKind ?? ''}`
   if (sig !== lastEmittedTurnSig) {
     lastEmittedTurnSig = sig
     emit('session-turn-change', {
@@ -919,14 +926,15 @@ watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id 
       agent: props.name,
       activeTurnID: nextID,
       activeTurnStatus: nextStatus,
+      activeRequestKind: nextRequestKind,
     })
   }
-  emit('turn-status', { agent: props.name, sessionId: id, turnId: nextID, status: nextStatus })
+  emit('turn-status', { agent: props.name, sessionId: id, turnId: nextID, status: nextStatus, requestKind: nextRequestKind })
   const index = sessions.value.findIndex(item => item.id === id)
   if (index < 0) return
   const current = sessions.value[index]
-  if (current.activeTurnID === nextID && current.activeTurnStatus === nextStatus) return
-  sessions.value.splice(index, 1, { ...current, activeTurnID: nextID, activeTurnStatus: nextStatus })
+  if (current.activeTurnID === nextID && current.activeTurnStatus === nextStatus && current.activeRequestKind === nextRequestKind) return
+  sessions.value.splice(index, 1, { ...current, activeTurnID: nextID, activeTurnStatus: nextStatus, activeRequestKind: nextRequestKind })
 }, { immediate: true })
 
 // ---- the route ----------------------------------------------------------------
@@ -1032,14 +1040,17 @@ const conversationItems = computed<AIConversationItem[]>(() => {
     const projectKey = resolveSessionProject(props.api.cluster, props.name, session)
     const project = projectKey ? projectByName.get(projectKey) : undefined
     const tag = project ? projectStatusTag(project) : undefined
+    const isLive = session.id === chat.value?.sessionID && sessionHydrated.value
+    const effectiveStatus = isLive ? turn.value?.status : session.activeTurnStatus
+    const effectiveRequestKind = isLive ? activeRequestKind.value : session.activeRequestKind
     return {
       id: session.id,
       title: sessionDisplayTitle(session),
-      status: (session.id === chat.value?.sessionID
-        ? isTurnSpinning(turn.value?.status)
-        : isTurnSpinning(session.activeTurnStatus))
-        ? 'active'
-        : undefined,
+      status: isWaitingOnQuestion(effectiveStatus, effectiveRequestKind)
+        ? 'waiting-question'
+        : isTurnSpinning(effectiveStatus)
+          ? 'active'
+          : undefined,
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
       ...(projectKey ? {

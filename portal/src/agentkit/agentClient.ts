@@ -7,6 +7,7 @@ import { parseSSEFrame, readSSE, type SSEFrame } from './thread/sse'
 import type { Item, Request, SessionEvent } from './thread/types'
 
 export type AgentTurnStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted' | (string & {})
+export type AgentRequestKind = 'approval' | 'input' | (string & {})
 
 export type AgentItemType =
   | 'user_message'
@@ -31,6 +32,7 @@ export interface AgentSession {
   archived?: boolean
   activeTurnID?: string
   activeTurnStatus?: AgentTurnStatus
+  activeRequestKind?: AgentRequestKind
   eventSeq?: number
   itemSeq?: number
   createdAt?: string

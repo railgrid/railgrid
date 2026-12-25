@@ -12,6 +12,7 @@ import {
   Archive,
   ChevronDown,
   ChevronRight,
+  CircleHelp,
   Folder,
   Loader2,
   Mail,
@@ -141,6 +142,7 @@ const labels = computed(() => ({
   loading: 'Loading threads',
   list: 'Assistant threads',
   unread: 'Unread thread',
+  waitingQuestion: 'Waiting for your answer',
   updating: 'Updating thread',
   pin: 'Pin thread',
   unpin: 'Unpin thread',
@@ -837,7 +839,7 @@ defineExpose({
                 <li v-for="thread in section.threads" :key="thread.id">
                   <div
                     class="k-ai-conversation-rail__item"
-                    :class="{ 'is-active': activeThreadID === thread.id, 'is-running': thread.status === 'active', 'has-actions': inlineActionCount > 0 }"
+                    :class="{ 'is-active': activeThreadID === thread.id, 'is-running': thread.status === 'active', 'is-waiting-question': thread.status === 'waiting-question', 'has-actions': inlineActionCount > 0 }"
                     :style="inlineActionCount > 0 ? { '--k-ai-rail-action-count': String(inlineActionCount) } : undefined"
                     @mouseenter="hoveredThreadID = thread.id"
                     @mouseleave="hoveredThreadID = ''"
@@ -857,10 +859,21 @@ defineExpose({
                       @dblclick.stop.prevent="doubleClickThread(thread.id)"
                       @keydown="handleThreadKeydown($event, thread.id)"
                     >
-                      <span v-if="unreadThreadIDSet.has(thread.id) && thread.status !== 'active'" class="k-ai-conversation-rail__unread" :aria-label="labels.unread" />
+                      <span v-if="unreadThreadIDSet.has(thread.id) && thread.status !== 'active' && thread.status !== 'waiting-question'" class="k-ai-conversation-rail__unread" :aria-label="labels.unread" />
                       <span v-else-if="capabilities.unread" class="k-ai-conversation-rail__unread k-ai-conversation-rail__unread--empty" aria-hidden="true" />
                       <AIOverflowTitle class="k-ai-conversation-rail__item-title" :text="displayTitle(thread)" :active="hoveredThreadID === thread.id || focusedThreadID === thread.id" />
                       <Loader2 v-if="threadIsBusy(thread)" class="k-ai-conversation-rail__item-spinner" :stroke-width="1.75" :aria-label="thread.status === 'active' ? 'Running' : labels.updating" />
+                      <span
+                        v-else-if="thread.status === 'waiting-question'"
+                        class="k-ai-conversation-rail__item-question"
+                        role="img"
+                        :title="labels.waitingQuestion"
+                        :aria-label="labels.waitingQuestion"
+                        data-testid="conversation-rail-question-icon"
+                      >
+                        <CircleHelp :size="14" :stroke-width="1.85" aria-hidden="true" />
+                        <span class="k-ai-conversation-rail__item-question-dot" aria-hidden="true" />
+                      </span>
                     </button>
                     <div aria-hidden="true" class="k-ai-conversation-rail__item-fade" :style="{ backgroundImage: activeThreadID === thread.id ? ACTIVE_THREAD_FADE : RESTING_THREAD_FADE }" />
                     <div v-if="capabilities.pin || capabilities.archive || capabilities.delete" class="k-ai-conversation-rail__item-actions">

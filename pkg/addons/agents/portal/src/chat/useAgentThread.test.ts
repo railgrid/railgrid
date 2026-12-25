@@ -946,7 +946,8 @@ describe('useAgentThread composable', () => {
                   id: 's-1',
                   title: 'Original',
                   activeTurnID: 't-1',
-                  activeTurnStatus: 'running',
+                  activeTurnStatus: 'waiting',
+                  activeRequestKind: 'input',
                   createdBy: 'u1',
                   visibility: 'private',
                   eventSeq: 1,
@@ -969,7 +970,8 @@ describe('useAgentThread composable', () => {
               id: 's-1',
               title: 'Original',
               activeTurnID: 't-1',
-              activeTurnStatus: 'running',
+              activeTurnStatus: 'waiting',
+              activeRequestKind: 'input',
               createdBy: 'u1',
               visibility: 'private',
               eventSeq: 1,
@@ -1021,10 +1023,11 @@ describe('useAgentThread composable', () => {
     await flushMicrotasks()
 
     // Older frame at 21:00:00Z (< 21:00:00.5Z despite "." < "Z") must NOT revert Local T1,
-    // AND omitted activeTurnID/activeTurnStatus must clear the running state on sessions.value!
+    // AND omitted activeTurnID/activeTurnStatus/activeRequestKind must clear the waiting state on sessions.value!
     expect(thread.session.value?.title).toBe('Local T1')
     expect(thread.sessions.value[0]?.activeTurnStatus).toBeUndefined()
     expect(thread.sessions.value[0]?.activeTurnID).toBeUndefined()
+    expect(thread.sessions.value[0]?.activeRequestKind).toBeUndefined()
 
     // Stale in-flight list resolving afterward must still preserve Local T1.
     releaseStaleList(jsonResponse({
