@@ -19,8 +19,10 @@ line; a newer `go.mod` still works, the toolchain is downloaded on each run.
 
 ## Jobs
 
-All of them start on every pull request to `v2` that changes more than
-Markdown, and all are required.
+All of them are required and path-scoped in `/.prow.yaml`: Markdown-only PRs
+start none, pure-frontend PRs skip Go jobs (`build` still runs when shared UI
+kit or quickstart portals change, to run `verify-addon-scaffold`), and Go-only
+PRs skip `portal`.
 
 | Job | Runs | Locally |
 | --- | ---- | ------- |

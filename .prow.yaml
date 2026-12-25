@@ -9,8 +9,10 @@
 # These jobs gate pull requests to main (and to v2, its name until the
 # December 2026 branch rename; drop that pattern once nothing targets it).
 # None is `optional`, so Tide does not merge past a red one; an approver can
-# waive a job on one PR with `/override <context>`. Markdown-only PRs start
-# none of them.
+# waive a job on one PR with `/override <context>`. Jobs are path-scoped so
+# Markdown-only PRs start none, pure-frontend PRs skip Go jobs (keeping
+# `build` when shared UI kit or quickstart portals change), and Go-only PRs
+# skip `portal`.
 #
 # Nothing here needs Docker: the e2e suite runs the hub binary with an
 # embedded kcp, so no job is privileged.
@@ -21,7 +23,7 @@
 presubmits:
   # make build, license headers, generated code, go vet.
   - name: pull-railgrid-v2-build
-    skip_if_only_changed: '\.md$'
+    skip_if_only_changed: '^(.+\.md|portal/(public|src/(assets|auth|components|composables|pages|router|stores|telemetry))/.+|pkg/addons/(agents|ai|code|edges|infrastructure)/portal/((src|public|dist)/.+|\.(gitignore|gitkeep)|[^/]+\.(json|ts|mts|cts|js|mjs|cjs|vue|css|html|svg|ico|txt)))$'
     branches:
       - ^main$
       - ^v2$
@@ -45,7 +47,7 @@ presubmits:
 
   # golangci-lint, the e2e suite included (build tag e2e in .golangci.yml).
   - name: pull-railgrid-v2-lint
-    skip_if_only_changed: '\.md$'
+    skip_if_only_changed: '^(.+\.md|portal/.+|pkg/addons/[^/]+/portal/((src|public|dist)/.+|\.(gitignore|gitkeep)|[^/]+\.(json|ts|mts|cts|js|mjs|cjs|vue|css|html|svg|ico|txt)))$'
     branches:
       - ^main$
       - ^v2$
@@ -76,7 +78,7 @@ presubmits:
 
   # Go unit tests under the race detector.
   - name: pull-railgrid-v2-test
-    skip_if_only_changed: '\.md$'
+    skip_if_only_changed: '^(.+\.md|portal/.+|pkg/addons/[^/]+/portal/((src|public|dist)/.+|\.(gitignore|gitkeep)|[^/]+\.(json|ts|mts|cts|js|mjs|cjs|vue|css|html|svg|ico|txt)))$'
     branches:
       - ^main$
       - ^v2$
@@ -100,7 +102,7 @@ presubmits:
 
   # Portal unit tests, type check and build, then the hub with it embedded.
   - name: pull-railgrid-v2-portal
-    skip_if_only_changed: '\.md$'
+    run_if_changed: '^(portal/|pkg/addons/[^/]+/portal/|pkg/addons/infrastructure/dev-agent/|pkg/addons/sdk/mcpsources/|pkg/virtual-workspaces/portal/|deploy/Dockerfile\.|hack/(verify-image-portals\.sh|compose-addon-portal\.sh|ci/prow/)|Makefile$|\.prow\.yaml$)'
     branches:
       - ^main$
       - ^v2$
@@ -125,7 +127,7 @@ presubmits:
   # The end-to-end suite: the hub binary with an embedded kcp, driven through
   # kcp's address (test/e2e). The hub log is kept as an artifact.
   - name: pull-railgrid-v2-e2e
-    skip_if_only_changed: '\.md$'
+    skip_if_only_changed: '^(.+\.md|portal/.+|pkg/addons/[^/]+/portal/((src|public|dist)/.+|\.(gitignore|gitkeep)|[^/]+\.(json|ts|mts|cts|js|mjs|cjs|vue|css|html|svg|ico|txt)))$'
     branches:
       - ^main$
       - ^v2$
@@ -162,7 +164,7 @@ presubmits:
   # (PlatformAddon spec.placement Hub): kcp forwards to <hub>/services/<name>
   # instead of to a server of the add-on's own. The hub log is an artifact.
   - name: pull-railgrid-v2-e2e-hosted
-    skip_if_only_changed: '\.md$'
+    skip_if_only_changed: '^(.+\.md|portal/.+|pkg/addons/[^/]+/portal/((src|public|dist)/.+|\.(gitignore|gitkeep)|[^/]+\.(json|ts|mts|cts|js|mjs|cjs|vue|css|html|svg|ico|txt)))$'
     branches:
       - ^main$
       - ^v2$
