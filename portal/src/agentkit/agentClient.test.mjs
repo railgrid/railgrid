@@ -74,6 +74,31 @@ test('listSessions and getSnapshot unwrap result envelopes safely', async () => 
   assert.equal(snap.turns.length, 1)
 })
 
+test('searchSessions forwards query and unwraps matches envelope', async () => {
+  const calls = []
+  const client = createAgentChatClient({
+    cluster: 'c1',
+    fetch: async (url, init) => {
+      calls.push({ url, body: init?.body ? JSON.parse(init.body) : null })
+      return jsonResponse({
+        result: {
+          items: [{ id: 's-2', title: 'Cleanup' }],
+          continue: 'tok-1',
+          matches: { 's-2': { matchedIn: 'content', snippet: 'updated PR #1446', itemSeq: 4, itemType: 'agent_message' } },
+        },
+      })
+    },
+  }, 'helper')
+
+  const page = await client.searchSessions({ query: '1446', limit: 50 })
+  assert.deepEqual(calls[0].body, { input: { query: '1446', limit: 50 } })
+  assert.equal(page.continue, 'tok-1')
+  assert.deepEqual(page.items, [{ id: 's-2', title: 'Cleanup' }])
+  assert.deepEqual(page.matches, {
+    's-2': { matchedIn: 'content', snippet: 'updated PR #1446', itemSeq: 4, itemType: 'agent_message' },
+  })
+})
+
 test('projectAgentTurns skips empty commentary cards, formats JSON args, and aggregates tool sources', () => {
   const modelSource = {
     object: {

@@ -574,6 +574,87 @@ func TestEditSessionVisibilityPromotion(t *testing.T) {
 	}
 }
 
+func TestSessionsSearchOverTheWire(t *testing.T) {
+	var deploys atomic.Int32
+	s := &script{steps: []func() llm.Response{
+		func() llm.Response { return llm.Response{Content: "Updated PR #1446 in private thread."} },
+		func() llm.Response { return llm.Response{Content: "Updated PR #1446 in shared thread."} },
+	}}
+	srv := server(t, s, &deploys)
+
+	var priv, shared assistant.Session
+	if status, code := invoke(t, srv, "alice", verbs.CreateSession, map[string]any{"title": "Private ops", "visibility": "private"}, &priv); code != "" {
+		t.Fatalf("create private: %d %s", status, code)
+	}
+	if status, code := invoke(t, srv, "alice", verbs.CreateSession, map[string]any{"title": "Shared ops", "visibility": "shared"}, &shared); code != "" {
+		t.Fatalf("create shared: %d %s", status, code)
+	}
+
+	for _, sess := range []assistant.Session{priv, shared} {
+		var started struct{ Turn assistant.Turn }
+		if status, code := invoke(t, srv, "alice", verbs.Turn, map[string]any{
+			"sessionID": sess.ID, "content": "status update please",
+		}, &started); code != "" {
+			t.Fatalf("turn: %d %s", status, code)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var st struct{ Turn assistant.Turn }
+			if status, code := invoke(t, srv, "alice", verbs.TurnStatus, map[string]any{
+				"sessionID": sess.ID, "turnID": started.Turn.ID,
+			}, &st); code != "" {
+				t.Fatalf("turn-status: %d %s", status, code)
+			}
+			if !st.Turn.Status.Active() {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("turn timed out for session %s", sess.ID)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// Without query, matches is omitted from the wire JSON.
+	var rawUnfiltered map[string]json.RawMessage
+	if status, code := invoke(t, srv, "alice", verbs.Sessions, map[string]any{}, &rawUnfiltered); code != "" {
+		t.Fatalf("unfiltered sessions: %d %s", status, code)
+	}
+	if _, hasMatches := rawUnfiltered["matches"]; hasMatches {
+		t.Fatalf("unfiltered sessions unexpectedly included matches: %s", rawUnfiltered["matches"])
+	}
+
+	// Alice sees both sessions matching message content "1446" with snippets.
+	var aliceSearch struct {
+		Items   []assistant.Session           `json:"items"`
+		Matches map[string]store.SessionMatch `json:"matches"`
+	}
+	if status, code := invoke(t, srv, "alice", verbs.Sessions, map[string]any{"query": "1446"}, &aliceSearch); code != "" {
+		t.Fatalf("alice search: %d %s", status, code)
+	}
+	if len(aliceSearch.Items) != 2 {
+		t.Fatalf("alice search returned %d items, want 2: %+v", len(aliceSearch.Items), aliceSearch.Items)
+	}
+	for _, id := range []string{priv.ID, shared.ID} {
+		m, ok := aliceSearch.Matches[id]
+		if !ok || m.MatchedIn != "content" || m.ItemSeq <= 0 || m.ItemType != assistant.ItemAgentMessage || !strings.Contains(m.Snippet, "1446") {
+			t.Fatalf("alice match[%s] = %+v (ok=%v)", id, m, ok)
+		}
+	}
+
+	// Bob sees only the shared session when searching for the same term.
+	var bobSearch struct {
+		Items   []assistant.Session           `json:"items"`
+		Matches map[string]store.SessionMatch `json:"matches"`
+	}
+	if status, code := invoke(t, srv, "bob", verbs.Sessions, map[string]any{"query": "1446"}, &bobSearch); code != "" {
+		t.Fatalf("bob search: %d %s", status, code)
+	}
+	if len(bobSearch.Items) != 1 || bobSearch.Items[0].ID != shared.ID {
+		t.Fatalf("bob search returned %+v, want [%s]", bobSearch.Items, shared.ID)
+	}
+}
+
 func streamStatus(t *testing.T, srv *httptest.Server, who, sessionID string) int {
 	req, _ := http.NewRequest(http.MethodGet, path(srv, verbs.Events)+"?sessionID="+sessionID, nil)
 	req.Header.Set("X-Test-User", who)

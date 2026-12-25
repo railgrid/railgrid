@@ -131,9 +131,17 @@ interface Envelope<T> {
   error?: { code: string; message: string; retryable?: boolean }
 }
 
+export interface SessionSearchMatch {
+  matchedIn: 'title' | 'content' | 'both' | (string & {})
+  snippet?: string
+  itemSeq?: number
+  itemType?: string
+}
+
 export interface SessionsPage {
   items: Session[]
   continue?: string
+  matches?: Record<string, SessionSearchMatch>
 }
 
 export interface CaptureAnnotationInput {
@@ -507,7 +515,8 @@ export class ApiClient {
     return (envelope?.result ?? ({} as T)) as T
   }
 
-  sessions = (agent: string, opts: { archived?: boolean; limit?: number; continue?: string } = {}) => this.chat<SessionsPage>(agent, 'sessions', opts)
+  sessions = (agent: string, opts: { archived?: boolean; query?: string; limit?: number; continue?: string } = {}, signal?: AbortSignal) =>
+    this.chat<SessionsPage>(agent, 'sessions', opts, signal)
   createSession = (agent: string, input: { id?: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown> } = {}) =>
     this.chat<Session>(agent, 'create-session', input)
   editSession = (agent: string, input: { sessionID: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown>; archived?: boolean }) =>

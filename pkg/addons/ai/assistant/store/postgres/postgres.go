@@ -377,6 +377,9 @@ func (s *Store) ListSessions(ctx context.Context, scope assistant.Scope, viewer 
 		}
 		afterTime, afterID = at, id
 	}
+	if q := storeutil.NormalizeSearchQuery(opts.Query); q != "" {
+		return s.searchSessions(ctx, scope, viewer, opts, q, settingsFilter, afterTime, afterID, limit)
+	}
 	sessions, err := queryAll(ctx, s.db, scanSessionWithActiveTurn, `
 		SELECT `+sessionSelectColumns+` FROM assistant_sessions s
 		`+sessionActiveTurnJoin+`
@@ -394,6 +397,177 @@ func (s *Store) ListSessions(ctx context.Context, scope assistant.Scope, viewer 
 	if len(sessions) > limit {
 		page.Sessions = sessions[:limit]
 		last := page.Sessions[limit-1]
+		page.Continue = storeutil.EncodeCursor(last.UpdatedAt, last.ID)
+	}
+	return page, nil
+}
+
+// Search SQL expressions must match the GIN expression indexes in schema.sql
+// verbatim so Postgres plans index scans.
+const (
+	sessionTitleSearchVec = `to_tsvector('simple', regexp_replace(left(s.title, 4096), '[^[:alnum:]]+', ' ', 'g'))`
+	itemContentSearchVec  = `to_tsvector('simple', regexp_replace(left(i.content, 200000), '[^[:alnum:]]+', ' ', 'g'))`
+	searchableItemWhere   = `i.type IN ('user_message', 'agent_message') AND i.content <> ''`
+)
+
+type sessionSearchRow struct {
+	session    assistant.Session
+	titleMatch bool
+	hitSeq     int64
+	hitType    string
+	hitContent string
+}
+
+func scanSessionSearchRow(row scanner) (sessionSearchRow, error) {
+	var r sessionSearchRow
+	var settings, runtimeState []byte
+	var activeTurnStatus string
+	err := row.Scan(
+		&r.session.Scope.Cluster, &r.session.ID, &r.session.Scope.OwnerKind, &r.session.Scope.Owner, &r.session.Scope.OwnerUID, &r.session.CreatedBy,
+		&r.session.Visibility, &r.session.Title, &r.session.Runtime, &r.session.Model, &settings, &runtimeState, &r.session.Archived,
+		&r.session.EventSeq, &r.session.ItemSeq, &r.session.CreatedAt, &r.session.UpdatedAt, &r.session.ActiveTurnID, &activeTurnStatus,
+		&r.titleMatch, &r.hitSeq, &r.hitType, &r.hitContent,
+	)
+	r.session.ActiveTurnStatus = assistant.TurnStatus(activeTurnStatus)
+	r.session.Settings, r.session.RuntimeState = settings, runtimeState
+	r.session.CreatedAt, r.session.UpdatedAt = r.session.CreatedAt.UTC(), r.session.UpdatedAt.UTC()
+	return r, err
+}
+
+func (s *Store) searchSessions(
+	ctx context.Context,
+	scope assistant.Scope,
+	viewer assistant.Viewer,
+	opts store.ListSessionsOptions,
+	q string,
+	settingsFilter any,
+	afterTime any,
+	afterID string,
+	limit int,
+) (store.SessionPage, error) {
+	args := scopeArgs(scope, viewer.System, viewer.User, opts.Archived, string(opts.Visibility), settingsFilter, afterTime, afterID, limit+1)
+	addArg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	tokens := storeutil.SearchTokens(q)
+	lowerArg := addArg(strings.ToLower(q))
+
+	var titleMatchExpr, searchPred, lateralSQL string
+	if len(tokens) > 0 {
+		allParts := make([]string, len(tokens))
+		anyParts := make([]string, len(tokens))
+		for i, tok := range tokens {
+			allParts[i] = tok + ":*"
+			anyParts[i] = tok + ":*"
+		}
+		tsqAllArg := addArg(strings.Join(allParts, " & "))
+		tsqAnyArg := addArg(strings.Join(anyParts, " | "))
+		titleMatchExpr = `(` + sessionTitleSearchVec + ` @@ to_tsquery('simple', ` + tsqAnyArg + `) OR strpos(lower(s.title), ` + lowerArg + `) > 0)`
+		if len(tokens) == 1 {
+			searchPred = `(` + sessionTitleSearchVec + ` @@ to_tsquery('simple', ` + tsqAllArg + `)
+				OR strpos(lower(s.title), ` + lowerArg + `) > 0
+				OR EXISTS (SELECT 1 FROM assistant_items i
+					WHERE i.cluster = s.cluster AND i.session_id = s.id
+					  AND ` + searchableItemWhere + `
+					  AND ` + itemContentSearchVec + ` @@ to_tsquery('simple', ` + tsqAllArg + `)))`
+		} else {
+			clauses := make([]string, len(tokens))
+			for i, tok := range tokens {
+				tokArg := addArg(tok + ":*")
+				clauses[i] = `(` + sessionTitleSearchVec + ` @@ to_tsquery('simple', ` + tokArg + `)
+					OR EXISTS (SELECT 1 FROM assistant_items i
+						WHERE i.cluster = s.cluster AND i.session_id = s.id
+						  AND ` + searchableItemWhere + `
+						  AND ` + itemContentSearchVec + ` @@ to_tsquery('simple', ` + tokArg + `)))`
+			}
+			searchPred = `(strpos(lower(s.title), ` + lowerArg + `) > 0 OR (` + strings.Join(clauses, ` AND `) + `))`
+		}
+		lateralSQL = `
+		LEFT JOIN LATERAL (
+			SELECT i.seq, i.type, left(i.content, 200000) AS content
+			FROM assistant_items i
+			WHERE i.cluster = m.cluster AND i.session_id = m.id
+			  AND ` + searchableItemWhere + `
+			  AND ` + itemContentSearchVec + ` @@ to_tsquery('simple', ` + tsqAnyArg + `)
+			ORDER BY (` + itemContentSearchVec + ` @@ to_tsquery('simple', ` + tsqAllArg + `)) DESC, i.seq DESC
+			LIMIT 1
+		) hit ON true`
+	} else {
+		titleMatchExpr = `(strpos(lower(s.title), ` + lowerArg + `) > 0)`
+		searchPred = `(strpos(lower(s.title), ` + lowerArg + `) > 0
+			OR EXISTS (SELECT 1 FROM assistant_items i
+				WHERE i.cluster = s.cluster AND i.session_id = s.id
+				  AND ` + searchableItemWhere + `
+				  AND strpos(lower(left(i.content, 200000)), ` + lowerArg + `) > 0))`
+		lateralSQL = `
+		LEFT JOIN LATERAL (
+			SELECT i.seq, i.type, left(i.content, 200000) AS content
+			FROM assistant_items i
+			WHERE i.cluster = m.cluster AND i.session_id = m.id
+			  AND ` + searchableItemWhere + `
+			  AND strpos(lower(left(i.content, 200000)), ` + lowerArg + `) > 0
+			ORDER BY i.seq DESC
+			LIMIT 1
+		) hit ON true`
+	}
+
+	query := `
+		WITH matched AS (
+			SELECT s.cluster, s.id, s.owner_kind, s.owner_name, s.owner_uid, s.created_by, s.visibility, s.title, s.runtime, s.model,
+				s.settings, s.runtime_state, s.archived, s.event_seq, s.item_seq, s.created_at, s.updated_at,
+				COALESCE(at.id, '') AS active_turn_id, COALESCE(at.status, '') AS active_turn_status,
+				` + titleMatchExpr + ` AS title_match
+			FROM assistant_sessions s
+			` + sessionActiveTurnJoin + `
+			WHERE ` + sOwnerMatch + ` AND ` + sVisibleTo + ` AND s.archived = $7
+			  AND ($8 = '' OR s.visibility = $8)
+			  AND ($9::jsonb IS NULL OR s.settings @> $9::jsonb)
+			  AND ($10::timestamptz IS NULL OR (s.updated_at, s.id) < ($10::timestamptz, $11))
+			  AND ` + searchPred + `
+			ORDER BY s.updated_at DESC, s.id DESC
+			LIMIT $12
+		)
+		SELECT m.cluster, m.id, m.owner_kind, m.owner_name, m.owner_uid, m.created_by, m.visibility, m.title, m.runtime, m.model,
+			m.settings, m.runtime_state, m.archived, m.event_seq, m.item_seq, m.created_at, m.updated_at,
+			m.active_turn_id, m.active_turn_status,
+			m.title_match, COALESCE(hit.seq, 0), COALESCE(hit.type, ''), COALESCE(hit.content, '')
+		FROM matched m` + lateralSQL + `
+		ORDER BY m.updated_at DESC, m.id DESC`
+
+	rows, err := queryAll(ctx, s.db, scanSessionSearchRow, query, args...)
+	if err != nil {
+		return store.SessionPage{}, fmt.Errorf("search sessions: %w", err)
+	}
+	page := store.SessionPage{
+		Sessions: make([]assistant.Session, 0, min(len(rows), limit)),
+		Matches:  map[string]store.SessionMatch{},
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	for _, r := range rows {
+		page.Sessions = append(page.Sessions, r.session)
+		match := store.SessionMatch{}
+		switch {
+		case r.titleMatch && r.hitSeq > 0:
+			match.MatchedIn = "both"
+		case r.titleMatch:
+			match.MatchedIn = "title"
+		default:
+			match.MatchedIn = "content"
+		}
+		if r.hitSeq > 0 {
+			match.Snippet = storeutil.ExtractSnippet(r.hitContent, q, storeutil.SearchSnippetMaxRunes)
+			match.ItemSeq = r.hitSeq
+			match.ItemType = assistant.ItemType(r.hitType)
+		}
+		page.Matches[r.session.ID] = match
+	}
+	if hasMore && len(page.Sessions) > 0 {
+		last := page.Sessions[len(page.Sessions)-1]
 		page.Continue = storeutil.EncodeCursor(last.UpdatedAt, last.ID)
 	}
 	return page, nil

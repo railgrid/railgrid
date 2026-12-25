@@ -161,10 +161,17 @@ func (s *Store) ListSessions(_ context.Context, scope assistant.Scope, viewer as
 		}
 	}
 	limit := store.ClampLimit(opts.Limit)
+	q := storeutil.NormalizeSearchQuery(opts.Query)
+	lowerQ := strings.ToLower(q)
+	tokens := storeutil.SearchTokens(q)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var matched []assistant.Session
+	var matches map[string]store.SessionMatch
+	if q != "" {
+		matches = map[string]store.SessionMatch{}
+	}
 	for _, session := range s.sessions {
 		if session.Scope != scope || session.Archived != opts.Archived || !viewer.CanSee(*session) {
 			continue
@@ -178,12 +185,22 @@ func (s *Store) ListSessions(_ context.Context, scope assistant.Scope, viewer as
 		if opts.Continue != "" && !newer(afterTime, afterID, session.UpdatedAt, session.ID) {
 			continue
 		}
+		if q != "" {
+			match, ok := s.matchSession(scope.Cluster, session, q, lowerQ, tokens)
+			if !ok {
+				continue
+			}
+			matches[session.ID] = match
+		}
 		matched = append(matched, *session)
 	}
 	sort.Slice(matched, func(i, j int) bool {
 		return newer(matched[i].UpdatedAt, matched[i].ID, matched[j].UpdatedAt, matched[j].ID)
 	})
 	var page store.SessionPage
+	if q != "" {
+		page.Matches = map[string]store.SessionMatch{}
+	}
 	for i, session := range matched {
 		if i == limit {
 			last := page.Sessions[len(page.Sessions)-1]
@@ -191,8 +208,104 @@ func (s *Store) ListSessions(_ context.Context, scope assistant.Scope, viewer as
 			break
 		}
 		page.Sessions = append(page.Sessions, s.cloneSessionWithActiveTurn(session))
+		if q != "" {
+			page.Matches[session.ID] = matches[session.ID]
+		}
 	}
 	return page, nil
+}
+
+func (s *Store) matchSession(cluster string, session *assistant.Session, q, lowerQ string, tokens []string) (store.SessionMatch, bool) {
+	titleTrunc := storeutil.TruncateRunes(session.Title, storeutil.MaxIndexedTitleRunes)
+	titleSub := strings.Contains(strings.ToLower(session.Title), lowerQ)
+	titleMatch := titleSub
+	if len(tokens) > 0 {
+		titleMatch = titleMatch || storeutil.MatchesAnyToken(titleTrunc, tokens)
+	}
+
+	items := s.items[key{cluster, session.ID}]
+	var (
+		bestItem *assistant.Item
+		bestAll  bool
+		bestBody string
+	)
+	matchedTokens := make([]bool, len(tokens))
+	if len(tokens) > 0 {
+		for i, tok := range tokens {
+			if storeutil.MatchesToken(titleTrunc, tok) {
+				matchedTokens[i] = true
+			}
+		}
+	}
+	for _, it := range items {
+		if !storeutil.IsSearchableItemType(it.Type) || it.Content == "" {
+			continue
+		}
+		body := storeutil.TruncateRunes(it.Content, storeutil.MaxIndexedContentRunes)
+		if len(tokens) > 0 {
+			hitAny := false
+			hitAll := true
+			for i, tok := range tokens {
+				if storeutil.MatchesToken(body, tok) {
+					matchedTokens[i] = true
+					hitAny = true
+				} else {
+					hitAll = false
+				}
+			}
+			if !hitAny {
+				continue
+			}
+			if bestItem == nil || (hitAll && !bestAll) || (hitAll == bestAll && it.Seq > bestItem.Seq) {
+				bestItem = it
+				bestAll = hitAll
+				bestBody = body
+			}
+			continue
+		}
+		if strings.Contains(strings.ToLower(body), lowerQ) {
+			if bestItem == nil || it.Seq > bestItem.Seq {
+				bestItem = it
+				bestBody = body
+			}
+		}
+	}
+
+	var matched bool
+	switch {
+	case len(tokens) == 0:
+		matched = titleMatch || bestItem != nil
+	case len(tokens) == 1:
+		matched = titleMatch || bestItem != nil
+	default:
+		allFound := true
+		for _, ok := range matchedTokens {
+			if !ok {
+				allFound = false
+				break
+			}
+		}
+		matched = titleSub || allFound
+	}
+	if !matched {
+		return store.SessionMatch{}, false
+	}
+
+	m := store.SessionMatch{}
+	switch {
+	case titleMatch && bestItem != nil:
+		m.MatchedIn = "both"
+	case titleMatch:
+		m.MatchedIn = "title"
+	default:
+		m.MatchedIn = "content"
+	}
+	if bestItem != nil {
+		m.Snippet = storeutil.ExtractSnippet(bestBody, q, storeutil.SearchSnippetMaxRunes)
+		m.ItemSeq = bestItem.Seq
+		m.ItemType = bestItem.Type
+	}
+	return m, true
 }
 
 // newer orders sessions most recently updated first, by id on ties.

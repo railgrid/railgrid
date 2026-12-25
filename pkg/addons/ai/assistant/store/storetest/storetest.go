@@ -54,6 +54,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"SessionVisibility", testSessionVisibility},
 		{"SessionPaging", testSessionPaging},
 		{"SessionListFilters", testSessionListFilters},
+		{"SessionSearch", testSessionSearch},
 		{"SessionDeleteCascades", testSessionDeleteCascades},
 		{"TurnCreateIdempotent", testTurnCreateIdempotent},
 		{"TurnOneActive", testTurnOneActive},
@@ -490,6 +491,194 @@ func testSessionListFilters(t *testing.T, s store.Store) {
 
 	_, err := s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Visibility: assistant.Visibility("org")})
 	wantErr(t, err, store.ErrInvalid)
+}
+
+func testSessionSearch(t *testing.T, s store.Store) {
+	scope := newScope()
+	otherScope := newScope()
+
+	create := func(sc assistant.Scope, by string, vis assistant.Visibility, title string, settings json.RawMessage) assistant.Session {
+		t.Helper()
+		return must(s.CreateSession(ctx(t), assistant.Session{
+			Scope: sc, CreatedBy: by, Visibility: vis, Title: title, Settings: settings,
+		}))
+	}
+	appendMsg := func(sess assistant.Session, typ assistant.ItemType, content string) assistant.Item {
+		t.Helper()
+		return must(s.AppendItem(ctx(t), assistant.Item{
+			Cluster: sess.Scope.Cluster, SessionID: sess.ID, Type: typ, Content: content,
+		}))
+	}
+
+	// 1. Empty/whitespace query leaves Matches nil and behaves as unfiltered listing.
+	sTitle := create(scope, "alice", assistant.VisibilityShared, "Refactor ThreadsWorkspace sidebar", nil)
+	appendMsg(sTitle, assistant.ItemUserMessage, "Just checking layout.")
+	unfiltered := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "   "}))
+	if unfiltered.Matches != nil || len(unfiltered.Sessions) != 1 {
+		t.Fatalf("whitespace query: sessions=%d matches=%v, want 1 and nil matches", len(unfiltered.Sessions), unfiltered.Matches)
+	}
+
+	// Title-only match (including mid-word substring match).
+	titleHit := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "Workspace"}))
+	if len(titleHit.Sessions) != 1 || titleHit.Sessions[0].ID != sTitle.ID {
+		t.Fatalf("title substring query = %+v, want [%s]", titleHit.Sessions, sTitle.ID)
+	}
+	if m := titleHit.Matches[sTitle.ID]; m.MatchedIn != "title" || m.Snippet != "" || m.ItemSeq != 0 {
+		t.Fatalf("title-only match = %+v", m)
+	}
+
+	// 2. user_message content match.
+	sUser := create(scope, "alice", assistant.VisibilityShared, "Morning check-in", nil)
+	uItem := appendMsg(sUser, assistant.ItemUserMessage, "Please investigate the flaky retry loop in unicornhandler before Friday.")
+	userHit := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "unicornhandler"}))
+	if len(userHit.Sessions) != 1 || userHit.Sessions[0].ID != sUser.ID {
+		t.Fatalf("user_message query = %+v, want [%s]", userHit.Sessions, sUser.ID)
+	}
+	if m := userHit.Matches[sUser.ID]; m.MatchedIn != "content" || m.ItemType != assistant.ItemUserMessage || m.ItemSeq != uItem.Seq || m.Snippet == "" {
+		t.Fatalf("user_message match = %+v", m)
+	}
+
+	// 3. agent_message match: PR numbers, prefix, commit SHA, URL, and file path.
+	sAgent := create(scope, "alice", assistant.VisibilityShared, "Cleanup review", nil)
+	aItem := appendMsg(sAgent, assistant.ItemAgentMessage,
+		"Removed both requested controls and updated PR #1446 (commit 3a8cdb01b ). See https://github.com/railgrid/railgrid/pull/1446 and pkg/addons/agents/ThreadsWorkspace.vue.")
+	for _, q := range []string{"1446", "#1446", "144", "3a8cd"} {
+		page := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: q}))
+		if len(page.Sessions) != 1 || page.Sessions[0].ID != sAgent.ID {
+			t.Fatalf("query %q sessions = %+v, want [%s]", q, page.Sessions, sAgent.ID)
+		}
+		m := page.Matches[sAgent.ID]
+		if m.MatchedIn != "content" || m.ItemType != assistant.ItemAgentMessage || m.ItemSeq != aItem.Seq || m.Snippet == "" {
+			t.Fatalf("query %q match = %+v", q, m)
+		}
+	}
+
+	// URL-only PR number and file path token match.
+	sURL := create(scope, "alice", assistant.VisibilityShared, "Link drop", nil)
+	appendMsg(sURL, assistant.ItemAgentMessage, "Check https://github.com/railgrid/railgrid/pull/9876 and pkg/addons/agents/FancyWidget.vue")
+	if page := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "9876"})); len(page.Sessions) != 1 || page.Sessions[0].ID != sURL.ID {
+		t.Fatalf("URL token query = %+v, want [%s]", page.Sessions, sURL.ID)
+	}
+	if page := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "FancyWidget"})); len(page.Sessions) != 1 || page.Sessions[0].ID != sURL.ID {
+		t.Fatalf("path token query = %+v, want [%s]", page.Sessions, sURL.ID)
+	}
+
+	// 4. Both title and content match.
+	sBoth := create(scope, "alice", assistant.VisibilityShared, "Deploy zephyrgate", nil)
+	bothItem := appendMsg(sBoth, assistant.ItemAgentMessage, "Rolled out zephyrgate to staging.")
+	bothPage := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "zephyrgate"}))
+	if len(bothPage.Sessions) != 1 || bothPage.Sessions[0].ID != sBoth.ID {
+		t.Fatalf("both query = %+v, want [%s]", bothPage.Sessions, sBoth.ID)
+	}
+	if m := bothPage.Matches[sBoth.ID]; m.MatchedIn != "both" || m.ItemSeq != bothItem.Seq || m.Snippet == "" {
+		t.Fatalf("both match = %+v", m)
+	}
+
+	// 5. Multi-word query across two items, plus snippet preference for item matching ALL tokens.
+	sMulti := create(scope, "alice", assistant.VisibilityShared, "Cross-turn chat", nil)
+	appendMsg(sMulti, assistant.ItemUserMessage, "Let's tighten the sidebar layout.")
+	appendMsg(sMulti, assistant.ItemAgentMessage, "Updated PR 7788 for the button.")
+	multiPage := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "sidebar 7788"}))
+	if len(multiPage.Sessions) != 1 || multiPage.Sessions[0].ID != sMulti.ID {
+		t.Fatalf("cross-item multi-word query = %+v, want [%s]", multiPage.Sessions, sMulti.ID)
+	}
+	sPreferAll := create(scope, "alice", assistant.VisibilityShared, "Rank check", nil)
+	allItem := appendMsg(sPreferAll, assistant.ItemAgentMessage, "alphaq betaq together here")
+	appendMsg(sPreferAll, assistant.ItemAgentMessage, "newer message mentioning alphaq only")
+	prefPage := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "alphaq betaq"}))
+	if len(prefPage.Sessions) != 1 || prefPage.Sessions[0].ID != sPreferAll.ID {
+		t.Fatalf("prefer-all query = %+v, want [%s]", prefPage.Sessions, sPreferAll.ID)
+	}
+	if m := prefPage.Matches[sPreferAll.ID]; m.ItemSeq != allItem.Seq {
+		t.Fatalf("prefer-all picked itemSeq=%d, want %d (item matching all tokens)", m.ItemSeq, allItem.Seq)
+	}
+
+	// 6. Non-searchable item types are ignored.
+	sIgnored := create(scope, "alice", assistant.VisibilityShared, "Hidden types", nil)
+	for _, typ := range []assistant.ItemType{
+		assistant.ItemToolCall,
+		assistant.ItemReasoning,
+		assistant.ItemSubagent,
+		assistant.ItemNotice,
+	} {
+		appendMsg(sIgnored, typ, "secretneedleword")
+	}
+	must(s.AppendItem(ctx(t), assistant.Item{
+		Cluster: scope.Cluster, SessionID: sIgnored.ID, Type: assistant.ItemCompaction, Content: "secretneedleword", Through: 1,
+	}))
+	if page := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "secretneedleword"})); len(page.Sessions) != 0 {
+		t.Fatalf("non-searchable item types matched %+v, want empty", page.Sessions)
+	}
+
+	// 7. Streaming item updated via UpdateItem becomes searchable.
+	sStream := create(scope, "alice", assistant.VisibilityShared, "Streaming chat", nil)
+	streamItem := must(s.AppendItem(ctx(t), assistant.Item{
+		Cluster: scope.Cluster, SessionID: sStream.ID, Type: assistant.ItemAgentMessage, Status: assistant.ItemInProgress, Content: "",
+	}))
+	if page := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "streamedtoken"})); len(page.Sessions) != 0 {
+		t.Fatalf("empty in_progress item matched %+v", page.Sessions)
+	}
+	streamItem.Status = assistant.ItemCompleted
+	streamItem.Content = "Finished emitting streamedtoken cleanly."
+	must(s.UpdateItem(ctx(t), streamItem))
+	if page := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "streamedtoken"})); len(page.Sessions) != 1 || page.Sessions[0].ID != sStream.ID {
+		t.Fatalf("updated item query = %+v, want [%s]", page.Sessions, sStream.ID)
+	}
+
+	// 8. Scope isolation, visibility, archived, settings filter, and cursor pagination.
+	sPrivate := create(scope, "alice", assistant.VisibilityPrivate, "Private note", json.RawMessage(`{"team":"core"}`))
+	appendMsg(sPrivate, assistant.ItemAgentMessage, "commonmarker for filtering")
+	sShared1 := create(scope, "alice", assistant.VisibilityShared, "Shared one", json.RawMessage(`{"team":"core"}`))
+	appendMsg(sShared1, assistant.ItemAgentMessage, "commonmarker for filtering")
+	sShared2 := create(scope, "alice", assistant.VisibilityShared, "Shared two", json.RawMessage(`{"team":"ops"}`))
+	appendMsg(sShared2, assistant.ItemAgentMessage, "commonmarker for filtering")
+	sArchived := create(scope, "alice", assistant.VisibilityShared, "Old archived", nil)
+	appendMsg(sArchived, assistant.ItemAgentMessage, "commonmarker for filtering")
+	yes := true
+	must(s.UpdateSession(ctx(t), scope, sArchived.ID, store.SessionUpdate{Archived: &yes}))
+	sOtherScope := create(otherScope, "alice", assistant.VisibilityShared, "Other scope", nil)
+	appendMsg(sOtherScope, assistant.ItemAgentMessage, "commonmarker for filtering")
+
+	if page := must(s.ListSessions(ctx(t), scope, bob, store.ListSessionsOptions{Query: "commonmarker"})); len(page.Sessions) != 2 {
+		t.Fatalf("bob visibility search got %d sessions, want 2 (shared live only)", len(page.Sessions))
+	}
+	if page := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "commonmarker", Archived: true})); len(page.Sessions) != 1 || page.Sessions[0].ID != sArchived.ID {
+		t.Fatalf("archived search got %+v, want [%s]", page.Sessions, sArchived.ID)
+	}
+	if page := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{
+		Query: "commonmarker", SettingsMatch: map[string]string{"team": "core"},
+	})); len(page.Sessions) != 2 {
+		t.Fatalf("settings search got %d sessions, want 2", len(page.Sessions))
+	}
+	if page := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{
+		Query: "commonmarker", Visibility: assistant.VisibilityPrivate,
+	})); len(page.Sessions) != 1 || page.Sessions[0].ID != sPrivate.ID {
+		t.Fatalf("visibility filter search got %+v, want [%s]", page.Sessions, sPrivate.ID)
+	}
+
+	p1 := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "commonmarker", Limit: 2}))
+	if len(p1.Sessions) != 2 || p1.Continue == "" {
+		t.Fatalf("page 1 = len %d continue %q, want 2 and cursor", len(p1.Sessions), p1.Continue)
+	}
+	p2 := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "commonmarker", Limit: 2, Continue: p1.Continue}))
+	if len(p2.Sessions) != 1 || p2.Continue != "" {
+		t.Fatalf("page 2 = len %d continue %q, want 1 and empty cursor", len(p2.Sessions), p2.Continue)
+	}
+	seen := map[string]bool{p1.Sessions[0].ID: true, p1.Sessions[1].ID: true, p2.Sessions[0].ID: true}
+	if !seen[sPrivate.ID] || !seen[sShared1.ID] || !seen[sShared2.ID] {
+		t.Fatalf("paginated search missed sessions: %v", seen)
+	}
+
+	// 9. Punctuation-only query matches literal punctuation without error.
+	sPunct := create(scope, "alice", assistant.VisibilityShared, "Punctuation", nil)
+	appendMsg(sPunct, assistant.ItemAgentMessage, "Wait what???")
+	punctPage := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "???"}))
+	if len(punctPage.Sessions) != 1 || punctPage.Sessions[0].ID != sPunct.ID {
+		t.Fatalf("punctuation query = %+v, want [%s]", punctPage.Sessions, sPunct.ID)
+	}
+	if m := punctPage.Matches[sPunct.ID]; m.MatchedIn != "content" || m.Snippet == "" {
+		t.Fatalf("punctuation match = %+v", m)
+	}
 }
 
 func testSessionDeleteCascades(t *testing.T, s store.Store) {

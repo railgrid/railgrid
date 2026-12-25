@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import railItemSource from './ThreadRailItem.vue?raw'
 import titleControlSource from './ChatTitleControl.vue?raw'
 import chatSource from '../views/AgentChat.vue?raw'
+import { splitSearchHighlights } from '@portal/agentkit/ai'
 import { sessionLabel } from '../types'
 
 function extractScript(source: string): string {
@@ -36,16 +37,16 @@ function mountThreadRailItem(initial: { title?: string; renaming?: boolean; busy
   const scope = effectScope()
   const state = scope.run(() => new Function(
     'computed', 'nextTick', 'onBeforeUnmount', 'ref', 'watch',
-    'Archive', 'ArchiveRestore', 'Loader2', 'MoreVertical', 'Pin', 'AIProviderBrandIcon',
+    'Archive', 'ArchiveRestore', 'Loader2', 'MoreVertical', 'Pin', 'AIProviderBrandIcon', 'splitSearchHighlights',
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiled}
     return {
-      selectBtnRef, renameInputRef, renameDraft, composing,
+      selectBtnRef, renameInputRef, renameDraft, composing, snippetSegments,
       startRename, onSelectClick, commitRename, cancelRename, onRenameKeydown,
     }`,
   )(
     computed, nextTick, onBeforeUnmount, ref, watch,
-    {}, {}, {}, {}, {}, {},
+    {}, {}, {}, {}, {}, {}, splitSearchHighlights,
     (d: unknown) => d,
     () => props,
     () => (event: string, ...args: unknown[]) => emitted.push({ event, args }),

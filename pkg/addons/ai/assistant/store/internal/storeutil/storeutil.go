@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -164,6 +165,285 @@ func SettingsMatch(raw json.RawMessage, match map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// Search bounds shared by the memory and Postgres stores so both behave
+// identically.
+const (
+	MaxSearchQueryRunes    = 512
+	MaxSearchTokens        = 12
+	SearchSnippetMaxRunes  = 140
+	MaxIndexedTitleRunes   = 4096
+	MaxIndexedContentRunes = 200000
+)
+
+// IsSearchableItemType reports whether transcript items of type t are searched
+// by ListSessionsOptions.Query.
+func IsSearchableItemType(t assistant.ItemType) bool {
+	return t == assistant.ItemUserMessage || t == assistant.ItemAgentMessage
+}
+
+// TruncateRunes returns s shortened to at most maxRunes Unicode code points,
+// matching Postgres left(text, n).
+func TruncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
+// NormalizeSearchQuery trims surrounding whitespace and caps the query length
+// at MaxSearchQueryRunes.
+func NormalizeSearchQuery(raw string) string {
+	q := strings.TrimSpace(raw)
+	if q == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(q) > MaxSearchQueryRunes {
+		q = strings.TrimSpace(TruncateRunes(q, MaxSearchQueryRunes))
+	}
+	return q
+}
+
+func isAlnum(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r)
+}
+
+// TokenizeAlnum splits text into lowercased alphanumeric tokens, matching
+// Postgres to_tsvector('simple', regexp_replace(..., '[^[:alnum:]]+', ' ', 'g')).
+func TokenizeAlnum(text string) []string {
+	var out []string
+	var buf strings.Builder
+	for _, r := range text {
+		if isAlnum(r) {
+			buf.WriteRune(unicode.ToLower(r))
+			continue
+		}
+		if buf.Len() > 0 {
+			out = append(out, buf.String())
+			buf.Reset()
+		}
+	}
+	if buf.Len() > 0 {
+		out = append(out, buf.String())
+	}
+	return out
+}
+
+// SearchTokens returns up to MaxSearchTokens deduplicated lowercase
+// alphanumeric tokens extracted from query in order of appearance.
+func SearchTokens(query string) []string {
+	raw := TokenizeAlnum(query)
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, min(len(raw), MaxSearchTokens))
+	for _, tok := range raw {
+		if _, ok := seen[tok]; ok {
+			continue
+		}
+		seen[tok] = struct{}{}
+		out = append(out, tok)
+		if len(out) >= MaxSearchTokens {
+			break
+		}
+	}
+	return out
+}
+
+// MatchesToken reports whether text contains an alphanumeric token starting
+// with tok (already lowercased).
+func MatchesToken(text, tok string) bool {
+	if tok == "" {
+		return true
+	}
+	for _, candidate := range TokenizeAlnum(text) {
+		if strings.HasPrefix(candidate, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesAllTokens reports whether every token in tokens prefix-matches some
+// alphanumeric token in text.
+func MatchesAllTokens(text string, tokens []string) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	docTokens := TokenizeAlnum(text)
+	if len(docTokens) == 0 {
+		return false
+	}
+	for _, tok := range tokens {
+		found := false
+		for _, candidate := range docTokens {
+			if strings.HasPrefix(candidate, tok) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchesAnyToken reports whether at least one token in tokens prefix-matches
+// some alphanumeric token in text.
+func MatchesAnyToken(text string, tokens []string) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	for _, candidate := range TokenizeAlnum(text) {
+		for _, tok := range tokens {
+			if strings.HasPrefix(candidate, tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func collapseWhitespace(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inSpace := false
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			if b.Len() > 0 {
+				inSpace = true
+			}
+			continue
+		}
+		if inSpace {
+			b.WriteByte(' ')
+			inSpace = false
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func runesHasPrefix(haystack, needle []rune) bool {
+	if len(needle) > len(haystack) {
+		return false
+	}
+	for i := range needle {
+		if haystack[i] != needle[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func findMatchSpan(lowerRunes []rune, query string, tokens []string) (start, end int, ok bool) {
+	if len(tokens) > 0 {
+		tokRunes := make([][]rune, len(tokens))
+		for i, t := range tokens {
+			tokRunes[i] = []rune(t)
+		}
+		for i := 0; i < len(lowerRunes); {
+			if !isAlnum(lowerRunes[i]) {
+				i++
+				continue
+			}
+			j := i
+			for j < len(lowerRunes) && isAlnum(lowerRunes[j]) {
+				j++
+			}
+			word := lowerRunes[i:j]
+			for _, tr := range tokRunes {
+				if runesHasPrefix(word, tr) {
+					return i, i + len(tr), true
+				}
+			}
+			i = j
+		}
+	}
+	qRunes := []rune(strings.ToLower(NormalizeSearchQuery(query)))
+	if len(qRunes) == 0 || len(qRunes) > len(lowerRunes) {
+		return 0, 0, false
+	}
+	for i := 0; i <= len(lowerRunes)-len(qRunes); i++ {
+		if runesHasPrefix(lowerRunes[i:], qRunes) {
+			return i, i + len(qRunes), true
+		}
+	}
+	return 0, 0, false
+}
+
+// ExtractSnippet returns a plain-text excerpt of up to maxRunes (excluding
+// ellipses) centered near the earliest match of query in content.
+func ExtractSnippet(content, query string, maxRunes int) string {
+	collapsed := collapseWhitespace(content)
+	if collapsed == "" {
+		return ""
+	}
+	if maxRunes <= 0 {
+		maxRunes = SearchSnippetMaxRunes
+	}
+	runes := []rune(collapsed)
+	if len(runes) <= maxRunes {
+		return collapsed
+	}
+	lowerRunes := make([]rune, len(runes))
+	for i, r := range runes {
+		lowerRunes[i] = unicode.ToLower(r)
+	}
+	matchStart, matchEnd, found := findMatchSpan(lowerRunes, query, SearchTokens(query))
+	start, end := 0, maxRunes
+	if found {
+		lead := maxRunes / 3
+		start = max(0, matchStart-lead)
+		end = start + maxRunes
+		if end > len(runes) {
+			end = len(runes)
+			start = max(0, end-maxRunes)
+		}
+		if start > 0 && runes[start-1] != ' ' && runes[start] != ' ' {
+			limit := min(matchStart, start+24)
+			for i := start; i < limit; i++ {
+				if runes[i] == ' ' {
+					start = i + 1
+					break
+				}
+			}
+		}
+		if end < len(runes) && runes[end] != ' ' && runes[end-1] != ' ' {
+			minEnd := max(matchEnd, end-24)
+			for i := end - 1; i >= minEnd; i-- {
+				if runes[i] == ' ' {
+					end = i
+					break
+				}
+			}
+		}
+	} else if runes[end] != ' ' && runes[end-1] != ' ' {
+		for i := end - 1; i >= max(0, end-24); i-- {
+			if runes[i] == ' ' {
+				end = i
+				break
+			}
+		}
+	}
+	excerpt := strings.TrimSpace(string(runes[start:end]))
+	if start > 0 {
+		excerpt = "…" + excerpt
+	}
+	if end < len(runes) {
+		excerpt += "…"
+	}
+	return excerpt
 }
 
 // Turn validates a new turn and fills its defaults.

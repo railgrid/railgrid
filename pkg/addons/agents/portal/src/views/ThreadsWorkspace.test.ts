@@ -6121,3 +6121,126 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     }
   })
 })
+
+describe('ThreadsWorkspace remote content search and snippets', () => {
+  it('debounces remote sessions query, merges content matches and snippets, and clears cleanly', async () => {
+    vi.useFakeTimers()
+    const origWindow = globalThis.window
+    const hadWindow = 'window' in globalThis
+    if (!hadWindow) {
+      Object.defineProperty(globalThis, 'window', {
+        value: {
+          localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+          matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        },
+        configurable: true,
+      })
+    }
+    const scope = effectScope()
+    try {
+      const loaded = {
+        id: 's-loaded',
+        title: 'Sidebar cleanup',
+        visibility: 'private',
+        createdBy: 'u-1',
+        createdAt: '2026-12-20T00:00:00Z',
+        updatedAt: '2026-12-20T01:00:00Z',
+      }
+      const olderHit = {
+        id: 's-older',
+        title: 'Unrelated title',
+        visibility: 'private',
+        createdBy: 'u-1',
+        createdAt: '2026-11-01T00:00:00Z',
+        updatedAt: '2026-11-01T01:00:00Z',
+      }
+      const agents = [{ metadata: { name: 'codex' }, spec: { displayName: 'Codex', runtime: { type: 'Model' } } }]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const sessionsSpy = vi.fn(async (_agent: string, opts?: { archived?: boolean; query?: string; limit?: number }, _signal?: AbortSignal) => {
+        if (opts?.query === '1446') {
+          return {
+            items: [olderHit],
+            matches: {
+              's-older': {
+                matchedIn: 'content',
+                snippet: 'updated PR #1446 (commit 3a8cdb01b)',
+                itemSeq: 7,
+                itemType: 'agent_message',
+              },
+            },
+          }
+        }
+        return { items: opts?.archived ? [] : [loaded] }
+      })
+      const fakeApi = {
+        cluster: 'c-search',
+        ctx: { cluster: 'c-search', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: sessionsSpy,
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      }
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        searchQuery: { value: string }
+        remoteSearching: { value: boolean }
+        filteredActive: { value: Array<{ agentName: string; agentDisplayName: string; session: typeof loaded }> }
+        entrySearchSnippet: (entry: { agentName: string; agentDisplayName: string; session: typeof loaded }) => string
+      }
+
+      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(20)
+      await nextTick()
+      sessionsSpy.mockClear()
+
+      setupState.searchQuery.value = '1446'
+      await nextTick()
+      expect(setupState.remoteSearching.value).toBe(true)
+      expect(setupState.filteredActive.value).toEqual([])
+      expect(sessionsSpy).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(220)
+      await Promise.resolve()
+      await nextTick()
+      expect(sessionsSpy).toHaveBeenCalledWith('codex', { query: '1446', limit: 50 }, expect.any(AbortSignal))
+      expect(setupState.remoteSearching.value).toBe(false)
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['s-older'])
+      expect(setupState.entrySearchSnippet(setupState.filteredActive.value[0]!)).toBe('updated PR #1446 (commit 3a8cdb01b)')
+
+      setupState.searchQuery.value = ''
+      await nextTick()
+      expect(setupState.remoteSearching.value).toBe(false)
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['s-loaded'])
+    } finally {
+      scope.stop()
+      vi.useRealTimers()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('wires searchSnippet and mark highlights in ThreadRailItem and ThreadsWorkspace', () => {
+    expect(railItemSource).toContain('data-testid="thread-item-search-snippet"')
+    expect(railItemSource).toContain('splitSearchHighlights')
+    expect(railItemSource).toContain('agents-threads-item__match')
+    expect(workspaceSource).toContain(':search-snippet="entrySearchSnippet(entry)"')
+    expect(workspaceSource).toContain('Searching threads…')
+  })
+})

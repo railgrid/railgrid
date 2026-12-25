@@ -6922,6 +6922,9 @@ railgrid-addon-agents .agents-threads-header-search__icon {
   flex: none;
   color: var(--color-text-muted);
 }
+railgrid-addon-agents .agents-threads-header-search__spinner {
+  animation: k-ai-activity-spin 0.9s linear infinite;
+}
 railgrid-addon-agents .agents-threads-header-search input {
   flex: 1 1 auto;
   min-width: 0;
@@ -7487,6 +7490,24 @@ railgrid-addon-agents .agents-threads-item__meta {
   gap: 6px;
   min-width: 0;
   padding-left: 18px;
+}
+railgrid-addon-agents .agents-threads-item__snippet {
+  padding-left: 18px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--color-text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+railgrid-addon-agents .agents-threads-item__match {
+  background: color-mix(in srgb, var(--color-accent, #8b6bff) 22%, transparent);
+  color: var(--color-text-primary);
+  border-radius: 2px;
+  padding: 0 1px;
+  font-weight: 500;
 }
 railgrid-addon-agents .agents-threads-item__provider {
   flex: none;

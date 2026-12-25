@@ -348,8 +348,8 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 100\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*100;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 101\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*101;/)
   assert.match(agentUICss, /\.k-ai-message:has\(\.k-ai-timestamp :focus-visible, \.k-ai-message-hover-action:focus-visible\)/)
   assert.doesNotMatch(agentUICss, /\.k-ai-message:focus-within\s+\.k-ai-message-hover-action\b/)
   assert.match(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow:\s*visible;/)
@@ -1221,4 +1221,36 @@ test('mobile bottom sheet, dvh, touch launcher focus guard, and modal Tab traps 
   assert.doesNotMatch(composerSrc, /removeBtn\.textContent = '×'/)
   assert.match(tabsSrc, /role="list"/)
   assert.match(tabsSrc, /handleMobileClose/)
+})
+
+test('splitSearchHighlights splits token-prefix and punctuation matches safely, and AIConversationRail renders snippets', async () => {
+  const ai = await load('ai.ts')
+  assert.deepEqual(ai.splitSearchHighlights('Updated PR #1446 (commit 3a8cdb01b).', '144 3a8cd'), [
+    { text: 'Updated PR #', match: false },
+    { text: '144', match: true },
+    { text: '6 (commit ', match: false },
+    { text: '3a8cd', match: true },
+    { text: 'b01b).', match: false },
+  ])
+  assert.deepEqual(ai.splitSearchHighlights('Wait what???', '???'), [
+    { text: 'Wait what', match: false },
+    { text: '???', match: true },
+  ])
+  assert.deepEqual(ai.splitSearchHighlights('Nothing here', ''), [
+    { text: 'Nothing here', match: false },
+  ])
+  assert.deepEqual(ai.splitSearchHighlights('<b>tag</b> 1446', '1446'), [
+    { text: '<b>tag</b> ', match: false },
+    { text: '1446', match: true },
+  ])
+
+  const railSrc = await readFile(path.join(here, 'AIConversationRail.vue'), 'utf8')
+  assert.match(railSrc, /'search-change'/)
+  assert.match(railSrc, /splitSearchHighlights/)
+  assert.match(railSrc, /k-ai-conversation-rail__item-snippet/)
+  assert.match(railSrc, /labels\.searching/)
+
+  const workspaceSrc = await readFile(path.join(here, 'AgentThreadWorkspace.vue'), 'utf8')
+  assert.match(workspaceSrc, /@search-change="handleRailSearchChange"/)
+  assert.match(workspaceSrc, /searchSessions\(/)
 })
