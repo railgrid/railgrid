@@ -200,6 +200,9 @@ function dropPlacement(event: DragEvent): AgentWorkbenchTabDropPlacement {
         <GripVertical v-if="props.tabs.length > 1 && tabKindByID.get(tab.id) !== 'launcher'" class="agents-workbench-tab-grip" :size="12" :stroke-width="1.75" aria-hidden="true" />
       </template>
       <template #icon="{ tab }"><component :is="agentWorkbenchIcons[tabKindByID.get(tab.id) ?? 'launcher']" :stroke-width="1.75" aria-hidden="true" /></template>
+      <template #mobile-sheet-extra="slotProps">
+        <slot name="mobile-sheet-extra" v-bind="slotProps" />
+      </template>
     </AIWorkbenchTabs>
   </div>
 </template>

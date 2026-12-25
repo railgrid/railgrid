@@ -125,8 +125,13 @@ const activeOptionId = computed(() => {
   return flatItems.value[activeIndex.value]?.optionId
 })
 
+function isTouchOrMobileViewport(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(max-width: 767px)').matches
+}
+
 function focusSearchIfNeeded(): void {
-  if (!props.autoFocus || !props.active || !props.showSearch) return
+  if (!props.autoFocus || !props.active || !props.showSearch || isTouchOrMobileViewport()) return
   if (typeof document !== 'undefined' && document.activeElement?.closest('[role="tablist"]')) return
   void nextTick(() => {
     if (!props.showSearch) return
@@ -153,7 +158,7 @@ watch(() => props.backLabel, (next, prev) => {
   activeIndex.value = isPalette.value && props.query.trim() && flatItems.value.length > 0 ? 0 : -1
   if (!isPalette.value || next === prev) return
   liveAnnouncement.value = next ? `Showing ${next}` : 'Returned to workbench launcher'
-  if (props.active && props.showSearch) {
+  if (props.active && props.showSearch && !isTouchOrMobileViewport()) {
     void nextTick(() => {
       searchInputRef.value?.focus()
     })

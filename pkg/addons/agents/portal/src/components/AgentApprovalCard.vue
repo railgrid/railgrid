@@ -79,4 +79,8 @@ function decide(decision: 'approve' | 'deny'): void {
 .agents-permission-card__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .agents-permission-card__actions button { min-height: 34px; padding-inline: 12px; }
 @media (pointer: coarse) { .agents-permission-card__actions button { min-height: 44px; } }
+@media (max-width: 639px) {
+  .agents-permission-card__actions { gap: 12px; }
+  .agents-permission-card__actions > button { flex: 1 1 0; min-height: 44px; }
+}
 </style>

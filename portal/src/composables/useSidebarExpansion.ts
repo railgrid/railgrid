@@ -4,6 +4,7 @@ export const MOBILE_VIEWPORT_QUERY = '(max-width: 767px)'
 
 const SIDEBAR_EXPANDED_KEY = 'railgrid-sidebar-expanded'
 const sharedSidebarHovered = ref(false)
+const sharedOpenNarrowRequest = ref(0)
 let activeShellCount = 0
 
 /**
@@ -23,6 +24,16 @@ export function useMobileViewport(): Ref<boolean> {
   onBeforeUnmount(() => media?.removeEventListener('change', onChange))
 
   return isMobile
+}
+
+/** Ask the active shell layout to open its mobile navigation drawer. */
+export function requestOpenShellNavigation(): void {
+  sharedOpenNarrowRequest.value += 1
+}
+
+/** Reactive counter incremented whenever a full-bleed page requests shell nav. */
+export function useShellNavigationOpenRequest(): Ref<number> {
+  return sharedOpenNarrowRequest
 }
 
 function readSidebarExpansion(): boolean {
@@ -78,9 +89,10 @@ export function useSidebarExpansion() {
       writeSidebarExpansion(desktopExpanded.value)
     }
   }
+  function openNarrowSidebar() { if (narrow.value) narrowExpanded.value = true }
   function closeNarrowSidebar() { narrowExpanded.value = false }
 
-  return { sidebarExpanded, sidebarHovered: sharedSidebarHovered, narrow, toggleSidebar, closeNarrowSidebar }
+  return { sidebarExpanded, sidebarHovered: sharedSidebarHovered, narrow, toggleSidebar, openNarrowSidebar, closeNarrowSidebar }
 }
 
 export interface SidebarHoverOverlayOptions {

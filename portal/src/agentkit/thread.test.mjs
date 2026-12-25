@@ -345,8 +345,8 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 99\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*99;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 100\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*100;/)
   assert.match(agentUICss, /\.k-ai-message:has\(\.k-ai-timestamp :focus-visible, \.k-ai-message-hover-action:focus-visible\)/)
   assert.doesNotMatch(agentUICss, /\.k-ai-message:focus-within\s+\.k-ai-message-hover-action\b/)
   assert.match(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow:\s*visible;/)
@@ -1082,4 +1082,30 @@ test('activeRequestKindForTurn, isWaitingOnQuestion, and AgentThreadWorkspace ra
   activeTurn.value = { id: 't-cur', status: 'waiting' }
   pendingRequests.value = [{ turnID: 't-cur', kind: 'approval' }]
   assert.equal(statusById()['s-current'], 'waiting-question')
+})
+
+test('mobile bottom sheet, dvh, touch launcher focus guard, and modal Tab traps are wired', async () => {
+  const sheetSrc = await readFile(path.join(here, 'AIMobileSheet.vue'), 'utf8')
+  const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
+  const launcherSrc = await readFile(path.join(here, 'AIWorkbenchLauncher.vue'), 'utf8')
+  const branchesSrc = await readFile(path.join(here, 'ConfigureBranchesModal.vue'), 'utf8')
+  const localProjectSrc = await readFile(path.join(here, 'LocalProjectModal.vue'), 'utf8')
+  const composerSrc = await readFile(path.join(here, 'AIConversationComposer.vue'), 'utf8')
+  const tabsSrc = await readFile(path.join(here, 'AIWorkbenchTabs.vue'), 'utf8')
+
+  assert.match(sheetSrc, /class="k-ai-mobile-sheet k-ai-mobile-sheet--framed"/)
+  assert.match(sheetSrc, /role="dialog"/)
+  assert.match(sheetSrc, /trapTabInContainer/)
+  assert.match(sheetSrc, /event\.key === 'Escape'/)
+  assert.match(agentUICss, /\.k-ai-mobile-sheet\s*\{[\s\S]*overflow-y:\s*auto;/)
+  assert.match(agentUICss, /\.k-ai-mobile-sheet--framed\s*\{\s*overflow:\s*hidden;/)
+  assert.match(agentUICss, /100dvh/)
+  assert.match(launcherSrc, /isTouchOrMobileViewport\(\)/)
+  assert.match(launcherSrc, /!props\.autoFocus \|\| !props\.active \|\| !props\.showSearch \|\| isTouchOrMobileViewport\(\)/)
+  assert.match(branchesSrc, /<ModalDialog\b/)
+  assert.match(localProjectSrc, /<ModalDialog\b/)
+  assert.match(composerSrc, /removeBtn\.tabIndex = -1/)
+  assert.doesNotMatch(composerSrc, /removeBtn\.textContent = '×'/)
+  assert.match(tabsSrc, /role="list"/)
+  assert.match(tabsSrc, /handleMobileClose/)
 })

@@ -34,7 +34,7 @@ function setupQuestionCard(questions: Array<{ id: string; prompt: string; option
     'questionPresentation', 'skippedQuestionResponse',
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiledCard}
-    return { replies, customDrafts, activeIndex, activeQuestion, hasOtherInvalidReply, collapsed, isCollapsed, skipQuestion, dismissQuestion, setReply, advanceGroup }`,
+    return { replies, customDrafts, activeIndex, activeQuestion, hasOtherInvalidReply, collapsed, isCollapsed, confirmingDismiss, skipQuestion, requestDismissQuestion, dismissQuestion, setReply, advanceGroup }`,
   )(
     computed, nextTick, ref, () => 'qid', watch,
     questionPresentation, skippedQuestionResponse,
@@ -125,6 +125,29 @@ describe('AgentQuestionCard structured multi-choice UX', () => {
     ])
     multi.dismissQuestion()
     expect(multi.replies.value).toEqual({ unit: null, theme: null })
+    expect(multi.emit).toHaveBeenCalledWith('answer', { unit: null, theme: null })
+  })
+
+  it('requires confirmation via requestDismissQuestion for multi-question cards and emits update:collapsed', async () => {
+    const single = setupQuestionCard([
+      { id: 'q1', prompt: 'Pick one', options: [{ label: 'A' }, { label: 'B' }] },
+    ])
+    single.collapsed.value = true
+    await nextTick()
+    expect(single.emit).toHaveBeenCalledWith('update:collapsed', true)
+    single.requestDismissQuestion()
+    expect(single.confirmingDismiss.value).toBe(false)
+    expect(single.emit).toHaveBeenCalledWith('answer', { q1: null })
+
+    const multi = setupQuestionCard([
+      { id: 'unit', prompt: 'Which unit?', options: [{ label: 'Fahrenheit' }, { label: 'Celsius' }] },
+      { id: 'theme', prompt: 'Which theme?', options: [{ label: 'Light' }, { label: 'Dark' }] },
+    ])
+    multi.requestDismissQuestion()
+    expect(multi.confirmingDismiss.value).toBe(true)
+    expect(multi.emit).not.toHaveBeenCalled()
+    multi.requestDismissQuestion()
+    expect(multi.confirmingDismiss.value).toBe(false)
     expect(multi.emit).toHaveBeenCalledWith('answer', { unit: null, theme: null })
   })
 

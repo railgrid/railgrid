@@ -307,8 +307,8 @@ function normaliseDuration(options: ToastInput, kind: ToastKind): { persistent: 
   const requested = typeof options.duration === 'number' && Number.isFinite(options.duration)
     ? options.duration
     : undefined
-  const persistent = options.duration === 'persistent' || Boolean(options.action || options.link) ||
-    (requested === undefined && (kind === 'warning' || kind === 'error'))
+  const persistent = options.duration === 'persistent' ||
+    (requested === undefined && (Boolean(options.action || options.link) || kind === 'warning' || kind === 'error'))
   if (persistent) return { persistent: true, duration: null }
   return { persistent: false, duration: Math.max(MIN_DURATION, requested ?? DEFAULT_DURATION[kind]) }
 }
