@@ -109,7 +109,7 @@ onBeforeUnmount(() => {
         }"
         :data-k-gallery-ready="previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url ? 'true' : undefined"
         :title="previews[attachment.id]?.status === 'ready' && previews[attachment.id]?.url
-          ? `${attachment.filename} · ${attachment.contentType} · ${assistantAttachmentSizeLabel(attachment.sizeBytes)} · Double-click to view`
+          ? `${attachment.filename} · ${attachment.contentType} · ${assistantAttachmentSizeLabel(attachment.sizeBytes)} · Click to view`
           : `${attachment.filename} · ${attachment.contentType} · ${assistantAttachmentSizeLabel(attachment.sizeBytes)}`"
         :aria-label="`${attachment.filename} image attachment`"
         role="group"

@@ -145,6 +145,21 @@ test('stableMarkdownImageID, galleryItemsSignature, and reconcileGallerySelectio
   })
 })
 
+test('shouldIgnoreGalleryBackdropClick and shouldIgnoreGalleryDoubleClickZoom suppress stray opening multi-clicks', async () => {
+  const g = await loadHelper()
+
+  assert.equal(g.shouldIgnoreGalleryBackdropClick(2), true)
+  assert.equal(g.shouldIgnoreGalleryBackdropClick(3), true)
+  assert.equal(g.shouldIgnoreGalleryBackdropClick(1), false)
+  assert.equal(g.shouldIgnoreGalleryBackdropClick(0), false)
+  assert.equal(g.shouldIgnoreGalleryBackdropClick(Number.NaN), false)
+
+  assert.equal(g.shouldIgnoreGalleryDoubleClickZoom(2, false), true)
+  assert.equal(g.shouldIgnoreGalleryDoubleClickZoom(2, true), false)
+  assert.equal(g.shouldIgnoreGalleryDoubleClickZoom(1, false), false)
+  assert.equal(g.shouldIgnoreGalleryDoubleClickZoom(0, false), false)
+})
+
 test('ImageGalleryViewer is read-only with Worksuite parity, filmstrip, and canonical CSS version 79', async () => {
   const viewerSrc = await readFile(path.join(here, 'ImageGalleryViewer.vue'), 'utf8')
   const uiCSS = await readFile(path.join(here, '../assets/railgrid-ui.css'), 'utf8')
@@ -159,6 +174,11 @@ test('ImageGalleryViewer is read-only with Worksuite parity, filmstrip, and cano
   assert.match(viewerSrc, /const isVisible = computed\(\(\) => props\.open && Boolean\(activeImage\.value\)\)/)
   assert.match(viewerSrc, /function syncObjectUrls\(\): void/)
   assert.match(viewerSrc, /reconcileGallerySelection\(next, currentIndex\.value, activeImageID\)/)
+  assert.match(viewerSrc, /shouldIgnoreGalleryBackdropClick/)
+  assert.match(viewerSrc, /shouldIgnoreGalleryDoubleClickZoom/)
+  assert.match(viewerSrc, /handleBackdropClick/)
+  assert.match(viewerSrc, /handleStageImageClick/)
+  assert.match(viewerSrc, /@click\.self="handleBackdropClick"/)
   assert.match(viewerSrc, /case 'Home':/)
   assert.match(viewerSrc, /case 'End':/)
   assert.match(viewerSrc, /event\.altKey \|\| event\.ctrlKey \|\| event\.metaKey/)

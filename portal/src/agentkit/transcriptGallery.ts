@@ -12,6 +12,41 @@ import {
 } from '../portalkit/imageGallery'
 import { MARKDOWN_GALLERY_IMAGE_SELECTOR } from './markdown'
 
+export const TRANSCRIPT_GALLERY_TRIGGER_SELECTOR = '.k-ai-attachment-receipt[data-k-gallery-ready="true"], .k-ai-markdown-image-frame:not([data-gallery-state="error"])'
+
+export interface TranscriptGalleryClickSelection {
+  isCollapsed: boolean
+  toString: () => string
+  containsNode?: (node: Node, allowPartialContainment?: boolean) => boolean
+}
+
+export function resolveTranscriptGalleryClickTarget(
+  event: Pick<MouseEvent, 'target' | 'defaultPrevented' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>,
+  selection?: TranscriptGalleryClickSelection | null,
+): Element | null {
+  const target = event.target
+  if (!target || typeof (target as Element).closest !== 'function') return null
+  if (event.defaultPrevented) return null
+  const el = target as Element
+  const expandBtn = el.closest('.k-ai-image-expand')
+  if (expandBtn) {
+    return expandBtn.closest(TRANSCRIPT_GALLERY_TRIGGER_SELECTOR)
+  }
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null
+  if (el.closest('.k-ai-attachment-receipt__retry, a[href]')) return null
+  const container = el.closest(TRANSCRIPT_GALLERY_TRIGGER_SELECTOR)
+  if (!container) return null
+  if (
+    selection
+    && !selection.isCollapsed
+    && selection.toString().trim()
+    && selection.containsNode?.(container, true)
+  ) {
+    return null
+  }
+  return container
+}
+
 export function hasUnwiredMarkdownImage(root: ParentNode): boolean {
   const imgs = root.querySelectorAll<HTMLImageElement>(MARKDOWN_GALLERY_IMAGE_SELECTOR)
   for (const img of Array.from(imgs)) {
