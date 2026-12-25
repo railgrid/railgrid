@@ -22,6 +22,19 @@ export type AgentItemType =
 
 export type AgentItemStatus = 'in_progress' | 'completed' | 'failed' | (string & {})
 
+export interface AgentSessionMatch {
+  matchedIn: 'title' | 'content' | 'both' | (string & {})
+  snippet?: string
+  itemSeq?: number
+  itemType?: string
+}
+
+export interface AgentSessionsPage {
+  items: AgentSession[]
+  continue?: string
+  matches?: Record<string, AgentSessionMatch>
+}
+
 export interface AgentSession {
   id: string
   createdBy?: string
@@ -200,10 +213,23 @@ function toolActivityFromItem(item: AgentItem): AgentToolActivity {
   }
 }
 
-function unwrapSessions(result: unknown): AgentSession[] {
-  if (Array.isArray(result)) return result as AgentSession[]
+function unwrapSessionsPage(result: unknown): AgentSessionsPage {
+  if (Array.isArray(result)) return { items: result as AgentSession[] }
   const bag = record(result)
-  return Array.isArray(bag.items) ? bag.items as AgentSession[] : []
+  const items = Array.isArray(bag.items) ? bag.items as AgentSession[] : []
+  const cont = typeof bag.continue === 'string' && bag.continue ? bag.continue : undefined
+  const matches = bag.matches && typeof bag.matches === 'object' && !Array.isArray(bag.matches)
+    ? bag.matches as Record<string, AgentSessionMatch>
+    : undefined
+  return {
+    items,
+    ...(cont ? { continue: cont } : {}),
+    ...(matches ? { matches } : {}),
+  }
+}
+
+function unwrapSessions(result: unknown): AgentSession[] {
+  return unwrapSessionsPage(result).items
 }
 
 function unwrapSnapshot(result: unknown): AgentSessionSnapshot {
@@ -326,7 +352,8 @@ function nextClientRequestID(): string {
 }
 
 export interface AgentChatClient {
-  listSessions(input?: { limit?: number; archived?: boolean; continue?: string }, signal?: AbortSignal): Promise<AgentSession[]>
+  listSessions(input?: { limit?: number; archived?: boolean; query?: string; continue?: string }, signal?: AbortSignal): Promise<AgentSession[]>
+  searchSessions(input: { query: string; limit?: number; archived?: boolean; continue?: string }, signal?: AbortSignal): Promise<AgentSessionsPage>
   createSession(input?: { id?: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown> }): Promise<AgentSession>
   editSession(sessionID: string, input: { title?: string; model?: string; settings?: Record<string, unknown>; archived?: boolean }, signal?: AbortSignal): Promise<AgentSession>
   discardSession(sessionID: string, signal?: AbortSignal): Promise<void>
@@ -416,6 +443,11 @@ export function createAgentChatClient(
     async listSessions(input = {}, signal) {
       const res = await postVerb<unknown>('sessions', input, signal)
       return unwrapSessions(res)
+    },
+
+    async searchSessions(input, signal) {
+      const res = await postVerb<unknown>('sessions', input, signal)
+      return unwrapSessionsPage(res)
     },
 
     async createSession(input = {}) {

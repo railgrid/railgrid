@@ -1197,33 +1197,89 @@ const railGroups = computed<AIConversationGroup[]>(() => {
   }
   return Array.from(groups.values())
 })
+function sessionToConversationItem(
+  session: Session,
+  projectByName: Map<string, ProjectSummary>,
+  snippet?: string,
+): AIConversationItem {
+  const projectKey = resolveSessionProject(props.api.cluster, props.name, session)
+  const project = projectKey ? projectByName.get(projectKey) : undefined
+  const tag = project ? projectStatusTag(project) : undefined
+  const isLive = session.id === chat.value?.sessionID && sessionHydrated.value
+  const effectiveStatus = isLive ? turn.value?.status : session.activeTurnStatus
+  const effectiveRequestKind = isLive ? activeRequestKind.value : session.activeRequestKind
+  return {
+    id: session.id,
+    title: sessionDisplayTitle(session),
+    ...(snippet ? { snippet } : {}),
+    status: isWaitingOnQuestion(effectiveStatus, effectiveRequestKind)
+      ? 'waiting-question'
+      : isTurnSpinning(effectiveStatus)
+        ? 'active'
+        : undefined,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    ...(projectKey ? {
+      groupKey: projectKey,
+      groupLabel: projectKey,
+      groupStatus: tag?.label ?? 'DEV',
+      groupStatusTone: tag?.tone ?? 'warning',
+    } : {}),
+  }
+}
+
+const railRemoteThreads = ref<AIConversationItem[] | null>(null)
+const railSearching = ref(false)
+let railSearchSerial = 0
+let railSearchTimer: ReturnType<typeof setTimeout> | null = null
+let railSearchAbort: AbortController | null = null
+
+function resetRailSearch(): void {
+  railSearchSerial += 1
+  if (railSearchTimer) {
+    clearTimeout(railSearchTimer)
+    railSearchTimer = null
+  }
+  railSearchAbort?.abort()
+  railSearchAbort = null
+  railRemoteThreads.value = null
+  railSearching.value = false
+}
+
+function handleRailSearchChange(rawQuery: string): void {
+  const q = rawQuery.trim()
+  resetRailSearch()
+  if (!q || props.hideRail) return
+  const serial = railSearchSerial
+  const authority = captureAuthority()
+  const name = props.name
+  railSearching.value = true
+  railSearchTimer = setTimeout(async () => {
+    railSearchTimer = null
+    const ac = new AbortController()
+    railSearchAbort = ac
+    try {
+      const page = await authority.api.sessions(name, { query: q, limit: 50 }, ac.signal)
+      if (serial !== railSearchSerial || ac.signal.aborted || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
+      const projectByName = new Map((props.projects ?? []).map(p => [p.name, p]))
+      railRemoteThreads.value = (page?.items ?? [])
+        .filter(s => s.settings?.kind !== 'side-question' || s.id === props.threadId || s.id === sessionID.value)
+        .map(s => sessionToConversationItem(s, projectByName, page?.matches?.[s.id]?.snippet))
+    } catch {
+      if (serial !== railSearchSerial || ac.signal.aborted) return
+      railRemoteThreads.value = null
+    } finally {
+      if (serial === railSearchSerial) {
+        railSearching.value = false
+        if (railSearchAbort === ac) railSearchAbort = null
+      }
+    }
+  }, 220)
+}
+
 const conversationItems = computed<AIConversationItem[]>(() => {
   const projectByName = new Map((props.projects ?? []).map(p => [p.name, p]))
-  const items: AIConversationItem[] = sessions.value.map(session => {
-    const projectKey = resolveSessionProject(props.api.cluster, props.name, session)
-    const project = projectKey ? projectByName.get(projectKey) : undefined
-    const tag = project ? projectStatusTag(project) : undefined
-    const isLive = session.id === chat.value?.sessionID && sessionHydrated.value
-    const effectiveStatus = isLive ? turn.value?.status : session.activeTurnStatus
-    const effectiveRequestKind = isLive ? activeRequestKind.value : session.activeRequestKind
-    return {
-      id: session.id,
-      title: sessionDisplayTitle(session),
-      status: isWaitingOnQuestion(effectiveStatus, effectiveRequestKind)
-        ? 'waiting-question'
-        : isTurnSpinning(effectiveStatus)
-          ? 'active'
-          : undefined,
-      createdAt: session.createdAt,
-      updatedAt: session.updatedAt,
-      ...(projectKey ? {
-        groupKey: projectKey,
-        groupLabel: projectKey,
-        groupStatus: tag?.label ?? 'DEV',
-        groupStatusTone: tag?.tone ?? 'warning',
-      } : {}),
-    }
-  })
+  const items: AIConversationItem[] = sessions.value.map(session => sessionToConversationItem(session, projectByName))
   if (!sessionID.value) {
     const pKey = props.pendingProject
     const project = pKey ? projectByName.get(pKey) : undefined
@@ -2377,6 +2433,10 @@ watch([() => props.name, () => sessionID.value, harnessBacked, edgeFolderCatalog
 }, { immediate: true })
 watch(() => props.name, () => {
   lastAppliedEdgePreset = null
+  resetRailSearch()
+})
+watch(() => props.api.cluster, () => {
+  resetRailSearch()
 })
 function updatePendingEdgeWorkspace(next: EdgeWorkspaceSetting | null): void {
   pendingEdgeWorkspace.value = next
@@ -3354,6 +3414,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   persistCurrentThreadToCache()
+  resetRailSearch()
   closeFollow()
   attachmentController?.abort()
   attachmentController = null
@@ -3473,6 +3534,8 @@ onBeforeUnmount(() => {
           :active-thread-i-d="sessionID"
           :selecting-thread-i-d="selectingSessionID"
           :loading="sessionsLoading && !sessionsHasSnapshot"
+          :searching="railSearching"
+          :remote-threads="railRemoteThreads"
           :actioning-thread-i-d="deletingSessionID"
           :capabilities="{ create: true, rename: true, pin: true, unread: true, archive: true, delete: true }"
           :pinned-thread-i-ds="pinnedSessionIDs"
@@ -3481,6 +3544,7 @@ onBeforeUnmount(() => {
           delete-label="Delete chat"
           @set-unread="setSessionUnread"
           @select="id => selectConversation(id)"
+          @search-change="handleRailSearchChange"
           @create="createConversation"
           @create-in-group="projectKey => emit('create-in-project', projectKey)"
           @delete="deleteSession"

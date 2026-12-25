@@ -19,7 +19,7 @@ import {
   type ShallowRef,
 } from 'vue'
 import type { AddonContext } from '../../addons/addonContext'
-import { AgentChatError, createAgentChatClient, type AgentChatClient } from '../agentClient'
+import { AgentChatError, createAgentChatClient, type AgentChatClient, type AgentSessionMatch } from '../agentClient'
 import { citedObjectsFromItems, indexCitedObjects, type CitedObject } from '../resourceCitations'
 import { followSession, loadWithRetry, type FollowStatus } from './follow'
 import {
@@ -115,6 +115,11 @@ export interface AgentThreadController {
   readonly busy: ComputedRef<boolean>
   readonly error: Ref<string>
   loadSessions: () => Promise<Session[]>
+  searchSessions: (
+    query: string,
+    opts?: { limit?: number; archived?: boolean },
+    signal?: AbortSignal,
+  ) => Promise<{ sessions: Session[]; matches: Record<string, AgentSessionMatch> }>
   selectSession: (id: string) => Promise<void>
   newSession: () => void
   renameSession: (id: string, title: string) => Promise<Session | undefined>
@@ -381,6 +386,36 @@ export function useAgentThread(
         if (sessionsAbort === ac) sessionsAbort = null
       }
     }
+  }
+
+  async function searchSessions(
+    query: string,
+    opts: { limit?: number; archived?: boolean } = {},
+    signal?: AbortSignal,
+  ): Promise<{ sessions: Session[]; matches: Record<string, AgentSessionMatch> }> {
+    const trimmed = query.trim()
+    if (disposed || !trimmed) return { sessions: [], matches: {} }
+    const client = currentClient()
+    if (!client) return { sessions: [], matches: {} }
+    const epoch = scopeEpoch
+    const renameSeqAtStart = renameCommitSeq
+    const deleteSeqAtStart = deleteCommitSeq
+    const page = await client.searchSessions(
+      {
+        query: trimmed,
+        ...(opts.limit ? { limit: opts.limit } : {}),
+        ...(opts.archived ? { archived: true } : {}),
+      },
+      signal,
+    )
+    if (disposed || epoch !== scopeEpoch || signal?.aborted) {
+      return { sessions: [], matches: {} }
+    }
+    const items = (page.items as unknown as Session[])
+      .filter((item) => (deletedSessionSeq.get(item.id) ?? 0) <= deleteSeqAtStart)
+      .map((item) => applyLocalSessionOverlay(item, renameSeqAtStart, false))
+    const filtered = options.sessionFilter ? items.filter(options.sessionFilter) : items
+    return { sessions: filtered, matches: page.matches ?? {} }
   }
 
   async function selectSession(id: string): Promise<void> {
@@ -932,6 +967,7 @@ export function useAgentThread(
     busy,
     error,
     loadSessions,
+    searchSessions,
     selectSession,
     newSession,
     renameSession,

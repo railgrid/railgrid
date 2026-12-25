@@ -10,6 +10,7 @@ import {
   FolderPlus,
   GripVertical,
   Layers,
+  Loader2,
   Lock,
   Maximize,
   Menu,
@@ -68,7 +69,7 @@ import ThreadRailItem from '../components/ThreadRailItem.vue'
 import ThreadRowMenu from '../components/ThreadRowMenu.vue'
 import ThreadsZeroAgentsState from '../components/ThreadsZeroAgentsState.vue'
 import ThreadSidebarMenu from '../components/ThreadSidebarMenu.vue'
-import { ApiError, type ApiClient } from '../api'
+import { ApiError, type ApiClient, type SessionSearchMatch } from '../api'
 import { deleteProject } from '../projectsApi'
 import { cancelPendingPrefetchesForCluster, invalidateCachedThread, prefetchThreadSnapshot, syncThreadCacheUser, THREAD_SNAPSHOT_LIMIT } from '../chat/threadCache'
 import { bootstrapWorkspaceAssistant } from '../workspaceBootstrap'
@@ -492,6 +493,38 @@ function closeSearch(): void {
   searchOpen.value = false
 }
 
+const remoteSearchEntries = ref<AggregateThread[]>([])
+const remoteSearchMatches = ref<Record<string, SessionSearchMatch>>({})
+const remoteSearching = ref(false)
+const remoteSearchQuery = ref('')
+let remoteSearchSerial = 0
+let remoteSearchTimer: ReturnType<typeof setTimeout> | null = null
+let remoteSearchAbort: AbortController | null = null
+
+function resetRemoteSearch(): void {
+  remoteSearchSerial += 1
+  if (remoteSearchTimer) {
+    clearTimeout(remoteSearchTimer)
+    remoteSearchTimer = null
+  }
+  remoteSearchAbort?.abort()
+  remoteSearchAbort = null
+  remoteSearchEntries.value = []
+  remoteSearchMatches.value = {}
+  remoteSearchQuery.value = ''
+  remoteSearching.value = false
+}
+
+function entrySearchSnippet(entry: AggregateThread): string {
+  const q = searchQuery.value.trim()
+  if (!q || remoteSearchQuery.value !== q) return ''
+  return remoteSearchMatches.value[threadKey(entry.agentName, entry.session.id)]?.snippet ?? ''
+}
+
+onScopeDispose(() => {
+  resetRemoteSearch()
+})
+
 const agentFilter = ref('')
 const filterMenuOpen = ref(false)
 const filterBtnRef = ref<HTMLButtonElement | null>(null)
@@ -525,6 +558,73 @@ const archivedOnly = ref(false)
 const showRemovedProjects = ref(false)
 const unreadOnly = ref(false)
 const visibilityFilter = ref<'' | 'private' | 'shared'>('')
+
+watch(
+  [searchQuery, archivedOnly, agentFilter, () => props.api.cluster, () => agentsList.value.map(a => a.metadata.name).join(',')],
+  () => {
+    const q = searchQuery.value.trim()
+    resetRemoteSearch()
+    if (!q) return
+    const cluster = props.api.cluster
+    const api = props.api
+    const archived = archivedOnly.value
+    const selectedAgent = agentFilter.value
+    const targets = selectedAgent
+      ? agentsList.value.filter(a => a.metadata.name === selectedAgent)
+      : agentsList.value
+    if (!targets.length) return
+    const serial = remoteSearchSerial
+    remoteSearching.value = true
+    remoteSearchTimer = setTimeout(async () => {
+      remoteSearchTimer = null
+      const ac = new AbortController()
+      remoteSearchAbort = ac
+      const fetchStartSeq = turnStatusSeq
+      try {
+        const results = await Promise.allSettled(
+          targets.map(async agent => {
+            const name = agent.metadata.name
+            const displayName = agent.spec.displayName?.trim() || name
+            const page = await api.sessions(
+              name,
+              { ...(archived ? { archived: true } : {}), query: q, limit: 50 },
+              ac.signal,
+            )
+            return { name, displayName, page }
+          }),
+        )
+        if (unmounted || serial !== remoteSearchSerial || ac.signal.aborted || props.api.cluster !== cluster) return
+        const entries: AggregateThread[] = []
+        const matches: Record<string, SessionSearchMatch> = {}
+        const seen = new Set<string>()
+        for (const res of results) {
+          if (res.status !== 'fulfilled') continue
+          const { name, displayName, page } = res.value
+          for (const session of page?.items ?? []) {
+            if (!session?.id || isSideQuestionSession(session)) continue
+            const key = threadKey(name, session.id)
+            if (seen.has(key)) continue
+            seen.add(key)
+            syncSessionProjectFromServer(cluster, name, session)
+            const fld = folderFromSession(session)
+            if (fld) setSessionFolderCache(cluster, name, session.id, fld)
+            entries.push(overlayLiveTurnStatus({ agentName: name, agentDisplayName: displayName, session }, fetchStartSeq))
+            const m = page?.matches?.[session.id]
+            if (m) matches[key] = m
+          }
+        }
+        remoteSearchEntries.value = entries
+        remoteSearchMatches.value = matches
+        remoteSearchQuery.value = q
+      } finally {
+        if (serial === remoteSearchSerial && !unmounted) {
+          remoteSearching.value = false
+          if (remoteSearchAbort === ac) remoteSearchAbort = null
+        }
+      }
+    }, 220)
+  },
+)
 
 watch([() => props.api.cluster, userKey], ([c, u]) => {
   sidebarPrefs.value = readThreadSidebarPrefs(c, u)
@@ -723,16 +823,31 @@ const sidebarAgentOptions = computed(() =>
   })),
 )
 const filteredActive = computed(() => {
-  const allowRemoved = showRemovedProjects.value || Boolean(searchQuery.value.trim())
+  const q = searchQuery.value.trim()
+  const allowRemoved = showRemovedProjects.value || Boolean(q)
   const hasRemoved = !allowRemoved && sourceEntries.value.some(isEntryOnlyInRemovedProject)
-  return sortAggregateThreads(
-    sourceEntries.value.filter(entry =>
-      matchesFilter(entry)
-      && (!unreadOnly.value || unreadKeySet.value.has(threadKey(entry.agentName, entry.session.id)))
-      && (!hasRemoved || !isEntryOnlyInRemovedProject(entry) || isActiveSelectedEntry(entry)),
-    ),
-    sidebarPrefs.value.sortBy,
+  const localMatches = sourceEntries.value.filter(entry =>
+    matchesFilter(entry)
+    && (!unreadOnly.value || unreadKeySet.value.has(threadKey(entry.agentName, entry.session.id)))
+    && (!hasRemoved || !isEntryOnlyInRemovedProject(entry) || isActiveSelectedEntry(entry)),
   )
+  if (!q || remoteSearchQuery.value !== q || !remoteSearchEntries.value.length) {
+    return sortAggregateThreads(localMatches, sidebarPrefs.value.sortBy)
+  }
+  const seen = new Set(localMatches.map(entry => threadKey(entry.agentName, entry.session.id)))
+  const merged = [...localMatches]
+  for (const entry of remoteSearchEntries.value) {
+    const key = threadKey(entry.agentName, entry.session.id)
+    if (seen.has(key)) continue
+    if (agentFilter.value && entry.agentName !== agentFilter.value) continue
+    if (visibilityFilter.value === 'private' && entry.session.visibility === 'shared') continue
+    if (visibilityFilter.value === 'shared' && entry.session.visibility !== 'shared') continue
+    if (unreadOnly.value && !unreadKeySet.value.has(key)) continue
+    if (!allowRemoved && isEntryOnlyInRemovedProject(entry) && !isActiveSelectedEntry(entry)) continue
+    seen.add(key)
+    merged.push(entry)
+  }
+  return sortAggregateThreads(merged, sidebarPrefs.value.sortBy)
 })
 
 // ---- pins, unread, hover preview card, and row action menu ------------------
@@ -2339,7 +2454,7 @@ async function deleteRemovedGroupThreads(group: ThreadFolderGroup): Promise<void
 
 const selectedEntry = computed<AggregateThread | null>(() => {
   if (!props.threadId) return null
-  const all = [...activeEntries.value, ...settledEntries.value]
+  const all = [...activeEntries.value, ...settledEntries.value, ...remoteSearchEntries.value]
   return all.find(e => e.session.id === props.threadId && (!props.agent || e.agentName === props.agent))
     || all.find(e => e.session.id === props.threadId)
     || null
@@ -4318,7 +4433,7 @@ function entryProviderBrand(entry: AggregateThread): ProviderBrand | null {
 const providerByEntryKey = computed(() => {
   revision.value
   const map = new Map<string, ProviderBrand | null>()
-  for (const entry of [...activeEntries.value, ...settledEntries.value]) {
+  for (const entry of [...activeEntries.value, ...settledEntries.value, ...remoteSearchEntries.value]) {
     map.set(`${entry.agentName}:${entry.session.id}`, entryProviderBrand(entry))
   }
   return map
@@ -4573,7 +4688,8 @@ function isGroupExpanded(key: string): boolean {
                 <div class="agents-threads-top__bar">
                   <Transition name="agents-threads-header-swap" mode="out-in">
                     <div v-if="searchOpen" key="search" class="agents-threads-header-search">
-                      <Search :size="14" :stroke-width="1.75" class="agents-threads-header-search__icon" aria-hidden="true" />
+                      <Loader2 v-if="remoteSearching && searchQuery.trim()" :size="14" :stroke-width="1.75" class="agents-threads-header-search__icon agents-threads-header-search__spinner" aria-hidden="true" />
+                      <Search v-else :size="14" :stroke-width="1.75" class="agents-threads-header-search__icon" aria-hidden="true" />
                       <input
                         ref="searchInputRef"
                         v-model="searchQuery"
@@ -4736,7 +4852,8 @@ function isGroupExpanded(key: string): boolean {
                   <span v-for="width in ['80%', '60%', '66%']" :key="width" class="k-ai-conversation-rail__skeleton" :style="{ width }" />
                 </div>
                 <div v-else-if="!pinnedActive.length && !groupedActive.length" class="k-ai-conversation-rail__empty agents-threads-empty-state">
-                  <span v-if="searchQuery">No threads match this search.</span>
+                  <span v-if="searchQuery.trim() && remoteSearching">Searching threads…</span>
+                  <span v-else-if="searchQuery">No threads match this search.</span>
                   <template v-else-if="archivedOnly">
                     <span>No archived threads{{ agentFilter ? ` for ${activeAgentFilterLabel}` : '' }}.</span>
                     <button type="button" class="k-btn k-btn--text k-btn--sm" @click="archivedOnly = false">Show active threads</button>
@@ -4790,6 +4907,8 @@ function isGroupExpanded(key: string): boolean {
                           :subtitle-label="entrySubtitleLabel(entry)"
                           :show-provider-icon="sidebarPrefs.showProviderIcon"
                           :show-timestamp="sidebarPrefs.showTimestamp"
+                          :search-snippet="entrySearchSnippet(entry)"
+                          :search-query="searchQuery.trim()"
                           draggable
                           :dragging="draggedThreadKey === threadKey(entry.agentName, entry.session.id)"
                           :drop-placement="dropRowGroupKey === '__pinned__' && dropRowKey === threadKey(entry.agentName, entry.session.id) ? dropRowPlacement : null"
@@ -4931,6 +5050,8 @@ function isGroupExpanded(key: string): boolean {
                                 :subtitle-label="entrySubtitleLabel(entry)"
                                 :show-provider-icon="sidebarPrefs.showProviderIcon"
                                 :show-timestamp="sidebarPrefs.showTimestamp"
+                                :search-snippet="entrySearchSnippet(entry)"
+                                :search-query="searchQuery.trim()"
                                 draggable
                                 :dragging="draggedThreadKey === threadKey(entry.agentName, entry.session.id)"
                                 :drop-placement="dropRowGroupKey === group.key && dropRowKey === threadKey(entry.agentName, entry.session.id) ? dropRowPlacement : null"

@@ -57,6 +57,20 @@ describe('chat verbs', () => {
     expect(err).toMatchObject({ status: 403, message: 'agents.agents.ai.railgrid.ai "helper" is forbidden' })
   })
 
+  it('forwards query in sessions and returns search matches', async () => {
+    const { api, calls } = client(() => json({
+      result: {
+        items: [{ id: 's-1', title: 'Cleanup' }],
+        matches: { 's-1': { matchedIn: 'content', snippet: 'updated PR #1446', itemSeq: 3, itemType: 'agent_message' } },
+      },
+    }))
+    const ac = new AbortController()
+    const page = await api.sessions('helper', { query: '1446', limit: 50 }, ac.signal)
+    expect(calls[0].body).toEqual({ input: { query: '1446', limit: 50 } })
+    expect(page.items).toEqual([{ id: 's-1', title: 'Cleanup' }])
+    expect(page.matches?.['s-1']).toEqual({ matchedIn: 'content', snippet: 'updated PR #1446', itemSeq: 3, itemType: 'agent_message' })
+  })
+
   it('answers a request with respond', async () => {
     const { api, calls } = client(() => json({ result: { request: { id: 'q1', state: 'resolved' } } }))
     await api.respond('helper', { sessionID: 's1', requestID: 'q1', approved: true })

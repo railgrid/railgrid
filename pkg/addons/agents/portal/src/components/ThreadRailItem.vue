@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Archive, ArchiveRestore, CircleHelp, Loader2, MoreVertical, Pin, Users } from 'lucide-vue-next'
 import AIProviderBrandIcon from '@portal/agentkit/AIProviderBrandIcon.vue'
+import { splitSearchHighlights } from '@portal/agentkit/ai'
 import type { ProviderBrand } from '../providerBrand'
 import type { AggregateThread } from '../threadFolders'
 import type { ThreadSubtitleMode } from '../threadSidebarPrefs'
@@ -26,6 +27,8 @@ const props = withDefaults(defineProps<{
   draggable?: boolean
   dragging?: boolean
   dropPlacement?: 'before' | 'after' | null
+  searchSnippet?: string
+  searchQuery?: string
 }>(), {
   blockedOnQuestion: false,
   subtitleMode: 'agent',
@@ -35,7 +38,13 @@ const props = withDefaults(defineProps<{
   draggable: false,
   dragging: false,
   dropPlacement: null,
+  searchSnippet: '',
+  searchQuery: '',
 })
+
+const snippetSegments = computed(() =>
+  props.searchSnippet ? splitSearchHighlights(props.searchSnippet, props.searchQuery) : [],
+)
 
 const showMetaRow = computed(() => props.subtitleMode !== 'none')
 const showInlineProviderIcon = computed(() =>
@@ -320,6 +329,16 @@ function onDragStart(event: DragEvent): void {
             :size="13"
             class="agents-threads-item__provider"
           />
+        </span>
+        <span
+          v-if="searchSnippet"
+          class="agents-threads-item__snippet"
+          data-testid="thread-item-search-snippet"
+        >
+          <template v-for="(seg, idx) in snippetSegments" :key="idx">
+            <mark v-if="seg.match" class="agents-threads-item__match">{{ seg.text }}</mark>
+            <template v-else>{{ seg.text }}</template>
+          </template>
         </span>
       </button>
 

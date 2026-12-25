@@ -96,10 +96,86 @@ export interface AIConversationGroup {
   statusTone?: 'success' | 'warning' | 'neutral'
 }
 
+/** One plain-text segment for XSS-safe search-term highlighting. */
+export interface HighlightSegment {
+  text: string
+  match: boolean
+}
+
+/**
+ * Splits text into plain and matched segments for safe `<mark>` rendering.
+ * Uses alphanumeric prefix matching (mirroring Postgres `simple` FTS) when
+ * query contains letters/numbers, or literal case-insensitive substring match
+ * for punctuation-only queries.
+ */
+export function splitSearchHighlights(text: string, query: string): HighlightSegment[] {
+  if (!text) return []
+  const trimmed = query.trim()
+  if (!trimmed) return [{ text, match: false }]
+
+  const rawTokens = trimmed
+    .toLocaleLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+  const tokens: string[] = []
+  const seen = new Set<string>()
+  for (const tok of rawTokens) {
+    if (seen.has(tok)) continue
+    seen.add(tok)
+    tokens.push(tok)
+    if (tokens.length >= 12) break
+  }
+
+  const spans: Array<[number, number]> = []
+  if (tokens.length > 0) {
+    const wordRe = /[\p{L}\p{N}]+/gu
+    let m: RegExpExecArray | null
+    while ((m = wordRe.exec(text)) !== null) {
+      const word = m[0].toLocaleLowerCase()
+      let bestLen = 0
+      for (const tok of tokens) {
+        if (word.startsWith(tok) && tok.length > bestLen) {
+          bestLen = tok.length
+        }
+      }
+      if (bestLen > 0) {
+        // Guard against rare Unicode case-folding length changes by clamping to the word.
+        const end = Math.min(m.index + m[0].length, m.index + bestLen)
+        spans.push([m.index, end])
+      }
+    }
+  } else {
+    const lowerText = text.toLocaleLowerCase()
+    const lowerQuery = trimmed.toLocaleLowerCase()
+    let from = 0
+    while (from <= lowerText.length - lowerQuery.length) {
+      const idx = lowerText.indexOf(lowerQuery, from)
+      if (idx === -1) break
+      spans.push([idx, idx + lowerQuery.length])
+      from = idx + Math.max(1, lowerQuery.length)
+    }
+  }
+
+  if (!spans.length) return [{ text, match: false }]
+
+  const segments: HighlightSegment[] = []
+  let cursor = 0
+  for (const [start, end] of spans) {
+    if (start < cursor || end <= start) continue
+    if (start > cursor) segments.push({ text: text.slice(cursor, start), match: false })
+    segments.push({ text: text.slice(start, end), match: true })
+    cursor = end
+  }
+  if (cursor < text.length) segments.push({ text: text.slice(cursor), match: false })
+  return segments
+}
+
 /** Minimum identity used by the conversation rail. */
 export interface AIConversationItem {
   id: string
   title?: string
+  /** Optional plain-text excerpt shown beneath the title for content search matches. */
+  snippet?: string
   /** A caller-supplied reason makes Rename unavailable for this item. */
   renameDisabledReason?: string
   status?: string
@@ -149,6 +225,7 @@ export interface AIConversationRailLabels {
   resize?: string
   empty?: string
   emptySearch?: string
+  searching?: string
 }
 
 export type AIInterruptKind = 'approval' | 'follow-up'

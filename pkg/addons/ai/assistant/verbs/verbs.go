@@ -169,13 +169,15 @@ func (j journal) WatchEphemeral(ctx context.Context, _, sessionID string) (<-cha
 
 type sessionsInput struct {
 	Archived bool   `json:"archived,omitempty"`
+	Query    string `json:"query,omitempty"`
 	Limit    int    `json:"limit,omitempty"`
 	Continue string `json:"continue,omitempty"`
 }
 
 type sessionsResult struct {
-	Items    []assistant.Session `json:"items"`
-	Continue string              `json:"continue,omitempty"`
+	Items    []assistant.Session           `json:"items"`
+	Continue string                        `json:"continue,omitempty"`
+	Matches  map[string]store.SessionMatch `json:"matches,omitempty"`
 }
 
 type createSessionInput struct {
@@ -255,11 +257,11 @@ func (h *handler) verb(name string) verbFunc {
 					return nil, err
 				}
 			}
-			page, err := e.Sessions(ctx, c.scope, c.viewer, store.ListSessionsOptions{Archived: in.Archived, Limit: in.Limit, Continue: in.Continue})
+			page, err := e.Sessions(ctx, c.scope, c.viewer, store.ListSessionsOptions{Archived: in.Archived, Query: in.Query, Limit: in.Limit, Continue: in.Continue})
 			if err != nil {
 				return nil, err
 			}
-			return sessionsResult{Items: nonNil(page.Sessions), Continue: page.Continue}, nil
+			return sessionsResult{Items: nonNil(page.Sessions), Continue: page.Continue, Matches: page.Matches}, nil
 		}
 	case CreateSession:
 		return func(ctx context.Context, c *request, raw json.RawMessage) (any, error) {

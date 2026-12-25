@@ -24,6 +24,7 @@ import {
 } from '@portal/portalkit/agentIdentity'
 import { addonTargetHref, followAddonTarget } from '@portal/addons/addonLinks'
 import { buildAttachmentUploadForm } from '@portal/agentkit/attachmentTransport'
+import type { AgentSessionMatch } from '@portal/agentkit/agentClient'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import type { PreviewAnnotationTarget } from '@portal/agentkit/thread/types'
 import { parseSupportedProviderUsage } from '@portal/agentkit/providerUsage'
@@ -131,9 +132,12 @@ interface Envelope<T> {
   error?: { code: string; message: string; retryable?: boolean }
 }
 
+export type SessionSearchMatch = AgentSessionMatch
+
 export interface SessionsPage {
   items: Session[]
   continue?: string
+  matches?: Record<string, SessionSearchMatch>
 }
 
 export interface CaptureAnnotationInput {
@@ -507,7 +511,8 @@ export class ApiClient {
     return (envelope?.result ?? ({} as T)) as T
   }
 
-  sessions = (agent: string, opts: { archived?: boolean; limit?: number; continue?: string } = {}) => this.chat<SessionsPage>(agent, 'sessions', opts)
+  sessions = (agent: string, opts: { archived?: boolean; query?: string; limit?: number; continue?: string } = {}, signal?: AbortSignal) =>
+    this.chat<SessionsPage>(agent, 'sessions', opts, signal)
   createSession = (agent: string, input: { id?: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown> } = {}) =>
     this.chat<Session>(agent, 'create-session', input)
   editSession = (agent: string, input: { sessionID: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown>; archived?: boolean }) =>

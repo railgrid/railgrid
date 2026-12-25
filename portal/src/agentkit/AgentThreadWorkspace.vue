@@ -78,6 +78,67 @@ const railRef = ref<InstanceType<typeof AIConversationRail> | null>(null)
 const railPanelId = `k-ai-thread-workspace-rail-${useId()}`
 const actioningThreadID = ref('')
 
+const railSearchResults = ref<AIConversationItem[] | null>(null)
+const railSearching = ref(false)
+let searchSerial = 0
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+let searchAbort: AbortController | null = null
+
+function resetRailSearch(): void {
+  searchSerial++
+  if (searchTimer) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  searchAbort?.abort()
+  searchAbort = null
+  railSearchResults.value = null
+  railSearching.value = false
+}
+
+function handleRailSearchChange(rawQuery: string): void {
+  const q = rawQuery.trim()
+  resetRailSearch()
+  if (!q) return
+  const serial = searchSerial
+  railSearching.value = true
+  searchTimer = setTimeout(async () => {
+    searchTimer = null
+    const ac = new AbortController()
+    searchAbort = ac
+    try {
+      const { sessions, matches } = await props.thread.searchSessions(q, { limit: 50 }, ac.signal)
+      if (serial !== searchSerial || ac.signal.aborted) return
+      railSearchResults.value = sessions.map((session) => {
+        const isLiveActive =
+          session.id === props.thread.sessionID.value && Boolean(props.thread.activeTurn.value)
+        const isTurnActive =
+          session.activeTurnStatus === 'running'
+          || session.activeTurnStatus === 'queued'
+          || session.activeTurnStatus === 'waiting'
+          || isLiveActive
+        const snippet = matches[session.id]?.snippet
+        return {
+          id: session.id,
+          title: sessionDisplayTitle(session),
+          ...(snippet ? { snippet } : {}),
+          createdAt: session.createdAt,
+          updatedAt: session.updatedAt,
+          status: isTurnActive ? 'active' : undefined,
+        }
+      })
+    } catch {
+      if (serial !== searchSerial || ac.signal.aborted) return
+      railSearchResults.value = null
+    } finally {
+      if (serial === searchSerial) {
+        railSearching.value = false
+        if (searchAbort === ac) searchAbort = null
+      }
+    }
+  }, 220)
+}
+
 let dialogEpoch = 0
 const renameTarget = ref<{ id: string; title: string } | null>(null)
 const renameBusy = ref(false)
@@ -264,6 +325,7 @@ async function submitDelete(): Promise<void> {
 watch(
   [() => props.thread.agentName.value, () => props.thread.ctx.value?.cluster],
   () => {
+    resetRailSearch()
     dialogEpoch++
     actioningThreadID.value = ''
     renameTarget.value = null
@@ -276,6 +338,7 @@ watch(
 )
 
 onScopeDispose(() => {
+  resetRailSearch()
   dialogEpoch++
 })
 </script>
@@ -342,6 +405,8 @@ onScopeDispose(() => {
         :activeThreadID="thread.sessionID.value"
         :selectingThreadID="thread.loading.value ? thread.sessionID.value : ''"
         :loading="thread.sessionsLoading.value"
+        :searching="railSearching"
+        :remoteThreads="railSearchResults"
         :busy="thread.busy.value"
         :actioningThreadID="actioningThreadID"
         :capabilities="railCapabilities"
@@ -350,6 +415,7 @@ onScopeDispose(() => {
         :defaultAnchored="defaultRailOpen"
         :overlayTarget="overlayTarget"
         @select="handleSelectSession"
+        @search-change="handleRailSearchChange"
         @create="handleNewSession"
         @rename="openRenameDialog"
         @delete="openDeleteDialog"

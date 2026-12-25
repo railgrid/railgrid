@@ -244,22 +244,37 @@ type TurnChange struct {
 
 // ListSessionsOptions pages ListSessions. Archived lists the archived
 // sessions instead of the live ones; empty Visibility and SettingsMatch leave
-// those dimensions unfiltered.
+// those dimensions unfiltered. A non-empty Query filters to sessions whose
+// title or searchable transcript items (user_message, agent_message) match
+// Query and populates SessionPage.Matches.
 type ListSessionsOptions struct {
 	Archived   bool
 	Visibility assistant.Visibility
 	// SettingsMatch requires every key to exist as a top-level string property
 	// with the given value in the session's Settings JSON object.
 	SettingsMatch map[string]string
-	Limit         int
+	// Query filters sessions by title and searchable transcript content.
+	Query string
+	Limit int
 	// Continue is SessionPage.Continue from the previous page.
 	Continue string
 }
 
+// SessionMatch describes why a session matched ListSessionsOptions.Query.
+type SessionMatch struct {
+	MatchedIn string             `json:"matchedIn"`          // "title", "content", or "both"
+	Snippet   string             `json:"snippet,omitempty"`  // plain-text excerpt around matched item content
+	ItemSeq   int64              `json:"itemSeq,omitempty"`  // seq of matched item (0 if title-only)
+	ItemType  assistant.ItemType `json:"itemType,omitempty"` // "user_message" or "agent_message"
+}
+
 // SessionPage is one page of sessions. Continue is empty on the last page.
+// Matches is populated only when ListSessionsOptions.Query is non-empty after
+// trimming, keyed by session ID.
 type SessionPage struct {
-	Sessions []assistant.Session
-	Continue string
+	Sessions []assistant.Session     `json:"sessions"`
+	Continue string                  `json:"continue,omitempty"`
+	Matches  map[string]SessionMatch `json:"matches,omitempty"`
 }
 
 // SessionUpdate is a partial session update; nil fields are left alone.

@@ -27,7 +27,7 @@ import {
 } from 'lucide-vue-next'
 import AIOverflowTitle from './AIOverflowTitle.vue'
 import { ensureAgentUIStyles } from '../agentkit/styles'
-import type { AIConversationGroup, AIConversationItem, AIConversationRailCapabilities, AIConversationRailLabels } from './ai'
+import { splitSearchHighlights, type AIConversationGroup, type AIConversationItem, type AIConversationRailCapabilities, type AIConversationRailLabels } from './ai'
 
 const props = withDefaults(defineProps<{
   threads: readonly AIConversationItem[]
@@ -38,6 +38,8 @@ const props = withDefaults(defineProps<{
   disabled?: boolean
   busy?: boolean
   loading?: boolean
+  searching?: boolean
+  remoteThreads?: readonly AIConversationItem[] | null
   selectingThreadID?: string
   actioningThreadID?: string
   capabilities?: AIConversationRailCapabilities
@@ -55,6 +57,8 @@ const props = withDefaults(defineProps<{
   disabled: false,
   busy: false,
   loading: false,
+  searching: false,
+  remoteThreads: null,
   selectingThreadID: '',
   actioningThreadID: '',
   unreadThreadIDs: () => [],
@@ -78,6 +82,7 @@ const emit = defineEmits<{
   setUnread: [threadID: string, unread: boolean]
   delete: [threadID: string]
   'create-in-group': [groupKey: string]
+  'search-change': [query: string]
 }>()
 
 ensureAgentUIStyles()
@@ -160,6 +165,7 @@ const labels = computed(() => ({
   resize: 'Resize conversation panel',
   empty: 'No threads yet.',
   emptySearch: 'No threads match this search.',
+  searching: 'Searching threads…',
   ...props.labels,
 }))
 const persistenceEnabled = computed(() => Boolean(String(props.storageScope || '').trim()))
@@ -175,10 +181,31 @@ const unreadThreadIDSet = computed(() => new Set(
   props.unreadThreadIDs.filter((threadID) => threadID !== props.activeThreadID),
 ))
 const pinnedThreadIDSet = computed(() => new Set(props.pinnedThreadIDs))
+watch(query, (next) => {
+  emit('search-change', next)
+})
+
 const filteredThreads = computed(() => {
   const needle = query.value.trim().toLocaleLowerCase()
   if (!needle) return props.threads
-  return props.threads.filter((thread) => displayTitle(thread).toLocaleLowerCase().includes(needle))
+  const local = props.threads.filter((thread) => displayTitle(thread).toLocaleLowerCase().includes(needle))
+  if (!props.remoteThreads) return local
+  const remoteByID = new Map<string, AIConversationItem>()
+  for (const thread of props.remoteThreads) {
+    remoteByID.set(thread.id, thread)
+  }
+  const merged: AIConversationItem[] = local.map((thread) => {
+    const remote = remoteByID.get(thread.id)
+    if (!remote?.snippet) return thread
+    return { ...thread, snippet: remote.snippet }
+  })
+  const seen = new Set(merged.map((thread) => thread.id))
+  for (const remote of props.remoteThreads) {
+    if (seen.has(remote.id)) continue
+    seen.add(remote.id)
+    merged.push(remote)
+  }
+  return merged
 })
 const collapsedGroups = ref<Record<string, boolean>>({})
 function toggleGroup(groupKey: string): void {
@@ -258,7 +285,10 @@ const displaySections = computed<RailDisplaySection[]>(() => {
   return out
 })
 const hasAnyRailContent = computed(() => displaySections.value.some(s => s.threads.length > 0 || Boolean(s.group)))
-const contextMenuThread = computed(() => props.threads.find((thread) => thread.id === contextMenu.value?.threadID))
+const contextMenuThread = computed(() =>
+  props.threads.find((thread) => thread.id === contextMenu.value?.threadID)
+  ?? props.remoteThreads?.find((thread) => thread.id === contextMenu.value?.threadID),
+)
 
 function threadIsBusy(thread: AIConversationItem): boolean {
   return thread.status === 'active' || props.selectingThreadID === thread.id || props.actioningThreadID === thread.id
@@ -560,6 +590,7 @@ watch(() => props.selectingThreadID, (selectingThreadID) => {
 function renameThread(threadID: string): void {
   if (!capabilities.value.rename || props.disabled || props.busy || props.actioningThreadID) return
   const thread = props.threads.find(thread => thread.id === threadID)
+    ?? props.remoteThreads?.find(thread => thread.id === threadID)
   if (!thread || thread.renameDisabledReason) return
   const returnFocus = contextMenuReturnFocus.value
   closeContextMenu()
@@ -790,7 +821,8 @@ defineExpose({
           </button>
           <label class="k-ai-conversation-rail__search">
             <span class="k-ai-sr-only">{{ labels.search }}</span>
-            <Search class="k-ai-conversation-rail__search-icon" :stroke-width="1.75" aria-hidden="true" />
+            <Loader2 v-if="searching && query.trim()" class="k-ai-conversation-rail__search-icon k-ai-conversation-rail__search-icon--spin" :stroke-width="1.75" aria-hidden="true" />
+            <Search v-else class="k-ai-conversation-rail__search-icon" :stroke-width="1.75" aria-hidden="true" />
             <input ref="searchInput" v-model="query" type="search" :placeholder="labels.search" />
           </label>
         </div>
@@ -839,7 +871,7 @@ defineExpose({
                 <li v-for="thread in section.threads" :key="thread.id">
                   <div
                     class="k-ai-conversation-rail__item"
-                    :class="{ 'is-active': activeThreadID === thread.id, 'is-running': thread.status === 'active', 'is-waiting-question': thread.status === 'waiting-question', 'has-actions': inlineActionCount > 0 }"
+                    :class="{ 'is-active': activeThreadID === thread.id, 'is-running': thread.status === 'active', 'is-waiting-question': thread.status === 'waiting-question', 'has-actions': inlineActionCount > 0, 'has-snippet': Boolean(query.trim() && thread.snippet) }"
                     :style="inlineActionCount > 0 ? { '--k-ai-rail-action-count': String(inlineActionCount) } : undefined"
                     @mouseenter="hoveredThreadID = thread.id"
                     @mouseleave="hoveredThreadID = ''"
@@ -861,7 +893,16 @@ defineExpose({
                     >
                       <span v-if="unreadThreadIDSet.has(thread.id) && thread.status !== 'active' && thread.status !== 'waiting-question'" class="k-ai-conversation-rail__unread" :aria-label="labels.unread" />
                       <span v-else-if="capabilities.unread" class="k-ai-conversation-rail__unread k-ai-conversation-rail__unread--empty" aria-hidden="true" />
-                      <AIOverflowTitle class="k-ai-conversation-rail__item-title" :text="displayTitle(thread)" :active="hoveredThreadID === thread.id || focusedThreadID === thread.id" />
+                      <span v-if="query.trim() && thread.snippet" class="k-ai-conversation-rail__item-body">
+                        <AIOverflowTitle class="k-ai-conversation-rail__item-title" :text="displayTitle(thread)" :active="hoveredThreadID === thread.id || focusedThreadID === thread.id" />
+                        <span class="k-ai-conversation-rail__item-snippet">
+                          <template v-for="(seg, idx) in splitSearchHighlights(thread.snippet, query)" :key="idx">
+                            <mark v-if="seg.match" class="k-ai-conversation-rail__match">{{ seg.text }}</mark>
+                            <template v-else>{{ seg.text }}</template>
+                          </template>
+                        </span>
+                      </span>
+                      <AIOverflowTitle v-else class="k-ai-conversation-rail__item-title" :text="displayTitle(thread)" :active="hoveredThreadID === thread.id || focusedThreadID === thread.id" />
                       <Loader2 v-if="threadIsBusy(thread)" class="k-ai-conversation-rail__item-spinner" :stroke-width="1.75" :aria-label="thread.status === 'active' ? 'Running' : labels.updating" />
                       <span
                         v-else-if="thread.status === 'waiting-question'"
@@ -918,7 +959,7 @@ defineExpose({
             </section>
           </div>
           <div v-else class="k-ai-conversation-rail__empty">
-            {{ query ? labels.emptySearch : labels.empty }}
+            {{ query.trim() ? (searching ? labels.searching : labels.emptySearch) : labels.empty }}
           </div>
         </div>
       </div>

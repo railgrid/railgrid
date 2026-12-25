@@ -217,3 +217,14 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS assistant_turns_notify ON assistant_turns;
 CREATE TRIGGER assistant_turns_notify AFTER INSERT OR UPDATE OF status ON assistant_turns
     FOR EACH ROW EXECUTE FUNCTION assistant_turns_notify();
+
+-- Full-text search indexes for session titles and user/agent message content.
+-- regexp_replace splits URLs, file paths, and punctuation into standalone
+-- tokens so queries like "1446" or "ThreadsWorkspace" match with zero
+-- Postgres extensions.
+CREATE INDEX IF NOT EXISTS assistant_sessions_title_search
+    ON assistant_sessions USING gin (to_tsvector('simple', regexp_replace(left(title, 4096), '[^[:alnum:]]+', ' ', 'g')));
+
+CREATE INDEX IF NOT EXISTS assistant_items_content_search
+    ON assistant_items USING gin (to_tsvector('simple', regexp_replace(left(content, 200000), '[^[:alnum:]]+', ' ', 'g')))
+    WHERE type IN ('user_message', 'agent_message') AND content <> '';
