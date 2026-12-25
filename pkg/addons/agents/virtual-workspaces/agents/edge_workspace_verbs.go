@@ -33,13 +33,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
@@ -47,8 +47,6 @@ import (
 	runnerclient "github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
-
-var edgeIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // EdgeWorkspaces is what the workspace verb needs of engine.Adapter.
 type EdgeWorkspaces interface {
@@ -107,7 +105,7 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 				return
 			}
 			folderID := strings.TrimSpace(q.Get("folderId"))
-			if folderID == "" || !edgeIdentifierPattern.MatchString(folderID) {
+			if folderID == "" || !runs.ValidEdgeIdentifier(folderID) {
 				writeStatus(w, http.StatusBadRequest, "BadRequest", "folderId is required and must be a valid identifier")
 				return
 			}
@@ -122,7 +120,7 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 				return
 			}
 			primaryID := strings.TrimSpace(q.Get("primaryFolderId"))
-			if primaryID == "" || !edgeIdentifierPattern.MatchString(primaryID) {
+			if primaryID == "" || !runs.ValidEdgeIdentifier(primaryID) {
 				writeStatus(w, http.StatusBadRequest, "BadRequest", "primaryFolderId is required and must be a valid identifier")
 				return
 			}
@@ -130,7 +128,7 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 			if raw := strings.TrimSpace(q.Get("additionalFolderIds")); raw != "" {
 				for _, p := range strings.Split(raw, ",") {
 					if tp := strings.TrimSpace(p); tp != "" {
-						if !edgeIdentifierPattern.MatchString(tp) {
+						if !runs.ValidEdgeIdentifier(tp) {
 							writeStatus(w, http.StatusBadRequest, "BadRequest", "invalid additionalFolderIds entry")
 							return
 						}

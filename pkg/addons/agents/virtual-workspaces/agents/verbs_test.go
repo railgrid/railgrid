@@ -352,3 +352,64 @@ func TestRunSessionRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestRunSessionEdgeWorkspace(t *testing.T) {
+	harnessAgent := agent()
+	harnessAgent.Spec.Runtime = agentsv1alpha1.AgentRuntime{
+		Type: agentsv1alpha1.RuntimeHarness,
+		Harness: &agentsv1alpha1.AgentHarnessRuntime{
+			EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "deathstar"},
+			Harness: "antigravity",
+		},
+	}
+	f := newFixture(harnessAgent)
+	ctx := context.Background()
+
+	w := f.call(t, http.MethodPost, "agents", "helper", "run", "",
+		`{"task":"implement cta","session":{"title":"Add CTA","folder":"Factory / railgrid","edgeWorkspace":{"primaryFolderId":"  railgrid  ","baseRef":"  main  "}}}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("edgeWorkspace run: %d %s", w.Code, w.Body)
+	}
+	var res runResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.SessionID == "" || res.SessionID != "run-"+res.RunID {
+		t.Fatalf("runResponse.SessionID = %q, want run-%s", res.SessionID, res.RunID)
+	}
+	run := &agentsv1alpha1.Run{}
+	if err := f.client.Get(ctx, client.ObjectKey{Name: res.RunID}, run); err != nil {
+		t.Fatal(err)
+	}
+	ew := run.Spec.Session.EdgeWorkspace
+	if ew == nil || ew.PrimaryFolderID != "railgrid" || ew.Mode != "worktree" || ew.BaseRef != "main" {
+		t.Fatalf("run.Spec.Session.EdgeWorkspace = %+v", ew)
+	}
+
+	// Rejects invalid folderId, mode, baseRef, sessionId+edgeWorkspace, repository+edgeWorkspace.
+	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"}
+	shared, err := f.turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		`{"task":"x","session":{"edgeWorkspace":{"primaryFolderId":""}}}`,
+		`{"task":"x","session":{"edgeWorkspace":{"primaryFolderId":"   ","mode":"invalid"}}}`,
+		`{"task":"x","session":{"edgeWorkspace":{"primaryFolderId":"bad/id"}}}`,
+		`{"task":"x","session":{"edgeWorkspace":{"primaryFolderId":"railgrid","mode":"invalid"}}}`,
+		`{"task":"x","session":{"edgeWorkspace":{"primaryFolderId":"railgrid","baseRef":"` + strings.Repeat("b", 256) + `"}}}`,
+		`{"task":"x","sessionId":"` + shared.ID + `","session":{"edgeWorkspace":{"primaryFolderId":"railgrid"}}}`,
+		`{"task":"x","session":{"edgeWorkspace":{"primaryFolderId":"railgrid"}},"repository":{"repositoryRef":"railgrid","baseCommit":"` + strings.Repeat("a", 40) + `"}}`,
+	} {
+		if w := f.call(t, http.MethodPost, "agents", "helper", "run", "", bad); w.Code != http.StatusBadRequest {
+			t.Errorf("bad edgeWorkspace body %q: got %d (%s), want 400", bad, w.Code, w.Body)
+		}
+	}
+
+	// Rejects edgeWorkspace on a non-Harness agent.
+	modelFixture := newFixture(agent())
+	if w := modelFixture.call(t, http.MethodPost, "agents", "helper", "run", "",
+		`{"task":"x","session":{"edgeWorkspace":{"primaryFolderId":"railgrid"}}}`); w.Code != http.StatusBadRequest {
+		t.Errorf("model agent edgeWorkspace: got %d (%s), want 400", w.Code, w.Body)
+	}
+}

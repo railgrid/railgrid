@@ -161,6 +161,126 @@ func TestARunOfAGoneAgentFails(t *testing.T) {
 	}
 }
 
+func TestRunSessionMapsEdgeWorkspaceToEngine(t *testing.T) {
+	agent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
+		Spec:       agentsv1alpha1.AgentSpec{Runtime: agentsv1alpha1.AgentRuntime{Harness: &agentsv1alpha1.AgentHarnessRuntime{}}},
+	}
+	c := fakes.Client(agent)
+	s := memory.New()
+	eng := &fakeEngine{turns: assistantmemory.New()}
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: s, Engine: eng, Turns: eng.turns, Key: []byte("test-key")}
+
+	if _, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+		Agent:   agent,
+		Name:    "helper-ew",
+		Trigger: agentsv1alpha1.RunTriggerAPI,
+		Input:   "fix upgrade cta",
+		Session: &agentsv1alpha1.RunSessionSettings{
+			Title:  "Add upgrade CTA",
+			Folder: "Factory / railgrid",
+			EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{
+				PrimaryFolderID: "railgrid",
+				BaseRef:         "main",
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRun(t, r, c, "helper-ew")
+
+	if len(eng.requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(eng.requests))
+	}
+	req := eng.requests[0]
+	var settings map[string]any
+	if err := json.Unmarshal(req.Settings, &settings); err != nil {
+		t.Fatalf("unmarshal settings: %v (%s)", err, req.Settings)
+	}
+	if settings["folder"] != "Factory / railgrid" {
+		t.Errorf("folder = %v", settings["folder"])
+	}
+	ew, ok := engine.EdgeWorkspaceFromSettings(req.Settings)
+	if !ok {
+		t.Fatalf("EdgeWorkspaceFromSettings returned false for %s", req.Settings)
+	}
+	if ew.PrimaryFolderID != "railgrid" || ew.Mode != "worktree" || ew.BaseRef != "main" {
+		t.Errorf("edgeWorkspace = %+v", ew)
+	}
+}
+
+func TestRunEdgeWorkspaceValidation(t *testing.T) {
+	t.Run("non-harness agent rejected", func(t *testing.T) {
+		agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"}}
+		c := fakes.Client(agent)
+		s := memory.New()
+		eng := &fakeEngine{turns: assistantmemory.New()}
+		r := &Reconciler{Manager: fakes.Manager{C: c}, Store: s, Engine: eng, Turns: eng.turns, Key: []byte("test-key")}
+
+		if _, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+			Agent:   agent,
+			Name:    "helper-non-harness-ew",
+			Trigger: agentsv1alpha1.RunTriggerAPI,
+			Input:   "fix bug",
+			Session: &agentsv1alpha1.RunSessionSettings{
+				EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{PrimaryFolderID: "railgrid"},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reconcileRun(t, r, c, "helper-non-harness-ew")
+
+		if len(eng.requests) != 0 {
+			t.Fatalf("expected Engine.Start not called, got %d requests", len(eng.requests))
+		}
+		var got agentsv1alpha1.Run
+		if err := c.Get(context.Background(), types.NamespacedName{Name: "helper-non-harness-ew"}, &got); err != nil {
+			t.Fatal(err)
+		}
+		cond := apimeta.FindStatusCondition(got.Status.Conditions, agentsv1alpha1.ConditionTurnStarted)
+		if got.Status.Phase != agentsv1alpha1.RunPhaseFailed || cond == nil || cond.Reason != agentsv1alpha1.ReasonInvalidSpec {
+			t.Fatalf("run status = phase:%s cond:%+v msg:%s, want Failed/InvalidSpec", got.Status.Phase, cond, got.Status.Message)
+		}
+	})
+
+	t.Run("repository and edgeWorkspace rejected", func(t *testing.T) {
+		agent := &agentsv1alpha1.Agent{
+			ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
+			Spec:       agentsv1alpha1.AgentSpec{Runtime: agentsv1alpha1.AgentRuntime{Harness: &agentsv1alpha1.AgentHarnessRuntime{}}},
+		}
+		c := fakes.Client(agent)
+		s := memory.New()
+		eng := &fakeEngine{turns: assistantmemory.New()}
+		r := &Reconciler{Manager: fakes.Manager{C: c}, Store: s, Engine: eng, Turns: eng.turns, Key: []byte("test-key")}
+
+		if _, _, err := runs.Create(context.Background(), c, s, fakes.Cluster, runs.Request{
+			Agent:      agent,
+			Name:       "helper-repo-ew",
+			Trigger:    agentsv1alpha1.RunTriggerAPI,
+			Input:      "fix bug",
+			Repository: &agentsv1alpha1.RunRepository{RepositoryRef: "railgrid"},
+			Session: &agentsv1alpha1.RunSessionSettings{
+				EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{PrimaryFolderID: "railgrid"},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reconcileRun(t, r, c, "helper-repo-ew")
+
+		if len(eng.requests) != 0 {
+			t.Fatalf("expected Engine.Start not called, got %d requests", len(eng.requests))
+		}
+		var got agentsv1alpha1.Run
+		if err := c.Get(context.Background(), types.NamespacedName{Name: "helper-repo-ew"}, &got); err != nil {
+			t.Fatal(err)
+		}
+		cond := apimeta.FindStatusCondition(got.Status.Conditions, agentsv1alpha1.ConditionTurnStarted)
+		if got.Status.Phase != agentsv1alpha1.RunPhaseFailed || cond == nil || cond.Reason != agentsv1alpha1.ReasonInvalidSpec {
+			t.Fatalf("run status = phase:%s cond:%+v msg:%s, want Failed/InvalidSpec", got.Status.Phase, cond, got.Status.Message)
+		}
+	})
+}
+
 func TestRunSessionMapsTitleFolderAndProjectToEngine(t *testing.T) {
 	agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"}}
 	c := fakes.Client(agent)

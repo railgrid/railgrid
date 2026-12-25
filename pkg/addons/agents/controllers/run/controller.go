@@ -361,6 +361,9 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	case failed != "":
 		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, failed)
 	}
+	if err := runs.ValidateSession(run.Spec.Session, agent, run.Spec.Repository != nil); err != nil {
+		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, err.Error())
+	}
 	actor := "run/" + run.Name
 	if d := run.Spec.Delivery; d != nil && d.SourceName != "" {
 		actor = d.Kind + "/" + d.SourceName
@@ -741,14 +744,24 @@ func clip(s string, n int) string {
 func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
 	sessionTitle := engine.SessionTitle(run.Spec.InputPreview, 120)
 	var settingsMap map[string]any
-	if s := run.Spec.Session; s != nil {
+	if s := runs.NormalizeSession(run.Spec.Session); s != nil {
 		if explicit := engine.SessionTitle(s.Title, engine.MaxSessionTitleRunes); explicit != "" {
 			sessionTitle = explicit
 		}
-		if folder := strings.TrimSpace(s.Folder); folder != "" {
-			settingsMap = map[string]any{"folder": folder}
-		} else if project := strings.TrimSpace(s.Project); project != "" {
-			settingsMap = map[string]any{"project": project, "projects": []string{project}}
+		if s.Folder != "" {
+			settingsMap = map[string]any{"folder": s.Folder}
+		} else if s.Project != "" {
+			settingsMap = map[string]any{"project": s.Project, "projects": []string{s.Project}}
+		}
+		if ew := s.EdgeWorkspace; ew != nil && ew.PrimaryFolderID != "" {
+			if settingsMap == nil {
+				settingsMap = map[string]any{}
+			}
+			settingsMap[engine.EdgeWorkspaceSettingKey] = engine.EdgeWorkspaceSetting{
+				PrimaryFolderID: ew.PrimaryFolderID,
+				Mode:            ew.Mode,
+				BaseRef:         ew.BaseRef,
+			}
 		}
 	}
 	if len(settingsMap) == 0 {

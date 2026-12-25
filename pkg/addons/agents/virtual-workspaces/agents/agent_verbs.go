@@ -28,7 +28,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
@@ -82,8 +81,9 @@ const runWaitMax = 120 * time.Second
 
 // runResponse is what agents/{name}/run answers.
 type runResponse struct {
-	RunID string `json:"runId"`
-	Phase string `json:"phase"`
+	RunID     string `json:"runId"`
+	SessionID string `json:"sessionId,omitempty"`
+	Phase     string `json:"phase"`
 	// Reused reports an idempotency key that matched a run already there.
 	Reused bool `json:"reused,omitempty"`
 	// Run is the Run, once a wait saw it settle.
@@ -102,24 +102,12 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 	in.SessionID = strings.TrimSpace(in.SessionID)
 	session := runs.NormalizeSession(in.Session)
 	if session != nil {
-		if session.Folder != "" && session.Project != "" {
-			writeStatus(w, http.StatusBadRequest, "BadRequest", "session folder and project are mutually exclusive")
-			return
-		}
 		if in.SessionID != "" {
 			writeStatus(w, http.StatusBadRequest, "BadRequest", "session settings only apply when starting a new session: leave sessionId empty")
 			return
 		}
-		if utf8.RuneCountInString(session.Title) > 200 {
-			writeStatus(w, http.StatusBadRequest, "BadRequest", "session.title must be at most 200 characters")
-			return
-		}
-		if utf8.RuneCountInString(session.Folder) > 128 {
-			writeStatus(w, http.StatusBadRequest, "BadRequest", "session.folder must be at most 128 characters")
-			return
-		}
-		if utf8.RuneCountInString(session.Project) > 253 {
-			writeStatus(w, http.StatusBadRequest, "BadRequest", "session.project must be at most 253 characters")
+		if err := runs.ValidateSession(session, nil, in.Repository != nil); err != nil {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", err.Error())
 			return
 		}
 	}
@@ -153,6 +141,10 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	if in.ExpectedAgentUID != "" && in.ExpectedAgentUID != string(agent.UID) {
 		writeStatus(w, http.StatusConflict, "Conflict", "the agent was recreated since it was read")
+		return
+	}
+	if err := runs.ValidateSession(session, &agent, in.Repository != nil); err != nil {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", err.Error())
 		return
 	}
 	var harness *agentsv1alpha1.RunHarnessSettings
@@ -226,7 +218,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 	if !created {
 		code = http.StatusOK
 	}
-	out := runResponse{RunID: run.Name, Phase: phase, Reused: !created}
+	out := runResponse{RunID: run.Name, SessionID: engine.RunSessionID(run), Phase: phase, Reused: !created}
 	if in.Wait > 0 {
 		// The run is going either way; a caller that asked to wait gets it
 		// settled, or the id to poll when time is up.

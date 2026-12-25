@@ -51,6 +51,7 @@ import (
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/controllers/shared"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/triggerfilter"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	"github.com/railgrid/railgrid/pkg/addons/agents/webhooks"
 )
@@ -239,8 +240,8 @@ func validate(ctx context.Context, c client.Client, trig *agentsv1alpha1.Trigger
 	if strings.TrimSpace(trig.Spec.Task) == "" {
 		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.task is empty: a delivery that passes the filter has nothing to run"), nil
 	}
-	if s := trig.Spec.Session; s != nil && strings.TrimSpace(s.Folder) != "" && strings.TrimSpace(s.Project) != "" {
-		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.session.folder and spec.session.project are mutually exclusive"), nil
+	if err := runs.ValidateSession(trig.Spec.Session, nil, false); err != nil {
+		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, err.Error()), nil
 	}
 	var wh agentsv1alpha1.Webhook
 	switch err := c.Get(ctx, types.NamespacedName{Name: strings.TrimSpace(trig.Spec.WebhookRef)}, &wh); {
@@ -255,6 +256,9 @@ func validate(ctx context.Context, c client.Client, trig *agentsv1alpha1.Trigger
 		return shared.Fail(agentsv1alpha1.ReasonUnknownAgentRef, fmt.Sprintf("spec.agentRef names agent %q, which is not there", trig.Spec.AgentRef)), nil
 	case err != nil:
 		return shared.Verdict{}, err
+	}
+	if err := runs.ValidateSession(trig.Spec.Session, &agent, false); err != nil {
+		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, err.Error()), nil
 	}
 	if role := strings.TrimSpace(trig.Spec.ChannelRef); role != "" {
 		found := false
