@@ -6,10 +6,11 @@
   state, persistence, keyboard policy, and drag/reorder decisions.
 -->
 <script setup lang="ts">
-import { ChevronLeft, ChevronRight, Plus, X } from 'lucide-vue-next'
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Plus, X } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ensureAgentUIStyles } from '../agentkit/styles'
 import type { AIWorkbenchTabView } from './ai'
+import AIMobileSheet from './AIMobileSheet.vue'
 import AIWorkbenchTab from './AIWorkbenchTab.vue'
 
 const props = withDefaults(defineProps<{
@@ -53,7 +54,16 @@ const viewport = ref<HTMLDivElement | null>(null)
 const hasOverflow = ref(false)
 const canScrollPrevious = ref(false)
 const canScrollNext = ref(false)
+const mobileSheetOpen = ref(false)
+const mobileViewport = ref(
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(max-width: 767px)').matches
+    : false,
+)
 let resizeObserver: ResizeObserver | undefined
+let viewportQuery: MediaQueryList | null = null
+
+const selectedTab = computed(() => props.launcherActive ? null : (props.tabs.find((tab) => tab.selected) ?? props.tabs[0] ?? null))
 
 function updateScrollState(): void {
   const element = viewport.value
@@ -96,17 +106,9 @@ function scrollByPage(direction: -1 | 1): void {
   element.scrollBy({ left: direction * distance, behavior: 'auto' })
 }
 
-watch(
-  () => props.tabs.map((tab) => `${tab.id}\u0000${tab.controlId}\u0000${tab.title}\u0000${Boolean(tab.selected)}`).join('\u0001'),
-  async () => {
-    await nextTick()
-    refreshAfterLayout()
-  },
-  { flush: 'post' },
-)
-
-onMounted(() => {
-  const element = viewport.value
+function observeViewport(element: HTMLDivElement | null): void {
+  resizeObserver?.disconnect()
+  resizeObserver = undefined
   if (!element) return
 
   if (typeof ResizeObserver !== 'undefined') {
@@ -117,9 +119,37 @@ onMounted(() => {
   }
 
   refreshAfterLayout()
+}
+
+function onViewportChange(event: MediaQueryListEvent | MediaQueryList): void {
+  mobileViewport.value = event.matches
+  if (!event.matches) mobileSheetOpen.value = false
+}
+
+watch(viewport, (element) => {
+  observeViewport(element)
+}, { flush: 'post' })
+
+watch(
+  () => props.tabs.map((tab) => `${tab.id}\u0000${tab.controlId}\u0000${tab.title}\u0000${Boolean(tab.selected)}`).join('\u0001'),
+  async () => {
+    await nextTick()
+    refreshAfterLayout()
+  },
+  { flush: 'post' },
+)
+
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    viewportQuery = window.matchMedia('(max-width: 767px)')
+    mobileViewport.value = viewportQuery.matches
+    viewportQuery.addEventListener?.('change', onViewportChange)
+  }
+  observeViewport(viewport.value)
 })
 
 onBeforeUnmount(() => {
+  viewportQuery?.removeEventListener?.('change', onViewportChange)
   resizeObserver?.disconnect()
   resizeObserver = undefined
 })
@@ -127,10 +157,117 @@ onBeforeUnmount(() => {
 function closeLabel(tab: AIWorkbenchTabView): string {
   return `Close ${tab.title}`
 }
+
+function handleMobileSelect(id: string, event: MouseEvent): void {
+  mobileSheetOpen.value = false
+  emit('select', id, event)
+}
+
+function handleMobileLaunch(event: MouseEvent): void {
+  mobileSheetOpen.value = false
+  emit('launch', event)
+}
+
+function handleMobileClose(id: string, event: MouseEvent): void {
+  if (props.tabs.length <= 1) mobileSheetOpen.value = false
+  emit('close', id, event)
+}
 </script>
 
 <template>
-  <div class="k-workbench-tabs__strip" :class="{ 'k-workbench-tabs__strip--fit': fitViewport }">
+  <div class="k-workbench-tabs__strip" :class="{ 'k-workbench-tabs__strip--fit': fitViewport, 'k-workbench-tabs__strip--mobile': mobileViewport }">
+    <template v-if="mobileViewport">
+      <button
+        type="button"
+        class="k-workbench-tabs__mobile-trigger"
+        :aria-label="selectedTab ? `Switch tab: ${selectedTab.title}` : (launcherActive ? (launcherLabel || 'New tab') : 'Open tabs')"
+        aria-haspopup="dialog"
+        :aria-expanded="mobileSheetOpen ? 'true' : 'false'"
+        data-testid="workbench-mobile-tab-switcher"
+        @click="mobileSheetOpen = true"
+      >
+        <span v-if="selectedTab" class="k-workbench-tabs__mobile-icon">
+          <slot name="icon" :tab="selectedTab" />
+        </span>
+        <span class="k-workbench-tabs__mobile-label">
+          <slot v-if="selectedTab" name="label" :tab="selectedTab">{{ selectedTab.title }}</slot>
+          <template v-else-if="launcherActive">{{ launcherLabel || 'New tab' }}</template>
+          <template v-else>Tabs</template>
+        </span>
+        <slot v-if="selectedTab" name="after-label" :tab="selectedTab" />
+        <span class="k-workbench-tabs__mobile-count">({{ props.tabs.length }})</span>
+        <ChevronDown :size="15" :stroke-width="1.85" class="k-workbench-tabs__mobile-chevron" aria-hidden="true" />
+      </button>
+
+      <button
+        v-if="launcher"
+        type="button"
+        class="k-workbench-tabs__launcher"
+        :class="{ 'k-workbench-tabs__launcher--active': launcherActive }"
+        :title="launcherTitle || launcherLabel"
+        :aria-label="launcherLabel"
+        :disabled="launcherDisabled"
+        @click="emit('launch', $event)"
+      >
+        <slot name="launcher-icon">
+          <Plus :stroke-width="1.75" aria-hidden="true" />
+        </slot>
+        <slot name="launcher-indicator" />
+      </button>
+
+      <AIMobileSheet
+        :open="mobileSheetOpen"
+        :title="`Open tabs (${props.tabs.length})`"
+        test-id="workbench-mobile-tabs-sheet"
+        @close="mobileSheetOpen = false"
+      >
+        <div class="k-workbench-tabs__mobile-list" role="list" :aria-label="ariaLabel">
+          <div v-for="tab in props.tabs" :key="tab.id" class="k-workbench-tabs__mobile-row" role="listitem">
+            <button
+              :id="tab.controlId"
+              type="button"
+              :data-tab-id="tab.dataTabId"
+              class="k-workbench-tabs__mobile-item"
+              :class="{ 'is-selected': tab.selected }"
+              :aria-current="tab.selected ? 'page' : undefined"
+              :disabled="tab.disabled"
+              @click="handleMobileSelect(tab.id, $event)"
+            >
+              <slot name="icon" :tab="tab" />
+              <span class="k-workbench-tabs__mobile-item-label">
+                <slot name="label" :tab="tab">{{ tab.title }}</slot>
+              </span>
+              <slot name="after-label" :tab="tab" />
+              <Check v-if="tab.selected" :size="15" :stroke-width="2" aria-hidden="true" />
+            </button>
+            <button
+              v-if="tab.closeable"
+              type="button"
+              class="k-workbench-tabs__mobile-close"
+              :aria-label="closeLabel(tab)"
+              @click.stop="handleMobileClose(tab.id, $event)"
+            >
+              <slot name="close-icon" :tab="tab">
+                <X :size="16" :stroke-width="1.75" aria-hidden="true" />
+              </slot>
+            </button>
+          </div>
+        </div>
+        <slot name="mobile-sheet-extra" :close-sheet="() => { mobileSheetOpen = false }" />
+        <button
+          v-if="launcher"
+          type="button"
+          class="k-ai-mobile-sheet__action-row"
+          :disabled="launcherDisabled"
+          @click="handleMobileLaunch"
+        >
+          <Plus :size="16" :stroke-width="1.8" aria-hidden="true" />
+          <span>{{ launcherLabel }}</span>
+        </button>
+      </AIMobileSheet>
+    </template>
+
+    <template v-else>
     <button
       v-if="hasOverflow"
       type="button"
@@ -229,5 +366,6 @@ function closeLabel(tab: AIWorkbenchTabView): string {
       </slot>
       <slot name="launcher-indicator" />
     </button>
+    </template>
   </div>
 </template>

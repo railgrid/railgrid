@@ -40,6 +40,7 @@ const threadView = await load('thread/view.ts', {
   '../conversation': { formatAIMessageAuthor: () => '' },
   './reducer': { isTurnActive: () => false },
 })
+const pullRequests = await load('thread/pullRequests.ts')
 const genUIHost = await load('generativeUIHost.ts')
 
 test('generativeUIHost builds CSP-isolated HTML, bounds height, and enforces RPC lifecycle', () => {
@@ -347,8 +348,8 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 99\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*99;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 100\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*100;/)
   assert.match(agentUICss, /\.k-ai-message:has\(\.k-ai-timestamp :focus-visible, \.k-ai-message-hover-action:focus-visible\)/)
   assert.doesNotMatch(agentUICss, /\.k-ai-message:focus-within\s+\.k-ai-message-hover-action\b/)
   assert.match(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow:\s*visible;/)
@@ -369,7 +370,7 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 })
 
 test('reducer folds item.updated, extracts top-level and grandchild subagents, and markdown resolves conversation:// links safely', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s1')
   reducer.applyEvent(state, {
     sessionID: 's1', seq: 1, turnID: 't1', itemID: 'sa-t1-sub1', type: 'item.started', createdAt: '2026-12-16T00:00:01Z',
@@ -477,7 +478,7 @@ test('reducer folds item.updated, extracts top-level and grandchild subagents, a
 })
 
 test('reducer normalizes multi-turn alias IDs, clears stale error/inferred, and nests cross-turn grandchildren', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-multi')
   // Turn 1 fails with an error and inferred: true, under ID toolu_1 and conversationID conv-1.
   reducer.applyEvent(state, {
@@ -529,7 +530,7 @@ test('reducer normalizes multi-turn alias IDs, clears stale error/inferred, and 
 })
 
 test('reducer unwraps Claude hand-back trailers and merges multi-turn subagents cleanly', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const cleaned = reducer.cleanSubagentFinal(
     `<tools-used-before-summary>Bash</tools-used-before-summary>\n  \n[Subagent hand-back] The text below is the final report of a subagent this session delegated to. The report follows:\n  I'm a subagent, and \`date -u\` printed: Wed Dec 16 02:13:14 UTC 2026.\nagentId: a9a2e3eb862e76305 (use SendMessage with to: 'a9a2e3eb862e76305')\n<usage>subagent_tokens: 10907\ntool_uses: 1\nduration_ms: 2183</usage>`,
   )
@@ -588,7 +589,7 @@ test('reducer unwraps Claude hand-back trailers and merges multi-turn subagents 
 })
 
 test('projectTurn preserves full alias set across Turn 3+ without leaking grandchildren or splitting rows', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s3')
   // Turn 1 starts toolu_1 with conv-1.
   reducer.applyEvent(state, {
@@ -619,7 +620,7 @@ test('projectTurn preserves full alias set across Turn 3+ without leaking grandc
 })
 
 test('projects reasoning items and subagent reasoning steps into trace without polluting final text', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-reason')
   reducer.applyEvent(state, {
     sessionID: 's-reason', seq: 1, turnID: 't1', itemID: 'r-1', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -646,7 +647,7 @@ test('projects reasoning items and subagent reasoning steps into trace without p
 })
 
 test('reasoning item settles preceding commentary message in chronological order', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-order')
   reducer.applyEvent(state, {
     sessionID: 's-order', seq: 1, turnID: 't1', itemID: 'm-pre', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -671,7 +672,7 @@ test('reasoning item settles preceding commentary message in chronological order
 })
 
 test('ephemeral seq 0 reasoning orders via afterSeq, synthesizes on late-join delta, leaves cursors untouched, and settles on turn end', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-eph')
   reducer.applyEvent(state, {
     sessionID: 's-eph', seq: 1, turnID: 't1', type: 'turn.started', createdAt: '2026-12-20T01:00:00Z',
@@ -732,7 +733,7 @@ test('ephemeral seq 0 reasoning orders via afterSeq, synthesizes on late-join de
 })
 
 test('applyTurn settles ephemeral reasoning and resumed-turn afterSeq places reasoning in second segment', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-eph-resume')
   reducer.applyTurn(state, { id: 't1', sessionID: 's-eph-resume', actor: 'alice', status: 'running', createdAt: '2026-12-20T01:00:00Z' })
   reducer.applyEvent(state, {
@@ -760,7 +761,7 @@ test('applyTurn settles ephemeral reasoning and resumed-turn afterSeq places rea
 })
 
 test('ephemeral subagent_reasoning deltas merge at afterStepID, append/replace, ignore settled subagents/terminal turns, and preserve cursors', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-sub-eph')
   reducer.applyEvent(state, {
     sessionID: 's-sub-eph', seq: 1, turnID: 't1', type: 'turn.started', createdAt: '2026-12-20T01:00:00Z',
@@ -824,7 +825,7 @@ test('ephemeral subagent_reasoning deltas merge at afterStepID, append/replace, 
 })
 
 test('dedupeRenderUI drops redundant receipt-less render_ui ACP rows when a ui receipt exists', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-ui-dedupe')
   reducer.applyEvent(state, {
     sessionID: 's-ui-dedupe', seq: 1, turnID: 't1', itemID: 'tc-acp', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -850,7 +851,7 @@ test('dedupeRenderUI drops redundant receipt-less render_ui ACP rows when a ui r
 })
 
 test('dedupeRenderUI preserves unmatched widget ids, cancelled calls, and non-platform render_ui', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-ui-dedupe-strict')
   reducer.applyEvent(state, {
     sessionID: 's-ui-dedupe-strict', seq: 1, turnID: 't1', itemID: 'tc-a', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -882,7 +883,7 @@ test('dedupeRenderUI preserves unmatched widget ids, cancelled calls, and non-pl
 })
 
 test('dedupeRenderUI unwraps outer envelope arguments.id and normalizes widget id', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-ui-dedupe-env')
   reducer.applyEvent(state, {
     sessionID: 's-ui-dedupe-env', seq: 1, turnID: 't1', itemID: 'tc-env', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -899,7 +900,7 @@ test('dedupeRenderUI unwraps outer envelope arguments.id and normalizes widget i
 })
 
 test('dedupeRenderUI handles Antigravity MCP Tool render_ui envelope and ignores other servers', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-ui-dedupe-agy')
   reducer.applyEvent(state, {
     sessionID: 's-ui-dedupe-agy', seq: 1, turnID: 't1', itemID: 'tc-agy-platform', type: 'item.completed', createdAt: '2026-12-20T01:00:01Z',
@@ -920,7 +921,7 @@ test('dedupeRenderUI handles Antigravity MCP Tool render_ui envelope and ignores
 })
 
 test('annotationsOf projects valid preview annotations and mergeOptimistic preserves them', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const view = await load('thread/view.ts', { '../composer': composer, '../conversation': conversation, './reducer': reducer })
   const state = reducer.emptyChatState('s-ann-1')
   const valid = {
@@ -967,7 +968,7 @@ test('annotationsOf projects valid preview annotations and mergeOptimistic prese
 })
 
 test('project splits steered messages chronologically and keeps late steers before the turn conclusion', async () => {
-  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation })
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests })
   const state = reducer.emptyChatState('s-steer')
   const turnBase = { id: 't1', sessionID: 's-steer', actor: 'alice', status: 'completed', createdAt: '2026-12-25T10:00:00Z', workedMS: 1200, usage: { inputTokens: 12, outputTokens: 8, usdMicros: 50 } }
   reducer.applyEvent(state, {
@@ -1194,4 +1195,30 @@ test('activeRequestKindForTurn, isWaitingOnQuestion, and AgentThreadWorkspace ra
   activeTurn.value = { id: 't-cur', status: 'waiting' }
   pendingRequests.value = [{ turnID: 't-cur', kind: 'approval' }]
   assert.equal(statusById()['s-current'], 'waiting-question')
+})
+
+test('mobile bottom sheet, dvh, touch launcher focus guard, and modal Tab traps are wired', async () => {
+  const sheetSrc = await readFile(path.join(here, 'AIMobileSheet.vue'), 'utf8')
+  const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
+  const launcherSrc = await readFile(path.join(here, 'AIWorkbenchLauncher.vue'), 'utf8')
+  const branchesSrc = await readFile(path.join(here, 'ConfigureBranchesModal.vue'), 'utf8')
+  const localProjectSrc = await readFile(path.join(here, 'LocalProjectModal.vue'), 'utf8')
+  const composerSrc = await readFile(path.join(here, 'AIConversationComposer.vue'), 'utf8')
+  const tabsSrc = await readFile(path.join(here, 'AIWorkbenchTabs.vue'), 'utf8')
+
+  assert.match(sheetSrc, /class="k-ai-mobile-sheet k-ai-mobile-sheet--framed"/)
+  assert.match(sheetSrc, /role="dialog"/)
+  assert.match(sheetSrc, /trapTabInContainer/)
+  assert.match(sheetSrc, /event\.key === 'Escape'/)
+  assert.match(agentUICss, /\.k-ai-mobile-sheet\s*\{[\s\S]*overflow-y:\s*auto;/)
+  assert.match(agentUICss, /\.k-ai-mobile-sheet--framed\s*\{\s*overflow:\s*hidden;/)
+  assert.match(agentUICss, /100dvh/)
+  assert.match(launcherSrc, /isTouchOrMobileViewport\(\)/)
+  assert.match(launcherSrc, /!props\.autoFocus \|\| !props\.active \|\| !props\.showSearch \|\| isTouchOrMobileViewport\(\)/)
+  assert.match(branchesSrc, /<ModalDialog\b/)
+  assert.match(localProjectSrc, /<ModalDialog\b/)
+  assert.match(composerSrc, /removeBtn\.tabIndex = -1/)
+  assert.doesNotMatch(composerSrc, /removeBtn\.textContent = '×'/)
+  assert.match(tabsSrc, /role="list"/)
+  assert.match(tabsSrc, /handleMobileClose/)
 })

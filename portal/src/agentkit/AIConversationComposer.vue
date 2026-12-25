@@ -40,9 +40,11 @@ import {
 import { dragCarriesFiles, droppedFiles, fileDragDropEffect, shouldHighlightFileDrop, unavailableAttachmentFeedback } from './attachmentDrag'
 import { createSkillIconSVG, resolveSkillVisual } from './skillIcons'
 import AIHoverDetailCard from './AIHoverDetailCard.vue'
+import AIMobileSheet from './AIMobileSheet.vue'
 import { useHoverDetailCard } from './useHoverDetailCard'
 import { useDismissibleAddMenu } from './useDismissibleAddMenu'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
+import { focusFirstInContainer, restoreFocusTarget, trapTabInContainer } from '../portalkit/focusTrap'
 import ImageGalleryViewer from '../portalkit/ImageGalleryViewer.vue'
 import type { ImageGalleryItem } from '../portalkit/imageGallery'
 import { useAssistantFilePickerFocus } from './useAssistantFilePickerFocus'
@@ -131,7 +133,8 @@ const editorRef = ref<HTMLDivElement | null>(null)
 const commandPaletteOpen = ref(false)
 const commandPaletteFromSlash = ref(false)
 const commandPaletteQuery = ref('')
-const { open: attachmentMenuOpen, triggerRef: attachmentMenuTriggerRef, panelRef: attachmentMenuRef, panelStyle: attachmentMenuStyle } = useAnchoredPopover({ width: 156, gap: 6 })
+const { open: attachmentMenuOpen, triggerRef: attachmentMenuTriggerRef, panelRef: attachmentMenuRef, panelStyle: attachmentMenuPopoverStyle } = useAnchoredPopover({ width: 156, gap: 6 })
+const attachmentMenuStyle = computed(() => (isMobileSheetViewport.value ? {} : attachmentMenuPopoverStyle.value))
 const attachmentInputRef = ref<HTMLInputElement | null>(null)
 let scopeGeneration = 0
 let pickerGeneration: number | null = null
@@ -490,6 +493,28 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
     label.className = 'assistant-composer-chip-label assistant-composer-chip-label--mono'
   }
   chip.append(icon, label)
+  if (part.type === 'skill') {
+    const removeBtn = document.createElement('button')
+    removeBtn.type = 'button'
+    removeBtn.tabIndex = -1
+    removeBtn.className = 'assistant-composer-chip__remove'
+    removeBtn.dataset.assistantChipRemove = 'true'
+    removeBtn.setAttribute('aria-label', `Remove skill ${chipLabel(part)}`)
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('viewBox', '0 0 12 12')
+    svg.setAttribute('width', '12')
+    svg.setAttribute('height', '12')
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('stroke', 'currentColor')
+    svg.setAttribute('stroke-width', '1.75')
+    svg.setAttribute('stroke-linecap', 'round')
+    svg.setAttribute('aria-hidden', 'true')
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    p.setAttribute('d', 'M3 3l6 6M9 3l-6 6')
+    svg.append(p)
+    removeBtn.append(svg)
+    chip.append(removeBtn)
+  }
   return chip
 }
 
@@ -798,9 +823,30 @@ function closePalette(restoreFocus = true) {
   if (restoreFocus) focusEditor()
 }
 
-function closeAttachmentMenu() {
+function closeAttachmentMenu(restoreFocus = false) {
   attachmentMenuOpen.value = false
+  if (restoreFocus) restoreFocusTarget(attachmentMenuTriggerRef.value)
 }
+
+function onAddMenuKeydown(event: KeyboardEvent) {
+  if (!attachmentMenuOpen.value || !isMobileSheetViewport.value) return
+  if (event.key === 'Tab') {
+    trapTabInContainer(event, attachmentMenuRef.value)
+  }
+}
+
+watch(attachmentMenuOpen, async (open) => {
+  if (typeof window === 'undefined') return
+  if (open && isMobileSheetViewport.value) {
+    window.addEventListener('keydown', onAddMenuKeydown, true)
+    await nextTick()
+    if (attachmentMenuOpen.value && isMobileSheetViewport.value) {
+      focusFirstInContainer(attachmentMenuRef.value)
+    }
+  } else {
+    window.removeEventListener('keydown', onAddMenuKeydown, true)
+  }
+})
 
 function openPalette() {
   if (attachmentsBlocked()) return
@@ -1439,11 +1485,60 @@ function handleCompositionEnd() {
   })
 }
 
+const mobileSkillPreview = ref<{ id: string; name: string; description: string; node: HTMLElement } | null>(null)
+const isMobileSheetViewport = ref(typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 767px)').matches : false)
+let addMenuViewportQuery: MediaQueryList | null = null
+function onAddMenuViewportChange(ev: MediaQueryListEvent | MediaQueryList) {
+  isMobileSheetViewport.value = ev.matches
+}
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    addMenuViewportQuery = window.matchMedia('(max-width: 767px)')
+    isMobileSheetViewport.value = addMenuViewportQuery.matches
+    addMenuViewportQuery.addEventListener?.('change', onAddMenuViewportChange)
+  }
+})
+onBeforeUnmount(() => {
+  addMenuViewportQuery?.removeEventListener?.('change', onAddMenuViewportChange)
+})
+
+function isCoarseTouchPointer(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    && window.matchMedia('(pointer: coarse)').matches
+}
+
+function removePreviewedSkill() {
+  const preview = mobileSkillPreview.value
+  mobileSkillPreview.value = null
+  if (preview && editorRef.value?.contains(preview.node)) {
+    removeChip(preview.node, true)
+  }
+}
+
+function openPreviewedSkill() {
+  const preview = mobileSkillPreview.value
+  mobileSkillPreview.value = null
+  if (preview && props.canOpenSkill) emit('openSkill', preview.id)
+}
+
 function handleClick(event: MouseEvent) {
   const target = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-assistant-chip]') : null
   if (!target || !editorRef.value?.contains(target)) return
   event.preventDefault()
   skillHover.close()
+  const removeHit = event.target instanceof HTMLElement ? event.target.closest('[data-assistant-chip-remove]') : null
+  if (!removeHit && target.dataset.assistantChip === 'skill' && isCoarseTouchPointer()) {
+    const skillID = target.dataset.skillID || ''
+    const meta = localSkills.value.find((skill) => skill.id === skillID)
+      ?? props.skills.find((skill) => skill.id === skillID)
+    mobileSkillPreview.value = {
+      id: skillID,
+      name: meta?.name || target.querySelector('.assistant-composer-chip-label')?.textContent || skillID,
+      description: meta?.description || 'Attached skill instructions for this prompt.',
+      node: target,
+    }
+    return
+  }
   removeChip(target, true)
 }
 
@@ -1694,6 +1789,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   composerMounted = false
+  if (typeof window !== 'undefined') window.removeEventListener('keydown', onAddMenuKeydown, true)
   document.removeEventListener('selectionchange', saveSelection)
   attachmentTextPreviewFiles.clear()
   attachmentTextPreviews.value = {}
@@ -1897,15 +1993,28 @@ defineExpose({
         <div v-if="attachmentsAvailable || hasUnavailableContextNote || commands.length" ref="addMenuRootRef" class="k-ai-composer__add-control">
           <Teleport to="body">
             <div
+              v-if="attachmentMenuOpen && isMobileSheetViewport"
+              class="k-ai-mobile-sheet-backdrop"
+              aria-hidden="true"
+              @click="closeAttachmentMenu(true)"
+            />
+            <div
               v-if="attachmentMenuOpen"
               ref="attachmentMenuRef"
-              :class="['k-ai-composer__add-menu', { 'k-ai-composer__add-menu--note': hasUnavailableContextNote }]"
+              :class="['k-ai-composer__add-menu', { 'k-ai-composer__add-menu--note': hasUnavailableContextNote, 'k-ai-mobile-sheet': isMobileSheetViewport }]"
               :style="attachmentMenuStyle"
-              role="menu"
+              :role="isMobileSheetViewport ? 'dialog' : 'menu'"
+              :aria-modal="isMobileSheetViewport ? 'true' : undefined"
               aria-label="Add Context"
               data-testid="composer-add-menu"
             >
-              <div class="k-ai-composer__add-heading">Add Context</div>
+              <header v-if="isMobileSheetViewport" class="k-ai-mobile-sheet__head">
+                <h2 class="k-ai-mobile-sheet__title">Add Context</h2>
+                <button type="button" class="k-ai-mobile-sheet__btn" aria-label="Close" @click="closeAttachmentMenu(true)">
+                  <X :size="18" :stroke-width="1.9" aria-hidden="true" />
+                </button>
+              </header>
+              <div v-else class="k-ai-composer__add-heading">Add Context</div>
               <button
                 v-if="attachmentsAvailable"
                 type="button"
@@ -1980,6 +2089,29 @@ defineExpose({
       @action="triggerOpenHoveredSkill"
       @close="skillHover.close"
     />
+    <AIMobileSheet
+      :open="Boolean(mobileSkillPreview)"
+      :title="mobileSkillPreview ? `@${mobileSkillPreview.name}` : 'Skill'"
+      test-id="composer-skill-mobile-sheet"
+      @close="mobileSkillPreview = null"
+    >
+      <p class="k-ai-mobile-sheet__desc">{{ mobileSkillPreview?.description }}</p>
+      <button
+        v-if="canOpenSkill"
+        type="button"
+        class="k-ai-mobile-sheet__action-row"
+        @click="openPreviewedSkill"
+      >
+        Open skill
+      </button>
+      <button
+        type="button"
+        class="k-ai-mobile-sheet__action-row k-ai-mobile-sheet__action-row--danger"
+        @click="removePreviewedSkill"
+      >
+        Remove from draft
+      </button>
+    </AIMobileSheet>
     <ImageGalleryViewer
       :open="composerGalleryOpen"
       :images="readyComposerGalleryImages"

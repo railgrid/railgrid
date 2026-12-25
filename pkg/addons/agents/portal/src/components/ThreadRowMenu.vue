@@ -19,7 +19,9 @@ import {
   PinOff,
   Share2,
   Trash2,
+  X,
 } from 'lucide-vue-next'
+import { trapTabInContainer } from '@portal/portalkit/focusTrap'
 import type { ProjectSummary } from '../projectsApi'
 import type { MoveThreadTarget } from '../threadActions'
 import type { AggregateThread } from '../threadFolders'
@@ -214,6 +216,10 @@ function onPointerDown(event: PointerEvent): void {
 
 function onKeydown(event: KeyboardEvent): void {
   if (!props.open) return
+  if (event.key === 'Tab' && !desktopViewport.value) {
+    trapTabInContainer(event, panelRef.value)
+    return
+  }
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
@@ -248,16 +254,30 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div
+      v-if="open && entry && !desktopViewport"
+      class="k-ai-mobile-sheet-backdrop"
+      aria-hidden="true"
+      @click="close"
+    />
+    <div
       v-if="open && entry"
       ref="panelRef"
       class="agents-thread-menu"
-      :style="panelStyle"
-      role="menu"
+      :class="{ 'k-ai-mobile-sheet': !desktopViewport }"
+      :style="desktopViewport ? panelStyle : undefined"
+      :role="!desktopViewport ? 'dialog' : 'menu'"
+      :aria-modal="!desktopViewport ? 'true' : undefined"
       aria-label="Thread options"
       data-testid="thread-row-menu"
       @mouseenter="cancelSubmenuClose"
       @mouseleave="scheduleSubmenuClose"
     >
+      <div v-if="!desktopViewport && !inlineSubmenu" class="k-ai-mobile-sheet__head">
+        <span class="k-ai-mobile-sheet__title">Thread options</span>
+        <button type="button" class="k-ai-mobile-sheet__btn" aria-label="Close" @click="close">
+          <X :size="18" :stroke-width="1.9" aria-hidden="true" />
+        </button>
+      </div>
       <template v-if="inlineSubmenu === 'move'">
         <header class="agents-thread-menu__subhead">
           <button type="button" class="agents-thread-menu__back" aria-label="Back to thread actions" @click="inlineSubmenu = ''">

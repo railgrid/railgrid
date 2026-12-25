@@ -14,11 +14,12 @@ const props = withDefaults(defineProps<{
   collapsible?: boolean
   resolved?: 'answered' | 'dismissed'
 }>(), { blocking: true, collapsible: false })
-const emit = defineEmits<{ answer: [response: QuestionReply] }>()
+const emit = defineEmits<{ answer: [response: QuestionReply]; 'update:collapsed': [collapsed: boolean] }>()
 const id = useId()
 const draft = ref('')
 const choice = ref('')
 const collapsed = ref(false)
+const confirmingDismiss = ref(false)
 const answerByteLimit = 8192
 const utf8 = new TextEncoder()
 const replies = ref<QuestionAnswers>({})
@@ -69,8 +70,18 @@ function skipQuestion(): void {
   if (!lastQuestion.value) goTo(activeIndex.value + 1)
 }
 
+function requestDismissQuestion(): void {
+  if (props.disabled || props.busy || props.resolved) return
+  if (props.questions && props.questions.length > 1 && !confirmingDismiss.value) {
+    confirmingDismiss.value = true
+    return
+  }
+  dismissQuestion()
+}
+
 function dismissQuestion(): void {
   if (props.disabled || props.busy || props.resolved) return
+  confirmingDismiss.value = false
   if (props.questions?.length) {
     const skipped: QuestionAnswers = {}
     for (const entry of props.questions) skipped[entry.id] = null
@@ -86,8 +97,9 @@ const activePrompt = computed(() => activeQuestion.value?.prompt ?? question.val
 const isCollapsed = computed(() => collapsed.value && props.collapsible && !props.resolved)
 const response = computed(() => choice.value || draft.value.trim())
 const canSend = computed(() => !!response.value && !props.disabled && !props.busy && !props.resolved)
-watch(() => props.questionId, () => { draft.value = ''; choice.value = ''; collapsed.value = false; replies.value = {}; customDrafts.value = {}; activeIndex.value = 0 })
-watch(() => props.resolved, value => { if (value) collapsed.value = false })
+watch(collapsed, value => { emit('update:collapsed', value) })
+watch(() => props.questionId, () => { draft.value = ''; choice.value = ''; collapsed.value = false; confirmingDismiss.value = false; replies.value = {}; customDrafts.value = {}; activeIndex.value = 0 })
+watch(() => props.resolved, value => { if (value) { collapsed.value = false; confirmingDismiss.value = false } })
 
 function select(label: string): void {
   choice.value = label
@@ -145,10 +157,17 @@ function send(): void {
           :disabled="disabled || busy"
           aria-label="Dismiss question"
           title="Dismiss question"
-          @click="dismissQuestion"
+          @click="requestDismissQuestion"
         >
           <X :size="16" :stroke-width="1.75" aria-hidden="true" />
         </button>
+      </div>
+    </div>
+    <div v-if="confirmingDismiss && !resolved && questions && questions.length > 1" class="agents-question-card__confirm" role="alertdialog" aria-label="Confirm dismissing questions">
+      <p class="agents-question-card__confirm-text">Discard {{ questions.length }} unanswered questions?</p>
+      <div class="agents-question-card__confirm-actions">
+        <button class="k-btn k-btn--ghost agents-question-card__action" type="button" @click="confirmingDismiss = false">Keep</button>
+        <button class="k-btn k-btn--primary agents-question-card__action" type="button" @click="dismissQuestion">Discard</button>
       </div>
     </div>
     <template v-if="questions?.length">
@@ -378,12 +397,52 @@ function send(): void {
 .agents-question-card__send:disabled {
   box-shadow: none;
 }
+.agents-question-card__confirm {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--color-danger, #ff5d5d) 40%, var(--color-border-default));
+  border-radius: 6px;
+  background: var(--color-danger-subtle, rgba(255, 93, 93, 0.12));
+}
+.agents-question-card__confirm-text {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+.agents-question-card__confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+@media (max-width: 767px) {
+  .agents-question-card__header:not(.is-collapsed) {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .agents-question-card__header-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .agents-question-card__confirm-actions .agents-question-card__action {
+    flex: 1;
+    min-height: 44px;
+  }
+  .agents-question-card__input {
+    font-size: 16px;
+  }
+}
 @media (pointer: coarse) {
   .agents-question-card label.agents-question-card__choice,
   .agents-question-card__action,
+  .agents-question-card__arrow,
   .agents-question-card__collapse,
   .agents-question-card__dismiss { min-height: 44px; }
+  .agents-question-card__arrow,
   .agents-question-card__collapse,
   .agents-question-card__dismiss { min-width: 44px; }
+  .agents-question-card__input { font-size: 16px; }
 }
 </style>

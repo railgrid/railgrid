@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Gauge, Info, LoaderCircle, Lock, RefreshCw, SlidersHorizontal } from 'lucide-vue-next'
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Gauge, Info, LoaderCircle, Lock, RefreshCw, SlidersHorizontal, X } from 'lucide-vue-next'
 import AIProviderBrandIcon from './AIProviderBrandIcon.vue'
 import AIProviderUsageList from './AIProviderUsageList.vue'
 import type { AIProviderBrand } from './modelBrand'
@@ -14,6 +14,7 @@ import {
 import { ensureAgentUIStyles } from './styles'
 import { useReactiveTimestampNow } from '../portalkit/timestampClock'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
+import { trapTabInContainer } from '../portalkit/focusTrap'
 
 export interface AIAgentMenuChoice {
   name: string
@@ -414,6 +415,10 @@ function handleGlobalPointerDown(event: PointerEvent): void {
 
 function handleKeydown(event: KeyboardEvent): void {
   if (!open.value) return
+  if (event.key === 'Tab' && !desktopViewport.value) {
+    trapTabInContainer(event, panelRef.value)
+    return
+  }
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
@@ -498,18 +503,33 @@ onBeforeUnmount(() => {
     </div>
 
     <Teleport to="body">
+      <div
+        v-if="open && !desktopViewport"
+        class="k-ai-mobile-sheet-backdrop"
+        aria-hidden="true"
+        @click="close()"
+      />
       <section
         v-if="open"
         :id="panelID"
         ref="panelRef"
         class="k-ai-model-menu__panel"
-        :style="panelStyle"
+        :class="{ 'k-ai-mobile-sheet k-ai-mobile-sheet--framed': !desktopViewport }"
+        :style="desktopViewport ? panelStyle : undefined"
         role="dialog"
+        aria-modal="true"
         aria-label="Agent, model, and thinking effort"
         data-testid="agent-model-menu-panel"
         @mouseenter="cancelSubmenuClose"
         @mouseleave="scheduleSubmenuClose"
       >
+        <header v-if="!desktopViewport && !inlineEffortModel && !inlineUsageOpen" class="k-ai-mobile-sheet__head">
+          <h2 class="k-ai-mobile-sheet__title">Agent &amp; model</h2>
+          <button type="button" class="k-ai-mobile-sheet__btn" aria-label="Close" @click="close()">
+            <X :size="18" :stroke-width="1.9" aria-hidden="true" />
+          </button>
+        </header>
+        <div :class="{ 'k-ai-mobile-sheet__body': !desktopViewport }">
         <template v-if="inlineEffortModel">
           <header class="k-ai-model-menu__subhead">
             <button
@@ -752,6 +772,7 @@ onBeforeUnmount(() => {
             </button>
           </template>
         </template>
+        </div>
       </section>
 
       <aside

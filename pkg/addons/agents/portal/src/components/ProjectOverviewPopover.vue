@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { trapTabInContainer } from '@portal/portalkit/focusTrap'
 import {
   AppWindow,
   ArrowUpRight,
@@ -11,11 +12,14 @@ import {
 } from 'lucide-vue-next'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { projectStatusTag, type ProjectSummary } from '../projectsApi'
+import type { TrackedPullRequest } from '../types'
+import ThreadPullRequestsSection from './ThreadPullRequestsSection.vue'
 
 const props = defineProps<{
   projectName: string
   project?: ProjectSummary
   projects?: ReadonlyArray<{ name: string; project?: ProjectSummary }>
+  pullRequests?: readonly TrackedPullRequest[]
   allowNewThread?: boolean
   canUnlink?: boolean
 }>()
@@ -49,7 +53,7 @@ function updatePanelPosition(): void {
   if (!trigger || typeof window === 'undefined') return
   const rect = trigger.getBoundingClientRect()
   const margin = 12
-  const width = Math.min(280, Math.max(200, window.innerWidth - margin * 2))
+  const width = Math.min(props.pullRequests?.length ? 304 : 280, Math.max(200, window.innerWidth - margin * 2))
   const left = Math.max(margin, Math.min(rect.right - width, window.innerWidth - width - margin))
   const panelHeight = panelRef.value?.offsetHeight ?? 0
   const maxTop = panelHeight > 0 ? Math.max(margin, window.innerHeight - panelHeight - margin) : window.innerHeight - margin
@@ -106,6 +110,10 @@ function onDocPointerDown(event: PointerEvent): void {
 
 function onDocKeydown(event: KeyboardEvent): void {
   if (!open.value) return
+  if (event.key === 'Tab' && !desktopViewport.value) {
+    trapTabInContainer(event, panelRef.value)
+    return
+  }
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
@@ -133,7 +141,17 @@ watch(() => props.projectName, () => {
   close()
 })
 
+const desktopViewport = ref(typeof window === 'undefined' || typeof window.matchMedia !== 'function' ? true : window.matchMedia('(min-width: 768px)').matches)
+let overviewViewportQuery: MediaQueryList | null = null
+function onOverviewViewportChange(event: MediaQueryListEvent | MediaQueryList): void {
+  desktopViewport.value = event.matches
+}
 onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    overviewViewportQuery = window.matchMedia('(min-width: 768px)')
+    desktopViewport.value = overviewViewportQuery.matches
+    overviewViewportQuery.addEventListener?.('change', onOverviewViewportChange)
+  }
   document.addEventListener('pointerdown', onDocPointerDown, { capture: true })
   document.addEventListener('keydown', onDocKeydown, { capture: true })
   window.addEventListener('blur', onWindowBlur)
@@ -142,6 +160,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  overviewViewportQuery?.removeEventListener?.('change', onOverviewViewportChange)
   document.removeEventListener('pointerdown', onDocPointerDown, { capture: true })
   document.removeEventListener('keydown', onDocKeydown, { capture: true })
   window.removeEventListener('blur', onWindowBlur)
@@ -166,13 +185,21 @@ onBeforeUnmount(() => {
     </button>
 
     <Teleport to="body">
+      <div
+        v-if="open && !desktopViewport"
+        class="k-ai-mobile-sheet-backdrop"
+        aria-hidden="true"
+        @click="close"
+      />
       <Transition name="agents-overview-pop">
         <div
           v-if="open"
           ref="panelRef"
           class="agents-overview-panel"
-          :style="panelStyle"
+          :class="{ 'k-ai-mobile-sheet': !desktopViewport }"
+          :style="desktopViewport ? panelStyle : undefined"
           role="dialog"
+          :aria-modal="!desktopViewport ? 'true' : undefined"
           aria-label="Project overview"
         >
           <div class="agents-overview-panel__head">
@@ -194,6 +221,12 @@ onBeforeUnmount(() => {
               <ArrowUpRight :size="13" :stroke-width="1.75" class="agents-overview-panel__row-trail" aria-hidden="true" />
             </button>
           </div>
+
+          <ThreadPullRequestsSection
+            v-if="pullRequests?.length"
+            :pull-requests="pullRequests"
+            @select="close"
+          />
 
           <div v-if="hasMultipleProjects" class="agents-overview-panel__section">
             <div class="agents-overview-panel__section-label">Projects in this thread</div>

@@ -177,6 +177,7 @@ watch(() => props.open, (isOpen) => {
                   ref="searchInputRef"
                   v-model="branchQuery"
                   type="text"
+                  aria-label="Search branches"
                   placeholder="Search branches…"
                 />
               </div>
