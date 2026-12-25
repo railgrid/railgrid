@@ -322,7 +322,7 @@ func TestSnapshotAtomicAcrossFirstStart(t *testing.T) {
 		default:
 		}
 		snap := s.Snapshot()
-		if !(snap.Alive || (snap.Starts == 0 && snap.LastError == nil)) {
+		if !snap.Alive && (snap.Starts != 0 || snap.LastError != nil) {
 			t.Fatalf("observed torn snapshot: %+v", snap)
 		}
 	}
