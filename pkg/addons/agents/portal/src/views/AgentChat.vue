@@ -85,7 +85,7 @@ import {
 } from '../chat/threadCache'
 import {
   activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, oldestItemSeq,
-  pendingRequests, project, subagentsOf, uiArtifactsOf, type ChatState,
+  pendingRequests, project, pullRequestsFromSession, pullRequestsOf, subagentsOf, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
 import {
   authorLabel, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
@@ -119,7 +119,7 @@ import { buildThreadHref, isSessionCreator } from '../threadActions'
 import { inboxResolutionFailureMessage, type FailureRecoveryTarget } from '../failure-presentation'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
-import { activeRequestKindForTurn, isWaitingOnQuestion, pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type EdgeWorkspaceSetting, type InputCapabilities, type QuestionReply, type RequestKind, type Session, type SessionSnapshot, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import { activeRequestKindForTurn, isWaitingOnQuestion, pendingIsQuestion, sessionLabel, type AgentSkillCatalog, type ChatMessage, type EdgeWorkspaceSetting, type InputCapabilities, type QuestionReply, type RequestKind, type Session, type SessionSnapshot, type SubagentCall, type ToolUI, type TrackedPullRequest, type TurnStatus } from '../types'
 import { useAgentDOMID, useAgentsRuntime, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
 import ChatMessageView from './ChatMessage.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
@@ -137,10 +137,10 @@ import { useWorkspaceFileLinks } from '../chat/useWorkspaceFileLinks'
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
-const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean; canOpenFileInWorkbench?: boolean }>(), {
+const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; hideDesktopHeaderActionsOnMobile?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean; canOpenFileInWorkbench?: boolean }>(), {
   allowHostedProjectSwitch: true,
 })
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus; activeRequestKind?: RequestKind }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-file': [target: FileLinkTarget]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus; requestKind?: RequestKind }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus; activeRequestKind?: RequestKind }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-file': [target: FileLinkTarget]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'pull-requests-change': [items: TrackedPullRequest[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus; requestKind?: RequestKind }] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -406,6 +406,7 @@ let lastEmittedProjectSessionID = ''
 let lastEmittedProjectsSig = ''
 let lastEmittedUISig = ''
 let lastEmittedSubagentsSig = ''
+let lastEmittedPullRequestsSig = ''
 let lastEmittedTurnSig = ''
 
 function emitSessionProjects(targetSessionID: string, projects: readonly string[]): void {
@@ -453,6 +454,15 @@ function emitSubagents(items: SubagentCall[]): void {
   emit('subagents-change', items)
 }
 
+function emitPullRequests(items: TrackedPullRequest[]): void {
+  const sig = items.map(item =>
+    `${item.key}|${item.url}|${item.title ?? ''}|${item.state ?? ''}|${item.lastSeenSeq ?? 0}`,
+  ).join('\0')
+  if (sig === lastEmittedPullRequestsSig) return
+  lastEmittedPullRequestsSig = sig
+  emit('pull-requests-change', items)
+}
+
 const currentSubagents = computed(() => {
   chatVersion.value
   const state = chat.value
@@ -472,6 +482,7 @@ function clearTransientState(): void {
   lastEmittedProjectsSig = ''
   lastEmittedUISig = ''
   lastEmittedSubagentsSig = ''
+  lastEmittedPullRequestsSig = ''
   lastEmittedTurnSig = ''
   hasEarlierMessages.value = false
   loadingEarlier.value = false
@@ -544,6 +555,7 @@ async function loadEarlierMessages(): Promise<void> {
     }
     const nextOldest = oldestItemSeq(state)
     hasEarlierMessages.value = page.items.length >= SNAPSHOT_LIMIT && nextOldest > 1 && nextOldest < before
+    emitPullRequests(pullRequestsOf(state))
     chatVersion.value++
     await nextTick()
     if (el && log.value === el && chat.value === state) {
@@ -578,9 +590,11 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     emitSessionProjects('', [])
     lastEmittedUISig = ''
     lastEmittedSubagentsSig = ''
+    lastEmittedPullRequestsSig = ''
     lastEmittedTurnSig = ''
     emit('ui-artifacts-change', [])
     emit('subagents-change', [])
+    emit('pull-requests-change', [])
     return
   }
   const api = props.api
@@ -591,7 +605,11 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     ?? (chat.value?.session?.id === id ? chat.value.session : { id })
   const knownProjects = resolveSessionProjects(api.cluster, name, existingSession)
   if (knownProjects.length) persistedProjectsBySession.set(id, knownProjects)
-  if (!cached) emitSessionProjects(id, knownProjects)
+  const knownPullRequests = existingSession && 'settings' in existingSession ? pullRequestsFromSession(existingSession) : []
+  if (!cached) {
+    emitSessionProjects(id, knownProjects)
+    if (knownPullRequests.length) emitPullRequests(knownPullRequests)
+  }
   const controller = new AbortController()
   follow = controller
   followStatus.value = 'connecting'
@@ -615,6 +633,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     }
     emitUIArtifacts(uiArtifactsOf(cached.state))
     emitSubagents(subagentsOf(cached.state))
+    emitPullRequests(pullRequestsOf(cached.state))
     hasEarlierMessages.value = cached.hasEarlierMessages
     runIDs.value = new Map(cached.runIDs)
     chat.value = cached.state
@@ -703,6 +722,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
       seedSeenSetsFromState(state, opts)
       emitUIArtifacts(uiArtifactsOf(state))
       emitSubagents(subagentsOf(state))
+      emitPullRequests(pullRequestsOf(state))
       const oldest = oldestItemSeq(state)
       hasEarlierMessages.value = snapshot.items.length >= SNAPSHOT_LIMIT && oldest > 1
       const boundProjects = hydrateSnapshotMetadata(api, name, id, snapshot)
@@ -917,6 +937,7 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
   const currentUI = uiArtifactsOf(state)
   emitUIArtifacts(currentUI)
   emitSubagents(subagentsOf(state))
+  emitPullRequests(pullRequestsOf(state))
   const uiByItemID = new Map(currentUI.map(ui => [ui.itemID, ui]))
   for (const item of state.items.values()) {
     if (item.type !== 'tool_call' || item.status !== 'completed') continue
@@ -1406,6 +1427,26 @@ const mobileRailOpen = ref(false)
 const mobileRailTrigger = ref<HTMLButtonElement | null>(null)
 const conversationRail = ref<ConversationRailHandle | null>(null)
 const conversationRailExpanded = computed(() => conversationRail.value?.expanded ?? true)
+const mobileViewport = ref(
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(max-width: 767px)').matches
+    : false,
+)
+let mobileViewportQuery: MediaQueryList | null = null
+function onMobileViewportChange(event: MediaQueryListEvent | MediaQueryList): void {
+  mobileViewport.value = event.matches
+}
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mobileViewportQuery = window.matchMedia('(max-width: 767px)')
+    mobileViewport.value = mobileViewportQuery.matches
+    mobileViewportQuery.addEventListener?.('change', onMobileViewportChange)
+  }
+})
+onBeforeUnmount(() => {
+  mobileViewportQuery?.removeEventListener?.('change', onMobileViewportChange)
+})
+const questionCollapsed = ref(false)
 
 function isNarrowViewport(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches
@@ -2702,6 +2743,22 @@ const dockedInterrupt = computed(() => {
 })
 const dockedQuestion = computed(() => dockedInterrupt.value && pendingIsQuestion(dockedInterrupt.value) ? dockedInterrupt.value : undefined)
 const dockedApproval = computed(() => dockedInterrupt.value && !pendingIsQuestion(dockedInterrupt.value) ? dockedInterrupt.value : undefined)
+const hideComposerForMobileInterrupt = computed(() =>
+  mobileViewport.value && (Boolean(dockedApproval.value) || (Boolean(dockedQuestion.value) && !questionCollapsed.value)),
+)
+watch(() => dockedQuestion.value?.inboxID, () => {
+  questionCollapsed.value = false
+})
+
+const chatShellRef = ref<HTMLElement | null>(null)
+function handleMobileBlockedFix(): void {
+  const root = chatShellRef.value
+  if (showBlockedCard.value) {
+    root?.querySelector('.agents-blocked-card')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    return
+  }
+  root?.querySelector<HTMLButtonElement>('.k-ai-model-menu__trigger')?.click()
+}
 
 async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | 'answer', response?: QuestionReply): Promise<void> {
   const sid = chat.value?.sessionID
@@ -3295,7 +3352,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="agents-chat-shell" :class="{ 'agents-chat-shell--compact': compact }">
+  <div ref="chatShellRef" class="agents-chat-shell" :class="{ 'agents-chat-shell--compact': compact, 'agents-chat-shell--mobile-details': hideDesktopHeaderActionsOnMobile }">
     <RenameChatDialog v-if="renameTarget" :title="renameTarget.title" :busy="renameBusy" :error="renameError" @save="saveRename($event)" @close="cancelRename" />
     <AIConversationHeader
       v-if="!compact"
@@ -3339,7 +3396,7 @@ onBeforeUnmount(() => {
         </div>
       </slot>
       <span v-if="renameError && !renameTarget" class="agents-chat-rename-error" role="alert">{{ renameError }}</span>
-      <span v-if="sessionID && !messagesHasSnapshot && !loadError" class="muted" role="status">Loading conversation…</span>
+      <span v-if="sessionID && !messagesHasSnapshot && !loadError" class="muted agents-chat-head-loading" role="status">Loading conversation…</span>
       <span
         v-if="blockedHeaderBadge"
         class="agents-blocked-header-badge"
@@ -3368,7 +3425,19 @@ onBeforeUnmount(() => {
         <ThreadDockButtons v-if="!sideQuestion && sessionID" :ctx="liveCtx" />
         <slot name="actions" :has-draft="!!draft.trim()" :streaming="composerHasActiveRun" />
       </div>
+      <div v-if="sessionID && !messagesHasSnapshot && !loadError" class="agents-chat-head-progress" aria-hidden="true" />
     </AIConversationHeader>
+    <div
+      v-if="!compact && blockedHeaderBadge && mobileViewport"
+      class="agents-blocked-mobile-strip"
+      :class="`is-${blockedHeaderBadge.tone}`"
+      role="status"
+      data-agent-mobile-blocked-strip
+    >
+      <TriangleAlert :size="14" :stroke-width="2" aria-hidden="true" />
+      <span class="agents-blocked-mobile-strip__label">{{ blockedHeaderBadge.label }}</span>
+      <button type="button" class="agents-blocked-mobile-strip__btn" @click="handleMobileBlockedFix">Fix</button>
+    </div>
 
     <AIConversationLayout v-show="!conversationHidden" class="agents-chat" aria-label="Agent conversation">
       <slot name="rail" />
@@ -3587,6 +3656,7 @@ onBeforeUnmount(() => {
                 collapsible
                 :busy="approvalBusy[dockedQuestion.inboxID] === 'answer'"
                 :disabled="!!approvalBusy[dockedQuestion.inboxID]"
+                @update:collapsed="questionCollapsed = $event"
                 @answer="resolveApproval(dockedQuestion.inboxID, 'answer', $event)"
               />
             </div>
@@ -3608,7 +3678,7 @@ onBeforeUnmount(() => {
             >
               <WorkspaceActionsNav :ctx="liveCtx" />
             </div>
-            <form class="agents-composer k-ai-composer-dock" @submit.prevent="send">
+            <form v-show="!hideComposerForMobileInterrupt" class="agents-composer k-ai-composer-dock" @submit.prevent="send">
               <div
                 v-if="agent && !agentReady && !showBlockedCard && readiness.state === 'blocked' && blockedRecovery"
                 :id="domID('agents-composer-readiness')"

@@ -47,7 +47,12 @@ export interface ToastOptions {
   action?: ToastAction
   /** Native navigation link; ignored when an action is supplied. */
   link?: ToastLink
-  /** Finite durations are clamped to five seconds for non-persistent notices. */
+  /**
+   * Auto-dismiss duration in ms, or `'persistent'` to require dismissal.
+   * Finite numeric durations are clamped to at least five seconds and override
+   * the default persistence of warnings, errors, actions, and links (for
+   * example, a timed Undo toast).
+   */
   duration?: ToastDuration
   /** Dedupe and clear operations are isolated to this scope. */
   scope?: string
@@ -301,14 +306,16 @@ function normaliseMessage(message: string | undefined): string {
 }
 
 function normaliseDuration(options: ToastInput, kind: ToastKind): { persistent: boolean; duration: number | null } {
-  // Destructive/error context and a recovery action must stay available until
-  // the user dismisses them. Success and informational feedback cannot vanish
-  // before a user has had five seconds to perceive it.
+  // Warnings, errors, and toasts with an action or link stay visible until the
+  // user dismisses them unless an explicit finite duration is requested (for
+  // example, a timed Undo toast). Numeric durations are clamped to at least
+  // MIN_DURATION so feedback cannot vanish before a user can perceive it;
+  // `'persistent'` always forces persistence.
   const requested = typeof options.duration === 'number' && Number.isFinite(options.duration)
     ? options.duration
     : undefined
-  const persistent = options.duration === 'persistent' || Boolean(options.action || options.link) ||
-    (requested === undefined && (kind === 'warning' || kind === 'error'))
+  const persistent = options.duration === 'persistent' ||
+    (requested === undefined && (Boolean(options.action || options.link) || kind === 'warning' || kind === 'error'))
   if (persistent) return { persistent: true, duration: null }
   return { persistent: false, duration: Math.max(MIN_DURATION, requested ?? DEFAULT_DURATION[kind]) }
 }

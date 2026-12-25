@@ -47,6 +47,15 @@ export interface ChatState {
   ephemeralSubagentReasoning?: Map<string, Map<string, { id: string; text: string; afterStepID: string; ordinal: number }>>
 }
 
+export {
+  extractPullRequestsFromItems,
+  formatPullRequestNumber,
+  openPullRequestExternal,
+  pullRequestsFromSession,
+  pullRequestsOf,
+  pullRequestStateLabel,
+} from './pullRequests'
+
 export function emptyChatState(sessionID: string): ChatState {
   return {
     sessionID,

@@ -79,7 +79,8 @@ const expandedRoots = ref<Set<string>>(new Set())
 const expandedFileDirs = ref<Set<string>>(new Set())
 const expandedChangeDirs = ref<Set<string>>(new Set())
 
-const sidebarOpen = ref(true)
+const rootRef = ref<HTMLElement | null>(null)
+const sidebarOpen = ref(false)
 const wordWrap = ref(false)
 const menuOpen = ref(false)
 const copiedKind = ref<'' | 'content' | 'path' | 'host' | 'branch'>('')
@@ -849,6 +850,8 @@ watch([() => props.active, () => props.refreshToken], ([rawActive, token]) => {
 }, { immediate: true })
 
 onMounted(() => {
+  const initialWidth = rootRef.value?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280)
+  sidebarOpen.value = initialWidth > 560
   document.addEventListener('pointerdown', handleDocumentPointerDown, true)
   document.addEventListener('keydown', handleDocumentKeydown)
 })
@@ -861,7 +864,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="agents-project-pane agents-code-workbench" data-edge-workspace-code>
+  <div ref="rootRef" class="agents-project-pane agents-code-workbench" data-edge-workspace-code>
     <header class="agents-code-header">
       <nav v-if="selectedPath" class="agents-code-breadcrumb" aria-label="Open file path">
         <button
@@ -1154,6 +1157,12 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
+      <div
+        v-if="sidebarOpen"
+        class="agents-code-sidebar-backdrop"
+        aria-hidden="true"
+        @click="sidebarOpen = false"
+      />
       <aside
         class="agents-code-sidebar"
         :class="{ 'is-collapsed': !sidebarOpen }"

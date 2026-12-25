@@ -54,39 +54,6 @@ var appsReadProjectTools = map[string]bool{
 	"list_checkpoints":   true,
 }
 
-func (a *Adapter) syncSessionProjects(ctx context.Context, session assistant.Session, turn assistant.Turn) {
-	if a.store == nil || a.engine == nil || Background(turn.Trigger) {
-		return
-	}
-	if _, isSQ := parseSideQuestionSettings(session.Settings); isSQ {
-		return
-	}
-	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	unlock := a.lockSessionProject(session.Scope.Cluster, session.ID)
-	defer unlock()
-	current, err := a.engine.Session(syncCtx, session.Scope, system("system"), session.ID)
-	if err != nil || current.ItemSeq <= 0 {
-		return
-	}
-	if _, isSQ := parseSideQuestionSettings(current.Settings); isSQ || HasEdgeWorkspace(current) {
-		return
-	}
-	signals, err := a.turnProjectSignals(syncCtx, session.Scope.Cluster, session.ID, turn.ID, current.ItemSeq)
-	if err != nil || len(signals) == 0 {
-		return
-	}
-	nextRaw, changed := mergeSessionProjectSettings(current.Settings, signals)
-	if !changed {
-		return
-	}
-	if _, err := a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
-		Settings: nextRaw,
-	}); err != nil {
-		klog.FromContext(syncCtx).V(4).Info("Failed to sync session project settings", "cluster", current.Scope.Cluster, "sessionID", current.ID, "err", err)
-	}
-}
-
 func (a *Adapter) lockSessionProject(cluster, sessionID string) func() {
 	key := cluster + "\x00" + sessionID
 	a.projectLockMu.Lock()
@@ -113,55 +80,14 @@ func (a *Adapter) lockSessionProject(cluster, sessionID string) func() {
 	}
 }
 
-func (a *Adapter) turnProjectSignals(ctx context.Context, cluster, sessionID, turnID string, itemSeq int64) ([]toolProjectSignal, error) {
-	const pageLimit = 200
-	before := itemSeq + 1
-	var reversedPages [][]toolProjectSignal
-	seenTurn := false
-	for {
-		items, err := a.store.ListItems(ctx, cluster, sessionID, assistantstore.ListOptions{
-			Before: before,
-			Limit:  pageLimit,
-		})
-		if err != nil || len(items) == 0 {
-			return flattenReversedSignalPages(reversedPages), err
+func extractProjectSignals(items []assistant.Item) []toolProjectSignal {
+	var signals []toolProjectSignal
+	for _, item := range items {
+		if sig, ok := extractProjectSignalFromItem(item); ok {
+			signals = append(signals, sig)
 		}
-		var pageSignals []toolProjectSignal
-		for _, item := range items {
-			if item.TurnID != turnID {
-				continue
-			}
-			seenTurn = true
-			if sig, ok := extractProjectSignalFromItem(item); ok {
-				pageSignals = append(pageSignals, sig)
-			}
-		}
-		if len(pageSignals) > 0 {
-			reversedPages = append(reversedPages, pageSignals)
-		}
-		firstSeq := items[0].Seq
-		oldestTurn := items[0].TurnID
-		if len(items) < pageLimit || firstSeq <= 1 || firstSeq >= before || (seenTurn && oldestTurn != "" && oldestTurn != turnID) {
-			break
-		}
-		before = firstSeq
 	}
-	return flattenReversedSignalPages(reversedPages), nil
-}
-
-func flattenReversedSignalPages(pages [][]toolProjectSignal) []toolProjectSignal {
-	if len(pages) == 0 {
-		return nil
-	}
-	total := 0
-	for _, p := range pages {
-		total += len(p)
-	}
-	out := make([]toolProjectSignal, 0, total)
-	for i := len(pages) - 1; i >= 0; i-- {
-		out = append(out, pages[i]...)
-	}
-	return out
+	return signals
 }
 
 // RecordHarnessProjectToolCall persists thread <-> Railgrid Project affinity

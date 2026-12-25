@@ -149,6 +149,9 @@ export interface AddonContext {
   // split-pane workbenches and chat surfaces. Optional: an older host has
   // none. Resets to false when the page detaches.
   setFullBleed?: (fullBleed: boolean) => void
+  // openNavigation asks the console to open its mobile navigation drawer when
+  // a full-bleed page collapses the host rail out of flow below 768px.
+  openNavigation?: () => void
   // setAssistantOverlay asks the console whether to offer its floating
   // Workspace Assistant overlay on this add-on's current page. Chat-native
   // pages pass 'hidden' to avoid competing chat surfaces; resets to

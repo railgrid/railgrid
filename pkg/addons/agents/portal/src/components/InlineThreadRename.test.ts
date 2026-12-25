@@ -256,6 +256,8 @@ describe('ChatTitleControl inline double-click rename', () => {
     expect(titleControlSource).not.toContain('@click=')
     expect(titleControlSource).toContain('@dblclick.stop.prevent="startEditing"')
     expect(titleControlSource).toContain('aria-label="Rename chat"')
+    expect(titleControlSource).toContain(':aria-label="disabled ? title : `${title} — Rename chat`"')
+    expect(titleControlSource).toContain('isCoarsePointer')
     expect(titleControlSource).toContain('maxlength="253"')
 
     const ctrl = mountChatTitleControl({ title: 'Thread Alpha' })

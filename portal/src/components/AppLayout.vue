@@ -8,7 +8,7 @@ import { useTenantStore } from '@/stores/tenant'
 import { useAddonsStore } from '@/stores/addons'
 import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
-import { useSidebarExpansion, useSidebarHoverOverlay, useMobileDrawer } from '@/composables/useSidebarExpansion'
+import { useSidebarExpansion, useSidebarHoverOverlay, useMobileDrawer, useShellNavigationOpenRequest } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
 import { useDockInsets } from '@/composables/useDockInsets'
 import { MOBILE_HEADER_HEIGHT_PX, NAV_DRAWER_MOBILE_PX, NAV_RAIL_COLLAPSED_PX, NAV_RAIL_EXPANDED_PX } from '@/composables/useLayoutInsets'
@@ -16,6 +16,7 @@ import { pageMargins } from '@/lib/dockLayout'
 import { AGENTS_LAUNCHER_RESERVE_PX } from '@/lib/overlayResize'
 import { useAddonDocksStore } from '@/stores/addonDocks'
 import { normalizeNavFilterQuery, shouldHandleQuickSearchShortcut } from '@/composables/navFilter'
+import { restoreFocusTarget, trapTabInContainer } from '@/portalkit/focusTrap'
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import NavigationCustomizer from '@/components/NavigationCustomizer.vue'
 import WorkspaceOverflowMenu from '@/components/WorkspaceOverflowMenu.vue'
@@ -208,7 +209,51 @@ function handleLogout() {
 // a permanent label column. Hovering the unpinned rail temporarily expands it
 // as an overlay (240px) without shifting the page; clicking the pin toggle
 // locks it open and persists per browser.
-const { sidebarExpanded, sidebarHovered, narrow, toggleSidebar, closeNarrowSidebar } = useSidebarExpansion()
+const { sidebarExpanded, sidebarHovered, narrow, toggleSidebar, openNarrowSidebar, closeNarrowSidebar } = useSidebarExpansion()
+const shellRootRef = ref<HTMLElement | null>(null)
+const openShellNavRequest = useShellNavigationOpenRequest()
+const mobileFullBleedHiddenChrome = computed(() => !gettingStartedFocused.value && narrow.value && Boolean(layoutProps.fullBleed) && route.name !== 'dashboard')
+watch(openShellNavRequest, () => {
+  if (narrow.value) openNarrowSidebar()
+})
+
+function syncMobileViewportHeight() {
+  const el = shellRootRef.value
+  if (!el || typeof window === 'undefined') return
+  const vv = window.visualViewport
+  if (narrow.value && vv && vv.height > 0) {
+    el.style.setProperty('--app-viewport-height', `${Math.round(vv.height)}px`)
+  } else {
+    el.style.removeProperty('--app-viewport-height')
+  }
+}
+watch(narrow, syncMobileViewportHeight)
+
+const mobileDrawerOpen = computed(() => !gettingStartedFocused.value && narrow.value && sidebarExpanded.value)
+let mobileDrawerPrevFocus: HTMLElement | null = null
+function onMobileDrawerKeydown(event: KeyboardEvent) {
+  if (!mobileDrawerOpen.value) return
+  if (event.key === 'Tab') {
+    trapTabInContainer(event, dockedRef.value)
+  }
+}
+watch(mobileDrawerOpen, (open, prev) => {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  if (open && !prev) {
+    mobileDrawerPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    window.addEventListener('keydown', onMobileDrawerKeydown, true)
+  } else if (!open && prev) {
+    window.removeEventListener('keydown', onMobileDrawerKeydown, true)
+    const target = mobileDrawerPrevFocus
+    mobileDrawerPrevFocus = null
+    if (!mobileMenuTriggerRef.value) restoreFocusTarget(target)
+  }
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onMobileDrawerKeydown, true)
+  if (mobileDrawerOpen.value && !mobileMenuTriggerRef.value) restoreFocusTarget(mobileDrawerPrevFocus)
+  mobileDrawerPrevFocus = null
+})
 
 const workspaceOverflowOpen = ref(false)
 const customizingNav = ref(false)
@@ -283,10 +328,15 @@ const { closeMobileDrawerAndFocus } = useMobileDrawer({
 
 onMounted(() => {
   window.addEventListener('keydown', onGlobalQuickSearchKeydown)
+  syncMobileViewportHeight()
+  window.visualViewport?.addEventListener('resize', syncMobileViewportHeight)
+  window.visualViewport?.addEventListener('scroll', syncMobileViewportHeight)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalQuickSearchKeydown)
+  window.visualViewport?.removeEventListener('resize', syncMobileViewportHeight)
+  window.visualViewport?.removeEventListener('scroll', syncMobileViewportHeight)
 })
 
 const {
@@ -506,7 +556,7 @@ const contextStatus = computed<ContextStatus>(() => {
 </script>
 
 <template>
-  <div class="relative flex h-dvh bg-surface" :class="layoutClass" :style="gettingStartedFocused ? undefined : layoutInsetsStyle">
+  <div ref="shellRootRef" class="railgrid-shell-root relative flex bg-surface" :class="layoutClass" :style="gettingStartedFocused ? undefined : layoutInsetsStyle">
     <span :id="dockHintId" class="sr-only">{{ dockHintText }}</span>
     <!-- Edge snap hint overlays -->
     <Transition name="fade">
@@ -540,7 +590,7 @@ const contextStatus = computed<ContextStatus>(() => {
          and keep <aside> out-of-flow so hover collapse never shifts <main>. -->
     <div v-if="!gettingStartedFocused && isVerticalDock && !isPinnedDesktopSidebar && !narrow" aria-hidden="true" class="flex-shrink-0" :style="{ width: railWidth(false) }" :class="dockState.mode === 'left' ? 'order-first' : 'order-last'" />
     <aside
-      v-if="!gettingStartedFocused && isVerticalDock"
+      v-if="!gettingStartedFocused && ((isVerticalDock && !mobileFullBleedHiddenChrome) || (narrow && sidebarExpanded))"
       ref="dockedRef"
       class="railgrid-shell-aside z-50 flex flex-shrink-0 flex-col overflow-hidden border-border-default bg-surface-raised px-2"
       :class="[
@@ -671,7 +721,7 @@ const contextStatus = computed<ContextStatus>(() => {
               type="text"
               aria-label="Quick search navigation"
               placeholder="Quick search..."
-              class="min-w-0 flex-1 bg-transparent text-text-primary placeholder:text-text-secondary/80 focus:outline-none"
+              class="shell-quick-search-input min-w-0 flex-1 bg-transparent text-text-primary placeholder:text-text-secondary/80 focus:outline-none"
               :class="narrow ? 'text-[16px]' : 'text-xs'"
               @focus="navFilterFocused = true"
               @blur="onNavFilterFocusOut"
@@ -876,7 +926,7 @@ const contextStatus = computed<ContextStatus>(() => {
 
     <!-- HORIZONTAL BAR (top or bottom) -->
     <nav
-      v-if="!gettingStartedFocused && isHorizontalDock"
+      v-if="!gettingStartedFocused && isHorizontalDock && !mobileFullBleedHiddenChrome"
       ref="dockedRef"
       aria-label="Primary navigation"
       class="railgrid-shell-horizontal relative z-50 flex min-w-0 w-full flex-shrink-0 items-center gap-1.5 overflow-hidden border-border-default bg-surface-raised px-4 py-1.5"
@@ -968,7 +1018,7 @@ const contextStatus = computed<ContextStatus>(() => {
 
     <!-- Mobile 52px top bar: transparent overlay on Home, stacked above <main> everywhere else -->
     <header
-      v-if="!gettingStartedFocused && narrow"
+      v-if="!gettingStartedFocused && narrow && !mobileFullBleedHiddenChrome"
       class="shell-mobile-header z-30 shrink-0"
       :class="isMobileTransparentHeader
         ? 'fixed inset-x-0 top-0 pointer-events-none bg-transparent'
@@ -1043,7 +1093,7 @@ const contextStatus = computed<ContextStatus>(() => {
 
     <!-- FLOATING MODE (also shown during drag) -->
     <div
-      v-if="!gettingStartedFocused && showFloat"
+      v-if="!gettingStartedFocused && showFloat && !mobileFullBleedHiddenChrome"
       ref="floatRef"
       class="railgrid-shell-floating fixed z-50 select-none"
       :class="{
@@ -1216,6 +1266,11 @@ const contextStatus = computed<ContextStatus>(() => {
   flex: none;
 }
 
+.railgrid-shell-root {
+  height: 100vh;
+  height: var(--app-viewport-height, 100dvh);
+}
+
 .railgrid-shell-aside,
 .railgrid-shell-horizontal,
 .railgrid-shell-floating {
@@ -1273,10 +1328,16 @@ const contextStatus = computed<ContextStatus>(() => {
   }
 }
 
+@media (pointer: coarse), (max-width: 767px) {
+  .shell-quick-search-input {
+    font-size: 16px;
+  }
+}
+
 /* On a narrow viewport the complete chrome becomes one scroll surface. The
    route track must not create a nested scrollbar that can starve the fixed
    brand, context, and account controls. */
-@media (max-width: 640px) {
+@media (max-width: 767px) {
   .railgrid-shell-horizontal {
     gap: 0.25rem;
     padding-inline: 0.5rem;

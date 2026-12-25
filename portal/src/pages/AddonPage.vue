@@ -51,6 +51,7 @@ import AIThreadsSkeleton from '@/agentkit/AIThreadsSkeleton.vue'
 import { useAgentThreadReturn } from '@/composables/useAgentThreadReturn'
 import { useExpectedObjectCheck } from '@/composables/useExpectedObjectCheck'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
+import { requestOpenShellNavigation } from '@/composables/useSidebarExpansion'
 import { addonBindingsURL } from '@/lib/extensionsApi'
 import { kubeconfigURL, statusMessage } from '@/lib/tenancyApi'
 import { confirmDialog } from '@/portalkit/confirm'
@@ -383,6 +384,10 @@ function context(current: number): AddonContext {
     setFullBleed: value => {
       if (current !== epoch) return
       fullBleed.value = Boolean(value)
+    },
+    openNavigation: () => {
+      if (current !== epoch) return
+      requestOpenShellNavigation()
     },
     setAssistantOverlay: mode => {
       if (current !== epoch) return
