@@ -409,6 +409,191 @@ func TestFeedbackMergesCommitStatusesAndRecordsInlineCommentCount(t *testing.T) 
 	}
 }
 
+func TestFeedbackCommitStatusEdgeCases(t *testing.T) {
+	commit := strings.Repeat("c", 40)
+	run := func(t *testing.T, statusHandler func(w http.ResponseWriter, r *http.Request)) (*backend.Feedback, error) {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v3/repos/team/demo":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": 42, "full_name": "team/demo"})
+			case "/api/v3/repos/team/demo/pulls/1":
+				_ = json.NewEncoder(w).Encode(collaborationPR(commit))
+			case "/api/v3/repos/team/demo/commits/" + commit + "/check-runs":
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{
+					map[string]any{"id": 100, "name": "faros review", "head_sha": commit, "status": "completed", "conclusion": "success", "app": map[string]any{"id": 22}, "output": map[string]any{"summary": "ok", "annotations_count": 0}},
+				}})
+			case "/api/v3/repos/team/demo/commits/" + commit + "/status":
+				statusHandler(w, r)
+			case "/api/v3/repos/team/demo/pulls/1/reviews":
+				_ = json.NewEncoder(w).Encode([]any{
+					map[string]any{"id": 1, "user": map[string]any{"login": "faros-pilot[bot]", "type": "Bot"}, "commit_id": commit, "state": "COMMENTED", "body": "All good", "submitted_at": "2026-09-13T11:00:00Z"},
+				})
+			case "/api/v3/repos/team/demo/pulls/1/reviews/1/comments":
+				_ = json.NewEncoder(w).Encode([]any{})
+			default:
+				t.Errorf("unexpected route %s", r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		}))
+		defer server.Close()
+		conn := &api.Connection{Spec: api.ConnectionSpec{Owner: "team", BaseURL: server.URL}}
+		repo := &api.Repository{Spec: api.RepositorySpec{Name: "demo"}, Status: api.RepositoryStatus{RepoID: "42"}}
+		return New().PullRequestFeedback(context.Background(), conn, backend.Credential{Token: "test-token"}, repo, 1, commit)
+	}
+
+	t.Run("403 forbidden on page 1 is tolerated", func(t *testing.T) {
+		fb, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Resource not accessible by integration"})
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(fb.Checks) != 1 || len(fb.Reviews) != 1 {
+			t.Fatalf("got %d checks, %d reviews; want 1, 1", len(fb.Checks), len(fb.Reviews))
+		}
+	})
+
+	t.Run("404 not found on page 1 is tolerated", func(t *testing.T) {
+		fb, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Not Found"})
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(fb.Checks) != 1 || len(fb.Reviews) != 1 {
+			t.Fatalf("got %d checks, %d reviews; want 1, 1", len(fb.Checks), len(fb.Reviews))
+		}
+	})
+
+	t.Run("403 secondary rate limit is not swallowed", func(t *testing.T) {
+		_, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"message":           "You have exceeded a secondary rate limit.",
+				"documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits",
+			})
+		})
+		var limited *backend.RateLimitError
+		if !errors.As(err, &limited) {
+			t.Fatalf("error = %v, want *backend.RateLimitError", err)
+		}
+	})
+
+	t.Run("paginated commit statuses across two pages", func(t *testing.T) {
+		fb, err := run(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") == "2" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"sha":         commit,
+					"total_count": 2,
+					"statuses": []any{
+						map[string]any{"id": 202, "context": "ci/page-2", "state": "success", "description": "ok"},
+					},
+				})
+				return
+			}
+			w.Header().Set("Link", `<http://`+r.Host+r.URL.Path+`?page=2>; rel="next"`)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sha":         commit,
+				"total_count": 2,
+				"statuses": []any{
+					map[string]any{"id": 201, "context": "ci/page-1", "state": "success", "description": "ok"},
+				},
+			})
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(fb.Checks) != 3 {
+			t.Fatalf("checks count = %d, want 3: %+v", len(fb.Checks), fb.Checks)
+		}
+	})
+
+	t.Run("changed total_count across pages fails", func(t *testing.T) {
+		_, err := run(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") == "2" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"sha":         commit,
+					"total_count": 3,
+					"statuses": []any{
+						map[string]any{"id": 202, "context": "ci/page-2", "state": "success", "description": "ok"},
+					},
+				})
+				return
+			}
+			w.Header().Set("Link", `<http://`+r.Host+r.URL.Path+`?page=2>; rel="next"`)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sha":         commit,
+				"total_count": 2,
+				"statuses": []any{
+					map[string]any{"id": 201, "context": "ci/page-1", "state": "success", "description": "ok"},
+				},
+			})
+		})
+		if err == nil || !strings.Contains(err.Error(), "commit status count changed") {
+			t.Fatalf("error = %v, want commit status count changed", err)
+		}
+	})
+
+	invalidCases := []struct {
+		name     string
+		statuses []any
+		wantErr  string
+	}{
+		{
+			name:     "unknown state",
+			statuses: []any{map[string]any{"id": 1, "context": "ci/a", "state": "queued", "description": "ok"}},
+			wantErr:  "invalid commit status state",
+		},
+		{
+			name:     "empty context",
+			statuses: []any{map[string]any{"id": 1, "context": "", "state": "success", "description": "ok"}},
+			wantErr:  "invalid commit status identity",
+		},
+		{
+			name: "duplicate context",
+			statuses: []any{
+				map[string]any{"id": 1, "context": "ci/dup", "state": "success", "description": "ok"},
+				map[string]any{"id": 2, "context": "ci/dup", "state": "failure", "description": "fail"},
+			},
+			wantErr: "duplicate commit status identity",
+		},
+		{
+			name:     "zero ID",
+			statuses: []any{map[string]any{"id": 0, "context": "ci/a", "state": "success", "description": "ok"}},
+			wantErr:  "invalid commit status identity",
+		},
+		{
+			name:     "invalid control char description",
+			statuses: []any{map[string]any{"id": 1, "context": "ci/a", "state": "success", "description": "bad\x1bdesc"}},
+			wantErr:  "invalid or oversized diagnostic text",
+		},
+		{
+			name:     "oversized description",
+			statuses: []any{map[string]any{"id": 1, "context": "ci/a", "state": "success", "description": strings.Repeat("x", 16385)}},
+			wantErr:  "invalid or oversized diagnostic text",
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"sha":         commit,
+					"total_count": len(tc.statuses),
+					"statuses":    tc.statuses,
+				})
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // A 403 that is a secondary rate limit is retried, not recorded as "none";
 // a plain 403 still means the credential cannot vouch for write access.
 func TestRepositoryPermissionDoesNotTreatARateLimitAsNone(t *testing.T) {

@@ -312,7 +312,17 @@ func (b *Backend) PullRequestFeedback(ctx context.Context, conn *api.Connection,
 	for page := 1; page <= 20; page++ {
 		combined, response, err := c.Repositories.GetCombinedStatus(ctx, owner(conn, repo), repo.Spec.Name, commit, &gh.ListOptions{Page: page, PerPage: 50})
 		if err != nil {
-			return nil, classify(response, err)
+			classified := classify(response, err)
+			var limited *backend.RateLimitError
+			if page == 1 && !errors.As(classified, &limited) &&
+				response != nil && response.Response != nil &&
+				(response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusNotFound) {
+				// GitHub Apps and fine-grained PATs require a separate "Commit statuses: read"
+				// permission. Treat a non-rate-limit 403/404 on page 1 as no commit statuses
+				// observed so existing connections keep observing check runs and reviews.
+				break
+			}
+			return nil, classified
 		}
 		if combined == nil || len(combined.Statuses) > 50 || combined.GetTotalCount() < 0 {
 			return nil, errors.New("invalid commit status page")
@@ -362,7 +372,7 @@ func (b *Backend) PullRequestFeedback(ctx context.Context, conn *api.Connection,
 			return nil, errors.New("commit status pagination exceeds limit")
 		}
 	}
-	if statusCount != expectedStatuses {
+	if expectedStatuses >= 0 && statusCount != expectedStatuses {
 		return nil, errors.New("incomplete commit status listing")
 	}
 	for page := 1; page <= 20; page++ {
