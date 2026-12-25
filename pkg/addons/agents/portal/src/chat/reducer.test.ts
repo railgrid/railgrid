@@ -411,6 +411,7 @@ describe('reducer', () => {
       ['assistant', false],
       ['user', true],
     ])
+    expect(messages[1].streaming).toBe(true)
     expect(messages[1].progress?.status).toBe('running')
 
     // Once the pre-steer tool settles while the turn is still running, the trailing Working segment appears.
@@ -422,6 +423,7 @@ describe('reducer', () => {
       ['user', true],
       ['assistant', false],
     ])
+    expect(messages[1].streaming).toBe(false)
     expect(messages[1].progress?.status).toBe('completed')
     expect(messages[3]).toMatchObject({ streaming: true, progress: { status: 'running' } })
 
@@ -435,10 +437,10 @@ describe('reducer', () => {
       ev('item.started', { item: item('tc-wt', 't-wt', 'tool_call', 'in_progress', { seq: 2, data: { callID: 'c-wt', name: 'approve_me' } }) }, { turnID: 't-wt' }),
       ev('turn.steered', { item: item('st-wt', 't-wt', 'user_message', 'completed', { seq: 3, content: 'careful', data: { steer: true } }) }, { turnID: 't-wt' }),
     ])
-    expect(project(waitingToolState)[1].progress?.status).toBe('waiting')
+    expect(project(waitingToolState)[1]).toMatchObject({ streaming: true, progress: { status: 'waiting' } })
 
     applyEvent(waitingToolState, ev('turn.running', { turn: turn('t-wt', 'running', { cancelRequested: true }) }, { turnID: 't-wt' }))
-    expect(project(waitingToolState)[1].progress?.status).toBe('stopping')
+    expect(project(waitingToolState)[1]).toMatchObject({ streaming: true, progress: { status: 'stopping' } })
 
     // Empty in_progress pre-steer agent_message does not emit a blank pre-steer block.
     seq = 0
@@ -466,9 +468,9 @@ describe('reducer', () => {
       ev('item.started', { item: item('r1', 't-r', 'reasoning', 'in_progress', { seq: 2, content: 'Considering…' }) }, { turnID: 't-r' }),
       ev('turn.steered', { item: item('st-r', 't-r', 'user_message', 'completed', { seq: 3, content: 'keep it brief', data: { steer: true } }) }, { turnID: 't-r' }),
     ])
-    expect(project(reasonState)[1].progress?.status).toBe('running')
+    expect(project(reasonState)[1]).toMatchObject({ streaming: true, progress: { status: 'running' } })
     applyEvent(reasonState, ev('item.completed', { item: item('r1', 't-r', 'reasoning', 'completed', { seq: 2, content: 'Done thinking.' }) }, { turnID: 't-r' }))
-    expect(project(reasonState)[1].progress?.status).toBe('completed')
+    expect(project(reasonState)[1]).toMatchObject({ streaming: false, progress: { status: 'completed' } })
 
     seq = 0
     itemSeq = 0
@@ -483,9 +485,9 @@ describe('reducer', () => {
       ['assistant', false],
       ['user', true],
     ])
-    expect(project(subState)[1].progress?.status).toBe('running')
+    expect(project(subState)[1]).toMatchObject({ streaming: true, progress: { status: 'running' } })
     applyEvent(subState, ev('turn.waiting', { turn: turn('t2', 'waiting') }, { turnID: 't2' }))
-    expect(project(subState)[1].progress?.status).toBe('running')
+    expect(project(subState)[1]).toMatchObject({ streaming: true, progress: { status: 'running' } })
     applyEvent(subState, ev('item.completed', { item: item('tc-post', 't2', 'tool_call', 'completed', { seq: 4, content: 'ok', data: { callID: 'c-post', name: 'check_x' } }) }, { turnID: 't2' }))
     const subWithPost = project(subState)
     expect(subWithPost.map(m => [m.role, !!m.steer])).toEqual([
@@ -494,9 +496,9 @@ describe('reducer', () => {
       ['user', true],
       ['assistant', false],
     ])
-    expect(subWithPost[1].progress?.status).toBe('running')
+    expect(subWithPost[1]).toMatchObject({ streaming: false, progress: { status: 'running' } })
     applyEvent(subState, ev('turn.completed', { turn: turn('t2', 'completed') }, { turnID: 't2' }))
-    expect(project(subState)[1].progress?.status).toBe('completed')
+    expect(project(subState)[1]).toMatchObject({ streaming: false, progress: { status: 'completed' } })
   })
 
   it('places trailing late steers before a lower-seq concluding agent_message (both explicit final phase and omitted phase)', () => {
@@ -729,6 +731,39 @@ describe('reducer', () => {
       ['user', 'staging', false, 'Which env?'],
       ['assistant', 'Dry run done on staging.', false, ''],
     ])
+  })
+
+  it('drops empty trailing assistant row on a completed turn ending with an answered question and moves duration, usage, plan, and mode onto the pre-question message', () => {
+    seq = 0
+    itemSeq = 0
+    const req: Request = { id: 'q-end', sessionID: S, turnID: 't1', kind: 'input', prompt: 'Proceed?', state: 'pending', createdAt: at(3) }
+    const answered: Request = { ...req, state: 'resolved', response: { answer: 'no' }, resolvedBy: 'alice', resolvedAt: at(4) }
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in', 't1', 'user_message', 'completed', { content: 'delete old data' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('m1', 't1', 'agent_message', 'completed', { content: 'Should I delete the archive?' }) }, { turnID: 't1' }),
+      ev('input.resolved', { request: answered }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in-q-end', 't1', 'input', 'completed', { content: 'Proceed?', data: answered }) }, { turnID: 't1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed', { workedMS: 1800, usage: { inputTokens: 60, outputTokens: 15, usdMicros: 300 } }) }, { turnID: 't1' }),
+    ])
+    state.plans.set('t1', { steps: [{ content: 'Ask confirmation', status: 'completed' }] })
+    state.modes.set('t1', 'plan')
+    const messages = project(state)
+    expect(messages.map(m => [m.role, m.content, m.questionPrompt ?? ''])).toEqual([
+      ['user', 'delete old data', ''],
+      ['assistant', 'Should I delete the archive?', ''],
+      ['user', 'no', 'Proceed?'],
+    ])
+    expect(messages[1]).toMatchObject({
+      streaming: false,
+      progress: {
+        status: 'completed',
+        durationMS: 1800,
+        plan: { steps: [{ content: 'Ask confirmation', status: 'completed' }] },
+        mode: 'plan',
+      },
+      usage: { inputTokens: 60, outputTokens: 15, usdMicros: 300 },
+    })
   })
 
   it('orders turns by their first item and shows an interrupted one', () => {

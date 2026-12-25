@@ -23,7 +23,7 @@ import type {
   TurnStatus, Usage,
 } from './types'
 import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
-import type { AIPlanStepStatus, AIPlanStepView, AIPlanView, AITurnProgressStatus } from '../conversation'
+import { isAITurnProgressActive, type AIPlanStepStatus, type AIPlanStepView, type AIPlanView, type AITurnProgressStatus } from '../conversation'
 
 export interface ChatState {
   sessionID: string
@@ -1262,9 +1262,10 @@ function projectTurn(
   }
   const priorAssistant = findLastAssistant(out)
   const trailingEmpty = !segmentHasVisibleContent(segment)
-  const priorRunning = priorAssistant !== undefined && isProgressActive(priorAssistant.progress?.status)
+  const priorRunning = priorAssistant !== undefined && isAITurnProgressActive(priorAssistant.progress?.status)
   const completedTurn = turn ? turn.status === 'completed' : !effectiveActive
   if (trailingEmpty && priorAssistant && ((effectiveActive && priorRunning) || (completedTurn && !effectiveActive))) {
+    if (effectiveActive && isTurnActive(turn)) priorAssistant.streaming = true
     const plan = state.plans?.get(turnID)
     const mode = state.modes?.get(turnID)
     if (priorAssistant.progress && (plan || mode || (turn?.status === 'completed' && turn.workedMS !== undefined))) {
@@ -1341,10 +1342,6 @@ function segmentHasVisibleContent(segment: Segment): boolean {
     || segment.trace.length > 0
     || segment.messages.some(message => Boolean(message.content)),
   )
-}
-
-function isProgressActive(status: AITurnProgressStatus | undefined): boolean {
-  return status === 'pending' || status === 'running' || status === 'waiting' || status === 'stopping'
 }
 
 function findLastAssistant(messages: readonly ChatMessage[]): ChatMessage | undefined {

@@ -1,6 +1,7 @@
 import ts from 'typescript'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
+import { isAITurnProgressActive } from '@portal/agentkit/conversation'
 import chatMessageSource from './ChatMessage.vue?raw'
 import type { ChatMessage } from '../types'
 
@@ -59,7 +60,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     'useShowThinking', 'inlineHover', 'sanitizedMarkdown',
     'stoppedTurn', 'stoppedLabel', 'runFailurePresentation',
     'sanitizeTechnicalDiagnostic', 'useTurnWorkDuration',
-    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'aiPlanProgress',
+    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'aiPlanProgress', 'isAITurnProgressActive',
     `${compiled}
     return {
       showThinking,
@@ -102,6 +103,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
         activeLabel: active?.activeForm || active?.content || '',
       }
     },
+    isAITurnProgressActive,
   )) as {
     showThinking: { value: boolean }
     expandedReasoning: { value: Set<string> }
