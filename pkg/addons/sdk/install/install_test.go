@@ -12,6 +12,7 @@ package install
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -767,6 +768,66 @@ func TestBindRequirementsWaitsForClaimedResources(t *testing.T) {
 		}
 		if gets < 2 {
 			t.Fatalf("expected polling until binding settled, got %d get(s)", gets)
+		}
+	})
+
+	t.Run("does not block on permanent NamingConflicts once Bound", func(t *testing.T) {
+		conflicted := aiBinding("Bound", []any{
+			map[string]any{"type": "InitialBindingCompleted", "status": "True"},
+			map[string]any{"type": "BindingUpToDate", "status": "False", "reason": "NamingConflicts", "message": "conflict on an unrelated resource"},
+		}, modelsAndShared)
+		cl := workspaceClient(t, conflicted, object(addonGVR, "Addon", "code"))
+		gets := 0
+		cl.PrependReactor("get", "apibindings", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			getAction, ok := action.(k8stesting.GetAction)
+			if !ok || getAction.GetName() != "ai" {
+				return false, nil, nil
+			}
+			gets++
+			return true, conflicted.DeepCopy(), nil
+		})
+		export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, exportYAML, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := BindRequirements(ctx, cl, export, reqs); err != nil {
+			t.Fatalf("BindRequirements: %v", err)
+		}
+		if gets != 1 {
+			t.Fatalf("expected immediate success on first poll, got %d get(s)", gets)
+		}
+	})
+
+	t.Run("preserves context cancellation during partial binding wait", func(t *testing.T) {
+		origClaim := ClaimBindTimeout
+		ClaimBindTimeout = 2 * time.Second
+		t.Cleanup(func() { ClaimBindTimeout = origClaim })
+
+		cancelCtx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		cl := workspaceClient(t, aiBinding("Bound", nil, modelsOnly), object(addonGVR, "Addon", "code"))
+		gets := 0
+		cl.PrependReactor("get", "apibindings", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			getAction, ok := action.(k8stesting.GetAction)
+			if !ok || getAction.GetName() != "ai" {
+				return false, nil, nil
+			}
+			gets++
+			if gets == 1 {
+				cancel()
+			}
+			return true, aiBinding("Bound", nil, modelsOnly), nil
+		})
+		export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, exportYAML, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = BindRequirements(cancelCtx, cl, export, reqs)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want error wrapping context.Canceled", err)
+		}
+		if strings.Contains(err.Error(), "does not serve") {
+			t.Fatalf("expected context cancellation error, not misleading unserved claim error: %v", err)
 		}
 	})
 
