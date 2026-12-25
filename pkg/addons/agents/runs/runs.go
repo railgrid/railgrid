@@ -35,6 +35,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -277,6 +278,47 @@ func Preview(input string) string {
 		n--
 	}
 	return input[:n]
+}
+
+var edgeIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// ValidateSession checks session settings against Agent and Repository rules.
+// Pass a nil agent when validating before the Agent is read.
+func ValidateSession(s *agentsv1alpha1.RunSessionSettings, agent *agentsv1alpha1.Agent, hasRepository bool) error {
+	s = NormalizeSession(s)
+	if s == nil {
+		return nil
+	}
+	if s.Folder != "" && s.Project != "" {
+		return errors.New("session folder and project are mutually exclusive")
+	}
+	if utf8.RuneCountInString(s.Title) > 200 {
+		return errors.New("session.title must be at most 200 characters")
+	}
+	if utf8.RuneCountInString(s.Folder) > 128 {
+		return errors.New("session.folder must be at most 128 characters")
+	}
+	if utf8.RuneCountInString(s.Project) > 253 {
+		return errors.New("session.project must be at most 253 characters")
+	}
+	if ew := s.EdgeWorkspace; ew != nil {
+		if !edgeIdentifierPattern.MatchString(ew.PrimaryFolderID) {
+			return errors.New("session.edgeWorkspace.primaryFolderId must be a valid identifier")
+		}
+		if ew.Mode != "" && ew.Mode != "worktree" && ew.Mode != "direct" {
+			return errors.New("session.edgeWorkspace.mode must be worktree or direct")
+		}
+		if utf8.RuneCountInString(ew.BaseRef) > 255 {
+			return errors.New("session.edgeWorkspace.baseRef must be at most 255 characters")
+		}
+		if hasRepository {
+			return errors.New("session.edgeWorkspace and repository are mutually exclusive")
+		}
+		if agent != nil && agent.Spec.Runtime.Harness == nil {
+			return errors.New("session.edgeWorkspace is for a Harness agent")
+		}
+	}
+	return nil
 }
 
 // NormalizeSession trims whitespace from s and returns nil if every field is empty.

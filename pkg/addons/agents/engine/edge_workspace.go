@@ -863,6 +863,9 @@ func (a *Adapter) DiscardSessionWorkspace(ctx context.Context, scope assistant.S
 	if err != nil {
 		return err
 	}
+	// API-triggered runs record Delivery{Kind: "", SourceName: caller} as
+	// CreatedBy: "/<caller>"; accept both forms so the session creator may
+	// discard workspaces created via interactive chat or agents/{name}/run.
 	if !viewer.System && (viewer.User == "" || (viewer.User != session.CreatedBy && "/"+viewer.User != session.CreatedBy)) {
 		return fmt.Errorf("%w: only the session creator may discard its workspace", ErrWorkspaceForbidden)
 	}

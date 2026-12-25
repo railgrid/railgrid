@@ -279,3 +279,41 @@ func TestScheduleForwardsAndValidatesSessionSettings(t *testing.T) {
 		t.Errorf("forwarded run.Spec.Session = %+v", run.Spec.Session)
 	}
 }
+
+func TestScheduleValidatesEdgeWorkspaceRuntime(t *testing.T) {
+	ctx := context.Background()
+	nonHarness := &agentsv1alpha1.Schedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "ew-non-harness", UID: "ew-nh-uid", Generation: 1},
+		Spec: agentsv1alpha1.ScheduleSpec{
+			AgentRef: "helper", Type: agentsv1alpha1.ScheduleTypeCron, Schedule: "* * * * *", Task: "x",
+			Session: &agentsv1alpha1.RunSessionSettings{
+				EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{PrimaryFolderID: "railgrid"},
+			},
+		},
+	}
+	harnessAgent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "coder", UID: "coder-uid"},
+		Spec:       agentsv1alpha1.AgentSpec{Runtime: agentsv1alpha1.AgentRuntime{Harness: &agentsv1alpha1.AgentHarnessRuntime{}}},
+	}
+	harnessSched := &agentsv1alpha1.Schedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "ew-harness", UID: "ew-h-uid", Generation: 1},
+		Spec: agentsv1alpha1.ScheduleSpec{
+			AgentRef: "coder", Type: agentsv1alpha1.ScheduleTypeCron, Schedule: "* * * * *", Task: "x",
+			Session: &agentsv1alpha1.RunSessionSettings{
+				EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{PrimaryFolderID: "railgrid"},
+			},
+		},
+	}
+	c := fakes.Client(agent(), harnessAgent, nonHarness, harnessSched)
+	r := &Reconciler{Manager: fakes.Manager{C: c}, Store: memory.New(), Now: func() time.Time { return now }}
+	reconcileOnce(t, r, "ew-non-harness")
+	_ = c.Get(ctx, client.ObjectKey{Name: "ew-non-harness"}, nonHarness)
+	if v := apimeta.FindStatusCondition(nonHarness.Status.Conditions, agentsv1alpha1.ConditionValidated); v == nil || v.Status != metav1.ConditionFalse || v.Reason != agentsv1alpha1.ReasonInvalidSpec {
+		t.Errorf("non-harness edgeWorkspace Validated = %+v, want False InvalidSpec", v)
+	}
+	reconcileOnce(t, r, "ew-harness")
+	_ = c.Get(ctx, client.ObjectKey{Name: "ew-harness"}, harnessSched)
+	if v := apimeta.FindStatusCondition(harnessSched.Status.Conditions, agentsv1alpha1.ConditionValidated); v == nil || v.Status != metav1.ConditionTrue {
+		t.Errorf("harness edgeWorkspace Validated = %+v, want True", v)
+	}
+}

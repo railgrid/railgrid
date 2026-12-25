@@ -355,6 +355,9 @@ func (r *Reconciler) validate(ctx context.Context, c client.Client, sched *agent
 	case err != nil:
 		return nil, shared.Verdict{}, err
 	}
+	if err := runs.ValidateSession(sched.Spec.Session, &agent, false); err != nil {
+		return nil, shared.Fail(agentsv1alpha1.ReasonInvalidSpec, err.Error()), nil
+	}
 	// A channelRef naming nothing delivers to the primary channel: the
 	// schedule runs, and says where its output goes instead.
 	if role := strings.TrimSpace(sched.Spec.ChannelRef); role != "" && !hasRole(&agent.Spec, role) {

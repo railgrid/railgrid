@@ -28,7 +28,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
@@ -103,43 +102,13 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 	in.SessionID = strings.TrimSpace(in.SessionID)
 	session := runs.NormalizeSession(in.Session)
 	if session != nil {
-		if session.Folder != "" && session.Project != "" {
-			writeStatus(w, http.StatusBadRequest, "BadRequest", "session folder and project are mutually exclusive")
-			return
-		}
 		if in.SessionID != "" {
 			writeStatus(w, http.StatusBadRequest, "BadRequest", "session settings only apply when starting a new session: leave sessionId empty")
 			return
 		}
-		if utf8.RuneCountInString(session.Title) > 200 {
-			writeStatus(w, http.StatusBadRequest, "BadRequest", "session.title must be at most 200 characters")
+		if err := runs.ValidateSession(session, nil, in.Repository != nil); err != nil {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", err.Error())
 			return
-		}
-		if utf8.RuneCountInString(session.Folder) > 128 {
-			writeStatus(w, http.StatusBadRequest, "BadRequest", "session.folder must be at most 128 characters")
-			return
-		}
-		if utf8.RuneCountInString(session.Project) > 253 {
-			writeStatus(w, http.StatusBadRequest, "BadRequest", "session.project must be at most 253 characters")
-			return
-		}
-		if ew := session.EdgeWorkspace; ew != nil {
-			if !edgeIdentifierPattern.MatchString(ew.PrimaryFolderID) {
-				writeStatus(w, http.StatusBadRequest, "BadRequest", "session.edgeWorkspace.primaryFolderId must be a valid identifier")
-				return
-			}
-			if ew.Mode != "" && ew.Mode != "worktree" && ew.Mode != "direct" {
-				writeStatus(w, http.StatusBadRequest, "BadRequest", "session.edgeWorkspace.mode must be worktree or direct")
-				return
-			}
-			if utf8.RuneCountInString(ew.BaseRef) > 255 {
-				writeStatus(w, http.StatusBadRequest, "BadRequest", "session.edgeWorkspace.baseRef must be at most 255 characters")
-				return
-			}
-			if in.Repository != nil {
-				writeStatus(w, http.StatusBadRequest, "BadRequest", "session.edgeWorkspace and repository are mutually exclusive")
-				return
-			}
 		}
 	}
 	var opts store.RunOptions
@@ -174,8 +143,8 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		writeStatus(w, http.StatusConflict, "Conflict", "the agent was recreated since it was read")
 		return
 	}
-	if session != nil && session.EdgeWorkspace != nil && agent.Spec.Runtime.Harness == nil {
-		writeStatus(w, http.StatusBadRequest, "BadRequest", "session.edgeWorkspace is for a Harness agent")
+	if err := runs.ValidateSession(session, &agent, in.Repository != nil); err != nil {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", err.Error())
 		return
 	}
 	var harness *agentsv1alpha1.RunHarnessSettings
