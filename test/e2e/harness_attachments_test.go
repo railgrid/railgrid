@@ -68,6 +68,8 @@ for raw in sys.stdin:
             "protocolVersion": 1,
             "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}, "options": {}}}
         }})
+    elif method == "auth/status":
+        emit({"jsonrpc": "2.0", "id": mid, "result": {"state": "authenticated"}})
     elif method in ("session/new", "session/resume", "session/load"):
         emit({"jsonrpc": "2.0", "id": mid, "result": {
             "sessionId": session_id,
@@ -325,6 +327,9 @@ func TestHarnessAgentAttachments(t *testing.T) {
 		fakeBin := t.TempDir()
 		logPath := filepath.Join(t.TempDir(), "claude-acp.jsonl")
 		if err := os.WriteFile(filepath.Join(fakeBin, "claude-agent-acp"), []byte(fakeInspectingClaude), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fakeBin, "claude"), []byte("#!/bin/sh\necho '{\"loggedIn\":true}'\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 
