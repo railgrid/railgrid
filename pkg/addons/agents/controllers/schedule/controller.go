@@ -344,8 +344,8 @@ func (r *Reconciler) validate(ctx context.Context, c client.Client, sched *agent
 	} else if strings.TrimSpace(sched.Spec.Task) == "" {
 		return nil, shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.task is required for "+sched.Spec.Type+" schedules"), nil
 	}
-	if s := sched.Spec.Session; s != nil && strings.TrimSpace(s.Folder) != "" && strings.TrimSpace(s.Project) != "" {
-		return nil, shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.session.folder and spec.session.project are mutually exclusive"), nil
+	if err := runs.ValidateSession(sched.Spec.Session, nil, false); err != nil {
+		return nil, shared.Fail(agentsv1alpha1.ReasonInvalidSpec, err.Error()), nil
 	}
 	agentRef := strings.TrimSpace(sched.Spec.AgentRef)
 	var agent agentsv1alpha1.Agent

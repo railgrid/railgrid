@@ -282,6 +282,11 @@ func Preview(input string) string {
 
 var edgeIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
+// ValidEdgeIdentifier reports whether id matches the allowed edge folder identifier pattern.
+func ValidEdgeIdentifier(id string) bool {
+	return edgeIdentifierPattern.MatchString(id)
+}
+
 // ValidateSession checks session settings against Agent and Repository rules.
 // Pass a nil agent when validating before the Agent is read.
 func ValidateSession(s *agentsv1alpha1.RunSessionSettings, agent *agentsv1alpha1.Agent, hasRepository bool) error {
@@ -302,7 +307,7 @@ func ValidateSession(s *agentsv1alpha1.RunSessionSettings, agent *agentsv1alpha1
 		return errors.New("session.project must be at most 253 characters")
 	}
 	if ew := s.EdgeWorkspace; ew != nil {
-		if !edgeIdentifierPattern.MatchString(ew.PrimaryFolderID) {
+		if !ValidEdgeIdentifier(ew.PrimaryFolderID) {
 			return errors.New("session.edgeWorkspace.primaryFolderId must be a valid identifier")
 		}
 		if ew.Mode != "" && ew.Mode != "worktree" && ew.Mode != "direct" {

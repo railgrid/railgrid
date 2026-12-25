@@ -240,8 +240,8 @@ func validate(ctx context.Context, c client.Client, trig *agentsv1alpha1.Trigger
 	if strings.TrimSpace(trig.Spec.Task) == "" {
 		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.task is empty: a delivery that passes the filter has nothing to run"), nil
 	}
-	if s := trig.Spec.Session; s != nil && strings.TrimSpace(s.Folder) != "" && strings.TrimSpace(s.Project) != "" {
-		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.session.folder and spec.session.project are mutually exclusive"), nil
+	if err := runs.ValidateSession(trig.Spec.Session, nil, false); err != nil {
+		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, err.Error()), nil
 	}
 	var wh agentsv1alpha1.Webhook
 	switch err := c.Get(ctx, types.NamespacedName{Name: strings.TrimSpace(trig.Spec.WebhookRef)}, &wh); {
