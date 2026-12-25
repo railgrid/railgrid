@@ -1281,26 +1281,6 @@ const contextStatus = computed<ContextStatus>(() => {
   background-color: var(--color-surface-raised);
 }
 
-.shell-sidebar-overlay--left {
-  box-shadow: 12px 0 32px -8px rgba(10, 11, 18, 0.55);
-}
-.shell-sidebar-overlay--right {
-  box-shadow: -12px 0 32px -8px rgba(10, 11, 18, 0.55);
-}
-html.light .shell-sidebar-overlay--left {
-  box-shadow: 12px 0 32px -8px rgba(10, 11, 18, 0.22);
-}
-html.light .shell-sidebar-overlay--right {
-  box-shadow: -12px 0 32px -8px rgba(10, 11, 18, 0.22);
-}
-
-.shell-nav-active {
-  box-shadow: 0 0 14px var(--color-accent-glow);
-}
-html.light .shell-nav-active {
-  box-shadow: none;
-}
-
 .shell-quick-search-clear[type="button"] {
   width: 20px;
   height: 20px;

@@ -312,18 +312,6 @@ function handleLogout() {
 .fade-leave-to {
   opacity: 0;
 }
-.shell-sidebar-overlay--left {
-  box-shadow: 12px 0 32px -8px rgba(10, 11, 18, 0.55);
-}
-:global(html.light) .shell-sidebar-overlay--left {
-  box-shadow: 12px 0 32px -8px rgba(10, 11, 18, 0.22);
-}
-.shell-nav-active {
-  box-shadow: 0 0 14px var(--color-accent-glow);
-}
-:global(html.light) .shell-nav-active {
-  box-shadow: none;
-}
 .shell-sidebar-toggle[type="button"] {
   width: 24px;
   height: 24px;

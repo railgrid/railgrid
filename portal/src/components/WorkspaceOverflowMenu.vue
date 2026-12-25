@@ -414,14 +414,6 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
-.shell-nav-active {
-  box-shadow: 0 0 14px var(--color-accent-glow);
-}
-
-:global(html.light) .shell-nav-active {
-  box-shadow: none;
-}
-
 @media (pointer: coarse) {
   .workspace-overflow-trigger,
   .workspace-overflow-row,
