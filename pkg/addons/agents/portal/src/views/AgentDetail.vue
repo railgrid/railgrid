@@ -45,6 +45,7 @@ import {
 } from '../agent-workbench'
 import type { AppStore } from '../store'
 import { isReady, type CodeFileOpenRequest, type SubagentCall, type TrackedPullRequest } from '../types'
+import { openPullRequestExternal } from '../chat/reducer'
 import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
 import { sameDeleteTarget } from '../vue/tableDeletion'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
@@ -324,11 +325,6 @@ function onSubagentsChange(items: SubagentCall[]): void {
 
 function onPullRequestsChange(items: TrackedPullRequest[]): void {
   activeThreadPullRequests.value = items
-}
-
-function openPullRequestExternal(pr: TrackedPullRequest): void {
-  if (typeof window === 'undefined' || !/^https?:\/\//i.test(pr.url)) return
-  window.open(pr.url, '_blank', 'noopener,noreferrer')
 }
 
 function openSubagentByID(subagentID: string): void {

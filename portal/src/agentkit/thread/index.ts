@@ -42,6 +42,7 @@ export {
   extractPullRequestsFromItems,
   formatPullRequestNumber,
   MAX_TRACKED_PULL_REQUESTS,
+  openPullRequestExternal,
   parsePullRequestURL,
   pullRequestsFromSession,
   pullRequestsOf,

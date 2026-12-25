@@ -50,6 +50,7 @@ export interface ChatState {
 export {
   extractPullRequestsFromItems,
   formatPullRequestNumber,
+  openPullRequestExternal,
   pullRequestsFromSession,
   pullRequestsOf,
   pullRequestStateLabel,

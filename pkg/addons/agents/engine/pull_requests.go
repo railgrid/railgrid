@@ -17,9 +17,9 @@ limitations under the License.
 package engine
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -29,10 +29,7 @@ import (
 	"time"
 	"unicode"
 
-	"k8s.io/klog/v2"
-
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
-	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 )
 
 const (
@@ -129,93 +126,6 @@ var (
 	}
 )
 
-func (a *Adapter) syncSessionPullRequests(ctx context.Context, session assistant.Session, turn assistant.Turn) {
-	if a.store == nil || a.engine == nil {
-		return
-	}
-	if _, isSQ := parseSideQuestionSettings(session.Settings); isSQ {
-		return
-	}
-	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	// Share the per-session settings lock with syncSessionProjects so concurrent
-	// turn-end writes never clobber each other's session.Settings keys.
-	unlock := a.lockSessionProject(session.Scope.Cluster, session.ID)
-	defer unlock()
-	current, err := a.engine.Session(syncCtx, session.Scope, system("system"), session.ID)
-	if err != nil || current.ItemSeq <= 0 {
-		return
-	}
-	if _, isSQ := parseSideQuestionSettings(current.Settings); isSQ {
-		return
-	}
-	items, err := a.turnItems(syncCtx, session.Scope.Cluster, session.ID, turn.ID, current.ItemSeq)
-	if err != nil || len(items) == 0 {
-		return
-	}
-	nextRaw, changed := mergeSessionPullRequestsSettings(current.Settings, items)
-	if !changed {
-		return
-	}
-	if _, err := a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
-		Settings: nextRaw,
-	}); err != nil {
-		klog.FromContext(syncCtx).V(4).Info("Failed to sync session pull requests settings", "cluster", current.Scope.Cluster, "sessionID", current.ID, "err", err)
-	}
-}
-
-func (a *Adapter) turnItems(ctx context.Context, cluster, sessionID, turnID string, itemSeq int64) ([]assistant.Item, error) {
-	const pageLimit = 200
-	before := itemSeq + 1
-	var reversedPages [][]assistant.Item
-	seenTurn := false
-	for {
-		items, err := a.store.ListItems(ctx, cluster, sessionID, assistantstore.ListOptions{
-			Before: before,
-			Limit:  pageLimit,
-		})
-		if err != nil || len(items) == 0 {
-			return flattenReversedItemPages(reversedPages), err
-		}
-		var pageItems []assistant.Item
-		for _, item := range items {
-			if item.TurnID != turnID {
-				continue
-			}
-			seenTurn = true
-			pageItems = append(pageItems, item)
-		}
-		if len(pageItems) > 0 {
-			reversedPages = append(reversedPages, pageItems)
-		}
-		firstSeq := items[0].Seq
-		oldestTurn := items[0].TurnID
-		if len(items) < pageLimit || firstSeq <= 1 || firstSeq >= before || (seenTurn && oldestTurn != "" && oldestTurn != turnID) {
-			break
-		}
-		before = firstSeq
-	}
-	return flattenReversedItemPages(reversedPages), nil
-}
-
-func flattenReversedItemPages(pages [][]assistant.Item) []assistant.Item {
-	if len(pages) == 0 {
-		return nil
-	}
-	total := 0
-	for _, p := range pages {
-		total += len(p)
-	}
-	out := make([]assistant.Item, 0, total)
-	for i := len(pages) - 1; i >= 0; i-- {
-		out = append(out, pages[i]...)
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].Seq < out[j].Seq
-	})
-	return out
-}
-
 func canonicalPullRequestKey(provider, host, owner, repo string, number int) string {
 	return fmt.Sprintf("%s:%s/%s/%s#%d", provider, strings.ToLower(host), strings.ToLower(owner), strings.ToLower(repo), number)
 }
@@ -253,6 +163,31 @@ func validOwnerOrRepoPath(value string) bool {
 	return true
 }
 
+func normalizePRHost(scheme string, u *url.URL) (string, bool) {
+	hostname := strings.ToLower(u.Hostname())
+	if hostname == "" {
+		return "", false
+	}
+	rawPort := u.Port()
+	if rawPort == "" {
+		if strings.Contains(hostname, ":") {
+			return "[" + hostname + "]", true
+		}
+		return hostname, true
+	}
+	portNum, err := strconv.Atoi(rawPort)
+	if err != nil || portNum < 0 || portNum > 65535 {
+		return "", false
+	}
+	if (scheme == "https" && portNum == 443) || (scheme == "http" && portNum == 80) {
+		if strings.Contains(hostname, ":") {
+			return "[" + hostname + "]", true
+		}
+		return hostname, true
+	}
+	return net.JoinHostPort(hostname, strconv.Itoa(portNum)), true
+}
+
 func parsePullRequestURL(rawURL string) (parsedPullRequestURL, bool) {
 	cleaned := stripTrailingURLPunctuation(strings.TrimSpace(rawURL))
 	if cleaned == "" || (!strings.HasPrefix(cleaned, "http://") && !strings.HasPrefix(cleaned, "https://")) {
@@ -266,12 +201,12 @@ func parsePullRequestURL(rawURL string) (parsedPullRequestURL, bool) {
 	if scheme != "http" && scheme != "https" {
 		return parsedPullRequestURL{}, false
 	}
-	host := strings.ToLower(u.Host)
-	if host == "" {
+	host, ok := normalizePRHost(scheme, u)
+	if !ok {
 		return parsedPullRequestURL{}, false
 	}
 
-	path := u.Path
+	path := u.EscapedPath()
 	if m := gitlabMRPathRe.FindStringSubmatch(path); m != nil {
 		owner, repo := m[1], m[2]
 		num, err := strconv.Atoi(m[3])

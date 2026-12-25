@@ -20,7 +20,11 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sort"
 	"strings"
+	"time"
+
+	"k8s.io/klog/v2"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -29,17 +33,116 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 )
 
-// onTurnEnd reconciles session project affinity and serves as a fallback to
-// title any interactive session still untitled when a turn ends. Model-backed
-// runtimes already schedule background model titling when a turn begins in
-// prepare() so titles appear while the turn is running (even if that turn
-// later fails); harness-backed runtimes fall back to the opening line there.
-// Any turn still untitled by onTurnEnd uses the model only when completed,
-// falling back to the opening line if failed or interrupted.
+// onTurnEnd reconciles session project affinity and tracked pull requests, and
+// serves as a fallback to title any interactive session still untitled when a
+// turn ends. Model-backed runtimes already schedule background model titling
+// when a turn begins in prepare() so titles appear while the turn is running
+// (even if that turn later fails); harness-backed runtimes fall back to the
+// opening line there. Any turn still untitled by onTurnEnd uses the model only
+// when completed, falling back to the opening line if failed or interrupted.
 func (a *Adapter) onTurnEnd(ctx context.Context, session assistant.Session, turn assistant.Turn) {
-	a.syncSessionProjects(ctx, session, turn)
-	a.syncSessionPullRequests(ctx, session, turn)
+	a.syncTurnEndSessionSettings(ctx, session, turn)
 	a.scheduleTitle(session, turn, turn.Status == assistant.TurnCompleted)
+}
+
+func (a *Adapter) syncTurnEndSessionSettings(ctx context.Context, session assistant.Session, turn assistant.Turn) {
+	if a.store == nil || a.engine == nil {
+		return
+	}
+	if _, isSQ := parseSideQuestionSettings(session.Settings); isSQ {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	unlock := a.lockSessionProject(session.Scope.Cluster, session.ID)
+	defer unlock()
+	current, err := a.engine.Session(syncCtx, session.Scope, system("system"), session.ID)
+	if err != nil || current.ItemSeq <= 0 {
+		return
+	}
+	if _, isSQ := parseSideQuestionSettings(current.Settings); isSQ {
+		return
+	}
+	items, err := a.turnItems(syncCtx, session.Scope.Cluster, session.ID, turn.ID, current.ItemSeq)
+	if err != nil || len(items) == 0 {
+		return
+	}
+
+	nextRaw := current.Settings
+	changed := false
+	if !Background(turn.Trigger) && !HasEdgeWorkspace(current) {
+		signals := extractProjectSignals(items)
+		if len(signals) > 0 {
+			if merged, ok := mergeSessionProjectSettings(nextRaw, signals); ok {
+				nextRaw = merged
+				changed = true
+			}
+		}
+	}
+	if merged, ok := mergeSessionPullRequestsSettings(nextRaw, items); ok {
+		nextRaw = merged
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	if _, err := a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
+		Settings: nextRaw,
+	}); err != nil {
+		klog.FromContext(syncCtx).V(4).Info("Failed to sync turn-end session settings", "cluster", current.Scope.Cluster, "sessionID", current.ID, "err", err)
+	}
+}
+
+func (a *Adapter) turnItems(ctx context.Context, cluster, sessionID, turnID string, itemSeq int64) ([]assistant.Item, error) {
+	const pageLimit = 200
+	before := itemSeq + 1
+	var reversedPages [][]assistant.Item
+	seenTurn := false
+	for {
+		items, err := a.store.ListItems(ctx, cluster, sessionID, assistantstore.ListOptions{
+			Before: before,
+			Limit:  pageLimit,
+		})
+		if err != nil || len(items) == 0 {
+			return flattenReversedItemPages(reversedPages), err
+		}
+		var pageItems []assistant.Item
+		for _, item := range items {
+			if item.TurnID != turnID {
+				continue
+			}
+			seenTurn = true
+			pageItems = append(pageItems, item)
+		}
+		if len(pageItems) > 0 {
+			reversedPages = append(reversedPages, pageItems)
+		}
+		firstSeq := items[0].Seq
+		oldestTurn := items[0].TurnID
+		if len(items) < pageLimit || firstSeq <= 1 || firstSeq >= before || (seenTurn && oldestTurn != "" && oldestTurn != turnID) {
+			break
+		}
+		before = firstSeq
+	}
+	return flattenReversedItemPages(reversedPages), nil
+}
+
+func flattenReversedItemPages(pages [][]assistant.Item) []assistant.Item {
+	if len(pages) == 0 {
+		return nil
+	}
+	total := 0
+	for _, p := range pages {
+		total += len(p)
+	}
+	out := make([]assistant.Item, 0, total)
+	for i := len(pages) - 1; i >= 0; i-- {
+		out = append(out, pages[i]...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Seq < out[j].Seq
+	})
+	return out
 }
 
 // scheduleTitle starts at most one background title job for an untitled

@@ -194,7 +194,7 @@ import {
 } from '../agent-config'
 import { sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type Session, type SubagentCall, type ToolUI, type TrackedPullRequest, type TurnStatus } from '../types'
 import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
-import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
+import { applySnapshot, emptyChatState, openPullRequestExternal, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 import { useAgentReadiness } from '../vue/agentReadiness'
@@ -2982,11 +2982,6 @@ function onSubagentsChange(items: SubagentCall[]): void {
 
 function onPullRequestsChange(items: TrackedPullRequest[]): void {
   activeThreadPullRequests.value = items
-}
-
-function openPullRequestExternal(pr: TrackedPullRequest): void {
-  if (typeof window === 'undefined' || !/^https?:\/\//i.test(pr.url)) return
-  window.open(pr.url, '_blank', 'noopener,noreferrer')
 }
 
 function openSubagentByID(subagentID: string): void {

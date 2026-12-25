@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,8 +30,19 @@ import (
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
+	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 )
+
+type countingListItemsStore struct {
+	assistantstore.Store
+	listItemsCalls atomic.Int32
+}
+
+func (s *countingListItemsStore) ListItems(ctx context.Context, cluster, sessionID string, opts assistantstore.ListOptions) ([]assistant.Item, error) {
+	s.listItemsCalls.Add(1)
+	return s.Store.ListItems(ctx, cluster, sessionID, opts)
+}
 
 func TestParsePullRequestURL(t *testing.T) {
 	tests := []struct {
@@ -88,6 +100,95 @@ func TestParsePullRequestURL(t *testing.T) {
 			wantRepo: "widget",
 			wantNum:  9,
 		},
+		{
+			name:     "github explicit default https port stripped",
+			raw:      "https://github.com:443/o/r/pull/1",
+			wantOK:   true,
+			wantKey:  "github:github.com/o/r#1",
+			wantURL:  "https://github.com/o/r/pull/1",
+			wantProv: "github",
+			wantOwn:  "o",
+			wantRepo: "r",
+			wantNum:  1,
+		},
+		{
+			name:     "http explicit default port stripped",
+			raw:      "http://git.local:80/o/r/pull/1",
+			wantOK:   true,
+			wantKey:  "github:git.local/o/r#1",
+			wantURL:  "http://git.local/o/r/pull/1",
+			wantProv: "github",
+			wantOwn:  "o",
+			wantRepo: "r",
+			wantNum:  1,
+		},
+		{
+			name:     "https non-default port 80 preserved",
+			raw:      "https://github.com:80/o/r/pull/1",
+			wantOK:   true,
+			wantKey:  "github:github.com:80/o/r#1",
+			wantURL:  "https://github.com:80/o/r/pull/1",
+			wantProv: "github",
+			wantOwn:  "o",
+			wantRepo: "r",
+			wantNum:  1,
+		},
+		{
+			name:     "ipv6 default https port stripped",
+			raw:      "https://[::1]:443/o/r/pull/1",
+			wantOK:   true,
+			wantKey:  "github:[::1]/o/r#1",
+			wantURL:  "https://[::1]/o/r/pull/1",
+			wantProv: "github",
+			wantOwn:  "o",
+			wantRepo: "r",
+			wantNum:  1,
+		},
+		{
+			name:     "percent-encoded owner and repo preserved",
+			raw:      "https://github.com/my%20org/my%2erepo/pull/1",
+			wantOK:   true,
+			wantKey:  "github:github.com/my%20org/my%2erepo#1",
+			wantURL:  "https://github.com/my%20org/my%2erepo/pull/1",
+			wantProv: "github",
+			wantOwn:  "my%20org",
+			wantRepo: "my%2erepo",
+			wantNum:  1,
+		},
+		{
+			name:     "unicode owner matches percent-encoded key",
+			raw:      "https://github.com/café/repo/pull/1",
+			wantOK:   true,
+			wantKey:  "github:github.com/caf%c3%a9/repo#1",
+			wantURL:  "https://github.com/caf%C3%A9/repo/pull/1",
+			wantProv: "github",
+			wantOwn:  "caf%C3%A9",
+			wantRepo: "repo",
+			wantNum:  1,
+		},
+		{
+			name:     "percent-encoded utf-8 owner matches unicode key",
+			raw:      "https://github.com/caf%c3%a9/repo/pull/1",
+			wantOK:   true,
+			wantKey:  "github:github.com/caf%c3%a9/repo#1",
+			wantURL:  "https://github.com/caf%c3%a9/repo/pull/1",
+			wantProv: "github",
+			wantOwn:  "caf%c3%a9",
+			wantRepo: "repo",
+			wantNum:  1,
+		},
+		{
+			name:     "encoded slash in repo segment preserved",
+			raw:      "https://github.com/o/r%2Fx/pull/1",
+			wantOK:   true,
+			wantKey:  "github:github.com/o/r%2fx#1",
+			wantURL:  "https://github.com/o/r%2Fx/pull/1",
+			wantProv: "github",
+			wantOwn:  "o",
+			wantRepo: "r%2Fx",
+			wantNum:  1,
+		},
+		{name: "reject out of range port", raw: "https://github.com:99999/o/r/pull/1", wantOK: false},
 		{name: "reject javascript scheme", raw: "javascript:alert(1)", wantOK: false},
 		{name: "reject non-http scheme", raw: "ftp://github.com/a/b/pull/1", wantOK: false},
 		{name: "reject issue url", raw: "https://github.com/a/b/issues/1", wantOK: false},
@@ -330,7 +431,7 @@ func TestMergeSessionPullRequestsSettings(t *testing.T) {
 
 func TestSyncSessionPullRequestsIntegration(t *testing.T) {
 	ctx := context.Background()
-	store := assistantmemory.New()
+	store := &countingListItemsStore{Store: assistantmemory.New()}
 	adapter, err := New(Options{
 		Hooks:    &Hooks{},
 		Store:    store,
@@ -344,7 +445,7 @@ func TestSyncSessionPullRequestsIntegration(t *testing.T) {
 	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: "coder", OwnerUID: "u1"}
 	viewer := assistant.Viewer{User: "alice", System: true}
 
-	// Edge workspace sessions MUST still track pull requests (unlike syncSessionProjects).
+	// Edge workspace sessions MUST still track pull requests (unlike project affinity).
 	sess, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
 		ID:         "s-local-pr",
 		Visibility: assistant.VisibilityShared,
@@ -366,7 +467,7 @@ func TestSyncSessionPullRequestsIntegration(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	adapter.syncSessionPullRequests(ctx, sess, turn)
+	adapter.syncTurnEndSessionSettings(ctx, sess, turn)
 
 	updated, err := adapter.Engine().Session(ctx, scope, viewer, sess.ID)
 	if err != nil {
@@ -385,6 +486,60 @@ func TestSyncSessionPullRequestsIntegration(t *testing.T) {
 	}
 	if !reflect.DeepEqual(prs[0].Key, "github:github.com/railgrid/railgrid#1420") {
 		t.Fatalf("unexpected key: %s", prs[0].Key)
+	}
+
+	// Non-edge session with both project creation and PR reference reconciles both in a single ListItems pass.
+	combined, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
+		ID:         "s-combined-sync",
+		Visibility: assistant.VisibilityShared,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	combinedTurn := assistant.Turn{ID: "t-combined", Cluster: "c1", SessionID: combined.ID, Trigger: "chat"}
+	if _, err := store.AppendItem(ctx, assistant.Item{
+		Cluster:   scope.Cluster,
+		ID:        "i-combined-proj",
+		SessionID: combined.ID,
+		TurnID:    combinedTurn.ID,
+		Type:      assistant.ItemToolCall,
+		Status:    assistant.ItemCompleted,
+		Content:   `{"name":"demo-app"}`,
+		Data:      json.RawMessage(`{"name":"apps__create_project","arguments":"{}"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendItem(ctx, assistant.Item{
+		Cluster:   scope.Cluster,
+		ID:        "i-combined-pr",
+		SessionID: combined.ID,
+		TurnID:    combinedTurn.ID,
+		Type:      assistant.ItemToolCall,
+		Status:    assistant.ItemCompleted,
+		Data:      json.RawMessage(`{"name":"run_command","arguments":{"CommandLine":"gh pr create --title \"feat: combined\""}}`),
+		Content:   "https://github.com/railgrid/railgrid/pull/1451\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.listItemsCalls.Store(0)
+	adapter.onTurnEnd(ctx, combined, combinedTurn)
+	if calls := store.listItemsCalls.Load(); calls != 1 {
+		t.Fatalf("ListItems calls = %d, want 1", calls)
+	}
+	combinedAfter, err := adapter.Engine().Session(ctx, scope, viewer, combined.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var combinedSettings map[string]any
+	if err := json.Unmarshal(combinedAfter.Settings, &combinedSettings); err != nil {
+		t.Fatal(err)
+	}
+	if combinedSettings["project"] != "demo-app" || !reflect.DeepEqual(combinedSettings["projects"], []any{"demo-app"}) {
+		t.Fatalf("project affinity missing or wrong: %s", combinedAfter.Settings)
+	}
+	combinedPRs, _ := existingSessionPullRequests(combinedSettings)
+	if len(combinedPRs) != 1 || combinedPRs[0].Number != 1451 || combinedPRs[0].Title != "feat: combined" {
+		t.Fatalf("unexpected combined PRs: %+v (settings=%s)", combinedPRs, combinedAfter.Settings)
 	}
 
 	// Side-question sessions are skipped.
@@ -407,7 +562,7 @@ func TestSyncSessionPullRequestsIntegration(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	adapter.syncSessionPullRequests(ctx, sq, assistant.Turn{ID: "t-sq", Cluster: "c1", SessionID: sq.ID, Trigger: "chat"})
+	adapter.syncTurnEndSessionSettings(ctx, sq, assistant.Turn{ID: "t-sq", Cluster: "c1", SessionID: sq.ID, Trigger: "chat"})
 	sqAfter, _ := adapter.Engine().Session(ctx, scope, viewer, sq.ID)
 	if strings.Contains(string(sqAfter.Settings), "9999") {
 		t.Fatalf("side-question session should not persist PRs: %s", sqAfter.Settings)

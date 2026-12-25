@@ -209,6 +209,11 @@ export function pullRequestStateLabel(state?: PullRequestState): string | undefi
   }
 }
 
+export function openPullRequestExternal(pr: Pick<TrackedPullRequest, 'url'>): void {
+  if (typeof window === 'undefined' || !/^https?:\/\//i.test(pr.url)) return
+  window.open(pr.url, '_blank', 'noopener,noreferrer')
+}
+
 function normalizeState(raw: unknown): PullRequestState | undefined {
   if (typeof raw !== 'string') return undefined
   const lower = raw.trim().toLowerCase()
