@@ -616,3 +616,20 @@ func TestSessionPoolEvictWorkdirAdditionalDirsAndIdleClearsProxy(t *testing.T) {
 		t.Fatalf("expected session evicted via AdditionalDirs, got %v", keys)
 	}
 }
+
+func TestStableSystemPromptFingerprint(t *testing.T) {
+	p1 := `You are Dev AGY, an agent of this workspace (Agent "dev-agy"). The time is 2026-12-25T19:04:57Z.`
+	p2 := `You are Dev AGY, an agent of this workspace (Agent "dev-agy"). The time is 2026-12-25T19:05:26Z.`
+	p3 := p1 + "\n\nYou are in Plan Mode."
+
+	fp1 := SessionFingerprint("/repo", StableSystemPrompt(p1))
+	fp2 := SessionFingerprint("/repo", StableSystemPrompt(p2))
+	fp3 := SessionFingerprint("/repo", StableSystemPrompt(p3))
+
+	if fp1 != fp2 {
+		t.Fatalf("expected identical fingerprint across volatile timestamps: %s != %s", fp1, fp2)
+	}
+	if fp1 == fp3 {
+		t.Fatal("expected different fingerprint when instructions change")
+	}
+}

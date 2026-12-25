@@ -774,7 +774,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		strings.Join(allowedTools, "\x00"),
 		prep.home,
 		strings.Join(prep.env, "\x00"),
-		launch.SystemPrompt,
+		acp.StableSystemPrompt(launch.SystemPrompt),
 		acp.MCPServerNames(attachedMCP),
 	)
 

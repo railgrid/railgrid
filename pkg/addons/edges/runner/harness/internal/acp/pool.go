@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +33,15 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
+
+var volatilePromptTimeRe = regexp.MustCompile(`The time is \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\.`)
+
+// StableSystemPrompt replaces volatile per-turn RFC3339 timestamps injected by
+// coordinators so consecutive turns with identical instructions reuse the warm
+// pooled ACP session instead of churning processes every second.
+func StableSystemPrompt(prompt string) string {
+	return volatilePromptTimeRe.ReplaceAllString(prompt, "The time is <timestamp>.")
+}
 
 // SessionFingerprint computes a deterministic SHA-256 hex digest over
 // length-prefixed process-scoped invariant strings.

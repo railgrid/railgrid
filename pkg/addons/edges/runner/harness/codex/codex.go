@@ -687,7 +687,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		fmt.Sprint(effectiveMode == PermissionBypass),
 		targetHome,
 		strings.Join(githubEnv, "\x00"),
-		launch.SystemPrompt,
+		acp.StableSystemPrompt(launch.SystemPrompt),
 		acp.MCPServerNames(attachedMCP),
 	)
 
