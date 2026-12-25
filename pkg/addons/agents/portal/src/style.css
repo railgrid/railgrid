@@ -7161,7 +7161,8 @@ railgrid-addon-agents .agents-threads-rail .agents-threads-item__btn {
   gap: 2px;
   padding: 6px 8px 6px 6px;
 }
-railgrid-addon-agents .agents-threads-rail .agents-threads-item.is-running .agents-threads-item__btn {
+railgrid-addon-agents .agents-threads-rail .agents-threads-item.is-running .agents-threads-item__btn,
+railgrid-addon-agents .agents-threads-rail .agents-threads-item.is-waiting-question .agents-threads-item__btn {
   padding-right: 8px;
 }
 railgrid-addon-agents .agents-threads-rail .agents-threads-item.is-running .k-ai-conversation-rail__item-spinner {
@@ -7188,6 +7189,25 @@ railgrid-addon-agents .agents-threads-item__unread {
   width: 6px;
   height: 6px;
   flex: none;
+  border-radius: 999px;
+  background: var(--color-accent, #8b6bff);
+}
+railgrid-addon-agents .agents-threads-item__question {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-text-secondary);
+}
+railgrid-addon-agents .agents-threads-item__question-dot {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
   background: var(--color-accent, #8b6bff);
 }

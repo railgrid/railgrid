@@ -9,6 +9,7 @@ import type { AIPlanView, AITurnProgressStatus } from '../conversation'
 // ---- assistant engine (pkg/addons/ai/assistant/types.go) ----------------------
 
 export type TurnStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted'
+export type RequestKind = 'approval' | 'input'
 export type ItemType = 'user_message' | 'agent_message' | 'reasoning' | 'tool_call' | 'approval' | 'input' | 'compaction' | 'notice' | 'subagent'
 export type ItemStatus = 'in_progress' | 'completed' | 'failed'
 
@@ -31,6 +32,7 @@ export interface Session {
   archived?: boolean
   activeTurnID?: string
   activeTurnStatus?: TurnStatus
+  activeRequestKind?: RequestKind
   eventSeq: number
   itemSeq: number
   createdAt: string
@@ -104,7 +106,7 @@ export interface Request {
   id: string
   sessionID: string
   turnID: string
-  kind: 'approval' | 'input'
+  kind: RequestKind
   callID?: string
   prompt?: string
   payload?: unknown

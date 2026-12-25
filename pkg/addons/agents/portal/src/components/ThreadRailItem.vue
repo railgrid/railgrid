@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Archive, ArchiveRestore, Loader2, MoreVertical, Pin, Users } from 'lucide-vue-next'
+import { Archive, ArchiveRestore, CircleHelp, Loader2, MoreVertical, Pin, Users } from 'lucide-vue-next'
 import AIProviderBrandIcon from '@portal/agentkit/AIProviderBrandIcon.vue'
 import type { ProviderBrand } from '../providerBrand'
 import type { AggregateThread } from '../threadFolders'
@@ -10,6 +10,7 @@ const props = withDefaults(defineProps<{
   entry: AggregateThread
   active: boolean
   running: boolean
+  blockedOnQuestion?: boolean
   pinned: boolean
   unread: boolean
   menuOpen: boolean
@@ -26,6 +27,7 @@ const props = withDefaults(defineProps<{
   dragging?: boolean
   dropPlacement?: 'before' | 'after' | null
 }>(), {
+  blockedOnQuestion: false,
   subtitleMode: 'agent',
   subtitleLabel: '',
   showProviderIcon: false,
@@ -175,7 +177,8 @@ function onDragStart(event: DragEvent): void {
     class="k-ai-conversation-rail__item agents-threads-item"
     :class="{
       'is-active': active,
-      'is-running': running,
+      'is-running': running && !blockedOnQuestion,
+      'is-waiting-question': blockedOnQuestion,
       'is-menu-open': menuOpen,
       'is-renaming': renaming,
       'is-unread': unread && !active && !running,
@@ -217,9 +220,20 @@ function onDragStart(event: DragEvent): void {
         @click="onSelectClick"
       >
         <span class="agents-threads-item__row">
-          <span class="agents-threads-item__status-slot" :aria-hidden="!running && (!unread || active) ? 'true' : undefined">
+          <span class="agents-threads-item__status-slot" :aria-hidden="!blockedOnQuestion && !running && (!unread || active) ? 'true' : undefined">
+            <span
+              v-if="blockedOnQuestion"
+              class="agents-threads-item__question"
+              role="img"
+              title="Waiting for your answer"
+              aria-label="Waiting for your answer"
+              data-testid="thread-item-question-icon"
+            >
+              <CircleHelp :size="14" :stroke-width="1.85" aria-hidden="true" />
+              <span class="agents-threads-item__question-dot" aria-hidden="true" />
+            </span>
             <Loader2
-              v-if="running"
+              v-else-if="running"
               class="k-ai-conversation-rail__item-spinner agents-threads-item__status"
               :stroke-width="2"
               aria-label="Running"

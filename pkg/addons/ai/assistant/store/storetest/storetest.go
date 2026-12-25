@@ -1008,10 +1008,49 @@ func testSessionSnapshot(t *testing.T, s store.Store) {
 		t.Fatalf("tail after snapshot = %+v", tail)
 	}
 
-	// Completing the active turn clears ActiveTurnID/ActiveTurnStatus on GetSession & ListSessions.
+	// ActiveRequestKind is empty while running, then surfaces the pending request kind while waiting.
+	if listed.Sessions[0].ActiveRequestKind != "" || snap.Session.ActiveRequestKind != "" {
+		t.Fatalf("running session unexpectedly reported ActiveRequestKind: listed=%+v snap=%+v", listed.Sessions[0], snap.Session)
+	}
+	tr2.Status = assistant.TurnWaiting
+	tr2 = must(s.UpdateTurn(ctx(t), tr2))
+	if got := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{})).Sessions[0]; got.ActiveTurnStatus != assistant.TurnWaiting || got.ActiveRequestKind != assistant.RequestApproval {
+		t.Fatalf("listed waiting approval session = %+v", got)
+	}
+	if got := must(s.GetSession(ctx(t), scope, alice, sess.ID)); got.ActiveTurnStatus != assistant.TurnWaiting || got.ActiveRequestKind != assistant.RequestApproval {
+		t.Fatalf("get waiting approval session = %+v", got)
+	}
+	if got := must(s.SessionSnapshot(ctx(t), scope, alice, sess.ID, store.ListOptions{Limit: 100})).Session; got.ActiveTurnStatus != assistant.TurnWaiting || got.ActiveRequestKind != assistant.RequestApproval {
+		t.Fatalf("snapshot waiting approval session = %+v", got)
+	}
+
+	must(s.ResolveRequest(ctx(t), scope, "req-1", store.Resolution{
+		State: assistant.RequestResolved, Response: json.RawMessage(`{"approved":true}`), ResolvedBy: "alice",
+	}))
+	must(s.CreateRequest(ctx(t), assistant.Request{
+		Scope: scope, ID: "req-2", SessionID: sess.ID, TurnID: tr2.ID, Kind: assistant.RequestInput, Prompt: "which branch?", State: assistant.RequestPending,
+	}))
+	if got := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{})).Sessions[0]; got.ActiveTurnStatus != assistant.TurnWaiting || got.ActiveRequestKind != assistant.RequestInput {
+		t.Fatalf("listed waiting question session = %+v", got)
+	}
+	if got := must(s.GetSession(ctx(t), scope, alice, sess.ID)); got.ActiveTurnStatus != assistant.TurnWaiting || got.ActiveRequestKind != assistant.RequestInput {
+		t.Fatalf("get waiting question session = %+v", got)
+	}
+	if got := must(s.SessionSnapshot(ctx(t), scope, alice, sess.ID, store.ListOptions{Limit: 100})).Session; got.ActiveTurnStatus != assistant.TurnWaiting || got.ActiveRequestKind != assistant.RequestInput {
+		t.Fatalf("snapshot waiting question session = %+v", got)
+	}
+
+	must(s.ResolveRequest(ctx(t), scope, "req-2", store.Resolution{
+		State: assistant.RequestResolved, Response: json.RawMessage(`{"answer":"main"}`), ResolvedBy: "alice",
+	}))
+	if got := must(s.GetSession(ctx(t), scope, alice, sess.ID)); got.ActiveRequestKind != "" {
+		t.Fatalf("resolved request session still reports ActiveRequestKind: %+v", got)
+	}
+
+	// Completing the active turn clears ActiveTurnID/ActiveTurnStatus/ActiveRequestKind on GetSession & ListSessions.
 	finish(t, s, tr2)
 	gotSess := must(s.GetSession(ctx(t), scope, alice, sess.ID))
-	if gotSess.ActiveTurnID != "" || gotSess.ActiveTurnStatus != "" {
+	if gotSess.ActiveTurnID != "" || gotSess.ActiveTurnStatus != "" || gotSess.ActiveRequestKind != "" {
 		t.Fatalf("completed session still reports active turn: %+v", gotSess)
 	}
 }

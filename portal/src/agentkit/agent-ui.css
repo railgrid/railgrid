@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 98;
+  --railgrid-agent-ui-version: 99;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 720px;
   --k-ai-pane-enter-duration: 280ms;
@@ -1997,11 +1997,17 @@ img[data-railgrid-attachment-state="error"] {
 .k-ai-conversation-rail__unread--empty { background: transparent; }
 .k-ai-conversation-rail__item-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
 .k-ai-conversation-rail__item-spinner { z-index: 2; width: 14px; height: 14px; flex: none; color: var(--color-accent, #8b6bff); animation: k-ai-activity-spin .9s linear infinite; }
-.k-ai-conversation-rail__item.is-running .k-ai-conversation-rail__item-select { padding-right: 26px; }
-.k-ai-conversation-rail__item.is-running .k-ai-conversation-rail__item-spinner { position: absolute; right: 6px; }
+.k-ai-conversation-rail__item-question { position: relative; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; color: var(--color-text-secondary, #8a8ca6); }
+.k-ai-conversation-rail__item-question-dot { position: absolute; top: -1px; right: -2px; width: 5px; height: 5px; border-radius: 999px; background: var(--color-accent, #8b6bff); }
+.k-ai-conversation-rail__item.is-running .k-ai-conversation-rail__item-select,
+.k-ai-conversation-rail__item.is-waiting-question .k-ai-conversation-rail__item-select { padding-right: 26px; }
+.k-ai-conversation-rail__item.is-running .k-ai-conversation-rail__item-spinner,
+.k-ai-conversation-rail__item.is-waiting-question .k-ai-conversation-rail__item-question { position: absolute; right: 6px; }
 @media (hover: hover) and (pointer: fine) {
   .k-ai-conversation-rail__item.is-running.has-actions:hover .k-ai-conversation-rail__item-spinner,
   .k-ai-conversation-rail__item.is-running.has-actions:focus-within .k-ai-conversation-rail__item-spinner { opacity: 0; animation-play-state: paused; }
+  .k-ai-conversation-rail__item.is-waiting-question.has-actions:hover .k-ai-conversation-rail__item-question,
+  .k-ai-conversation-rail__item.is-waiting-question.has-actions:focus-within .k-ai-conversation-rail__item-question { opacity: 0; }
 }
 .k-ai-conversation-rail__item-fade { pointer-events: none; position: absolute; inset: 0 0 0 auto; z-index: 1; width: 32px; transition: opacity .15s ease; }
 .k-ai-conversation-rail__item:hover .k-ai-conversation-rail__item-fade,
@@ -2038,11 +2044,13 @@ img[data-railgrid-attachment-state="error"] {
 @media (hover: none), (any-pointer: coarse) {
   .k-ai-conversation-rail__item-fade { display: none; }
   .k-ai-conversation-rail__item-actions { pointer-events: auto; opacity: 1; }
-  .k-ai-conversation-rail__item.is-running.has-actions .k-ai-conversation-rail__item-spinner { right: calc(var(--k-ai-rail-action-count, 3) * 46px + 10px); }
+  .k-ai-conversation-rail__item.is-running.has-actions .k-ai-conversation-rail__item-spinner,
+  .k-ai-conversation-rail__item.is-waiting-question.has-actions .k-ai-conversation-rail__item-question { right: calc(var(--k-ai-rail-action-count, 3) * 46px + 10px); }
   .k-ai-conversation-rail__item.has-actions .k-ai-conversation-rail__item-select,
   .k-ai-conversation-rail__item.has-actions:hover .k-ai-conversation-rail__item-select,
   .k-ai-conversation-rail__item.has-actions:focus-within .k-ai-conversation-rail__item-select { padding-right: calc(var(--k-ai-rail-action-count, 3) * 46px + 8px); }
-  .k-ai-conversation-rail__item.is-running.has-actions .k-ai-conversation-rail__item-select { padding-right: calc(var(--k-ai-rail-action-count, 3) * 46px + 30px); }
+  .k-ai-conversation-rail__item.is-running.has-actions .k-ai-conversation-rail__item-select,
+  .k-ai-conversation-rail__item.is-waiting-question.has-actions .k-ai-conversation-rail__item-select { padding-right: calc(var(--k-ai-rail-action-count, 3) * 46px + 30px); }
   .k-ai-conversation-rail__item-action,
   .k-ai-conversation-rail__create,
   .k-ai-conversation-rail__search input,

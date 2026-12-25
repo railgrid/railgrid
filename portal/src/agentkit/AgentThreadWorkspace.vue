@@ -102,19 +102,29 @@ const resolvedRailStorageScope = computed(() => {
 
 const railThreads = computed<AIConversationItem[]>(() =>
   props.thread.sessions.value.map((session) => {
-    const isLiveActive =
-      session.id === props.thread.sessionID.value && Boolean(props.thread.activeTurn.value)
+    const isCurrent =
+      session.id === props.thread.sessionID.value
+      && !props.thread.loading.value
+      && (!props.thread.error.value || Boolean(props.thread.activeTurn.value))
+    const liveTurn = isCurrent ? props.thread.activeTurn.value : undefined
+    const turnStatus = isCurrent ? liveTurn?.status : session.activeTurnStatus
+    const pending = props.thread.pendingRequests.value
+    const matching = liveTurn ? pending.filter((r) => r.turnID === liveTurn.id) : pending
+    const liveRequestKind = isCurrent && turnStatus === 'waiting'
+      ? (matching[matching.length - 1] ?? pending[pending.length - 1])?.kind
+      : undefined
+    const requestKind = isCurrent ? liveRequestKind : session.activeRequestKind
+    const isWaitingQuestion = turnStatus === 'waiting' && requestKind === 'input'
     const isTurnActive =
-      session.activeTurnStatus === 'running'
-      || session.activeTurnStatus === 'queued'
-      || session.activeTurnStatus === 'waiting'
-      || isLiveActive
+      turnStatus === 'running'
+      || turnStatus === 'queued'
+      || (turnStatus === 'waiting' && !isWaitingQuestion)
     return {
       id: session.id,
       title: sessionDisplayTitle(session),
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
-      status: isTurnActive ? 'active' : undefined,
+      status: isWaitingQuestion ? 'waiting-question' : isTurnActive ? 'active' : undefined,
     }
   }),
 )

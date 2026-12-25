@@ -191,7 +191,7 @@ import {
   type LocalProjectEntry,
   type WorkspaceLocalProject,
 } from '../agent-config'
-import { sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
+import { sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type RequestKind, type Session, type SubagentCall, type ToolUI, type TurnStatus } from '../types'
 import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
 import { applySnapshot, emptyChatState, pendingRequests } from '../chat/reducer'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
@@ -261,7 +261,7 @@ function entryTitle(entry: AggregateThread): string {
   return entry.session.title?.trim() || pendingTitles.value[entry.session.id] || sessionLabel(entry.session)
 }
 
-const liveActiveTurn = ref<{ agent: string; id: string; activeTurnID?: string; activeTurnStatus?: TurnStatus } | null>(null)
+const liveActiveTurn = ref<{ agent: string; id: string; activeTurnID?: string; activeTurnStatus?: TurnStatus; activeRequestKind?: RequestKind } | null>(null)
 
 watch(() => props.api.cluster, () => {
   liveActiveTurn.value = null
@@ -274,7 +274,7 @@ const notificationSoundEnabled = ref(readNotificationSoundEnabled())
 const notificationSoundSupported = isNotificationAudioSupported()
 const notifiedEventKeys = new Set<string>()
 const trackedInFlightTurns = new Map<string, { turnId: string; status: TurnStatus }>()
-const liveTurnByKey = new Map<string, { turnId?: string; status?: TurnStatus; seq: number }>()
+const liveTurnByKey = new Map<string, { turnId?: string; status?: TurnStatus; requestKind?: RequestKind; seq: number }>()
 let backgroundPollTimer: ReturnType<typeof setTimeout> | undefined
 
 function stopBackgroundTurnPoll(): void {
@@ -293,6 +293,7 @@ function overlayLiveTurnStatus(entry: AggregateThread, fetchStartSeq: number): A
       ...entry.session,
       activeTurnID: live.turnId,
       activeTurnStatus: live.status,
+      activeRequestKind: live.status === 'waiting' ? live.requestKind : undefined,
     },
   }
 }
@@ -3500,7 +3501,7 @@ function onSessionChange(info: { id: string; title: string; provisional?: boolea
   }
 }
 
-function onSessionTurnChange(info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus }): void {
+function onSessionTurnChange(info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus; activeRequestKind?: RequestKind }): void {
   if (!info.id || !info.agent) return
   const prevLive = liveActiveTurn.value
   const matchesLive = prevLive?.id === info.id && prevLive?.agent === info.agent
@@ -3514,15 +3515,17 @@ function onSessionTurnChange(info: { id: string; agent: string; activeTurnID?: s
   const wasRunning = matchesLive
     ? (prevLive?.activeTurnStatus === 'running' || prevLive?.activeTurnStatus === 'queued')
     : (entry ? isEntryRunning(entry) : false)
-  liveActiveTurn.value = { ...info }
+  const nextRequestKind = info.activeTurnStatus === 'waiting' ? info.activeRequestKind : undefined
+  liveActiveTurn.value = { ...info, activeRequestKind: nextRequestKind }
   const nowRunning = info.activeTurnStatus === 'running' || info.activeTurnStatus === 'queued'
-  if (list && entry && (entry.session.activeTurnID !== info.activeTurnID || entry.session.activeTurnStatus !== info.activeTurnStatus)) {
+  if (list && entry && (entry.session.activeTurnID !== info.activeTurnID || entry.session.activeTurnStatus !== info.activeTurnStatus || entry.session.activeRequestKind !== nextRequestKind)) {
     list.splice(idx, 1, {
       ...entry,
       session: {
         ...entry.session,
         activeTurnID: info.activeTurnID,
         activeTurnStatus: info.activeTurnStatus,
+        activeRequestKind: nextRequestKind,
       },
     })
   }
@@ -3777,6 +3780,14 @@ function isEntryRunning(entry: AggregateThread): boolean {
   return status === 'running' || status === 'queued'
 }
 
+function isEntryBlockedOnQuestion(entry: AggregateThread): boolean {
+  const live = liveActiveTurn.value
+  const isLive = Boolean(live && live.agent === entry.agentName && live.id === entry.session.id)
+  const status = isLive ? live?.activeTurnStatus : entry.session.activeTurnStatus
+  const requestKind = isLive ? live?.activeRequestKind : entry.session.activeRequestKind
+  return status === 'waiting' && requestKind === 'input'
+}
+
 function isTurnStatusActive(status?: TurnStatus): boolean {
   return status === 'running' || status === 'queued' || status === 'waiting'
 }
@@ -3842,29 +3853,36 @@ function handleThreadNotification(rawEvent: ThreadNotificationEvent): void {
 
 function patchEntryTurnStatus(
   list: AggregateThread[],
-  info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus },
+  info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus; requestKind?: RequestKind },
 ): void {
   const idx = list.findIndex(e => e.agentName === info.agent && e.session.id === info.sessionId)
   if (idx < 0) return
   const entry = list[idx]
-  if (entry.session.activeTurnID === info.turnId && entry.session.activeTurnStatus === info.status) return
+  const nextRequestKind = info.status === 'waiting' ? info.requestKind : undefined
+  if (
+    entry.session.activeTurnID === info.turnId
+    && entry.session.activeTurnStatus === info.status
+    && entry.session.activeRequestKind === nextRequestKind
+  ) return
   list.splice(idx, 1, {
     ...entry,
     session: {
       ...entry.session,
       activeTurnID: info.turnId,
       activeTurnStatus: info.status,
+      activeRequestKind: nextRequestKind,
     },
   })
 }
 
-function onAgentTurnStatus(info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus }): void {
+function onAgentTurnStatus(info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus; requestKind?: RequestKind }): void {
   if (!info.agent || !info.sessionId) return
   const key = threadKey(info.agent, info.sessionId)
   const seq = ++turnStatusSeq
-  liveTurnByKey.set(key, { turnId: info.turnId, status: info.status, seq })
-  patchEntryTurnStatus(activeEntries.value, info)
-  patchEntryTurnStatus(sideQuestionEntries.value, info)
+  const nextRequestKind = info.status === 'waiting' ? info.requestKind : undefined
+  liveTurnByKey.set(key, { turnId: info.turnId, status: info.status, requestKind: nextRequestKind, seq })
+  patchEntryTurnStatus(activeEntries.value, { ...info, requestKind: nextRequestKind })
+  patchEntryTurnStatus(sideQuestionEntries.value, { ...info, requestKind: nextRequestKind })
   if (isTurnStatusActive(info.status) && info.status) {
     trackedInFlightTurns.set(key, { turnId: info.turnId || '', status: info.status })
   } else {
@@ -4007,22 +4025,26 @@ const backgroundInFlightCount = computed(() => {
 
 function scheduleBackgroundTurnPoll(): void {
   stopBackgroundTurnPoll()
-  if (unmounted || backgroundInFlightCount.value <= 0 || !notificationSoundEnabled.value || typeof window === 'undefined') {
+  if (unmounted || backgroundInFlightCount.value <= 0 || typeof window === 'undefined') {
     return
   }
   backgroundPollTimer = setTimeout(() => {
     backgroundPollTimer = undefined
     if (unmounted) return
+    if (typeof document !== 'undefined' && Boolean(document.hidden) && !notificationSoundEnabled.value) {
+      scheduleBackgroundTurnPoll()
+      return
+    }
     void loadAllThreads({ silent: true }).finally(() => {
-      if (!unmounted && backgroundInFlightCount.value > 0 && notificationSoundEnabled.value) {
+      if (!unmounted && backgroundInFlightCount.value > 0) {
         scheduleBackgroundTurnPoll()
       }
     })
   }, 5000)
 }
 
-watch([backgroundInFlightCount, notificationSoundEnabled], ([count, notifyOn]) => {
-  if (count > 0 && notifyOn && typeof window !== 'undefined') {
+watch(backgroundInFlightCount, count => {
+  if (count > 0 && typeof window !== 'undefined') {
     if (backgroundPollTimer === undefined && activeSilentSerial === 0) {
       scheduleBackgroundTurnPoll()
     }
@@ -4495,6 +4517,7 @@ function isGroupExpanded(key: string): boolean {
                           :entry="entry"
                           :active="activeSessionID === entry.session.id && activeAgent === entry.agentName"
                           :running="isEntryRunning(entry)"
+                          :blocked-on-question="isEntryBlockedOnQuestion(entry)"
                           pinned
                           :unread="unreadKeySet.has(threadKey(entry.agentName, entry.session.id))"
                           :menu-open="menuEntryKey === threadKey(entry.agentName, entry.session.id)"
@@ -4634,6 +4657,7 @@ function isGroupExpanded(key: string): boolean {
                                 :entry="entry"
                                 :active="isEntryActiveInGroup(entry, group)"
                                 :running="isEntryRunning(entry)"
+                                :blocked-on-question="isEntryBlockedOnQuestion(entry)"
                                 :pinned="false"
                                 :unread="unreadKeySet.has(threadKey(entry.agentName, entry.session.id))"
                                 :menu-open="menuEntryKey === threadKey(entry.agentName, entry.session.id)"

@@ -345,8 +345,8 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 98\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*98;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 99\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*99;/)
   assert.match(agentUICss, /\.k-ai-message:has\(\.k-ai-timestamp :focus-visible, \.k-ai-message-hover-action:focus-visible\)/)
   assert.doesNotMatch(agentUICss, /\.k-ai-message:focus-within\s+\.k-ai-message-hover-action\b/)
   assert.match(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow:\s*visible;/)
@@ -957,4 +957,26 @@ test('annotationsOf projects valid preview annotations and mergeOptimistic prese
   const optMsg = merged.find(m => m.id === 'u-opt')
   assert.ok(optMsg)
   assert.equal(optMsg.annotations?.[0]?.id, 'ann-1')
+})
+
+test('AIConversationRail and AgentThreadWorkspace surface waiting-question icon with accent dot', async () => {
+  const [railSrc, workspaceSrc, cssSrc] = await Promise.all([
+    readFile(path.join(here, 'AIConversationRail.vue'), 'utf8'),
+    readFile(path.join(here, 'AgentThreadWorkspace.vue'), 'utf8'),
+    readFile(path.join(here, 'agent-ui.css'), 'utf8'),
+  ])
+
+  assert.match(railSrc, /\bCircleHelp\b/, 'AIConversationRail must import and render CircleHelp')
+  assert.match(railSrc, /'is-waiting-question': thread\.status === 'waiting-question'/)
+  assert.match(railSrc, /thread\.status !== 'active' && thread\.status !== 'waiting-question'/, 'unread dot must be suppressed while waiting on a question')
+  assert.match(railSrc, /v-else-if="thread\.status === 'waiting-question'"/)
+  assert.match(railSrc, /k-ai-conversation-rail__item-question-dot/)
+  assert.match(railSrc, /data-testid="conversation-rail-question-icon"/)
+
+  assert.match(workspaceSrc, /turnStatus === 'waiting' && requestKind === 'input'/)
+  assert.match(workspaceSrc, /isWaitingQuestion \? 'waiting-question' : isTurnActive \? 'active' : undefined/)
+
+  assert.match(cssSrc, /\.k-ai-conversation-rail__item-question\s*\{/)
+  assert.match(cssSrc, /\.k-ai-conversation-rail__item-question-dot\s*\{/)
+  assert.match(cssSrc, /\.k-ai-conversation-rail__item\.is-waiting-question\s+\.k-ai-conversation-rail__item-select/)
 })

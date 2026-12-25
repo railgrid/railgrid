@@ -257,6 +257,7 @@ export function useAgentThread(
         && item.updatedAt === updated.updatedAt
         && item.activeTurnStatus === updated.activeTurnStatus
         && item.activeTurnID === updated.activeTurnID
+        && item.activeRequestKind === updated.activeRequestKind
       ) {
         return item
       }
@@ -267,6 +268,7 @@ export function useAgentThread(
         id: item.id,
         activeTurnID: updated.activeTurnID,
         activeTurnStatus: updated.activeTurnStatus,
+        activeRequestKind: updated.activeRequestKind,
       }
     })
     if (changed) {
