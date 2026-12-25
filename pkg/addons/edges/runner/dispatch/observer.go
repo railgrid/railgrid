@@ -133,6 +133,61 @@ type ModeObserver interface {
 	Mode(mode string)
 }
 
+// ConfigOptionValue is one selectable value for an ACP config option.
+type ConfigOptionValue struct {
+	Value       string `json:"value"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// ConfigOption describes one live ACP configuration option reported by a session.
+type ConfigOption struct {
+	ID           string              `json:"id"`
+	Name         string              `json:"name,omitempty"`
+	Category     string              `json:"category,omitempty"`
+	CurrentValue string              `json:"currentValue"`
+	Options      []ConfigOptionValue `json:"options,omitempty"`
+}
+
+// AvailableCommand describes one slash command advertised by an ACP session.
+type AvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// SessionMetaObserver is an optional Observer extension receiving live ACP
+// config options and advertised slash commands.
+type SessionMetaObserver interface {
+	ConfigOptions(options []ConfigOption)
+	AvailableCommands(commands []AvailableCommand)
+}
+
+// ContextUsage holds live ACP context window and token usage reported mid-turn.
+type ContextUsage struct {
+	Used         int64 `json:"used,omitempty"`
+	Size         int64 `json:"size,omitempty"`
+	InputTokens  int64 `json:"inputTokens,omitempty"`
+	OutputTokens int64 `json:"outputTokens,omitempty"`
+}
+
+// FocusObserver is an optional Observer extension receiving high-level focus
+// sentences describing what the agent is currently working on.
+type FocusObserver interface {
+	Focus(focus string)
+}
+
+// ContextUsageObserver is an optional Observer extension receiving live ACP
+// context window fill and token usage updates.
+type ContextUsageObserver interface {
+	ContextUsage(usage ContextUsage)
+}
+
+// ToolUpdateObserver is an optional Observer extension receiving mid-flight
+// refinements and live streamed output for an in-progress tool call.
+type ToolUpdateObserver interface {
+	ToolUpdate(id, name, args string, meta ToolMeta, output string)
+}
+
 // SubagentStatus names where a harness-spawned subagent stands.
 type SubagentStatus string
 

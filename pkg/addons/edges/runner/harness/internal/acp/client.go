@@ -332,6 +332,49 @@ func ExtractConfigOptions(raw json.RawMessage) []ConfigOption {
 	return out
 }
 
+// AvailableCommand represents one slash command advertised by an ACP server.
+type AvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	InputHint   string `json:"inputHint,omitempty"`
+}
+
+// ExtractAvailableCommands parses availableCommands from session/new,
+// session/resume, session/load, or available_commands_update payloads.
+func ExtractAvailableCommands(raw json.RawMessage) []AvailableCommand {
+	if len(raw) == 0 {
+		return nil
+	}
+	var resp struct {
+		AvailableCommands []struct {
+			Name        string `json:"name"`
+			Description string `json:"description,omitempty"`
+			Input       *struct {
+				Hint string `json:"hint,omitempty"`
+			} `json:"input,omitempty"`
+		} `json:"availableCommands"`
+	}
+	if json.Unmarshal(raw, &resp) != nil || len(resp.AvailableCommands) == 0 {
+		return nil
+	}
+	out := make([]AvailableCommand, 0, len(resp.AvailableCommands))
+	for _, cmd := range resp.AvailableCommands {
+		name := strings.TrimSpace(cmd.Name)
+		if name == "" {
+			continue
+		}
+		entry := AvailableCommand{
+			Name:        name,
+			Description: strings.TrimSpace(cmd.Description),
+		}
+		if cmd.Input != nil {
+			entry.InputHint = strings.TrimSpace(cmd.Input.Hint)
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // FindConfigOption looks up a ConfigOption by exact id or category.
 func FindConfigOption(options []ConfigOption, id, category string) (ConfigOption, bool) {
 	for _, opt := range options {

@@ -95,6 +95,14 @@ type UsageCounts struct {
 	OutputTokens int64 `json:"output_tokens,omitempty"`
 }
 
+// ContextUsage holds live ACP context window and token usage reported mid-turn.
+type ContextUsage struct {
+	Used         int64 `json:"used,omitempty"`
+	Size         int64 `json:"size,omitempty"`
+	InputTokens  int64 `json:"inputTokens,omitempty"`
+	OutputTokens int64 `json:"outputTokens,omitempty"`
+}
+
 // RunState translates ACP session/update, permission, and elicitation traffic
 // into Railgrid's bounded harness.Event stream.
 type RunState struct {
@@ -120,8 +128,13 @@ type RunState struct {
 	Secrets []string
 
 	// Optional provider hooks for harness-specific subagent correlation.
-	OnToolCall    func(s *RunState, tc ToolCallUpdate) (handled bool, err error)
-	OnChildUpdate func(s *RunState, sub *Subagent, update json.RawMessage) error
+	OnToolCall       func(s *RunState, tc ToolCallUpdate) (handled bool, err error)
+	IsSilentToolCall func(name, toolKind string) bool
+	OnChildUpdate    func(s *RunState, sub *Subagent, update json.RawMessage) error
+
+	// Optional callbacks invoked when ACP pushes live session state updates.
+	OnConfigOptions     func([]ConfigOption)
+	OnAvailableCommands func([]AvailableCommand)
 
 	Text                 strings.Builder
 	PendingText          strings.Builder
@@ -130,9 +143,13 @@ type RunState struct {
 	ReasoningSeq         int
 	ActiveReasoningID    string
 	Usage                UsageCounts
+	lastContextUsage     ContextUsage
+	lastFocus            string
+	HasExplicitFocus     bool
 	ToolNames            map[string]string
 	ToolOutputs          map[string]*strings.Builder
 	toolCalls            map[string]toolCallSnapshot
+	silentTools          map[string]bool
 	ManageSubagentInputs map[string]json.RawMessage
 	Subagents            map[string]*Subagent
 	SubagentOrder        []string
@@ -322,11 +339,16 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 		return s.handlePlanUpdate(params.Update)
 	case "current_mode_update":
 		return s.handleModeUpdate(params.Update)
+	case "config_option_update":
+		return s.handleConfigOptionUpdate(params.Update)
+	case "available_commands_update":
+		return s.handleAvailableCommandsUpdate(params.Update)
 	case "subagent_update":
 		return s.handleRFDSubagentUpdate("", params.Update)
+	case "compaction_update":
+		return s.handleCompactionUpdate(params.Update)
 	case "usage_update", "token_usage":
-		s.recordUsageRaw(params.Update)
-		return nil
+		return s.handleUsageUpdate(params.Update)
 	default:
 		return nil
 	}
@@ -335,8 +357,163 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 const (
 	maxPlanEntries    = 32
 	maxPlanEntryRunes = 200
+	maxFocusRunes     = 200
 	maxToolLocations  = 8
 )
+
+// EmitFocus emits a normalized, bounded focus sentence describing what the
+// agent is currently working on.
+func (s *RunState) EmitFocus(focus string) error {
+	clean := strings.Join(strings.Fields(s.redactText(focus)), " ")
+	if clean == "" {
+		return nil
+	}
+	if runes := []rune(clean); len(runes) > maxFocusRunes {
+		clean = strings.TrimSpace(string(runes[:maxFocusRunes-1])) + "…"
+	}
+	if clean == s.lastFocus {
+		return nil
+	}
+	s.lastFocus = clean
+	data, err := json.Marshal(map[string]any{
+		"type":  "railgrid.focus",
+		"focus": clean,
+	})
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      BoundedData(data),
+	})
+}
+
+func (s *RunState) handleCompactionUpdate(raw json.RawMessage) error {
+	var payload struct {
+		Status string `json:"status"`
+		State  string `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil
+	}
+	state := strings.ToLower(strings.TrimSpace(FirstNonEmpty(payload.Status, payload.State)))
+	switch state {
+	case "completed", "done", "succeeded", "failed", "error", "cancelled", "canceled":
+		return nil
+	default:
+		return s.EmitFocus("Compacting conversation context…")
+	}
+}
+
+func (s *RunState) handleUsageUpdate(raw json.RawMessage) error {
+	s.recordUsageRaw(raw)
+	var payload struct {
+		Used             int64 `json:"used"`
+		Size             int64 `json:"size"`
+		ContextUsed      int64 `json:"contextUsed"`
+		ContextSize      int64 `json:"contextSize"`
+		ContextUsedSnake int64 `json:"context_used"`
+		ContextSizeSnake int64 `json:"context_size"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil
+	}
+	used := max(payload.Used, payload.ContextUsed, payload.ContextUsedSnake)
+	size := max(payload.Size, payload.ContextSize, payload.ContextSizeSnake)
+	if used == 0 && size == 0 {
+		return nil
+	}
+	cu := ContextUsage{
+		Used:         used,
+		Size:         size,
+		InputTokens:  s.Usage.InputTokens,
+		OutputTokens: s.Usage.OutputTokens,
+	}
+	if cu == s.lastContextUsage {
+		return nil
+	}
+	s.lastContextUsage = cu
+	data, err := json.Marshal(map[string]any{
+		"type":         "railgrid.context_usage",
+		"used":         cu.Used,
+		"size":         cu.Size,
+		"inputTokens":  cu.InputTokens,
+		"outputTokens": cu.OutputTokens,
+	})
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      BoundedData(data),
+	})
+}
+
+// EmitConfigOptions emits the session's current ACP config options as a bounded progress event.
+func (s *RunState) EmitConfigOptions(opts []ConfigOption) error {
+	if len(opts) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(map[string]any{
+		"type":    "railgrid.config_options",
+		"options": opts,
+	})
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      BoundedData(data),
+	})
+}
+
+// EmitAvailableCommands emits the session's advertised slash commands as a bounded progress event.
+func (s *RunState) EmitAvailableCommands(cmds []AvailableCommand) error {
+	if cmds == nil {
+		cmds = []AvailableCommand{}
+	}
+	data, err := json.Marshal(map[string]any{
+		"type":     "railgrid.available_commands",
+		"commands": cmds,
+	})
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      BoundedData(data),
+	})
+}
+
+func (s *RunState) handleConfigOptionUpdate(raw json.RawMessage) error {
+	opts := ExtractConfigOptions(raw)
+	if len(opts) == 0 {
+		return nil
+	}
+	if s.OnConfigOptions != nil {
+		s.OnConfigOptions(opts)
+	}
+	return s.EmitConfigOptions(opts)
+}
+
+func (s *RunState) handleAvailableCommandsUpdate(raw json.RawMessage) error {
+	cmds := ExtractAvailableCommands(raw)
+	if cmds == nil {
+		cmds = []AvailableCommand{}
+	}
+	if s.OnAvailableCommands != nil {
+		s.OnAvailableCommands(cmds)
+	}
+	return s.EmitAvailableCommands(cmds)
+}
 
 func (s *RunState) handlePlanUpdate(raw json.RawMessage) error {
 	type rawPlanEntry struct {
@@ -400,12 +577,22 @@ func (s *RunState) handlePlanUpdate(raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	return s.EmitEvent(harness.Event{
+	if err := s.EmitEvent(harness.Event{
 		Type:      "progress",
 		SessionID: s.SessionID,
 		TurnID:    s.AttemptID,
 		Data:      BoundedData(data),
-	})
+	}); err != nil {
+		return err
+	}
+	if !s.HasExplicitFocus {
+		for _, entry := range entries {
+			if entry.Status == "in_progress" && entry.Content != "" {
+				return s.EmitFocus(entry.Content)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *RunState) handleModeUpdate(raw json.RawMessage) error {
@@ -477,12 +664,86 @@ func (s *RunState) FlushCommentary() error {
 }
 
 type toolCallSnapshot struct {
+	Name      string
 	Kind      string
 	Title     string
 	RawInput  json.RawMessage
 	Meta      map[string]any
 	Locations []ToolCallLocation
 	Diffs     []ToolCallDiff
+}
+
+func isPlatformUpdateFocusToken(raw string) bool {
+	n := strings.ToLower(strings.TrimSpace(raw))
+	for _, prefix := range []string{"run ", "mcp tool "} {
+		n = strings.TrimSpace(strings.TrimPrefix(n, prefix))
+	}
+	return n == "mcp__platform__update_focus" ||
+		n == "mcp:platform:update_focus" ||
+		n == "platform:update_focus" ||
+		n == "platform: update_focus" ||
+		n == "platform__update_focus"
+}
+
+func isMetaUpdateFocusToken(raw string) bool {
+	n := strings.ToLower(strings.TrimSpace(raw))
+	for _, prefix := range []string{"run ", "mcp tool "} {
+		n = strings.TrimSpace(strings.TrimPrefix(n, prefix))
+	}
+	return n == "update_focus" ||
+		strings.HasSuffix(n, ":update_focus") ||
+		strings.HasSuffix(n, ": update_focus") ||
+		strings.HasSuffix(n, ".update_focus") ||
+		strings.HasSuffix(n, "__update_focus")
+}
+
+func classifyUpdateFocusCall(kind, name, title string, meta map[string]any, rawInput json.RawMessage) (isFocus bool, isPlatformMCP bool) {
+	if server, mcpTool, ok := extractMCPToolIdentity(kind, FirstNonEmpty(title, name), meta, rawInput); ok && strings.EqualFold(mcpTool, "update_focus") {
+		return true, strings.EqualFold(server, "platform")
+	}
+	if isPlatformUpdateFocusToken(name) || isPlatformUpdateFocusToken(title) || isPlatformUpdateFocusToken(kind) {
+		return true, true
+	}
+	if isMetaUpdateFocusToken(name) || isMetaUpdateFocusToken(title) || isMetaUpdateFocusToken(kind) {
+		return true, false
+	}
+	return false, false
+}
+
+func extractFocusFromRawInput(rawInput json.RawMessage) string {
+	cur := bytes.TrimSpace(rawInput)
+	for depth := 0; depth < 3 && len(cur) > 0 && !bytes.Equal(cur, []byte("null")); depth++ {
+		var obj map[string]any
+		if json.Unmarshal(cur, &obj) != nil || obj == nil {
+			return ""
+		}
+		for _, k := range []string{"focus", "Focus"} {
+			if v, ok := obj[k].(string); ok {
+				if trimmed := strings.Join(strings.Fields(v), " "); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+		var nested any
+		if v, ok := obj["Arguments"]; ok {
+			nested = v
+		} else if v, ok := obj["arguments"]; ok {
+			nested = v
+		} else {
+			return ""
+		}
+		switch v := nested.(type) {
+		case string:
+			cur = bytes.TrimSpace([]byte(v))
+		default:
+			encoded, err := json.Marshal(v)
+			if err != nil {
+				return ""
+			}
+			cur = bytes.TrimSpace(encoded)
+		}
+	}
+	return ""
 }
 
 func isGenericShellTitle(title string) bool {
@@ -497,17 +758,22 @@ func isGenericShellTitle(title string) bool {
 func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error {
 	var tc struct {
 		ToolCallID string             `json:"toolCallId"`
+		Name       string             `json:"name"`
 		Title      string             `json:"title"`
 		Kind       string             `json:"kind"`
 		Status     string             `json:"status"`
 		Locations  []ToolCallLocation `json:"locations"`
 		RawInput   json.RawMessage    `json:"rawInput"`
+		Args       json.RawMessage    `json:"args"`
 		RawOutput  json.RawMessage    `json:"rawOutput"`
 		Content    json.RawMessage    `json:"content"`
 		Meta       map[string]any     `json:"_meta"`
 	}
 	if err := json.Unmarshal(raw, &tc); err != nil {
 		return nil
+	}
+	if isJSONEmptyOrNull(tc.RawInput) && !isJSONEmptyOrNull(tc.Args) {
+		tc.RawInput = tc.Args
 	}
 	id := strings.TrimSpace(tc.ToolCallID)
 	if id == "" {
@@ -522,7 +788,13 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 	if s.toolCalls == nil {
 		s.toolCalls = map[string]toolCallSnapshot{}
 	}
+	if s.silentTools == nil {
+		s.silentTools = map[string]bool{}
+	}
 	snap := s.toolCalls[id]
+	if n := strings.TrimSpace(tc.Name); n != "" {
+		snap.Name = n
+	}
 	if k := strings.ToLower(strings.TrimSpace(tc.Kind)); k != "" {
 		snap.Kind = k
 	}
@@ -568,14 +840,22 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 	}
 	s.toolCalls[id] = snap
 	_, known := s.ToolNames[id]
-	if kind == "tool_call" || !known {
+	previouslySilent := s.silentTools[id]
+	candidateName := FirstNonEmpty(tc.Name, snap.Name, tc.Title, snap.Title, s.ToolNames[id], tc.Kind)
+	effectiveKind := FirstNonEmpty(tc.Kind, snap.Kind)
+	isFocusMeta, isPlatformMCPFocus := classifyUpdateFocusCall(effectiveKind, candidateName, snap.Title, snap.Meta, snap.RawInput)
+	silent := previouslySilent || isFocusMeta || (s.IsSilentToolCall != nil && s.IsSilentToolCall(candidateName, effectiveKind))
+	if silent {
+		s.silentTools[id] = true
+	}
+	if !silent && (kind == "tool_call" || !known) {
 		s.ActiveReasoningID = ""
 		if err := s.FlushCommentary(); err != nil {
 			return err
 		}
 	}
-	name := normalizeToolName(s.redactText(FirstNonEmpty(tc.Title, s.ToolNames[id], tc.Kind, "tool")))
-	if tc.Title != "" || (tc.Kind != "" && s.ToolNames[id] == "") {
+	name := normalizeToolName(s.redactText(FirstNonEmpty(tc.Title, tc.Name, snap.Name, s.ToolNames[id], tc.Kind, "tool")))
+	if tc.Title != "" || tc.Name != "" || (tc.Kind != "" && s.ToolNames[id] == "") {
 		s.ToolNames[id] = name
 	} else if !known {
 		s.ToolNames[id] = ""
@@ -605,6 +885,11 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 			output = ""
 		}
 	}
+	if isNonTerminalToolStatus(status) && output == "" {
+		if buf := s.ToolOutputs[id]; buf != nil && buf.Len() > 0 {
+			output = BoundedText(buf.String())
+		}
+	}
 	var exitCode *int64
 	if isTerminalToolStatus(status) {
 		exitCode = extractMetaExitCode(tc.Meta, tc.RawOutput)
@@ -615,23 +900,45 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 		}
 		delete(s.ToolOutputs, id)
 		delete(s.toolCalls, id)
+		delete(s.silentTools, id)
+	}
+	if isFocusMeta {
+		s.HasExplicitFocus = true
+		if isPlatformMCPFocus {
+			return nil
+		}
+		effectiveRawInput := tc.RawInput
+		if isJSONEmptyOrNull(effectiveRawInput) && !isJSONEmptyOrNull(snap.RawInput) {
+			effectiveRawInput = snap.RawInput
+		}
+		if focus := extractFocusFromRawInput(effectiveRawInput); focus != "" {
+			return s.EmitFocus(focus)
+		}
+		return nil
 	}
 	if s.OnToolCall != nil {
+		rawInput := tc.RawInput
+		if isJSONEmptyOrNull(rawInput) && !isJSONEmptyOrNull(snap.RawInput) {
+			rawInput = snap.RawInput
+		}
+		effectiveName := FirstNonEmpty(name, snap.Name)
 		handled, err := s.OnToolCall(s, ToolCallUpdate{
 			Kind:      kind,
 			ID:        id,
-			Name:      name,
-			ToolKind:  tc.Kind,
+			Name:      effectiveName,
+			ToolKind:  effectiveKind,
 			Status:    status,
-			RawInput:  tc.RawInput,
+			RawInput:  rawInput,
 			RawOutput: tc.RawOutput,
 			Content:   tc.Content,
 			Output:    output,
 			Meta:      tc.Meta,
 		})
-		if err != nil || handled {
+		if err != nil || handled || previouslySilent {
 			return err
 		}
+	} else if previouslySilent {
+		return nil
 	}
 	item := map[string]any{
 		"id":     id,

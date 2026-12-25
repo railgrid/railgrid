@@ -61,9 +61,12 @@ CREATE TABLE IF NOT EXISTS assistant_turns (
     started_at         timestamptz,
     finished_at        timestamptz,
     worked_ms          bigint      NOT NULL DEFAULT 0,
+    running_since      timestamptz,
     PRIMARY KEY (cluster, id),
     FOREIGN KEY (cluster, session_id) REFERENCES assistant_sessions (cluster, id) ON DELETE CASCADE
 );
+
+ALTER TABLE assistant_turns ADD COLUMN IF NOT EXISTS running_since timestamptz;
 
 CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_client_request
     ON assistant_turns (cluster, session_id, client_request_id);

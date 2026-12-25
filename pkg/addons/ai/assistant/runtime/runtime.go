@@ -314,6 +314,13 @@ type NoticeSink interface {
 	Notice(ctx context.Context, text string) error
 }
 
+// ToolUpdateSink is a Sink that accepts mid-flight metadata and live output
+// updates for an already-started tool call. A runtime asks for it with a type
+// assertion; a Sink without it simply waits for ToolEnd.
+type ToolUpdateSink interface {
+	ToolUpdate(ctx context.Context, call ToolCall, output string) error
+}
+
 // SteeringNotifier is an optional interface a Sink may implement so a runtime
 // waiting on a remote stream can wake immediately when a steer arrives.
 type SteeringNotifier interface {

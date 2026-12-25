@@ -211,14 +211,14 @@ func extractMCPToolIdentity(kind, title string, meta map[string]any, rawInput js
 	if candidate == "" {
 		normKind := strings.ToLower(strings.TrimSpace(kind))
 		titleTrimmed := strings.TrimSpace(title)
-		// Antigravity emits remote MCP calls as kind="execute", title="MCP Tool <tool>",
-		// meta={}, and rawInput strictly containing {"ServerName","ToolName","Arguments"}.
-		if (normKind == "" || normKind == "other" || normKind == "execute") && strings.HasPrefix(titleTrimmed, "MCP Tool ") {
+		// Antigravity emits remote MCP calls as kind="execute" (or "read"/"search"),
+		// title="MCP Tool <tool>", meta={}, and rawInput strictly containing {"ServerName","ToolName","Arguments"}.
+		if (normKind == "" || normKind == "other" || normKind == "execute" || normKind == "read" || normKind == "search") && strings.HasPrefix(titleTrimmed, "MCP Tool ") {
 			return extractAntigravityMCPIdentity(titleTrimmed, "", rawInput)
 		}
-		// Codex emits remote MCP calls as kind="execute", title="<server>: <tool>",
-		// meta={}, and rawInput strictly containing {"server","tool","arguments"}.
-		if (normKind == "" || normKind == "other" || normKind == "execute") && strings.Contains(titleTrimmed, ": ") {
+		// Codex emits remote MCP calls as kind="execute" (or "read"/"search"),
+		// title="<server>: <tool>", meta={}, and rawInput strictly containing {"server","tool","arguments"}.
+		if (normKind == "" || normKind == "other" || normKind == "execute" || normKind == "read" || normKind == "search") && strings.Contains(titleTrimmed, ": ") {
 			return extractCodexMCPIdentity(titleTrimmed, rawInput)
 		}
 		return "", "", false

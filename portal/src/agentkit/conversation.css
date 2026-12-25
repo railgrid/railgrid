@@ -123,6 +123,24 @@
   transform: rotate(90deg);
 }
 
+.k-ai-turn-progress__focus {
+  margin: 0 0 6px;
+  color: var(--color-text-secondary, #8a8ca6);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.k-ai-turn-progress__focus.is-running {
+  animation: k-ai-focus-breathe 2.2s ease-in-out infinite;
+}
+
+@keyframes k-ai-focus-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
 .k-ai-turn-progress__details { min-width: 0; }
 .k-ai-turn-progress__content {
   display: grid;
@@ -307,6 +325,9 @@
   .k-ai-turn-progress__chevron,
   .k-ai-plan-disclosure__chevron {
     transition: none;
+  }
+  .k-ai-turn-progress__focus.is-running {
+    animation: none;
   }
 }
 

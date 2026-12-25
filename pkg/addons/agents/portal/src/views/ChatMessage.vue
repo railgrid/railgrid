@@ -9,7 +9,7 @@
 // references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, ChevronRight, Circle, Download, Info, Loader2, MapPin } from 'lucide-vue-next'
+import { ChevronRight, Download, Info, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
 import AIHoverDetailCard from '@portal/agentkit/AIHoverDetailCard.vue'
@@ -30,7 +30,7 @@ import SubagentCallRow from '../components/SubagentCallRow.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
 import type { SubagentCall, ToolApp, ToolUI } from '../types'
 import type { AIActivityRow } from '@portal/agentkit/activity'
-import { aiPlanProgress, aiTurnProgressLabel, formatAIWorkedDuration, isAITurnProgressActive, type AITurnProgressStatus } from '@portal/agentkit/conversation'
+import { aiTurnProgressLabel, formatAIWorkedDuration, isAITurnProgressActive, type AITurnProgressStatus } from '@portal/agentkit/conversation'
 import { isValidTimestamp } from '@portal/agentkit/timestamp'
 import { useTurnWorkDuration } from '@portal/agentkit/turn-work-duration'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
@@ -462,10 +462,12 @@ watch(showThinking, shown => {
 watch(() => props.message.id, () => {
   inlineHover.close()
   expandedReasoning.value = new Set()
+  expanded.value = new Set()
+  progressChoice.value = undefined
 })
 const expanded = ref(new Set<string>())
 const progressChoice = ref<boolean>()
-const progressExpanded = computed(() => progressChoice.value ?? (isAITurnProgressActive(progressStatus.value) || stoppedTurn.value))
+const progressExpanded = computed(() => progressChoice.value ?? (stoppedTurn.value || Boolean(failurePhase.value)))
 const subagentTargets = computed(() => {
   const map = new Map<string, string>()
   for (const sub of props.subagents) {
@@ -584,12 +586,11 @@ const progressVisible = computed(() => {
   if (props.message.role !== 'assistant') return false
   if (stoppedTurn.value || failurePhase.value) return true
   if (!progress) return fallbackTools.value.length > 0
-  return isAITurnProgressActive(progress.status) || traceBlocks.value.length > 0 || Boolean(progress.plan?.steps.length)
+  return isAITurnProgressActive(progress.status) || traceBlocks.value.length > 0
 })
 const hasProgressDetails = computed(() =>
   Boolean(
     failurePresentation.value
-    || props.message.progress?.plan?.steps.length
     || traceBlocks.value.length
     || fallbackTools.value.length,
   ),
@@ -619,7 +620,13 @@ const fallbackTools = computed(() => {
 const workDuration = useTurnWorkDuration(() => {
   const message = props.message
   if (message.role !== 'assistant') return undefined
-  return { id: message.id, status: progressStatus.value, measuredMs: message.progress?.durationMS }
+  return {
+    id: message.id,
+    status: progressStatus.value,
+    measuredMs: message.progress?.durationMS,
+    runningSince: message.progress?.runningSince,
+    startedAt: message.progress?.startedAt,
+  }
 })
 const progressDuration = computed(() => workDuration.value === undefined ? undefined : formatAIWorkedDuration(workDuration.value))
 const activeThinkingHidden = computed(() =>
@@ -629,20 +636,64 @@ const activeThinkingHidden = computed(() =>
   && !progressTrace.value.some(block => block.kind === 'tool' && block.tool.pending)
   && progressTrace.value.some(block => block.kind === 'reasoning' && block.pending),
 )
+const progressFocus = computed(() => {
+  const explicit = props.message.progress?.focus?.trim()
+  if (!isAITurnProgressActive(progressStatus.value) || progressStatus.value === 'waiting') return ''
+  if (explicit) return explicit
+  for (let i = progressTrace.value.length - 1; i >= 0; i--) {
+    const block = progressTrace.value[i]
+    if (block.kind === 'tool' && block.tool.pending) {
+      const presented = presentToolActivity(block.tool, 'running', 'Running')
+      if (presented.title) return presented.title
+    }
+  }
+  for (let i = progressTrace.value.length - 1; i >= 0; i--) {
+    const block = progressTrace.value[i]
+    if (block.kind === 'commentary' && block.content.trim()) {
+      const preview = reasoningPreview(block.content)
+      if (preview) return preview
+    }
+    if (block.kind === 'reasoning' && block.pending && showThinking.value && block.content.trim()) {
+      const preview = reasoningPreview(block.content)
+      if (preview) return preview
+    }
+    if (block.kind === 'tool') {
+      const presented = presentToolActivity(block.tool, 'completed', 'Done')
+      if (presented.title) return presented.title
+    }
+  }
+  if (activeThinkingHidden.value) return 'Thinking…'
+  if (!props.message.content.trim()) {
+    return progressStatus.value === 'stopping' ? 'Stopping…' : 'Thinking…'
+  }
+  return ''
+})
+const editedDiffSummary = computed(() => {
+  const byPath = new Map<string, { additions: number; deletions: number }>()
+  for (const tool of toolsByID.value.values()) {
+    for (const diff of tool.diffs ?? []) {
+      const path = diff.path?.trim()
+      if (!path) continue
+      const prev = byPath.get(path)
+      const additions = diff.additions ?? 0
+      const deletions = diff.deletions ?? 0
+      if (!prev) byPath.set(path, { additions, deletions })
+      else byPath.set(path, { additions: prev.additions + additions, deletions: prev.deletions + deletions })
+    }
+  }
+  if (byPath.size === 0) return null
+  let additions = 0
+  let deletions = 0
+  for (const entry of byPath.values()) {
+    additions += entry.additions
+    deletions += entry.deletions
+  }
+  return { files: byPath.size, additions, deletions }
+})
 const progressLabel = computed(() => {
   const failure = failurePresentation.value
   if (!failure) {
     if (stoppedTurn.value) return stoppedLabel.value
-    const plan = props.message.progress?.plan
-    if (isAITurnProgressActive(progressStatus.value) && plan?.steps.length) {
-      const summary = aiPlanProgress(plan)
-      if (summary.activeLabel) {
-        return progressDuration.value ? `${summary.activeLabel} · ${progressDuration.value}` : summary.activeLabel
-      }
-    }
-    if (activeThinkingHidden.value) {
-      return progressDuration.value ? `Thinking for ${progressDuration.value}` : 'Thinking'
-    }
     return undefined
   }
   if (traceBlocks.value.length && progressDuration.value && !isAITurnProgressActive(progressStatus.value)) {
@@ -879,7 +930,7 @@ function activityRowsFor(block: Extract<TracePresentation, { kind: 'tools' }>): 
       needsReview,
       exitCode: outcome?.exitCode,
       error: !outcome && !!tool.error,
-      expandable: Boolean(outcome || tool.args || tool.result || tool.error),
+      expandable: Boolean(outcome || tool.args || tool.result || tool.error || tool.locations?.length || tool.diffs?.length),
       detailsId: `agents-action-details-${tool.id}`,
     }
   })
@@ -982,19 +1033,30 @@ onBeforeUnmount(() => {
       <template v-if="progressVisible" #progress>
         <span v-if="failurePresentation" class="sr-only" :role="failurePhase === 'failed' ? 'alert' : 'status'">{{ failurePresentation.title }}</span>
         <AITurnProgress
-          class="k-ai-turn-progress--divided"
           :turn-id="message.id"
           :status="progressStatus"
           :duration="progressDuration"
           :label="progressLabel"
+          :focus="progressFocus"
           :announce="stoppedTurn || (!announce && progressStatus === 'stopping')"
           :expanded="progressExpanded"
           :has-details="hasProgressDetails"
           @toggle="progressChoice = $event"
         >
-          <template v-if="message.runID && showRunLink && isAITurnProgressActive(progressStatus)" #actions>
-            <div class="agents-progress-actions" role="group" aria-label="Run controls">
-              <button class="k-ai-message-metadata__button k-ai-message-hover-action agents-message-run-link" type="button" @click="emit('view-run', message.runID!)">View run</button>
+          <template v-if="(message.runID && showRunLink && isAITurnProgressActive(progressStatus)) || (!isAITurnProgressActive(progressStatus) && editedDiffSummary && traceBlocks.length)" #actions>
+            <div class="agents-progress-actions" role="group" aria-label="Turn controls">
+              <button
+                v-if="!isAITurnProgressActive(progressStatus) && editedDiffSummary && traceBlocks.length"
+                type="button"
+                class="agents-diff-summary-chip"
+                :aria-expanded="progressExpanded"
+                @click="progressChoice = !progressExpanded"
+              >
+                <span>{{ editedDiffSummary.files }} {{ editedDiffSummary.files === 1 ? 'file' : 'files' }} edited</span>
+                <span v-if="editedDiffSummary.additions > 0" class="agents-diff-add">+{{ editedDiffSummary.additions }}</span>
+                <span v-if="editedDiffSummary.deletions > 0" class="agents-diff-del">-{{ editedDiffSummary.deletions }}</span>
+              </button>
+              <button v-if="message.runID && showRunLink && isAITurnProgressActive(progressStatus)" class="k-ai-message-metadata__button k-ai-message-hover-action agents-message-run-link" type="button" @click="emit('view-run', message.runID!)">View run</button>
             </div>
           </template>
           <template #details>
@@ -1011,19 +1073,6 @@ onBeforeUnmount(() => {
               </button>
               <TechnicalDetails :diagnostic="failureDiagnostic" compact copyable />
             </div>
-            <ol v-if="message.progress?.plan?.steps.length" class="agents-trace-plan" aria-label="Plan">
-              <li
-                v-for="(step, stepIdx) in message.progress.plan.steps"
-                :key="`${stepIdx}-${step.content}`"
-                class="agents-trace-plan__step"
-                :class="`is-${step.status}`"
-              >
-                <Check v-if="step.status === 'completed'" class="agents-trace-plan__icon" :size="12" :stroke-width="2" aria-hidden="true" />
-                <Loader2 v-else-if="step.status === 'in_progress'" class="agents-trace-plan__icon is-busy" :size="12" :stroke-width="2" aria-hidden="true" />
-                <Circle v-else class="agents-trace-plan__icon" :size="10" :stroke-width="1.75" aria-hidden="true" />
-                <span class="agents-trace-plan__text">{{ step.content }}</span>
-              </li>
-            </ol>
             <template v-for="block in traceBlocks" :key="block.id">
               <div
                 v-if="block.kind === 'commentary'"
@@ -1084,7 +1133,7 @@ onBeforeUnmount(() => {
               >
                 <template #details="{ row }">
                   <template v-for="tool in [toolsByID.get(row.id)]" :key="row.id">
-                    <AgentToolDetails v-if="tool" :tool="displayTool(tool)" />
+                    <AgentToolDetails v-if="tool" :tool="displayTool(tool)" :file-links="fileLinks" :can-open-file="canOpenFile" @open-file="emit('open-file', $event)" />
                   </template>
                 </template>
               </AITranscriptActivity>
@@ -1100,7 +1149,7 @@ onBeforeUnmount(() => {
             >
               <template #details="{ row }">
                 <template v-for="tool in [toolsByID.get(row.id)]" :key="row.id">
-                  <AgentToolDetails v-if="tool" :tool="displayTool(tool)" />
+                  <AgentToolDetails v-if="tool" :tool="displayTool(tool)" :file-links="fileLinks" :can-open-file="canOpenFile" @open-file="emit('open-file', $event)" />
                 </template>
               </template>
             </AITranscriptActivity>

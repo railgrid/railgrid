@@ -90,11 +90,16 @@ func (a *Adapter) harnessWorkspaceMCP(tp *TurnPlan, cluster string, turn assista
 func harnessWorkspacePrompt(includeUI, includeApps bool) string {
 	toolsDesc := "Its tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, and skills_search and skills_read (which find and load the workspace's skills). "
 	if includeUI {
-		toolsDesc = "Its tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, skills_search and skills_read (which find and load the workspace's skills), and render_ui and read_ui (which render and inspect interactive HTML widgets and prototype mocks in Railgrid's Workbench or inline in chat). "
+		toolsDesc = "Its tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, skills_search and skills_read (which find and load the workspace's skills), render_ui and read_ui (which render and inspect interactive HTML widgets and prototype mocks in Railgrid's Workbench or inline in chat), and update_focus (live single-line turn status indicator). "
 	}
 	prompt := "You are connected to the railgrid workspace this agent belongs to, as the MCP server \"" + HarnessWorkspaceMCPName + "\". " +
 		toolsDesc +
 		"They act as this agent, with what its identity is allowed. A call the agent's autonomy holds for a person is refused with a message saying so: do not retry it, say what you wanted to do."
+	if includeUI {
+		prompt += "\n\nLive Status Updates (`update_focus`): Tool calls are collapsed by default in the Railgrid chat UI, so the user only sees a single status line beneath the turn timer. " +
+			"On any multi-step task (2+ tool calls or any inspection, debugging, or editing workflow), ALWAYS call `update_focus` on MCP server \"" + HarnessWorkspaceMCPName + "\" with `{\"focus\": \"<3-8 word present-participle phrase>\"}` (for example, `{\"focus\": \"Inspecting auth token refresh flow\"}` or `{\"focus\": \"Running unit tests to verify fix\"}`) in parallel with your first tool call—you do not need to read its schema file first—and call it again whenever you transition to a distinct new phase. " +
+			"Skip it only for trivial replies that need no tool calls."
+	}
 	if includeApps {
 		prompt += "\n\nRailgrid is the target platform for building, previewing, and deploying end-to-end applications and add-ons in this workspace. " +
 			"When the user asks to build, modify, preview, or deploy an app, web app, website, service, or Railgrid add-on, create and manage it as a Railgrid Project using the \"" + HarnessWorkspaceMCPName + "\" MCP server's `apps__*` tools (`apps__list_templates`, `apps__create_project`, `apps__write_file`, `apps__edit_file`, `apps__sync_development`, `apps__promote_project`, etc.) rather than only writing standalone files in your local scratch directory. " +
@@ -146,7 +151,8 @@ func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Sco
 		},
 	}
 	if chat(turn.Trigger) {
-		sources = append(sources, a.generativeUITools(assistantengine.TurnContext{Session: session, Turn: turn}))
+		tc := assistantengine.TurnContext{Session: session, Turn: turn}
+		sources = append(sources, a.generativeUITools(tc), a.focusTools(tc))
 	}
 	var skipGroups []string
 	if HasEdgeWorkspace(session) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Request, SessionEvent, Turn } from '../types'
-import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, contentPartsOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, uiArtifactsOf, type ChatState } from './reducer'
+import { activeTurn, applyEvent, applyHistoryPage, applyItems, applySnapshot, attachmentsOf, availableCommandsOf, configOptionsOf, contentPartsOf, contextUsageOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, uiArtifactsOf, type ChatState } from './reducer'
 
 const S = 's1'
 let seq = 0
@@ -1481,5 +1481,58 @@ describe('reducer', () => {
     })
     const cleared = project(state).find(m => m.role === 'assistant')!
     expect(cleared.progress?.plan).toBeUndefined()
+  })
+
+  it('handles x.agents.focus, config_options, commands, context_usage, and suppresses update_focus/update_steps', () => {
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      turns: [turn('t1', 'running')],
+      items: [item('u1', 't1', 'user_message', 'completed', { seq: 1, content: 'go' })],
+      requests: [],
+      eventSeq: 1,
+    })
+    applyEvent(state, { sessionID: S, seq: 2, turnID: 't1', type: 'x.agents.focus', data: { focus: 'Inspecting ACP stream' }, createdAt: at(2) })
+    applyEvent(state, { sessionID: S, seq: 3, turnID: 't1', type: 'x.agents.config_options', data: { options: [{ id: 'mode', currentValue: 'accept-edits' }] }, createdAt: at(3) })
+    applyEvent(state, { sessionID: S, seq: 4, turnID: 't1', type: 'x.agents.commands', data: { commands: [{ name: '/compact', description: 'Compact' }, { name: 'review' }] }, createdAt: at(4) })
+    applyEvent(state, { sessionID: S, seq: 5, turnID: 't1', type: 'x.agents.context_usage', data: { used: 42000, size: 200000, inputTokens: 40000, outputTokens: 2000 }, createdAt: at(5) })
+    applyEvent(state, {
+      sessionID: S,
+      seq: 6,
+      turnID: 't1',
+      itemID: 'tc-focus',
+      type: 'item.completed',
+      data: { item: item('tc-focus', 't1', 'tool_call', 'completed', { seq: 2, data: { callID: 'c-f', name: 'MCP Tool update_focus', arguments: JSON.stringify({ ServerName: 'platform', ToolName: 'update_focus', Arguments: { focus: 'Wrapped' } }) } }) },
+      createdAt: at(6),
+    })
+    applyEvent(state, {
+      sessionID: S,
+      seq: 7,
+      turnID: 't1',
+      itemID: 'tc-steps',
+      type: 'item.completed',
+      data: { item: item('tc-steps', 't1', 'tool_call', 'completed', { seq: 3, data: { callID: 'c-s', name: 'update_steps', arguments: '{}' } }) },
+      createdAt: at(7),
+    })
+
+    expect(configOptionsOf(state)[0].currentValue).toBe('accept-edits')
+    expect(availableCommandsOf(state).map(c => c.name)).toEqual(['compact', 'review'])
+    expect(contextUsageOf(state)).toEqual({ used: 42000, size: 200000, inputTokens: 40000, outputTokens: 2000 })
+    const msg = project(state).find(m => m.role === 'assistant')!
+    expect(msg.progress?.focus).toBe('Inspecting ACP stream')
+    expect(msg.tools).toHaveLength(0)
+
+    // Older history pages do not hydrate settled-turn focus or overwrite live metadata.
+    applyHistoryPage(state, {
+      turns: [turn('t0', 'completed')],
+      items: [item('a0', 't0', 'agent_message', 'completed', { seq: 0.5, content: 'older' })],
+      requests: [],
+      events: [
+        { sessionID: S, seq: 0, turnID: 't0', type: 'x.agents.focus', data: { focus: 'Settled focus' }, createdAt: at(0) },
+        { sessionID: S, seq: 0, turnID: 't0', type: 'x.agents.commands', data: { commands: [{ name: 'stale' }] }, createdAt: at(0) },
+      ],
+      eventSeq: 0,
+    })
+    expect(state.focuses.has('t0')).toBe(false)
+    expect(availableCommandsOf(state).map(c => c.name)).toEqual(['compact', 'review'])
   })
 })

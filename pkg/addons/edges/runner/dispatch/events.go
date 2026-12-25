@@ -77,10 +77,11 @@ type stream struct {
 }
 
 type toolInFlight struct {
-	name  string
-	args  string
-	meta  ToolMeta
-	ended bool
+	name   string
+	args   string
+	meta   ToolMeta
+	output string
+	ended  bool
 }
 
 const streamSnapshotVersion = 1
@@ -319,6 +320,34 @@ func (s *stream) progress(event runner.Event) {
 		}
 		return
 	}
+	if opts, ok := configOptionsUpdate(event.Data); ok {
+		if len(opts) > 0 {
+			if smo, ok := s.obs.(SessionMetaObserver); ok {
+				smo.ConfigOptions(opts)
+			}
+		}
+		return
+	}
+	if cmds, ok := availableCommandsUpdate(event.Data); ok {
+		if smo, ok := s.obs.(SessionMetaObserver); ok {
+			smo.AvailableCommands(cmds)
+		}
+		return
+	}
+	if focus, ok := focusUpdate(event.Data); ok {
+		if focus != "" {
+			if fo, ok := s.obs.(FocusObserver); ok {
+				fo.Focus(focus)
+			}
+		}
+		return
+	}
+	if cu, ok := contextUsageUpdate(event.Data); ok {
+		if cuo, ok := s.obs.(ContextUsageObserver); ok {
+			cuo.ContextUsage(cu)
+		}
+		return
+	}
 	// Classify completed assistant messages without replaying Codex deltas.
 	if message, ok := completedMessage(event.Data); ok {
 		if message.ID != "" && s.messages[s.codexTurnID+"/"+message.ID] {
@@ -459,6 +488,70 @@ func modeUpdate(data json.RawMessage) (string, bool) {
 	return strings.TrimSpace(rec.Mode), true
 }
 
+func configOptionsUpdate(data json.RawMessage) ([]ConfigOption, bool) {
+	if len(data) == 0 {
+		return nil, false
+	}
+	var rec struct {
+		Type    string         `json:"type"`
+		Options []ConfigOption `json:"options"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.config_options" {
+		return nil, false
+	}
+	return rec.Options, true
+}
+
+func availableCommandsUpdate(data json.RawMessage) ([]AvailableCommand, bool) {
+	if len(data) == 0 {
+		return nil, false
+	}
+	var rec struct {
+		Type     string             `json:"type"`
+		Commands []AvailableCommand `json:"commands"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.available_commands" {
+		return nil, false
+	}
+	return rec.Commands, true
+}
+
+func focusUpdate(data json.RawMessage) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
+	var rec struct {
+		Type  string `json:"type"`
+		Focus string `json:"focus"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.focus" {
+		return "", false
+	}
+	return strings.TrimSpace(rec.Focus), true
+}
+
+func contextUsageUpdate(data json.RawMessage) (ContextUsage, bool) {
+	if len(data) == 0 {
+		return ContextUsage{}, false
+	}
+	var rec struct {
+		Type         string `json:"type"`
+		Used         int64  `json:"used"`
+		Size         int64  `json:"size"`
+		InputTokens  int64  `json:"inputTokens"`
+		OutputTokens int64  `json:"outputTokens"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.context_usage" {
+		return ContextUsage{}, false
+	}
+	return ContextUsage{
+		Used:         rec.Used,
+		Size:         rec.Size,
+		InputTokens:  rec.InputTokens,
+		OutputTokens: rec.OutputTokens,
+	}, true
+}
+
 // codexMessageDelta recognizes the data shape Codex's app-server emits for
 // item/agentMessage/delta. The type field was flattened to runner progress by
 // the adapter boundary, so this payload is how the normalizer distinguishes a
@@ -547,6 +640,9 @@ func (s *stream) tool(item harnessItem) {
 	seen, known := s.tools[item.ID]
 	if !known {
 		seen = toolInFlight{name: item.Name, args: item.Args, meta: item.Meta}
+		if !item.Done && item.Result != "" {
+			seen.output = item.Result
+		}
 		s.tools[item.ID] = seen
 		if tmo, ok := s.obs.(ToolMetaObserver); ok {
 			tmo.ToolStartWithMeta(item.ID, item.Name, item.Args, item.Meta)
@@ -554,12 +650,58 @@ func (s *stream) tool(item harnessItem) {
 			s.obs.ToolStart(item.ID, item.Name, item.Args)
 		}
 		seen = s.tools[item.ID]
+		if !item.Done && seen.output != "" {
+			if tuo, ok := s.obs.(ToolUpdateObserver); ok {
+				tuo.ToolUpdate(item.ID, seen.name, seen.args, seen.meta, seen.output)
+			}
+		}
 	} else {
-		if seen.args == "" && item.Args != "" {
+		prevMeta := seen.meta
+		prevName := seen.name
+		prevArgs := seen.args
+		seen.meta = mergeToolMeta(seen.meta, item.Meta)
+		if item.Name != "" && (seen.name == "" || (item.Meta.Title != "" && item.Meta.Title != prevMeta.Title) || seen.name == "tool") {
+			seen.name = item.Name
+		}
+		if item.Args != "" && (seen.args == "" || item.Args != seen.args) {
 			seen.args = item.Args
 		}
-		seen.meta = mergeToolMeta(seen.meta, item.Meta)
 		s.tools[item.ID] = seen
+		if !item.Done && !seen.ended {
+			metaChanged := seen.meta.Title != prevMeta.Title ||
+				seen.meta.Kind != prevMeta.Kind ||
+				len(seen.meta.Locations) != len(prevMeta.Locations) ||
+				len(seen.meta.Diffs) != len(prevMeta.Diffs)
+			if !metaChanged && len(seen.meta.Locations) > 0 {
+				for i := range seen.meta.Locations {
+					if seen.meta.Locations[i].Path != prevMeta.Locations[i].Path ||
+						(seen.meta.Locations[i].Line == nil) != (prevMeta.Locations[i].Line == nil) ||
+						(seen.meta.Locations[i].Line != nil && *seen.meta.Locations[i].Line != *prevMeta.Locations[i].Line) {
+						metaChanged = true
+						break
+					}
+				}
+			}
+			if !metaChanged && len(seen.meta.Diffs) > 0 {
+				for i := range seen.meta.Diffs {
+					if seen.meta.Diffs[i] != prevMeta.Diffs[i] {
+						metaChanged = true
+						break
+					}
+				}
+			}
+			outputChanged := item.Result != "" && item.Result != seen.output
+			if outputChanged {
+				seen.output = item.Result
+			}
+			s.tools[item.ID] = seen
+			changed := metaChanged || seen.name != prevName || seen.args != prevArgs || outputChanged
+			if changed {
+				if tuo, ok := s.obs.(ToolUpdateObserver); ok {
+					tuo.ToolUpdate(item.ID, seen.name, seen.args, seen.meta, seen.output)
+				}
+			}
+		}
 	}
 	if !item.Done || seen.ended {
 		return
@@ -567,9 +709,13 @@ func (s *stream) tool(item harnessItem) {
 	seen.ended = true
 	s.tools[item.ID] = seen
 	s.toolDuration += item.Duration
+	result := item.Result
+	if result == "" {
+		result = seen.output
+	}
 	s.obs.ToolEnd(ToolResult{
 		ID: item.ID, Name: seen.name, Args: seen.args,
-		Result: item.Result, Failed: item.Failed, ExitCode: item.ExitCode, Duration: item.Duration,
+		Result: result, Failed: item.Failed, ExitCode: item.ExitCode, Duration: item.Duration,
 		Meta: seen.meta,
 	})
 }

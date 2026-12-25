@@ -85,7 +85,7 @@ function setupAgentChatSkills(options: {
 
   const state = new Function(
     'computed', 'ref', 'watch', 'props', 'agent',
-    'sessionID', 'messagesHasSnapshot', 'selectingSessionID', 'chat', 'turn', 'stopping',
+    'sessionID', 'messagesHasSnapshot', 'selectingSessionID', 'chat', 'chatVersion', 'availableCommandsOf', 'turn', 'stopping',
     'draft', 'contentParts', 'attachmentsUnavailable', 'sending', 'agentReady', 'draftLoading',
     'draftReceipts', 'draftSkillIDs', 'toast', 'captureAuthority', 'authorityIsCurrent',
     'getCachedSkillCatalog', 'loadOrDedupeSkillCatalog',
@@ -101,7 +101,7 @@ function setupAgentChatSkills(options: {
     })()`,
   )(
     computed, ref, watch, props, agent,
-    sessionID, messagesHasSnapshot, selectingSessionID, chat, turn, stopping,
+    sessionID, messagesHasSnapshot, selectingSessionID, chat, ref(0), () => [], turn, stopping,
     draft, contentParts, attachmentsUnavailable, sending, agentReady, draftLoading,
     () => [], draftSkillIDs, (kind: string, message: string) => toasts.push({ kind, message }),
     () => ({ api: props.value.api }), () => true,

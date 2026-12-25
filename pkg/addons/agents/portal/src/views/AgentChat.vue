@@ -85,7 +85,7 @@ import {
   THREAD_SNAPSHOT_LIMIT,
 } from '../chat/threadCache'
 import {
-  activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, emptyChatState, oldestItemSeq,
+  activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, availableCommandsOf, emptyChatState, oldestItemSeq,
   pendingRequests, project, pullRequestsFromSession, pullRequestsOf, subagentsOf, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
 import {
@@ -2229,8 +2229,13 @@ const enabledComposerSkills = computed<AgentKitSkill[]>(() => {
       ...(skill.pinned ? { pinned: true } : {}),
     }))
 })
+const harnessCommands = computed<readonly { name: string; description?: string }[]>(() => {
+  chatVersion.value
+  return availableCommandsOf(chat.value)
+})
 const composerCommands = computed<AgentKitSlashCommand[]>(() => {
   const cmds: AgentKitSlashCommand[] = []
+  const seen = new Set<string>()
   if (props.allowBtw && !props.sideQuestion) {
     cmds.push({
       id: 'btw',
@@ -2239,15 +2244,37 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
       action: true,
       icon: 'side-question',
     })
+    seen.add('btw')
   }
   if (skillsAvailable.value) {
     cmds.push({ id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' })
+    seen.add('skill')
+  }
+  if (!props.sideQuestion) {
+    for (const cmd of harnessCommands.value) {
+      const key = cmd.name.toLowerCase()
+      if (!cmd.name || seen.has(key)) continue
+      seen.add(key)
+      cmds.push({
+        id: cmd.name,
+        label: cmd.name,
+        description: cmd.description || `Run /${cmd.name}`,
+        action: true,
+      })
+    }
   }
   return cmds
 })
-function handleComposerInvokeCommand(detail: { id: string; argument: string }): void {
+async function handleComposerInvokeCommand(detail: { id: string; argument: string }): Promise<void> {
   if (detail.id === 'btw' && props.allowBtw && !props.sideQuestion) {
     emit('invoke-btw', detail.argument)
+    return
+  }
+  if (!props.sideQuestion && harnessCommands.value.some(c => c.name.toLowerCase() === detail.id.toLowerCase())) {
+    const arg = detail.argument.trim()
+    draft.value = arg ? `/${detail.id} ${arg}` : `/${detail.id}`
+    contentParts.value = []
+    await send()
   }
 }
 const skillLabels = computed<Record<string, string>>(() => {

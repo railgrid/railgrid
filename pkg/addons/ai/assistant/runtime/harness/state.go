@@ -367,11 +367,16 @@ func (o *observer) note(err error) {
 	}
 }
 
-// PlanEvent and ModeEvent are journal extension events emitted for standard
-// ACP plan and mode updates.
+// PlanEvent, ModeEvent, ConfigOptionsEvent, AvailableCommandsEvent, FocusEvent,
+// and ContextUsageEvent are journal extension events emitted for standard ACP
+// session updates.
 const (
-	PlanEvent assistant.EventType = "x.agents.plan"
-	ModeEvent assistant.EventType = "x.agents.mode"
+	PlanEvent              assistant.EventType = "x.agents.plan"
+	ModeEvent              assistant.EventType = "x.agents.mode"
+	ConfigOptionsEvent     assistant.EventType = "x.agents.config_options"
+	AvailableCommandsEvent assistant.EventType = "x.agents.commands"
+	FocusEvent             assistant.EventType = "x.agents.focus"
+	ContextUsageEvent      assistant.EventType = "x.agents.context_usage"
 )
 
 func toRuntimeLocations(locs []dispatch.ToolLocation) []runtime.ToolLocation {
@@ -411,10 +416,14 @@ func toRuntimeMeta(meta dispatch.ToolMeta) *runtime.ToolMeta {
 }
 
 var (
-	_ dispatch.ReasoningObserver = (*observer)(nil)
-	_ dispatch.ToolMetaObserver  = (*observer)(nil)
-	_ dispatch.PlanObserver      = (*observer)(nil)
-	_ dispatch.ModeObserver      = (*observer)(nil)
+	_ dispatch.ReasoningObserver    = (*observer)(nil)
+	_ dispatch.ToolMetaObserver     = (*observer)(nil)
+	_ dispatch.ToolUpdateObserver   = (*observer)(nil)
+	_ dispatch.PlanObserver         = (*observer)(nil)
+	_ dispatch.ModeObserver         = (*observer)(nil)
+	_ dispatch.SessionMetaObserver  = (*observer)(nil)
+	_ dispatch.FocusObserver        = (*observer)(nil)
+	_ dispatch.ContextUsageObserver = (*observer)(nil)
 )
 
 func (o *observer) Text(delta string) {
@@ -460,6 +469,89 @@ func (o *observer) Mode(mode string) {
 		return
 	}
 	o.note(es.Event(o.ctx, ModeEvent, data))
+}
+
+func (o *observer) ConfigOptions(options []dispatch.ConfigOption) {
+	es, ok := o.t.sink.(runtime.EventSink)
+	if !ok || len(options) == 0 {
+		return
+	}
+	data, err := json.Marshal(struct {
+		Options []dispatch.ConfigOption `json:"options"`
+	}{Options: options})
+	if err != nil {
+		o.note(err)
+		return
+	}
+	o.note(es.Event(o.ctx, ConfigOptionsEvent, data))
+}
+
+func (o *observer) AvailableCommands(commands []dispatch.AvailableCommand) {
+	es, ok := o.t.sink.(runtime.EventSink)
+	if !ok {
+		return
+	}
+	if commands == nil {
+		commands = []dispatch.AvailableCommand{}
+	}
+	data, err := json.Marshal(struct {
+		Commands []dispatch.AvailableCommand `json:"commands"`
+	}{Commands: commands})
+	if err != nil {
+		o.note(err)
+		return
+	}
+	o.note(es.Event(o.ctx, AvailableCommandsEvent, data))
+}
+
+func (o *observer) Focus(focus string) {
+	focus = strings.TrimSpace(focus)
+	if focus == "" {
+		return
+	}
+	es, ok := o.t.sink.(runtime.EventSink)
+	if !ok {
+		return
+	}
+	data, err := json.Marshal(struct {
+		Focus string `json:"focus"`
+	}{Focus: focus})
+	if err != nil {
+		o.note(err)
+		return
+	}
+	o.note(es.Event(o.ctx, FocusEvent, data))
+}
+
+func (o *observer) ContextUsage(usage dispatch.ContextUsage) {
+	es, ok := o.t.sink.(runtime.EventSink)
+	if !ok {
+		return
+	}
+	data, err := json.Marshal(usage)
+	if err != nil {
+		o.note(err)
+		return
+	}
+	o.note(es.Event(o.ctx, ContextUsageEvent, data))
+}
+
+func (o *observer) ToolUpdate(id, name, args string, meta dispatch.ToolMeta, output string) {
+	if o.open != nil {
+		o.open[id] = dispatch.ToolResult{ID: id, Name: name, Args: args, Meta: meta}
+	}
+	tus, ok := o.t.sink.(runtime.ToolUpdateSink)
+	if !ok {
+		return
+	}
+	o.note(tus.ToolUpdate(o.ctx, runtime.ToolCall{
+		ID:        id,
+		Name:      name,
+		Arguments: args,
+		Title:     meta.Title,
+		Kind:      meta.Kind,
+		Meta:      toRuntimeMeta(meta),
+	}, output))
 }
 
 func (o *observer) ToolStart(id, name, args string) {
