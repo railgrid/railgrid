@@ -216,7 +216,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			t, _, err := tp.Token(ctx)
 			return t, err
 		}
-		for _, src := range a.addons.sources(ctx, scope.Cluster, tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone, token) {
+		for _, src := range a.addons.sources(ctx, scope.Cluster, tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone, tp.Background, token) {
 			add(src)
 		}
 	}

@@ -80,7 +80,7 @@ describe('AgentSkillsWorkbench built-in skills', () => {
     const result = new Function(
       'computed', 'nextTick', 'ref', 'watch',
       'LoadingSkeleton', 'InlineNotification', 'ResourceSectionCard', 'StatusBadge', 'Tabs', 'AIWorkbenchPane',
-      'filterAssistantSkills', 'toast', 'ArrowLeft', 'Loader2', 'Search', 'TriangleAlert', 'X',
+      'filterAssistantSkills', 'toast', 'ArrowLeft', 'Loader2', 'Search', 'Sparkles', 'TriangleAlert', 'X',
       'aiPageHref', 'followAddonLink', 'ConfigSaveFeedback', 'mutate', 'useAuthorityGuard', 'useStoreRevision',
       'withDefaults', 'defineProps', 'defineEmits',
       `${compiledWorkbench}
@@ -88,7 +88,7 @@ describe('AgentSkillsWorkbench built-in skills', () => {
     )(
       computed, nextTick, ref, watch,
       {}, {}, {}, {}, {}, {},
-      (items: unknown[]) => items, () => {}, {}, {}, {}, {}, {},
+      (items: unknown[]) => items, () => {}, {}, {}, {}, {}, {}, {},
       () => '#', () => {}, {}, async () => {},
       () => ({ captureAuthority: () => ({ store: props.store, api: props.api }), authorityIsCurrent: () => true }),
       () => ref(1),
@@ -115,6 +115,8 @@ describe('AgentSkillsWorkbench built-in skills', () => {
     expect(workbenchTemplate).toContain('v-if="selected.scope === \'system\'"')
     expect(workbenchTemplate).toContain("'Add-on skill'")
     expect(workbenchTemplate).toContain("'Built-in skill'")
+    expect(workbenchTemplate).toContain('Build skill')
+    expect(workbenchTemplate).toContain("emit('build-skill')")
   })
 
   it('defers requested-skill completion when the catalog is incomplete until retry finds the skill', async () => {
@@ -183,7 +185,7 @@ describe('AgentSkillsWorkbench built-in skills', () => {
     const result = new Function(
       'computed', 'nextTick', 'ref', 'watch',
       'LoadingSkeleton', 'InlineNotification', 'ResourceSectionCard', 'StatusBadge', 'Tabs', 'AIWorkbenchPane',
-      'filterAssistantSkills', 'toast', 'ArrowLeft', 'Loader2', 'Search', 'TriangleAlert', 'X',
+      'filterAssistantSkills', 'toast', 'ArrowLeft', 'Loader2', 'Search', 'Sparkles', 'TriangleAlert', 'X',
       'aiPageHref', 'followAddonLink', 'ConfigSaveFeedback', 'mutate', 'useAuthorityGuard', 'useStoreRevision',
       'withDefaults', 'defineProps', 'defineEmits',
       `${compiledWorkbench}
@@ -191,7 +193,7 @@ describe('AgentSkillsWorkbench built-in skills', () => {
     )(
       computed, nextTick, ref, watch,
       {}, {}, {}, {}, {}, {},
-      (items: unknown[]) => items, () => {}, {}, {}, {}, {}, {},
+      (items: unknown[]) => items, () => {}, {}, {}, {}, {}, {}, {},
       () => '#', () => {}, {}, async () => {},
       () => ({ captureAuthority: () => ({ store: props.store, api: props.api }), authorityIsCurrent: () => true }),
       () => ref(1),

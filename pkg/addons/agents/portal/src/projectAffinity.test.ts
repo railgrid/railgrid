@@ -9,8 +9,10 @@ import {
   hasNewProjectDraftHandoff,
   isSessionProjectUnlinked,
   latestSessionForProject,
+  BUILD_SKILL_PRIMED_DRAFT,
   NEW_PROJECT_PRIMED_DRAFT,
   normalizeProjectList,
+  offerAgentDraftHandoff,
   offerNewProjectDraftHandoff,
   offerPendingProjectHandoff,
   projectFromSession,
@@ -21,6 +23,7 @@ import {
   setSessionProjectsCache,
   settleSessionUnlinkCache,
   syncSessionProjectFromServer,
+  takeAgentDraftHandoff,
   takeNewProjectDraftHandoff,
   takePendingProjectHandoff,
   takePendingProjectTabHandoff,
@@ -175,6 +178,14 @@ describe('projectAffinity', () => {
     expect(takeNewProjectDraftHandoff('c1')).toBe('Create a new project ')
     expect(hasNewProjectDraftHandoff('c1')).toBe(false)
     expect(takeNewProjectDraftHandoff('c1')).toBeUndefined()
+  })
+
+  it('offers and consumes one-shot primed draft scoped to cluster and agent', () => {
+    offerAgentDraftHandoff('c1', 'antigravity', BUILD_SKILL_PRIMED_DRAFT)
+    expect(takeAgentDraftHandoff('c2', 'antigravity')).toBeUndefined()
+    expect(takeAgentDraftHandoff('c1', 'other-agent')).toBeUndefined()
+    expect(takeAgentDraftHandoff('c1', 'antigravity')).toBe(BUILD_SKILL_PRIMED_DRAFT)
+    expect(takeAgentDraftHandoff('c1', 'antigravity')).toBeUndefined()
   })
 
   it('writes an explicit cleared tombstone on unlink so stale session.settings.project is overridden', () => {

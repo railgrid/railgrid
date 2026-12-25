@@ -17,7 +17,7 @@ import { filterAssistantSkills } from '@portal/agentkit/composerSkillsSearch'
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
 import { toast } from '@portal/portalkit/toast'
 import { computed, nextTick, ref, watch } from 'vue'
-import { ArrowLeft, Loader2, Search, TriangleAlert, X } from 'lucide-vue-next'
+import { ArrowLeft, Loader2, Search, Sparkles, TriangleAlert, X } from 'lucide-vue-next'
 import { aiPageHref, followAddonLink, type ApiClient } from '../api'
 import ConfigSaveFeedback, { type ConfigSaveStatus } from '../components/ConfigSaveFeedback.vue'
 import { mutate } from '../mutate'
@@ -33,8 +33,9 @@ const props = withDefaults(defineProps<{
   name: string
   active?: boolean
   requestedSkill?: { id: string; nonce: number } | null
-}>(), { active: true, requestedSkill: null })
-const emit = defineEmits<{ 'requested-skill-handled': [nonce: number] }>()
+  canBuildSkill?: boolean
+}>(), { active: true, requestedSkill: null, canBuildSkill: false })
+const emit = defineEmits<{ 'requested-skill-handled': [nonce: number]; 'build-skill': [] }>()
 const revision = useStoreRevision(() => props.store)
 const { captureAuthority, authorityIsCurrent } = useAuthorityGuard(() => props.store, () => props.api)
 const catalog = ref<AgentSkillCatalog>({ skills: [], warnings: [] })
@@ -233,7 +234,10 @@ watch([() => props.name, () => props.api], () => {
 
 <template>
   <AIWorkbenchPane title="Skills" description="Choose which skills this agent can load.">
-    <template #actions><a class="k-btn k-btn--ghost" :href="aiPageHref(api.ctx, 'skills')" @click="followAddonLink(api.ctx, 'ai', 'skills', $event)">Open library</a></template>
+    <template #actions>
+      <button v-if="canBuildSkill" type="button" class="k-btn k-btn--ghost" @click="emit('build-skill')"><Sparkles :size="14" aria-hidden="true" /> Build skill</button>
+      <a class="k-btn k-btn--ghost" :href="aiPageHref(api.ctx, 'skills')" @click="followAddonLink(api.ctx, 'ai', 'skills', $event)">Open library</a>
+    </template>
 
     <div v-if="selected" ref="detailHeading" tabindex="-1" class="agents-skill-detail" role="region" aria-label="Skill details">
       <button type="button" class="k-btn k-btn--ghost k-back-action" @click="closeSkill"><ArrowLeft :size="14" aria-hidden="true" /> Skills</button>

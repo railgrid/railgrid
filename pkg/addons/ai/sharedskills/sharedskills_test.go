@@ -43,8 +43,8 @@ func TestLoadShippedSkills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(skills) != 7 {
-		t.Fatalf("%d skills, want the 7 the add-on ships", len(skills))
+	if len(skills) != 9 {
+		t.Fatalf("%d skills, want the 9 the add-on ships", len(skills))
 	}
 	for _, skill := range skills {
 		parsed, err := aiskills.ParseSkill([]byte(skill.Spec.Document), aiskills.DefaultLimits())

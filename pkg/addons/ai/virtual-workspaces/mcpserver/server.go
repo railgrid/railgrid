@@ -45,6 +45,7 @@ import (
 
 var (
 	modelsGVR          = aiv1alpha1.SchemeGroupVersion.WithResource("models")
+	skillsGVR          = aiv1alpha1.SchemeGroupVersion.WithResource("skills")
 	toolConnectionsGVR = aiv1alpha1.SchemeGroupVersion.WithResource("toolconnections")
 )
 
@@ -83,6 +84,7 @@ func NewHandler(callers Callers, kinds []readtools.Kind) http.Handler {
 			Instructions: "The models, skills and tool connections of your railgrid workspace. " +
 				"list_models shows which models can be used and which is the default; " +
 				"list_skills and get_skill read the skills of the platform and of the workspace, reusable instructions; " +
+				"validate_skill, create_skill and update_skill validate, create and partially update workspace skills (platform SharedSkills and add-on skills are read-only); " +
 				"list_tool_connections shows the external tool sources an assistant may be granted. " +
 				"Model providers and their keys are set up in the portal.",
 		})
@@ -144,6 +146,9 @@ type getSkillInput struct {
 
 type getSkillOutput struct {
 	skillSummary
+	// ResourceVersion is the workspace Skill object's Kubernetes
+	// resourceVersion, for optimistic concurrency with update_skill.
+	ResourceVersion string `json:"resourceVersion,omitempty"`
 	// Content is the skill's instructions, the body of its SKILL.md.
 	Content string `json:"content"`
 	// Files are the files the instructions refer to.
@@ -261,6 +266,13 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 			return nil, getSkillOutput{}, fmt.Errorf("skill %q is turned off in this workspace", in.Name)
 		}
 		out := getSkillOutput{skillSummary: summaryOf(entry), Content: entry.Content}
+		if entry.Scope == aiskills.ScopeWorkspace && entry.PackagePath != "" {
+			if dyn, err := client(); err == nil {
+				if obj, err := dyn.Resource(skillsGVR).Get(ctx, entry.PackagePath, metav1.GetOptions{}); err == nil {
+					out.ResourceVersion = obj.GetResourceVersion()
+				}
+			}
+		}
 		for _, resource := range entry.Resources {
 			read, err := snapshot.ReadResource(ctx, entry.QualifiedName, resource.Path, aiskills.ResourceReadOptions{})
 			if err != nil {
@@ -295,6 +307,8 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		}
 		return &mcp.CallToolResult{Meta: sources(toolConnectionsGVR, items)}, out, nil
 	})
+
+	registerSkillWriteTools(srv, client)
 }
 
 func list(ctx context.Context, client func() (dynamic.Interface, error), gvr schema.GroupVersionResource) ([]unstructured.Unstructured, error) {

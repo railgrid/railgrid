@@ -150,6 +150,10 @@ describe('Console AgentManageView and Console subviews', () => {
     expect(agentSkillsConsoleSource).not.toContain('agents-console-segmented')
     expect(agentSkillsConsoleSource).not.toContain('AIWorkbenchPane')
     expect(agentSkillsConsoleSource).not.toContain('<Tabs')
+    expect(agentSkillsConsoleSource).toContain('Build skill')
+    expect(agentSkillsConsoleSource).toContain("emit('build-skill')")
+    expect(agentManageSource).toContain('can-build-skill')
+    expect(agentManageSource).toContain('offerAgentDraftHandoff(props.api.cluster, props.name, BUILD_SKILL_PRIMED_DRAFT)')
   })
 })
 

@@ -54,6 +54,7 @@ import {
   setSessionProjectsCache,
   settleSessionUnlinkCache,
   syncSessionProjectFromServer,
+  takeAgentDraftHandoff,
   takeProjectPromptHandoff,
 } from '../projectAffinity'
 import { setSessionFolderCache } from '../threadFolders'
@@ -3122,6 +3123,16 @@ if (handoffPayload) {
     pendingAutoSendWaitsSkills.value = handedSkills.length > 0
     pendingAutoSend.value = true
     handoffPayload = undefined
+  }
+}
+if (!props.threadId && !props.sideQuestion && !pendingHandoff.value && !pendingAutoSend.value) {
+  const primedDraft = takeAgentDraftHandoff(props.api.cluster, props.name)
+  if (primedDraft) {
+    firstSelection = false
+    sessionID.value = ''
+    draft.value = primedDraft
+    contentParts.value = [{ type: 'text', text: primedDraft }]
+    pendingPrimedFocus.value = true
   }
 }
 watch([() => readiness.value.state, pendingAutoSend], ([state]) => {

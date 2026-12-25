@@ -7,7 +7,7 @@ import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import { resolveConfirm } from '@portal/portalkit/confirm'
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
 import { BookOpen, Cpu, KeyRound, Wrench } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { RailgridContext } from './types'
 import { setBasePath, setContext } from './api'
 import { addonHref } from './links'
@@ -53,6 +53,47 @@ const tabs = computed(() => ([
 ] as Array<{ id: Section; label: string; icon: typeof Cpu }>).map(tab => ({ ...tab, href: addonHref(tab.id) })))
 const showTabs = computed(() => route.value.view === 'list')
 const key = computed(() => `${generation.value}:${props.ctx?.subPath ?? ''}`)
+const assistantAvailable = computed(() => Boolean(props.ctx?.assistantAvailable && props.ctx?.askAssistant))
+
+function askAssistant(draft: string) {
+  props.ctx?.askAssistant?.(draft)
+}
+
+watch(
+  [() => props.ctx, () => route.value.section],
+  ([ctx, section], _prev, onCleanup) => {
+    if (!ctx?.onAssistantEvent || section !== 'skills') return
+    const off = ctx.onAssistantEvent(event => {
+      if (event.type !== 'resource' || event.resource !== 'skills') return false
+      navigate(`skills/${encodeURIComponent(event.name)}`)
+      return true
+    })
+    onCleanup(off)
+  },
+  { immediate: true },
+)
+
+watch(
+  [() => props.ctx, () => route.value],
+  ([ctx, currentRoute]) => {
+    if (!ctx?.publishViewState) return
+    if (currentRoute.section !== 'skills') {
+      ctx.publishViewState(null)
+      return
+    }
+    const tags = ctx.viewStateSkillTags ? { skillTags: ['planning', 'writing'] } : {}
+    ctx.publishViewState({
+      mode: currentRoute.view,
+      ...(currentRoute.view !== 'create' && currentRoute.name ? { selected: [currentRoute.name] } : {}),
+      ...tags,
+    })
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  props.ctx?.publishViewState?.(null)
+})
 
 // navigate moves the address bar through the console's router, so back and
 // forward work across the add-on's pages.
@@ -87,7 +128,8 @@ function navigate(path: string, replace = false) {
       </template>
 
       <SkillsLibrary v-else-if="route.section === 'skills'" :key="`${generation}:skills:${route.view === 'list' ? 'list' : route.view}`"
-        :mode="route.view" :name="route.view === 'create' ? undefined : route.name" @navigate="navigate" />
+        :mode="route.view" :name="route.view === 'create' ? undefined : route.name"
+        :assistant-available="assistantAvailable" @ask-assistant="askAssistant" @navigate="navigate" />
 
       <Connections v-else :key="key" :view="route.view" :name="route.view === 'detail' ? route.name : undefined" :type="route.view === 'create' ? route.type : undefined" @navigate="navigate" />
     </template>

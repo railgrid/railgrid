@@ -34,8 +34,8 @@ test('assistantSlashToken supports colons, underscores, digits, and hyphens for 
   assert.equal(composer.consumeAssistantSlashToken('run /system:build'), 'run ')
 })
 
-test('resolveSkillVisual maps build-addon, build-app, and railgrid-auth to colorful Railgrid icon and assigns distinct monochrome presets', () => {
-  for (const id of ['system:build-addon', 'system:build-app', 'system:railgrid-auth', 'build-app']) {
+test('resolveSkillVisual maps build-addon, build-app, build-skill, learn, and railgrid-auth to colorful Railgrid icon and assigns distinct monochrome presets', () => {
+  for (const id of ['system:build-addon', 'system:build-app', 'system:build-skill', 'system:learn', 'system:railgrid-auth', 'build-app']) {
     assert.deepEqual(skillIcons.resolveSkillVisual({ id, scope: 'system' }), {
       preset: 'railgrid',
       colorful: true,

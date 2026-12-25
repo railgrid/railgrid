@@ -30,7 +30,7 @@ export interface SkillIconSpec {
   shapes: readonly SkillIconShape[]
 }
 
-export const RAILGRID_BUILTIN_SKILLS = new Set(['build-addon', 'build-app', 'railgrid-auth'])
+export const RAILGRID_BUILTIN_SKILLS = new Set(['build-addon', 'build-app', 'build-skill', 'learn', 'railgrid-auth'])
 
 const KNOWN_PRESETS = new Set<SkillIconPreset>([
   'railgrid',

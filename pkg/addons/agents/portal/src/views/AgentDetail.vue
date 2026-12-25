@@ -92,6 +92,7 @@ const emit = defineEmits<{ navigate: [route: Route, mode?: NavMode] }>()
 const revision = useStoreRevision(() => props.store)
 const chatView = ref<{
   startNewChat: () => void
+  setDraft?: (text: string) => void
   setSessionProject: (projectName: string | null) => Promise<void>
   setSessionProjects?: (projects: readonly string[] | null) => Promise<void>
   draftScope?: string
@@ -564,6 +565,11 @@ function openSkillsTab(skillID?: string): void {
   selectWorkbenchTab('skills')
 }
 
+function handleBuildSkill(): void {
+  chatView.value?.setDraft?.('Use the system:build-skill skill to help me design and create a new workspace skill.')
+  if (workspaceCompact.value) closeWorkbench()
+}
+
 const previousWorkbenchTabBeforeLauncher = ref<WorkbenchTab | null>(null)
 
 watch([activeProjectName, activeSessionID], () => {
@@ -920,7 +926,7 @@ async function remove(): Promise<void> {
                   <RunDetail v-if="runsMounted && runId" :key="runId" :store="store" :api="api" :run-id="runId" :embedded-agent="name" @navigate="handleChildNavigate" />
                 </template>
                 <template #skills>
-                  <AgentSkillsWorkbench v-if="skillsMounted" :store="store" :api="api" :name="name" :active="workspaceOpen && workbenchTab === 'skills'" :requested-skill="requestedSkill" @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }" />
+                  <AgentSkillsWorkbench v-if="skillsMounted" :store="store" :api="api" :name="name" :active="workspaceOpen && workbenchTab === 'skills'" :requested-skill="requestedSkill" can-build-skill @build-skill="handleBuildSkill" @requested-skill-handled="nonce => { if (requestedSkill?.nonce === nonce) requestedSkill = null }" />
                 </template>
                 <template #subagent="{ tab }">
                   <SubagentWorkbenchView

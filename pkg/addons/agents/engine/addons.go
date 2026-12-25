@@ -38,6 +38,8 @@ import (
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 )
@@ -191,7 +193,7 @@ func (t *refreshingBearerTransport) WrappedRoundTripper() http.RoundTripper {
 // identity is meant to reach every add-on's endpoint (spec.workspacePermissions not None):
 // then one that refuses it is reported too, where otherwise an add-on the
 // Agent was not granted is left out in silence, as a person's choice.
-func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bool, token func(context.Context) (string, error), skipGroups ...string) []tools.Source {
+func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, background bool, token func(context.Context) (string, error), skipGroups ...string) []tools.Source {
 	bearer, err := token(ctx)
 	if err != nil {
 		return []tools.Source{failing(fmt.Errorf("the add-ons' tools: minting the agent's token: %w", err))}
@@ -210,7 +212,7 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bo
 			out = append(out, failing(fmt.Errorf("the %s add-on's tools: %w", b.prefix, err)))
 			continue
 		}
-		out = append(out, tools.MCP{
+		var src tools.Source = tools.MCP{
 			Prefix:     b.prefix,
 			Endpoint:   tools.WorkspaceMCPEndpoint(d.base.String(), cluster, b.group, version),
 			Token:      func(context.Context) (string, error) { return bearer, nil },
@@ -225,9 +227,32 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted bo
 			// has checked the turn is this Agent's and live
 			// (apps/projects OnBehalf): it needs to know the turn.
 			NameTurn: b.group == appsv1alpha1.GroupName,
-		})
+		}
+		if background && b.group == aiv1alpha1.GroupName {
+			src = gateAIWriteTools(src)
+		}
+		out = append(out, src)
 	}
 	return out
+}
+
+// gateAIWriteTools marks every non-read-only tool of the ai.railgrid.ai MCP
+// server as ApprovalAlways during unattended/background turns so a webhook or
+// scheduled run cannot silently mutate workspace-wide skills, regardless of
+// the APIBinding's name/prefix.
+func gateAIWriteTools(src tools.Source) tools.Source {
+	return tools.SourceFunc(func(ctx context.Context, turn tools.TurnInfo) (tools.Set, error) {
+		set, err := src.Open(ctx, turn)
+		if err != nil {
+			return set, err
+		}
+		for i := range set.Tools {
+			if set.Tools[i].Effect != assistant.ToolRead {
+				set.Tools[i].Approval = tools.ApprovalAlways
+			}
+		}
+		return set, nil
+	})
 }
 
 type cachedAddonInstructions struct {
