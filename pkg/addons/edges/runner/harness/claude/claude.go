@@ -697,6 +697,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			return result, fmt.Errorf("additional directory %q rejected: %w", dir, err)
 		}
 	}
+	if launch.InputDir != "" {
+		if err := a.validateWorkdir(launch.InputDir); err != nil {
+			return result, fmt.Errorf("input directory %q rejected: %w", launch.InputDir, err)
+		}
+	}
 	mode, err := a.effectivePermissionMode(launch)
 	if err != nil {
 		return result, err
@@ -766,9 +771,13 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		Secrets:                 expandedSecrets,
 	}
 
+	extraDirs := launch.AdditionalDirs
+	if launch.InputDir != "" && !slices.Contains(launch.AdditionalDirs, launch.InputDir) {
+		extraDirs = append(append([]string(nil), launch.AdditionalDirs...), launch.InputDir)
+	}
 	fingerprint := acp.SessionFingerprint(
 		launch.Workdir,
-		strings.Join(launch.AdditionalDirs, "\x00"),
+		strings.Join(extraDirs, "\x00"),
 		fmt.Sprint(mode == PermissionBypass),
 		fmt.Sprint(mode == PermissionDefault),
 		strings.Join(allowedTools, "\x00"),
@@ -794,9 +803,9 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			ClientCapabilities: clientCapabilities(),
 			SessionID:          launch.SessionID,
 			Cwd:                launch.Workdir,
-			AdditionalDirs:     launch.AdditionalDirs,
+			AdditionalDirs:     extraDirs,
 			SystemPrompt:       launch.SystemPrompt,
-			Meta:               sessionMeta(mode, allowedTools, launch.AdditionalDirs),
+			Meta:               sessionMeta(mode, allowedTools, extraDirs),
 			MCPServers:         attachedMCP,
 			Fingerprint:        fingerprint,
 		},

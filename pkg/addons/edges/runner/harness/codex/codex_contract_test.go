@@ -708,3 +708,44 @@ func TestCodexWarmSessionReuse(t *testing.T) {
 		t.Fatalf("expected turn 1 to skip default model and turn 2 to switch to gpt-6.2-astra, got modelSetCount=%d lastModel=%q", modelSetCount, lastModel)
 	}
 }
+
+func TestCodexInputDirValidated(t *testing.T) {
+	stateDir := t.TempDir()
+	worktreeRoot := t.TempDir()
+	workdir := filepath.Join(worktreeRoot, "task-1", "attempt-1")
+	inputDir := filepath.Join(worktreeRoot, ".inputs", "attempt-1")
+	if err := os.MkdirAll(workdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(inputDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := makeFakeCodexScript(t, stateDir, "basic")
+	adapter := New(Config{
+		Binary:        bin,
+		Home:          t.TempDir(),
+		WorktreeRoot:  worktreeRoot,
+		AllowHostAuth: true,
+	}).(*Adapter)
+	defer func() { _ = adapter.Close() }()
+	outside := t.TempDir()
+	if _, err := adapter.Run(context.Background(), harness.Launch{
+		AttemptID:    "att-bad",
+		Workdir:      workdir,
+		InputDir:     outside,
+		Instructions: "read file",
+		Credential:   harness.Credential{Kind: harness.CredentialCodexHost},
+	}, nil); err == nil {
+		t.Fatal("expected invalid InputDir outside WorktreeRoot to be rejected")
+	}
+	res, err := adapter.Run(context.Background(), harness.Launch{
+		AttemptID:    "att-ok",
+		Workdir:      workdir,
+		InputDir:     inputDir,
+		Instructions: "read file",
+		Credential:   harness.Credential{Kind: harness.CredentialCodexHost},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run with valid InputDir: res=%+v err=%v", res, err)
+	}
+}

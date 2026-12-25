@@ -2250,3 +2250,83 @@ func TestAntigravityWarmSessionReuse(t *testing.T) {
 		t.Fatalf("expected model change on turn 2 to send set_config_option, got modelSetCount=%d", modelSetCount)
 	}
 }
+
+func TestAntigravityInputDirValidatedAndNotAddedAsWorkspaceFolder(t *testing.T) {
+	bin, stateDir := fakeAgyBinary(t, "native-system-prompt")
+	worktreeRoot := t.TempDir()
+	workdir := filepath.Join(worktreeRoot, "task-1", "attempt-1")
+	inputDir := filepath.Join(worktreeRoot, ".inputs", "attempt-1")
+	if err := os.MkdirAll(workdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(inputDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	adapter := New(Config{
+		Binary:        bin,
+		Home:          t.TempDir(),
+		WorktreeRoot:  worktreeRoot,
+		AllowHostAuth: true,
+	}).(*Adapter)
+	defer func() { _ = adapter.Close() }()
+	outside := t.TempDir()
+	if _, err := adapter.Run(context.Background(), harness.Launch{
+		AttemptID:    "att-bad",
+		Workdir:      workdir,
+		InputDir:     outside,
+		Instructions: "read file",
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityHost},
+	}, nil); err == nil {
+		t.Fatal("expected invalid InputDir outside WorktreeRoot to be rejected")
+	}
+	res, err := adapter.Run(context.Background(), harness.Launch{
+		AttemptID:    "att-ok",
+		Workdir:      workdir,
+		InputDir:     inputDir,
+		Instructions: "read file",
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityHost},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run with valid InputDir: res=%+v err=%v", res, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "Additional workspace folders attached to this session:") {
+		t.Fatalf("InputDir must not be listed as an additional workspace folder: %s", raw)
+	}
+}
+
+func TestAntigravityMediaRootsNativeHostAuth(t *testing.T) {
+	bin, _ := fakeAgyBinary(t, "native-system-prompt")
+	nativeHome := t.TempDir()
+	t.Setenv("HOME", nativeHome)
+	adapter := New(Config{Binary: bin, Home: "", AllowHostAuth: true}).(*Adapter)
+	defer func() { _ = adapter.Close() }()
+	res, err := adapter.Run(context.Background(), harness.Launch{
+		AttemptID:    "att-media-host",
+		Workdir:      t.TempDir(),
+		SystemPrompt: "Test.",
+		Instructions: "Generate a cat.",
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityHost},
+	}, nil)
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run: res=%+v err=%v", res, err)
+	}
+	if res.SessionID == "" {
+		t.Fatal("expected non-empty SessionID")
+	}
+	wantCLI := filepath.Join(nativeHome, ".gemini", "antigravity-cli", "brain", res.SessionID)
+	wantLegacy := filepath.Join(nativeHome, ".gemini", "antigravity", "brain", res.SessionID)
+	if len(res.MediaRoots) < 2 || res.MediaRoots[0] != wantCLI || res.MediaRoots[1] != wantLegacy {
+		t.Fatalf("MediaRoots = %v, want [%s %s]", res.MediaRoots, wantCLI, wantLegacy)
+	}
+	wantFreshCLI := filepath.Join(nativeHome, ".gemini", "antigravity-cli", "brain")
+	wantFreshLegacy := filepath.Join(nativeHome, ".gemini", "antigravity", "brain")
+	if len(res.MediaFreshRoots) != 2 ||
+		res.MediaFreshRoots[0].Dir != wantFreshCLI || res.MediaFreshRoots[0].NotBefore.IsZero() ||
+		res.MediaFreshRoots[1].Dir != wantFreshLegacy || res.MediaFreshRoots[1].NotBefore.IsZero() {
+		t.Fatalf("unexpected MediaFreshRoots: %+v", res.MediaFreshRoots)
+	}
+}
