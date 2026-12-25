@@ -1133,7 +1133,7 @@ func (s *Store) SessionSnapshot(ctx context.Context, scope assistant.Scope, view
 		metaExt, err := queryAll(ctx, tx, scanEvent, `
 			SELECT `+eventColumns+` FROM (
 				SELECT DISTINCT ON (type) `+eventColumns+` FROM assistant_events
-				WHERE cluster = $1 AND session_id = $2 AND type IN ('x.agents.commands', 'x.agents.config_options', 'x.agents.context_usage')
+				WHERE cluster = $1 AND session_id = $2 AND type IN ('x.agents.available_commands', 'x.agents.config_options', 'x.agents.context_usage')
 				ORDER BY type, seq DESC
 			) latest ORDER BY seq`, scope.Cluster, id)
 		if err != nil {
@@ -1237,7 +1237,7 @@ func (s *Store) AppendEvent(ctx context.Context, event assistant.Event) (assista
 				event.Cluster, event.SessionID, event.ItemID); err != nil {
 				return err
 			}
-		case "x.agents.commands", "x.agents.config_options", "x.agents.context_usage":
+		case "x.agents.available_commands", "x.agents.config_options", "x.agents.context_usage":
 			if _, err := tx.ExecContext(ctx, `
 				DELETE FROM assistant_events
 				WHERE cluster = $1 AND session_id = $2 AND type = $3`,

@@ -181,7 +181,7 @@ func TestCredentialMCPServersAdvertised(t *testing.T) {
 
 // The tools a server pre-approves reach the launch as they were sent.
 func TestCredentialMCPServerAllowedToolsReachTheLaunch(t *testing.T) {
-	credential, err := harnessCredentialOf(&runner.HarnessCredential{Kind: string(harness.CredentialClaudeOAuth), Value: "tok", MCPServers: []runner.MCPServer{
+	credential, err := harnessCredentialOf(&runner.HarnessCredential{Kind: string(harness.CredentialClaudeHost), MCPServers: []runner.MCPServer{
 		{Name: "agent", URL: "https://hub.example/mcp", Token: "tok"},
 		{Name: "workspace", URL: "https://hub.example/mcp", Token: "tok", AllowedTools: []string{"skills_search", "skills_read"}},
 	}})
@@ -256,7 +256,7 @@ func TestCredentialMCPServersValidation(t *testing.T) {
 		{"pattern allowed tool", withTools("skills_search(x)"), "not a tool name"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			credential, err := harnessCredentialOf(&runner.HarnessCredential{Kind: string(harness.CredentialClaudeOAuth), Value: "tok", MCPServers: test.servers})
+			credential, err := harnessCredentialOf(&runner.HarnessCredential{Kind: string(harness.CredentialClaudeHost), MCPServers: test.servers})
 			switch {
 			case test.wantErr == "" && err != nil:
 				t.Fatalf("unexpected error: %v", err)

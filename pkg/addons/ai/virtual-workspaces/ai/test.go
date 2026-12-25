@@ -195,6 +195,9 @@ func (s *Server) test(ctx context.Context, r *http.Request, req virtualworkspace
 	)
 	switch in.AuthMode {
 	case "", aiv1alpha1.ModelProviderAuthSecret:
+		if in.Type.Harness() {
+			return nil, &verbError{Code: "invalid_input", Message: fmt.Sprintf(`harness provider %q requires authMode "host"; secret-backed harness credentials are not supported`, in.Type)}
+		}
 	case aiv1alpha1.ModelProviderAuthHost:
 		if !in.Type.Harness() {
 			return nil, &verbError{Code: "invalid_input", Message: `authMode "host" is only supported for harness providers (claude-code, codex, antigravity)`}
@@ -258,9 +261,6 @@ func (s *Server) test(ctx context.Context, r *http.Request, req virtualworkspace
 		models = []string{}
 	}
 	message := fmt.Sprintf("%s: the provider listed %d model(s)", what, len(models))
-	if spec.Type.Harness() {
-		message = fmt.Sprintf("%s is a %s credential of the right shape; a coding harness cannot be asked which models it serves", what, spec.Type)
-	}
 	return &TestResult{Models: models, Message: message}, nil
 }
 
@@ -277,23 +277,11 @@ func draft(in TestInput) (aiv1alpha1.ModelProviderSpec, string, *verbError) {
 			return invalid("an openai-compatible provider needs baseURL")
 		}
 	case aiv1alpha1.ModelProviderOpenAI, aiv1alpha1.ModelProviderAnthropic, aiv1alpha1.ModelProviderGoogle:
-	case aiv1alpha1.ModelProviderClaudeCode, aiv1alpha1.ModelProviderCodex, aiv1alpha1.ModelProviderAntigravity:
-		if spec.BaseURL != "" {
-			return invalid("a coding-harness credential has no baseURL")
-		}
 	default:
 		return invalid("type %q is not a provider type", in.Type)
 	}
 	if spec.BaseURL != "" && !strings.HasPrefix(spec.BaseURL, "http://") && !strings.HasPrefix(spec.BaseURL, "https://") {
 		return invalid("baseURL must be an http(s) URL")
-	}
-	switch {
-	case spec.Type == aiv1alpha1.ModelProviderClaudeCode && in.SecretKey != "" && in.SecretKey != aiv1alpha1.SecretKeyOAuthToken && in.SecretKey != aiv1alpha1.SecretKeyAPIKey:
-		return invalid("a claude-code credential is an oauthToken or an apiKey")
-	case spec.Type == aiv1alpha1.ModelProviderCodex && in.SecretKey != "" && in.SecretKey != aiv1alpha1.SecretKeyCodexAuth:
-		return invalid("a codex credential is an auth.json")
-	case spec.Type == aiv1alpha1.ModelProviderAntigravity && in.SecretKey != "" && in.SecretKey != aiv1alpha1.SecretKeyAPIKey && in.SecretKey != aiv1alpha1.SecretKeyADC:
-		return invalid("an antigravity credential is an apiKey or an adc.json")
 	}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "draft"}, Data: map[string][]byte{spec.SecretKey(): []byte(in.APIKey)}}
 	credential, err := probe.Credential(spec, secret)
@@ -326,6 +314,9 @@ func (s *Server) saved(ctx context.Context, r *http.Request, req virtualworkspac
 	}
 	if provider.Spec.HostAuth() {
 		return provider.Spec, "", nil
+	}
+	if provider.Spec.Type.Harness() {
+		return none, "", &verbError{Code: "invalid_input", Message: fmt.Sprintf(`harness provider %q requires authMode "host"; secret-backed harness credentials are not supported`, provider.Spec.Type)}
 	}
 	if provider.Spec.SecretRef == nil || provider.Spec.SecretRef.Name == "" {
 		return none, "", &verbError{Code: "secret_unresolved", Message: "provider has no secretRef"}

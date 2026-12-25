@@ -60,6 +60,8 @@ export {
   type ChatMessage,
   type Item,
   type PendingApproval,
+  type PermissionOptionView,
+  type PlanReviewCard,
   type QuestionAnswers,
   type QuestionReply,
   type Request,

@@ -10,6 +10,7 @@
 export function formatToolLabel(name: string): string {
   const raw = name.trim()
   if (!raw) return 'Tool'
+  if (raw === 'exit_plan_mode' || raw.endsWith('__exit_plan_mode')) return 'Exited plan mode'
   if (/\s/.test(raw)) {
     const runMatch = raw.match(/^(run)\s+([a-zA-Z0-9_]+)$/i)
     if (runMatch) {

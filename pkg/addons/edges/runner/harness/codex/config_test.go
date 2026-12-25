@@ -158,12 +158,12 @@ func TestFullAccessPolicyReachesStartAndResume(t *testing.T) {
 			stateDir := t.TempDir()
 			binary := makeFakeCodexScript(t, stateDir, "host-ready")
 			home, root, work := workdirFixture(t)
-			a := New(Config{Binary: binary, Home: home, WorktreeRoot: root, RegistryURLs: []string{}})
+			a := New(Config{Binary: binary, Home: home, WorktreeRoot: root, RegistryURLs: []string{}, AllowHostAuth: true})
 			info, err := a.Probe(t.Context())
 			if err != nil || info.SandboxMode != "danger-full-access" {
 				t.Fatalf("probe policy: %+v %v", info, err)
 			}
-			launch := harness.Launch{AttemptID: "full-access-test", Workdir: work, Instructions: "hello", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}
+			launch := harness.Launch{AttemptID: "full-access-test", Workdir: work, Instructions: "hello", Credential: harness.Credential{Kind: harness.CredentialCodexHost}}
 			if resume {
 				launch.SessionID = "codex-sess-1"
 			}

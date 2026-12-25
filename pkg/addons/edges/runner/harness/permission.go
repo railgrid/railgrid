@@ -19,6 +19,7 @@ package harness
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 // The permission round-trip: how a harness that wants to run something its
@@ -58,6 +59,16 @@ type PermissionRequest struct {
 	// harness proposed it. It is what the human is shown and what the verdict
 	// authorizes — that call, those arguments.
 	Input string `json:"input,omitempty"`
+	// Options carries ceiling-filtered ACP permission choices when the prompt
+	// offers more than binary Allow/Deny (for example ExitPlanMode options).
+	Options []PermissionOption `json:"options,omitempty"`
+}
+
+// PermissionOption is one choice presented in ACP session/request_permission.
+type PermissionOption struct {
+	OptionID string `json:"optionId"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
 }
 
 // PermissionVerdict is a human's answer to a PermissionRequest.
@@ -67,8 +78,9 @@ type PermissionRequest struct {
 // what the harness is told, and it is the only place the human's words reach
 // the model.
 type PermissionVerdict struct {
-	Allow   bool   `json:"allow"`
-	Message string `json:"message,omitempty"`
+	Allow    bool   `json:"allow"`
+	OptionID string `json:"optionId,omitempty"`
+	Message  string `json:"message,omitempty"`
 }
 
 // PermissionAsker is how an adapter reaches a human mid-turn. The runner
@@ -88,6 +100,9 @@ type PermissionAsker interface {
 // (acceptEdits or bypassPermissions); a caller may request a lower mode for a
 // single launch, never escalate past the ceiling.
 const (
+	// PermissionModePlan runs in read-only planning mode, gating mutating tool
+	// calls until the user approves execution.
+	PermissionModePlan = "plan"
 	// PermissionModeDefault prompts on edits and commands/tools.
 	PermissionModeDefault = "default"
 	// PermissionModeAcceptEdits auto-approves edits inside the workdir and
@@ -101,7 +116,7 @@ const (
 // one of the supported per-launch permission modes.
 func ValidPermissionMode(mode string) bool {
 	switch mode {
-	case "", PermissionModeDefault, PermissionModeAcceptEdits, PermissionModeBypass:
+	case "", PermissionModePlan, PermissionModeDefault, PermissionModeAcceptEdits, PermissionModeBypass:
 		return true
 	default:
 		return false
@@ -114,14 +129,16 @@ func permissionModeRank(mode string) int {
 		return 2
 	case PermissionModeAcceptEdits:
 		return 1
+	case PermissionModePlan:
+		return -1
 	default:
-		// default and any unknown value fail closed to the strictest rank.
+		// default and any unknown value fail closed to the strictest non-plan rank.
 		return 0
 	}
 }
 
 // ResolvePermissionMode validates the edge ceiling (empty, acceptEdits, or
-// bypassPermissions) and the per-launch requested mode (empty, default,
+// bypassPermissions) and the per-launch requested mode (empty, plan, default,
 // acceptEdits, or bypassPermissions), then caps requested at the ceiling.
 func ResolvePermissionMode(harnessName, ceiling, requested string) (string, error) {
 	switch ceiling {
@@ -132,9 +149,27 @@ func ResolvePermissionMode(harnessName, ceiling, requested string) (string, erro
 		return "", fmt.Errorf("unsupported %s permission mode %q (use %s or %s)", harnessName, ceiling, PermissionModeAcceptEdits, PermissionModeBypass)
 	}
 	if !ValidPermissionMode(requested) {
-		return "", fmt.Errorf("unsupported %s launch permission mode %q (use %s, %s, or %s)", harnessName, requested, PermissionModeDefault, PermissionModeAcceptEdits, PermissionModeBypass)
+		return "", fmt.Errorf("unsupported %s launch permission mode %q (use %s, %s, %s, or %s)", harnessName, requested, PermissionModePlan, PermissionModeDefault, PermissionModeAcceptEdits, PermissionModeBypass)
 	}
 	return EffectivePermissionMode(ceiling, requested), nil
+}
+
+// ErrPermissionCeilingExceeded indicates a live mode update tried to exceed
+// the edge's configured permission ceiling.
+var ErrPermissionCeilingExceeded = fmt.Errorf("permission mode exceeds edge ceiling")
+
+// ClassifyPermissionOptionKind classifies an ACP permission option kind as
+// allow (true, true), reject/deny (false, true), or unknown (false, false).
+func ClassifyPermissionOptionKind(kind string) (allow bool, known bool) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	switch {
+	case strings.HasPrefix(k, "allow") || strings.HasPrefix(k, "approve"):
+		return true, true
+	case strings.HasPrefix(k, "reject") || strings.HasPrefix(k, "deny"):
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 // EffectivePermissionMode returns the permission mode a launch should run with,
@@ -152,9 +187,46 @@ func EffectivePermissionMode(ceiling, requested string) string {
 		switch requested {
 		case PermissionModeAcceptEdits:
 			return PermissionModeAcceptEdits
+		case PermissionModePlan:
+			return PermissionModePlan
 		default:
 			return PermissionModeDefault
 		}
 	}
 	return maxMode
+}
+
+// IsReadOnlyToolName reports whether a tool name (optionally prefixed with an
+// MCP server namespace such as "server__") looks read-only and contains no
+// mutating verb tokens.
+func IsReadOnlyToolName(name string) bool {
+	t := strings.ToLower(strings.TrimSpace(name))
+	if t == "" {
+		return false
+	}
+	if idx := strings.LastIndex(t, "__"); idx >= 0 && idx+2 < len(t) {
+		t = t[idx+2:]
+	}
+	tokens := strings.FieldsFunc(t, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	if len(tokens) == 0 {
+		return false
+	}
+	for _, tok := range tokens {
+		switch tok {
+		case "create", "update", "delete", "remove", "purge", "drop", "truncate",
+			"write", "edit", "replace", "patch", "modify", "mutate", "put", "post",
+			"exec", "execute", "run", "apply", "merge", "deploy", "sync", "reset",
+			"rebuild", "clear", "revoke", "send", "trigger", "set", "approve", "grant",
+			"insert", "upsert", "add", "append", "rename", "move", "copy", "close",
+			"cancel", "kill", "stop", "start", "restart", "publish", "push", "commit":
+			return false
+		}
+	}
+	switch tokens[0] {
+	case "get", "list", "read", "search", "find", "inspect", "describe", "show", "view", "lookup":
+		return true
+	}
+	return false
 }

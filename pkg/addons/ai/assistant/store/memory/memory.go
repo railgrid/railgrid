@@ -792,7 +792,7 @@ func (s *Store) SessionSnapshot(_ context.Context, scope assistant.Scope, viewer
 			latestByType[typ] = cloneEvent(*ev)
 		}
 		switch typ {
-		case "x.agents.commands", "x.agents.config_options", "x.agents.context_usage":
+		case "x.agents.available_commands", "x.agents.config_options", "x.agents.context_usage":
 			latestSessionMeta[typ] = cloneEvent(*ev)
 		}
 	}
@@ -878,7 +878,7 @@ func (s *Store) AppendEvent(_ context.Context, event assistant.Event) (assistant
 		events = slices.DeleteFunc(events, func(e *assistant.Event) bool {
 			return e.ItemID == event.ItemID && (e.Type == assistant.EventItemDelta || e.Type == assistant.EventItemUpdated)
 		})
-	case "x.agents.commands", "x.agents.config_options", "x.agents.context_usage":
+	case "x.agents.available_commands", "x.agents.config_options", "x.agents.context_usage":
 		events = slices.DeleteFunc(events, func(e *assistant.Event) bool {
 			return e.Type == event.Type
 		})

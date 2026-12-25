@@ -133,6 +133,12 @@ type ModeObserver interface {
 	Mode(mode string)
 }
 
+// ModeTransitionObserver is an optional Observer extension receiving ACP mode
+// updates along with whether the update occurred while a prompt was in flight.
+type ModeTransitionObserver interface {
+	ModeChanged(mode string, inPrompt bool)
+}
+
 // ConfigOptionValue is one selectable value for an ACP config option.
 type ConfigOptionValue struct {
 	Value       string `json:"value"`

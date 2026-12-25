@@ -736,6 +736,12 @@ func (r *Runner) DeleteFolderWorkspace(ctx context.Context, workspaceKey string)
 			errs = append(errs, err)
 			continue
 		}
+		if evictor, ok := r.adapter.(harness.WorkdirEvictor); ok {
+			if err := evictor.EvictWorkdir(expectedDir); err != nil {
+				errs = append(errs, fmt.Errorf("evict pooled sessions for %s: %w", f.ID, err))
+				continue
+			}
+		}
 		if ef, ok := cfg.findEnrolledFolder(f.ID); ok && ef.Path != "" {
 			if resolved, rErr := filepath.EvalSymlinks(ef.Path); rErr == nil && resolved == filepath.Clean(ef.Path) {
 				unlock := r.lockFolderRepo(resolved)

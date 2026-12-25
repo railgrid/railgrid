@@ -168,11 +168,9 @@ export const DEFAULT_BASE_URL: Partial<Record<ProviderType, string>> = {
   google: 'https://generativelanguage.googleapis.com',
 }
 
-// defaultSecretKey is the Secret entry a provider type reads when its
-// secretRef names none (the API's ModelProviderSpec.SecretKey).
-export function defaultSecretKey(type: string): string {
-  if (type === 'claude-code') return 'oauthToken'
-  if (type === 'codex') return 'auth.json'
+// defaultSecretKey is the Secret entry a chat provider reads when its
+// secretRef names none.
+export function defaultSecretKey(_type: string): string {
   return 'apiKey'
 }
 
@@ -292,7 +290,7 @@ export interface ProviderDraft {
   type: ProviderType
   authMode?: ProviderAuthMode
   baseURL?: string
-  // secretKey is the Secret entry: claude-code's oauthToken or apiKey, or antigravity's apiKey or adc.json.
+  // secretKey is the Secret entry for chat providers (defaults to apiKey).
   secretKey?: string
   credential?: string
 }
@@ -404,7 +402,7 @@ export const api = {
   // createProvider creates the ModelProvider, then the Secret it names, in
   // that order so the Secret can be owned by it.
   async createProvider(name: string, draft: ProviderDraft): Promise<ModelProvider> {
-    if (isHarness(draft.type) && draft.authMode === 'host') {
+    if (isHarness(draft.type)) {
       const spec: Record<string, unknown> = { type: draft.type, authMode: 'host' }
       const created = await kube().create<Raw>(PROVIDERS, { apiVersion: API_VERSION, kind: 'ModelProvider', metadata: { name }, spec } as Raw)
       return provider(created)
@@ -422,7 +420,7 @@ export const api = {
   // key in the provider's Secret. The type stays: a different kind of key is
   // a different provider.
   async updateProvider(current: ModelProvider, change: { authMode?: ProviderAuthMode; baseURL?: string; secretKey?: string; credential?: string }): Promise<void> {
-    if (isHarness(current.type) && change.authMode === 'host') {
+    if (isHarness(current.type)) {
       await kube().patch<Raw>(PROVIDERS, current.name, { spec: { baseURL: null, authMode: 'host', secretRef: null } })
       if (current.secretName) {
         try {
@@ -458,13 +456,21 @@ export const api = {
   // an exception: it is shown as v1 showed a failed probe.
   async testProvider(name: string, draft?: ProviderDraft): Promise<ProbeResult> {
     const input = draft
-      ? {
-          type: draft.type,
-          authMode: draft.authMode || undefined,
-          baseURL: draft.baseURL || undefined,
-          secretKey: draft.authMode === 'host' ? undefined : (draft.secretKey || undefined),
-          apiKey: draft.authMode === 'host' ? undefined : draft.credential,
-        }
+      ? isHarness(draft.type)
+        ? {
+            type: draft.type,
+            authMode: 'host' as const,
+            baseURL: undefined,
+            secretKey: undefined,
+            apiKey: undefined,
+          }
+        : {
+            type: draft.type,
+            authMode: draft.authMode || undefined,
+            baseURL: draft.baseURL || undefined,
+            secretKey: draft.secretKey || undefined,
+            apiKey: draft.credential,
+          }
       : {}
     return fetchVerb(kube().verbPath(PROVIDERS, name, 'test'), input)
   },

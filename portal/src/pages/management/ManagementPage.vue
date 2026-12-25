@@ -206,7 +206,7 @@ function handleLogout() {
           :to="s.to"
           class="shell-nav-link flex h-8 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-200"
           :class="route.path === s.to
-            ? 'bg-accent-subtle text-accent shadow-[0_0_14px_var(--color-accent-glow)]'
+            ? 'bg-accent-subtle text-accent shell-nav-active'
             : 'text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
           :aria-current="route.path === s.to ? 'page' : undefined"
           :aria-label="isDrawerLabelsVisible ? undefined : s.label"
@@ -311,9 +311,6 @@ function handleLogout() {
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
-}
-.shell-sidebar-overlay--left {
-  box-shadow: 12px 0 32px -8px color-mix(in srgb, var(--color-text-primary) 14%, transparent);
 }
 .shell-sidebar-toggle[type="button"] {
   width: 24px;

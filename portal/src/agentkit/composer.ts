@@ -221,7 +221,7 @@ export interface AgentKitSlashCommand {
   label: string
   description: string
   action?: boolean
-  icon?: 'side-question'
+  icon?: 'side-question' | 'plan'
 }
 
 export function filterAgentKitSlashCommands(query: string, commands: readonly AgentKitSlashCommand[]): AgentKitSlashCommand[] {

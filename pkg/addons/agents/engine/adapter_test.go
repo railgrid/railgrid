@@ -406,8 +406,7 @@ func newFixture(t *testing.T, a *agentsv1alpha1.Agent) *fixture {
 			Spec: agentsv1alpha1.ChannelSpec{Type: agentsv1alpha1.ChannelTelegram, Target: "42", SecretRef: &agentsv1alpha1.LocalObjectReference{Name: "tg-bot"}}},
 		secret("tg-bot", map[string]string{agentsv1alpha1.SecretKeyToken: "bot-token"}),
 		&aiv1alpha1.ModelProvider{ObjectMeta: metav1.ObjectMeta{Name: "claude"}, Spec: aiv1alpha1.ModelProviderSpec{
-			Type: aiv1alpha1.ModelProviderClaudeCode, SecretRef: &aiv1alpha1.SecretKeyRef{Name: "claude-key", Key: "apiKey"}}},
-		secret("claude-key", map[string]string{"apiKey": "sk-ant-test"}),
+			Type: aiv1alpha1.ModelProviderClaudeCode, AuthMode: aiv1alpha1.ModelProviderAuthHost}},
 		&aiv1alpha1.Model{ObjectMeta: metav1.ObjectMeta{Name: "sonnet", Generation: 1},
 			Spec: aiv1alpha1.ModelSpec{ProviderRef: aiv1alpha1.LocalObjectReference{Name: "claude"}, Model: "sonnet"}},
 		&aiv1alpha1.ToolConnection{ObjectMeta: metav1.ObjectMeta{Name: "gh"}, Spec: aiv1alpha1.ToolConnectionSpec{

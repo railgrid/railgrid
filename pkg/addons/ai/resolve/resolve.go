@@ -130,6 +130,9 @@ func resolveProvider(ctx context.Context, c client.Reader, provider *aiv1alpha1.
 	if provider.Spec.AuthMode == aiv1alpha1.ModelProviderAuthHost && !provider.Spec.Type.Harness() {
 		return "", "", fmt.Errorf("%s: authMode %q is only supported for harness providers: %w", errPrefix, provider.Spec.AuthMode, ErrNotReady)
 	}
+	if provider.Spec.Type.Harness() && !provider.Spec.HostAuth() {
+		return "", "", fmt.Errorf("%s: harness provider %q requires authMode %q; secret-backed harness credentials are not supported: %w", errPrefix, provider.Spec.Type, aiv1alpha1.ModelProviderAuthHost, ErrNotReady)
+	}
 	if provider.Spec.HostAuth() {
 		return "", "", nil
 	}

@@ -978,7 +978,7 @@ func testStartRequest(commit string) runner.StartRequest {
 // carry. The fake adapter ignores its value; what is under test is that the
 // runner refuses to launch without one.
 func testHarnessCredential() *runner.HarnessCredential {
-	return &runner.HarnessCredential{Kind: string(harness.CredentialClaudeOAuth), Value: "test-oauth-token"}
+	return &runner.HarnessCredential{Kind: string(harness.CredentialClaudeHost)}
 }
 
 func waitForPhase(t *testing.T, testRunner *Runner, attemptID string, want runner.Phase) {
@@ -1073,12 +1073,9 @@ func TestHarnessCredentialOfAntigravity(t *testing.T) {
 		{name: "claude-host-nonempty", cred: runner.HarnessCredential{Kind: string(harness.CredentialClaudeHost), Value: "secret"}, wantErr: "must not carry"},
 		{name: "codex-host-empty", cred: runner.HarnessCredential{Kind: string(harness.CredentialCodexHost)}},
 		{name: "codex-host-nonempty", cred: runner.HarnessCredential{Kind: string(harness.CredentialCodexHost), Value: "secret"}, wantErr: "must not carry"},
-		{name: "apikey-ok", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey), Value: "AIzaSyTest"}},
-		{name: "apikey-empty", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey)}, wantErr: "empty"},
-		{name: "apikey-newline", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityAPIKey), Value: "a\nb"}, wantErr: "whitespace"},
-		{name: "adc-ok", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityADC), Value: "{\n  \"type\": \"authorized_user\"\n}"}},
-		{name: "adc-bad-json", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityADC), Value: "not-json"}, wantErr: "JSON object"},
-		{name: "adc-array", cred: runner.HarnessCredential{Kind: string(harness.CredentialAntigravityADC), Value: "[]"}, wantErr: "JSON object"},
+		{name: "legacy-byo-rejected", cred: runner.HarnessCredential{Kind: "claude-oauth", Value: "tok"}, wantErr: "not supported"},
+		{name: "apikey-rejected", cred: runner.HarnessCredential{Kind: "antigravity-apikey", Value: "AIzaSyTest"}, wantErr: "not supported"},
+		{name: "adc-rejected", cred: runner.HarnessCredential{Kind: "antigravity-adc", Value: `{"type":"authorized_user"}`}, wantErr: "not supported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := harnessCredentialOf(&tc.cred)

@@ -53,16 +53,12 @@ func runFakeCodexACP(args []string) int {
 	}
 	scenario := os.Getenv("FAKE_CODEX_SCENARIO")
 	stateDir := os.Getenv("FAKE_CODEX_STATE_DIR")
-	if stateDir == "" && scenario == "gate-prompt" {
-		stateDir, _ = os.Getwd()
-	}
 	if stateDir != "" {
 		_ = os.WriteFile(filepath.Join(stateDir, "env.json"), mustJSON(os.Environ()), 0o600)
 		if cfg := os.Getenv("CODEX_CONFIG"); cfg != "" {
 			_ = os.WriteFile(filepath.Join(stateDir, "codex_config.json"), []byte(cfg), 0o600)
 		}
 		if home := os.Getenv("CODEX_HOME"); home != "" {
-			_ = os.WriteFile(filepath.Join(stateDir, "seen-codex-home"), []byte(home), 0o600)
 			if data, err := os.ReadFile(filepath.Join(home, "auth.json")); err == nil {
 				_ = os.WriteFile(filepath.Join(stateDir, "seen-auth.json"), data, 0o600)
 			}
@@ -144,16 +140,6 @@ func runFakeCodexACP(args []string) int {
 		case "session/set_config_option":
 			writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 		case "session/prompt":
-			if scenario == "gate-prompt" && stateDir != "" {
-				_ = os.WriteFile(filepath.Join(stateDir, "prompt-entered"), []byte("1"), 0o600)
-				gate := filepath.Join(stateDir, "prompt-release")
-				for i := 0; i < 600; i++ {
-					if _, err := os.Stat(gate); err == nil {
-						break
-					}
-					time.Sleep(5 * time.Millisecond)
-				}
-			}
 			if scenario == "mcp-policy" {
 				ask := func(permID, toolName string) string {
 					writeRPC(map[string]any{
@@ -323,8 +309,7 @@ func TestCodexEphemeralAuthIsolationConfigAndRedaction(t *testing.T) {
 		Model:           "gpt-6.2-sol",
 		ReasoningEffort: "high",
 		Credential: harness.Credential{
-			Kind:  harness.CredentialCodexAuth,
-			Value: `{"access_token":"ephemeral-tok"}`,
+			Kind: harness.CredentialCodexHost,
 			Environment: []harness.EnvironmentVariable{
 				{Name: "GH_TOKEN", Value: "ghp_secret_tok"},
 			},
@@ -343,14 +328,7 @@ func TestCodexEphemeralAuthIsolationConfigAndRedaction(t *testing.T) {
 	if res.Phase != "completed" || res.SessionID != "codex-sess-1" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	// Host home marker must NOT be visible to ephemeral codex-auth launch.
-	if _, err := os.Stat(filepath.Join(stateDir, "saw-host-marker")); err == nil {
-		t.Fatal("ephemeral codex-auth launch saw host home!")
-	}
-	// Ephemeral auth.json must be removed after Run returns, while host auth.json stays intact.
-	if _, err := os.Stat(filepath.Join(home+".auth-home", "auth.json")); err == nil {
-		t.Fatal("ephemeral auth.json was not deleted after Run")
-	}
+	// Host auth.json must stay intact.
 	if data, err := os.ReadFile(filepath.Join(home, "auth.json")); err != nil || string(data) != `{"host":true}` {
 		t.Fatalf("host auth.json was modified: %q %v", data, err)
 	}
@@ -364,8 +342,13 @@ func TestCodexEphemeralAuthIsolationConfigAndRedaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	features := cfg["features"].(map[string]any)
-	if features["apps"] != false || features["plugins"] != false || features["hooks"] != false || features["default_mode_request_user_input"] != true {
-		t.Fatalf("unexpected BYO features: %+v", features)
+	if features["default_mode_request_user_input"] != true {
+		t.Fatalf("unexpected features: %+v", features)
+	}
+	for _, forbidden := range []string{"apps", "plugins", "hooks"} {
+		if _, ok := features[forbidden]; ok {
+			t.Fatalf("feature %q should not be disabled: %+v", forbidden, features)
+		}
 	}
 	if cfg["suppress_unstable_features_warning"] != true {
 		t.Fatalf("suppress_unstable_features_warning = %v, want true", cfg["suppress_unstable_features_warning"])
@@ -398,7 +381,7 @@ func TestCodexEphemeralAuthIsolationConfigAndRedaction(t *testing.T) {
 	}
 }
 
-func TestCodexNativeHostAuthOmitsCodexHomeAndBYOIsolates(t *testing.T) {
+func TestCodexNativeHostAuthOmitsCodexHomeAndRejectsBYO(t *testing.T) {
 	fakeUserHome := t.TempDir()
 	t.Setenv("HOME", fakeUserHome)
 	t.Setenv("CODEX_HOME", "")
@@ -414,8 +397,7 @@ func TestCodexNativeHostAuthOmitsCodexHomeAndBYOIsolates(t *testing.T) {
 	}
 	stateDir := t.TempDir()
 	bin := makeFakeCodexScript(t, stateDir, "host-ready")
-	credState := t.TempDir()
-	a := New(Config{Binary: bin, CredentialStateDir: credState, AllowHostAuth: true}).(*Adapter)
+	a := New(Config{Binary: bin, AllowHostAuth: true}).(*Adapter)
 	res, err := a.Run(context.Background(), harness.Launch{
 		AttemptID:    "native-host",
 		Workdir:      t.TempDir(),
@@ -425,48 +407,17 @@ func TestCodexNativeHostAuthOmitsCodexHomeAndBYOIsolates(t *testing.T) {
 	if err != nil || res.Phase != "completed" {
 		t.Fatalf("native host Run: res=%+v err=%v", res, err)
 	}
-	hostEnv := readEnvMap(t, filepath.Join(stateDir, "env.json"))
-	if hostEnv["CODEX_HOME"] != "" {
-		t.Fatalf("native host child unexpectedly received CODEX_HOME=%q", hostEnv["CODEX_HOME"])
-	}
-	var hostCfg map[string]any
-	if err := json.Unmarshal([]byte(hostEnv["CODEX_CONFIG"]), &hostCfg); err != nil {
-		t.Fatalf("unmarshal host CODEX_CONFIG: %v", err)
-	}
-	hostFeatures := hostCfg["features"].(map[string]any)
-	for _, flag := range []string{"apps", "plugins", "hooks"} {
-		if _, ok := hostFeatures[flag]; ok {
-			t.Fatalf("native host CODEX_CONFIG unexpectedly disabled %q: %+v", flag, hostFeatures)
-		}
+	if env := readEnvMap(t, filepath.Join(stateDir, "env.json")); env["CODEX_HOME"] != "" {
+		t.Fatalf("native host child unexpectedly received CODEX_HOME=%q", env["CODEX_HOME"])
 	}
 	res, err = a.Run(context.Background(), harness.Launch{
-		TaskID:       "byo-task",
 		AttemptID:    "byo-codex",
 		Workdir:      t.TempDir(),
 		Instructions: "hi",
-		Credential:   harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`},
+		Credential:   harness.Credential{Kind: harness.CredentialKind("codex-auth"), Value: `{"access_token":"tok"}`},
 	}, nil)
-	if err != nil || res.Phase != "completed" {
-		t.Fatalf("BYO Run: res=%+v err=%v", res, err)
-	}
-	wantBYOPrefix := filepath.Join(credState, "auth-home", "tasks") + string(filepath.Separator)
-	byoEnv := readEnvMap(t, filepath.Join(stateDir, "env.json"))
-	byoHome := byoEnv["CODEX_HOME"]
-	if !strings.HasPrefix(byoHome, wantBYOPrefix) {
-		t.Fatalf("BYO child CODEX_HOME=%q, want under %q", byoHome, wantBYOPrefix)
-	}
-	var byoCfg map[string]any
-	if err := json.Unmarshal([]byte(byoEnv["CODEX_CONFIG"]), &byoCfg); err != nil {
-		t.Fatalf("unmarshal BYO CODEX_CONFIG: %v", err)
-	}
-	byoFeatures := byoCfg["features"].(map[string]any)
-	for _, flag := range []string{"apps", "plugins", "hooks"} {
-		if byoFeatures[flag] != false {
-			t.Fatalf("BYO CODEX_CONFIG expected %q=false, got %+v", flag, byoFeatures)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(byoHome, "auth.json")); err == nil {
-		t.Fatal("BYO auth.json was not deleted after Run")
+	if err != nil || res.Phase != "needs_input" {
+		t.Fatalf("expected non-host credential refusal, got res=%+v err=%v", res, err)
 	}
 	if data, err := os.ReadFile(filepath.Join(codexDir, "auth.json")); err != nil || string(data) != `{"host":true}` {
 		t.Fatalf("native host auth.json was modified: %q %v", data, err)
@@ -508,8 +459,14 @@ func TestCodexHostAuthAndUnsupportedEffort(t *testing.T) {
 		t.Fatalf("host auth.json was unexpectedly deleted: %v", err)
 	}
 
-	// Unsupported reasoning effort must error.
-	_, err = enabled.Run(context.Background(), harness.Launch{
+	// Unsupported reasoning effort must error (use a fresh adapter because the fake script returns a fixed sessionId).
+	unsupportedAdapter := New(Config{Binary: bin, Home: home, AllowHostAuth: true})
+	t.Cleanup(func() {
+		if c, ok := unsupportedAdapter.(interface{ Close() error }); ok {
+			_ = c.Close()
+		}
+	})
+	_, err = unsupportedAdapter.Run(context.Background(), harness.Launch{
 		AttemptID:       "att-3",
 		Workdir:         t.TempDir(),
 		Instructions:    "hi",
@@ -686,6 +643,72 @@ func TestCodexNativeSystemPrompt(t *testing.T) {
 	}
 }
 
+func TestCodexWarmSessionReuse(t *testing.T) {
+	stateDir := t.TempDir()
+	bin := makeFakeCodexScript(t, stateDir, "basic")
+	a := New(Config{Binary: bin, Home: t.TempDir(), AllowHostAuth: true, PermissionMode: PermissionAcceptEdits}).(*Adapter)
+	defer func() { _ = a.Close() }()
+	workdir := t.TempDir()
+
+	res1, err := a.Run(context.Background(), harness.Launch{
+		AttemptID:    "codex-warm-1",
+		Workdir:      workdir,
+		Model:        "gpt-6.2-sol",
+		Instructions: "turn 1",
+		Credential:   harness.Credential{Kind: harness.CredentialCodexHost},
+	}, nil)
+	if err != nil || res1.Phase != "completed" || res1.SessionID == "" {
+		t.Fatalf("turn 1: res=%+v err=%v", res1, err)
+	}
+
+	res2, err := a.Run(context.Background(), harness.Launch{
+		AttemptID:    "codex-warm-2",
+		Workdir:      workdir,
+		SessionID:    res1.SessionID,
+		Model:        "gpt-6.2-astra",
+		Instructions: "turn 2",
+		Credential:   harness.Credential{Kind: harness.CredentialCodexHost},
+	}, nil)
+	if err != nil || res2.Phase != "completed" || res2.SessionID != res1.SessionID {
+		t.Fatalf("turn 2: res=%+v err=%v", res2, err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(stateDir, "requests.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reqs []map[string]any
+	if err := json.Unmarshal(raw, &reqs); err != nil {
+		t.Fatal(err)
+	}
+	var initCount, newCount, resumeCount, promptCount, modelSetCount int
+	var lastModel string
+	for _, r := range reqs {
+		switch r["method"] {
+		case "initialize":
+			initCount++
+		case "session/new":
+			newCount++
+		case "session/resume":
+			resumeCount++
+		case "session/prompt":
+			promptCount++
+		case "session/set_config_option":
+			p, _ := r["params"].(map[string]any)
+			if p["configId"] == "model" {
+				modelSetCount++
+				lastModel, _ = p["value"].(string)
+			}
+		}
+	}
+	if initCount != 1 || newCount != 1 || resumeCount != 0 || promptCount != 2 {
+		t.Fatalf("expected warm reuse (init=1 new=1 resume=0 prompt=2), got init=%d new=%d resume=%d prompt=%d", initCount, newCount, resumeCount, promptCount)
+	}
+	if modelSetCount != 1 || lastModel != "gpt-6.2-astra" {
+		t.Fatalf("expected turn 1 to skip default model and turn 2 to switch to gpt-6.2-astra, got modelSetCount=%d lastModel=%q", modelSetCount, lastModel)
+	}
+}
+
 func TestCodexInputDirValidated(t *testing.T) {
 	stateDir := t.TempDir()
 	worktreeRoot := t.TempDir()
@@ -703,7 +726,8 @@ func TestCodexInputDirValidated(t *testing.T) {
 		Home:          t.TempDir(),
 		WorktreeRoot:  worktreeRoot,
 		AllowHostAuth: true,
-	})
+	}).(*Adapter)
+	defer func() { _ = adapter.Close() }()
 	outside := t.TempDir()
 	if _, err := adapter.Run(context.Background(), harness.Launch{
 		AttemptID:    "att-bad",
@@ -724,242 +748,4 @@ func TestCodexInputDirValidated(t *testing.T) {
 	if err != nil || res.Phase != "completed" {
 		t.Fatalf("Run with valid InputDir: res=%+v err=%v", res, err)
 	}
-}
-
-func TestCodexConcurrentEphemeralAuthIsolation(t *testing.T) {
-	home := t.TempDir()
-	bin := makeFakeCodexScript(t, "", "gate-prompt")
-	adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: false})
-	workdirA := t.TempDir()
-	workdirB := t.TempDir()
-	workdirA2 := t.TempDir()
-
-	doneA := make(chan error, 1)
-	doneB := make(chan error, 1)
-	go func() {
-		res, err := adapter.Run(context.Background(), harness.Launch{
-			TaskID:       "task-a",
-			AttemptID:    "att-a",
-			Workdir:      workdirA,
-			Instructions: "hello from a",
-			Credential:   harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok-a"}`},
-		}, nil)
-		if err == nil && res.Phase != "completed" {
-			err = fmt.Errorf("unexpected phase %q", res.Phase)
-		}
-		doneA <- err
-	}()
-	go func() {
-		res, err := adapter.Run(context.Background(), harness.Launch{
-			TaskID:       "task-b",
-			AttemptID:    "att-b",
-			Workdir:      workdirB,
-			Instructions: "hello from b",
-			Credential:   harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok-b"}`},
-		}, nil)
-		if err == nil && res.Phase != "completed" {
-			err = fmt.Errorf("unexpected phase %q", res.Phase)
-		}
-		doneB <- err
-	}()
-
-	waitFile := func(path string) {
-		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			if _, err := os.Stat(path); err == nil {
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		t.Fatalf("timed out waiting for %s", path)
-	}
-	waitFile(filepath.Join(workdirA, "prompt-entered"))
-	waitFile(filepath.Join(workdirB, "prompt-entered"))
-
-	if err := os.WriteFile(filepath.Join(workdirA, "prompt-release"), []byte("go"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(workdirB, "prompt-release"), []byte("go"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-doneA; err != nil {
-		t.Fatalf("task-a Run failed: %v", err)
-	}
-	if err := <-doneB; err != nil {
-		t.Fatalf("task-b Run failed: %v", err)
-	}
-
-	homeA, err := os.ReadFile(filepath.Join(workdirA, "seen-codex-home"))
-	if err != nil {
-		t.Fatalf("read homeA: %v", err)
-	}
-	homeB, err := os.ReadFile(filepath.Join(workdirB, "seen-codex-home"))
-	if err != nil {
-		t.Fatalf("read homeB: %v", err)
-	}
-	if string(homeA) == string(homeB) {
-		t.Fatalf("task-a and task-b shared CODEX_HOME %q", string(homeA))
-	}
-	authA, err := os.ReadFile(filepath.Join(workdirA, "seen-auth.json"))
-	if err != nil {
-		t.Fatalf("read authA: %v", err)
-	}
-	authB, err := os.ReadFile(filepath.Join(workdirB, "seen-auth.json"))
-	if err != nil {
-		t.Fatalf("read authB: %v", err)
-	}
-	if !strings.Contains(string(authA), "tok-a") || strings.Contains(string(authA), "tok-b") {
-		t.Fatalf("task-a saw wrong auth.json: %s", authA)
-	}
-	if !strings.Contains(string(authB), "tok-b") || strings.Contains(string(authB), "tok-a") {
-		t.Fatalf("task-b saw wrong auth.json: %s", authB)
-	}
-	if _, err := os.Stat(filepath.Join(string(homeA), "auth.json")); !os.IsNotExist(err) {
-		t.Fatalf("task-a ephemeral auth.json was not removed: err=%v", err)
-	}
-	if _, err := os.Stat(filepath.Join(string(homeB), "auth.json")); !os.IsNotExist(err) {
-		t.Fatalf("task-b ephemeral auth.json was not removed: err=%v", err)
-	}
-
-	// Second turn on task-a must reuse the same CODEX_HOME for session continuity.
-	if err := os.WriteFile(filepath.Join(workdirA2, "prompt-release"), []byte("go"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	res, err := adapter.Run(context.Background(), harness.Launch{
-		TaskID:       "task-a",
-		AttemptID:    "att-a-2",
-		Workdir:      workdirA2,
-		Instructions: "follow up from a",
-		Credential:   harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok-a-2"}`},
-	}, nil)
-	if err != nil || res.Phase != "completed" {
-		t.Fatalf("task-a follow-up Run failed: res=%+v err=%v", res, err)
-	}
-	homeA2, err := os.ReadFile(filepath.Join(workdirA2, "seen-codex-home"))
-	if err != nil {
-		t.Fatalf("read homeA2: %v", err)
-	}
-	if string(homeA2) != string(homeA) {
-		t.Fatalf("task-a follow-up CODEX_HOME = %q, want %q", string(homeA2), string(homeA))
-	}
-	if _, err := os.Stat(filepath.Join(string(homeA2), "auth.json")); !os.IsNotExist(err) {
-		t.Fatalf("task-a follow-up ephemeral auth.json was not removed: err=%v", err)
-	}
-}
-
-func TestCodexResumeFallsBackToLegacyAuthHome(t *testing.T) {
-	home := t.TempDir()
-	authRoot := filepath.Clean(home) + ".auth-home"
-	if err := os.MkdirAll(filepath.Join(authRoot, "sessions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	bin := makeFakeCodexScript(t, "", "gate-prompt")
-	adapter := New(Config{Binary: bin, Home: home, AllowHostAuth: false})
-
-	runTurn := func(taskID, attemptID, sessionID, token string) string {
-		t.Helper()
-		wd := t.TempDir()
-		if err := os.WriteFile(filepath.Join(wd, "prompt-release"), []byte("go"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		res, err := adapter.Run(context.Background(), harness.Launch{
-			TaskID:       taskID,
-			AttemptID:    attemptID,
-			SessionID:    sessionID,
-			Workdir:      wd,
-			Instructions: "hello",
-			Credential:   harness.Credential{Kind: harness.CredentialCodexAuth, Value: fmt.Sprintf(`{"access_token":%q}`, token)},
-		}, nil)
-		if err != nil || res.Phase != "completed" {
-			t.Fatalf("Run(%s): res=%+v err=%v", attemptID, res, err)
-		}
-		gotHome, err := os.ReadFile(filepath.Join(wd, "seen-codex-home"))
-		if err != nil {
-			t.Fatalf("read seen-codex-home for %s: %v", attemptID, err)
-		}
-		if _, err := os.Stat(filepath.Join(string(gotHome), "auth.json")); !os.IsNotExist(err) {
-			t.Fatalf("auth.json not removed from %s: err=%v", string(gotHome), err)
-		}
-		return string(gotHome)
-	}
-
-	// Pre-upgrade resumed session falls back to legacy shared authRoot.
-	legacyHome := runTurn("task-legacy", "att-legacy-1", "codex-sess-1", "tok-legacy")
-	if legacyHome != authRoot {
-		t.Fatalf("resumed legacy CODEX_HOME = %q, want %q", legacyHome, authRoot)
-	}
-
-	// Fresh conversation uses isolated per-task home even when legacy sessions exist.
-	newHome := runTurn("task-new", "att-new-1", "", "tok-new")
-	if !strings.HasPrefix(newHome, filepath.Join(authRoot, "tasks")+string(filepath.Separator)) {
-		t.Fatalf("fresh turn CODEX_HOME = %q, want under %s", newHome, filepath.Join(authRoot, "tasks"))
-	}
-
-	// Follow-up resume on the new task stays in its per-task home.
-	newResumeHome := runTurn("task-new", "att-new-2", "codex-sess-1", "tok-new-2")
-	if newResumeHome != newHome {
-		t.Fatalf("new task resume CODEX_HOME = %q, want %q", newResumeHome, newHome)
-	}
-}
-
-func TestCodexPrunesOldAndExcessAuthTaskHomes(t *testing.T) {
-	home := t.TempDir()
-	tasksDir := filepath.Join(filepath.Clean(home)+".auth-home", "tasks")
-	if err := os.MkdirAll(tasksDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	origRetention, origMax := authTaskHomeRetention, maxAuthTaskHomes
-	t.Cleanup(func() {
-		authTaskHomeRetention = origRetention
-		maxAuthTaskHomes = origMax
-	})
-	authTaskHomeRetention = 24 * time.Hour
-	maxAuthTaskHomes = 2
-
-	now := time.Now()
-	mkTask := func(name string, age time.Duration) string {
-		t.Helper()
-		dir := filepath.Join(tasksDir, name)
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		ts := now.Add(-age)
-		if err := os.Chtimes(dir, ts, ts); err != nil {
-			t.Fatal(err)
-		}
-		return dir
-	}
-
-	expired := mkTask("expired", 48*time.Hour)
-	locked := mkTask("locked", 72*time.Hour)
-	excessOld := mkTask("excess-old", 6*time.Hour)
-	recent1 := mkTask("recent-1", 2*time.Hour)
-	recent2 := mkTask("recent-2", 1*time.Hour)
-
-	adapter := New(Config{Binary: "codex-acp", Home: home}).(*Adapter)
-	rel, ok := adapter.homeLocks.TryAcquire(locked)
-	if !ok {
-		t.Fatal("failed to lock active task home")
-	}
-	defer rel()
-
-	adapter.pruneAuthTaskHomes(now)
-
-	assertExists := func(path string, want bool) {
-		t.Helper()
-		_, err := os.Stat(path)
-		if want && err != nil {
-			t.Fatalf("expected %s to remain, err=%v", filepath.Base(path), err)
-		}
-		if !want && !os.IsNotExist(err) {
-			t.Fatalf("expected %s to be pruned, err=%v", filepath.Base(path), err)
-		}
-	}
-	assertExists(expired, false)
-	assertExists(excessOld, false)
-	assertExists(locked, true)
-	assertExists(recent1, true)
-	assertExists(recent2, true)
 }

@@ -10,6 +10,7 @@ import {
   FolderPlus,
   GripVertical,
   Layers,
+  Link2Off,
   Loader2,
   Lock,
   Maximize,
@@ -20,9 +21,11 @@ import {
   MoreVertical,
   PanelLeft,
   PanelRight,
+  Pencil,
   Pin,
   Plus,
   Search,
+  Server,
   SlidersHorizontal,
   Trash2,
   Users,
@@ -63,6 +66,7 @@ import LocalProjectOverviewPopover from '../components/LocalProjectOverviewPopov
 import ProjectGroupMenu from '../components/ProjectGroupMenu.vue'
 import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
 import ThreadOverviewPopover from '../components/ThreadOverviewPopover.vue'
+import ThreadPullRequestsSection from '../components/ThreadPullRequestsSection.vue'
 import ThreadHoverCard from '../components/ThreadHoverCard.vue'
 import ThreadNewFolderDialog from '../components/ThreadNewFolderDialog.vue'
 import ThreadRailItem from '../components/ThreadRailItem.vue'
@@ -2961,6 +2965,23 @@ const showMobileInbox = computed(() =>
 const activeSideQuestionTab = computed(() =>
   workbench.value.tabs.find(t => t.id === workbenchTab.value && t.sideQuestion) ?? null,
 )
+const activeChatTitle = ref('')
+const activeThreadHeaderTitle = computed(() => {
+  if (selectedEntry.value) return entryTitle(selectedEntry.value)
+  if (activeChatTitle.value) return activeChatTitle.value
+  if (activeSessionID.value && pendingTitles.value[activeSessionID.value]) {
+    return pendingTitles.value[activeSessionID.value]
+  }
+  return 'New chat'
+})
+const workbenchBadgeCount = computed(() =>
+  workbench.value.tabs.length > 99 ? '99+' : String(workbench.value.tabs.length),
+)
+const workbenchButtonLabel = computed(() =>
+  workbench.value.tabs.length > 0
+    ? `Show workbench (${workbench.value.tabs.length} open)`
+    : 'Show workbench',
+)
 const mountedDocksList = computed(() => dockButtons(liveCtx.value))
 function goBackToMobileInbox(): void {
   mobileDetailsOpen.value = false
@@ -3791,6 +3812,9 @@ function handleChatNavigate(route: Route, mode?: NavMode): void {
 
 function onSessionChange(info: { id: string; title: string; provisional?: boolean }): void {
   if (!info.id) return
+  if (info.id === activeSessionID.value) {
+    activeChatTitle.value = info.title && info.title !== 'New chat' ? info.title : ''
+  }
   if (!info.title || info.title === 'New chat') {
     if (!info.provisional) clearPendingTitle(info.id)
     return
@@ -3887,6 +3911,9 @@ function onSessionCreated(info: { id: string; title: string; agent: string; proj
 function onSessionUpdated(info: { agent: string; session: Session }): void {
   const { agent: agentName, session: updated } = info
   if (!agentName || !updated.id) return
+  if (updated.id === activeSessionID.value && updated.title?.trim()) {
+    activeChatTitle.value = updated.title.trim()
+  }
   const prevEntry = activeEntries.value.find(e => e.session.id === updated.id && e.agentName === agentName)
     ?? settledEntries.value.find(e => e.session.id === updated.id && e.agentName === agentName)
   const promotedToShared = updated.visibility === 'shared' && prevEntry?.session.visibility !== 'shared'
@@ -3899,6 +3926,7 @@ function onSessionUpdated(info: { agent: string; session: Session }): void {
 
 watch(() => props.threadId, id => {
   mobileDetailsOpen.value = false
+  activeChatTitle.value = ''
   if (!id) return
   mobileComposeView.value = false
   const exists = activeEntries.value.some(e => e.session.id === id) || settledEntries.value.some(e => e.session.id === id)
@@ -4658,7 +4686,7 @@ function isGroupExpanded(key: string): boolean {
             >
               <PanelLeft aria-hidden="true" />
             </button>
-            <span class="k-ai-conversation-header__divider" aria-hidden="true" />
+            <span v-if="!mobileViewport" class="k-ai-conversation-header__divider" aria-hidden="true" />
           </template>
 
           <template #rail>
@@ -5104,17 +5132,21 @@ function isGroupExpanded(key: string): boolean {
           </template>
 
           <template #heading="{ titleControl }">
-            <AIConversationIdentity class="agents-agent-heading">
+            <AIConversationIdentity class="agents-agent-heading" :class="{ 'agents-agent-heading--mobile': mobileViewport }">
               <template #icon>
                 <Bot :size="16" :stroke-width="1.75" aria-hidden="true" />
               </template>
               <template #title>
-                <ChatTitleControl v-bind="titleControl" />
+                <h1 v-if="mobileViewport" class="agents-mobile-thread-title">{{ titleControl.title }}</h1>
+                <ChatTitleControl v-else v-bind="titleControl" />
               </template>
               <template #context>
+                <span v-if="mobileViewport" class="agents-threads-agent-subtitle">{{ activeAgentDisplayName }}</span>
                 <button
+                  v-else
                   type="button"
                   class="agents-threads-agent-link"
+                  :aria-label="`Configure ${activeAgentDisplayName}`"
                   @click="navigateWithThreadReturn({ kind: 'agent', name: activeAgent, tab: 'config' })"
                 >
                   {{ activeAgentDisplayName }}
@@ -5161,23 +5193,29 @@ function isGroupExpanded(key: string): boolean {
             <button
               v-if="!workbenchVisible"
               class="agents-workbench-toggle"
+              :class="{ 'agents-workbench-toggle--chip': mobileViewport && workbench.tabs.length > 0 }"
               type="button"
               :aria-controls="domID('threads-workbench')"
               data-agent-workbench-toggle
               aria-expanded="false"
-              aria-label="Show workbench"
-              title="Show workbench"
+              :aria-label="workbenchButtonLabel"
+              :title="workbenchButtonLabel"
               @click="toggleWorkbench"
             >
-              <PanelRight :stroke-width="1.75" aria-hidden="true" />
-              <span v-if="mobileViewport && workbench.tabs.length > 0" class="agents-workbench-toggle__badge">{{ workbench.tabs.length }}</span>
+              <span v-if="mobileViewport && workbench.tabs.length > 0" class="agents-workbench-toggle__chip-pill">
+                <PanelRight :stroke-width="1.75" aria-hidden="true" />
+                <span class="agents-workbench-toggle__count" aria-hidden="true">{{ workbenchBadgeCount }}</span>
+              </span>
+              <PanelRight v-else :stroke-width="1.75" aria-hidden="true" />
             </button>
             <button
               v-if="mobileViewport"
               class="agents-workbench-toggle agents-mobile-details-btn"
               type="button"
               aria-label="Thread details"
+              title="Thread details"
               aria-haspopup="dialog"
+              :aria-expanded="mobileDetailsOpen ? 'true' : 'false'"
               data-testid="threads-mobile-details-btn"
               @click="mobileDetailsOpen = true"
             >
@@ -5707,6 +5745,17 @@ function isGroupExpanded(key: string): boolean {
       test-id="threads-mobile-details-sheet"
       @close="mobileDetailsOpen = false"
     >
+      <div class="k-ai-mobile-sheet__summary" data-testid="threads-mobile-details-summary">
+        <div class="k-ai-mobile-sheet__summary-title">{{ activeThreadHeaderTitle }}</div>
+        <div class="k-ai-mobile-sheet__summary-meta">
+          <span v-if="activeAgentDisplayName">{{ activeAgentDisplayName }}</span>
+          <span v-if="activeAgentDisplayName" aria-hidden="true">·</span>
+          <span>{{ activeSessionVisibility === 'shared' ? 'Shared with workspace' : 'Private · Only you' }}</span>
+        </div>
+      </div>
+
+      <div class="k-ai-mobile-sheet__divider" role="separator" />
+      <div class="k-ai-mobile-sheet__section-label">Thread</div>
       <button
         v-if="!activeSessionID"
         type="button"
@@ -5725,17 +5774,16 @@ function isGroupExpanded(key: string): boolean {
         @click="onMobileDetailsShareThread"
       >
         <MessageSquareShare :size="16" :stroke-width="1.75" aria-hidden="true" />
-        <span>Share thread (currently Private)</span>
+        <span>Share thread with workspace</span>
       </button>
-      <button
+      <div
         v-else-if="activeSessionVisibility === 'private'"
-        type="button"
-        class="k-ai-mobile-sheet__action-row"
-        disabled
+        class="k-ai-mobile-sheet__meta-row"
+        data-testid="threads-mobile-details-visibility-readonly"
       >
         <Lock :size="16" :stroke-width="1.75" aria-hidden="true" />
-        <span>Visibility: Private</span>
-      </button>
+        <span>Private — only you can view this thread</span>
+      </div>
       <button
         v-else-if="activeChatVisibilityState?.shareUrl"
         type="button"
@@ -5743,33 +5791,36 @@ function isGroupExpanded(key: string): boolean {
         @click="onMobileDetailsCopyShareUrl"
       >
         <Users :size="16" :stroke-width="1.75" aria-hidden="true" />
-        <span>Visibility: Shared · Copy link</span>
+        <span>Copy shared thread link</span>
       </button>
-      <button
+      <div
         v-else
-        type="button"
-        class="k-ai-mobile-sheet__action-row"
-        disabled
+        class="k-ai-mobile-sheet__meta-row"
+        data-testid="threads-mobile-details-visibility-readonly"
       >
         <Users :size="16" :stroke-width="1.75" aria-hidden="true" />
-        <span>Visibility: Shared</span>
-      </button>
+        <span>Shared with everyone in this workspace</span>
+      </div>
       <button
         v-if="activeSessionID"
         type="button"
         class="k-ai-mobile-sheet__action-row"
         @click="openMobileHeaderRename"
       >
+        <Pencil :size="16" :stroke-width="1.75" aria-hidden="true" />
         <span>Rename thread</span>
       </button>
+
       <template v-if="activeProjectName">
+        <div class="k-ai-mobile-sheet__divider" role="separator" />
+        <div class="k-ai-mobile-sheet__section-label">Project</div>
         <button
           type="button"
           class="k-ai-mobile-sheet__action-row"
           @click="mobileDetailsOpen = false; emit('navigate', { kind: 'project', name: activeProjectName })"
         >
           <AppWindow :size="16" :stroke-width="1.75" aria-hidden="true" />
-          <span>Open project: {{ activeProjectName }}</span>
+          <span>Open project: {{ projectDisplayTitle(activeProjectName) }}</span>
           <ChevronRight :size="15" aria-hidden="true" style="margin-left:auto" />
         </button>
         <button
@@ -5780,11 +5831,37 @@ function isGroupExpanded(key: string): boolean {
           <MessageSquareShare :size="16" :stroke-width="1.75" aria-hidden="true" />
           <span>Share project</span>
         </button>
+        <template v-if="activeThreadProjects.length > 1">
+          <button
+            v-for="proj in activeThreadProjects.filter(p => p.name !== activeProjectName)"
+            :key="proj.name"
+            type="button"
+            class="k-ai-mobile-sheet__action-row"
+            @click="mobileDetailsOpen = false; selectWorkbenchProject(proj.name)"
+          >
+            <AppWindow :size="16" :stroke-width="1.75" aria-hidden="true" />
+            <span>Switch to {{ projectDisplayTitle(proj.name) }}</span>
+          </button>
+        </template>
+        <button
+          v-if="activeSessionID && activeLinkedProjects.includes(activeProjectName)"
+          type="button"
+          class="k-ai-mobile-sheet__action-row k-ai-mobile-sheet__action-row--danger"
+          @click="mobileDetailsOpen = false; unlinkActiveProject()"
+        >
+          <Link2Off :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span>Unlink project</span>
+        </button>
       </template>
       <template v-else-if="activeLocalProjectOverview">
-        <div class="k-ai-mobile-sheet__desc">
-          {{ activeLocalProjectOverview.displayName }} · {{ activeLocalProjectOverview.edgeName }}
-          <span v-if="activeLocalProjectOverview.branch"> ({{ activeLocalProjectOverview.branch }})</span>
+        <div class="k-ai-mobile-sheet__divider" role="separator" />
+        <div class="k-ai-mobile-sheet__section-label">Local project</div>
+        <div class="k-ai-mobile-sheet__meta-row">
+          <FolderGit2 :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span>
+            {{ activeLocalProjectOverview.displayName }} · {{ activeLocalProjectOverview.edgeName }}
+            <span v-if="activeLocalProjectOverview.branch"> ({{ activeLocalProjectOverview.branch }})</span>
+          </span>
         </div>
         <button
           v-if="activeSessionID"
@@ -5795,8 +5872,38 @@ function isGroupExpanded(key: string): boolean {
           <FolderGit2 :size="16" :stroke-width="1.75" aria-hidden="true" />
           <span>Open code</span>
         </button>
+        <button
+          v-if="activeLocalProjectOverview.localProject"
+          type="button"
+          class="k-ai-mobile-sheet__action-row"
+          @click="mobileDetailsOpen = false; startThreadInActiveLocalProject()"
+        >
+          <Plus :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span>New thread in project</span>
+        </button>
+        <button
+          v-if="activeLocalProjectOverview.edgeName"
+          type="button"
+          class="k-ai-mobile-sheet__action-row"
+          @click="mobileDetailsOpen = false; openActiveEdgeDetail($event)"
+        >
+          <Server :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span>Manage on edge</span>
+          <ChevronRight :size="15" aria-hidden="true" style="margin-left:auto" />
+        </button>
       </template>
+
+      <template v-if="activeThreadPullRequests.length">
+        <div class="k-ai-mobile-sheet__divider" role="separator" />
+        <ThreadPullRequestsSection
+          :pull-requests="activeThreadPullRequests"
+          @select="mobileDetailsOpen = false"
+        />
+      </template>
+
       <template v-if="activeSessionID && mountedDocksList.length">
+        <div class="k-ai-mobile-sheet__divider" role="separator" />
+        <div class="k-ai-mobile-sheet__section-label">Tools</div>
         <button
           v-for="dock in mountedDocksList"
           :key="dock.addon"
@@ -5808,16 +5915,32 @@ function isGroupExpanded(key: string): boolean {
           <span>{{ dock.displayName }}</span>
         </button>
       </template>
-      <button
-        v-if="activeAgent"
-        type="button"
-        class="k-ai-mobile-sheet__action-row"
-        @click="mobileDetailsOpen = false; navigateWithThreadReturn({ kind: 'agent', name: activeAgent, tab: 'config' })"
-      >
-        <Bot :size="16" :stroke-width="1.75" aria-hidden="true" />
-        <span>Configure {{ activeAgentDisplayName }}</span>
-        <ChevronRight :size="15" aria-hidden="true" style="margin-left:auto" />
-      </button>
+
+      <template v-if="activeAgent || liveCtx?.openNavigation">
+        <div class="k-ai-mobile-sheet__divider" role="separator" />
+        <div class="k-ai-mobile-sheet__section-label">{{ activeAgent && liveCtx?.openNavigation ? 'Agent & Navigation' : activeAgent ? 'Agent' : 'Navigation' }}</div>
+        <button
+          v-if="activeAgent"
+          type="button"
+          class="k-ai-mobile-sheet__action-row"
+          @click="mobileDetailsOpen = false; navigateWithThreadReturn({ kind: 'agent', name: activeAgent, tab: 'config' })"
+        >
+          <Bot :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span>Configure {{ activeAgentDisplayName }}</span>
+          <ChevronRight :size="15" aria-hidden="true" style="margin-left:auto" />
+        </button>
+        <button
+          v-if="liveCtx?.openNavigation"
+          type="button"
+          class="k-ai-mobile-sheet__action-row"
+          data-testid="threads-mobile-details-workspace-menu-btn"
+          @click="mobileDetailsOpen = false; liveCtx?.openNavigation?.()"
+        >
+          <Menu :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span>Workspace menu</span>
+          <ChevronRight :size="15" aria-hidden="true" style="margin-left:auto" />
+        </button>
+      </template>
     </AIMobileSheet>
   </div>
 </template>

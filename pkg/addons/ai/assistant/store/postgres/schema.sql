@@ -122,7 +122,7 @@ CREATE INDEX IF NOT EXISTS assistant_events_transient
 
 CREATE INDEX IF NOT EXISTS assistant_events_session_meta
     ON assistant_events (cluster, session_id, type, seq DESC)
-    WHERE type IN ('x.agents.commands', 'x.agents.config_options', 'x.agents.context_usage');
+    WHERE type IN ('x.agents.available_commands', 'x.agents.config_options', 'x.agents.context_usage');
 
 DROP INDEX IF EXISTS assistant_events_deltas;
 

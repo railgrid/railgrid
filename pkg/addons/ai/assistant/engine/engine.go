@@ -697,6 +697,8 @@ func (e *Engine) needsRemoteCancel(session assistant.Session, turn assistant.Tur
 type Response struct {
 	// Approved is the verdict on an approval.
 	Approved bool `json:"approved,omitempty"`
+	// OptionID optionally selects one advertised permission option (e.g. ExitPlanMode choices).
+	OptionID string `json:"optionID,omitempty"`
 	// Answer is the reply to a question.
 	Answer string `json:"answer,omitempty"`
 	// Note is the person's reason, shown to the model with a denial.
@@ -767,7 +769,7 @@ func (e *Engine) settleRequest(ctx context.Context, request assistant.Request) e
 func decisionOf(request assistant.Request) *runtime.Decision {
 	var resp Response
 	_ = json.Unmarshal(request.Response, &resp)
-	return &runtime.Decision{Kind: request.Kind, CallID: request.CallID, Approved: resp.Approved, Answer: resp.Answer, Note: resp.Note}
+	return &runtime.Decision{Kind: request.Kind, CallID: request.CallID, Approved: resp.Approved, OptionID: resp.OptionID, Answer: resp.Answer, Note: resp.Note}
 }
 
 // Requests lists a session's requests, pending ones with state pending.

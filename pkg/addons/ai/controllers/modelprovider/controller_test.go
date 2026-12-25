@@ -178,24 +178,24 @@ func TestBackoffLadder(t *testing.T) {
 	}
 }
 
-// A harness credential is never probed over the network; its Secret's shape
-// is the verdict, and nothing is timed.
+// Secret-backed harness credentials are rejected unless authMode is "host".
 func TestReconcileHarness(t *testing.T) {
-	p := provider(aiv1alpha1.ModelProviderCodex)
-	p.Spec.BaseURL = ""
-	c := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithStatusSubresource(&aiv1alpha1.ModelProvider{}).
-		WithObjects(p, key(map[string]string{"auth.json": "not json"})).Build()
-	r := &Reconciler{Manager: fakeManager{c: c}}
-	requeue, got := reconcileOnce(t, r, c)
-	if cond := ready(got); cond == nil || cond.Reason != aiv1alpha1.ReasonSecretIncomplete || requeue != 0 {
-		t.Fatalf("half-pasted codex login: Ready = %+v, requeue %s", cond, requeue)
-	}
-	if err := c.Update(context.Background(), key(map[string]string{"auth.json": `{"tokens":{}}`})); err != nil {
-		t.Fatal(err)
-	}
-	requeue, got = reconcileOnce(t, r, c)
-	if cond := ready(got); cond == nil || cond.Status != metav1.ConditionTrue || requeue != 0 || got.Status.LastProbeTime != nil {
-		t.Fatalf("codex login: Ready = %+v, requeue %s, probed at %v", cond, requeue, got.Status.LastProbeTime)
+	for _, providerType := range []aiv1alpha1.ModelProviderType{
+		aiv1alpha1.ModelProviderClaudeCode,
+		aiv1alpha1.ModelProviderCodex,
+		aiv1alpha1.ModelProviderAntigravity,
+	} {
+		t.Run(string(providerType), func(t *testing.T) {
+			p := provider(providerType)
+			p.Spec.BaseURL = ""
+			c := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithStatusSubresource(&aiv1alpha1.ModelProvider{}).
+				WithObjects(p, key(map[string]string{"auth.json": `{"tokens":{}}`, "apiKey": "sk-test", "oauthToken": "sk-ant-oat"})).Build()
+			r := &Reconciler{Manager: fakeManager{c: c}}
+			requeue, got := reconcileOnce(t, r, c)
+			if cond := ready(got); cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != aiv1alpha1.ReasonSecretUnresolved || !strings.Contains(cond.Message, `authMode "host"`) || requeue != 0 {
+				t.Fatalf("%s secret-backed harness: Ready = %+v, requeue %s", providerType, cond, requeue)
+			}
+		})
 	}
 }
 

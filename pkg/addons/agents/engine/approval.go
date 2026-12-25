@@ -40,6 +40,8 @@ var exempt = map[string]bool{
 	JoinToolName: true, SelfConfigGetTool: true,
 	// Live turn focus indicator updates only UI status text.
 	UpdateFocusToolName: true,
+	// Plan mode control tools present the approval card or exit plan mode.
+	PresentPlanToolName: true, ExitPlanModeToolName: true,
 }
 
 // Approver is an Agent's approval posture over its turn's tools:

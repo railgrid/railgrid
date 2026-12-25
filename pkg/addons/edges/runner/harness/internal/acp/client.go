@@ -342,11 +342,22 @@ type AvailableCommand struct {
 // ExtractAvailableCommands parses availableCommands from session/new,
 // session/resume, session/load, or available_commands_update payloads.
 func ExtractAvailableCommands(raw json.RawMessage) []AvailableCommand {
-	if len(raw) == 0 {
+	cmds, _ := ExtractAvailableCommandsPresent(raw)
+	if len(cmds) == 0 {
 		return nil
 	}
+	return cmds
+}
+
+// ExtractAvailableCommandsPresent behaves like ExtractAvailableCommands but also
+// reports whether the payload explicitly contained an availableCommands array
+// (distinguishing an explicit empty [] from a missing or malformed field).
+func ExtractAvailableCommandsPresent(raw json.RawMessage) ([]AvailableCommand, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
 	var resp struct {
-		AvailableCommands []struct {
+		AvailableCommands *[]struct {
 			Name        string `json:"name"`
 			Description string `json:"description,omitempty"`
 			Input       *struct {
@@ -354,11 +365,11 @@ func ExtractAvailableCommands(raw json.RawMessage) []AvailableCommand {
 			} `json:"input,omitempty"`
 		} `json:"availableCommands"`
 	}
-	if json.Unmarshal(raw, &resp) != nil || len(resp.AvailableCommands) == 0 {
-		return nil
+	if json.Unmarshal(raw, &resp) != nil || resp.AvailableCommands == nil {
+		return nil, false
 	}
-	out := make([]AvailableCommand, 0, len(resp.AvailableCommands))
-	for _, cmd := range resp.AvailableCommands {
+	out := make([]AvailableCommand, 0, len(*resp.AvailableCommands))
+	for _, cmd := range *resp.AvailableCommands {
 		name := strings.TrimSpace(cmd.Name)
 		if name == "" {
 			continue
@@ -372,7 +383,7 @@ func ExtractAvailableCommands(raw json.RawMessage) []AvailableCommand {
 		}
 		out = append(out, entry)
 	}
-	return out
+	return out, true
 }
 
 // FindConfigOption looks up a ConfigOption by exact id or category.

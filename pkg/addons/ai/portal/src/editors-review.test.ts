@@ -5,7 +5,7 @@ import pickerSource from './components/ModelPickerList.vue?raw'
 import modelEditorSource from './views/ModelEditor.vue?raw'
 import providerDetailSource from './views/ProviderDetail.vue?raw'
 import providerEditorSource from './views/ProviderEditor.vue?raw'
-import { presetFor, ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, harnessNativeLoginCommand, PROVIDER_PRESETS, providerPreset } from './conn-defs'
+import { presetFor, harnessNativeLoginCommand, PROVIDER_PRESETS, providerPreset } from './conn-defs'
 import { endpointInputError, isValidEndpoint } from './endpoint'
 import { failedProbe, presentModelProbeResult } from './model-probe-result'
 import { mayReportUsage, presentProviderUsage } from './provider-usage'
@@ -271,9 +271,6 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'defineEmits',
       'api',
       'errorMessage',
-      'ANTIGRAVITY_CREDENTIAL_OPTIONS',
-      'CLAUDE_CODE_KEYS',
-      'CODEX_CREDENTIAL_OPTIONS',
       'harnessNativeLoginCommand',
       'PROVIDER_PRESETS',
       'providerPreset',
@@ -309,9 +306,6 @@ describe('ModelEditor & ProviderEditor reliability', () => {
         testProvider,
       },
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
-      ANTIGRAVITY_CREDENTIAL_OPTIONS,
-      CLAUDE_CODE_KEYS,
-      CODEX_CREDENTIAL_OPTIONS,
       harnessNativeLoginCommand,
       PROVIDER_PRESETS,
       providerPreset,
@@ -447,9 +441,6 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'defineEmits',
       'api',
       'errorMessage',
-      'ANTIGRAVITY_CREDENTIAL_OPTIONS',
-      'CLAUDE_CODE_KEYS',
-      'CODEX_CREDENTIAL_OPTIONS',
       'harnessNativeLoginCommand',
       'PROVIDER_PRESETS',
       'providerPreset',
@@ -485,9 +476,6 @@ describe('ModelEditor & ProviderEditor reliability', () => {
         testProvider: vi.fn(async () => ({ ok: true, models: ['gpt-5', 'gpt-4.1'] })),
       },
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
-      ANTIGRAVITY_CREDENTIAL_OPTIONS,
-      CLAUDE_CODE_KEYS,
-      CODEX_CREDENTIAL_OPTIONS,
       harnessNativeLoginCommand,
       PROVIDER_PRESETS,
       providerPreset,
@@ -529,7 +517,87 @@ describe('ModelEditor & ProviderEditor reliability', () => {
     expect(emitPE).toHaveBeenCalledWith('saved', 'openai', ['gpt-5', 'gpt-4.1'])
   })
 
-  it('requires a new credential when switching an antigravity provider between apiKey and adc.json in ProviderDetail', async () => {
+  it('ProviderEditor enforces host-only auth for claude-code, codex, and antigravity', async () => {
+    const createProvider = vi.fn(async () => ({ name: 'harness-id' }))
+    const testProvider = vi.fn(async () => ({ ok: true, models: [] }))
+    const pe = new Function(
+      'computed',
+      'onBeforeUnmount',
+      'ref',
+      'watch',
+      'defineProps',
+      'defineEmits',
+      'api',
+      'errorMessage',
+      'harnessNativeLoginCommand',
+      'PROVIDER_PRESETS',
+      'providerPreset',
+      'endpointInputError',
+      'isValidEndpoint',
+      'failedProbe',
+      'presentModelProbeResult',
+      'brandForPreset',
+      'defaultEndpointForPreset',
+      'planModelCreations',
+      'recommendedModelsFor',
+      'emptyDraft',
+      'settingsOf',
+      'uniqueName',
+      'useRead',
+      'confirmDialog',
+      'toast',
+      `${compiledProviderEditor}
+      return { preset, isHostAuth, draft, valid }`,
+    )(
+      computed,
+      onBeforeUnmount,
+      ref,
+      watch,
+      () => ({ family: 'harness' }),
+      () => vi.fn(),
+      {
+        listProviders: vi.fn(),
+        listModels: vi.fn(),
+        createProvider,
+        createModel: vi.fn(),
+        unsetDefault: vi.fn(),
+        testProvider,
+      },
+      (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      harnessNativeLoginCommand,
+      PROVIDER_PRESETS,
+      providerPreset,
+      endpointInputError,
+      isValidEndpoint,
+      failedProbe,
+      presentModelProbeResult,
+      brandForPreset,
+      defaultEndpointForPreset,
+      planModelCreations,
+      recommendedModelsFor,
+      emptyDraft,
+      settingsOf,
+      uniqueName,
+      () => ({ value: ref([]), loaded: ref(true) }),
+      vi.fn(async () => true),
+      vi.fn(),
+    )
+
+    for (const id of ['claude-code', 'codex', 'antigravity']) {
+      pe.preset.value = id
+      await nextTick()
+      expect(pe.isHostAuth.value).toBe(true)
+      expect(pe.draft.value).toEqual({
+        type: id,
+        authMode: 'host',
+        baseURL: undefined,
+        credential: undefined,
+      })
+      expect(pe.valid()).toBe(true)
+    }
+  })
+
+  it('ProviderDetail migrates legacy secret-backed harness providers to host auth and leaves host providers unchanged', async () => {
     const providerObj = ref({
       name: 'agy',
       uid: 'uid-agy',
@@ -539,7 +607,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       secretKey: 'apiKey',
       endpoint: '',
       models: [],
-      ready: true,
+      ready: false,
     })
     const updateProvider = vi.fn(async () => undefined)
     const testProvider = vi.fn(async () => ({ ok: true, models: [] }))
@@ -552,9 +620,6 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'defineEmits',
       'api',
       'errorMessage',
-      'ANTIGRAVITY_CREDENTIAL_OPTIONS',
-      'CLAUDE_CODE_KEYS',
-      'CODEX_CREDENTIAL_OPTIONS',
       'harnessNativeLoginCommand',
       'presetFor',
       'endpointInputError',
@@ -573,7 +638,7 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'presentProviderUsage',
       'mayReportUsage',
       `${compiledProviderDetail}
-      return { harnessMode, credential, saveError, save }`,
+      return { changed, saveError, save }`,
     )(
       computed,
       ref,
@@ -589,9 +654,6 @@ describe('ModelEditor & ProviderEditor reliability', () => {
         deleteProvider: vi.fn(),
       },
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
-      ANTIGRAVITY_CREDENTIAL_OPTIONS,
-      CLAUDE_CODE_KEYS,
-      CODEX_CREDENTIAL_OPTIONS,
       harnessNativeLoginCommand,
       presetFor,
       endpointInputError,
@@ -612,14 +674,17 @@ describe('ModelEditor & ProviderEditor reliability', () => {
     )
 
     await nextTick()
-    expect(pd.harnessMode.value).toBe('apiKey')
-    pd.harnessMode.value = 'adc.json'
+    expect(pd.changed.value).toBe(true)
     await pd.save()
 
-    expect(pd.saveError.value).toContain('Enter the new credential')
-    expect(updateProvider).not.toHaveBeenCalled()
-    expect(testProvider).not.toHaveBeenCalled()
+    expect(pd.saveError.value).toBe('')
+    expect(testProvider).toHaveBeenCalledWith('agy', { type: 'antigravity', authMode: 'host' })
+    expect(updateProvider).toHaveBeenCalledWith(providerObj.value, { authMode: 'host' })
     // A harness identity has no allowance to ask about.
     expect(providerUsage).not.toHaveBeenCalled()
+
+    providerObj.value = { ...providerObj.value, authMode: 'host', secretName: '', secretKey: '', ready: true }
+    await nextTick()
+    expect(pd.changed.value).toBe(false)
   })
 })

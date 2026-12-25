@@ -123,6 +123,16 @@ type RunState struct {
 	Ctx         context.Context
 	Conn        *Conn
 	HostAuth    bool
+	// PermissionCeiling is the edge's configured maximum permission mode.
+	PermissionCeiling string
+	// EffectivePermissionMode is the resolved permission mode for the current turn.
+	EffectivePermissionMode string
+	// PromptActive is true while session/prompt is in flight.
+	PromptActive bool
+	// Optional callbacks invoked when ACP pushes live session state updates.
+	OnConfigOptions     func([]ConfigOption)
+	OnAvailableCommands func([]AvailableCommand)
+	OnModeChanged       func(string)
 	// Secrets holds expanded secret values so text is redacted before chunking
 	// or truncation (defense-in-depth alongside RedactingEmit).
 	Secrets []string
@@ -131,10 +141,6 @@ type RunState struct {
 	OnToolCall       func(s *RunState, tc ToolCallUpdate) (handled bool, err error)
 	IsSilentToolCall func(name, toolKind string) bool
 	OnChildUpdate    func(s *RunState, sub *Subagent, update json.RawMessage) error
-
-	// Optional callbacks invoked when ACP pushes live session state updates.
-	OnConfigOptions     func([]ConfigOption)
-	OnAvailableCommands func([]AvailableCommand)
 
 	Text                 strings.Builder
 	PendingText          strings.Builder
@@ -463,68 +469,6 @@ func (s *RunState) handleUsageUpdate(raw json.RawMessage) error {
 	})
 }
 
-// EmitConfigOptions emits the session's current ACP config options as a bounded progress event.
-func (s *RunState) EmitConfigOptions(opts []ConfigOption) error {
-	if len(opts) == 0 {
-		return nil
-	}
-	data, err := json.Marshal(map[string]any{
-		"type":    "railgrid.config_options",
-		"options": opts,
-	})
-	if err != nil {
-		return err
-	}
-	return s.EmitEvent(harness.Event{
-		Type:      "progress",
-		SessionID: s.SessionID,
-		TurnID:    s.AttemptID,
-		Data:      BoundedData(data),
-	})
-}
-
-// EmitAvailableCommands emits the session's advertised slash commands as a bounded progress event.
-func (s *RunState) EmitAvailableCommands(cmds []AvailableCommand) error {
-	if cmds == nil {
-		cmds = []AvailableCommand{}
-	}
-	data, err := json.Marshal(map[string]any{
-		"type":     "railgrid.available_commands",
-		"commands": cmds,
-	})
-	if err != nil {
-		return err
-	}
-	return s.EmitEvent(harness.Event{
-		Type:      "progress",
-		SessionID: s.SessionID,
-		TurnID:    s.AttemptID,
-		Data:      BoundedData(data),
-	})
-}
-
-func (s *RunState) handleConfigOptionUpdate(raw json.RawMessage) error {
-	opts := ExtractConfigOptions(raw)
-	if len(opts) == 0 {
-		return nil
-	}
-	if s.OnConfigOptions != nil {
-		s.OnConfigOptions(opts)
-	}
-	return s.EmitConfigOptions(opts)
-}
-
-func (s *RunState) handleAvailableCommandsUpdate(raw json.RawMessage) error {
-	cmds := ExtractAvailableCommands(raw)
-	if cmds == nil {
-		cmds = []AvailableCommand{}
-	}
-	if s.OnAvailableCommands != nil {
-		s.OnAvailableCommands(cmds)
-	}
-	return s.EmitAvailableCommands(cmds)
-}
-
 func (s *RunState) handlePlanUpdate(raw json.RawMessage) error {
 	type rawPlanEntry struct {
 		Content  string `json:"content"`
@@ -611,17 +555,26 @@ func (s *RunState) handleModeUpdate(raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil
 	}
-	mode := strings.TrimSpace(s.redactText(FirstNonEmpty(payload.CurrentModeID, payload.ModeID, payload.Mode)))
+	rawMode := strings.TrimSpace(FirstNonEmpty(payload.CurrentModeID, payload.ModeID, payload.Mode))
+	if rawMode == "" {
+		return nil
+	}
+	s.applyLiveMode(rawMode)
+	if s.OnModeChanged != nil {
+		s.OnModeChanged(rawMode)
+	}
+	mode := truncateRunes(s.redactText(rawMode), 80)
 	if mode == "" {
 		return nil
 	}
-	if runes := []rune(mode); len(runes) > 80 {
-		mode = strings.TrimSpace(string(runes[:80]))
-	}
-	data, err := json.Marshal(map[string]any{
+	payloadMap := map[string]any{
 		"type": "railgrid.mode",
 		"mode": mode,
-	})
+	}
+	if s.PromptActive {
+		payloadMap["inPrompt"] = true
+	}
+	data, err := json.Marshal(payloadMap)
 	if err != nil {
 		return err
 	}
@@ -630,6 +583,184 @@ func (s *RunState) handleModeUpdate(raw json.RawMessage) error {
 		SessionID: s.SessionID,
 		TurnID:    s.AttemptID,
 		Data:      BoundedData(data),
+	})
+}
+
+func (s *RunState) applyLiveMode(rawMode string) {
+	m := strings.ToLower(strings.TrimSpace(rawMode))
+	switch m {
+	case "plan":
+		s.EffectivePermissionMode = harness.PermissionModePlan
+	case "default", "read-only":
+		s.EffectivePermissionMode = harness.PermissionModeDefault
+	case "accept-edits", "acceptedits":
+		s.EffectivePermissionMode = harness.EffectivePermissionMode(s.PermissionCeiling, harness.PermissionModeAcceptEdits)
+	case "bypass", "bypasspermissions", "agent-full-access", "full-auto":
+		s.EffectivePermissionMode = harness.EffectivePermissionMode(s.PermissionCeiling, harness.PermissionModeBypass)
+	}
+}
+
+func (s *RunState) redactConfigOptions(opts []ConfigOption) []ConfigOption {
+	if len(opts) == 0 {
+		return opts
+	}
+	out := make([]ConfigOption, len(opts))
+	for i, o := range opts {
+		var vals []ConfigOptionEntry
+		if len(o.Options) > 0 {
+			vals = make([]ConfigOptionEntry, len(o.Options))
+			for j, v := range o.Options {
+				vals[j] = ConfigOptionEntry{
+					Value:       truncateRunes(s.redactText(v.Value), 120),
+					Name:        truncateRunes(s.redactText(v.Name), 160),
+					Description: truncateRunes(s.redactText(v.Description), 240),
+				}
+			}
+		}
+		out[i] = ConfigOption{
+			ID:           truncateRunes(s.redactText(o.ID), 80),
+			Name:         truncateRunes(s.redactText(o.Name), 120),
+			Category:     truncateRunes(s.redactText(o.Category), 80),
+			Type:         truncateRunes(s.redactText(o.Type), 40),
+			CurrentValue: truncateRunes(s.redactText(o.CurrentValue), 120),
+			Options:      vals,
+		}
+	}
+	return out
+}
+
+func (s *RunState) redactAvailableCommands(cmds []AvailableCommand) []AvailableCommand {
+	if cmds == nil {
+		return nil
+	}
+	out := make([]AvailableCommand, len(cmds))
+	for i, c := range cmds {
+		out[i] = AvailableCommand{
+			Name:        truncateRunes(s.redactText(c.Name), 80),
+			Description: truncateRunes(s.redactText(c.Description), 200),
+			InputHint:   truncateRunes(s.redactText(c.InputHint), 120),
+		}
+	}
+	return out
+}
+
+func truncateRunes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if max <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(r[:max-1])) + "…"
+}
+
+func (s *RunState) handleConfigOptionUpdate(raw json.RawMessage) error {
+	rawOpts := ExtractConfigOptions(raw)
+	if len(rawOpts) == 0 {
+		return nil
+	}
+	if s.OnConfigOptions != nil {
+		s.OnConfigOptions(rawOpts)
+	}
+	opts := s.redactConfigOptions(rawOpts)
+	_ = s.EmitConfigOptions(opts)
+	if rawModeOpt, ok := FindConfigOption(rawOpts, "mode", "mode"); ok {
+		rawMode := strings.TrimSpace(rawModeOpt.CurrentValue)
+		if rawMode != "" {
+			s.applyLiveMode(rawMode)
+			if s.OnModeChanged != nil {
+				s.OnModeChanged(rawMode)
+			}
+			mode := truncateRunes(s.redactText(rawMode), 80)
+			if mode == "" {
+				return nil
+			}
+			payload := map[string]any{
+				"type": "railgrid.mode",
+				"mode": mode,
+			}
+			if s.PromptActive {
+				payload["inPrompt"] = true
+			}
+			data, err := json.Marshal(payload)
+			if err != nil {
+				return err
+			}
+			return s.EmitEvent(harness.Event{
+				Type:      "progress",
+				SessionID: s.SessionID,
+				TurnID:    s.AttemptID,
+				Data:      BoundedData(data),
+			})
+		}
+	}
+	return nil
+}
+
+// EmitConfigOptions forwards ACP session config options as a bounded progress event.
+func (s *RunState) EmitConfigOptions(opts []ConfigOption) error {
+	if len(opts) == 0 {
+		return nil
+	}
+	const maxOpts = 16
+	if len(opts) > maxOpts {
+		opts = opts[:maxOpts]
+	}
+	opts = s.redactConfigOptions(opts)
+	data, err := json.Marshal(map[string]any{
+		"type":    "railgrid.config_options",
+		"options": opts,
+	})
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      data,
+	})
+}
+
+func (s *RunState) handleAvailableCommandsUpdate(raw json.RawMessage) error {
+	extracted, present := ExtractAvailableCommandsPresent(raw)
+	if !present {
+		return nil
+	}
+	cmds := s.redactAvailableCommands(extracted)
+	if cmds == nil {
+		cmds = []AvailableCommand{}
+	}
+	if s.OnAvailableCommands != nil {
+		s.OnAvailableCommands(cmds)
+	}
+	return s.EmitAvailableCommands(cmds)
+}
+
+// EmitAvailableCommands forwards ACP slash commands as a bounded progress event.
+func (s *RunState) EmitAvailableCommands(cmds []AvailableCommand) error {
+	if cmds == nil {
+		return nil
+	}
+	const maxCmds = 32
+	if len(cmds) > maxCmds {
+		cmds = cmds[:maxCmds]
+	}
+	cmds = s.redactAvailableCommands(cmds)
+	data, err := json.Marshal(map[string]any{
+		"type":     "railgrid.available_commands",
+		"commands": cmds,
+	})
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      data,
 	})
 }
 

@@ -123,7 +123,7 @@ func TestCredentialEnvironmentValidation(t *testing.T) {
 		}(), "more than"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := harnessCredentialOf(&runner.HarnessCredential{Kind: string(harness.CredentialClaudeOAuth), Value: "tok", Environment: test.variables})
+			_, err := harnessCredentialOf(&runner.HarnessCredential{Kind: string(harness.CredentialClaudeHost), Environment: test.variables})
 			switch {
 			case test.wantErr == "" && err != nil:
 				t.Fatalf("unexpected error: %v", err)

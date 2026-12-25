@@ -19,6 +19,7 @@ package acp
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
@@ -65,4 +66,17 @@ func MCPSecrets(servers []harness.MCPServer) []string {
 		}
 	}
 	return out
+}
+
+// MCPServerNames returns a canonical fingerprint string of attached MCP server names.
+func MCPServerNames(servers []harness.MCPServer) string {
+	if len(servers) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(servers))
+	for _, s := range servers {
+		names = append(names, s.Name)
+	}
+	slices.Sort(names)
+	return strings.Join(names, "\x00")
 }

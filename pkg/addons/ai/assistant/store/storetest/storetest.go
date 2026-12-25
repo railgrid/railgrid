@@ -1223,7 +1223,7 @@ func testSessionSnapshot(t *testing.T, s store.Store) {
 	tr2 = must(s.UpdateTurn(ctx(t), tr2))
 	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, Type: "x.agents.focus", Data: json.RawMessage(`{"focus":"Old settled focus"}`)}))
 	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr2.ID, Type: "x.agents.focus", Data: json.RawMessage(`{"focus":"Active focus"}`)}))
-	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, Type: "x.agents.commands", Data: json.RawMessage(`{"commands":[{"name":"compact"}]}`)}))
+	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, Type: "x.agents.available_commands", Data: json.RawMessage(`{"commands":[{"name":"compact"}]}`)}))
 	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, Type: "x.agents.context_usage", Data: json.RawMessage(`{"used":600,"size":10000}`)}))
 	must(s.AppendEvent(ctx(t), assistant.Event{Cluster: c, SessionID: sess.ID, TurnID: tr1.ID, Type: "x.agents.context_usage", Data: json.RawMessage(`{"used":1200,"size":10000}`)}))
 	metaSnap := must(s.SessionSnapshot(ctx(t), scope, alice, sess.ID, store.ListOptions{Limit: 100}))
@@ -1240,8 +1240,8 @@ func testSessionSnapshot(t *testing.T, s store.Store) {
 	if !bytes.Contains(seenMeta["x.agents.focus"], []byte("Active focus")) {
 		t.Fatalf("missing active-turn x.agents.focus in snapshot events: %+v", metaSnap.Events)
 	}
-	if !bytes.Contains(seenMeta["x.agents.commands"], []byte("compact")) {
-		t.Fatalf("missing x.agents.commands in snapshot events: %+v", metaSnap.Events)
+	if !bytes.Contains(seenMeta["x.agents.available_commands"], []byte("compact")) {
+		t.Fatalf("missing x.agents.available_commands in snapshot events: %+v", metaSnap.Events)
 	}
 	if !bytes.Contains(seenMeta["x.agents.context_usage"], []byte("1200")) {
 		t.Fatalf("missing x.agents.context_usage in snapshot events: %+v", metaSnap.Events)

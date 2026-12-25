@@ -279,13 +279,8 @@ plugins, user MCPs). For Antigravity host turns, the runner leaves
 `~/.gemini/antigravity-cli/settings.json` untouched so terminal sandbox and
 pre-approved tools follow the host settings, while `permissionMode` and ACP
 `session/request_permission` continue to gate unapproved tools. Per-turn BYO
-credentials (`claude-oauth`, `claude-apikey`, `codex-auth`,
-`antigravity-apikey`, `antigravity-adc`) run in isolated directories under
-`<state-dir>/runners/<edge>/<harness>/state/credentials/` with repo/default
-customization isolation enabled (`settingSources: []`, `--strict-mcp-config`,
-and `--disable-slash-commands` for Claude; `features.{apps,plugins,hooks}=false`
-for Codex; `--include-default-customizations=false` and runner-written
-`settings.json` for Antigravity).
+harness credential injection has been removed; every launch runs with the
+edge host's native login (`claude-host`, `codex-host`, or `antigravity-host`).
 
 The agent reports every harness it knows in `status.harnesses` (detected,
 enabled, ready, version, and why not), and sums them up in the `HarnessReady`
@@ -331,7 +326,7 @@ outcome, err := dispatch.Start(ctx, dispatch.Wrap(c), runner.StartRequest{
 	WorkspaceID: "agent-x", // or RepositoryID + BaseCommit (+ Repository to clone)
 	Instructions: prompt,
 	ApprovedInput: provenance,
-	HarnessCredential: &runner.HarnessCredential{Kind: "claude-oauth", Value: token},
+	HarnessCredential: &runner.HarnessCredential{Kind: "claude-host"},
 	AskPermission: true,
 }, observer)
 ```

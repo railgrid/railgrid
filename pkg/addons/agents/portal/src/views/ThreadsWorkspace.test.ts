@@ -6249,3 +6249,186 @@ describe('ThreadsWorkspace remote content search and snippets', () => {
     expect(workspaceSource).toContain('Searching threads…')
   })
 })
+
+describe('mobile thread header and details sheet polish', () => {
+  it('renders non-interactive mobile heading + subtitle, hides desktop divider, and wires aria-expanded on details trigger', () => {
+    expect(workspaceSource).toContain('<span v-if="!mobileViewport" class="k-ai-conversation-header__divider" aria-hidden="true" />')
+    expect(workspaceSource).toContain(':class="{ \'agents-agent-heading--mobile\': mobileViewport }"')
+    expect(workspaceSource).toContain('<h1 v-if="mobileViewport" class="agents-mobile-thread-title">{{ titleControl.title }}</h1>')
+    expect(workspaceSource).toContain('<span v-if="mobileViewport" class="agents-threads-agent-subtitle">{{ activeAgentDisplayName }}</span>')
+    expect(workspaceSource).toContain(':aria-label="`Configure ${activeAgentDisplayName}`"')
+    expect(workspaceSource).toContain(':aria-expanded="mobileDetailsOpen ? \'true\' : \'false\'"')
+    expect(workspaceSource).toContain('title="Thread details"')
+  })
+
+  it('uses a compact workbench chip with 99+ cap and accessible open tab count', () => {
+    expect(workspaceSource).toContain('agents-workbench-toggle--chip')
+    expect(workspaceSource).toContain('agents-workbench-toggle__chip-pill')
+    expect(workspaceSource).toContain('agents-workbench-toggle__count')
+    expect(workspaceSource).not.toContain('agents-workbench-toggle__badge')
+    expect(workspaceSource).toContain('workbench.value.tabs.length > 99 ? \'99+\' : String(workbench.value.tabs.length)')
+    expect(workspaceSource).toContain('Show workbench (${workbench.value.tabs.length} open)')
+    expect(workspaceSource).toContain('<span class="agents-workbench-toggle__count" aria-hidden="true">{{ workbenchBadgeCount }}</span>')
+  })
+
+  it('renders enriched, grouped Thread details sheet with summary, read-only metadata rows, Rename icon, PRs, project actions, and workspace menu', () => {
+    expect(workspaceSource).toContain('data-testid="threads-mobile-details-summary"')
+    expect(workspaceSource).toContain('k-ai-mobile-sheet__summary-title')
+    expect(workspaceSource).toContain('data-testid="threads-mobile-details-visibility-readonly"')
+    expect(workspaceSource).toContain('<Pencil :size="16" :stroke-width="1.75" aria-hidden="true" />')
+    expect(workspaceSource).toContain('<span>Unlink project</span>')
+    expect(workspaceSource).toContain('<span>New thread in project</span>')
+    expect(workspaceSource).toContain('<span>Manage on edge</span>')
+    expect(workspaceSource).toContain('<ThreadPullRequestsSection')
+    expect(workspaceSource).toContain('data-testid="threads-mobile-details-workspace-menu-btn"')
+  })
+
+  it('routes handleMobileBlockedFix without silently no-oping when model trigger is absent', () => {
+    const fnMatch = chatSource.match(/function handleMobileBlockedFix\(\): void \{[\s\S]*?\n\}/)?.[0] ?? ''
+    expect(fnMatch).toBeTruthy()
+    const compiled = ts.transpileModule(fnMatch, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+
+    const openAI = vi.fn()
+    const openConfig = vi.fn()
+    const runFix = (opts: {
+      showBlockedCard: boolean
+      recovery: { kind: string } | null
+      hideComposer: boolean
+      hasNavigateTo: boolean
+      modelTrigger?: HTMLButtonElement | null
+    }) => {
+      const chatShellRef = {
+        value: {
+          querySelector: (selector: string) =>
+            selector === '.k-ai-model-menu__trigger' ? (opts.modelTrigger ?? null) : null,
+        },
+      }
+      new Function(
+        'chatShellRef', 'showBlockedCard', 'blockedRecovery', 'hideComposerForMobileInterrupt', 'props', 'openAI', 'openConfig',
+        `${compiled}\nhandleMobileBlockedFix()`,
+      )(
+        chatShellRef,
+        { value: opts.showBlockedCard },
+        { value: opts.recovery },
+        { value: opts.hideComposer },
+        { api: { ctx: { navigateTo: opts.hasNavigateTo ? vi.fn() : undefined } } },
+        openAI,
+        openConfig,
+      )
+    }
+
+    runFix({ showBlockedCard: false, recovery: { kind: 'no-workspace-models' }, hideComposer: false, hasNavigateTo: true })
+    expect(openAI).toHaveBeenCalledWith('models')
+    expect(openConfig).not.toHaveBeenCalled()
+
+    openAI.mockClear()
+    runFix({ showBlockedCard: false, recovery: { kind: 'missing-model-switch' }, hideComposer: true, hasNavigateTo: true })
+    expect(openConfig).toHaveBeenCalledTimes(1)
+
+    openConfig.mockClear()
+    runFix({ showBlockedCard: false, recovery: { kind: 'step-blocked' }, hideComposer: false, hasNavigateTo: true })
+    expect(openConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('guards bottom sheet section label and scopes mobile h1 selector above agent-ui.css', () => {
+    expect(workspaceSource).toContain('<template v-if="activeAgent || liveCtx?.openNavigation">')
+    expect(workspaceSource).toContain('{{ activeAgent && liveCtx?.openNavigation ? \'Agent & Navigation\' : activeAgent ? \'Agent\' : \'Navigation\' }}')
+    expect(portalStyleSource).toContain('railgrid-addon-agents .agents-agent-heading--mobile .agents-mobile-thread-title')
+  })
+
+  it('computes workbenchBadgeCount (99+ cap), workbenchButtonLabel, and deep-linked activeThreadHeaderTitle behaviorally', async () => {
+    const origWindow = globalThis.window
+    const hadWindow = 'window' in globalThis
+    if (!hadWindow) {
+      Object.defineProperty(globalThis, 'window', {
+        value: {
+          localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+          matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        },
+        configurable: true,
+      })
+    }
+    const scope = effectScope()
+    try {
+      const agents = [{ metadata: { name: 'codex' }, spec: { displayName: 'Codex', runtime: { type: 'Model' } } }]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-mobile-hdr',
+        ctx: { cluster: 'c-mobile-hdr', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async () => ({ items: [] })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      }
+      const props = reactive<{ store: typeof fakeStore; api: typeof fakeApi; agent?: string; threadId?: string }>({
+        store: fakeStore,
+        api: fakeApi,
+        agent: 'codex',
+        threadId: 'deep-1',
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        workbench: { value: { tabs: Array<{ id: string }> } }
+        workbenchBadgeCount: { value: string }
+        workbenchButtonLabel: { value: string }
+        activeThreadHeaderTitle: { value: string }
+        onSessionChange: (info: { id: string; title: string; provisional?: boolean }) => void
+        onSessionUpdated: (info: { agent: string; session: { id: string; title?: string; createdAt?: string; updatedAt?: string } }) => void
+      }
+
+      // 0 / 1 / 99 / 100 tab counts
+      setupState.workbench.value = { tabs: [] }
+      expect(setupState.workbenchBadgeCount.value).toBe('0')
+      expect(setupState.workbenchButtonLabel.value).toBe('Show workbench')
+
+      setupState.workbench.value = { tabs: [{ id: 't1' }] }
+      expect(setupState.workbenchBadgeCount.value).toBe('1')
+      expect(setupState.workbenchButtonLabel.value).toBe('Show workbench (1 open)')
+
+      setupState.workbench.value = { tabs: Array.from({ length: 99 }, (_, i) => ({ id: `t${i}` })) }
+      expect(setupState.workbenchBadgeCount.value).toBe('99')
+      expect(setupState.workbenchButtonLabel.value).toBe('Show workbench (99 open)')
+
+      setupState.workbench.value = { tabs: Array.from({ length: 100 }, (_, i) => ({ id: `t${i}` })) }
+      expect(setupState.workbenchBadgeCount.value).toBe('99+')
+      expect(setupState.workbenchButtonLabel.value).toBe('Show workbench (100 open)')
+
+      // Deep-linked thread absent from activeEntries / settledEntries
+      expect(setupState.activeThreadHeaderTitle.value).toBe('New chat')
+      setupState.onSessionChange({ id: 'deep-1', title: 'Deep linked thread', provisional: false })
+      expect(setupState.activeThreadHeaderTitle.value).toBe('Deep linked thread')
+
+      // Renaming a deep-linked thread via onSessionUpdated updates activeThreadHeaderTitle
+      setupState.onSessionUpdated({ agent: 'codex', session: { id: 'deep-1', title: 'Renamed deep thread' } })
+      expect(setupState.activeThreadHeaderTitle.value).toBe('Renamed deep thread')
+
+      // Switching threads clears activeChatTitle
+      props.threadId = 'deep-2'
+      await nextTick()
+      expect(setupState.activeThreadHeaderTitle.value).toBe('New chat')
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+    }
+  })
+})

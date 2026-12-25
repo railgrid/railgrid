@@ -19,15 +19,9 @@ limitations under the License.
 //
 // Each Run launches an isolated `claude-agent-acp` process speaking ACP v1
 // JSON-RPC 2.0 over stdin/stdout and stops the process group when the turn
-// ends. Three authentication modes are supported:
-//
-//   - claude-oauth: injects CLAUDE_CODE_OAUTH_TOKEN inside a separate stateless
-//     home so it can never fall back to host auth.
-//   - claude-apikey: injects ANTHROPIC_API_KEY inside a separate stateless home
-//     so it can never fall back to host auth.
-//   - claude-host: uses the host account's native Claude Code login and config
-//     (~/.claude, or Config.Home when explicitly overridden). Refused only when
-//     Config.AllowHostAuth is false.
+// ends. Authentication uses the host account's native Claude Code login and
+// config (~/.claude, or Config.Home when explicitly overridden), refused only
+// when Config.AllowHostAuth is false.
 package claude
 
 import (
@@ -80,6 +74,9 @@ var versionPattern = regexp.MustCompile(`([0-9]+\.[0-9]+\.[0-9]+)`) //nolint:goc
 type PermissionMode string
 
 const (
+	// PermissionPlan runs in read-only planning mode, gating mutating tool
+	// calls until the user approves execution.
+	PermissionPlan PermissionMode = harness.PermissionModePlan
 	// PermissionDefault prompts on edits and commands/tools.
 	PermissionDefault PermissionMode = harness.PermissionModeDefault
 	// PermissionAcceptEdits auto-approves file edits within the working
@@ -103,9 +100,6 @@ type Config struct {
 	// account's native Claude config directory (~/.claude or ambient
 	// CLAUDE_CONFIG_DIR).
 	Home string
-	// CredentialStateDir holds isolated per-credential homes used only for
-	// explicit BYO-credential turns (claude-oauth, claude-apikey).
-	CredentialStateDir string
 	// WorktreeRoot is the managed checkout root; Launch.Workdir must sit under it
 	// (or under AllowedWorkdirs) when configured.
 	WorktreeRoot string
@@ -130,7 +124,11 @@ type Config struct {
 type Adapter struct {
 	cfg Config
 
-	homeLocks              acp.HomeLocks
+	hostHomeLockOnce       sync.Once
+	hostHomeLock           *acp.HostHomeLock
+	poolMu                 sync.Mutex
+	poolClosed             bool
+	pool                   *acp.SessionPool
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -140,15 +138,104 @@ type Adapter struct {
 	hostAuthCacheModelsAt  time.Time
 }
 
-func (a *Adapter) hostLockKey() string {
-	if configDir, _ := a.hostConfigDir(); configDir != "" {
-		return configDir
+func (a *Adapter) ensurePool() (*acp.SessionPool, error) {
+	a.poolMu.Lock()
+	defer a.poolMu.Unlock()
+	if a.poolClosed {
+		return nil, acp.ErrPoolClosed
 	}
-	return "__native_host__"
+	if a.pool != nil {
+		return a.pool, nil
+	}
+	pool, err := acp.NewSessionPool(acp.PoolConfig{EnableMCPProxy: true})
+	if err != nil {
+		return nil, err
+	}
+	a.pool = pool
+	return pool, nil
+}
+
+// Close shuts down all pooled ACP processes and the local MCP proxy.
+func (a *Adapter) Close() error {
+	a.poolMu.Lock()
+	a.poolClosed = true
+	pool := a.pool
+	a.pool = nil
+	a.poolMu.Unlock()
+	if pool == nil {
+		return nil
+	}
+	return pool.Close()
+}
+
+// EvictWorkdir stops and removes any pooled ACP session bound to workdir.
+func (a *Adapter) EvictWorkdir(workdir string) error {
+	a.poolMu.Lock()
+	pool := a.pool
+	a.poolMu.Unlock()
+	if pool == nil {
+		return nil
+	}
+	return pool.EvictWorkdir(workdir)
+}
+
+// SetSessionConfig applies a live configuration option update to an idle pooled
+// Claude Code session, enforcing the edge's permission ceiling for mode changes.
+func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, value string) error {
+	configID = strings.TrimSpace(configID)
+	value = strings.TrimSpace(value)
+	a.poolMu.Lock()
+	closed := a.poolClosed
+	pool := a.pool
+	a.poolMu.Unlock()
+	if closed {
+		return acp.ErrPoolClosed
+	}
+	if pool == nil {
+		return harness.ErrSessionNotFound
+	}
+	isMode, logicalMode, err := pool.ValidateLiveConfigUpdate(sessionID, configID, value, "Claude Code", string(a.cfg.PermissionMode))
+	if err != nil {
+		return err
+	}
+	if isMode {
+		configID = "mode"
+		value = logicalMode
+	} else if strings.EqualFold(configID, "effort") && value != "" {
+		if err := harness.ValidateReasoningEffort(HarnessName, value); err != nil {
+			return err
+		}
+	}
+	_, err = pool.SetConfigOption(ctx, sessionID, configID, value)
+	return err
+}
+
+// CloseSession stops and removes an idle pooled Claude Code session for sessionID.
+func (a *Adapter) CloseSession(sessionID string) error {
+	a.poolMu.Lock()
+	closed := a.poolClosed
+	pool := a.pool
+	a.poolMu.Unlock()
+	if closed {
+		return acp.ErrPoolClosed
+	}
+	if pool == nil {
+		return harness.ErrSessionNotFound
+	}
+	return pool.EvictIdle(strings.TrimSpace(sessionID))
+}
+
+func (a *Adapter) ensureHostHomeLock() *acp.HostHomeLock {
+	a.hostHomeLockOnce.Do(func() {
+		if a.hostHomeLock == nil {
+			a.hostHomeLock = &acp.HostHomeLock{}
+		}
+	})
+	return a.hostHomeLock
 }
 
 func (a *Adapter) acquireHostHome(ctx context.Context) (func(), error) {
-	return a.homeLocks.Acquire(ctx, a.hostLockKey())
+	return a.ensureHostHomeLock().Acquire(ctx)
 }
 
 var (
@@ -156,6 +243,9 @@ var (
 	_ harness.HostAuthProber     = (*Adapter)(nil)
 	_ harness.ModelCatalogProber = (*Adapter)(nil)
 	_ harness.SteerCapable       = (*Adapter)(nil)
+	_ harness.WorkdirEvictor     = (*Adapter)(nil)
+	_ harness.SessionController  = (*Adapter)(nil)
+	_ io.Closer                  = (*Adapter)(nil)
 )
 
 // SupportsSteer reports that Claude Code ACP accepts mid-turn steering via
@@ -172,7 +262,7 @@ func New(cfg Config) harness.Adapter {
 		cfg.CLIBinary = harness.ResolveBinary(trimmed)
 	}
 	cfg.ExpectedVersion = strings.TrimSpace(cfg.ExpectedVersion)
-	return &Adapter{cfg: cfg}
+	return &Adapter{cfg: cfg, hostHomeLock: &acp.HostHomeLock{}}
 }
 
 func (a *Adapter) permissionMode() (PermissionMode, error) {
@@ -195,7 +285,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 		return info, err
 	}
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := harness.EnsureIsolatedDir("claude", a.cfg.Home); err != nil {
+		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
 			return info, err
 		}
 	}
@@ -574,7 +664,7 @@ func probeHostAuthCredentialFiles(configDir, userHome string) (string, bool) {
 }
 
 func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) []harness.Model {
-	meta := sessionMeta(PermissionAcceptEdits, nil, nil, true)
+	meta := sessionMeta(PermissionAcceptEdits, nil, nil)
 	raw, err := acp.ProbeSessionOptions(ctx, conn, cwd, meta)
 	if err != nil {
 		return nil
@@ -592,7 +682,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 	if strings.TrimSpace(a.cfg.Home) != "" {
-		if err := harness.EnsureIsolatedDir("claude", a.cfg.Home); err != nil {
+		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
 			return result, err
 		}
 	}
@@ -631,9 +721,6 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		}
 		return harness.Result{Phase: phase, SessionID: launch.SessionID, Blocker: blocker}, nil
 	}
-	if prep.cleanup != nil {
-		defer func() { _ = prep.cleanup() }()
-	}
 	if len(prep.secrets) > 0 {
 		emit = acp.RedactingEmit(emit, prep.secrets)
 		launch.Permissions = acp.RedactingPermissionAsker(launch.Permissions, prep.secrets)
@@ -643,218 +730,122 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
 
 	attachedMCP := attachable(launch.Credential.MCPServers)
-	mcpServers, err := acp.EncodeMCPServers(attachedMCP)
-	if err != nil {
-		return result, err
+	var allowedTools []string
+	if mode == PermissionPlan {
+		// In Plan Mode, omit MCP entries from allowedTools so Claude routes
+		// remote MCP calls through session/request_permission and isPlanModeReadOnlyMCPTool.
+		allowedTools = nil
+	} else {
+		configuredTools := a.cfg.AllowedTools
+		if mode == PermissionDefault {
+			configuredTools = nil
+		}
+		allowedTools = buildAllowedTools(configuredTools, attachedMCP)
 	}
-	configuredTools := a.cfg.AllowedTools
-	if mode == PermissionDefault {
-		configuredTools = nil
-	}
-	allowedTools := buildAllowedTools(configuredTools, attachedMCP)
 
 	env := acp.OverrideEnv(a.baseEnv(prep.home), prep.env)
-	lockKey := prep.home
-	if strings.TrimSpace(lockKey) == "" {
-		lockKey = a.hostLockKey()
-	}
-	releaseHome, lockErr := a.homeLocks.Acquire(ctx, lockKey)
-	if lockErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
-		}
-		return result, lockErr
-	}
-	defer releaseHome()
-	procHandle, err := a.startServer(ctx, launch.Workdir, env)
+	pool, err := a.ensurePool()
 	if err != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: launch.SessionID}, nil
-		}
 		return result, err
 	}
-	defer func() {
-		stopErr := procHandle.Stop()
-		if stopErr != nil && err != nil {
-			err = errors.Join(err, stopErr)
-		}
-		if ctx.Err() != nil && err == nil {
-			result.Phase = "cancelled"
-		}
-	}()
 
+	ceiling, err := a.permissionMode()
+	if err != nil {
+		return result, err
+	}
 	expandedSecrets := acp.ExpandSecrets(prep.secrets)
 	state := &acp.RunState{
-		ShortName:    "claude",
-		DisplayName:  "Claude Code",
-		MsgIDPrefix:  "claude",
-		HostAuthHint: "Claude Code host login expired or missing; sign in with `claude auth login` on this edge",
-		Emit:         emit,
-		SessionID:    launch.SessionID,
-		AttemptID:    launch.AttemptID,
-		Permissions:  launch.Permissions,
-		MCPPolicy:    acp.NewMCPToolPolicy(attachedMCP),
-		Ctx:          ctx,
-		Conn:         procHandle.Conn,
-		HostAuth:     launch.Credential.Kind == harness.CredentialClaudeHost,
-		Secrets:      expandedSecrets,
+		ShortName:               "claude",
+		DisplayName:             "Claude Code",
+		MsgIDPrefix:             "claude",
+		HostAuthHint:            "Claude Code host login expired or missing; sign in with `claude auth login` on this edge",
+		Emit:                    emit,
+		SessionID:               launch.SessionID,
+		AttemptID:               launch.AttemptID,
+		Permissions:             launch.Permissions,
+		PermissionCeiling:       string(ceiling),
+		EffectivePermissionMode: string(mode),
+		MCPPolicy:               acp.NewMCPToolPolicy(attachedMCP),
+		Ctx:                     ctx,
+		HostAuth:                launch.Credential.Kind == harness.CredentialClaudeHost,
+		Secrets:                 expandedSecrets,
 	}
 
-	initResp, callErr := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), state.Handle)
-	if callErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return state.ErrorResult(detailed), detailed
-	}
-	caps := acp.ParseCapabilities(initResp.Result)
-
-	sysPrompt, userPrompt := acp.BuildSystemAndUserPrompts(caps, launch.SystemPrompt, launch.Instructions)
 	extraDirs := launch.AdditionalDirs
 	if launch.InputDir != "" && !slices.Contains(launch.AdditionalDirs, launch.InputDir) {
 		extraDirs = append(append([]string(nil), launch.AdditionalDirs...), launch.InputDir)
 	}
-	isolateCustomizations := launch.Credential.Kind != harness.CredentialClaudeHost
-	sessionResp, callErr := acp.OpenSession(ctx, procHandle.Conn, caps, acp.OpenSessionParams{
-		SessionID:    launch.SessionID,
-		Cwd:          launch.Workdir,
-		MCPServers:   mcpServers,
-		Meta:         sessionMeta(mode, allowedTools, extraDirs, isolateCustomizations),
-		SystemPrompt: sysPrompt,
-	}, state.Handle)
-	if callErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
-		}
-		if acp.NeedsInput(callErr) {
-			return acp.NeedsInputResult(state, callErr), nil
-		}
-		if acp.IsAuthRPCError(callErr) {
-			return state.AuthResult(callErr), nil
-		}
-		if launch.SessionID != "" && acp.IsMissingSessionError(callErr) {
-			return state.MissingSessionResult(callErr), nil
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return state.ErrorResult(detailed), detailed
-	}
-
-	responseSessionID := acp.ExtractSessionID(sessionResp.Result)
-	if launch.SessionID != "" && responseSessionID == "" {
-		responseSessionID = launch.SessionID
-	}
-	if responseSessionID == "" {
-		return state.ErrorResult(errors.New("claude ACP session response did not include a sessionId")), nil
-	}
-	if state.SessionID != "" && state.SessionID != responseSessionID {
-		return state.ErrorResult(fmt.Errorf("claude ACP session response referenced foreign session %q", responseSessionID)), nil
-	}
-	state.SessionID = responseSessionID
-	releaseHome()
-
-	if err := state.EmitEvent(harness.Event{
-		Type:      "session",
-		SessionID: state.SessionID,
-		Message:   "Claude Code session ready",
-		Data:      acp.JSONSystemInitPayload(),
-	}); err != nil {
-		return result, err
-	}
-
-	setConfigOption := func(configID, value string) (json.RawMessage, harness.Result, bool, error) {
-		resp, callErr := acp.SetConfigOption(ctx, procHandle.Conn, state.SessionID, configID, value, state.Handle)
-		if callErr == nil {
-			return resp.Result, harness.Result{}, false, nil
-		}
-		if ctx.Err() != nil {
-			return nil, harness.Result{Phase: "cancelled", SessionID: state.SessionID}, true, nil
-		}
-		if acp.NeedsInput(callErr) {
-			return nil, acp.NeedsInputResult(state, callErr), true, nil
-		}
-		if acp.IsAuthRPCError(callErr) {
-			return nil, state.AuthResult(callErr), true, nil
-		}
-		if configID == "mode" && acp.IsRPCMethodNotFound(callErr) {
-			if _, modeErr := procHandle.Conn.Call(ctx, "session/set_mode", map[string]any{"sessionId": state.SessionID, "modeId": value}, state.Handle); modeErr == nil || acp.IsRPCMethodNotFound(modeErr) {
-				return nil, harness.Result{}, false, nil
-			} else if ctx.Err() != nil {
-				return nil, harness.Result{Phase: "cancelled", SessionID: state.SessionID}, true, nil
-			} else if acp.IsAuthRPCError(modeErr) {
-				return nil, state.AuthResult(modeErr), true, nil
-			} else {
-				detailed := acp.WithRedactedStderr(modeErr, procHandle.Stderr, state.Secrets)
-				return nil, state.ErrorResult(detailed), true, detailed
-			}
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return nil, state.ErrorResult(detailed), true, detailed
-	}
-
-	// Always set the explicit permission mode so Claude never remains on its
-	// default "auto" mode when the edge requested acceptEdits or bypassPermissions.
-	configOptionsRaw := sessionResp.Result
-	if respRaw, res, stop, err := setConfigOption("mode", string(mode)); stop {
-		return res, err
-	} else if len(acp.ExtractConfigOptions(respRaw)) > 0 {
-		configOptionsRaw = respRaw
-	}
-
-	if model := a.model(launch); model != "" {
-		if respRaw, res, stop, err := setConfigOption("model", model); stop {
-			return res, err
-		} else if len(acp.ExtractConfigOptions(respRaw)) > 0 {
-			configOptionsRaw = respRaw
-		}
-	}
-
-	if effort := strings.TrimSpace(launch.ReasoningEffort); effort != "" {
-		effortOptionID, err := validateEffortOption(configOptionsRaw, effort)
-		if err != nil {
-			return state.ErrorResult(err), err
-		}
-		if _, res, stop, err := setConfigOption(effortOptionID, effort); stop {
-			return res, err
-		}
-	}
-
-	promptParams := map[string]any{
-		"sessionId": state.SessionID,
-		"prompt": []map[string]any{{
-			"type": "text",
-			"text": userPrompt,
-		}},
-	}
-	promptResp, callErr := procHandle.Conn.PromptWithExtSteer(
-		ctx,
-		promptParams,
-		launch.Steer,
-		acp.SteerExtMethod,
-		func(instructions string) map[string]any {
-			return acp.ExtSteerParams(state.SessionID, instructions)
-		},
-		state.OnSteerAccepted,
-		state.Handle,
-		func() {
-			_ = procHandle.Conn.Notify("session/cancel", map[string]any{"sessionId": state.SessionID})
-		},
+	fingerprint := acp.SessionFingerprint(
+		launch.Workdir,
+		strings.Join(extraDirs, "\x00"),
+		fmt.Sprint(mode == PermissionBypass),
+		fmt.Sprint(mode == PermissionDefault),
+		strings.Join(allowedTools, "\x00"),
+		prep.home,
+		strings.Join(prep.env, "\x00"),
+		acp.StableSystemPrompt(launch.SystemPrompt),
+		acp.MCPServerNames(attachedMCP),
 	)
-	if callErr != nil {
-		if ctx.Err() != nil {
-			return harness.Result{Phase: "cancelled", SessionID: state.SessionID}, nil
-		}
-		if acp.NeedsInput(callErr) {
-			return acp.NeedsInputResult(state, callErr), nil
-		}
-		if acp.IsAuthRPCError(callErr) {
-			return state.AuthResult(callErr), nil
-		}
-		detailed := acp.WithRedactedStderr(callErr, procHandle.Stderr, state.Secrets)
-		return state.ErrorResult(detailed), detailed
-	}
 
-	return state.CompletePrompt(promptResp.Result)
+	return acp.RunTurn(ctx, acp.TurnSpec{
+		Pool:       pool,
+		SessionKey: launch.SessionID,
+		Session: acp.SessionSpec{
+			Process: acp.ProcessSpec{
+				Label:       "claude ACP",
+				Binary:      a.cfg.Binary,
+				Env:         env,
+				Workdir:     launch.Workdir,
+				StopGrace:   processStopGrace,
+				StopTimeout: processStopTimeout,
+			},
+			ColdStartLock:      a.acquireHostHome,
+			ClientCapabilities: clientCapabilities(),
+			SessionID:          launch.SessionID,
+			Cwd:                launch.Workdir,
+			AdditionalDirs:     extraDirs,
+			SystemPrompt:       launch.SystemPrompt,
+			Meta:               sessionMeta(mode, allowedTools, extraDirs),
+			MCPServers:         attachedMCP,
+			Fingerprint:        fingerprint,
+		},
+		State:               state,
+		Ephemeral:           launch.Ephemeral,
+		RawInstructions:     launch.Instructions,
+		Steer:               launch.Steer,
+		SteerMode:           acp.SteerExtension,
+		SessionReadyMessage: "Claude Code session ready",
+		Configure: func(ctx context.Context, h *acp.SessionHandle, _ bool, handle func(acp.WireMessage) error) error {
+			// Always set the explicit permission mode so Claude never remains on its
+			// default "auto" mode when the edge requested acceptEdits or bypassPermissions.
+			if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", string(mode), handle); err != nil {
+				if acp.IsRPCMethodNotFound(err) {
+					if _, modeErr := h.Conn.Call(ctx, "session/set_mode", map[string]any{"sessionId": h.SessionID, "modeId": string(mode)}, handle); modeErr == nil {
+						h.UpdateCurrentMode(string(mode))
+					} else if !acp.IsRPCMethodNotFound(modeErr) {
+						return modeErr
+					}
+				} else {
+					return err
+				}
+			}
+			if model := a.model(launch); model != "" {
+				if _, _, err := h.SetConfigOptionIfChanged(ctx, "model", model, handle); err != nil {
+					return err
+				}
+			}
+			if effort := strings.TrimSpace(launch.ReasoningEffort); effort != "" {
+				effortOptionID, err := validateEffortFromOptions(h.ConfigOptions(), effort)
+				if err != nil {
+					return err
+				}
+				if _, _, err := h.SetConfigOptionIfChanged(ctx, effortOptionID, effort, handle); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
 }
 
 func (a *Adapter) model(launch harness.Launch) string {
@@ -884,19 +875,13 @@ func clientCapabilities() map[string]any {
 	}
 }
 
-func sessionMeta(mode PermissionMode, allowedTools, additionalDirs []string, isolateCustomizations bool) map[string]any {
-	extraArgs := map[string]any{
-		"no-chrome": nil,
-	}
+func sessionMeta(mode PermissionMode, allowedTools, additionalDirs []string) map[string]any {
 	opts := map[string]any{
 		"permissionMode":                  string(mode),
 		"allowDangerouslySkipPermissions": mode == PermissionBypass,
-		"extraArgs":                       extraArgs,
-	}
-	if isolateCustomizations {
-		opts["settingSources"] = []string{}
-		extraArgs["strict-mcp-config"] = nil
-		extraArgs["disable-slash-commands"] = nil
+		"extraArgs": map[string]any{
+			"no-chrome": nil,
+		},
 	}
 	if len(allowedTools) > 0 {
 		opts["allowedTools"] = allowedTools
@@ -963,8 +948,7 @@ func (a *Adapter) resolveClaudeCLIBinary() string {
 	return ""
 }
 
-func validateEffortOption(raw json.RawMessage, effort string) (string, error) {
-	opts := acp.ExtractConfigOptions(raw)
+func validateEffortFromOptions(opts []acp.ConfigOption, effort string) (string, error) {
 	effortOpt, found := acp.FindConfigOption(opts, "effort", "thought_level")
 	if !found {
 		return "effort", nil
@@ -989,6 +973,31 @@ func validateEffortOption(raw json.RawMessage, effort string) (string, error) {
 		return optionID, nil
 	}
 	return optionID, fmt.Errorf("claude reasoningEffort %q is not supported (supported: %s)", effort, strings.Join(supported, ", "))
+}
+
+// ensureIsolatedDir creates a 0700 directory for BYO-credential runs or an
+// explicitly configured Home override. Native host homes are never inspected
+// or restricted.
+func ensureIsolatedDir(dir string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return errors.New("claude isolated directory is required")
+	}
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("claude isolated directory must be absolute: %q", dir)
+	}
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("claude isolated directory must not be a symlink: %q", dir)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect claude isolated directory: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating claude isolated directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("protecting claude isolated directory: %w", err)
+	}
+	return nil
 }
 
 // hostConfigDir returns the host account's Claude Code config directory and

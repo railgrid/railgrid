@@ -168,6 +168,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if provider.Spec.AuthMode == aiv1alpha1.ModelProviderAuthHost && !provider.Spec.Type.Harness() {
 		status.Models = nil
 		setReady(status, &provider, aiv1alpha1.ReasonSecretUnresolved, `authMode "host" is only supported for harness providers (claude-code, codex, antigravity)`)
+	} else if provider.Spec.Type.Harness() && !provider.Spec.HostAuth() {
+		status.Models = nil
+		setReady(status, &provider, aiv1alpha1.ReasonSecretUnresolved, fmt.Sprintf(`harness provider %q requires authMode "host"; secret-backed harness credentials are not supported`, provider.Spec.Type))
 	} else if provider.Spec.HostAuth() {
 		if provider.Spec.Type == aiv1alpha1.ModelProviderClaudeCode {
 			models, _ := probe.Models(ctx, nil, provider.Spec, "")
@@ -201,9 +204,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 				break
 			}
 			models, err := r.probe(ctx, provider.Spec, credential)
-			if !provider.Spec.Type.Harness() {
-				status.LastProbeTime = &metav1.Time{Time: r.now()}
-			}
+			status.LastProbeTime = &metav1.Time{Time: r.now()}
 			if errors.Is(err, probe.ErrAllowanceSpent) {
 				// The provider and the key are fine; it serves nothing on this
 				// credential until the allowance is raised or refills. The models
@@ -218,12 +219,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 				break
 			}
 			status.Models = models
-			if provider.Spec.Type.Harness() {
-				setReady(status, &provider, "", fmt.Sprintf("the Secret holds a %s credential; a coding harness cannot be asked which models it serves", provider.Spec.Type))
-			} else {
-				setReady(status, &provider, "", fmt.Sprintf("the provider listed %d model(s)", len(models)))
-				result.RequeueAfter = readyResync
-			}
+			setReady(status, &provider, "", fmt.Sprintf("the provider listed %d model(s)", len(models)))
+			result.RequeueAfter = readyResync
 		}
 	}
 

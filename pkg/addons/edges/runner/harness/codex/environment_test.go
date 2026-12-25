@@ -66,8 +66,8 @@ func TestOperatorEnvironmentReachesAppServer(t *testing.T) {
 	if err := os.Chmod(tools, 0700); err != nil {
 		t.Fatal(err)
 	}
-	a := New(Config{Binary: binary, Home: home, WorktreeRoot: root, RegistryURLs: []string{}, Environment: harness.EnvironmentConfig{PathPrepend: []string{tools}, Variables: map[string]string{"PLAYWRIGHT_BROWSERS_PATH": "/opt/browser-cache"}}})
-	_, err := a.Run(context.Background(), harness.Launch{AttemptID: "env-test", Workdir: work, Instructions: "hello", Credential: harness.Credential{Kind: harness.CredentialCodexAuth, Value: `{"access_token":"tok"}`}}, func(harness.Event) error { return nil })
+	a := New(Config{Binary: binary, Home: home, WorktreeRoot: root, RegistryURLs: []string{}, AllowHostAuth: true, Environment: harness.EnvironmentConfig{PathPrepend: []string{tools}, Variables: map[string]string{"PLAYWRIGHT_BROWSERS_PATH": "/opt/browser-cache"}}})
+	_, err := a.Run(context.Background(), harness.Launch{AttemptID: "env-test", Workdir: work, Instructions: "hello", Credential: harness.Credential{Kind: harness.CredentialCodexHost}}, func(harness.Event) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

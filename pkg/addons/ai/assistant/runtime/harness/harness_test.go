@@ -262,7 +262,7 @@ func newRuntime(f *fakeRunner) *Runtime {
 }
 
 func claude() resolve.Settings {
-	return resolve.Settings{Model: "claude", Type: aiv1alpha1.ModelProviderClaudeCode, ModelID: "sonnet", SecretKey: aiv1alpha1.SecretKeyOAuthToken, APIKey: secret}
+	return resolve.Settings{Model: "claude", Type: aiv1alpha1.ModelProviderClaudeCode, ModelID: "sonnet", AuthMode: aiv1alpha1.ModelProviderAuthHost}
 }
 
 func config() Config {
@@ -344,7 +344,7 @@ func TestStartStreamsAndCompletes(t *testing.T) {
 		t.Fatalf("start %+v", req)
 	case req.RequiredHarness != "claude-code" || req.Model != "sonnet":
 		t.Fatalf("harness %q model %q", req.RequiredHarness, req.Model)
-	case req.HarnessCredential == nil || req.HarnessCredential.Kind != string(runnerharness.CredentialClaudeOAuth) || req.HarnessCredential.Value != secret:
+	case req.HarnessCredential == nil || req.HarnessCredential.Kind != string(runnerharness.CredentialClaudeHost) || req.HarnessCredential.Value != "":
 		t.Fatalf("credential %+v", req.HarnessCredential)
 	case !strings.Contains(req.SystemPrompt, "you are scout") || strings.Contains(req.Instructions, "you are scout") || !strings.Contains(req.Instructions, "run the tests") || strings.Contains(req.Instructions, "web_search"):
 		t.Fatalf("systemPrompt=%q instructions=%q", req.SystemPrompt, req.Instructions)
@@ -465,7 +465,7 @@ func TestParkOnPermissionThenResume(t *testing.T) {
 			}
 			req := r.resumes[0]
 			if req.PermissionID != "permission-9" || req.PermissionDecision != tc.verdict || req.ClarificationID != "" ||
-				req.Resolution != tc.decision.Note || req.AttemptEpoch != 1 || req.HarnessCredential == nil || req.HarnessCredential.Value != secret {
+				req.Resolution != tc.decision.Note || req.AttemptEpoch != 1 || req.HarnessCredential == nil || req.HarnessCredential.Kind != string(runnerharness.CredentialClaudeHost) || req.HarnessCredential.Value != "" {
 				t.Fatalf("resume %+v", req)
 			}
 		})
@@ -710,8 +710,7 @@ func TestRepositoryAttempt(t *testing.T) {
 }
 
 func TestConfiguration(t *testing.T) {
-	apiKey := claude()
-	apiKey.SecretKey = aiv1alpha1.SecretKeyAPIKey
+	apiKey := resolve.Settings{Model: "claude", Type: aiv1alpha1.ModelProviderClaudeCode, ModelID: "sonnet", SecretKey: aiv1alpha1.SecretKeyAPIKey, APIKey: "sk-test"}
 	codex := resolve.Settings{Model: "codex", Type: aiv1alpha1.ModelProviderCodex, APIKey: "{}"}
 	claudeHost := resolve.Settings{Model: "claude-host", Type: aiv1alpha1.ModelProviderClaudeCode, AuthMode: aiv1alpha1.ModelProviderAuthHost}
 	claudeHostWithSecret := resolve.Settings{Model: "claude-host-bad", Type: aiv1alpha1.ModelProviderClaudeCode, AuthMode: aiv1alpha1.ModelProviderAuthHost, APIKey: "oops"}
@@ -730,16 +729,16 @@ func TestConfiguration(t *testing.T) {
 		harness string
 		fails   bool
 	}{
-		{name: "claude api key", model: apiKey, config: config(), kind: runnerharness.CredentialClaudeAPIKey, harness: "claude-code"},
+		{name: "claude api key rejected", model: apiKey, config: config(), fails: true},
 		{name: "claude host", model: claudeHost, config: config(), kind: runnerharness.CredentialClaudeHost, harness: "claude-code"},
 		{name: "claude host rejects secret", model: claudeHostWithSecret, config: config(), fails: true},
-		{name: "codex", model: codex, config: config(), kind: runnerharness.CredentialCodexAuth, harness: "codex"},
+		{name: "codex byo rejected", model: codex, config: config(), fails: true},
 		{name: "codex host", model: codexHost, config: config(), kind: runnerharness.CredentialCodexHost, harness: "codex"},
 		{name: "codex host rejects secret", model: codexHostWithSecret, config: config(), fails: true},
 		{name: "antigravity host", model: agyHost, config: config(), kind: runnerharness.CredentialAntigravityHost, harness: "antigravity"},
 		{name: "antigravity host rejects secret", model: agyHostWithSecret, config: config(), fails: true},
-		{name: "antigravity apikey", model: agyAPIKey, config: config(), kind: runnerharness.CredentialAntigravityAPIKey, harness: "antigravity"},
-		{name: "antigravity adc", model: agyADC, config: config(), kind: runnerharness.CredentialAntigravityADC, harness: "antigravity"},
+		{name: "antigravity apikey rejected", model: agyAPIKey, config: config(), fails: true},
+		{name: "antigravity adc rejected", model: agyADC, config: config(), fails: true},
 		{name: "an API model", model: chat, config: config(), fails: true},
 		{name: "no configuration", model: claude(), config: nil, fails: true},
 		{name: "another harness", model: claude(), config: Config{Edge: client.EdgeRef{Cluster: "c1", Edge: "e", Harness: "codex"}}, fails: true},

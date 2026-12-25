@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"time"
@@ -206,15 +205,8 @@ func (s *Server) secureServingOptions() (*genericoptions.SecureServingOptionsWit
 			return nil, fmt.Errorf("--listen-addr %q: host must be an IP address", s.opts.ListenAddr)
 		}
 	}
-	if s.opts.ServingCertFile != "" && s.opts.ServingKeyFile != "" {
-		serving.ServerCert.CertKey.CertFile = s.opts.ServingCertFile
-		serving.ServerCert.CertKey.KeyFile = s.opts.ServingKeyFile
-		return serving, nil
-	}
-	serving.ServerCert.CertDirectory = filepath.Join(s.opts.DataDir, "serving-certs")
-	serving.ServerCert.PairName = "railgrid-hub"
-	if err := serving.MaybeDefaultWithSelfSignedCerts("localhost", nil, []net.IP{net.ParseIP("127.0.0.1")}); err != nil {
-		return nil, fmt.Errorf("creating a self-signed serving certificate: %w", err)
+	if err := s.configureServingCert(serving.SecureServingOptions); err != nil {
+		return nil, err
 	}
 	return serving, nil
 }

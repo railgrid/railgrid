@@ -140,7 +140,7 @@ func harnessRunner(t *testing.T, owner, stranger *caller, cluster string, sshPor
 		WorkspaceID:       "e2e",
 		Instructions:      "Say hello.",
 		ApprovedInput:     json.RawMessage(`{"provenance":{"source":"e2e"}}`),
-		HarnessCredential: &runner.HarnessCredential{Kind: "claude-apikey", Value: "not-a-real-key"},
+		HarnessCredential: &runner.HarnessCredential{Kind: "claude-host"},
 	})
 	if err != nil {
 		t.Fatalf("starting a turn through the harness verb: %v", err)

@@ -10,7 +10,6 @@ import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
-import FormSelect from '@portal/portalkit/FormSelect.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { isKubeNotFound } from '@portal/portalkit/kube'
@@ -19,13 +18,13 @@ import { useReactiveTimestampNow } from '@portal/portalkit/timestampClock'
 import { Check, Loader2, Play, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { api, errorMessage } from '../api'
-import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, harnessNativeLoginCommand, presetFor } from '../conn-defs'
+import { harnessNativeLoginCommand, presetFor } from '../conn-defs'
 import { endpointInputError, isValidEndpoint } from '../endpoint'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
 import { mayReportUsage, presentProviderUsage } from '../provider-usage'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
 import { addonHref } from '../links'
-import { isHarness, PROVIDER_TYPE_LABELS, type ModelProvider, type ProbeResult, type ProviderAuthMode, type ProviderUsage } from '../types'
+import { isHarness, PROVIDER_TYPE_LABELS, type ModelProvider, type ProbeResult, type ProviderUsage } from '../types'
 import { useRead } from '../useRead'
 
 const props = defineProps<{ name: string }>()
@@ -53,36 +52,23 @@ const saveError = ref('')
 const baseURL = ref('')
 const credential = ref('')
 const secretKey = ref('')
-const harnessMode = ref<string>(ANTIGRAVITY_CREDENTIAL_OPTIONS[0].value)
 const hydratedFor = ref('')
-function savedHarnessMode(value: ModelProvider): string {
-  if (value.authMode === 'host') return 'host'
-  if (value.type === 'codex') return 'auth.json'
-  if (value.type === 'claude-code') return value.secretKey || 'oauthToken'
-  return value.secretKey || 'apiKey'
-}
 watch(p, value => {
   if (!value || hydratedFor.value === (value.uid ?? value.name)) return
   hydratedFor.value = value.uid ?? value.name
   baseURL.value = value.baseURL ?? ''
   secretKey.value = value.secretKey
-  if (isHarness(value.type)) harnessMode.value = savedHarnessMode(value)
 }, { immediate: true })
 
 const editableURL = computed(() => !harness.value && (p.value?.type === 'openai-compatible' || !!p.value?.baseURL))
 const endpointError = computed(() => editableURL.value ? endpointInputError(baseURL.value) : '')
-const isHostAuth = computed(() => harness.value && harnessMode.value === 'host')
-const needsNewCredential = computed(() => {
-  const value = p.value
-  if (!value || !isHarness(value.type) || isHostAuth.value) return false
-  return value.authMode === 'host' || !value.secretName || harnessMode.value !== value.secretKey
-})
+const isHostAuth = computed(() => harness.value)
 const hostAuthCommand = computed(() => harnessNativeLoginCommand(p.value?.type))
 const changed = computed(() => {
   const value = p.value
   if (!value) return false
+  if (isHarness(value.type)) return value.authMode !== 'host'
   if (credential.value.trim() !== '') return true
-  if (isHarness(value.type)) return harnessMode.value !== savedHarnessMode(value)
   return baseURL.value.trim() !== (value.baseURL ?? '') || secretKey.value !== value.secretKey
 })
 
@@ -196,42 +182,18 @@ async function save() {
   }
   const enteredCredential = credential.value.trim()
   if (isHarness(value.type)) {
-    const authMode: ProviderAuthMode = harnessMode.value === 'host' ? 'host' : 'secret'
-    const targetSecretKey = authMode === 'host' ? undefined : harnessMode.value
-    if (authMode === 'secret' && !enteredCredential && (value.authMode === 'host' || !value.secretName || targetSecretKey !== value.secretKey)) {
-      saveError.value = 'Enter the new credential when switching authentication mode.'
-      return
-    }
-    if (value.type === 'antigravity' && harnessMode.value === 'adc.json' && enteredCredential) {
-      try {
-        const parsed = JSON.parse(enteredCredential) as Record<string, unknown>
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.type !== 'string' || !parsed.type.trim()) throw new Error()
-      } catch {
-        saveError.value = 'This is not a valid GCP ADC JSON object. Paste the contents of application_default_credentials.json (must include a "type" field).'
-        return
-      }
-    }
     testCall++
     tested.value = null
     testing.value = false
     saving.value = true
     try {
-      if (enteredCredential) {
-        const result = await api.testProvider(props.name, { type: value.type, authMode, secretKey: targetSecretKey, credential: enteredCredential })
-        if (!result.ok) {
-          tested.value = presentModelProbeResult(result, 'test')
-          saveError.value = 'The new credential did not pass verification; nothing was saved.'
-          return
-        }
-      } else if (authMode === 'host') {
-        const result = await api.testProvider(props.name, { type: value.type, authMode })
-        if (!result.ok) {
-          tested.value = presentModelProbeResult(result, 'test')
-          saveError.value = 'The host login setting did not pass verification; nothing was saved.'
-          return
-        }
+      const result = await api.testProvider(props.name, { type: value.type, authMode: 'host' })
+      if (!result.ok) {
+        tested.value = presentModelProbeResult(result, 'test')
+        saveError.value = 'The host login setting did not pass verification; nothing was saved.'
+        return
       }
-      await api.updateProvider(value, { authMode, secretKey: targetSecretKey, credential: enteredCredential || undefined })
+      await api.updateProvider(value, { authMode: 'host' })
       credential.value = ''
       hydratedFor.value = ''
       toast('info', 'Provider connection updated.')
@@ -249,7 +211,7 @@ async function save() {
   saving.value = true
   try {
     if (enteredCredential) {
-      const result = await api.testProvider(props.name, { type: value.type, baseURL: baseURL.value.trim() || undefined, secretKey: value.type === 'claude-code' ? secretKey.value : undefined, credential: enteredCredential })
+      const result = await api.testProvider(props.name, { type: value.type, baseURL: baseURL.value.trim() || undefined, secretKey: undefined, credential: enteredCredential })
       if (!result.ok) {
         tested.value = presentModelProbeResult(result, 'test')
         saveError.value = 'The new key did not pass verification; nothing was saved.'
@@ -273,7 +235,7 @@ async function remove(value: ModelProvider) {
   const used = (models.value.value ?? []).filter(m => m.provider === value.name).length
   const ok = await confirmDialog({
     title: `Delete ${harness.value ? 'harness identity' : 'provider connection'} “${value.name}”?`,
-    message: `${used ? `${used} model${used === 1 ? '' : 's'} on it stop working. ` : ''}Its key is deleted with it.`,
+    message: `${used ? `${used} model${used === 1 ? '' : 's'} on it stop working. ` : ''}${value.secretName ? 'Its key is deleted with it.' : 'No workspace secret is stored for it.'}`,
     confirmLabel: 'Delete',
     danger: true,
   })
@@ -323,7 +285,7 @@ async function remove(value: ModelProvider) {
             </template>
           </template>
 
-          <ResourceSectionCard eyebrow="Configuration" title="Connection settings" :description="harness ? 'Replace the login the harness runs as. The stored value is never shown.' : 'Change the endpoint, or rotate the stored key. A new key is verified before it is saved.'">
+          <ResourceSectionCard eyebrow="Configuration" title="Connection settings" :description="harness ? 'Uses the edge host account’s native CLI login. No workspace secret is stored.' : 'Change the endpoint, or rotate the stored key. A new key is verified before it is saved.'">
             <form class="k-model-form ai-settings-form" novalidate :aria-busy="saving" @submit.prevent="save">
               <dl class="ai-facts">
                 <div><dt>Provider</dt><dd>{{ presetFor(p).label }}</dd></div>
@@ -337,24 +299,20 @@ async function remove(value: ModelProvider) {
                 <span v-if="endpointError" class="k-model-form-hint" role="alert">{{ endpointError }}</span>
                 <span v-else class="k-model-form-hint">Changing the endpoint needs the key again only if the key belongs to the old one.</span>
               </label>
-              <label v-if="p.type === 'claude-code'" class="k-model-form-field"><span id="ai-detail-key-label">Authentication mode</span>
-                <FormSelect id="ai-detail-key" v-model="harnessMode" labelledby="ai-detail-key-label" :options="CLAUDE_CODE_KEYS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" @update:model-value="credential = ''; saveError = ''" />
-              </label>
-              <label v-else-if="p.type === 'codex'" class="k-model-form-field"><span id="ai-detail-key-label">Authentication mode</span>
-                <FormSelect id="ai-detail-key" v-model="harnessMode" labelledby="ai-detail-key-label" :options="CODEX_CREDENTIAL_OPTIONS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" @update:model-value="credential = ''; saveError = ''" />
-              </label>
-              <label v-else-if="p.type === 'antigravity'" class="k-model-form-field"><span id="ai-detail-key-label">Authentication mode</span>
-                <FormSelect id="ai-detail-key" v-model="harnessMode" labelledby="ai-detail-key-label" :options="ANTIGRAVITY_CREDENTIAL_OPTIONS.map(k => ({ value: k.value, label: k.label }))" :disabled="saving" @update:model-value="credential = ''; saveError = ''" />
-              </label>
+              <InlineNotification
+                v-if="harness && p.authMode !== 'host'"
+                tone="warning"
+                title="Secret-backed harness credentials are no longer supported"
+                message="Switch this identity to edge-managed host login so it can become Ready and stop storing a workspace secret."
+              />
               <p v-if="isHostAuth" class="k-model-form-hint">Uses the edge host account’s native CLI session (enabled by default). If not signed in, run <code>{{ hostAuthCommand }}</code> on the edge machine.</p>
-              <label v-else class="k-model-form-field">{{ harness ? 'New credential' : 'New API key' }}
-                <textarea v-if="p.type === 'codex' || (p.type === 'antigravity' && harnessMode === 'adc.json')" v-model="credential" class="k-input ai-mono" rows="5" spellcheck="false" :placeholder="needsNewCredential ? (p.type === 'antigravity' ? 'Paste application_default_credentials.json (required)' : 'Paste Codex auth.json (required)') : (p.type === 'antigravity' ? 'Leave blank to keep the current ADC JSON (or paste application_default_credentials.json)' : 'Leave blank to keep the current login')" :disabled="saving" />
-                <input v-else v-model="credential" class="k-input" type="password" autocomplete="new-password" :placeholder="needsNewCredential ? 'Enter the new credential (required)' : 'Leave blank to keep the saved key'" :disabled="saving">
+              <label v-else class="k-model-form-field">New API key
+                <input v-model="credential" class="k-input" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key" :disabled="saving">
                 <span class="k-model-form-hint">Stored in this workspace and never returned to the browser.</span>
               </label>
               <InlineNotification v-if="saveError" tone="error" :message="saveError" />
-              <div class="ai-form-actions">
-                <button type="submit" class="k-btn k-btn--primary" :disabled="saving || !changed"><Loader2 v-if="saving" :size="14" class="k-spin" aria-hidden="true" /><Check v-else :size="14" aria-hidden="true" /> {{ saving ? 'Saving…' : credential.trim() ? 'Verify & save' : 'Save changes' }}</button>
+              <div v-if="!harness || p.authMode !== 'host'" class="ai-form-actions">
+                <button type="submit" class="k-btn k-btn--primary" :disabled="saving || !changed"><Loader2 v-if="saving" :size="14" class="k-spin" aria-hidden="true" /><Check v-else :size="14" aria-hidden="true" /> {{ saving ? 'Saving…' : harness ? 'Switch to host login' : credential.trim() ? 'Verify & save' : 'Save changes' }}</button>
               </div>
             </form>
           </ResourceSectionCard>
@@ -412,7 +370,7 @@ async function remove(value: ModelProvider) {
             </ResourceTable>
           </ResourceSectionCard>
 
-          <ResourceSectionCard eyebrow="Diagnostics" title="Health" description="What the add-on found the last time it checked the key.">
+          <ResourceSectionCard eyebrow="Diagnostics" title="Health" :description="harness ? 'What the add-on found the last time it checked this identity.' : 'What the add-on found the last time it checked the key.'">
             <ConditionsPanel :conditions="p.conditions" :generation="p.generation" :observed-generation="p.observedGeneration" :show-title="false" empty-text="The add-on has not checked this provider yet." />
           </ResourceSectionCard>
         </div>

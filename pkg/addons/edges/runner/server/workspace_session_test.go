@@ -185,11 +185,12 @@ func TestStartRequiresAUsableHarnessCredentialAndNeverPersistsIt(t *testing.T) {
 	r := newTestRunner(t, adapter, source, commit)
 
 	for name, credential := range map[string]*runner.HarnessCredential{
-		"absent":                           nil,
-		"empty value":                      {Kind: string(harness.CredentialClaudeOAuth), Value: "  "},
-		"unknown kind":                     {Kind: "vendor-token", Value: "x"},
-		"newline in an env-injected value": {Kind: string(harness.CredentialClaudeAPIKey), Value: "sk-a\nsk-b"},
-		"nul in a session file":            {Kind: string(harness.CredentialCodexAuth), Value: "{\"a\":\"b\x00\"}"},
+		"absent":                       nil,
+		"legacy claude-oauth rejected": {Kind: "claude-oauth", Value: "tok"},
+		"unknown kind":                 {Kind: "vendor-token", Value: "x"},
+		"legacy claude-apikey":         {Kind: "claude-apikey", Value: "sk-a"},
+		"legacy codex-auth":            {Kind: "codex-auth", Value: `{"a":"b"}`},
+		"host auth with secret value":  {Kind: string(harness.CredentialCodexHost), Value: "secret"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			request := workspaceStartRequest("agent-delta")
@@ -202,16 +203,15 @@ func TestStartRequiresAUsableHarnessCredentialAndNeverPersistsIt(t *testing.T) {
 		})
 	}
 
-	// A newline is legal INSIDE a Codex session file, which is a JSON document.
 	accepted := workspaceStartRequest("agent-delta")
-	accepted.HarnessCredential = &runner.HarnessCredential{Kind: string(harness.CredentialCodexAuth), Value: "{\n  \"token\": \"t\"\n}"}
+	accepted.HarnessCredential = &runner.HarnessCredential{Kind: string(harness.CredentialCodexHost)}
 	receipt, err := r.Start(context.Background(), accepted)
 	if err != nil {
-		t.Fatalf("Start with a multi-line session file: %v", err)
+		t.Fatalf("Start with host auth sentinel: %v", err)
 	}
 	waitForPhase(t, r, receipt.AttemptID, runner.PhaseCompleted)
-	if len(seen) != 1 || seen[0].Kind != harness.CredentialCodexAuth || seen[0].Value == "" {
-		t.Fatalf("adapter received %+v, want the caller's credential", seen)
+	if len(seen) != 1 || seen[0].Kind != harness.CredentialCodexHost || seen[0].Value != "" {
+		t.Fatalf("adapter received %+v, want the caller's host-auth credential", seen)
 	}
 
 	// The credential is the caller's, not the machine's: it must not be

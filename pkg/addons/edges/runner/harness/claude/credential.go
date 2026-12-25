@@ -30,7 +30,6 @@ type preparedLaunch struct {
 	home    string
 	env     []string
 	secrets []string
-	cleanup func() error
 }
 
 var allowedBroughtEnvironment = map[string]struct{}{
@@ -61,36 +60,6 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 		prep.home = a.cfg.Home
 		return prep, "", nil
 
-	case harness.CredentialClaudeOAuth:
-		value, blocker := validateSecretValue(cred.Value, "Claude Code OAuth token")
-		if blocker != "" {
-			return nil, blocker, nil
-		}
-		statelessHome, cleanup, err := harness.BYOHome("claude", a.cfg.CredentialStateDir, a.cfg.Home, "oauth-home")
-		if err != nil {
-			return nil, "", err
-		}
-		prep.home = statelessHome
-		prep.cleanup = cleanup
-		prep.env = append(prep.env, "CLAUDE_CODE_OAUTH_TOKEN="+value)
-		prep.secrets = append(prep.secrets, value)
-		return prep, "", nil
-
-	case harness.CredentialClaudeAPIKey:
-		value, blocker := validateSecretValue(cred.Value, "Claude Code API key")
-		if blocker != "" {
-			return nil, blocker, nil
-		}
-		statelessHome, cleanup, err := harness.BYOHome("claude", a.cfg.CredentialStateDir, a.cfg.Home, "apikey-home")
-		if err != nil {
-			return nil, "", err
-		}
-		prep.home = statelessHome
-		prep.cleanup = cleanup
-		prep.env = append(prep.env, "ANTHROPIC_API_KEY="+value)
-		prep.secrets = append(prep.secrets, value)
-		return prep, "", nil
-
 	default:
 		if cred.Kind == "" {
 			return nil, "Claude Code authentication was not supplied with this attempt", nil
@@ -99,21 +68,10 @@ func (a *Adapter) prepareLaunchCredential(launch harness.Launch) (*preparedLaunc
 	}
 }
 
-func validateSecretValue(raw, label string) (string, string) {
-	value := strings.TrimSpace(raw)
-	if value == "" {
-		return "", label + " was not supplied with this attempt"
-	}
-	if len(value) > maxCredentialBytes || strings.ContainsAny(value, "\r\n\x00") {
-		return "", label + " has an invalid shape"
-	}
-	return value, ""
-}
-
 func (a *Adapter) baseEnv(home string) []string {
 	home = strings.TrimSpace(home)
 	var extra []string
-	blocked := harness.AllowHostEnvKey("CLAUDE_CONFIG_DIR", blockedHostEnvKey)
+	blocked := blockedHostEnvKeyForHost
 	if home != "" {
 		blocked = blockedHostEnvKey
 		extra = append(extra, "CLAUDE_CONFIG_DIR="+home)
@@ -146,4 +104,11 @@ func blockedHostEnvKey(key string) bool {
 		return true
 	}
 	return strings.HasPrefix(key, "DISABLE_")
+}
+
+func blockedHostEnvKeyForHost(key string) bool {
+	if key == "CLAUDE_CONFIG_DIR" {
+		return false
+	}
+	return blockedHostEnvKey(key)
 }
