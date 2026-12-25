@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import AIExecutionDetails from '@portal/agentkit/AIExecutionDetails.vue'
-import type { AIExecutionView } from '@portal/agentkit/activity'
+import { formatToolPayload, type AIExecutionView } from '@portal/agentkit/activity'
 import { redactTechnicalSecrets } from '../failure-presentation'
 import { toolCommand, toolOutcome } from '../toolExecution'
-import { prettyJSON, type ToolCall } from '../types'
+import type { ToolCall } from '../types'
 
 const props = defineProps<{
   tool: ToolCall
@@ -21,14 +21,14 @@ const execution = computed<AIExecutionView>(() => {
     : command ? result || errorText
     : errorText || result
   const output = text
-    ? [command || outcome || props.tool.error ? redactTechnicalSecrets(text) : prettyJSON(text)]
+    ? [command || outcome || props.tool.error ? redactTechnicalSecrets(text) : formatToolPayload(text)]
     : undefined
   return {
     ...(command ? {
       command,
     } : {}),
     heading: command ? 'Shell' : `Tool · ${props.tool.name}`,
-    ...(!command && props.tool.args ? { input: prettyJSON(props.tool.args), inputLabel: 'Arguments' } : {}),
+    ...(!command && props.tool.args ? { input: formatToolPayload(props.tool.args), inputLabel: 'Arguments' } : {}),
     output,
     outputLabel: command || !output ? undefined : !outcome && props.tool.error ? 'Error' : 'Output',
     status: outcome?.kind === 'exit' ? 'exited'

@@ -14,6 +14,7 @@ import { createAgentChatClient } from './agentClient'
 import AIComposer from './AIComposer.vue'
 import AIConversationStatus from './AIConversationStatus.vue'
 import AIConversationTurn from './AIConversationTurn.vue'
+import AIExecutionDetails from './AIExecutionDetails.vue'
 import AIPrimaryAction from './AIPrimaryAction.vue'
 import AIResourceReferences from './AIResourceReferences.vue'
 import AITranscript from './AITranscript.vue'
@@ -22,6 +23,7 @@ import AITurnProgress from './AITurnProgress.vue'
 import AgentGenerativeUIView from './AgentGenerativeUIView.vue'
 import AgentMarkdown from './AgentMarkdown.vue'
 import AgentRequestCard from './AgentRequestCard.vue'
+import type { AIExecutionView } from './activity'
 import { formatAIWorkedDuration, type AITurnProgressStatus } from './conversation'
 import { renderAssistantReply } from './markdown'
 import { CITATION_LINK_PREFIX, stripResourceCitations, type CitedObject, type CitedResource, type ResourceCitationContext } from './resourceCitations'
@@ -224,6 +226,30 @@ function toggleToolRow(messageID: string, rowID: string): void {
 
 function toolByID(tools: readonly ToolCall[], id: string): ToolCall | undefined {
   return tools.find(tool => tool.id === id)
+}
+
+function executionViewFor(tool: ToolCall): AIExecutionView {
+  const formatted = formatToolDetails(tool)
+  const output: string[] = []
+  if (formatted.output) output.push(formatted.output)
+  if (formatted.error && formatted.error !== formatted.output) output.push(formatted.error)
+  const status = tool.outcomeUnknown
+    ? 'outcome_unknown'
+    : formatted.error
+      ? 'failed'
+      : tool.pending ? 'running' : 'succeeded'
+  const durationMs = typeof tool.durationMS === 'number' && Number.isFinite(tool.durationMS) && tool.durationMS >= 0
+    ? tool.durationMS
+    : undefined
+  return {
+    heading: tool.name ? `Tool · ${tool.name}` : 'Tool',
+    ...(formatted.args ? { input: formatted.args, inputLabel: 'Arguments' } : {}),
+    ...(output.length ? { output } : {}),
+    outputLabel: formatted.error && !formatted.output ? 'Error' : output.length ? 'Output' : undefined,
+    status,
+    ...(tool.exitCode !== undefined ? { exitCode: tool.exitCode } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  }
 }
 
 function uiToolsFor(message: ChatMessage): ToolCall[] {
@@ -482,22 +508,7 @@ onBeforeUnmount(() => {
                             :row="row"
                             :message="message"
                           >
-                            <div class="k-ai-thread__tool-details">
-                              <template v-for="formatted in [formatToolDetails(tool)]" :key="tool.id">
-                                <div v-if="formatted.args" class="k-ai-thread__tool-section">
-                                  <span class="k-ai-thread__tool-label">Arguments</span>
-                                  <pre class="k-ai-thread__tool-pre">{{ formatted.args }}</pre>
-                                </div>
-                                <div v-if="formatted.output" class="k-ai-thread__tool-section">
-                                  <span class="k-ai-thread__tool-label">Output</span>
-                                  <pre class="k-ai-thread__tool-pre">{{ formatted.output }}</pre>
-                                </div>
-                                <div v-if="formatted.error" class="k-ai-thread__tool-section">
-                                  <span class="k-ai-thread__tool-label">Error</span>
-                                  <pre class="k-ai-thread__tool-pre">{{ formatted.error }}</pre>
-                                </div>
-                              </template>
-                            </div>
+                            <AIExecutionDetails :execution="executionViewFor(tool)" variant="activity" />
                           </slot>
                         </template>
                       </template>

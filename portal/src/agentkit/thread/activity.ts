@@ -1,6 +1,6 @@
 // Canonical: portal/src/agentkit (the console). Add-on bundles import it from source as @portal/agentkit/...
 
-import type { AIActivityRow, AIActivityStatus } from '../activity'
+import { formatToolPayload, type AIActivityRow, type AIActivityStatus } from '../activity'
 import { formatStructuredValue } from '../agentClient'
 import type { ToolCall } from './types'
 
@@ -8,6 +8,10 @@ export interface FormattedToolDetails {
   args: string
   output: string
   error: string
+}
+
+function formatPayloadValue(value: unknown): string {
+  return typeof value === 'string' ? formatToolPayload(value) : formatStructuredValue(value)
 }
 
 /** Map a projected assistant tool call onto AgentKit's neutral activity row. */
@@ -29,10 +33,10 @@ export function toolCallToActivityRow(tool: ToolCall): AIActivityRow {
 
 /** Format a tool call's arguments, result, and error for disclosure panels. */
 export function formatToolDetails(tool: ToolCall): FormattedToolDetails {
-  const args = formatStructuredValue(tool.args)
-  const output = tool.pending ? '' : formatStructuredValue(tool.result)
+  const args = formatPayloadValue(tool.args)
+  const output = tool.pending ? '' : formatPayloadValue(tool.result)
   const error = typeof tool.error === 'string'
-    ? formatStructuredValue(tool.error)
+    ? formatPayloadValue(tool.error)
     : (tool.error === true ? 'Tool call failed' : '')
   return { args, output, error }
 }
