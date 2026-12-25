@@ -5,6 +5,9 @@
 
 import type { AgentKitAttachmentReceipt, AgentKitComposerPart } from '../composer'
 import type { AIPlanView, AITurnProgressStatus } from '../conversation'
+import type { PullRequestProvider, PullRequestState, TrackedPullRequest } from './pullRequests'
+
+export type { PullRequestProvider, PullRequestState, TrackedPullRequest }
 
 // ---- assistant engine (pkg/addons/ai/assistant/types.go) ----------------------
 
@@ -27,7 +30,7 @@ export interface Session {
   title?: string
   runtime?: string
   model?: string
-  settings?: { project?: string; projects?: string[]; reasoningEffortByModel?: Record<string, string>; [key: string]: unknown }
+  settings?: { project?: string; projects?: string[]; reasoningEffortByModel?: Record<string, string>; pullRequests?: TrackedPullRequest[]; [key: string]: unknown }
   archived?: boolean
   activeTurnID?: string
   activeTurnStatus?: TurnStatus

@@ -38,6 +38,7 @@ import (
 // falling back to the opening line if failed or interrupted.
 func (a *Adapter) onTurnEnd(ctx context.Context, session assistant.Session, turn assistant.Turn) {
 	a.syncSessionProjects(ctx, session, turn)
+	a.syncSessionPullRequests(ctx, session, turn)
 	a.scheduleTitle(session, turn, turn.Status == assistant.TurnCompleted)
 }
 

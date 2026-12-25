@@ -11,11 +11,14 @@ import {
 } from 'lucide-vue-next'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { projectStatusTag, type ProjectSummary } from '../projectsApi'
+import type { TrackedPullRequest } from '../types'
+import ThreadPullRequestsSection from './ThreadPullRequestsSection.vue'
 
 const props = defineProps<{
   projectName: string
   project?: ProjectSummary
   projects?: ReadonlyArray<{ name: string; project?: ProjectSummary }>
+  pullRequests?: readonly TrackedPullRequest[]
   allowNewThread?: boolean
   canUnlink?: boolean
 }>()
@@ -49,7 +52,7 @@ function updatePanelPosition(): void {
   if (!trigger || typeof window === 'undefined') return
   const rect = trigger.getBoundingClientRect()
   const margin = 12
-  const width = Math.min(280, Math.max(200, window.innerWidth - margin * 2))
+  const width = Math.min(props.pullRequests?.length ? 304 : 280, Math.max(200, window.innerWidth - margin * 2))
   const left = Math.max(margin, Math.min(rect.right - width, window.innerWidth - width - margin))
   const panelHeight = panelRef.value?.offsetHeight ?? 0
   const maxTop = panelHeight > 0 ? Math.max(margin, window.innerHeight - panelHeight - margin) : window.innerHeight - margin
@@ -194,6 +197,12 @@ onBeforeUnmount(() => {
               <ArrowUpRight :size="13" :stroke-width="1.75" class="agents-overview-panel__row-trail" aria-hidden="true" />
             </button>
           </div>
+
+          <ThreadPullRequestsSection
+            v-if="pullRequests?.length"
+            :pull-requests="pullRequests"
+            @select="close"
+          />
 
           <div v-if="hasMultipleProjects" class="agents-overview-panel__section">
             <div class="agents-overview-panel__section-label">Projects in this thread</div>

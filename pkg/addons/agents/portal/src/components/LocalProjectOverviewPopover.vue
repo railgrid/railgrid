@@ -9,6 +9,8 @@ import {
   SquareMenu,
 } from 'lucide-vue-next'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
+import type { TrackedPullRequest } from '../types'
+import ThreadPullRequestsSection from './ThreadPullRequestsSection.vue'
 
 const props = defineProps<{
   displayName: string
@@ -17,6 +19,7 @@ const props = defineProps<{
   mode: 'worktree' | 'direct' | 'external'
   branch?: string
   folders: ReadonlyArray<{ id: string; label: string; branch?: string }>
+  pullRequests?: readonly TrackedPullRequest[]
   canOpenCode?: boolean
   allowNewThread?: boolean
   canManageOnEdge?: boolean
@@ -56,7 +59,7 @@ function updatePanelPosition(): void {
   if (!trigger || typeof window === 'undefined') return
   const rect = trigger.getBoundingClientRect()
   const margin = 12
-  const width = Math.min(280, Math.max(200, window.innerWidth - margin * 2))
+  const width = Math.min(props.pullRequests?.length ? 304 : 280, Math.max(200, window.innerWidth - margin * 2))
   const left = Math.max(margin, Math.min(rect.right - width, window.innerWidth - width - margin))
   const panelHeight = panelRef.value?.offsetHeight ?? 0
   const maxTop = panelHeight > 0 ? Math.max(margin, window.innerHeight - panelHeight - margin) : window.innerHeight - margin
@@ -188,6 +191,12 @@ onBeforeUnmount(() => {
               <span class="agents-overview-panel__row-label">Open code &amp; changes</span>
             </button>
           </div>
+
+          <ThreadPullRequestsSection
+            v-if="pullRequests?.length"
+            :pull-requests="pullRequests"
+            @select="close"
+          />
 
           <div v-if="folders.length > 1" class="agents-overview-panel__section">
             <div class="agents-overview-panel__section-label">Folders ({{ folders.length }})</div>

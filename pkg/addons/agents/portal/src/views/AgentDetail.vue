@@ -13,6 +13,7 @@ import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
+import ThreadOverviewPopover from '../components/ThreadOverviewPopover.vue'
 import { computed, ref, watch } from 'vue'
 import { Bot, PanelRight, Share2, Trash2 } from 'lucide-vue-next'
 import type { ApiClient } from '../api'
@@ -43,7 +44,7 @@ import {
   type ProjectBuiltInTab,
 } from '../agent-workbench'
 import type { AppStore } from '../store'
-import { isReady, type CodeFileOpenRequest, type SubagentCall } from '../types'
+import { isReady, type CodeFileOpenRequest, type SubagentCall, type TrackedPullRequest } from '../types'
 import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
 import { sameDeleteTarget } from '../vue/tableDeletion'
 import { useAgentDOMID, useAuthorityGuard, useStoreRevision } from '../vue/runtime'
@@ -98,6 +99,7 @@ const chatView = ref<{
 const projectsList = computed(() => { revision.value; return props.store.projects.data })
 const activeSessionID = ref(props.threadId || '')
 const activeThreadSubagents = ref<SubagentCall[]>([])
+const activeThreadPullRequests = ref<TrackedPullRequest[]>([])
 const pendingProject = ref(props.newInProject || props.initialProject || '')
 const anchoredProjectName = ref('')
 const sessionProjectName = ref('')
@@ -291,6 +293,7 @@ function onSessionChange(info: { id: string; title: string }): void {
     workbench.value = stripSubagentTabs(workbench.value, info.id || undefined)
     if (prevSessionID || !info.id) {
       activeThreadSubagents.value = []
+      activeThreadPullRequests.value = []
     }
   }
   if (resolvingProjectEntry.value) return
@@ -317,6 +320,15 @@ function onSubagentsChange(items: SubagentCall[]): void {
     return { ...tab, title: fresh.role, subagent: { ...tab.subagent, title: fresh.role } }
   })
   if (changed) workbench.value = { ...workbench.value, tabs: nextTabs }
+}
+
+function onPullRequestsChange(items: TrackedPullRequest[]): void {
+  activeThreadPullRequests.value = items
+}
+
+function openPullRequestExternal(pr: TrackedPullRequest): void {
+  if (typeof window === 'undefined' || !/^https?:\/\//i.test(pr.url)) return
+  window.open(pr.url, '_blank', 'noopener,noreferrer')
 }
 
 function openSubagentByID(subagentID: string): void {
@@ -740,6 +752,7 @@ async function remove(): Promise<void> {
                 @open-skills="openSkillsTab"
                 @open-subagent="openSubagentByID"
                 @subagents-change="onSubagentsChange"
+                @pull-requests-change="onPullRequestsChange"
                 @open-project="openProjectInWorkbench"
                 @open-file="openFileInWorkbench"
               >
@@ -774,6 +787,7 @@ async function remove(): Promise<void> {
                     :project-name="activeProjectName"
                     :project="activeProject"
                     :projects="activeThreadProjects"
+                    :pull-requests="activeThreadPullRequests"
                     :can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"
                     allow-new-thread
                     @open-project="navigate({ kind: 'project', name: activeProjectName })"
@@ -781,6 +795,11 @@ async function remove(): Promise<void> {
                     @share="shareDialogOpen = true"
                     @new-thread="startThreadInProject(activeProjectName)"
                     @unlink="unlinkActiveProject"
+                  />
+                  <ThreadOverviewPopover
+                    v-else-if="activeThreadPullRequests.length"
+                    :pull-requests="activeThreadPullRequests"
+                    :session-key="activeSessionID"
                   />
                   <button
                     v-if="activeProjectName"
@@ -925,6 +944,7 @@ async function remove(): Promise<void> {
                     :agent-name="title"
                     include-agent-tabs
                     :supports-artifacts="false"
+                    :pull-requests="activeThreadPullRequests"
                     :subagents="activeThreadSubagents.map(sub => ({
                       id: sub.id,
                       parentSubagentID: sub.parentSubagentID,
@@ -936,6 +956,7 @@ async function remove(): Promise<void> {
                     }))"
                     @select="selectWorkbenchLauncherTab"
                     @select-existing-tab="selectWorkbenchLauncherExistingTab"
+                    @open-pull-request="openPullRequestExternal"
                     @open-subagent="openSubagentByID"
                     @close-workbench="closeWorkbench"
                     @dismiss="dismissWorkbenchLauncher"
