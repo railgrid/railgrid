@@ -14,7 +14,7 @@ import { api, errorMessage, type ProviderDraft } from '../api'
 import ModelPickerList from '../components/ModelPickerList.vue'
 import ModelSettingsFields from '../components/ModelSettingsFields.vue'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
-import { ANTIGRAVITY_CREDENTIAL_OPTIONS, CLAUDE_CODE_KEYS, CODEX_CREDENTIAL_OPTIONS, PROVIDER_PRESETS, harnessNativeLoginCommand, providerPreset, type ProviderFamily } from '../conn-defs'
+import { PROVIDER_PRESETS, harnessNativeLoginCommand, providerPreset, type ProviderFamily } from '../conn-defs'
 import { endpointInputError, isValidEndpoint } from '../endpoint'
 import { addonHref } from '../links'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
@@ -45,9 +45,6 @@ const standardEndpoint = computed(() => defaultEndpointForPreset(current.value))
 const baseURL = ref(current.value.baseURL)
 const credential = ref('')
 const showKey = ref(false)
-const secretKey = ref<string>(CLAUDE_CODE_KEYS[0].value)
-const codexCredential = ref<string>(CODEX_CREDENTIAL_OPTIONS[0].value)
-const antigravityCredential = ref<string>(ANTIGRAVITY_CREDENTIAL_OPTIONS[0].value)
 const name = ref('')
 const nameTouched = ref(false)
 const connAdvancedOpen = ref(false)
@@ -76,9 +73,6 @@ watch(suggestedName, value => { if (!nameTouched.value) name.value = value }, { 
 watch(preset, () => {
   credential.value = ''
   showKey.value = false
-  secretKey.value = CLAUDE_CODE_KEYS[0].value
-  codexCredential.value = CODEX_CREDENTIAL_OPTIONS[0].value
-  antigravityCredential.value = ANTIGRAVITY_CREDENTIAL_OPTIONS[0].value
   baseURL.value = current.value.baseURL
   result.value = null
   verifiedFingerprint.value = ''
@@ -100,24 +94,13 @@ watch(baseURL, () => {
 onBeforeUnmount(() => { credential.value = '' })
 
 const endpointError = computed(() => current.value.editableURL ? endpointInputError(baseURL.value) : '')
-const isHostAuth = computed(() =>
-  (current.value.type === 'claude-code' && secretKey.value === 'host') ||
-  (current.value.type === 'codex' && codexCredential.value === 'host') ||
-  (current.value.type === 'antigravity' && antigravityCredential.value === 'host'),
-)
+const isHostAuth = computed(() => harness.value)
 const hostAuthCommand = computed(() => harnessNativeLoginCommand(current.value.type))
 const draft = computed<ProviderDraft>(() => ({
   type: current.value.type,
-  authMode: harness.value ? (isHostAuth.value ? 'host' : 'secret') : undefined,
+  authMode: harness.value ? 'host' : undefined,
   baseURL: harness.value ? undefined : baseURL.value.trim() || undefined,
-  secretKey: isHostAuth.value
-    ? undefined
-    : current.value.type === 'claude-code'
-      ? secretKey.value
-      : current.value.type === 'antigravity'
-        ? antigravityCredential.value
-        : undefined,
-  credential: isHostAuth.value ? undefined : credential.value.trim(),
+  credential: harness.value ? undefined : credential.value.trim(),
 }))
 const fingerprint = computed(() => JSON.stringify([draft.value.type, draft.value.authMode, draft.value.baseURL, draft.value.secretKey, draft.value.credential]))
 const verified = computed(() => verifiedFingerprint.value === fingerprint.value && !!result.value?.ok)
@@ -155,29 +138,10 @@ watch(selectedModels, ids => {
 })
 
 const locked = computed(() => busy.value || discovering.value)
-const credentialLabel = computed(() => {
-  if (isHostAuth.value) return 'Host login (edge-managed)'
-  if (current.value.type === 'codex') return 'auth.json'
-  if (current.value.type === 'claude-code') return secretKey.value === 'apiKey' ? 'Anthropic API key' : 'Claude Code token'
-  if (current.value.type === 'antigravity') {
-    return antigravityCredential.value === 'adc.json' ? 'GCP ADC JSON' : 'Gemini API key'
-  }
-  return 'API key'
-})
-const credentialPlaceholder = computed(() => {
-  if (current.value.type === 'codex') return '{"tokens": …}'
-  if (current.value.type === 'claude-code' && secretKey.value === 'oauthToken') return 'Paste token from claude setup-token'
-  if (current.value.type === 'antigravity' && antigravityCredential.value === 'adc.json') return '{"type": "authorized_user", …}'
-  return 'Paste your API key'
-})
+const credentialLabel = computed(() => (isHostAuth.value ? 'Host login (edge-managed)' : 'API key'))
+const credentialPlaceholder = computed(() => 'Paste your API key')
 
-const effectiveSecretKey = computed(() => {
-  if (isHostAuth.value) return ''
-  if (current.value.type === 'claude-code') return secretKey.value
-  if (current.value.type === 'codex') return 'auth.json'
-  if (current.value.type === 'antigravity') return antigravityCredential.value
-  return 'apiKey'
-})
+const effectiveSecretKey = computed(() => (isHostAuth.value ? '' : 'apiKey'))
 
 const summaryEndpoint = computed(() => {
   if (harness.value) return 'Edge machine'
@@ -227,32 +191,10 @@ function valid(): boolean {
   const value = credential.value.trim()
   if (!value) {
     fieldErrorTarget.value = 'key'
-    fieldError.value = current.value.type === 'codex'
-      ? 'Paste the contents of the auth.json file created by codex login.'
-      : current.value.type === 'antigravity' && antigravityCredential.value === 'adc.json'
-        ? 'Paste the contents of your GCP application_default_credentials.json file.'
-        : `Enter the ${credentialLabel.value}.`
+    fieldError.value = `Enter the ${credentialLabel.value}.`
     return false
   }
-  if (current.value.type === 'codex') {
-    try {
-      const parsed = JSON.parse(value)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
-    } catch {
-      fieldErrorTarget.value = 'key'
-      fieldError.value = 'This is not a JSON object. Paste the contents of the auth.json file created by codex login.'
-      return false
-    }
-  } else if (current.value.type === 'antigravity' && antigravityCredential.value === 'adc.json') {
-    try {
-      const parsed = JSON.parse(value) as Record<string, unknown>
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.type !== 'string' || !parsed.type.trim()) throw new Error()
-    } catch {
-      fieldErrorTarget.value = 'key'
-      fieldError.value = 'This is not a valid GCP ADC JSON object. Paste application_default_credentials.json (must include a "type" field).'
-      return false
-    }
-  } else if (/\s/.test(value)) {
+  if (/\s/.test(value)) {
     fieldErrorTarget.value = 'key'
     fieldError.value = 'Paste only the key, without spaces or line breaks.'
     return false
@@ -429,7 +371,7 @@ async function cancel() {
 
 const primaryLabel = computed(() => {
   if (busy.value) return 'Saving…'
-  if (discovering.value) return harness.value ? 'Checking credential…' : 'Checking provider…'
+  if (discovering.value) return harness.value ? 'Checking configuration…' : 'Checking provider…'
   if (harness.value) return verified.value ? 'Save harness identity' : 'Verify & add identity'
   if (verified.value) {
     const count = selectedModels.value.length
@@ -449,7 +391,7 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
     </a>
     <header class="k-create-header">
       <h2 class="k-create-title">{{ harness ? 'Add harness identity' : 'Connect a model provider' }}</h2>
-      <p class="k-create-description">{{ harness ? 'Add a coding agent login stored in this workspace.' : 'Verify your API key, then pick and configure the models agents and apps in this workspace may use.' }}</p>
+      <p class="k-create-description">{{ harness ? 'Add a host-authenticated coding harness identity for edge machines.' : 'Verify your API key, then pick and configure the models agents and apps in this workspace may use.' }}</p>
     </header>
 
     <form class="k-create-surface k-create-surface--guided ai-create-surface k-model-form" :aria-label="harness ? 'Harness identity form' : 'Provider connection form'" novalidate :aria-busy="locked" @submit.prevent="onPrimarySubmit">
@@ -482,7 +424,7 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
                   <span v-if="preset === item.id" class="ai-active-dot" aria-hidden="true" />
                 </span>
                 <span class="ai-provider-tile__label">{{ item.id === 'claude-code' ? 'Claude Code' : item.id === 'codex' ? 'Codex' : item.id === 'antigravity' ? 'Antigravity' : item.label }}</span>
-                <span v-if="harness && item.origin" class="k-model-form-hint">{{ item.id === 'claude-code' ? 'Host login, OAuth token, or API key' : item.id === 'codex' ? 'Host login or auth.json' : 'Host login, Gemini API key, or GCP ADC' }}</span>
+                <span v-if="harness && item.origin" class="k-model-form-hint">Host login (edge-managed)</span>
               </button>
             </div>
 
@@ -499,42 +441,8 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
 
           <section class="k-model-form-section" aria-labelledby="provider-key-heading">
             <div class="k-model-form-row">
-              <h2 id="provider-key-heading" class="k-model-form-heading">{{ harness ? 'Credential' : 'API key' }}</h2>
+              <h2 id="provider-key-heading" class="k-model-form-heading">{{ harness ? 'Authentication' : 'API key' }}</h2>
               <span class="k-model-form-hint">{{ isHostAuth ? 'Edge-managed host session · no workspace Secret' : 'Stored as a workspace Secret · never returned to the browser' }}</span>
-            </div>
-
-            <div v-if="current.type === 'claude-code'" class="ai-choice-list" role="group" aria-label="Authentication mode">
-              <button
-                v-for="opt in CLAUDE_CODE_KEYS"
-                :key="opt.value"
-                type="button"
-                class="ai-choice-pill"
-                :aria-pressed="secretKey === opt.value"
-                :disabled="locked"
-                @click="secretKey = opt.value; credential = ''"
-              >{{ opt.label }}</button>
-            </div>
-            <div v-else-if="current.type === 'codex'" class="ai-choice-list" role="group" aria-label="Authentication mode">
-              <button
-                v-for="opt in CODEX_CREDENTIAL_OPTIONS"
-                :key="opt.value"
-                type="button"
-                class="ai-choice-pill"
-                :aria-pressed="codexCredential === opt.value"
-                :disabled="locked"
-                @click="codexCredential = opt.value; credential = ''"
-              >{{ opt.label }}</button>
-            </div>
-            <div v-else-if="current.type === 'antigravity'" class="ai-choice-list" role="group" aria-label="Authentication mode">
-              <button
-                v-for="opt in ANTIGRAVITY_CREDENTIAL_OPTIONS"
-                :key="opt.value"
-                type="button"
-                class="ai-choice-pill"
-                :aria-pressed="antigravityCredential === opt.value"
-                :disabled="locked"
-                @click="antigravityCredential = opt.value; credential = ''"
-              >{{ opt.label }}</button>
             </div>
 
             <div v-if="isHostAuth" class="k-model-form-field">
@@ -548,16 +456,7 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
             </div>
             <label v-else :for="'model-credential'" class="k-model-form-field">
               <span>{{ credentialLabel }}</span>
-              <template v-if="current.type === 'codex' || (current.type === 'antigravity' && antigravityCredential === 'adc.json')">
-                <textarea id="model-credential" v-model="credential" class="k-input ai-mono" rows="5" spellcheck="false" :placeholder="credentialPlaceholder" :disabled="locked" :aria-invalid="fieldErrorTarget === 'key'" />
-                <div class="ai-form-actions ai-self-start">
-                  <button type="button" class="k-btn k-btn--ghost" :disabled="locked || !credential.trim()" @click="discover">
-                    <Loader2 v-if="discovering" :size="14" class="k-spin" aria-hidden="true" />
-                    {{ discovering ? 'Checking…' : verified ? 'Re-check' : 'Check credential' }}
-                  </button>
-                </div>
-              </template>
-              <div v-else class="ai-credential-row">
+              <div class="ai-credential-row">
                 <div class="ai-password-wrap">
                   <input
                     id="model-credential"
@@ -586,7 +485,7 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
                 </div>
                 <button type="button" class="k-btn k-btn--ghost" :disabled="locked || !credential.trim()" @click="discover">
                   <Loader2 v-if="discovering" :size="14" class="k-spin" aria-hidden="true" />
-                  {{ discovering ? 'Checking…' : verified ? 'Re-check' : harness ? 'Check credential' : 'Verify key' }}
+                  {{ discovering ? 'Checking…' : verified ? 'Re-check' : 'Verify key' }}
                 </button>
               </div>
             </label>
@@ -627,7 +526,7 @@ const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Mode
           v-if="harness || !verified"
           title="Connection summary"
           :description="harness
-            ? 'Verify the credential format before saving this identity for coding agents running on edge machines.'
+            ? 'Verify host login configuration before saving this identity for coding agents running on edge machines.'
             : 'Verify your key to inspect available models and add them to this workspace in the same step.'"
           values-heading="Connection details"
           :values="[
