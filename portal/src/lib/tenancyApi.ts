@@ -9,6 +9,7 @@
 //   - workspace:    /clusters/<org>:<ws>/…   workspace members
 
 import { TENANCY_API } from './constants'
+import type { WorkspaceNavigation } from '@/lib/shellNavigation'
 import type { SelfIdentity } from '@/stores/auth'
 import type { MemberRow, OrgRow, WorkspaceRow } from '@/stores/tenant'
 import type { UserSuggestion } from '@/composables/useUserSuggestions'
@@ -34,6 +35,10 @@ export interface TenancyObject {
     type?: string
     personal?: boolean
     workspaceCreation?: string
+    navigation?: {
+      sections?: { id?: string; label?: string; items?: string[] }[] | null
+      overflow?: string[] | null
+    } | null
     role?: string
     email?: string
     name?: string
@@ -180,9 +185,28 @@ export function organizationRow(object: TenancyObject): OrgRow {
   }
 }
 
+function parseWorkspaceNavigation(raw: NonNullable<TenancyObject['spec']>['navigation']): WorkspaceNavigation | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const sections = Array.isArray(raw.sections)
+    ? raw.sections
+        .filter((sec): sec is { id?: string; label?: string; items?: string[] } => !!sec && typeof sec === 'object')
+        .map(sec => ({
+          id: typeof sec.id === 'string' ? sec.id : '',
+          label: typeof sec.label === 'string' ? sec.label : '',
+          items: Array.isArray(sec.items) ? sec.items.filter((item): item is string => typeof item === 'string') : [],
+        }))
+        .filter(sec => sec.id && sec.label)
+    : []
+  const overflow = Array.isArray(raw.overflow)
+    ? raw.overflow.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : []
+  return { sections, overflow }
+}
+
 // workspaceRow takes the organization from the URL that was called; the
 // object does not repeat it. A provisioning workspace has no clusterName yet.
 export function workspaceRow(object: TenancyObject, orgUUID: string): WorkspaceRow {
+  const navigation = parseWorkspaceNavigation(object.spec?.navigation)
   return {
     uuid: object.metadata?.name ?? '',
     orgUUID,
@@ -190,6 +214,7 @@ export function workspaceRow(object: TenancyObject, orgUUID: string): WorkspaceR
     type: object.spec?.type === 'Addon' ? 'Addon' : 'Team',
     clusterName: object.status?.clusterName || undefined,
     role: role(object.metadata?.annotations?.[ROLE_ANNOTATION]),
+    ...(navigation ? { navigation } : {}),
   }
 }
 

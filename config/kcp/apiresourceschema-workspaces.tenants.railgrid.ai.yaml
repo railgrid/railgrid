@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261206-7f084d54c.workspaces.tenants.railgrid.ai
+  name: v261225-1591da4c7.workspaces.tenants.railgrid.ai
 spec:
   group: tenants.railgrid.ai
   names:
@@ -87,6 +87,54 @@ spec:
             displayName:
               description: DisplayName is the human-readable name.
               type: string
+            navigation:
+              description: |-
+                Navigation customizes how bound add-ons and built-in items are grouped
+                and ordered in the console's workspace navigation. Unset, the console
+                uses its built-in default sections (Work and Workspace) and ordering.
+              properties:
+                overflow:
+                  description: Overflow lists item IDs tucked into the More overflow
+                    menu, in order.
+                  items:
+                    type: string
+                  maxItems: 64
+                  type: array
+                sections:
+                  description: Sections are the visible navigation sections in display
+                    order.
+                  items:
+                    description: WorkspaceNavSection is one named section in a workspace's
+                      navigation.
+                    properties:
+                      id:
+                        description: |-
+                          ID is the stable identifier for the section (for example "work",
+                          "workspace", or a slug generated for a custom section).
+                        maxLength: 64
+                        minLength: 1
+                        pattern: ^[a-z0-9][a-z0-9-]*$
+                        type: string
+                      items:
+                        description: Items lists the item IDs displayed in this section,
+                          in order.
+                        items:
+                          type: string
+                        maxItems: 64
+                        type: array
+                      label:
+                        description: Label is the display name shown in the navigation
+                          sidebar.
+                        maxLength: 40
+                        minLength: 1
+                        type: string
+                    required:
+                    - id
+                    - label
+                    type: object
+                  maxItems: 24
+                  type: array
+              type: object
             organization:
               description: |-
                 Organization is the metadata.name of the Organization the workspace

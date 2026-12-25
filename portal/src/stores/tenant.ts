@@ -46,6 +46,7 @@ import {
   workspacesURL,
 } from '@/lib/tenancyApi'
 import { authSessionRevision } from '@/auth/token'
+import type { WorkspaceNavigation } from '@/lib/shellNavigation'
 
 const STORAGE_KEY = 'railgrid:portal:tenant'
 
@@ -144,6 +145,8 @@ export interface WorkspaceRow {
   // hold no explicit row in; an explicit row (admin or member) wins when
   // present. Gates the workspace-admin controls in tenant settings.
   role?: 'admin' | 'member'
+  // Optional shared sidebar section layout configured by workspace admins.
+  navigation?: WorkspaceNavigation
 }
 
 // A workspace can be selected while its cluster is still provisioning. It is
@@ -1040,6 +1043,32 @@ export const useTenantStore = defineStore('tenant', () => {
     return true
   }
 
+  async function patchWorkspaceNavigation(
+    targetOrgUUID: string,
+    wsUUID: string,
+    navigation: WorkspaceNavigation | null,
+  ): Promise<{ ok: boolean; error?: string }> {
+    const identityRevisionAtStart = identityRevision
+    const authRevisionAtStart = authSessionRevision()
+    const resp = await authFetch(workspacesURL(targetOrgUUID, wsUUID), patchSpecRequest({ navigation }))
+    if (!resp.ok) {
+      return { ok: false, error: await hubMessage(resp, 'Unable to save workspace navigation') }
+    }
+    const updated = workspaceRow(await resp.json(), targetOrgUUID)
+    if (identityRevision === identityRevisionAtStart && authSessionRevision() === authRevisionAtStart) {
+      const existing = workspacesByOrg.value[targetOrgUUID]
+      if (existing) {
+        const idx = existing.findIndex((workspace) => workspace.uuid === wsUUID)
+        if (idx >= 0) {
+          const next = [...existing]
+          next[idx] = updated
+          workspacesByOrg.value = { ...workspacesByOrg.value, [targetOrgUUID]: next }
+        }
+      }
+    }
+    return { ok: true }
+  }
+
   // Deleting a workspace is immediate and final.
   async function deleteWorkspace(targetOrgUUID: string, wsUUID: string): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
@@ -1392,6 +1421,7 @@ export const useTenantStore = defineStore('tenant', () => {
     // actions: workspace
     createWorkspace,
     patchWorkspaceDisplayName,
+    patchWorkspaceNavigation,
     deleteWorkspace,
     deleteWorkspaces,
     // actions: membership
