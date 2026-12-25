@@ -36,13 +36,13 @@ import (
 
 const (
 	workspaceSkillIDPrefix = string(aiskills.ScopeWorkspace) + ":"
-	// Matches SkillSpec.Document and SkillSpec.Resources CRD bounds.
-	maxSkillDocumentBytes   = 32768
+	// Matches SkillSpec.Document, SkillSpec.Resources, and aiskills bounds.
+	maxSkillDocumentBytes   = aiskills.DefaultMaxSkillBytes
 	maxSkillResources       = 64
 	maxSkillResourceNameLen = 1024
-	maxSkillResourceBytes   = 65536
+	maxSkillResourceBytes   = aiskills.DefaultMaxResourceBytes
 	// Total budget matching SharedSkill and keeping objects safely under etcd limits.
-	maxSkillTotalBytes = 1 << 20
+	maxSkillTotalBytes = aiskills.MaxSharedSkillBytes
 	// Soft threshold for recommending progressive disclosure into resources.
 	largeSkillBodyWarnBytes = 8192
 )
@@ -412,6 +412,10 @@ func validateSkillDraft(name, document string, resources []aiv1alpha1.SkillResou
 		}
 		if !skillResourceNamePattern.MatchString(r.Name) {
 			errs = append(errs, fmt.Sprintf("supporting file path %q must start with an alphanumeric or underscore and contain only letters, digits, '.', '_', '-', and '/'", r.Name))
+			continue
+		}
+		if r.Name == "SKILL.md" || strings.HasSuffix(r.Name, "/SKILL.md") {
+			errs = append(errs, fmt.Sprintf("supporting file path %q cannot be SKILL.md; put skill instructions in document instead", r.Name))
 			continue
 		}
 		if seenPaths[r.Name] {

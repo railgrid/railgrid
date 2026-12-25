@@ -25,7 +25,18 @@ describe('skill document checks', () => {
   it('parses the frontmatter and refuses unsafe resources', () => {
     expect(parseSkillDocument(document)).toMatchObject({ name: 'Rollout review', description: 'Review a rollout before it ships.' })
     expect(() => validateSkillResources(document, [{ name: '../escape', content: 'x' }])).toThrow(/clean relative paths/)
+    expect(() => validateSkillResources(document, [{ name: 'SKILL.md', content: 'x' }])).toThrow(/SKILL\.md/)
+    expect(() => validateSkillResources(document, [{ name: 'refs/SKILL.md', content: 'x' }])).toThrow(/SKILL\.md/)
     expect(validateSkillResources(document, [{ name: '', content: '' }, { name: ' a.md ', content: 'x' }])).toEqual([{ name: 'a.md', content: 'x' }])
+  })
+
+  it('allows packages up to 1 MiB and rejects larger packages', () => {
+    const chunk = 'x'.repeat(60 * 1024)
+    const withinLimit = Array.from({ length: 10 }, (_, i) => ({ name: `refs/part-${String(i).padStart(2, '0')}.md`, content: chunk }))
+    expect(validateSkillResources(document, withinLimit)).toHaveLength(10)
+
+    const overLimit = Array.from({ length: 18 }, (_, i) => ({ name: `refs/part-${String(i).padStart(2, '0')}.md`, content: chunk }))
+    expect(() => validateSkillResources(document, overLimit)).toThrow(/1 MiB or smaller/)
   })
 })
 

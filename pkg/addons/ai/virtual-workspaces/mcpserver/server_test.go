@@ -213,6 +213,8 @@ body`,
 			"document": sampleDoc,
 			"resources": []map[string]any{
 				{"name": "../secret", "content": "x"},
+				{"name": "SKILL.md", "content": "x"},
+				{"name": "references/SKILL.md", "content": "x"},
 				{"name": " references/padded.md ", "content": "x"},
 				{"name": "references/a.md", "content": "x"},
 				{"name": "references/a.md", "content": "y"},
@@ -223,7 +225,7 @@ body`,
 			t.Fatalf("expected invalid result: %+v", out)
 		}
 		joined := strings.Join(out.Errors, " | ")
-		for _, want := range []string{"../secret", "whitespace", "duplicate", "exceeds"} {
+		for _, want := range []string{"../secret", `"SKILL.md" cannot be SKILL.md`, `"references/SKILL.md" cannot be SKILL.md`, "whitespace", "duplicate", "exceeds"} {
 			if !strings.Contains(joined, want) {
 				t.Errorf("expected error containing %q, got %s", want, joined)
 			}
@@ -345,6 +347,18 @@ func TestCreateSkill(t *testing.T) {
 	})
 	if !badRes.IsError || !strings.Contains(errorText(badRes), "invalid skill draft") {
 		t.Fatalf("expected invalid draft error, got isErr=%v msg=%q", badRes.IsError, errorText(badRes))
+	}
+
+	// SKILL.md as a supporting resource rejected before create.
+	badResFile, _ := callToolJSON[writeSkillOutput](t, session, "create_skill", map[string]any{
+		"name":     "bad-res-skillmd",
+		"document": sampleDoc,
+		"resources": []map[string]any{
+			{"name": "SKILL.md", "content": "shadow"},
+		},
+	})
+	if !badResFile.IsError || !strings.Contains(errorText(badResFile), "SKILL.md") {
+		t.Fatalf("expected SKILL.md resource error, got isErr=%v msg=%q", badResFile.IsError, errorText(badResFile))
 	}
 
 	res, out := callToolJSON[writeSkillOutput](t, session, "create_skill", map[string]any{

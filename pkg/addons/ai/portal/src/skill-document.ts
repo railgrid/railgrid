@@ -9,7 +9,8 @@ const MAX_DESCRIPTION_BYTES = 1024
 const MAX_NAME_BYTES = 64
 const MAX_RESOURCE_COUNT = 64
 const MAX_RESOURCE_BYTES = 64 * 1024
-const MAX_PACKAGE_BYTES = 512 * 1024
+// Total budget matching aiskills.MaxSharedSkillBytes (1 MiB) and keeping objects safely under etcd limits.
+const MAX_PACKAGE_BYTES = 1024 * 1024
 
 export interface ParsedSkillDocument {
   name: string
@@ -167,9 +168,9 @@ export function validateSkillResources(document: string, resources: SkillResourc
     const size = bytes(resource.content)
     if (size > MAX_RESOURCE_BYTES) throw new Error(`Supporting resource “${path}” must be 64 KiB or smaller.`)
     if (resource.content.includes('\0')) throw new Error(`Supporting resource “${path}” contains a null character.`)
-    total += size
+    total += bytes(path) + size
   }
-  if (total > MAX_PACKAGE_BYTES) throw new Error('The skill package must be 512 KiB or smaller.')
+  if (total > MAX_PACKAGE_BYTES) throw new Error('The skill package must be 1 MiB or smaller.')
   return clean
 }
 
