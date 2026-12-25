@@ -31,16 +31,19 @@ test('WORK holds Projects, section=work add-ons, and org add-ons; all other add-
     ['workspace', 'WORKSPACE', ['Agents', 'AI', 'Code', 'Edges', 'Factory']],
   ])
   assert.deepEqual(groups[0].items[0], {
+    id: 'agents:threads',
     label: 'Threads',
     to: '/org/ws/addons/agents/threads',
     iconName: 'threads',
   })
   assert.deepEqual(groups[1].items[0], {
+    id: 'agents:projects',
     label: 'Projects',
     to: '/org/ws/addons/agents/projects',
     iconName: 'projects',
   })
   assert.deepEqual(groups[2].items[0], {
+    id: 'agents',
     label: 'Agents',
     to: '/org/ws/addons/agents',
     addonName: 'agents',
@@ -74,10 +77,10 @@ test('isActiveRoute respects excludePrefixes so Threads and Projects do not ligh
 test('an add-on links to its page, its sections below it', () => {
   const [, , workspace] = nav.addonNavGroups(addons, scope)
   assert.deepEqual(workspace.items[1], {
-    label: 'AI', to: '/org/ws/addons/ai', addonName: 'ai', logo: 'data:image/svg+xml;base64,AA==',
+    id: 'ai', label: 'AI', to: '/org/ws/addons/ai', addonName: 'ai', logo: 'data:image/svg+xml;base64,AA==',
     children: [{ label: 'Models', to: '/org/ws/addons/ai/models' }, { label: 'Tool connections', to: '/org/ws/addons/ai/tools' }],
   })
-  assert.deepEqual(workspace.items[2], { label: 'Code', to: '/org/ws/addons/code', addonName: 'code' })
+  assert.deepEqual(workspace.items[2], { id: 'code', label: 'Code', to: '/org/ws/addons/code', addonName: 'code' })
 })
 
 test('a route is in the section whose path it is below', () => {
@@ -111,4 +114,109 @@ test('partitionWorkspaceItems keeps Agents pinned and splits pinned vs overflow 
   assert.deepEqual(withPins.pinned.map(i => i.label), ['Agents', 'Code', 'Factory'])
   assert.deepEqual(withPins.overflow.map(i => i.label), ['AI', 'Edges'])
   assert.deepEqual(withPins.manageable.map(i => i.label), ['AI', 'Code', 'Edges', 'Factory'])
+})
+
+test('defaultWorkspaceNavigation and resolveWorkspaceNavigation match out-of-box layout', () => {
+  const defaults = nav.defaultWorkspaceNavigation(addons)
+  assert.deepEqual(defaults, {
+    sections: [
+      { id: 'work', label: 'Work', items: ['agents:projects', 'addon-0196abc', 'worksuite'] },
+      { id: 'workspace', label: 'Workspace', items: ['agents'] },
+    ],
+    overflow: ['ai', 'code', 'edges', 'factory'],
+  })
+
+  const resolved = nav.resolveWorkspaceNavigation(addons, scope, null)
+  assert.deepEqual(resolved.topItems.map(i => [i.id, i.label]), [['agents:threads', 'Threads']])
+  assert.deepEqual(resolved.sections.map(g => [g.key, g.label, g.items.map(i => i.label)]), [
+    ['work', 'WORK', ['Projects', 'Team Tracker', 'Worksuite']],
+    ['workspace', 'WORKSPACE', ['Agents']],
+  ])
+  assert.deepEqual(resolved.overflowItems.map(i => i.label), ['AI', 'Code', 'Edges', 'Factory'])
+})
+
+test('resolveWorkspaceNavigation supports custom/renamed/reordered sections, moving Projects & Agents, and fallback placement', () => {
+  const custom = {
+    sections: [
+      { id: 'daily', label: 'Daily Tools', items: ['code', 'agents:projects'] },
+      { id: 'empty-sec', label: 'Empty', items: ['removed-addon'] },
+      { id: 'workspace', label: 'Platform', items: ['ai', 'ai', 'agents'] },
+    ],
+    overflow: ['edges', 'worksuite'],
+  }
+
+  // Empty configured section is hidden in rendered nav, kept in includeEmptySections & editable nav.
+  const rendered = nav.resolveWorkspaceNavigation(addons, scope, custom)
+  assert.deepEqual(rendered.topItems.map(i => i.label), ['Threads'])
+  assert.deepEqual(rendered.sections.map(g => [g.key, g.label, g.items.map(i => i.label)]), [
+    ['daily', 'DAILY TOOLS', ['Code', 'Projects', 'Team Tracker']],
+    ['workspace', 'PLATFORM', ['AI', 'Agents']],
+  ])
+  assert.deepEqual(rendered.overflowItems.map(i => i.label), ['Edges', 'Worksuite', 'Factory'])
+
+  const withEmpty = nav.resolveWorkspaceNavigation(addons, scope, custom, { includeEmptySections: true })
+  assert.deepEqual(withEmpty.sections.map(g => [g.key, g.items.length]), [
+    ['daily', 3],
+    ['empty-sec', 0],
+    ['workspace', 2],
+  ])
+
+  // Without a `work` or `workspace` section, newly bound default items fall back to first/last section or overflow.
+  const noBuiltins = { sections: [], overflow: [] }
+  const fallback = nav.buildEditableNavigation(addons, noBuiltins)
+  assert.deepEqual(fallback.overflow, ['agents:projects', 'addon-0196abc', 'worksuite', 'agents', 'ai', 'code', 'edges', 'factory'])
+})
+
+test('section and item editing helpers are immutable and handle edge cases cleanly', () => {
+  const existing = new Set(['ops', 'ops-2'])
+  assert.equal(nav.createSectionId('Ops & Infra!', existing), 'ops-infra')
+  assert.equal(nav.createSectionId('Ops!', existing), 'ops-3')
+  assert.equal(nav.createSectionId('   ', new Set()), 'section')
+
+  let current = nav.defaultWorkspaceNavigation(addons)
+  const added = nav.addNavSection(current, 'DevOps')
+  assert.equal(added.section.id, 'devops')
+  assert.equal(current.sections.length, 2, 'original nav is not mutated')
+  current = added.nav
+
+  current = nav.renameNavSection(current, 'work', '  Focus  ')
+  assert.equal(current.sections[0].label, '  Focus  ')
+  current = nav.reorderNavSection(current, 'devops', 0)
+  assert.deepEqual(current.sections.map(s => s.id), ['devops', 'work', 'workspace'])
+
+  current = nav.moveNavItem(current, 'code', { kind: 'section', sectionId: 'devops', index: 0 })
+  assert.deepEqual(current.sections[0].items, ['code'])
+  assert.equal(current.overflow.includes('code'), false)
+
+  // Moving to an unknown section is a no-op.
+  assert.deepEqual(nav.moveNavItem(current, 'code', { kind: 'section', sectionId: 'missing' }), current)
+
+  // stepNavItem crosses section boundaries and enters/exits overflow.
+  let stepped = nav.stepNavItem(current, 'code', 'down')
+  assert.deepEqual(stepped.sections[0].items, [])
+  assert.equal(stepped.sections[1].items[0], 'code')
+  stepped = nav.stepNavItem(stepped, 'code', 'up')
+  assert.deepEqual(stepped.sections[0].items, ['code'])
+  stepped = nav.stepNavItem(stepped, 'code', 'up')
+  assert.deepEqual(stepped.sections[0].items, ['code'], 'top item stays at top')
+
+  // Moving last section item down puts it at start of overflow.
+  stepped = nav.stepNavItem(stepped, 'agents', 'down')
+  assert.equal(stepped.overflow[0], 'agents')
+  stepped = nav.stepNavItem(stepped, 'agents', 'up')
+  assert.equal(stepped.sections[2].items.at(-1), 'agents')
+
+  // Deleting a section preserves its items in overflow.
+  const afterDelete = nav.deleteNavSection(current, 'devops')
+  assert.deepEqual(afterDelete.sections.map(s => s.id), ['work', 'workspace'])
+  assert.equal(afterDelete.overflow.at(-1), 'code')
+
+  // sameWorkspaceNavigation compares trimmed labels and exact ordering.
+  const a = { sections: [{ id: 'work', label: 'Work', items: ['agents:projects'] }], overflow: ['ai'] }
+  const b = { sections: [{ id: 'work', label: ' Work ', items: ['agents:projects'] }], overflow: ['ai'] }
+  const c = { sections: [{ id: 'work', label: 'Work', items: ['agents:projects'] }], overflow: ['code'] }
+  assert.equal(nav.sameWorkspaceNavigation(a, b), true)
+  assert.equal(nav.sameWorkspaceNavigation(a, c), false)
+  assert.equal(nav.sameWorkspaceNavigation(null, undefined), true)
+  assert.equal(nav.sameWorkspaceNavigation(a, null), false)
 })

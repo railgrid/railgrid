@@ -279,6 +279,117 @@ func TestUpdateWorkspace(t *testing.T) {
 	}
 }
 
+func TestWorkspaceNavigation(t *testing.T) {
+	e := newEnv(t)
+	e.user("alice")
+	e.user("bob")
+	e.org("o1")
+	e.workspace("o1", "w1")
+	e.workspace("o1", "addon-1", func(ws *tenancyv1alpha1.Workspace) { ws.Spec.Type = tenancyv1alpha1.WorkspaceTypeAddon })
+	e.join("alice", "o1", "", admin)
+	e.join("bob", "o1", "", member)
+	e.join("bob", "o1", "w1", member)
+	ws := e.mgr.workspaces()
+
+	nav := &tenancyv1alpha1.WorkspaceNavigation{
+		Sections: []tenancyv1alpha1.WorkspaceNavSection{
+			{ID: "workspace", Label: " Platform ", Items: []string{"agents", "code"}},
+			{ID: "work", Label: "Daily Work", Items: []string{"agents:projects", "worksuite"}},
+			{ID: "custom-ops", Label: "Ops", Items: []string{"edges"}},
+		},
+		Overflow: []string{"ai"},
+	}
+
+	// Members cannot change navigation; add-on workspaces reject updates.
+	_, err := update(as("bob", "o1"), ws, "w1", func(w *tenancyv1alpha1.Workspace) { w.Spec.Navigation = nav.DeepCopy() })
+	wantCode(t, err, http.StatusForbidden)
+	_, err = update(as("alice", "o1"), ws, "addon-1", func(w *tenancyv1alpha1.Workspace) { w.Spec.Navigation = nav.DeepCopy() })
+	wantCode(t, err, http.StatusBadRequest)
+
+	// Admin saves navigation; label is trimmed and displayName is preserved.
+	got, err := update(as("alice", "o1"), ws, "w1", func(w *tenancyv1alpha1.Workspace) { w.Spec.Navigation = nav.DeepCopy() })
+	wantCode(t, err, 0)
+	if got.Spec.DisplayName != "Workspace w1" {
+		t.Fatalf("displayName changed: %q", got.Spec.DisplayName)
+	}
+	if got.Spec.Navigation == nil || len(got.Spec.Navigation.Sections) != 3 || got.Spec.Navigation.Sections[0].Label != "Platform" {
+		t.Fatalf("unexpected served navigation: %+v", got.Spec.Navigation)
+	}
+
+	// Get, List, and OrganizationWorkspaces serve a deep copy of navigation.
+	fetched, err := ws.Get(as("bob", "o1"), "w1", nil)
+	wantCode(t, err, 0)
+	fetchedWS := fetched.(*tenancyv1alpha1.Workspace)
+	if !equality.Semantic.DeepEqual(fetchedWS.Spec.Navigation, got.Spec.Navigation) {
+		t.Fatalf("Get mismatch: got %+v want %+v", fetchedWS.Spec.Navigation, got.Spec.Navigation)
+	}
+	fetchedWS.Spec.Navigation.Sections[0].Label = "Mutated"
+	listed, err := ws.List(as("bob", "o1"), nil)
+	wantCode(t, err, 0)
+	if gotLabel := listed.(*tenancyv1alpha1.WorkspaceList).Items[0].Spec.Navigation.Sections[0].Label; gotLabel != "Platform" {
+		t.Fatalf("served navigation was not deep-copied: %q", gotLabel)
+	}
+	orgList, err := e.mgr.OrganizationWorkspaces(t.Context(), "o1")
+	wantCode(t, err, 0)
+	var foundW1 *tenancyv1alpha1.Workspace
+	for i := range orgList.Items {
+		if orgList.Items[i].Name == "w1" {
+			foundW1 = &orgList.Items[i]
+		}
+	}
+	if foundW1 == nil || !equality.Semantic.DeepEqual(foundW1.Spec.Navigation, got.Spec.Navigation) {
+		t.Fatalf("OrganizationWorkspaces mismatch: %+v", foundW1)
+	}
+
+	// Patching displayName preserves navigation.
+	renamed, err := update(as("alice", "o1"), ws, "w1", func(w *tenancyv1alpha1.Workspace) { w.Spec.DisplayName = "Team One" })
+	wantCode(t, err, 0)
+	if renamed.Spec.DisplayName != "Team One" || !equality.Semantic.DeepEqual(renamed.Spec.Navigation, got.Spec.Navigation) {
+		t.Fatalf("rename dropped navigation: %+v", renamed.Spec)
+	}
+
+	// Validation rejects malformed navigation payloads.
+	tooManySections := make([]tenancyv1alpha1.WorkspaceNavSection, maxNavSections+1)
+	for i := range tooManySections {
+		tooManySections[i] = tenancyv1alpha1.WorkspaceNavSection{ID: "s" + string(rune('a'+i%26)) + "-" + strings.Repeat("x", i), Label: "Sec"}
+	}
+	tooManyItems := make([]string, maxNavItems+1)
+	for i := range tooManyItems {
+		tooManyItems[i] = "item-" + string(rune('a'+i%26)) + "-" + strings.Repeat("a", i)
+	}
+	badCases := []struct {
+		name string
+		nav  *tenancyv1alpha1.WorkspaceNavigation
+	}{
+		{"duplicate section id", &tenancyv1alpha1.WorkspaceNavigation{Sections: []tenancyv1alpha1.WorkspaceNavSection{{ID: "work", Label: "A"}, {ID: "work", Label: "B"}}}},
+		{"invalid section id", &tenancyv1alpha1.WorkspaceNavigation{Sections: []tenancyv1alpha1.WorkspaceNavSection{{ID: "Bad_ID", Label: "A"}}}},
+		{"blank label", &tenancyv1alpha1.WorkspaceNavigation{Sections: []tenancyv1alpha1.WorkspaceNavSection{{ID: "work", Label: "   "}}}},
+		{"too long label", &tenancyv1alpha1.WorkspaceNavigation{Sections: []tenancyv1alpha1.WorkspaceNavSection{{ID: "work", Label: strings.Repeat("a", maxNavSectionLabelLen+1)}}}},
+		{"too many sections", &tenancyv1alpha1.WorkspaceNavigation{Sections: tooManySections}},
+		{"too many section items", &tenancyv1alpha1.WorkspaceNavigation{Sections: []tenancyv1alpha1.WorkspaceNavSection{{ID: "work", Label: "Work", Items: tooManyItems}}}},
+		{"too many overflow items", &tenancyv1alpha1.WorkspaceNavigation{Overflow: tooManyItems}},
+		{"invalid item id", &tenancyv1alpha1.WorkspaceNavigation{Overflow: []string{"Bad/Item"}}},
+		{"reserved home", &tenancyv1alpha1.WorkspaceNavigation{Overflow: []string{"home"}}},
+		{"reserved threads", &tenancyv1alpha1.WorkspaceNavigation{Sections: []tenancyv1alpha1.WorkspaceNavSection{{ID: "work", Label: "Work", Items: []string{"agents:threads"}}}}},
+		{"reserved catalog", &tenancyv1alpha1.WorkspaceNavigation{Overflow: []string{"catalog"}}},
+		{"duplicate across sections", &tenancyv1alpha1.WorkspaceNavigation{Sections: []tenancyv1alpha1.WorkspaceNavSection{{ID: "a", Label: "A", Items: []string{"code"}}, {ID: "b", Label: "B", Items: []string{"code"}}}}},
+		{"duplicate section and overflow", &tenancyv1alpha1.WorkspaceNavigation{Sections: []tenancyv1alpha1.WorkspaceNavSection{{ID: "a", Label: "A", Items: []string{"code"}}}, Overflow: []string{"code"}}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := update(as("alice", "o1"), ws, "w1", func(w *tenancyv1alpha1.Workspace) { w.Spec.Navigation = tc.nav })
+			wantCode(t, err, http.StatusBadRequest)
+		})
+	}
+
+	// Clearing navigation resets it to nil while preserving displayName.
+	cleared, err := update(as("alice", "o1"), ws, "w1", func(w *tenancyv1alpha1.Workspace) { w.Spec.Navigation = nil })
+	wantCode(t, err, 0)
+	if cleared.Spec.DisplayName != "Team One" || cleared.Spec.Navigation != nil {
+		t.Fatalf("clear failed: %+v", cleared.Spec)
+	}
+}
+
 // Deleting a workspace deletes its Workspace; the hub removes the rest.
 func TestDeleteWorkspace(t *testing.T) {
 	e := newEnv(t)

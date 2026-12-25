@@ -117,6 +117,50 @@ type WorkspaceSpec struct {
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="addonServer is immutable"
 	AddonServer *WorkspaceAddonServer `json:"addonServer,omitempty"`
+	// Navigation customizes how bound add-ons and built-in items are grouped
+	// and ordered in the console's workspace navigation. Unset, the console
+	// uses its built-in default sections (Work and Workspace) and ordering.
+	//
+	// +optional
+	Navigation *WorkspaceNavigation `json:"navigation,omitempty"`
+}
+
+// WorkspaceNavigation stores a workspace's shared sidebar navigation layout.
+// Section order is significant, so Sections is intentionally a plain list.
+type WorkspaceNavigation struct {
+	// Sections are the visible navigation sections in display order.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxItems=24
+	Sections []WorkspaceNavSection `json:"sections,omitempty"`
+	// Overflow lists item IDs tucked into the More overflow menu, in order.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	Overflow []string `json:"overflow,omitempty"`
+}
+
+// WorkspaceNavSection is one named section in a workspace's navigation.
+type WorkspaceNavSection struct {
+	// ID is the stable identifier for the section (for example "work",
+	// "workspace", or a slug generated for a custom section).
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9-]*$`
+	ID string `json:"id"`
+	// Label is the display name shown in the navigation sidebar.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=40
+	Label string `json:"label"`
+	// Items lists the item IDs displayed in this section, in order.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	Items []string `json:"items,omitempty"`
 }
 
 // WorkspaceAddonServer is the team workspace an add-on's server runs in.

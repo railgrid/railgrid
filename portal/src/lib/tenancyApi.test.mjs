@@ -107,6 +107,29 @@ test('a Workspace becomes a workspace row in the organization that was called', 
   })
 })
 
+test('a Workspace parses spec.navigation when present and supports merge-patching it', () => {
+  const row = api.workspaceRow({
+    metadata: { name: 'ws-nav', annotations: { 'tenants.railgrid.ai/role': 'admin' } },
+    spec: {
+      displayName: 'nav-ws',
+      navigation: {
+        sections: [{ id: 'work', label: 'Daily', items: ['agents:projects', 'code'] }, { id: '', label: 'Bad' }],
+        overflow: ['ai', ''],
+      },
+    },
+    status: { phase: 'Ready', clusterName: 'c-1' },
+  }, 'org-a')
+  assert.deepEqual(row.navigation, {
+    sections: [{ id: 'work', label: 'Daily', items: ['agents:projects', 'code'] }],
+    overflow: ['ai'],
+  })
+
+  const setPatch = api.patchSpecRequest({ navigation: row.navigation })
+  assert.deepEqual(JSON.parse(setPatch.body), { spec: { navigation: row.navigation } })
+  const clearPatch = api.patchSpecRequest({ navigation: null })
+  assert.deepEqual(JSON.parse(clearPatch.body), { spec: { navigation: null } })
+})
+
 test('an add-on Workspace keeps its type', () => {
   const row = api.workspaceRow({ metadata: { name: 'addon-a' }, spec: { displayName: 'Widgets', type: 'Addon' } }, 'org-a')
   assert.equal(row.type, 'Addon')
