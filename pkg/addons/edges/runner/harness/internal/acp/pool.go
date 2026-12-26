@@ -91,15 +91,26 @@ type SessionSpec struct {
 	SystemPrompt   string
 	Meta           map[string]any
 	MCPServers     []harness.MCPServer
-	// Fingerprint identifies process-scoped invariants (workdir, additionalDirs,
+	// Fingerprint identifies session-scoped invariants (workdir, additionalDirs,
 	// env, sandbox mode, systemPrompt, MCP server names). When a warm handle's
-	// Fingerprint differs, the pool recycles the process and resumes SessionID.
+	// Fingerprint differs, the pool recycles the session and resumes SessionID.
 	Fingerprint string
+	// ProcessFingerprint identifies process-scoped invariants (binary, flags,
+	// env, home, bypass mode). When SupportsMultiplex is true, SessionPool
+	// shares one alive ACP process across concurrent sessions matching
+	// ProcessFingerprint. When empty, defaults to Fingerprint.
+	ProcessFingerprint string
+	// SupportsMultiplex opts this session into sharing an ACP process across
+	// concurrent sessions matching ProcessFingerprint. Enable only for adapters
+	// verified to isolate concurrent sessions by sessionId, honor per-session
+	// cwd, and tear down cleanly on session/close.
+	SupportsMultiplex bool
 	// PreOpen runs after initialize and before session/new or session/resume.
 	PreOpen func(ctx context.Context, conn *Conn, caps Capabilities) error
 }
 
-// SessionHandle represents one persistent ACP child process and its cached
+// SessionHandle represents one persistent ACP session (either backed by a
+// dedicated child process or multiplexed over a sharedProcess) and its cached
 // live session state.
 type SessionHandle struct {
 	Key            string
@@ -113,6 +124,8 @@ type SessionHandle struct {
 	Caps           Capabilities
 	ProxySecret    string
 	OpenResult     json.RawMessage
+
+	sharedProc *sharedProcess
 
 	mu                sync.RWMutex
 	configOptions     []ConfigOption
@@ -498,6 +511,16 @@ type startingEntry struct {
 	evicted        bool
 }
 
+type sharedProcess struct {
+	fingerprint string
+	process     *Process
+	caps        Capabilities
+	refs        int
+	starting    bool
+	readyCh     chan struct{}
+	startErr    error
+}
+
 type SessionPool struct {
 	idleTTL      time.Duration
 	maxSessions  int
@@ -506,11 +529,12 @@ type SessionPool struct {
 	mcpProxy     *MCPProxy
 	ownsProxy    bool
 
-	mu         sync.Mutex
-	entries    map[string]*poolEntry
-	starting   map[string]*startingEntry
-	startingWG sync.WaitGroup
-	closed     bool
+	mu          sync.Mutex
+	entries     map[string]*poolEntry
+	starting    map[string]*startingEntry
+	sharedProcs map[string]*sharedProcess
+	startingWG  sync.WaitGroup
+	closed      bool
 
 	stopCh   chan struct{}
 	reapDone chan struct{}
@@ -554,6 +578,7 @@ func NewSessionPool(cfg PoolConfig) (*SessionPool, error) {
 		ownsProxy:    ownsProxy,
 		entries:      make(map[string]*poolEntry),
 		starting:     make(map[string]*startingEntry),
+		sharedProcs:  make(map[string]*sharedProcess),
 		stopCh:       make(chan struct{}),
 		reapDone:     make(chan struct{}),
 	}
@@ -698,13 +723,13 @@ func (p *SessionPool) Acquire(
 	}
 
 	if staleHandle != nil {
-		_ = staleHandle.Process.Stop()
+		_ = p.stopSession(staleHandle, nil)
 		if p.mcpProxy != nil && staleHandle.ProxyKey != "" && staleHandle.ProxyKey != startKey {
 			p.mcpProxy.RemoveSession(staleHandle.ProxyKey)
 		}
 	}
 	if evictHandle != nil {
-		_ = stopAndLeave(evictHandle, evictLeave)
+		_ = p.stopSession(evictHandle, evictLeave)
 		if p.mcpProxy != nil {
 			p.mcpProxy.RemoveSession(FirstNonEmpty(evictHandle.ProxyKey, evictKey))
 		}
@@ -765,13 +790,13 @@ func (p *SessionPool) Acquire(
 	p.mu.Unlock()
 	p.startingWG.Done()
 	if replaceOld != nil {
-		_ = stopAndLeave(replaceOld, replaceLv)
+		_ = p.stopSession(replaceOld, replaceLv)
 		if p.mcpProxy != nil {
 			p.mcpProxy.RemoveSession(FirstNonEmpty(replaceOld.ProxyKey, replaceOld.Key))
 		}
 	}
 	if stopLate != nil {
-		_ = stopLate.Process.Stop()
+		_ = p.stopSession(stopLate, nil)
 		if p.mcpProxy != nil {
 			p.mcpProxy.RemoveSession(startKey)
 		}
@@ -803,6 +828,155 @@ func (p *SessionPool) popOldestIdleLocked() (string, *SessionHandle, func()) {
 	return oldestKey, oldest.handle, leave
 }
 
+func (p *SessionPool) acquireSharedProcess(
+	ctx context.Context,
+	procFP string,
+	spec SessionSpec,
+	openHandle func(WireMessage) error,
+	proxySecrets []string,
+) (*sharedProcess, error) {
+	for {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, ErrPoolClosed
+		}
+		if sp, ok := p.sharedProcs[procFP]; ok {
+			if sp.starting {
+				ready := sp.readyCh
+				p.mu.Unlock()
+				select {
+				case <-ready:
+					continue
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			if sp.process != nil && sp.process.Conn != nil && sp.process.Conn.Alive() {
+				sp.refs++
+				p.mu.Unlock()
+				return sp, nil
+			}
+			// Dead shared process: detach it from the registry and spawn a fresh one.
+			delete(p.sharedProcs, procFP)
+		}
+		sp := &sharedProcess{
+			fingerprint: procFP,
+			refs:        1,
+			starting:    true,
+			readyCh:     make(chan struct{}),
+		}
+		p.sharedProcs[procFP] = sp
+		p.mu.Unlock()
+
+		procHandle, caps, startErr := p.startAndInitializeProcess(ctx, spec, openHandle, proxySecrets, true)
+
+		var stopProcess *Process
+		p.mu.Lock()
+		sp.starting = false
+		if startErr != nil {
+			sp.startErr = startErr
+			if p.sharedProcs[procFP] == sp {
+				delete(p.sharedProcs, procFP)
+			}
+		} else if p.closed {
+			sp.startErr = ErrPoolClosed
+			if p.sharedProcs[procFP] == sp {
+				delete(p.sharedProcs, procFP)
+			}
+			stopProcess = procHandle
+		} else {
+			sp.process = procHandle
+			sp.caps = caps
+		}
+		close(sp.readyCh)
+		p.mu.Unlock()
+
+		if stopProcess != nil {
+			_ = stopProcess.Stop()
+		}
+		if startErr != nil {
+			return nil, startErr
+		}
+		if p.closed {
+			return nil, ErrPoolClosed
+		}
+		return sp, nil
+	}
+}
+
+func (p *SessionPool) releaseSharedProcessRef(sp *sharedProcess) error {
+	if sp == nil {
+		return nil
+	}
+	var stopProc *Process
+	p.mu.Lock()
+	if sp.refs > 0 {
+		sp.refs--
+	}
+	dead := sp.process != nil && (sp.process.Conn == nil || !sp.process.Conn.Alive())
+	if sp.refs == 0 || dead {
+		if p.sharedProcs[sp.fingerprint] == sp {
+			delete(p.sharedProcs, sp.fingerprint)
+		}
+		if sp.refs == 0 {
+			stopProc = sp.process
+		}
+	}
+	p.mu.Unlock()
+	if stopProc != nil {
+		return stopProc.Stop()
+	}
+	return nil
+}
+
+func (p *SessionPool) startAndInitializeProcess(
+	ctx context.Context,
+	spec SessionSpec,
+	openHandle func(WireMessage) error,
+	proxySecrets []string,
+	takeColdStartLock bool,
+) (*Process, Capabilities, error) {
+	procSpec := spec.Process
+	if spec.PrepareProcess != nil {
+		var err error
+		procSpec, err = spec.PrepareProcess()
+		if err != nil {
+			return nil, Capabilities{}, err
+		}
+	}
+	if takeColdStartLock && spec.ColdStartLock != nil {
+		releaseLock, lockErr := spec.ColdStartLock(ctx)
+		if lockErr != nil {
+			if procSpec.OnStop != nil {
+				procSpec.OnStop()
+			}
+			return nil, Capabilities{}, lockErr
+		}
+		defer releaseLock()
+	}
+	procHandle, err := StartProcess(ctx, procSpec)
+	if err != nil {
+		if procSpec.OnStop != nil {
+			procSpec.OnStop()
+		}
+		return nil, Capabilities{}, err
+	}
+	initResp, err := procHandle.Conn.Call(ctx, "initialize", InitializeParams(spec.ClientCapabilities), openHandle)
+	if err != nil {
+		_ = procHandle.Stop()
+		return nil, Capabilities{}, WithRedactedStderr(err, procHandle.Stderr, proxySecrets)
+	}
+	caps := ParseCapabilities(initResp.Result)
+	if spec.PreOpen != nil {
+		if err := spec.PreOpen(ctx, procHandle.Conn, caps); err != nil {
+			_ = procHandle.Stop()
+			return nil, Capabilities{}, WithRedactedStderr(err, procHandle.Stderr, proxySecrets)
+		}
+	}
+	return procHandle, caps, nil
+}
+
 func (p *SessionPool) coldStart(
 	ctx context.Context,
 	proxyKey string,
@@ -822,49 +996,42 @@ func (p *SessionPool) coldStart(
 	if err != nil {
 		return nil, err
 	}
-	procSpec := spec.Process
-	if spec.PrepareProcess != nil {
-		procSpec, err = spec.PrepareProcess()
-		if err != nil {
-			return nil, err
-		}
-	}
-	releaseLock := func() {}
-	if spec.ColdStartLock != nil {
-		var lockErr error
-		releaseLock, lockErr = spec.ColdStartLock(ctx)
-		if lockErr != nil {
-			if procSpec.OnStop != nil {
-				procSpec.OnStop()
-			}
-			return nil, lockErr
-		}
-		defer releaseLock()
-	}
-	procHandle, err := StartProcess(ctx, procSpec)
-	if err != nil {
-		if procSpec.OnStop != nil {
-			procSpec.OnStop()
-		}
-		return nil, err
-	}
-	cleanup := func() { _ = procHandle.Stop() }
 
 	var proxySecrets []string
 	if proxySecret != "" {
 		proxySecrets = []string{proxySecret}
 	}
-	initResp, err := procHandle.Conn.Call(ctx, "initialize", InitializeParams(spec.ClientCapabilities), openHandle)
-	if err != nil {
-		cleanup()
-		return nil, WithRedactedStderr(err, procHandle.Stderr, proxySecrets)
-	}
-	caps := ParseCapabilities(initResp.Result)
-	if spec.PreOpen != nil {
-		if err := spec.PreOpen(ctx, procHandle.Conn, caps); err != nil {
-			cleanup()
-			return nil, WithRedactedStderr(err, procHandle.Stderr, proxySecrets)
+
+	var (
+		sp          *sharedProcess
+		procHandle  *Process
+		caps        Capabilities
+		cleanup     func()
+		releaseLock = func() {}
+	)
+	if spec.SupportsMultiplex {
+		procFP := FirstNonEmpty(spec.ProcessFingerprint, spec.Fingerprint)
+		sp, err = p.acquireSharedProcess(ctx, procFP, spec, openHandle, proxySecrets)
+		if err != nil {
+			return nil, err
 		}
+		procHandle = sp.process
+		caps = sp.caps
+		cleanup = func() { _ = p.releaseSharedProcessRef(sp) }
+	} else {
+		if spec.ColdStartLock != nil {
+			var lockErr error
+			releaseLock, lockErr = spec.ColdStartLock(ctx)
+			if lockErr != nil {
+				return nil, lockErr
+			}
+			defer releaseLock()
+		}
+		procHandle, caps, err = p.startAndInitializeProcess(ctx, spec, openHandle, proxySecrets, false)
+		if err != nil {
+			return nil, err
+		}
+		cleanup = func() { _ = procHandle.Stop() }
 	}
 	const maxCapturedTitleSessions = 16
 	var capturedTitleMu sync.Mutex
@@ -922,6 +1089,7 @@ func (p *SessionPool) coldStart(
 		cleanup()
 		return nil, fmt.Errorf("ACP session response referenced foreign session %q", sessionID)
 	}
+	procHandle.Conn.EnsureSession(sessionID)
 
 	opts := ExtractConfigOptions(sessionResp.Result)
 	cmds := ExtractAvailableCommands(sessionResp.Result)
@@ -939,6 +1107,7 @@ func (p *SessionPool) coldStart(
 		Caps:           caps,
 		ProxySecret:    proxySecret,
 		OpenResult:     append(json.RawMessage(nil), sessionResp.Result...),
+		sharedProc:     sp,
 	}
 	if len(opts) > 0 {
 		h.UpdateConfigOptions(opts)
@@ -993,7 +1162,7 @@ func (p *SessionPool) releaseIfSame(key string, expected *poolEntry, healthy boo
 		entry.leaveIdle = nil
 		h := entry.handle
 		p.mu.Unlock()
-		_ = stopAndLeave(h, leave)
+		_ = p.stopSession(h, leave)
 		if p.mcpProxy != nil {
 			p.mcpProxy.RemoveSession(FirstNonEmpty(h.ProxyKey, key))
 		}
@@ -1006,13 +1175,37 @@ func (p *SessionPool) releaseIfSame(key string, expected *poolEntry, healthy boo
 	h := entry.handle
 	entry.inUse = false
 	entry.lastUsed = p.now()
-	entry.leaveIdle = h.Conn.EnterIdle(func(msg WireMessage) {
+	entry.leaveIdle = h.Conn.EnterIdleSession(h.SessionID, func(msg WireMessage) {
 		handleIdleMessage(h, msg)
 	})
 	if p.mcpProxy != nil {
 		p.mcpProxy.ClearSessionServers(FirstNonEmpty(h.ProxyKey, key))
 	}
 	p.mu.Unlock()
+}
+
+func (p *SessionPool) stopSession(h *SessionHandle, leave func()) error {
+	if h == nil {
+		if leave != nil {
+			leave()
+		}
+		return nil
+	}
+	if h.sharedProc != nil {
+		if leave != nil {
+			leave()
+		}
+		if h.Conn != nil && h.SessionID != "" {
+			if h.Conn.Alive() && h.Caps.CloseSession {
+				closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_, _ = h.Conn.Call(closeCtx, "session/close", map[string]any{"sessionId": h.SessionID}, nil)
+				cancel()
+			}
+			h.Conn.UnregisterSession(h.SessionID)
+		}
+		return p.releaseSharedProcessRef(h.sharedProc)
+	}
+	return stopAndLeave(h, leave)
 }
 
 func stopAndLeave(h *SessionHandle, leave func()) error {
@@ -1257,7 +1450,7 @@ func (p *SessionPool) EvictIdle(key string) error {
 	entry.leaveIdle = nil
 	h := entry.handle
 	p.mu.Unlock()
-	err := stopAndLeave(h, leave)
+	err := p.stopSession(h, leave)
 	if p.mcpProxy != nil {
 		p.mcpProxy.RemoveSession(FirstNonEmpty(h.ProxyKey, key))
 	}
@@ -1277,7 +1470,7 @@ func (p *SessionPool) Evict(key string) error {
 	entry.leaveIdle = nil
 	h := entry.handle
 	p.mu.Unlock()
-	err := stopAndLeave(h, leave)
+	err := p.stopSession(h, leave)
 	if p.mcpProxy != nil {
 		p.mcpProxy.RemoveSession(FirstNonEmpty(h.ProxyKey, key))
 	}
@@ -1309,7 +1502,7 @@ func (p *SessionPool) EvictWorkdir(workdir string) error {
 	p.mu.Unlock()
 	var errs []error
 	for _, v := range victims {
-		errs = append(errs, stopAndLeave(v.handle, v.leave))
+		errs = append(errs, p.stopSession(v.handle, v.leave))
 		if p.mcpProxy != nil {
 			p.mcpProxy.RemoveSession(FirstNonEmpty(v.handle.ProxyKey, v.key))
 		}
@@ -1338,7 +1531,7 @@ func (p *SessionPool) Reap() int {
 	}
 	p.mu.Unlock()
 	for _, v := range victims {
-		_ = stopAndLeave(v.handle, v.leave)
+		_ = p.stopSession(v.handle, v.leave)
 		if p.mcpProxy != nil {
 			p.mcpProxy.RemoveSession(FirstNonEmpty(v.handle.ProxyKey, v.key))
 		}
@@ -1396,12 +1589,25 @@ func (p *SessionPool) Close() error {
 
 	var errs []error
 	for _, v := range victims {
-		errs = append(errs, stopAndLeave(v.handle, v.leave))
+		errs = append(errs, p.stopSession(v.handle, v.leave))
 		if p.mcpProxy != nil {
 			p.mcpProxy.RemoveSession(FirstNonEmpty(v.handle.ProxyKey, v.key))
 		}
 	}
 	p.startingWG.Wait()
+	// Stop any remaining shared processes if refs leaked or Close raced with startup.
+	var leftover []*Process
+	p.mu.Lock()
+	for fp, sp := range p.sharedProcs {
+		if sp.process != nil {
+			leftover = append(leftover, sp.process)
+		}
+		delete(p.sharedProcs, fp)
+	}
+	p.mu.Unlock()
+	for _, proc := range leftover {
+		errs = append(errs, proc.Stop())
+	}
 	if p.ownsProxy && p.mcpProxy != nil {
 		errs = append(errs, p.mcpProxy.Close())
 	}

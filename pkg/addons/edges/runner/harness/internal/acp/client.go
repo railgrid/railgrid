@@ -407,11 +407,62 @@ func ExtractConfigOptions(raw json.RawMessage) []ConfigOption {
 	return out
 }
 
-// AvailableCommand represents one slash command advertised by an ACP server.
-type AvailableCommand struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	InputHint   string `json:"inputHint,omitempty"`
+// AvailableCommand aliases harness.AvailableCommand.
+type AvailableCommand = harness.AvailableCommand
+
+// MaxPreviewAvailableCommands bounds the number of slash commands returned by
+// startup Probe() or workspace session-meta preview.
+const MaxPreviewAvailableCommands = 32
+
+// DefaultPreviewCommandsWait bounds how long a preview probe waits for an
+// async available_commands_update notification after session/new returns empty
+// inline availableCommands.
+const DefaultPreviewCommandsWait = 400 * time.Millisecond
+
+// NormalizeAvailableCommands trims, deduplicates, redacts secrets from, and
+// caps a slice of AvailableCommand entries.
+func NormalizeAvailableCommands(cmds []AvailableCommand, maxCount int, secrets []string) []AvailableCommand {
+	if len(cmds) == 0 {
+		return nil
+	}
+	if maxCount <= 0 {
+		maxCount = MaxPreviewAvailableCommands
+	}
+	expanded := ExpandSecrets(secrets)
+	seen := make(map[string]struct{}, min(len(cmds), maxCount))
+	out := make([]AvailableCommand, 0, min(len(cmds), maxCount))
+	for _, cmd := range cmds {
+		name := strings.TrimSpace(cmd.Name)
+		if name == "" {
+			continue
+		}
+		if len(expanded) > 0 {
+			name = RedactSecrets(name, expanded)
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		desc := strings.TrimSpace(cmd.Description)
+		hint := strings.TrimSpace(cmd.InputHint)
+		if len(expanded) > 0 {
+			desc = RedactSecrets(desc, expanded)
+			hint = RedactSecrets(hint, expanded)
+		}
+		out = append(out, AvailableCommand{
+			Name:        truncateUTF8Bytes(name, 128),
+			Description: truncateUTF8Bytes(desc, 256),
+			InputHint:   truncateUTF8Bytes(hint, 128),
+		})
+		if len(out) >= maxCount {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // ExtractAvailableCommands parses availableCommands from session/new,
@@ -560,17 +611,65 @@ func ProbeSessionOptions(ctx context.Context, conn *Conn, cwd string, meta map[s
 // short-lived session/new + session/close handshake to read advertised
 // configOptions before turn 1.
 func ProbeSessionOptionsWithFallback(ctx context.Context, conn *Conn, caps Capabilities, cwd string, meta map[string]any) (json.RawMessage, error) {
+	raw, _, err := ProbeSessionMetaFromConn(ctx, conn, caps, cwd, meta, 0)
+	return raw, err
+}
+
+// ProbeSessionMetaFromConn probes ACP configOptions and availableCommands over
+// conn. It prefers session/options when advertised; if session/options is not
+// supported (or returned no availableCommands while session/close is
+// advertised and graceWait > 0), it runs a short-lived session/new + bounded
+// async available_commands_update wait + session/close handshake.
+func ProbeSessionMetaFromConn(
+	ctx context.Context,
+	conn *Conn,
+	caps Capabilities,
+	cwd string,
+	meta map[string]any,
+	graceWait time.Duration,
+) (json.RawMessage, []AvailableCommand, error) {
 	if !caps.SessionOptions && !caps.CloseSession {
-		return nil, errors.New("server does not advertise session/options or session/close")
+		return nil, nil, errors.New("server does not advertise session/options or session/close")
 	}
-	var raw json.RawMessage
-	var err error
+	var (
+		optsRaw json.RawMessage
+		optsErr error
+		cmds    []AvailableCommand
+	)
 	if caps.SessionOptions {
-		raw, err = ProbeSessionOptions(ctx, conn, cwd, meta)
-		if err == nil || !IsRPCMethodNotFound(err) || !caps.CloseSession {
-			return raw, err
+		optsRaw, optsErr = ProbeSessionOptions(ctx, conn, cwd, meta)
+		if optsErr == nil {
+			cmds = ExtractAvailableCommands(optsRaw)
+			if len(cmds) > 0 || graceWait <= 0 || !caps.CloseSession {
+				return optsRaw, cmds, nil
+			}
+		} else if !IsRPCMethodNotFound(optsErr) || !caps.CloseSession {
+			return optsRaw, nil, optsErr
 		}
 	}
+	newRaw, newCmds, newErr := probeViaShortLivedSession(ctx, conn, cwd, meta, graceWait)
+	if newErr != nil {
+		if optsErr == nil && len(optsRaw) > 0 {
+			return optsRaw, cmds, nil
+		}
+		return nil, nil, newErr
+	}
+	if len(optsRaw) == 0 {
+		optsRaw = newRaw
+	}
+	if len(newCmds) > 0 {
+		cmds = newCmds
+	}
+	return optsRaw, cmds, nil
+}
+
+func probeViaShortLivedSession(
+	ctx context.Context,
+	conn *Conn,
+	cwd string,
+	meta map[string]any,
+	graceWait time.Duration,
+) (json.RawMessage, []AvailableCommand, error) {
 	probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelProbe()
 	params := map[string]any{
@@ -580,16 +679,90 @@ func ProbeSessionOptionsWithFallback(ctx context.Context, conn *Conn, caps Capab
 	if len(meta) > 0 {
 		params["_meta"] = meta
 	}
-	resp, newErr := conn.Call(probeCtx, "session/new", params, nil)
-	if newErr != nil {
-		return nil, newErr
+
+	var (
+		capturedCmds   []AvailableCommand
+		capturedBySess = map[string][]AvailableCommand{}
+	)
+	handleMsg := func(msg WireMessage) error {
+		if msg.Method != "session/update" {
+			return nil
+		}
+		sid, updateCmds, ok := extractAvailableCommandsUpdate(msg.Params)
+		if !ok {
+			return nil
+		}
+		if sid != "" {
+			capturedBySess[sid] = updateCmds
+		} else {
+			capturedCmds = updateCmds
+		}
+		return nil
 	}
-	if sid := ExtractSessionID(resp.Result); sid != "" {
+
+	resp, newErr := conn.Call(probeCtx, "session/new", params, handleMsg)
+	if newErr != nil {
+		return nil, nil, newErr
+	}
+	sid := ExtractSessionID(resp.Result)
+	cmds := ExtractAvailableCommands(resp.Result)
+	if len(cmds) == 0 {
+		if sid != "" && len(capturedBySess[sid]) > 0 {
+			cmds = capturedBySess[sid]
+		} else if len(capturedCmds) > 0 {
+			cmds = capturedCmds
+		}
+	}
+	if len(cmds) == 0 && sid != "" && graceWait > 0 {
+		waitCtx, cancelWait := context.WithTimeout(probeCtx, graceWait)
+		_ = conn.WaitSessionUpdate(waitCtx, sid, func(msg WireMessage) bool {
+			if msg.Method != "session/update" {
+				return false
+			}
+			updSID, updateCmds, ok := extractAvailableCommandsUpdate(msg.Params)
+			if !ok {
+				return false
+			}
+			if updSID != "" && updSID != sid {
+				return false
+			}
+			cmds = updateCmds
+			return true
+		})
+		cancelWait()
+	}
+	if sid != "" {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		_, _ = conn.Call(closeCtx, "session/close", map[string]any{"sessionId": sid}, nil)
 		cancel()
+		conn.UnregisterSession(sid)
 	}
-	return resp.Result, nil
+	return resp.Result, cmds, nil
+}
+
+func extractAvailableCommandsUpdate(raw json.RawMessage) (string, []AvailableCommand, bool) {
+	var params struct {
+		SessionID string          `json:"sessionId"`
+		Update    json.RawMessage `json:"update"`
+	}
+	if json.Unmarshal(raw, &params) != nil || len(params.Update) == 0 {
+		return "", nil, false
+	}
+	var base struct {
+		SessionUpdate string `json:"sessionUpdate"`
+		Type          string `json:"type"`
+	}
+	if json.Unmarshal(params.Update, &base) != nil {
+		return "", nil, false
+	}
+	if FirstNonEmpty(base.SessionUpdate, base.Type) != "available_commands_update" {
+		return "", nil, false
+	}
+	cmds, present := ExtractAvailableCommandsPresent(params.Update)
+	if !present {
+		return "", nil, false
+	}
+	return strings.TrimSpace(params.SessionID), cmds, true
 }
 
 // IsAuthRPCError reports whether err indicates missing or invalid authentication.

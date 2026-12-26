@@ -266,7 +266,7 @@ function mountComposer(options = {}) {
     'authFetch', 'isPlainClick', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, attachmentsSupported, pendingSessionID, attachmentsPending, homeAttachmentOwnerKey, homeAttachmentsAvailable, homeAttachmentsUnavailableLabel, homeAttachmentsUnavailableReason, homeAttachmentTransport, draftAttachments, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, homeActiveProviderName, homeUsageProviderNames, homeProviderUsage, loadHomeProviderUsage, activeEdgeCatalog, workspaceLocalProjects, hasConnectedEdge, connectEdgePath, openConnectEdge, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
+    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, attachmentsSupported, pendingSessionID, attachmentsPending, homeAttachmentOwnerKey, homeAttachmentsAvailable, homeAttachmentsUnavailableLabel, homeAttachmentsUnavailableReason, homeAttachmentTransport, draftAttachments, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, homeActiveProviderName, homeUsageProviderNames, homeProviderUsage, loadHomeProviderUsage, activeEdgeCatalog, workspaceLocalProjects, hasConnectedEdge, connectEdgePath, openConnectEdge, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, handleComposerInvokeCommand, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
   )(
     computed, ref, shallowRef, watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
@@ -1397,4 +1397,61 @@ test('Home DashboardAgentComposer wires Connect Edge link and edge status into E
   mounted.openConnectEdge(plainClick)
   assert.equal(plainClick.defaultPrevented, true)
   assert.deepEqual(mounted.pushed, ['/org-1/ws-1/addons/edges/connect'])
+})
+
+test('Home DashboardAgentComposer loads harness session-meta commands reactively on folder changes and submits invoked slash commands', async () => {
+  assert.match(composerSFC.template, /@invoke-command="handleComposerInvokeCommand"/)
+  const seenSessionMeta = []
+  const mounted = mountComposer({
+    email: 'craig@railgrid.ai',
+    initialAgents: [{
+      name: 'agy-coder',
+      displayName: 'AGY Coder',
+      runtimeType: 'Harness',
+      harness: 'antigravity',
+    }],
+    authFetchImpl: async url => {
+      if (url.includes('/workspace/_edge/session-meta')) {
+        seenSessionMeta.push(url)
+        const folder = new URL(url, 'https://example.test').searchParams.get('folderId') || ''
+        return new Response(JSON.stringify({
+          harness: 'antigravity',
+          configOptions: [],
+          availableCommands: folder === 'repo-2'
+            ? [{ name: 'repo-two-cmd', description: 'Folder 2 command.' }]
+            : [{ name: 'grill-me', description: 'Interview me to align on a plan.' }],
+        }), { status: 200 })
+      }
+      if (url.includes('/skill-catalog')) {
+        return new Response(JSON.stringify({
+          skills: [{ id: 'system:grill-me', name: 'grill-me', description: 'Built-in grill-me skill.', scope: 'system', enabled: true }],
+          inputCapabilities: { attachments: true, skills: true, resources: false },
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 })
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  assert.ok(seenSessionMeta.some(u => u.endsWith('/agents/agy-coder/workspace/_edge/session-meta')))
+  const grillCmd = mounted.composerCommands.value.find(c => c.id === 'grill-me')
+  assert.deepEqual(grillCmd, {
+    id: 'grill-me',
+    label: 'grill-me',
+    description: 'Interview me to align on a plan.',
+    action: true,
+    icon: 'harness',
+    badge: 'Antigravity',
+  })
+
+  // Changing pendingEdgeWorkspace.primaryFolderId re-fetches session-meta with folderId (debounced 150ms).
+  mounted.pendingEdgeWorkspace.value = { primaryFolderId: 'repo-2', mode: 'worktree' }
+  await nextTick()
+  await new Promise(resolve => setTimeout(resolve, 220))
+  assert.ok(seenSessionMeta.some(u => u.endsWith('/agents/agy-coder/workspace/_edge/session-meta?folderId=repo-2')))
+  assert.equal(mounted.composerCommands.value.some(c => c.id === 'repo-two-cmd'), true)
+
+  // Invoking a harness command submits /<id> <arg>.
+  await mounted.handleComposerInvokeCommand({ id: 'repo-two-cmd', argument: 'check tests' })
+  assert.equal(mounted.handoffs.at(-1)?.prompt, '/repo-two-cmd check tests')
 })

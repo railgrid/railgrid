@@ -73,14 +73,97 @@ func (e *RPCError) Error() string {
 	return fmt.Sprintf("%s error %d: %s", label, e.Code, e.Message)
 }
 
+const maxMailboxSize = 4096
+
+type pendingCall struct {
+	ch             chan WireMessage
+	createsSession bool
+}
+
+type msgMailbox struct {
+	mu      sync.Mutex
+	queue   []WireMessage
+	notify  chan struct{}
+	closed  bool
+	aliases []string
+}
+
+func newMsgMailbox() *msgMailbox {
+	return &msgMailbox{notify: make(chan struct{}, 1)}
+}
+
+func (m *msgMailbox) push(msg WireMessage) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	if len(m.queue) >= maxMailboxSize && !HasID(msg.ID) {
+		// Drop oldest notification without ID when bounded buffer is full so
+		// the connection reader never stalls other multiplexed sessions.
+		for i, q := range m.queue {
+			if !HasID(q.ID) {
+				copy(m.queue[i:], m.queue[i+1:])
+				m.queue[len(m.queue)-1] = WireMessage{}
+				m.queue = m.queue[:len(m.queue)-1]
+				break
+			}
+		}
+	}
+	m.queue = append(m.queue, msg)
+	m.mu.Unlock()
+	select {
+	case m.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (m *msgMailbox) pop() (WireMessage, bool) {
+	m.mu.Lock()
+	if len(m.queue) == 0 {
+		m.mu.Unlock()
+		return WireMessage{}, false
+	}
+	msg := m.queue[0]
+	m.queue[0] = WireMessage{}
+	m.queue = m.queue[1:]
+	if len(m.queue) == 0 {
+		m.queue = nil
+	} else {
+		select {
+		case m.notify <- struct{}{}:
+		default:
+		}
+	}
+	m.mu.Unlock()
+	return msg, true
+}
+
+func (m *msgMailbox) close() {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+	select {
+	case m.notify <- struct{}{}:
+	default:
+	}
+}
+
 // Conn manages one bidirectional JSON-RPC 2.0 connection over stdio pipes.
+// It demultiplexes JSON-RPC responses by request ID and routes session-scoped
+// notifications and server-initiated requests by params.sessionId so multiple
+// ACP sessions can safely share one underlying transport.
 type Conn struct {
 	label     string
 	stdin     io.Writer
 	closer    io.Closer
 	writeMu   sync.Mutex
 	nextID    atomic.Uint64
-	messages  chan WireMessage
+	pendingMu sync.Mutex
+	pending   map[uint64]pendingCall
+	routeMu   sync.Mutex
+	sessions  map[string]*msgMailbox
+	unscoped  []*msgMailbox
 	done      chan struct{}
 	readMu    sync.Mutex
 	readErr   error
@@ -98,7 +181,8 @@ func NewConn(label string, stdin io.Writer, stdout io.Reader) *Conn {
 	c := &Conn{
 		label:    label,
 		stdin:    stdin,
-		messages: make(chan WireMessage, 64),
+		pending:  make(map[uint64]pendingCall),
+		sessions: make(map[string]*msgMailbox),
 		done:     make(chan struct{}),
 		stopCh:   make(chan struct{}),
 	}
@@ -107,6 +191,95 @@ func NewConn(label string, stdin io.Writer, stdout io.Reader) *Conn {
 	}
 	go c.read(stdout)
 	return c
+}
+
+// EnsureSession ensures a persistent per-session mailbox exists for sessionID
+// so notifications and server-initiated requests addressed to sessionID are
+// buffered and isolated from other sessions on the same Conn.
+func (c *Conn) EnsureSession(sessionID string) *msgMailbox {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	c.routeMu.Lock()
+	defer c.routeMu.Unlock()
+	if mb, ok := c.sessions[sessionID]; ok {
+		return mb
+	}
+	mb := newMsgMailbox()
+	c.sessions[sessionID] = mb
+	return mb
+}
+
+// UnregisterSession removes sessionID (and any subagent child aliases routed
+// to it) from the connection's demultiplexer and closes its mailbox.
+func (c *Conn) UnregisterSession(sessionID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	c.routeMu.Lock()
+	mb, ok := c.sessions[sessionID]
+	if ok {
+		delete(c.sessions, sessionID)
+		for _, alias := range mb.aliases {
+			if c.sessions[alias] == mb {
+				delete(c.sessions, alias)
+			}
+		}
+		mb.aliases = nil
+	}
+	c.routeMu.Unlock()
+	if ok && mb != nil {
+		mb.close()
+	}
+}
+
+func (c *Conn) subscribeUnscoped() (*msgMailbox, func()) {
+	mb := newMsgMailbox()
+	c.routeMu.Lock()
+	c.unscoped = append(c.unscoped, mb)
+	c.routeMu.Unlock()
+	var once sync.Once
+	return mb, func() {
+		once.Do(func() {
+			c.routeMu.Lock()
+			for i, cur := range c.unscoped {
+				if cur == mb {
+					copy(c.unscoped[i:], c.unscoped[i+1:])
+					c.unscoped[len(c.unscoped)-1] = nil
+					c.unscoped = c.unscoped[:len(c.unscoped)-1]
+					break
+				}
+			}
+			c.routeMu.Unlock()
+			mb.close()
+		})
+	}
+}
+
+func (c *Conn) registerPending(id uint64, createsSession bool) chan WireMessage {
+	ch := make(chan WireMessage, 1)
+	c.pendingMu.Lock()
+	c.pending[id] = pendingCall{ch: ch, createsSession: createsSession}
+	c.pendingMu.Unlock()
+	return ch
+}
+
+func (c *Conn) unregisterPending(id uint64) {
+	c.pendingMu.Lock()
+	delete(c.pending, id)
+	c.pendingMu.Unlock()
+}
+
+func (c *Conn) takePending(id uint64) (pendingCall, bool) {
+	c.pendingMu.Lock()
+	call, ok := c.pending[id]
+	if ok {
+		delete(c.pending, id)
+	}
+	c.pendingMu.Unlock()
+	return call, ok
 }
 
 // Done is closed once the stdout reader loop exits (EOF, decode error, or Drain).
@@ -124,23 +297,41 @@ func (c *Conn) Alive() bool {
 	}
 }
 
-// EnterIdle starts draining incoming JSON-RPC frames while no RPC call is
-// active on the connection, forwarding them to handler (or replying -32601 to
-// unexpected server-initiated requests when handler is nil). Calling the
-// returned leave function stops the idle loop and waits for it to exit so no
-// concurrent reader touches c.messages after leave returns.
+// EnterIdle starts draining unscoped incoming JSON-RPC frames while no RPC
+// call is active on the connection, forwarding them to handler (or replying
+// -32601 to unexpected server-initiated requests when handler is nil).
 func (c *Conn) EnterIdle(handler func(WireMessage)) (leave func()) {
+	mb, unsub := c.subscribeUnscoped()
+	return c.runIdleLoop(mb, unsub, handler)
+}
+
+// EnterIdleSession starts draining incoming JSON-RPC frames addressed to
+// sessionID while no RPC call is active for that session. Calling leave stops
+// the idle loop without unregistering sessionID so notifications arriving
+// before the next turn remain queued in the session's mailbox.
+func (c *Conn) EnterIdleSession(sessionID string, handler func(WireMessage)) (leave func()) {
+	mb := c.EnsureSession(sessionID)
+	if mb == nil {
+		return c.EnterIdle(handler)
+	}
+	return c.runIdleLoop(mb, nil, handler)
+}
+
+func (c *Conn) runIdleLoop(mb *msgMailbox, cleanup func(), handler func(WireMessage)) (leave func()) {
 	stopCh := make(chan struct{})
 	doneCh := make(chan struct{})
 	go func() {
 		defer close(doneCh)
-		for {
-			select {
-			case <-stopCh:
-				return
-			case msg, ok := <-c.messages:
+		drain := func() bool {
+			for {
+				select {
+				case <-stopCh:
+					return false
+				default:
+				}
+				msg, ok := mb.pop()
 				if !ok {
-					return
+					return true
 				}
 				if handler != nil {
 					handler(msg)
@@ -149,13 +340,59 @@ func (c *Conn) EnterIdle(handler func(WireMessage)) (leave func()) {
 				}
 			}
 		}
+		for {
+			if !drain() {
+				return
+			}
+			select {
+			case <-stopCh:
+				return
+			case <-c.done:
+				drain()
+				return
+			case <-mb.notify:
+			}
+		}
 	}()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			close(stopCh)
 			<-doneCh
+			if cleanup != nil {
+				cleanup()
+			}
 		})
+	}
+}
+
+// WaitSessionUpdate drains notifications from sessionID's mailbox until handle
+// returns true, ctx is done, or the connection closes.
+func (c *Conn) WaitSessionUpdate(ctx context.Context, sessionID string, handle func(WireMessage) bool) error {
+	mb := c.EnsureSession(sessionID)
+	if mb == nil {
+		return nil
+	}
+	for {
+		for {
+			msg, ok := mb.pop()
+			if !ok {
+				break
+			}
+			if handle != nil && handle(msg) {
+				return nil
+			}
+			if handle == nil && msg.Method != "" && HasID(msg.ID) {
+				_ = c.RespondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported while probing session", msg.Method))
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.done:
+			return c.getReadErr()
+		case <-mb.notify:
+		}
 	}
 }
 
@@ -196,9 +433,143 @@ func (c *Conn) Close() {
 	})
 }
 
+func extractParamsSessionID(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return ""
+	}
+	return strings.TrimSpace(p.SessionID)
+}
+
+func extractParamsSessionIDFromAny(params any) string {
+	if params == nil {
+		return ""
+	}
+	switch v := params.(type) {
+	case map[string]any:
+		if sid, ok := v["sessionId"].(string); ok {
+			return strings.TrimSpace(sid)
+		}
+		return ""
+	case json.RawMessage:
+		return extractParamsSessionID(v)
+	case []byte:
+		return extractParamsSessionID(v)
+	default:
+		data, err := json.Marshal(params)
+		if err != nil {
+			return ""
+		}
+		return extractParamsSessionID(data)
+	}
+}
+
+func extractSubagentChildSessionID(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var p struct {
+		Update struct {
+			SessionUpdate string `json:"sessionUpdate"`
+			Type          string `json:"type"`
+			SessionID     string `json:"sessionId"`
+		} `json:"update"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return ""
+	}
+	if FirstNonEmpty(p.Update.SessionUpdate, p.Update.Type) != "subagent_update" {
+		return ""
+	}
+	return strings.TrimSpace(p.Update.SessionID)
+}
+
+func (c *Conn) routeIncoming(msg WireMessage) {
+	if msg.Method == "" {
+		respID, ok := parseUintID(msg.ID)
+		if !ok {
+			return
+		}
+		call, found := c.takePending(respID)
+		if !found {
+			return
+		}
+		if call.createsSession && msg.Error == nil {
+			if sid := ExtractSessionID(msg.Result); sid != "" {
+				c.EnsureSession(sid)
+			}
+		}
+		call.ch <- msg
+		return
+	}
+
+	sessionID := extractParamsSessionID(msg.Params)
+	var targets []*msgMailbox
+
+	c.routeMu.Lock()
+	if sessionID != "" {
+		if mb, ok := c.sessions[sessionID]; ok {
+			if msg.Method == "session/update" {
+				if childID := extractSubagentChildSessionID(msg.Params); childID != "" && childID != sessionID && len(mb.aliases) < 256 {
+					if _, exists := c.sessions[childID]; !exists {
+						c.sessions[childID] = mb
+						mb.aliases = append(mb.aliases, childID)
+					}
+				}
+			}
+			targets = []*msgMailbox{mb}
+		}
+	}
+	if len(targets) == 0 && len(c.unscoped) > 0 {
+		if HasID(msg.ID) {
+			// Server-initiated request: deliver to the most recent unscoped waiter
+			// so exactly one handler sends the JSON-RPC response.
+			targets = []*msgMailbox{c.unscoped[len(c.unscoped)-1]}
+		} else {
+			targets = append(targets, c.unscoped...)
+		}
+	}
+	if len(targets) == 0 && sessionID == "" {
+		// Legacy single-session fallback for notifications/requests lacking a
+		// sessionId field when exactly one distinct session mailbox is registered.
+		var sole *msgMailbox
+		multiple := false
+		for _, mb := range c.sessions {
+			if sole == nil {
+				sole = mb
+			} else if sole != mb {
+				multiple = true
+				break
+			}
+		}
+		if sole != nil && !multiple {
+			targets = []*msgMailbox{sole}
+		}
+	}
+	c.routeMu.Unlock()
+
+	if len(targets) > 0 {
+		for _, mb := range targets {
+			mb.push(msg)
+		}
+		return
+	}
+	if HasID(msg.ID) {
+		idCopy := append(json.RawMessage(nil), msg.ID...)
+		method := msg.Method
+		go func() {
+			_ = c.RespondError(idCopy, -32601, fmt.Sprintf("method %q is not supported while session is idle", method))
+		}()
+	}
+}
+
 func (c *Conn) read(stdout io.Reader) {
 	defer func() {
-		close(c.messages)
 		close(c.done)
 	}()
 	scanner := bufio.NewScanner(stdout)
@@ -226,12 +597,7 @@ func (c *Conn) read(stdout io.Reader) {
 		if msg.Error != nil && msg.Error.Label == "" {
 			msg.Error.Label = c.label
 		}
-		select {
-		case c.messages <- msg:
-		case <-c.stopCh:
-			_, _ = io.Copy(io.Discard, stdout)
-			return
-		}
+		c.routeIncoming(msg)
 	}
 	if err := scanner.Err(); err != nil {
 		c.setReadErr(err)
@@ -273,41 +639,85 @@ func (c *Conn) Call(ctx context.Context, method string, params any, handle func(
 
 // CallWithCancel invokes method and runs onCancel if ctx is cancelled while waiting.
 func (c *Conn) CallWithCancel(ctx context.Context, method string, params any, handle func(WireMessage) error, onCancel func()) (WireMessage, error) {
+	sessionID := extractParamsSessionIDFromAny(params)
+	var mb *msgMailbox
+	if sessionID != "" {
+		mb = c.EnsureSession(sessionID)
+	} else {
+		var unsub func()
+		mb, unsub = c.subscribeUnscoped()
+		defer unsub()
+	}
 	id := c.nextID.Add(1)
+	createsSession := method == "session/new" || method == "session/resume" || method == "session/load"
+	respCh := c.registerPending(id, createsSession)
+	defer c.unregisterPending(id)
+
 	if err := c.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 		return WireMessage{}, err
 	}
-	want := strconv.FormatUint(id, 10)
+	dispatchMsg := func(msg WireMessage) error {
+		if handle != nil {
+			if err := handle(msg); err != nil {
+				if ctx.Err() != nil && onCancel != nil {
+					onCancel()
+				}
+				return err
+			}
+		} else if HasID(msg.ID) {
+			_ = c.RespondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported by this ACP client", msg.Method))
+		}
+		return nil
+	}
+	drainMailbox := func() error {
+		for {
+			msg, ok := mb.pop()
+			if !ok {
+				return nil
+			}
+			if err := dispatchMsg(msg); err != nil {
+				return err
+			}
+		}
+	}
 	for {
+		if err := drainMailbox(); err != nil {
+			return WireMessage{}, err
+		}
 		select {
 		case <-ctx.Done():
 			if onCancel != nil {
 				onCancel()
 			}
 			return WireMessage{}, ctx.Err()
-		case msg, ok := <-c.messages:
-			if !ok {
-				return WireMessage{}, c.getReadErr()
+		case <-mb.notify:
+			if err := drainMailbox(); err != nil {
+				return WireMessage{}, err
 			}
-			if msg.Method != "" {
-				if handle != nil {
-					if err := handle(msg); err != nil {
-						if ctx.Err() != nil && onCancel != nil {
-							onCancel()
-						}
-						return WireMessage{}, err
-					}
-				} else if HasID(msg.ID) {
-					_ = c.RespondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported by this ACP client", msg.Method))
+		case resp := <-respCh:
+			if err := drainMailbox(); err != nil {
+				return WireMessage{}, err
+			}
+			if resp.Error != nil {
+				return resp, resp.Error
+			}
+			return resp, nil
+		case <-c.done:
+			select {
+			case resp := <-respCh:
+				if err := drainMailbox(); err != nil {
+					return WireMessage{}, err
 				}
-				continue
-			}
-			if HasID(msg.ID) && string(bytes.TrimSpace(msg.ID)) == want {
-				if msg.Error != nil {
-					return msg, msg.Error
+				if resp.Error != nil {
+					return resp, resp.Error
 				}
-				return msg, nil
+				return resp, nil
+			default:
 			}
+			if err := drainMailbox(); err != nil {
+				return WireMessage{}, err
+			}
+			return WireMessage{}, c.getReadErr()
 		}
 	}
 }
@@ -362,15 +772,39 @@ func (c *Conn) PromptWithSteer(
 	handle func(WireMessage) error,
 	onCancel func(),
 ) (WireMessage, error) {
+	sessionID := extractParamsSessionIDFromAny(initialParams)
+	var mb *msgMailbox
+	if sessionID != "" {
+		mb = c.EnsureSession(sessionID)
+	} else {
+		var unsub func()
+		mb, unsub = c.subscribeUnscoped()
+		defer unsub()
+	}
+
 	activeID := c.nextID.Add(1)
+	activeRespCh := c.registerPending(activeID, false)
+	var (
+		pendingSteer *pendingSteerState
+		steerRespCh  chan WireMessage
+	)
+	defer func() {
+		c.unregisterPending(activeID)
+		if pendingSteer != nil {
+			c.unregisterPending(pendingSteer.id)
+		}
+	}()
+
 	if err := c.send(map[string]any{"jsonrpc": "2.0", "id": activeID, "method": "session/prompt", "params": initialParams}); err != nil {
 		return WireMessage{}, err
 	}
 
-	var pendingSteer *pendingSteerState
-
-	processMsg := func(msg WireMessage) (bool, WireMessage, error) {
-		if msg.Method != "" {
+	drainMailbox := func() error {
+		for {
+			msg, ok := mb.pop()
+			if !ok {
+				return nil
+			}
 			if handle != nil {
 				if err := handle(msg); err != nil {
 					if pendingSteer != nil {
@@ -379,66 +813,83 @@ func (c *Conn) PromptWithSteer(
 						} else {
 							pendingSteer.finish(err)
 						}
+						c.unregisterPending(pendingSteer.id)
 						pendingSteer = nil
+						steerRespCh = nil
 					}
 					if ctx.Err() != nil && onCancel != nil {
 						onCancel()
 					}
+					return err
+				}
+			} else if msg.Method != "" && HasID(msg.ID) {
+				_ = c.RespondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported by this ACP client", msg.Method))
+			}
+		}
+	}
+
+	handleActiveResp := func(msg WireMessage) (bool, WireMessage, error) {
+		if err := drainMailbox(); err != nil {
+			return true, WireMessage{}, err
+		}
+		if pendingSteer != nil {
+			if msg.Error != nil {
+				pendingSteer.finish(msg.Error)
+				c.unregisterPending(pendingSteer.id)
+				pendingSteer = nil
+				steerRespCh = nil
+				return true, msg, msg.Error
+			}
+			if onSteerAccepted != nil {
+				if err := onSteerAccepted(msg.Result); err != nil {
+					pendingSteer.finish(err)
+					c.unregisterPending(pendingSteer.id)
+					pendingSteer = nil
+					steerRespCh = nil
 					return true, WireMessage{}, err
 				}
 			}
+			activeID = pendingSteer.id
+			activeRespCh = steerRespCh
+			steerRespCh = nil
+			pendingSteer.finish(nil)
+			pendingSteer = nil
 			return false, WireMessage{}, nil
 		}
-		respID, ok := parseUintID(msg.ID)
-		if !ok {
+		if msg.Error != nil {
+			return true, msg, msg.Error
+		}
+		return true, msg, nil
+	}
+
+	handleSteerResp := func(msg WireMessage) (bool, WireMessage, error) {
+		if err := drainMailbox(); err != nil {
+			return true, WireMessage{}, err
+		}
+		if pendingSteer == nil {
 			return false, WireMessage{}, nil
 		}
-		if pendingSteer != nil {
-			if respID == pendingSteer.id {
-				if msg.Error != nil {
-					if isSteerWaitingRPCError(msg.Error) {
-						pendingSteer.finish(harness.ErrSteerWaitingForInput)
-					} else {
-						pendingSteer.finish(msg.Error)
-					}
-					pendingSteer = nil
-					return false, WireMessage{}, nil
-				}
-				pendingSteer.finish(nil)
-				pendingSteer = nil
-				return true, msg, nil
+		if msg.Error != nil {
+			if isSteerWaitingRPCError(msg.Error) {
+				pendingSteer.finish(harness.ErrSteerWaitingForInput)
+			} else {
+				pendingSteer.finish(msg.Error)
 			}
-			if respID == pendingSteer.prevID {
-				if msg.Error != nil {
-					pendingSteer.finish(msg.Error)
-					pendingSteer = nil
-					return true, msg, msg.Error
-				}
-				if onSteerAccepted != nil {
-					if err := onSteerAccepted(msg.Result); err != nil {
-						pendingSteer.finish(err)
-						pendingSteer = nil
-						return true, WireMessage{}, err
-					}
-				}
-				activeID = pendingSteer.id
-				pendingSteer.finish(nil)
-				pendingSteer = nil
-				return false, WireMessage{}, nil
-			}
+			pendingSteer = nil
+			steerRespCh = nil
 			return false, WireMessage{}, nil
 		}
-		if respID == activeID {
-			if msg.Error != nil {
-				return true, msg, msg.Error
-			}
-			return true, msg, nil
-		}
-		return false, WireMessage{}, nil
+		pendingSteer.finish(nil)
+		pendingSteer = nil
+		steerRespCh = nil
+		return true, msg, nil
 	}
 
 	for {
-		// Prioritize cancellation, incoming RPC messages, and transport errors
+		if err := drainMailbox(); err != nil {
+			return WireMessage{}, err
+		}
+		// Prioritize cancellation, incoming notifications, responses, and transport errors
 		// before accepting another steer so a queued permission prompt or final
 		// response is never raced by a new steer.
 		select {
@@ -449,17 +900,36 @@ func (c *Conn) PromptWithSteer(
 				onCancel()
 			}
 			return WireMessage{}, ctx.Err()
-		case msg, ok := <-c.messages:
-			if !ok {
-				err := c.getReadErr()
-				pendingSteer.finish(err)
-				pendingSteer = nil
+		case <-mb.notify:
+			if err := drainMailbox(); err != nil {
 				return WireMessage{}, err
 			}
-			if done, resp, err := processMsg(msg); done {
+			continue
+		case msg := <-activeRespCh:
+			if done, resp, err := handleActiveResp(msg); done {
 				return resp, err
 			}
 			continue
+		case msg := <-steerRespCh:
+			if done, resp, err := handleSteerResp(msg); done {
+				return resp, err
+			}
+			continue
+		case <-c.done:
+			if err := drainMailbox(); err != nil {
+				return WireMessage{}, err
+			}
+			select {
+			case msg := <-activeRespCh:
+				if done, resp, err := handleActiveResp(msg); done {
+					return resp, err
+				}
+			default:
+			}
+			err := c.getReadErr()
+			pendingSteer.finish(err)
+			pendingSteer = nil
+			return WireMessage{}, err
 		default:
 		}
 
@@ -475,24 +945,44 @@ func (c *Conn) PromptWithSteer(
 				onCancel()
 			}
 			return WireMessage{}, ctx.Err()
-		case msg, ok := <-c.messages:
-			if !ok {
-				err := c.getReadErr()
-				pendingSteer.finish(err)
-				pendingSteer = nil
+		case <-mb.notify:
+			if err := drainMailbox(); err != nil {
 				return WireMessage{}, err
 			}
-			if done, resp, err := processMsg(msg); done {
+		case msg := <-activeRespCh:
+			if done, resp, err := handleActiveResp(msg); done {
 				return resp, err
 			}
+		case msg := <-steerRespCh:
+			if done, resp, err := handleSteerResp(msg); done {
+				return resp, err
+			}
+		case <-c.done:
+			if err := drainMailbox(); err != nil {
+				return WireMessage{}, err
+			}
+			select {
+			case msg := <-activeRespCh:
+				if done, resp, err := handleActiveResp(msg); done {
+					return resp, err
+				}
+			default:
+			}
+			err := c.getReadErr()
+			pendingSteer.finish(err)
+			pendingSteer = nil
+			return WireMessage{}, err
 		case req, ok := <-activeSteerCh:
 			if !ok {
 				steerCh = nil
 				continue
 			}
 			steerID := c.nextID.Add(1)
+			steerRespCh = c.registerPending(steerID, false)
 			params := buildSteerParams(req.Instructions)
 			if err := c.send(map[string]any{"jsonrpc": "2.0", "id": steerID, "method": "session/prompt", "params": params}); err != nil {
+				c.unregisterPending(steerID)
+				steerRespCh = nil
 				if req.Reply != nil {
 					req.Reply <- err
 				}
@@ -543,15 +1033,39 @@ func (c *Conn) PromptWithExtSteer(
 	handle func(WireMessage) error,
 	onCancel func(),
 ) (WireMessage, error) {
+	sessionID := extractParamsSessionIDFromAny(initialParams)
+	var mb *msgMailbox
+	if sessionID != "" {
+		mb = c.EnsureSession(sessionID)
+	} else {
+		var unsub func()
+		mb, unsub = c.subscribeUnscoped()
+		defer unsub()
+	}
+
 	activeID := c.nextID.Add(1)
+	activeRespCh := c.registerPending(activeID, false)
+	var (
+		pendingSteer *pendingSteerState
+		steerRespCh  chan WireMessage
+	)
+	defer func() {
+		c.unregisterPending(activeID)
+		if pendingSteer != nil {
+			c.unregisterPending(pendingSteer.id)
+		}
+	}()
+
 	if err := c.send(map[string]any{"jsonrpc": "2.0", "id": activeID, "method": "session/prompt", "params": initialParams}); err != nil {
 		return WireMessage{}, err
 	}
 
-	var pendingSteer *pendingSteerState
-
-	processMsg := func(msg WireMessage) (bool, WireMessage, error) {
-		if msg.Method != "" {
+	drainMailbox := func() error {
+		for {
+			msg, ok := mb.pop()
+			if !ok {
+				return nil
+			}
 			if handle != nil {
 				if err := handle(msg); err != nil {
 					if pendingSteer != nil {
@@ -560,77 +1074,96 @@ func (c *Conn) PromptWithExtSteer(
 						} else {
 							pendingSteer.finish(err)
 						}
+						c.unregisterPending(pendingSteer.id)
 						pendingSteer = nil
+						steerRespCh = nil
 					}
 					if ctx.Err() != nil && onCancel != nil {
 						onCancel()
 					}
+					return err
+				}
+			} else if msg.Method != "" && HasID(msg.ID) {
+				_ = c.RespondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported by this ACP client", msg.Method))
+			}
+		}
+	}
+
+	handleSteerResp := func(msg WireMessage) (bool, WireMessage, error) {
+		if err := drainMailbox(); err != nil {
+			return true, WireMessage{}, err
+		}
+		if pendingSteer == nil {
+			return false, WireMessage{}, nil
+		}
+		if msg.Error != nil {
+			if isSteerWaitingRPCError(msg.Error) {
+				pendingSteer.finish(harness.ErrSteerWaitingForInput)
+			} else {
+				pendingSteer.finish(msg.Error)
+			}
+			pendingSteer = nil
+			steerRespCh = nil
+			return false, WireMessage{}, nil
+		}
+		var res struct {
+			Outcome string `json:"outcome"`
+			Reason  string `json:"reason"`
+		}
+		if len(msg.Result) > 0 {
+			_ = json.Unmarshal(msg.Result, &res)
+		}
+		switch res.Outcome {
+		case "", "injected":
+			if onSteerAccepted != nil {
+				if err := onSteerAccepted(msg.Result); err != nil {
+					pendingSteer.finish(err)
+					pendingSteer = nil
+					steerRespCh = nil
 					return true, WireMessage{}, err
 				}
 			}
+			pendingSteer.finish(nil)
+			pendingSteer = nil
+			steerRespCh = nil
+			return false, WireMessage{}, nil
+		case "promptRequired":
+			pendingSteer.finish(fmt.Errorf("session is not running a steerable turn (%s)", FirstNonEmpty(res.Reason, "promptRequired")))
+			pendingSteer = nil
+			steerRespCh = nil
+			return false, WireMessage{}, nil
+		default:
+			pendingSteer.finish(fmt.Errorf("steer rejected with outcome %q", res.Outcome))
+			pendingSteer = nil
+			steerRespCh = nil
 			return false, WireMessage{}, nil
 		}
-		respID, ok := parseUintID(msg.ID)
-		if !ok {
-			return false, WireMessage{}, nil
+	}
+
+	handleActiveResp := func(msg WireMessage) (bool, WireMessage, error) {
+		if err := drainMailbox(); err != nil {
+			return true, WireMessage{}, err
 		}
-		if pendingSteer != nil && respID == pendingSteer.id {
+		if pendingSteer != nil {
 			if msg.Error != nil {
-				if isSteerWaitingRPCError(msg.Error) {
-					pendingSteer.finish(harness.ErrSteerWaitingForInput)
-				} else {
-					pendingSteer.finish(msg.Error)
-				}
-				pendingSteer = nil
-				return false, WireMessage{}, nil
+				pendingSteer.finish(msg.Error)
+			} else {
+				pendingSteer.finish(errors.New("turn finished before steer was accepted"))
 			}
-			var res struct {
-				Outcome string `json:"outcome"`
-				Reason  string `json:"reason"`
-			}
-			if len(msg.Result) > 0 {
-				_ = json.Unmarshal(msg.Result, &res)
-			}
-			switch res.Outcome {
-			case "", "injected":
-				if onSteerAccepted != nil {
-					if err := onSteerAccepted(msg.Result); err != nil {
-						pendingSteer.finish(err)
-						pendingSteer = nil
-						return true, WireMessage{}, err
-					}
-				}
-				pendingSteer.finish(nil)
-				pendingSteer = nil
-				return false, WireMessage{}, nil
-			case "promptRequired":
-				pendingSteer.finish(fmt.Errorf("session is not running a steerable turn (%s)", FirstNonEmpty(res.Reason, "promptRequired")))
-				pendingSteer = nil
-				return false, WireMessage{}, nil
-			default:
-				pendingSteer.finish(fmt.Errorf("steer rejected with outcome %q", res.Outcome))
-				pendingSteer = nil
-				return false, WireMessage{}, nil
-			}
+			c.unregisterPending(pendingSteer.id)
+			pendingSteer = nil
+			steerRespCh = nil
 		}
-		if respID == activeID {
-			if pendingSteer != nil {
-				if msg.Error != nil {
-					pendingSteer.finish(msg.Error)
-				} else {
-					pendingSteer.finish(errors.New("turn finished before steer was accepted"))
-				}
-				pendingSteer = nil
-			}
-			if msg.Error != nil {
-				return true, msg, msg.Error
-			}
-			return true, msg, nil
+		if msg.Error != nil {
+			return true, msg, msg.Error
 		}
-		return false, WireMessage{}, nil
+		return true, msg, nil
 	}
 
 	for {
+		if err := drainMailbox(); err != nil {
+			return WireMessage{}, err
+		}
 		select {
 		case <-ctx.Done():
 			pendingSteer.finish(ctx.Err())
@@ -639,17 +1172,36 @@ func (c *Conn) PromptWithExtSteer(
 				onCancel()
 			}
 			return WireMessage{}, ctx.Err()
-		case msg, ok := <-c.messages:
-			if !ok {
-				err := c.getReadErr()
-				pendingSteer.finish(err)
-				pendingSteer = nil
+		case <-mb.notify:
+			if err := drainMailbox(); err != nil {
 				return WireMessage{}, err
 			}
-			if done, resp, err := processMsg(msg); done {
+			continue
+		case msg := <-steerRespCh:
+			if done, resp, err := handleSteerResp(msg); done {
 				return resp, err
 			}
 			continue
+		case msg := <-activeRespCh:
+			if done, resp, err := handleActiveResp(msg); done {
+				return resp, err
+			}
+			continue
+		case <-c.done:
+			if err := drainMailbox(); err != nil {
+				return WireMessage{}, err
+			}
+			select {
+			case msg := <-activeRespCh:
+				if done, resp, err := handleActiveResp(msg); done {
+					return resp, err
+				}
+			default:
+			}
+			err := c.getReadErr()
+			pendingSteer.finish(err)
+			pendingSteer = nil
+			return WireMessage{}, err
 		default:
 		}
 
@@ -665,24 +1217,44 @@ func (c *Conn) PromptWithExtSteer(
 				onCancel()
 			}
 			return WireMessage{}, ctx.Err()
-		case msg, ok := <-c.messages:
-			if !ok {
-				err := c.getReadErr()
-				pendingSteer.finish(err)
-				pendingSteer = nil
+		case <-mb.notify:
+			if err := drainMailbox(); err != nil {
 				return WireMessage{}, err
 			}
-			if done, resp, err := processMsg(msg); done {
+		case msg := <-steerRespCh:
+			if done, resp, err := handleSteerResp(msg); done {
 				return resp, err
 			}
+		case msg := <-activeRespCh:
+			if done, resp, err := handleActiveResp(msg); done {
+				return resp, err
+			}
+		case <-c.done:
+			if err := drainMailbox(); err != nil {
+				return WireMessage{}, err
+			}
+			select {
+			case msg := <-activeRespCh:
+				if done, resp, err := handleActiveResp(msg); done {
+					return resp, err
+				}
+			default:
+			}
+			err := c.getReadErr()
+			pendingSteer.finish(err)
+			pendingSteer = nil
+			return WireMessage{}, err
 		case req, ok := <-activeSteerCh:
 			if !ok {
 				steerCh = nil
 				continue
 			}
 			steerID := c.nextID.Add(1)
+			steerRespCh = c.registerPending(steerID, false)
 			params := buildSteerParams(req.Instructions)
 			if err := c.send(map[string]any{"jsonrpc": "2.0", "id": steerID, "method": steerMethod, "params": params}); err != nil {
+				c.unregisterPending(steerID)
+				steerRespCh = nil
 				if req.Reply != nil {
 					req.Reply <- err
 				}

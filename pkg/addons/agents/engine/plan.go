@@ -402,7 +402,8 @@ func (a *Adapter) turnSkillsSource(
 		token:        token,
 		pinned:       tp.Skills,
 		selected:     turnData.Skills,
-		tags:         append(turnSkillTags(turnData.SkillTags), tp.SkillTags...),
+		agentTags:    tp.SkillTags,
+		turnTags:     turnSkillTags(turnData.SkillTags),
 		withoutTools: withoutTools,
 	}, nil
 }

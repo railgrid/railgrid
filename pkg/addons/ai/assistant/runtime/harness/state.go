@@ -263,10 +263,11 @@ func isAlnum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// systemPrompt collects Railgrid's standing instructions and any system
-// messages for transmission over the harness's native systemPrompt channel.
-// It is sent on every turn (new and resumed) so mid-thread /slash skills and
-// updated agent instructions take effect immediately.
+// systemPrompt collects Railgrid's session-invariant standing instructions and
+// any system messages for transmission over the harness's native systemPrompt
+// channel. Per-turn context (such as /slash-selected skills, attachments, and
+// annotations) is passed separately via Config.TurnInstructions so warm pooled
+// sessions do not churn their SessionFingerprint across turns.
 func systemPrompt(system []string, messages []runtime.Message) string {
 	var parts []string
 	for _, part := range system {
@@ -284,11 +285,12 @@ func systemPrompt(system []string, messages []runtime.Message) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// instructions renders the conversation turn text sent as the user prompt.
+// instructions renders the conversation turn text sent as the user prompt,
+// optionally prefixed with turn-scoped instructions (before [the user says]).
 // Standing/system instructions are sent separately via systemPrompt. A harness
 // continuing its session remembers the conversation, and is sent only what it
 // has not seen: the user's words since its last answer.
-func instructions(messages []runtime.Message, continuing bool) string {
+func instructions(messages []runtime.Message, continuing bool, turnInstructions ...string) string {
 	if continuing {
 		from := len(messages)
 		for from > 0 && messages[from-1].Role == runtime.RoleUser {
@@ -318,7 +320,20 @@ func instructions(messages []runtime.Message, continuing bool) string {
 			write("[the user says]", m.Content)
 		}
 	}
-	return strings.TrimSpace(b.String())
+	body := strings.TrimSpace(b.String())
+	if body == "" {
+		return ""
+	}
+	var prefix []string
+	for _, part := range turnInstructions {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			prefix = append(prefix, trimmed)
+		}
+	}
+	if len(prefix) == 0 {
+		return body
+	}
+	return strings.Join(prefix, "\n\n") + "\n\n" + body
 }
 
 // usageOf is what the attempt reported spending. A harness does not say

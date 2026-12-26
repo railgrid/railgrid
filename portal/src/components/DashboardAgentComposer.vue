@@ -615,11 +615,47 @@ const homeAttachmentTransport = computed<AgentKitAttachmentTransport | null>(() 
 })
 const draftAttachments = computed(() => draftReceipts(contentParts.value))
 const skillsAvailable = computed(() => Boolean(agent.value) && skillsSupported.value)
-const composerCommands = computed<AgentKitSlashCommand[]>(() =>
-  skillsAvailable.value
-    ? [{ id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' }]
-    : [],
+const harnessSessionMeta = ref<{
+  harness?: string
+  availableCommands: Array<{ name: string; description?: string; inputHint?: string }>
+}>({ availableCommands: [] })
+let sessionMetaSerial = 0
+const activeHarnessFolderID = computed(() =>
+  activeAgentChoice.value?.runtimeType === 'Harness'
+    ? (pendingEdgeWorkspace.value?.primaryFolderId?.trim() || '')
+    : '',
 )
+const harnessCommandBadge = computed(() => {
+  const name = harnessSessionMeta.value.harness || activeAgentChoice.value?.harness
+  return harnessLabelForName(name) || 'Harness'
+})
+const composerCommands = computed<AgentKitSlashCommand[]>(() => {
+  const cmds: AgentKitSlashCommand[] = []
+  const seen = new Set<string>()
+  if (skillsAvailable.value) {
+    cmds.push({ id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' })
+    seen.add('skill')
+  }
+  if (activeAgentChoice.value?.runtimeType === 'Harness') {
+    const badge = harnessCommandBadge.value
+    for (const cmd of harnessSessionMeta.value.availableCommands) {
+      const name = cmd.name?.trim()
+      if (!name) continue
+      const key = name.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      cmds.push({
+        id: name,
+        label: name,
+        description: cmd.description?.trim() || `Run /${name}`,
+        action: true,
+        icon: 'harness',
+        badge,
+      })
+    }
+  }
+  return cmds
+})
 const canSend = computed(() => (!!draft.value.trim() || selectedSkills.value.length > 0 || draftAttachments.value.length > 0) && !sending.value && !attachmentsPending.value && !!overlay.cluster)
 const hasPausedSideChat = computed(() => overlay.available && overlay.open)
 const pausedSession = computed(() => overlay.activeSession)
@@ -697,6 +733,83 @@ async function loadAgentSkills(clusterName: string, agentName: string): Promise<
   }
 }
 
+async function loadHarnessSessionMeta(clusterName: string, agentName: string, folderID: string): Promise<void> {
+  const serial = ++sessionMetaSerial
+  if (!clusterName || !agentName || !overlay.available || activeAgentChoice.value?.runtimeType !== 'Harness') {
+    harnessSessionMeta.value = { availableCommands: [] }
+    return
+  }
+  try {
+    const query = folderID ? `?folderId=${encodeURIComponent(folderID)}` : ''
+    const url = `/clusters/${encodeURIComponent(clusterName)}/apis/agents.ai.railgrid.ai/v1alpha1/agents/${encodeURIComponent(agentName)}/workspace/_edge/session-meta${query}`
+    const response = await authFetch(url)
+    if (
+      serial !== sessionMetaSerial
+      || overlay.cluster !== clusterName
+      || agent.value !== agentName
+      || activeHarnessFolderID.value !== folderID
+    ) return
+    if (!response.ok) {
+      harnessSessionMeta.value = { availableCommands: [] }
+      return
+    }
+    const payload = (await response.json()) as {
+      harness?: string
+      availableCommands?: Array<{ name?: string; description?: string; inputHint?: string }>
+    }
+    if (
+      serial !== sessionMetaSerial
+      || overlay.cluster !== clusterName
+      || agent.value !== agentName
+      || activeHarnessFolderID.value !== folderID
+    ) return
+    const commands = Array.isArray(payload.availableCommands)
+      ? payload.availableCommands
+        .filter((cmd): cmd is { name: string; description?: string; inputHint?: string } => typeof cmd?.name === 'string' && cmd.name.trim().length > 0)
+        .map(cmd => ({
+          name: cmd.name.trim(),
+          ...(typeof cmd.description === 'string' && cmd.description.trim() ? { description: cmd.description.trim() } : {}),
+          ...(typeof cmd.inputHint === 'string' && cmd.inputHint.trim() ? { inputHint: cmd.inputHint.trim() } : {}),
+        }))
+      : []
+    harnessSessionMeta.value = {
+      ...(typeof payload.harness === 'string' && payload.harness.trim() ? { harness: payload.harness.trim() } : {}),
+      availableCommands: commands,
+    }
+  } catch {
+    if (
+      serial !== sessionMetaSerial
+      || overlay.cluster !== clusterName
+      || agent.value !== agentName
+      || activeHarnessFolderID.value !== folderID
+    ) return
+    harnessSessionMeta.value = { availableCommands: [] }
+  }
+}
+
+watch(
+  [() => overlay.cluster, agent, () => activeAgentChoice.value?.runtimeType, activeHarnessFolderID, () => overlay.available],
+  ([clusterName, agentName, runtimeType, folderID, available], prev, onCleanup) => {
+    if (!available || !clusterName || !agentName || runtimeType !== 'Harness') {
+      sessionMetaSerial++
+      harnessSessionMeta.value = { availableCommands: [] }
+      return
+    }
+    const folderOnlyChange = Boolean(
+      prev && prev[0] === clusterName && prev[1] === agentName && prev[2] === runtimeType && prev[3] !== folderID,
+    )
+    if (folderOnlyChange) {
+      const timer = setTimeout(() => {
+        void loadHarnessSessionMeta(clusterName, agentName, folderID)
+      }, 150)
+      onCleanup(() => clearTimeout(timer))
+      return
+    }
+    void loadHarnessSessionMeta(clusterName, agentName, folderID)
+  },
+  { immediate: true },
+)
+
 watch([() => overlay.cluster, agent, () => overlay.available], ([clusterName, agentName]) => {
   void loadAgentSkills(clusterName, agentName)
 }, { immediate: true })
@@ -761,10 +874,18 @@ function openManageSkills() {
   void router.push(scopePath(`/addons/agents/${encodeURIComponent(agent.value)}/skills`))
 }
 
+async function handleComposerInvokeCommand(detail: { id: string; argument: string }): Promise<void> {
+  const id = detail.id?.trim()
+  if (!id) return
+  const arg = detail.argument?.trim() || ''
+  const directPrompt = arg ? `/${id} ${arg}` : `/${id}`
+  await send(directPrompt)
+}
+
 // Option 2: hands every Home prompt straight into the native Agents conversation
 // UI; app creation prompts create a Project from inside that thread and bind affinity.
-async function send() {
-  const prompt = draft.value.trim()
+async function send(directPrompt?: unknown) {
+  const prompt = (typeof directPrompt === 'string' ? directPrompt : draft.value).trim()
   const skillIDs = selectedSkills.value.map(skill => skill.id).filter(Boolean)
   const attachedReceipts = draftAttachments.value
   const draftSessionID = pendingSessionID.value
@@ -1010,6 +1131,7 @@ async function send() {
               @update:attachments-pending="attachmentsPending = $event"
               @attachment-unavailable="sendError = $event"
               @manage-skills="openManageSkills"
+              @invoke-command="handleComposerInvokeCommand"
               @submit="send"
             >
               <template v-if="showHomeUnifiedMenu || homeMenuPending" #actions>

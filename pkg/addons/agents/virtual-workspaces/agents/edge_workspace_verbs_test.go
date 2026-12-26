@@ -35,6 +35,7 @@ import (
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	runnerclient "github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
+	runnerharness "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -58,6 +59,9 @@ type fakeEdgeWorkspaces struct {
 	filesResolveErr error
 	configOptsRes   engine.EdgeConfigOptionsResponse
 	configOptsErr   error
+	sessionMetaRes  engine.EdgeSessionMetaResponse
+	sessionMetaErr  error
+	lastMetaFolder  string
 	setConfigRes    engine.SessionConfigUpdateResult
 	setConfigErr    error
 }
@@ -100,6 +104,11 @@ func (f *fakeEdgeWorkspaces) ListEdgeFolderWorkspaces(context.Context, assistant
 
 func (f *fakeEdgeWorkspaces) EdgeConfigOptions(context.Context, string, *agentsv1alpha1.Agent) (engine.EdgeConfigOptionsResponse, error) {
 	return f.configOptsRes, f.configOptsErr
+}
+
+func (f *fakeEdgeWorkspaces) EdgeSessionMeta(_ context.Context, _ string, _ *agentsv1alpha1.Agent, folderID string) (engine.EdgeSessionMetaResponse, error) {
+	f.lastMetaFolder = folderID
+	return f.sessionMetaRes, f.sessionMetaErr
 }
 
 func (f *fakeEdgeWorkspaces) SetSessionConfigOption(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string, string, string) (engine.SessionConfigUpdateResult, error) {
@@ -376,6 +385,48 @@ func TestEdgeWorkspaceVerbs(t *testing.T) {
 		}, http.MethodGet, "_edge/config-options")
 		if w.Code != http.StatusOK {
 			t.Fatalf("config-options = %d %s, want 200", w.Code, w.Body)
+		}
+	})
+
+	t.Run("edge session-meta", func(t *testing.T) {
+		svc := &fakeEdgeWorkspaces{
+			sessionMetaRes: engine.EdgeSessionMetaResponse{
+				Harness: "antigravity",
+				ConfigOptions: []runnerharness.ConfigOption{
+					{ID: "mode", Name: "Mode", CurrentValue: "default"},
+				},
+				AvailableCommands: []runnerharness.AvailableCommand{
+					{Name: "grill-me", Description: "Interview me to align on a plan."},
+				},
+			},
+		}
+		w := callEdgeWorkspaceVerb(t, svc, http.MethodGet, "_edge/session-meta?folderId=railgrid")
+		if w.Code != http.StatusOK {
+			t.Fatalf("session-meta = %d %s, want 200", w.Code, w.Body)
+		}
+		if svc.lastMetaFolder != "railgrid" {
+			t.Fatalf("lastMetaFolder = %q, want railgrid", svc.lastMetaFolder)
+		}
+		var got engine.EdgeSessionMetaResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Harness != "antigravity" || len(got.AvailableCommands) != 1 || got.AvailableCommands[0].Name != "grill-me" {
+			t.Fatalf("unexpected session-meta: %+v", got)
+		}
+
+		// Empty folderId is permitted for global defaults.
+		wGlobal := callEdgeWorkspaceVerb(t, svc, http.MethodGet, "_edge/session-meta")
+		if wGlobal.Code != http.StatusOK || svc.lastMetaFolder != "" {
+			t.Fatalf("global session-meta = %d folder=%q", wGlobal.Code, svc.lastMetaFolder)
+		}
+
+		// Raw filesystem paths and unsupported query parameters are rejected with 400.
+		if bad := callEdgeWorkspaceVerb(t, svc, http.MethodGet, "_edge/session-meta?folderId=/etc/passwd"); bad.Code != http.StatusBadRequest {
+			t.Fatalf("raw path folderId = %d, want 400", bad.Code)
+		}
+		if bad := callEdgeWorkspaceVerb(t, svc, http.MethodGet, "_edge/session-meta?path=/etc/passwd"); bad.Code != http.StatusBadRequest {
+			t.Fatalf("unsupported path param = %d, want 400", bad.Code)
 		}
 	})
 

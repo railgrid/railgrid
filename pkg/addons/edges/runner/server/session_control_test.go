@@ -203,3 +203,113 @@ func TestResumePermissionOptionID(t *testing.T) {
 	}
 	waitForPhase(t, r, receipt.AttemptID, runner.PhaseCompleted)
 }
+
+type sessionMetaFakeAdapter struct {
+	fakeAdapter
+	probeCmds    []harness.AvailableCommand
+	probeOpts    []harness.ConfigOption
+	metaOut      harness.SessionMeta
+	metaErr      error
+	lastProbeCwd string
+}
+
+func (a *sessionMetaFakeAdapter) Probe(context.Context) (harness.Info, error) {
+	return harness.Info{
+		Name:              "antigravity",
+		Version:           "1.6.4",
+		Ready:             true,
+		ConfigOptions:     a.probeOpts,
+		AvailableCommands: a.probeCmds,
+	}, nil
+}
+
+func (a *sessionMetaFakeAdapter) ProbeSessionMeta(_ context.Context, cwd string) (harness.SessionMeta, error) {
+	a.lastProbeCwd = cwd
+	return a.metaOut, a.metaErr
+}
+
+func TestSessionMetaEndpointAndCapability(t *testing.T) {
+	source, commit := testGitSource(t)
+	folderDir := t.TempDir()
+	adapter := &sessionMetaFakeAdapter{
+		probeOpts: []harness.ConfigOption{{ID: "mode", Name: "Mode", CurrentValue: "default"}},
+		probeCmds: []harness.AvailableCommand{{Name: "global-cmd", Description: "Global"}},
+		metaOut: harness.SessionMeta{
+			ConfigOptions: []harness.ConfigOption{{ID: "mode", Name: "Mode", CurrentValue: "plan"}},
+			AvailableCommands: []harness.AvailableCommand{
+				{Name: "grill-me", Description: "Interview me to align on a plan."},
+			},
+		},
+	}
+	r, err := New(Config{
+		RunnerID: "test-runner",
+		Version:  "test",
+		StateDir: t.TempDir(),
+		Token:    "test-token",
+		Listen:   "127.0.0.1:0",
+		EnrolledFolders: []EnrolledFolder{
+			{ID: "repo-1", Path: folderDir, AllowDirect: true},
+		},
+		Repositories: map[string]RepositoryConfig{
+			"repo": {Source: source, BaseCommit: commit},
+		},
+	}, adapter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	caps := r.Capabilities()
+	if !slices.Contains(caps.Verification, runner.SessionMetaPreviewCapability) {
+		t.Fatalf("capabilities missing %q: %+v", runner.SessionMetaPreviewCapability, caps.Verification)
+	}
+	if len(caps.Harnesses) != 1 || len(caps.Harnesses[0].AvailableCommands) != 1 || caps.Harnesses[0].AvailableCommands[0].Name != "global-cmd" {
+		t.Fatalf("capabilities missing startup AvailableCommands: %+v", caps.Harnesses)
+	}
+
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		rec := httptest.NewRecorder()
+		r.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Global defaults (no folderId).
+	rec := get("/runner/v1/session-meta")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /runner/v1/session-meta status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if adapter.lastProbeCwd != "" {
+		t.Fatalf("global probe cwd = %q, want empty", adapter.lastProbeCwd)
+	}
+	var meta runner.SessionMetaResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &meta); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if meta.Harness != "antigravity" || len(meta.AvailableCommands) != 1 || meta.AvailableCommands[0].Name != "grill-me" {
+		t.Fatalf("unexpected global session-meta: %+v", meta)
+	}
+
+	// Enrolled folderId resolves strictly through EnrolledFolders.
+	rec = get("/runner/v1/session-meta?folderId=repo-1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET folder session-meta status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if adapter.lastProbeCwd != folderDir {
+		t.Fatalf("folder probe cwd = %q, want %q", adapter.lastProbeCwd, folderDir)
+	}
+
+	// Raw filesystem paths and unsupported query params are rejected with 400.
+	if rec := get("/runner/v1/session-meta?folderId=/etc/passwd"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("raw path folderId status = %d, want 400", rec.Code)
+	}
+	if rec := get("/runner/v1/session-meta?path=/etc/passwd"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("raw path query param status = %d, want 400", rec.Code)
+	}
+
+	// Unenrolled folderId returns 404.
+	if rec := get("/runner/v1/session-meta?folderId=unknown-folder"); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown folderId status = %d, want 404", rec.Code)
+	}
+}

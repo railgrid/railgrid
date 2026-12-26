@@ -468,8 +468,10 @@ type agentSkillsSource struct {
 	pinned []string
 	// selected is the turn's data.skills, what the person picked.
 	selected []string
-	// tags is the turn's data.skillTags and the Agent's spec.skillTags.
-	tags []string
+	// agentTags is the Agent's spec.skillTags (session-invariant).
+	agentTags []string
+	// turnTags is the turn's data.skillTags (turn-scoped).
+	turnTags []string
 	// withoutTools omits skills_search/skills_read tools, hints, and shortlist.
 	withoutTools bool
 }
@@ -489,13 +491,22 @@ func (s agentSkillsSource) discoverAddonSources(ctx context.Context) []skills.So
 	return sources
 }
 
-func (s agentSkillsSource) Open(ctx context.Context, info tools.TurnInfo) (tools.Set, error) {
+func (s agentSkillsSource) skillsConfig() tools.Skills {
 	return tools.Skills{
 		Reader:       s.reader,
 		AddonSources: s.discoverAddonSources,
 		Pinned:       s.pinned,
 		Selected:     s.selected,
-		Tags:         s.tags,
+		Tags:         s.agentTags,
+		TurnTags:     s.turnTags,
 		WithoutTools: s.withoutTools,
-	}.Open(ctx, info)
+	}
+}
+
+func (s agentSkillsSource) Open(ctx context.Context, info tools.TurnInfo) (tools.Set, error) {
+	return s.skillsConfig().Open(ctx, info)
+}
+
+func (s agentSkillsSource) OpenPartitioned(ctx context.Context, info tools.TurnInfo) (tools.Set, error) {
+	return s.skillsConfig().OpenPartitioned(ctx, info)
 }

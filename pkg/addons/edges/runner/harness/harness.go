@@ -49,14 +49,15 @@ func CloneModels(models []Model) []Model {
 
 // Info describes an adapter's executable and readiness state.
 type Info struct {
-	Name          string         `json:"name"`
-	SandboxMode   string         `json:"sandboxMode,omitempty"`
-	Version       string         `json:"version"`
-	Ready         bool           `json:"ready"`
-	HostAuth      string         `json:"hostAuth,omitempty"`
-	Reasons       []string       `json:"reasons,omitempty"`
-	Models        []Model        `json:"models,omitempty"`
-	ConfigOptions []ConfigOption `json:"configOptions,omitempty"`
+	Name              string             `json:"name"`
+	SandboxMode       string             `json:"sandboxMode,omitempty"`
+	Version           string             `json:"version"`
+	Ready             bool               `json:"ready"`
+	HostAuth          string             `json:"hostAuth,omitempty"`
+	Reasons           []string           `json:"reasons,omitempty"`
+	Models            []Model            `json:"models,omitempty"`
+	ConfigOptions     []ConfigOption     `json:"configOptions,omitempty"`
+	AvailableCommands []AvailableCommand `json:"availableCommands,omitempty"`
 }
 
 // CredentialKind names which host-managed harness identity a launch requests.
@@ -368,4 +369,11 @@ var (
 type SessionController interface {
 	SetSessionConfig(ctx context.Context, sessionID, configID, value string) ([]ConfigOption, error)
 	CloseSession(sessionID string) error
+}
+
+// SessionMetaProber is optionally implemented by adapters that can preview
+// pre-turn ACP configOptions and availableCommands for an enrolled working
+// directory (or empty cwd for global defaults) without starting a turn.
+type SessionMetaProber interface {
+	ProbeSessionMeta(ctx context.Context, cwd string) (SessionMeta, error)
 }

@@ -264,9 +264,16 @@ type Skills struct {
 	// Selected are the skills the person picked for this turn, by id or
 	// name; the first maxSkills of them.
 	Selected []string
-	// Tags are what the turn is about (the page in view, the owner's own):
-	// the skills carrying one are shortlisted.
+	// Tags are what the agent or turn is about (the page in view, the owner's
+	// own): the skills carrying one are shortlisted. In OpenPartitioned, Tags
+	// are treated as session-invariant (agent-level) and TurnTags as
+	// turn-scoped; in Open, TurnTags and Tags are combined.
 	Tags []string
+	// TurnTags are turn-scoped tags (for example from the page in view for
+	// this turn). Open combines them ahead of Tags; OpenPartitioned places
+	// their shortlist in Set.TurnInstructions so Set.Instructions remains
+	// session-invariant.
+	TurnTags []string
 	// WithoutTools omits skills_search/skills_read tools, tool-call hints, and
 	// the tag shortlist, inlining only pinned and selected skill instructions
 	// (used when a harness has no Workspace MCP attached).
@@ -385,7 +392,24 @@ func shortlist(snap aiskills.Snapshot, tags []string, skip map[string]struct{}) 
 
 // Open never fails a turn for a skill: one that is gone, turned off or
 // unreadable is a line in the prompt saying so, and the two tools stay.
-func (s Skills) Open(ctx context.Context, _ TurnInfo) (Set, error) {
+func (s Skills) Open(ctx context.Context, info TurnInfo) (Set, error) {
+	combined := s
+	if len(s.TurnTags) > 0 {
+		combined.Tags = append(append([]string(nil), s.TurnTags...), s.Tags...)
+		combined.TurnTags = nil
+	}
+	return combined.open(ctx, info, false)
+}
+
+// OpenPartitioned resolves skills like Open, but partitions session-invariant
+// instructions (preamble, pinned skills, and agent-level Tags shortlist) into
+// Set.Instructions and turn-scoped instructions (Selected skills, selection
+// notes/overflow, and TurnTags shortlist) into Set.TurnInstructions.
+func (s Skills) OpenPartitioned(ctx context.Context, info TurnInfo) (Set, error) {
+	return s.open(ctx, info, true)
+}
+
+func (s Skills) open(ctx context.Context, _ TurnInfo, partitioned bool) (Set, error) {
 	selected := cleanRefs(s.Selected)
 	pinned := cleanRefs(s.Pinned)
 	if s.WithoutTools && len(pinned) == 0 && len(selected) == 0 {
@@ -397,9 +421,15 @@ func (s Skills) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 		}
 		return Set{}, nil
 	}
-	var notes, overflow []string
+	var sessionNotes, turnNotes []string
+	var sessionOverflow, turnOverflow []string
 	if len(selected) > maxSkills {
-		notes = append(notes, fmt.Sprintf("%d skills were selected for this turn; only the first %d are loaded.", len(selected), maxSkills))
+		msg := fmt.Sprintf("%d skills were selected for this turn; only the first %d are loaded.", len(selected), maxSkills)
+		if partitioned {
+			turnNotes = append(turnNotes, msg)
+		} else {
+			sessionNotes = append(sessionNotes, msg)
+		}
 		selected = selected[:maxSkills]
 	}
 	var addonSources []aiskills.Source
@@ -415,20 +445,27 @@ func (s Skills) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 			return Set{}, ctx.Err()
 		}
 		all = aiskills.Snapshot{}
+		var msg string
 		if s.WithoutTools {
-			notes = append(notes, "The workspace's skill catalog is unavailable for this turn; only the skills loaded below are included.")
+			msg = "The workspace's skill catalog is unavailable for this turn; only the skills loaded below are included."
 		} else {
-			notes = append(notes, "The workspace's skill catalog is unavailable for this turn: skills_search finds nothing, and only the skills loaded below can be read.")
+			msg = "The workspace's skill catalog is unavailable for this turn: skills_search finds nothing, and only the skills loaded below can be read."
+		}
+		if partitioned && s.WithoutTools && len(pinned) == 0 {
+			turnNotes = append(turnNotes, msg)
+		} else {
+			sessionNotes = append(sessionNotes, msg)
 		}
 	}
 	snap := all.EnabledOnly()
 
-	var prompt strings.Builder
-	prompt.WriteString(skillPreamble)
+	var sessionPrompt strings.Builder
+	sessionPrompt.WriteString(skillPreamble)
 	if catalog && !s.WithoutTools {
-		prompt.WriteString(" ")
-		prompt.WriteString(skillSearchInstruction)
+		sessionPrompt.WriteString(" ")
+		sessionPrompt.WriteString(skillSearchInstruction)
 	}
+	var turnPrompt strings.Builder
 
 	// direct are pinned Skills read as objects, not from the catalog: one
 	// whose document is not a SKILL.md the catalog takes (no frontmatter),
@@ -436,50 +473,57 @@ func (s Skills) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 	// owner named them, so they are loaded as they are, and skills_read
 	// reads their files.
 	direct := map[string]aiv1alpha1.Skill{}
-	inlined := map[string]struct{}{}
-	inline := func(tag string, entry aiskills.Entry) {
-		if _, dup := inlined[entry.QualifiedName]; dup {
+	pinnedInlined := map[string]struct{}{}
+	allInlined := map[string]struct{}{}
+	inline := func(buf *strings.Builder, overflow *[]string, tag string, entry aiskills.Entry, trackPinned bool) {
+		if _, dup := allInlined[entry.QualifiedName]; dup {
 			return
 		}
-		if len(inlined) >= maxSkills {
-			overflow = append(overflow, fmt.Sprintf("- %s (%s): %s", entry.QualifiedName, entry.Name, entry.Description))
+		if len(allInlined) >= maxSkills {
+			*overflow = append(*overflow, fmt.Sprintf("- %s (%s): %s", entry.QualifiedName, entry.Name, entry.Description))
 			return
 		}
-		inlined[entry.QualifiedName] = struct{}{}
-		fmt.Fprintf(&prompt, "\n\n<%s id=%q name=%q scope=%q>\n%s\n</%s>", tag, entry.QualifiedName, entry.Name, string(entry.Scope), skillBody(entry.Content), tag)
+		allInlined[entry.QualifiedName] = struct{}{}
+		if trackPinned {
+			pinnedInlined[entry.QualifiedName] = struct{}{}
+		}
+		if buf.Len() > 0 {
+			buf.WriteString("\n\n")
+		}
+		fmt.Fprintf(buf, "<%s id=%q name=%q scope=%q>\n%s\n</%s>", tag, entry.QualifiedName, entry.Name, string(entry.Scope), skillBody(entry.Content), tag)
 		if !s.WithoutTools {
 			if paths := entry.ResourcePaths(); len(paths) > 0 {
-				fmt.Fprintf(&prompt, "\nFiles of skill %q, read with skills_read: %s", entry.QualifiedName, strings.Join(paths, ", "))
+				fmt.Fprintf(buf, "\nFiles of skill %q, read with skills_read: %s", entry.QualifiedName, strings.Join(paths, ", "))
 			}
 		}
 	}
 	for _, name := range pinned {
 		id := string(aiskills.ScopeWorkspace) + ":" + name
 		if entry, err := snap.Get(id); err == nil && entry.QualifiedName == id {
-			inline("pinned_skill", entry)
+			inline(&sessionPrompt, &sessionOverflow, "pinned_skill", entry, true)
 			continue
 		}
 		if entry, err := all.Get(id); err == nil && entry.QualifiedName == id {
-			notes = append(notes, fmt.Sprintf("Pinned skill %q is turned off in this workspace.", name))
+			sessionNotes = append(sessionNotes, fmt.Sprintf("Pinned skill %q is turned off in this workspace.", name))
 			continue
 		}
 		var skill aiv1alpha1.Skill
 		if err := s.Reader.Get(ctx, types.NamespacedName{Name: name}, &skill); err != nil {
 			if apierrors.IsNotFound(err) {
-				notes = append(notes, fmt.Sprintf("Pinned skill %q is no longer in this workspace and is not loaded.", name))
+				sessionNotes = append(sessionNotes, fmt.Sprintf("Pinned skill %q is no longer in this workspace and is not loaded.", name))
 			} else {
-				notes = append(notes, fmt.Sprintf("Pinned skill %q could not be read and is not loaded.", name))
+				sessionNotes = append(sessionNotes, fmt.Sprintf("Pinned skill %q could not be read and is not loaded.", name))
 			}
 			continue
 		}
 		// The catalog does not carry it, so the workspace's settings were
 		// not applied to it there.
 		if enabled, set, err := aiskills.OverrideOf(ctx, s.Reader, id); err == nil && set && !enabled {
-			notes = append(notes, fmt.Sprintf("Pinned skill %q is turned off in this workspace.", name))
+			sessionNotes = append(sessionNotes, fmt.Sprintf("Pinned skill %q is turned off in this workspace.", name))
 			continue
 		}
 		if _, parseErr := aiskills.ParseSkill([]byte(skill.Spec.Document), aiskills.DefaultLimits()); parseErr != nil && strings.Contains(parseErr.Error(), "authority-bearing") {
-			notes = append(notes, fmt.Sprintf("Pinned skill %q asks for authority a skill cannot have and is not loaded.", name))
+			sessionNotes = append(sessionNotes, fmt.Sprintf("Pinned skill %q asks for authority a skill cannot have and is not loaded.", name))
 			continue
 		}
 		paths := make([]string, 0, len(skill.Spec.Resources))
@@ -491,32 +535,62 @@ func (s Skills) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 			Content: skill.Spec.Document, Resources: resourcesOf(paths),
 		}
 		direct[id] = skill
-		inline("pinned_skill", entry)
-	}
-	for _, ref := range selected {
-		if entry, err := snap.Get(ref); err == nil {
-			inline("selected_skill", entry)
-			continue
-		}
-		notes = append(notes, fmt.Sprintf("Requested skill %q is not available or not enabled for this agent.", ref))
-	}
-	if len(overflow) > 0 {
-		if s.WithoutTools {
-			prompt.WriteString("\n\nAlso requested, not loaded here:\n")
-		} else {
-			prompt.WriteString("\n\nAlso requested, not loaded here (read with skills_read):\n")
-		}
-		prompt.WriteString(strings.Join(overflow, "\n"))
-	}
-	for _, note := range notes {
-		prompt.WriteString("\n\n")
-		prompt.WriteString(note)
+		inline(&sessionPrompt, &sessionOverflow, "pinned_skill", entry, true)
 	}
 
+	selectedCount := 0
+	for _, ref := range selected {
+		if entry, err := snap.Get(ref); err == nil {
+			before := len(allInlined)
+			if partitioned {
+				inline(&turnPrompt, &turnOverflow, "selected_skill", entry, false)
+			} else {
+				inline(&sessionPrompt, &sessionOverflow, "selected_skill", entry, false)
+			}
+			if len(allInlined) > before {
+				selectedCount++
+			}
+			continue
+		}
+		msg := fmt.Sprintf("Requested skill %q is not available or not enabled for this agent.", ref)
+		if partitioned {
+			turnNotes = append(turnNotes, msg)
+		} else {
+			sessionNotes = append(sessionNotes, msg)
+		}
+	}
+
+	appendOverflowAndNotes := func(buf *strings.Builder, overflow, notes []string) {
+		if len(overflow) > 0 {
+			if buf.Len() > 0 {
+				buf.WriteString("\n\n")
+			}
+			if s.WithoutTools {
+				buf.WriteString("Also requested, not loaded here:\n")
+			} else {
+				buf.WriteString("Also requested, not loaded here (read with skills_read):\n")
+			}
+			buf.WriteString(strings.Join(overflow, "\n"))
+		}
+		for _, note := range notes {
+			if buf.Len() > 0 {
+				buf.WriteString("\n\n")
+			}
+			buf.WriteString(note)
+		}
+	}
+	appendOverflowAndNotes(&sessionPrompt, sessionOverflow, sessionNotes)
+
+	agentShortlisted := map[string]struct{}{}
 	if !s.WithoutTools {
 		if tags := turnTags(s.Tags); len(tags) > 0 {
+			skip := allInlined
+			if partitioned {
+				skip = pinnedInlined
+			}
 			var lines []string
-			for _, entry := range shortlist(snap, tags, inlined) {
+			for _, entry := range shortlist(snap, tags, skip) {
+				agentShortlisted[entry.QualifiedName] = struct{}{}
 				line := fmt.Sprintf("- %s (%s): %s", entry.QualifiedName, entry.Name, entry.Description)
 				if len(entry.Tags) > 0 {
 					line += " [tags: " + strings.Join(entry.Tags, ", ") + "]"
@@ -524,20 +598,79 @@ func (s Skills) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 				lines = append(lines, line)
 			}
 			if len(lines) > 0 {
-				fmt.Fprintf(&prompt, "\n\nSkills that fit what this turn is about (%s); read one with skills_read before you start:\n", strings.Join(tags, ", "))
-				prompt.WriteString(strings.Join(lines, "\n"))
+				fmt.Fprintf(&sessionPrompt, "\n\nSkills that fit what this turn is about (%s); read one with skills_read before you start:\n", strings.Join(tags, ", "))
+				sessionPrompt.WriteString(strings.Join(lines, "\n"))
 			}
 		}
 	}
 
-	if s.WithoutTools {
-		if len(inlined) == 0 && len(notes) == 0 {
-			return Set{}, nil
+	var hasTurnContent bool
+	if partitioned {
+		appendOverflowAndNotes(&turnPrompt, turnOverflow, turnNotes)
+		if !s.WithoutTools {
+			if tags := turnTags(s.TurnTags); len(tags) > 0 {
+				skip := make(map[string]struct{}, len(allInlined)+len(agentShortlisted))
+				for k := range allInlined {
+					skip[k] = struct{}{}
+				}
+				for k := range agentShortlisted {
+					skip[k] = struct{}{}
+				}
+				var lines []string
+				for _, entry := range shortlist(snap, tags, skip) {
+					line := fmt.Sprintf("- %s (%s): %s", entry.QualifiedName, entry.Name, entry.Description)
+					if len(entry.Tags) > 0 {
+						line += " [tags: " + strings.Join(entry.Tags, ", ") + "]"
+					}
+					lines = append(lines, line)
+				}
+				if len(lines) > 0 {
+					if turnPrompt.Len() > 0 {
+						turnPrompt.WriteString("\n\n")
+					}
+					fmt.Fprintf(&turnPrompt, "Skills that fit what this turn is about (%s); read one with skills_read before you start:\n", strings.Join(tags, ", "))
+					turnPrompt.WriteString(strings.Join(lines, "\n"))
+				}
+			}
 		}
-		return Set{Instructions: []string{prompt.String()}}, nil
+		hasTurnContent = selectedCount > 0 || len(turnOverflow) > 0 || len(turnNotes) > 0 || turnPrompt.Len() > 0
 	}
 
-	if len(snap.Entries) == 0 && len(inlined) == 0 && len(notes) == 0 {
+	var hasSessionContent bool
+	if s.WithoutTools {
+		if partitioned {
+			hasSessionContent = len(pinnedInlined) > 0 || len(sessionOverflow) > 0 || len(sessionNotes) > 0
+		} else {
+			hasSessionContent = len(allInlined) > 0 || len(sessionOverflow) > 0 || len(sessionNotes) > 0
+		}
+	} else {
+		if partitioned {
+			hasSessionContent = len(snap.Entries) > 0 || len(pinnedInlined) > 0 || len(sessionNotes) > 0
+		} else {
+			hasSessionContent = len(snap.Entries) > 0 || len(allInlined) > 0 || len(sessionNotes) > 0
+		}
+	}
+
+	var sessionInstructions, turnInstructions []string
+	if hasSessionContent {
+		sessionInstructions = []string{sessionPrompt.String()}
+	}
+	if hasTurnContent {
+		turnText := turnPrompt.String()
+		if !hasSessionContent {
+			turnText = skillPreamble + "\n\n" + turnText
+		}
+		turnInstructions = []string{turnText}
+	}
+
+	if s.WithoutTools {
+		if len(sessionInstructions) == 0 && len(turnInstructions) == 0 {
+			return Set{}, nil
+		}
+		return Set{Instructions: sessionInstructions, TurnInstructions: turnInstructions}, nil
+	}
+
+	if len(sessionInstructions) == 0 && len(turnInstructions) == 0 {
 		return Set{}, nil
 	}
 
@@ -587,7 +720,7 @@ func (s Skills) Open(ctx context.Context, _ TurnInfo) (Set, error) {
 			return string(encoded), err
 		},
 	}
-	return Set{Instructions: []string{prompt.String()}, Tools: []Tool{search, read}}, nil
+	return Set{Instructions: sessionInstructions, TurnInstructions: turnInstructions, Tools: []Tool{search, read}}, nil
 }
 
 func resourcesOf(paths []string) []aiskills.Resource {

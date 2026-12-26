@@ -68,7 +68,7 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
-import { aiPageHref, ApiError, codePageHref, edgesPageHref, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient } from '../api'
+import { aiPageHref, ApiError, codePageHref, edgesPageHref, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient, type EdgeSessionMeta } from '../api'
 import { createAgentsEdgeWorkspaceClient, edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, edgeWorkspaceFromSession, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
@@ -107,7 +107,7 @@ import {
   togglePlanConfigOption,
 } from '../acp-config-options'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
-import type { ConfigOption } from '../types'
+import type { AvailableCommand, ConfigOption } from '../types'
 import PreviewAnnotationsList from '../components/PreviewAnnotationsList.vue'
 import {
   ANNOTATION_FALLBACK_PROMPT,
@@ -2278,9 +2278,20 @@ const enabledComposerSkills = computed<AgentKitSkill[]>(() => {
       ...(skill.pinned ? { pinned: true } : {}),
     }))
 })
-const harnessCommands = computed<readonly { name: string; description?: string }[]>(() => {
+const liveHarnessCommands = computed<readonly AvailableCommand[]>(() => {
   chatVersion.value
   return availableCommandsOf(chat.value)
+})
+const harnessCommands = computed<readonly AvailableCommand[]>(() => {
+  if (liveHarnessCommands.value.length > 0) return liveHarnessCommands.value
+  if (!harnessBacked.value || props.sideQuestion) return []
+  return previewSessionMetaAgent.value === props.name
+    ? (previewSessionMeta.value?.availableCommands ?? [])
+    : []
+})
+const harnessCommandBadge = computed(() => {
+  const previewName = previewSessionMetaAgent.value === props.name ? previewSessionMeta.value?.harness : ''
+  return harnessDisplayLabel.value || harnessLabelForName(previewName) || 'Harness'
 })
 const composerCommands = computed<AgentKitSlashCommand[]>(() => {
   const cmds: AgentKitSlashCommand[] = []
@@ -2316,6 +2327,7 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
     seen.add('skill')
   }
   if (!props.sideQuestion) {
+    const badge = harnessCommandBadge.value
     for (const cmd of harnessCommands.value) {
       const key = cmd.name.toLowerCase()
       if (!cmd.name || seen.has(key)) continue
@@ -2325,6 +2337,8 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
         label: cmd.name,
         description: cmd.description || `Run /${cmd.name}`,
         action: true,
+        icon: 'harness',
+        badge,
       })
     }
   }
@@ -3069,14 +3083,26 @@ const planModeSaving = ref(false)
 const planCycleFloorMessageID = ref('')
 let planModeRequestSerial = 0
 
-const previewConfigOptions = ref<ConfigOption[]>([])
-const previewConfigOptionsAgent = ref('')
+const previewSessionMeta = ref<EdgeSessionMeta | null>(null)
+const previewSessionMetaAgent = ref('')
 const pendingConfigOptions = ref<Record<string, string>>({})
 const priorPlanOptionValues = ref<Record<string, string>>({})
 const configOptionSaving = ref(false)
-let previewConfigSerial = 0
+let previewSessionMetaSerial = 0
 let configOptionRequestSerial = 0
 
+const activePreviewFolderID = computed(() => {
+  if (!harnessBacked.value || props.sideQuestion) return ''
+  if (sessionID.value) {
+    const ew = edgeWorkspaceFromSession(effectiveActiveSession.value)
+    return ew?.primaryFolderId?.trim() || ''
+  }
+  return pendingEdgeWorkspace.value?.primaryFolderId?.trim() || ''
+})
+
+const previewConfigOptions = computed<readonly ConfigOption[]>(() =>
+  previewSessionMetaAgent.value === props.name ? (previewSessionMeta.value?.configOptions ?? []) : [],
+)
 const liveAcpConfigOptions = computed<readonly ConfigOption[]>(() => {
   chatVersion.value
   return configOptionsOf(chat.value)
@@ -3084,7 +3110,7 @@ const liveAcpConfigOptions = computed<readonly ConfigOption[]>(() => {
 const rawAcpConfigOptions = computed<readonly ConfigOption[]>(() => {
   if (!harnessBacked.value || props.sideQuestion) return []
   if (liveAcpConfigOptions.value.length) return liveAcpConfigOptions.value
-  return previewConfigOptionsAgent.value === props.name ? previewConfigOptions.value : []
+  return previewConfigOptions.value
 })
 const rawAcpPlanOptionID = computed(() => findPlanConfigOption(rawAcpConfigOptions.value)?.option.id || 'mode')
 const savedAcpConfigOptions = computed<Record<string, string>>(() => {
@@ -3096,8 +3122,7 @@ const savedAcpConfigOptions = computed<Record<string, string>>(() => {
 })
 const acpComposerOptions = computed<ConfigOption[]>(() => {
   if (!harnessBacked.value || props.sideQuestion) return []
-  const preview = previewConfigOptionsAgent.value === props.name ? previewConfigOptions.value : []
-  return effectiveConfigOptions(liveAcpConfigOptions.value, preview, savedAcpConfigOptions.value)
+  return effectiveConfigOptions(liveAcpConfigOptions.value, previewConfigOptions.value, savedAcpConfigOptions.value)
 })
 const acpPlanBinding = computed(() => findPlanConfigOption(acpComposerOptions.value))
 const acpPlanActive = computed(() => {
@@ -3109,36 +3134,69 @@ const acpToolbarOptions = computed(() => {
   return acpComposerOptions.value.filter(opt => !isModeOrPlanOption(opt, planID))
 })
 
-async function loadPreviewConfigOptions(agentName: string): Promise<void> {
+async function loadPreviewSessionMeta(agentName: string, folderID: string): Promise<void> {
   if (!agentName || !harnessBacked.value || props.sideQuestion) {
-    previewConfigOptions.value = []
-    previewConfigOptionsAgent.value = ''
+    previewSessionMeta.value = null
+    previewSessionMetaAgent.value = ''
     return
   }
-  const fn = props.api.getAgentEdgeConfigOptions
-  if (typeof fn !== 'function') return
-  const serial = ++previewConfigSerial
+  const sessionMetaFn = props.api.getAgentEdgeSessionMeta
+  const configOptsFn = props.api.getAgentEdgeConfigOptions
+  if (typeof sessionMetaFn !== 'function' && typeof configOptsFn !== 'function') return
+  const serial = ++previewSessionMetaSerial
   const authority = captureAuthority()
   try {
-    const res = await fn(agentName)
-    if (serial !== previewConfigSerial || !authorityIsCurrent(authority) || props.name !== agentName) return
-    previewConfigOptions.value = Array.isArray(res?.configOptions) ? res.configOptions : []
-    previewConfigOptionsAgent.value = agentName
+    const res: EdgeSessionMeta = typeof sessionMetaFn === 'function'
+      ? await sessionMetaFn(agentName, folderID || undefined)
+      : {
+          configOptions: (await configOptsFn!(agentName))?.configOptions ?? [],
+          availableCommands: [],
+        }
+    if (
+      serial !== previewSessionMetaSerial
+      || !authorityIsCurrent(authority)
+      || props.name !== agentName
+      || activePreviewFolderID.value !== folderID
+    ) return
+    previewSessionMeta.value = {
+      ...(typeof res?.harness === 'string' && res.harness ? { harness: res.harness } : {}),
+      configOptions: Array.isArray(res?.configOptions) ? res.configOptions : [],
+      availableCommands: Array.isArray(res?.availableCommands) ? res.availableCommands : [],
+    }
+    previewSessionMetaAgent.value = agentName
   } catch {
-    if (serial !== previewConfigSerial || !authorityIsCurrent(authority)) return
-    previewConfigOptions.value = []
-    previewConfigOptionsAgent.value = agentName
+    if (
+      serial !== previewSessionMetaSerial
+      || !authorityIsCurrent(authority)
+      || props.name !== agentName
+      || activePreviewFolderID.value !== folderID
+    ) return
+    previewSessionMeta.value = { configOptions: [], availableCommands: [] }
+    previewSessionMetaAgent.value = agentName
   }
 }
 
-watch([() => props.name, harnessBacked], ([agentName, isHarness]) => {
-  if (isHarness && !props.sideQuestion) {
-    void loadPreviewConfigOptions(agentName)
-  } else {
-    previewConfigOptions.value = []
-    previewConfigOptionsAgent.value = ''
-  }
-}, { immediate: true })
+watch(
+  [() => props.name, harnessBacked, activePreviewFolderID],
+  ([agentName, isHarness, folderID], prev, onCleanup) => {
+    if (!isHarness || props.sideQuestion) {
+      previewSessionMetaSerial++
+      previewSessionMeta.value = null
+      previewSessionMetaAgent.value = ''
+      return
+    }
+    const folderOnlyChange = Boolean(prev && prev[0] === agentName && prev[1] === isHarness && prev[2] !== folderID)
+    if (folderOnlyChange) {
+      const timer = setTimeout(() => {
+        void loadPreviewSessionMeta(agentName, folderID)
+      }, 150)
+      onCleanup(() => clearTimeout(timer))
+      return
+    }
+    void loadPreviewSessionMeta(agentName, folderID)
+  },
+  { immediate: true },
+)
 
 function configOptionDisplayValue(opt: ConfigOption, value: string): string {
   return opt.options?.find(entry => entry.value === value)?.name?.trim() || value

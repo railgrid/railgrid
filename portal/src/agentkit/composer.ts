@@ -224,7 +224,8 @@ export interface AgentKitSlashCommand {
   action?: boolean
   inline?: boolean
   active?: boolean
-  icon?: 'side-question' | 'plan'
+  badge?: string
+  icon?: 'side-question' | 'plan' | 'harness'
 }
 
 export function filterAgentKitSlashCommands(query: string, commands: readonly AgentKitSlashCommand[]): AgentKitSlashCommand[] {

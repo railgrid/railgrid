@@ -256,8 +256,11 @@ func TestHarnessPlanAttachments(t *testing.T) {
 	if cfg.InputFiles[2].Reference.Name != "main_copy.go" {
 		t.Fatalf("expected sanitized filename main_copy.go, got %q", cfg.InputFiles[2].Reference.Name)
 	}
-	if !strings.Contains(strings.Join(plan.System, "\n"), "untrusted user-provided data") {
-		t.Fatalf("missing untrusted-data prompt instruction: %v", plan.System)
+	if strings.Contains(strings.Join(plan.System, "\n"), "untrusted user-provided data") {
+		t.Fatalf("untrusted-data notice should live in TurnInstructions, not session-invariant plan.System: %v", plan.System)
+	}
+	if !strings.Contains(strings.Join(cfg.TurnInstructions, "\n"), "untrusted user-provided data") {
+		t.Fatalf("missing untrusted-data prompt instruction in TurnInstructions: %v", cfg.TurnInstructions)
 	}
 
 	// 2a. Pre-checkpoint crash retry (Resuming=true, HasCheckpoint=false) still loads attachments.

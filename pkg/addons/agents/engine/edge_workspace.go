@@ -987,11 +987,126 @@ type EdgeConfigOptionsResponse struct {
 	ConfigOptions []runnerharness.ConfigOption `json:"configOptions"`
 }
 
+// EdgeSessionMetaResponse returns unified pre-turn ACP configOptions,
+// availableCommands, and harness name discovered by the agent's edge runner
+// (optionally scoped to an enrolled folderId).
+type EdgeSessionMetaResponse struct {
+	Harness           string                           `json:"harness,omitempty"`
+	ConfigOptions     []runnerharness.ConfigOption     `json:"configOptions"`
+	AvailableCommands []runnerharness.AvailableCommand `json:"availableCommands"`
+}
+
 func agentMaxPermissionMode(agent *agentsv1alpha1.Agent) string {
 	if agent == nil {
 		return ""
 	}
 	return harnessPermissionMode(agent.Spec.Autonomy)
+}
+
+func matchesHarnessCapabilityName(want, capName string) bool {
+	if want == "" || capName == want {
+		return true
+	}
+	return want == string(agentsv1alpha1.HarnessClaude) && capName == "claude-code"
+}
+
+func sessionMetaFromCapabilities(caps runner.Capabilities, want, maxMode string) EdgeSessionMetaResponse {
+	for _, h := range caps.Harnesses {
+		if matchesHarnessCapabilityName(want, h.Name) {
+			opts := runnerharness.FilterConfigOptions(runnerharness.CloneConfigOptions(h.ConfigOptions), maxMode)
+			if opts == nil {
+				opts = []runnerharness.ConfigOption{}
+			}
+			cmds := runnerharness.CloneAvailableCommands(h.AvailableCommands)
+			if cmds == nil {
+				cmds = []runnerharness.AvailableCommand{}
+			}
+			name := strings.TrimSpace(h.Name)
+			if name == "" {
+				name = want
+			}
+			return EdgeSessionMetaResponse{
+				Harness:           name,
+				ConfigOptions:     opts,
+				AvailableCommands: cmds,
+			}
+		}
+	}
+	return EdgeSessionMetaResponse{
+		Harness:           want,
+		ConfigOptions:     []runnerharness.ConfigOption{},
+		AvailableCommands: []runnerharness.AvailableCommand{},
+	}
+}
+
+func isUnsupportedSessionMetaError(err error) bool {
+	var httpErr *runnerclient.HTTPError
+	if errors.As(err, &httpErr) {
+		if httpErr.StatusCode == 501 {
+			return true
+		}
+		if httpErr.StatusCode == 404 {
+			if pe, ok := httpErr.ProtocolError(); ok && pe.Code == runner.ErrorNotFound {
+				// Explicit folder-not-found from a runner that supports session-meta.
+				return false
+			}
+			return true
+		}
+	}
+	var protoErr *runner.Error
+	if errors.As(err, &protoErr) && protoErr.Code == runner.ErrorUnsupportedCapability {
+		return true
+	}
+	return false
+}
+
+// EdgeSessionMeta queries the agent's edge runner for pre-turn ACP configOptions
+// and availableCommands (optionally scoped to an enrolled folderID), clamping
+// configOptions to the agent's autonomy ceiling and falling back cleanly on
+// 404/501 to rc.Capabilities() for older runners.
+func (a *Adapter) EdgeSessionMeta(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (EdgeSessionMetaResponse, error) {
+	empty := EdgeSessionMetaResponse{
+		ConfigOptions:     []runnerharness.ConfigOption{},
+		AvailableCommands: []runnerharness.AvailableCommand{},
+	}
+	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
+	if err != nil {
+		return empty, err
+	}
+	want := ""
+	if agent != nil && agent.Spec.Runtime.Harness != nil {
+		want = string(agent.Spec.Runtime.Harness.Harness)
+	}
+	maxMode := agentMaxPermissionMode(agent)
+
+	meta, err := rc.SessionMeta(ctx, folderID)
+	if err != nil {
+		if isUnsupportedSessionMetaError(err) {
+			caps, capErr := rc.Capabilities(ctx)
+			if capErr != nil {
+				return empty, capErr
+			}
+			return sessionMetaFromCapabilities(caps, want, maxMode), nil
+		}
+		return empty, err
+	}
+	opts := runnerharness.FilterConfigOptions(runnerharness.NonModelConfigOptions(runnerharness.CloneConfigOptions(meta.ConfigOptions)), maxMode)
+	if opts == nil {
+		opts = []runnerharness.ConfigOption{}
+	}
+	cmds := runnerharness.CloneAvailableCommands(meta.AvailableCommands)
+	if cmds == nil {
+		cmds = []runnerharness.AvailableCommand{}
+	}
+	harnessName := strings.TrimSpace(meta.Harness)
+	if harnessName == "" {
+		harnessName = want
+	}
+	return EdgeSessionMetaResponse{
+		Harness:           harnessName,
+		ConfigOptions:     opts,
+		AvailableCommands: cmds,
+	}, nil
 }
 
 // EdgeConfigOptions queries the agent's edge runner capabilities and returns
@@ -1011,16 +1126,8 @@ func (a *Adapter) EdgeConfigOptions(ctx context.Context, cluster string, agent *
 		want = string(agent.Spec.Runtime.Harness.Harness)
 	}
 	maxMode := agentMaxPermissionMode(agent)
-	for _, h := range caps.Harnesses {
-		if want == "" || h.Name == want {
-			out := runnerharness.FilterConfigOptions(runnerharness.CloneConfigOptions(h.ConfigOptions), maxMode)
-			if out == nil {
-				out = []runnerharness.ConfigOption{}
-			}
-			return EdgeConfigOptionsResponse{ConfigOptions: out}, nil
-		}
-	}
-	return EdgeConfigOptionsResponse{ConfigOptions: []runnerharness.ConfigOption{}}, nil
+	meta := sessionMetaFromCapabilities(caps, want, maxMode)
+	return EdgeConfigOptionsResponse{ConfigOptions: meta.ConfigOptions}, nil
 }
 
 // SessionConfigUpdateResult reports whether a config option update was applied

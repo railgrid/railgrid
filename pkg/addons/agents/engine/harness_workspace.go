@@ -147,7 +147,7 @@ func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Sco
 	sources := []tools.Source{
 		agentSkillsSource{
 			reader: skillReader, addons: a.addons, cluster: scope.Cluster, token: token,
-			pinned: tp.Skills, tags: tp.SkillTags,
+			pinned: tp.Skills, agentTags: tp.SkillTags,
 		},
 	}
 	if chat(turn.Trigger) {

@@ -30,7 +30,7 @@ import type { PreviewAnnotationTarget } from '@portal/agentkit/thread/types'
 import { parseSupportedProviderUsage } from '@portal/agentkit/providerUsage'
 import type { AgentTemplate } from './agent-template'
 import type {
-  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, ConfigOption, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
+  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, AvailableCommand, Channel, ConfigOption, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
   Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, ToolConnection, Trigger,
   TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceFileContent, WorkspaceFileList, WorkspaceFileResolveResponse, WorkspaceGitDiff, RailgridContext,
 } from './types'
@@ -571,6 +571,28 @@ export class ApiClient {
     if (!response.ok) throw await failure(response)
     return (await response.json()) as { configOptions: ConfigOption[] }
   }
+  getAgentEdgeSessionMeta = async (agent: string, folderID?: string): Promise<EdgeSessionMeta> => {
+    const query = new URLSearchParams()
+    const trimmedFolder = folderID?.trim()
+    if (trimmedFolder) query.set('folderId', trimmedFolder)
+    const qs = query.toString()
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/_edge/session-meta${qs ? `?${qs}` : ''}`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (response.status === 404 || response.status === 501) {
+      const fallback = await this.getAgentEdgeConfigOptions(agent)
+      return {
+        configOptions: Array.isArray(fallback?.configOptions) ? fallback.configOptions : [],
+        availableCommands: [],
+      }
+    }
+    if (!response.ok) throw await failure(response)
+    const payload = (await response.json()) as Partial<EdgeSessionMeta>
+    return {
+      ...(typeof payload.harness === 'string' && payload.harness ? { harness: payload.harness } : {}),
+      configOptions: Array.isArray(payload.configOptions) ? payload.configOptions : [],
+      availableCommands: Array.isArray(payload.availableCommands) ? payload.availableCommands : [],
+    }
+  }
   setSessionConfigOption = async (
     agent: string,
     sessionID: string,
@@ -960,6 +982,12 @@ export function codePageHref(ctx: RailgridContext | null | undefined, subPath = 
 // page, so the console goes there without reloading.
 export function followAddonLink(ctx: RailgridContext | null | undefined, addon: string, subPath: string, event: MouseEvent): void {
   followAddonTarget(ctx, { addon, path: subPath.replace(/^\/+/, '') }, event)
+}
+
+export interface EdgeSessionMeta {
+  harness?: string
+  configOptions: ConfigOption[]
+  availableCommands: AvailableCommand[]
 }
 
 // The detail address of a channel credential's Secret: one per Channel.
