@@ -2217,7 +2217,7 @@ func TestRunnerMessageLifecycleAcrossToolsSubagentsAndWhitespace(t *testing.T) {
 	if items2[2].Type != assistant.ItemAgentMessage || items2[2].Phase != assistant.PhaseFinal || items2[2].Content != "Done." {
 		t.Fatalf("unexpected final item: %+v", items2[2])
 	}
-	if !(items2[0].Seq < items2[1].Seq && items2[1].Seq < items2[2].Seq) {
+	if items2[0].Seq >= items2[1].Seq || items2[1].Seq >= items2[2].Seq {
 		t.Fatalf("expected strictly increasing seqs, got %d, %d, %d", items2[0].Seq, items2[1].Seq, items2[2].Seq)
 	}
 
