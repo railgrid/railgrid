@@ -29,6 +29,8 @@ const props = withDefaults(defineProps<{
   hasDetails?: boolean
   /** Provider-owned outcome wording, including interruption when applicable. */
   label?: string
+  /** Optional calm intent line rendered beneath the header row. */
+  focus?: string
   announce?: boolean
   ariaLabel?: string
 }>(), {
@@ -40,6 +42,7 @@ const props = withDefaults(defineProps<{
   interrupted: false,
   expanded: false,
   hasDetails: undefined,
+  focus: '',
   ariaLabel: '',
 })
 
@@ -167,6 +170,14 @@ ensureAgentUIStyles()
         </span>
         <slot name="actions" />
       </div>
+
+      <p
+        v-if="focus || hasRenderableSlot('focus')"
+        class="k-ai-turn-progress__focus"
+        :class="{ 'is-running': isRunning }"
+      >
+        <slot name="focus">{{ focus }}</slot>
+      </p>
 
       <Transition name="k-ai-disclosure">
         <div

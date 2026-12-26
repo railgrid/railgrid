@@ -198,7 +198,10 @@ type Turn struct {
 	Error           json.RawMessage `json:"error,omitempty"`
 	CreatedAt       time.Time       `json:"createdAt"`
 	StartedAt       time.Time       `json:"startedAt,omitzero"`
-	FinishedAt      time.Time       `json:"finishedAt,omitzero"`
+	// RunningSince is when the current uninterrupted work span not yet folded
+	// into WorkedMS began; set while Status == TurnRunning and cleared otherwise.
+	RunningSince time.Time `json:"runningSince,omitzero"`
+	FinishedAt   time.Time `json:"finishedAt,omitzero"`
 	// WorkedMS is model and tool time, which excludes the pauses spent
 	// waiting on a person.
 	WorkedMS int64 `json:"workedMS,omitempty"`

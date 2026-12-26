@@ -23,7 +23,7 @@ import AITurnProgress from './AITurnProgress.vue'
 import AgentGenerativeUIView from './AgentGenerativeUIView.vue'
 import AgentMarkdown from './AgentMarkdown.vue'
 import AgentRequestCard from './AgentRequestCard.vue'
-import { formatAIWorkedDuration, type AITurnProgressStatus } from './conversation'
+import { formatAIWorkedDuration, isAITurnProgressTerminal, type AITurnProgressStatus } from './conversation'
 import { renderAssistantReply } from './markdown'
 import { CITATION_LINK_PREFIX, stripResourceCitations, type CitedObject, type CitedResource, type ResourceCitationContext } from './resourceCitations'
 import type { AddonResourceRoutes } from '../addons/addonResourceRoutes'
@@ -201,10 +201,30 @@ function progressDurationFor(message: ChatMessage): string | undefined {
   return typeof ms === 'number' && ms > 0 ? formatAIWorkedDuration(ms) : undefined
 }
 
+function progressFocusFor(message: ChatMessage): string | undefined {
+  const status = progressStatusFor(message)
+  if (!message.streaming || isAITurnProgressTerminal(status) || status === 'waiting') return undefined
+  const explicit = message.progress?.focus?.trim()
+  if (explicit) return explicit
+  for (let i = message.tools.length - 1; i >= 0; i--) {
+    const tool = message.tools[i]
+    if (tool.pending) {
+      const label = tool.title?.trim() || tool.name
+      if (label) return label
+    }
+  }
+  if (message.tools.length > 0) {
+    const last = message.tools[message.tools.length - 1]
+    const label = last.title?.trim() || last.name
+    if (label) return label
+  }
+  return message.content.trim() ? undefined : 'Thinking…'
+}
+
 function isProgressExpanded(message: ChatMessage): boolean {
   const manual = expandedProgress.value[message.id]
   if (manual !== undefined) return manual
-  return Boolean(message.streaming)
+  return false
 }
 
 function toggleProgress(messageID: string, next: boolean): void {
@@ -457,7 +477,7 @@ onBeforeUnmount(() => {
               :turn-id="message.id"
               :copy-text="stripResourceCitations(message.content)"
             >
-              <template v-if="showActivity && message.tools.length" #progress>
+              <template v-if="showActivity && (message.tools.length || message.streaming)" #progress>
                 <div v-if="slots['tool-call']" class="k-ai-thread__tool-slot-list">
                   <template v-for="tool in message.tools" :key="tool.id">
                     <slot
@@ -473,11 +493,13 @@ onBeforeUnmount(() => {
                   :turn-id="message.id"
                   :status="progressStatusFor(message)"
                   :duration="progressDurationFor(message)"
+                  :focus="progressFocusFor(message)"
                   :expanded="isProgressExpanded(message)"
                   @toggle="toggleProgress(message.id, $event)"
                 >
-                  <template #details>
+                  <template v-if="message.tools.length" #details>
                     <AITranscriptActivity
+                      flat
                       :panel-id="`k-ai-thread-${message.id}`"
                       :rows="activityRowsFor(message.tools)"
                       :expanded-row-keys="expandedToolKeys[message.id] ?? []"
@@ -570,7 +592,7 @@ onBeforeUnmount(() => {
           </slot>
         </template>
 
-        <AIConversationStatus :label="thread.workingLabel.value" />
+        <AIConversationStatus v-if="!showActivity" :label="thread.workingLabel.value" />
       </AITranscript>
     </div>
 

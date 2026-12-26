@@ -722,15 +722,15 @@ func TestACPHarmonyReasoningToolsAndUsage(t *testing.T) {
 		t.Fatalf("diff block = %q, want %q", got, "Updated pkg/a.go")
 	}
 
-	// 3. Codex _meta.terminal_output_delta buffering emits only on terminal status.
+	// 3. Codex _meta.terminal_output_delta streams live buffered output on in_progress updates.
 	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-h","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-codex","title":"echo ok","status":"in_progress","_meta":{"terminal_output_delta":{"data":"STEP_"}}}}`)); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(events[len(events)-1].Data, &tcData); err != nil {
 		t.Fatal(err)
 	}
-	if out, _ := tcData.Item["output"].(string); out != "" {
-		t.Fatalf("expected buffered _meta output omitted on in_progress update, got %q", out)
+	if out, _ := tcData.Item["output"].(string); out != "STEP_" {
+		t.Fatalf("expected live buffered _meta output on in_progress update, got %q", out)
 	}
 	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-h","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-codex","status":"completed","rawOutput":{"exit_code":0},"_meta":{"terminal_output_delta":{"data":"DONE\n"},"terminal_exit":{"exit_code":0}}}}`)); err != nil {
 		t.Fatal(err)
@@ -1546,8 +1546,15 @@ func TestHandleSessionUpdateStandardACPMetadataPlanAndMode(t *testing.T) {
 	if err := state.HandleSessionUpdate(planRaw); err != nil {
 		t.Fatalf("plan update: %v", err)
 	}
-	if len(emitted) != 1 || emitted[0].Type != "progress" || emitted[0].Message != "" {
+	if len(emitted) != 2 || emitted[0].Type != "progress" || emitted[0].Message != "" {
 		t.Fatalf("unexpected plan event: %+v", emitted)
+	}
+	var focusData struct {
+		Type  string `json:"type"`
+		Focus string `json:"focus"`
+	}
+	if err := json.Unmarshal(emitted[1].Data, &focusData); err != nil || focusData.Type != "railgrid.focus" {
+		t.Fatalf("expected fallback railgrid.focus event after plan, got %s (err=%v)", string(emitted[1].Data), err)
 	}
 	var planData struct {
 		Type    string      `json:"type"`
@@ -1601,6 +1608,148 @@ func TestHandleSessionUpdateStandardACPMetadataPlanAndMode(t *testing.T) {
 	}
 	if string(emitted[0].Data) != `{"entries":[],"type":"railgrid.plan"}` {
 		t.Fatalf("unexpected empty plan payload: %s", string(emitted[0].Data))
+	}
+}
+
+func TestACPMCPUpdateFocusAndPlanFallback(t *testing.T) {
+	var emitted []harness.Event
+	state := &RunState{
+		ShortName:   "acp",
+		DisplayName: "ACP",
+		MsgIDPrefix: "acp",
+		SessionID:   "sess-uf",
+		AttemptID:   "att-uf",
+		MCPPolicy:   NewMCPToolPolicy([]harness.MCPServer{{Name: "platform"}}),
+		Emit: func(ev harness.Event) error {
+			emitted = append(emitted, ev)
+			return nil
+		},
+	}
+
+	// Plan in_progress entry emits fallback railgrid.focus before any explicit update_focus.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-uf",
+		"update":{"sessionUpdate":"plan","entries":[
+			{"content":"Done step","status":"completed"},
+			{"content":"Tracing ACP events","status":"in_progress"}
+		]}
+	}`)); err != nil {
+		t.Fatalf("plan update: %v", err)
+	}
+
+	// Start thought + commentary buffer to verify update_focus is silent.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-uf",
+		"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Thinking"}}
+	}`)); err != nil {
+		t.Fatal(err)
+	}
+	state.PendingText.WriteString("Draft")
+	reasoningID := state.ActiveReasoningID
+
+	// Antigravity, Codex, and Claude platform MCP envelopes suppress tool_use,
+	// set HasExplicitFocus, and do NOT emit duplicate railgrid.focus.
+	platformEnvelopes := []string{
+		`{"sessionId":"sess-uf","update":{"sessionUpdate":"tool_call","toolCallId":"uf-agy","title":"MCP Tool update_focus","status":"in_progress","rawInput":{"ServerName":"platform","ToolName":"update_focus","Arguments":{"focus":"Antigravity MCP focus"}}}}`,
+		`{"sessionId":"sess-uf","update":{"sessionUpdate":"tool_call","toolCallId":"uf-codex","title":"platform: update_focus","status":"in_progress","rawInput":{"server":"platform","tool":"update_focus","arguments":"{\"focus\":\"Codex MCP focus\"}"}}}`,
+		`{"sessionId":"sess-uf","update":{"sessionUpdate":"tool_call","toolCallId":"uf-claude","name":"mcp__platform__update_focus","title":"mcp__platform__update_focus","status":"in_progress","args":{"focus":"Claude MCP focus"}}}`,
+		`{"sessionId":"sess-uf","update":{"sessionUpdate":"tool_call_update","toolCallId":"uf-agy","status":"completed"}}`,
+	}
+	for _, env := range platformEnvelopes {
+		if err := state.HandleSessionUpdate(json.RawMessage(env)); err != nil {
+			t.Fatalf("platform update_focus envelope: %v", err)
+		}
+	}
+	if _, stillTracked := state.silentTools["uf-agy"]; stillTracked {
+		t.Fatalf("expected completed silent tool uf-agy to be cleaned up from silentTools")
+	}
+
+	// Native (non-platform) update_focus emits railgrid.focus once, and follow-up
+	// empty tool_call_update after completion stays silent without leaking tool_use.
+	nativeEnvelopes := []string{
+		`{"sessionId":"sess-uf","update":{"sessionUpdate":"tool_call","toolCallId":"uf-native","title":"update_focus","status":"in_progress","rawInput":{"focus":"Native focus update"}}}`,
+		`{"sessionId":"sess-uf","update":{"sessionUpdate":"tool_call_update","toolCallId":"uf-native","status":"completed"}}`,
+	}
+	for _, env := range nativeEnvelopes {
+		if err := state.HandleSessionUpdate(json.RawMessage(env)); err != nil {
+			t.Fatalf("native update_focus envelope: %v", err)
+		}
+	}
+	if _, stillTracked := state.silentTools["uf-native"]; stillTracked {
+		t.Fatalf("expected completed silent tool uf-native to be cleaned up from silentTools")
+	}
+
+	// Subsequent plan update must NOT overwrite explicit focus.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{
+		"sessionId":"sess-uf",
+		"update":{"sessionUpdate":"plan","entries":[
+			{"content":"Fallback should not win","status":"in_progress"}
+		]}
+	}`)); err != nil {
+		t.Fatalf("second plan update: %v", err)
+	}
+
+	if state.ActiveReasoningID != reasoningID {
+		t.Fatalf("ActiveReasoningID changed across update_focus: got %q, want %q", state.ActiveReasoningID, reasoningID)
+	}
+	if state.PendingText.String() != "Draft" {
+		t.Fatalf("commentary was prematurely flushed: %q", state.PendingText.String())
+	}
+
+	var focuses []string
+	for _, ev := range emitted {
+		if ev.Type == "tool_use" {
+			t.Fatalf("update_focus leaked as tool_use: %+v", ev)
+		}
+		var data struct {
+			Type  string `json:"type"`
+			Focus string `json:"focus"`
+		}
+		if json.Unmarshal(ev.Data, &data) == nil && data.Type == "railgrid.focus" {
+			focuses = append(focuses, data.Focus)
+		}
+	}
+	want := []string{"Tracing ACP events", "Native focus update"}
+	if strings.Join(focuses, "|") != strings.Join(want, "|") {
+		t.Fatalf("focuses = %v, want %v", focuses, want)
+	}
+
+	// Verify read/search MCP identity extraction and classification.
+	in := json.RawMessage(`{"ServerName":"platform","ToolName":"update_focus","Arguments":{"focus":"Testing"}}`)
+	if server, mcpTool, mcpOK := extractMCPToolIdentity("read", "MCP Tool update_focus", nil, in); !mcpOK || server != "platform" || mcpTool != "update_focus" {
+		t.Fatalf("expected platform update_focus MCP identity for kind=read, got ok=%v server=%q tool=%q", mcpOK, server, mcpTool)
+	}
+	if !state.MCPPolicy.Allows("read", "MCP Tool update_focus", nil, in) {
+		t.Fatalf("expected MCPPolicy to allow platform update_focus with kind=read")
+	}
+	if isFocus, isPlat := classifyUpdateFocusCall("read", "MCP Tool update_focus", "MCP Tool update_focus", nil, in); !isFocus || !isPlat {
+		t.Fatalf("expected classifyUpdateFocusCall=(true, true) for kind=read Antigravity envelope, got (%v, %v)", isFocus, isPlat)
+	}
+	codexIn := json.RawMessage(`{"server":"platform","tool":"update_focus","arguments":{"focus":"Testing"}}`)
+	if s, tool, ok := extractMCPToolIdentity("read", "platform: update_focus", nil, codexIn); !ok || s != "platform" || tool != "update_focus" {
+		t.Fatalf("expected platform update_focus MCP identity for kind=read Codex envelope, got ok=%v server=%q tool=%q", ok, s, tool)
+	}
+	if !state.MCPPolicy.Allows("read", "platform: update_focus", nil, codexIn) {
+		t.Fatalf("expected MCPPolicy to allow Codex platform update_focus with kind=read")
+	}
+
+	// Verify compaction_update and usage_update deduplication.
+	emitted = nil
+	if err := state.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-uf","update":{"sessionUpdate":"compaction_update","status":"in_progress"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-uf","update":{"sessionUpdate":"compaction_update","status":"completed"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	usagePayload := json.RawMessage(`{"sessionId":"sess-uf","update":{"sessionUpdate":"usage_update","used":42000,"size":200000,"inputTokens":40000,"outputTokens":2000}}`)
+	if err := state.HandleSessionUpdate(usagePayload); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.HandleSessionUpdate(usagePayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(emitted) != 2 {
+		t.Fatalf("expected 1 compaction focus + 1 deduplicated context_usage event, got %d: %+v", len(emitted), emitted)
 	}
 }
 

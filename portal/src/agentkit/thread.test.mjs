@@ -1254,3 +1254,51 @@ test('splitSearchHighlights splits token-prefix and punctuation matches safely, 
   assert.match(workspaceSrc, /@search-change="handleRailSearchChange"/)
   assert.match(workspaceSrc, /searchSessions\(/)
 })
+
+test('useTurnWorkDuration avoids clock skew on live transitions while seeding reloads from runningSince', async () => {
+  const { computed, effectScope, nextTick, ref, shallowRef, watch } = await import('vue')
+  const { useTurnWorkDuration } = await load('turn-work-duration.ts', {
+    './clock': { useReactiveNow: () => ref(Date.now()) },
+    vue: { computed, shallowRef, watch },
+  })
+
+  const now = Date.now()
+  // (a) Live transition pending -> running with a skewed server runningSince (60s behind client clock)
+  // must stay client-monotonic and NOT jump by 60s.
+  const liveTurn = ref({
+    id: 't-live',
+    status: 'pending',
+    measuredMs: 0,
+    runningSince: undefined,
+  })
+  const scopeA = effectScope()
+  try {
+    const durationA = scopeA.run(() => useTurnWorkDuration(() => liveTurn.value))
+    assert.equal(durationA.value, undefined)
+    liveTurn.value = {
+      id: 't-live',
+      status: 'running',
+      measuredMs: 0,
+      runningSince: new Date(now - 60_000).toISOString(),
+    }
+    await nextTick()
+    assert.equal(durationA.value, undefined, 'skewed runningSince on same-turn transition must not inflate elapsed duration')
+  } finally {
+    scopeA.stop()
+  }
+
+  // (b) Fresh mount (e.g. page reload) onto an already-running turn seeds elapsed duration from measuredMs + (now - runningSince).
+  const scopeB = effectScope()
+  try {
+    const reloadedTurn = ref({
+      id: 't-reloaded',
+      status: 'running',
+      measuredMs: 5_000,
+      runningSince: new Date(now - 12_000).toISOString(),
+    })
+    const durationB = scopeB.run(() => useTurnWorkDuration(() => reloadedTurn.value))
+    assert.ok(durationB.value >= 16_500 && durationB.value <= 20_000, `expected seeded duration ~17s, got ${durationB.value}`)
+  } finally {
+    scopeB.stop()
+  }
+})
