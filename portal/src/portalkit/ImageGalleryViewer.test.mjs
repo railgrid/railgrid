@@ -73,10 +73,10 @@ test('collectTranscriptGalleryItems excludes trace commentary, reasoning, errors
   const collected = g.collectTranscriptGalleryItems({ querySelectorAll: () => imgs })
   assert.equal(collected.length, 2)
   assert.equal(collected[0].item.id, 'u1')
-  assert.equal(collected[0].item.sourceLabel, 'User attachment')
+  assert.equal('sourceLabel' in collected[0].item, false)
   assert.equal(collected[0].item.meta, 'PNG · 1 KB')
   assert.equal(collected[1].item.id, 'a1')
-  assert.equal(collected[1].item.sourceLabel, 'Assistant image')
+  assert.equal('sourceLabel' in collected[1].item, false)
   assert.equal(collected[1].item.caption, 'Architecture chart')
 })
 
@@ -186,6 +186,7 @@ test('ImageGalleryViewer is read-only with Worksuite parity, filmstrip, and cano
   assert.match(viewerSrc, /scrollIntoView/)
   assert.doesNotMatch(viewerSrc, /Remove.*draft|Trash/i, 'gallery viewer must stay read-only')
   assert.doesNotMatch(viewerSrc, /@\/|backdrop-blur/)
+  assert.doesNotMatch(viewerSrc, /k-image-gallery__source|sourceLabel/)
 
   assert.match(uiCSS, /--railgrid-ui-core-version:\s*80;/)
   assert.match(uiCSS, /\.k-image-gallery\s*\{[\s\S]*?width:\s*100%;[\s\S]*?height:\s*100%;/)
@@ -193,4 +194,5 @@ test('ImageGalleryViewer is read-only with Worksuite parity, filmstrip, and cano
   assert.match(uiCSS, /dialog\.k-image-gallery::backdrop\s*\{/)
   assert.match(uiCSS, /\.k-image-gallery__filmstrip\s*\{/)
   assert.match(uiCSS, /\.k-image-gallery__thumb\.is-active\s*\{/)
+  assert.doesNotMatch(uiCSS, /\.k-image-gallery__source\b/)
 })

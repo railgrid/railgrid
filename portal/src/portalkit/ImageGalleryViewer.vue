@@ -451,9 +451,6 @@ onBeforeUnmount(() => {
       @wheel="handleWheel"
     >
       <div class="k-image-gallery__header">
-        <span v-if="activeImage.sourceLabel" class="k-badge k-badge--muted k-image-gallery__source">
-          {{ activeImage.sourceLabel }}
-        </span>
         <span v-if="activeImage.filename || activeImage.alt" class="k-image-gallery__filename">
           {{ activeImage.filename || activeImage.alt }}
         </span>

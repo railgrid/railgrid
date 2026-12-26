@@ -9,7 +9,6 @@ export interface ImageGalleryItem {
   caption?: string
   filename?: string
   meta?: string
-  sourceLabel?: string
   downloadFilename?: string
 }
 
@@ -53,7 +52,7 @@ export function stableMarkdownImageID(scopeKey: string, src: string, occurrence:
 
 export function galleryItemsSignature(items: readonly ImageGalleryItem[]): string {
   return items
-    .map((item) => `${item.id}\0${item.src ?? ''}\0${item.filename ?? ''}\0${item.caption ?? ''}\0${item.sourceLabel ?? ''}`)
+    .map((item) => `${item.id}\0${item.src ?? ''}\0${item.filename ?? ''}\0${item.caption ?? ''}`)
     .join('\u0001')
 }
 
@@ -163,7 +162,6 @@ export function collectTranscriptGalleryItems(root: ParentNode): CollectedTransc
       item: {
         id: img.dataset.kGalleryId || `transcript-img-${index}`,
         src,
-        sourceLabel: kind === 'user' ? 'User attachment' : 'Assistant image',
         filename,
         meta: meta || undefined,
         alt,

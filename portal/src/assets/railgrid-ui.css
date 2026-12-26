@@ -4958,9 +4958,6 @@ dialog.k-image-gallery::backdrop {
 .k-image-gallery__header > * {
   pointer-events: auto;
 }
-.k-image-gallery__source {
-  flex: none;
-}
 .k-image-gallery__filename {
   max-width: min(46vw, 420px);
   overflow: hidden;
