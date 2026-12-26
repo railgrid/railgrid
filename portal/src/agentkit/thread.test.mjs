@@ -1076,6 +1076,39 @@ test('project splits steered messages chronologically and keeps late steers befo
   )
   assert.equal(activeSteerMessages[1].streaming, true)
   assert.equal(activeSteerMessages[1].progress.status, 'running')
+
+  // Post-steer update_focus meta tool suppresses an empty trailing Working segment.
+  reducer.applyEvent(activeSteerState, {
+    sessionID: 's-steer-active', seq: 5, turnID: 't3', itemID: 'tc-focus', type: 'item.completed', createdAt: '2026-12-25T10:02:04Z',
+    data: { item: { sessionID: 's-steer-active', seq: 4, id: 'tc-focus', turnID: 't3', type: 'tool_call', status: 'completed', data: { callID: 'cf', name: 'update_focus', arguments: JSON.stringify({ focus: 'Checking lint' }) }, createdAt: '2026-12-25T10:02:04Z', updatedAt: '2026-12-25T10:02:04Z' } },
+  })
+  const afterMetaSteer = reducer.project(activeSteerState)
+  assert.deepEqual(
+    afterMetaSteer.map(m => [m.role, Boolean(m.steer)]),
+    [
+      ['user', false],
+      ['assistant', false],
+      ['user', true],
+    ],
+  )
+  assert.equal(afterMetaSteer.filter(m => m.role === 'assistant' && conversation.isAITurnProgressActive(m.progress?.status)).length, 1)
+  assert.equal(afterMetaSteer[1].progress.focus, 'Checking lint')
+
+  // Once visible post-steer work arrives while the pre-steer tool is still pending,
+  // only the trailing segment stays active and the earlier segment sets turnActive: true.
+  reducer.applyEvent(activeSteerState, {
+    sessionID: 's-steer-active', seq: 6, turnID: 't3', itemID: 'tc-post', type: 'item.started', createdAt: '2026-12-25T10:02:05Z',
+    data: { item: { sessionID: 's-steer-active', seq: 5, id: 'tc-post', turnID: 't3', type: 'tool_call', status: 'in_progress', data: { callID: 'cp', name: 'run_lint' }, createdAt: '2026-12-25T10:02:05Z', updatedAt: '2026-12-25T10:02:05Z' } },
+  })
+  const afterPostSteer = reducer.project(activeSteerState)
+  assert.equal(afterPostSteer.filter(m => m.role === 'assistant' && conversation.isAITurnProgressActive(m.progress?.status)).length, 1)
+  assert.equal(afterPostSteer[1].streaming, false)
+  assert.equal(afterPostSteer[1].progress.status, 'completed')
+  assert.equal(afterPostSteer[1].progress.turnActive, true)
+  assert.equal(afterPostSteer[1].progress.startedAt, undefined)
+  assert.equal(afterPostSteer[1].progress.focus, undefined)
+  assert.equal(afterPostSteer[3].streaming, true)
+  assert.equal(afterPostSteer[3].progress.status, 'running')
 })
 
 test('AIConversationRail and AgentThreadWorkspace surface waiting-question icon with accent dot', async () => {

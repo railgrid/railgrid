@@ -906,7 +906,7 @@ const toolImages = computed<AgentKitAttachmentReceipt[]>(() => {
 })
 
 function displayTool(tool: ToolCall): ToolCall {
-  if (tool.pending && ['failed', 'interrupted', 'completed', 'aborted'].includes(props.message.progress?.status || '')) {
+  if (tool.pending && !props.message.progress?.turnActive && ['failed', 'interrupted', 'completed', 'aborted'].includes(props.message.progress?.status || '')) {
     return { ...tool, pending: false, outcomeUnknown: true }
   }
   return tool

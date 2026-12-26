@@ -587,4 +587,48 @@ describe('ChatMessage reasoning trace rendering', () => {
     expect(chatMessageSource).toContain('expandable: Boolean(outcome || tool.args || tool.result || tool.error || tool.locations?.length || tool.diffs?.length),')
     expect(chatMessageSource).not.toContain('agents-trace-plan')
   })
+
+  it('keeps settled pre-steer segments quiet and preserves pending tools while turnActive is true', () => {
+    const settledPreSteer = setupReasoningRuntime({
+      id: 'm-pre-steer',
+      role: 'assistant',
+      content: '',
+      tools: [{ id: 'tc-1', name: 'Read ChatMessage', pending: false }],
+      streaming: false,
+      progress: {
+        status: 'completed',
+        turnActive: true,
+        trace: [
+          { id: 't-1', kind: 'tool', tool: { id: 'tc-1', name: 'Read ChatMessage', pending: false } },
+          { id: 'r-1', kind: 'reasoning', content: 'Comparing API and harness', pending: true },
+        ],
+      },
+    })
+    try {
+      expect(settledPreSteer.progressStatus.value).toBe('completed')
+      expect(settledPreSteer.progressFocus.value).toBe('')
+    } finally {
+      settledPreSteer.stop()
+    }
+
+    const displayToolSlice = extractSlice(
+      /function displayTool\(tool: ToolCall\): ToolCall \{[\s\S]*?\n\}/,
+      'displayTool helper',
+    )
+    const compiled = ts.transpileModule(displayToolSlice, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText
+    const makeDisplayTool = (progress?: ChatMessage['progress']) => new Function(
+      'props',
+      `${compiled}\nreturn displayTool`,
+    )({ message: { progress } }) as (tool: ChatMessage['tools'][number]) => ChatMessage['tools'][number]
+
+    const pendingTool = { id: 'p1', name: 'slow_scan', pending: true }
+    expect(makeDisplayTool({ status: 'completed', turnActive: true, trace: [] })(pendingTool)).toBe(pendingTool)
+    expect(makeDisplayTool({ status: 'completed', trace: [] })(pendingTool)).toEqual({
+      ...pendingTool,
+      pending: false,
+      outcomeUnknown: true,
+    })
+  })
 })
