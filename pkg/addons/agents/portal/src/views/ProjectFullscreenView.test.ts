@@ -72,7 +72,6 @@ describe('ProjectFullscreenView header actions', () => {
       previewURL: '  https://bob-loblaw-app-dev-96cfd76da181.apps.deathstar.kyrosos.com  ',
       loading: false,
       ready: true,
-      latestSHA: '',
     }
     expect(state.openInNewTabURL.value).toBe('https://bob-loblaw-app-dev-96cfd76da181.apps.deathstar.kyrosos.com')
 

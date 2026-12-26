@@ -46,11 +46,10 @@ const statusTone = computed<'success' | 'warning' | 'muted'>(() => {
 const backHref = computed(() => `${(props.api.ctx.basePath ?? '').replace(/\/+$/, '')}/${pathFor({ kind: 'projects-list' })}`)
 
 const refreshTick = ref(0)
-const previewStatus = ref<{ previewURL: string; loading: boolean; ready: boolean; latestSHA: string }>({
+const previewStatus = ref<{ previewURL: string; loading: boolean; ready: boolean }>({
   previewURL: '',
   loading: false,
   ready: false,
-  latestSHA: '',
 })
 const shareOpen = ref(false)
 watch(canShowPreview, ok => {

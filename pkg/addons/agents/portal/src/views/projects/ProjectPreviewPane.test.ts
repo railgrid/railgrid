@@ -414,4 +414,47 @@ describe('ProjectPreviewPane polling and setup diagnostics', () => {
     expect(authorizeDevelopmentPreview).toHaveBeenCalledTimes(2)
     unmount()
   })
+
+  it('does not render a commit SHA chip or emit latestSHA in status updates', async () => {
+    vi.useFakeTimers()
+    expect(previewTemplate).not.toContain('View commit checkpoints')
+    expect(previewTemplate).not.toContain('agents-chip--link')
+    expect(previewTemplate).not.toContain('latestSHA')
+
+    const props = reactive({
+      api: { ctx: {} },
+      projectName: 'pencil-shop',
+      active: true,
+      refreshTick: 0,
+    })
+    const getProjectView = vi.fn(async () => ({
+      name: 'pencil-shop',
+      displayName: 'Pencil Shop',
+      template: 'simple-webapp',
+      createdAt: '',
+      repository: {
+        ref: 'repo-pencil-shop',
+        commits: [{ commitSHA: 'a4858791234567890abcdef1234567890abcdef' }],
+      },
+    }))
+    const authorizeDevelopmentPreview = vi.fn(async () => ({
+      ready: true,
+      previewURL: 'https://pencil-shop-dev-99df87e18216.dev.railgrid.app',
+    }))
+    const emit = vi.fn()
+
+    const { unmount } = mountPreviewState({ props, getProjectView, authorizeDevelopmentPreview, emit })
+    await vi.advanceTimersByTimeAsync(0)
+
+    const statusCalls = emit.mock.calls.filter(([event]) => event === 'status')
+    expect(statusCalls.length).toBeGreaterThan(0)
+    const lastPayload = statusCalls[statusCalls.length - 1][1]
+    expect(lastPayload).toEqual({
+      previewURL: 'https://pencil-shop-dev-99df87e18216.dev.railgrid.app',
+      loading: false,
+      ready: true,
+    })
+    expect('latestSHA' in lastPayload).toBe(false)
+    unmount()
+  })
 })
