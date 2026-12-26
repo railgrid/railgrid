@@ -121,7 +121,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			}
 			return settings, nil
 		},
-		System:   append(systemPrompt(tp, tc.Turn.Trigger, true), a.sideQuestionSystemPrompts(ctx, tc)...),
+		System:   append(systemPrompt(tp, tc.Turn.Trigger, true), a.parentContextSystemPrompts(ctx, tc)...),
 		Approver: Approver(tp.Autonomy, tp.RequireApproval),
 		Limits:   runtime.Limits{MaxToolRounds: effectiveMaxToolTurns(tp)},
 		Timeout:  tp.Timeout,
@@ -218,7 +218,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			t, _, err := tp.Token(ctx)
 			return t, err
 		}
-		for _, src := range a.addons.sources(ctx, scope.Cluster, tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone, tp.Background, token) {
+		for _, src := range a.addons.sources(ctx, scope.Cluster, tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone, tp.Background, token, a.signingKey, scope.OwnerUID, tc.Turn.ID) {
 			add(src)
 		}
 	}
@@ -246,7 +246,9 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 
 // chat reports a turn somebody started in a chat and is watching: the one
 // kind of turn that may ask them a question.
-func chat(trigger string) bool { return trigger == "" || trigger == "chat" }
+func chat(trigger string) bool {
+	return trigger == "" || trigger == "chat" || trigger == agentsv1alpha1.RunTriggerAddonEvent
+}
 
 // defaultInteractiveMaxToolTurns is the tool-call round budget for an
 // interactive turn (chat or channel) when the Agent CR leaves

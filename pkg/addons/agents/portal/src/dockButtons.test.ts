@@ -33,7 +33,7 @@ describe('thread dock buttons', () => {
   })
 
   it('sits in the thread header of a saved thread, and not in the overlay', () => {
-    expect(chatSource).toMatch(/<ThreadDockButtons v-if="!sideQuestion && sessionID" :ctx="liveCtx" \/>/)
+    expect(chatSource).toMatch(/<ThreadDockButtons v-if="!sideQuestion && !drilledBreadcrumb && sessionID" :ctx="liveCtx" \/>/)
     expect(overlaySource).not.toMatch(/ThreadDockButtons|dockButtons/)
     expect(buttonsSource).toMatch(/:aria-label="button\.label"/)
     expect(buttonsSource).toMatch(/@click="openDockForPage\(ctx, button\.addon\)"/)

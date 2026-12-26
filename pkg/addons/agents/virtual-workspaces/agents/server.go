@@ -95,6 +95,11 @@ var verbs = map[string]map[string]verb{
 		"mcp-app": {methods: methodPost, handler: (*Server).mcpApp},
 		// Local folder workspace git status/diff & worktree discard (edge_workspace_verbs.go).
 		"workspace": {methods: methodAny, tail: true, handler: (*Server).edgeWorkspace},
+		// Generic delegated subagent verbs (subagent_verbs.go).
+		"resolve-turn":          {methods: methodPost, handler: (*Server).resolveTurn},
+		"wake":                  {methods: methodPost, handler: (*Server).wakeAgent},
+		"update-subagent-group": {methods: methodPost, handler: (*Server).updateSubagentGroup},
+		"children":              {methods: methodGet, handler: (*Server).listChildren},
 	},
 	"runs": {
 		"cancel": {methods: methodPost, handler: (*Server).cancelRun},
@@ -179,6 +184,8 @@ type Options struct {
 	AppViews AppViews
 	// EdgeWorkspaces serves git status/diff and worktree discard for folder-bound sessions.
 	EdgeWorkspaces EdgeWorkspaces
+	// Subagents serves resolve-turn, wake, update-subagent-group, children, and granted steer.
+	Subagents Subagents
 	// MCPAppDigests are the app HTML digests the operator reviewed, by
 	// ToolConnection; empty shows no app.
 	MCPAppDigests mcpapps.Approved
@@ -264,6 +271,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Resource == chatResource && slices.Contains(assistantverbs.Verbs(), req.Verb) {
+		if req.Verb == assistantverbs.Steer && s.maybeSteerGrantedSubagent(w, r, req) {
+			return
+		}
 		if s.chat == nil {
 			writeStatus(w, http.StatusServiceUnavailable, "Unavailable", "the add-on runs without the assistant turn engine")
 			return

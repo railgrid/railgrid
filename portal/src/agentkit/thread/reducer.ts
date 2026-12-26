@@ -1211,8 +1211,23 @@ export function annotationsOf(item: Item): PreviewAnnotation[] | undefined {
   return out.length ? out : undefined
 }
 
+function addonEventOf(item: Item): ChatMessage['addonEvent'] {
+  if (!item.data || typeof item.data !== 'object') return undefined
+  const raw = (item.data as { addonEvent?: unknown }).addonEvent
+  if (!raw || typeof raw !== 'object') return undefined
+  const ev = raw as { source?: unknown; summary?: unknown; tone?: unknown }
+  const summary = typeof ev.summary === 'string' ? ev.summary.trim() : ''
+  if (!summary) return undefined
+  const source = typeof ev.source === 'string' && ev.source.trim() ? ev.source.trim() : undefined
+  const rawTone = typeof ev.tone === 'string' ? ev.tone.trim() : ''
+  const tone = rawTone === 'info' || rawTone === 'success' || rawTone === 'warning' || rawTone === 'danger' ? rawTone : undefined
+  return { ...(source ? { source } : {}), summary, ...(tone ? { tone } : {}) }
+}
+
 function userMessage(item: Item, fields: Omit<ChatMessage, 'id' | 'role' | 'content' | 'createdAt' | 'tools'>): ChatMessage {
   const message: ChatMessage = { id: item.id, role: 'user', content: item.content ?? '', createdAt: item.createdAt, tools: [], ...fields }
+  const addonEvent = addonEventOf(item)
+  if (addonEvent) message.addonEvent = addonEvent
   const attachments = attachmentsOf(item)
   if (attachments) message.attachments = attachments
   const annotations = annotationsOf(item)

@@ -31,7 +31,7 @@ import { parseSupportedProviderUsage } from '@portal/agentkit/providerUsage'
 import type { AgentTemplate } from './agent-template'
 import type {
   Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, AvailableCommand, Channel, ConfigOption, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
-  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, ToolConnection, Trigger,
+  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, RunVerbTarget, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, SubagentChildEntry, ToolConnection, Trigger,
   TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceFileContent, WorkspaceFileList, WorkspaceFileResolveResponse, WorkspaceGitDiff, RailgridContext,
 } from './types'
 import { readSSE } from './chat/sse'
@@ -959,6 +959,30 @@ export class ApiClient {
     const name = agentEdgeGrantName(agent)
     await this.kube.delete(R.clusterrolebindings, name).catch(e => { if (!isKubeNotFound(e)) throw e })
     await this.kube.delete(R.clusterroles, name).catch(e => { if (!isKubeNotFound(e)) throw e })
+  }
+
+  // listSubagentChildren lists delegated subagent child sessions linked to a parent session.
+  listSubagentChildren = async (agent: string, parentSessionId: string, groupId?: string): Promise<SubagentChildEntry[]> => {
+    const params = new URLSearchParams({ parentSessionId })
+    if (groupId?.trim()) params.set('groupId', groupId.trim())
+    const path = `${kubeResourcePath(this.cluster, R.agents, { name: agent })}/children?${params.toString()}`
+    const res = await this.ctx.fetch(path, { method: 'GET' })
+    if (!res.ok) throw await failure(res)
+    const body = await res.json() as { items?: SubagentChildEntry[] }
+    return Array.isArray(body.items) ? body.items : []
+  }
+
+  // callVerbTarget invokes a generic RunVerbTarget on any bound add-on.
+  callVerbTarget = async (target: RunVerbTarget): Promise<unknown> => {
+    const path = `${kubeResourcePath(this.cluster, { group: target.group, version: target.version || 'v1alpha1', resource: target.resource }, { name: target.name })}/${target.verb}`
+    const res = await this.ctx.fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+    if (!res.ok) throw await failure(res)
+    const text = await res.text()
+    return text ? JSON.parse(text) : {}
   }
 }
 

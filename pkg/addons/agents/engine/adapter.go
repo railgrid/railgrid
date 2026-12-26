@@ -73,6 +73,8 @@ type Options struct {
 	// TitleModel builds the chat model queried to name an untitled session
 	// after its first turn; nil uses adk.NewChatModel.
 	TitleModel assistanttitle.ModelFunc
+	// SigningKey signs per-turn, per-addon HMAC turnTokens for resolve-turn.
+	SigningKey []byte
 }
 
 // Adapter is the assistant engine with the agents add-on's hooks: what
@@ -89,6 +91,7 @@ type Adapter struct {
 	verbs       http.Handler
 	hubURL      string
 	titleModel  assistanttitle.ModelFunc
+	signingKey  []byte
 
 	titleCtx            context.Context
 	titleCancel         context.CancelFunc
@@ -127,6 +130,7 @@ func New(opts Options) (*Adapter, error) {
 		backends:            opts.Backends,
 		hubURL:              strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/"),
 		titleModel:          opts.TitleModel,
+		signingKey:          append([]byte(nil), opts.SigningKey...),
 		titleCtx:            titleCtx,
 		titleCancel:         titleCancel,
 		titleInFlight:       map[string]struct{}{},
@@ -207,22 +211,75 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 	if id == "" && req.ClientRequestID != "" {
 		id = ownSession(req.ClientRequestID)
 	}
+	_, isSubagent := ParseSubagentSettings(req.Settings)
+	wantPrivateSubagent := isSubagent && req.Visibility == assistant.VisibilityPrivate
+	vis := assistant.VisibilityShared
+	createdBy := actor
+	if wantPrivateSubagent {
+		vis = assistant.VisibilityPrivate
+		if strings.TrimSpace(req.Owner) != "" {
+			createdBy = strings.TrimSpace(req.Owner)
+		}
+	}
+	turnOwner := ""
+	if wantPrivateSubagent {
+		turnOwner = createdBy
+	}
+	allowExisting := func(sess assistant.Session) (bool, string) {
+		if sess.Visibility == assistant.VisibilityShared {
+			return true, ""
+		}
+		existingSub, ok := ParseSubagentSettings(sess.Settings)
+		if !ok {
+			return false, ""
+		}
+		owner := strings.TrimSpace(existingSub.Owner)
+		if owner == "" {
+			owner = sess.CreatedBy
+		}
+		if owner != "" && (owner == strings.TrimSpace(req.Owner) || owner == actor) {
+			return true, owner
+		}
+		if owner != "" && a.hooks != nil && a.hooks.Store != nil {
+			pAgent := strings.TrimSpace(existingSub.ParentAgentRef)
+			if pAgent == "" {
+				pAgent = req.Scope.Owner
+			}
+			for _, candidate := range []string{actor, strings.TrimPrefix(actor, "/")} {
+				if candidate == "" {
+					continue
+				}
+				if okGrant, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Scope.Cluster, candidate, pAgent, existingSub.ParentSessionID, owner); gerr == nil && okGrant {
+					return true, owner
+				}
+			}
+		}
+		return false, ""
+	}
 	switch sess, err := a.engine.Session(ctx, req.Scope, viewer, id); {
 	case id != "" && err == nil:
-		if sess.Visibility != assistant.VisibilityShared {
+		allowed, resolvedOwner := allowExisting(sess)
+		if !allowed {
 			return assistant.Turn{}, fmt.Errorf("%w: runs cannot continue a private session", assistantengine.ErrInvalid)
+		}
+		if resolvedOwner != "" {
+			turnOwner = resolvedOwner
 		}
 	case id == "" || errors.Is(err, assistantstore.ErrNotFound):
 		session, err := a.engine.CreateSession(ctx, req.Scope, viewer, assistantengine.SessionSpec{
-			ID: id, Title: SessionTitle(req.Title, MaxSessionTitleRunes), Visibility: assistant.VisibilityShared, Settings: req.Settings, CreatedBy: actor,
+			ID: id, Title: SessionTitle(req.Title, MaxSessionTitleRunes), Visibility: vis, Settings: req.Settings, CreatedBy: createdBy,
 		})
 		if errors.Is(err, assistantstore.ErrExists) {
 			existing, gerr := a.engine.Session(ctx, req.Scope, viewer, id)
 			if gerr != nil {
 				return assistant.Turn{}, fmt.Errorf("reading existing session for run: %w", gerr)
 			}
-			if existing.Visibility != assistant.VisibilityShared {
+			allowed, resolvedOwner := allowExisting(existing)
+			if !allowed {
 				return assistant.Turn{}, fmt.Errorf("%w: runs cannot continue a private session", assistantengine.ErrInvalid)
+			}
+			if resolvedOwner != "" {
+				turnOwner = resolvedOwner
 			}
 		} else if err != nil {
 			return assistant.Turn{}, fmt.Errorf("creating the run's session: %w", err)
@@ -233,7 +290,11 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 	default:
 		return assistant.Turn{}, err
 	}
-	turn, err := a.engine.StartTurn(ctx, req.Scope, viewer, id, assistantengine.TurnRequest{
+	turnViewer := viewer
+	if turnOwner != "" {
+		turnViewer = system(turnOwner)
+	}
+	turn, err := a.engine.StartTurn(ctx, req.Scope, turnViewer, id, assistantengine.TurnRequest{
 		Content: req.Input, ClientRequestID: req.ClientRequestID, Trigger: req.Trigger,
 	})
 	if err != nil {
@@ -271,11 +332,12 @@ func (a *Adapter) policy(assistant.Scope) assistantengine.Policy {
 }
 
 // onSessionEdited cascades a one-way private -> shared promotion to any
-// private Side Questions attached to the promoted parent session.
+// private Side Questions or delegated subagent sessions attached to the
+// promoted parent session (including cross-agent subagent workers).
 // It also allows the creator (or system) to retry a shared edit-session call to
-// promote any straggling private Side Questions.
+// promote any straggling private child sessions.
 func (a *Adapter) onSessionEdited(ctx context.Context, viewer assistant.Viewer, before, after assistant.Session, update assistantstore.SessionUpdate) error {
-	if _, isSQ := parseSideQuestionSettings(after.Settings); isSQ {
+	if IsHiddenChildSession(after.Settings) {
 		return nil
 	}
 	isPromotion := before.Visibility == assistant.VisibilityPrivate && after.Visibility == assistant.VisibilityShared
@@ -287,44 +349,74 @@ func (a *Adapter) onSessionEdited(ctx context.Context, viewer assistant.Viewer, 
 	if !isPromotion && !isRetry {
 		return nil
 	}
-	var toPromote []string
-	for _, archived := range []bool{false, true} {
-		continueToken := ""
-		for {
-			page, err := a.engine.Sessions(ctx, after.Scope, viewer, assistantstore.ListSessionsOptions{
-				Archived:      archived,
-				Visibility:    assistant.VisibilityPrivate,
-				IncludeHidden: true,
-				SettingsMatch: map[string]string{
-					"kind":            "side-question",
-					"parentSessionId": after.ID,
-				},
-				Limit:    assistantstore.MaxLimit,
-				Continue: continueToken,
-			})
-			if err != nil {
-				return err
-			}
-			for _, sess := range page.Sessions {
-				if sess.ID == after.ID || sess.Visibility != assistant.VisibilityPrivate {
-					continue
+	type promoTarget struct {
+		scope assistant.Scope
+		id    string
+	}
+	var toPromote []promoTarget
+	collectFrom := func(targetScope assistant.Scope, kind string) error {
+		for _, archived := range []bool{false, true} {
+			continueToken := ""
+			for {
+				page, err := a.engine.Sessions(ctx, targetScope, viewer, assistantstore.ListSessionsOptions{
+					Archived:      archived,
+					Visibility:    assistant.VisibilityPrivate,
+					IncludeHidden: true,
+					SettingsMatch: map[string]string{
+						"kind":            kind,
+						"parentSessionId": after.ID,
+					},
+					Limit:    assistantstore.MaxLimit,
+					Continue: continueToken,
+				})
+				if err != nil {
+					return err
 				}
-				sq, ok := parseSideQuestionSettings(sess.Settings)
-				if !ok || strings.TrimSpace(sq.ParentSessionID) != after.ID {
-					continue
+				for _, sess := range page.Sessions {
+					if sess.ID == after.ID || sess.Visibility != assistant.VisibilityPrivate {
+						continue
+					}
+					if kind == "side-question" {
+						sq, ok := parseSideQuestionSettings(sess.Settings)
+						if !ok || strings.TrimSpace(sq.ParentSessionID) != after.ID {
+							continue
+						}
+					} else {
+						sub, ok := ParseSubagentSettings(sess.Settings)
+						if !ok || strings.TrimSpace(sub.ParentSessionID) != after.ID {
+							continue
+						}
+						if sub.ParentAgentRef != "" && sub.ParentAgentRef != after.Scope.Owner {
+							continue
+						}
+					}
+					toPromote = append(toPromote, promoTarget{scope: targetScope, id: sess.ID})
 				}
-				toPromote = append(toPromote, sess.ID)
+				if page.Continue == "" {
+					break
+				}
+				continueToken = page.Continue
 			}
-			if page.Continue == "" {
-				break
-			}
-			continueToken = page.Continue
+		}
+		return nil
+	}
+	if err := collectFrom(after.Scope, "side-question"); err != nil {
+		return err
+	}
+	scopes, err := a.clusterAgentScopes(ctx, after.Scope.Cluster)
+	if err != nil {
+		// Fall back to the parent's own agent scope when cluster listing is unavailable.
+		scopes = []assistant.Scope{after.Scope}
+	}
+	for _, sc := range scopes {
+		if err := collectFrom(sc, sessionKindSubagent); err != nil {
+			return err
 		}
 	}
 	shared := assistant.VisibilityShared
 	var errs []error
-	for _, id := range toPromote {
-		if _, err := a.engine.EditSession(ctx, after.Scope, viewer, id, assistantstore.SessionUpdate{
+	for _, t := range toPromote {
+		if _, err := a.engine.EditSession(ctx, t.scope, viewer, t.id, assistantstore.SessionUpdate{
 			Visibility: &shared,
 		}); err != nil && !errors.Is(err, assistantstore.ErrNotFound) {
 			errs = append(errs, err)

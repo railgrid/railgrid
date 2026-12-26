@@ -65,6 +65,10 @@ type StartRequest struct {
 	Title string
 	// Settings initializes a newly created session's settings JSON.
 	Settings json.RawMessage
+	// Visibility sets a newly created session's visibility (empty defaults to shared).
+	Visibility assistant.Visibility
+	// Owner overrides CreatedBy for private delegated subagent sessions.
+	Owner string
 	// Actor is who the turn runs for: the person who started the run, or the
 	// Schedule, Trigger or Channel that did.
 	Actor string

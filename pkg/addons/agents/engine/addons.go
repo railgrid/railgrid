@@ -193,7 +193,7 @@ func (t *refreshingBearerTransport) WrappedRoundTripper() http.RoundTripper {
 // identity is meant to reach every add-on's endpoint (spec.workspacePermissions not None):
 // then one that refuses it is reported too, where otherwise an add-on the
 // Agent was not granted is left out in silence, as a person's choice.
-func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, background bool, token func(context.Context) (string, error), skipGroups ...string) []tools.Source {
+func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, background bool, token func(context.Context) (string, error), turnSigning []byte, agentUID, turnID string, skipGroups ...string) []tools.Source {
 	bearer, err := token(ctx)
 	if err != nil {
 		return []tools.Source{failing(fmt.Errorf("the add-ons' tools: minting the agent's token: %w", err))}
@@ -222,11 +222,10 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, b
 			// should be: its mcp is otherwise a person's grant.
 			ForbiddenIsNone:     !granted,
 			AllowedSourceGroups: []string{b.group},
-			// App Studio asks for a new add-on project's development
-			// add-on for the person whose chat turn created it, once it
-			// has checked the turn is this Agent's and live
-			// (apps/projects OnBehalf): it needs to know the turn.
-			NameTurn: b.group == appsv1alpha1.GroupName,
+			// Pass turn ID and per-addon HMAC turnToken so any bound add-on
+			// can verify the invoking turn via POST agents/{name}/resolve-turn.
+			NameTurn:  true,
+			TurnToken: ComputeTurnToken(turnSigning, cluster, agentUID, turnID, b.group),
 		}
 		if background && b.group == aiv1alpha1.GroupName {
 			src = gateAIWriteTools(src)

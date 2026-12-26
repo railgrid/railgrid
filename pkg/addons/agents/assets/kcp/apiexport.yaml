@@ -291,17 +291,17 @@ spec:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: runs
-    schema: v261228-a7c7acee12.runs.agents.ai.railgrid.ai
+    schema: v261226-f9c813a59.runs.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: schedules
-    schema: v261228-a7c7acee12.schedules.agents.ai.railgrid.ai
+    schema: v261226-f9c813a59.schedules.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: triggers
-    schema: v261228-a7c7acee12.triggers.agents.ai.railgrid.ai
+    schema: v261226-f9c813a59.triggers.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai
@@ -380,6 +380,43 @@ spec:
   - group: agents.ai.railgrid.ai
     name: agents/workspace
     schema: v261220-9686cc1f9.workspace.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  # Generic delegated subagent verbs: turn token resolution, wake, group status, and children listing.
+  - group: agents.ai.railgrid.ai
+    name: agents/resolve-turn
+    schema: v261226-f9c813a59.resolve-turn.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/wake
+    schema: v261226-f9c813a59.wake.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/update-subagent-group
+    schema: v261226-f9c813a59.update-subagent-group.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/children
+    schema: v261226-f9c813a59.children.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:

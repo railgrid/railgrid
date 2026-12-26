@@ -601,6 +601,82 @@ type WorkspaceRequest struct {
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 }
 
+// ResolveTurnRequest is the payload of the "resolve-turn" verb: verify an MCP
+// turn token and mint a delegation grant for the calling add-on.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=resolve-turn,scope=Cluster
+type ResolveTurnRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// Input is the request body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
+// WakeRequest is the payload of the "wake" verb: admit an AddonEvent turn on
+// a session, returning 409 Conflict when a turn is already active.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=wake,scope=Cluster
+type WakeRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// Input is the request body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
+// UpdateSubagentGroupRequest is the payload of the "update-subagent-group"
+// verb: update group status or worker state on delegated subagent sessions.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=update-subagent-group,scope=Cluster
+type UpdateSubagentGroupRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// Input is the request body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
+// ChildrenRequest is the payload of the "children" verb: list delegated
+// subagent child sessions for a parent session.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=children,scope=Cluster
+type ChildrenRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// Input is the request body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
@@ -635,6 +711,10 @@ func init() {
 			&RespondRequest{},
 			&TurnStatusRequest{},
 			&WorkspaceRequest{},
+			&ResolveTurnRequest{},
+			&WakeRequest{},
+			&UpdateSubagentGroupRequest{},
+			&ChildrenRequest{},
 		)
 		return nil
 	})

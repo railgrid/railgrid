@@ -557,3 +557,29 @@ func (s *Store) DeleteCommandMarks(ctx context.Context, cluster, channelUID stri
 	_, err := s.db.ExecContext(ctx, `DELETE FROM agents_channel_inbound WHERE cluster = $1 AND channel = $2`, cluster, channelUID)
 	return err
 }
+
+func (s *Store) PutDelegationGrant(ctx context.Context, cluster, grantee, parentAgent, parentSessionID, owner string) error {
+	if cluster == "" || grantee == "" || parentAgent == "" || parentSessionID == "" || owner == "" {
+		return invalid("cluster, grantee, parent agent, parent session id and owner")
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO agents_delegation_grants (cluster, grantee, parent_agent, parent_session_id, owner)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT DO NOTHING`,
+		cluster, grantee, parentAgent, parentSessionID, owner)
+	return err
+}
+
+func (s *Store) HasDelegationGrant(ctx context.Context, cluster, grantee, parentAgent, parentSessionID, owner string) (bool, error) {
+	if cluster == "" || grantee == "" || parentAgent == "" || parentSessionID == "" || owner == "" {
+		return false, nil
+	}
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM agents_delegation_grants
+			WHERE cluster = $1 AND grantee = $2 AND parent_agent = $3 AND parent_session_id = $4 AND owner = $5
+		)`,
+		cluster, grantee, parentAgent, parentSessionID, owner).Scan(&exists)
+	return exists, err
+}

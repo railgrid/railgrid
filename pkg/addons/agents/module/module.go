@@ -12,6 +12,7 @@ package module
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strings"
 	"time"
@@ -169,7 +170,7 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 	if err != nil {
 		return mount, err
 	}
-	eng, err := newEngine(config, hooks, turns, studioBackends, opts)
+	eng, err := newEngine(config, hooks, turns, studioBackends, opts, key)
 	if err != nil {
 		return mount, err
 	}
@@ -227,6 +228,7 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 				Store:              own,
 				Turns:              turns,
 				Engine:             eng,
+				Subagents:          eng,
 				PublicURL:          publicURL,
 				Key:                key,
 				Attachments:        files,
@@ -257,7 +259,12 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 // newEngine is the assistant turn engine, with the add-on's hooks, on the
 // assistant store. A turn reaches the other add-ons' mcp resources through
 // the kcp the add-on's kubeconfig names, with the Agent's own token.
-func newEngine(config *rest.Config, hooks *engine.Hooks, turns assistantstore.Store, studioBackends appsbackend.Backends, opts module.Options) (*engine.Adapter, error) {
+func newEngine(config *rest.Config, hooks *engine.Hooks, turns assistantstore.Store, studioBackends appsbackend.Backends, opts module.Options, signingKey []byte) (*engine.Adapter, error) {
+	var turnKey []byte
+	if len(signingKey) > 0 {
+		sum := sha256.Sum256(append([]byte("railgrid-agents-turn-token:"), signingKey...))
+		turnKey = sum[:]
+	}
 	return engine.New(engine.Options{
 		Hooks:    hooks,
 		Store:    turns,
@@ -266,6 +273,7 @@ func newEngine(config *rest.Config, hooks *engine.Hooks, turns assistantstore.St
 		// Where a harness on an edge reaches kcp: its self-configuration
 		// tools are the add-on's mcp resource there.
 		HubExternalURL: opts.Env("RAILGRID_HUB_EXTERNAL_URL"),
+		SigningKey:     turnKey,
 		Runtimes: map[string]runtime.Runtime{
 			modelruntime.Name: modelruntime.New(modelruntime.Options{}),
 			harness.Name:      harness.New(harness.Options{}),

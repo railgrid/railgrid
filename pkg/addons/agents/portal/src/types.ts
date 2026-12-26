@@ -119,6 +119,94 @@ export interface RunSessionSettings {
   folder?: string
   project?: string
   hidden?: boolean
+  kind?: 'subagent' | string
+  parentSessionId?: string
+  parentAgentRef?: string
+  parentItemSeq?: number
+  visibility?: 'private' | 'shared'
+  owner?: string
+  subagent?: RunSubagentSettings
+}
+
+export interface RunResourceRef {
+  group: string
+  resource: string
+  name: string
+  label?: string
+}
+
+export interface RunVerbTarget {
+  group: string
+  version: string
+  resource: string
+  name: string
+  verb: string
+}
+
+export interface RunSubagentBadge {
+  label: string
+  tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger'
+  href?: string
+  resourceRef?: RunResourceRef
+}
+
+export interface RunSubagentMetaItem {
+  label: string
+  value: string
+  mono?: boolean
+}
+
+export interface RunSubagentGroupStatus {
+  label: string
+  tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger'
+  actionable?: boolean
+  badges?: RunSubagentBadge[]
+  updatedAt?: string
+}
+
+export interface RunSubagentGroupActions {
+  detach?: RunVerbTarget
+  cancel?: RunVerbTarget
+}
+
+export interface RunSubagentSettings {
+  groupId: string
+  groupTitle?: string
+  kindLabel: string
+  addon: string
+  role: string
+  roleKind: 'worker' | 'reviewer' | 'planner' | 'custom' | string
+  contextMode: 'parent-snapshot' | 'artifacts-only' | 'none' | string
+  workerState?: 'working' | 'waiting' | 'blocked' | 'done' | 'failed' | string
+  groupStatus?: RunSubagentGroupStatus
+  groupActions?: RunSubagentGroupActions
+  metadata?: RunSubagentMetaItem[]
+}
+
+export interface SubagentPendingRequest {
+  id: string
+  turnId: string
+  kind: 'approval' | 'input' | string
+  prompt: string
+  payload?: Record<string, unknown>
+  createdAt: string
+}
+
+export interface SubagentChildEntry {
+  agentRef: string
+  sessionId: string
+  title: string
+  visibility: 'private' | 'shared'
+  createdBy?: string
+  parentSessionId: string
+  parentAgentRef?: string
+  parentItemSeq: number
+  subagent: RunSubagentSettings
+  activeTurnId?: string
+  activeTurnState?: string
+  pendingRequests?: SubagentPendingRequest[]
+  createdAt: string
+  updatedAt: string
 }
 
 export interface RunSpec {
@@ -733,7 +821,7 @@ export interface TriggerFilterVerdict {
 
 export { activeRequestKindForTurn, isWaitingOnQuestion, pendingIsQuestion } from '@portal/agentkit/thread/types'
 export type {
-  AgentQuestion, AvailableCommand, ChatMessage, ChatProgress, ChatTraceBlock, ConfigOption, ConfigOptionValue, ContextUsage, DelegatedCall,
+  AddonEventMeta, AgentQuestion, AvailableCommand, ChatMessage, ChatProgress, ChatTraceBlock, ConfigOption, ConfigOptionValue, ContextUsage, DelegatedCall,
   EventType, Item, ItemStatus, ItemType, PendingApproval, PullRequestProvider, PullRequestState,
   QuestionAnswers, QuestionReply, Request, RequestKind, Session, SessionEvent, SessionSnapshot, SubagentCall,
   SubagentStatus, SubagentStep, SubagentTurn, ToolApp, ToolCall, ToolUI, ToolUIPlacement,

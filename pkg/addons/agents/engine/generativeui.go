@@ -44,35 +44,52 @@ func (a *Adapter) generativeUITools(tc assistantengine.TurnContext) tools.Source
 		}
 		// Never escalate to System: private conversations stay visible only to viewers who may see them.
 		viewer := assistant.Viewer{User: actor}
-		before := int64(math.MaxInt64)
-		for page := 0; page < maxGenerativeUILookupPages; page++ {
-			items, err := a.engine.Items(ctx, tc.Session.Scope, viewer, tc.Session.ID, assistantstore.ListOptions{
-				Before: before,
-				Limit:  generativeUILookupPageSize,
-			})
-			if err != nil {
-				return nil, err
+		findIn := func(scope assistant.Scope, sessionID string, maxSeq int64) (*tools.UIReceipt, error) {
+			before := int64(math.MaxInt64)
+			if maxSeq > 0 && maxSeq < math.MaxInt64 {
+				before = maxSeq + 1
 			}
-			for i := len(items) - 1; i >= 0; i-- {
-				it := items[i]
-				if it.Type != assistant.ItemToolCall || it.Status != assistant.ItemCompleted || len(it.Data) == 0 {
-					continue
+			for page := 0; page < maxGenerativeUILookupPages; page++ {
+				items, err := a.engine.Items(ctx, scope, viewer, sessionID, assistantstore.ListOptions{
+					Before: before,
+					Limit:  generativeUILookupPageSize,
+				})
+				if err != nil {
+					return nil, err
 				}
-				var td struct {
-					Error bool             `json:"error"`
-					UI    *tools.UIReceipt `json:"ui"`
+				for i := len(items) - 1; i >= 0; i-- {
+					it := items[i]
+					if maxSeq > 0 && it.Seq > maxSeq {
+						continue
+					}
+					if it.Type != assistant.ItemToolCall || it.Status != assistant.ItemCompleted || len(it.Data) == 0 {
+						continue
+					}
+					var td struct {
+						Error bool             `json:"error"`
+						UI    *tools.UIReceipt `json:"ui"`
+					}
+					if err := json.Unmarshal(it.Data, &td); err != nil || td.Error || td.UI == nil {
+						continue
+					}
+					if strings.EqualFold(strings.TrimSpace(td.UI.ID), id) {
+						return td.UI, nil
+					}
 				}
-				if err := json.Unmarshal(it.Data, &td); err != nil || td.Error || td.UI == nil {
-					continue
+				if len(items) < generativeUILookupPageSize || items[0].Seq <= 1 || items[0].Seq >= before {
+					break
 				}
-				if strings.EqualFold(strings.TrimSpace(td.UI.ID), id) {
-					return td.UI, nil
-				}
+				before = items[0].Seq
 			}
-			if len(items) < generativeUILookupPageSize || items[0].Seq <= 1 || items[0].Seq >= before {
-				break
+			return nil, nil
+		}
+		if receipt, err := findIn(tc.Session.Scope, tc.Session.ID, 0); err != nil || receipt != nil {
+			return receipt, err
+		}
+		if sub, ok := ParseSubagentSettings(tc.Session.Settings); ok && sub.ParentSessionID != "" && sub.ParentItemSeq > 0 {
+			if parentScope, found := a.parentScopeFor(ctx, tc.Session.Scope, sub.ParentAgentRef); found {
+				return findIn(parentScope, sub.ParentSessionID, sub.ParentItemSeq)
 			}
-			before = items[0].Seq
 		}
 		return nil, nil
 	})

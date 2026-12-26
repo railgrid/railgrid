@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261228-a7c7acee12.triggers.agents.ai.railgrid.ai
+  name: v261226-f9c813a59.triggers.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -119,16 +119,294 @@ spec:
                     (true); other triggers (schedule, heartbeat, wakeup, event, channel)
                     default to visible (false).
                   type: boolean
+                kind:
+                  description: Kind marks a delegated child session ("subagent").
+                    Empty creates a normal top-level session.
+                  enum:
+                  - ""
+                  - subagent
+                  type: string
+                owner:
+                  description: Owner records the verified owning human user when Visibility
+                    is "private".
+                  maxLength: 253
+                  type: string
+                parentAgentRef:
+                  description: ParentAgentRef names the parent session's agent (supports
+                    cross-agent children).
+                  maxLength: 253
+                  type: string
+                parentItemSeq:
+                  description: ParentItemSeq pins the parent transcript snapshot cutoff
+                    for parent-snapshot / artifacts-only.
+                  format: int64
+                  minimum: 0
+                  type: integer
+                parentSessionId:
+                  description: ParentSessionID links a delegated subagent session
+                    to its parent session.
+                  maxLength: 253
+                  type: string
                 project:
                   description: |-
                     Project associates the new session with an Apps Project (session.settings.project / projects).
                     Soft metadata link: does not fail if the project does not exist.
                   maxLength: 253
                   type: string
+                subagent:
+                  description: Subagent holds domain-agnostic delegated subagent metadata.
+                  properties:
+                    addon:
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    contextMode:
+                      enum:
+                      - parent-snapshot
+                      - artifacts-only
+                      - none
+                      type: string
+                    groupActions:
+                      description: RunSubagentGroupActions names user-invoked lifecycle
+                        verbs for the Delete modal.
+                      properties:
+                        cancel:
+                          description: RunVerbTarget identifies a custom verb invoked
+                            by the portal as the signed-in user.
+                          properties:
+                            group:
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            name:
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            resource:
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            verb:
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            version:
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - group
+                          - name
+                          - resource
+                          - verb
+                          - version
+                          type: object
+                        detach:
+                          description: RunVerbTarget identifies a custom verb invoked
+                            by the portal as the signed-in user.
+                          properties:
+                            group:
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            name:
+                              maxLength: 253
+                              minLength: 1
+                              type: string
+                            resource:
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            verb:
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                            version:
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - group
+                          - name
+                          - resource
+                          - verb
+                          - version
+                          type: object
+                      type: object
+                    groupId:
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                    groupResource:
+                      description: RunResourceRef identifies a workspace resource
+                        for console deep-linking.
+                      properties:
+                        group:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        name:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        resource:
+                          maxLength: 63
+                          minLength: 1
+                          type: string
+                        version:
+                          maxLength: 63
+                          minLength: 1
+                          type: string
+                      required:
+                      - group
+                      - name
+                      - resource
+                      - version
+                      type: object
+                    groupStatus:
+                      description: RunSubagentGroupStatus is the live group-wide status
+                        shown on delegated workers.
+                      properties:
+                        actionable:
+                          type: boolean
+                        badges:
+                          items:
+                            description: RunSubagentBadge is one generic pill rendered
+                              on a delegated subagent group header.
+                            properties:
+                              href:
+                                maxLength: 512
+                                type: string
+                              label:
+                                maxLength: 80
+                                minLength: 1
+                                type: string
+                              resourceRef:
+                                description: RunResourceRef identifies a workspace
+                                  resource for console deep-linking.
+                                properties:
+                                  group:
+                                    maxLength: 253
+                                    minLength: 1
+                                    type: string
+                                  name:
+                                    maxLength: 253
+                                    minLength: 1
+                                    type: string
+                                  resource:
+                                    maxLength: 63
+                                    minLength: 1
+                                    type: string
+                                  version:
+                                    maxLength: 63
+                                    minLength: 1
+                                    type: string
+                                required:
+                                - group
+                                - name
+                                - resource
+                                - version
+                                type: object
+                              tone:
+                                enum:
+                                - ""
+                                - neutral
+                                - info
+                                - success
+                                - warning
+                                - danger
+                                type: string
+                            required:
+                            - label
+                            type: object
+                          maxItems: 8
+                          type: array
+                        label:
+                          maxLength: 80
+                          minLength: 1
+                          type: string
+                        tone:
+                          enum:
+                          - ""
+                          - neutral
+                          - info
+                          - success
+                          - warning
+                          - danger
+                          type: string
+                        updatedAt:
+                          type: string
+                      required:
+                      - label
+                      type: object
+                    groupTitle:
+                      maxLength: 200
+                      type: string
+                    kindLabel:
+                      maxLength: 40
+                      minLength: 1
+                      type: string
+                    metadata:
+                      items:
+                        description: RunSubagentMetaItem is one key/value item shown
+                          in a drilled-in worker header.
+                        properties:
+                          label:
+                            maxLength: 40
+                            minLength: 1
+                            type: string
+                          mono:
+                            type: boolean
+                          value:
+                            maxLength: 200
+                            minLength: 1
+                            type: string
+                        required:
+                        - label
+                        - value
+                        type: object
+                      maxItems: 8
+                      type: array
+                    role:
+                      maxLength: 64
+                      minLength: 1
+                      type: string
+                    roleKind:
+                      enum:
+                      - worker
+                      - reviewer
+                      - planner
+                      - custom
+                      type: string
+                    workerState:
+                      enum:
+                      - ""
+                      - working
+                      - waiting
+                      - blocked
+                      - done
+                      - failed
+                      type: string
+                  required:
+                  - addon
+                  - contextMode
+                  - groupId
+                  - kindLabel
+                  - role
+                  - roleKind
+                  type: object
                 title:
                   description: Title names the new session. Empty falls back to the
                     run's input preview.
                   maxLength: 200
+                  type: string
+                visibility:
+                  description: Visibility sets a delegated subagent session's visibility
+                    ("shared" or "private").
+                  enum:
+                  - ""
+                  - shared
+                  - private
                   type: string
               type: object
               x-kubernetes-validations:

@@ -65,9 +65,10 @@ type Request struct {
 	Name           string
 	Trigger        string
 	Input          string
-	SessionID      string
-	Session        *agentsv1alpha1.RunSessionSettings
-	Delivery       *agentsv1alpha1.RunDelivery
+	SessionID       string
+	Session         *agentsv1alpha1.RunSessionSettings
+	SubagentGroupID string
+	Delivery        *agentsv1alpha1.RunDelivery
 	IdempotencyKey string
 	// HarnessSettings and Repository are a harness run's.
 	HarnessSettings *agentsv1alpha1.RunHarnessSettings
@@ -145,6 +146,11 @@ func Create(ctx context.Context, c client.Client, s store.Store, cluster string,
 		},
 	}
 	run.Annotations = map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputPending}
+	if ns := run.Spec.Session; ns != nil && ns.Subagent != nil && ns.Subagent.GroupID != "" {
+		run.Labels[agentsv1alpha1.RunSubagentGroupLabel] = Label(ns.Subagent.GroupID)
+	} else if g := strings.TrimSpace(req.SubagentGroupID); g != "" {
+		run.Labels[agentsv1alpha1.RunSubagentGroupLabel] = Label(g)
+	}
 	for k, v := range ParentLabels(req.ParentRunRef) {
 		run.Labels[k] = v
 	}
@@ -323,6 +329,41 @@ func ValidateSession(s *agentsv1alpha1.RunSessionSettings, agent *agentsv1alpha1
 			return errors.New("session.edgeWorkspace is for a Harness agent")
 		}
 	}
+	if s.Kind != "" && s.Kind != "subagent" {
+		return errors.New("session.kind must be empty or subagent")
+	}
+	if s.Visibility != "" && s.Visibility != "shared" && s.Visibility != "private" {
+		return errors.New("session.visibility must be shared or private")
+	}
+	if s.Kind == "subagent" {
+		if s.ParentSessionID == "" {
+			return errors.New("session.parentSessionId is required when session.kind is subagent")
+		}
+		if s.Subagent == nil {
+			return errors.New("session.subagent is required when session.kind is subagent")
+		}
+		sub := s.Subagent
+		if sub.GroupID == "" || sub.KindLabel == "" || sub.Addon == "" || sub.Role == "" {
+			return errors.New("session.subagent requires groupId, kindLabel, addon, and role")
+		}
+		switch sub.RoleKind {
+		case "worker", "reviewer", "planner", "custom":
+		default:
+			return errors.New("session.subagent.roleKind must be worker, reviewer, planner, or custom")
+		}
+		switch sub.ContextMode {
+		case "parent-snapshot", "artifacts-only", "none":
+		default:
+			return errors.New("session.subagent.contextMode must be parent-snapshot, artifacts-only, or none")
+		}
+		switch sub.WorkerState {
+		case "", "working", "waiting", "blocked", "done", "failed":
+		default:
+			return errors.New("session.subagent.workerState must be working, waiting, blocked, done, or failed")
+		}
+	} else if s.Visibility == "private" {
+		return errors.New("session.visibility private is only allowed for delegated subagent sessions")
+	}
 	return nil
 }
 
@@ -332,9 +373,15 @@ func NormalizeSession(s *agentsv1alpha1.RunSessionSettings) *agentsv1alpha1.RunS
 		return nil
 	}
 	out := &agentsv1alpha1.RunSessionSettings{
-		Title:   strings.TrimSpace(s.Title),
-		Folder:  strings.TrimSpace(s.Folder),
-		Project: strings.TrimSpace(s.Project),
+		Title:           strings.TrimSpace(s.Title),
+		Folder:          strings.TrimSpace(s.Folder),
+		Project:         strings.TrimSpace(s.Project),
+		Kind:            strings.TrimSpace(s.Kind),
+		ParentSessionID: strings.TrimSpace(s.ParentSessionID),
+		ParentAgentRef:  strings.TrimSpace(s.ParentAgentRef),
+		ParentItemSeq:   s.ParentItemSeq,
+		Visibility:      strings.TrimSpace(s.Visibility),
+		Owner:           strings.TrimSpace(s.Owner),
 	}
 	if s.Hidden != nil {
 		v := *s.Hidden
@@ -352,7 +399,21 @@ func NormalizeSession(s *agentsv1alpha1.RunSessionSettings) *agentsv1alpha1.RunS
 			BaseRef:         strings.TrimSpace(ew.BaseRef),
 		}
 	}
-	if out.Title == "" && out.Folder == "" && out.Project == "" && out.EdgeWorkspace == nil && out.Hidden == nil {
+	if sub := s.Subagent; sub != nil {
+		copied := sub.DeepCopy()
+		copied.GroupID = strings.TrimSpace(copied.GroupID)
+		copied.GroupTitle = strings.TrimSpace(copied.GroupTitle)
+		copied.KindLabel = strings.TrimSpace(copied.KindLabel)
+		copied.Addon = strings.TrimSpace(copied.Addon)
+		copied.Role = strings.TrimSpace(copied.Role)
+		copied.RoleKind = strings.TrimSpace(copied.RoleKind)
+		copied.ContextMode = strings.TrimSpace(copied.ContextMode)
+		copied.WorkerState = strings.TrimSpace(copied.WorkerState)
+		out.Subagent = copied
+	}
+	if out.Title == "" && out.Folder == "" && out.Project == "" && out.EdgeWorkspace == nil &&
+		out.Kind == "" && out.ParentSessionID == "" && out.ParentAgentRef == "" &&
+		out.ParentItemSeq == 0 && out.Visibility == "" && out.Owner == "" && out.Subagent == nil && out.Hidden == nil {
 		return nil
 	}
 	return out

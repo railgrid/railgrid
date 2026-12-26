@@ -109,7 +109,7 @@ func (a *Adapter) RecordHarnessProjectToolCall(ctx context.Context, scope assist
 	if err != nil {
 		return
 	}
-	if _, isSQ := parseSideQuestionSettings(current.Settings); isSQ || HasEdgeWorkspace(current) {
+	if IsHiddenChildSession(current.Settings) || HasEdgeWorkspace(current) {
 		return
 	}
 	nextRaw, changed := mergeSessionProjectSettings(current.Settings, []toolProjectSignal{sig})

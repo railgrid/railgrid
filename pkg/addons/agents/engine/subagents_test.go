@@ -1,0 +1,452 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
+	"github.com/railgrid/railgrid/pkg/addons/agents/store"
+	storememory "github.com/railgrid/railgrid/pkg/addons/agents/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
+	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+)
+
+func testSubagentAdapter(t *testing.T, key []byte) (*Adapter, assistantstore.Store, store.Store, *agentsv1alpha1.Agent, *agentsv1alpha1.Agent) {
+	t.Helper()
+	parentAgent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "coordinator", UID: "coord-uid"},
+		Spec: agentsv1alpha1.AgentSpec{
+			DisplayName: "Coordinator",
+			Runtime: agentsv1alpha1.AgentRuntime{
+				Type: agentsv1alpha1.RuntimeModel,
+				Model: &agentsv1alpha1.AgentModelRuntime{
+					ModelRef: agentsv1alpha1.LocalObjectReference{Name: "gpt-primary"},
+				},
+			},
+		},
+	}
+	workerAgent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "reviewer-agent", UID: "rev-uid"},
+		Spec: agentsv1alpha1.AgentSpec{
+			DisplayName: "Reviewer",
+			Runtime: agentsv1alpha1.AgentRuntime{
+				Type: agentsv1alpha1.RuntimeModel,
+				Model: &agentsv1alpha1.AgentModelRuntime{
+					ModelRef: agentsv1alpha1.LocalObjectReference{Name: "gpt-primary"},
+				},
+			},
+		},
+	}
+	c := fakes.Client(parentAgent, workerAgent)
+	mgr := fakes.Manager{C: c}
+	memStore := assistantmemory.New()
+	ownStore := storememory.New()
+	hooks := &Hooks{Clusters: mgr, Identities: &recordingModelIdentities{}, Store: ownStore, Turns: memStore}
+	adapter, err := New(Options{
+		Hooks:      hooks,
+		Store:      memStore,
+		SigningKey: key,
+		Runtimes:   map[string]runtime.Runtime{modelruntime.Name: modelruntime.New(modelruntime.Options{})},
+	})
+	if err != nil {
+		t.Fatalf("New adapter: %v", err)
+	}
+	t.Cleanup(adapter.Close)
+	return adapter, memStore, ownStore, parentAgent, workerAgent
+}
+
+func TestTurnTokenHMAC(t *testing.T) {
+	key := []byte("super-secret-signing-key")
+	tok := ComputeTurnToken(key, "c1", "uid-1", "turn-1", "orchestrator.example.com")
+	if tok == "" {
+		t.Fatal("expected non-empty turnToken")
+	}
+	if !VerifyTurnToken(key, "c1", "uid-1", "turn-1", "orchestrator.example.com", tok) {
+		t.Fatal("expected valid token to verify")
+	}
+	if VerifyTurnToken(key, "c1", "uid-1", "turn-1", "other.group", tok) {
+		t.Fatal("wrong targetGroup must fail")
+	}
+	if VerifyTurnToken(key, "c1", "uid-1", "turn-2", "orchestrator.example.com", tok) {
+		t.Fatal("wrong turnID must fail")
+	}
+	if VerifyTurnToken(key, "c1", "uid-1", "turn-1", "orchestrator.example.com", tok+"00") {
+		t.Fatal("tampered token must fail")
+	}
+	if ComputeTurnToken(nil, "c1", "uid-1", "turn-1", "orchestrator.example.com") != "" {
+		t.Fatal("empty key must return empty token")
+	}
+}
+
+func TestResolveTurn(t *testing.T) {
+	ctx := context.Background()
+	key := []byte("resolve-key")
+	adapter, st, own, coord, _ := testSubagentAdapter(t, key)
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	sess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-parent", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Title: "Main Thread",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatTurn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		ID: "t-chat", Cluster: "c1", SessionID: sess.ID, Actor: "alice", Trigger: "chat", Status: assistant.TurnRunning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess2, _ := st.CreateSession(ctx, assistant.Session{
+		ID: "s-parent-bg", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Title: "BG Thread",
+	})
+	sess3, _ := st.CreateSession(ctx, assistant.Session{
+		ID: "s-parent-sys", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Title: "Sys Thread",
+	})
+	bgTurn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		ID: "t-bg", Cluster: "c1", SessionID: sess2.ID, Actor: "alice", Trigger: agentsv1alpha1.RunTriggerSchedule, Status: assistant.TurnRunning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sysTurn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		ID: "t-sys", Cluster: "c1", SessionID: sess3.ID, Actor: "system:cron", Trigger: "chat", Status: assistant.TurnRunning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	group := "orchestrator.example.com"
+	tok := ComputeTurnToken(key, "c1", string(coord.UID), chatTurn.ID, group)
+	res, err := adapter.ResolveTurn(ctx, ResolveTurnRequest{
+		Cluster: "c1", Agent: coord, TurnID: chatTurn.ID, TurnToken: tok, TargetGroup: group, Grantee: "system:serviceaccount:orchestrator:sa",
+	})
+	if err != nil {
+		t.Fatalf("ResolveTurn failed: %v", err)
+	}
+	if res.SessionID != sess.ID || res.Actor != "alice" || res.AgentRef != coord.Name || res.Visibility != "private" {
+		t.Fatalf("unexpected resolved parent: %+v", res)
+	}
+	granted, err := own.HasDelegationGrant(ctx, "c1", "system:serviceaccount:orchestrator:sa", coord.Name, sess.ID, "alice")
+	if err != nil || !granted {
+		t.Fatalf("expected delegation grant to be minted, got granted=%v err=%v", granted, err)
+	}
+
+	if _, err := adapter.ResolveTurn(ctx, ResolveTurnRequest{
+		Cluster: "c1", Agent: coord, TurnID: chatTurn.ID, TurnToken: "bad", TargetGroup: group, Grantee: "x",
+	}); !errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected ErrSubagentForbidden for bad token, got %v", err)
+	}
+
+	bgTok := ComputeTurnToken(key, "c1", string(coord.UID), bgTurn.ID, group)
+	if _, err := adapter.ResolveTurn(ctx, ResolveTurnRequest{
+		Cluster: "c1", Agent: coord, TurnID: bgTurn.ID, TurnToken: bgTok, TargetGroup: group, Grantee: "x",
+	}); !errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected ErrSubagentForbidden for background trigger, got %v", err)
+	}
+
+	sysTok := ComputeTurnToken(key, "c1", string(coord.UID), sysTurn.ID, group)
+	if _, err := adapter.ResolveTurn(ctx, ResolveTurnRequest{
+		Cluster: "c1", Agent: coord, TurnID: sysTurn.ID, TurnToken: sysTok, TargetGroup: group, Grantee: "x",
+	}); !errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected ErrSubagentForbidden for system actor, got %v", err)
+	}
+}
+
+func TestWakeSession(t *testing.T) {
+	ctx := context.Background()
+	adapter, st, own, coord, _ := testSubagentAdapter(t, []byte("k"))
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	sess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-priv", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Title: "Private Main",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Without grant -> forbidden
+	if _, err := adapter.WakeSession(ctx, WakeSessionRequest{
+		Cluster: "c1", Agent: coord, SessionID: sess.ID, Source: "Orchestrator", Summary: "PR #1 ready", Content: "details", Caller: "sa-other",
+	}); !errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected ErrSubagentForbidden without grant, got %v", err)
+	}
+
+	// Mint grant
+	if err := own.PutDelegationGrant(ctx, "c1", "sa-orchestrator", coord.Name, sess.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Active turn -> ErrTurnActive
+	activeTurn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		ID: "t-active", Cluster: "c1", SessionID: sess.ID, Actor: "alice", Trigger: "chat", Status: assistant.TurnRunning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.WakeSession(ctx, WakeSessionRequest{
+		Cluster: "c1", Agent: coord, SessionID: sess.ID, Source: "Orchestrator", Summary: "Busy test", Content: "details", Caller: "sa-orchestrator",
+	}); !errors.Is(err, assistantstore.ErrTurnActive) {
+		t.Fatalf("expected ErrTurnActive when session has active turn, got %v", err)
+	}
+
+	// Finish active turn so wake can admit
+	activeTurn.Status = assistant.TurnCompleted
+	if _, err := st.UpdateTurn(ctx, activeTurn); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := adapter.WakeSession(ctx, WakeSessionRequest{
+		Cluster: "c1", Agent: coord, SessionID: sess.ID, IdempotencyKey: "wake-1", Source: "Orchestrator", Summary: "Implementer finished", Tone: "success", Content: "Full worker report", Caller: "sa-orchestrator",
+	})
+	if err != nil {
+		t.Fatalf("WakeSession failed: %v", err)
+	}
+	if res.TurnID == "" || res.SessionID != sess.ID {
+		t.Fatalf("unexpected WakeSession result: %+v", res)
+	}
+	turn, err := st.GetTurn(ctx, "c1", res.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Trigger != agentsv1alpha1.RunTriggerAddonEvent {
+		t.Fatalf("expected Trigger=%q, got %q", agentsv1alpha1.RunTriggerAddonEvent, turn.Trigger)
+	}
+	items, err := st.ListItems(ctx, "c1", sess.ID, assistantstore.ListOptions{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundEvent := false
+	for _, it := range items {
+		if it.Type == assistant.ItemUserMessage && strings.Contains(string(it.Data), `"addonEvent"`) && strings.Contains(string(it.Data), `"Implementer finished"`) {
+			foundEvent = true
+		}
+	}
+	if !foundEvent {
+		t.Fatalf("expected user message item with addonEvent data, got %+v", items)
+	}
+}
+
+func TestSubagentGroupAndChildrenAndSteerAndCascade(t *testing.T) {
+	ctx := context.Background()
+	adapter, st, own, coord, rev := testSubagentAdapter(t, []byte("k"))
+	coordScope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	revScope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: rev.Name, OwnerUID: string(rev.UID)}
+
+	parent, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-main", Scope: coordScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Title: "Main",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := own.PutDelegationGrant(ctx, "c1", "sa-orchestrator", coord.Name, parent.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	implSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": parent.ID, "parentAgentRef": coord.Name, "parentItemSeq": 10, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-1", "groupTitle": "Ship Reverse", "kindLabel": "Orchestrator", "addon": "orchestrator",
+			"role": "Implementer", "roleKind": "worker", "contextMode": "parent-snapshot", "workerState": "working",
+		},
+	})
+	revSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": parent.ID, "parentAgentRef": coord.Name, "parentItemSeq": 10, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-1", "groupTitle": "Ship Reverse", "kindLabel": "Orchestrator", "addon": "orchestrator",
+			"role": "Reviewer", "roleKind": "reviewer", "contextMode": "artifacts-only", "workerState": "working",
+		},
+	})
+
+	implSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-impl", Scope: coordScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Settings: implSettings, Title: "Implementer",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-rev", Scope: revScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Settings: revSettings, Title: "Reviewer",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Update group status across both sessions (Role: "")
+	gs := &agentsv1alpha1.RunSubagentGroupStatus{Label: "PR Open", Tone: "info", UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
+	res, err := adapter.UpdateSubagentGroup(ctx, UpdateSubagentGroupRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, ParentAgentRef: coord.Name, GroupID: "g-1", GroupStatus: gs, Caller: "sa-orchestrator",
+	})
+	if err != nil || res.UpdatedCount != 2 {
+		t.Fatalf("expected 2 updated sessions, got %+v err=%v", res, err)
+	}
+	// Update only Reviewer workerState
+	done := "done"
+	res, err = adapter.UpdateSubagentGroup(ctx, UpdateSubagentGroupRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, ParentAgentRef: coord.Name, GroupID: "g-1", Role: "Reviewer", WorkerState: &done, Caller: "sa-orchestrator",
+	})
+	if err != nil || res.UpdatedCount != 1 {
+		t.Fatalf("expected 1 updated session, got %+v err=%v", res, err)
+	}
+
+	// Unauthorized caller gets forbidden
+	if _, err := adapter.UpdateSubagentGroup(ctx, UpdateSubagentGroupRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, ParentAgentRef: coord.Name, GroupID: "g-1", WorkerState: &done, Caller: "sa-other",
+	}); !errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected ErrSubagentForbidden, got %v", err)
+	}
+
+	// ListSubagentChildren respects viewer visibility
+	bobItems, err := adapter.ListSubagentChildren(ctx, ListSubagentChildrenRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, ParentAgentRef: coord.Name, Viewer: assistant.Viewer{User: "bob"},
+	})
+	if err != nil || len(bobItems) != 0 {
+		t.Fatalf("expected bob to see 0 private children, got %d err=%v", len(bobItems), err)
+	}
+	aliceItems, err := adapter.ListSubagentChildren(ctx, ListSubagentChildrenRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, ParentAgentRef: coord.Name, Viewer: assistant.Viewer{User: "alice"},
+	})
+	if err != nil || len(aliceItems) != 2 {
+		t.Fatalf("expected alice to see 2 children, got %d err=%v", len(aliceItems), err)
+	}
+
+	// SteerSubagent: ungranted returns (false, nil); granted handles it
+	handled, _ := adapter.SteerSubagent(ctx, SteerSubagentRequest{
+		Cluster: "c1", Agent: coord, SessionID: implSess.ID, Content: "hi", Caller: "sa-other",
+	})
+	if handled {
+		t.Fatal("expected ungranted caller not to handle steer")
+	}
+	handled, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
+		Cluster: "c1", Agent: coord, SessionID: implSess.ID, Content: "fix ci", Caller: "sa-orchestrator",
+	})
+	if !handled {
+		t.Fatalf("expected granted caller to be handled (even if no active turn), err=%v", err)
+	}
+
+	// Cross-agent private -> shared cascade on parent EditSession
+	shared := assistant.VisibilityShared
+	if _, err := adapter.Engine().EditSession(ctx, coordScope, assistant.Viewer{User: "alice"}, parent.ID, assistantstore.SessionUpdate{
+		Visibility: &shared,
+	}); err != nil {
+		t.Fatalf("EditSession promote parent: %v", err)
+	}
+	gotImpl, _ := st.GetSession(ctx, coordScope, assistant.Viewer{System: true}, implSess.ID)
+	gotRev, _ := st.GetSession(ctx, revScope, assistant.Viewer{System: true}, revSess.ID)
+	if gotImpl.Visibility != assistant.VisibilityShared || gotRev.Visibility != assistant.VisibilityShared {
+		t.Fatalf("expected cross-agent cascade to shared, got impl=%s rev=%s", gotImpl.Visibility, gotRev.Visibility)
+	}
+}
+
+func TestParentContextAndReadUIFallback(t *testing.T) {
+	ctx := context.Background()
+	adapter, st, _, coord, rev := testSubagentAdapter(t, []byte("k"))
+	coordScope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	revScope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: rev.Name, OwnerUID: string(rev.UID)}
+
+	parent, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-p", Scope: coordScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Title: "Design",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.AppendItem(ctx, assistant.Item{
+		Cluster: "c1", SessionID: parent.ID, ID: "i1", Type: assistant.ItemUserMessage, Status: assistant.ItemCompleted, Content: "SECRET_PARENT_CHAT",
+	})
+	uiItem, _ := st.AppendItem(ctx, assistant.Item{
+		Cluster: "c1", SessionID: parent.ID, ID: "i2", Type: assistant.ItemToolCall, Status: assistant.ItemCompleted,
+		Data: json.RawMessage(`{"ui":{"id":"mock-1","title":"Mock","html":"<div>hi</div>"}}`),
+	})
+	// Item after cutoff must not leak to child read_ui
+	_, _ = st.AppendItem(ctx, assistant.Item{
+		Cluster: "c1", SessionID: parent.ID, ID: "i3", Type: assistant.ItemToolCall, Status: assistant.ItemCompleted,
+		Data: json.RawMessage(`{"ui":{"id":"mock-after","title":"Later","html":"<div>later</div>"}}`),
+	})
+
+	revSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": parent.ID, "parentAgentRef": coord.Name, "parentItemSeq": uiItem.Seq, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-1", "kindLabel": "Orchestrator", "addon": "orchestrator", "role": "Reviewer", "roleKind": "reviewer", "contextMode": "artifacts-only",
+		},
+	})
+	revSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-r", Scope: revScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Settings: revSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := adapter.parentContextSystemPrompts(ctx, assistantengine.TurnContext{Session: revSess, Turn: assistant.Turn{ID: "t1", Actor: "alice"}})
+	joined := strings.Join(blocks, "\n")
+	if strings.Contains(joined, "SECRET_PARENT_CHAT") {
+		t.Fatalf("artifacts-only must not inject parent transcript: %s", joined)
+	}
+
+	forkSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": parent.ID, "parentAgentRef": coord.Name, "parentItemSeq": uiItem.Seq, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-1", "kindLabel": "Orchestrator", "addon": "orchestrator", "role": "Implementer", "roleKind": "worker", "contextMode": "parent-snapshot",
+		},
+	})
+	forkSess := assistant.Session{ID: "s-f", Scope: coordScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Settings: forkSettings}
+	forkBlocks := adapter.parentContextSystemPrompts(ctx, assistantengine.TurnContext{Session: forkSess, Turn: assistant.Turn{ID: "t1", Actor: "alice"}})
+	if !strings.Contains(strings.Join(forkBlocks, "\n"), "SECRET_PARENT_CHAT") {
+		t.Fatalf("parent-snapshot should include parent transcript up to parentItemSeq, got %v", forkBlocks)
+	}
+
+	// Verify generativeUITools parent read_ui fallback up to parentItemSeq & fail-closed on empty Actor
+	src := adapter.generativeUITools(assistantengine.TurnContext{Session: revSess, Turn: assistant.Turn{ID: "t1", Actor: "alice"}})
+	set, err := src.Open(ctx, tools.TurnInfo{Scope: revScope, SessionID: revSess.ID, TurnID: "t1", Actor: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range set.Tools {
+		if tl.Name == "read_ui" {
+			out, err := tl.Exec(ctx, json.RawMessage(`{"id":"mock-1"}`))
+			if err != nil || !strings.Contains(out, "mock-1") {
+				t.Fatalf("expected parent mock-1 receipt, got out=%+v err=%v", out, err)
+			}
+			outAfter, _ := tl.Exec(ctx, json.RawMessage(`{"id":"mock-after"}`))
+			if strings.Contains(outAfter, "<div>later</div>") {
+				t.Fatalf("expected mock-after beyond parentItemSeq not to be visible, got %+v", outAfter)
+			}
+		}
+	}
+
+	emptyActorSrc := adapter.generativeUITools(assistantengine.TurnContext{Session: revSess, Turn: assistant.Turn{ID: "t2", Actor: ""}})
+	emptySet, err := emptyActorSrc.Open(ctx, tools.TurnInfo{Scope: revScope, SessionID: revSess.ID, TurnID: "t2", Actor: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range emptySet.Tools {
+		if tl.Name == "read_ui" {
+			out, _ := tl.Exec(ctx, json.RawMessage(`{"id":"mock-1"}`))
+			if strings.Contains(out, "<div>hi</div>") {
+				t.Fatalf("expected empty Actor read_ui to fail closed, got %+v", out)
+			}
+		}
+	}
+}

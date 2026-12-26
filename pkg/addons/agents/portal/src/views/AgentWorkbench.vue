@@ -10,6 +10,7 @@ const props = defineProps<{
   tabs?: readonly AgentWorkbenchTabDescriptor[]
   hasProject?: boolean
   hasEdgeWorkspace?: boolean
+  hasDelegated?: boolean
   includeAgentTabs?: boolean
   sideQuestionTabs?: readonly AgentWorkbenchTabDescriptor[]
   uiMockTabs?: readonly AgentWorkbenchTabDescriptor[]
@@ -109,6 +110,20 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
       v-show="isActive('code')"
     >
       <slot name="code" />
+    </section>
+
+    <section
+      v-if="hasDelegated"
+      :id="domID('agents-workbench-panel-delegated')"
+      class="agents-workbench-panel"
+      role="tabpanel"
+      :aria-labelledby="panelLabelledBy('delegated')"
+      :aria-label="panelLabel('delegated', 'Delegated')"
+      :class="{ 'is-active': isActive('delegated') }"
+      :aria-hidden="!isActive('delegated') ? 'true' : undefined"
+      v-show="isActive('delegated')"
+    >
+      <slot name="delegated" />
     </section>
 
     <template v-if="includeAgentTabs">
