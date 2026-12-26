@@ -4,6 +4,7 @@ import subagentView from '../components/SubagentWorkbenchView.vue?raw'
 import chatMessage from '../views/ChatMessage.vue?raw'
 import {
   createTranscriptScrollController,
+  LAYOUT_CLAMP_WINDOW_MS,
   POINTER_RELEASE_GRACE_MS,
   USER_SCROLL_INTENT_MS,
 } from './transcriptScroll'
@@ -169,6 +170,53 @@ describe('createTranscriptScrollController', () => {
     expect(s.container.scrollTop).toBe(1300)
   })
 
+  it('unpins on unexplained upward scrolls when layout geometry is unchanged', () => {
+    // Single jump (e.g., find-in-page, Tab/focus from outside, assistive tech)
+    {
+      const s = setup()
+      s.container.scrollTop = 200
+      s.controller.onScroll({ target: s.container } as unknown as Event)
+
+      expect(s.atBottom.value).toBe(false)
+      expect(s.container.scrollTop).toBe(200)
+    }
+
+    // Incremental smooth-scroll steps crossing the 48px threshold by 1px
+    {
+      const s = setup()
+      s.container.scrollTop = 470 // distance = 30px < 48px
+      s.controller.onScroll({ target: s.container } as unknown as Event)
+      expect(s.atBottom.value).toBe(true)
+
+      s.container.scrollTop = 452 // distance = 48px (not < 48px)
+      s.controller.onScroll({ target: s.container } as unknown as Event)
+      expect(s.atBottom.value).toBe(false)
+      expect(s.container.scrollTop).toBe(452)
+    }
+  })
+
+  it('re-pins during LAYOUT_CLAMP_WINDOW_MS after ResizeObserver change and unpins once expired', () => {
+    const s = setup()
+    // ResizeObserver sees a layout height change and snaps to bottom
+    s.container.scrollHeight = 1200
+    s.ro.trigger()
+    expect(s.container.scrollTop).toBe(1200)
+
+    // Clamped scroll event with unchanged final scrollHeight within the clamp window -> stay pinned
+    s.advance(LAYOUT_CLAMP_WINDOW_MS - 10)
+    s.container.scrollTop = 300
+    s.controller.onScroll({ target: s.container } as unknown as Event)
+    expect(s.atBottom.value).toBe(true)
+    expect(s.container.scrollTop).toBe(1200)
+
+    // After the clamp window expires, an unexplained upward scroll unpins
+    s.advance(LAYOUT_CLAMP_WINDOW_MS + 1)
+    s.container.scrollTop = 300
+    s.controller.onScroll({ target: s.container } as unknown as Event)
+    expect(s.atBottom.value).toBe(false)
+    expect(s.container.scrollTop).toBe(300)
+  })
+
   it('unpins on user scroll-up via wheel, touchmove, scrollbar pointerdown, and navigation keys', () => {
     // 1. Wheel up
     {
@@ -310,6 +358,7 @@ describe('createTranscriptScrollController', () => {
     expect(agentChat).toContain('transcriptScroll.preserveScrollTop(')
     expect(agentChat).toContain(":class=\"{ 'is-pinned-bottom': atBottom }\"")
     expect(agentChat).toContain('<AITranscript>')
+    expect(agentChat).toMatch(/atBottom\.value = false\s+card\.scrollIntoView\(/)
     expect(agentChat).not.toContain('followedScrollTop')
     expect(agentChat).not.toContain('logResizeObserver')
 

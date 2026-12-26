@@ -4,6 +4,7 @@ export const TRANSCRIPT_BOTTOM_THRESHOLD_PX = 48
 export const USER_SCROLL_INTENT_MS = 600
 export const POINTER_RELEASE_GRACE_MS = 150
 export const PROGRAMMATIC_TOLERANCE_PX = 2
+export const LAYOUT_CLAMP_WINDOW_MS = 120
 
 export interface TranscriptScrollControllerOptions {
   atBottom: { value: boolean }
@@ -54,7 +55,27 @@ export function createTranscriptScrollController(
   let pointerDownInside = false
   let lastTouchY: number | null = null
   let programmaticScrollTop: number | null = null
+  let lastScrollHeight: number | null = null
+  let lastClientHeight: number | null = null
+  let layoutChangeUntil = 0
   let scrollScheduled = false
+
+  function recordGeometry(el: HTMLElement): void {
+    lastScrollHeight = el.scrollHeight
+    lastClientHeight = el.clientHeight
+  }
+
+  function clearGeometry(): void {
+    lastScrollHeight = null
+    lastClientHeight = null
+    layoutChangeUntil = 0
+  }
+
+  function hasGeometryChanged(el: HTMLElement): boolean {
+    return lastScrollHeight !== null
+      && lastClientHeight !== null
+      && (el.scrollHeight !== lastScrollHeight || el.clientHeight !== lastClientHeight)
+  }
 
   let attachedContainer: HTMLElement | null = null
   let attachedWindow: Window | null = null
@@ -165,11 +186,15 @@ export function createTranscriptScrollController(
     if (!atBottom.value) return
     const el = getContainer()
     if (!el || !el.clientHeight) return
+    if (hasGeometryChanged(el)) {
+      layoutChangeUntil = now() + LAYOUT_CLAMP_WINDOW_MS
+    }
     const previousTop = el.scrollTop
     el.scrollTop = el.scrollHeight
     if (el.scrollTop !== previousTop) {
       programmaticScrollTop = el.scrollTop
     }
+    recordGeometry(el)
   }
 
   function scrollToBottom(): void {
@@ -190,27 +215,42 @@ export function createTranscriptScrollController(
     const userDown = isUserScrollingDown()
     const matchesProgrammatic = programmaticScrollTop !== null
       && Math.abs(el.scrollTop - programmaticScrollTop) <= PROGRAMMATIC_TOLERANCE_PX
+    const geometryChanged = hasGeometryChanged(el)
+    const recentLayoutChange = now() <= layoutChangeUntil
 
     if (atBottom.value) {
       if (userUp && !nearBottom) {
         programmaticScrollTop = null
         atBottom.value = false
+        recordGeometry(el)
         return
       }
-      if (!userUp && !nearBottom) {
-        scrollToBottomNow()
+      if (!nearBottom) {
+        if (!userUp && (matchesProgrammatic || geometryChanged || recentLayoutChange)) {
+          scrollToBottomNow()
+          return
+        }
+        programmaticScrollTop = null
+        atBottom.value = false
+        recordGeometry(el)
         return
       }
+      if (matchesProgrammatic) {
+        programmaticScrollTop = null
+      }
+      recordGeometry(el)
       return
     }
 
     if (matchesProgrammatic) {
       programmaticScrollTop = null
+      recordGeometry(el)
       return
     }
     if (userDown && nearBottom) {
       atBottom.value = true
     }
+    recordGeometry(el)
   }
 
   function preserveScrollTop(element: HTMLElement, scrollTop: number): void {
@@ -218,6 +258,8 @@ export function createTranscriptScrollController(
     programmaticScrollTop = element.scrollTop
     userScrollUpUntil = 0
     userScrollDownUntil = 0
+    layoutChangeUntil = 0
+    recordGeometry(element)
   }
 
   function resetForSession(): void {
@@ -227,6 +269,13 @@ export function createTranscriptScrollController(
     pointerDownInside = false
     lastTouchY = null
     programmaticScrollTop = null
+    layoutChangeUntil = 0
+    const container = getContainer()
+    if (container?.clientHeight) {
+      recordGeometry(container)
+    } else {
+      clearGeometry()
+    }
   }
 
   function detach(): void {
@@ -257,6 +306,9 @@ export function createTranscriptScrollController(
     const win = typeof window !== 'undefined' ? window : null
     if (container) {
       attachedContainer = container
+      if (container.clientHeight) {
+        recordGeometry(container)
+      }
       container.addEventListener('wheel', onWheel, { passive: true })
       container.addEventListener('touchstart', onTouchStart, { passive: true })
       container.addEventListener('touchmove', onTouchMove, { passive: true })
@@ -282,8 +334,14 @@ export function createTranscriptScrollController(
       }
       if (targets.size > 0) {
         resizeObserver = new ResizeObserver(() => {
+          const el = getContainer()
+          if (el && el.clientHeight && hasGeometryChanged(el)) {
+            layoutChangeUntil = now() + LAYOUT_CLAMP_WINDOW_MS
+          }
           if (atBottom.value && !isUserScrollingUp()) {
             scrollToBottomNow()
+          } else if (el && el.clientHeight) {
+            recordGeometry(el)
           }
           options.onResize?.()
         })

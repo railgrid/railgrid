@@ -2922,6 +2922,7 @@ function handleMobileBlockedFix(): void {
   if (showBlockedCard.value) {
     const card = root?.querySelector('.agents-blocked-card')
     if (card) {
+      atBottom.value = false
       card.scrollIntoView({ block: 'center', behavior: 'smooth' })
       return
     }

@@ -6306,17 +6306,23 @@ describe('mobile thread header and details sheet polish', () => {
       hideComposer: boolean
       hasNavigateTo: boolean
       modelTrigger?: HTMLButtonElement | null
+      blockedCard?: { scrollIntoView: ReturnType<typeof vi.fn> } | null
     }) => {
+      const atBottom = { value: true }
       const chatShellRef = {
         value: {
-          querySelector: (selector: string) =>
-            selector === '.k-ai-model-menu__trigger' ? (opts.modelTrigger ?? null) : null,
+          querySelector: (selector: string) => {
+            if (selector === '.k-ai-model-menu__trigger') return opts.modelTrigger ?? null
+            if (selector === '.agents-blocked-card') return opts.blockedCard ?? null
+            return null
+          },
         },
       }
       new Function(
-        'chatShellRef', 'showBlockedCard', 'blockedRecovery', 'hideComposerForMobileInterrupt', 'props', 'openAI', 'openConfig',
+        'atBottom', 'chatShellRef', 'showBlockedCard', 'blockedRecovery', 'hideComposerForMobileInterrupt', 'props', 'openAI', 'openConfig',
         `${compiled}\nhandleMobileBlockedFix()`,
       )(
+        atBottom,
         chatShellRef,
         { value: opts.showBlockedCard },
         { value: opts.recovery },
@@ -6325,7 +6331,21 @@ describe('mobile thread header and details sheet polish', () => {
         openAI,
         openConfig,
       )
+      return { atBottom }
     }
+
+    const scrollIntoView = vi.fn()
+    const blockedRun = runFix({
+      showBlockedCard: true,
+      recovery: { kind: 'step-blocked' },
+      hideComposer: false,
+      hasNavigateTo: true,
+      blockedCard: { scrollIntoView },
+    })
+    expect(blockedRun.atBottom.value).toBe(false)
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' })
+    expect(openAI).not.toHaveBeenCalled()
+    expect(openConfig).not.toHaveBeenCalled()
 
     runFix({ showBlockedCard: false, recovery: { kind: 'no-workspace-models' }, hideComposer: false, hasNavigateTo: true })
     expect(openAI).toHaveBeenCalledWith('models')
