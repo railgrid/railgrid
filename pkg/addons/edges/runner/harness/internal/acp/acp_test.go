@@ -1892,3 +1892,121 @@ func TestSessionInfoUpdateNormalizationRedactionDedupAndFailures(t *testing.T) {
 		t.Fatalf("callback titles = %q, want %q", callbackTitles, want)
 	}
 }
+
+func TestACPLeadingWhitespaceMessageChunksIgnoredAndMidMessagePreserved(t *testing.T) {
+	var emitted []harness.Event
+	rs := &RunState{
+		ShortName:   "antigravity",
+		DisplayName: "Antigravity",
+		MsgIDPrefix: "agy",
+		SessionID:   "sess-ws",
+		AttemptID:   "att-ws",
+		Emit: func(ev harness.Event) error {
+			emitted = append(emitted, ev)
+			return nil
+		},
+	}
+
+	// Start active reasoning, then send leading whitespace-only chunks before a tool call.
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-ws","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Thinking"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	reasoningID := rs.ActiveReasoningID
+	for _, ws := range []string{"\n", "  \t\n"} {
+		payload, _ := json.Marshal(map[string]any{
+			"sessionId": "sess-ws",
+			"update": map[string]any{
+				"sessionUpdate": "agent_message_chunk",
+				"content":       map[string]any{"type": "text", "text": ws},
+			},
+		})
+		if err := rs.HandleSessionUpdate(payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rs.ActiveMsgID != "" {
+		t.Fatalf("expected ActiveMsgID to stay empty after leading whitespace chunks, got %q", rs.ActiveMsgID)
+	}
+	if rs.ActiveReasoningID != reasoningID {
+		t.Fatalf("expected ActiveReasoningID to stay %q after leading whitespace chunks, got %q", reasoningID, rs.ActiveReasoningID)
+	}
+	for _, ev := range emitted {
+		if ev.Type == "message" {
+			t.Fatalf("unexpected message event emitted for leading whitespace: %+v", ev)
+		}
+	}
+
+	// Tool call followed by real text with a mid-message whitespace chunk preserves the space verbatim.
+	if err := rs.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-ws","update":{"sessionUpdate":"tool_call","toolCallId":"tc-ws","title":"git push","status":"completed"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	emitted = nil
+	for _, chunk := range []string{"Hello", " ", "world"} {
+		payload, _ := json.Marshal(map[string]any{
+			"sessionId": "sess-ws",
+			"update": map[string]any{
+				"sessionUpdate": "agent_message_chunk",
+				"content":       map[string]any{"type": "text", "text": chunk},
+			},
+		})
+		if err := rs.HandleSessionUpdate(payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var gotText strings.Builder
+	for _, ev := range emitted {
+		if ev.Type == "message" {
+			gotText.WriteString(ev.Message)
+		}
+	}
+	if gotText.String() != "Hello world" {
+		t.Fatalf("parent emitted message text = %q, want %q", gotText.String(), "Hello world")
+	}
+	if rs.PendingText.String() != "Hello world" {
+		t.Fatalf("parent PendingText = %q, want %q", rs.PendingText.String(), "Hello world")
+	}
+
+	// Child session: leading whitespace-only chunks do not flush reasoning or emit messages;
+	// mid-message whitespace chunks are preserved verbatim.
+	emitted = nil
+	sub := &Subagent{ID: "sub-ws", StartedAt: time.Now()}
+	if err := rs.HandleChildSessionUpdate(sub, json.RawMessage(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Sub thinking"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	subReasoningID := sub.ActiveReasoningID
+	for _, ws := range []string{"\n", "  \t\n"} {
+		payload, _ := json.Marshal(map[string]any{
+			"sessionUpdate": "agent_message_chunk",
+			"content":       map[string]any{"type": "text", "text": ws},
+		})
+		if err := rs.HandleChildSessionUpdate(sub, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sub.ActiveMsgID != "" {
+		t.Fatalf("expected child ActiveMsgID to stay empty after leading whitespace chunks, got %q", sub.ActiveMsgID)
+	}
+	if sub.ActiveReasoningID != subReasoningID {
+		t.Fatalf("expected child ActiveReasoningID to stay %q, got %q", subReasoningID, sub.ActiveReasoningID)
+	}
+	if sub.PendingText.Len() != 0 {
+		t.Fatalf("expected child PendingText empty, got %q", sub.PendingText.String())
+	}
+	for _, ev := range emitted {
+		if strings.Contains(string(ev.Data), `"action":"message"`) {
+			t.Fatalf("unexpected child message event for leading whitespace: %+v", ev)
+		}
+	}
+	for _, chunk := range []string{"Hello", " ", "child"} {
+		payload, _ := json.Marshal(map[string]any{
+			"sessionUpdate": "agent_message_chunk",
+			"content":       map[string]any{"type": "text", "text": chunk},
+		})
+		if err := rs.HandleChildSessionUpdate(sub, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sub.PendingText.String() != "Hello child" {
+		t.Fatalf("child PendingText = %q, want %q", sub.PendingText.String(), "Hello child")
+	}
+}

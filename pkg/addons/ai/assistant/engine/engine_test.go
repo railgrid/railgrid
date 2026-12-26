@@ -2141,3 +2141,137 @@ func TestRunnerToolUpdateTrailingFlushAndSettledGuard(t *testing.T) {
 		t.Fatalf("expected RunningSince cleared on completion, got %v", r.current().RunningSince)
 	}
 }
+
+func TestRunnerMessageLifecycleAcrossToolsSubagentsAndWhitespace(t *testing.T) {
+	ctx := context.Background()
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "coder", OwnerUID: "u1"}
+
+	newTurnRunner := func(id string) (*runner, store.Store, string) {
+		h := newHarness(t, Policy{})
+		sess, err := h.store.CreateSession(ctx, assistant.Session{Scope: scope, ID: "s-" + id, CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn, _, err := h.store.CreateTurn(ctx, assistant.Turn{ID: "t-" + id, Cluster: scope.Cluster, SessionID: sess.ID, Trigger: "chat", Status: assistant.TurnRunning, Actor: "alice"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := h.a.newRunner(sess, turn)
+		t.Cleanup(r.close)
+		return r, h.store, sess.ID
+	}
+
+	// 1. Leading whitespace-only delta before ToolStart opens no agent_message item.
+	r1, st1, sess1 := newTurnRunner("ws-tool")
+	r1.Delta("\n")
+	if err := r1.ToolStart(ctx, runtime.ToolCall{ID: "tc-1", Name: "bash", Title: "Commit and push"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r1.ToolEnd(ctx, runtime.ToolResult{Call: runtime.ToolCall{ID: "tc-1", Name: "bash"}, Result: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	r1.Delta("Opened PR #1464")
+	if err := r1.AssistantMessage(ctx, runtime.AssistantMessage{Content: "Opened PR #1464", Phase: assistant.PhaseFinal}); err != nil {
+		t.Fatal(err)
+	}
+	items1, err := st1.ListItems(ctx, scope.Cluster, sess1, store.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items1) != 2 {
+		t.Fatalf("expected 2 items (tool_call, final agent_message), got %d: %+v", len(items1), items1)
+	}
+	if items1[0].Type != assistant.ItemToolCall || items1[1].Type != assistant.ItemAgentMessage || items1[1].Phase != assistant.PhaseFinal || items1[1].Content != "Opened PR #1464" {
+		t.Fatalf("unexpected item ordering/content: %+v", items1)
+	}
+	if items1[1].Seq <= items1[0].Seq {
+		t.Fatalf("expected final message seq (%d) > tool_call seq (%d)", items1[1].Seq, items1[0].Seq)
+	}
+
+	// 2. Non-whitespace commentary before ToolStart settles as PhaseCommentary before tool_call and PhaseFinal.
+	r2, st2, sess2 := newTurnRunner("comm-tool")
+	r2.Delta("Checking files...")
+	if err := r2.ToolStart(ctx, runtime.ToolCall{ID: "tc-1", Name: "bash"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r2.ToolEnd(ctx, runtime.ToolResult{Call: runtime.ToolCall{ID: "tc-1", Name: "bash"}, Result: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	r2.Delta("Done.")
+	if err := r2.AssistantMessage(ctx, runtime.AssistantMessage{Content: "Done.", Phase: assistant.PhaseFinal}); err != nil {
+		t.Fatal(err)
+	}
+	items2, err := st2.ListItems(ctx, scope.Cluster, sess2, store.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items2) != 3 {
+		t.Fatalf("expected 3 items (commentary, tool_call, final), got %d: %+v", len(items2), items2)
+	}
+	if items2[0].Type != assistant.ItemAgentMessage || items2[0].Phase != assistant.PhaseCommentary || items2[0].Content != "Checking files..." {
+		t.Fatalf("unexpected commentary item: %+v", items2[0])
+	}
+	if items2[1].Type != assistant.ItemToolCall {
+		t.Fatalf("expected tool_call second, got %+v", items2[1])
+	}
+	if items2[2].Type != assistant.ItemAgentMessage || items2[2].Phase != assistant.PhaseFinal || items2[2].Content != "Done." {
+		t.Fatalf("unexpected final item: %+v", items2[2])
+	}
+	if !(items2[0].Seq < items2[1].Seq && items2[1].Seq < items2[2].Seq) {
+		t.Fatalf("expected strictly increasing seqs, got %d, %d, %d", items2[0].Seq, items2[1].Seq, items2[2].Seq)
+	}
+
+	// 3. New Subagent closes pre-subagent text as PhaseCommentary, while updates to an already-known
+	//    subagent do not close a newly streaming r.message.
+	r3, st3, sess3 := newTurnRunner("subagent")
+	r3.Delta("Launching helper...")
+	if err := r3.Subagent(ctx, runtime.Subagent{ID: "sub-1", Role: "helper", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	r3.Delta("Summarizing")
+	if err := r3.Subagent(ctx, runtime.Subagent{ID: "sub-1", Role: "helper", Status: "completed", Final: "Helper done"}); err != nil {
+		t.Fatal(err)
+	}
+	r3.Delta(" result.")
+	if err := r3.AssistantMessage(ctx, runtime.AssistantMessage{Content: "Summarizing result.", Phase: assistant.PhaseFinal}); err != nil {
+		t.Fatal(err)
+	}
+	items3, err := st3.ListItems(ctx, scope.Cluster, sess3, store.ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items3) != 3 {
+		t.Fatalf("expected 3 items (commentary, subagent, final), got %d: %+v", len(items3), items3)
+	}
+	if items3[0].Type != assistant.ItemAgentMessage || items3[0].Phase != assistant.PhaseCommentary || items3[0].Content != "Launching helper..." {
+		t.Fatalf("unexpected pre-subagent commentary item: %+v", items3[0])
+	}
+	if items3[1].Type != assistant.ItemSubagent || items3[1].Status != assistant.ItemCompleted {
+		t.Fatalf("unexpected subagent item: %+v", items3[1])
+	}
+	if items3[2].Type != assistant.ItemAgentMessage || items3[2].Phase != assistant.PhaseFinal || items3[2].Content != "Summarizing result." {
+		t.Fatalf("unexpected post-subagent final item: %+v", items3[2])
+	}
+
+	// 4. Mid-stream whitespace chunk is preserved once r.message is open.
+	r4, st4, sess4 := newTurnRunner("mid-ws")
+	r4.Delta("Hello")
+	r4.Delta(" ")
+	r4.Delta("world")
+	r4.mu.Lock()
+	streamed := ""
+	if r4.message != nil {
+		streamed = r4.message.text.String()
+	}
+	r4.mu.Unlock()
+	if streamed != "Hello world" {
+		t.Fatalf("streamed text = %q, want %q", streamed, "Hello world")
+	}
+	if err := r4.AssistantMessage(ctx, runtime.AssistantMessage{Content: streamed, Phase: assistant.PhaseFinal}); err != nil {
+		t.Fatal(err)
+	}
+	items4, err := st4.ListItems(ctx, scope.Cluster, sess4, store.ListOptions{Limit: 10})
+	if err != nil || len(items4) != 1 || items4[0].Content != "Hello world" {
+		t.Fatalf("unexpected mid-ws items: %+v err=%v", items4, err)
+	}
+}
