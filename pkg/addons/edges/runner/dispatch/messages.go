@@ -100,6 +100,9 @@ func (s *stream) message(message Message) {
 	if message.Phase == "final" && message.Content != "" {
 		s.final = message.Content
 	}
+	if message.Phase == "commentary" {
+		s.tailText.Reset()
+	}
 	if message.ID != "" && key == s.lastTextID && message.Phase == "commentary" {
 		s.lastTextClassified = true
 	}

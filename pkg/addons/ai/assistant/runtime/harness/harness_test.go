@@ -992,3 +992,133 @@ func TestACPSessionTitleInvokesCallbackWithoutExtraEventsOrProse(t *testing.T) {
 		t.Fatalf("Final = %q, want %q", out.Final, "Done.")
 	}
 }
+
+func TestParkAfterToolOrSubagentDoesNotDuplicateCommentary(t *testing.T) {
+	permPark := runner.Receipt{
+		AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+		Permission: &runner.PermissionRequest{ID: "permission-1", Tool: "Bash", Input: `{"command":"ls"}`},
+	}
+
+	t.Run("tool start clears pending before park", func(t *testing.T) {
+		f := &fakeRunner{
+			receipt: permPark,
+			events: []runner.Event{
+				event(1, runner.EventProgress, "Let me check.", ""),
+				event(2, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"in_progress"}}`),
+				event(3, runner.EventNeedsInput, "permission", ""),
+			},
+		}
+		s := &sink{}
+		out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("check", nil), s)
+		if err != nil || out.Status != runtime.StatusParked {
+			t.Fatalf("Start = %+v, %v", out, err)
+		}
+		if len(s.messages) != 0 {
+			t.Fatalf("expected no commentary flushed on park after ToolStart, got %+v", s.messages)
+		}
+	})
+
+	t.Run("post-tool text still flushes on park", func(t *testing.T) {
+		f := &fakeRunner{
+			receipt: permPark,
+			events: []runner.Event{
+				event(1, runner.EventProgress, "Before tool.", ""),
+				event(2, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"in_progress"}}`),
+				event(3, runner.EventProgress, "Need approval.", ""),
+				event(4, runner.EventNeedsInput, "permission", ""),
+			},
+		}
+		s := &sink{}
+		out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("check", nil), s)
+		if err != nil || out.Status != runtime.StatusParked {
+			t.Fatalf("Start = %+v, %v", out, err)
+		}
+		if len(s.messages) != 1 || s.messages[0].Phase != assistant.PhaseCommentary || s.messages[0].Content != "Need approval." {
+			t.Fatalf("flushed messages = %+v, want single Need approval. commentary", s.messages)
+		}
+	})
+
+	t.Run("new subagent clears pending before park", func(t *testing.T) {
+		f := &fakeRunner{
+			receipt: permPark,
+			events: []runner.Event{
+				event(1, runner.EventProgress, "Before helper.", ""),
+				event(2, runner.EventProgress, "", `{"type":"railgrid.subagent","action":"started","subagentID":"sub-1","role":"Explorer"}`),
+				event(3, runner.EventNeedsInput, "permission", ""),
+			},
+		}
+		s := &sink{}
+		out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("check", nil), s)
+		if err != nil || out.Status != runtime.StatusParked {
+			t.Fatalf("Start = %+v, %v", out, err)
+		}
+		if len(s.messages) != 0 {
+			t.Fatalf("expected no commentary flushed on park after new Subagent, got %+v", s.messages)
+		}
+	})
+
+	t.Run("known subagent update preserves pending text", func(t *testing.T) {
+		f := &fakeRunner{
+			receipt: permPark,
+			events: []runner.Event{
+				event(1, runner.EventProgress, "Before helper.", ""),
+				event(2, runner.EventProgress, "", `{"type":"railgrid.subagent","action":"started","subagentID":"sub-1","role":"Explorer"}`),
+				event(3, runner.EventProgress, "Waiting on helper.", ""),
+				event(4, runner.EventProgress, "", `{"type":"railgrid.subagent","action":"tool","subagentID":"sub-1","tool":{"id":"tc-1","name":"read_file","status":"completed","result":"ok"}}`),
+				event(5, runner.EventNeedsInput, "permission", ""),
+			},
+		}
+		s := &sink{}
+		out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("check", nil), s)
+		if err != nil || out.Status != runtime.StatusParked {
+			t.Fatalf("Start = %+v, %v", out, err)
+		}
+		if len(s.messages) != 1 || s.messages[0].Phase != assistant.PhaseCommentary || s.messages[0].Content != "Waiting on helper." {
+			t.Fatalf("flushed messages = %+v, want single Waiting on helper. commentary", s.messages)
+		}
+	})
+
+	t.Run("resume seeds known subagents so updates preserve post-resume text", func(t *testing.T) {
+		clarPark := runner.Receipt{
+			AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+			Clarification: &runner.Clarification{ID: "q-1", Text: "Continue?"},
+		}
+		f := &fakeRunner{
+			receipt: clarPark,
+			events: []runner.Event{
+				event(1, runner.EventProgress, "Before helper.", ""),
+				event(2, runner.EventProgress, "", `{"type":"railgrid.subagent","action":"started","subagentID":"sub-1","role":"Explorer"}`),
+				event(3, runner.EventNeedsInput, "question", ""),
+			},
+		}
+		s1 := &sink{}
+		first, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("check", nil), s1)
+		if err != nil || first.Status != runtime.StatusParked {
+			t.Fatalf("Start = %+v, %v", first, err)
+		}
+		secondPark := runner.Receipt{
+			AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+			Clarification: &runner.Clarification{ID: "q-2", Text: "Next?"},
+		}
+		r := &fakeRunner{
+			receipt:       clarPark,
+			phases:        []runner.Phase{runner.PhaseNeedsInput, runner.PhaseNeedsInput},
+			resumeReceipt: &secondPark,
+			events:        f.events,
+			resumeEvents: []runner.Event{
+				event(4, runner.EventProgress, "After resume.", ""),
+				event(5, runner.EventProgress, "", `{"type":"railgrid.subagent","action":"tool","subagentID":"sub-1","tool":{"id":"tc-1","name":"read_file","status":"completed","result":"ok"}}`),
+				event(6, runner.EventNeedsInput, "question", ""),
+			},
+		}
+		s2 := &sink{}
+		d := &runtime.Decision{Kind: assistant.RequestInput, CallID: "q-1", Answer: "yes"}
+		out, err := newRuntime(r).Resume(context.Background(), turnOf("t1"), resumption(first.Parked.State, d, s1.lastSession()), s2)
+		if err != nil || out.Status != runtime.StatusParked {
+			t.Fatalf("Resume = %+v, %v", out, err)
+		}
+		if len(s2.messages) != 1 || s2.messages[0].Phase != assistant.PhaseCommentary || s2.messages[0].Content != "After resume." {
+			t.Fatalf("flushed messages after resume = %+v, want single After resume. commentary", s2.messages)
+		}
+	})
+}
