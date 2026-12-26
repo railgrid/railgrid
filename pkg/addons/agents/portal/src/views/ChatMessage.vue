@@ -30,7 +30,14 @@ import SubagentCallRow from '../components/SubagentCallRow.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
 import type { SubagentCall, ToolApp, ToolUI } from '../types'
 import type { AIActivityRow } from '@portal/agentkit/activity'
-import { aiTurnProgressLabel, formatAIWorkedDuration, isAITurnProgressActive, type AITurnProgressStatus } from '@portal/agentkit/conversation'
+import {
+  aiTurnProgressLabel,
+  aiTurnProgressLifecycleOverride,
+  formatAIWorkedDuration,
+  isAITurnProgressActive,
+  type AITurnProgressStatus,
+  type AITurnWaitingOn,
+} from '@portal/agentkit/conversation'
 import { isValidTimestamp } from '@portal/agentkit/timestamp'
 import { useTurnWorkDuration } from '@portal/agentkit/turn-work-duration'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
@@ -652,10 +659,18 @@ const activeThinkingHidden = computed(() =>
   && !progressTrace.value.some(block => block.kind === 'tool' && block.tool.pending)
   && progressTrace.value.some(block => block.kind === 'reasoning' && block.pending),
 )
+const effectiveWaitingOn = computed<AITurnWaitingOn>(() =>
+  props.waitingOn === 'question' || pendingIsQuestion(props.message.approval) ? 'question' : 'approval',
+)
+const progressLifecycle = computed(() =>
+  aiTurnProgressLifecycleOverride(progressStatus.value, {
+    reconnecting: props.reconnecting,
+    waitingOn: effectiveWaitingOn.value,
+  }),
+)
 const progressFocus = computed(() => {
-  if (!isAITurnProgressActive(progressStatus.value) || progressStatus.value === 'waiting') return ''
-  if (progressStatus.value === 'stopping') return 'Stopping…'
-  if (props.reconnecting) return 'Reconnecting…'
+  if (!isAITurnProgressActive(progressStatus.value)) return ''
+  if (progressLifecycle.value.focus !== undefined) return progressLifecycle.value.focus
   const explicit = props.message.progress?.focus?.trim()
   if (explicit) return explicit
   for (let i = progressTrace.value.length - 1; i >= 0; i--) {
@@ -706,32 +721,18 @@ const editedDiffSummary = computed(() => {
   }
   return { files: byPath.size, additions, deletions }
 })
-const effectiveWaitingOn = computed<'approval' | 'question'>(() =>
-  props.waitingOn === 'question' || pendingIsQuestion(props.message.approval) ? 'question' : 'approval',
-)
 const progressLabel = computed(() => {
   const failure = failurePresentation.value
   if (!failure) {
     if (stoppedTurn.value) return stoppedLabel.value
-    if (progressStatus.value === 'waiting') {
-      return effectiveWaitingOn.value === 'question' ? 'Waiting for your answer' : 'Waiting for approval'
-    }
-    return undefined
+    return progressLifecycle.value.label
   }
   if (traceBlocks.value.length && progressDuration.value && !isAITurnProgressActive(progressStatus.value)) {
     return `${failure.title} · ${aiTurnProgressLabel(progressStatus.value, progressDuration.value)}`
   }
   return failure.title
 })
-const progressStatusAnnouncement = computed(() => {
-  if (!isAITurnProgressActive(progressStatus.value)) return ''
-  if (progressStatus.value === 'stopping') return 'Stopping…'
-  if (progressStatus.value === 'waiting') {
-    return effectiveWaitingOn.value === 'question' ? 'Waiting for your answer' : 'Waiting for approval'
-  }
-  if (props.reconnecting) return 'Reconnecting…'
-  return ''
-})
+const progressStatusAnnouncement = computed(() => progressLifecycle.value.announcement)
 
 let mounted = false
 
@@ -1067,7 +1068,7 @@ onBeforeUnmount(() => {
           :duration="progressDuration"
           :label="progressLabel"
           :focus="progressFocus"
-          :status-announcement="progressStatusAnnouncement"
+          :status-announcement="announce ? '' : progressStatusAnnouncement"
           :announce="stoppedTurn"
           :expanded="progressExpanded"
           :has-details="hasProgressDetails"

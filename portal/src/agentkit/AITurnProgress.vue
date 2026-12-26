@@ -11,7 +11,7 @@ import { ChevronRight, TriangleAlert } from 'lucide-vue-next'
 import { useDisclosureScroll } from './useDisclosureScroll'
 import { ensureAgentUIStyles } from '../agentkit/styles'
 import type { AITurnProgressStatus } from './conversation'
-import { aiTurnProgressLabel, isAITurnProgressRunning, safeConversationID } from './conversation'
+import { aiTurnProgressLabel, isAITurnProgressFocusActive, isAITurnProgressRunning, safeConversationID } from './conversation'
 
 const props = withDefaults(defineProps<{
   turnId?: string
@@ -110,7 +110,7 @@ const progressRegionID = computed(() => {
 })
 const statusClass = computed(() => sanitizeStatusClass(props.status))
 const isRunning = computed(() => isAITurnProgressRunning(props.status))
-const isFocusActive = computed(() => props.status === 'pending' || props.status === 'running' || props.status === 'stopping')
+const isFocusActive = computed(() => isAITurnProgressFocusActive(props.status))
 const showInterrupted = computed(() => props.interrupted || (props.status === 'interrupted' && !props.label))
 const progressLabel = computed(() => props.label || aiTurnProgressLabel(props.status, props.duration))
 function accessibleLabel(hasDetails: boolean): string {

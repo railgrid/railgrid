@@ -1,7 +1,7 @@
 import ts from 'typescript'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
-import { isAITurnProgressActive } from '@portal/agentkit/conversation'
+import { aiTurnProgressLifecycleOverride, isAITurnProgressActive } from '@portal/agentkit/conversation'
 import { presentToolActivity } from '../toolExecution'
 import chatMessageSource from './ChatMessage.vue?raw'
 import { pendingIsQuestion, type ChatMessage } from '../types'
@@ -73,7 +73,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     'useShowThinking', 'inlineHover', 'sanitizedMarkdown',
     'stoppedTurn', 'stoppedLabel', 'runFailurePresentation',
     'sanitizeTechnicalDiagnostic', 'useTurnWorkDuration',
-    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'isAITurnProgressActive', 'presentToolActivity', 'pendingIsQuestion', 'toolsByID', 'expanded', 'progressChoice',
+    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'aiTurnProgressLifecycleOverride', 'isAITurnProgressActive', 'presentToolActivity', 'pendingIsQuestion', 'toolsByID', 'expanded', 'progressChoice',
     `${compiled}
     return {
       showThinking,
@@ -111,6 +111,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     (get: () => { measuredMs?: number }) => computed(() => get().measuredMs),
     (ms: number) => `${Math.max(1, Math.round(ms / 1000))}s`,
     (status: string, duration?: string) => duration ? `${status} for ${duration}` : status,
+    aiTurnProgressLifecycleOverride,
     isAITurnProgressActive,
     presentToolActivity,
     pendingIsQuestion,
@@ -767,5 +768,8 @@ describe('ChatMessage reasoning trace rendering', () => {
     } finally {
       completed.stop()
     }
+
+    // Avoid nested polite status-announcement inside an already-live message root.
+    expect(chatMessageSource).toContain(':status-announcement="announce ? \'\' : progressStatusAnnouncement"')
   })
 })

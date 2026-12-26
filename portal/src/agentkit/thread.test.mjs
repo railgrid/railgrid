@@ -1501,10 +1501,20 @@ test('AIConversationStatus is retired and all active lifecycle states fold into 
   assert.match(agentThreadSrc, /:has-details="showActivity \? message\.tools\.length > 0 : false"/)
   assert.match(agentThreadSrc, /:label="progressLabelFor\(message\)"/)
   assert.match(agentThreadSrc, /:status-announcement="progressAnnouncementFor\(message\)"/)
-  assert.match(agentThreadSrc, /if \(status === 'stopping'\) return 'Stopping…'/)
-  assert.match(agentThreadSrc, /if \(props\.thread\.status\.value === 'reconnecting'\) return 'Reconnecting…'/)
-  assert.match(agentThreadSrc, /Waiting for your answer/)
-  assert.match(agentThreadSrc, /Waiting for approval/)
+  assert.match(agentThreadSrc, /aiTurnProgressLifecycleOverride/)
+
+  // Shared lifecycle override helper covers stopping, waiting, reconnecting, and focus pulse.
+  assert.equal(conversation.isAITurnProgressFocusActive('pending'), true)
+  assert.equal(conversation.isAITurnProgressFocusActive('running'), true)
+  assert.equal(conversation.isAITurnProgressFocusActive('stopping'), true)
+  assert.equal(conversation.isAITurnProgressFocusActive('waiting'), false)
+  assert.equal(conversation.isAITurnProgressFocusActive('completed'), false)
+  assert.deepEqual(conversation.aiTurnProgressLifecycleOverride('stopping', { reconnecting: true }), { focus: 'Stopping…', announcement: 'Stopping…' })
+  assert.deepEqual(conversation.aiTurnProgressLifecycleOverride('running', { reconnecting: true }), { focus: 'Reconnecting…', announcement: 'Reconnecting…' })
+  assert.deepEqual(conversation.aiTurnProgressLifecycleOverride('waiting', { waitingOn: 'approval', reconnecting: true }), { label: 'Waiting for approval', focus: '', announcement: 'Waiting for approval' })
+  assert.deepEqual(conversation.aiTurnProgressLifecycleOverride('waiting', { waitingOn: 'question' }), { label: 'Waiting for your answer', focus: '', announcement: 'Waiting for your answer' })
+  assert.deepEqual(conversation.aiTurnProgressLifecycleOverride('running'), { announcement: '' })
+  assert.deepEqual(conversation.aiTurnProgressLifecycleOverride('completed', { reconnecting: true }), { announcement: '' })
 
   // AgentChat forwards live turn overrides and renders transient Starting… handoff without mutating messages.
   assert.match(agentChatSrc, /:stopping="Boolean\(message\.streaming && composerStopping\)"/)
@@ -1515,10 +1525,7 @@ test('AIConversationStatus is retired and all active lifecycle states fold into 
 
   // AITurnProgress pulses focus on pending/running/stopping (not waiting) and announces discrete transitions.
   assert.match(turnProgressSrc, /statusAnnouncement\?: string/)
-  assert.match(
-    turnProgressSrc,
-    /const isFocusActive = computed\(\(\) => props\.status === 'pending' \|\| props\.status === 'running' \|\| props\.status === 'stopping'\)/,
-  )
+  assert.match(turnProgressSrc, /const isFocusActive = computed\(\(\) => isAITurnProgressFocusActive\(props\.status\)\)/)
   assert.match(turnProgressSrc, /:class="\{ 'is-running': isFocusActive \}"/)
   assert.match(
     turnProgressSrc,

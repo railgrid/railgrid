@@ -22,7 +22,14 @@ import AITurnProgress from './AITurnProgress.vue'
 import AgentGenerativeUIView from './AgentGenerativeUIView.vue'
 import AgentMarkdown from './AgentMarkdown.vue'
 import AgentRequestCard from './AgentRequestCard.vue'
-import { formatAIWorkedDuration, isAITurnProgressActive, isAITurnProgressTerminal, type AITurnProgressStatus } from './conversation'
+import {
+  aiTurnProgressLifecycleOverride,
+  formatAIWorkedDuration,
+  isAITurnProgressActive,
+  isAITurnProgressTerminal,
+  type AITurnProgressStatus,
+  type AITurnWaitingOn,
+} from './conversation'
 import { renderAssistantReply } from './markdown'
 import { CITATION_LINK_PREFIX, stripResourceCitations, type CitedObject, type CitedResource, type ResourceCitationContext } from './resourceCitations'
 import type { AddonResourceRoutes } from '../addons/addonResourceRoutes'
@@ -202,25 +209,30 @@ function progressDurationFor(message: ChatMessage): string | undefined {
   return typeof ms === 'number' && ms > 0 ? formatAIWorkedDuration(ms) : undefined
 }
 
-function waitingOnFor(message: ChatMessage): 'question' | 'approval' {
+function waitingOnFor(message: ChatMessage): AITurnWaitingOn {
   if (message.streaming && props.thread.pendingRequest.value) {
     return props.thread.pendingRequest.value.kind === 'input' ? 'question' : 'approval'
   }
   return pendingIsQuestion(message.approval) ? 'question' : 'approval'
 }
 
+function progressLifecycleFor(message: ChatMessage) {
+  if (!message.streaming) return { announcement: '' }
+  return aiTurnProgressLifecycleOverride(progressStatusFor(message), {
+    reconnecting: props.thread.status.value === 'reconnecting',
+    waitingOn: waitingOnFor(message),
+  })
+}
+
 function progressLabelFor(message: ChatMessage): string | undefined {
-  if (progressStatusFor(message) === 'waiting') {
-    return waitingOnFor(message) === 'question' ? 'Waiting for your answer' : 'Waiting for approval'
-  }
-  return undefined
+  return progressLifecycleFor(message).label
 }
 
 function progressFocusFor(message: ChatMessage): string | undefined {
   const status = progressStatusFor(message)
-  if (!message.streaming || isAITurnProgressTerminal(status) || status === 'waiting') return undefined
-  if (status === 'stopping') return 'Stopping…'
-  if (props.thread.status.value === 'reconnecting') return 'Reconnecting…'
+  if (!message.streaming || isAITurnProgressTerminal(status)) return undefined
+  const override = progressLifecycleFor(message).focus
+  if (override !== undefined) return override || undefined
   const explicit = message.progress?.focus?.trim()
   if (explicit) return explicit
   if (props.showActivity) {
@@ -241,14 +253,7 @@ function progressFocusFor(message: ChatMessage): string | undefined {
 }
 
 function progressAnnouncementFor(message: ChatMessage): string {
-  const status = progressStatusFor(message)
-  if (!message.streaming || !isAITurnProgressActive(status)) return ''
-  if (status === 'stopping') return 'Stopping…'
-  if (status === 'waiting') {
-    return waitingOnFor(message) === 'question' ? 'Waiting for your answer' : 'Waiting for approval'
-  }
-  if (props.thread.status.value === 'reconnecting') return 'Reconnecting…'
-  return ''
+  return progressLifecycleFor(message).announcement
 }
 
 function isProgressExpanded(message: ChatMessage): boolean {
