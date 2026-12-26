@@ -104,12 +104,14 @@ const (
 	// when it forwards a request. Without it, and a certificate to serve
 	// with, nothing kcp forwards is believed.
 	EnvKCPClientCAFile = "RAILGRID_ADDON_KCP_CLIENT_CA_FILE"
+)
 
+const (
 	// defaultClientQPS and defaultClientBurst raise client-go's 5 QPS / 10
 	// burst defaults for per-workspace addon clients while staying bounded
 	// against runaway loops or retry storms.
 	defaultClientQPS   float32 = 50
-	defaultClientBurst         = 100
+	defaultClientBurst int     = 100
 )
 
 // Addon is an add-on.

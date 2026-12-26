@@ -214,14 +214,6 @@ func (w *workspaces) resolveRootPath(ctx context.Context, match framework.PathMa
 //   - a file of the micro-frontend: get on that object of UIResource.
 //
 // Anything else is not the add-on's to serve and is refused.
-func denyReason(who user.Info, attrs authorizationv1.ResourceAttributes) string {
-	what := attrs.Resource
-	if attrs.Subresource != "" {
-		what += "/" + attrs.Subresource
-	}
-	return fmt.Sprintf("%s cannot %s %s %s", who.GetName(), attrs.Verb, what, attrs.Name)
-}
-
 func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
 	cluster := genericapirequest.ClusterFrom(ctx)
 	who := a.GetUser()
@@ -285,6 +277,15 @@ func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (au
 		}
 	}
 	return authorizer.DecisionAllow, "", nil
+}
+
+// denyReason formats the denial reason for a rejected SubjectAccessReview check.
+func denyReason(who user.Info, attrs authorizationv1.ResourceAttributes) string {
+	what := attrs.Resource
+	if attrs.Subresource != "" {
+		what += "/" + attrs.Subresource
+	}
+	return fmt.Sprintf("%s cannot %s %s %s", who.GetName(), attrs.Verb, what, attrs.Name)
 }
 
 // ConditionsAwareAuthorize returns Authorize's decision: this authorizer has
