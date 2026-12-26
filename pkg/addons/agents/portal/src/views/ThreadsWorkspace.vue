@@ -291,7 +291,7 @@ const notificationSoundEnabled = ref(readNotificationSoundEnabled())
 const notificationSoundSupported = isNotificationAudioSupported()
 const notifiedEventKeys = new Set<string>()
 const trackedInFlightTurns = new Map<string, { turnId: string; status: TurnStatus }>()
-const liveTurnByKey = new Map<string, { turnId?: string; status?: TurnStatus; requestKind?: RequestKind; seq: number }>()
+const liveTurnByKey = new Map<string, { turnId?: string; status?: TurnStatus; requestKind?: RequestKind; clearedTurnId?: string; seq: number }>()
 let backgroundPollTimer: ReturnType<typeof setTimeout> | undefined
 
 function stopBackgroundTurnPoll(): void {
@@ -304,6 +304,9 @@ function stopBackgroundTurnPoll(): void {
 function overlayLiveTurnStatus(entry: AggregateThread, fetchStartSeq: number): AggregateThread {
   const live = liveTurnByKey.get(threadKey(entry.agentName, entry.session.id))
   if (!live || live.seq <= fetchStartSeq) return entry
+  if (!isTurnStatusActive(live.status) && isTurnStatusActive(entry.session.activeTurnStatus)) {
+    if (!live.clearedTurnId || live.clearedTurnId !== entry.session.activeTurnID) return entry
+  }
   return {
     ...entry,
     session: {
@@ -1924,7 +1927,9 @@ function toggleUnreadThread(entry: AggregateThread): void {
     return
   }
   markAssistantThreadUnread(threadsRailScope.value, record)
-  unreadKeys.value = Array.from(new Set([...unreadKeys.value, key]))
+  if (!isEntryRunning(entry)) {
+    unreadKeys.value = Array.from(new Set([...unreadKeys.value, key]))
+  }
   if (activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
     emit('navigate', agentFilter.value ? { kind: 'threads', agent: agentFilter.value } : { kind: 'threads' })
   }
@@ -2594,12 +2599,7 @@ async function assignSessionFolder(agentName: string, session: Session, folderNa
   else delete nextSettings.folder
   try {
     const updated = await props.api.editSession(agentName, { sessionID: session.id, settings: nextSettings })
-    const replaceIn = (list: AggregateThread[]) => {
-      const idx = list.findIndex(e => e.session.id === session.id && e.agentName === agentName)
-      if (idx >= 0) list.splice(idx, 1, { ...list[idx], session: mergeSessionMonotonic(list[idx].session, updated) })
-    }
-    replaceIn(activeEntries.value)
-    replaceIn(settledEntries.value)
+    replaceEntryRecord(agentName, updated)
   } catch {
     // Optimistic cache keeps the UI responsive if edit-session fails transiently.
   }
@@ -2612,17 +2612,26 @@ watch(
   [
     threadsRailScope,
     activeThreadKey,
-    () => [...activeEntries.value, ...settledEntries.value].map(e => `${e.agentName}:${e.session.id}:${e.session.updatedAt}`).join('|'),
+    liveActiveTurn,
+    () => [...activeEntries.value, ...settledEntries.value].map(e => `${e.agentName}:${e.session.id}:${e.session.updatedAt}:${e.session.activeTurnStatus ?? ''}`).join('|'),
   ],
   () => {
     const all = [...activeEntries.value, ...settledEntries.value]
-    unreadKeys.value = all.length
-      ? reconcileAssistantThreadReadState(
-          threadsRailScope.value,
-          all.map(e => ({ id: threadKey(e.agentName, e.session.id), updatedAt: e.session.updatedAt })),
-          activeThreadKey.value,
-        )
-      : []
+    if (!all.length) {
+      unreadKeys.value = []
+      return
+    }
+    const reconciled = reconcileAssistantThreadReadState(
+      threadsRailScope.value,
+      all.map(e => ({ id: threadKey(e.agentName, e.session.id), updatedAt: e.session.updatedAt })),
+      activeThreadKey.value,
+    )
+    const runningKeys = new Set(
+      all.filter(e => isEntryRunning(e)).map(e => threadKey(e.agentName, e.session.id)),
+    )
+    unreadKeys.value = runningKeys.size
+      ? reconciled.filter(key => !runningKeys.has(key))
+      : reconciled
   },
   { immediate: true },
 )
@@ -3514,7 +3523,11 @@ async function continueSideQuestionAsConversation(tab: AgentWorkbenchTabDescript
     const agentDisplayName = existing?.agentDisplayName
       || agentsList.value.find(a => a.metadata.name === agentName)?.spec.displayName?.trim()
       || agentName
-    const promoted: AggregateThread = { agentName, agentDisplayName, session: updated }
+    const promoted: AggregateThread = {
+      agentName,
+      agentDisplayName,
+      session: existing ? mergeSessionMonotonic(existing.session, updated) : updated,
+    }
     if (updated.archived) {
       settledEntries.value = sortByUpdatedDesc([
         promoted,
@@ -3856,8 +3869,11 @@ function onSessionTurnChange(info: { id: string; agent: string; activeTurnID?: s
     ? (prevLive?.activeTurnStatus === 'running' || prevLive?.activeTurnStatus === 'queued')
     : (entry ? isEntryRunning(entry) : false)
   const nextRequestKind = info.activeTurnStatus === 'waiting' ? info.activeRequestKind : undefined
-  liveActiveTurn.value = { ...info, activeRequestKind: nextRequestKind }
   const nowRunning = info.activeTurnStatus === 'running' || info.activeTurnStatus === 'queued'
+  const prevTurnID = wasRunning && !nowRunning
+    ? (matchesLive ? prevLive?.activeTurnID : undefined) || entry?.session.activeTurnID
+    : undefined
+  liveActiveTurn.value = { ...info, activeRequestKind: nextRequestKind }
   if (list && entry && (entry.session.activeTurnID !== info.activeTurnID || entry.session.activeTurnStatus !== info.activeTurnStatus || entry.session.activeRequestKind !== nextRequestKind)) {
     list.splice(idx, 1, {
       ...entry,
@@ -3870,6 +3886,17 @@ function onSessionTurnChange(info: { id: string; agent: string; activeTurnID?: s
     })
   }
   if (wasRunning && !nowRunning) {
+    if (prevTurnID) {
+      const key = threadKey(info.agent, info.id)
+      const prevEntry = liveTurnByKey.get(key)
+      liveTurnByKey.set(key, {
+        turnId: undefined,
+        status: undefined,
+        requestKind: undefined,
+        clearedTurnId: prevTurnID,
+        seq: prevEntry?.seq ?? turnStatusSeq,
+      })
+    }
     void loadAllThreads()
   }
 }
@@ -4225,9 +4252,25 @@ function patchEntryTurnStatus(
 function onAgentTurnStatus(info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus; requestKind?: RequestKind }): void {
   if (!info.agent || !info.sessionId) return
   const key = threadKey(info.agent, info.sessionId)
+  const prevLive = liveTurnByKey.get(key)
+  const existingEntry = activeEntries.value.find(e => e.agentName === info.agent && e.session.id === info.sessionId)
+    ?? sideQuestionEntries.value.find(e => e.agentName === info.agent && e.session.id === info.sessionId)
+  const prevActiveTurnId = (prevLive && isTurnStatusActive(prevLive.status) ? prevLive.turnId : undefined)
+    || trackedInFlightTurns.get(key)?.turnId
+    || (existingEntry && isTurnStatusActive(existingEntry.session.activeTurnStatus) ? existingEntry.session.activeTurnID : undefined)
   const seq = ++turnStatusSeq
   const nextRequestKind = info.status === 'waiting' ? info.requestKind : undefined
-  liveTurnByKey.set(key, { turnId: info.turnId, status: info.status, requestKind: nextRequestKind, seq })
+  if (isTurnStatusActive(info.status) && info.status) {
+    liveTurnByKey.set(key, { turnId: info.turnId, status: info.status, requestKind: nextRequestKind, seq })
+  } else {
+    liveTurnByKey.set(key, {
+      turnId: undefined,
+      status: undefined,
+      requestKind: undefined,
+      clearedTurnId: prevActiveTurnId || prevLive?.clearedTurnId,
+      seq,
+    })
+  }
   patchEntryTurnStatus(activeEntries.value, { ...info, requestKind: nextRequestKind })
   patchEntryTurnStatus(sideQuestionEntries.value, { ...info, requestKind: nextRequestKind })
   if (isTurnStatusActive(info.status) && info.status) {

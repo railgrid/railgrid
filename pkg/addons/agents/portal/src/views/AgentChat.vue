@@ -925,7 +925,7 @@ async function setSessionProjects(targetSessionID: string, projects: readonly st
       settleSessionUnlinkCache(cluster, agentName, targetSessionID)
     }
     const updatedIdx = sessions.value.findIndex(item => item.id === targetSessionID)
-    if (updatedIdx >= 0) sessions.value.splice(updatedIdx, 1, updated)
+    if (updatedIdx >= 0) sessions.value.splice(updatedIdx, 1, { ...sessions.value[updatedIdx], ...updated })
   } catch {
     // Keep local optimistic affinity even if edit-session fails transiently.
   }
@@ -1317,11 +1317,23 @@ const conversationItems = computed<AIConversationItem[]>(() => {
   }
   return items
 })
+function reconcileVisibleUnreadSessionIDs(): string[] {
+  if (!sessionsHasSnapshot.value) return []
+  const reconciled = reconcileAssistantThreadReadState(
+    sessionRailScope.value,
+    sessions.value.map(s => ({ id: s.id, updatedAt: s.updatedAt })),
+    sessionID.value,
+  )
+  const runningIDs = new Set(
+    sessions.value
+      .filter(s => s.activeTurnStatus === 'running' || s.activeTurnStatus === 'queued')
+      .map(s => s.id),
+  )
+  return runningIDs.size ? reconciled.filter(id => !runningIDs.has(id)) : reconciled
+}
 const unreadSessionIDs = ref<string[]>([])
-watch([sessionRailScope, sessionID, () => sessions.value.map(s => `${s.id}:${s.updatedAt}`).join('|')], () => {
-  unreadSessionIDs.value = sessionsHasSnapshot.value
-    ? reconcileAssistantThreadReadState(sessionRailScope.value, sessions.value.map(s => ({ id: s.id, updatedAt: s.updatedAt })), sessionID.value)
-    : []
+watch([sessionRailScope, sessionID, () => sessions.value.map(s => `${s.id}:${s.updatedAt}:${s.activeTurnStatus ?? ''}`).join('|')], () => {
+  unreadSessionIDs.value = reconcileVisibleUnreadSessionIDs()
 })
 function setSessionUnread(id: string, unread: boolean): void {
   const session = sessions.value.find(s => s.id === id)
@@ -1329,7 +1341,7 @@ function setSessionUnread(id: string, unread: boolean): void {
   const thread = { id, updatedAt: session.updatedAt }
   if (unread) markAssistantThreadUnread(sessionRailScope.value, thread)
   else markAssistantThreadRead(sessionRailScope.value, thread)
-  unreadSessionIDs.value = reconcileAssistantThreadReadState(sessionRailScope.value, sessions.value.map(s => ({ id: s.id, updatedAt: s.updatedAt })), sessionID.value)
+  unreadSessionIDs.value = reconcileVisibleUnreadSessionIDs()
 }
 const pinnedSessionIDs = ref<string[]>([])
 watch(sessionRailScope, scope => { pinnedSessionIDs.value = readAssistantThreadPins(scope, []) }, { immediate: true })
@@ -2762,6 +2774,19 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     })
     if (props.name === name && sessionID.value === session) {
       locallyStartedTurnIDs.add(started.id)
+    }
+    if (props.api.cluster === authority.api.cluster) {
+      emit('turn-status', { agent: name, sessionId: session, turnId: started.id, status: started.status })
+    }
+    if (authorityIsCurrent(authority, { ignoreRoute: true }) && props.name === name) {
+      const idx = sessions.value.findIndex(item => item.id === session)
+      if (idx >= 0) {
+        sessions.value.splice(idx, 1, {
+          ...sessions.value[idx],
+          activeTurnID: started.id,
+          activeTurnStatus: started.status,
+        })
+      }
     }
     // The turn took the files: they are the session's now, not the
     // composer's to delete.
