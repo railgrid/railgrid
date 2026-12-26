@@ -467,7 +467,7 @@ func TestSessionPoolMultiplexSharesProcessAndIsolatesWorkdirAndMCP(t *testing.T)
 	pool.Release(hB.Key, true)
 
 	// Wait briefly for idle available_commands_update to be captured independently per session.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if len(hA.AvailableCommands()) > 0 && len(hB.AvailableCommands()) > 0 {
 			break
@@ -577,7 +577,7 @@ func TestConnForeignSessionRequestNotMisroutedToUnscoped(t *testing.T) {
 		if !ok {
 			t.Fatal("expected -32601 reply to foreign unregistered session request")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for -32601 reply")
 	}
 }

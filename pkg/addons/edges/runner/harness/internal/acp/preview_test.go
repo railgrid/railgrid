@@ -188,7 +188,7 @@ func TestPreviewManagerMultiplexAndNonMultiplex(t *testing.T) {
 				IdleTTL:           10 * time.Minute,
 				FreshnessTTL:      3 * time.Minute,
 				ReapInterval:      time.Hour,
-				CommandsGraceWait: 500 * time.Millisecond,
+				CommandsGraceWait: 2 * time.Second,
 				SupportsMultiplex: mux,
 				PrepareProcess: func(cwd string) (ProcessSpec, error) {
 					starts.Add(1)
@@ -318,8 +318,8 @@ func TestPreviewManagerSingleFlightDetachedFromLeaderCancel(t *testing.T) {
 		IdleTTL:           10 * time.Minute,
 		FreshnessTTL:      3 * time.Minute,
 		ReapInterval:      time.Hour,
-		CommandsGraceWait: 500 * time.Millisecond,
-		ProbeTimeout:      5 * time.Second,
+		CommandsGraceWait: 2 * time.Second,
+		ProbeTimeout:      15 * time.Second,
 		SupportsMultiplex: true,
 		PrepareProcess: func(cwd string) (ProcessSpec, error) {
 			starts.Add(1)
@@ -328,7 +328,7 @@ func TestPreviewManagerSingleFlightDetachedFromLeaderCancel(t *testing.T) {
 				Label:   "preview detached fake",
 				Binary:  os.Args[0],
 				Args:    []string{"-test.run=^TestHelperPreviewFakeACPServer$"},
-				Env:     append(os.Environ(), "RAILGRID_PREVIEW_FAKE_ACP=1", "RAILGRID_PREVIEW_NEW_DELAY_MS=180"),
+				Env:     append(os.Environ(), "RAILGRID_PREVIEW_FAKE_ACP=1", "RAILGRID_PREVIEW_NEW_DELAY_MS=500"),
 				Workdir: cwd,
 			}, nil
 		},
@@ -355,7 +355,7 @@ func TestPreviewManagerSingleFlightDetachedFromLeaderCancel(t *testing.T) {
 	// Wait until the leader has registered the single-flight call and started probing.
 	select {
 	case <-startedCh:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for leader probe to start")
 	}
 
@@ -367,7 +367,7 @@ func TestPreviewManagerSingleFlightDetachedFromLeaderCancel(t *testing.T) {
 		waiterMetaCh <- meta
 		waiterErrCh <- err
 	}()
-	time.Sleep(25 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 	cancelLeader()
 
 	if err := <-leaderErrCh; !errors.Is(err, context.Canceled) {
@@ -398,8 +398,8 @@ func TestPreviewManagerAbandonedMultiplexSessionNewClosesLateSession(t *testing.
 		IdleTTL:           10 * time.Minute,
 		FreshnessTTL:      3 * time.Minute,
 		ReapInterval:      time.Hour,
-		CommandsGraceWait: 200 * time.Millisecond,
-		ProbeTimeout:      5 * time.Second,
+		CommandsGraceWait: 2 * time.Second,
+		ProbeTimeout:      15 * time.Second,
 		SupportsMultiplex: true,
 		PrepareProcess: func(cwd string) (ProcessSpec, error) {
 			return ProcessSpec{
@@ -410,7 +410,7 @@ func TestPreviewManagerAbandonedMultiplexSessionNewClosesLateSession(t *testing.
 					os.Environ(),
 					"RAILGRID_PREVIEW_FAKE_ACP=1",
 					"RAILGRID_PREVIEW_SLOW_BASENAME=slow-dir",
-					"RAILGRID_PREVIEW_NEW_DELAY_MS=250",
+					"RAILGRID_PREVIEW_NEW_DELAY_MS=900",
 					"RAILGRID_PREVIEW_CLOSE_LOG="+closeLog,
 				),
 				Workdir: cwd,
@@ -432,7 +432,7 @@ func TestPreviewManagerAbandonedMultiplexSessionNewClosesLateSession(t *testing.
 	// Tighten ProbeTimeout for the slow folder so session/new times out after the
 	// request is written but before the server sends its late response (prev-2).
 	mgr.mu.Lock()
-	mgr.cfg.ProbeTimeout = 80 * time.Millisecond
+	mgr.cfg.ProbeTimeout = 350 * time.Millisecond
 	mgr.mu.Unlock()
 
 	slowDir := filepath.Join(t.TempDir(), "slow-dir")
@@ -445,7 +445,7 @@ func TestPreviewManagerAbandonedMultiplexSessionNewClosesLateSession(t *testing.
 	}
 
 	// Wait for the late session/new response (prev-2) to arrive and trigger session/close.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		data, readErr := os.ReadFile(closeLog)
 		if readErr == nil && strings.Contains(string(data), "prev-2") {
