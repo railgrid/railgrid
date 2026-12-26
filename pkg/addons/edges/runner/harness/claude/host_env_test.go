@@ -17,6 +17,7 @@ limitations under the License.
 package claude
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -109,5 +110,53 @@ func TestClaudeHostEnvironmentMode(t *testing.T) {
 	}
 	if ghCount != 1 {
 		t.Errorf("expected single GH_TOKEN entry, got %d", ghCount)
+	}
+}
+
+func TestClaudePreviewProcessSpecUsesScratchConfigDir(t *testing.T) {
+	enrolledRepo := t.TempDir()
+	runnerHome := t.TempDir()
+
+	// AllowHostAuth=false must isolate CLAUDE_CONFIG_DIR into a scratch dir
+	// rather than pointing it at the user's enrolled repository cwd.
+	noHostAdapter := New(Config{Home: runnerHome, AllowHostAuth: false}).(*Adapter)
+	spec, err := noHostAdapter.previewProcessSpec(enrolledRepo)
+	if err != nil {
+		t.Fatalf("previewProcessSpec(no host auth): %v", err)
+	}
+	if spec.Workdir != enrolledRepo {
+		t.Fatalf("Workdir = %q, want %q", spec.Workdir, enrolledRepo)
+	}
+	env := envToMap(spec.Env)
+	cfgDir := env["CLAUDE_CONFIG_DIR"]
+	if cfgDir == "" {
+		t.Fatal("expected CLAUDE_CONFIG_DIR to be set for non-host-auth preview")
+	}
+	if cfgDir == enrolledRepo {
+		t.Fatalf("CLAUDE_CONFIG_DIR must not point at enrolled repo cwd %q", enrolledRepo)
+	}
+	if _, err := os.Stat(cfgDir); err != nil {
+		t.Fatalf("expected scratch CLAUDE_CONFIG_DIR %q to exist: %v", cfgDir, err)
+	}
+	if spec.OnStop == nil {
+		t.Fatal("expected OnStop to remove scratch CLAUDE_CONFIG_DIR")
+	}
+	spec.OnStop()
+	if _, err := os.Stat(cfgDir); !os.IsNotExist(err) {
+		t.Fatalf("expected OnStop to remove scratch dir %q, got err=%v", cfgDir, err)
+	}
+
+	// AllowHostAuth=true should keep the configured Home without creating a scratch dir.
+	hostAdapter := New(Config{Home: runnerHome, AllowHostAuth: true}).(*Adapter)
+	hostSpec, err := hostAdapter.previewProcessSpec(enrolledRepo)
+	if err != nil {
+		t.Fatalf("previewProcessSpec(host auth): %v", err)
+	}
+	hostEnv := envToMap(hostSpec.Env)
+	if hostEnv["CLAUDE_CONFIG_DIR"] != runnerHome {
+		t.Fatalf("host-auth CLAUDE_CONFIG_DIR = %q, want %q", hostEnv["CLAUDE_CONFIG_DIR"], runnerHome)
+	}
+	if hostSpec.OnStop != nil {
+		t.Fatal("expected no scratch-dir OnStop when AllowHostAuth=true")
 	}
 }

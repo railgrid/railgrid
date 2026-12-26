@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
@@ -73,11 +74,17 @@ func (e *RPCError) Error() string {
 	return fmt.Sprintf("%s error %d: %s", label, e.Code, e.Message)
 }
 
-const maxMailboxSize = 4096
+const (
+	maxMailboxSize          = 4096
+	abandonedPendingCleanup = 30 * time.Second
+)
 
 type pendingCall struct {
 	ch             chan WireMessage
 	createsSession bool
+	abandoned      bool
+	onLate         func(WireMessage)
+	abandonTimer   *time.Timer
 }
 
 type msgMailbox struct {
@@ -154,22 +161,23 @@ func (m *msgMailbox) close() {
 // notifications and server-initiated requests by params.sessionId so multiple
 // ACP sessions can safely share one underlying transport.
 type Conn struct {
-	label     string
-	stdin     io.Writer
-	closer    io.Closer
-	writeMu   sync.Mutex
-	nextID    atomic.Uint64
-	pendingMu sync.Mutex
-	pending   map[uint64]pendingCall
-	routeMu   sync.Mutex
-	sessions  map[string]*msgMailbox
-	unscoped  []*msgMailbox
-	done      chan struct{}
-	readMu    sync.Mutex
-	readErr   error
-	stopCh    chan struct{}
-	drainOnce sync.Once
-	closeOnce sync.Once
+	label                string
+	stdin                io.Writer
+	closer               io.Closer
+	writeMu              sync.Mutex
+	nextID               atomic.Uint64
+	pendingMu            sync.Mutex
+	pending              map[uint64]pendingCall
+	supportsCloseSession atomic.Bool
+	routeMu              sync.Mutex
+	sessions             map[string]*msgMailbox
+	unscoped             []*msgMailbox
+	done                 chan struct{}
+	readMu               sync.Mutex
+	readErr              error
+	stopCh               chan struct{}
+	drainOnce            sync.Once
+	closeOnce            sync.Once
 }
 
 // NewConn starts reading JSON-RPC frames from stdout and writing to stdin.
@@ -266,16 +274,55 @@ func (c *Conn) registerPending(id uint64, createsSession bool) chan WireMessage 
 	return ch
 }
 
+// SetSupportsCloseSession records whether the remote ACP server advertises
+// session/close so abandoned session/new calls on a shared connection can
+// close late-arriving sessions automatically.
+func (c *Conn) SetSupportsCloseSession(supported bool) {
+	c.supportsCloseSession.Store(supported)
+}
+
 func (c *Conn) unregisterPending(id uint64) {
 	c.pendingMu.Lock()
-	delete(c.pending, id)
+	if call, ok := c.pending[id]; ok {
+		if call.abandonTimer != nil {
+			call.abandonTimer.Stop()
+		}
+		delete(c.pending, id)
+	}
 	c.pendingMu.Unlock()
+}
+
+func (c *Conn) abandonPending(id uint64, respCh chan WireMessage, onLate func(WireMessage)) {
+	c.pendingMu.Lock()
+	call, ok := c.pending[id]
+	if ok {
+		call.abandoned = true
+		call.onLate = onLate
+		call.abandonTimer = time.AfterFunc(abandonedPendingCleanup, func() {
+			c.unregisterPending(id)
+		})
+		c.pending[id] = call
+		c.pendingMu.Unlock()
+		return
+	}
+	c.pendingMu.Unlock()
+	// The response raced into respCh just before we marked it abandoned.
+	select {
+	case msg := <-respCh:
+		if onLate != nil {
+			go onLate(msg)
+		}
+	default:
+	}
 }
 
 func (c *Conn) takePending(id uint64) (pendingCall, bool) {
 	c.pendingMu.Lock()
 	call, ok := c.pending[id]
 	if ok {
+		if call.abandonTimer != nil {
+			call.abandonTimer.Stop()
+		}
 		delete(c.pending, id)
 	}
 	c.pendingMu.Unlock()
@@ -499,6 +546,12 @@ func (c *Conn) routeIncoming(msg WireMessage) {
 		if !found {
 			return
 		}
+		if call.abandoned {
+			if call.onLate != nil {
+				go call.onLate(msg)
+			}
+			return
+		}
 		if call.createsSession && msg.Error == nil {
 			if sid := ExtractSessionID(msg.Result); sid != "" {
 				c.EnsureSession(sid)
@@ -654,11 +707,34 @@ func (c *Conn) CallWithCancel(ctx context.Context, method string, params any, ha
 	id := c.nextID.Add(1)
 	createsSession := method == "session/new" || method == "session/resume" || method == "session/load"
 	respCh := c.registerPending(id, createsSession)
-	defer c.unregisterPending(id)
+	sent := false
+	completed := false
+	defer func() {
+		if completed || !sent || method != "session/new" {
+			c.unregisterPending(id)
+			return
+		}
+		c.abandonPending(id, respCh, func(msg WireMessage) {
+			if msg.Error != nil {
+				return
+			}
+			sid := ExtractSessionID(msg.Result)
+			if sid == "" {
+				return
+			}
+			if c.supportsCloseSession.Load() && c.Alive() {
+				closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_, _ = c.Call(closeCtx, "session/close", map[string]any{"sessionId": sid}, nil)
+				cancel()
+			}
+			c.UnregisterSession(sid)
+		})
+	}()
 
 	if err := c.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
 		return WireMessage{}, err
 	}
+	sent = true
 	dispatchMsg := func(msg WireMessage) error {
 		if handle != nil {
 			if err := handle(msg); err != nil {
@@ -698,6 +774,7 @@ func (c *Conn) CallWithCancel(ctx context.Context, method string, params any, ha
 				return WireMessage{}, err
 			}
 		case resp := <-respCh:
+			completed = true
 			if err := drainMailbox(); err != nil {
 				return WireMessage{}, err
 			}
@@ -706,6 +783,7 @@ func (c *Conn) CallWithCancel(ctx context.Context, method string, params any, ha
 			}
 			return resp, nil
 		case <-c.done:
+			completed = true
 			select {
 			case resp := <-respCh:
 				if err := drainMailbox(); err != nil {

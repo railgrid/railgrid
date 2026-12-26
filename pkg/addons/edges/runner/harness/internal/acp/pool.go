@@ -972,6 +972,7 @@ func (p *SessionPool) startAndInitializeProcess(
 		return nil, Capabilities{}, WithRedactedStderr(err, procHandle.Stderr, proxySecrets)
 	}
 	caps := ParseCapabilities(initResp.Result)
+	procHandle.Conn.SetSupportsCloseSession(caps.CloseSession)
 	if spec.PreOpen != nil {
 		if err := spec.PreOpen(ctx, procHandle.Conn, caps); err != nil {
 			_ = procHandle.Stop()
@@ -1114,6 +1115,14 @@ func (p *SessionPool) coldStart(
 		return nil, errors.New("ACP session response did not include a sessionId")
 	}
 	if spec.SessionID != "" && spec.SessionID != sessionID {
+		if sp != nil && procHandle != nil && procHandle.Conn != nil && !p.hasActiveSessionID(sessionID) {
+			if caps.CloseSession && procHandle.Conn.Alive() {
+				closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_, _ = procHandle.Conn.Call(closeCtx, "session/close", map[string]any{"sessionId": sessionID}, nil)
+				cancel()
+			}
+			procHandle.Conn.UnregisterSession(sessionID)
+		}
 		cleanup()
 		return nil, fmt.Errorf("ACP session response referenced foreign session %q", sessionID)
 	}
@@ -1279,35 +1288,39 @@ func handleMatchesDir(h *SessionHandle, dir string) bool {
 	return slices.Contains(h.AdditionalDirs, dir)
 }
 
+func (p *SessionPool) hasActiveSessionID(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, entry := range p.entries {
+		if entry != nil && entry.handle != nil && entry.handle.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
 func handleIdleMessage(h *SessionHandle, msg WireMessage) {
 	if msg.Method == "" {
 		return
 	}
 	if msg.Method == "session/update" {
-		var params struct {
-			SessionID string          `json:"sessionId"`
-			Update    json.RawMessage `json:"update"`
-		}
-		if json.Unmarshal(msg.Params, &params) != nil || len(params.Update) == 0 {
+		sid, kind, update, ok := parseSessionUpdate(msg.Params)
+		if !ok {
 			return
 		}
-		if params.SessionID != "" && h.SessionID != "" && params.SessionID != h.SessionID {
+		if sid != "" && h.SessionID != "" && sid != h.SessionID {
 			return
 		}
-		var base struct {
-			SessionUpdate string `json:"sessionUpdate"`
-			Type          string `json:"type"`
-		}
-		if json.Unmarshal(params.Update, &base) != nil {
-			return
-		}
-		switch FirstNonEmpty(base.SessionUpdate, base.Type) {
+		switch kind {
 		case "config_option_update":
-			if opts := ExtractConfigOptions(params.Update); len(opts) > 0 {
+			if opts := ExtractConfigOptions(update); len(opts) > 0 {
 				h.UpdateConfigOptions(opts)
 			}
 		case "available_commands_update":
-			if cmds, present := ExtractAvailableCommandsPresent(params.Update); present {
+			if cmds, present := ExtractAvailableCommandsPresent(update); present {
 				h.UpdateAvailableCommands(cmds)
 			}
 		case "current_mode_update":
@@ -1316,13 +1329,13 @@ func handleIdleMessage(h *SessionHandle, msg WireMessage) {
 				ModeID        string `json:"modeId"`
 				Mode          string `json:"mode"`
 			}
-			if json.Unmarshal(params.Update, &payload) == nil {
+			if json.Unmarshal(update, &payload) == nil {
 				if mode := FirstNonEmpty(payload.CurrentModeID, payload.ModeID, payload.Mode); mode != "" {
 					h.UpdateCurrentMode(mode)
 				}
 			}
 		case "session_info_update":
-			if raw := ExtractRawSessionInfoTitle(params.Update); raw != "" {
+			if raw := ExtractRawSessionInfoTitle(update); raw != "" {
 				h.RecordPendingTitle(raw)
 			}
 		}

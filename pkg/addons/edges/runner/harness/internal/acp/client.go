@@ -743,29 +743,38 @@ func probeViaShortLivedSession(
 	return resp.Result, cmds, nil
 }
 
-func extractAvailableCommandsUpdate(raw json.RawMessage) (string, []AvailableCommand, bool) {
+func parseSessionUpdate(raw json.RawMessage) (sessionID, kind string, update json.RawMessage, ok bool) {
 	var params struct {
 		SessionID string          `json:"sessionId"`
 		Update    json.RawMessage `json:"update"`
 	}
 	if json.Unmarshal(raw, &params) != nil || len(params.Update) == 0 {
-		return "", nil, false
+		return "", "", nil, false
 	}
 	var base struct {
 		SessionUpdate string `json:"sessionUpdate"`
 		Type          string `json:"type"`
 	}
 	if json.Unmarshal(params.Update, &base) != nil {
+		return "", "", nil, false
+	}
+	kind = FirstNonEmpty(base.SessionUpdate, base.Type)
+	if kind == "" {
+		return "", "", nil, false
+	}
+	return strings.TrimSpace(params.SessionID), kind, params.Update, true
+}
+
+func extractAvailableCommandsUpdate(raw json.RawMessage) (string, []AvailableCommand, bool) {
+	sid, kind, update, ok := parseSessionUpdate(raw)
+	if !ok || kind != "available_commands_update" {
 		return "", nil, false
 	}
-	if FirstNonEmpty(base.SessionUpdate, base.Type) != "available_commands_update" {
-		return "", nil, false
-	}
-	cmds, present := ExtractAvailableCommandsPresent(params.Update)
+	cmds, present := ExtractAvailableCommandsPresent(update)
 	if !present {
 		return "", nil, false
 	}
-	return strings.TrimSpace(params.SessionID), cmds, true
+	return sid, cmds, true
 }
 
 // IsAuthRPCError reports whether err indicates missing or invalid authentication.

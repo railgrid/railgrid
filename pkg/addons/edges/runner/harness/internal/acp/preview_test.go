@@ -20,9 +20,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -82,6 +84,14 @@ func TestHelperPreviewFakeACPServer(t *testing.T) {
 			_ = json.Unmarshal(req.Params, &p)
 			nextSeq++
 			sid := fmt.Sprintf("prev-%d", nextSeq)
+			if delayStr := os.Getenv("RAILGRID_PREVIEW_NEW_DELAY_MS"); delayStr != "" {
+				slowBase := os.Getenv("RAILGRID_PREVIEW_SLOW_BASENAME")
+				if slowBase == "" || filepath.Base(p.Cwd) == slowBase {
+					if ms, err := strconv.Atoi(delayStr); err == nil && ms > 0 {
+						time.Sleep(time.Duration(ms) * time.Millisecond)
+					}
+				}
+			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -137,6 +147,16 @@ func TestHelperPreviewFakeACPServer(t *testing.T) {
 				})
 			}(sid, p.Cwd)
 		case "session/close":
+			var p struct {
+				SessionID string `json:"sessionId"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			if logPath := os.Getenv("RAILGRID_PREVIEW_CLOSE_LOG"); logPath != "" && p.SessionID != "" {
+				if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+					_, _ = f.WriteString(p.SessionID + "\n")
+					_ = f.Close()
+				}
+			}
 			send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{}})
 		}
 	}
@@ -285,4 +305,157 @@ func TestPreviewManagerMultiplexAndNonMultiplex(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPreviewManagerSingleFlightDetachedFromLeaderCancel(t *testing.T) {
+	var (
+		starts      atomic.Int32
+		startedOnce sync.Once
+		startedCh   = make(chan struct{})
+	)
+	mgr := NewPreviewManager(PreviewConfig{
+		MaxFolders:        4,
+		IdleTTL:           10 * time.Minute,
+		FreshnessTTL:      3 * time.Minute,
+		ReapInterval:      time.Hour,
+		CommandsGraceWait: 500 * time.Millisecond,
+		ProbeTimeout:      5 * time.Second,
+		SupportsMultiplex: true,
+		PrepareProcess: func(cwd string) (ProcessSpec, error) {
+			starts.Add(1)
+			startedOnce.Do(func() { close(startedCh) })
+			return ProcessSpec{
+				Label:   "preview detached fake",
+				Binary:  os.Args[0],
+				Args:    []string{"-test.run=^TestHelperPreviewFakeACPServer$"},
+				Env:     append(os.Environ(), "RAILGRID_PREVIEW_FAKE_ACP=1", "RAILGRID_PREVIEW_NEW_DELAY_MS=180"),
+				Workdir: cwd,
+			}, nil
+		},
+		GlobalSkillDirs: func() []string { return nil },
+	})
+	defer func() { _ = mgr.Close() }()
+
+	dirA := t.TempDir()
+	skillDir := filepath.Join(dirA, ".agents", "skills", "grill-me")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# grill-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderErrCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.Probe(leaderCtx, dirA)
+		leaderErrCh <- err
+	}()
+
+	// Wait until the leader has registered the single-flight call and started probing.
+	select {
+	case <-startedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for leader probe to start")
+	}
+
+	// Start a second live waiter on the same folder, then cancel the leader.
+	waiterMetaCh := make(chan harness.SessionMeta, 1)
+	waiterErrCh := make(chan error, 1)
+	go func() {
+		meta, err := mgr.Probe(context.Background(), dirA)
+		waiterMetaCh <- meta
+		waiterErrCh <- err
+	}()
+	time.Sleep(25 * time.Millisecond)
+	cancelLeader()
+
+	if err := <-leaderErrCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("leader err = %v, want context.Canceled", err)
+	}
+	if err := <-waiterErrCh; err != nil {
+		t.Fatalf("waiter failed after leader cancel: %v", err)
+	}
+	waiterMeta := <-waiterMetaCh
+	foundGrill := false
+	for _, cmd := range waiterMeta.AvailableCommands {
+		if cmd.Name == "grill-me" {
+			foundGrill = true
+		}
+	}
+	if !foundGrill {
+		t.Fatalf("expected waiter to receive grill-me command, got %+v", waiterMeta.AvailableCommands)
+	}
+	if starts.Load() != 1 {
+		t.Fatalf("expected 1 shared probe process start, got %d", starts.Load())
+	}
+}
+
+func TestPreviewManagerAbandonedMultiplexSessionNewClosesLateSession(t *testing.T) {
+	closeLog := filepath.Join(t.TempDir(), "closed.log")
+	mgr := NewPreviewManager(PreviewConfig{
+		MaxFolders:        4,
+		IdleTTL:           10 * time.Minute,
+		FreshnessTTL:      3 * time.Minute,
+		ReapInterval:      time.Hour,
+		CommandsGraceWait: 200 * time.Millisecond,
+		ProbeTimeout:      5 * time.Second,
+		SupportsMultiplex: true,
+		PrepareProcess: func(cwd string) (ProcessSpec, error) {
+			return ProcessSpec{
+				Label:  "preview abandon fake",
+				Binary: os.Args[0],
+				Args:   []string{"-test.run=^TestHelperPreviewFakeACPServer$"},
+				Env: append(
+					os.Environ(),
+					"RAILGRID_PREVIEW_FAKE_ACP=1",
+					"RAILGRID_PREVIEW_SLOW_BASENAME=slow-dir",
+					"RAILGRID_PREVIEW_NEW_DELAY_MS=250",
+					"RAILGRID_PREVIEW_CLOSE_LOG="+closeLog,
+				),
+				Workdir: cwd,
+			}, nil
+		},
+		GlobalSkillDirs: func() []string { return nil },
+	})
+	defer func() { _ = mgr.Close() }()
+
+	// Warm up the shared preview process with a fast folder (prev-1).
+	fastDir := filepath.Join(t.TempDir(), "fast-dir")
+	if err := os.MkdirAll(fastDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Probe(context.Background(), fastDir); err != nil {
+		t.Fatalf("warm fastDir probe failed: %v", err)
+	}
+
+	// Tighten ProbeTimeout for the slow folder so session/new times out after the
+	// request is written but before the server sends its late response (prev-2).
+	mgr.mu.Lock()
+	mgr.cfg.ProbeTimeout = 80 * time.Millisecond
+	mgr.mu.Unlock()
+
+	slowDir := filepath.Join(t.TempDir(), "slow-dir")
+	if err := os.MkdirAll(slowDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := mgr.Probe(context.Background(), slowDir)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("slowDir probe err = %v, want context.DeadlineExceeded", err)
+	}
+
+	// Wait for the late session/new response (prev-2) to arrive and trigger session/close.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		data, readErr := os.ReadFile(closeLog)
+		if readErr == nil && strings.Contains(string(data), "prev-2") {
+			if strings.Contains(string(data), "prev-1") {
+				t.Fatalf("unexpectedly closed live warm session prev-1: %q", string(data))
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	data, _ := os.ReadFile(closeLog)
+	t.Fatalf("expected abandoned late session prev-2 to be closed via session/close; closeLog=%q", string(data))
 }

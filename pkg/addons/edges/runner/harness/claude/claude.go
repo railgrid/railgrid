@@ -166,21 +166,8 @@ func (a *Adapter) ensurePreview() (*acp.PreviewManager, error) {
 		return a.preview, nil
 	}
 	a.preview = acp.NewPreviewManager(acp.PreviewConfig{
-		SupportsMultiplex: false,
-		PrepareProcess: func(cwd string) (acp.ProcessSpec, error) {
-			homeForProbe := cwd
-			if a.cfg.AllowHostAuth {
-				homeForProbe = a.cfg.Home
-			}
-			return acp.ProcessSpec{
-				Label:       "claude ACP preview",
-				Binary:      a.cfg.Binary,
-				Env:         a.baseEnv(homeForProbe),
-				Workdir:     cwd,
-				StopGrace:   processStopGrace,
-				StopTimeout: processStopTimeout,
-			}, nil
-		},
+		SupportsMultiplex:  false,
+		PrepareProcess:     a.previewProcessSpec,
 		ColdStartLock:      a.acquireHostHome,
 		ClientCapabilities: clientCapabilities(),
 		SessionMetaParams: func(_ string) map[string]any {
@@ -203,6 +190,36 @@ func (a *Adapter) ensurePreview() (*acp.PreviewManager, error) {
 		},
 	})
 	return a.preview, nil
+}
+
+func (a *Adapter) previewProcessSpec(cwd string) (acp.ProcessSpec, error) {
+	var (
+		scratchDir   string
+		homeForProbe string
+	)
+	if a.cfg.AllowHostAuth {
+		homeForProbe = a.cfg.Home
+	} else {
+		var err error
+		scratchDir, err = os.MkdirTemp("", "railgrid-claude-preview-*")
+		if err != nil {
+			return acp.ProcessSpec{}, fmt.Errorf("creating claude preview scratch directory: %w", err)
+		}
+		homeForProbe = scratchDir
+	}
+	var onStop func()
+	if scratchDir != "" {
+		onStop = func() { _ = os.RemoveAll(scratchDir) }
+	}
+	return acp.ProcessSpec{
+		Label:       "claude ACP preview",
+		Binary:      a.cfg.Binary,
+		Env:         a.baseEnv(homeForProbe),
+		Workdir:     cwd,
+		StopGrace:   processStopGrace,
+		StopTimeout: processStopTimeout,
+		OnStop:      onStop,
+	}, nil
 }
 
 // ProbeSessionMeta previews pre-turn ACP configOptions and availableCommands

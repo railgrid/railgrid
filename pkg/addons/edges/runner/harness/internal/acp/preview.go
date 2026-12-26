@@ -44,6 +44,9 @@ const (
 	DefaultPreviewFreshnessTTL = 3 * time.Minute
 	// DefaultPreviewReapInterval paces background idle reaping of preview entries.
 	DefaultPreviewReapInterval = time.Minute
+	// DefaultPreviewProbeTimeout bounds one shared in-flight preview probe so
+	// detaching from a cancelled leader context cannot hang indefinitely.
+	DefaultPreviewProbeTimeout = 15 * time.Second
 )
 
 // PreviewConfig configures a workspace PreviewManager isolated from the
@@ -54,6 +57,7 @@ type PreviewConfig struct {
 	FreshnessTTL      time.Duration
 	ReapInterval      time.Duration
 	CommandsGraceWait time.Duration
+	ProbeTimeout      time.Duration
 	// SupportsMultiplex keeps 1 lightweight idle preview session per cached
 	// folder on a single shared warm ACP preview process so live
 	// available_commands_update / config_option_update notifications stream in
@@ -158,6 +162,9 @@ func NewPreviewManager(cfg PreviewConfig) *PreviewManager {
 	if cfg.CommandsGraceWait <= 0 {
 		cfg.CommandsGraceWait = DefaultPreviewCommandsWait
 	}
+	if cfg.ProbeTimeout <= 0 {
+		cfg.ProbeTimeout = DefaultPreviewProbeTimeout
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -175,6 +182,9 @@ func NewPreviewManager(cfg PreviewConfig) *PreviewManager {
 // Probe returns pre-turn SessionMeta for cwd (or empty string for global
 // defaults), serving from cache when fresh and skill-dir stat signatures match.
 func (m *PreviewManager) Probe(ctx context.Context, cwd string) (harness.SessionMeta, error) {
+	if err := ctx.Err(); err != nil {
+		return harness.SessionMeta{}, err
+	}
 	key := cleanPreviewKey(cwd)
 	sig := m.skillDirsSignature(key)
 	now := m.cfg.Now()
@@ -205,52 +215,81 @@ func (m *PreviewManager) Probe(ctx context.Context, cwd string) (harness.Session
 	}
 	call := &previewInflight{done: make(chan struct{})}
 	m.inflight[key] = call
+	probeTimeout := m.cfg.ProbeTimeout
 	m.mu.Unlock()
 
-	var (
-		entry *previewEntry
-		err   error
-	)
-	if m.cfg.SupportsMultiplex {
-		entry, err = m.probeMultiplexed(ctx, key, sig)
-	} else {
-		entry, err = m.probeShortLived(ctx, key, sig)
-	}
+	// Run the shared in-flight probe on a detached context with its own deadline
+	// (still cancelled on PreviewManager.Close) so cancelling the first caller's
+	// HTTP request does not fail other waiters sharing this single-flight call.
+	probeCtx, cancelProbe := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
+	probeDone := make(chan struct{})
+	go func() {
+		select {
+		case <-m.stopCh:
+			cancelProbe()
+		case <-probeDone:
+		}
+	}()
+	go func() {
+		defer close(probeDone)
+		defer cancelProbe()
 
-	var (
-		evicted []*previewEntry
-		meta    harness.SessionMeta
-	)
-	m.mu.Lock()
-	delete(m.inflight, key)
-	if err == nil && m.closed {
-		err = ErrPoolClosed
-		if entry != nil {
-			evicted = append(evicted, entry)
+		var (
+			entry *previewEntry
+			err   error
+		)
+		if m.cfg.SupportsMultiplex {
+			entry, err = m.probeMultiplexed(probeCtx, key, sig)
+		} else {
+			entry, err = m.probeShortLived(probeCtx, key, sig)
 		}
-	} else if err == nil && entry != nil {
-		if prev, ok := m.entries[key]; ok {
-			evicted = append(evicted, prev)
-		}
-		m.entries[key] = entry
-		for len(m.entries) > m.cfg.MaxFolders {
-			if victim := m.popOldestLocked(key); victim != nil {
-				evicted = append(evicted, victim)
-			} else {
-				break
+
+		var (
+			evicted     []*previewEntry
+			meta        harness.SessionMeta
+			closedAfter bool
+		)
+		m.mu.Lock()
+		delete(m.inflight, key)
+		closedAfter = m.closed
+		if err == nil && closedAfter {
+			err = ErrPoolClosed
+			if entry != nil {
+				evicted = append(evicted, entry)
 			}
+		} else if err == nil && entry != nil {
+			if prev, ok := m.entries[key]; ok {
+				evicted = append(evicted, prev)
+			}
+			m.entries[key] = entry
+			for len(m.entries) > m.cfg.MaxFolders {
+				if victim := m.popOldestLocked(key); victim != nil {
+					evicted = append(evicted, victim)
+				} else {
+					break
+				}
+			}
+			meta = entry.snapshot(ceiling, secrets)
 		}
-		meta = entry.snapshot(ceiling, secrets)
-	}
-	call.meta = meta
-	call.err = err
-	close(call.done)
-	m.mu.Unlock()
+		call.meta = meta
+		call.err = err
+		close(call.done)
+		m.mu.Unlock()
 
-	for _, victim := range evicted {
-		m.teardownEntry(victim)
+		for _, victim := range evicted {
+			m.teardownEntry(victim)
+		}
+		if closedAfter {
+			m.resetSharedProcess(nil)
+		}
+	}()
+
+	select {
+	case <-call.done:
+		return cloneSessionMeta(call.meta), call.err
+	case <-ctx.Done():
+		return harness.SessionMeta{}, ctx.Err()
 	}
-	return cloneSessionMeta(meta), err
 }
 
 func (m *PreviewManager) probeMultiplexed(ctx context.Context, key, sig string) (*previewEntry, error) {
@@ -489,8 +528,10 @@ func (m *PreviewManager) ensureSharedProcess(ctx context.Context, cwd string) (*
 		_ = proc.Stop()
 		return nil, Capabilities{}, WithRedactedStderr(err, proc.Stderr, m.secrets())
 	}
+	caps := ParseCapabilities(initResp.Result)
+	proc.Conn.SetSupportsCloseSession(caps.CloseSession)
 	m.proc = proc
-	m.caps = ParseCapabilities(initResp.Result)
+	m.caps = caps
 	return m.proc, m.caps, nil
 }
 
@@ -783,26 +824,13 @@ func cloneSessionMeta(meta harness.SessionMeta) harness.SessionMeta {
 }
 
 func extractConfigOptionsUpdate(raw json.RawMessage) (string, []ConfigOption, bool) {
-	var params struct {
-		SessionID string          `json:"sessionId"`
-		Update    json.RawMessage `json:"update"`
-	}
-	if json.Unmarshal(raw, &params) != nil || len(params.Update) == 0 {
+	sid, kind, update, ok := parseSessionUpdate(raw)
+	if !ok || kind != "config_option_update" {
 		return "", nil, false
 	}
-	var base struct {
-		SessionUpdate string `json:"sessionUpdate"`
-		Type          string `json:"type"`
-	}
-	if json.Unmarshal(params.Update, &base) != nil {
-		return "", nil, false
-	}
-	if FirstNonEmpty(base.SessionUpdate, base.Type) != "config_option_update" {
-		return "", nil, false
-	}
-	opts := ExtractConfigOptions(params.Update)
+	opts := ExtractConfigOptions(update)
 	if len(opts) == 0 {
 		return "", nil, false
 	}
-	return strings.TrimSpace(params.SessionID), opts, true
+	return sid, opts, true
 }
