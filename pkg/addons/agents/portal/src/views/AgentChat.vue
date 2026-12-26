@@ -20,7 +20,8 @@ import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
 import AIConversationRail from '@portal/agentkit/AIConversationRail.vue'
 import RenameChatDialog from '@portal/agentkit/AIConversationRenameDialog.vue'
-import AIConversationStatus from '@portal/agentkit/AIConversationStatus.vue'
+import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
+import AITurnProgress from '@portal/agentkit/AITurnProgress.vue'
 import AIWelcomeHero from '@portal/agentkit/AIWelcomeHero.vue'
 import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
@@ -92,7 +93,7 @@ import {
 import { compareTimestampsDesc, mergeSessionMonotonic, pickFresherSession } from '@portal/agentkit/thread/sessionFreshness'
 import {
   authorLabel, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
-  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
+  readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, writeChatDraft,
   type OptimisticMessage,
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
@@ -3139,14 +3140,13 @@ watch([sessionID, () => props.name], ([nextSession, nextAgent], [prevSession, pr
 
 // ---- status line ---------------------------------------------------------------------
 
-const conversationWorkingLabel = computed(() => {
-  const label = workingLabel(turn.value, {
-    stopping: composerStopping.value,
-    reconnecting: followStatus.value === 'reconnecting',
-    waitingOn: dockedInterrupt.value ? (pendingIsQuestion(dockedInterrupt.value) ? 'question' : 'approval') : undefined,
-  })
-  if (label) return label
-  return handoffOptimistic.value ? 'Starting…' : ''
+const activeWaitingOn = computed<'question' | 'approval' | undefined>(() => {
+  if (dockedInterrupt.value) {
+    return pendingIsQuestion(dockedInterrupt.value) ? 'question' : 'approval'
+  }
+  if (activeRequestKind.value === 'input') return 'question'
+  if (activeRequestKind.value === 'approval') return 'approval'
+  return undefined
 })
 const runLinkMessageIDs = computed(() => {
   const owners = new Map<string, string>()
@@ -3914,6 +3914,9 @@ onBeforeUnmount(() => {
                     :plan-review-busy="planModeSaving || sending"
                     :plan-review-disabled="!sessionInputReady || !agentReady"
                     :plan-review-shortcut-enabled="!composerHasContent && !dockedInterrupt && !conversationHidden"
+                    :stopping="Boolean(message.streaming && composerStopping)"
+                    :reconnecting="Boolean(message.streaming && followStatus === 'reconnecting')"
+                    :waiting-on="message.streaming ? activeWaitingOn : undefined"
                     @approval="resolveApproval($event.inboxID, $event.decision, $event.response, $event.optionID)"
                     @plan-proceed="approveAndExecutePlan"
                     @plan-exit="setPlanMode(false)"
@@ -3982,7 +3985,13 @@ onBeforeUnmount(() => {
                     <slot name="empty-setup" />
                   </AIWelcomeHero>
                 </section>
-                <AIConversationStatus :label="conversationWorkingLabel" />
+                <div v-if="handoffOptimistic && !turn" class="agents-msg assistant">
+                  <AIConversationTurn class="agents-ai-message" role="assistant" aria-label="Assistant message">
+                    <template #progress>
+                      <AITurnProgress status="pending" focus="Starting…" :has-details="false" status-announcement="Starting…" />
+                    </template>
+                  </AIConversationTurn>
+                </div>
               </AITranscript>
               <AITextSelectionMenu
                 :container="log"

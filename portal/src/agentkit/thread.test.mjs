@@ -350,8 +350,8 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 102\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*102;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 103\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*103;/)
   assert.match(agentUICss, /\.k-ai-message:has\(\.k-ai-timestamp :focus-visible, \.k-ai-message-hover-action:focus-visible\)/)
   assert.doesNotMatch(agentUICss, /\.k-ai-message:focus-within\s+\.k-ai-message-hover-action\b/)
   assert.match(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow:\s*visible;/)
@@ -1480,4 +1480,48 @@ test('settleMessages retains phase: final across trailing tool calls and skips s
   assert.equal(a4.progress.trace.length, 0)
   assert.equal(a4.tools.length, 0)
   assert.equal(a4.progress.focus, 'Wrapping up')
+})
+
+test('AIConversationStatus is retired and all active lifecycle states fold into AITurnProgress', async () => {
+  const agentThreadSrc = await readFile(path.join(here, 'AgentThread.vue'), 'utf8')
+  const agentChatSrc = await readFile(path.resolve(here, '../../../pkg/addons/agents/portal/src/views/AgentChat.vue'), 'utf8')
+  const turnProgressSrc = await readFile(path.join(here, 'AITurnProgress.vue'), 'utf8')
+  const conversationCss = await readFile(path.join(here, 'conversation.css'), 'utf8')
+  const composeScript = await readFile(path.resolve(here, '../../../hack/compose-addon-portal.sh'), 'utf8')
+
+  assert.doesNotMatch(agentThreadSrc, /AIConversationStatus/)
+  assert.doesNotMatch(agentChatSrc, /AIConversationStatus/)
+  assert.doesNotMatch(composeScript, /AIConversationStatus/)
+  assert.doesNotMatch(conversationCss, /k-ai-conversation-status/)
+  assert.doesNotMatch(conversationCss, /k-ai-conversation-pulse/)
+
+  // AgentThread renders streaming turns even before tools/text arrive and when showActivity is false.
+  assert.match(agentThreadSrc, /function hasAssistantContent\(message: ChatMessage\): boolean[\s\S]*?message\.streaming/)
+  assert.match(agentThreadSrc, /v-if="message\.streaming \|\| \(showActivity && message\.tools\.length\)" #progress/)
+  assert.match(agentThreadSrc, /:has-details="showActivity \? message\.tools\.length > 0 : false"/)
+  assert.match(agentThreadSrc, /:label="progressLabelFor\(message\)"/)
+  assert.match(agentThreadSrc, /:status-announcement="progressAnnouncementFor\(message\)"/)
+  assert.match(agentThreadSrc, /if \(status === 'stopping'\) return 'Stopping…'/)
+  assert.match(agentThreadSrc, /if \(props\.thread\.status\.value === 'reconnecting'\) return 'Reconnecting…'/)
+  assert.match(agentThreadSrc, /Waiting for your answer/)
+  assert.match(agentThreadSrc, /Waiting for approval/)
+
+  // AgentChat forwards live turn overrides and renders transient Starting… handoff without mutating messages.
+  assert.match(agentChatSrc, /:stopping="Boolean\(message\.streaming && composerStopping\)"/)
+  assert.match(agentChatSrc, /:reconnecting="Boolean\(message\.streaming && followStatus === 'reconnecting'\)"/)
+  assert.match(agentChatSrc, /:waiting-on="message\.streaming \? activeWaitingOn : undefined"/)
+  assert.match(agentChatSrc, /v-if="handoffOptimistic && !turn"/)
+  assert.match(agentChatSrc, /<AITurnProgress status="pending" focus="Starting…" :has-details="false" status-announcement="Starting…" \/>/)
+
+  // AITurnProgress pulses focus on pending/running/stopping (not waiting) and announces discrete transitions.
+  assert.match(turnProgressSrc, /statusAnnouncement\?: string/)
+  assert.match(
+    turnProgressSrc,
+    /const isFocusActive = computed\(\(\) => props\.status === 'pending' \|\| props\.status === 'running' \|\| props\.status === 'stopping'\)/,
+  )
+  assert.match(turnProgressSrc, /:class="\{ 'is-running': isFocusActive \}"/)
+  assert.match(
+    turnProgressSrc,
+    /<span v-if="statusAnnouncement" class="k-ai-sr-only" role="status" aria-live="polite" aria-atomic="true">\{\{ statusAnnouncement \}\}<\/span>\s*<span v-else-if="announce" class="k-ai-sr-only" role="status">\{\{ progressLabel \}\}<\/span>/,
+  )
 })

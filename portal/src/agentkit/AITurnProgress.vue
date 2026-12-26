@@ -31,6 +31,8 @@ const props = withDefaults(defineProps<{
   label?: string
   /** Optional calm intent line rendered beneath the header row. */
   focus?: string
+  /** Polite screen-reader status announcement for discrete lifecycle transitions. */
+  statusAnnouncement?: string
   announce?: boolean
   ariaLabel?: string
 }>(), {
@@ -43,6 +45,7 @@ const props = withDefaults(defineProps<{
   expanded: false,
   hasDetails: undefined,
   focus: '',
+  statusAnnouncement: '',
   ariaLabel: '',
 })
 
@@ -107,6 +110,7 @@ const progressRegionID = computed(() => {
 })
 const statusClass = computed(() => sanitizeStatusClass(props.status))
 const isRunning = computed(() => isAITurnProgressRunning(props.status))
+const isFocusActive = computed(() => props.status === 'pending' || props.status === 'running' || props.status === 'stopping')
 const showInterrupted = computed(() => props.interrupted || (props.status === 'interrupted' && !props.label))
 const progressLabel = computed(() => props.label || aiTurnProgressLabel(props.status, props.duration))
 function accessibleLabel(hasDetails: boolean): string {
@@ -136,7 +140,8 @@ ensureAgentUIStyles()
     :data-status="status"
   >
     <template v-for="slotState in [resolveDetailsSlotState()]" :key="0">
-      <span v-if="announce" class="k-ai-sr-only" role="status">{{ progressLabel }}</span>
+      <span v-if="statusAnnouncement" class="k-ai-sr-only" role="status" aria-live="polite" aria-atomic="true">{{ statusAnnouncement }}</span>
+      <span v-else-if="announce" class="k-ai-sr-only" role="status">{{ progressLabel }}</span>
       <div class="k-ai-turn-progress__header">
         <button
           v-if="slotState.hasDetails"
@@ -174,7 +179,7 @@ ensureAgentUIStyles()
       <p
         v-if="focus || hasRenderableSlot('focus')"
         class="k-ai-turn-progress__focus"
-        :class="{ 'is-running': isRunning }"
+        :class="{ 'is-running': isFocusActive }"
       >
         <slot name="focus">{{ focus }}</slot>
       </p>

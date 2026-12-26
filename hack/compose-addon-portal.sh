@@ -115,7 +115,6 @@ agentkit_seeds=(
     agentkit/AIConversationLayout.vue
     agentkit/AIConversationHeader.vue
     agentkit/AIConversationRail.vue
-    agentkit/AIConversationStatus.vue
     agentkit/AITranscript.vue
     agentkit/AITranscriptActivity.vue
     agentkit/AIActivityDisclosure.vue
