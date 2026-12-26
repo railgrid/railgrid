@@ -91,9 +91,14 @@ type Hydrated struct {
 	Images []Image
 }
 
-// Plan is a turn's checklist as carried by x.*.plan journal events.
+// Plan is a turn's checklist or markdown plan as carried by x.*.plan journal events.
 type Plan struct {
-	Steps []PlanStep `json:"steps"`
+	PlanID   string     `json:"planId,omitempty"`
+	PlanType string     `json:"planType,omitempty"`
+	Title    string     `json:"title,omitempty"`
+	Steps    []PlanStep `json:"steps,omitempty"`
+	Content  string     `json:"content,omitempty"`
+	Path     string     `json:"path,omitempty"`
 }
 
 // PlanStep is one item of a turn's plan checklist.

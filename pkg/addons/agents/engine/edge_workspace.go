@@ -38,6 +38,7 @@ import (
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	runnerclient "github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
+	runnerharness "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 var workspaceIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -978,4 +979,121 @@ func (a *Adapter) ListEdgeFolderWorkspaces(ctx context.Context, scope assistant.
 	}
 	res.Worktrees = filtered
 	return res, nil
+}
+
+// EdgeConfigOptionsResponse returns pre-turn ACP configOptions discovered by
+// the agent's edge runner.
+type EdgeConfigOptionsResponse struct {
+	ConfigOptions []runnerharness.ConfigOption `json:"configOptions"`
+}
+
+func agentMaxPermissionMode(agent *agentsv1alpha1.Agent) string {
+	if agent == nil {
+		return ""
+	}
+	return harnessPermissionMode(agent.Spec.Autonomy)
+}
+
+// EdgeConfigOptions queries the agent's edge runner capabilities and returns
+// the advertised non-model ACP configOptions for the agent's harness, filtered
+// to the agent's configured autonomy ceiling.
+func (a *Adapter) EdgeConfigOptions(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (EdgeConfigOptionsResponse, error) {
+	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
+	if err != nil {
+		return EdgeConfigOptionsResponse{ConfigOptions: []runnerharness.ConfigOption{}}, err
+	}
+	caps, err := rc.Capabilities(ctx)
+	if err != nil {
+		return EdgeConfigOptionsResponse{ConfigOptions: []runnerharness.ConfigOption{}}, err
+	}
+	want := ""
+	if agent != nil && agent.Spec.Runtime.Harness != nil {
+		want = string(agent.Spec.Runtime.Harness.Harness)
+	}
+	maxMode := agentMaxPermissionMode(agent)
+	for _, h := range caps.Harnesses {
+		if want == "" || h.Name == want {
+			out := runnerharness.FilterConfigOptions(runnerharness.CloneConfigOptions(h.ConfigOptions), maxMode)
+			if out == nil {
+				out = []runnerharness.ConfigOption{}
+			}
+			return EdgeConfigOptionsResponse{ConfigOptions: out}, nil
+		}
+	}
+	return EdgeConfigOptionsResponse{ConfigOptions: []runnerharness.ConfigOption{}}, nil
+}
+
+// SessionConfigUpdateResult reports whether a config option update was applied
+// immediately to a warm pooled ACP session and echoes the latest option set.
+type SessionConfigUpdateResult struct {
+	AppliedLive   bool                         `json:"appliedLive"`
+	ConfigOptions []runnerharness.ConfigOption `json:"configOptions,omitempty"`
+}
+
+// SetSessionConfigOption applies a live ACP config option update when the
+// session has a warm pooled ACP handle on its edge runner. If the session has
+// not yet started or is no longer warm in the pool (or the runner is older), it
+// returns AppliedLive=false with a nil error so the caller can persist the
+// selection for the next turn. Permission-ceiling and busy errors propagate.
+func (a *Adapter) SetSessionConfigOption(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, configID, value string) (SessionConfigUpdateResult, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	configID = strings.TrimSpace(configID)
+	value = strings.TrimSpace(value)
+	if sessionID == "" || configID == "" || value == "" {
+		return SessionConfigUpdateResult{}, fmt.Errorf("%w: sessionID, configId, and value are required", ErrWorkspaceInvalid)
+	}
+	session, err := a.store.GetSession(ctx, scope, viewer, sessionID)
+	if err != nil {
+		return SessionConfigUpdateResult{}, err
+	}
+	if session.Archived {
+		return SessionConfigUpdateResult{}, fmt.Errorf("%w: session is archived", ErrWorkspaceInvalid)
+	}
+	if maxMode := agentMaxPermissionMode(agent); maxMode != "" &&
+		!runnerharness.IsModelOrEffortConfigOption(configID, "") &&
+		runnerharness.ValueExceedsPermissionCeiling(value, "", "", maxMode) {
+		return SessionConfigUpdateResult{}, &runner.Error{
+			Code:    runner.ErrorForbidden,
+			Message: fmt.Sprintf("config option %q value %q exceeds agent autonomy permission ceiling %q", configID, value, maxMode),
+		}
+	}
+	var rt struct {
+		Harness struct {
+			SessionID string `json:"sessionID"`
+		} `json:"harness"`
+	}
+	if len(session.RuntimeState) > 0 {
+		_ = json.Unmarshal(session.RuntimeState, &rt)
+	}
+	harnessSessionID := strings.TrimSpace(rt.Harness.SessionID)
+	if harnessSessionID == "" {
+		return SessionConfigUpdateResult{AppliedLive: false}, nil
+	}
+	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
+	if err != nil {
+		return SessionConfigUpdateResult{}, err
+	}
+	resp, err := rc.SetSessionConfig(ctx, harnessSessionID, runner.SessionConfigRequest{
+		ConfigID: configID,
+		Value:    value,
+	})
+	if err != nil {
+		var httpErr *runnerclient.HTTPError
+		if errors.As(err, &httpErr) {
+			if httpErr.StatusCode == 404 || httpErr.StatusCode == 501 {
+				return SessionConfigUpdateResult{AppliedLive: false}, nil
+			}
+		}
+		var protoErr *runner.Error
+		if errors.As(err, &protoErr) {
+			if protoErr.Code == runner.ErrorNotFound || protoErr.Code == runner.ErrorUnsupportedCapability {
+				return SessionConfigUpdateResult{AppliedLive: false}, nil
+			}
+		}
+		return SessionConfigUpdateResult{}, err
+	}
+	return SessionConfigUpdateResult{
+		AppliedLive:   true,
+		ConfigOptions: runnerharness.CloneConfigOptions(resp.ConfigOptions),
+	}, nil
 }

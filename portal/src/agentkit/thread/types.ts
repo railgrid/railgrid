@@ -4,7 +4,7 @@
 // view-model types shared across agents and third-party add-ons.
 
 import type { AgentKitAttachmentReceipt, AgentKitComposerPart } from '../composer'
-import type { AIPlanView, AITurnProgressStatus } from '../conversation'
+import type { AIMarkdownPlanView, AIPlanView, AITurnProgressStatus } from '../conversation'
 import type { PullRequestProvider, PullRequestState, TrackedPullRequest } from './pullRequests'
 
 export type { PullRequestProvider, PullRequestState, TrackedPullRequest }
@@ -265,6 +265,7 @@ export interface ConfigOption {
   readonly id: string
   readonly name?: string
   readonly category?: string
+  readonly type?: string
   readonly currentValue: string
   readonly options?: readonly ConfigOptionValue[]
 }
@@ -292,6 +293,7 @@ export interface ChatProgress {
   readonly durationMS?: number
   readonly focus?: string
   readonly plan?: AIPlanView
+  readonly markdownPlans?: readonly AIMarkdownPlanView[]
   readonly mode?: string
   readonly trace: readonly ChatTraceBlock[]
 }

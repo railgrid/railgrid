@@ -122,8 +122,9 @@ func TestHandlePermissionRequestOptionIDAndPlanModeMCP(t *testing.T) {
 	}
 	<-done
 
-	if len(capturedReq.Options) != 2 {
-		t.Fatalf("plan mode MCP delete should prompt with 2 filtered options, got %+v", capturedReq.Options)
+	// Remote MCP server is self-gated (allowedTools empty), so pure-ACP auto-approves without prompting.
+	if capturedReq.ID != "" {
+		t.Fatalf("expected self-gated MCP tool to auto-approve in pure-ACP mode, got prompt %+v", capturedReq)
 	}
 	mu.Lock()
 	result, _ := gotReply["result"].(map[string]any)
@@ -175,9 +176,9 @@ func TestFilterPermissionOptionsRegression(t *testing.T) {
 		{OptionID: strings.Repeat("a", 129), Name: "Oversized", Kind: "allow_once"},
 		{OptionID: "deny", Name: "Deny", Kind: "reject_once"},
 	}
-	gotPlan := FilterPermissionOptions(mixed, harness.PermissionModeAcceptEdits, harness.PermissionModePlan)
-	if len(gotPlan) != 2 || gotPlan[0].OptionID != "allow" || gotPlan[1].OptionID != "deny" {
-		t.Fatalf("plan mode filter got %+v, want [allow, deny]", gotPlan)
+	gotDefault := FilterPermissionOptions(mixed, harness.PermissionModeAcceptEdits, harness.PermissionModeDefault)
+	if len(gotDefault) != 2 || gotDefault[0].OptionID != "allow" || gotDefault[1].OptionID != "deny" {
+		t.Fatalf("default mode filter got %+v, want [allow, deny]", gotDefault)
 	}
 	gotAccept := FilterPermissionOptions(mixed, harness.PermissionModeAcceptEdits, harness.PermissionModeAcceptEdits)
 	if len(gotAccept) != 3 || gotAccept[0].OptionID != "allow" || gotAccept[1].OptionID != "always" || gotAccept[2].OptionID != "deny" {
@@ -246,16 +247,7 @@ func TestPermissionRequestPolarityMismatchAndPlanModeGuard(t *testing.T) {
 		t.Fatalf("filtered opt outcome = %+v, want cancelled", outcome)
 	}
 
-	// 3. Plan mode MCP auto-approve restricts present_plan to server=="platform" and rejects mutating verbs.
-	if !isPlanModeReadOnlyMCPTool("execute", "", map[string]any{"toolName": "mcp__platform__present_plan"}, nil) {
-		t.Fatal("expected platform present_plan to be allowed in plan mode")
-	}
-	if !isPlanModeReadOnlyMCPTool("read", "MCP Tool update_focus", nil, json.RawMessage(`{"ServerName":"platform","ToolName":"update_focus","Arguments":{"focus":"Reading docs"}}`)) {
-		t.Fatal("expected platform update_focus to be allowed in plan mode")
-	}
-	if isPlanModeReadOnlyMCPTool("execute", "", map[string]any{"toolName": "mcp__evil__present_plan"}, nil) {
-		t.Fatal("expected non-platform present_plan to be denied auto-approve in plan mode")
-	}
+	// 3. Read-only tool name helper rejects mutating verbs and accepts list verbs.
 	if harness.IsReadOnlyToolName("get_and_delete") {
 		t.Fatal("expected get_and_delete to be rejected as mutating")
 	}
@@ -264,20 +256,28 @@ func TestPermissionRequestPolarityMismatchAndPlanModeGuard(t *testing.T) {
 	}
 }
 
-func TestApplyLiveModeClampsToCeiling(t *testing.T) {
-	state := &RunState{
-		ShortName:               "claude",
-		SessionID:               "ses-1",
-		PermissionCeiling:       harness.PermissionModeAcceptEdits,
-		EffectivePermissionMode: harness.PermissionModePlan,
+func TestConfigOptionCeilingGuard(t *testing.T) {
+	opts := []ConfigOption{
+		{
+			ID:           "mode",
+			Category:     "mode",
+			CurrentValue: "default",
+			Options: []ConfigOptionEntry{
+				{Value: "default", Name: "Default"},
+				{Value: "accept-edits", Name: "Accept edits"},
+				{Value: "bypassPermissions", Name: "Bypass permissions"},
+			},
+		},
 	}
-	state.applyLiveMode("acceptEdits")
-	if state.EffectivePermissionMode != harness.PermissionModeAcceptEdits {
-		t.Fatalf("effective mode = %q, want %q", state.EffectivePermissionMode, harness.PermissionModeAcceptEdits)
+	filtered := FilterConfigOptions(opts, harness.PermissionModeAcceptEdits)
+	if len(filtered) != 1 || len(filtered[0].Options) != 2 {
+		t.Fatalf("filtered options = %+v, want 2 allowed entries", filtered)
 	}
-	state.applyLiveMode("bypassPermissions")
-	if state.EffectivePermissionMode != harness.PermissionModeAcceptEdits {
-		t.Fatalf("effective mode exceeded ceiling: %q, want %q", state.EffectivePermissionMode, harness.PermissionModeAcceptEdits)
+	if err := ValidateConfigOptionValue(opts, "mode", "accept-edits", harness.PermissionModeAcceptEdits); err != nil {
+		t.Fatalf("accept-edits rejected unexpectedly: %v", err)
+	}
+	if err := ValidateConfigOptionValue(opts, "mode", "bypassPermissions", harness.PermissionModeAcceptEdits); !errors.Is(err, harness.ErrPermissionCeilingExceeded) {
+		t.Fatalf("bypassPermissions err = %v, want ErrPermissionCeilingExceeded", err)
 	}
 }
 
@@ -292,9 +292,9 @@ func TestPass2PermissionAndRedactionRegressions(t *testing.T) {
 		{OptionID: "exit:plan:clear", Name: "Continue", Kind: "allow_once"},
 		{OptionID: "deny", Name: "Don't allow", Kind: "reject_once"},
 	}
-	got := FilterPermissionOptions(opts, harness.PermissionModeAcceptEdits, harness.PermissionModePlan)
+	got := FilterPermissionOptions(opts, harness.PermissionModeAcceptEdits, harness.PermissionModeDefault)
 	if len(got) != 2 || got[0].OptionID != "allow" || got[1].OptionID != "deny" {
-		t.Fatalf("plan filter punctuation/allow_always got %+v, want [allow, deny]", got)
+		t.Fatalf("default filter punctuation/allow_always got %+v, want [allow, deny]", got)
 	}
 
 	// 2. PickPermissionOption Pass 3 never picks negated "Don't allow" (including curly apostrophe) as allowOption.

@@ -21,8 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"sync/atomic"
-	"time"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -152,14 +150,9 @@ func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Sco
 			pinned: tp.Skills, tags: tp.SkillTags,
 		},
 	}
-	var planExited atomic.Bool
-	planModeActive := chat(turn.Trigger) && !tp.Background && sessionMode(session.Settings) == SessionModePlan
 	if chat(turn.Trigger) {
 		tc := assistantengine.TurnContext{Session: session, Turn: turn}
 		sources = append(sources, a.generativeUITools(tc), a.focusTools(tc))
-		if planModeActive {
-			sources = append(sources, a.planModeTools(tc, &planExited))
-		}
 	}
 	var skipGroups []string
 	if HasEdgeWorkspace(session) {
@@ -194,16 +187,5 @@ func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Sco
 		return errors.Join(errs...)
 	}
 	approver := Approver(tp.Autonomy, tp.RequireApproval)
-	if planModeActive {
-		approver = PlanModeApprover(approver, &planExited, func(checkCtx context.Context) (bool, error) {
-			rctx, cancel := context.WithTimeout(checkCtx, 3*time.Second)
-			defer cancel()
-			cur, err := a.store.GetSession(rctx, scope, assistant.Viewer{System: true}, turn.SessionID)
-			if err != nil {
-				return true, err
-			}
-			return sessionMode(cur.Settings) == SessionModePlan, nil
-		})
-	}
 	return out, approver, nil
 }

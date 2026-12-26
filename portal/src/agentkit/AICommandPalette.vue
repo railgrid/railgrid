@@ -314,6 +314,7 @@ function commitSelection(commit: () => void, restoreFocus = true) {
 function chooseCommand(command: AgentKitSlashCommand) {
   if (command.id === 'skill') return enterView('skills')
   if (command.id === 'resource') return enterView('providers')
+  if (command.inline) return commitSelection(() => emit('invokeCommand', command), true)
   if (command.action) return commitSelection(() => emit('invokeCommand', command), false)
   commitSelection(() => emit('selectMode', command.id))
 }
@@ -531,6 +532,7 @@ onBeforeUnmount(() => {
             <ClipboardList v-else class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
             <span class="k-ai-command-palette__option-title k-ai-command-palette__option-title--accent">{{ command.label }}</span>
             <span class="k-ai-command-palette__option-desc">{{ command.description }}</span>
+            <span v-if="command.active" class="k-ai-command-palette__option-badge k-ai-command-palette__option-badge--accent">Active</span>
           </button>
           <button v-for="(skill, index) in skills" :id="optionID(filteredActionCommands.length + index)" :key="skill.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === filteredActionCommands.length + index" :aria-disabled="optionDisabled(filteredActionCommands.length + index)" :disabled="optionDisabled(filteredActionCommands.length + index)" :class="[optionClass, { 'is-active': activeIndex === filteredActionCommands.length + index }]" @mousedown.prevent @mouseenter="hoverSkillOption(index, filteredActionCommands.length + index)" @click="chooseSkill(skill)">
             <AISkillIcon :skill="skill" :size="15" class="k-ai-command-palette__option-skill-icon" />

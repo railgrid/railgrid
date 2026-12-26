@@ -30,7 +30,7 @@ import type { PreviewAnnotationTarget } from '@portal/agentkit/thread/types'
 import { parseSupportedProviderUsage } from '@portal/agentkit/providerUsage'
 import type { AgentTemplate } from './agent-template'
 import type {
-  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
+  Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, Channel, ConfigOption, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
   Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, ToolConnection, Trigger,
   TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceFileContent, WorkspaceFileList, WorkspaceFileResolveResponse, WorkspaceGitDiff, RailgridContext,
 } from './types'
@@ -564,6 +564,27 @@ export class ApiClient {
     const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
     if (!response.ok) throw await failure(response)
     return (await response.json()) as WorkspaceFileContent
+  }
+  getAgentEdgeConfigOptions = async (agent: string): Promise<{ configOptions: ConfigOption[] }> => {
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/_edge/config-options`
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as { configOptions: ConfigOption[] }
+  }
+  setSessionConfigOption = async (
+    agent: string,
+    sessionID: string,
+    configId: string,
+    value: string,
+  ): Promise<{ appliedLive: boolean; configOptions?: ConfigOption[] }> => {
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}/config`
+    const response = await this.ctx.fetch(path, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ configId, value }),
+    })
+    if (!response.ok) throw await failure(response)
+    return (await response.json()) as { appliedLive: boolean; configOptions?: ConfigOption[] }
   }
   sessionWorkspaceFilesResolve = async (
     agent: string,

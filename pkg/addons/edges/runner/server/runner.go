@@ -233,12 +233,13 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		harnessReasons = append(harnessReasons, reason)
 	}
 	capabilities.Harnesses = []runner.HarnessCapability{{
-		Name:     info.Name,
-		Version:  info.Version,
-		Ready:    probeErr == nil && info.Ready && len(info.Reasons) == 0,
-		HostAuth: info.HostAuth,
-		Reasons:  harnessReasons,
-		Models:   harness.CloneModels(info.Models),
+		Name:          info.Name,
+		Version:       info.Version,
+		Ready:         probeErr == nil && info.Ready && len(info.Reasons) == 0,
+		HostAuth:      info.HostAuth,
+		Reasons:       harnessReasons,
+		Models:        harness.CloneModels(info.Models),
+		ConfigOptions: harness.CloneConfigOptions(info.ConfigOptions),
 	}}
 	capabilities.Reasons = append(capabilities.Reasons, info.Reasons...)
 	if !info.Ready && probeErr == nil && len(info.Reasons) == 0 {
@@ -397,6 +398,7 @@ func (r *Runner) capabilitiesLocked() runner.Capabilities {
 		c.Harnesses[i] = h
 		c.Harnesses[i].Reasons = append([]string(nil), h.Reasons...)
 		c.Harnesses[i].Models = harness.CloneModels(h.Models)
+		c.Harnesses[i].ConfigOptions = harness.CloneConfigOptions(h.ConfigOptions)
 	}
 	c.Toolchains = append([]string(nil), c.Toolchains...)
 	c.Environment = append([]string(nil), c.Environment...)
@@ -1016,7 +1018,8 @@ func (r *Runner) SetSessionConfig(ctx context.Context, sessionID string, req run
 	if !ok {
 		return runner.SessionConfigResponse{}, protocolError(runner.ErrorUnsupportedCapability, false, "adapter does not support live session configuration", nil)
 	}
-	if err := ctrl.SetSessionConfig(ctx, sessionID, configID, value); err != nil {
+	updatedOpts, err := ctrl.SetSessionConfig(ctx, sessionID, configID, value)
+	if err != nil {
 		if errors.Is(err, harness.ErrSessionNotFound) {
 			return runner.SessionConfigResponse{}, protocolError(runner.ErrorNotFound, false, err.Error(), nil)
 		}
@@ -1031,7 +1034,7 @@ func (r *Runner) SetSessionConfig(ctx context.Context, sessionID string, req run
 		}
 		return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, "session config update rejected", nil)
 	}
-	return runner.SessionConfigResponse{SessionID: sessionID, ConfigID: configID, Value: value}, nil
+	return runner.SessionConfigResponse{SessionID: sessionID, ConfigID: configID, Value: value, ConfigOptions: harness.CloneConfigOptions(updatedOpts)}, nil
 }
 
 // CloseSession stops and evicts an idle pooled ACP session managed by the adapter.
@@ -1368,20 +1371,21 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		inputDir = folderMaterializedInputDir(r.cfg.StateDir, attemptID)
 	}
 	launch := harness.Launch{
-		TaskID:          attempt.Receipt.TaskID,
-		AttemptID:       attemptID,
-		Workdir:         attempt.Receipt.Workdir,
-		AdditionalDirs:  additionalDirsOf(attempt.Receipt.FolderWorkspace),
-		SessionID:       sessionID,
-		SystemPrompt:    attempt.Start.SystemPrompt,
-		Instructions:    instructions,
-		Model:           model,
-		ReasoningEffort: attempt.Start.ReasoningEffort,
-		Credential:      launchCredential,
-		InputFiles:      inputFiles,
-		InputDir:        inputDir,
-		PermissionMode:  attempt.Start.PermissionMode,
-		Ephemeral:       attempt.Start.WorkspaceID == "" && attempt.Start.FolderWorkspace == nil,
+		TaskID:               attempt.Receipt.TaskID,
+		AttemptID:            attemptID,
+		Workdir:              attempt.Receipt.Workdir,
+		AdditionalDirs:       additionalDirsOf(attempt.Receipt.FolderWorkspace),
+		SessionID:            sessionID,
+		SystemPrompt:         attempt.Start.SystemPrompt,
+		Instructions:         instructions,
+		Model:                model,
+		ReasoningEffort:      attempt.Start.ReasoningEffort,
+		Credential:           launchCredential,
+		InputFiles:           inputFiles,
+		InputDir:             inputDir,
+		PermissionMode:       attempt.Start.PermissionMode,
+		DesiredConfigOptions: attempt.Start.DesiredConfigOptions,
+		Ephemeral:            attempt.Start.WorkspaceID == "" && attempt.Start.FolderWorkspace == nil,
 		RegisterProcessScope: func(reference string) error {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -2398,6 +2402,17 @@ func validateStartRequest(request runner.StartRequest) error {
 	}
 	if !harness.ValidPermissionMode(request.PermissionMode) {
 		return fmt.Errorf("permissionMode %q is invalid (use %s, %s, %s, or %s)", request.PermissionMode, harness.PermissionModePlan, harness.PermissionModeDefault, harness.PermissionModeAcceptEdits, harness.PermissionModeBypass)
+	}
+	if len(request.DesiredConfigOptions) > 16 {
+		return errors.New("desiredConfigOptions exceeds 16 entries")
+	}
+	for k, v := range request.DesiredConfigOptions {
+		if strings.TrimSpace(k) == "" || len(k) > 128 || strings.ContainsAny(k, "\x00\r\n") {
+			return fmt.Errorf("desiredConfigOptions key %q is invalid", k)
+		}
+		if strings.TrimSpace(v) == "" || len(v) > 128 || strings.ContainsAny(v, "\x00\r\n") {
+			return fmt.Errorf("desiredConfigOptions value for %q is invalid", k)
+		}
 	}
 	return nil
 }

@@ -117,9 +117,10 @@ type SessionConfigRequest struct {
 
 // SessionConfigResponse echoes the updated config option for a pooled ACP session.
 type SessionConfigResponse struct {
-	SessionID string `json:"sessionId"`
-	ConfigID  string `json:"configId"`
-	Value     string `json:"value"`
+	SessionID     string                 `json:"sessionId"`
+	ConfigID      string                 `json:"configId"`
+	Value         string                 `json:"value"`
+	ConfigOptions []harness.ConfigOption `json:"configOptions,omitempty"`
 }
 
 // PermissionOption describes one ceiling-filtered choice offered on an ACP
@@ -322,12 +323,13 @@ type WorkspaceFileResolveResponse struct {
 
 // HarnessCapability describes an installed harness and its readiness.
 type HarnessCapability struct {
-	Name     string          `json:"name"`
-	Version  string          `json:"version"`
-	Ready    bool            `json:"ready"`
-	HostAuth string          `json:"hostAuth,omitempty"`
-	Reasons  []string        `json:"reasons,omitempty"`
-	Models   []harness.Model `json:"models,omitempty"`
+	Name          string                 `json:"name"`
+	Version       string                 `json:"version"`
+	Ready         bool                   `json:"ready"`
+	HostAuth      string                 `json:"hostAuth,omitempty"`
+	Reasons       []string               `json:"reasons,omitempty"`
+	Models        []harness.Model        `json:"models,omitempty"`
+	ConfigOptions []harness.ConfigOption `json:"configOptions,omitempty"`
 }
 
 // Capacity is the execution capacity advertised by a runner.
@@ -544,8 +546,11 @@ type StartRequest struct {
 	// PermissionMode optionally requests a per-attempt permission mode (plan,
 	// default, acceptEdits, or bypassPermissions). Empty keeps the edge's configured
 	// ceiling; requests more permissive than the ceiling are capped to it.
-	PermissionMode  string `json:"permissionMode,omitempty"`
-	ExportGitResult bool   `json:"exportGitResult,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	// DesiredConfigOptions carries generic ACP config option overrides (such as
+	// mode or collaboration_mode) validated against the edge permission ceiling.
+	DesiredConfigOptions map[string]string `json:"desiredConfigOptions,omitempty"`
+	ExportGitResult      bool              `json:"exportGitResult,omitempty"`
 	// CommitMessage is the subject the exported git result's snapshot commit
 	// is stamped with: one line of coordinator-authored public text, such as
 	// the ticket's title or "Address review on #7". It is the coordinator's

@@ -1857,6 +1857,84 @@ describe('reducer', () => {
     expect(state.sessionMetadataVersion).toBe(beforeMetaVersion + 1)
   })
 
+  it('tracks ACP markdown plan_update, items checklist, plan_removed, and configOption.type', () => {
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      turns: [turn('t1', 'completed')],
+      items: [
+        item('u1', 't1', 'user_message', 'completed', { seq: 1, content: 'plan this' }),
+        item('a1', 't1', 'agent_message', 'completed', { seq: 2, content: 'Ready.' }),
+      ],
+      requests: [],
+      eventSeq: 2,
+    })
+    applyEvent(state, {
+      sessionID: S,
+      seq: 3,
+      turnID: 't1',
+      type: 'x.agents.config_options',
+      data: { options: [{ id: 'strict', type: 'boolean', currentValue: 'true' }] },
+      createdAt: at(3),
+    })
+    applyEvent(state, {
+      sessionID: S,
+      seq: 4,
+      turnID: 't1',
+      type: 'x.agents.plan',
+      data: { planId: 'p1', planType: 'markdown', title: 'Rollout Plan', content: '# Steps\n\n1. Ship', path: 'docs/plan.md' },
+      createdAt: at(4),
+    })
+    applyEvent(state, {
+      sessionID: S,
+      seq: 5,
+      turnID: 't1',
+      type: 'x.agents.plan',
+      data: { planId: 'items-1', planType: 'items', steps: [{ content: 'Check tests', status: 'in_progress' }] },
+      createdAt: at(5),
+    })
+
+    expect(configOptionsOf(state)[0].type).toBe('boolean')
+    let assistant = project(state).find(m => m.role === 'assistant')!
+    expect(assistant.progress?.markdownPlans).toEqual([
+      { id: 'p1', title: 'Rollout Plan', content: '# Steps\n\n1. Ship', path: 'docs/plan.md' },
+    ])
+    expect(assistant.progress?.plan).toEqual({ id: 'items-1', steps: [{ content: 'Check tests', status: 'in_progress' }] })
+
+    applyEvent(state, {
+      sessionID: S,
+      seq: 6,
+      turnID: 't1',
+      type: 'x.agents.plan_removed',
+      data: { planId: 'p1' },
+      createdAt: at(6),
+    })
+    assistant = project(state).find(m => m.role === 'assistant')!
+    expect(assistant.progress?.markdownPlans).toBeUndefined()
+    expect(assistant.progress?.plan?.steps).toHaveLength(1)
+
+    applyEvent(state, {
+      sessionID: S,
+      seq: 7,
+      turnID: 't1',
+      type: 'x.agents.plan_removed',
+      data: { planId: 'items-other' },
+      createdAt: at(7),
+    })
+    assistant = project(state).find(m => m.role === 'assistant')!
+    expect(assistant.progress?.plan?.steps).toHaveLength(1)
+
+    applyEvent(state, {
+      sessionID: S,
+      seq: 8,
+      turnID: 't1',
+      type: 'x.agents.plan_removed',
+      data: { planId: 'items-1' },
+      createdAt: at(8),
+    })
+    assistant = project(state).find(m => m.role === 'assistant')!
+    expect(assistant.progress?.plan).toBeUndefined()
+  })
+
   it('retains phase: final messages across trailing tool calls and skips settling on meta-tools', () => {
     itemSeq = 0
     const s1 = emptyChatState(S)

@@ -23,7 +23,7 @@ import type {
   TurnStatus, Usage,
 } from './types'
 import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
-import { isAITurnProgressActive, type AIPlanStepStatus, type AIPlanStepView, type AIPlanView, type AITurnProgressStatus } from '../conversation'
+import { isAITurnProgressActive, type AIMarkdownPlanView, type AIPlanStepStatus, type AIPlanStepView, type AIPlanView, type AITurnProgressStatus } from '../conversation'
 import { compareTimestamps, isTimestampNewer } from './sessionFreshness'
 
 export interface ChatState {
@@ -40,6 +40,7 @@ export interface ChatState {
   turns: Map<string, Turn>
   requests: Map<string, Request>
   plans: Map<string, AIPlanView>
+  markdownPlans: Map<string, Map<string, AIMarkdownPlanView>>
   modes: Map<string, string>
   focuses: Map<string, string>
   configOptions?: ConfigOption[]
@@ -73,6 +74,7 @@ export function emptyChatState(sessionID: string): ChatState {
     turns: new Map(),
     requests: new Map(),
     plans: new Map(),
+    markdownPlans: new Map(),
     modes: new Map(),
     focuses: new Map(),
     version: 0,
@@ -253,7 +255,8 @@ function parsePlanData(raw: Record<string, unknown>): AIPlanView | undefined {
     const activeForm = typeof obj.activeForm === 'string' && obj.activeForm.trim() ? obj.activeForm.trim() : undefined
     steps.push({ content, status, ...(activeForm ? { activeForm } : {}) })
   }
-  return steps.length ? { steps } : undefined
+  const id = typeof raw.planId === 'string' && raw.planId.trim() ? raw.planId.trim() : undefined
+  return steps.length ? { ...(id ? { id } : {}), steps } : undefined
 }
 
 function parseModeData(raw: Record<string, unknown>): string | undefined {
@@ -264,6 +267,20 @@ function parseModeData(raw: Record<string, unknown>): string | undefined {
 function parseFocusData(raw: Record<string, unknown>): string | undefined {
   const focus = typeof raw.focus === 'string' ? raw.focus.trim() : ''
   return focus || undefined
+}
+
+function parseMarkdownPlanData(raw: Record<string, unknown>): AIMarkdownPlanView | undefined {
+  const content = typeof raw.content === 'string' ? raw.content : ''
+  if (!content.trim()) return undefined
+  const id = typeof raw.planId === 'string' && raw.planId.trim() ? raw.planId.trim() : 'default'
+  const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : undefined
+  const path = typeof raw.path === 'string' && raw.path.trim() ? raw.path.trim() : undefined
+  return {
+    id,
+    content,
+    ...(title ? { title } : {}),
+    ...(path ? { path } : {}),
+  }
 }
 
 function parseConfigOptionsData(raw: Record<string, unknown>): ConfigOption[] | undefined {
@@ -277,6 +294,7 @@ function parseConfigOptionsData(raw: Record<string, unknown>): ConfigOption[] | 
     if (!id) continue
     const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : undefined
     const category = typeof obj.category === 'string' && obj.category.trim() ? obj.category.trim() : undefined
+    const type = typeof obj.type === 'string' && obj.type.trim() ? obj.type.trim() : undefined
     const rawValues = Array.isArray(obj.options) ? obj.options : undefined
     const options: ConfigOptionValue[] | undefined = rawValues
       ? rawValues.slice(0, 64).flatMap(item => {
@@ -288,7 +306,14 @@ function parseConfigOptionsData(raw: Record<string, unknown>): ConfigOption[] | 
         return [{ value, ...(optName ? { name: optName } : {}), ...(description ? { description } : {}) }]
       })
       : undefined
-    out.push({ id, currentValue, ...(name ? { name } : {}), ...(category ? { category } : {}), ...(options?.length ? { options } : {}) })
+    out.push({
+      id,
+      currentValue,
+      ...(name ? { name } : {}),
+      ...(category ? { category } : {}),
+      ...(type ? { type } : {}),
+      ...(options?.length ? { options } : {}),
+    })
   }
   return out.length ? out : undefined
 }
@@ -355,10 +380,38 @@ function applyTurnMetaEvent(state: ChatState, event: SessionEvent): void {
   const turnID = event.turnID?.trim()
   if (!turnID) return
   if (event.type === 'x.agents.plan' || event.type === 'x.apps.plan') {
-    if (Array.isArray(data.steps) || Array.isArray(data.entries)) {
+    const planType = typeof data.planType === 'string' ? data.planType.trim().toLowerCase() : ''
+    const hasSteps = Array.isArray(data.steps) || Array.isArray(data.entries)
+    if (planType === 'markdown' || (!hasSteps && typeof data.content === 'string' && data.content.trim())) {
+      const md = parseMarkdownPlanData(data)
+      if (md) {
+        if (!state.markdownPlans) state.markdownPlans = new Map()
+        let byID = state.markdownPlans.get(turnID)
+        if (!byID) {
+          byID = new Map()
+          state.markdownPlans.set(turnID, byID)
+        }
+        byID.set(md.id, md)
+      }
+    } else if (hasSteps) {
       const plan = parsePlanData(data)
       if (plan) state.plans.set(turnID, plan)
       else state.plans.delete(turnID)
+    }
+  } else if (event.type === 'x.agents.plan_removed') {
+    const planID = typeof data.planId === 'string' ? data.planId.trim() : ''
+    if (planID) {
+      const byID = state.markdownPlans?.get(turnID)
+      if (byID) {
+        byID.delete(planID)
+        if (byID.size === 0) state.markdownPlans.delete(turnID)
+      }
+      if (state.plans.get(turnID)?.id === planID) {
+        state.plans.delete(turnID)
+      }
+    } else {
+      state.plans.delete(turnID)
+      state.markdownPlans?.delete(turnID)
     }
   } else if (event.type === 'x.agents.mode') {
     const mode = parseModeData(data)
@@ -495,6 +548,7 @@ export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
       break
     }
     case 'x.agents.plan':
+    case 'x.agents.plan_removed':
     case 'x.apps.plan':
     case 'x.agents.mode':
     case 'x.agents.focus':
@@ -1429,6 +1483,8 @@ function projectTurn(
   if (trailingEmpty && priorAssistant && effectiveActive && priorRunning) {
     if (isTurnActive(turn)) priorAssistant.streaming = true
     const plan = state.plans?.get(turnID)
+    const mdMap = state.markdownPlans?.get(turnID)
+    const markdownPlans = mdMap && mdMap.size > 0 ? [...mdMap.values()] : undefined
     const mode = state.modes?.get(turnID)
     const focus = state.focuses?.get(turnID) || trailingPrepared.fallbackFocus || priorAssistant.progress?.focus
     const startedAt = turn?.startedAt || turn?.createdAt || priorAssistant.progress!.startedAt
@@ -1439,6 +1495,7 @@ function projectTurn(
       ...(turn?.workedMS !== undefined ? { durationMS: turn.workedMS } : {}),
       ...(focus ? { focus } : {}),
       ...(plan ? { plan } : {}),
+      ...(markdownPlans ? { markdownPlans } : {}),
       ...(mode ? { mode } : {}),
     }
     settleEarlierActiveAssistants(out, priorAssistant, true)
@@ -1446,12 +1503,15 @@ function projectTurn(
   }
   if (trailingEmpty && priorAssistant && completedTurn && !effectiveActive) {
     const plan = state.plans?.get(turnID)
+    const mdMap = state.markdownPlans?.get(turnID)
+    const markdownPlans = mdMap && mdMap.size > 0 ? [...mdMap.values()] : undefined
     const mode = state.modes?.get(turnID)
-    if (priorAssistant.progress && (plan || mode || (turn?.status === 'completed' && turn.workedMS !== undefined))) {
+    if (priorAssistant.progress && (plan || markdownPlans || mode || (turn?.status === 'completed' && turn.workedMS !== undefined))) {
       priorAssistant.progress = {
         ...priorAssistant.progress,
         ...(turn?.status === 'completed' && turn.workedMS !== undefined ? { durationMS: turn.workedMS } : {}),
         ...(plan ? { plan } : {}),
+        ...(markdownPlans ? { markdownPlans } : {}),
         ...(mode ? { mode } : {}),
       }
     }
@@ -1877,6 +1937,8 @@ function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, tu
           : 'completed')
     const active = final && isTurnActive(turn)
     const plan = final ? state.plans?.get(turnID) : undefined
+    const mdMap = final ? state.markdownPlans?.get(turnID) : undefined
+    const markdownPlans = mdMap && mdMap.size > 0 ? [...mdMap.values()] : undefined
     const mode = final ? state.modes?.get(turnID) : undefined
     const statusActive = isAITurnProgressActive(status)
     const focus = final
@@ -1889,6 +1951,7 @@ function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, tu
       durationMS: final ? turn?.workedMS : undefined,
       ...(focus ? { focus } : {}),
       ...(plan ? { plan } : {}),
+      ...(markdownPlans ? { markdownPlans } : {}),
       ...(mode ? { mode } : {}),
       trace: segment.trace,
     }

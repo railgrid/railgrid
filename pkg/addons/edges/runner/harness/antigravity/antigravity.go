@@ -164,8 +164,8 @@ func (a *Adapter) EvictWorkdir(workdir string) error {
 }
 
 // SetSessionConfig applies a live configuration option update to an idle pooled
-// Antigravity session, enforcing the edge's permission ceiling for mode changes.
-func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, value string) error {
+// Antigravity session, enforcing the edge's permission ceiling generically.
+func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, value string) ([]harness.ConfigOption, error) {
 	configID = strings.TrimSpace(configID)
 	value = strings.TrimSpace(value)
 	a.poolMu.Lock()
@@ -173,53 +173,20 @@ func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, val
 	pool := a.pool
 	a.poolMu.Unlock()
 	if closed {
-		return acp.ErrPoolClosed
+		return nil, acp.ErrPoolClosed
 	}
 	if pool == nil {
-		return harness.ErrSessionNotFound
+		return nil, harness.ErrSessionNotFound
 	}
-	isMode, logicalMode, err := pool.ValidateLiveConfigUpdate(sessionID, configID, value, "Antigravity", string(a.cfg.PermissionMode))
+	ceiling, _ := a.permissionMode()
+	if err := pool.ValidateLiveConfigUpdate(sessionID, configID, value, string(ceiling)); err != nil {
+		return nil, err
+	}
+	updated, err := pool.SetConfigOption(ctx, sessionID, configID, value)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if isMode {
-		configID = "mode"
-		switch logicalMode {
-		case harness.PermissionModeBypass:
-			return fmt.Errorf("antigravity cannot switch to %q on a live session; start a new session to change --dangerously-skip-permissions", logicalMode)
-		case harness.PermissionModePlan:
-			if opts, ok := pool.ConfigOptions(sessionID); ok && !hasModeOption(opts, "plan") && hasModeOption(opts, "default") {
-				value = "default"
-			} else {
-				value = "plan"
-			}
-		case harness.PermissionModeAcceptEdits:
-			if opts, ok := pool.ConfigOptions(sessionID); ok && !hasModeOption(opts, "accept-edits") && hasModeOption(opts, "default") {
-				value = "default"
-			} else {
-				value = "accept-edits"
-			}
-		case harness.PermissionModeDefault:
-			value = "default"
-		default:
-			value = logicalMode
-		}
-	}
-	_, err = pool.SetConfigOption(ctx, sessionID, configID, value)
-	return err
-}
-
-func hasModeOption(opts []acp.ConfigOption, want string) bool {
-	opt, ok := acp.FindConfigOption(opts, "mode", "mode")
-	if !ok {
-		return false
-	}
-	for _, v := range opt.Options {
-		if strings.TrimSpace(v.Value) == want {
-			return true
-		}
-	}
-	return false
+	return acp.FilterConfigOptions(updated, string(ceiling)), nil
 }
 
 // CloseSession stops and removes an idle pooled Antigravity session for sessionID.
@@ -330,8 +297,14 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	}
 	defer func() { _ = procHandle.Stop() }()
 
-	if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(nil), nil); err != nil {
+	initResp, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil)
+	if err != nil {
 		return info, fmt.Errorf("probing Antigravity ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
+	}
+	caps := acp.ParseCapabilities(initResp.Result)
+	ceiling, _ := a.permissionMode()
+	if rawOpts, optErr := acp.ProbeSessionOptionsWithFallback(ctx, procHandle.Conn, caps, probeDir, nil); optErr == nil {
+		info.ConfigOptions = acp.FilterConfigOptions(acp.NonModelConfigOptions(acp.ExtractConfigOptions(rawOpts)), string(ceiling))
 	}
 	if a.cfg.AllowHostAuth {
 		sig := hostAuthFileSignature(a.hostHomeDir())
@@ -645,9 +618,8 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 
 	launchStartedAt := time.Now()
-	ceiling, _ := a.permissionMode()
 	state := newRunState(emit, launch.SessionID, launch.AttemptID, launch.Permissions, ctx, nil, launch.Credential.Kind == harness.CredentialAntigravityHost)
-	state.PermissionCeiling = string(ceiling)
+	state.PermissionCeiling = string(mode)
 	state.EffectivePermissionMode = string(mode)
 	state.Secrets = acp.ExpandSecrets(prep.secrets)
 	state.MCPPolicy = acp.NewMCPToolPolicy(attachedMCP)
@@ -710,33 +682,24 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			state.conn = h.Conn
 		},
 		Configure: func(ctx context.Context, h *acp.SessionHandle, _ bool, handle func(acp.WireMessage) error) error {
-			switch mode {
-			case PermissionPlan:
-				if h.SupportsMode("plan") {
-					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "plan", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
-						return err
+			if !acp.HasConfigOptionKey(launch.DesiredConfigOptions, "mode") {
+				switch mode {
+				case PermissionAcceptEdits:
+					if h.SupportsMode("accept-edits") {
+						if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "accept-edits", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
+							return err
+						}
 					}
-				} else if h.SupportsMode("default") {
-					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "default", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
-						return err
-					}
-				}
-			case PermissionAcceptEdits:
-				if h.SupportsMode("accept-edits") {
-					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "accept-edits", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
-						return err
-					}
-				} else if h.CurrentMode() == "plan" && h.SupportsMode("default") {
-					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "default", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
-						return err
+				case PermissionDefault:
+					if h.SupportsMode("default") {
+						if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "default", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
+							return err
+						}
 					}
 				}
-			case PermissionDefault:
-				if h.SupportsMode("default") {
-					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "default", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
-						return err
-					}
-				}
+			}
+			if err := h.ApplyDesiredConfigOptions(ctx, launch.DesiredConfigOptions, string(mode), handle); err != nil {
+				return err
 			}
 			wireModel, wireThinking, err := resolveModelAndEffortFromOptions(h.ConfigOptions(), a.model(launch), launch.ReasoningEffort)
 			if err != nil {
@@ -819,6 +782,7 @@ func clientCapabilities() map[string]any {
 		"elicitation": map[string]any{
 			"form": map[string]any{},
 		},
+		"plan": map[string]any{},
 	}
 }
 

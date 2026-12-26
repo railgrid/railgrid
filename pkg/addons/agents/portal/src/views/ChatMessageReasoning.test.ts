@@ -138,7 +138,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
 
 describe('ChatMessage reasoning trace rendering', () => {
   it('wires thinking preference, collapsed disclosure, and preserves gallery-exclusion classes', () => {
-    expect(chatMessageSource).toContain("import { ChevronRight, Download, Info, MapPin } from 'lucide-vue-next'")
+    expect(chatMessageSource).toContain("import { ChevronRight, Download, FileText, Info, MapPin } from 'lucide-vue-next'")
     expect(chatMessageSource).toContain("import { sanitizedMarkdown } from '@portal/agentkit/markdown'")
     expect(chatMessageSource).toContain("import { useShowThinking } from '@portal/agentkit/thinkingPreference'")
     expect(chatMessageSource).toContain('showThinking?: boolean')

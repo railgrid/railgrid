@@ -179,8 +179,8 @@ func (a *Adapter) EvictWorkdir(workdir string) error {
 }
 
 // SetSessionConfig applies a live configuration option update to an idle pooled
-// Codex session, enforcing the edge's permission ceiling for mode changes.
-func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, value string) error {
+// Codex session, enforcing the edge's permission ceiling generically.
+func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, value string) ([]harness.ConfigOption, error) {
 	configID = strings.TrimSpace(configID)
 	value = strings.TrimSpace(value)
 	a.poolMu.Lock()
@@ -188,65 +188,25 @@ func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, val
 	pool := a.pool
 	a.poolMu.Unlock()
 	if closed {
-		return acp.ErrPoolClosed
+		return nil, acp.ErrPoolClosed
 	}
 	if pool == nil {
-		return harness.ErrSessionNotFound
+		return nil, harness.ErrSessionNotFound
 	}
-	isMode, logicalMode, err := pool.ValidateLiveConfigUpdate(sessionID, configID, value, "Codex", string(a.cfg.PermissionMode))
+	ceiling, _ := a.permissionMode()
+	if err := pool.ValidateLiveConfigUpdate(sessionID, configID, value, string(ceiling)); err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(configID, "reasoning_effort") && value != "" {
+		if err := harness.ValidateReasoningEffort(HarnessName, value); err != nil {
+			return nil, err
+		}
+	}
+	updated, err := pool.SetConfigOption(ctx, sessionID, configID, value)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if isMode {
-		configID = "mode"
-		if logicalMode == harness.PermissionModeBypass {
-			return fmt.Errorf("codex cannot switch to %q on a live session; start a new session to change approval_policy", logicalMode)
-		}
-		if curMode, ok := pool.CurrentMode(sessionID); ok && (curMode == "agent-full-access" || curMode == "full-auto") {
-			return fmt.Errorf("codex cannot switch from %q to %q on a live session; start a new session to change approval_policy", curMode, logicalMode)
-		}
-		if opts, ok := pool.ConfigOptions(sessionID); ok {
-			if modeOpt, found := acp.FindConfigOption(opts, "mode", "mode"); found &&
-				(modeOpt.CurrentValue == "agent-full-access" || modeOpt.CurrentValue == "full-auto") {
-				return fmt.Errorf("codex cannot switch from %q to %q on a live session; start a new session to change approval_policy", modeOpt.CurrentValue, logicalMode)
-			}
-			switch logicalMode {
-			case harness.PermissionModePlan:
-				switch {
-				case hasConfigOptionValue(opts, "mode", "plan"):
-					value = "plan"
-				case hasConfigOptionValue(opts, "mode", "read-only"):
-					value = "read-only"
-				default:
-					value = "default"
-				}
-			case harness.PermissionModeAcceptEdits, harness.PermissionModeDefault:
-				value = "default"
-			}
-		} else {
-			switch logicalMode {
-			case harness.PermissionModeAcceptEdits, harness.PermissionModeDefault:
-				value = "default"
-			default:
-				value = logicalMode
-			}
-		}
-	}
-	_, err = pool.SetConfigOption(ctx, sessionID, configID, value)
-	return err
-}
-
-func hasConfigOptionValue(opts []acp.ConfigOption, id, want string) bool {
-	opt, ok := acp.FindConfigOption(opts, id, "mode")
-	if !ok {
-		return false
-	}
-	for _, v := range opt.Options {
-		if strings.TrimSpace(v.Value) == want {
-			return true
-		}
-	}
-	return false
+	return acp.FilterConfigOptions(updated, string(ceiling)), nil
 }
 
 // CloseSession stops and removes an idle pooled Codex session for sessionID.
@@ -359,12 +319,15 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	}
 	defer func() { _ = procHandle.Stop() }()
 
-	if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil); err != nil {
+	initResp, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil)
+	if err != nil {
 		return info, fmt.Errorf("probing Codex ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
 	}
-
-	models, _ := a.probeModelsFromConn(ctx, procHandle.Conn, probeDir)
+	caps := acp.ParseCapabilities(initResp.Result)
+	ceiling, _ := a.permissionMode()
+	models, probedConfigOpts, _ := a.probeSessionMetaFromConn(ctx, procHandle.Conn, caps, probeDir, string(ceiling))
 	info.Models = harness.CloneModels(models)
+	info.ConfigOptions = probedConfigOpts
 
 	if a.cfg.AllowHostAuth {
 		sig := hostAuthFileSignature(a.hostConfigDir())
@@ -575,12 +538,18 @@ func (a *Adapter) probeHostAuth(ctx context.Context, conn *acp.Conn) (string, bo
 	return "", false
 }
 
-func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) ([]harness.Model, error) {
-	raw, err := acp.ProbeSessionOptions(ctx, conn, cwd, nil)
+func (a *Adapter) probeSessionMetaFromConn(ctx context.Context, conn *acp.Conn, caps acp.Capabilities, cwd, ceiling string) ([]harness.Model, []harness.ConfigOption, error) {
+	raw, err := acp.ProbeSessionOptionsWithFallback(ctx, conn, caps, cwd, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return parseCodexModels(raw), nil
+	opts := acp.FilterConfigOptions(acp.NonModelConfigOptions(acp.ExtractConfigOptions(raw)), ceiling)
+	return parseCodexModels(raw), opts, nil
+}
+
+func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) ([]harness.Model, error) {
+	models, _, err := a.probeSessionMetaFromConn(ctx, conn, acp.Capabilities{SessionOptions: true}, cwd, string(a.cfg.PermissionMode))
+	return models, err
 }
 
 // Run executes one ACP turn via `codex-acp`.
@@ -666,7 +635,6 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 
-	ceiling, _ := a.permissionMode()
 	expandedSecrets := acp.ExpandSecrets(secrets)
 	state := &acp.RunState{
 		ShortName:               "codex",
@@ -677,7 +645,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		SessionID:               launch.SessionID,
 		AttemptID:               launch.AttemptID,
 		Permissions:             launch.Permissions,
-		PermissionCeiling:       string(ceiling),
+		PermissionCeiling:       string(effectiveMode),
 		EffectivePermissionMode: string(effectiveMode),
 		MCPPolicy:               acp.NewMCPToolPolicy(attachedMCP),
 		Ctx:                     ctx,
@@ -759,29 +727,15 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		SteerMode:           acp.SteerExtension,
 		SessionReadyMessage: "Codex session ready",
 		Configure: func(ctx context.Context, h *acp.SessionHandle, _ bool, handle func(acp.WireMessage) error) error {
-			if effectiveMode == PermissionPlan {
-				targetMode := ""
-				switch {
-				case h.SupportsMode("plan"):
-					targetMode = "plan"
-				case h.SupportsMode("read-only"):
-					targetMode = "read-only"
-				case h.SupportsMode("default"):
-					targetMode = "default"
-				}
-				if targetMode != "" {
-					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", targetMode, handle); err != nil && !acp.IsRPCMethodNotFound(err) {
+			if !acp.HasConfigOptionKey(launch.DesiredConfigOptions, "mode") {
+				if mode := a.acpAgentModeFor(effectiveMode); mode != "" {
+					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", mode, handle); err != nil && !acp.IsRPCMethodNotFound(err) {
 						return err
 					}
 				}
-			} else if mode := a.acpAgentModeFor(effectiveMode); mode != "" {
-				if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", mode, handle); err != nil && !acp.IsRPCMethodNotFound(err) {
-					return err
-				}
-			} else if cur := h.CurrentMode(); (cur == "plan" || cur == "read-only") && h.SupportsMode("default") {
-				if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", "default", handle); err != nil && !acp.IsRPCMethodNotFound(err) {
-					return err
-				}
+			}
+			if err := h.ApplyDesiredConfigOptions(ctx, launch.DesiredConfigOptions, string(effectiveMode), handle); err != nil {
+				return err
 			}
 			if model := a.model(launch); model != "" {
 				if _, _, err := h.SetConfigOptionIfChanged(ctx, "model", model, handle); err != nil {
@@ -879,6 +833,7 @@ func clientCapabilities() map[string]any {
 			"form": map[string]any{},
 		},
 		"subagents": map[string]any{},
+		"plan":      map[string]any{},
 	}
 }
 
