@@ -340,6 +340,7 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
   assert.match(requestCardSrc, /:aria-invalid="replyTooLong\(activeQuestion\.id\) \|\| undefined"/, 'Custom answer input must expose aria-invalid')
   assert.match(requestCardSrc, /k-ai-request-card__skipped/, 'Multi-question card must show Skipped feedback')
   assert.match(requestCardSrc, /:aria-labelledby="`\$\{id\}-single-prompt`"/, 'Single-question choices fieldset must link prompt label')
+  assert.doesNotMatch(requestCardSrc, /<strong>/, 'Option labels should not be bolded')
 
   const threadCss = await readFile(path.join(here, 'thread.css'), 'utf8')
   assert.match(threadCss, /\.k-ai-request-card__form,\s*\.k-ai-request-card__choices\s*\{\s*display:\s*grid;/, '.k-ai-request-card__form must keep display: grid')
@@ -350,8 +351,8 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 102\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*102;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 103\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*103;/)
   assert.match(agentUICss, /\.k-ai-message:has\(\.k-ai-timestamp :focus-visible, \.k-ai-message-hover-action:focus-visible\)/)
   assert.doesNotMatch(agentUICss, /\.k-ai-message:focus-within\s+\.k-ai-message-hover-action\b/)
   assert.match(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow:\s*visible;/)

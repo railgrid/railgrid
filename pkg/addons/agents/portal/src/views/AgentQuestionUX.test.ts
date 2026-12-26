@@ -34,7 +34,7 @@ function setupQuestionCard(questions: Array<{ id: string; prompt: string; option
     'questionPresentation', 'skippedQuestionResponse',
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiledCard}
-    return { replies, customDrafts, activeIndex, activeQuestion, hasOtherInvalidReply, collapsed, isCollapsed, confirmingDismiss, skipQuestion, requestDismissQuestion, dismissQuestion, setReply, advanceGroup }`,
+    return { replies, customDrafts, activeIndex, activeQuestion, hasOtherInvalidReply, collapsed, isCollapsed, confirmingDismiss, skipQuestion, requestDismissQuestion, dismissQuestion, setReply, advanceGroup, handleMultiKeydown, handleSingleKeydown }`,
   )(
     computed, nextTick, ref, () => 'qid', watch,
     questionPresentation, skippedQuestionResponse,
@@ -54,16 +54,62 @@ function evalQuestionReplies(message: { id: string; content: string; questionPro
 }
 
 describe('AgentQuestionCard structured multi-choice UX', () => {
-  it('renders single-row header with collapse control, numbered badges, and pencil custom input', () => {
+  it('renders single-row header with borderless controls, unbolded numbered options, inline Other input, and Submit button', () => {
     expect(questionCardSource).toContain('class="agents-question-card__header"')
     expect(questionCardSource).toContain('class="agents-question-card__dot"')
+    expect(questionCardSource).toContain('class="k-btn k-btn--text agents-question-card__header-btn agents-question-card__arrow"')
     expect(questionCardSource).toContain('class="k-btn k-btn--text agents-question-card__header-btn agents-question-card__collapse"')
     expect(questionCardSource).toContain('class="k-btn k-btn--text agents-question-card__header-btn agents-question-card__dismiss"')
-    expect(questionCardSource).toContain("hasOtherInvalidReply ? 'Review replies' : 'Send'")
+    expect(questionCardSource).toContain("hasOtherInvalidReply ? 'Review replies' : 'Submit'")
+    expect(questionCardSource).toContain('aria-label="Submit answer"')
     expect(questionCardSource).toContain(':has([aria-invalid="true"])')
     expect(questionCardSource).not.toContain('.agents-question-card__group .agents-question-card__input')
+    expect(questionCardSource).not.toContain('<strong>')
     expect(questionCardSource).toContain('<span class="agents-question-card__number" aria-hidden="true">{{ index + 1 }}</span>')
-    expect(questionCardSource).toContain('<Pencil :size="16" :stroke-width="1.75" aria-hidden="true" />')
+    expect(questionCardSource).toContain('Other (write your answer)')
+    expect(questionCardSource).toContain('<Pencil v-else :size="14" :stroke-width="1.75" aria-hidden="true" />')
+  })
+
+  it('supports scoped number-key selection and ignores text input and modifier keys', () => {
+    const card = setupQuestionCard([
+      {
+        id: 'q1',
+        prompt: 'What would you like to work on?',
+        options: [{ label: 'Plan feature' }, { label: 'Fix bug' }],
+      },
+    ])
+    const focusRadio = vi.fn()
+    const focusText = vi.fn()
+    const fakeForm = {
+      querySelectorAll: () => [{ focus: focusRadio }, { focus: focusRadio }],
+      querySelector: () => ({ focus: focusText }),
+    }
+
+    const fromInput = { key: '2', metaKey: false, ctrlKey: false, altKey: false, target: { tagName: 'INPUT', type: 'text' }, currentTarget: fakeForm, preventDefault: vi.fn() }
+    card.handleMultiKeydown(fromInput)
+    expect(fromInput.preventDefault).not.toHaveBeenCalled()
+    expect(card.replies.value).toEqual({})
+
+    const withMeta = { key: '1', metaKey: true, ctrlKey: false, altKey: false, target: { tagName: 'DIV' }, currentTarget: fakeForm, preventDefault: vi.fn() }
+    card.handleMultiKeydown(withMeta)
+    expect(withMeta.preventDefault).not.toHaveBeenCalled()
+    expect(card.replies.value).toEqual({})
+
+    const selectSecond = { key: '2', metaKey: false, ctrlKey: false, altKey: false, target: { tagName: 'DIV' }, currentTarget: fakeForm, preventDefault: vi.fn() }
+    card.handleMultiKeydown(selectSecond)
+    expect(selectSecond.preventDefault).toHaveBeenCalled()
+    expect(card.replies.value).toEqual({ q1: 'Fix bug' })
+    expect(focusRadio).toHaveBeenCalledTimes(1)
+
+    const focusOther = { key: '3', metaKey: false, ctrlKey: false, altKey: false, target: { tagName: 'DIV' }, currentTarget: fakeForm, preventDefault: vi.fn() }
+    card.handleMultiKeydown(focusOther)
+    expect(focusOther.preventDefault).toHaveBeenCalled()
+    expect(focusText).toHaveBeenCalledTimes(1)
+
+    const enterOnRadio = { key: 'Enter', metaKey: false, ctrlKey: false, altKey: false, target: { tagName: 'INPUT', type: 'radio' }, currentTarget: fakeForm, preventDefault: vi.fn() }
+    card.handleMultiKeydown(enterOnRadio)
+    expect(enterOnRadio.preventDefault).toHaveBeenCalled()
+    expect(card.emit).toHaveBeenCalledWith('answer', { q1: 'Fix bug' })
   })
 
   it('does not show Review replies when only the active single or final question is unanswered', () => {
