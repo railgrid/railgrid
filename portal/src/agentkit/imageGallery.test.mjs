@@ -510,7 +510,7 @@ test('composer image previews stay clean, avoid nested ARIA controls, and only o
   assert.match(composerSrc, /import ImageGalleryViewer from '\.\.\/portalkit\/ImageGalleryViewer\.vue'/)
   assert.match(composerSrc, /readyComposerGalleryImages/)
   assert.match(composerSrc, /chip\.status === 'ready' && chip\.file !== undefined && assistantAttachmentIsImage\(chip\.file\)/)
-  assert.match(composerSrc, /sourceLabel:\s*'Composer draft'/)
+  assert.doesNotMatch(composerSrc, /sourceLabel\s*:/)
   assert.match(composerSrc, /function openComposerGallery\([^)]*\): void \{\s*if \(chip\.status !== 'ready' \|\| composerGalleryOpen\.value\) return/)
   assert.match(composerSrc, /watch\(\(\) => props\.draftScopeKey/)
   assert.match(composerSrc, /watch\(\(\) => props\.submitting/)

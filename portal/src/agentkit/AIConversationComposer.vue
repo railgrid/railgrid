@@ -188,7 +188,6 @@ const readyComposerGalleryImages = computed<ImageGalleryItem[]>(() =>
         chip.receipt?.contentType || chip.file.type,
         chip.receipt?.sizeBytes ?? chip.file.size,
       ),
-      sourceLabel: 'Composer draft',
       downloadFilename: attachmentLabel(chip),
     })),
 )
