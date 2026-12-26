@@ -56,7 +56,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'open-tab': [tab: string]
   'template-changed': [templateName: string]
-  status: [info: { previewURL: string; loading: boolean; ready: boolean; latestSHA: string }]
+  status: [info: { previewURL: string; loading: boolean; ready: boolean }]
 }>()
 
 const AUTH_RETRY_MS = 2_000
@@ -91,7 +91,6 @@ let authRetryAttempts = 0
 let authRetryTimer: ReturnType<typeof setTimeout> | undefined
 let unmounted = false
 
-const latestSHA = computed(() => projectView.value?.repository?.commits?.[0]?.commitSHA?.slice(0, 7) || '')
 const developmentAddon = computed(() => projectView.value?.developmentAddon ?? null)
 const isAddonProject = computed(() => Boolean(developmentAddon.value))
 const addonBound = computed(() => isAddonBound(developmentAddon.value))
@@ -721,9 +720,9 @@ watch([() => props.projectName, () => props.api.cluster, () => props.active, () 
 }, { immediate: true })
 
 watch(
-  [previewURL, addonBound, loading, latestSHA],
-  ([url, bound, isLoading, sha]) => {
-    emit('status', { previewURL: url, loading: isLoading, ready: Boolean(url || bound), latestSHA: sha })
+  [previewURL, addonBound, loading],
+  ([url, bound, isLoading]) => {
+    emit('status', { previewURL: url, loading: isLoading, ready: Boolean(url || bound) })
   },
   { immediate: true },
 )
@@ -742,15 +741,6 @@ onBeforeUnmount(() => {
         <code :title="isAddonProject ? developmentAddon?.displayName : (needsTemplate ? 'No runtime template' : (previewURL || `https://${projectName}-dev.railgrid.local`))">
           {{ isAddonProject ? developmentAddon?.displayName : (needsTemplate ? 'No runtime template' : (previewURL || `https://${projectName}-dev.railgrid.local`)) }}
         </code>
-        <button
-          v-if="latestSHA"
-          type="button"
-          class="agents-chip agents-chip--link"
-          title="View commit checkpoints"
-          @click="emit('open-tab', 'history')"
-        >
-          @{{ latestSHA }}
-        </button>
       </div>
       <div class="agents-project-toolbar__controls">
         <button
