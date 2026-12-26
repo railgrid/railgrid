@@ -98,6 +98,8 @@ func RunTurn(ctx context.Context, spec TurnSpec) (harness.Result, error) {
 	state.OnConfigOptions = h.UpdateConfigOptions
 	state.OnAvailableCommands = h.UpdateAvailableCommands
 	state.OnModeChanged = h.UpdateCurrentMode
+	state.OnSessionTitle = h.MarkSessionTitleEmitted
+	state.lastSessionTitle = h.EmittedSessionTitle()
 	if spec.OnSessionBound != nil {
 		spec.OnSessionBound(h)
 	}
@@ -149,6 +151,12 @@ func RunTurn(ctx context.Context, spec TurnSpec) (harness.Result, error) {
 	}
 	if cmds := h.AvailableCommands(); len(cmds) > 0 {
 		_ = state.EmitAvailableCommands(cmds)
+	}
+	if pending := h.PendingSessionTitle(); pending != "" {
+		if err := state.EmitSessionTitle(pending); err != nil {
+			return finalize(harness.Result{}, evictWithErr(err))
+		}
+		h.ClearPendingSessionTitle(pending)
 	}
 
 	promptParams := map[string]any{

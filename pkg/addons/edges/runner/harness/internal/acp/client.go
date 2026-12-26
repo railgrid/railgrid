@@ -210,9 +210,9 @@ func OpenSession(
 	}
 	wire["sessionId"] = params.SessionID
 	if !caps.ResumeSession && caps.LoadSession {
-		// Suppress history replay emitted during session/load.
+		// Suppress history replay emitted during session/load, except matching session_info_update.
 		suppressReplay := func(msg WireMessage) error {
-			if msg.Method == "session/update" {
+			if msg.Method == "session/update" && !isSessionInfoUpdateFor(msg.Params, params.SessionID) {
 				return nil
 			}
 			if handle != nil {
@@ -226,6 +226,23 @@ func OpenSession(
 		return conn.Call(ctx, "session/load", wire, suppressReplay)
 	}
 	return conn.Call(ctx, "session/resume", wire, handle)
+}
+
+func isSessionInfoUpdateFor(raw json.RawMessage, sessionID string) bool {
+	var params struct {
+		SessionID string `json:"sessionId"`
+		Update    struct {
+			SessionUpdate string `json:"sessionUpdate"`
+			Type          string `json:"type"`
+		} `json:"update"`
+	}
+	if json.Unmarshal(raw, &params) != nil {
+		return false
+	}
+	if FirstNonEmpty(params.Update.SessionUpdate, params.Update.Type) != "session_info_update" {
+		return false
+	}
+	return params.SessionID == "" || sessionID == "" || params.SessionID == sessionID
 }
 
 // SetConfigOption calls session/set_config_option for one configId/value pair.

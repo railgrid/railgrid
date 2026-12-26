@@ -33,6 +33,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
@@ -728,4 +729,196 @@ func TestSessionTitleDeduplicatesConcurrentTurnsOnSameSession(t *testing.T) {
 	if calls := tm.recorded(); len(calls) != 1 {
 		t.Fatalf("expected 1 deduplicated title model call across concurrent turns, got %d", len(calls))
 	}
+}
+
+func TestHarnessSessionTitleLifecycleCoalescingAndProtection(t *testing.T) {
+	newHarnessFixture := func(t *testing.T) (*fixture, assistant.Scope, assistant.Viewer) {
+		t.Helper()
+		ha := agent(func(s *agentsv1alpha1.AgentSpec) {
+			s.Runtime = agentsv1alpha1.AgentRuntime{
+				Type: agentsv1alpha1.RuntimeHarness,
+				Harness: &agentsv1alpha1.AgentHarnessRuntime{
+					EdgeRef:     agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "box"},
+					Harness:     agentsv1alpha1.HarnessClaude,
+					ProviderRef: &agentsv1alpha1.LocalObjectReference{Name: "claude"},
+				},
+			}
+		})
+		f := newFixture(t, ha)
+		return f, scopeOf(ha), assistant.Viewer{User: "alice"}
+	}
+
+	nextHarnessConfig := func(t *testing.T, f *fixture) harness.Config {
+		t.Helper()
+		select {
+		case cfg := <-f.harnessConfigs:
+			return cfg
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for harness.Config")
+			return harness.Config{}
+		}
+	}
+
+	waitTitle := func(t *testing.T, f *fixture, sessionID, want string) assistant.SessionSnapshot {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		var snap assistant.SessionSnapshot
+		for time.Now().Before(deadline) {
+			f.invoke("items", map[string]any{"sessionID": sessionID}, &snap)
+			if snap.Session.Title == want {
+				return snap
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("session %s title = %q, want %q", sessionID, snap.Session.Title, want)
+		return snap
+	}
+
+	t.Run("upgrades FirstLine, survives stale Settings edit, coalesces burst, respects manual rename", func(t *testing.T) {
+		f, _, _ := newHarnessFixture(t)
+		var session assistant.Session
+		f.invoke("create-session", map[string]any{
+			"settings": map[string]any{"mode": "plan", "project": "my-app"},
+		}, &session)
+		var started struct{ Turn assistant.Turn }
+		prompt := "Inspect the entire ACP event pipeline and wire up session_info_update cleanly\nmore details"
+		f.invoke("turn", map[string]any{
+			"sessionID":       session.ID,
+			"content":         prompt,
+			"clientRequestID": "t-acp-title-1",
+		}, &started)
+		cfg := nextHarnessConfig(t, f)
+		if cfg.OnSessionTitle == nil {
+			t.Fatal("expected interactive harness turn to wire OnSessionTitle")
+		}
+		f.events(session.ID, assistant.EventSessionUpdated)
+		firstLine := assistanttitle.FirstLine(prompt)
+		waitTitle(t, f, session.ID, firstLine)
+
+		// Rapid burst coalesces to the final concise title asynchronously.
+		cfg.OnSessionTitle(context.Background(), "Intermediate One")
+		cfg.OnSessionTitle(context.Background(), "Intermediate Two")
+		cfg.OnSessionTitle(context.Background(), "Wire Up ACP\u202e Session Titles")
+		snap := waitTitle(t, f, session.ID, "Wire Up ACP Session Titles")
+
+		var settings map[string]any
+		if err := json.Unmarshal(snap.Session.Settings, &settings); err != nil {
+			t.Fatalf("unmarshal settings: %v", err)
+		}
+		if settings["mode"] != "plan" || settings["project"] != "my-app" || settings["autoTitle"] != "Wire Up ACP Session Titles" {
+			t.Fatalf("settings lost keys or autoTitle: %v", settings)
+		}
+
+		// Non-system settings edit omitting autoTitle preserves it so later ACP refinement succeeds.
+		f.invoke("edit-session", map[string]any{
+			"sessionID": session.ID,
+			"settings":  map[string]any{"mode": "plan", "project": "my-app", "folder": "eng"},
+		}, &session)
+		cfg.OnSessionTitle(context.Background(), "ACP Title Sync")
+		snap = waitTitle(t, f, session.ID, "ACP Title Sync")
+		settings = nil
+		_ = json.Unmarshal(snap.Session.Settings, &settings)
+		if settings["folder"] != "eng" || settings["autoTitle"] != "ACP Title Sync" {
+			t.Fatalf("expected folder and updated autoTitle, got %v", settings)
+		}
+
+		// Manual rename to the EXACT same text strips autoTitle and locks out future ACP updates.
+		f.invoke("edit-session", map[string]any{"sessionID": session.ID, "title": "ACP Title Sync"}, &session)
+		cfg.OnSessionTitle(context.Background(), "Should Not Overwrite")
+		f.adapter.Close()
+		var afterClose assistant.SessionSnapshot
+		f.invoke("items", map[string]any{"sessionID": session.ID}, &afterClose)
+		if afterClose.Session.Title != "ACP Title Sync" {
+			t.Fatalf("manual same-text rename overwritten: got %q", afterClose.Session.Title)
+		}
+	})
+
+	t.Run("explicit title matching FirstLine is never overwritten", func(t *testing.T) {
+		f, scope, viewer := newHarnessFixture(t)
+		ctx := context.Background()
+		prompt := "Refactor legacy session titling fallback"
+		explicit, err := f.adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
+			Title: assistanttitle.FirstLine(prompt),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.adapter.Engine().StartTurn(ctx, scope, viewer, explicit.ID, assistantengine.TurnRequest{
+			Content: prompt, ClientRequestID: "t-acp-explicit-firstline",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cfg := nextHarnessConfig(t, f)
+		cfg.OnSessionTitle(ctx, "Agent Proposed Title")
+		f.adapter.Close()
+		got, err := f.adapter.Engine().Session(ctx, scope, viewer, explicit.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Title != assistanttitle.FirstLine(prompt) {
+			t.Fatalf("explicit title matching FirstLine overwritten: got %q", got.Title)
+		}
+	})
+
+	t.Run("handles null and malformed Settings cleanly", func(t *testing.T) {
+		f, scope, viewer := newHarnessFixture(t)
+		ctx := context.Background()
+		nullSess, err := f.adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
+			Settings: json.RawMessage(`null`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.adapter.Engine().StartTurn(ctx, scope, viewer, nullSess.ID, assistantengine.TurnRequest{
+			Content: "Handle null settings", ClientRequestID: "t-acp-null",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cfg := nextHarnessConfig(t, f)
+		cfg.OnSessionTitle(ctx, "Null Settings Title")
+		waitTitle(t, f, nullSess.ID, "Null Settings Title")
+	})
+
+	t.Run("background harness run does not wire OnSessionTitle", func(t *testing.T) {
+		f, _, _ := newHarnessFixture(t)
+		run := createRun(t, f, "harness-bg-title", agentsv1alpha1.RunTriggerAPI, "background task", nil)
+		f.reconcileRun(run.Name)
+		cfg := nextHarnessConfig(t, f)
+		if cfg.OnSessionTitle != nil {
+			t.Fatal("background harness turn must not wire OnSessionTitle")
+		}
+	})
+
+	t.Run("concurrent Settings update is preserved by SettingsPatch", func(t *testing.T) {
+		f, scope, viewer := newHarnessFixture(t)
+		ctx := context.Background()
+		sess, err := f.adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
+			Settings: json.RawMessage(`{"project":"alpha"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.adapter.Engine().StartTurn(ctx, scope, viewer, sess.ID, assistantengine.TurnRequest{
+			Content: "Check concurrent patch", ClientRequestID: "t-acp-patch",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cfg := nextHarnessConfig(t, f)
+		// Interleave a non-system Settings update concurrently with ACP titling.
+		_, err = f.adapter.Engine().EditSession(ctx, scope, viewer, sess.ID, assistantstore.SessionUpdate{
+			Settings: json.RawMessage(`{"project":"alpha","mode":"plan"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.OnSessionTitle(ctx, "Concurrent Patch Title")
+		snap := waitTitle(t, f, sess.ID, "Concurrent Patch Title")
+		var got map[string]any
+		if err := json.Unmarshal(snap.Session.Settings, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["mode"] != "plan" || got["project"] != "alpha" || got["autoTitle"] != "Concurrent Patch Title" {
+			t.Fatalf("expected mode, project, and autoTitle preserved, got %v", got)
+		}
+	})
 }

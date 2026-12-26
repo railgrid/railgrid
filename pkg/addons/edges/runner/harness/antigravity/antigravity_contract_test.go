@@ -241,6 +241,30 @@ func runFakeAgy(args []string) int {
 					},
 				})
 				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": "end_turn"}})
+			case "session-title":
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "session_info_update",
+							"title":         "Antigravity ACP Title",
+						},
+					},
+				})
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "done"},
+						},
+					},
+				})
+				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": "end_turn"}})
 			case "auth-required":
 				writeRPC(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
 			case "permission-allow", "permission-deny":
@@ -2328,5 +2352,35 @@ func TestAntigravityMediaRootsNativeHostAuth(t *testing.T) {
 		res.MediaFreshRoots[0].Dir != wantFreshCLI || res.MediaFreshRoots[0].NotBefore.IsZero() ||
 		res.MediaFreshRoots[1].Dir != wantFreshLegacy || res.MediaFreshRoots[1].NotBefore.IsZero() {
 		t.Fatalf("unexpected MediaFreshRoots: %+v", res.MediaFreshRoots)
+	}
+}
+
+func TestAntigravitySessionInfoUpdateEmitsSessionTitle(t *testing.T) {
+	bin, _ := fakeAgyBinary(t, "session-title")
+	a := New(Config{Binary: bin, Home: t.TempDir(), AllowHostAuth: true})
+	var titles []string
+	res, err := a.Run(context.Background(), harness.Launch{
+		AttemptID:    "agy-title-1",
+		Workdir:      t.TempDir(),
+		Instructions: "hello",
+		Credential:   harness.Credential{Kind: harness.CredentialAntigravityHost},
+	}, func(ev harness.Event) error {
+		if ev.Message != "" && strings.Contains(ev.Message, "Antigravity ACP Title") {
+			t.Fatalf("session title leaked into Message: %+v", ev)
+		}
+		var data struct {
+			Type  string `json:"type"`
+			Title string `json:"title"`
+		}
+		if json.Unmarshal(ev.Data, &data) == nil && data.Type == "railgrid.session_title" {
+			titles = append(titles, data.Title)
+		}
+		return nil
+	})
+	if err != nil || res.Phase != "completed" {
+		t.Fatalf("Run: res=%+v err=%v", res, err)
+	}
+	if len(titles) != 1 || titles[0] != "Antigravity ACP Title" {
+		t.Fatalf("titles = %v, want [Antigravity ACP Title]", titles)
 	}
 }

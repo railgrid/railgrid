@@ -117,6 +117,32 @@ func TestHelperFakeACPServer(t *testing.T) {
 					}
 				}
 			}
+			if req.Method == "session/new" && os.Getenv("FAKE_POOL_OPEN_TITLE") != "" && mcpAuth != "" {
+				tok := strings.TrimPrefix(mcpAuth, "Bearer ")
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "session_info_update",
+							"title":         "Open " + tok + " Title",
+						},
+					},
+				})
+				// A trailing foreign-session update must NOT overwrite the matching title.
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": "foreign-other",
+						"update": map[string]any{
+							"sessionUpdate": "session_info_update",
+							"title":         "Foreign Clobber Attempt",
+						},
+					},
+				})
+			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -172,6 +198,31 @@ func TestHelperFakeACPServer(t *testing.T) {
 				text = p.Prompt[0].Text
 			}
 			switch text {
+			case "emit-idle-secret-title":
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"stopReason": "end_turn"},
+				})
+				go func() {
+					time.Sleep(30 * time.Millisecond)
+					secret := strings.TrimPrefix(mcpAuth, "Bearer ")
+					if secret == "" {
+						secret = "sk-idle-secret-boundary-token"
+					}
+					prefix := strings.Repeat("a", maxSessionTitleRunes-10) + " "
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": sessionID,
+							"update": map[string]any{
+								"sessionUpdate": "session_info_update",
+								"title":         prefix + secret,
+							},
+						},
+					})
+				}()
 			case "emit-idle":
 				send(map[string]any{
 					"jsonrpc": "2.0",
@@ -631,5 +682,145 @@ func TestStableSystemPromptFingerprint(t *testing.T) {
 	}
 	if fp1 == fp3 {
 		t.Fatal("expected different fingerprint when instructions change")
+	}
+}
+
+func TestSessionPoolIdleTitleRedactionOpenDeferAndNoWarmReemit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := NewSessionPool(PoolConfig{
+		IdleTTL:        10 * time.Minute,
+		MaxSessions:    2,
+		ReapInterval:   time.Hour,
+		EnableMCPProxy: true,
+	})
+	if err != nil {
+		t.Fatalf("NewSessionPool: %v", err)
+	}
+	defer func() { _ = pool.Close() }()
+
+	workdir := t.TempDir()
+	spec := fakePoolSpec(workdir, "fp-title", []harness.MCPServer{
+		{Name: "ws", URL: "http://127.0.0.1:1/mcp", Token: "tok-upstream"},
+	})
+	spec.Process.Env = append(spec.Process.Env, "FAKE_POOL_OPEN_TITLE=1")
+
+	extractTitles := func(events []harness.Event) []string {
+		var titles []string
+		for _, ev := range events {
+			var data struct {
+				Type  string `json:"type"`
+				Title string `json:"title"`
+			}
+			if json.Unmarshal(ev.Data, &data) == nil && data.Type == "railgrid.session_title" {
+				titles = append(titles, data.Title)
+			}
+		}
+		return titles
+	}
+
+	// Turn 1: session_info_update during session/new must be deferred until after
+	// "session" ready event and redacted with the proxy secret.
+	var ev1 []harness.Event
+	res1, err := RunTurn(ctx, TurnSpec{
+		Pool:       pool,
+		SessionKey: "s-title",
+		Session:    spec,
+		State: &RunState{
+			ShortName: "fake",
+			AttemptID: "att-1",
+			Emit: func(ev harness.Event) error {
+				ev1 = append(ev1, ev)
+				return nil
+			},
+		},
+		RawInstructions: "emit-idle-secret-title",
+	})
+	if err != nil || res1.Phase != "completed" {
+		t.Fatalf("turn 1: res=%+v err=%v", res1, err)
+	}
+	if len(ev1) < 2 || ev1[0].Type != "session" {
+		t.Fatalf("expected session event before deferred title, got %+v", ev1)
+	}
+	t1 := extractTitles(ev1)
+	if len(t1) != 1 || t1[0] != "Open [redacted] Title" {
+		t.Fatalf("turn 1 titles = %q, want [Open [redacted] Title]", t1)
+	}
+
+	// Wait for idle boundary-straddling secret title to be cached.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if h, ok := pool.entries["s-title"]; ok && h.handle.PendingSessionTitle() != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if h, ok := pool.entries["s-title"]; !ok || h.handle.PendingSessionTitle() == "" {
+		t.Fatal("timed out waiting for idle pending session title")
+	}
+
+	// Turn 2: flushes idle title with full redaction BEFORE 120-rune truncation.
+	var ev2 []harness.Event
+	res2, err := RunTurn(ctx, TurnSpec{
+		Pool:       pool,
+		SessionKey: "s-title",
+		Session:    spec,
+		State: &RunState{
+			ShortName: "fake",
+			AttemptID: "att-2",
+			Emit: func(ev harness.Event) error {
+				ev2 = append(ev2, ev)
+				return nil
+			},
+		},
+		RawInstructions: "hello",
+	})
+	if err != nil || res2.Phase != "completed" {
+		t.Fatalf("turn 2: res=%+v err=%v", res2, err)
+	}
+	t2 := extractTitles(ev2)
+	wantBoundary := strings.Repeat("a", maxSessionTitleRunes-10) + " [redacte…"
+	if len(t2) != 1 || t2[0] != wantBoundary {
+		t.Fatalf("turn 2 titles = %q, want [%q]", t2, wantBoundary)
+	}
+
+	// Turn 3: warm reuse with no new idle title must NOT re-emit railgrid.session_title.
+	var ev3 []harness.Event
+	res3, err := RunTurn(ctx, TurnSpec{
+		Pool:       pool,
+		SessionKey: "s-title",
+		Session:    spec,
+		State: &RunState{
+			ShortName: "fake",
+			AttemptID: "att-3",
+			Emit: func(ev harness.Event) error {
+				ev3 = append(ev3, ev)
+				return nil
+			},
+		},
+		RawInstructions: "hello again",
+	})
+	if err != nil || res3.Phase != "completed" {
+		t.Fatalf("turn 3: res=%+v err=%v", res3, err)
+	}
+	if t3 := extractTitles(ev3); len(t3) != 0 {
+		t.Fatalf("expected no redundant title emit on warm turn 3, got %q", t3)
+	}
+
+	// Verify RecordPendingTitle revert (A -> B -> A) clears stale pendingTitle
+	// and SessionTitle() prefers pendingTitle over emittedTitle.
+	h := &SessionHandle{}
+	h.MarkSessionTitleEmitted("Title A")
+	h.RecordPendingTitle("Title B")
+	if got := h.SessionTitle(); got != "Title B" {
+		t.Fatalf("SessionTitle() = %q, want pending Title B", got)
+	}
+	h.RecordPendingTitle("Title A")
+	if got := h.PendingSessionTitle(); got != "" {
+		t.Fatalf("PendingSessionTitle() after revert = %q, want empty", got)
+	}
+	if got := h.SessionTitle(); got != "Title A" {
+		t.Fatalf("SessionTitle() after revert = %q, want Title A", got)
 	}
 }

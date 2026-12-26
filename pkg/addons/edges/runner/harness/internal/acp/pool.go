@@ -117,6 +117,8 @@ type SessionHandle struct {
 	configOptions     []ConfigOption
 	availableCommands []AvailableCommand
 	currentMode       string
+	pendingTitle      string
+	emittedTitle      string
 }
 
 // Alive reports whether the handle's underlying JSON-RPC reader is still active.
@@ -161,6 +163,66 @@ func (h *SessionHandle) CurrentMode() string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.currentMode
+}
+
+// RecordPendingTitle stores a raw ACP title (capped safely for memory without
+// truncating to display length) so redaction runs before truncation on emit.
+// Reverting to the already-emitted title clears any stale pending title.
+func (h *SessionHandle) RecordPendingTitle(raw string) {
+	raw = truncateUTF8Bytes(strings.TrimSpace(raw), maxRawSessionTitleBytes)
+	if raw == "" {
+		return
+	}
+	h.mu.Lock()
+	if raw == h.emittedTitle {
+		h.pendingTitle = ""
+	} else {
+		h.pendingTitle = raw
+	}
+	h.mu.Unlock()
+}
+
+// PendingSessionTitle returns any raw ACP title awaiting emission.
+func (h *SessionHandle) PendingSessionTitle() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.pendingTitle
+}
+
+// ClearPendingSessionTitle clears pendingTitle only if it still equals expected.
+func (h *SessionHandle) ClearPendingSessionTitle(expected string) {
+	h.mu.Lock()
+	if h.pendingTitle == expected {
+		h.pendingTitle = ""
+	}
+	h.mu.Unlock()
+}
+
+// EmittedSessionTitle returns the last normalized ACP title emitted.
+func (h *SessionHandle) EmittedSessionTitle() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.emittedTitle
+}
+
+// MarkSessionTitleEmitted records clean as emitted and clears any pending title.
+func (h *SessionHandle) MarkSessionTitleEmitted(clean string) {
+	clean = NormalizeSessionTitle(clean)
+	if clean == "" {
+		return
+	}
+	h.mu.Lock()
+	h.emittedTitle = clean
+	h.pendingTitle = ""
+	h.mu.Unlock()
+}
+
+// SessionTitle returns the session's last known normalized ACP title,
+// preferring a newer pending title over a previously emitted one.
+func (h *SessionHandle) SessionTitle() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return FirstNonEmpty(NormalizeSessionTitle(h.pendingTitle), h.emittedTitle)
 }
 
 // UpdateConfigOptions replaces the cached configOptions and refreshes
@@ -686,6 +748,37 @@ func (p *SessionPool) coldStart(
 			return nil, WithRedactedStderr(err, procHandle.Stderr, proxySecrets)
 		}
 	}
+	const maxCapturedTitleSessions = 16
+	var capturedTitleMu sync.Mutex
+	capturedTitles := map[string]string{}
+	interceptOpen := func(msg WireMessage) error {
+		if msg.Method == "session/update" {
+			var params struct {
+				SessionID string          `json:"sessionId"`
+				Update    json.RawMessage `json:"update"`
+			}
+			if json.Unmarshal(msg.Params, &params) == nil && len(params.Update) > 0 {
+				var base struct {
+					SessionUpdate string `json:"sessionUpdate"`
+					Type          string `json:"type"`
+				}
+				if json.Unmarshal(params.Update, &base) == nil && FirstNonEmpty(base.SessionUpdate, base.Type) == "session_info_update" {
+					if raw := ExtractRawSessionInfoTitle(params.Update); raw != "" {
+						capturedTitleMu.Lock()
+						if _, exists := capturedTitles[params.SessionID]; exists || params.SessionID == "" || len(capturedTitles) < maxCapturedTitleSessions {
+							capturedTitles[params.SessionID] = raw
+						}
+						capturedTitleMu.Unlock()
+					}
+					return nil
+				}
+			}
+		}
+		if openHandle != nil {
+			return openHandle(msg)
+		}
+		return nil
+	}
 	sysPrompt, _ := BuildSystemAndUserPrompts(caps, spec.SystemPrompt, "")
 	sessionResp, err := OpenSession(ctx, procHandle.Conn, caps, OpenSessionParams{
 		SessionID:    spec.SessionID,
@@ -693,7 +786,7 @@ func (p *SessionPool) coldStart(
 		MCPServers:   mcpServers,
 		Meta:         spec.Meta,
 		SystemPrompt: sysPrompt,
-	}, openHandle)
+	}, interceptOpen)
 	if err != nil {
 		cleanup()
 		return nil, WithRedactedStderr(err, procHandle.Stderr, proxySecrets)
@@ -737,6 +830,12 @@ func (p *SessionPool) coldStart(
 	}
 	if mode != "" {
 		h.UpdateCurrentMode(mode)
+	}
+	capturedTitleMu.Lock()
+	rawTitle := FirstNonEmpty(capturedTitles[sessionID], capturedTitles[""])
+	capturedTitleMu.Unlock()
+	if rawTitle != "" {
+		h.RecordPendingTitle(rawTitle)
 	}
 	return h, nil
 }
@@ -875,6 +974,10 @@ func handleIdleMessage(h *SessionHandle, msg WireMessage) {
 				if mode := FirstNonEmpty(payload.CurrentModeID, payload.ModeID, payload.Mode); mode != "" {
 					h.UpdateCurrentMode(mode)
 				}
+			}
+		case "session_info_update":
+			if raw := ExtractRawSessionInfoTitle(params.Update); raw != "" {
+				h.RecordPendingTitle(raw)
 			}
 		}
 		return

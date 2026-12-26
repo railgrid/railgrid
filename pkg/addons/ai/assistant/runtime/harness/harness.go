@@ -136,6 +136,9 @@ type Config struct {
 	// OnModeChanged is invoked when the ACP harness transitions mode while a
 	// prompt is actively executing (e.g. ExitPlanMode approving execution).
 	OnModeChanged func(ctx context.Context, mode string)
+	// OnSessionTitle is invoked when the ACP harness reports a session title
+	// update via session_info_update.
+	OnSessionTitle func(ctx context.Context, title string)
 	// Repository makes the turn a repository attempt; nil is a
 	// conversational turn in a workspace.
 	Repository *Repository

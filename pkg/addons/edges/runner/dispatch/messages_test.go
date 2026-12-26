@@ -262,6 +262,35 @@ func TestPlanModeAndToolMetaRouteWithoutLeakingProse(t *testing.T) {
 	}
 }
 
+type sessionTitleRecorder struct {
+	recorder
+	titles []string
+}
+
+func (r *sessionTitleRecorder) SessionTitle(title string) {
+	r.titles = append(r.titles, title)
+}
+
+func TestSessionTitleRoutesWithoutLeakingProse(t *testing.T) {
+	rec := &sessionTitleRecorder{}
+	s := newStream(rec, 0)
+	s.observe(event(1, runner.EventProgress, "ignored title", `{"type":"railgrid.session_title","title":"Concise Thread Title"}`))
+	s.observe(event(2, runner.EventProgress, "ignored blank", `{"type":"railgrid.session_title","title":"   "}`))
+	if s.text.Len() != 0 || len(rec.text) != 0 {
+		t.Fatalf("session title leaked into prose: saved=%q live=%v", s.text.String(), rec.text)
+	}
+	if len(rec.titles) != 1 || rec.titles[0] != "Concise Thread Title" {
+		t.Fatalf("titles = %v, want [Concise Thread Title]", rec.titles)
+	}
+
+	plain := &recorder{}
+	s2 := newStream(plain, 0)
+	s2.observe(event(1, runner.EventProgress, "should not leak", `{"type":"railgrid.session_title","title":"Hidden Title"}`))
+	if s2.text.Len() != 0 || len(plain.text) != 0 {
+		t.Fatalf("plain observer received session title prose: saved=%q live=%v", s2.text.String(), plain.text)
+	}
+}
+
 type focusUsageUpdateRecorder struct {
 	recorder
 	focuses []string

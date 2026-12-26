@@ -168,6 +168,12 @@ type SessionMetaObserver interface {
 	AvailableCommands(commands []AvailableCommand)
 }
 
+// SessionTitleObserver is an optional Observer extension receiving live ACP
+// session title updates separately from assistant prose.
+type SessionTitleObserver interface {
+	SessionTitle(title string)
+}
+
 // ContextUsage holds live ACP context window and token usage reported mid-turn.
 type ContextUsage struct {
 	Used         int64 `json:"used,omitempty"`

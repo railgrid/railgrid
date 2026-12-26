@@ -1945,6 +1945,104 @@ func TestReasoningSettlesAcrossPhaseTransitionsAndPark(t *testing.T) {
 	})
 }
 
+func TestEditSessionReconcilesAutoTitleSettings(t *testing.T) {
+	h := newHarness(t, Policy{})
+	alice := assistant.Viewer{User: "alice"}
+	sys := assistant.Viewer{System: true, User: "system"}
+	s := h.session(h.a, alice)
+
+	// System writes server-owned autoTitle.
+	auto := "Auto Generated Title"
+	if _, err := h.a.EditSession(h.ctx(), h.scope, sys, s.ID, store.SessionUpdate{
+		Title:    &auto,
+		Settings: json.RawMessage(`{"autoTitle":"Auto Generated Title","mode":"plan"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-system settings-only update without autoTitle preserves server-owned autoTitle.
+	updated, err := h.a.EditSession(h.ctx(), h.scope, alice, s.ID, store.SessionUpdate{
+		Settings: json.RawMessage(`{"folder":"work"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(updated.Settings, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["autoTitle"] != auto || got["folder"] != "work" {
+		t.Fatalf("expected autoTitle preserved alongside folder, got %v", got)
+	}
+
+	// Non-system settings-only update attempting to spoof autoTitle keeps the original.
+	spoofed, err := h.a.EditSession(h.ctx(), h.scope, alice, s.ID, store.SessionUpdate{
+		Settings: json.RawMessage(`{"autoTitle":"Spoofed","folder":"work"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	_ = json.Unmarshal(spoofed.Settings, &got)
+	if got["autoTitle"] != auto {
+		t.Fatalf("expected spoofed autoTitle overwritten by server value, got %v", got)
+	}
+
+	// Invalid JSON settings still fail with store.ErrInvalid.
+	if _, err := h.a.EditSession(h.ctx(), h.scope, alice, s.ID, store.SessionUpdate{
+		Settings: json.RawMessage(`{invalid`),
+	}); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("invalid settings err = %v, want store.ErrInvalid", err)
+	}
+
+	// Non-system title edit (even to the exact same text) strips autoTitle.
+	renamed, err := h.a.EditSession(h.ctx(), h.scope, alice, s.ID, store.SessionUpdate{
+		Title: &auto,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	_ = json.Unmarshal(renamed.Settings, &got)
+	if _, exists := got["autoTitle"]; exists {
+		t.Fatalf("expected non-system title edit to strip autoTitle, got %v", got)
+	}
+	if got["folder"] != "work" {
+		t.Fatalf("expected other settings keys preserved on title edit, got %v", got)
+	}
+
+	// Non-system settings-only update after autoTitle was stripped cannot forge autoTitle.
+	forged, err := h.a.EditSession(h.ctx(), h.scope, alice, s.ID, store.SessionUpdate{
+		Settings: json.RawMessage(`{"autoTitle":"Forged","folder":"work"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	_ = json.Unmarshal(forged.Settings, &got)
+	if _, exists := got["autoTitle"]; exists {
+		t.Fatalf("expected forged autoTitle stripped, got %v", got)
+	}
+
+	// Non-system CreateSession strips forged autoTitle while preserving other keys.
+	created, err := h.a.CreateSession(h.ctx(), h.scope, alice, SessionSpec{
+		Settings: json.RawMessage(`{"autoTitle":"Forged","mode":"plan"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	if err := json.Unmarshal(created.Settings, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := got["autoTitle"]; exists {
+		t.Fatalf("expected forged autoTitle stripped on CreateSession, got %v", got)
+	}
+	if got["mode"] != "plan" {
+		t.Fatalf("expected mode preserved on CreateSession, got %v", got)
+	}
+}
+
 func TestRunnerToolUpdateTrailingFlushAndSettledGuard(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t, Policy{})

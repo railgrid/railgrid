@@ -94,7 +94,7 @@ func TestOpenSessionPrefersResumeAndSuppressesLoadReplay(t *testing.T) {
 		}
 	})
 
-	t.Run("suppresses session/update replay during session/load", func(t *testing.T) {
+	t.Run("suppresses session/update replay during session/load except matching session_info_update", func(t *testing.T) {
 		var gotMethod string
 		var seenUpdates []string
 		srv := startPipeServer(t, func(req WireMessage, send func(any)) {
@@ -104,11 +104,21 @@ func TestOpenSessionPrefersResumeAndSuppressesLoadReplay(t *testing.T) {
 				"method":  "session/update",
 				"params":  map[string]any{"sessionId": "s1", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "text": "replayed"}},
 			})
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params":  map[string]any{"sessionId": "foreign-sess", "update": map[string]any{"sessionUpdate": "session_info_update", "title": "Foreign Title"}},
+			})
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params":  map[string]any{"sessionId": "s1", "update": map[string]any{"sessionUpdate": "session_info_update", "title": "Loaded Title"}},
+			})
 			send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": "s1"}})
 		})
 		caps := ParseCapabilities(json.RawMessage(`{"agentCapabilities":{"loadSession":true}}`))
 		_, err := OpenSession(context.Background(), srv.conn, caps, OpenSessionParams{SessionID: "s1", Cwd: "/tmp"}, func(msg WireMessage) error {
-			seenUpdates = append(seenUpdates, msg.Method)
+			seenUpdates = append(seenUpdates, string(msg.Params))
 			return nil
 		})
 		if err != nil {
@@ -117,8 +127,8 @@ func TestOpenSessionPrefersResumeAndSuppressesLoadReplay(t *testing.T) {
 		if gotMethod != "session/load" {
 			t.Fatalf("method = %q, want session/load", gotMethod)
 		}
-		if len(seenUpdates) != 0 {
-			t.Fatalf("expected replayed session/update to be suppressed, got %v", seenUpdates)
+		if len(seenUpdates) != 1 || !strings.Contains(seenUpdates[0], "Loaded Title") {
+			t.Fatalf("expected only matching session_info_update forwarded during session/load, got %v", seenUpdates)
 		}
 	})
 
@@ -1768,5 +1778,117 @@ func TestCountDiffLinesTrailingNewline(t *testing.T) {
 	adds, dels = countDiffLines(&oldBig, &newBig)
 	if adds != 2 || dels != 2 {
 		t.Fatalf("separated edits diff = (+%d, -%d), want (+2, -2)", adds, dels)
+	}
+}
+
+func TestSessionInfoUpdateNormalizationRedactionDedupAndFailures(t *testing.T) {
+	var emitted []harness.Event
+	var callbackTitles []string
+	var emitErr error
+	state := &RunState{
+		ShortName: "claude",
+		SessionID: "sess-title",
+		AttemptID: "att-1",
+		Secrets:   ExpandSecrets([]string{"sk-super-secret-boundary-token"}),
+		OnSessionTitle: func(title string) {
+			callbackTitles = append(callbackTitles, title)
+		},
+		Emit: func(ev harness.Event) error {
+			if emitErr != nil {
+				return emitErr
+			}
+			emitted = append(emitted, ev)
+			return nil
+		},
+	}
+
+	// Missing, null, whitespace-only, and BiDi-only titles are ignored.
+	for _, raw := range []string{
+		`{"sessionId":"sess-title","update":{"sessionUpdate":"session_info_update"}}`,
+		`{"sessionId":"sess-title","update":{"sessionUpdate":"session_info_update","title":null}}`,
+		`{"sessionId":"sess-title","update":{"sessionUpdate":"session_info_update","title":"  \n\t  "}}`,
+		`{"sessionId":"sess-title","update":{"sessionUpdate":"session_info_update","title":"\u202e\u200b"}}`,
+	} {
+		if err := state.HandleSessionUpdate(json.RawMessage(raw)); err != nil {
+			t.Fatalf("HandleSessionUpdate(%s): %v", raw, err)
+		}
+	}
+
+	// Unknown foreign session MUST return an error.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{"sessionId":"unknown-foreign","update":{"sessionUpdate":"session_info_update","title":"Foreign Title"}}`)); err == nil {
+		t.Fatal("expected error for unknown foreign session_info_update")
+	}
+
+	// Known child subagent session_info_update must not affect parent title.
+	state.Subagents = map[string]*Subagent{
+		"child-sub": {ID: "child-sub", ConversationID: "child-sub", Role: "helper"},
+	}
+	if err := state.HandleSessionUpdate(json.RawMessage(`{"sessionId":"child-sub","update":{"sessionUpdate":"session_info_update","title":"Child Task Title"}}`)); err != nil {
+		t.Fatalf("known child session_info_update: %v", err)
+	}
+
+	// EmitEvent failure must NOT poison lastSessionTitle or call OnSessionTitle.
+	emitErr = errors.New("transient sink error")
+	if err := state.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-title","update":{"sessionUpdate":"session_info_update","title":"Retryable Title"}}`)); err == nil {
+		t.Fatal("expected EmitEvent error to propagate")
+	}
+	if len(callbackTitles) != 0 || state.lastSessionTitle != "" {
+		t.Fatalf("failed EmitEvent mutated state: last=%q callbacks=%v", state.lastSessionTitle, callbackTitles)
+	}
+	emitErr = nil
+	if err := state.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-title","update":{"sessionUpdate":"session_info_update","title":"Retryable Title"}}`)); err != nil {
+		t.Fatalf("retry after EmitEvent recovery: %v", err)
+	}
+
+	// Strips control + BiDi format characters (unicode.Cf) and collapses whitespace.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-title","update":{"sessionUpdate":"session_info_update","title":"  Fix\tauth\u202e\u200b\nbug  "}}`)); err != nil {
+		t.Fatalf("bidi title update: %v", err)
+	}
+	// Duplicate normalized title is deduplicated.
+	if err := state.HandleSessionUpdate(json.RawMessage(`{"sessionId":"sess-title","update":{"sessionUpdate":"session_info_update","title":"Fix auth bug"}}`)); err != nil {
+		t.Fatalf("duplicate title update: %v", err)
+	}
+
+	// Secret straddling the 120-rune boundary is fully redacted BEFORE truncation.
+	prefix := strings.Repeat("x", maxSessionTitleRunes-10) + " "
+	secretTitle := prefix + "sk-super-secret-boundary-token"
+	payload, _ := json.Marshal(map[string]any{
+		"sessionId": "sess-title",
+		"update": map[string]any{
+			"sessionUpdate": "session_info_update",
+			"title":         secretTitle,
+		},
+	})
+	if err := state.HandleSessionUpdate(payload); err != nil {
+		t.Fatalf("secret boundary title update: %v", err)
+	}
+
+	var gotTitles []string
+	for _, ev := range emitted {
+		if ev.Type != "progress" || ev.Message != "" {
+			t.Fatalf("expected progress event with empty Message, got %+v", ev)
+		}
+		var data struct {
+			Type  string `json:"type"`
+			Title string `json:"title"`
+		}
+		if err := json.Unmarshal(ev.Data, &data); err != nil || data.Type != "railgrid.session_title" {
+			t.Fatalf("unexpected event data: %s (err=%v)", string(ev.Data), err)
+		}
+		if strings.Contains(data.Title, "sk-super") || strings.ContainsRune(data.Title, '\u202e') || strings.ContainsRune(data.Title, '\u200b') {
+			t.Fatalf("secret prefix or BiDi char leaked in title: %q", data.Title)
+		}
+		gotTitles = append(gotTitles, data.Title)
+	}
+	want := []string{
+		"Retryable Title",
+		"Fix auth bug",
+		prefix + "[redacte…",
+	}
+	if strings.Join(gotTitles, "|") != strings.Join(want, "|") {
+		t.Fatalf("emitted titles = %q, want %q", gotTitles, want)
+	}
+	if strings.Join(callbackTitles, "|") != strings.Join(want, "|") {
+		t.Fatalf("callback titles = %q, want %q", callbackTitles, want)
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/pmezard/go-difflib/difflib"
@@ -133,6 +134,7 @@ type RunState struct {
 	OnConfigOptions     func([]ConfigOption)
 	OnAvailableCommands func([]AvailableCommand)
 	OnModeChanged       func(string)
+	OnSessionTitle      func(string)
 	// Secrets holds expanded secret values so text is redacted before chunking
 	// or truncation (defense-in-depth alongside RedactingEmit).
 	Secrets []string
@@ -149,6 +151,7 @@ type RunState struct {
 	ReasoningSeq         int
 	ActiveReasoningID    string
 	Usage                UsageCounts
+	lastSessionTitle     string
 	lastContextUsage     ContextUsage
 	lastFocus            string
 	HasExplicitFocus     bool
@@ -345,6 +348,8 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 		return s.handlePlanUpdate(params.Update)
 	case "current_mode_update":
 		return s.handleModeUpdate(params.Update)
+	case "session_info_update":
+		return s.handleSessionInfoUpdate(params.Update)
 	case "config_option_update":
 		return s.handleConfigOptionUpdate(params.Update)
 	case "available_commands_update":
@@ -361,10 +366,12 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 }
 
 const (
-	maxPlanEntries    = 32
-	maxPlanEntryRunes = 200
-	maxFocusRunes     = 200
-	maxToolLocations  = 8
+	maxPlanEntries          = 32
+	maxPlanEntryRunes       = 200
+	maxFocusRunes           = 200
+	maxSessionTitleRunes    = 120
+	maxRawSessionTitleBytes = 4096
+	maxToolLocations        = 8
 )
 
 // normalizeBoundedRunes collapses whitespace and truncates s to at most maxRunes
@@ -378,6 +385,92 @@ func normalizeBoundedRunes(s string, maxRunes int) string {
 		return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
 	}
 	return clean
+}
+
+// NormalizeSessionTitle drops control and non-graphic format characters (such
+// as BiDi overrides), collapses whitespace, and bounds the result to
+// maxSessionTitleRunes runes.
+func NormalizeSessionTitle(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		switch {
+		case unicode.IsControl(r):
+			b.WriteByte(' ')
+		case unicode.IsGraphic(r) || unicode.IsSpace(r):
+			b.WriteRune(r)
+		}
+	}
+	return normalizeBoundedRunes(b.String(), maxSessionTitleRunes)
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := s[:maxBytes]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return strings.TrimSpace(cut)
+}
+
+// ExtractRawSessionInfoTitle extracts title from an ACP session_info_update
+// payload without truncating to display length so secrets straddling the rune
+// cap can still be redacted before normalization.
+func ExtractRawSessionInfoTitle(raw json.RawMessage) string {
+	var payload struct {
+		Title *string `json:"title"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil || payload.Title == nil {
+		return ""
+	}
+	trimmed := strings.TrimSpace(*payload.Title)
+	if trimmed == "" {
+		return ""
+	}
+	return truncateUTF8Bytes(trimmed, maxRawSessionTitleBytes)
+}
+
+// EmitSessionTitle redacts, normalizes, and emits a bounded ACP session title
+// update as a progress event with an empty Message so it is never treated as
+// prose. Deduplication state and OnSessionTitle are updated only after EmitEvent
+// succeeds.
+func (s *RunState) EmitSessionTitle(title string) error {
+	clean := NormalizeSessionTitle(s.redactText(title))
+	if clean == "" || clean == s.lastSessionTitle {
+		return nil
+	}
+	data, err := json.Marshal(map[string]any{
+		"type":  "railgrid.session_title",
+		"title": clean,
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      BoundedData(data),
+	}); err != nil {
+		return err
+	}
+	s.lastSessionTitle = clean
+	if s.OnSessionTitle != nil {
+		s.OnSessionTitle(clean)
+	}
+	return nil
+}
+
+func (s *RunState) handleSessionInfoUpdate(raw json.RawMessage) error {
+	var payload struct {
+		Title *string `json:"title"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil || payload.Title == nil {
+		return nil
+	}
+	return s.EmitSessionTitle(*payload.Title)
 }
 
 // EmitFocus emits a normalized, bounded focus sentence describing what the

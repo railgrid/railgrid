@@ -595,17 +595,41 @@ func (s *Store) UpdateSession(ctx context.Context, scope assistant.Scope, id str
 	if update.Settings != nil {
 		add("settings", "::jsonb", nullJSON(update.Settings))
 	}
+	if len(update.SettingsPatch) > 0 {
+		args = append(args, string(update.SettingsPatch))
+		p := len(args)
+		set = append(set, fmt.Sprintf(`settings = CASE
+			WHEN settings IS NULL OR settings = 'null'::jsonb THEN $%d::jsonb
+			WHEN jsonb_typeof(settings) = 'object' THEN settings || $%d::jsonb
+			ELSE settings
+		END`, p, p))
+	}
 	if update.RuntimeState != nil {
 		add("runtime_state", "::jsonb", nullJSON(update.RuntimeState))
 	}
 	if update.Archived != nil {
 		add("archived", "", *update.Archived)
 	}
+	where := ownerMatch + " AND id = $5"
+	if update.ExpectedTitle != nil {
+		args = append(args, *update.ExpectedTitle)
+		where += fmt.Sprintf(" AND title = $%d", len(args))
+	}
 	session, err := scanSession(s.db.QueryRowContext(ctx, `
 		UPDATE assistant_sessions SET `+strings.Join(set, ", ")+`
-		WHERE `+ownerMatch+` AND id = $5
+		WHERE `+where+`
 		RETURNING `+sessionColumns, args...))
 	if errors.Is(err, sql.ErrNoRows) {
+		if update.ExpectedTitle != nil {
+			var exists int
+			checkErr := s.db.QueryRowContext(ctx, `SELECT 1 FROM assistant_sessions WHERE `+ownerMatch+` AND id = $5`, scopeArgs(scope, id)...).Scan(&exists)
+			if checkErr == nil {
+				return assistant.Session{}, fmt.Errorf("session %s title changed: %w", id, store.ErrConflict)
+			}
+			if !errors.Is(checkErr, sql.ErrNoRows) {
+				return assistant.Session{}, fmt.Errorf("check session %s: %w", id, checkErr)
+			}
+		}
 		return assistant.Session{}, fmt.Errorf("session %s: %w", id, store.ErrNotFound)
 	}
 	if err != nil {

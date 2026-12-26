@@ -278,13 +278,20 @@ type SessionPage struct {
 }
 
 // SessionUpdate is a partial session update; nil fields are left alone.
+// When ExpectedTitle is non-nil, UpdateSession fails with ErrConflict unless
+// the stored session's current Title equals *ExpectedTitle.
+// SettingsPatch must be a JSON object and is mutually exclusive with Settings;
+// its top-level keys are atomically merged into Session.Settings (initializing
+// from {} when empty or JSON null, leaving non-object JSON unchanged).
 type SessionUpdate struct {
-	Title        *string
-	Visibility   *assistant.Visibility
-	Model        *string
-	Settings     json.RawMessage
-	RuntimeState json.RawMessage
-	Archived     *bool
+	Title         *string
+	ExpectedTitle *string
+	Visibility    *assistant.Visibility
+	Model         *string
+	Settings      json.RawMessage
+	SettingsPatch json.RawMessage
+	RuntimeState  json.RawMessage
+	Archived      *bool
 }
 
 // ListOptions pages a sequence. With Before set, the result is the Limit

@@ -423,6 +423,7 @@ var (
 	_ dispatch.ModeObserver           = (*observer)(nil)
 	_ dispatch.ModeTransitionObserver = (*observer)(nil)
 	_ dispatch.SessionMetaObserver    = (*observer)(nil)
+	_ dispatch.SessionTitleObserver   = (*observer)(nil)
 	_ dispatch.FocusObserver          = (*observer)(nil)
 	_ dispatch.ContextUsageObserver   = (*observer)(nil)
 )
@@ -517,6 +518,14 @@ func (o *observer) AvailableCommands(commands []dispatch.AvailableCommand) {
 	}
 	// Informational metadata must never fail an otherwise healthy turn.
 	_ = es.Event(o.ctx, AvailableCommandsEvent, data)
+}
+
+func (o *observer) SessionTitle(title string) {
+	title = strings.TrimSpace(title)
+	if title == "" || o.t.cfg.OnSessionTitle == nil {
+		return
+	}
+	o.t.cfg.OnSessionTitle(o.ctx, title)
 }
 
 func (o *observer) Focus(focus string) {
