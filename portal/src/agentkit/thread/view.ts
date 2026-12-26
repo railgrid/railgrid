@@ -67,8 +67,8 @@ export function sessionLoaded(state: ChatState | null, session: Pick<Session, 'e
   return state.lastSeq >= session.eventSeq
 }
 
-// workingLabel is the line under the transcript while a turn holds the
-// session (AIConversationStatus pulses only for exactly "Running").
+// workingLabel describes what the active turn is doing while a turn holds
+// the session.
 export function workingLabel(turn: Turn | undefined, opts: { stopping?: boolean; reconnecting?: boolean; waitingOn?: 'approval' | 'question' } = {}): string {
   if (!turn || !isTurnActive(turn)) return ''
   if (opts.stopping || turn.cancelRequested) return 'Stopping…'

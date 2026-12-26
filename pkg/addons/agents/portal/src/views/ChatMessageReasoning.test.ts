@@ -1,10 +1,10 @@
 import ts from 'typescript'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
-import { isAITurnProgressActive } from '@portal/agentkit/conversation'
+import { aiTurnProgressLifecycleOverride, isAITurnProgressActive } from '@portal/agentkit/conversation'
 import { presentToolActivity } from '../toolExecution'
 import chatMessageSource from './ChatMessage.vue?raw'
-import type { ChatMessage } from '../types'
+import { pendingIsQuestion, type ChatMessage } from '../types'
 
 function extractSlice(pattern: RegExp, label: string): string {
   const match = chatMessageSource.match(pattern)?.[0]
@@ -15,12 +15,24 @@ function extractSlice(pattern: RegExp, label: string): string {
 function setupReasoningRuntime(initialMessage: ChatMessage, options: {
   showThinkingProp?: boolean
   initialPref?: boolean
+  stopping?: boolean
+  reconnecting?: boolean
+  waitingOn?: 'approval' | 'question'
 } = {}) {
   const pref = ref(options.initialPref ?? false)
   const sanitizedMarkdown = vi.fn((text: string) => `<p>${text}</p>`)
-  const props = reactive<{ message: ChatMessage; showThinking?: boolean }>({
+  const props = reactive<{
+    message: ChatMessage
+    showThinking?: boolean
+    stopping?: boolean
+    reconnecting?: boolean
+    waitingOn?: 'approval' | 'question'
+  }>({
     message: initialMessage,
     showThinking: options.showThinkingProp,
+    stopping: options.stopping ?? false,
+    reconnecting: options.reconnecting ?? false,
+    waitingOn: options.waitingOn,
   })
 
   const stateSlice = extractSlice(
@@ -61,7 +73,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     'useShowThinking', 'inlineHover', 'sanitizedMarkdown',
     'stoppedTurn', 'stoppedLabel', 'runFailurePresentation',
     'sanitizeTechnicalDiagnostic', 'useTurnWorkDuration',
-    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'isAITurnProgressActive', 'presentToolActivity', 'toolsByID', 'expanded', 'progressChoice',
+    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'aiTurnProgressLifecycleOverride', 'isAITurnProgressActive', 'presentToolActivity', 'pendingIsQuestion', 'toolsByID', 'expanded', 'progressChoice',
     `${compiled}
     return {
       showThinking,
@@ -77,6 +89,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
       activeThinkingHidden,
       progressLabel,
       progressFocus,
+      progressStatusAnnouncement,
       editedDiffSummary,
     }`,
   )(
@@ -98,8 +111,10 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     (get: () => { measuredMs?: number }) => computed(() => get().measuredMs),
     (ms: number) => `${Math.max(1, Math.round(ms / 1000))}s`,
     (status: string, duration?: string) => duration ? `${status} for ${duration}` : status,
+    aiTurnProgressLifecycleOverride,
     isAITurnProgressActive,
     presentToolActivity,
+    pendingIsQuestion,
     computed(() => {
       const m = new Map<string, ChatMessage['tools'][number]>()
       for (const b of props.message.progress?.trace || []) {
@@ -124,6 +139,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     activeThinkingHidden: { value: boolean }
     progressLabel: { value: string | undefined }
     progressFocus: { value: string }
+    progressStatusAnnouncement: { value: string }
     editedDiffSummary: { value: { files: number; additions: number; deletions: number } | null }
   }
 
@@ -630,5 +646,130 @@ describe('ChatMessage reasoning trace rendering', () => {
       pending: false,
       outcomeUnknown: true,
     })
+  })
+
+  it('folds stopping, reconnecting, and waiting states into progressStatus, progressLabel, progressFocus, and announcements', () => {
+    const runningWithFocus: ChatMessage = {
+      id: 'm-active',
+      role: 'assistant',
+      content: '',
+      tools: [{ id: 'tc-1', name: 'read_file', title: 'Read ResourceTable.vue', pending: true }],
+      streaming: true,
+      progress: {
+        status: 'running',
+        durationMS: 17_000,
+        focus: 'Inspecting ResourceTable and worksuite Documents',
+        trace: [
+          { id: 't-1', kind: 'tool', tool: { id: 'tc-1', name: 'read_file', title: 'Read ResourceTable.vue', pending: true } },
+        ],
+      },
+    }
+
+    // Normal running keeps explicit focus and emits no discrete statusAnnouncement on 1s ticks.
+    const normal = setupReasoningRuntime(runningWithFocus)
+    try {
+      expect(normal.progressStatus.value).toBe('running')
+      expect(normal.progressLabel.value).toBeUndefined()
+      expect(normal.progressFocus.value).toBe('Inspecting ResourceTable and worksuite Documents')
+      expect(normal.progressStatusAnnouncement.value).toBe('')
+    } finally {
+      normal.stop()
+    }
+
+    // Local stopping immediately overrides status, focus (above explicit update_focus/tools), and announcement.
+    const localStopping = setupReasoningRuntime(runningWithFocus, { stopping: true, reconnecting: true })
+    try {
+      expect(localStopping.progressStatus.value).toBe('stopping')
+      expect(localStopping.progressLabel.value).toBeUndefined()
+      expect(localStopping.progressFocus.value).toBe('Stopping…')
+      expect(localStopping.progressStatusAnnouncement.value).toBe('Stopping…')
+    } finally {
+      localStopping.stop()
+    }
+
+    // Server cancelRequested (status === 'stopping') also overrides explicit focus.
+    const serverStopping = setupReasoningRuntime({
+      ...runningWithFocus,
+      progress: { ...runningWithFocus.progress!, status: 'stopping' },
+    })
+    try {
+      expect(serverStopping.progressStatus.value).toBe('stopping')
+      expect(serverStopping.progressFocus.value).toBe('Stopping…')
+      expect(serverStopping.progressStatusAnnouncement.value).toBe('Stopping…')
+    } finally {
+      serverStopping.stop()
+    }
+
+    // Mid-turn SSE reconnecting keeps running header while overriding focus to Reconnecting….
+    const reconnecting = setupReasoningRuntime(runningWithFocus, { reconnecting: true })
+    try {
+      expect(reconnecting.progressStatus.value).toBe('running')
+      expect(reconnecting.progressLabel.value).toBeUndefined()
+      expect(reconnecting.progressFocus.value).toBe('Reconnecting…')
+      expect(reconnecting.progressStatusAnnouncement.value).toBe('Reconnecting…')
+    } finally {
+      reconnecting.stop()
+    }
+
+    // Waiting turns surface the waiting reason in progressLabel with empty focus line.
+    const waitingApproval = setupReasoningRuntime({
+      ...runningWithFocus,
+      progress: { ...runningWithFocus.progress!, status: 'waiting' },
+    }, { waitingOn: 'approval', reconnecting: true })
+    try {
+      expect(waitingApproval.progressStatus.value).toBe('waiting')
+      expect(waitingApproval.progressLabel.value).toBe('Waiting for approval')
+      expect(waitingApproval.progressFocus.value).toBe('')
+      expect(waitingApproval.progressStatusAnnouncement.value).toBe('Waiting for approval')
+    } finally {
+      waitingApproval.stop()
+    }
+
+    const waitingQuestionProp = setupReasoningRuntime({
+      ...runningWithFocus,
+      progress: { ...runningWithFocus.progress!, status: 'waiting' },
+    }, { waitingOn: 'question' })
+    try {
+      expect(waitingQuestionProp.progressLabel.value).toBe('Waiting for your answer')
+      expect(waitingQuestionProp.progressFocus.value).toBe('')
+      expect(waitingQuestionProp.progressStatusAnnouncement.value).toBe('Waiting for your answer')
+    } finally {
+      waitingQuestionProp.stop()
+    }
+
+    // Question reason is also inferred from message.approval when waitingOn prop is omitted.
+    const waitingQuestionInferred = setupReasoningRuntime({
+      ...runningWithFocus,
+      approval: { turnID: 't-1', inboxID: 'req-1', kind: 'question', question: 'Proceed?', tool: '', args: '' },
+      progress: { ...runningWithFocus.progress!, status: 'waiting' },
+    })
+    try {
+      expect(waitingQuestionInferred.progressLabel.value).toBe('Waiting for your answer')
+      expect(waitingQuestionInferred.progressFocus.value).toBe('')
+      expect(waitingQuestionInferred.progressStatusAnnouncement.value).toBe('Waiting for your answer')
+    } finally {
+      waitingQuestionInferred.stop()
+    }
+
+    // Completed historical messages are unaffected by stopping/reconnecting/waitingOn overrides.
+    const completed = setupReasoningRuntime({
+      id: 'm-old',
+      role: 'assistant',
+      content: 'Done.',
+      tools: [],
+      streaming: false,
+      progress: { status: 'completed', durationMS: 5_000, trace: [] },
+    }, { stopping: true, reconnecting: true, waitingOn: 'question' })
+    try {
+      expect(completed.progressStatus.value).toBe('completed')
+      expect(completed.progressLabel.value).toBeUndefined()
+      expect(completed.progressFocus.value).toBe('')
+      expect(completed.progressStatusAnnouncement.value).toBe('')
+    } finally {
+      completed.stop()
+    }
+
+    // Avoid nested polite status-announcement inside an already-live message root.
+    expect(chatMessageSource).toContain(':status-announcement="announce ? \'\' : progressStatusAnnouncement"')
   })
 })

@@ -30,7 +30,14 @@ import SubagentCallRow from '../components/SubagentCallRow.vue'
 import type { VerifiedMcpAppView } from '../mcp-apps/attended'
 import type { SubagentCall, ToolApp, ToolUI } from '../types'
 import type { AIActivityRow } from '@portal/agentkit/activity'
-import { aiTurnProgressLabel, formatAIWorkedDuration, isAITurnProgressActive, type AITurnProgressStatus } from '@portal/agentkit/conversation'
+import {
+  aiTurnProgressLabel,
+  aiTurnProgressLifecycleOverride,
+  formatAIWorkedDuration,
+  isAITurnProgressActive,
+  type AITurnProgressStatus,
+  type AITurnWaitingOn,
+} from '@portal/agentkit/conversation'
 import { isValidTimestamp } from '@portal/agentkit/timestamp'
 import { useTurnWorkDuration } from '@portal/agentkit/turn-work-duration'
 import AgentApprovalCard from '../components/AgentApprovalCard.vue'
@@ -100,7 +107,13 @@ const props = withDefaults(defineProps<{
   planReviewBusy?: boolean
   planReviewDisabled?: boolean
   planReviewShortcutEnabled?: boolean
-}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, loadAttachmentByID: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined, fileLinks: undefined, canOpenFile: false, planReviewActive: false, planReviewBusy: false, planReviewDisabled: false, planReviewShortcutEnabled: false })
+  /** Live turn-level stop requested before server cancelRequested arrives. */
+  stopping?: boolean
+  /** Live turn-level SSE reconnect state. */
+  reconnecting?: boolean
+  /** What a waiting turn is paused on (approval vs user question). */
+  waitingOn?: 'approval' | 'question'
+}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, loadAttachmentByID: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined, fileLinks: undefined, canOpenFile: false, planReviewActive: false, planReviewBusy: false, planReviewDisabled: false, planReviewShortcutEnabled: false, stopping: false, reconnecting: false, waitingOn: undefined })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply; optionID?: string }]
   'view-run': [runID: string]
@@ -620,9 +633,11 @@ const hasProgressDetails = computed(() =>
     || fallbackTools.value.length,
   ),
 )
-const progressStatus = computed<AITurnProgressStatus>(() =>
-  props.message.progress?.status || failurePhase.value || (fallbackTools.value.some(tool => tool.pending) ? 'running' : 'completed'),
-)
+const progressStatus = computed<AITurnProgressStatus>(() => {
+  const base = props.message.progress?.status || failurePhase.value || (fallbackTools.value.some(tool => tool.pending) ? 'running' : 'completed')
+  if (props.stopping && isAITurnProgressActive(base)) return 'stopping'
+  return base
+})
 const failurePhase = computed<RunFailurePhase | undefined>(() => {
   if (props.message.role !== 'assistant') return undefined
   const status = props.message.progress?.status
@@ -661,9 +676,19 @@ const activeThinkingHidden = computed(() =>
   && !progressTrace.value.some(block => block.kind === 'tool' && block.tool.pending)
   && progressTrace.value.some(block => block.kind === 'reasoning' && block.pending),
 )
+const effectiveWaitingOn = computed<AITurnWaitingOn>(() =>
+  props.waitingOn === 'question' || pendingIsQuestion(props.message.approval) ? 'question' : 'approval',
+)
+const progressLifecycle = computed(() =>
+  aiTurnProgressLifecycleOverride(progressStatus.value, {
+    reconnecting: props.reconnecting,
+    waitingOn: effectiveWaitingOn.value,
+  }),
+)
 const progressFocus = computed(() => {
+  if (!isAITurnProgressActive(progressStatus.value)) return ''
+  if (progressLifecycle.value.focus !== undefined) return progressLifecycle.value.focus
   const explicit = props.message.progress?.focus?.trim()
-  if (!isAITurnProgressActive(progressStatus.value) || progressStatus.value === 'waiting') return ''
   if (explicit) return explicit
   for (let i = progressTrace.value.length - 1; i >= 0; i--) {
     const block = progressTrace.value[i]
@@ -688,9 +713,7 @@ const progressFocus = computed(() => {
     }
   }
   if (activeThinkingHidden.value) return 'Thinking…'
-  if (!props.message.content.trim()) {
-    return progressStatus.value === 'stopping' ? 'Stopping…' : 'Thinking…'
-  }
+  if (!props.message.content.trim()) return 'Thinking…'
   return ''
 })
 const editedDiffSummary = computed(() => {
@@ -719,13 +742,14 @@ const progressLabel = computed(() => {
   const failure = failurePresentation.value
   if (!failure) {
     if (stoppedTurn.value) return stoppedLabel.value
-    return undefined
+    return progressLifecycle.value.label
   }
   if (traceBlocks.value.length && progressDuration.value && !isAITurnProgressActive(progressStatus.value)) {
     return `${failure.title} · ${aiTurnProgressLabel(progressStatus.value, progressDuration.value)}`
   }
   return failure.title
 })
+const progressStatusAnnouncement = computed(() => progressLifecycle.value.announcement)
 
 let mounted = false
 
@@ -1061,7 +1085,8 @@ onBeforeUnmount(() => {
           :duration="progressDuration"
           :label="progressLabel"
           :focus="progressFocus"
-          :announce="stoppedTurn || (!announce && progressStatus === 'stopping')"
+          :status-announcement="announce ? '' : progressStatusAnnouncement"
+          :announce="stoppedTurn"
           :expanded="progressExpanded"
           :has-details="hasProgressDetails"
           @toggle="progressChoice = $event"

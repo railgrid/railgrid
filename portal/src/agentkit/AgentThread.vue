@@ -12,7 +12,6 @@ import type { AddonContext } from '../addons/addonContext'
 import { followAddonTarget } from '../addons/addonLinks'
 import { createAgentChatClient } from './agentClient'
 import AIComposer from './AIComposer.vue'
-import AIConversationStatus from './AIConversationStatus.vue'
 import AIConversationTurn from './AIConversationTurn.vue'
 import AIExecutionDetails from './AIExecutionDetails.vue'
 import AIPrimaryAction from './AIPrimaryAction.vue'
@@ -23,13 +22,20 @@ import AITurnProgress from './AITurnProgress.vue'
 import AgentGenerativeUIView from './AgentGenerativeUIView.vue'
 import AgentMarkdown from './AgentMarkdown.vue'
 import AgentRequestCard from './AgentRequestCard.vue'
-import { formatAIWorkedDuration, isAITurnProgressTerminal, type AITurnProgressStatus } from './conversation'
+import {
+  aiTurnProgressLifecycleOverride,
+  formatAIWorkedDuration,
+  isAITurnProgressActive,
+  isAITurnProgressTerminal,
+  type AITurnProgressStatus,
+  type AITurnWaitingOn,
+} from './conversation'
 import { renderAssistantReply } from './markdown'
 import { CITATION_LINK_PREFIX, stripResourceCitations, type CitedObject, type CitedResource, type ResourceCitationContext } from './resourceCitations'
 import type { AddonResourceRoutes } from '../addons/addonResourceRoutes'
 import { ensureAgentUIStyles } from './styles'
 import { toolCallToActivityRow, toolCallToExecutionView } from './thread/activity'
-import type { ChatMessage, QuestionReply, ToolCall } from './thread/types'
+import { pendingIsQuestion, type ChatMessage, type QuestionReply, type ToolCall } from './thread/types'
 import type { AgentThreadController } from './thread/useAgentThread'
 import { useResourceRouteCatalog } from './useResourceRouteCatalog'
 
@@ -193,7 +199,9 @@ function refsFor(message: ChatMessage): CitedResource[] {
 }
 
 function progressStatusFor(message: ChatMessage): AITurnProgressStatus {
-  return message.progress?.status ?? (message.streaming ? 'running' : 'completed')
+  const base = message.progress?.status ?? (message.streaming ? 'running' : 'completed')
+  if (message.streaming && isStopping.value && isAITurnProgressActive(base)) return 'stopping'
+  return base
 }
 
 function progressDurationFor(message: ChatMessage): string | undefined {
@@ -201,24 +209,51 @@ function progressDurationFor(message: ChatMessage): string | undefined {
   return typeof ms === 'number' && ms > 0 ? formatAIWorkedDuration(ms) : undefined
 }
 
+function waitingOnFor(message: ChatMessage): AITurnWaitingOn {
+  if (message.streaming && props.thread.pendingRequest.value) {
+    return props.thread.pendingRequest.value.kind === 'input' ? 'question' : 'approval'
+  }
+  return pendingIsQuestion(message.approval) ? 'question' : 'approval'
+}
+
+function progressLifecycleFor(message: ChatMessage) {
+  if (!message.streaming) return { announcement: '' }
+  return aiTurnProgressLifecycleOverride(progressStatusFor(message), {
+    reconnecting: props.thread.status.value === 'reconnecting',
+    waitingOn: waitingOnFor(message),
+  })
+}
+
+function progressLabelFor(message: ChatMessage): string | undefined {
+  return progressLifecycleFor(message).label
+}
+
 function progressFocusFor(message: ChatMessage): string | undefined {
   const status = progressStatusFor(message)
-  if (!message.streaming || isAITurnProgressTerminal(status) || status === 'waiting') return undefined
+  if (!message.streaming || isAITurnProgressTerminal(status)) return undefined
+  const override = progressLifecycleFor(message).focus
+  if (override !== undefined) return override || undefined
   const explicit = message.progress?.focus?.trim()
   if (explicit) return explicit
-  for (let i = message.tools.length - 1; i >= 0; i--) {
-    const tool = message.tools[i]
-    if (tool.pending) {
-      const label = tool.title?.trim() || tool.name
+  if (props.showActivity) {
+    for (let i = message.tools.length - 1; i >= 0; i--) {
+      const tool = message.tools[i]
+      if (tool.pending) {
+        const label = tool.title?.trim() || tool.name
+        if (label) return label
+      }
+    }
+    if (message.tools.length > 0) {
+      const last = message.tools[message.tools.length - 1]
+      const label = last.title?.trim() || last.name
       if (label) return label
     }
   }
-  if (message.tools.length > 0) {
-    const last = message.tools[message.tools.length - 1]
-    const label = last.title?.trim() || last.name
-    if (label) return label
-  }
   return message.content.trim() ? undefined : 'Thinking…'
+}
+
+function progressAnnouncementFor(message: ChatMessage): string {
+  return progressLifecycleFor(message).announcement
 }
 
 function isProgressExpanded(message: ChatMessage): boolean {
@@ -254,7 +289,7 @@ function uiToolsFor(message: ChatMessage): ToolCall[] {
 
 function hasAssistantContent(message: ChatMessage): boolean {
   if (slots['assistant-message'] || slots['message-actions']) return true
-  if (message.content || message.error || message.approval) return true
+  if (message.streaming || message.content || message.error || message.approval) return true
   if (props.showActivity && message.tools.length) return true
   if (uiToolsFor(message).length) return true
   if (props.showReferences && refsFor(message).length) return true
@@ -477,8 +512,8 @@ onBeforeUnmount(() => {
               :turn-id="message.id"
               :copy-text="stripResourceCitations(message.content)"
             >
-              <template v-if="showActivity && (message.tools.length || message.streaming)" #progress>
-                <div v-if="slots['tool-call']" class="k-ai-thread__tool-slot-list">
+              <template v-if="message.streaming || (showActivity && message.tools.length)" #progress>
+                <div v-if="showActivity && slots['tool-call'] && message.tools.length" class="k-ai-thread__tool-slot-list">
                   <template v-for="tool in message.tools" :key="tool.id">
                     <slot
                       name="tool-call"
@@ -493,11 +528,14 @@ onBeforeUnmount(() => {
                   :turn-id="message.id"
                   :status="progressStatusFor(message)"
                   :duration="progressDurationFor(message)"
+                  :label="progressLabelFor(message)"
                   :focus="progressFocusFor(message)"
-                  :expanded="isProgressExpanded(message)"
+                  :status-announcement="progressAnnouncementFor(message)"
+                  :has-details="showActivity ? message.tools.length > 0 : false"
+                  :expanded="showActivity && isProgressExpanded(message)"
                   @toggle="toggleProgress(message.id, $event)"
                 >
-                  <template v-if="message.tools.length" #details>
+                  <template v-if="showActivity && message.tools.length" #details>
                     <AITranscriptActivity
                       flat
                       :panel-id="`k-ai-thread-${message.id}`"
@@ -591,8 +629,6 @@ onBeforeUnmount(() => {
             </AIConversationTurn>
           </slot>
         </template>
-
-        <AIConversationStatus v-if="!showActivity" :label="thread.workingLabel.value" />
       </AITranscript>
     </div>
 
