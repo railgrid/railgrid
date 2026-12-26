@@ -73,6 +73,7 @@ import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
+import { createTranscriptScrollController } from '../chat/transcriptScroll'
 import {
   getCachedSkillCatalog,
   getCachedThread,
@@ -563,8 +564,7 @@ async function loadEarlierMessages(): Promise<void> {
     chatVersion.value++
     await nextTick()
     if (el && log.value === el && chat.value === state) {
-      el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
-      followedScrollTop = el.scrollTop
+      transcriptScroll.preserveScrollTop(el, prevTop + (el.scrollHeight - prevHeight))
     }
   } catch (error) {
     if (earlierController !== controller || controller.signal.aborted || chat.value !== state) return
@@ -2953,6 +2953,7 @@ function handleMobileBlockedFix(): void {
   if (showBlockedCard.value) {
     const card = root?.querySelector('.agents-blocked-card')
     if (card) {
+      atBottom.value = false
       card.scrollIntoView({ block: 'center', behavior: 'smooth' })
       return
     }
@@ -3160,40 +3161,33 @@ const runLinkMessageIDs = computed(() => {
 
 const log = ref<HTMLElement | null>(null)
 const atBottom = ref(true)
-let followedScrollTop: number | undefined
-let logResizeObserver: ResizeObserver | null = null
+const transcriptScroll = createTranscriptScrollController({
+  atBottom,
+  getContainer: () => log.value,
+  extraResizeTargets: () => [conversationColumn.value],
+  onResize: syncHeroHazeCenter,
+})
 
 function onScroll(event: Event): void {
-  const element = event.target as HTMLElement
-  if (!element.clientHeight) return
-  const fromFollowing = atBottom.value && element.scrollTop === followedScrollTop
-  followedScrollTop = undefined
-  if (fromFollowing) {
-    scrollToBottom()
-    return
-  }
-  atBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+  transcriptScroll.onScroll(event)
 }
 
 function scrollToBottom(): void {
-  if (!atBottom.value) return
-  void nextTick(() => {
-    const element = log.value
-    if (atBottom.value && element?.clientHeight) {
-      const previousTop = element.scrollTop
-      element.scrollTop = element.scrollHeight
-      if (element.scrollTop !== previousTop) followedScrollTop = element.scrollTop
-    }
-  })
+  transcriptScroll.scrollToBottom()
 }
 
 function returnToLatest(): void {
   atBottom.value = true
+  transcriptScroll.resetForSession()
   scrollToBottom()
   log.value?.focus({ preventScroll: true })
 }
 watch(messages, scrollToBottom, { flush: 'post' })
-watch(sessionID, () => { atBottom.value = true; scrollToBottom() })
+watch(sessionID, () => {
+  atBottom.value = true
+  transcriptScroll.resetForSession()
+  scrollToBottom()
+})
 
 // ---- empty state welcome -----------------------------------------------------------------
 
@@ -3690,14 +3684,7 @@ function refreshUsageForInspection(): void {
 
 onMounted(() => {
   window.addEventListener('resize', syncMobileRailViewport)
-  if (typeof ResizeObserver !== 'undefined' && (log.value || conversationColumn.value)) {
-    logResizeObserver = new ResizeObserver(() => {
-      scrollToBottom()
-      syncHeroHazeCenter()
-    })
-    if (log.value) logResizeObserver.observe(log.value)
-    if (conversationColumn.value) logResizeObserver.observe(conversationColumn.value)
-  }
+  transcriptScroll.attach()
   syncHeroHazeCenter()
 })
 onBeforeUnmount(() => {
@@ -3707,7 +3694,7 @@ onBeforeUnmount(() => {
   attachmentController?.abort()
   attachmentController = null
   window.removeEventListener('resize', syncMobileRailViewport)
-  logResizeObserver?.disconnect()
+  transcriptScroll.detach()
 })
 </script>
 
@@ -3878,6 +3865,7 @@ onBeforeUnmount(() => {
             <div
               ref="log"
               class="agents-log k-ai-transcript-scroll"
+              :class="{ 'is-pinned-bottom': atBottom }"
               :aria-busy="composerHasActiveRun"
               aria-label="Conversation transcript"
               role="region"
