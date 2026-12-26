@@ -247,30 +247,31 @@ func writeRows(w io.Writer, rows []row) {
 	}
 }
 
-// isTerminal says whether w is a terminal that can redraw lines.
-func isTerminal(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	return ok && term.IsTerminal(int(f.Fd())) && os.Getenv("TERM") != "dumb"
-}
-
 // progress shows the rows while local up waits for them. On a terminal it
 // is one block, redrawn in place with the time waited so far. Anywhere else
 // (a pipe, a CI log) nothing can be redrawn, so a row is written once each
 // time its state or the reason of it changes, and never while it is pending.
 type progress struct {
-	out  io.Writer
-	wait time.Duration
-	tty  bool
+	out io.Writer
+	// header is the step's line, above the rows.
+	header string
+	wait   time.Duration
+	tty    bool
 	// width is the terminal's: a line that wraps would break the redraw.
 	width int
-	// drawn is how many lines of the block the terminal shows.
-	drawn int
+	// lines is how many lines the last block drew on a terminal; off one,
+	// whether the header was written.
+	lines int
 	// said is what was last written of each row, off a terminal.
 	said map[string]string
+	// readyAt is when each row was first seen ready, for --timings.
+	readyAt map[string]time.Duration
+	order   []string
 }
 
-func newProgress(out io.Writer, wait time.Duration) *progress {
-	p := &progress{out: out, wait: wait, tty: isTerminal(out), width: 80, said: map[string]string{}}
+func newProgress(out io.Writer, header string, wait time.Duration) *progress {
+	p := &progress{out: out, header: header, wait: wait, tty: isTerminal(out), width: 80,
+		said: map[string]string{}, readyAt: map[string]time.Duration{}}
 	if f, ok := out.(*os.File); ok && p.tty {
 		if width, _, err := term.GetSize(int(f.Fd())); err == nil && width > 0 {
 			p.width = width
@@ -280,12 +281,18 @@ func newProgress(out io.Writer, wait time.Duration) *progress {
 }
 
 func (p *progress) show(elapsed time.Duration, rows []row) {
-	header := fmt.Sprintf("Waiting for railgrid to be ready, up to %s", short(p.wait))
+	for _, r := range rows {
+		if _, seen := p.readyAt[r.name]; !seen && r.state == stateReady {
+			p.readyAt[r.name] = elapsed
+			p.order = append(p.order, r.name)
+		}
+	}
+	header := fmt.Sprintf("%s, up to %s", p.header, short(p.wait))
 	lines := rowLines(rows)
 	if p.tty {
 		var b strings.Builder
-		if p.drawn > 0 {
-			fmt.Fprintf(&b, "\x1b[%dA", p.drawn)
+		if p.lines > 0 {
+			fmt.Fprintf(&b, "\x1b[%dA", p.lines)
 		}
 		block := append([]string{fmt.Sprintf("%s (%s so far)", header, short(elapsed)), ""}, lines...)
 		for _, line := range block {
@@ -294,12 +301,12 @@ func (p *progress) show(elapsed time.Duration, rows []row) {
 		// Whatever an earlier, longer block left below.
 		b.WriteString("\x1b[J")
 		_, _ = io.WriteString(p.out, b.String())
-		p.drawn = len(block)
+		p.lines = len(block)
 		return
 	}
-	if p.drawn == 0 {
+	if p.lines == 0 {
 		_, _ = fmt.Fprintf(p.out, "%s\n\n", header)
-		p.drawn = 1
+		p.lines = 1
 	}
 	for i, r := range rows {
 		// The reason, not the message: a message may count replicas or
@@ -314,6 +321,15 @@ func (p *progress) show(elapsed time.Duration, rows []row) {
 		p.said[r.name] = state
 		_, _ = fmt.Fprintln(p.out, lines[i])
 	}
+}
+
+// timings are when each row became ready, from the start of the wait.
+func (p *progress) timings() []timing {
+	out := make([]timing, 0, len(p.order))
+	for _, name := range p.order {
+		out = append(out, timing{name: "  " + name + " ready after", took: p.readyAt[name]})
+	}
+	return out
 }
 
 func truncate(line string, width int) string {
@@ -338,57 +354,51 @@ func short(d time.Duration) string {
 // writeNotReady says what local up gave up waiting for: each row that is not
 // ready, with the whole reason and message of what it waits for.
 func writeNotReady(w io.Writer, waited time.Duration, rows []row, kubeconfig string) {
-	_, _ = fmt.Fprintf(w, "\nrailgrid is not ready after %s. Still waiting for:\n\n", short(waited))
+	_, _ = fmt.Fprintf(w, "\nRailgrid did not finish starting within %s. Still starting:\n\n", short(waited))
 	writeRows(w, notReady(rows))
-	_, _ = fmt.Fprintf(w, "\nThe operator keeps working on it: `railgrid local status` shows where it is.\n")
-	_, _ = fmt.Fprintf(w, "To look at the cluster itself:\n\n  export KUBECONFIG=%s\n\n", kubeconfig)
+	_, _ = fmt.Fprintf(w, "\nIt may only need more time: it keeps starting, and `railgrid local status` shows how far it is.\n")
+	_, _ = fmt.Fprintf(w, "To look at the cluster with kubectl:\n\n  %s\n\n", kubeconfig)
 }
 
 // access is where a local railgrid is and how it is reached.
 type access struct {
-	// console and api are the two public URLs.
+	// console is the URL that opens the console, api the API's.
 	console, api string
-	kubeconfig   string
-	// ca is the local CA's certificate file; trusted says this machine's
-	// trust store accepts what it signed.
-	ca      string
-	trusted bool
+	// kubeconfig is the command that points kubectl at the cluster.
+	kubeconfig string
+	cluster    string
+	// trusted says this computer trusts the local CA; opened that the
+	// console was opened in the browser.
+	trusted, opened bool
 }
 
-// writeAccess writes where railgrid is and how to reach it, and how to trust
-// its certificate on the operating system goos while the machine does not.
-func writeAccess(w io.Writer, goos string, a access) {
-	certificate := "signed by the local CA, which this machine trusts"
-	if !a.trusted {
-		certificate = "signed by a local CA this machine does not trust yet (see below)"
+// writeAccess writes where Railgrid is, how to sign in, what to do next, and
+// while the computer does not trust the local CA, how to make it.
+func writeAccess(w io.Writer, a access) {
+	open := a.console
+	if a.opened {
+		open += "   (opened in your browser)"
+	}
+	cmd := func(c string) string {
+		if a.cluster != defaultCluster {
+			c += " --name " + a.cluster
+		}
+		return c
 	}
 	for _, line := range [][2]string{
-		// The console's own address is the part before /login: this one
-		// starts the sign-in without the page that asks for a click.
-		{"Console", a.console + "/login?switch=1"},
-		{"CLI", "railgrid login --server " + a.api},
-		{"Cluster", "export KUBECONFIG=" + a.kubeconfig},
-		{"Certificate", certificate},
+		{"Open", open},
+		{"Sign in", "automatic, as the local administrator: there is no password"},
+		{"", ""},
+		{"Status", cmd("railgrid local status")},
+		{"Stop", cmd("railgrid local stop") + "   (frees memory, keeps everything)"},
+		{"Delete", cmd("railgrid local down")},
 	} {
-		_, _ = fmt.Fprintf(w, "  %-11s  %s\n", line[0], line[1])
+		_, _ = fmt.Fprintln(w, strings.TrimRight(fmt.Sprintf("  %-8s  %s", line[0], line[1]), " "))
 	}
-
-	const browsers = "Chrome and Firefox keep their own store: import it under their certificate settings"
+	_, _ = fmt.Fprintf(w, "\nFor developers:\n  %-8s  %s\n  %-8s  %s\n", "CLI", "railgrid login --server "+a.api, "kubectl", a.kubeconfig)
 	if a.trusted {
-		// The system's store is not the browsers' on Linux.
-		if goos == "linux" {
-			_, _ = fmt.Fprintf(w, "\nThe CA is %s.\n%s,\nif they refuse the console's certificate.\n", a.ca, browsers)
-		}
 		return
 	}
-	_, _ = fmt.Fprintf(w, "\nTrust the CA before you open the console or log in. Once is enough: it is\nkept for every local railgrid of this machine.\n\n")
-	switch goos {
-	case "darwin":
-		_, _ = fmt.Fprintf(w, "  security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db %s\n", a.ca)
-	case "linux":
-		_, _ = fmt.Fprintf(w, "  sudo cp %s /usr/local/share/ca-certificates/railgrid-local.crt && sudo update-ca-certificates\n", a.ca)
-		_, _ = fmt.Fprintf(w, "\n%s.\n", browsers)
-	default:
-		_, _ = fmt.Fprintf(w, "  add %s to the system's trusted root certificates\n", a.ca)
-	}
+	_, _ = fmt.Fprintf(w, "\nOne more step: this computer does not trust your local Railgrid yet, so the\n"+
+		"browser would warn that the connection is not private. Run this once:\n\n  railgrid local trust\n")
 }

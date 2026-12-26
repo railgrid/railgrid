@@ -92,7 +92,20 @@ Railgrid is licensed under [Apache 2.0](LICENSE) and ties you to no model vendor
 
 ## Getting started
 
-If you would rather not set up a cluster, sign in to [Railgrid Cloud](https://console.railgrid.ai) or run everything locally with [`make tilt`](#local-development).
+If you would rather not set up a cluster, sign in to [Railgrid Cloud](https://console.railgrid.ai).
+
+### On your computer
+
+To try Railgrid on your own computer, you need [Docker Desktop](https://docs.docker.com/get-docker/) (or OrbStack, Colima, Rancher Desktop or Podman) with about 4 CPUs and 8 GB of memory, and the `kind`, `kubectl` and `helm` commands (`brew install kind kubectl helm` on macOS). Then:
+
+```bash
+curl -fsSL https://downloads.railgrid.ai/install.sh | sh   # the railgrid command
+railgrid local up                                         # about 10 to 15 minutes the first time
+```
+
+`railgrid local up` checks the computer first and says how to fix what is missing. It offers to make your browser trust the local Railgrid, then opens the console when it is ready; you are signed in without a password. `railgrid local stop` and `railgrid local start` pause and resume it, and `railgrid local down` deletes it. To work on Railgrid itself, see [Local development](#local-development).
+
+### On Kubernetes
 
 To self-host on Kubernetes 1.29 or newer with `railgrid-operator`:
 
@@ -210,6 +223,7 @@ The `Makefile` targets you will use most (`make help` lists all of them):
 | `make test-portal` | Run the console's unit tests |
 | `make e2e` | Run `test/e2e` against `bin/railgrid-hub` with embedded kcp (no Docker needed) |
 | `make e2e-operator` | Run the operator end to end on a kind cluster (`kind`, `helm` and Docker required) |
+| `make local-up` | `railgrid local up` with the operator chart and images built from this checkout (`make local-down` deletes it) |
 | `make codegen` | Regenerate deepcopy, CRDs and APIResourceSchemas, and sync the operator chart's CRDs |
 | `make verify` | Run the boilerplate, codegen, chart and scaffold checks, then `vet`, `lint`, `build` and `test` |
 
