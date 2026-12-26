@@ -284,6 +284,9 @@ export interface ContextUsage {
 export interface ChatProgress {
   readonly stoppedByViewer?: boolean
   readonly status: AITurnProgressStatus
+  /** Set on settled earlier segments while the enclosing turn is still active,
+   * so still-running parallel tools are not misclassified as outcome-unknown. */
+  readonly turnActive?: boolean
   readonly startedAt?: string
   readonly runningSince?: string
   readonly durationMS?: number

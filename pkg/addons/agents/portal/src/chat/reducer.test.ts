@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { isAITurnProgressActive } from '@portal/agentkit/conversation'
 import type { Item, Request, SessionEvent, Turn } from '../types'
 import { activeTurn, applyEvent, applyHistoryPage, applyItems, applyRequests, applySnapshot, attachmentsOf, availableCommandsOf, configOptionsOf, contentPartsOf, contextUsageOf, emptyChatState, latestTurn, oldestItemSeq, pendingRequests, project, skillsOf, uiArtifactsOf, type ChatState } from './reducer'
 
@@ -496,9 +497,168 @@ describe('reducer', () => {
       ['user', true],
       ['assistant', false],
     ])
-    expect(subWithPost[1]).toMatchObject({ streaming: false, progress: { status: 'running' } })
+    expect(subWithPost[1]).toMatchObject({ streaming: false, progress: { status: 'completed', turnActive: true } })
+    expect(subWithPost[1].progress?.startedAt).toBeUndefined()
+    expect(subWithPost[1].progress?.runningSince).toBeUndefined()
+    expect(subWithPost[1].progress?.durationMS).toBeUndefined()
+    expect(subWithPost[1].progress?.focus).toBeUndefined()
+    expect(subWithPost[1].progress?.trace[0]).toMatchObject({ kind: 'subagent', subagent: { id: 'sub1', status: 'running' } })
+    expect(subWithPost[3]).toMatchObject({ streaming: true, progress: { status: 'waiting' } })
+    expect(subWithPost.filter(m => m.role === 'assistant' && isAITurnProgressActive(m.progress?.status))).toHaveLength(1)
     applyEvent(subState, ev('turn.completed', { turn: turn('t2', 'completed') }, { turnID: 't2' }))
     expect(project(subState)[1]).toMatchObject({ streaming: false, progress: { status: 'completed' } })
+    expect(project(subState)[1].progress?.turnActive).toBeUndefined()
+  })
+
+  it('keeps at most one active progress header across steers with pending reasoning or parallel tools', () => {
+    seq = 0
+    itemSeq = 0
+    const reasoningState = run([
+      ev('turn.started', { turn: turn('t-dup-r', 'running', { startedAt: at(1), runningSince: at(1) }) }, { turnID: 't-dup-r' }),
+      ev('item.completed', { item: item('in-dup-r', 't-dup-r', 'user_message', 'completed', { seq: 1, content: 'analyze discrepancies' }) }, { turnID: 't-dup-r' }),
+      ev('item.completed', { item: item('tc-dup-1', 't-dup-r', 'tool_call', 'completed', { seq: 2, content: 'ok', data: { callID: 'c1', name: 'Read ChatMessage' } }) }, { turnID: 't-dup-r' }),
+      ev('item.started', { item: item('r-dup-1', 't-dup-r', 'reasoning', 'in_progress', { seq: 0, content: 'Comparing API and harness', data: { afterSeq: 2 } }) }, { turnID: 't-dup-r' }),
+      ev('turn.steered', { item: item('st-dup-1', 't-dup-r', 'user_message', 'completed', { seq: 3, content: 'happens for harness too', data: { steer: true } }) }, { turnID: 't-dup-r' }),
+      ev('item.started', { item: item('tc-dup-2', 't-dup-r', 'tool_call', 'in_progress', { seq: 4, data: { callID: 'c2', name: 'check_parity' } }) }, { turnID: 't-dup-r' }),
+      { sessionID: S, seq: ++seq, turnID: 't-dup-r', type: 'x.agents.focus', data: { focus: 'Checking provider usage and parity' }, createdAt: at(6) },
+    ])
+    const reasoningMsgs = project(reasoningState)
+    expect(reasoningMsgs.map(m => [m.role, !!m.steer])).toEqual([
+      ['user', false],
+      ['assistant', false],
+      ['user', true],
+      ['assistant', false],
+    ])
+    expect(reasoningMsgs.filter(m => m.role === 'assistant' && isAITurnProgressActive(m.progress?.status))).toHaveLength(1)
+    expect(reasoningMsgs[1]).toMatchObject({ streaming: false, progress: { status: 'completed', turnActive: true } })
+    expect(reasoningMsgs[1].progress?.startedAt).toBeUndefined()
+    expect(reasoningMsgs[1].progress?.runningSince).toBeUndefined()
+    expect(reasoningMsgs[1].progress?.durationMS).toBeUndefined()
+    expect(reasoningMsgs[1].progress?.focus).toBeUndefined()
+    expect(reasoningMsgs[3]).toMatchObject({
+      streaming: true,
+      progress: {
+        status: 'running',
+        startedAt: at(1),
+        runningSince: at(1),
+        focus: 'Checking provider usage and parity',
+      },
+    })
+
+    // Parallel pending pre-steer tool also settles at segment level while keeping turnActive: true.
+    seq = 0
+    itemSeq = 0
+    const parallelToolState = run([
+      ev('turn.started', { turn: turn('t-dup-t', 'running', { startedAt: at(1), runningSince: at(1) }) }, { turnID: 't-dup-t' }),
+      ev('item.completed', { item: item('in-dup-t', 't-dup-t', 'user_message', 'completed', { seq: 1, content: 'run both' }) }, { turnID: 't-dup-t' }),
+      ev('item.started', { item: item('tc-par-1', 't-dup-t', 'tool_call', 'in_progress', { seq: 2, data: { callID: 'p1', name: 'slow_scan' } }) }, { turnID: 't-dup-t' }),
+      ev('turn.steered', { item: item('st-par-1', 't-dup-t', 'user_message', 'completed', { seq: 3, content: 'also inspect tests', data: { steer: true } }) }, { turnID: 't-dup-t' }),
+      ev('item.started', { item: item('tc-par-2', 't-dup-t', 'tool_call', 'in_progress', { seq: 4, data: { callID: 'p2', name: 'inspect_tests' } }) }, { turnID: 't-dup-t' }),
+      { sessionID: S, seq: ++seq, turnID: 't-dup-t', type: 'x.agents.focus', data: { focus: 'Inspecting test suite' }, createdAt: at(6) },
+    ])
+    const parallelMsgs = project(parallelToolState)
+    expect(parallelMsgs.filter(m => m.role === 'assistant' && isAITurnProgressActive(m.progress?.status))).toHaveLength(1)
+    expect(parallelMsgs[1]).toMatchObject({ streaming: false, progress: { status: 'completed', turnActive: true } })
+    expect(parallelMsgs[1].progress?.startedAt).toBeUndefined()
+    expect(parallelMsgs[1].progress?.runningSince).toBeUndefined()
+    expect(parallelMsgs[1].progress?.durationMS).toBeUndefined()
+    expect(parallelMsgs[1].progress?.focus).toBeUndefined()
+    expect(parallelMsgs[1].tools[0].pending).toBe(true)
+    expect(parallelMsgs[3]).toMatchObject({
+      streaming: true,
+      progress: {
+        status: 'running',
+        startedAt: at(1),
+        runningSince: at(1),
+        focus: 'Inspecting test suite',
+      },
+    })
+  })
+
+  it('suppresses empty trailing segment for post-steer update_focus meta tools and propagates focus, runningSince, and workedMS', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t-meta', 'running', { startedAt: at(1), runningSince: at(1), workedMS: 1000 }) }, { turnID: 't-meta' }),
+      ev('item.completed', { item: item('in-meta', 't-meta', 'user_message', 'completed', { seq: 1, content: 'go' }) }, { turnID: 't-meta' }),
+      ev('item.started', { item: item('tc-meta-1', 't-meta', 'tool_call', 'in_progress', { seq: 2, data: { callID: 'cm1', name: 'slow_cmd' } }) }, { turnID: 't-meta' }),
+      ev('turn.steered', { item: item('st-meta', 't-meta', 'user_message', 'completed', { seq: 3, content: 'focus on tests', data: { steer: true } }) }, { turnID: 't-meta' }),
+      ev('item.completed', { item: item('tc-meta-focus', 't-meta', 'tool_call', 'completed', { seq: 4, data: { callID: 'cmf', name: 'update_focus', arguments: JSON.stringify({ focus: 'Running targeted tests' }) } }) }, { turnID: 't-meta' }),
+      ev('turn.running', { turn: turn('t-meta', 'running', { startedAt: at(1), runningSince: at(5), workedMS: 4500 }) }, { turnID: 't-meta' }),
+    ])
+    const messages = project(state)
+    expect(messages.map(m => [m.role, !!m.steer])).toEqual([
+      ['user', false],
+      ['assistant', false],
+      ['user', true],
+    ])
+    expect(messages.filter(m => m.role === 'assistant' && isAITurnProgressActive(m.progress?.status))).toHaveLength(1)
+    expect(messages[1]).toMatchObject({
+      streaming: true,
+      progress: {
+        status: 'running',
+        startedAt: at(1),
+        runningSince: at(5),
+        durationMS: 4500,
+        focus: 'Running targeted tests',
+      },
+    })
+  })
+
+  it('keeps at most one active assistant segment across multiple steers with concurrent in-flight items', () => {
+    seq = 0
+    itemSeq = 0
+    const state = run([
+      ev('turn.started', { turn: turn('t-multi', 'running', { startedAt: at(1), runningSince: at(1) }) }, { turnID: 't-multi' }),
+      ev('item.completed', { item: item('in-m', 't-multi', 'user_message', 'completed', { seq: 1, content: 'start' }) }, { turnID: 't-multi' }),
+      ev('item.started', { item: item('tc-m1', 't-multi', 'tool_call', 'in_progress', { seq: 2, data: { callID: 'm1', name: 'cmd_1' } }) }, { turnID: 't-multi' }),
+      ev('turn.steered', { item: item('st-m1', 't-multi', 'user_message', 'completed', { seq: 3, content: 'steer 1', data: { steer: true } }) }, { turnID: 't-multi' }),
+    ])
+    let messages = project(state)
+    expect(messages.filter(m => m.role === 'assistant' && isAITurnProgressActive(m.progress?.status))).toHaveLength(1)
+    expect(messages[1].progress?.status).toBe('running')
+
+    run([
+      ev('item.started', { item: item('tc-m2', 't-multi', 'tool_call', 'in_progress', { seq: 4, data: { callID: 'm2', name: 'cmd_2' } }) }, { turnID: 't-multi' }),
+      ev('turn.steered', { item: item('st-m2', 't-multi', 'user_message', 'completed', { seq: 5, content: 'steer 2', data: { steer: true } }) }, { turnID: 't-multi' }),
+    ], state)
+    messages = project(state)
+    expect(messages.filter(m => m.role === 'assistant' && isAITurnProgressActive(m.progress?.status))).toHaveLength(1)
+    expect(messages[1]).toMatchObject({ streaming: false, progress: { status: 'completed', turnActive: true } })
+    expect(messages[3]).toMatchObject({ streaming: true, progress: { status: 'running' } })
+
+    applyEvent(state, ev('item.started', { item: item('tc-m3', 't-multi', 'tool_call', 'in_progress', { seq: 6, data: { callID: 'm3', name: 'cmd_3' } }) }, { turnID: 't-multi' }))
+    messages = project(state)
+    expect(messages.filter(m => m.role === 'assistant' && isAITurnProgressActive(m.progress?.status))).toHaveLength(1)
+    expect(messages[1]).toMatchObject({ streaming: false, progress: { status: 'completed', turnActive: true } })
+    expect(messages[3]).toMatchObject({ streaming: false, progress: { status: 'completed', turnActive: true } })
+    expect(messages[5]).toMatchObject({ streaming: true, progress: { status: 'running' } })
+  })
+
+  it('settles pre-question segment when a resolved inline question is followed by post-question work', () => {
+    seq = 0
+    itemSeq = 0
+    const req: Request = { id: 'q-mid', sessionID: S, turnID: 't-qm', kind: 'input', prompt: 'Which target?', state: 'pending', createdAt: at(3) }
+    const answered: Request = { ...req, state: 'resolved', response: { answer: 'prod' }, resolvedBy: 'alice', resolvedAt: at(4) }
+    const state = run([
+      ev('turn.started', { turn: turn('t-qm', 'running', { startedAt: at(1), runningSince: at(1) }) }, { turnID: 't-qm' }),
+      ev('item.completed', { item: item('in-qm', 't-qm', 'user_message', 'completed', { seq: 1, content: 'deploy' }) }, { turnID: 't-qm' }),
+      ev('item.started', { item: item('sa-qm', 't-qm', 'subagent', 'in_progress', { seq: 2, data: { id: 'sub-qm', role: 'Preflight', status: 'running' } }) }, { turnID: 't-qm' }),
+      ev('item.completed', { item: item('in-q-mid', 't-qm', 'input', 'completed', { seq: 3, content: 'Which target?', data: answered }) }, { turnID: 't-qm' }),
+      ev('item.started', { item: item('tc-qm-post', 't-qm', 'tool_call', 'in_progress', { seq: 4, data: { callID: 'cpq', name: 'rollout' } }) }, { turnID: 't-qm' }),
+    ])
+    const messages = project(state)
+    expect(messages.map(m => [m.role, m.questionPrompt ?? ''])).toEqual([
+      ['user', ''],
+      ['assistant', ''],
+      ['user', 'Which target?'],
+      ['assistant', ''],
+    ])
+    expect(messages.filter(m => m.role === 'assistant' && isAITurnProgressActive(m.progress?.status))).toHaveLength(1)
+    expect(messages[1]).toMatchObject({ streaming: false, progress: { status: 'completed', turnActive: true } })
+    expect(messages[1].progress?.startedAt).toBeUndefined()
+    expect(messages[1].progress?.focus).toBeUndefined()
+    expect(messages[3]).toMatchObject({ streaming: true, progress: { status: 'running', startedAt: at(1), runningSince: at(1) } })
   })
 
   it('places trailing late steers before a lower-seq concluding agent_message (both explicit final phase and omitted phase)', () => {

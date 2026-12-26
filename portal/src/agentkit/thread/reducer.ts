@@ -1137,6 +1137,11 @@ function userMessage(item: Item, fields: Omit<ChatMessage, 'id' | 'role' | 'cont
   return message
 }
 
+interface PreparedSegment {
+  fallbackFocus?: string
+  planReview?: PlanReviewCard
+}
+
 interface Segment {
   id: string
   trace: ChatTraceBlock[]
@@ -1145,6 +1150,7 @@ interface Segment {
   cancelledTools: Set<ToolCall>
   approval?: PendingApproval
   createdAt?: string
+  prepared?: PreparedSegment
 }
 
 function newSegment(id: string): Segment {
@@ -1392,11 +1398,29 @@ function projectTurn(
     }
   }
   const priorAssistant = findLastAssistant(out)
+  const trailingPrepared = prepareSegment(segment)
   const trailingEmpty = !segmentHasVisibleContent(segment)
   const priorRunning = priorAssistant !== undefined && isAITurnProgressActive(priorAssistant.progress?.status)
   const completedTurn = turn ? turn.status === 'completed' : !effectiveActive
-  if (trailingEmpty && priorAssistant && ((effectiveActive && priorRunning) || (completedTurn && !effectiveActive))) {
-    if (effectiveActive && isTurnActive(turn)) priorAssistant.streaming = true
+  if (trailingEmpty && priorAssistant && effectiveActive && priorRunning) {
+    if (isTurnActive(turn)) priorAssistant.streaming = true
+    const plan = state.plans?.get(turnID)
+    const mode = state.modes?.get(turnID)
+    const focus = state.focuses?.get(turnID) || trailingPrepared.fallbackFocus || priorAssistant.progress?.focus
+    const startedAt = turn?.startedAt || turn?.createdAt || priorAssistant.progress!.startedAt
+    priorAssistant.progress = {
+      ...priorAssistant.progress!,
+      ...(startedAt ? { startedAt } : {}),
+      ...(turn?.runningSince ? { runningSince: turn.runningSince } : {}),
+      ...(turn?.workedMS !== undefined ? { durationMS: turn.workedMS } : {}),
+      ...(focus ? { focus } : {}),
+      ...(plan ? { plan } : {}),
+      ...(mode ? { mode } : {}),
+    }
+    settleEarlierActiveAssistants(out, priorAssistant, true)
+    return out
+  }
+  if (trailingEmpty && priorAssistant && completedTurn && !effectiveActive) {
     const plan = state.plans?.get(turnID)
     const mode = state.modes?.get(turnID)
     if (priorAssistant.progress && (plan || mode || (turn?.status === 'completed' && turn.workedMS !== undefined))) {
@@ -1412,7 +1436,9 @@ function projectTurn(
     }
     return out
   }
-  out.push(...flush(state, [segment], turn, turnID, runID, true))
+  const trailing = flush(state, [segment], turn, turnID, runID, true)
+  settleEarlierActiveAssistants(out, undefined, effectiveActive)
+  out.push(...trailing)
   return out
 }
 
@@ -1423,8 +1449,10 @@ function isVisibleAssistantTurnItem(
   knownSubagentIDs: ReadonlySet<string>,
 ): boolean {
   switch (item.type) {
-    case 'tool_call':
-      return true
+    case 'tool_call': {
+      const name = typeof record(item.data).name === 'string' ? (record(item.data).name as string) : ''
+      return !isMetaFocusTool(name) && !isMetaStepsTool(name)
+    }
     case 'agent_message':
       return Boolean(item.content || item.status === 'in_progress')
     case 'notice':
@@ -1467,12 +1495,42 @@ function segmentHasInFlightWork(segment: Segment): boolean {
     )
 }
 
+function prepareSegment(segment: Segment): PreparedSegment {
+  if (segment.prepared) return segment.prepared
+  dedupeRenderUI(segment)
+  const fallbackFocus = extractMetaTools(segment)
+  const planReview = extractPresentPlan(segment)
+  segment.prepared = { fallbackFocus, planReview }
+  return segment.prepared
+}
+
 function segmentHasVisibleContent(segment: Segment): boolean {
+  const { planReview } = prepareSegment(segment)
   return Boolean(
     segment.approval
+    || planReview
     || segment.trace.length > 0
     || segment.messages.some(message => Boolean(message.content)),
   )
+}
+
+function settleEarlierActiveAssistants(messages: ChatMessage[], keepActive?: ChatMessage, turnActive = false): void {
+  for (const msg of messages) {
+    if (msg.role !== 'assistant' || msg === keepActive || !msg.progress) continue
+    if (isAITurnProgressActive(msg.progress.status)) {
+      msg.streaming = false
+      msg.progress = {
+        ...(msg.progress.stoppedByViewer !== undefined ? { stoppedByViewer: msg.progress.stoppedByViewer } : {}),
+        status: 'completed',
+        ...(msg.progress.plan ? { plan: msg.progress.plan } : {}),
+        ...(msg.progress.mode ? { mode: msg.progress.mode } : {}),
+        ...(turnActive ? { turnActive: true } : {}),
+        trace: msg.progress.trace,
+      }
+    } else if (turnActive && !msg.progress.turnActive && msg.tools.some(tool => tool.pending)) {
+      msg.progress = { ...msg.progress, turnActive: true }
+    }
+  }
 }
 
 function findLastAssistant(messages: readonly ChatMessage[]): ChatMessage | undefined {
@@ -1771,9 +1829,7 @@ function extractPresentPlan(segment: Segment): PlanReviewCard | undefined {
 function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, turnID: string, runID: string | undefined, last: boolean): ChatMessage[] {
   const out: ChatMessage[] = []
   segments.forEach((segment, index) => {
-    dedupeRenderUI(segment)
-    const fallbackFocus = extractMetaTools(segment)
-    const planReview = extractPresentPlan(segment)
+    const { fallbackFocus, planReview } = prepareSegment(segment)
     const final = last && index === segments.length - 1
     // Of the messages still in the segment, commentary-phase ones are trace;
     // the last of the rest is the answer.
@@ -1791,10 +1847,13 @@ function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, tu
     const active = final && isTurnActive(turn)
     const plan = final ? state.plans?.get(turnID) : undefined
     const mode = final ? state.modes?.get(turnID) : undefined
-    const focus = (final ? state.focuses?.get(turnID) : undefined) || fallbackFocus
+    const statusActive = isAITurnProgressActive(status)
+    const focus = final
+      ? (state.focuses?.get(turnID) || fallbackFocus)
+      : (statusActive ? fallbackFocus : undefined)
     const progress: ChatProgress = {
       status,
-      startedAt: turn?.startedAt || turn?.createdAt,
+      ...(final || statusActive ? { startedAt: turn?.startedAt || turn?.createdAt } : {}),
       ...(final && turn?.runningSince ? { runningSince: turn.runningSince } : {}),
       durationMS: final ? turn?.workedMS : undefined,
       ...(focus ? { focus } : {}),
