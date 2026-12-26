@@ -103,3 +103,13 @@ ALTER TABLE agents_memories ADD COLUMN IF NOT EXISTS owner_user text NOT NULL DE
 
 CREATE INDEX IF NOT EXISTS agents_memories_owner_recent
     ON agents_memories (cluster, agent_uid, owner_user, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS agents_delegation_grants (
+    cluster           text        NOT NULL,
+    grantee           text        NOT NULL,
+    parent_agent      text        NOT NULL,
+    parent_session_id text        NOT NULL,
+    owner             text        NOT NULL,
+    created_at        timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (cluster, grantee, parent_agent, parent_session_id, owner)
+);

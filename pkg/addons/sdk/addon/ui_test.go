@@ -118,6 +118,17 @@ func TestTheUIRoutesNameAnExportedKind(t *testing.T) {
 	}
 }
 
+func TestCallTurnContext(t *testing.T) {
+	call := Call{turnID: "turn-42", turnToken: "abc123"}
+	tc, ok := call.TurnContext()
+	if !ok || tc.TurnID != "turn-42" || tc.TurnToken != "abc123" {
+		t.Fatalf("unexpected TurnContext: ok=%v tc=%+v", ok, tc)
+	}
+	if _, ok := (Call{}).TurnContext(); ok {
+		t.Fatal("expected empty Call.TurnContext() to report ok=false")
+	}
+}
+
 // spec.ui names the add-on's API, its pages, its routes and its dock, and only once
 // there is a main.js the console can load.
 func TestTheUISpec(t *testing.T) {

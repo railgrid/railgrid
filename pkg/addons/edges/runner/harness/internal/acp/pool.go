@@ -633,16 +633,17 @@ func (p *SessionPool) Acquire(
 		if leaveOld != nil {
 			leaveOld()
 		}
-		if existing.handle.Alive() && existing.handle.Fingerprint == spec.Fingerprint {
+		proxyKey := existing.handle.ProxyKey
+		if proxyKey == "" {
+			proxyKey = key
+		}
+		mcpStale := p.mcpProxy != nil && len(spec.MCPServers) > 0 && p.mcpProxy.SawClearedRequest(proxyKey)
+		if existing.handle.Alive() && existing.handle.Fingerprint == spec.Fingerprint && !mcpStale {
 			p.mu.Lock()
 			stillValid := !p.closed && p.entries[key] == existing
 			p.mu.Unlock()
 			if !stillValid {
 				return nil, false, errors.New("acp session was evicted while reusing")
-			}
-			proxyKey := existing.handle.ProxyKey
-			if proxyKey == "" {
-				proxyKey = key
 			}
 			if p.mcpProxy != nil {
 				if len(spec.MCPServers) > 0 {

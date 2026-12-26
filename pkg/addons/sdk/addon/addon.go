@@ -199,6 +199,13 @@ type Verb struct {
 	Handle func(w http.ResponseWriter, r *http.Request, call Call)
 }
 
+// TurnContext carries the invoking agent turn's ID and per-addon HMAC token
+// passed by the Agents MCP gateway on ?turn=<id>&turnToken=<hex>.
+type TurnContext struct {
+	TurnID    string
+	TurnToken string
+}
+
 // Call is one call of a verb or a tool.
 type Call struct {
 	virtualworkspace.Request
@@ -214,6 +221,17 @@ type Call struct {
 	Config *rest.Config
 	// reviewer asks kcp about the caller (Allowed).
 	reviewer *virtualworkspace.Reviewer
+	// turnID and turnToken are extracted from ?turn=&turnToken= on MCP requests.
+	turnID    string
+	turnToken string
+}
+
+// TurnContext returns the turn context attached to an MCP tool call, if any.
+func (c Call) TurnContext() (TurnContext, bool) {
+	if c.turnID == "" || c.turnToken == "" {
+		return TurnContext{}, false
+	}
+	return TurnContext{TurnID: c.turnID, TurnToken: c.turnToken}, true
 }
 
 // release is the Addon's spec.release: the one Spec names, or else the
@@ -687,7 +705,16 @@ func (a Addon) handler(clients *workspaces.Dynamic, reviewer *virtualworkspace.R
 			Fail(w, http.StatusServiceUnavailable, "WorkspaceNotReady", "the add-on is not serving this workspace yet")
 			return
 		}
-		serve(Call{Request: req, Caller: caller, Workspace: client, Config: config, reviewer: reviewer})
+		q := r.URL.Query()
+		serve(Call{
+			Request:   req,
+			Caller:    caller,
+			Workspace: client,
+			Config:    config,
+			reviewer:  reviewer,
+			turnID:    strings.TrimSpace(q.Get("turn")),
+			turnToken: strings.TrimSpace(q.Get("turnToken")),
+		})
 	})
 }
 

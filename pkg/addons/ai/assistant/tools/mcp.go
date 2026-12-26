@@ -112,10 +112,13 @@ type MCP struct {
 	// Only set it for a workspace add-on endpoint: a turn id is no secret,
 	// but an external server has no use for it.
 	NameTurn bool
+	// TurnToken, when set alongside NameTurn, appends ?turnToken=<hex> so a
+	// bound add-on can cryptographically verify the invoking turn via resolve-turn.
+	TurnToken string
 }
 
-// endpointFor is the endpoint for turn: Endpoint, with ?turn=<id> when
-// NameTurn says so.
+// endpointFor is the endpoint for turn: Endpoint, with ?turn=<id> (and
+// optional &turnToken=<hex>) when NameTurn says so.
 func (m MCP) endpointFor(turn TurnInfo) string {
 	if !m.NameTurn || turn.TurnID == "" {
 		return m.Endpoint
@@ -126,6 +129,9 @@ func (m MCP) endpointFor(turn TurnInfo) string {
 	}
 	q := u.Query()
 	q.Set("turn", turn.TurnID)
+	if m.TurnToken != "" {
+		q.Set("turnToken", m.TurnToken)
+	}
 	u.RawQuery = q.Encode()
 	return u.String()
 }

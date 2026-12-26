@@ -386,10 +386,17 @@ export interface PreviewAnnotation {
   attachmentID?: string
 }
 
+export interface AddonEventMeta {
+  source?: string
+  summary: string
+  tone?: 'info' | 'success' | 'warning' | 'danger'
+}
+
 export interface ChatMessage {
   actorID?: string
   questionPrompt?: string
   questions?: AgentQuestion[]
+  addonEvent?: AddonEventMeta
   id: string
   role: 'user' | 'assistant'
   content: string

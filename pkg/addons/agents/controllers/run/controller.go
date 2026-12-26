@@ -368,12 +368,14 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	if d := run.Spec.Delivery; d != nil && d.SourceName != "" {
 		actor = d.Kind + "/" + d.SourceName
 	}
-	sessionTitle, sessionSettings := runSession(run)
+	sessionTitle, sessionSettings, sessionVis, sessionOwner := runSession(run)
 	turn, err := r.Engine.Start(ctx, engine.StartRequest{
 		Scope:           assistant.Scope{Cluster: cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)},
 		SessionID:       session,
 		Title:           sessionTitle,
 		Settings:        sessionSettings,
+		Visibility:      sessionVis,
+		Owner:           sessionOwner,
 		Actor:           actor,
 		Trigger:         run.Spec.Trigger,
 		ClientRequestID: engine.RunAttemptRequestID(run.Name, n),
@@ -741,9 +743,11 @@ func clip(s string, n int) string {
 	return s[:n]
 }
 
-func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
+func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage, assistant.Visibility, string) {
 	sessionTitle := engine.SessionTitle(run.Spec.InputPreview, 120)
 	var settingsMap map[string]any
+	var vis assistant.Visibility
+	var owner string
 	if s := runs.NormalizeSession(run.Spec.Session); s != nil {
 		if explicit := engine.SessionTitle(s.Title, engine.MaxSessionTitleRunes); explicit != "" {
 			sessionTitle = explicit
@@ -763,13 +767,36 @@ func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
 				BaseRef:         ew.BaseRef,
 			}
 		}
+		if s.Kind == "subagent" && s.Subagent != nil {
+			if settingsMap == nil {
+				settingsMap = map[string]any{}
+			}
+			settingsMap["kind"] = "subagent"
+			settingsMap["parentSessionId"] = s.ParentSessionID
+			if s.ParentAgentRef != "" {
+				settingsMap["parentAgentRef"] = s.ParentAgentRef
+			}
+			if s.ParentItemSeq > 0 {
+				settingsMap["parentItemSeq"] = s.ParentItemSeq
+			}
+			if s.Owner != "" {
+				settingsMap["owner"] = s.Owner
+				owner = s.Owner
+			}
+			settingsMap["subagent"] = s.Subagent
+			if s.Visibility == "private" {
+				vis = assistant.VisibilityPrivate
+			} else if s.Visibility == "shared" {
+				vis = assistant.VisibilityShared
+			}
+		}
 	}
 	if len(settingsMap) == 0 {
-		return sessionTitle, nil
+		return sessionTitle, nil, vis, owner
 	}
 	raw, err := json.Marshal(settingsMap)
 	if err != nil {
-		return sessionTitle, nil
+		return sessionTitle, nil, vis, owner
 	}
-	return sessionTitle, raw
+	return sessionTitle, raw, vis, owner
 }

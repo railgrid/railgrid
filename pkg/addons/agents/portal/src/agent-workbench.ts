@@ -7,6 +7,7 @@ import {
   FileCode2,
   Gauge,
   History,
+  Layers,
   Link2,
   MessageSquarePlus,
   Plus,
@@ -24,7 +25,7 @@ import type { AgentKitComposerPart } from '@portal/agentkit/composer'
 export type AgentBuiltInTab = 'config' | 'tools' | 'automation' | 'runs' | 'skills'
 export type ProjectBuiltInTab = 'preview' | 'code' | 'publishing' | 'history' | 'integrations' | 'project-settings'
 export type EdgeWorkspaceBuiltInTab = 'code'
-export type AgentWorkbenchBuiltInTab = AgentBuiltInTab | ProjectBuiltInTab | EdgeWorkspaceBuiltInTab
+export type AgentWorkbenchBuiltInTab = AgentBuiltInTab | ProjectBuiltInTab | EdgeWorkspaceBuiltInTab | 'delegated'
 export type AgentWorkbenchTabKind = AgentWorkbenchBuiltInTab | 'side-question' | 'ui-mock' | 'subagent' | 'launcher'
 export type AgentWorkbenchTabID = string
 
@@ -43,6 +44,7 @@ export const agentWorkbenchIcons: Record<AgentWorkbenchTabKind, typeof AppWindow
   'side-question': MessageSquarePlus,
   'ui-mock': Code2,
   subagent: Bot,
+  delegated: Layers,
   launcher: Plus,
 }
 
@@ -159,6 +161,9 @@ const builtInTabs: Record<AgentWorkbenchBuiltInTab, AgentWorkbenchTabDescriptor>
   skills: {
     id: 'skills', kind: 'skills', title: 'Skills', subtitle: 'Choose the skills the agent uses', closeable: true,
   },
+  delegated: {
+    id: 'delegated', kind: 'delegated', title: 'Delegated', subtitle: 'Workers and pull requests for this thread', closeable: true,
+  },
 }
 
 const launcherTab: AgentWorkbenchTabDescriptor = {
@@ -210,6 +215,16 @@ export function stripEdgeWorkspaceTabs(
     ? state.activeTabID
     : remaining[0].id
   return normalizeAgentWorkbenchState({ tabs: remaining, activeTabID })
+}
+
+export function stripDelegatedWorkbenchTab(state: AgentWorkbenchState): AgentWorkbenchState {
+  const tabs = state.tabs.filter(tab => tab.kind !== 'delegated')
+  if (tabs.length === state.tabs.length) return state
+  if (tabs.length === 0) return createDefaultAgentWorkbenchState()
+  return normalizeAgentWorkbenchState({
+    tabs,
+    activeTabID: tabs.some(tab => tab.id === state.activeTabID) ? state.activeTabID : tabs[0].id,
+  })
 }
 
 export function isSideQuestionTab(tab: AgentWorkbenchTabDescriptor): boolean {

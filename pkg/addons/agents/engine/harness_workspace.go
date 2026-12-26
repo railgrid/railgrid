@@ -158,7 +158,7 @@ func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Sco
 	if HasEdgeWorkspace(session) {
 		skipGroups = append(skipGroups, appsv1alpha1.GroupName)
 	}
-	sources = append(sources, a.addons.sources(ctx, scope.Cluster, true, tp.Background, token, skipGroups...)...)
+	sources = append(sources, a.addons.sources(ctx, scope.Cluster, true, tp.Background, token, a.signingKey, scope.OwnerUID, turn.ID, skipGroups...)...)
 
 	info := tools.TurnInfo{Scope: scope, SessionID: turn.SessionID, TurnID: turn.ID, Actor: turn.Actor}
 	claimed := map[string]bool{}

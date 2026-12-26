@@ -128,6 +128,13 @@ type Store interface {
 	// DeleteCommandMarks forgets a channel's marks: its finalizer's purge.
 	DeleteCommandMarks(ctx context.Context, cluster, channelUID string) error
 
+	// PutDelegationGrant records that grantee may act on delegated subagents
+	// and wakes linked to (parentAgent, parentSessionID) on behalf of owner.
+	PutDelegationGrant(ctx context.Context, cluster, grantee, parentAgent, parentSessionID, owner string) error
+	// HasDelegationGrant reports whether an active delegation grant exists for
+	// (cluster, grantee, parentAgent, parentSessionID, owner).
+	HasDelegationGrant(ctx context.Context, cluster, grantee, parentAgent, parentSessionID, owner string) (bool, error)
+
 	// Close releases the store's connections.
 	Close() error
 }

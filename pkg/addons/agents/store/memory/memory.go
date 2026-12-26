@@ -43,6 +43,7 @@ type Store struct {
 	options    map[string]store.RunOptions        // cluster/run
 	sessions   map[string]string                  // cluster/channel/chat
 	commands   map[string]time.Time               // cluster/channelUID/id
+	grants     map[string]struct{}                // cluster/grantee/parentAgent/parentSessionID/owner
 	notices    feed.Feed[store.WebhookDeliveryNotice]
 }
 
@@ -58,6 +59,7 @@ func New() *Store {
 		options:    map[string]store.RunOptions{},
 		sessions:   map[string]string{},
 		commands:   map[string]time.Time{},
+		grants:     map[string]struct{}{},
 		notices:    feed.Feed[store.WebhookDeliveryNotice]{Resync: store.WebhookDeliveryNotice{Resync: true}},
 	}
 }
@@ -390,6 +392,26 @@ func (s *Store) DeleteCommandMarks(_ context.Context, cluster, channelUID string
 		}
 	}
 	return nil
+}
+
+func (s *Store) PutDelegationGrant(_ context.Context, cluster, grantee, parentAgent, parentSessionID, owner string) error {
+	if cluster == "" || grantee == "" || parentAgent == "" || parentSessionID == "" || owner == "" {
+		return fmt.Errorf("%w: delegation grant fields are required", store.ErrInvalid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.grants[key(cluster, grantee, parentAgent, parentSessionID, owner)] = struct{}{}
+	return nil
+}
+
+func (s *Store) HasDelegationGrant(_ context.Context, cluster, grantee, parentAgent, parentSessionID, owner string) (bool, error) {
+	if cluster == "" || grantee == "" || parentAgent == "" || parentSessionID == "" || owner == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.grants[key(cluster, grantee, parentAgent, parentSessionID, owner)]
+	return ok, nil
 }
 
 func (s *Store) Close() error { return nil }

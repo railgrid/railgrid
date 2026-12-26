@@ -1,0 +1,198 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
+	"github.com/railgrid/railgrid/pkg/addons/agents/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+)
+
+type fakeSubagents struct {
+	resolveFn  func(context.Context, engine.ResolveTurnRequest) (engine.ResolvedParent, error)
+	wakeFn     func(context.Context, engine.WakeSessionRequest) (engine.WakeSessionResult, error)
+	steerFn    func(context.Context, engine.SteerSubagentRequest) (bool, error)
+	updateFn   func(context.Context, engine.UpdateSubagentGroupRequest) (engine.UpdateSubagentGroupResult, error)
+	childrenFn func(context.Context, engine.ListSubagentChildrenRequest) ([]engine.SubagentChildEntry, error)
+}
+
+func (f *fakeSubagents) ResolveTurn(ctx context.Context, req engine.ResolveTurnRequest) (engine.ResolvedParent, error) {
+	return f.resolveFn(ctx, req)
+}
+func (f *fakeSubagents) WakeSession(ctx context.Context, req engine.WakeSessionRequest) (engine.WakeSessionResult, error) {
+	return f.wakeFn(ctx, req)
+}
+func (f *fakeSubagents) SteerSubagent(ctx context.Context, req engine.SteerSubagentRequest) (bool, error) {
+	return f.steerFn(ctx, req)
+}
+func (f *fakeSubagents) UpdateSubagentGroup(ctx context.Context, req engine.UpdateSubagentGroupRequest) (engine.UpdateSubagentGroupResult, error) {
+	return f.updateFn(ctx, req)
+}
+func (f *fakeSubagents) ListSubagentChildren(ctx context.Context, req engine.ListSubagentChildrenRequest) ([]engine.SubagentChildEntry, error) {
+	return f.childrenFn(ctx, req)
+}
+
+func newSubagentFixture(sub Subagents) (fixture, *memory.Store) {
+	c := fakes.Client(agent())
+	own := memory.New()
+	turns := assistantmemory.New()
+	srv := New(Options{
+		Clusters:  fakes.Manager{C: c},
+		Store:     own,
+		Turns:     turns,
+		Subagents: sub,
+	})
+	return fixture{server: srv, client: c, turns: turns}, own
+}
+
+func TestSubagentVerbsStatusCodes(t *testing.T) {
+	f, own := newSubagentFixture(&fakeSubagents{
+		resolveFn: func(_ context.Context, req engine.ResolveTurnRequest) (engine.ResolvedParent, error) {
+			if req.TurnToken == "bad" {
+				return engine.ResolvedParent{}, engine.ErrSubagentForbidden
+			}
+			return engine.ResolvedParent{AgentRef: req.Agent.Name, SessionID: "s-parent", Actor: "alice", Visibility: "private"}, nil
+		},
+		wakeFn: func(_ context.Context, req engine.WakeSessionRequest) (engine.WakeSessionResult, error) {
+			switch req.SessionID {
+			case "s-busy":
+				return engine.WakeSessionResult{}, assistantstore.ErrTurnActive
+			case "s-denied":
+				return engine.WakeSessionResult{}, engine.ErrSubagentForbidden
+			default:
+				return engine.WakeSessionResult{SessionID: req.SessionID, TurnID: "t-wake", Status: "queued"}, nil
+			}
+		},
+		steerFn: func(_ context.Context, req engine.SteerSubagentRequest) (bool, error) {
+			if req.SessionID == "s-sub" {
+				return true, nil
+			}
+			return false, nil
+		},
+		updateFn: func(_ context.Context, req engine.UpdateSubagentGroupRequest) (engine.UpdateSubagentGroupResult, error) {
+			return engine.UpdateSubagentGroupResult{UpdatedCount: 2}, nil
+		},
+		childrenFn: func(_ context.Context, req engine.ListSubagentChildrenRequest) ([]engine.SubagentChildEntry, error) {
+			return []engine.SubagentChildEntry{{AgentRef: "helper", SessionID: "s-sub"}}, nil
+		},
+	})
+
+	// resolve-turn: 200 and 403
+	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "resolve-turn", "", `{"turnId":"t1","turnToken":"good","targetGroup":"orchestrator.example.com"}`); w.Code != http.StatusOK {
+		t.Fatalf("resolve-turn ok: %d %s", w.Code, w.Body)
+	}
+	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "resolve-turn", "", `{"turnId":"t1","turnToken":"bad","targetGroup":"orchestrator.example.com"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("resolve-turn forbidden: %d %s", w.Code, w.Body)
+	}
+
+	// wake: 202, 409 on active turn, 403 on forbidden
+	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "wake", "", `{"sessionId":"s-ok","summary":"done","content":"ok"}`); w.Code != http.StatusAccepted {
+		t.Fatalf("wake ok: %d %s", w.Code, w.Body)
+	}
+	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "wake", "", `{"sessionId":"s-busy","summary":"done","content":"ok"}`); w.Code != http.StatusConflict {
+		t.Fatalf("wake conflict: %d %s", w.Code, w.Body)
+	}
+	if w := f.callAs(t, "sa-other", http.MethodPost, "agents", "helper", "wake", "", `{"sessionId":"s-denied","summary":"done","content":"ok"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("wake forbidden: %d %s", w.Code, w.Body)
+	}
+
+	// update-subagent-group: 200
+	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "update-subagent-group", "", `{"parentSessionId":"s-p","groupId":"g-1","groupStatus":{"label":"PR Open"}}`); w.Code != http.StatusOK {
+		t.Fatalf("update-subagent-group: %d %s", w.Code, w.Body)
+	}
+
+	// children: 200
+	r := httptest.NewRequest(http.MethodGet, "/?parentSessionId=s-p", nil)
+	ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+		Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version,
+		Resource: "agents", Name: "helper", Verb: "children",
+	})
+	ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: "alice"})
+	w := httptest.NewRecorder()
+	f.server.ServeHTTP(w, r.WithContext(ctx))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "s-sub") {
+		t.Fatalf("children: %d %s", w.Code, w.Body)
+	}
+
+	// steer intercept: 202 for granted subagent
+	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "steer", "", `{"sessionId":"s-sub","content":"fix CI"}`); w.Code != http.StatusAccepted {
+		t.Fatalf("steer intercept: %d %s", w.Code, w.Body)
+	}
+
+	// run creation/continuation checks for private sessions
+	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"}
+	_, _ = f.turns.CreateSession(context.Background(), assistant.Session{
+		ID: "s-priv-human", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+	})
+	subSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": "s-parent", "parentAgentRef": "helper", "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-1", "kindLabel": "Orchestrator", "addon": "orchestrator", "role": "Implementer", "roleKind": "worker", "contextMode": "parent-snapshot",
+		},
+	})
+	_, _ = f.turns.CreateSession(context.Background(), assistant.Session{
+		ID: "s-priv-sub", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Settings: subSettings,
+	})
+
+	// Non-subagent private continuation -> 400
+	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "run", "", `{"task":"hi","sessionId":"s-priv-human"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("non-subagent private continuation: want 400, got %d %s", w.Code, w.Body)
+	}
+
+	// Private subagent creation without grant -> 403
+	createBody := `{"task":"do it","session":{"kind":"subagent","parentSessionId":"s-parent","parentAgentRef":"helper","owner":"alice","visibility":"private","subagent":{"groupId":"g-1","kindLabel":"Orchestrator","addon":"orchestrator","role":"Implementer","roleKind":"worker","contextMode":"parent-snapshot"}}}`
+	if w := f.callAs(t, "sa-other", http.MethodPost, "agents", "helper", "run", "", createBody); w.Code != http.StatusForbidden {
+		t.Fatalf("private subagent create without grant: want 403, got %d %s", w.Code, w.Body)
+	}
+
+	// Mint grant and retry creation + continuation
+	if err := own.PutDelegationGrant(context.Background(), fakes.Cluster, "sa-orchestrator", "helper", "s-parent", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "run", "", createBody); w.Code != http.StatusAccepted {
+		t.Fatalf("private subagent create with grant: want 202, got %d %s", w.Code, w.Body)
+	}
+	contRes := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "run", "", `{"task":"follow up","sessionId":"s-priv-sub"}`)
+	if contRes.Code != http.StatusAccepted {
+		t.Fatalf("private subagent continuation with grant: want 202, got %d %s", contRes.Code, contRes.Body)
+	}
+	var rr runResponse
+	_ = json.Unmarshal(contRes.Body.Bytes(), &rr)
+	var createdRun agentsv1alpha1.Run
+	if err := f.client.Get(context.Background(), client.ObjectKey{Name: rr.RunID}, &createdRun); err != nil {
+		t.Fatal(err)
+	}
+	if createdRun.Labels[agentsv1alpha1.RunSubagentGroupLabel] != "g-1" {
+		t.Fatalf("expected continuation run labeled %s=g-1, got %v", agentsv1alpha1.RunSubagentGroupLabel, createdRun.Labels)
+	}
+}

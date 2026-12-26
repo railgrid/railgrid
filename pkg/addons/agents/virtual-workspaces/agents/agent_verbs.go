@@ -178,6 +178,25 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		in.Repository = repo
 	}
+	if session != nil && session.Visibility == string(assistant.VisibilityPrivate) && session.Kind == "subagent" {
+		if s.opts.Store == nil {
+			writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
+			return
+		}
+		parentAgent := session.ParentAgentRef
+		if parentAgent == "" {
+			parentAgent = agent.Name
+		}
+		okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, parentAgent, session.ParentSessionID, session.Owner)
+		if gerr != nil || !okGrant {
+			writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to create private subagent session")
+			return
+		}
+	}
+	var subagentGroupID string
+	if session != nil && session.Subagent != nil {
+		subagentGroupID = session.Subagent.GroupID
+	}
 	if in.SessionID != "" && s.opts.Turns != nil {
 		scope := assistant.Scope{Cluster: c.Cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
 		sess, err := s.opts.Turns.GetSession(r.Context(), scope, assistant.Viewer{System: true}, in.SessionID)
@@ -185,9 +204,34 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 			writeError(w, err)
 			return
 		}
-		if err == nil && sess.Visibility != assistant.VisibilityShared {
-			writeStatus(w, http.StatusBadRequest, "BadRequest", "a run cannot continue a private session")
-			return
+		if err == nil {
+			sub, isSub := engine.ParseSubagentSettings(sess.Settings)
+			if isSub && sub.Subagent != nil && sub.Subagent.GroupID != "" {
+				subagentGroupID = sub.Subagent.GroupID
+			}
+			if sess.Visibility != assistant.VisibilityShared {
+				if !isSub {
+					writeStatus(w, http.StatusBadRequest, "BadRequest", "a run cannot continue a private session")
+					return
+				}
+				if s.opts.Store == nil {
+					writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
+					return
+				}
+				parentAgent := sub.ParentAgentRef
+				if parentAgent == "" {
+					parentAgent = agent.Name
+				}
+				owner := sub.Owner
+				if owner == "" {
+					owner = sess.CreatedBy
+				}
+				okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, parentAgent, sub.ParentSessionID, owner)
+				if gerr != nil || !okGrant {
+					writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to continue private subagent session")
+					return
+				}
+			}
 		}
 	}
 	run, created, err := runs.Create(r.Context(), c.client, s.opts.Store, c.Cluster, runs.Request{
@@ -197,6 +241,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		Options:         opts,
 		SessionID:       in.SessionID,
 		Session:         session,
+		SubagentGroupID: subagentGroupID,
 		IdempotencyKey:  in.IdempotencyKey,
 		HarnessSettings: harness,
 		Repository:      in.Repository,

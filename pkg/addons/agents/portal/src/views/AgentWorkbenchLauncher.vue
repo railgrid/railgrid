@@ -5,6 +5,7 @@ import AIWorkbenchLauncher from '@portal/agentkit/AIWorkbenchLauncher.vue'
 import type { AIWorkbenchLauncherItemView } from '@portal/agentkit/ai'
 import { formatPullRequestNumber, pullRequestStateLabel } from '../chat/reducer'
 import type { TrackedPullRequest } from '../types'
+import type { DelegatedSubagentGroupView } from '../chat/delegatedWorkbench'
 import {
   AGENT_WORKBENCH_ORDER,
   EDGE_WORKSPACE_WORKBENCH_ORDER,
@@ -52,6 +53,7 @@ const props = withDefaults(defineProps<{
   uiMocks?: readonly UIMockLauncherSummary[]
   pullRequests?: readonly TrackedPullRequest[]
   subagents?: readonly SubagentLauncherSummary[]
+  delegatedGroups?: readonly DelegatedSubagentGroupView[]
   includeAgentTabs?: boolean
   canConfigureAgent?: boolean
   supportsArtifacts?: boolean
@@ -69,6 +71,7 @@ const emit = defineEmits<{
   'open-ui-mock': [uiId: string]
   'open-pull-request': [pr: TrackedPullRequest]
   'open-subagent': [subagentId: string]
+  'open-delegated': []
   'configure-agent': [tab?: AgentBuiltInTab]
   'close-workbench': []
   dismiss: []
@@ -82,6 +85,7 @@ const OPEN_SIDE_QUESTION_PREFIX = 'open-sq:'
 const OPEN_UI_MOCK_PREFIX = 'open-ui:'
 const OPEN_PR_PREFIX = 'open-pr:'
 const OPEN_SUBAGENT_PREFIX = 'open-sa:'
+const OPEN_DELEGATED_ID = '__open-delegated__'
 const SECTION_CAP = 4
 
 const ADMIN_KEYWORD_TAB_MAP: ReadonlyArray<{ keywords: readonly string[]; tab: AgentBuiltInTab }> = [
@@ -139,7 +143,8 @@ const hasAnyUnfilteredItems = computed(() =>
     || props.uiMocks?.length
     || props.pullRequests?.length
     || props.sideQuestions?.length
-    || props.subagents?.length,
+    || props.subagents?.length
+    || props.delegatedGroups?.length,
   ),
 )
 
@@ -266,6 +271,22 @@ const suggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => {
     for (const kind of AGENT_WORKBENCH_ORDER) {
       const tab = canonicalAgentWorkbenchTab(kind)
       if (matchesQuery(tab)) out.push(launcherItem(tab, 'Agent'))
+    }
+  }
+
+  if (props.delegatedGroups?.length) {
+    const workerCount = props.delegatedGroups.reduce((acc, g) => acc + g.children.length, 0)
+    if (!q || 'delegated workers subagents pull request'.includes(q)) {
+      const existingOpen = openTabIDs.value.has('delegated')
+      out.push({
+        id: existingOpen ? `${OPEN_EXISTING_PREFIX}delegated` : OPEN_DELEGATED_ID,
+        title: 'Delegated',
+        subtitle: `${workerCount} ${workerCount === 1 ? 'worker' : 'workers'} across ${props.delegatedGroups.length} ${props.delegatedGroups.length === 1 ? 'group' : 'groups'}`,
+        ...(existingOpen ? { badge: 'Open', badgeTone: 'muted' as const, badgeSrPrefix: 'Currently' } : {}),
+        group: 'Delegated',
+        groupBadge: workerCount,
+        icon: agentWorkbenchIcons.delegated,
+      })
     }
   }
 
@@ -494,7 +515,7 @@ const emptyLabel = computed(() =>
     : 'Nothing to open here yet. Artifacts, side questions, subagents, and project tools appear as you work.',
 )
 
-const allKnownTabs: readonly AgentWorkbenchBuiltInTab[] = [...PROJECT_WORKBENCH_ORDER, ...AGENT_WORKBENCH_ORDER]
+const allKnownTabs: readonly AgentWorkbenchBuiltInTab[] = [...PROJECT_WORKBENCH_ORDER, ...AGENT_WORKBENCH_ORDER, 'delegated']
 
 function selectExisting(id: string): void {
   if ((allKnownTabs as readonly string[]).includes(id)) {
@@ -517,6 +538,10 @@ function select(id: string): void {
   if (id.startsWith(CONFIGURE_AGENT_PREFIX)) {
     const tab = id.slice(CONFIGURE_AGENT_PREFIX.length) as AgentBuiltInTab
     emit('configure-agent', tab || 'config')
+    return
+  }
+  if (id === OPEN_DELEGATED_ID) {
+    emit('open-delegated')
     return
   }
   if (id === NEW_SIDE_QUESTION_ID) {

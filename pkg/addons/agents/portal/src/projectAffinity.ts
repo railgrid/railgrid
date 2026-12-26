@@ -197,7 +197,7 @@ export function latestSessionForProject(
 ): string | null {
   const ordered = [...sessions].sort((a, b) => compareTimestampsDesc(a.updatedAt, b.updatedAt))
   for (const session of ordered) {
-    if (session.settings?.kind === 'side-question') continue
+    if (session.settings?.kind === 'side-question' || session.settings?.kind === 'subagent') continue
     if (resolveSessionProjects(cluster, agentName, session).includes(projectName)) return session.id
   }
   return null
@@ -212,7 +212,7 @@ export function latestThreadForProject<T extends { agentName: string; session: P
 ): T | null {
   const ordered = [...entries].sort((a, b) => compareTimestampsDesc(a.session.updatedAt, b.session.updatedAt))
   for (const entry of ordered) {
-    if (entry.session.settings?.kind === 'side-question') continue
+    if (entry.session.settings?.kind === 'side-question' || entry.session.settings?.kind === 'subagent') continue
     if (projectOf(entry) === projectName) return entry
   }
   return null
