@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -49,7 +50,16 @@ var ErrNoCaller = errors.New("no caller identity on the request")
 // reviewTTL is how long an answer from kcp is reused. Traffic through a verb
 // is many requests from one caller, and each would otherwise cost round trips
 // to kcp.
-const reviewTTL = 10 * time.Second
+const (
+	reviewTTL         = 10 * time.Second
+	reviewCallTimeout = 10 * time.Second
+)
+
+type inflightAllowed struct {
+	done    chan struct{}
+	allowed bool
+	err     error
+}
 
 // Reviewer asks kcp who a bearer is and what a subject may do, in one
 // workspace, and remembers the answers for a little while.
@@ -59,11 +69,19 @@ type Reviewer struct {
 	allowed *utilcache.LRUExpireCache
 	// askDenials asks a denial again every time (RemembersGrantsOnly).
 	askDenials bool
+
+	inflightMu sync.Mutex
+	inflight   map[string]*inflightAllowed
 }
 
 // NewReviewer builds a Reviewer that asks through reviews.
 func NewReviewer(reviews Reviews) *Reviewer {
-	return &Reviewer{reviews: reviews, tokens: utilcache.NewLRUExpireCache(4096), allowed: utilcache.NewLRUExpireCache(4096)}
+	return &Reviewer{
+		reviews:  reviews,
+		tokens:   utilcache.NewLRUExpireCache(4096),
+		allowed:  utilcache.NewLRUExpireCache(4096),
+		inflight: make(map[string]*inflightAllowed),
+	}
 }
 
 // RemembersGrantsOnly makes the Reviewer reuse an allowed answer only: a
@@ -132,14 +150,57 @@ func (r *Reviewer) Allowed(ctx context.Context, cluster string, who user.Info, a
 	if cached, ok := r.allowed.Get(key); ok {
 		return cached.(bool), nil
 	}
-	review := &authorizationv1.SubjectAccessReview{Spec: spec}
-	if err := r.reviews.SubjectAccessReview(ctx, cluster, review); err != nil {
-		return false, fmt.Errorf("access review for %s in %s: %w", who.GetName(), cluster, err)
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
-	if review.Status.Allowed || !r.askDenials {
-		r.allowed.Add(key, review.Status.Allowed, reviewTTL)
+
+	r.inflightMu.Lock()
+	if cached, ok := r.allowed.Get(key); ok {
+		r.inflightMu.Unlock()
+		return cached.(bool), nil
 	}
-	return review.Status.Allowed, nil
+	if r.inflight == nil {
+		r.inflight = make(map[string]*inflightAllowed)
+	}
+	if call, ok := r.inflight[key]; ok {
+		r.inflightMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-call.done:
+			return call.allowed, call.err
+		}
+	}
+	call := &inflightAllowed{done: make(chan struct{})}
+	r.inflight[key] = call
+	r.inflightMu.Unlock()
+
+	go func() {
+		reviewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reviewCallTimeout)
+		defer cancel()
+		defer func() {
+			r.inflightMu.Lock()
+			delete(r.inflight, key)
+			r.inflightMu.Unlock()
+			close(call.done)
+		}()
+		review := &authorizationv1.SubjectAccessReview{Spec: spec}
+		if err := r.reviews.SubjectAccessReview(reviewCtx, cluster, review); err != nil {
+			call.err = fmt.Errorf("access review for %s in %s: %w", who.GetName(), cluster, err)
+			return
+		}
+		call.allowed = review.Status.Allowed
+		if review.Status.Allowed || !r.askDenials {
+			r.allowed.Add(key, review.Status.Allowed, reviewTTL)
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-call.done:
+		return call.allowed, call.err
+	}
 }
 
 // Clusters is the multicluster manager's reach into the workspaces that bound
