@@ -1853,13 +1853,13 @@ onBeforeUnmount(() => {
   clearHoverCard()
 })
 
-function replaceEntryRecord(agentName: string, updated: Session): void {
+function replaceEntryRecord(agentName: string, updated: Session, opts?: { replaceActiveTurn?: boolean }): void {
   if (updated.title?.trim()) clearPendingTitle(updated.id)
   let mergedForActive = updated
   const replaceIn = (list: AggregateThread[]) => {
     const idx = list.findIndex(e => e.session.id === updated.id && e.agentName === agentName)
     if (idx >= 0) {
-      const merged = mergeSessionMonotonic(list[idx].session, updated)
+      const merged = mergeSessionMonotonic(list[idx].session, updated, opts)
       mergedForActive = merged
       list.splice(idx, 1, { ...list[idx], session: merged })
     }
@@ -1894,7 +1894,7 @@ async function saveInlineRename(entry: AggregateThread, nextTitle: string): Prom
   try {
     const updated = await props.api.editSession(entry.agentName, { sessionID: entry.session.id, title: clean })
     if (unmounted) return
-    replaceEntryRecord(entry.agentName, updated)
+    replaceEntryRecord(entry.agentName, updated, { replaceActiveTurn: true })
   } catch (error) {
     if (!unmounted) {
       const current = [...activeEntries.value, ...settledEntries.value].find(
@@ -1970,7 +1970,7 @@ async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Pro
     if (target.kind !== 'project') {
       settleSessionUnlinkCache(cluster, entry.agentName, entry.session.id)
     }
-    replaceEntryRecord(entry.agentName, updated)
+    replaceEntryRecord(entry.agentName, updated, { replaceActiveTurn: true })
     toast(
       'ok',
       target.kind === 'project'
@@ -2063,7 +2063,7 @@ async function shareThread(entry: AggregateThread): Promise<void> {
       visibility: 'shared',
     })
     if (unmounted || props.api !== api) return
-    replaceEntryRecord(entry.agentName, updated)
+    replaceEntryRecord(entry.agentName, updated, { replaceActiveTurn: true })
     promoteAttachedSideQuestionsLocally(entry.agentName, entry.session.id)
     void loadAllThreads()
     toast('ok', 'Thread shared with workspace.')
@@ -2599,7 +2599,7 @@ async function assignSessionFolder(agentName: string, session: Session, folderNa
   else delete nextSettings.folder
   try {
     const updated = await props.api.editSession(agentName, { sessionID: session.id, settings: nextSettings })
-    replaceEntryRecord(agentName, updated)
+    replaceEntryRecord(agentName, updated, { replaceActiveTurn: true })
   } catch {
     // Optimistic cache keeps the UI responsive if edit-session fails transiently.
   }
@@ -3526,7 +3526,7 @@ async function continueSideQuestionAsConversation(tab: AgentWorkbenchTabDescript
     const promoted: AggregateThread = {
       agentName,
       agentDisplayName,
-      session: existing ? mergeSessionMonotonic(existing.session, updated) : updated,
+      session: existing ? mergeSessionMonotonic(existing.session, updated, { replaceActiveTurn: true }) : updated,
     }
     if (updated.archived) {
       settledEntries.value = sortByUpdatedDesc([
@@ -3886,18 +3886,18 @@ function onSessionTurnChange(info: { id: string; agent: string; activeTurnID?: s
     })
   }
   if (wasRunning && !nowRunning) {
-    if (prevTurnID) {
+    const reload = loadAllThreads()
+    if (prevTurnID && agentsList.value.length > 0) {
       const key = threadKey(info.agent, info.id)
-      const prevEntry = liveTurnByKey.get(key)
       liveTurnByKey.set(key, {
         turnId: undefined,
         status: undefined,
         requestKind: undefined,
         clearedTurnId: prevTurnID,
-        seq: prevEntry?.seq ?? turnStatusSeq,
+        seq: ++turnStatusSeq,
       })
     }
-    void loadAllThreads()
+    void reload
   }
 }
 

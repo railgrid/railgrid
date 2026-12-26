@@ -50,9 +50,11 @@ type EphemeralSource interface {
 type Options struct {
 	// Keepalive is how long a quiet stream goes without a byte: 15s.
 	Keepalive time.Duration
-	// Poll is the quiet-stream safety-net re-check interval against missed
-	// cross-replica/pooled LISTEN/NOTIFY wakes: 2s. Unlike Keepalive, it writes
-	// nothing to the SSE stream unless ListEvents returns new events.
+	// Poll is the initial quiet-stream safety-net re-check interval against
+	// missed cross-replica/pooled LISTEN/NOTIFY wakes: 2s, backing off
+	// exponentially up to Keepalive while the stream stays quiet so idle tabs
+	// add no steady-state query load. Unlike Keepalive, it writes nothing to
+	// the SSE stream unless ListEvents returns new events.
 	Poll time.Duration
 	// Until, when set, ends the stream after the first event it accepts.
 	Until func(assistant.Event) bool
@@ -107,6 +109,9 @@ func Serve(w http.ResponseWriter, r *http.Request, src Source, cluster, sessionI
 	}
 	if opts.Poll <= 0 {
 		opts.Poll = 2 * time.Second
+	}
+	if opts.Poll > opts.Keepalive {
+		opts.Poll = opts.Keepalive
 	}
 	ctx := r.Context()
 	wake, release, err := src.Watch(ctx, cluster, sessionID)
@@ -173,7 +178,8 @@ func Serve(w http.ResponseWriter, r *http.Request, src Source, cluster, sessionI
 
 	keepalive := time.NewTicker(opts.Keepalive)
 	defer keepalive.Stop()
-	poll := time.NewTicker(opts.Poll)
+	pollDelay := opts.Poll
+	poll := time.NewTicker(pollDelay)
 	defer poll.Stop()
 	needList := true
 	for {
@@ -202,7 +208,8 @@ func Serve(w http.ResponseWriter, r *http.Request, src Source, cluster, sessionI
 			}
 			if len(events) > 0 {
 				flusher.Flush()
-				poll.Reset(opts.Poll)
+				pollDelay = opts.Poll
+				poll.Reset(pollDelay)
 				if len(events) == batch {
 					needList = true
 					continue
@@ -233,12 +240,14 @@ func Serve(w http.ResponseWriter, r *http.Request, src Source, cluster, sessionI
 			needList = true
 		case <-poll.C:
 			needList = true
+			pollDelay = min(pollDelay*2, opts.Keepalive)
+			poll.Reset(pollDelay)
 		case <-keepalive.C:
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
-			poll.Reset(opts.Poll)
+			poll.Reset(pollDelay)
 			needList = true
 		}
 	}

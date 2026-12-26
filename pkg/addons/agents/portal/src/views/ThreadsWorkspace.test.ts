@@ -6477,6 +6477,10 @@ describe('mobile thread header and details sheet polish', () => {
         if (opts?.archived) return Promise.resolve({ items: [] })
         return nextSessionsPromise
       })
+      let editSessionActiveTurn: { activeTurnID?: string; activeTurnStatus?: string } = {
+        activeTurnID: 't-run-1',
+        activeTurnStatus: 'running',
+      }
       const editSessionMock = vi.fn(async (_agent: string, req: { sessionID: string; settings?: Record<string, unknown> }) => ({
         id: req.sessionID,
         title: 'Thread 1',
@@ -6487,6 +6491,7 @@ describe('mobile thread header and details sheet polish', () => {
         itemSeq: 2,
         createdAt: '2026-12-01T00:00:00Z',
         updatedAt: '2026-12-01T00:05:00Z',
+        ...editSessionActiveTurn,
       }))
       const fakeStore = reactive({
         agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
@@ -6556,7 +6561,7 @@ describe('mobile thread header and details sheet polish', () => {
       await flushAsync()
       expect(setupState.unreadKeys.value).not.toContain('assistant-a:s-bg')
 
-      // 2. assignSessionFolder preserves activeTurnID/activeTurnStatus when editSession omits them.
+      // 2. assignSessionFolder preserves authoritative activeTurnID/activeTurnStatus returned by editSession.
       const bgEntry = setupState.activeEntries.value.find(e => e.session.id === 's-bg')!
       await setupState.assignSessionFolder('assistant-a', bgEntry.session, 'Work')
       const bgAfterFolder = setupState.activeEntries.value.find(e => e.session.id === 's-bg')!
@@ -6566,9 +6571,33 @@ describe('mobile thread header and details sheet polish', () => {
       // Still running, so still excluded from unreadKeys even though editSession bumped updatedAt.
       expect(setupState.unreadKeys.value).not.toContain('assistant-a:s-bg')
 
+      // When editSession returns an idle session (omitting activeTurnID/activeTurnStatus),
+      // replaceEntryRecord clears the stale cached running status so the thread becomes unread immediately.
+      editSessionActiveTurn = {}
+      await setupState.assignSessionFolder('assistant-a', bgAfterFolder.session, 'Ops')
+      await nextTick()
+      const bgAfterIdleEdit = setupState.activeEntries.value.find(e => e.session.id === 's-bg')!
+      expect(bgAfterIdleEdit.session.activeTurnID).toBeUndefined()
+      expect(bgAfterIdleEdit.session.activeTurnStatus).toBeUndefined()
+      expect(setupState.unreadKeys.value).toContain('assistant-a:s-bg')
+
+      // Restore running state via loadAllThreads for the remaining checks.
+      nextSessionsPromise = new Promise<{ items: Record<string, unknown>[] }>(resolve => { resolveSessions = resolve })
+      const loadRestored = setupState.loadAllThreads()
+      resolveSessions({
+        items: [
+          { id: 's-active', title: 'Active', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+          { id: 's-bg', title: 'Background', createdBy: 'u-1', visibility: 'private', eventSeq: 2, itemSeq: 2, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:05:30Z', activeTurnID: 't-run-1', activeTurnStatus: 'running' },
+        ],
+      })
+      await loadRestored
+      await flushAsync()
+      const bgRestored = setupState.activeEntries.value.find(e => e.session.id === 's-bg')!
+      expect(setupState.unreadKeys.value).not.toContain('assistant-a:s-bg')
+
       // Manual Mark Unread on a running thread does not add it to unreadKeys while running,
       // and surfaces it once the turn clears.
-      setupState.toggleUnreadThread(bgAfterFolder)
+      setupState.toggleUnreadThread(bgRestored)
       expect(setupState.unreadKeys.value).not.toContain('assistant-a:s-bg')
 
       // 3. Once onAgentTurnStatus witnesses t-run-1 clear, a stale in-flight server response for t-run-1 IS cleared
@@ -6592,12 +6621,12 @@ describe('mobile thread header and details sheet polish', () => {
       expect(bgAfterStale?.session.activeTurnStatus).toBeUndefined()
       expect(setupState.unreadKeys.value).toContain('assistant-a:s-bg')
 
-      // 4. onSessionTurnChange clearing a running turn before onAgentTurnStatus runs still preserves clearedTurnId
-      // so the triggered loadAllThreads() response carrying that stale turn ID is cleared.
+      // 4. onSessionTurnChange clearing a running turn standalone (without a subsequent onAgentTurnStatus call)
+      // still records clearedTurnId with an incremented turnStatusSeq so the triggered loadAllThreads()
+      // response carrying that stale turn ID is cleared.
       setupState.onSessionTurnChange({ id: 's-active', agent: 'assistant-a', activeTurnID: 't-active-1', activeTurnStatus: 'running' })
       nextSessionsPromise = new Promise<{ items: Record<string, unknown>[] }>(resolve => { resolveSessions = resolve })
       setupState.onSessionTurnChange({ id: 's-active', agent: 'assistant-a', activeTurnID: undefined, activeTurnStatus: undefined })
-      setupState.onAgentTurnStatus({ agent: 'assistant-a', sessionId: 's-active', turnId: undefined, status: undefined })
       resolveSessions({
         items: [
           { id: 's-active', title: 'Active', createdBy: 'u-1', visibility: 'private', eventSeq: 4, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:07:00Z', activeTurnID: 't-active-1', activeTurnStatus: 'running' },

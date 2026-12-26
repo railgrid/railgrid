@@ -925,7 +925,13 @@ async function setSessionProjects(targetSessionID: string, projects: readonly st
       settleSessionUnlinkCache(cluster, agentName, targetSessionID)
     }
     const updatedIdx = sessions.value.findIndex(item => item.id === targetSessionID)
-    if (updatedIdx >= 0) sessions.value.splice(updatedIdx, 1, { ...sessions.value[updatedIdx], ...updated })
+    if (updatedIdx >= 0) {
+      sessions.value.splice(
+        updatedIdx,
+        1,
+        mergeSessionMonotonic(sessions.value[updatedIdx], updated, { replaceActiveTurn: true }),
+      )
+    }
   } catch {
     // Keep local optimistic affinity even if edit-session fails transiently.
   }

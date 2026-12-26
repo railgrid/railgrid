@@ -234,3 +234,44 @@ func TestServePollsWhenWatchNeverWakes(t *testing.T) {
 		t.Fatalf("poll emitted unexpected keepalive:\n%s", got)
 	}
 }
+
+func TestServePollBacksOffWhenQuiet(t *testing.T) {
+	ctx := context.Background()
+	base := memory.New()
+	src := &countingEphemeralSource{Store: base}
+	scope := assistant.Scope{Cluster: "c", OwnerKind: "Agent", Owner: "a", OwnerUID: "u"}
+	sess, err := base.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.AppendEvent(ctx, assistant.Event{Cluster: "c", SessionID: sess.ID, Type: assistant.EventTurnStarted}); err != nil {
+		t.Fatal(err)
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 260*time.Millisecond)
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Serve(w, r, silentWatchSource{Source: src}, "c", sess.ID, AfterSequence(r), Options{
+			Poll:      15 * time.Millisecond,
+			Keepalive: 200 * time.Millisecond,
+		})
+	}))
+	defer srv.Close()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
+	// With exponential backoff (15 -> 30 -> 60 -> 120 -> 200ms) over 260ms,
+	// we expect initial list (1) + ~4 polls + 1 keepalive = ~6 calls, well below
+	// the ~18 calls a flat 15ms poll would issue.
+	calls := src.listCalls.Load()
+	if calls >= 10 {
+		t.Fatalf("ListEvents called %d times in 260ms; expected exponential backoff (< 10)", calls)
+	}
+}
