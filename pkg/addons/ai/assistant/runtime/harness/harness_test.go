@@ -1166,7 +1166,7 @@ func TestTurnInstructionsPrependedWithoutMutatingSystemPrompt(t *testing.T) {
 	idxSkill := strings.Index(gotInstr, "<selected_skill")
 	idxAttach := strings.Index(gotInstr, "Files attached to this turn")
 	idxUser := strings.Index(gotInstr, "[the user says]\ndeploy now")
-	if idxSkill < 0 || idxAttach < 0 || idxUser < 0 || !(idxSkill < idxAttach && idxAttach < idxUser) {
+	if idxSkill < 0 || idxAttach < 0 || idxUser < 0 || idxSkill >= idxAttach || idxAttach >= idxUser {
 		t.Fatalf("unexpected TurnInstructions ordering in StartRequest.Instructions:\n%s", gotInstr)
 	}
 	if strings.Contains(f.starts[1].SystemPrompt, "<selected_skill") {
