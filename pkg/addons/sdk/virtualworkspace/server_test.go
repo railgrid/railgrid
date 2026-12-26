@@ -157,8 +157,20 @@ func TestAVerbIsAuthenticatedAuthorizedAndParsed(t *testing.T) {
 	if got.Header != "" || got.Bearer != "alice" {
 		t.Fatalf("Authorization reached the handler as %q (context %q); want only in the context", got.Header, got.Bearer)
 	}
-	if len(reviews.asked) != 2 || reviews.asked[0].Subresource != "poke" || reviews.asked[0].Verb != "create" || reviews.asked[1].Verb != "get" || reviews.asked[1].Subresource != "" {
-		t.Fatalf("asked kcp %+v, want create on widgets/poke and get on widgets", reviews.asked)
+	reviews.mu.Lock()
+	asked := append([]authorizationv1.ResourceAttributes(nil), reviews.asked...)
+	reviews.mu.Unlock()
+	sawPoke, sawGet := false, false
+	for _, a := range asked {
+		if a.Subresource == "poke" && a.Verb == "create" {
+			sawPoke = true
+		}
+		if a.Subresource == "" && a.Verb == "get" {
+			sawGet = true
+		}
+	}
+	if len(asked) != 2 || !sawPoke || !sawGet {
+		t.Fatalf("asked kcp %+v, want create on widgets/poke and get on widgets", asked)
 	}
 
 	if code, _ := do(t, h, http.MethodPost, path, "bob", nil); code != http.StatusForbidden {

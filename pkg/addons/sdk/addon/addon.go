@@ -797,6 +797,12 @@ func loadConfig() (*rest.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s=%s: %w", name, path, err)
 	}
+	// client-go defaults to 5 QPS / 10 burst when unset. Give each scoped
+	// workspace client headroom matching pkg/hub/kcp/bootstrap.go and clear
+	// RateLimiter so copied configs build independent per-workspace limiters.
+	config.QPS = 50
+	config.Burst = 100
+	config.RateLimiter = nil
 	return config, nil
 }
 

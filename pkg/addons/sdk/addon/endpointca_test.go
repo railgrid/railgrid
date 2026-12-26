@@ -47,10 +47,14 @@ func TestEndpointCA(t *testing.T) {
 	if err != nil || string(got) != string(ca) {
 		t.Errorf("endpointCA() = %q, %v; want the shards CA", got, err)
 	}
-	// The add-on's own config is unchanged by the extra cluster.
+	// The add-on's own config is unchanged by the extra cluster, and carries
+	// the SDK's raised per-client rate-limit defaults.
 	config, err := loadConfig()
 	if err != nil || config.Host != "https://api.example.com/clusters/abc123" || len(config.CAData) != 0 {
 		t.Errorf("loadConfig() = %+v, %v", config, err)
+	}
+	if config.QPS != 50 || config.Burst != 100 || config.RateLimiter != nil {
+		t.Errorf("loadConfig() rate limits = (QPS=%v, Burst=%v, RateLimiter=%v); want (50, 100, nil)", config.QPS, config.Burst, config.RateLimiter)
 	}
 
 	t.Setenv(EnvKubeconfig, write("without", kubeconfig.Options{ExternalURL: "https://api.example.com"}))
