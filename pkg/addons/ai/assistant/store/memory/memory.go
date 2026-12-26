@@ -808,6 +808,17 @@ func (s *Store) SessionSnapshot(_ context.Context, scope assistant.Scope, viewer
 	var extEvents []assistant.Event
 	latestByType := map[assistant.EventType]assistant.Event{}
 	latestSessionMeta := map[assistant.EventType]assistant.Event{}
+	type planKey struct {
+		turnID   string
+		typ      assistant.EventType
+		planID   string
+		planType string
+	}
+	turnIDSet := make(map[string]bool, len(turns))
+	for _, t := range turns {
+		turnIDSet[t.ID] = true
+	}
+	latestPlan := map[planKey]assistant.Event{}
 	for _, ev := range sessionEvents {
 		typ := ev.Type
 		if !strings.HasPrefix(string(typ), "x.") {
@@ -819,6 +830,15 @@ func (s *Store) SessionSnapshot(_ context.Context, scope assistant.Scope, viewer
 		switch typ {
 		case "x.agents.available_commands", "x.agents.config_options", "x.agents.context_usage":
 			latestSessionMeta[typ] = cloneEvent(*ev)
+		case "x.agents.plan", "x.agents.plan_removed":
+			if turnIDSet[ev.TurnID] {
+				var meta struct {
+					PlanID   string `json:"planId"`
+					PlanType string `json:"planType"`
+				}
+				_ = json.Unmarshal(ev.Data, &meta)
+				latestPlan[planKey{turnID: ev.TurnID, typ: typ, planID: meta.PlanID, planType: meta.PlanType}] = cloneEvent(*ev)
+			}
 		}
 	}
 	bySeq := map[int64]assistant.Event{}
@@ -826,6 +846,9 @@ func (s *Store) SessionSnapshot(_ context.Context, scope assistant.Scope, viewer
 		bySeq[ev.Seq] = ev
 	}
 	for _, ev := range latestSessionMeta {
+		bySeq[ev.Seq] = ev
+	}
+	for _, ev := range latestPlan {
 		bySeq[ev.Seq] = ev
 	}
 	if len(bySeq) > 0 {

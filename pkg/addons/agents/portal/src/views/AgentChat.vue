@@ -14,7 +14,7 @@
 //
 // Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
-import { ArrowDown, ArrowRight, Check, Circle, ClipboardList, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, TriangleAlert, X } from 'lucide-vue-next'
+import { ArrowDown, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
@@ -87,18 +87,27 @@ import {
   THREAD_SNAPSHOT_LIMIT,
 } from '../chat/threadCache'
 import {
-  activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, availableCommandsOf, emptyChatState, oldestItemSeq,
+  activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, availableCommandsOf, configOptionsOf, emptyChatState, oldestItemSeq,
   pendingRequests, project, pullRequestsFromSession, pullRequestsOf, subagentsOf, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
 import { compareTimestampsDesc, mergeSessionMonotonic, pickFresherSession } from '@portal/agentkit/thread/sessionFreshness'
 import {
-  authorLabel, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
+  authorLabel, draftCommandIDs, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
   readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, writeChatDraft,
   type OptimisticMessage,
 } from '../chat/view'
 import AgentRichComposer from '../components/AgentRichComposer.vue'
 import AgentPlanReviewCard from '../components/AgentPlanReviewCard.vue'
 import { extractPlanSummary } from '../plan-summary'
+import {
+  effectiveConfigOptions,
+  findPlanConfigOption,
+  isModeOrPlanOption,
+  savedConfigOptionsFromSettings,
+  togglePlanConfigOption,
+} from '../acp-config-options'
+import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
+import type { ConfigOption } from '../types'
 import PreviewAnnotationsList from '../components/PreviewAnnotationsList.vue'
 import {
   ANNOTATION_FALLBACK_PROMPT,
@@ -1705,7 +1714,11 @@ const menuModels = computed<AIModelMenuChoice[]>(() => {
 })
 const showModelReasoningPicker = computed(() => menuModels.value.length > 0)
 const showUnifiedModelMenu = computed(() => showModelReasoningPicker.value || Boolean(props.agentChoices?.length))
-const hasComposerActions = computed(() => Boolean(slots['composer-actions']) || showUnifiedModelMenu.value)
+const hasComposerActions = computed(() => (
+  Boolean(slots['composer-actions'])
+  || showUnifiedModelMenu.value
+  || (harnessBacked.value && !props.sideQuestion && acpToolbarOptions.value.length > 0)
+))
 const selectedModelID = computed(() => {
   const chosen = sessionID.value
     ? (effectiveActiveSession.value?.model ?? '').trim()
@@ -2272,14 +2285,18 @@ const harnessCommands = computed<readonly { name: string; description?: string }
 const composerCommands = computed<AgentKitSlashCommand[]>(() => {
   const cmds: AgentKitSlashCommand[] = []
   const seen = new Set<string>()
-  if (!props.sideQuestion) {
+  const showPlanCmd = !props.sideQuestion && (!harnessBacked.value || Boolean(acpPlanBinding.value))
+  if (showPlanCmd) {
+    const active = harnessBacked.value ? acpPlanActive.value : sessionPlanMode.value
     cmds.push({
       id: 'plan',
       label: 'plan',
-      description: sessionPlanMode.value
+      description: active
         ? 'Exit plan mode and return to normal execution.'
         : 'Enter read-only plan mode to design before making changes.',
       action: true,
+      inline: true,
+      active,
       icon: 'plan',
     })
     seen.add('plan')
@@ -2314,20 +2331,23 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
   return cmds
 })
 async function handleComposerInvokeCommand(detail: { id: string; argument: string }): Promise<boolean> {
-  if (detail.id === 'plan' && !props.sideQuestion) {
+  if (detail.id === 'plan' && !props.sideQuestion && (!harnessBacked.value || acpPlanBinding.value)) {
     if (composerHasActiveRun.value) {
       toast('info', 'Wait for the current turn to finish before changing plan mode.')
       return false
     }
     const arg = detail.argument.trim()
+    const currentlyActive = harnessBacked.value ? acpPlanActive.value : sessionPlanMode.value
     if (arg) {
-      if (!sessionPlanMode.value) {
+      if (!currentlyActive) {
         const ok = await setPlanMode(true)
         if (!ok) return false
       }
       return submitMessage(undefined, { directText: arg })
     }
-    return setPlanMode(!sessionPlanMode.value)
+    const ok = await setPlanMode(!currentlyActive)
+    if (ok) toast('info', !currentlyActive ? 'Plan mode enabled.' : 'Plan mode disabled.')
+    return ok
   }
   if (detail.id === 'btw' && props.allowBtw && !props.sideQuestion) {
     emit('invoke-btw', detail.argument)
@@ -2389,6 +2409,7 @@ const composerHelp = computed(() => composerHasActiveRun.value
   : 'Enter to send · Shift+Enter for a new line')
 const draftAttachments = computed(() => draftReceipts(contentParts.value))
 const draftSkills = computed(() => draftSkillIDs(contentParts.value))
+const draftCommands = computed(() => draftCommandIDs(contentParts.value))
 const draftQuotes = computed(() => contentParts.value.filter(part => part.type === 'quote' && Boolean(part.text.trim())))
 const annotationScope = computed(() => annotationKey(props.api.cluster, props.name, draftScope.value))
 const pendingAnnotations = computed(() => threadAnnotations(annotationScope.value))
@@ -2405,6 +2426,7 @@ const composerHasContent = computed(() =>
   Boolean(draft.value.trim())
   || draftAttachments.value.length > 0
   || draftSkills.value.length > 0
+  || draftCommands.value.length > 0
   || draftQuotes.value.length > 0
   || (!composerHasActiveRun.value && pendingAnnotations.value.drafts.length > 0),
 )
@@ -2545,16 +2567,50 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
   const rawParts = isDirect
     ? (text ? [{ type: 'text' as const, text }] : [])
     : (handoff ? (handoff.contentParts ?? []) : contentParts.value)
-  const inlineParts = inlineMessageParts(rawParts)
+  const hasPlanCommandChip = !isHandoff && !isDirect && !props.sideQuestion
+    && rawParts.some(part => part.type === 'command' && part.commandID.trim().toLowerCase() === 'plan')
+  const promptParts = hasPlanCommandChip
+    ? rawParts.filter(part => part.type !== 'command')
+    : rawParts
+  const inlineParts = inlineMessageParts(promptParts)
   const labelForSkill = (skillID: string) =>
     skillLabels.value[skillID] || (skillID.includes(':') ? skillID.slice(skillID.indexOf(':') + 1) : skillID)
   let activeAnnScope = annotationScope.value
   const pendingAnns = (isHandoff || isDirect) ? emptyAnnotations() : pendingAnnotations.value
   const hasAnnotations = pendingAnns.drafts.length > 0
   const rawContent = inlineParts
-    ? sendableInlineContent(rawParts, text, files, labelForSkill)
+    ? sendableInlineContent(promptParts, text, files, labelForSkill)
     : sendableContent(text, files, [])
   const content = rawContent || (hasAnnotations ? ANNOTATION_FALLBACK_PROMPT : '')
+  if (hasPlanCommandChip) {
+    if (sending.value || (!isDirect && attachmentsPending.value) || !sessionInputReady.value || !agentReady.value) return false
+    if (composerHasActiveRun.value) {
+      toast('info', 'Wait for the current turn to finish before changing plan mode.')
+      return false
+    }
+    if (harnessBacked.value && !acpPlanBinding.value) {
+      toast('info', 'Plan mode is not available for this agent.')
+      return false
+    }
+    if (!content) {
+      const commandDraftKey = currentDraftKey.value
+      const nextEnabled = !sessionPlanMode.value
+      const ok = await setPlanMode(nextEnabled)
+      if (ok) {
+        writeChatDraft(commandDraftKey, { content: '', contentParts: [] })
+        if (currentDraftKey.value === commandDraftKey) {
+          draft.value = ''
+          contentParts.value = []
+        }
+        toast('info', nextEnabled ? 'Plan mode enabled.' : 'Plan mode disabled.')
+      }
+      return ok
+    }
+    if (!sessionPlanMode.value) {
+      const ok = await setPlanMode(true)
+      if (!ok) return false
+    }
+  }
   if (!content || sending.value || (!isDirect && attachmentsPending.value) || !sessionInputReady.value || !agentReady.value) return false
   if (hasAnnotations && capturesPending(pendingAnns)) {
     toast('info', 'Wait for the comment pictures to be taken, or remove those comments.')
@@ -2668,7 +2724,9 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
         initialSettings.kind = 'side-question'
         initialSettings.parentSessionId = props.sideQuestion.parentSessionId
         initialSettings.parentItemSeq = props.sideQuestion.parentItemSeq
-      } else if (pendingPlanMode.value) {
+      } else if (harnessBacked.value && Object.keys(pendingConfigOptions.value).length) {
+        initialSettings.configOptions = { ...pendingConfigOptions.value }
+      } else if (!harnessBacked.value && pendingPlanMode.value) {
         initialSettings.mode = 'plan'
       }
       const draftEfforts = normalizeReasoningEffortMap(draftReasoningEffortByModel.value)
@@ -2698,6 +2756,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
       // The draft's id is spent: the next new chat mints its own.
       if (pendingSessionID.value === scope || pendingSessionID.value === created.id) pendingSessionID.value = newSessionID()
       if (initialSettings.mode === 'plan') pendingPlanMode.value = false
+      if (initialSettings.configOptions) pendingConfigOptions.value = {}
       if (!authorityIsCurrent(authority)) return false
       if (submittedEdgeWorkspace && pendingEdgeWorkspace.value === submittedEdgeWorkspace) {
         pendingEdgeWorkspace.value = stripTransientWorkspaceFields(submittedEdgeWorkspace)
@@ -3003,19 +3062,161 @@ async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | '
   }
 }
 
-// ---- plan mode --------------------------------------------------------------------
+// ---- plan mode & ACP configOptions ------------------------------------------------
 
 const pendingPlanMode = ref(false)
 const planModeSaving = ref(false)
 const planCycleFloorMessageID = ref('')
 let planModeRequestSerial = 0
+
+const previewConfigOptions = ref<ConfigOption[]>([])
+const previewConfigOptionsAgent = ref('')
+const pendingConfigOptions = ref<Record<string, string>>({})
+const priorPlanOptionValues = ref<Record<string, string>>({})
+const configOptionSaving = ref(false)
+let previewConfigSerial = 0
+let configOptionRequestSerial = 0
+
+const liveAcpConfigOptions = computed<readonly ConfigOption[]>(() => {
+  chatVersion.value
+  return configOptionsOf(chat.value)
+})
+const rawAcpConfigOptions = computed<readonly ConfigOption[]>(() => {
+  if (!harnessBacked.value || props.sideQuestion) return []
+  if (liveAcpConfigOptions.value.length) return liveAcpConfigOptions.value
+  return previewConfigOptionsAgent.value === props.name ? previewConfigOptions.value : []
+})
+const rawAcpPlanOptionID = computed(() => findPlanConfigOption(rawAcpConfigOptions.value)?.option.id || 'mode')
+const savedAcpConfigOptions = computed<Record<string, string>>(() => {
+  if (!sessionID.value) return pendingConfigOptions.value
+  return savedConfigOptionsFromSettings(
+    effectiveActiveSession.value?.settings as Record<string, unknown> | undefined,
+    rawAcpPlanOptionID.value,
+  )
+})
+const acpComposerOptions = computed<ConfigOption[]>(() => {
+  if (!harnessBacked.value || props.sideQuestion) return []
+  const preview = previewConfigOptionsAgent.value === props.name ? previewConfigOptions.value : []
+  return effectiveConfigOptions(liveAcpConfigOptions.value, preview, savedAcpConfigOptions.value)
+})
+const acpPlanBinding = computed(() => findPlanConfigOption(acpComposerOptions.value))
+const acpPlanActive = computed(() => {
+  const binding = acpPlanBinding.value
+  return Boolean(binding && binding.option.currentValue.trim().toLowerCase() === 'plan')
+})
+const acpToolbarOptions = computed(() => {
+  const planID = acpPlanBinding.value?.option.id
+  return acpComposerOptions.value.filter(opt => !isModeOrPlanOption(opt, planID))
+})
+
+async function loadPreviewConfigOptions(agentName: string): Promise<void> {
+  if (!agentName || !harnessBacked.value || props.sideQuestion) {
+    previewConfigOptions.value = []
+    previewConfigOptionsAgent.value = ''
+    return
+  }
+  const fn = props.api.getAgentEdgeConfigOptions
+  if (typeof fn !== 'function') return
+  const serial = ++previewConfigSerial
+  const authority = captureAuthority()
+  try {
+    const res = await fn(agentName)
+    if (serial !== previewConfigSerial || !authorityIsCurrent(authority) || props.name !== agentName) return
+    previewConfigOptions.value = Array.isArray(res?.configOptions) ? res.configOptions : []
+    previewConfigOptionsAgent.value = agentName
+  } catch {
+    if (serial !== previewConfigSerial || !authorityIsCurrent(authority)) return
+    previewConfigOptions.value = []
+    previewConfigOptionsAgent.value = agentName
+  }
+}
+
+watch([() => props.name, harnessBacked], ([agentName, isHarness]) => {
+  if (isHarness && !props.sideQuestion) {
+    void loadPreviewConfigOptions(agentName)
+  } else {
+    previewConfigOptions.value = []
+    previewConfigOptionsAgent.value = ''
+  }
+}, { immediate: true })
+
+function configOptionDisplayValue(opt: ConfigOption, value: string): string {
+  return opt.options?.find(entry => entry.value === value)?.name?.trim() || value
+}
+
+function configOptionMenuItems(opt: ConfigOption): ActionMenuItem[] {
+  const current = opt.currentValue || opt.options?.[0]?.value || ''
+  return (opt.options ?? []).map(choice => ({
+    id: choice.value,
+    label: choice.name || choice.value,
+    description: choice.description,
+    checked: choice.value === current,
+  }))
+}
+
+async function setAcpConfigOption(configId: string, value: string, nextPrior?: Record<string, string>): Promise<boolean> {
+  if (!harnessBacked.value || props.sideQuestion) return false
+  const id = configId.trim()
+  const val = value.trim()
+  if (!id || !val) return false
+  if (!sessionID.value) {
+    pendingConfigOptions.value = { ...pendingConfigOptions.value, [id]: val }
+    if (nextPrior) priorPlanOptionValues.value = nextPrior
+    return true
+  }
+  const targetSessionID = sessionID.value
+  const targetAgent = props.name
+  const authority = captureAuthority()
+  const serial = ++configOptionRequestSerial
+  configOptionSaving.value = true
+  try {
+    if (typeof authority.api.setSessionConfigOption === 'function') {
+      const liveRes = await authority.api.setSessionConfigOption(targetAgent, targetSessionID, id, val)
+      if (serial !== configOptionRequestSerial || !authorityIsCurrent(authority)) return false
+      if (Array.isArray(liveRes?.configOptions) && liveRes.configOptions.length && chat.value) {
+        chat.value.configOptions = liveRes.configOptions
+        chatVersion.value++
+      }
+    }
+    const nextSettings: Record<string, unknown> = { ...(effectiveActiveSession.value?.settings ?? {}) }
+    const nextConfig = { ...savedConfigOptionsFromSettings(nextSettings), [id]: val }
+    nextSettings.configOptions = nextConfig
+    delete nextSettings.mode
+    const updated = await authority.api.editSession(targetAgent, {
+      sessionID: targetSessionID,
+      settings: nextSettings,
+    })
+    if (serial !== configOptionRequestSerial || !authorityIsCurrent(authority)) return false
+    if (sessionID.value === targetSessionID && props.name === targetAgent) {
+      if (nextPrior) priorPlanOptionValues.value = nextPrior
+      applyUpdatedSessionRecord(updated)
+      persistCurrentThreadToCache()
+      return true
+    }
+    return false
+  } catch (error) {
+    if (authorityIsCurrent(authority) && serial === configOptionRequestSerial) {
+      toast('error', `Could not update ${id}: ${(error as Error).message}`)
+    }
+    return false
+  } finally {
+    if (serial === configOptionRequestSerial) configOptionSaving.value = false
+  }
+}
+
 const sessionPlanMode = computed(() => {
   if (props.sideQuestion) return false
+  if (harnessBacked.value) return acpPlanActive.value
   if (!sessionID.value) return pendingPlanMode.value
   return effectiveActiveSession.value?.settings?.mode === 'plan'
 })
 async function setPlanMode(enabled: boolean, options?: { restoreCycleFloor?: string }): Promise<boolean> {
   if (props.sideQuestion) return false
+  if (harnessBacked.value) {
+    const toggled = togglePlanConfigOption(acpComposerOptions.value, enabled, priorPlanOptionValues.value)
+    if (!toggled) return false
+    return setAcpConfigOption(toggled.configId, toggled.value, toggled.nextPriorValues)
+  }
   if (!sessionID.value) {
     pendingPlanMode.value = enabled
     return true
@@ -3068,6 +3269,7 @@ const PLAN_EXECUTION_MODES = new Set([
   'agent-full-access', 'full-auto', 'code', 'agent',
 ])
 const hasInlinePlanReviewInCurrentCycle = computed(() => {
+  if (harnessBacked.value) return false
   for (let i = messages.value.length - 1; i >= 0; i--) {
     const m = messages.value[i]
     if (!m) continue
@@ -3088,7 +3290,8 @@ const latestPlanSummary = computed(() => extractPlanSummary(
   latestAssistantMessage.value?.progress?.plan?.steps,
 ))
 const planExecuteOffered = computed(() => (
-  sessionPlanMode.value
+  !harnessBacked.value
+  && sessionPlanMode.value
   && !composerHasActiveRun.value
   && !dockedInterrupt.value
   && !props.sideQuestion
@@ -3131,10 +3334,14 @@ async function approveAndExecutePlan(): Promise<void> {
 }
 watch([sessionID, () => props.name], ([nextSession, nextAgent], [prevSession, prevAgent]) => {
   planModeRequestSerial++
+  configOptionRequestSerial++
   planModeSaving.value = false
+  configOptionSaving.value = false
   planCycleFloorMessageID.value = ''
+  priorPlanOptionValues.value = {}
   if ((prevSession && !nextSession) || nextAgent !== prevAgent) {
     pendingPlanMode.value = false
+    pendingConfigOptions.value = {}
   }
 })
 
@@ -4187,7 +4394,7 @@ onBeforeUnmount(() => {
               <AIComposer
                 :compact="compact"
                 class="agents-composer-surface"
-                :class="{ 'k-ai-composer--adaptive': !(hasComposerActions || sessionPlanMode) }"
+                :class="{ 'k-ai-composer--adaptive': !hasComposerActions }"
                 :disabled="!sessionInputReady || !agentReady"
               >
                 <template v-if="showEdgeWorkspaceTray || pendingAnnotations.drafts.length" #tray>
@@ -4255,20 +4462,35 @@ onBeforeUnmount(() => {
                     @invoke-command="handleComposerInvokeCommand"
                     @submit="send"
                   >
-                    <template v-if="hasComposerActions || sessionPlanMode" #actions>
-                      <button
-                        v-if="sessionPlanMode"
-                        type="button"
-                        class="agents-plan-pill"
-                        :disabled="planModeSaving || sending || composerHasActiveRun"
-                        title="Exit plan mode"
-                        aria-label="Exit plan mode"
-                        @click="setPlanMode(false)"
-                      >
-                        <ClipboardList :size="13" :stroke-width="1.75" aria-hidden="true" />
-                        <span>Plan</span>
-                        <X :size="12" :stroke-width="2" class="agents-plan-pill__dismiss" aria-hidden="true" />
-                      </button>
+                    <template v-if="hasComposerActions" #actions>
+                      <template v-if="harnessBacked && !sideQuestion">
+                        <template v-for="opt in acpToolbarOptions" :key="opt.id">
+                          <button
+                            v-if="opt.type === 'boolean'"
+                            type="button"
+                            class="agents-acp-opt-toggle"
+                            :class="{ 'is-on': opt.currentValue === 'true' }"
+                            :disabled="configOptionSaving || sending || composerHasActiveRun"
+                            :aria-pressed="opt.currentValue === 'true'"
+                            :title="opt.name || opt.id"
+                            @click="setAcpConfigOption(opt.id, opt.currentValue === 'true' ? 'false' : 'true')"
+                          >
+                            {{ opt.name || opt.id }}
+                          </button>
+                          <ActionMenu
+                            v-else-if="opt.options?.length"
+                            class="agents-acp-opt-menu"
+                            :label="configOptionDisplayValue(opt, opt.currentValue || opt.options[0].value)"
+                            :items="configOptionMenuItems(opt)"
+                            :disabled="configOptionSaving || sending || composerHasActiveRun"
+                            :busy="configOptionSaving"
+                            show-label
+                            quiet
+                            align="end"
+                            @select="setAcpConfigOption(opt.id, $event)"
+                          />
+                        </template>
+                      </template>
                       <slot name="composer-actions" />
                       <AIAgentModelMenu
                         v-if="showUnifiedModelMenu"
@@ -4337,44 +4559,36 @@ onBeforeUnmount(() => {
 .agents-chat-rename-error { color: var(--color-text-error); font-size: 12px; }
 .agents-plan-dock { padding-block: 8px 0; }
 .agents-plan-dock + .agents-composer { padding-top: 8px; }
-.agents-plan-pill {
+.agents-acp-opt-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   height: 28px;
-  padding: 0 7px;
-  border: 1px solid color-mix(in srgb, var(--color-accent, #8b6bff) 28%, transparent);
+  padding: 0 8px;
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.1));
   border-radius: 4px;
-  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
-  color: var(--color-accent-ink, #c2b2ff);
+  background: var(--color-surface-raised, rgba(255, 255, 255, 0.04));
+  color: var(--color-text-secondary, #a7a9c2);
   font: inherit;
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.agents-plan-pill:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-accent, #8b6bff) 20%, transparent);
-  border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 44%, transparent);
+.agents-acp-opt-toggle.is-on {
+  border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 36%, transparent);
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  color: var(--color-accent-ink, #c2b2ff);
 }
-.agents-plan-pill:focus-visible {
-  outline: 2px solid var(--color-accent, #8b6bff);
-  outline-offset: 2px;
-}
-.agents-plan-pill:disabled {
+.agents-acp-opt-toggle:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
-.agents-plan-pill__dismiss {
-  opacity: 0.72;
-  transition: opacity 120ms ease;
-}
-.agents-plan-pill:hover:not(:disabled) .agents-plan-pill__dismiss {
-  opacity: 1;
+.agents-acp-opt-toggle:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 2px;
 }
 @media (pointer: coarse) {
-  .agents-plan-pill {
+  .agents-acp-opt-toggle {
     height: auto;
     min-height: 44px;
     padding: 0 10px;

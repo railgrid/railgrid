@@ -357,7 +357,7 @@ func (s *RunState) handleClarificationRequest(msg WireMessage) error {
 		}
 	}
 	clarification := &harness.Clarification{
-		ID:        StableClarificationID(s.SessionID, s.AttemptID, text),
+		ID:        StableClarificationID(s.SessionID, s.AttemptID, text, questions...),
 		Text:      BoundedText(text),
 		Questions: questions,
 	}
@@ -420,8 +420,25 @@ func ParseClarificationMarker(sessionID, text string) *harness.Clarification {
 	}
 }
 
-// StableClarificationID computes a deterministic ID for a clarification prompt.
-func StableClarificationID(sessionID, attemptID, text string) string {
-	digest := sha256.Sum256([]byte(sessionID + "\x00" + attemptID + "\x00" + text))
-	return "clarification-" + hex.EncodeToString(digest[:])
+// StableClarificationID computes a deterministic ID for a clarification prompt,
+// incorporating any structured question prompts and options so distinct rounds
+// sharing a generic top-level prompt inside the same attempt do not collide.
+func StableClarificationID(sessionID, attemptID, text string, questions ...harness.Question) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(sessionID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(attemptID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(text))
+	for _, q := range questions {
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(q.ID))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(q.Prompt))
+		for _, opt := range q.Options {
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(opt.Label))
+		}
+	}
+	return "clarification-" + hex.EncodeToString(h.Sum(nil))
 }

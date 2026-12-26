@@ -5,7 +5,7 @@ import richComposerSource from '../components/AgentRichComposer.vue?raw'
 import overlaySource from './AgentOverlay.vue?raw'
 import chatMessageSource from './ChatMessage.vue?raw'
 import chatSource from './AgentChat.vue?raw'
-import { draftSkillIDs, inlineMessageParts, sendableContent, sendableInlineContent } from '../chat/view'
+import { draftCommandIDs, draftSkillIDs, inlineMessageParts, sendableContent, sendableInlineContent } from '../chat/view'
 import { splitPageContext } from '@portal/addons/pageContext'
 
 const userInlineSlice = chatMessageSource.match(
@@ -87,8 +87,8 @@ function setupAgentChatSkills(options: {
   const state = new Function(
     'computed', 'ref', 'watch', 'props', 'agent',
     'sessionID', 'messagesHasSnapshot', 'selectingSessionID', 'chat', 'chatVersion', 'availableCommandsOf', 'turn', 'stopping',
-    'draft', 'contentParts', 'attachmentsUnavailable', 'sending', 'agentReady', 'sessionPlanMode', 'draftLoading',
-    'draftReceipts', 'draftSkillIDs', 'toast', 'captureAuthority', 'authorityIsCurrent',
+    'draft', 'contentParts', 'attachmentsUnavailable', 'sending', 'agentReady', 'sessionPlanMode', 'acpPlanBinding', 'acpPlanActive', 'draftLoading',
+    'draftReceipts', 'draftSkillIDs', 'draftCommandIDs', 'toast', 'captureAuthority', 'authorityIsCurrent',
     'getCachedSkillCatalog', 'loadOrDedupeSkillCatalog',
     `return (() => {
       const propsProxy = new Proxy({}, { get: (_t, k) => props.value[k] });
@@ -103,8 +103,8 @@ function setupAgentChatSkills(options: {
   )(
     computed, ref, watch, props, agent,
     sessionID, messagesHasSnapshot, selectingSessionID, chat, ref(0), () => [], turn, stopping,
-    draft, contentParts, attachmentsUnavailable, sending, agentReady, sessionPlanMode, draftLoading,
-    () => [], draftSkillIDs, (kind: string, message: string) => toasts.push({ kind, message }),
+    draft, contentParts, attachmentsUnavailable, sending, agentReady, sessionPlanMode, ref(null), ref(false), draftLoading,
+    () => [], draftSkillIDs, draftCommandIDs, (kind: string, message: string) => toasts.push({ kind, message }),
     () => ({ api: props.value.api }), () => true,
     () => undefined, (_c: string, _a: string, _k: string, load: () => Promise<unknown>) => load(),
   )
@@ -125,6 +125,8 @@ describe('AgentChat /skill command palette integration', () => {
         label: 'plan',
         description: 'Enter read-only plan mode to design before making changes.',
         action: true,
+        inline: true,
+        active: false,
         icon: 'plan',
       },
       { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' },
@@ -173,15 +175,7 @@ describe('AgentChat /skill command palette integration', () => {
 
     expect(s.skillsAvailable.value).toBe(false)
     expect(s.skillsUnavailableReason.value).toBe('Harness agents manage skills on the runner.')
-    expect(s.composerCommands.value).toEqual([
-      {
-        id: 'plan',
-        label: 'plan',
-        description: 'Enter read-only plan mode to design before making changes.',
-        action: true,
-        icon: 'plan',
-      },
-    ])
+    expect(s.composerCommands.value).toEqual([])
     expect(s.contentParts.value).toEqual([])
     expect(s.toasts[0]?.kind).toBe('info')
   })
@@ -197,13 +191,6 @@ describe('AgentChat /skill command palette integration', () => {
 
     expect(s.skillsAvailable.value).toBe(true)
     expect(s.composerCommands.value).toEqual([
-      {
-        id: 'plan',
-        label: 'plan',
-        description: 'Enter read-only plan mode to design before making changes.',
-        action: true,
-        icon: 'plan',
-      },
       { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' },
     ])
     expect(s.composerAttachmentsUnavailableLabel.value).toBe('Files')
@@ -347,5 +334,21 @@ describe('AgentChat /skill command palette integration', () => {
     expect(chatSource).toContain('pendingSessionID.value = handoffPayload.sessionID')
     expect(chatSource).toContain('const files = (isDirect || isHandoff) ? (handoff?.attachments ?? []) : draftAttachments.value')
     expect(chatSource).toContain('attachments: handedAttachments.map(receipt => receipt.id)')
+  })
+
+  it('uses inline /plan chip without toolbar plan pill or mode dropdown widgets', async () => {
+    expect(chatSource).not.toContain('agents-plan-pill')
+    expect(chatSource).toContain('isModeOrPlanOption(opt, planID)')
+    expect(chatSource).toContain('acpToolbarOptions')
+    expect(chatSource).toContain('inline: true')
+
+    const s = setupAgentChatSkills({ runtimeType: 'Model', supported: true })
+    await nextTick()
+    await Promise.resolve()
+    const planCmd = s.composerCommands.value.find((c: { id: string }) => c.id === 'plan')
+    expect(planCmd?.inline).toBe(true)
+
+    s.contentParts.value = [{ type: 'command', commandID: 'plan', label: 'plan' }]
+    expect(s.composerHasContent.value).toBe(true)
   })
 })

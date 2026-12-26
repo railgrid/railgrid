@@ -290,12 +290,9 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 		}
 	}
 
-	// Pre-approved remote MCP tools run without asking a human, except when
-	// Plan Mode is active where only explicitly safe read/plan-control tools auto-approve.
+	// Pre-approved remote MCP tools run without asking a human.
 	if allowOption != "" && s.MCPPolicy.Allows(kind, title, meta, rawInput) {
-		if !s.isPlanMode() || isPlanModeReadOnlyMCPTool(kind, title, meta, rawInput) {
-			return s.respondPermission(msg.ID, true, allowOption, denyOption)
-		}
+		return s.respondPermission(msg.ID, true, allowOption, denyOption)
 	}
 
 	if s.Permissions == nil || allowOption == "" {
@@ -371,20 +368,8 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 	return s.respondPermission(msg.ID, allow, allowOption, denyOption)
 }
 
-func (s *RunState) isPlanMode() bool {
-	return strings.EqualFold(strings.TrimSpace(s.EffectivePermissionMode), harness.PermissionModePlan)
-}
-
-func isPlanModeReadOnlyMCPTool(kind, title string, meta map[string]any, rawInput json.RawMessage) bool {
-	server, tool, ok := extractMCPToolIdentity(kind, title, meta, rawInput)
-	if !ok {
-		return false
-	}
-	t := strings.ToLower(strings.TrimSpace(tool))
-	if server == "platform" && (t == "present_plan" || t == "exit_plan_mode" || t == "ask_user" || t == "update_focus") {
-		return true
-	}
-	return harness.IsReadOnlyToolName(t)
+func valueExceedsPermissionCeiling(fields []string, ceiling string) bool {
+	return harness.ValueExceedsPermissionCeilingFields(fields, ceiling)
 }
 
 const (
@@ -395,16 +380,7 @@ const (
 )
 
 func normalizeOptionFilterText(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	replacer := strings.NewReplacer(
-		"\u2019", "'",
-		"\u2018", "'",
-	)
-	s = replacer.Replace(s)
-	tokens := strings.FieldsFunc(s, func(r rune) bool {
-		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '\''
-	})
-	return strings.Join(tokens, " ")
+	return harness.NormalizeOptionFilterText(s)
 }
 
 func hasAnySubstring(s string, needles ...string) bool {
@@ -480,29 +456,10 @@ func FilterPermissionOptions(options []PermissionOption, ceiling string, effecti
 		if anyFieldHasWordPhrase(fields, "exit plan clear", "clear context") {
 			continue
 		}
-		if ceiling != harness.PermissionModeBypass {
-			if anyFieldHasSubstring(fields,
-				"bypass",
-				"dontask",
-				"fullaccess",
-				"yolo",
-				"unrestricted",
-				"autoapprove",
-				"dangerously",
-				"skip permissions",
-			) || anyFieldHasWordPhrase(fields,
-				"dont ask",
-				"don't ask",
-				"full access",
-				"auto approve",
-				"allow all",
-				"skip permission",
-				"trust all",
-			) {
-				continue
-			}
+		if valueExceedsPermissionCeiling(fields, ceiling) {
+			continue
 		}
-		if eff == harness.PermissionModePlan || eff == harness.PermissionModeDefault {
+		if eff == harness.PermissionModeDefault {
 			if normKind == "allow always" || normKind == "always allow" ||
 				anyFieldHasWordPhrase([]string{normID, normName}, "allow always", "always allow") ||
 				anyFieldHasSubstring(fields, "allowalways", "alwaysallow") {

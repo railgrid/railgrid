@@ -387,6 +387,7 @@ func (o *observer) note(err error) {
 // session metadata updates.
 const (
 	PlanEvent              assistant.EventType = "x.agents.plan"
+	PlanRemovedEvent       assistant.EventType = "x.agents.plan_removed"
 	ModeEvent              assistant.EventType = "x.agents.mode"
 	ConfigOptionsEvent     assistant.EventType = "x.agents.config_options"
 	AvailableCommandsEvent assistant.EventType = "x.agents.available_commands"
@@ -431,16 +432,18 @@ func toRuntimeMeta(meta dispatch.ToolMeta) *runtime.ToolMeta {
 }
 
 var (
-	_ dispatch.ReasoningObserver      = (*observer)(nil)
-	_ dispatch.ToolMetaObserver       = (*observer)(nil)
-	_ dispatch.ToolUpdateObserver     = (*observer)(nil)
-	_ dispatch.PlanObserver           = (*observer)(nil)
-	_ dispatch.ModeObserver           = (*observer)(nil)
-	_ dispatch.ModeTransitionObserver = (*observer)(nil)
-	_ dispatch.SessionMetaObserver    = (*observer)(nil)
-	_ dispatch.SessionTitleObserver   = (*observer)(nil)
-	_ dispatch.FocusObserver          = (*observer)(nil)
-	_ dispatch.ContextUsageObserver   = (*observer)(nil)
+	_ dispatch.ReasoningObserver               = (*observer)(nil)
+	_ dispatch.ToolMetaObserver                = (*observer)(nil)
+	_ dispatch.ToolUpdateObserver              = (*observer)(nil)
+	_ dispatch.PlanObserver                    = (*observer)(nil)
+	_ dispatch.PlanUpdateObserver              = (*observer)(nil)
+	_ dispatch.ModeObserver                    = (*observer)(nil)
+	_ dispatch.ModeTransitionObserver          = (*observer)(nil)
+	_ dispatch.SessionMetaObserver             = (*observer)(nil)
+	_ dispatch.ConfigOptionsTransitionObserver = (*observer)(nil)
+	_ dispatch.SessionTitleObserver            = (*observer)(nil)
+	_ dispatch.FocusObserver                   = (*observer)(nil)
+	_ dispatch.ContextUsageObserver            = (*observer)(nil)
 )
 
 func (o *observer) Text(delta string) {
@@ -453,24 +456,80 @@ func (o *observer) Reasoning(delta string) {
 }
 
 func (o *observer) Plan(entries []dispatch.PlanEntry) {
+	o.PlanUpdate(dispatch.PlanUpdate{PlanType: "items", Entries: entries})
+}
+
+func (o *observer) PlanUpdate(plan dispatch.PlanUpdate) {
 	es, ok := o.t.sink.(runtime.EventSink)
 	if !ok {
 		return
 	}
-	steps := make([]runtime.PlanStep, 0, len(entries))
-	for _, entry := range entries {
-		steps = append(steps, runtime.PlanStep{
-			Content:  entry.Content,
-			Status:   entry.Status,
-			Priority: entry.Priority,
-		})
+	out := runtime.Plan{
+		PlanID:   plan.PlanID,
+		PlanType: plan.PlanType,
+		Title:    plan.Title,
+		Content:  plan.Content,
+		Path:     plan.Path,
 	}
-	data, err := json.Marshal(runtime.Plan{Steps: steps})
+	if out.PlanType == "" {
+		if strings.TrimSpace(out.Content) != "" && len(plan.Entries) == 0 {
+			out.PlanType = "markdown"
+		} else {
+			out.PlanType = "items"
+		}
+	}
+	if out.PlanType != "markdown" {
+		steps := make([]runtime.PlanStep, 0, len(plan.Entries))
+		for _, entry := range plan.Entries {
+			steps = append(steps, runtime.PlanStep{
+				Content:  entry.Content,
+				Status:   entry.Status,
+				Priority: entry.Priority,
+			})
+		}
+		var data []byte
+		var err error
+		if out.PlanID == "" && out.Title == "" && out.Path == "" {
+			data, err = json.Marshal(struct {
+				Steps []runtime.PlanStep `json:"steps"`
+			}{Steps: steps})
+		} else {
+			data, err = json.Marshal(struct {
+				PlanID   string             `json:"planId,omitempty"`
+				PlanType string             `json:"planType,omitempty"`
+				Title    string             `json:"title,omitempty"`
+				Steps    []runtime.PlanStep `json:"steps"`
+			}{PlanID: out.PlanID, PlanType: out.PlanType, Title: out.Title, Steps: steps})
+		}
+		if err != nil {
+			o.note(err)
+			return
+		}
+		o.note(es.Event(o.ctx, PlanEvent, data))
+		return
+	}
+	data, err := json.Marshal(out)
 	if err != nil {
 		o.note(err)
 		return
 	}
 	o.note(es.Event(o.ctx, PlanEvent, data))
+}
+
+func (o *observer) PlanRemoved(planID string) {
+	es, ok := o.t.sink.(runtime.EventSink)
+	if !ok {
+		return
+	}
+	payload := struct {
+		PlanID string `json:"planId,omitempty"`
+	}{PlanID: strings.TrimSpace(planID)}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		o.note(err)
+		return
+	}
+	o.note(es.Event(o.ctx, PlanRemovedEvent, data))
 }
 
 func (o *observer) Mode(mode string) {
@@ -500,8 +559,15 @@ func (o *observer) ModeChanged(mode string, inPrompt bool) {
 }
 
 func (o *observer) ConfigOptions(options []dispatch.ConfigOption) {
+	o.ConfigOptionsChanged(options, false)
+}
+
+func (o *observer) ConfigOptionsChanged(options []dispatch.ConfigOption, inPrompt bool) {
 	if o.t.cfg.Repository != nil {
 		return
+	}
+	if inPrompt && len(options) > 0 && o.t.cfg.OnConfigOptionsChanged != nil {
+		o.t.cfg.OnConfigOptionsChanged(o.ctx, options)
 	}
 	es, ok := o.t.sink.(runtime.EventSink)
 	if !ok || len(options) == 0 {

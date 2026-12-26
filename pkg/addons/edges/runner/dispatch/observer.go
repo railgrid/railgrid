@@ -75,6 +75,9 @@ type ToolMeta struct {
 // PlanEntry aliases the shared harness plan entry type.
 type PlanEntry = harness.PlanEntry
 
+// PlanUpdate aliases the shared harness plan update payload (items or markdown).
+type PlanUpdate = harness.PlanUpdate
+
 // ToolResult is one finished tool call.
 type ToolResult struct {
 	ID     string
@@ -127,6 +130,13 @@ type PlanObserver interface {
 	Plan(entries []PlanEntry)
 }
 
+// PlanUpdateObserver is an optional Observer extension receiving ACP Plan
+// Operations updates (both items checklists and markdown plans) and removals.
+type PlanUpdateObserver interface {
+	PlanUpdate(plan PlanUpdate)
+	PlanRemoved(planID string)
+}
+
 // ModeObserver is an optional Observer extension receiving ACP session mode
 // changes separately from assistant prose.
 type ModeObserver interface {
@@ -139,21 +149,11 @@ type ModeTransitionObserver interface {
 	ModeChanged(mode string, inPrompt bool)
 }
 
-// ConfigOptionValue is one selectable value for an ACP config option.
-type ConfigOptionValue struct {
-	Value       string `json:"value"`
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
-}
+// ConfigOptionValue aliases harness.ConfigOptionEntry.
+type ConfigOptionValue = harness.ConfigOptionEntry
 
-// ConfigOption describes one live ACP configuration option reported by a session.
-type ConfigOption struct {
-	ID           string              `json:"id"`
-	Name         string              `json:"name,omitempty"`
-	Category     string              `json:"category,omitempty"`
-	CurrentValue string              `json:"currentValue"`
-	Options      []ConfigOptionValue `json:"options,omitempty"`
-}
+// ConfigOption aliases harness.ConfigOption.
+type ConfigOption = harness.ConfigOption
 
 // AvailableCommand describes one slash command advertised by an ACP session.
 type AvailableCommand struct {
@@ -166,6 +166,13 @@ type AvailableCommand struct {
 type SessionMetaObserver interface {
 	ConfigOptions(options []ConfigOption)
 	AvailableCommands(commands []AvailableCommand)
+}
+
+// ConfigOptionsTransitionObserver is an optional Observer extension receiving
+// live ACP config options along with whether the update occurred while a prompt
+// was actively executing.
+type ConfigOptionsTransitionObserver interface {
+	ConfigOptionsChanged(options []ConfigOption, inPrompt bool)
 }
 
 // SessionTitleObserver is an optional Observer extension receiving live ACP

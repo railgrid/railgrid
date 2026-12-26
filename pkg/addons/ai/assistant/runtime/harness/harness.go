@@ -133,9 +133,15 @@ type Config struct {
 	// configured ceiling (plan, default, acceptEdits, or bypassPermissions).
 	// Empty keeps the edge ceiling; ignored on repository attempts.
 	PermissionMode string
+	// DesiredConfigOptions carries generic ACP config option overrides (such as
+	// mode or collaboration_mode) forwarded on StartRequest.
+	DesiredConfigOptions map[string]string
 	// OnModeChanged is invoked when the ACP harness transitions mode while a
 	// prompt is actively executing (e.g. ExitPlanMode approving execution).
 	OnModeChanged func(ctx context.Context, mode string)
+	// OnConfigOptionsChanged is invoked when the ACP harness reports updated
+	// session configOptions.
+	OnConfigOptionsChanged func(ctx context.Context, options []dispatch.ConfigOption)
 	// OnSessionTitle is invoked when the ACP harness reports a session title
 	// update via session_info_update.
 	OnSessionTitle func(ctx context.Context, title string)
@@ -548,12 +554,18 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 		if t.cfg.PermissionMode != "" {
 			req.PermissionMode = t.cfg.PermissionMode
 		}
+		if len(t.cfg.DesiredConfigOptions) > 0 {
+			req.DesiredConfigOptions = cloneStringMap(t.cfg.DesiredConfigOptions)
+		}
 	} else {
 		req.WorkspaceID = t.workspaceID()
 		req.SessionID = t.session.SessionID
 		req.AskPermission = true
 		if t.cfg.PermissionMode != "" {
 			req.PermissionMode = t.cfg.PermissionMode
+		}
+		if len(t.cfg.DesiredConfigOptions) > 0 {
+			req.DesiredConfigOptions = cloneStringMap(t.cfg.DesiredConfigOptions)
 		}
 	}
 	approved, err := t.approvedInput()
@@ -567,6 +579,17 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 		return req, errors.New("the turn has nothing to ask the harness")
 	}
 	return req, nil
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func (t *run) workspaceID() string {

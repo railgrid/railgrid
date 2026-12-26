@@ -42,7 +42,16 @@ export interface AIPlanStepView {
 
 /** A validated plan snapshot. Admission and validation remain provider-owned. */
 export interface AIPlanView {
+  readonly id?: string
   readonly steps: readonly AIPlanStepView[]
+}
+
+/** A passive markdown plan emitted via ACP Plan Operations (`plan_update`). */
+export interface AIMarkdownPlanView {
+  readonly id: string
+  readonly title?: string
+  readonly content: string
+  readonly path?: string
 }
 
 /** Minimum identity needed by the composed turn frame. */

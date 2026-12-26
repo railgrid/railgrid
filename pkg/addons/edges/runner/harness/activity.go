@@ -39,6 +39,49 @@ type PlanEntry struct {
 	Priority string `json:"priority,omitempty"`
 }
 
+// PlanUpdate carries a normalized ACP plan or plan_update payload (either a
+// structured items checklist or a markdown document with an optional path).
+type PlanUpdate struct {
+	PlanID   string      `json:"planId,omitempty"`
+	PlanType string      `json:"planType,omitempty"`
+	Title    string      `json:"title,omitempty"`
+	Entries  []PlanEntry `json:"entries,omitempty"`
+	Content  string      `json:"content,omitempty"`
+	Path     string      `json:"path,omitempty"`
+}
+
+// ConfigOptionEntry is one selectable choice in an ACP ConfigOption.
+type ConfigOptionEntry struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// ConfigOption mirrors one entry of ACP's configOptions array.
+type ConfigOption struct {
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Category     string              `json:"category,omitempty"`
+	Type         string              `json:"type,omitempty"`
+	CurrentValue string              `json:"currentValue,omitempty"`
+	Options      []ConfigOptionEntry `json:"options,omitempty"`
+}
+
+// CloneConfigOptions returns a deep copy of a ConfigOption slice.
+func CloneConfigOptions(opts []ConfigOption) []ConfigOption {
+	if len(opts) == 0 {
+		return nil
+	}
+	out := make([]ConfigOption, len(opts))
+	for i, opt := range opts {
+		out[i] = opt
+		if len(opt.Options) > 0 {
+			out[i].Options = append([]ConfigOptionEntry(nil), opt.Options...)
+		}
+	}
+	return out
+}
+
 // MergeToolDiffs merges incoming diff summaries into existing by file Path,
 // updating matching paths in place and appending new paths up to MaxToolDiffs.
 func MergeToolDiffs(existing, incoming []ToolDiff) []ToolDiff {

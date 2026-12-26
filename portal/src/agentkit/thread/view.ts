@@ -136,6 +136,7 @@ const MAX_DRAFT_SKILLS = 8
 function normalizeParts(value: unknown): AgentKitComposerPart[] {
   if (!Array.isArray(value)) return []
   const seenSkills = new Set<string>()
+  const seenCommands = new Set<string>()
   let quoteCount = 0
   return value.slice(0, MAX_DRAFT_PARTS).flatMap((part): AgentKitComposerPart[] => {
     if (!part || typeof part !== 'object') return []
@@ -147,6 +148,14 @@ function normalizeParts(value: unknown): AgentKitComposerPart[] {
       if (!skillID || seenSkills.has(skillID) || seenSkills.size >= MAX_DRAFT_SKILLS) return []
       seenSkills.add(skillID)
       return [{ type: 'skill', skillID }]
+    }
+    if (candidate.type === 'command' && typeof candidate.commandID === 'string') {
+      const commandID = candidate.commandID.trim()
+      const commandKey = commandID.toLowerCase()
+      if (!commandID || seenCommands.has(commandKey)) return []
+      seenCommands.add(commandKey)
+      const label = typeof candidate.label === 'string' && candidate.label.trim() ? candidate.label.trim().slice(0, 64) : undefined
+      return [{ type: 'command', commandID, ...(label ? { label } : {}) }]
     }
     if (candidate.type === 'quote' && typeof candidate.text === 'string') {
       const text = Array.from(candidate.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
@@ -177,7 +186,7 @@ export function writeChatDraft(key: string, draft: ChatDraft, storage: Pick<Stor
   if (!key || !storage) return
   try {
     const parts = normalizeParts(draft.contentParts)
-    if (!draft.content.trim() && !parts.some(part => part.type === 'attachment' || part.type === 'skill' || part.type === 'quote')) {
+    if (!draft.content.trim() && !parts.some(part => part.type === 'attachment' || part.type === 'skill' || part.type === 'command' || part.type === 'quote')) {
       storage.removeItem(key)
       return
     }
@@ -204,6 +213,21 @@ export function draftSkillIDs(parts: readonly AgentKitComposerPart[]): string[] 
     seen.add(id)
     out.push(id)
     if (out.length >= MAX_DRAFT_SKILLS) break
+  }
+  return out
+}
+
+// draftCommandIDs returns the unique selected inline command IDs in a draft, preserving order.
+export function draftCommandIDs(parts: readonly AgentKitComposerPart[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const part of parts) {
+    if (part.type !== 'command') continue
+    const id = part.commandID.trim()
+    const key = id.toLowerCase()
+    if (!id || seen.has(key)) continue
+    seen.add(key)
+    out.push(id)
   }
   return out
 }

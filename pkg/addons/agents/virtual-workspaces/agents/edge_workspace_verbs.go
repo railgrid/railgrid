@@ -59,6 +59,8 @@ type EdgeWorkspaces interface {
 	BrowseEdgeFolders(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, dirPath string) (runner.FolderBrowseResponse, error)
 	ListEdgeFolderBranches(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (runner.FolderBranchesResponse, error)
 	ListEdgeFolderWorkspaces(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error)
+	EdgeConfigOptions(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (engine.EdgeConfigOptionsResponse, error)
+	SetSessionConfigOption(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, configID, value string) (engine.SessionConfigUpdateResult, error)
 }
 
 func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) {
@@ -144,6 +146,16 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 				return
 			}
 			writeJSON(w, http.StatusOK, res)
+		case "config-options":
+			if !s.mayAccessAgentEdge(w, r, c, &agent, "get") {
+				return
+			}
+			res, err := s.opts.EdgeWorkspaces.EdgeConfigOptions(r.Context(), c.Cluster, &agent)
+			if err != nil {
+				writeEdgeWorkspaceErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
 		default:
 			writeStatus(w, http.StatusNotFound, "NotFound", "unknown _edge workspace route")
 		}
@@ -199,6 +211,26 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 			return
 		}
 		res, err := s.opts.EdgeWorkspaces.SessionWorkspaceFilesResolve(r.Context(), scope, viewer, c.Cluster, &agent, sessionID, req.Paths)
+		if err != nil {
+			writeEdgeWorkspaceErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	case len(parts) == 2 && parts[1] == "config" && r.Method == http.MethodPost:
+		var req runner.SessionConfigRequest
+		dec := json.NewDecoder(io.LimitReader(r.Body, 16<<10))
+		if err := dec.Decode(&req); err != nil {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "invalid session config request JSON")
+			return
+		}
+		configID := strings.TrimSpace(req.ConfigID)
+		value := strings.TrimSpace(req.Value)
+		if configID == "" || value == "" || len(configID) > 128 || len(value) > 128 ||
+			strings.ContainsAny(configID, "\x00\r\n") || strings.ContainsAny(value, "\x00\r\n") {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "configId and value are required and must be bounded strings")
+			return
+		}
+		res, err := s.opts.EdgeWorkspaces.SetSessionConfigOption(r.Context(), scope, viewer, c.Cluster, &agent, sessionID, configID, value)
 		if err != nil {
 			writeEdgeWorkspaceErr(w, err)
 			return
