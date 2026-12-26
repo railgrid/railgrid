@@ -36,12 +36,17 @@ function currentBranchFor(f: EdgeFolderStatus): string {
   return props.branchesByFolder[f.id]?.currentBranch || f.currentBranch || ''
 }
 
+function defaultBaseRefFor(f: EdgeFolderStatus): string {
+  return props.branchesByFolder[f.id]?.defaultBaseRef || currentBranchFor(f) || 'HEAD'
+}
+
 function selectedBranchFor(f: EdgeFolderStatus): string {
-  return props.baseRefs?.[f.id] || props.baseRef || currentBranchFor(f) || 'HEAD'
+  return props.baseRefs?.[f.id] || props.baseRef || defaultBaseRefFor(f) || 'HEAD'
 }
 
 interface BranchOption {
   name: string
+  isDefault: boolean
   isHead: boolean
 }
 
@@ -50,10 +55,22 @@ function filteredBranches(f: EdgeFolderStatus): BranchOption[] {
   const items: BranchOption[] = []
   const seen = new Set<string>()
   const head = currentBranchFor(f)
-  if (head) {
+  const resolvedDefault = props.branchesByFolder[f.id]?.defaultBaseRef || head
+  if (resolvedDefault) {
+    seen.add(resolvedDefault)
+    if (!q || resolvedDefault.toLowerCase().includes(q)) {
+      const sameAsHead = Boolean(head) && resolvedDefault === head
+      items.push({
+        name: resolvedDefault,
+        isDefault: !sameAsHead,
+        isHead: sameAsHead,
+      })
+    }
+  }
+  if (head && !seen.has(head)) {
     seen.add(head)
     if (!q || head.toLowerCase().includes(q)) {
-      items.push({ name: head, isHead: true })
+      items.push({ name: head, isDefault: false, isHead: true })
     }
   }
   const list = props.branchesByFolder[f.id]?.branches ?? []
@@ -61,7 +78,7 @@ function filteredBranches(f: EdgeFolderStatus): BranchOption[] {
     if (seen.has(b.name)) continue
     seen.add(b.name)
     if (!q || b.name.toLowerCase().includes(q)) {
-      items.push({ name: b.name, isHead: false })
+      items.push({ name: b.name, isDefault: false, isHead: false })
     }
   }
   return items
@@ -201,7 +218,8 @@ watch(() => props.open, (isOpen) => {
                   @click="chooseBranch(f.id, opt.name)"
                 >
                   <span class="ew-bmodal__opt-name mono">{{ opt.name }}</span>
-                  <span v-if="opt.isHead" class="k-badge k-badge--muted">HEAD</span>
+                  <span v-if="opt.isDefault" class="k-badge k-badge--accent">Default</span>
+                  <span v-else-if="opt.isHead" class="k-badge k-badge--muted">HEAD</span>
                   <Check v-if="selectedBranchFor(f) === opt.name" :size="13" class="ew-bmodal__check" aria-hidden="true" />
                 </button>
               </div>

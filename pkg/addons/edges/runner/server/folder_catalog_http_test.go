@@ -18,6 +18,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -168,7 +169,7 @@ func TestFolderBranchesAndBaseRefs(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &br); err != nil {
 		t.Fatal(err)
 	}
-	if br.CurrentBranch != "main" || len(br.Branches) < 2 {
+	if br.CurrentBranch != "main" || br.DefaultBaseRef != "main" || len(br.Branches) < 2 {
 		t.Fatalf("unexpected branches: %+v", br)
 	}
 
@@ -382,4 +383,92 @@ func trimNL(s string) string {
 		s = s[:len(s)-1]
 	}
 	return s
+}
+
+func TestFolderBranchesDefaultBaseRefAndTruncationPreservation(t *testing.T) {
+	tmp := t.TempDir()
+	_, originRepo, _ := initBareOriginAndClone(t, tmp, "with-origin", "main")
+	localOnlyRepo := filepath.Join(tmp, "local-only")
+	initTestRepoWithBranch(t, localOnlyRepo, "develop")
+
+	// Create a second repo with >maxBranchEntries newer local branches so origin/main
+	// would be pushed past the top 100 entries by --sort=-committerdate.
+	_, busyRepo, _ := initBareOriginAndClone(t, tmp, "busy-repo", "main")
+	if err := os.WriteFile(filepath.Join(busyRepo, "newer.txt"), []byte("newer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, busyRepo, "add", "newer.txt")
+	cmd := runFolderGitWithFutureCommit(t, busyRepo, "newer commit", "2030-01-01T00:00:00Z")
+	_ = cmd
+	newerSHA := runTestGit(t, busyRepo, "rev-parse", "HEAD")
+	for i := range maxBranchEntries + 5 {
+		runTestGit(t, busyRepo, "branch", fmt.Sprintf("feat-%03d", i), newerSHA)
+	}
+
+	cfg := Config{
+		Token:    "tok",
+		StateDir: filepath.Join(tmp, "state"),
+		EnrolledFolders: []EnrolledFolder{
+			{ID: "with-origin", Path: originRepo, DefaultMode: "worktree", IsGitRepo: true},
+			{ID: "local-only", Path: localOnlyRepo, DefaultMode: "worktree", IsGitRepo: true},
+			{ID: "busy-repo", Path: busyRepo, DefaultMode: "worktree", IsGitRepo: true},
+		},
+	}
+	r := newTestCatalogRunner(cfg)
+
+	// 1. Repo with origin remote reports defaultBaseRef="origin/main" while preserving currentBranch/defaultBranch.
+	rec1 := callRunnerGET(r, "/runner/v1/folders/with-origin/branches")
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("with-origin branches failed: %d: %s", rec1.Code, rec1.Body.String())
+	}
+	var br1 runner.FolderBranchesResponse
+	if err := json.Unmarshal(rec1.Body.Bytes(), &br1); err != nil {
+		t.Fatal(err)
+	}
+	if br1.DefaultBaseRef != "origin/main" || br1.DefaultBranch != "main" || br1.CurrentBranch != "main" {
+		t.Fatalf("unexpected with-origin branches response: %+v", br1)
+	}
+
+	// 2. Local-only repo falls back defaultBaseRef to currentBranch ("develop").
+	rec2 := callRunnerGET(r, "/runner/v1/folders/local-only/branches")
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("local-only branches failed: %d: %s", rec2.Code, rec2.Body.String())
+	}
+	var br2 runner.FolderBranchesResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &br2); err != nil {
+		t.Fatal(err)
+	}
+	if br2.DefaultBaseRef != "develop" || br2.CurrentBranch != "develop" || br2.DefaultBranch != "" {
+		t.Fatalf("unexpected local-only branches response: %+v", br2)
+	}
+
+	// 3. Busy repo with >100 newer branches still includes origin/main in Branches.
+	rec3 := callRunnerGET(r, "/runner/v1/folders/busy-repo/branches")
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("busy-repo branches failed: %d: %s", rec3.Code, rec3.Body.String())
+	}
+	var br3 runner.FolderBranchesResponse
+	if err := json.Unmarshal(rec3.Body.Bytes(), &br3); err != nil {
+		t.Fatal(err)
+	}
+	if br3.DefaultBaseRef != "origin/main" {
+		t.Fatalf("busy-repo DefaultBaseRef = %q, want origin/main", br3.DefaultBaseRef)
+	}
+	foundOriginMain := false
+	for _, b := range br3.Branches {
+		if b.Name == "origin/main" && b.Remote {
+			foundOriginMain = true
+			break
+		}
+	}
+	if !foundOriginMain {
+		t.Fatalf("expected origin/main preserved in busy-repo Branches (len=%d)", len(br3.Branches))
+	}
+}
+
+func runFolderGitWithFutureCommit(t *testing.T, dir, msg, isoDate string) string {
+	t.Helper()
+	t.Setenv("GIT_AUTHOR_DATE", isoDate)
+	t.Setenv("GIT_COMMITTER_DATE", isoDate)
+	return runTestGit(t, dir, "commit", "-m", msg)
 }

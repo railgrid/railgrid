@@ -431,6 +431,7 @@ export interface FolderBranchesResponse {
   folderId: string
   currentBranch?: string
   defaultBranch?: string
+  defaultBaseRef?: string
   branches: FolderBranch[]
 }
 

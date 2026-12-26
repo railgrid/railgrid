@@ -240,10 +240,11 @@ type FolderBranch struct {
 
 // FolderBranchesResponse is returned by GET /runner/v1/folders/{folderId}/branches.
 type FolderBranchesResponse struct {
-	FolderID      string         `json:"folderId"`
-	CurrentBranch string         `json:"currentBranch,omitempty"`
-	DefaultBranch string         `json:"defaultBranch,omitempty"`
-	Branches      []FolderBranch `json:"branches"`
+	FolderID       string         `json:"folderId"`
+	CurrentBranch  string         `json:"currentBranch,omitempty"`
+	DefaultBranch  string         `json:"defaultBranch,omitempty"`
+	DefaultBaseRef string         `json:"defaultBaseRef,omitempty"`
+	Branches       []FolderBranch `json:"branches"`
 }
 
 // WorktreeSummary describes one managed or external git worktree eligible for reuse.

@@ -15,6 +15,7 @@ function splitSFC(url) {
 }
 
 const traySFC = splitSFC('./EdgeWorkspaceTray.vue')
+const branchesModalSFC = splitSFC('./ConfigureBranchesModal.vue')
 
 function makeCatalog(edgeKind = 'LinuxServer', edgeName = 'deathstar') {
   const appFolder = {
@@ -133,6 +134,9 @@ function mountTrayScript(initialProps = {}) {
       openCreateProject,
       openEditProject,
       openBranchesModal,
+      pickBranch,
+      customBranchCount,
+      defaultBaseRefFor,
     }`,
   )(
     computed, onBeforeUnmount, onMounted, ref, watch,
@@ -299,4 +303,248 @@ test('EdgeWorkspaceTray preserves branches modal and cache when modelValue is re
 
   assert.equal(t.branchesModalOpen.value, false)
   assert.deepEqual(t.branchesByFolder.value, {})
+})
+
+function mountBranchesModalScript(initialProps = {}) {
+  const emitted = []
+  const props = reactive({
+    open: true,
+    folders: [
+      {
+        id: 'app',
+        path: '/srv/app',
+        ready: true,
+        isGitRepo: true,
+        currentBranch: 'main',
+      },
+    ],
+    baseRefs: undefined,
+    baseRef: undefined,
+    branchesByFolder: {},
+    branchesLoading: {},
+    error: '',
+    ...initialProps,
+  })
+  const emit = (event, ...args) => {
+    emitted.push({ event, args })
+  }
+
+  const body = branchesModalSFC.compiled
+    .replace(/\bconst props = defineProps\(\);/, '')
+    .replace(/\bconst emit = defineEmits\(\);/, '')
+
+  const state = new Function(
+    'nextTick', 'ref', 'watch', 'props', 'emit',
+    `${body}
+    return {
+      branchQuery,
+      currentBranchFor,
+      defaultBaseRefFor,
+      selectedBranchFor,
+      filteredBranches,
+      chooseBranch,
+    }`,
+  )(nextTick, ref, watch, props, emit)
+
+  return { ...state, emitted, props }
+}
+
+test('EdgeWorkspaceTray pickBranch and customBranchCount treat defaultBaseRef (origin/main) as default while keeping local main selectable', () => {
+  const catalog = makeCatalog()
+  catalog.folders[0].currentBranch = 'main'
+  const t = mountTrayScript({
+    catalog,
+    modelValue: { primaryFolderId: 'app', mode: 'worktree' },
+  })
+
+  // Loaded runner metadata with remote defaultBaseRef distinct from local currentBranch.
+  t.branchesByFolder.value = {
+    app: {
+      folderId: 'app',
+      currentBranch: 'main',
+      defaultBranch: 'main',
+      defaultBaseRef: 'origin/main',
+      branches: [
+        { name: 'main', current: true, remote: false },
+        { name: 'origin/main', remote: true },
+        { name: 'feat/x', remote: false },
+      ],
+    },
+  }
+
+  assert.equal(t.defaultBaseRefFor('app'), 'origin/main')
+  assert.equal(t.customBranchCount.value, 0)
+
+  // Explicitly choosing local main records baseRefs: { app: 'main' } and increments customBranchCount.
+  t.pickBranch('app', 'main')
+  const pickedLocal = t.emitted.at(-1)
+  assert.equal(pickedLocal.event, 'update:modelValue')
+  assert.deepEqual(pickedLocal.args[0].baseRefs, { app: 'main' })
+
+  t.props.modelValue = pickedLocal.args[0]
+  assert.equal(t.customBranchCount.value, 1)
+
+  // Before branchesByFolder is loaded (e.g., before modal opens), any truthy baseRefs still counts as custom.
+  t.branchesByFolder.value = {}
+  assert.equal(t.customBranchCount.value, 1)
+
+  // Re-populate branchesByFolder and select default origin/main -> clears baseRefs and resets count to 0.
+  t.branchesByFolder.value = {
+    app: {
+      folderId: 'app',
+      currentBranch: 'main',
+      defaultBranch: 'main',
+      defaultBaseRef: 'origin/main',
+      branches: [
+        { name: 'main', current: true, remote: false },
+        { name: 'origin/main', remote: true },
+      ],
+    },
+  }
+  t.pickBranch('app', 'origin/main')
+  const pickedDefault = t.emitted.at(-1)
+  assert.equal(pickedDefault.event, 'update:modelValue')
+  assert.equal('baseRefs' in pickedDefault.args[0], false)
+
+  t.props.modelValue = pickedDefault.args[0]
+  assert.equal(t.customBranchCount.value, 0)
+})
+
+test('EdgeWorkspaceTray falls back to currentBranch when defaultBaseRef is omitted (older runner) or equals currentBranch (local-only repo)', () => {
+  const catalog = makeCatalog()
+  catalog.folders[0].currentBranch = 'main'
+  const t = mountTrayScript({
+    catalog,
+    modelValue: { primaryFolderId: 'app', mode: 'worktree' },
+  })
+
+  // Older runner: no defaultBaseRef field.
+  t.branchesByFolder.value = {
+    app: {
+      folderId: 'app',
+      currentBranch: 'main',
+      branches: [
+        { name: 'main', current: true, remote: false },
+        { name: 'origin/main', remote: true },
+      ],
+    },
+  }
+  assert.equal(t.defaultBaseRefFor('app'), 'main')
+
+  t.pickBranch('app', 'origin/main')
+  t.props.modelValue = t.emitted.at(-1).args[0]
+  assert.deepEqual(t.props.modelValue.baseRefs, { app: 'origin/main' })
+  assert.equal(t.customBranchCount.value, 1)
+
+  t.pickBranch('app', 'main')
+  t.props.modelValue = t.emitted.at(-1).args[0]
+  assert.equal('baseRefs' in t.props.modelValue, false)
+  assert.equal(t.customBranchCount.value, 0)
+
+  // Local-only repo: defaultBaseRef === currentBranch.
+  t.branchesByFolder.value = {
+    app: {
+      folderId: 'app',
+      currentBranch: 'main',
+      defaultBaseRef: 'main',
+      branches: [
+        { name: 'main', current: true, remote: false },
+        { name: 'dev', remote: false },
+      ],
+    },
+  }
+  t.pickBranch('app', 'dev')
+  t.props.modelValue = t.emitted.at(-1).args[0]
+  assert.deepEqual(t.props.modelValue.baseRefs, { app: 'dev' })
+  assert.equal(t.customBranchCount.value, 1)
+
+  t.pickBranch('app', 'main')
+  t.props.modelValue = t.emitted.at(-1).args[0]
+  assert.equal('baseRefs' in t.props.modelValue, false)
+  assert.equal(t.customBranchCount.value, 0)
+})
+
+test('EdgeWorkspaceTray pickBranch keeps explicit ref when branchesByFolder failed to load', () => {
+  const catalog = makeCatalog()
+  catalog.folders[0].currentBranch = 'main'
+  const t = mountTrayScript({
+    catalog,
+    modelValue: { primaryFolderId: 'app', mode: 'worktree' },
+  })
+
+  // branchesByFolder is empty (e.g., listBranches failed); picking local main must NOT strip baseRefs.
+  assert.equal(t.defaultBaseRefFor('app'), '')
+  t.pickBranch('app', 'main')
+  const picked = t.emitted.at(-1)
+  assert.equal(picked.event, 'update:modelValue')
+  assert.deepEqual(picked.args[0].baseRefs, { app: 'main' })
+
+  t.props.modelValue = picked.args[0]
+  assert.equal(t.customBranchCount.value, 1)
+})
+
+test('ConfigureBranchesModal selects defaultBaseRef by default and pins Default and HEAD options without duplication', () => {
+  const folder = {
+    id: 'app',
+    path: '/srv/app',
+    ready: true,
+    isGitRepo: true,
+    currentBranch: 'main',
+  }
+
+  const m = mountBranchesModalScript({
+    folders: [folder],
+    branchesByFolder: {
+      app: {
+        folderId: 'app',
+        currentBranch: 'main',
+        defaultBranch: 'main',
+        defaultBaseRef: 'origin/main',
+        branches: [
+          { name: 'main', current: true, remote: false },
+          { name: 'origin/main', remote: true },
+          { name: 'feat/alpha', remote: false },
+        ],
+      },
+    },
+  })
+
+  assert.equal(m.defaultBaseRefFor(folder), 'origin/main')
+  assert.equal(m.selectedBranchFor(folder), 'origin/main')
+  assert.deepEqual(m.filteredBranches(folder), [
+    { name: 'origin/main', isDefault: true, isHead: false },
+    { name: 'main', isDefault: false, isHead: true },
+    { name: 'feat/alpha', isDefault: false, isHead: false },
+  ])
+
+  // Explicit local override shows as selected.
+  m.props.baseRefs = { app: 'main' }
+  assert.equal(m.selectedBranchFor(folder), 'main')
+
+  // Search filters across pinned and non-pinned options.
+  m.branchQuery.value = 'main'
+  assert.deepEqual(
+    m.filteredBranches(folder).map(o => o.name),
+    ['origin/main', 'main'],
+  )
+  m.branchQuery.value = ''
+
+  // Local-only / older runner (defaultBaseRef omitted or equal to currentBranch): pins single HEAD option.
+  m.props.baseRefs = undefined
+  m.props.branchesByFolder = {
+    app: {
+      folderId: 'app',
+      currentBranch: 'main',
+      branches: [
+        { name: 'main', current: true, remote: false },
+        { name: 'feat/beta', remote: false },
+      ],
+    },
+  }
+  assert.equal(m.defaultBaseRefFor(folder), 'main')
+  assert.equal(m.selectedBranchFor(folder), 'main')
+  assert.deepEqual(m.filteredBranches(folder), [
+    { name: 'main', isDefault: false, isHead: true },
+    { name: 'feat/beta', isDefault: false, isHead: false },
+  ])
 })
