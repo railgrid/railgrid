@@ -42,6 +42,7 @@ const threadView = await load('thread/view.ts', {
 })
 const sessionFreshness = await load('thread/sessionFreshness.ts')
 const pullRequests = await load('thread/pullRequests.ts', { './sessionFreshness': sessionFreshness })
+const threadQuestion = await load('thread/question.ts')
 const genUIHost = await load('generativeUIHost.ts')
 
 test('generativeUIHost builds CSP-isolated HTML, bounds height, and enforces RPC lifecycle', () => {
@@ -340,6 +341,10 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
   assert.match(requestCardSrc, /:aria-invalid="replyTooLong\(activeQuestion\.id\) \|\| undefined"/, 'Custom answer input must expose aria-invalid')
   assert.match(requestCardSrc, /k-ai-request-card__skipped/, 'Multi-question card must show Skipped feedback')
   assert.match(requestCardSrc, /:aria-labelledby="`\$\{id\}-single-prompt`"/, 'Single-question choices fieldset must link prompt label')
+  assert.doesNotMatch(requestCardSrc, /<strong>/, 'Option labels should not be bolded')
+  assert.match(requestCardSrc, /import\s+\{[^}]*\bfocusQuestionCustomInput\b[^}]*\bhandleQuestionKeydown\b[^}]*\}\s+from\s+'\.\/thread\/question'/, 'AgentRequestCard must reuse shared question helpers')
+  assert.match(requestCardSrc, /class="k-ai-request-card k-ai-request-card--question"[\s\S]*?@keydown="handleCardKeydown"/, 'Keydown listener must sit on the question section so shortcuts keep working when heading is focused')
+  assert.doesNotMatch(requestCardSrc, /<form[^>]*@keydown=/, 'Keydown listener must not sit only on inner form')
 
   const threadCss = await readFile(path.join(here, 'thread.css'), 'utf8')
   assert.match(threadCss, /\.k-ai-request-card__form,\s*\.k-ai-request-card__choices\s*\{\s*display:\s*grid;/, '.k-ai-request-card__form must keep display: grid')
@@ -369,6 +374,91 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
   assert.equal(threadView.sessionDisplayTitle({ title: '  Daily brief  ' }), 'Daily brief')
   assert.equal(threadView.sessionDisplayTitle({ title: '   ' }), 'New chat')
   assert.equal(threadView.sessionDisplayTitle(undefined, 'Fallback'), 'Fallback')
+})
+
+test('question keyboard and custom-input helpers handle post-Next heading focus, guards, and Enter', () => {
+  const focusRadio0 = []
+  const focusRadio1 = []
+  let textFocusCount = 0
+  const fakeContainer = {
+    querySelectorAll: () => [
+      { focus: () => focusRadio0.push(1) },
+      { focus: () => focusRadio1.push(1) },
+    ],
+    querySelector: () => ({ focus: () => { textFocusCount++ } }),
+  }
+  const makeEvent = (overrides = {}) => {
+    let prevented = false
+    return {
+      event: {
+        key: '1',
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        target: { tagName: 'H3' },
+        currentTarget: fakeContainer,
+        preventDefault: () => { prevented = true },
+        ...overrides,
+      },
+      wasPrevented: () => prevented,
+    }
+  }
+
+  const selected = []
+  let enters = 0
+  const run = (overrides, opts = {}) => {
+    const { event, wasPrevented } = makeEvent(overrides)
+    threadQuestion.handleQuestionKeydown(event, {
+      disabled: false,
+      optionsCount: 2,
+      onSelect: idx => selected.push(idx),
+      onEnter: () => { enters++ },
+      ...opts,
+    })
+    return wasPrevented()
+  }
+
+  // Works when focus rests on the heading outside <form> (post-Next state)
+  assert.equal(run({ key: '2', target: { tagName: 'SPAN' } }), true)
+  assert.deepEqual(selected, [1])
+  assert.equal(focusRadio1.length, 1)
+
+  // N+1 focuses custom input; out-of-range digit and optionsCount: 0 do nothing
+  assert.equal(run({ key: '3' }), true)
+  assert.equal(textFocusCount, 1)
+  assert.equal(run({ key: '4' }), false)
+  assert.equal(run({ key: '1' }, { optionsCount: 0 }), false)
+  assert.deepEqual(selected, [1])
+
+  // Text input, textarea, contentEditable, and modifier keys are ignored
+  assert.equal(run({ key: '1', target: { tagName: 'INPUT', type: 'text' } }), false)
+  assert.equal(run({ key: '1', target: { tagName: 'TEXTAREA' } }), false)
+  assert.equal(run({ key: '1', target: { tagName: 'DIV', isContentEditable: true } }), false)
+  assert.equal(run({ key: '1', metaKey: true }), false)
+  assert.equal(run({ key: '1', ctrlKey: true }), false)
+  assert.equal(run({ key: '1', altKey: true }), false)
+  assert.deepEqual(selected, [1])
+
+  // Enter only triggers onEnter on a radio input, not on a button or heading
+  assert.equal(run({ key: 'Enter', target: { tagName: 'BUTTON' } }), false)
+  assert.equal(run({ key: 'Enter', target: { tagName: 'H3' } }), false)
+  assert.equal(run({ key: 'Enter', target: { tagName: 'INPUT', type: 'radio' } }), true)
+  assert.equal(enters, 1)
+
+  // Disabled state returns early for both digits and Enter
+  assert.equal(run({ key: '1' }, { disabled: true }), false)
+  assert.equal(run({ key: 'Enter', target: { tagName: 'INPUT', type: 'radio' } }, { disabled: true }), false)
+  assert.deepEqual(selected, [1])
+  assert.equal(enters, 1)
+
+  // focusQuestionCustomInput ignores input/button clicks and focuses text input otherwise
+  let customFocused = 0
+  const customContainer = { querySelector: () => ({ focus: () => { customFocused++ } }) }
+  threadQuestion.focusQuestionCustomInput({ target: { tagName: 'INPUT' }, currentTarget: customContainer })
+  threadQuestion.focusQuestionCustomInput({ target: { tagName: 'SPAN', closest: sel => sel === 'button' ? {} : null }, currentTarget: customContainer })
+  assert.equal(customFocused, 0)
+  threadQuestion.focusQuestionCustomInput({ target: { tagName: 'SPAN', closest: () => null }, currentTarget: customContainer })
+  assert.equal(customFocused, 1)
 })
 
 test('reducer folds item.updated, extracts top-level and grandchild subagents, and markdown resolves conversation:// links safely', async () => {

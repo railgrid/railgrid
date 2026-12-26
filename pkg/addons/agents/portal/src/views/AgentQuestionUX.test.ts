@@ -3,7 +3,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import questionCardSource from '../components/AgentQuestionCard.vue?raw'
 import chatMessageSource from './ChatMessage.vue?raw'
-import { skippedQuestionResponse, questionPresentation } from '../question-presentation'
+import { focusQuestionCustomInput, handleQuestionKeydown, skippedQuestionResponse, questionPresentation } from '../question-presentation'
 
 const cardScript = questionCardSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const compiledCard = ts.transpileModule(
@@ -17,10 +17,13 @@ const replySlice = chatMessageSource.match(
 )?.[0] ?? ''
 const compiledReply = ts.transpileModule(replySlice, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText
 
-function setupQuestionCard(questions: Array<{ id: string; prompt: string; options?: Array<{ label: string; description?: string }> }>) {
+function setupQuestionCard(
+  questions?: Array<{ id: string; prompt: string; options?: Array<{ label: string; description?: string }> }>,
+  promptOverride?: string,
+) {
   const props = reactive({
     questionId: 'q-req-1',
-    prompt: questions.map(q => q.prompt).join('\n'),
+    prompt: promptOverride ?? (questions?.map(q => q.prompt).join('\n') ?? ''),
     questions,
     blocking: true,
     busy: false,
@@ -31,13 +34,13 @@ function setupQuestionCard(questions: Array<{ id: string; prompt: string; option
   const emit = vi.fn()
   const state = new Function(
     'computed', 'nextTick', 'ref', 'useId', 'watch',
-    'questionPresentation', 'skippedQuestionResponse',
+    'focusQuestionCustomInput', 'handleQuestionKeydown', 'questionPresentation', 'skippedQuestionResponse',
     'withDefaults', 'defineProps', 'defineEmits',
     `${compiledCard}
-    return { replies, customDrafts, activeIndex, activeQuestion, hasOtherInvalidReply, collapsed, isCollapsed, confirmingDismiss, skipQuestion, requestDismissQuestion, dismissQuestion, setReply, advanceGroup }`,
+    return { choice, draft, replies, customDrafts, activeIndex, activeQuestion, hasOtherInvalidReply, collapsed, isCollapsed, confirmingDismiss, skipQuestion, requestDismissQuestion, dismissQuestion, setReply, advanceGroup, handleCardKeydown }`,
   )(
     computed, nextTick, ref, () => 'qid', watch,
-    questionPresentation, skippedQuestionResponse,
+    focusQuestionCustomInput, handleQuestionKeydown, questionPresentation, skippedQuestionResponse,
     <T,>(p: T) => p, () => props, () => emit,
   )
   return { emit, props, ...state }
@@ -54,16 +57,121 @@ function evalQuestionReplies(message: { id: string; content: string; questionPro
 }
 
 describe('AgentQuestionCard structured multi-choice UX', () => {
-  it('renders single-row header with collapse control, numbered badges, and pencil custom input', () => {
+  it('renders single-row header with borderless controls, unbolded numbered options, inline Other input, and Submit button', () => {
     expect(questionCardSource).toContain('class="agents-question-card__header"')
     expect(questionCardSource).toContain('class="agents-question-card__dot"')
+    expect(questionCardSource).toContain('class="k-btn k-btn--text agents-question-card__header-btn agents-question-card__arrow"')
     expect(questionCardSource).toContain('class="k-btn k-btn--text agents-question-card__header-btn agents-question-card__collapse"')
     expect(questionCardSource).toContain('class="k-btn k-btn--text agents-question-card__header-btn agents-question-card__dismiss"')
-    expect(questionCardSource).toContain("hasOtherInvalidReply ? 'Review replies' : 'Send'")
+    expect(questionCardSource).toContain("hasOtherInvalidReply ? 'Review replies' : 'Submit'")
+    expect(questionCardSource).toContain('aria-label="Submit answer"')
     expect(questionCardSource).toContain(':has([aria-invalid="true"])')
     expect(questionCardSource).not.toContain('.agents-question-card__group .agents-question-card__input')
+    expect(questionCardSource).not.toContain('<strong>')
     expect(questionCardSource).toContain('<span class="agents-question-card__number" aria-hidden="true">{{ index + 1 }}</span>')
-    expect(questionCardSource).toContain('<Pencil :size="16" :stroke-width="1.75" aria-hidden="true" />')
+    expect(questionCardSource).toContain('Other (write your answer)')
+    expect(questionCardSource).toContain('<Pencil v-else :size="14" :stroke-width="1.75" aria-hidden="true" />')
+  })
+
+  it('reuses shared keyboard helpers on the root section and supports multi, single, and disabled states', () => {
+    expect(questionCardSource).toMatch(/import\s+\{[^}]*\bfocusQuestionCustomInput\b[^}]*\bhandleQuestionKeydown\b[^}]*\}\s+from\s+'\.\.\/question-presentation'/)
+    expect(questionCardSource).toContain('@keydown="handleCardKeydown"')
+    expect(questionCardSource).not.toMatch(/<form[^>]*@keydown=/)
+
+    const focusRadio = vi.fn()
+    const focusText = vi.fn()
+    const fakeSection = {
+      querySelectorAll: () => [{ focus: focusRadio }, { focus: focusRadio }],
+      querySelector: () => ({ focus: focusText }),
+    }
+    const keyEvent = (key: string, overrides: Record<string, unknown> = {}) => ({
+      key,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      target: { tagName: 'DIV' },
+      currentTarget: fakeSection,
+      preventDefault: vi.fn(),
+      ...overrides,
+    })
+
+    // Multi-question flow across Next, including heading focus outside <form>
+    const multi = setupQuestionCard([
+      { id: 'unit', prompt: 'Which unit?', options: [{ label: 'Fahrenheit' }, { label: 'Celsius' }] },
+      { id: 'theme', prompt: 'Which theme?', options: [{ label: 'Light' }, { label: 'Dark' }] },
+    ])
+    const fromInput = keyEvent('2', { target: { tagName: 'INPUT', type: 'text' } })
+    multi.handleCardKeydown(fromInput)
+    expect(fromInput.preventDefault).not.toHaveBeenCalled()
+    expect(multi.replies.value).toEqual({})
+
+    const withMeta = keyEvent('1', { metaKey: true })
+    multi.handleCardKeydown(withMeta)
+    expect(withMeta.preventDefault).not.toHaveBeenCalled()
+
+    const q1Pick = keyEvent('1')
+    multi.handleCardKeydown(q1Pick)
+    expect(q1Pick.preventDefault).toHaveBeenCalled()
+    expect(multi.replies.value).toEqual({ unit: 'Fahrenheit' })
+    expect(focusRadio).toHaveBeenCalledTimes(1)
+
+    const q1Next = keyEvent('Enter', { target: { tagName: 'INPUT', type: 'radio' } })
+    multi.handleCardKeydown(q1Next)
+    expect(q1Next.preventDefault).toHaveBeenCalled()
+    expect(multi.activeIndex.value).toBe(1)
+
+    // Focus moved to <h3 ref="questionHeading"> outside <form>; shortcut still works on section
+    const q2Pick = keyEvent('2', { target: { tagName: 'H3' } })
+    multi.handleCardKeydown(q2Pick)
+    expect(q2Pick.preventDefault).toHaveBeenCalled()
+    expect(multi.replies.value).toEqual({ unit: 'Fahrenheit', theme: 'Dark' })
+
+    const q2Other = keyEvent('3', { target: { tagName: 'H3' } })
+    multi.handleCardKeydown(q2Other)
+    expect(q2Other.preventDefault).toHaveBeenCalled()
+    expect(focusText).toHaveBeenCalledTimes(1)
+
+    const q2Submit = keyEvent('Enter', { target: { tagName: 'INPUT', type: 'radio' } })
+    multi.handleCardKeydown(q2Submit)
+    expect(q2Submit.preventDefault).toHaveBeenCalled()
+    expect(multi.emit).toHaveBeenCalledWith('answer', { unit: 'Fahrenheit', theme: 'Dark' })
+
+    // Single-question flow (select + custom focus + send)
+    const single = setupQuestionCard(undefined, 'Pick one\nOptions:\n- Plan feature: Plan first\n- Fix bug: Debug now')
+    const singlePick = keyEvent('2')
+    single.handleCardKeydown(singlePick)
+    expect(singlePick.preventDefault).toHaveBeenCalled()
+    expect(single.choice.value).toBe('Fix bug')
+
+    const singleOther = keyEvent('3')
+    single.handleCardKeydown(singleOther)
+    expect(singleOther.preventDefault).toHaveBeenCalled()
+    expect(focusText).toHaveBeenCalledTimes(2)
+
+    const singleEnter = keyEvent('Enter', { target: { tagName: 'INPUT', type: 'radio' } })
+    single.handleCardKeydown(singleEnter)
+    expect(singleEnter.preventDefault).toHaveBeenCalled()
+    expect(single.emit).toHaveBeenCalledWith('answer', 'Fix bug')
+
+    // Early returns when disabled, busy, resolved, collapsed, or confirmingDismiss
+    for (const mutate of [
+      (c: typeof single) => { c.props.disabled = true },
+      (c: typeof single) => { c.props.busy = true },
+      (c: typeof single) => { c.props.resolved = 'answered' },
+      (c: typeof single) => { c.collapsed.value = true },
+      (c: typeof single) => { c.confirmingDismiss.value = true },
+    ]) {
+      const card = setupQuestionCard(undefined, 'Pick one\nOptions:\n- Alpha: First\n- Beta: Second')
+      mutate(card)
+      const digit = keyEvent('1')
+      const enter = keyEvent('Enter', { target: { tagName: 'INPUT', type: 'radio' } })
+      card.handleCardKeydown(digit)
+      card.handleCardKeydown(enter)
+      expect(digit.preventDefault).not.toHaveBeenCalled()
+      expect(enter.preventDefault).not.toHaveBeenCalled()
+      expect(card.choice.value).toBe('')
+      expect(card.emit).not.toHaveBeenCalled()
+    }
   })
 
   it('does not show Review replies when only the active single or final question is unanswered', () => {

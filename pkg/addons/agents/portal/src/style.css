@@ -784,7 +784,7 @@ railgrid-addon-agents .agents-resource-fields .agents-resource-fieldset > legend
 railgrid-addon-agents form.agents-resource-edit-form { gap: 0; padding: 0; }
 
 :where(railgrid-addon-agents) .agents-form-field,
-:where(railgrid-addon-agents) label:not(:where(.agents-model-create label, [data-resource-table] label)) { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
+:where(railgrid-addon-agents) label:not(:where(.agents-model-create label, [data-resource-table] label, .k-ai-request-card label)) { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
 railgrid-addon-agents .agents-grid2 {
   display: grid;
   /* Keep two columns at most, and stack before either field shrinks below 20rem. */
@@ -2621,7 +2621,7 @@ railgrid-addon-agents .agents-inbox-detail .agents-question-card {
 railgrid-addon-agents .agents-inbox-detail .agents-question-card__header--plain {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
-railgrid-addon-agents .agents-inbox-detail .agents-question-card__custom {
+railgrid-addon-agents .agents-inbox-detail .agents-question-card__custom--plain {
   padding-inline: 10px; border: 1px solid var(--color-border-default); border-radius: 4px;
   background: var(--color-surface);
 }
