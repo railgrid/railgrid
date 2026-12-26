@@ -24,6 +24,7 @@ import type {
 } from './types'
 import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
 import { isAITurnProgressActive, type AIPlanStepStatus, type AIPlanStepView, type AIPlanView, type AITurnProgressStatus } from '../conversation'
+import { compareTimestamps, isTimestampNewer } from './sessionFreshness'
 
 export interface ChatState {
   sessionID: string
@@ -31,6 +32,10 @@ export interface ChatState {
   // resumes (afterSequence).
   lastSeq: number
   session?: Session
+  // sessionMetadataVersion increments only on session.created / session.updated
+  // events so consumers can distinguish server session replacements from
+  // monotonic updatedAt/eventSeq advancement on non-session events.
+  sessionMetadataVersion?: number
   items: Map<string, Item>
   turns: Map<string, Turn>
   requests: Map<string, Request>
@@ -389,11 +394,15 @@ export function applySnapshot(state: ChatState, snapshot: SessionSnapshot): Chat
 export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
   if (event.seq && event.seq <= state.lastSeq) return state
   if (event.sessionID && event.sessionID !== state.sessionID) return state
+  const isNewSeq = Boolean(event.seq && event.seq > state.lastSeq)
   const data = record(event.data)
   switch (event.type) {
     case 'session.created':
     case 'session.updated':
-      if (data.session) state.session = data.session as Session
+      if (data.session) {
+        state.session = data.session as Session
+        state.sessionMetadataVersion = (state.sessionMetadataVersion ?? 0) + 1
+      }
       break
     case 'turn.started':
     case 'turn.running':
@@ -498,6 +507,19 @@ export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
     default:
       break
   }
+  if (isNewSeq && state.session) {
+    const nextUpdatedAt = isTimestampNewer(event.createdAt, state.session.updatedAt)
+      ? event.createdAt
+      : state.session.updatedAt
+    const nextEventSeq = Math.max(state.session.eventSeq ?? 0, event.seq)
+    if (nextUpdatedAt !== state.session.updatedAt || nextEventSeq !== state.session.eventSeq) {
+      state.session = {
+        ...state.session,
+        updatedAt: nextUpdatedAt,
+        eventSeq: nextEventSeq,
+      }
+    }
+  }
   if (event.seq) state.lastSeq = Math.max(state.lastSeq, event.seq)
   state.version++
   return state
@@ -511,7 +533,7 @@ export function isTurnActive(turn: Turn | undefined): boolean {
 export function activeTurn(state: ChatState): Turn | undefined {
   let found: Turn | undefined
   for (const turn of state.turns.values()) {
-    if (isTurnActive(turn) && (!found || turn.createdAt > found.createdAt)) found = turn
+    if (isTurnActive(turn) && (!found || compareTimestamps(turn.createdAt, found.createdAt) > 0)) found = turn
   }
   return found
 }
@@ -519,7 +541,7 @@ export function activeTurn(state: ChatState): Turn | undefined {
 // latestTurn is the most recent turn in the session.
 export function latestTurn(state: ChatState): Turn | undefined {
   let found: Turn | undefined
-  for (const turn of state.turns.values()) if (!found || turn.createdAt > found.createdAt) found = turn
+  for (const turn of state.turns.values()) if (!found || compareTimestamps(turn.createdAt, found.createdAt) > 0) found = turn
   return found
 }
 
@@ -527,7 +549,7 @@ export function latestTurn(state: ChatState): Turn | undefined {
 export function pendingRequests(state: ChatState): Request[] {
   return [...state.requests.values()]
     .filter(request => request.state === 'pending' && !turnEnded(state, request.turnID))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .sort((a, b) => compareTimestamps(a.createdAt, b.createdAt))
 }
 
 function turnEnded(state: ChatState, turnID: string): boolean {

@@ -2,6 +2,7 @@
 // empty folder creation and pure chronological / grouped-by-folder sorting.
 
 import { ref } from 'vue'
+import { compareTimestampsDesc } from '@portal/agentkit/thread/sessionFreshness'
 import { resolveSessionProjects } from './projectAffinity'
 import type { ThreadGroupBy, ThreadSortBy } from './threadSidebarPrefs'
 import { sessionLabel, type Session } from './types'
@@ -371,16 +372,16 @@ export function sortAggregateThreads(
   if (sortBy === 'title') {
     return list.sort((a, b) =>
       sessionLabel(a.session).localeCompare(sessionLabel(b.session), undefined, { sensitivity: 'base' })
-      || (b.session.updatedAt || '').localeCompare(a.session.updatedAt || ''),
+      || compareTimestampsDesc(a.session.updatedAt, b.session.updatedAt),
     )
   }
   if (sortBy === 'created') {
     return list.sort((a, b) =>
-      (b.session.createdAt || b.session.updatedAt || '').localeCompare(a.session.createdAt || a.session.updatedAt || ''),
+      compareTimestampsDesc(a.session.createdAt || a.session.updatedAt, b.session.createdAt || b.session.updatedAt),
     )
   }
   return list.sort((a, b) =>
-    (b.session.updatedAt || b.session.createdAt || '').localeCompare(a.session.updatedAt || a.session.createdAt || ''),
+    compareTimestampsDesc(a.session.updatedAt || a.session.createdAt, b.session.updatedAt || b.session.createdAt),
   )
 }
 

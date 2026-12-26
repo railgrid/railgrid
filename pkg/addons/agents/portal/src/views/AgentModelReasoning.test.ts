@@ -13,6 +13,7 @@ import {
   reasoningOptionsForModel,
 } from '@portal/agentkit/modelReasoning'
 import { edgeHarnessModelsForAgent, modelUnreadyMessage } from '../agent-config'
+import { mergeSessionMonotonic } from '@portal/agentkit/thread/sessionFreshness'
 
 const section = chatSource.match(
   /\/\/ ---- per-thread model and reasoning effort ------------------------------------------[\s\S]*?(?=\n\/\/ ---- readiness:)/,
@@ -131,7 +132,7 @@ function setupModelPicker(options: {
     'computed', 'ref', 'revision', 'props', 'propsProxy', 'slots', 'agent', 'harnessBacked', 'user',
     'sessionID', 'sessions', 'activeSession', 'chat', 'chatVersion',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel', 'detectAIModelBrand', 'harnessLabelForName', 'providerTypeForHarness', 'loadAgentModelPreference', 'saveAgentModelPreference', 'edgeHarnessModelsForAgent', 'modelUnreadyMessage',
-    'captureAuthority', 'authorityIsCurrent',
+    'captureAuthority', 'authorityIsCurrent', 'mergeSessionMonotonic',
     `${compiled.replace(/props\./g, 'propsProxy.')}
     return {
       draftModel, draftReasoningEffortByModel, menuModels, showModelReasoningPicker, showUnifiedModelMenu, harnessDisplayLabel, hasComposerActions,
@@ -142,7 +143,7 @@ function setupModelPicker(options: {
     computed, ref, revision, props, propsProxy, slots, agent, harnessBacked, user,
     sessionID, sessions, activeSession, chat, chatVersion,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel, detectAIModelBrand, harnessLabelForName, providerTypeForHarness, loadAgentModelPreference, saveAgentModelPreference, edgeHarnessModelsForAgent, modelUnreadyMessage,
-    () => ({ api: { editSession } }), () => true,
+    () => ({ api: { editSession } }), () => true, mergeSessionMonotonic,
   )
 
   return { editSession, sessions, props, revision, ...state }

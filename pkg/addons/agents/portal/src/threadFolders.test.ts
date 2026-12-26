@@ -31,6 +31,7 @@ import {
   readThreadSidebarPrefs,
   writeThreadSidebarPrefs,
 } from './threadSidebarPrefs'
+import { latestSessionForProject, latestThreadForProject } from './projectAffinity'
 import type { Session } from './types'
 
 function session(id: string, settings?: Record<string, unknown>, project = ''): Session {
@@ -611,5 +612,69 @@ describe('threadFolders', () => {
       { projectOrder: ['p:beta'] },
     )
     expect(flat.map(g => g.key)).toEqual(['__flat__'])
+  })
+
+  it('orders RFC3339Nano timestamps chronologically with and without fractional seconds', () => {
+    const wholeSecond: AggregateThread = {
+      agentName: 'helper',
+      agentDisplayName: 'Helper',
+      session: {
+        ...session('s-whole'),
+        title: 'Same Title',
+        createdAt: '2026-12-26T01:27:32Z',
+        updatedAt: '2026-12-26T01:27:32Z',
+      },
+    }
+    const halfSecond: AggregateThread = {
+      agentName: 'helper',
+      agentDisplayName: 'Helper',
+      session: {
+        ...session('s-half'),
+        title: 'Same Title',
+        createdAt: '2026-12-26T01:27:32.5Z',
+        updatedAt: '2026-12-26T01:27:32.5Z',
+      },
+    }
+    const nanoLater: AggregateThread = {
+      agentName: 'helper',
+      agentDisplayName: 'Helper',
+      session: {
+        ...session('s-nano'),
+        title: 'Same Title',
+        createdAt: '2026-12-26T01:27:32.5000001Z',
+        updatedAt: '2026-12-26T01:27:32.5000001Z',
+      },
+    }
+    const offsetEarlier: AggregateThread = {
+      agentName: 'helper',
+      agentDisplayName: 'Helper',
+      session: {
+        ...session('s-offset'),
+        title: 'Same Title',
+        createdAt: '2026-12-26T02:27:31.9+01:00',
+        updatedAt: '2026-12-26T02:27:31.9+01:00',
+      },
+    }
+
+    const input = [offsetEarlier, wholeSecond, halfSecond, nanoLater]
+    expect(sortAggregateThreads(input, 'updated').map(e => e.session.id)).toEqual([
+      's-nano', 's-half', 's-whole', 's-offset',
+    ])
+    expect(sortAggregateThreads(input, 'created').map(e => e.session.id)).toEqual([
+      's-nano', 's-half', 's-whole', 's-offset',
+    ])
+    expect(sortAggregateThreads(input, 'title').map(e => e.session.id)).toEqual([
+      's-nano', 's-half', 's-whole', 's-offset',
+    ])
+
+    // projectAffinity selectors also respect RFC3339Nano timestamps within the same second.
+    const projEntries: AggregateThread[] = [
+      { ...wholeSecond, session: { ...wholeSecond.session, settings: { project: 'alpha' } } },
+      { ...halfSecond, session: { ...halfSecond.session, settings: { project: 'alpha' } } },
+    ]
+    expect(latestThreadForProject('alpha', projEntries, () => 'alpha')?.session.id).toBe('s-half')
+    expect(
+      latestSessionForProject('c-nano', 'helper', 'alpha', projEntries.map(e => e.session)),
+    ).toBe('s-half')
   })
 })

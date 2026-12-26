@@ -5,6 +5,7 @@ import railItemSource from './ThreadRailItem.vue?raw'
 import titleControlSource from './ChatTitleControl.vue?raw'
 import chatSource from '../views/AgentChat.vue?raw'
 import { splitSearchHighlights } from '@portal/agentkit/ai'
+import { mergeSessionMonotonic, pickFresherSession } from '@portal/agentkit/thread/sessionFreshness'
 import { sessionLabel } from '../types'
 
 function extractScript(source: string): string {
@@ -144,7 +145,7 @@ function mountAgentChatInlineRename(options: {
   const state = scope.run(() => new Function(
     'computed', 'ref', 'shallowRef', 'watch',
     'props', 'sessions', 'sessionID', 'pendingTitles', 'clearPendingTitle', 'sessionLabel', 'sessionDisplayTitle', 'emit', 'toast',
-    'emptyChatState', 'captureAuthority', 'authorityIsCurrent',
+    'emptyChatState', 'captureAuthority', 'authorityIsCurrent', 'pickFresherSession', 'mergeSessionMonotonic',
     `${compiled}
     return {
       chat, chatVersion, activeSession, activeSessionLabel,
@@ -157,6 +158,8 @@ function mountAgentChatInlineRename(options: {
     () => ({ sessionID: sessionID.value, session: undefined }),
     () => authority,
     () => true,
+    pickFresherSession,
+    mergeSessionMonotonic,
   ))!
   if (options.chatSession) {
     state.chat.value = { sessionID: options.chatSession.id, session: options.chatSession }

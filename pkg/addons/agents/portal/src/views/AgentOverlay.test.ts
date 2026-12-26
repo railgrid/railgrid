@@ -5,6 +5,7 @@ import overlaySource from './AgentOverlay.vue?raw'
 import chatSource from './AgentChat.vue?raw'
 import { listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor } from '../routes'
+import { pickFresherSession } from '@portal/agentkit/thread/sessionFreshness'
 
 const overlayScript = overlaySource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const templateStart = overlaySource.indexOf('<template>')
@@ -184,18 +185,19 @@ function mountChatSessionLabelLogic() {
   const emit = vi.fn()
   const sessionLabelFn = (info: { id: string; title?: string }) => info.title || info.id
   const result = new Function(
-    'computed', 'ref', 'shallowRef', 'watch',
-    'sessions', 'sessionID', 'sessionLabel', 'sessionDisplayTitle', 'pendingTitles', 'emit', 'emptyChatState',
+    'computed', 'ref', 'shallowRef', 'watch', 'props',
+    'sessions', 'sessionID', 'sessionLabel', 'sessionDisplayTitle', 'pendingTitles', 'emit', 'emptyChatState', 'pickFresherSession',
     `${compiled}
     return { chat, chatVersion, activeSessionLabel, activeSessionHasServerTitle }`,
   )(
-    computed, ref, shallowRef, watch,
+    computed, ref, shallowRef, watch, {},
     sessions, sessionID,
     sessionLabelFn,
     (info: { id: string; title?: string }) => info.title?.trim() || pendingTitles.value[info.id] || sessionLabelFn(info),
     pendingTitles,
     emit,
     () => ({}),
+    pickFresherSession,
   )
 
   return { ...result, sessions, sessionID, pendingTitles, emit }

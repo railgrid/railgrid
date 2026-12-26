@@ -1,3 +1,5 @@
+import { compareTimestamps, isTimestampNewer } from './thread/sessionFreshness'
+
 export interface AssistantThreadReadStateThread {
   id: string
   updatedAt: string
@@ -101,7 +103,7 @@ function writeState(
 function updatedAfterSeen(updatedAt: string, seenAt: string): boolean {
   const updated = Date.parse(updatedAt)
   const seen = Date.parse(seenAt)
-  if (Number.isFinite(updated) && Number.isFinite(seen)) return updated > seen
+  if (Number.isFinite(updated) && Number.isFinite(seen)) return compareTimestamps(updatedAt, seenAt) > 0
   return updatedAt !== seenAt
 }
 
@@ -130,7 +132,7 @@ export function reconcileAssistantThreadReadState(
     if (!threadID || !updatedAt) continue
     const previous = stored?.seen[threadID]
     if (threadID === normalizeThreadID(activeThreadID)) {
-      seen[threadID] = updatedAt
+      seen[threadID] = previous && isTimestampNewer(previous, updatedAt) ? previous : updatedAt
       delete manualUnread[threadID]
       continue
     }
@@ -162,9 +164,11 @@ export function markAssistantThreadRead(
   if (!scopeKey || !threadID || !updatedAt) return
   const stored = readState(scopeKey, storage) ?? { version: 1, seen: {}, manualUnread: {} }
   const { [threadID]: _removed, ...manualUnread } = stored.manualUnread
+  const previous = stored.seen[threadID]
+  const nextSeen = previous && isTimestampNewer(previous, updatedAt) ? previous : updatedAt
   writeState(scopeKey, {
     version: 1,
-    seen: { ...stored.seen, [threadID]: updatedAt },
+    seen: { ...stored.seen, [threadID]: nextSeen },
     manualUnread,
   }, storage)
 }

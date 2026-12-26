@@ -88,6 +88,7 @@ import {
   activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, availableCommandsOf, emptyChatState, oldestItemSeq,
   pendingRequests, project, pullRequestsFromSession, pullRequestsOf, subagentsOf, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
+import { compareTimestampsDesc, mergeSessionMonotonic, pickFresherSession } from '@portal/agentkit/thread/sessionFreshness'
 import {
   authorLabel, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
   readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
@@ -200,7 +201,7 @@ async function loadSessions(): Promise<void> {
     const visibleSessions = page.items.filter(s =>
       s.settings?.kind !== 'side-question' || s.id === props.threadId || s.id === sessionID.value,
     )
-    sessions.value = [...visibleSessions].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    sessions.value = [...visibleSessions].sort((a, b) => compareTimestampsDesc(a.updatedAt, b.updatedAt))
     for (const s of sessions.value) {
       if (s.title?.trim()) clearPendingTitle(s.id)
       syncSessionProjectFromServer(authority.api.cluster, name, s)
@@ -232,8 +233,10 @@ watch(() => Boolean(props.compact && props.chatsOpen), open => {
 })
 
 const activeSession = computed(() =>
-  sessions.value.find(session => session.id === sessionID.value)
-  ?? (props.selectedSession?.id === sessionID.value ? props.selectedSession : undefined),
+  pickFresherSession(
+    sessions.value.find(session => session.id === sessionID.value),
+    props.selectedSession?.id === sessionID.value ? props.selectedSession : undefined,
+  ),
 )
 
 // ---- the open session's journal ------------------------------------------------
@@ -354,13 +357,11 @@ function hydrateSnapshotMetadata(
   if (!opts?.prefetched && snapshot.session?.id) {
     const index = sessions.value.findIndex(item => item.id === snapshot.session!.id)
     if (index >= 0) {
-      sessions.value.splice(index, 1, {
-        ...sessions.value[index],
-        ...snapshot.session,
-        activeTurnID: snapshot.session.activeTurnID || undefined,
-        activeTurnStatus: snapshot.session.activeTurnStatus || undefined,
-        activeRequestKind: snapshot.session.activeRequestKind || undefined,
-      })
+      sessions.value.splice(
+        index,
+        1,
+        mergeSessionMonotonic(sessions.value[index], snapshot.session, { replaceActiveTurn: true }),
+      )
     }
   }
   const currentSession = sessions.value.find(item => item.id === id)
@@ -603,8 +604,10 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
   const api = props.api
   const name = props.name
   const cached = opts?.fresh ? undefined : getCachedThread(api.cluster, name, id)
-  const existingSession = sessions.value.find(item => item.id === id)
-    ?? (props.selectedSession?.id === id ? props.selectedSession : undefined)
+  const listedSession = sessions.value.find(item => item.id === id)
+  const propSession = props.selectedSession?.id === id ? props.selectedSession : undefined
+  const fresherKnownSession = pickFresherSession(listedSession, propSession)
+  const existingSession = fresherKnownSession
     ?? (chat.value?.session?.id === id ? chat.value.session : { id })
   const knownProjects = resolveSessionProjects(api.cluster, name, existingSession)
   if (knownProjects.length) persistedProjectsBySession.set(id, knownProjects)
@@ -633,6 +636,11 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
         persistedProjectsBySession.set(id, restoredProjects)
       }
       emitSessionProjects(id, restoredProjects)
+    }
+    if (fresherKnownSession) {
+      cached.state.session = cached.state.session
+        ? mergeSessionMonotonic(cached.state.session, fresherKnownSession, { replaceActiveTurn: true })
+        : fresherKnownSession
     }
     emitUIArtifacts(uiArtifactsOf(cached.state))
     emitSubagents(subagentsOf(cached.state))
@@ -720,6 +728,13 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
         clearTransientState()
       }
       applySnapshot(state, snapshot)
+      const latestKnownSession = pickFresherSession(
+        sessions.value.find(item => item.id === id),
+        props.selectedSession?.id === id ? props.selectedSession : undefined,
+      )
+      if (latestKnownSession && state.session) {
+        state.session = mergeSessionMonotonic(state.session, latestKnownSession, { replaceActiveTurn: true })
+      }
       // Seed seen tool items BEFORE tail-only SSE starts so historical items
       // never fire live edit-session calls or creation toasts on reload.
       seedSeenSetsFromState(state, opts)
@@ -843,7 +858,7 @@ watch(() => { chatVersion.value; return chat.value?.session }, session => {
   if (!session) return
   if (session.title?.trim()) clearPendingTitle(session.id)
   const index = sessions.value.findIndex(item => item.id === session.id)
-  if (index >= 0) sessions.value.splice(index, 1, { ...sessions.value[index], ...session })
+  if (index >= 0) sessions.value.splice(index, 1, mergeSessionMonotonic(sessions.value[index], session))
   const pList = projectsFromSession(session)
   if (pList.length) {
     setSessionProjectsCache(props.api.cluster, props.name, session.id, pList)
@@ -1714,9 +1729,9 @@ function isAllowedSessionModel(clean: string): boolean {
 function applyUpdatedSessionRecord(updated: Session): void {
   if (updated.title?.trim()) clearPendingTitle(updated.id)
   const idx = sessions.value.findIndex(item => item.id === updated.id)
-  if (idx >= 0) sessions.value.splice(idx, 1, { ...sessions.value[idx], ...updated })
+  if (idx >= 0) sessions.value.splice(idx, 1, mergeSessionMonotonic(sessions.value[idx], updated))
   if (chat.value && chat.value.sessionID === updated.id) {
-    chat.value.session = chat.value.session ? { ...chat.value.session, ...updated } : updated
+    chat.value.session = chat.value.session ? mergeSessionMonotonic(chat.value.session, updated) : updated
     chatVersion.value++
   }
 }
@@ -1975,7 +1990,7 @@ watch(
     lastSyncedSessionSig = sig
     const idx = sessions.value.findIndex(item => item.id === liveSession.id)
     if (idx >= 0) {
-      sessions.value.splice(idx, 1, { ...sessions.value[idx], ...liveSession })
+      sessions.value.splice(idx, 1, mergeSessionMonotonic(sessions.value[idx], liveSession))
     }
     emit('session-updated', { agent: props.name, session: liveSession })
   },

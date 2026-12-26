@@ -36,6 +36,9 @@ import { deleteProject } from '../projectsApi'
 import { isSessionProjectUnlinked, syncSessionProjectFromServer } from '../projectAffinity'
 import { activeRequestKindForTurn, isWaitingOnQuestion, sessionLabel } from '../types'
 import { emptyChatState, pendingRequests } from '../chat/reducer'
+import { mergeSessionMonotonic, pickFresherSession } from '@portal/agentkit/thread/sessionFreshness'
+import { assistantThreadReadStateStorageKey } from '@portal/agentkit/threadReadState'
+import { clearAllThreadCachesForTest, getCachedThread, MAX_SSE_CATCHUP_EVENTS, putCachedThread } from '../chat/threadCache'
 import { pathFor } from '../routes'
 import { activateAgentWorkbenchTab, enrichWorkbenchForProject } from '../agent-workbench'
 import { resetNotificationAudioContextForTest } from '../threadNotifications'
@@ -1409,7 +1412,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const hooks = new Function(
       'activeEntries', 'settledEntries', 'activeSessionID', 'activeAgent', 'chatRef',
       'renamingKey', 'actioningKey', 'clearHoverCard', 'closeRowMenu',
-      'threadKey', 'pendingTitles', 'clearPendingTitle', 'sessionLabel', 'props', 'toast', 'unmounted',
+      'threadKey', 'pendingTitles', 'clearPendingTitle', 'sessionLabel', 'props', 'toast', 'unmounted', 'mergeSessionMonotonic',
       `${compiledRename}
       return { startInlineRename, cancelInlineRename, saveInlineRename }`,
     )(
@@ -1422,6 +1425,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       { api: { editSession } },
       toast,
       false,
+      mergeSessionMonotonic,
     )
 
     hooks.startInlineRename(entry)
@@ -3305,7 +3309,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       'props', 'chat', 'sessions', 'sessionID',
       'persistedProjectsBySession', 'seenProjectToolItems', 'seenLiveUIMocks',
       'extractProjectFromToolItem', 'projectsFromSession', 'isSessionProjectUnlinked', 'resolveSessionProjects',
-      'normalizeProjectList', 'sameProjectList', 'extractProjectFromPageContext', 'setSessionProjectsCache', 'emitSessionProjects',
+      'normalizeProjectList', 'sameProjectList', 'extractProjectFromPageContext', 'setSessionProjectsCache', 'emitSessionProjects', 'mergeSessionMonotonic',
       `${compiled}
       return { hydrateSnapshotMetadata, setSessionProjects }`,
     )(
@@ -3325,6 +3329,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       () => '',
       setSessionProjectsCache,
       emitSessionProjects,
+      mergeSessionMonotonic,
     )
 
     runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-3432', snapshot)
@@ -6425,6 +6430,317 @@ describe('mobile thread header and details sheet polish', () => {
       props.threadId = 'deep-2'
       await nextTick()
       expect(setupState.activeThreadHeaderTitle.value).toBe('New chat')
+    } finally {
+      scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+    }
+  })
+})
+
+describe('stale thread cache freshness preservation on click', () => {
+  it('reconciles cached session against fresher selectedSession in AgentChat.openSession before emitting session-updated', async () => {
+    clearAllThreadCachesForTest()
+    const openSessionSlice = chatSource.match(/function openSession\(id: string, opts\?: \{ fresh\?: boolean \}\): void \{[\s\S]*?(?=\nfunction hasTriggeredTurns)/)?.[0] ?? ''
+    const syncWatcherSlice = chatSource.match(/let lastSyncedSessionSig = ''[\s\S]*?(?=\nconst activeSessionShareUrl)/)?.[0] ?? ''
+    const sessionsWatcherSlice = chatSource.match(/\/\/ The session's title follows the journal \(session\.updated\)\.[\s\S]*?(?=\nasync function setSessionProjects)/)?.[0] ?? ''
+    expect(openSessionSlice).toBeTruthy()
+    expect(syncWatcherSlice).toBeTruthy()
+    expect(sessionsWatcherSlice).toBeTruthy()
+
+    const compiled = ts.transpileModule(
+      `${openSessionSlice}\n${sessionsWatcherSlice}\n${syncWatcherSlice}`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText
+
+    const scope = effectScope()
+    try {
+      const staleSession = {
+        id: 's-alpha',
+        createdBy: 'u-1',
+        visibility: 'private' as const,
+        title: 'Old cached title',
+        eventSeq: 5,
+        itemSeq: 2,
+        activeTurnID: 't-old',
+        activeTurnStatus: 'running' as const,
+        createdAt: '2026-12-26T01:00:00Z',
+        updatedAt: '2026-12-26T01:10:00Z',
+      }
+      const olderListSession = {
+        ...staleSession,
+        title: 'Stale list title',
+        eventSeq: 6,
+        updatedAt: '2026-12-26T01:15:00Z',
+      }
+      const freshSelectedSession = {
+        id: 's-alpha',
+        createdBy: 'u-1',
+        visibility: 'private' as const,
+        title: 'Fresh server title',
+        eventSeq: 9,
+        itemSeq: 4,
+        createdAt: '2026-12-26T01:00:00Z',
+        updatedAt: '2026-12-26T01:25:00.5Z',
+      }
+
+      const cachedState = emptyChatState('s-alpha')
+      cachedState.lastSeq = 5
+      cachedState.session = { ...staleSession }
+      putCachedThread('c-cache-fresh', 'codex', 's-alpha', {
+        state: cachedState,
+        hasEarlierMessages: false,
+        runIDs: new Map(),
+        boundProjects: [],
+        cachedAt: Date.now(),
+      })
+
+      const chat = ref<{ sessionID: string; session?: typeof freshSelectedSession & { activeTurnID?: string; activeTurnStatus?: string }; lastSeq: number; turns: Map<string, unknown> } | null>(null)
+      const chatVersion = ref(0)
+      const sessionID = ref('')
+      const selectingSessionID = ref('')
+      const sessionHydrated = ref(false)
+      const messagesHasSnapshot = ref(false)
+      const loadError = ref('')
+      const followStatus = ref('closed')
+      const hasEarlierMessages = ref(false)
+      const runIDs = ref(new Map<string, string>())
+      const sessions = ref([olderListSession])
+      const persistedProjectsBySession = new Map<string, string[]>()
+      const startFollowSpy = vi.fn()
+      const loadWithRetrySpy = vi.fn()
+      const emittedSessionUpdates: Array<{ agent: string; session: typeof freshSelectedSession }> = []
+      const emit = vi.fn((event: string, payload: unknown) => {
+        if (event === 'session-updated') {
+          emittedSessionUpdates.push(payload as { agent: string; session: typeof freshSelectedSession })
+        }
+      })
+
+      const props = reactive({
+        name: 'codex',
+        api: { cluster: 'c-cache-fresh' },
+        selectedSession: freshSelectedSession,
+      })
+
+      const runner = scope.run(() => new Function(
+        'watch', 'props', 'chat', 'chatVersion', 'sessionID', 'selectingSessionID', 'sessionHydrated',
+        'messagesHasSnapshot', 'loadError', 'followStatus', 'hasEarlierMessages', 'runIDs', 'sessions',
+        'persistedProjectsBySession', 'emit', 'getCachedThread', 'putCachedThread', 'invalidateCachedThread',
+        'takeOrJoinPrefetch', 'pickFresherSession', 'mergeSessionMonotonic', 'MAX_SSE_CATCHUP_EVENTS',
+        'SNAPSHOT_LIMIT', 'COLD_SKELETON_DELAY_MS', 'persistCurrentThreadToCache', 'closeFollow',
+        'clearTransientState', 'clearColdSkeletonTimer', 'seedSeenSetsFromState', 'hydrateSnapshotMetadata',
+        'resolveSessionProjects', 'projectsFromSession', 'setSessionProjectsCache', 'emitSessionProjects',
+        'pullRequestsFromSession', 'emitUIArtifacts', 'emitSubagents', 'emitPullRequests', 'uiArtifactsOf',
+        'subagentsOf', 'pullRequestsOf', 'startFollow', 'hasTriggeredTurns', 'loadRunLinks', 'emptyChatState',
+        'loadWithRetry', 'applySnapshot', 'oldestItemSeq', 'isFatalStreamError', 'isNotFound', 'isForbidden',
+        'clearPendingTitle',
+        `let follow = null; let coldSkeletonTimer = null; let lastEmittedUISig = ''; let lastEmittedSubagentsSig = ''; let lastEmittedPullRequestsSig = ''; let lastEmittedTurnSig = '';
+        ${compiled}
+        return { openSession }`,
+      )(
+        watch, props, chat, chatVersion, sessionID, selectingSessionID, sessionHydrated,
+        messagesHasSnapshot, loadError, followStatus, hasEarlierMessages, runIDs, sessions,
+        persistedProjectsBySession, emit, getCachedThread, putCachedThread, () => {},
+        () => null, pickFresherSession, mergeSessionMonotonic, MAX_SSE_CATCHUP_EVENTS,
+        1000, 120, () => {}, () => {},
+        () => {}, () => {}, () => {}, () => [],
+        () => [], () => [], () => {}, () => {},
+        () => [], () => {}, () => {}, () => {}, () => [],
+        () => [], () => [], startFollowSpy, () => false, () => {}, emptyChatState,
+        loadWithRetrySpy, () => {}, () => 1, () => false, () => false, () => false,
+        () => {},
+      )) as { openSession: (id: string) => void }
+
+      sessionID.value = 's-alpha'
+      runner.openSession('s-alpha')
+      await nextTick()
+
+      // SSE fast-path skipped full snapshot while preserving lastSeq for catch-up,
+      // picked fresher props.selectedSession over stale sessions.value entry,
+      // reconciled cached.state.session BEFORE emitting session-updated, and
+      // updated sessions.value monotonically without regressing.
+      expect(loadWithRetrySpy).not.toHaveBeenCalled()
+      expect(startFollowSpy).toHaveBeenCalledTimes(1)
+      expect(chat.value?.lastSeq).toBe(5)
+      expect(chat.value?.session?.updatedAt).toBe('2026-12-26T01:25:00.5Z')
+      expect(chat.value?.session?.eventSeq).toBe(9)
+      expect(chat.value?.session?.itemSeq).toBe(4)
+      expect(chat.value?.session?.title).toBe('Fresh server title')
+      expect(chat.value?.session?.activeTurnID).toBeUndefined()
+      expect(chat.value?.session?.activeTurnStatus).toBeUndefined()
+      expect(sessions.value[0]?.updatedAt).toBe('2026-12-26T01:25:00.5Z')
+      expect(emittedSessionUpdates).toHaveLength(1)
+      expect(emittedSessionUpdates[0]?.session.updatedAt).toBe('2026-12-26T01:25:00.5Z')
+      expect(emittedSessionUpdates[0]?.session.title).toBe('Fresh server title')
+    } finally {
+      scope.stop()
+      clearAllThreadCachesForTest()
+    }
+  })
+
+  it('never regresses updatedAt, sidebar sort order, or threadReadState seen markers on stale onSessionUpdated', async () => {
+    const origWindow = globalThis.window
+    const hadWindow = 'window' in globalThis
+    const storeMap = new Map<string, string>()
+    const localStorageMock = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: localStorageMock,
+        matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const freshAlpha: {
+        id: string
+        createdBy: string
+        visibility: 'private' | 'shared'
+        title: string
+        eventSeq: number
+        itemSeq: number
+        activeTurnID?: string
+        activeTurnStatus?: string
+        createdAt: string
+        updatedAt: string
+      } = {
+        id: 's-alpha',
+        createdBy: 'u-1',
+        visibility: 'private',
+        title: 'Alpha updated in background',
+        eventSeq: 9,
+        itemSeq: 4,
+        createdAt: '2026-12-26T01:00:00Z',
+        updatedAt: '2026-12-26T01:25:00.5Z',
+      }
+      const beta = {
+        id: 's-beta',
+        createdBy: 'u-1',
+        visibility: 'private' as const,
+        title: 'Beta middle',
+        eventSeq: 4,
+        itemSeq: 2,
+        createdAt: '2026-12-26T01:05:00Z',
+        updatedAt: '2026-12-26T01:25:00Z',
+      }
+      const agents = [{ metadata: { name: 'codex' }, spec: { displayName: 'Codex', runtime: { type: 'Model' } } }]
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = {
+        cluster: 'c-stale-click',
+        ctx: { cluster: 'c-stale-click', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [beta, freshAlpha],
+        })),
+        editSession: vi.fn(),
+        discardSession: vi.fn(),
+      }
+      const props = reactive<{ store: typeof fakeStore; api: typeof fakeApi; agent?: string; threadId?: string }>({
+        store: fakeStore,
+        api: fakeApi,
+        agent: 'codex',
+        threadId: 's-alpha',
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          props as unknown as Record<string, unknown>,
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        activeEntries: { value: Array<{ agentName: string; session: typeof freshAlpha }> }
+        filteredActive: { value: Array<{ agentName: string; session: typeof freshAlpha }> }
+        threadsRailScope: { value: string }
+        onSessionUpdated: (info: { agent: string; session: typeof freshAlpha }) => void
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 10))
+      await nextTick()
+
+      // RFC3339Nano sort puts .5Z (s-alpha) ahead of whole-second Z (s-beta).
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['s-alpha', 's-beta'])
+
+      // Stale cached session emitted on click must NOT regress updatedAt, eventSeq, itemSeq,
+      // sidebar order, or threadReadState seen marker.
+      setupState.onSessionUpdated({
+        agent: 'codex',
+        session: {
+          ...freshAlpha,
+          title: 'Stale cached title',
+          eventSeq: 2,
+          itemSeq: 1,
+          updatedAt: '2026-12-26T01:10:00Z',
+        },
+      })
+      await nextTick()
+
+      expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['s-alpha', 's-beta'])
+      const alphaEntry = setupState.activeEntries.value.find(e => e.session.id === 's-alpha')
+      expect(alphaEntry?.session.updatedAt).toBe('2026-12-26T01:25:00.5Z')
+      expect(alphaEntry?.session.eventSeq).toBe(9)
+      expect(alphaEntry?.session.itemSeq).toBe(4)
+      expect(alphaEntry?.session.title).toBe('Alpha updated in background')
+
+      const storedReadStateRaw = storeMap.get(assistantThreadReadStateStorageKey(setupState.threadsRailScope.value))
+      expect(storedReadStateRaw).toBeTruthy()
+      const storedReadState = JSON.parse(storedReadStateRaw!) as { seen: Record<string, string> }
+      expect(storedReadState.seen['codex:s-alpha']).toBe('2026-12-26T01:25:00.5Z')
+
+      // An optimistic newly created row stamped by a fast client clock (eventSeq: 0, itemSeq: 0)
+      // must accept server metadata (visibility, title, activeTurnStatus) and server updatedAt
+      // when the first server-progressed session update arrives.
+      setupState.activeEntries.value.unshift({
+        agentName: 'codex',
+        session: {
+          id: 's-optimistic',
+          createdBy: 'u-1',
+          visibility: 'private',
+          title: 'Optimistic draft',
+          eventSeq: 0,
+          itemSeq: 0,
+          createdAt: '2026-12-26T02:10:00Z',
+          updatedAt: '2026-12-26T02:10:00Z',
+        },
+      })
+      setupState.onSessionUpdated({
+        agent: 'codex',
+        session: {
+          id: 's-optimistic',
+          createdBy: 'u-1',
+          visibility: 'shared',
+          title: 'Server title',
+          eventSeq: 1,
+          itemSeq: 1,
+          activeTurnID: 't-opt',
+          activeTurnStatus: 'running',
+          createdAt: '2026-12-26T02:09:00Z',
+          updatedAt: '2026-12-26T02:09:01Z',
+        },
+      })
+      await nextTick()
+      const optEntry = setupState.activeEntries.value.find(e => e.session.id === 's-optimistic')
+      expect(optEntry?.session.visibility).toBe('shared')
+      expect(optEntry?.session.title).toBe('Server title')
+      expect(optEntry?.session.activeTurnStatus).toBe('running')
+      expect(optEntry?.session.eventSeq).toBe(1)
+      expect(optEntry?.session.updatedAt).toBe('2026-12-26T02:09:01Z')
     } finally {
       scope.stop()
       if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })

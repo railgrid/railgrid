@@ -56,6 +56,7 @@ import {
   workingLabel as formatWorkingLabel,
   type OptimisticMessage,
 } from './view'
+import { compareTimestamps } from './sessionFreshness'
 
 export interface UseAgentThreadOptions {
   /** Target Agent metadata.name (reactive ref, getter, or static string). */
@@ -184,9 +185,8 @@ export function useAgentThread(
   let renameCommitSeq = 0
   let deleteCommitSeq = 0
   let inFlightFetches = 0
-  let locallyWrittenSessionRef: Session | undefined
   const deletedSessionSeq = new Map<string, number>()
-  const renamedSessionTitles = new Map<string, { seq: number; title: string; updatedAtMs?: number }>()
+  const renamedSessionTitles = new Map<string, { seq: number; title: string; updatedAt?: string }>()
   const latestRenameSeqByID = new Map<string, number>()
   const pendingDeletes = new Map<string, Promise<boolean>>()
 
@@ -234,10 +234,9 @@ export function useAgentThread(
     optimistic.value = settledOptimistic(projected, optimistic.value)
   }
 
-  function parseTimestampMs(iso?: string): number | undefined {
-    if (!iso) return undefined
-    const ms = Date.parse(iso)
-    return Number.isFinite(ms) ? ms : undefined
+  function hasValidTimestamp(iso?: string): boolean {
+    if (!iso?.trim()) return false
+    return Number.isFinite(Date.parse(iso.trim()))
   }
 
   function applyLocalSessionOverlay(item: Session, seqCutoff: number, pruneFresh = false): Session {
@@ -283,31 +282,31 @@ export function useAgentThread(
 
   function startFollow(client: AgentChatClient, sid: string, epoch: number, ac: AbortController): void {
     if (disposed || epoch !== followEpoch || ac.signal.aborted) return
-    let prevSessionRef = state.value.session
+    let prevSessionMetaVersion = state.value.sessionMetadataVersion ?? 0
     void followSession(
       {
         state: state.value,
         open: (afterSequence, signal, onOpen) => client.events(sid, afterSequence, signal, onOpen),
         onChange: (nextState) => {
           if (disposed || epoch !== followEpoch || ac.signal.aborted) return
-          const replacedByEvent =
-            nextState.session !== prevSessionRef && nextState.session !== locallyWrittenSessionRef
-          prevSessionRef = nextState.session
+          const nextMetaVersion = nextState.sessionMetadataVersion ?? 0
+          const replacedByEvent = nextMetaVersion !== prevSessionMetaVersion
+          prevSessionMetaVersion = nextMetaVersion
           if (replacedByEvent && nextState.session?.id === sid) {
             const localRename = renamedSessionTitles.get(sid)
             if (localRename) {
-              const incomingMs = parseTimestampMs(nextState.session.updatedAt)
+              const incomingAt = nextState.session.updatedAt
               if (
-                incomingMs !== undefined
-                && localRename.updatedAtMs !== undefined
-                && incomingMs < localRename.updatedAtMs
+                hasValidTimestamp(incomingAt)
+                && hasValidTimestamp(localRename.updatedAt)
+                && compareTimestamps(incomingAt, localRename.updatedAt) < 0
               ) {
                 nextState.session = { ...nextState.session, title: localRename.title }
               } else if (inFlightFetches > 0) {
                 renamedSessionTitles.set(sid, {
                   seq: ++renameCommitSeq,
                   title: nextState.session.title ?? localRename.title,
-                  updatedAtMs: incomingMs ?? localRename.updatedAtMs,
+                  updatedAt: hasValidTimestamp(incomingAt) ? incomingAt : localRename.updatedAt,
                 })
               } else {
                 renamedSessionTitles.delete(sid)
@@ -486,7 +485,6 @@ export function useAgentThread(
   function newSession(): void {
     abortFollow()
     resetInFlightActions()
-    locallyWrittenSessionRef = undefined
     sessionID.value = ''
     optimistic.value = []
     error.value = ''
@@ -690,7 +688,7 @@ export function useAgentThread(
 
   const turns = computed(() => {
     void state.value.version
-    return [...state.value.turns.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    return [...state.value.turns.values()].sort((a, b) => compareTimestamps(a.createdAt, b.createdAt))
   })
 
   const activeTurn = computed(() => {
@@ -787,7 +785,6 @@ export function useAgentThread(
       renameStartSeq = 0
       renameCommitSeq = 0
       deleteCommitSeq = 0
-      locallyWrittenSessionRef = undefined
       deletedSessionSeq.clear()
       renamedSessionTitles.clear()
       latestRenameSeqByID.clear()
@@ -865,7 +862,7 @@ export function useAgentThread(
     renamedSessionTitles.set(sid, {
       seq: commitSeq,
       title: resolvedTitle,
-      updatedAtMs: parseTimestampMs(rawUpdated.updatedAt),
+      updatedAt: hasValidTimestamp(rawUpdated.updatedAt) ? rawUpdated.updatedAt : undefined,
     })
     const existing = sessions.value.find((item) => item.id === sid)
       ?? (state.value.session?.id === sid ? state.value.session : undefined)
@@ -883,7 +880,6 @@ export function useAgentThread(
       item.id === sid ? reconciled : item,
     )
     if (state.value.session?.id === sid || (sessionID.value === sid && !state.value.session)) {
-      locallyWrittenSessionRef = reconciled
       state.value.session = reconciled
       state.value.version += 1
       triggerRef(state)
@@ -929,7 +925,6 @@ export function useAgentThread(
   onScopeDispose(() => {
     disposed = true
     scopeEpoch++
-    locallyWrittenSessionRef = undefined
     deletedSessionSeq.clear()
     renamedSessionTitles.clear()
     latestRenameSeqByID.clear()

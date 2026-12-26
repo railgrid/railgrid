@@ -1016,10 +1016,17 @@ describe('useAgentThread composable', () => {
     await thread.selectSession('s-1')
     await flushMicrotasks()
 
-    // Start a pre-rename loadSessions(), commit local rename at .5Z, then emit a non-session turn.completed SSE frame.
+    // Start a pre-rename loadSessions(), commit local rename at .5Z, then emit a non-session turn.completed SSE frame
+    // followed by a stale pre-rename session.updated frame.
     const staleListPromise = thread.loadSessions()
     await expect(thread.renameSession('s-1', 'Local T1')).resolves.toMatchObject({ title: 'Local T1' })
-    sseController.enqueue(enc.encode('event: session.updated\ndata: {"seq":2,"sessionID":"s-1","type":"session.updated","data":{"session":{"id":"s-1","title":"Older Pre-Rename","createdBy":"u1","visibility":"private","eventSeq":2,"itemSeq":1,"createdAt":"2026-12-12T21:00:00Z","updatedAt":"2026-12-12T21:00:00Z"}}}\n\n'))
+    sseController.enqueue(enc.encode('event: turn.completed\ndata: {"seq":2,"sessionID":"s-1","type":"turn.completed","createdAt":"2026-12-12T21:00:00.6Z","data":{"turn":{"id":"t-1","sessionID":"s-1","actor":"u1","status":"completed","createdAt":"2026-12-12T21:00:00Z"}}}\n\n'))
+    await flushMicrotasks()
+    expect(thread.session.value?.title).toBe('Local T1')
+    expect(thread.session.value?.updatedAt).toBe('2026-12-12T21:00:00.6Z')
+    expect(thread.session.value?.eventSeq).toBe(2)
+
+    sseController.enqueue(enc.encode('event: session.updated\ndata: {"seq":3,"sessionID":"s-1","type":"session.updated","data":{"session":{"id":"s-1","title":"Older Pre-Rename","createdBy":"u1","visibility":"private","eventSeq":3,"itemSeq":1,"createdAt":"2026-12-12T21:00:00Z","updatedAt":"2026-12-12T21:00:00Z"}}}\n\n'))
     await flushMicrotasks()
 
     // Older frame at 21:00:00Z (< 21:00:00.5Z despite "." < "Z") must NOT revert Local T1,
@@ -1039,7 +1046,7 @@ describe('useAgentThread composable', () => {
     expect(thread.sessions.value[0]?.title).toBe('Local T1')
 
     // Newer server session.updated at .8Z (> .5Z) must replace Local T1 cleanly.
-    sseController.enqueue(enc.encode('event: session.updated\ndata: {"seq":3,"sessionID":"s-1","type":"session.updated","data":{"session":{"id":"s-1","title":"Tab B Newer","createdBy":"u1","visibility":"private","eventSeq":3,"itemSeq":1,"createdAt":"2026-12-12T21:00:00Z","updatedAt":"2026-12-12T21:00:00.8Z"}}}\n\n'))
+    sseController.enqueue(enc.encode('event: session.updated\ndata: {"seq":4,"sessionID":"s-1","type":"session.updated","data":{"session":{"id":"s-1","title":"Tab B Newer","createdBy":"u1","visibility":"private","eventSeq":4,"itemSeq":1,"createdAt":"2026-12-12T21:00:00Z","updatedAt":"2026-12-12T21:00:00.8Z"}}}\n\n'))
     await flushMicrotasks()
     expect(thread.session.value?.title).toBe('Tab B Newer')
     expect(thread.sessions.value[0]?.title).toBe('Tab B Newer')
