@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CornerDownLeft, LoaderCircle, Pencil, X } from 'lucide-vue-next'
 import type { AgentQuestion, QuestionAnswers, QuestionReply } from '../types'
-import { questionPresentation, skippedQuestionResponse } from '../question-presentation'
+import { focusQuestionCustomInput, handleQuestionKeydown, questionPresentation, skippedQuestionResponse } from '../question-presentation'
 
 const props = withDefaults(defineProps<{
   questionId: string
@@ -106,68 +106,32 @@ function select(label: string): void {
   draft.value = ''
 }
 
-function focusCustomInput(event: MouseEvent): void {
-  const target = event.target as HTMLElement | null
-  if (target?.tagName === 'INPUT' || target?.closest('button')) return
-  const container = event.currentTarget as HTMLElement | null
-  container?.querySelector<HTMLInputElement>('input[type="text"]')?.focus()
-}
-
-function handleFormKeydown(
-  event: KeyboardEvent,
-  optionsCount: number,
-  selectByIndex: (index: number) => void,
-  onEnter: () => void,
-): void {
-  if (props.disabled || props.busy || props.resolved) return
-  if (event.metaKey || event.ctrlKey || event.altKey) return
-  const target = event.target as HTMLElement | null
-  const isTextInput = (target?.tagName === 'INPUT' && (target as HTMLInputElement).type === 'text')
-    || target?.tagName === 'TEXTAREA'
-    || target?.isContentEditable
-  if (isTextInput) return
-  if (event.key === 'Enter' && target?.tagName === 'INPUT' && (target as HTMLInputElement).type === 'radio') {
-    event.preventDefault()
-    onEnter()
+function handleCardKeydown(event: KeyboardEvent): void {
+  const baseDisabled = Boolean(props.disabled || props.busy || props.resolved || isCollapsed.value || confirmingDismiss.value)
+  if (props.questions?.length) {
+    const entry = activeQuestion.value
+    const options = entry?.options ?? []
+    handleQuestionKeydown(event, {
+      disabled: baseDisabled || !entry,
+      optionsCount: options.length,
+      onSelect: index => {
+        const option = options[index]
+        if (option && entry) setReply(entry.id, option.label)
+      },
+      onEnter: advanceGroup,
+    })
     return
   }
-  if (!/^[1-9]$/.test(event.key) || optionsCount < 1) return
-  const num = Number(event.key)
-  const form = event.currentTarget as HTMLElement | null
-  if (num >= 1 && num <= optionsCount) {
-    event.preventDefault()
-    selectByIndex(num - 1)
-    form?.querySelectorAll<HTMLInputElement>('input[type="radio"]')[num - 1]?.focus()
-  } else if (num === optionsCount + 1) {
-    event.preventDefault()
-    form?.querySelector<HTMLInputElement>('input[type="text"]')?.focus()
-  }
-}
-
-function handleMultiKeydown(event: KeyboardEvent): void {
-  const options = activeQuestion.value?.options ?? []
-  handleFormKeydown(
-    event,
-    options.length,
-    index => {
-      const option = options[index]
-      if (option && activeQuestion.value) setReply(activeQuestion.value.id, option.label)
-    },
-    advanceGroup,
-  )
-}
-
-function handleSingleKeydown(event: KeyboardEvent): void {
   const options = question.value.options
-  handleFormKeydown(
-    event,
-    options.length,
-    index => {
+  handleQuestionKeydown(event, {
+    disabled: baseDisabled,
+    optionsCount: options.length,
+    onSelect: index => {
       const option = options[index]
       if (option) select(option.label)
     },
-    send,
-  )
+    onEnter: send,
+  })
 }
 
 function send(): void {
@@ -181,6 +145,7 @@ function send(): void {
     :class="{ 'is-collapsed': isCollapsed }"
     :aria-labelledby="`${id}-question`"
     :aria-busy="busy || undefined"
+    @keydown="handleCardKeydown"
   >
     <div class="agents-question-card__header" :class="{ 'agents-question-card__header--plain': !questions?.length, 'is-collapsed': isCollapsed }">
       <div
@@ -236,7 +201,7 @@ function send(): void {
     </div>
     <template v-if="questions?.length">
       <p v-if="resolved" class="agents-question-card__status" role="status">{{ resolved === 'answered' ? 'Answers sent' : 'Questions dismissed' }}</p>
-      <form v-else-if="activeQuestion" v-show="!isCollapsed" class="agents-question-card__form" @submit.prevent="advanceGroup" @keydown="handleMultiKeydown">
+      <form v-else-if="activeQuestion" v-show="!isCollapsed" class="agents-question-card__form" @submit.prevent="advanceGroup">
         <div class="agents-question-card__questions">
           <fieldset :key="activeQuestion.id" class="agents-question-card__group"
             :disabled="disabled || busy">
@@ -267,7 +232,7 @@ function send(): void {
               'is-active': Boolean(customDrafts[activeQuestion.id]),
               'agents-question-card__custom--plain': !activeQuestion.options?.length,
             }"
-            @click="focusCustomInput"
+            @click="focusQuestionCustomInput"
           >
             <span v-if="activeQuestion.options?.length" class="agents-question-card__number" aria-hidden="true">{{ activeQuestion.options.length + 1 }}</span>
             <Pencil v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
@@ -293,7 +258,7 @@ function send(): void {
     </template>
     <template v-else>
     <p v-if="resolved" class="agents-question-card__status" role="status">{{ resolved === 'answered' ? 'Answer sent' : 'Question dismissed' }}</p>
-    <form v-else v-show="!isCollapsed" class="agents-question-card__form" @submit.prevent="send" @keydown="handleSingleKeydown">
+    <form v-else v-show="!isCollapsed" class="agents-question-card__form" @submit.prevent="send">
       <fieldset v-if="question.options.length" class="agents-question-card__choices" :disabled="disabled || busy" :aria-labelledby="`${id}-question`">
         <label v-for="(option, index) in question.options" :key="option.label" class="agents-question-card__choice" :class="{ 'is-selected': choice === option.label }">
           <input class="agents-question-card__radio" type="radio" :name="`${id}-choice`" :checked="choice === option.label" :value="option.label" @change="select(option.label)">
@@ -308,7 +273,7 @@ function send(): void {
             'is-active': Boolean(draft),
             'agents-question-card__custom--plain': !question.options.length,
           }"
-          @click="focusCustomInput"
+          @click="focusQuestionCustomInput"
         >
           <span v-if="question.options.length" class="agents-question-card__number" aria-hidden="true">{{ question.options.length + 1 }}</span>
           <Pencil v-else :size="14" :stroke-width="1.75" aria-hidden="true" />

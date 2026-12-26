@@ -9,7 +9,7 @@ import { computed, nextTick, ref, useId, watch } from 'vue'
 import { ChevronLeft, ChevronRight, CircleHelp, CornerDownLeft, LoaderCircle, Pencil, ShieldCheck } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from './styles'
 import { APPROVAL_DISCLOSURE_ERROR, approvalDisclosure } from './thread/approval'
-import { questionPresentation, skippedQuestionResponse } from './thread/question'
+import { focusQuestionCustomInput, handleQuestionKeydown, questionPresentation, skippedQuestionResponse } from './thread/question'
 import type { PendingApproval, QuestionAnswers, QuestionReply } from './thread/types'
 
 const props = withDefaults(defineProps<{
@@ -146,68 +146,31 @@ function skipSingle(): void {
   emit('answer', props.approval.inboxID, skippedQuestionResponse)
 }
 
-function focusCustomInput(event: MouseEvent): void {
-  const target = event.target as HTMLElement | null
-  if (target?.tagName === 'INPUT' || target?.closest('button')) return
-  const container = event.currentTarget as HTMLElement | null
-  container?.querySelector<HTMLInputElement>('input[type="text"]')?.focus()
-}
-
-function handleFormKeydown(
-  event: KeyboardEvent,
-  optionsCount: number,
-  selectByIndex: (index: number) => void,
-  onEnter: () => void,
-): void {
-  if (controlsDisabled.value) return
-  if (event.metaKey || event.ctrlKey || event.altKey) return
-  const target = event.target as HTMLElement | null
-  const isTextInput = (target?.tagName === 'INPUT' && (target as HTMLInputElement).type === 'text')
-    || target?.tagName === 'TEXTAREA'
-    || target?.isContentEditable
-  if (isTextInput) return
-  if (event.key === 'Enter' && target?.tagName === 'INPUT' && (target as HTMLInputElement).type === 'radio') {
-    event.preventDefault()
-    onEnter()
+function handleCardKeydown(event: KeyboardEvent): void {
+  if (questions.value?.length) {
+    const entry = activeQuestion.value
+    const options = entry?.options ?? []
+    handleQuestionKeydown(event, {
+      disabled: controlsDisabled.value || !entry,
+      optionsCount: options.length,
+      onSelect: index => {
+        const option = options[index]
+        if (option && entry) setReply(entry.id, option.label)
+      },
+      onEnter: advanceGroup,
+    })
     return
   }
-  if (!/^[1-9]$/.test(event.key) || optionsCount < 1) return
-  const num = Number(event.key)
-  const form = event.currentTarget as HTMLElement | null
-  if (num >= 1 && num <= optionsCount) {
-    event.preventDefault()
-    selectByIndex(num - 1)
-    form?.querySelectorAll<HTMLInputElement>('input[type="radio"]')[num - 1]?.focus()
-  } else if (num === optionsCount + 1) {
-    event.preventDefault()
-    form?.querySelector<HTMLInputElement>('input[type="text"]')?.focus()
-  }
-}
-
-function handleMultiKeydown(event: KeyboardEvent): void {
-  const options = activeQuestion.value?.options ?? []
-  handleFormKeydown(
-    event,
-    options.length,
-    index => {
-      const option = options[index]
-      if (option && activeQuestion.value) setReply(activeQuestion.value.id, option.label)
-    },
-    advanceGroup,
-  )
-}
-
-function handleSingleKeydown(event: KeyboardEvent): void {
   const options = singleQuestion.value.options
-  handleFormKeydown(
-    event,
-    options.length,
-    index => {
+  handleQuestionKeydown(event, {
+    disabled: controlsDisabled.value,
+    optionsCount: options.length,
+    onSelect: index => {
       const option = options[index]
       if (option) selectSingleChoice(option.label)
     },
-    submitSingle,
-  )
+    onEnter: submitSingle,
+  })
 }
 </script>
 
@@ -274,6 +237,7 @@ function handleSingleKeydown(event: KeyboardEvent): void {
     class="k-ai-request-card k-ai-request-card--question"
     :aria-labelledby="`${id}-question-heading`"
     :aria-busy="busy || undefined"
+    @keydown="handleCardKeydown"
   >
     <div class="k-ai-request-card__heading">
       <span :id="`${id}-question-heading`" class="k-ai-request-card__heading-title">
@@ -317,7 +281,7 @@ function handleSingleKeydown(event: KeyboardEvent): void {
 
     <template v-if="questions?.length">
       <p v-if="approval.resolved" class="k-ai-request-card__status" role="status">Answers sent.</p>
-      <form v-else-if="activeQuestion" class="k-ai-request-card__form" @submit.prevent="advanceGroup" @keydown="handleMultiKeydown">
+      <form v-else-if="activeQuestion" class="k-ai-request-card__form" @submit.prevent="advanceGroup">
         <fieldset class="k-ai-request-card__group" :disabled="controlsDisabled">
           <legend class="k-sr-only">{{ activeQuestion.prompt }}</legend>
           <fieldset v-if="activeQuestion.options?.length" class="k-ai-request-card__choices" :disabled="controlsDisabled">
@@ -356,7 +320,7 @@ function handleSingleKeydown(event: KeyboardEvent): void {
               'is-active': Boolean(customDrafts[activeQuestion.id]),
               'k-ai-request-card__custom--plain': !activeQuestion.options?.length,
             }"
-            @click="focusCustomInput"
+            @click="focusQuestionCustomInput"
           >
             <span v-if="activeQuestion.options?.length" class="k-ai-request-card__number" aria-hidden="true">{{ activeQuestion.options.length + 1 }}</span>
             <Pencil v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
@@ -401,7 +365,7 @@ function handleSingleKeydown(event: KeyboardEvent): void {
 
     <template v-else>
       <p v-if="approval.resolved" class="k-ai-request-card__status" role="status">Answer sent.</p>
-      <form v-else class="k-ai-request-card__form" @submit.prevent="submitSingle" @keydown="handleSingleKeydown">
+      <form v-else class="k-ai-request-card__form" @submit.prevent="submitSingle">
         <fieldset v-if="singleQuestion.options.length" class="k-ai-request-card__choices" :aria-labelledby="`${id}-single-prompt`" :disabled="controlsDisabled">
           <label
             v-for="(option, index) in singleQuestion.options"
@@ -432,7 +396,7 @@ function handleSingleKeydown(event: KeyboardEvent): void {
               'is-active': Boolean(draft),
               'k-ai-request-card__custom--plain': !singleQuestion.options.length,
             }"
-            @click="focusCustomInput"
+            @click="focusQuestionCustomInput"
           >
             <span v-if="singleQuestion.options.length" class="k-ai-request-card__number" aria-hidden="true">{{ singleQuestion.options.length + 1 }}</span>
             <Pencil v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
