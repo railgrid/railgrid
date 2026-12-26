@@ -13,6 +13,7 @@ import {
   tableRange,
   pruneClientSelectionKeys,
   selectionPageState,
+  selectRangeKeys,
   uniqueSelectionKeys,
   updatePageSelection,
   type TableSelectionKey,
@@ -167,6 +168,14 @@ const props = withDefaults(defineProps<{
   rowSelectionDisabledReason?: (row: Record<string, unknown>) => string
   /** Complete accessible name for a row selection checkbox. */
   selectionLabel?: (row: Record<string, unknown>) => string
+  /**
+   * Controls where disabled-row explanations appear: `'inline'` (default) renders
+   * the column-1 info button; `'external'` omits it to keep column 1 slim while
+   * preserving the screen-reader reason span and checkbox `aria-describedby`.
+   */
+  selectionHelpMode?: 'inline' | 'external'
+  /** Optional determinate progress track docked at the bottom of the selection bar. */
+  selectionProgress?: { done: number; total: number } | null
 }>(), {
   // Vue casts an omitted Boolean prop to false in child components. A null
   // sentinel preserves omission so legacy callers retain loading -> content
@@ -196,6 +205,8 @@ const props = withDefaults(defineProps<{
   selectedKeys: () => [],
   selectionDisabled: false,
   selectionClearDisabled: null,
+  selectionHelpMode: 'inline',
+  selectionProgress: null,
 })
 
 const componentID = useId()
@@ -287,6 +298,9 @@ const primaryTooltip = ref<{
 } | null>(null)
 const primaryTooltipElement = ref<HTMLElement | null>(null)
 const headerSelectionCheckbox = ref<HTMLInputElement | null>(null)
+const clearSelectionButton = ref<HTMLButtonElement | null>(null)
+const selectionAnchorKey = ref<TableSelectionKey | null>(null)
+let pendingShiftSelection = false
 const tableScrollRegion = ref<HTMLElement | null>(null)
 const tableHasHorizontalOverflow = ref(false)
 const tableScrollAtEnd = ref(false)
@@ -345,6 +359,38 @@ const eligiblePageKeys = computed(() => uniqueSelectionKeys(visibleRows.value.fl
   return state.selectable && state.key !== null ? [state.key] : []
 })))
 const selectionOnPage = computed(() => selectionPageState(normalizedSelectedKeys.value, eligiblePageKeys.value))
+const canOfferSelectAllFiltered = computed(() =>
+  props.selectable
+  && !isServerPagination.value
+  && props.loaded === true
+  && !props.loading
+  && !props.error
+  && !props.stale
+  && !props.selectionDisabled,
+)
+const eligibleFilteredKeys = computed<TableSelectionKey[]>(() => {
+  if (!canOfferSelectAllFiltered.value) return []
+  return uniqueSelectionKeys(filteredRows.value.flatMap(row => {
+    const state = rowSelectionState(row)
+    return state.selectable && state.key !== null ? [state.key] : []
+  }))
+})
+const allFilteredEligibleSelected = computed(() =>
+  eligibleFilteredKeys.value.length > 0
+  && eligibleFilteredKeys.value.every(key => selectedKeySet.value.has(key)),
+)
+const showSelectAllFiltered = computed(() =>
+  canOfferSelectAllFiltered.value
+  && selectionOnPage.value.allSelected
+  && eligibleFilteredKeys.value.length > eligiblePageKeys.value.length
+  && !allFilteredEligibleSelected.value,
+)
+const selectionProgressPercent = computed<number | null>(() => {
+  const progress = props.selectionProgress
+  if (!progress || !Number.isFinite(progress.total) || progress.total <= 0) return null
+  const done = Number.isFinite(progress.done) ? progress.done : 0
+  return Math.min(100, Math.max(0, (done / progress.total) * 100))
+})
 const serverTotal = computed(() => {
   if (!isServerPagination.value || props.pageInfo?.total === undefined) return null
   return normalizeTotal(props.pageInfo.total)
@@ -518,6 +564,17 @@ watch(() => props.error, error => {
 })
 
 watch([currentQuery, filterSignature], () => clearSelection(), { flush: 'sync' })
+watch(
+  [
+    currentQuery,
+    filterSignature,
+    currentPage,
+    currentPageSize,
+    () => currentSort.value ? `${currentSort.value.key}\u0000${currentSort.value.direction}` : null,
+  ],
+  () => { selectionAnchorKey.value = null },
+  { flush: 'sync' },
+)
 watch(selectedCount, count => {
   selectionAnnouncement.value = count > 0
     ? `${count} ${count === 1 ? 'resource' : 'resources'} selected.`
@@ -718,7 +775,19 @@ function setFilter(key: string, value: string) {
 }
 
 function clearSelection() {
+  selectionAnchorKey.value = null
   if (normalizedSelectedKeys.value.length > 0) emit('update:selectedKeys', [])
+}
+
+async function selectAllFiltered() {
+  if (!showSelectAllFiltered.value) return
+  const keys = eligibleFilteredKeys.value
+  emit('update:selectedKeys', keys)
+  selectionAnnouncement.value = `${keys.length} ${keys.length === 1 ? 'resource' : 'resources'} selected.`
+  await nextTick()
+  if (typeof document !== 'undefined' && document.activeElement === document.body) {
+    clearSelectionButton.value?.focus({ preventScroll: true })
+  }
 }
 
 function tableScrollState(region: Pick<HTMLElement, 'clientWidth' | 'scrollWidth' | 'scrollLeft'>) {
@@ -869,11 +938,30 @@ function selectionHelpLabel(row: Record<string, unknown>, index: number): string
   return `Why can't I select ${label.replace(/^(Select|Deselect)\s+/i, '')}?`
 }
 
-function toggleRowSelection(row: Record<string, unknown>, checked: boolean) {
+function onSelectionTargetMousedown(event: MouseEvent) {
+  pendingShiftSelection = event.shiftKey
+}
+
+function onSelectionCheckboxClick(event: MouseEvent) {
+  if (event.shiftKey) pendingShiftSelection = true
+}
+
+function onSelectionCheckboxKeydown(event: KeyboardEvent) {
+  if (event.key === ' ' || event.key === 'Spacebar') {
+    pendingShiftSelection = event.shiftKey
+  }
+}
+
+function toggleRowSelection(row: Record<string, unknown>, checked: boolean, shiftKey = pendingShiftSelection) {
+  pendingShiftSelection = false
   if (props.selectionDisabled) return
   const state = rowSelectionState(row)
   if (!state.selectable || state.key === null) return
-  emit('update:selectedKeys', updatePageSelection(normalizedSelectedKeys.value, [state.key], checked))
+  const nextKeys = shiftKey
+    ? selectRangeKeys(normalizedSelectedKeys.value, eligiblePageKeys.value, selectionAnchorKey.value, state.key, checked)
+    : updatePageSelection(normalizedSelectedKeys.value, [state.key], checked)
+  selectionAnchorKey.value = state.key
+  emit('update:selectedKeys', nextKeys)
 }
 
 function togglePageSelection(checked: boolean) {
@@ -1196,7 +1284,7 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
     :aria-label="tableAriaLabel"
     tabindex="-1"
     data-resource-table
-    :class="[`k-table--${variant}`, { 'k-table': !showEmptyGuide, 'k-table--workbench': appearance === 'workbench', 'k-table--compact': density === 'compact', 'k-table--selecting': selectionSurfaceVisible && selectedCount > 0 }]"
+    :class="[`k-table--${variant}`, { 'k-table': !showEmptyGuide, 'k-table--workbench': appearance === 'workbench', 'k-table--compact': density === 'compact', 'k-table--selecting': selectionSurfaceVisible && selectedCount > 0, 'k-table--selection-help-external': selectionHelpMode === 'external' }]"
     :aria-busy="ariaBusy"
   >
     <!-- Keep the live region outside layout so background reads cannot move the table. -->
@@ -1312,12 +1400,32 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
         >
           <div class="k-table__selection-summary">
             <p class="k-table__selection-count">{{ selectedCount }} selected</p>
-            <button class="k-table__clear-selection" type="button" :disabled="clearSelectionDisabled" @click="clearSelectionFromToolbar">
+            <button
+              v-if="showSelectAllFiltered"
+              class="k-table__clear-selection k-table__select-all"
+              type="button"
+              :disabled="selectionDisabled"
+              @click="selectAllFiltered"
+            >
+              Select all {{ eligibleFilteredKeys.length }}
+            </button>
+            <button ref="clearSelectionButton" class="k-table__clear-selection" type="button" :disabled="clearSelectionDisabled" @click="clearSelectionFromToolbar">
               Clear selection
             </button>
           </div>
           <div class="k-table__selection-actions">
             <slot name="selection-actions" :selectedKeys="normalizedSelectedKeys" :keys="normalizedSelectedKeys" :count="selectedCount" />
+          </div>
+          <div
+            v-if="selectionProgressPercent !== null"
+            class="k-table__progress-track"
+            role="progressbar"
+            aria-label="Bulk action progress"
+            :aria-valuemin="0"
+            :aria-valuemax="selectionProgress?.total"
+            :aria-valuenow="Math.min(selectionProgress?.total ?? 0, Math.max(0, selectionProgress?.done ?? 0))"
+          >
+            <div class="k-table__progress-fill" :style="{ width: `${selectionProgressPercent}%` }" />
           </div>
         </div>
       </div>
@@ -1396,7 +1504,8 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
                 <td v-if="selectionSurfaceVisible" class="k-table__cell k-table__selection-cell">
                   <label
                     class="k-table__checkbox-target"
-                    :class="{ 'k-table__checkbox-target--explained': !!rowSelectionState(row).reason }"
+                    :class="{ 'k-table__checkbox-target--explained': selectionHelpMode !== 'external' && !!rowSelectionState(row).reason }"
+                    @mousedown="onSelectionTargetMousedown"
                   >
                     <input
                       class="k-table__checkbox"
@@ -1405,6 +1514,8 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
                       :aria-label="selectionCheckboxLabel(row, i)"
                       :aria-describedby="selectionDescription(row) ? selectionReasonID(i) : undefined"
                       :disabled="selectionDisabled || !rowSelectionState(row).selectable"
+                      @click="onSelectionCheckboxClick"
+                      @keydown="onSelectionCheckboxKeydown"
                       @change="toggleRowSelection(row, ($event.target as HTMLInputElement).checked)"
                     >
                   </label>
@@ -1412,7 +1523,7 @@ function onRowKeydown(row: Record<string, unknown>, event: KeyboardEvent) {
                     {{ selectionDescription(row) }}
                   </span>
                   <button
-                    v-if="rowSelectionState(row).reason"
+                    v-if="selectionHelpMode !== 'external' && rowSelectionState(row).reason"
                     class="k-table__selection-help"
                     type="button"
                     :aria-label="selectionHelpLabel(row, i)"
