@@ -242,20 +242,50 @@ func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (au
 	default:
 		return authorizer.DecisionDeny, "not served by this add-on", nil
 	}
-	for _, attrs := range checks {
-		allowed, err := w.reviewer.Allowed(ctx, cluster.Name.String(), who, attrs)
+	if len(checks) == 1 {
+		allowed, err := w.reviewer.Allowed(ctx, cluster.Name.String(), who, checks[0])
 		if err != nil {
 			return authorizer.DecisionNoOpinion, "", err
 		}
 		if !allowed {
-			what := attrs.Resource
-			if attrs.Subresource != "" {
-				what += "/" + attrs.Subresource
-			}
-			return authorizer.DecisionDeny, fmt.Sprintf("%s cannot %s %s %s", who.GetName(), attrs.Verb, what, attrs.Name), nil
+			return authorizer.DecisionDeny, denyReason(who, checks[0]), nil
+		}
+		return authorizer.DecisionAllow, "", nil
+	}
+
+	type checkResult struct {
+		allowed bool
+		err     error
+	}
+	results := make([]checkResult, len(checks))
+	var wg sync.WaitGroup
+	wg.Add(len(checks))
+	for i, attrs := range checks {
+		go func(i int, attrs authorizationv1.ResourceAttributes) {
+			defer wg.Done()
+			allowed, err := w.reviewer.Allowed(ctx, cluster.Name.String(), who, attrs)
+			results[i] = checkResult{allowed: allowed, err: err}
+		}(i, attrs)
+	}
+	wg.Wait()
+	for i, res := range results {
+		if res.err != nil {
+			return authorizer.DecisionNoOpinion, "", res.err
+		}
+		if !res.allowed {
+			return authorizer.DecisionDeny, denyReason(who, checks[i]), nil
 		}
 	}
 	return authorizer.DecisionAllow, "", nil
+}
+
+// denyReason formats the denial reason for a rejected SubjectAccessReview check.
+func denyReason(who user.Info, attrs authorizationv1.ResourceAttributes) string {
+	what := attrs.Resource
+	if attrs.Subresource != "" {
+		what += "/" + attrs.Subresource
+	}
+	return fmt.Sprintf("%s cannot %s %s %s", who.GetName(), attrs.Verb, what, attrs.Name)
 }
 
 // ConditionsAwareAuthorize returns Authorize's decision: this authorizer has

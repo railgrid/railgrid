@@ -271,3 +271,54 @@ test('createAttachmentImageHydrator loads raster blobs, rejects non-raster, retr
     URL.revokeObjectURL = prevRevoke
   }
 })
+
+test('createAttachmentImageHydrator caches natural dimensions and restores src/width/height synchronously after v-html replacement', async () => {
+  const { attachmentImages } = await loadModules()
+  const { FakeElement } = createFakeDOM()
+  const prevCreate = URL.createObjectURL
+  const prevRevoke = URL.revokeObjectURL
+  URL.createObjectURL = () => 'blob:https://console.test/dims-1'
+  URL.revokeObjectURL = () => {}
+
+  try {
+    const root = new FakeElement('div')
+    const img1 = root.appendChild(new FakeElement('img'))
+    img1.setAttribute('data-railgrid-attachment', 'out-dims1')
+    img1.setAttribute('data-railgrid-attachment-state', 'pending')
+    img1.setAttribute('alt', 'Chart')
+    img1.naturalWidth = 0
+    img1.naturalHeight = 0
+
+    const hydrator = attachmentImages.createAttachmentImageHydrator()
+    const loader = async () => new Blob([new Uint8Array([1, 2])], { type: 'image/png' })
+    hydrator.sync(root, loader)
+    await new Promise((r) => setTimeout(r, 20))
+
+    assert.equal(img1.getAttribute('src'), 'blob:https://console.test/dims-1')
+    assert.equal(img1.getAttribute('data-railgrid-attachment-state'), 'ready')
+
+    // Simulate image finish decoding and firing load
+    img1.naturalWidth = 800
+    img1.naturalHeight = 450
+    img1.dispatchEvent('load')
+
+    // Simulate v-html replacement creating a fresh pending <img>
+    const root2 = new FakeElement('div')
+    const img2 = root2.appendChild(new FakeElement('img'))
+    img2.setAttribute('data-railgrid-attachment', 'out-dims1')
+    img2.setAttribute('data-railgrid-attachment-state', 'pending')
+    img2.setAttribute('alt', 'Chart')
+
+    hydrator.sync(root2, loader)
+
+    assert.equal(img2.getAttribute('src'), 'blob:https://console.test/dims-1')
+    assert.equal(img2.getAttribute('data-railgrid-attachment-state'), 'ready')
+    assert.equal(img2.getAttribute('width'), '800')
+    assert.equal(img2.getAttribute('height'), '450')
+
+    hydrator.dispose()
+  } finally {
+    URL.createObjectURL = prevCreate
+    URL.revokeObjectURL = prevRevoke
+  }
+})

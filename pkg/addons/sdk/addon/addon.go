@@ -106,6 +106,14 @@ const (
 	EnvKCPClientCAFile = "RAILGRID_ADDON_KCP_CLIENT_CA_FILE"
 )
 
+const (
+	// defaultClientQPS and defaultClientBurst raise client-go's 5 QPS / 10
+	// burst defaults for per-workspace addon clients while staying bounded
+	// against runaway loops or retry storms.
+	defaultClientQPS   float32 = 50
+	defaultClientBurst int     = 100
+)
+
 // Addon is an add-on.
 type Addon struct {
 	// Name is the add-on's short name, a DNS label: its logs, the identity
@@ -797,6 +805,12 @@ func loadConfig() (*rest.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s=%s: %w", name, path, err)
 	}
+	// client-go defaults to 5 QPS / 10 burst when unset. Give each scoped
+	// workspace client headroom and clear RateLimiter so copied configs build
+	// independent per-workspace limiters.
+	config.QPS = defaultClientQPS
+	config.Burst = defaultClientBurst
+	config.RateLimiter = nil
 	return config, nil
 }
 

@@ -73,6 +73,7 @@ import { createSessionForDraft } from '../draftSession'
 import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery } from '../blockedRecovery'
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
+import { createTranscriptScrollController } from '../chat/transcriptScroll'
 import {
   getCachedSkillCatalog,
   getCachedThread,
@@ -572,8 +573,7 @@ async function loadEarlierMessages(): Promise<void> {
     chatVersion.value++
     await nextTick()
     if (el && log.value === el && chat.value === state) {
-      el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
-      followedScrollTop = el.scrollTop
+      transcriptScroll.preserveScrollTop(el, prevTop + (el.scrollHeight - prevHeight))
     }
   } catch (error) {
     if (earlierController !== controller || controller.signal.aborted || chat.value !== state) return
@@ -934,7 +934,13 @@ async function setSessionProjects(targetSessionID: string, projects: readonly st
       settleSessionUnlinkCache(cluster, agentName, targetSessionID)
     }
     const updatedIdx = sessions.value.findIndex(item => item.id === targetSessionID)
-    if (updatedIdx >= 0) sessions.value.splice(updatedIdx, 1, updated)
+    if (updatedIdx >= 0) {
+      sessions.value.splice(
+        updatedIdx,
+        1,
+        mergeSessionMonotonic(sessions.value[updatedIdx], updated, { replaceActiveTurn: true }),
+      )
+    }
   } catch {
     // Keep local optimistic affinity even if edit-session fails transiently.
   }
@@ -1326,11 +1332,23 @@ const conversationItems = computed<AIConversationItem[]>(() => {
   }
   return items
 })
+function reconcileVisibleUnreadSessionIDs(): string[] {
+  if (!sessionsHasSnapshot.value) return []
+  const reconciled = reconcileAssistantThreadReadState(
+    sessionRailScope.value,
+    sessions.value.map(s => ({ id: s.id, updatedAt: s.updatedAt })),
+    sessionID.value,
+  )
+  const runningIDs = new Set(
+    sessions.value
+      .filter(s => s.activeTurnStatus === 'running' || s.activeTurnStatus === 'queued')
+      .map(s => s.id),
+  )
+  return runningIDs.size ? reconciled.filter(id => !runningIDs.has(id)) : reconciled
+}
 const unreadSessionIDs = ref<string[]>([])
-watch([sessionRailScope, sessionID, () => sessions.value.map(s => `${s.id}:${s.updatedAt}`).join('|')], () => {
-  unreadSessionIDs.value = sessionsHasSnapshot.value
-    ? reconcileAssistantThreadReadState(sessionRailScope.value, sessions.value.map(s => ({ id: s.id, updatedAt: s.updatedAt })), sessionID.value)
-    : []
+watch([sessionRailScope, sessionID, () => sessions.value.map(s => `${s.id}:${s.updatedAt}:${s.activeTurnStatus ?? ''}`).join('|')], () => {
+  unreadSessionIDs.value = reconcileVisibleUnreadSessionIDs()
 })
 function setSessionUnread(id: string, unread: boolean): void {
   const session = sessions.value.find(s => s.id === id)
@@ -1338,7 +1356,7 @@ function setSessionUnread(id: string, unread: boolean): void {
   const thread = { id, updatedAt: session.updatedAt }
   if (unread) markAssistantThreadUnread(sessionRailScope.value, thread)
   else markAssistantThreadRead(sessionRailScope.value, thread)
-  unreadSessionIDs.value = reconcileAssistantThreadReadState(sessionRailScope.value, sessions.value.map(s => ({ id: s.id, updatedAt: s.updatedAt })), sessionID.value)
+  unreadSessionIDs.value = reconcileVisibleUnreadSessionIDs()
 }
 const pinnedSessionIDs = ref<string[]>([])
 watch(sessionRailScope, scope => { pinnedSessionIDs.value = readAssistantThreadPins(scope, []) }, { immediate: true })
@@ -2822,6 +2840,19 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     if (props.name === name && sessionID.value === session) {
       locallyStartedTurnIDs.add(started.id)
     }
+    if (props.api.cluster === authority.api.cluster) {
+      emit('turn-status', { agent: name, sessionId: session, turnId: started.id, status: started.status })
+    }
+    if (authorityIsCurrent(authority, { ignoreRoute: true }) && props.name === name) {
+      const idx = sessions.value.findIndex(item => item.id === session)
+      if (idx >= 0) {
+        sessions.value.splice(idx, 1, {
+          ...sessions.value[idx],
+          activeTurnID: started.id,
+          activeTurnStatus: started.status,
+        })
+      }
+    }
     // The turn took the files: they are the session's now, not the
     // composer's to delete.
     if (!isDirect) {
@@ -2981,6 +3012,7 @@ function handleMobileBlockedFix(): void {
   if (showBlockedCard.value) {
     const card = root?.querySelector('.agents-blocked-card')
     if (card) {
+      atBottom.value = false
       card.scrollIntoView({ block: 'center', behavior: 'smooth' })
       return
     }
@@ -3336,40 +3368,33 @@ const runLinkMessageIDs = computed(() => {
 
 const log = ref<HTMLElement | null>(null)
 const atBottom = ref(true)
-let followedScrollTop: number | undefined
-let logResizeObserver: ResizeObserver | null = null
+const transcriptScroll = createTranscriptScrollController({
+  atBottom,
+  getContainer: () => log.value,
+  extraResizeTargets: () => [conversationColumn.value],
+  onResize: syncHeroHazeCenter,
+})
 
 function onScroll(event: Event): void {
-  const element = event.target as HTMLElement
-  if (!element.clientHeight) return
-  const fromFollowing = atBottom.value && element.scrollTop === followedScrollTop
-  followedScrollTop = undefined
-  if (fromFollowing) {
-    scrollToBottom()
-    return
-  }
-  atBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+  transcriptScroll.onScroll(event)
 }
 
 function scrollToBottom(): void {
-  if (!atBottom.value) return
-  void nextTick(() => {
-    const element = log.value
-    if (atBottom.value && element?.clientHeight) {
-      const previousTop = element.scrollTop
-      element.scrollTop = element.scrollHeight
-      if (element.scrollTop !== previousTop) followedScrollTop = element.scrollTop
-    }
-  })
+  transcriptScroll.scrollToBottom()
 }
 
 function returnToLatest(): void {
   atBottom.value = true
+  transcriptScroll.resetForSession()
   scrollToBottom()
   log.value?.focus({ preventScroll: true })
 }
 watch(messages, scrollToBottom, { flush: 'post' })
-watch(sessionID, () => { atBottom.value = true; scrollToBottom() })
+watch(sessionID, () => {
+  atBottom.value = true
+  transcriptScroll.resetForSession()
+  scrollToBottom()
+})
 
 // ---- empty state welcome -----------------------------------------------------------------
 
@@ -3866,14 +3891,7 @@ function refreshUsageForInspection(): void {
 
 onMounted(() => {
   window.addEventListener('resize', syncMobileRailViewport)
-  if (typeof ResizeObserver !== 'undefined' && (log.value || conversationColumn.value)) {
-    logResizeObserver = new ResizeObserver(() => {
-      scrollToBottom()
-      syncHeroHazeCenter()
-    })
-    if (log.value) logResizeObserver.observe(log.value)
-    if (conversationColumn.value) logResizeObserver.observe(conversationColumn.value)
-  }
+  transcriptScroll.attach()
   syncHeroHazeCenter()
 })
 onBeforeUnmount(() => {
@@ -3883,7 +3901,7 @@ onBeforeUnmount(() => {
   attachmentController?.abort()
   attachmentController = null
   window.removeEventListener('resize', syncMobileRailViewport)
-  logResizeObserver?.disconnect()
+  transcriptScroll.detach()
 })
 </script>
 
@@ -4054,6 +4072,7 @@ onBeforeUnmount(() => {
             <div
               ref="log"
               class="agents-log k-ai-transcript-scroll"
+              :class="{ 'is-pinned-bottom': atBottom }"
               :aria-busy="composerHasActiveRun"
               aria-label="Conversation transcript"
               role="region"

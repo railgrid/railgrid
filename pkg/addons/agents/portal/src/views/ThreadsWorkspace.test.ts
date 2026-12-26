@@ -1502,11 +1502,14 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
     ).outputText
     const subagentViewState = new Function(
-      'computed', 'ref', 'watch', 'nextTick', 'defineProps', 'defineEmits', 'withDefaults',
+      'computed', 'ref', 'watch', 'nextTick', 'onMounted', 'onBeforeUnmount', 'createTranscriptScrollController', 'defineProps', 'defineEmits', 'withDefaults',
       `${compiledSubagentView}
       return { transcriptMessages }`,
     )(
       computed, ref, watch, nextTick,
+      () => {},
+      () => {},
+      () => ({ attach() {}, detach() {}, onScroll() {}, scrollToBottom() {}, scrollToBottomNow() {}, preserveScrollTop() {}, resetForSession() {} }),
       () => {},
       () => () => {},
       () => ({
@@ -6303,17 +6306,23 @@ describe('mobile thread header and details sheet polish', () => {
       hideComposer: boolean
       hasNavigateTo: boolean
       modelTrigger?: HTMLButtonElement | null
+      blockedCard?: { scrollIntoView: ReturnType<typeof vi.fn> } | null
     }) => {
+      const atBottom = { value: true }
       const chatShellRef = {
         value: {
-          querySelector: (selector: string) =>
-            selector === '.k-ai-model-menu__trigger' ? (opts.modelTrigger ?? null) : null,
+          querySelector: (selector: string) => {
+            if (selector === '.k-ai-model-menu__trigger') return opts.modelTrigger ?? null
+            if (selector === '.agents-blocked-card') return opts.blockedCard ?? null
+            return null
+          },
         },
       }
       new Function(
-        'chatShellRef', 'showBlockedCard', 'blockedRecovery', 'hideComposerForMobileInterrupt', 'props', 'openAI', 'openConfig',
+        'atBottom', 'chatShellRef', 'showBlockedCard', 'blockedRecovery', 'hideComposerForMobileInterrupt', 'props', 'openAI', 'openConfig',
         `${compiled}\nhandleMobileBlockedFix()`,
       )(
+        atBottom,
         chatShellRef,
         { value: opts.showBlockedCard },
         { value: opts.recovery },
@@ -6322,7 +6331,21 @@ describe('mobile thread header and details sheet polish', () => {
         openAI,
         openConfig,
       )
+      return { atBottom }
     }
+
+    const scrollIntoView = vi.fn()
+    const blockedRun = runFix({
+      showBlockedCard: true,
+      recovery: { kind: 'step-blocked' },
+      hideComposer: false,
+      hasNavigateTo: true,
+      blockedCard: { scrollIntoView },
+    })
+    expect(blockedRun.atBottom.value).toBe(false)
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' })
+    expect(openAI).not.toHaveBeenCalled()
+    expect(openConfig).not.toHaveBeenCalled()
 
     runFix({ showBlockedCard: false, recovery: { kind: 'no-workspace-models' }, hideComposer: false, hasNavigateTo: true })
     expect(openAI).toHaveBeenCalledWith('models')
@@ -6432,6 +6455,224 @@ describe('mobile thread header and details sheet polish', () => {
       expect(setupState.activeThreadHeaderTitle.value).toBe('New chat')
     } finally {
       scope.stop()
+      if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+      else delete (globalThis as { window?: unknown }).window
+    }
+  })
+
+  it('prevents premature unread dots from idle pre-turn hydrations, editSession responses, and running threads', async () => {
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    const hadStorage = 'localStorage' in globalThis
+    const origStorage = (globalThis as { localStorage?: unknown }).localStorage
+    const storageData = new Map<string, string>()
+    const fakeStorage = {
+      getItem: (k: string) => storageData.get(k) ?? null,
+      setItem: (k: string, v: string) => { storageData.set(k, v) },
+      removeItem: (k: string) => { storageData.delete(k) },
+    }
+    Object.defineProperty(globalThis, 'localStorage', { value: fakeStorage, configurable: true })
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        innerWidth: 1200,
+        innerHeight: 800,
+        localStorage: fakeStorage,
+        matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'assistant-a', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'Assistant A', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      let resolveSessions!: (res: { items: Record<string, unknown>[] }) => void
+      let nextSessionsPromise = new Promise<{ items: Record<string, unknown>[] }>(resolve => {
+        resolveSessions = resolve
+      })
+      const sessionsMock = vi.fn((_agent: string, opts?: { archived?: boolean }) => {
+        if (opts?.archived) return Promise.resolve({ items: [] })
+        return nextSessionsPromise
+      })
+      let editSessionActiveTurn: { activeTurnID?: string; activeTurnStatus?: string } = {
+        activeTurnID: 't-run-1',
+        activeTurnStatus: 'running',
+      }
+      const editSessionMock = vi.fn(async (_agent: string, req: { sessionID: string; settings?: Record<string, unknown> }) => ({
+        id: req.sessionID,
+        title: 'Thread 1',
+        createdBy: 'u-1',
+        visibility: 'private',
+        settings: req.settings,
+        eventSeq: 2,
+        itemSeq: 2,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:05:00Z',
+        ...editSessionActiveTurn,
+      }))
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        edges: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeApi = reactive({
+        cluster: 'c-unread-race',
+        ctx: { cluster: 'c-unread-race', fetch: vi.fn(), user: { id: 'u-1', email: 'u1@example.com' } },
+        sessions: sessionsMock,
+        editSession: editSessionMock,
+        discardSession: vi.fn(),
+      })
+      const componentProps = reactive({
+        store: fakeStore,
+        api: fakeApi,
+        agent: 'assistant-a',
+        threadId: 's-active',
+      })
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(componentProps, { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} }),
+      ) as {
+        activeEntries: { value: Array<{ agentName: string; agentDisplayName: string; session: Record<string, unknown> }> }
+        unreadKeys: { value: string[] }
+        onAgentTurnStatus: (info: { agent: string; sessionId: string; turnId?: string; status?: string }) => void
+        onSessionTurnChange: (info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: string }) => void
+        toggleUnreadThread: (entry: { agentName: string; agentDisplayName: string; session: Record<string, unknown> }) => void
+        loadAllThreads: (opts?: { silent?: boolean }) => Promise<void>
+        assignSessionFolder: (agentName: string, session: Record<string, unknown>, folderName: string) => Promise<void>
+      }
+      const flushAsync = async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve()
+      }
+
+      // 1. Pre-turn idle hydration (clearedTurnId unset) must NOT clobber server activeTurnStatus:'running'.
+      setupState.onAgentTurnStatus({ agent: 'assistant-a', sessionId: 's-bg', turnId: undefined, status: undefined })
+      resolveSessions({
+        items: [
+          { id: 's-active', title: 'Active', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+          { id: 's-bg', title: 'Background', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z', activeTurnID: 't-run-1', activeTurnStatus: 'running' },
+        ],
+      })
+      await flushAsync()
+      const bgAfterInitial = setupState.activeEntries.value.find(e => e.session.id === 's-bg')
+      expect(bgAfterInitial?.session.activeTurnID).toBe('t-run-1')
+      expect(bgAfterInitial?.session.activeTurnStatus).toBe('running')
+
+      // Running background thread with a newer updatedAt is excluded from unreadKeys.
+      const seedSeen = new Promise<{ items: Record<string, unknown>[] }>(resolve => { resolveSessions = resolve })
+      nextSessionsPromise = seedSeen
+      const loadSeed = setupState.loadAllThreads()
+      resolveSessions({
+        items: [
+          { id: 's-active', title: 'Active', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+          { id: 's-bg', title: 'Background', createdBy: 'u-1', visibility: 'private', eventSeq: 2, itemSeq: 2, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:02:00Z', activeTurnID: 't-run-1', activeTurnStatus: 'running' },
+        ],
+      })
+      await loadSeed
+      await flushAsync()
+      expect(setupState.unreadKeys.value).not.toContain('assistant-a:s-bg')
+
+      // 2. assignSessionFolder preserves authoritative activeTurnID/activeTurnStatus returned by editSession.
+      const bgEntry = setupState.activeEntries.value.find(e => e.session.id === 's-bg')!
+      await setupState.assignSessionFolder('assistant-a', bgEntry.session, 'Work')
+      const bgAfterFolder = setupState.activeEntries.value.find(e => e.session.id === 's-bg')!
+      expect(bgAfterFolder.session.activeTurnID).toBe('t-run-1')
+      expect(bgAfterFolder.session.activeTurnStatus).toBe('running')
+      expect((bgAfterFolder.session.settings as Record<string, unknown>)?.folder).toBe('Work')
+      // Still running, so still excluded from unreadKeys even though editSession bumped updatedAt.
+      expect(setupState.unreadKeys.value).not.toContain('assistant-a:s-bg')
+
+      // When editSession returns an idle session (omitting activeTurnID/activeTurnStatus),
+      // replaceEntryRecord clears the stale cached running status so the thread becomes unread immediately.
+      editSessionActiveTurn = {}
+      await setupState.assignSessionFolder('assistant-a', bgAfterFolder.session, 'Ops')
+      await nextTick()
+      const bgAfterIdleEdit = setupState.activeEntries.value.find(e => e.session.id === 's-bg')!
+      expect(bgAfterIdleEdit.session.activeTurnID).toBeUndefined()
+      expect(bgAfterIdleEdit.session.activeTurnStatus).toBeUndefined()
+      expect(setupState.unreadKeys.value).toContain('assistant-a:s-bg')
+
+      // Restore running state via loadAllThreads for the remaining checks.
+      nextSessionsPromise = new Promise<{ items: Record<string, unknown>[] }>(resolve => { resolveSessions = resolve })
+      const loadRestored = setupState.loadAllThreads()
+      resolveSessions({
+        items: [
+          { id: 's-active', title: 'Active', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+          { id: 's-bg', title: 'Background', createdBy: 'u-1', visibility: 'private', eventSeq: 2, itemSeq: 2, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:05:30Z', activeTurnID: 't-run-1', activeTurnStatus: 'running' },
+        ],
+      })
+      await loadRestored
+      await flushAsync()
+      const bgRestored = setupState.activeEntries.value.find(e => e.session.id === 's-bg')!
+      expect(setupState.unreadKeys.value).not.toContain('assistant-a:s-bg')
+
+      // Manual Mark Unread on a running thread does not add it to unreadKeys while running,
+      // and surfaces it once the turn clears.
+      setupState.toggleUnreadThread(bgRestored)
+      expect(setupState.unreadKeys.value).not.toContain('assistant-a:s-bg')
+
+      // 3. Once onAgentTurnStatus witnesses t-run-1 clear, a stale in-flight server response for t-run-1 IS cleared
+      // and the background thread immediately becomes unread.
+      nextSessionsPromise = new Promise<{ items: Record<string, unknown>[] }>(resolve => { resolveSessions = resolve })
+      const loadStale = setupState.loadAllThreads()
+      setupState.onAgentTurnStatus({ agent: 'assistant-a', sessionId: 's-bg', turnId: undefined, status: undefined })
+      await nextTick()
+      await flushAsync()
+      expect(setupState.unreadKeys.value).toContain('assistant-a:s-bg')
+
+      resolveSessions({
+        items: [
+          { id: 's-active', title: 'Active', createdBy: 'u-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z' },
+          { id: 's-bg', title: 'Background', createdBy: 'u-1', visibility: 'private', eventSeq: 3, itemSeq: 3, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:06:00Z', activeTurnID: 't-run-1', activeTurnStatus: 'running' },
+        ],
+      })
+      await loadStale
+      await flushAsync()
+      const bgAfterStale = setupState.activeEntries.value.find(e => e.session.id === 's-bg')
+      expect(bgAfterStale?.session.activeTurnStatus).toBeUndefined()
+      expect(setupState.unreadKeys.value).toContain('assistant-a:s-bg')
+
+      // 4. onSessionTurnChange clearing a running turn standalone (without a subsequent onAgentTurnStatus call)
+      // still records clearedTurnId with an incremented turnStatusSeq so the triggered loadAllThreads()
+      // response carrying that stale turn ID is cleared.
+      setupState.onSessionTurnChange({ id: 's-active', agent: 'assistant-a', activeTurnID: 't-active-1', activeTurnStatus: 'running' })
+      nextSessionsPromise = new Promise<{ items: Record<string, unknown>[] }>(resolve => { resolveSessions = resolve })
+      setupState.onSessionTurnChange({ id: 's-active', agent: 'assistant-a', activeTurnID: undefined, activeTurnStatus: undefined })
+      resolveSessions({
+        items: [
+          { id: 's-active', title: 'Active', createdBy: 'u-1', visibility: 'private', eventSeq: 4, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:07:00Z', activeTurnID: 't-active-1', activeTurnStatus: 'running' },
+          { id: 's-bg', title: 'Background', createdBy: 'u-1', visibility: 'private', eventSeq: 3, itemSeq: 3, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:06:00Z' },
+        ],
+      })
+      await flushAsync()
+      const activeAfterStale = setupState.activeEntries.value.find(e => e.session.id === 's-active')
+      expect(activeAfterStale?.session.activeTurnStatus).toBeUndefined()
+
+      // 5. AgentChat.submitMessage emits turn-status before returning early, patches sessions with ignoreRoute: true,
+      // and AgentChat's unreadSessionIDs excludes running/queued sessions.
+      const submitMatch = chatSource.match(/async function submitMessage[\s\S]*?(?=\nfunction send)/)?.[0] ?? ''
+      const emitIdx = submitMatch.indexOf("emit('turn-status', { agent: name, sessionId: session, turnId: started.id, status: started.status })")
+      const earlyReturnIdx = submitMatch.indexOf("if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || sessionID.value !== session) return")
+      expect(emitIdx).toBeGreaterThan(-1)
+      expect(earlyReturnIdx).toBeGreaterThan(emitIdx)
+      expect(submitMatch).toContain('authorityIsCurrent(authority, { ignoreRoute: true }) && props.name === name')
+      expect(chatSource).toContain("s.activeTurnStatus === 'running' || s.activeTurnStatus === 'queued'")
+    } finally {
+      scope.stop()
+      if (hadStorage) Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true })
+      else delete (globalThis as { localStorage?: unknown }).localStorage
       if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
       else delete (globalThis as { window?: unknown }).window
     }

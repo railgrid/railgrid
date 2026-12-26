@@ -8,7 +8,7 @@
 // the object a tool read (@portal/agentkit/resourceCitations), with its
 // references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronRight, Download, FileText, Info, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
@@ -978,21 +978,19 @@ const attachmentHydrator = createAttachmentImageHydrator({
   },
 })
 
-function wireCopyActions(): void {
-  void nextTick(() => {
-    if (mounted && root.value) {
-      attachCodeCopy(root.value)
-      attachmentHydrator.sync(root.value, effectiveAttachmentLoader.value)
-      attachMarkdownImages(root.value)
-    }
-  })
+function syncRenderedMarkdownDom(): void {
+  if (mounted && root.value) {
+    attachCodeCopy(root.value)
+    attachmentHydrator.sync(root.value, effectiveAttachmentLoader.value)
+    attachMarkdownImages(root.value)
+  }
 }
 
-watch(effectiveAttachmentLoader, wireCopyActions)
+watch(effectiveAttachmentLoader, syncRenderedMarkdownDom, { flush: 'post' })
 
 onMounted(() => {
   mounted = true
-  wireCopyActions()
+  syncRenderedMarkdownDom()
 })
 watch(
   [
@@ -1001,7 +999,7 @@ watch(
     () => (progressExpanded.value ? commentaryRendered.value.byID : null),
     () => (progressExpanded.value ? reasoningRendered.value : null),
   ],
-  wireCopyActions,
+  syncRenderedMarkdownDom,
   { flush: 'post' },
 )
 onBeforeUnmount(() => {

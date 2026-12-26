@@ -374,7 +374,7 @@ func (s *Store) UpdateSession(_ context.Context, scope assistant.Scope, id strin
 		session.Archived = *update.Archived
 	}
 	session.UpdatedAt = storeutil.Now()
-	return cloneSession(*session), nil
+	return s.cloneSessionWithActiveTurn(*session), nil
 }
 
 func (s *Store) DeleteSession(_ context.Context, scope assistant.Scope, id string) error {
