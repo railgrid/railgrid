@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 80;
+  --railgrid-ui-core-version: 81;
   --k-toast-top-offset: 16px;
   --k-toast-right-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
@@ -2838,16 +2838,42 @@ railgrid-resource-table-filter { display: contents; }
   background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
   border-bottom: 1px solid color-mix(in srgb, var(--color-accent, #8b6bff) 32%, transparent);
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
   gap: 8px 12px;
   min-height: 48px;
   padding: 9px 14px;
+  position: relative;
+}
+.k-table__selection-bar .k-btn--danger {
+  background: color-mix(in srgb, var(--color-danger, #ff5d5d) 10%, var(--color-surface-raised, #111320));
+  border: 1px solid color-mix(in srgb, var(--color-danger, #ff5d5d) 45%, var(--color-surface-raised, #111320));
+  color: color-mix(in srgb, var(--color-danger, #ff5d5d) 84%, var(--color-text-primary, #e9e9f2));
+}
+.k-table__selection-bar .k-btn--danger:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--color-danger, #ff5d5d) 16%, var(--color-surface-raised, #111320));
+  border-color: color-mix(in srgb, var(--color-danger, #ff5d5d) 65%, var(--color-surface-raised, #111320));
+}
+.k-table__progress-track {
+  background: color-mix(in srgb, var(--color-accent, #8b6bff) 22%, transparent);
+  bottom: 0;
+  height: 2px;
+  inset-inline: 0;
+  overflow: hidden;
+  pointer-events: none;
+  position: absolute;
+}
+.k-table__progress-fill {
+  background: var(--color-accent, #8b6bff);
+  height: 100%;
+  transition: width 160ms ease;
+  width: 0;
 }
 .k-table__selection-summary {
   align-items: center;
-  display: grid;
-  gap: 10px;
-  grid-template-columns: max-content max-content;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
 }
 .k-table__selection-count {
   align-items: center;
@@ -2878,8 +2904,8 @@ railgrid-resource-table-filter { display: contents; }
 .k-table__clear-selection:hover:not(:disabled) { background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14)); }
 .k-table__clear-selection:disabled { cursor: not-allowed; opacity: 0.45; }
 .k-table__selection-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; grid-column: 2; justify-content: flex-end; min-width: 0; }
-.k-table__selection-heading { padding: 4px 8px 4px 12px; text-align: center; width: 1%; }
-.k-table__selection-cell { padding: 6px 5px 6px 12px; text-align: center; vertical-align: middle; white-space: nowrap; width: 1%; }
+.k-table__selection-heading { padding: 4px 0 4px 8px; text-align: center; width: 1%; }
+.k-table__selection-cell { padding: 6px 0 6px 8px; text-align: center; vertical-align: middle; white-space: nowrap; width: 1%; }
 .k-table__checkbox-target {
   align-items: center;
   cursor: pointer;
@@ -2887,17 +2913,73 @@ railgrid-resource-table-filter { display: contents; }
   justify-content: center;
   min-height: 28px;
   min-width: 28px;
+  user-select: none;
   vertical-align: middle;
 }
+.k-table__checkbox-target:has(.k-table__checkbox:disabled) {
+  cursor: not-allowed;
+}
 .k-table__checkbox {
-  accent-color: var(--color-accent, #8b6bff);
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  border: 1.5px solid color-mix(in srgb, var(--color-text-primary, #e9e9f2) 34%, var(--color-surface-raised, #111320));
+  border-radius: 3px;
+  box-sizing: border-box;
   cursor: pointer;
-  height: 16px;
+  display: inline-grid;
+  height: 15px;
   margin: 0;
-  width: 16px;
+  place-items: center;
+  position: relative;
+  transition: border-color 120ms ease, background-color 120ms ease;
+  width: 15px;
+}
+.k-table__checkbox:hover:not(:disabled),
+.k-table__checkbox-target:hover .k-table__checkbox:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent, #8b6bff) 10%, transparent);
+  border-color: var(--color-accent, #8b6bff);
+}
+.k-table__checkbox:checked,
+.k-table__checkbox:indeterminate {
+  background: var(--color-accent, #8b6bff);
+  border-color: var(--color-accent, #8b6bff);
+}
+.k-table__checkbox:checked:hover:not(:disabled),
+.k-table__checkbox:indeterminate:hover:not(:disabled),
+.k-table__checkbox-target:hover .k-table__checkbox:checked:not(:disabled),
+.k-table__checkbox-target:hover .k-table__checkbox:indeterminate:not(:disabled) {
+  background: var(--color-accent-hover, #a18aff);
+  border-color: var(--color-accent-hover, #a18aff);
+}
+.k-table__checkbox:checked::after,
+.k-table__checkbox:indeterminate::after {
+  background-color: var(--color-on-accent, #0a0b12);
+  content: "";
+  display: block;
+  height: 11px;
+  width: 11px;
+}
+.k-table__checkbox:checked::after {
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='M2.25 6.25 4.75 8.75 9.75 3.25'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='M2.25 6.25 4.75 8.75 9.75 3.25'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.k-table__checkbox:indeterminate::after {
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' d='M2.5 6h7'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' d='M2.5 6h7'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 .k-table__checkbox:focus-visible { outline: 2px solid var(--color-accent, #8b6bff); outline-offset: 3px; }
-.k-table__checkbox:disabled { cursor: not-allowed; }
+.k-table__checkbox:disabled {
+  background: transparent;
+  border: 1.5px dashed color-mix(in srgb, var(--color-text-primary, #e9e9f2) 20%, var(--color-surface-raised, #111320));
+  cursor: not-allowed;
+  opacity: 1;
+}
+.k-table__checkbox:disabled:checked,
+.k-table__checkbox:disabled:indeterminate {
+  background: color-mix(in srgb, var(--color-accent, #8b6bff) 45%, var(--color-surface-raised, #111320));
+  border: 1.5px solid color-mix(in srgb, var(--color-accent, #8b6bff) 45%, var(--color-surface-raised, #111320));
+}
 .k-table__selection-help {
   align-items: center;
   background: transparent;
@@ -3078,13 +3160,27 @@ railgrid-resource-table-filter { display: contents; }
 /* Keep the selection checkbox anchored at one edge for eligible and explained
  * disabled rows. This override follows the generic cell padding intentionally. */
 .k-table.k-table--resource .k-table__selection-heading {
-  padding-inline: 8px 4px;
+  padding-inline: 8px 0;
   text-align: start;
 }
 .k-table.k-table--resource .k-table__selection-cell {
-  padding-inline: 8px 4px;
+  padding-inline: 8px 0;
   text-align: start;
   width: 1%;
+}
+.k-table.k-table--resource th.k-table__selection-heading + th,
+.k-table.k-table--resource td.k-table__selection-cell + td {
+  padding-inline-start: 6px;
+}
+.k-table.k-table--resource.k-table--selection-help-external .k-table__selection-heading,
+.k-table.k-table--resource.k-table--selection-help-external .k-table__selection-cell {
+  box-sizing: border-box;
+  padding-inline: 8px 0;
+  text-align: center;
+  width: 32px;
+}
+.k-table--selection-help-external .k-table__checkbox-target {
+  min-width: 24px;
 }
 .k-table__primary-content {
   flex: 1 1 auto;
@@ -3404,6 +3500,7 @@ html.light .k-table__primary-tooltip {
   .k-delayed-loading { transition-duration: 1ms; }
   .k-loading-shimmer { animation: none; }
   .k-table-action__icon--expand { transition-duration: 1ms; }
+  .k-table__progress-fill { transition-duration: 1ms; }
   .k-loading-reveal { animation-duration: 1ms; }
 }
 
@@ -3427,23 +3524,8 @@ html.light .k-table__primary-tooltip {
 }
 
 @media (max-width: 360px) {
-  .k-table__selection-summary { grid-template-columns: minmax(0, 1fr); row-gap: 0; }
-  .k-table__clear-selection { justify-self: start; padding-inline: 0; }
-}
-
-/* Keep idle desktop rows quiet without removing controls from the keyboard
- * order or changing column geometry. The header checkbox stays discoverable. */
-@media (hover: hover) and (pointer: fine) {
-  .k-table--resource:not(.k-table--selecting) .k-table__row:not(:hover):not(:focus-within) .k-table__selection-cell {
-    opacity: 0;
-  }
-}
-
-/* A hybrid device may have a mouse as its primary pointer and still use touch. */
-@media (any-pointer: coarse) {
-  .k-table--resource:not(.k-table--selecting) .k-table__row:not(:hover):not(:focus-within) .k-table__selection-cell {
-    opacity: 1;
-  }
+  .k-table__selection-summary { gap: 4px 8px; }
+  .k-table__clear-selection { padding-inline: 4px; }
 }
 
 @media (hover: none) {
@@ -3487,7 +3569,15 @@ html.light .k-table__primary-tooltip {
   .k-table__retry {
     min-height: 44px;
   }
-  .k-table__checkbox-target { min-height: 44px; min-width: 44px; }
+  .k-table__checkbox-target,
+  .k-table--selection-help-external .k-table__checkbox-target {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .k-table.k-table--resource.k-table--selection-help-external .k-table__selection-heading,
+  .k-table.k-table--resource.k-table--selection-help-external .k-table__selection-cell {
+    width: 1%;
+  }
   .k-table__checkbox-target--explained { min-width: 16px; }
   .k-table__selection-help { height: 44px; min-height: 44px; min-width: 44px; width: 44px; }
   .k-table__page-button,

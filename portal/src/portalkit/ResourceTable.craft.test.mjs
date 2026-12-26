@@ -47,14 +47,15 @@ test('ResourceTable renders instantly with docked toolbar slot, density prop, tr
   assert.match(source, /Reset filters/)
 })
 
-test('Violet Circuit tokens and railgrid-ui.css v80 craft styles are aligned', async () => {
-  const [mainCSS, uiCSS] = await Promise.all([
+test('Violet Circuit tokens and railgrid-ui.css v81 craft styles are aligned', async () => {
+  const [mainCSS, uiCSS, tableSrc] = await Promise.all([
     readFile(path.join(here, '../assets/main.css'), 'utf8'),
     readFile(path.join(here, '../assets/railgrid-ui.css'), 'utf8'),
+    readFile(path.join(here, 'ResourceTable.vue'), 'utf8'),
   ])
   assert.match(mainCSS, /--color-text-secondary:\s*#a7a9c2;/)
   assert.match(mainCSS, /--color-text-secondary:\s*#454866;/)
-  assert.match(uiCSS, /--railgrid-ui-core-version:\s*80;/)
+  assert.match(uiCSS, /--railgrid-ui-core-version:\s*81;/)
   assert.match(uiCSS, /\.k-table__controls-start/)
   assert.match(uiCSS, /\.k-table__selection-count\s*\{[\s\S]*?font-size:\s*12px;/)
   assert.match(uiCSS, /\.k-table__row--selected\s*>\s*td:first-child\s*\{[^}]*inset 2px 0 0/)
@@ -67,4 +68,28 @@ test('Violet Circuit tokens and railgrid-ui.css v80 craft styles are aligned', a
   assert.match(uiCSS, /html\.light \.k-table:not\(\.k-table--workbench\)/)
   assert.match(uiCSS, /\.k-table--resource \.k-table__cell--actions/)
   assert.match(uiCSS, /\.k-resource-page--collection > \.k-resource-page__body\s*\{[\s\S]*?display:\s*flex;[\s\S]*?flex-direction:\s*column;[\s\S]*?gap:\s*16px;/)
+
+  // Multi-selection refinement (v81)
+  assert.doesNotMatch(
+    uiCSS,
+    /\.k-table__selection-cell\s*\{\s*opacity:\s*0;/,
+    'desktop idle selection checkboxes must remain visible instead of hidden with opacity: 0',
+  )
+  assert.match(uiCSS, /\.k-table__checkbox\s*\{[\s\S]*?appearance:\s*none;[\s\S]*?height:\s*15px;[\s\S]*?width:\s*15px;/)
+  assert.match(uiCSS, /\.k-table__checkbox:disabled\s*\{[\s\S]*?border:\s*1\.5px dashed/)
+  assert.match(uiCSS, /\.k-table__selection-bar \.k-btn--danger\s*\{[\s\S]*?color-mix\(in srgb, var\(--color-danger/)
+  assert.match(uiCSS, /\.k-table__selection-summary\s*\{[\s\S]*?display:\s*flex;[\s\S]*?flex-wrap:\s*wrap;/)
+  assert.match(uiCSS, /\.k-table__progress-track\s*\{[\s\S]*?height:\s*2px;/)
+  assert.match(uiCSS, /\.k-table__progress-fill\s*\{/)
+  assert.match(uiCSS, /\.k-table\.k-table--resource\.k-table--selection-help-external \.k-table__selection-cell\s*\{[\s\S]*?width:\s*32px;/)
+  assert.match(uiCSS, /\.k-table\.k-table--resource td\.k-table__selection-cell \+ td\s*\{[\s\S]*?padding-inline-start:\s*6px;/)
+
+  assert.match(tableSrc, /selectionHelpMode\?:\s*'inline'\s*\|\s*'external'/)
+  assert.match(tableSrc, /'k-table--selection-help-external':\s*selectionHelpMode === 'external'/)
+  assert.match(tableSrc, /v-if="selectionHelpMode !== 'external' && rowSelectionState\(row\)\.reason"/)
+  assert.match(tableSrc, /selectionProgress\?:\s*\{\s*done:\s*number;\s*total:\s*number\s*\}\s*\|\s*null/)
+  assert.match(tableSrc, /k-table__progress-track/)
+  assert.match(tableSrc, /Select all \{\{\s*eligibleFilteredKeys\.length\s*\}\}/)
+  assert.match(tableSrc, /!isServerPagination\.value[\s\S]*?eligibleFilteredKeys/)
+  assert.match(tableSrc, /selectRangeKeys/)
 })

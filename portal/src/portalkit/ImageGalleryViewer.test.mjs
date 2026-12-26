@@ -188,7 +188,7 @@ test('ImageGalleryViewer is read-only with Worksuite parity, filmstrip, and cano
   assert.doesNotMatch(viewerSrc, /@\/|backdrop-blur/)
   assert.doesNotMatch(viewerSrc, /k-image-gallery__source|sourceLabel/)
 
-  assert.match(uiCSS, /--railgrid-ui-core-version:\s*80;/)
+  assert.match(uiCSS, /--railgrid-ui-core-version:\s*81;/)
   assert.match(uiCSS, /\.k-image-gallery\s*\{[\s\S]*?width:\s*100%;[\s\S]*?height:\s*100%;/)
   assert.doesNotMatch(uiCSS, /\.k-image-gallery\s*\{[^}]*100vw/)
   assert.match(uiCSS, /dialog\.k-image-gallery::backdrop\s*\{/)

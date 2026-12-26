@@ -85,6 +85,30 @@ export function updatePageSelection(
   return next
 }
 
+/**
+ * Select or deselect every eligible key inclusively between `anchorKey` and
+ * `targetKey` in `orderedEligiblePageKeys`, preserving keys from other pages.
+ * Falls back to toggling `[targetKey]` when `anchorKey` is null or absent from
+ * `orderedEligiblePageKeys`.
+ */
+export function selectRangeKeys(
+  selectedKeys: readonly TableSelectionKey[],
+  orderedEligiblePageKeys: readonly TableSelectionKey[],
+  anchorKey: TableSelectionKey | null,
+  targetKey: TableSelectionKey,
+  checked: boolean,
+): TableSelectionKey[] {
+  const targetIndex = orderedEligiblePageKeys.indexOf(targetKey)
+  const anchorIndex = anchorKey === null ? -1 : orderedEligiblePageKeys.indexOf(anchorKey)
+  if (targetIndex === -1 || anchorIndex === -1) {
+    return updatePageSelection(selectedKeys, [targetKey], checked)
+  }
+  const start = Math.min(anchorIndex, targetIndex)
+  const end = Math.max(anchorIndex, targetIndex)
+  const rangeKeys = orderedEligiblePageKeys.slice(start, end + 1)
+  return updatePageSelection(selectedKeys, rangeKeys, checked)
+}
+
 /** Metadata returned with one server-fetched page. Cursor values are opaque. */
 export interface TablePageInfo {
   hasNext?: boolean
