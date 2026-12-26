@@ -91,10 +91,10 @@ type Store struct {
 	// silently drops the subscription.
 	dsn string
 
-	instanceID string
-	watchers   storeutil.Broadcaster
-	ephemeral  storeutil.EventBroadcaster
-	turnFeed   feed.Feed[store.TurnChange]
+	instanceID      string
+	watchers        storeutil.Broadcaster
+	ephemeral       storeutil.EventBroadcaster
+	turnFeed        feed.Feed[store.TurnChange]
 	listenOnce      sync.Once
 	listener        *pq.Listener
 	listening       atomic.Bool
