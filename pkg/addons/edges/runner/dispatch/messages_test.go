@@ -261,3 +261,66 @@ func TestPlanModeAndToolMetaRouteWithoutLeakingProse(t *testing.T) {
 		t.Fatalf("empty plan leaked into prose: saved=%q live=%v", s.text.String(), rec.text)
 	}
 }
+
+type focusUsageUpdateRecorder struct {
+	recorder
+	focuses []string
+	usages  []ContextUsage
+	updates []struct {
+		id, name, args, output string
+		meta                   ToolMeta
+	}
+}
+
+func (r *focusUsageUpdateRecorder) Focus(focus string) {
+	r.focuses = append(r.focuses, focus)
+}
+
+func (r *focusUsageUpdateRecorder) ContextUsage(u ContextUsage) {
+	r.usages = append(r.usages, u)
+}
+
+func (r *focusUsageUpdateRecorder) ToolUpdate(id, name, args string, meta ToolMeta, output string) {
+	r.updates = append(r.updates, struct {
+		id, name, args, output string
+		meta                   ToolMeta
+	}{id, name, args, output, meta})
+}
+
+func TestFocusContextUsageAndToolUpdatePreserveOutput(t *testing.T) {
+	rec := &focusUsageUpdateRecorder{}
+	s := newStream(rec, 0)
+	s.observe(event(1, runner.EventProgress, "", `{"type":"railgrid.focus","focus":"Running tests"}`))
+	s.observe(event(2, runner.EventProgress, "", `{"type":"railgrid.context_usage","used":42000,"size":200000,"inputTokens":40000,"outputTokens":2000}`))
+	s.observe(event(3, runner.EventProgress, "", `{"item":{"id":"tc-u","type":"tool_call","name":"bash","title":"Run go test","kind":"execute","status":"in_progress"}}`))
+	s.observe(event(4, runner.EventProgress, "", `{"item":{"id":"tc-u","type":"tool_call","name":"bash","status":"in_progress","output":"line 1\n"}}`))
+	s.observe(event(5, runner.EventProgress, "", `{"item":{"id":"tc-u","type":"tool_call","name":"bash","title":"Run dispatch tests","status":"in_progress"}}`))
+
+	if s.text.Len() != 0 || len(rec.text) != 0 {
+		t.Fatalf("focus/usage leaked into prose: saved=%q live=%v", s.text.String(), rec.text)
+	}
+	if len(rec.focuses) != 1 || rec.focuses[0] != "Running tests" {
+		t.Fatalf("unexpected focuses: %+v", rec.focuses)
+	}
+	if len(rec.usages) != 1 || rec.usages[0].Used != 42000 || rec.usages[0].Size != 200000 {
+		t.Fatalf("unexpected usages: %+v", rec.usages)
+	}
+	if len(rec.updates) != 2 {
+		t.Fatalf("expected 2 tool updates, got %d: %+v", len(rec.updates), rec.updates)
+	}
+	if rec.updates[0].output != "line 1\n" {
+		t.Fatalf("update[0].output = %q, want %q", rec.updates[0].output, "line 1\n")
+	}
+	if rec.updates[1].meta.Title != "Run dispatch tests" || rec.updates[1].output != "line 1\n" {
+		t.Fatalf("update[1] did not preserve output on meta update: %+v", rec.updates[1])
+	}
+
+	s.observe(event(6, runner.EventProgress, "", `{"item":{"id":"tc-init","type":"tool_call","name":"bash","status":"in_progress","output":"booting\n"}}`))
+	s.observe(event(7, runner.EventProgress, "", `{"item":{"id":"tc-init","type":"tool_call","name":"bash","status":"completed"}}`))
+	if len(rec.updates) != 3 || rec.updates[2].id != "tc-init" || rec.updates[2].output != "booting\n" {
+		t.Fatalf("expected initial live output update for tc-init, got %+v", rec.updates)
+	}
+	if len(rec.toolEnds) != 1 || rec.toolEnds[0].ID != "tc-init" || rec.toolEnds[0].Result != "booting\n" {
+		t.Fatalf("expected ToolEnd to preserve streamed output, got %+v", rec.toolEnds)
+	}
+}

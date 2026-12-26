@@ -38,6 +38,8 @@ var exempt = map[string]bool{
 	// join only waits for tasks already handed over, and the reads of the
 	// agent's own configuration change nothing.
 	JoinToolName: true, SelfConfigGetTool: true,
+	// Live turn focus indicator updates only UI status text.
+	UpdateFocusToolName: true,
 	// Plan mode control tools present the approval card or exit plan mode.
 	PresentPlanToolName: true, ExitPlanModeToolName: true,
 }

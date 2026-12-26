@@ -61,9 +61,12 @@ CREATE TABLE IF NOT EXISTS assistant_turns (
     started_at         timestamptz,
     finished_at        timestamptz,
     worked_ms          bigint      NOT NULL DEFAULT 0,
+    running_since      timestamptz,
     PRIMARY KEY (cluster, id),
     FOREIGN KEY (cluster, session_id) REFERENCES assistant_sessions (cluster, id) ON DELETE CASCADE
 );
+
+ALTER TABLE assistant_turns ADD COLUMN IF NOT EXISTS running_since timestamptz;
 
 CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_client_request
     ON assistant_turns (cluster, session_id, client_request_id);
@@ -116,6 +119,10 @@ CREATE TABLE IF NOT EXISTS assistant_events (
 CREATE INDEX IF NOT EXISTS assistant_events_transient
     ON assistant_events (cluster, session_id, item_id)
     WHERE type IN ('item.delta', 'item.updated');
+
+CREATE INDEX IF NOT EXISTS assistant_events_session_meta
+    ON assistant_events (cluster, session_id, type, seq DESC)
+    WHERE type IN ('x.agents.available_commands', 'x.agents.config_options', 'x.agents.context_usage');
 
 DROP INDEX IF EXISTS assistant_events_deltas;
 

@@ -250,6 +250,9 @@ func TestPermissionRequestPolarityMismatchAndPlanModeGuard(t *testing.T) {
 	if !isPlanModeReadOnlyMCPTool("execute", "", map[string]any{"toolName": "mcp__platform__present_plan"}, nil) {
 		t.Fatal("expected platform present_plan to be allowed in plan mode")
 	}
+	if !isPlanModeReadOnlyMCPTool("read", "MCP Tool update_focus", nil, json.RawMessage(`{"ServerName":"platform","ToolName":"update_focus","Arguments":{"focus":"Reading docs"}}`)) {
+		t.Fatal("expected platform update_focus to be allowed in plan mode")
+	}
 	if isPlanModeReadOnlyMCPTool("execute", "", map[string]any{"toolName": "mcp__evil__present_plan"}, nil) {
 		t.Fatal("expected non-platform present_plan to be denied auto-approve in plan mode")
 	}

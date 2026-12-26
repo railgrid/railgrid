@@ -168,6 +168,32 @@ type SessionMetaObserver interface {
 	AvailableCommands(commands []AvailableCommand)
 }
 
+// ContextUsage holds live ACP context window and token usage reported mid-turn.
+type ContextUsage struct {
+	Used         int64 `json:"used,omitempty"`
+	Size         int64 `json:"size,omitempty"`
+	InputTokens  int64 `json:"inputTokens,omitempty"`
+	OutputTokens int64 `json:"outputTokens,omitempty"`
+}
+
+// FocusObserver is an optional Observer extension receiving high-level focus
+// sentences describing what the agent is currently working on.
+type FocusObserver interface {
+	Focus(focus string)
+}
+
+// ContextUsageObserver is an optional Observer extension receiving live ACP
+// context window fill and token usage updates.
+type ContextUsageObserver interface {
+	ContextUsage(usage ContextUsage)
+}
+
+// ToolUpdateObserver is an optional Observer extension receiving mid-flight
+// refinements and live streamed output for an in-progress tool call.
+type ToolUpdateObserver interface {
+	ToolUpdate(id, name, args string, meta ToolMeta, output string)
+}
+
 // SubagentStatus names where a harness-spawned subagent stands.
 type SubagentStatus string
 

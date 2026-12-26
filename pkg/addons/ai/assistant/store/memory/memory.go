@@ -410,7 +410,7 @@ func (s *Store) CreateTurn(_ context.Context, turn assistant.Turn) (assistant.Tu
 		return assistant.Turn{}, false, fmt.Errorf("session %s: %w", turn.SessionID, store.ErrTurnActive)
 	}
 	turn.CreatedAt = storeutil.Now()
-	turn.StartedAt, turn.FinishedAt = storeutil.Truncate(turn.StartedAt), storeutil.Truncate(turn.FinishedAt)
+	turn.StartedAt, turn.RunningSince, turn.FinishedAt = storeutil.Truncate(turn.StartedAt), storeutil.Truncate(turn.RunningSince), storeutil.Truncate(turn.FinishedAt)
 	saved := cloneTurn(turn)
 	s.turns[key{turn.Cluster, turn.ID}] = &saved
 	s.turnFeed.Publish(turnChange(saved))
@@ -482,6 +482,7 @@ func (s *Store) UpdateTurn(_ context.Context, turn assistant.Turn) (assistant.Tu
 	next.Result = storeutil.Clone(turn.Result)
 	next.Error = storeutil.Clone(turn.Error)
 	next.StartedAt = storeutil.Truncate(turn.StartedAt)
+	next.RunningSince = storeutil.Truncate(turn.RunningSince)
 	next.FinishedAt = storeutil.Truncate(turn.FinishedAt)
 	next.WorkedMS = turn.WorkedMS
 	next.Revision++
@@ -780,20 +781,34 @@ func (s *Store) SessionSnapshot(_ context.Context, scope assistant.Scope, viewer
 	})
 
 	var extEvents []assistant.Event
-	if snapSess.ActiveTurnID != "" {
-		latestByType := map[assistant.EventType]assistant.Event{}
-		for _, ev := range sessionEvents {
-			if ev.TurnID == snapSess.ActiveTurnID && strings.HasPrefix(string(ev.Type), "x.") {
-				latestByType[ev.Type] = cloneEvent(*ev)
-			}
+	latestByType := map[assistant.EventType]assistant.Event{}
+	latestSessionMeta := map[assistant.EventType]assistant.Event{}
+	for _, ev := range sessionEvents {
+		typ := ev.Type
+		if !strings.HasPrefix(string(typ), "x.") {
+			continue
 		}
-		if len(latestByType) > 0 {
-			extEvents = make([]assistant.Event, 0, len(latestByType))
-			for _, ev := range latestByType {
-				extEvents = append(extEvents, ev)
-			}
-			sort.Slice(extEvents, func(i, j int) bool { return extEvents[i].Seq < extEvents[j].Seq })
+		if snapSess.ActiveTurnID != "" && ev.TurnID == snapSess.ActiveTurnID {
+			latestByType[typ] = cloneEvent(*ev)
 		}
+		switch typ {
+		case "x.agents.available_commands", "x.agents.config_options", "x.agents.context_usage":
+			latestSessionMeta[typ] = cloneEvent(*ev)
+		}
+	}
+	bySeq := map[int64]assistant.Event{}
+	for _, ev := range latestByType {
+		bySeq[ev.Seq] = ev
+	}
+	for _, ev := range latestSessionMeta {
+		bySeq[ev.Seq] = ev
+	}
+	if len(bySeq) > 0 {
+		extEvents = make([]assistant.Event, 0, len(bySeq))
+		for _, ev := range bySeq {
+			extEvents = append(extEvents, ev)
+		}
+		sort.Slice(extEvents, func(i, j int) bool { return extEvents[i].Seq < extEvents[j].Seq })
 	}
 
 	return assistant.SessionSnapshot{
@@ -862,6 +877,10 @@ func (s *Store) AppendEvent(_ context.Context, event assistant.Event) (assistant
 	case assistant.EventItemCompleted:
 		events = slices.DeleteFunc(events, func(e *assistant.Event) bool {
 			return e.ItemID == event.ItemID && (e.Type == assistant.EventItemDelta || e.Type == assistant.EventItemUpdated)
+		})
+	case "x.agents.available_commands", "x.agents.config_options", "x.agents.context_usage":
+		events = slices.DeleteFunc(events, func(e *assistant.Event) bool {
+			return e.Type == event.Type
 		})
 	}
 	saved := event

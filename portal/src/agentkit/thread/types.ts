@@ -67,6 +67,7 @@ export interface Turn {
   error?: { message?: string } | null
   createdAt: string
   startedAt?: string
+  runningSince?: string
   finishedAt?: string
   workedMS?: number
 }
@@ -254,11 +255,39 @@ export interface DelegatedCall {
   readonly error?: string
 }
 
+export interface ConfigOptionValue {
+  readonly value: string
+  readonly name?: string
+  readonly description?: string
+}
+
+export interface ConfigOption {
+  readonly id: string
+  readonly name?: string
+  readonly category?: string
+  readonly currentValue: string
+  readonly options?: readonly ConfigOptionValue[]
+}
+
+export interface AvailableCommand {
+  readonly name: string
+  readonly description?: string
+}
+
+export interface ContextUsage {
+  readonly used: number
+  readonly size: number
+  readonly inputTokens?: number
+  readonly outputTokens?: number
+}
+
 export interface ChatProgress {
   readonly stoppedByViewer?: boolean
   readonly status: AITurnProgressStatus
   readonly startedAt?: string
+  readonly runningSince?: string
   readonly durationMS?: number
+  readonly focus?: string
   readonly plan?: AIPlanView
   readonly mode?: string
   readonly trace: readonly ChatTraceBlock[]

@@ -3,7 +3,7 @@ import { computed, reactive } from 'vue'
 import { describe, expect, it } from 'vitest'
 import { formatToolPayload } from '@portal/agentkit/activity'
 import { redactTechnicalSecrets } from '../failure-presentation'
-import { formatDiffSummary, toolCommand, toolOutcome } from '../toolExecution'
+import { toolCommand, toolOutcome } from '../toolExecution'
 import type { ToolCall } from '../types'
 import toolDetailsSource from './AgentToolDetails.vue?raw'
 
@@ -19,19 +19,69 @@ function evaluateExecution(tool: ToolCall, failed = false) {
     'computed',
     'formatToolPayload',
     'redactTechnicalSecrets',
-    'formatDiffSummary',
     'toolCommand',
     'toolOutcome',
     'defineProps',
-    `${compiled}\nreturn execution.value`,
+    'withDefaults',
+    'defineEmits',
+    `${compiled}\nreturn { execution: execution.value, locationChips: locationChips.value }`,
   )(
     computed,
     formatToolPayload,
     redactTechnicalSecrets,
-    formatDiffSummary,
     toolCommand,
     toolOutcome,
     () => props,
+    (p: unknown) => p,
+    () => () => undefined,
+  ).execution
+}
+
+function evaluateLocationChips(tool: ToolCall) {
+  const props = reactive({ tool, failed: false })
+  return new Function(
+    'computed',
+    'formatToolPayload',
+    'redactTechnicalSecrets',
+    'toolCommand',
+    'toolOutcome',
+    'defineProps',
+    'withDefaults',
+    'defineEmits',
+    `${compiled}\nreturn locationChips.value`,
+  )(
+    computed,
+    formatToolPayload,
+    redactTechnicalSecrets,
+    toolCommand,
+    toolOutcome,
+    () => props,
+    (p: unknown) => p,
+    () => () => undefined,
+  )
+}
+
+function evaluateDiffTotals(tool: ToolCall) {
+  const props = reactive({ tool, failed: false })
+  return new Function(
+    'computed',
+    'formatToolPayload',
+    'redactTechnicalSecrets',
+    'toolCommand',
+    'toolOutcome',
+    'defineProps',
+    'withDefaults',
+    'defineEmits',
+    `${compiled}\nreturn diffTotals.value`,
+  )(
+    computed,
+    formatToolPayload,
+    redactTechnicalSecrets,
+    toolCommand,
+    toolOutcome,
+    () => props,
+    (p: unknown) => p,
+    () => () => undefined,
   )
 }
 
@@ -99,34 +149,32 @@ describe('AgentToolDetails', () => {
     expect(view.status).toBe('failed')
   })
 
-  it('uses ACP title for heading and maps locations and diffs into fields', () => {
-    const view = evaluateExecution({
+  it('deduplicates repeated location chips', () => {
+    const chips = evaluateLocationChips({
       id: 't5',
-      name: 'edit_file',
-      title: 'Update config loader',
-      locations: [
-        { path: 'src/config.ts', line: 12 },
-        { path: 'src/env.ts' },
-      ],
-      diffs: [
-        { path: 'src/config.ts', additions: 2, deletions: 1 },
-      ],
-      pending: false,
-    })
-    expect(view.heading).toBe('Tool · Update config loader')
-    expect(view.fields).toEqual([
-      { label: 'Locations', value: 'src/config.ts:12, src/env.ts' },
-      { label: 'Changes', value: '+2 -1' },
-    ])
-
-    const singleLoc = evaluateExecution({
-      id: 't6',
       name: 'read_file',
-      locations: [{ path: 'README.md', line: 4 }],
+      locations: [
+        { path: 'src/App.vue', line: 10 },
+        { path: 'src/App.vue', line: 10 },
+        { path: 'src/App.vue', line: 20 },
+      ],
       pending: false,
     })
-    expect(singleLoc.fields).toEqual([
-      { label: 'Location', value: 'README.md:4' },
-    ])
+    expect(chips.map((c: { label: string }) => c.label)).toEqual(['App.vue:10', 'App.vue:20'])
+  })
+
+  it('returns null diffTotals when diffs have zero additions and deletions', () => {
+    expect(evaluateDiffTotals({
+      id: 't6',
+      name: 'edit_file',
+      diffs: [{ path: 'src/App.vue', additions: 0, deletions: 0 }],
+      pending: false,
+    })).toBeNull()
+    expect(evaluateDiffTotals({
+      id: 't7',
+      name: 'edit_file',
+      diffs: [{ path: 'src/App.vue', additions: 2, deletions: 1 }],
+      pending: false,
+    })).toEqual({ additions: 2, deletions: 1, count: 1 })
   })
 })

@@ -120,7 +120,7 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 	}
 	if err != nil {
 		// Without its scope or session nobody can run the turn.
-		leased.Status, leased.FinishedAt = assistant.TurnFailed, time.Now()
+		leased.Status, leased.FinishedAt, leased.RunningSince = assistant.TurnFailed, time.Now(), time.Time{}
 		leased.Error = mustJSON(map[string]string{"message": fmt.Sprintf("the turn cannot be resumed: %v", err)})
 		_, _ = e.cfg.Store.UpdateTurn(ctx, leased)
 		release()
@@ -128,12 +128,15 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 	}
 	runner := e.newRunner(session, leased)
 	// The turn is running from here: whoever waits on it after this call
-	// returns sees it so.
+	// returns sees it so. RunningSince stays zero until startWork() so
+	// tool/model preparation time is not counted as active work.
 	if err := runner.update(ctx, func(t *assistant.Turn) {
+		now := time.Now()
 		t.Status = assistant.TurnRunning
 		if t.StartedAt.IsZero() {
-			t.StartedAt = time.Now()
+			t.StartedAt = now
 		}
+		t.RunningSince = time.Time{}
 	}); err != nil {
 		runner.close()
 		release()
@@ -269,13 +272,28 @@ type runner struct {
 	// receipts are what the turn's calls recorded (tools.Record), taken
 	// when a call settles; prior is the receipt a resumed call's item
 	// already holds, for a call the ledger replays without running it.
-	receipts         *tools.Receipts
-	prior            map[string]tools.Receipt
-	subagentMu       sync.Mutex
-	subagents        map[string]*subagentRecord
-	steerCh          chan struct{}
-	subagentsSeeded  bool
-	subagentsStopped bool
+	receipts *tools.Receipts
+	prior    map[string]tools.Receipt
+	// toolMu serializes tool item writes (ToolUpdate, flushToolUpdate, ToolEnd)
+	// with lock order toolMu -> mu so a trailing flush can never regress a
+	// settled tool item back to in_progress.
+	toolMu            sync.Mutex
+	settledTools      map[string]bool
+	toolOutputs       map[string]string
+	toolUpdateAt      map[string]time.Time
+	toolUpdateSig     map[string]string
+	toolUpdatePending map[string]pendingToolUpdate
+	toolUpdateTimer   map[string]*time.Timer
+	subagentMu        sync.Mutex
+	subagents         map[string]*subagentRecord
+	steerCh           chan struct{}
+	subagentsSeeded   bool
+	subagentsStopped  bool
+}
+
+type pendingToolUpdate struct {
+	data   json.RawMessage
+	output string
 }
 
 type subagentRecord struct {
@@ -382,6 +400,11 @@ func (r *runner) recordItemSeq(seq int64) {
 func (r *runner) close() {
 	r.mu.Lock()
 	r.closed = true
+	for id, timer := range r.toolUpdateTimer {
+		timer.Stop()
+		delete(r.toolUpdateTimer, id)
+	}
+	clear(r.toolUpdatePending)
 	if r.reasoning != nil {
 		if r.reasoning.timer != nil {
 			r.reasoning.timer.Stop()
@@ -481,7 +504,7 @@ func (r *runner) drive(decision *runtime.Decision) {
 		return
 	}
 
-	r.startWork()
+	r.startWork(ctx)
 	var out runtime.Outcome
 	if len(state) == 0 {
 		// A fresh turn, or one that died before its first checkpoint: the
@@ -550,10 +573,12 @@ func (r *runner) findInput(ctx context.Context) (assistant.Item, error) {
 	}
 }
 
-// startWork starts counting the runtime's work.
-func (r *runner) startWork() {
+// startWork starts counting the runtime's work and persists RunningSince so
+// reloads match WorkedMS without including preparation time.
+func (r *runner) startWork(ctx context.Context) {
 	r.mu.Lock()
 	r.workSince = time.Now()
+	_ = r.updateLocked(ctx, func(*assistant.Turn) {})
 	r.mu.Unlock()
 }
 
@@ -724,6 +749,13 @@ func (r *runner) updateLocked(ctx context.Context, mutate func(*assistant.Turn))
 		next.WorkedMS += worked.Milliseconds()
 	}
 	mutate(&next)
+	if next.Status == assistant.TurnRunning {
+		if !r.workSince.IsZero() {
+			next.RunningSince = r.workSince.Add(worked)
+		}
+	} else {
+		next.RunningSince = time.Time{}
+	}
 	saved, err := r.e.cfg.Store.UpdateTurn(ctx, next)
 	if errors.Is(err, store.ErrConflict) {
 		r.loseLease()
@@ -1129,15 +1161,147 @@ func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
 	// settled the first time with the call's receipt. The ledger replays
 	// such a call without running it, so nothing records the receipt again.
 	var stored toolData
-	if saved.Status != assistant.ItemInProgress && json.Unmarshal(saved.Data, &stored) == nil && !stored.Error {
+	if saved.Status != assistant.ItemInProgress {
 		r.mu.Lock()
-		r.prior[call.ID] = stored.Receipt
+		if json.Unmarshal(saved.Data, &stored) == nil && !stored.Error {
+			r.prior[call.ID] = stored.Receipt
+		}
+		if r.settledTools == nil {
+			r.settledTools = map[string]bool{}
+		}
+		r.settledTools[call.ID] = true
+		if timer := r.toolUpdateTimer[call.ID]; timer != nil {
+			timer.Stop()
+			delete(r.toolUpdateTimer, call.ID)
+		}
+		delete(r.toolUpdatePending, call.ID)
 		r.mu.Unlock()
 	}
 	return nil
 }
 
+// ToolUpdate updates an in-progress tool call item with refined title,
+// arguments, ACP metadata, or live streamed output without ever regressing an
+// already-settled tool item, preserving prior streamed output on metadata-only
+// updates, and coalescing output-only writes with a trailing flush timer.
+func (r *runner) ToolUpdate(ctx context.Context, call runtime.ToolCall, output string) error {
+	r.toolMu.Lock()
+	defer r.toolMu.Unlock()
+	var locs []runtime.ToolLocation
+	var diffs []runtime.ToolDiff
+	if call.Meta != nil {
+		locs = call.Meta.Locations
+		diffs = call.Meta.Diffs
+	}
+	data := mustJSON(toolData{
+		CallID:    call.ID,
+		Name:      call.Name,
+		Arguments: redactToolCallArguments(call),
+		Title:     call.Title,
+		Kind:      call.Kind,
+		Locations: locs,
+		Diffs:     diffs,
+	})
+	metaSig := string(data)
+
+	r.mu.Lock()
+	if r.sinkErr != nil {
+		err := r.sinkErr
+		r.mu.Unlock()
+		return err
+	}
+	if r.closed || r.settledTools[call.ID] {
+		r.mu.Unlock()
+		return nil
+	}
+	if r.toolOutputs == nil {
+		r.toolOutputs = map[string]string{}
+		r.toolUpdateAt = map[string]time.Time{}
+		r.toolUpdateSig = map[string]string{}
+		r.toolUpdatePending = map[string]pendingToolUpdate{}
+		r.toolUpdateTimer = map[string]*time.Timer{}
+	}
+	prevOutput := r.toolOutputs[call.ID]
+	if output == "" && prevOutput != "" {
+		output = prevOutput
+	}
+	prevMetaSig, hasPrev := r.toolUpdateSig[call.ID]
+	metaChanged := !hasPrev || metaSig != prevMetaSig
+	outputChanged := output != prevOutput
+	if hasPrev && !metaChanged && !outputChanged {
+		r.mu.Unlock()
+		return nil
+	}
+	interval := r.e.cfg.CoalesceInterval
+	if !metaChanged && outputChanged && interval > 0 {
+		if last := r.toolUpdateAt[call.ID]; !last.IsZero() {
+			if elapsed := time.Since(last); elapsed < interval {
+				r.toolOutputs[call.ID] = output
+				r.toolUpdatePending[call.ID] = pendingToolUpdate{data: data, output: output}
+				if r.toolUpdateTimer[call.ID] == nil {
+					callID := call.ID
+					r.toolUpdateTimer[callID] = time.AfterFunc(interval-elapsed, func() {
+						r.flushToolUpdate(callID)
+					})
+				}
+				r.mu.Unlock()
+				return nil
+			}
+		}
+	}
+	if timer := r.toolUpdateTimer[call.ID]; timer != nil {
+		timer.Stop()
+		delete(r.toolUpdateTimer, call.ID)
+	}
+	delete(r.toolUpdatePending, call.ID)
+	r.toolOutputs[call.ID] = output
+	r.toolUpdateSig[call.ID] = metaSig
+	r.toolUpdateAt[call.ID] = time.Now()
+	r.mu.Unlock()
+
+	return r.writeToolUpdate(ctx, call.ID, data, output)
+}
+
+func (r *runner) flushToolUpdate(callID string) {
+	r.toolMu.Lock()
+	defer r.toolMu.Unlock()
+	r.mu.Lock()
+	delete(r.toolUpdateTimer, callID)
+	pending, ok := r.toolUpdatePending[callID]
+	delete(r.toolUpdatePending, callID)
+	if !ok || r.closed || r.settledTools[callID] || r.sinkErr != nil {
+		r.mu.Unlock()
+		return
+	}
+	r.toolUpdateAt[callID] = time.Now()
+	r.mu.Unlock()
+
+	_ = r.writeToolUpdate(context.WithoutCancel(r.ctx), callID, pending.data, pending.output)
+}
+
+func (r *runner) writeToolUpdate(ctx context.Context, callID string, data json.RawMessage, output string) error {
+	it := assistant.Item{
+		ID:        toolItemID(r.turnID, callID),
+		Cluster:   r.cluster,
+		SessionID: r.session.ID,
+		Status:    assistant.ItemInProgress,
+		Content:   output,
+		Data:      data,
+	}
+	saved, err := r.e.cfg.Store.UpdateItem(ctx, it)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	// toolMu + settledTools serialize writes against ToolEnd, so saved is always in_progress.
+	return r.event(ctx, saved.ID, assistant.EventItemUpdated, map[string]any{"item": saved})
+}
+
 func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
+	r.toolMu.Lock()
+	defer r.toolMu.Unlock()
 	status := assistant.ItemCompleted
 	if res.Error {
 		status = assistant.ItemFailed
@@ -1148,6 +1312,19 @@ func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
 		receipt = r.prior[res.Call.ID]
 	}
 	delete(r.prior, res.Call.ID)
+	prevOutput := r.toolOutputs[res.Call.ID]
+	delete(r.toolOutputs, res.Call.ID)
+	delete(r.toolUpdateAt, res.Call.ID)
+	delete(r.toolUpdateSig, res.Call.ID)
+	delete(r.toolUpdatePending, res.Call.ID)
+	if timer := r.toolUpdateTimer[res.Call.ID]; timer != nil {
+		timer.Stop()
+		delete(r.toolUpdateTimer, res.Call.ID)
+	}
+	if r.settledTools == nil {
+		r.settledTools = map[string]bool{}
+	}
+	r.settledTools[res.Call.ID] = true
 	r.mu.Unlock()
 	if res.Error {
 		receipt = tools.Receipt{}
@@ -1157,6 +1334,9 @@ func (r *runner) ToolEnd(ctx context.Context, res runtime.ToolResult) error {
 		args = tools.RedactRenderUIArguments(args)
 	}
 	content := res.Result
+	if content == "" && prevOutput != "" {
+		content = prevOutput
+	}
 	if isToolNamed(res.Call.Name, tools.ReadUIName) {
 		content = tools.RedactReadUIResult(content)
 	}

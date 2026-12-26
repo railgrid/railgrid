@@ -105,7 +105,7 @@ describe('thread switch performance optimizations', () => {
     expect(aiTranscriptActivitySource).not.toContain('v-show="single || open"')
     expect(aiConversationTurnSource).toContain('renderableSlot(name: string)')
     expect(chatMessageSource).toContain(':has-details="hasProgressDetails"')
-    expect(chatMessageSource).toContain('props.message.progress?.plan?.steps.length')
+    expect(chatMessageSource).not.toContain('agents-trace-plan')
     expect(chatMessageSource).toContain("{ flush: 'post' }")
     expect(chatMessageSource).not.toContain('onUpdated(wireCopyActions)')
 

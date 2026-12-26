@@ -1944,3 +1944,102 @@ func TestReasoningSettlesAcrossPhaseTransitionsAndPark(t *testing.T) {
 		}
 	})
 }
+
+func TestRunnerToolUpdateTrailingFlushAndSettledGuard(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	h.a.cfg.CoalesceInterval = 60 * time.Millisecond
+	st := h.store
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "coder", OwnerUID: "u1"}
+	sess, err := st.CreateSession(ctx, assistant.Session{Scope: scope, ID: "s-tool-upd", CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := st.CreateTurn(ctx, assistant.Turn{ID: "t-tool-upd", Cluster: scope.Cluster, SessionID: sess.ID, Trigger: "chat", Status: assistant.TurnRunning, Actor: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.a.newRunner(sess, turn)
+	defer r.close()
+
+	if err := r.ToolStart(ctx, runtime.ToolCall{ID: "tc-u", Name: "bash", Title: "Run tests", Kind: "execute"}); err != nil {
+		t.Fatal(err)
+	}
+	// First output update writes immediately (leading edge).
+	if err := r.ToolUpdate(ctx, runtime.ToolCall{ID: "tc-u", Name: "bash", Title: "Run tests", Kind: "execute"}, "line 1\n"); err != nil {
+		t.Fatal(err)
+	}
+	// Output-only update within CoalesceInterval is deferred and flushed on trailing timer.
+	if err := r.ToolUpdate(ctx, runtime.ToolCall{ID: "tc-u", Name: "bash", Title: "Run tests", Kind: "execute"}, "line 1\nline 2\n"); err != nil {
+		t.Fatal(err)
+	}
+	items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil || len(items) != 1 || items[0].Content != "line 1\n" {
+		t.Fatalf("expected immediate write before trailing flush, got items=%+v err=%v", items, err)
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		items, err = st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+		if err == nil && len(items) == 1 && items[0].Content == "line 1\nline 2\n" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(items) != 1 || items[0].Content != "line 1\nline 2\n" {
+		t.Fatalf("expected trailing flush to persist line 2, got %+v", items)
+	}
+
+	// Metadata-only update with empty output must preserve prior streamed output.
+	if err := r.ToolUpdate(ctx, runtime.ToolCall{ID: "tc-u", Name: "bash", Title: "Run engine tests", Kind: "execute"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	items, err = st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil || len(items) != 1 || items[0].Content != "line 1\nline 2\n" {
+		t.Fatalf("expected output preserved on meta update, got %+v err=%v", items, err)
+	}
+
+	// Queue a trailing update and settle via ToolEnd before it fires; settled item must not regress.
+	if err := r.ToolUpdate(ctx, runtime.ToolCall{ID: "tc-u", Name: "bash", Title: "Run engine tests", Kind: "execute"}, "late throttled\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ToolEnd(ctx, runtime.ToolResult{Call: runtime.ToolCall{ID: "tc-u", Name: "bash", Title: "Run engine tests"}, Result: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := r.ToolUpdate(ctx, runtime.ToolCall{ID: "tc-u", Name: "bash", Title: "Stale"}, "stale"); err != nil {
+		t.Fatal(err)
+	}
+	items, err = st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil || len(items) != 1 || items[0].Status != assistant.ItemCompleted || items[0].Content != "done" {
+		t.Fatalf("settled tool regressed: %+v err=%v", items, err)
+	}
+
+	// Empty ToolEnd result preserves streamed output, and updateLocked clears RunningSince on terminal status.
+	if err := r.ToolStart(ctx, runtime.ToolCall{ID: "tc-preserve", Name: "bash", Title: "Stream"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ToolUpdate(ctx, runtime.ToolCall{ID: "tc-preserve", Name: "bash", Title: "Stream"}, "streamed output\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ToolEnd(ctx, runtime.ToolResult{Call: runtime.ToolCall{ID: "tc-preserve", Name: "bash", Title: "Stream"}, Result: ""}); err != nil {
+		t.Fatal(err)
+	}
+	items, err = st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 10})
+	if err != nil || len(items) != 2 || items[1].Status != assistant.ItemCompleted || items[1].Content != "streamed output\n" {
+		t.Fatalf("expected ToolEnd to preserve streamed output, got %+v err=%v", items, err)
+	}
+	r.startWork(ctx)
+	if r.current().RunningSince.IsZero() {
+		t.Fatalf("expected RunningSince persisted immediately by startWork")
+	}
+	storedTurn, err := st.GetTurn(ctx, scope.Cluster, turn.ID)
+	if err != nil || storedTurn.RunningSince.IsZero() {
+		t.Fatalf("expected stored RunningSince set by startWork, got %+v err=%v", storedTurn.RunningSince, err)
+	}
+	if err := r.update(ctx, func(t *assistant.Turn) { t.Status = assistant.TurnCompleted }); err != nil {
+		t.Fatal(err)
+	}
+	if !r.current().RunningSince.IsZero() {
+		t.Fatalf("expected RunningSince cleared on completion, got %v", r.current().RunningSince)
+	}
+}

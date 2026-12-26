@@ -52,18 +52,19 @@ func newRunState(
 	hostAuth bool,
 ) *runState {
 	rs := &acp.RunState{
-		ShortName:    "antigravity",
-		DisplayName:  "Antigravity",
-		MsgIDPrefix:  "agy",
-		HostAuthHint: "Antigravity host login expired or missing; sign in with `agy acp --login` on this edge",
-		Emit:         emit,
-		SessionID:    sessionID,
-		AttemptID:    attemptID,
-		Permissions:  permissions,
-		Ctx:          ctx,
-		Conn:         conn,
-		HostAuth:     hostAuth,
-		OnToolCall:   antigravityOnToolCall,
+		ShortName:        "antigravity",
+		DisplayName:      "Antigravity",
+		MsgIDPrefix:      "agy",
+		HostAuthHint:     "Antigravity host login expired or missing; sign in with `agy acp --login` on this edge",
+		Emit:             emit,
+		SessionID:        sessionID,
+		AttemptID:        attemptID,
+		Permissions:      permissions,
+		Ctx:              ctx,
+		Conn:             conn,
+		HostAuth:         hostAuth,
+		OnToolCall:       antigravityOnToolCall,
+		IsSilentToolCall: antigravityIsSilentToolCall,
 	}
 	return &runState{
 		RunState:    rs,
@@ -80,18 +81,19 @@ func newRunState(
 func (s *runState) ensureInit() {
 	if s.RunState == nil {
 		s.RunState = &acp.RunState{
-			ShortName:    "antigravity",
-			DisplayName:  "Antigravity",
-			MsgIDPrefix:  "agy",
-			HostAuthHint: "Antigravity host login expired or missing; sign in with `agy acp --login` on this edge",
-			Emit:         s.emit,
-			SessionID:    s.sessionID,
-			AttemptID:    s.attemptID,
-			Permissions:  s.permissions,
-			Ctx:          s.ctx,
-			Conn:         s.conn,
-			HostAuth:     s.hostAuth,
-			OnToolCall:   antigravityOnToolCall,
+			ShortName:        "antigravity",
+			DisplayName:      "Antigravity",
+			MsgIDPrefix:      "agy",
+			HostAuthHint:     "Antigravity host login expired or missing; sign in with `agy acp --login` on this edge",
+			Emit:             s.emit,
+			SessionID:        s.sessionID,
+			AttemptID:        s.attemptID,
+			Permissions:      s.permissions,
+			Ctx:              s.ctx,
+			Conn:             s.conn,
+			HostAuth:         s.hostAuth,
+			OnToolCall:       antigravityOnToolCall,
+			IsSilentToolCall: antigravityIsSilentToolCall,
 		}
 	}
 }
@@ -124,7 +126,19 @@ func (s *runState) completePrompt(raw json.RawMessage) (harness.Result, error) {
 	return s.CompletePrompt(raw)
 }
 
+func antigravityIsSilentToolCall(name, toolKind string) bool {
+	return isUpdateStepsTool(name) || isUpdateStepsTool(toolKind)
+}
+
 func antigravityOnToolCall(s *acp.RunState, tc acp.ToolCallUpdate) (bool, error) {
+	if isUpdateStepsTool(tc.Name) || isUpdateStepsTool(tc.ToolKind) {
+		if !s.HasExplicitFocus {
+			if active := extractActiveStepTitle(tc.RawInput); active != "" {
+				return true, s.EmitFocus(active)
+			}
+		}
+		return true, nil
+	}
 	if isInvokeSubagentTool(tc.Name) || isInvokeSubagentTool(tc.ToolKind) || (s.Subagents != nil && s.Subagents[tc.ID] != nil) {
 		return true, handleInvokeSubagent(s, tc.ID, tc.Status, tc.RawInput, tc.RawOutput, tc.Content, tc.Output, tc.Meta)
 	}
@@ -390,6 +404,37 @@ func isInvokeSubagentTool(name string) bool {
 func isManageSubagentsTool(name string) bool {
 	n := normalizeToolToken(name)
 	return n == "manage_subagents" || strings.HasSuffix(n, ":manage_subagents") || strings.HasSuffix(n, ".manage_subagents")
+}
+
+func isUpdateStepsTool(name string) bool {
+	n := normalizeToolToken(name)
+	return n == "update_steps" || strings.HasSuffix(n, ":update_steps") || strings.HasSuffix(n, ".update_steps")
+}
+
+func extractActiveStepTitle(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var in struct {
+		Steps []struct {
+			Title   string `json:"title"`
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		} `json:"steps"`
+	}
+	if json.Unmarshal(trimmed, &in) != nil {
+		return ""
+	}
+	for _, st := range in.Steps {
+		switch strings.ToLower(strings.TrimSpace(st.Status)) {
+		case "in_progress", "inprogress", "running", "active":
+			if title := firstNonEmpty(st.Title, st.Content); title != "" {
+				return title
+			}
+		}
+	}
+	return ""
 }
 
 func extractConversationID(output string, meta map[string]any, rawPayloads ...json.RawMessage) string {

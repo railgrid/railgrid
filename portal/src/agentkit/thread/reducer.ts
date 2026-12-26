@@ -19,7 +19,7 @@
 // any point and the result tested.
 
 import type {
-  AgentQuestion, ChatMessage, ChatProgress, ChatTraceBlock, DelegatedCall, Item, PendingApproval, PlanReviewCard, PreviewAnnotation, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolDiff, ToolLocation, ToolUI, Turn,
+  AgentQuestion, AvailableCommand, ChatMessage, ChatProgress, ChatTraceBlock, ConfigOption, ConfigOptionValue, ContextUsage, DelegatedCall, Item, PendingApproval, PlanReviewCard, PreviewAnnotation, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolDiff, ToolLocation, ToolUI, Turn,
   TurnStatus, Usage,
 } from './types'
 import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
@@ -36,6 +36,10 @@ export interface ChatState {
   requests: Map<string, Request>
   plans: Map<string, AIPlanView>
   modes: Map<string, string>
+  focuses: Map<string, string>
+  configOptions?: ConfigOption[]
+  availableCommands?: AvailableCommand[]
+  contextUsage?: ContextUsage
   // version changes on every applied change, for a view that holds the state
   // in a shallowRef.
   version: number
@@ -65,6 +69,7 @@ export function emptyChatState(sessionID: string): ChatState {
     requests: new Map(),
     plans: new Map(),
     modes: new Map(),
+    focuses: new Map(),
     version: 0,
     ephemeralOrder: new Map(),
     ephemeralCounter: 0,
@@ -251,10 +256,99 @@ function parseModeData(raw: Record<string, unknown>): string | undefined {
   return mode || undefined
 }
 
+function parseFocusData(raw: Record<string, unknown>): string | undefined {
+  const focus = typeof raw.focus === 'string' ? raw.focus.trim() : ''
+  return focus || undefined
+}
+
+function parseConfigOptionsData(raw: Record<string, unknown>): ConfigOption[] | undefined {
+  const list = Array.isArray(raw.options) ? raw.options : undefined
+  if (!list) return undefined
+  const out: ConfigOption[] = []
+  for (const entry of list.slice(0, 32)) {
+    const obj = record(entry)
+    const id = typeof obj.id === 'string' ? obj.id.trim() : ''
+    const currentValue = typeof obj.currentValue === 'string' ? obj.currentValue.trim() : ''
+    if (!id) continue
+    const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : undefined
+    const category = typeof obj.category === 'string' && obj.category.trim() ? obj.category.trim() : undefined
+    const rawValues = Array.isArray(obj.options) ? obj.options : undefined
+    const options: ConfigOptionValue[] | undefined = rawValues
+      ? rawValues.slice(0, 64).flatMap(item => {
+        const opt = record(item)
+        const value = typeof opt.value === 'string' ? opt.value.trim() : ''
+        if (!value) return []
+        const optName = typeof opt.name === 'string' && opt.name.trim() ? opt.name.trim() : undefined
+        const description = typeof opt.description === 'string' && opt.description.trim() ? opt.description.trim() : undefined
+        return [{ value, ...(optName ? { name: optName } : {}), ...(description ? { description } : {}) }]
+      })
+      : undefined
+    out.push({ id, currentValue, ...(name ? { name } : {}), ...(category ? { category } : {}), ...(options?.length ? { options } : {}) })
+  }
+  return out.length ? out : undefined
+}
+
+function parseAvailableCommandsData(raw: Record<string, unknown>): AvailableCommand[] | undefined {
+  const list = Array.isArray(raw.commands) ? raw.commands : undefined
+  if (!list) return undefined
+  const out: AvailableCommand[] = []
+  const seen = new Set<string>()
+  for (const entry of list.slice(0, 64)) {
+    const obj = record(entry)
+    const name = typeof obj.name === 'string' ? obj.name.trim().replace(/^\/+/, '') : ''
+    if (!name || seen.has(name.toLowerCase())) continue
+    seen.add(name.toLowerCase())
+    const description = typeof obj.description === 'string' && obj.description.trim() ? obj.description.trim() : undefined
+    out.push({ name, ...(description ? { description } : {}) })
+  }
+  return out
+}
+
+function parseContextUsageData(raw: Record<string, unknown>): ContextUsage | undefined {
+  const used = typeof raw.used === 'number' && Number.isFinite(raw.used) && raw.used >= 0 ? Math.trunc(raw.used) : undefined
+  const size = typeof raw.size === 'number' && Number.isFinite(raw.size) && raw.size >= 0 ? Math.trunc(raw.size) : undefined
+  if (used === undefined && size === undefined) return undefined
+  const inputTokens = typeof raw.inputTokens === 'number' && Number.isFinite(raw.inputTokens) && raw.inputTokens >= 0 ? Math.trunc(raw.inputTokens) : undefined
+  const outputTokens = typeof raw.outputTokens === 'number' && Number.isFinite(raw.outputTokens) && raw.outputTokens >= 0 ? Math.trunc(raw.outputTokens) : undefined
+  return {
+    used: used ?? 0,
+    size: size ?? 0,
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+  }
+}
+
+export function configOptionsOf(state: ChatState | null | undefined): readonly ConfigOption[] {
+  return state?.configOptions ?? []
+}
+
+export function availableCommandsOf(state: ChatState | null | undefined): readonly AvailableCommand[] {
+  return state?.availableCommands ?? []
+}
+
+export function contextUsageOf(state: ChatState | null | undefined): ContextUsage | undefined {
+  return state?.contextUsage
+}
+
 function applyTurnMetaEvent(state: ChatState, event: SessionEvent): void {
+  const data = record(event.data)
+  if (event.type === 'x.agents.config_options') {
+    const options = parseConfigOptionsData(data)
+    if (options) state.configOptions = options
+    return
+  }
+  if (event.type === 'x.agents.available_commands' || event.type === 'x.agents.commands') {
+    const commands = parseAvailableCommandsData(data)
+    if (commands) state.availableCommands = commands
+    return
+  }
+  if (event.type === 'x.agents.context_usage') {
+    const cu = parseContextUsageData(data)
+    if (cu) state.contextUsage = cu
+    return
+  }
   const turnID = event.turnID?.trim()
   if (!turnID) return
-  const data = record(event.data)
   if (event.type === 'x.agents.plan' || event.type === 'x.apps.plan') {
     if (Array.isArray(data.steps) || Array.isArray(data.entries)) {
       const plan = parsePlanData(data)
@@ -264,6 +358,12 @@ function applyTurnMetaEvent(state: ChatState, event: SessionEvent): void {
   } else if (event.type === 'x.agents.mode') {
     const mode = parseModeData(data)
     if (mode) state.modes.set(turnID, mode)
+  } else if (event.type === 'x.agents.focus') {
+    const focus = parseFocusData(data)
+    if (focus) {
+      if (!state.focuses) state.focuses = new Map()
+      state.focuses.set(turnID, focus)
+    }
   }
 }
 
@@ -388,6 +488,11 @@ export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
     case 'x.agents.plan':
     case 'x.apps.plan':
     case 'x.agents.mode':
+    case 'x.agents.focus':
+    case 'x.agents.config_options':
+    case 'x.agents.available_commands':
+    case 'x.agents.commands':
+    case 'x.agents.context_usage':
       applyTurnMetaEvent(state, event)
       break
     default:
@@ -1488,6 +1593,59 @@ function dedupeRenderUI(segment: Segment): void {
   segment.trace = segment.trace.filter(entry => entry.kind !== 'tool' || !drop.has(entry.tool))
 }
 
+function normalizeMetaToolName(name: string): string {
+  return name.trim().replace(/^(?:run|mcp tool)\s+/i, '').trim().toLowerCase()
+}
+
+function isMetaFocusTool(name: string): boolean {
+  const n = normalizeMetaToolName(name)
+  return n === 'update_focus' || n.endsWith(':update_focus') || n.endsWith(': update_focus') || n.endsWith('.update_focus') || n.endsWith('__update_focus')
+}
+
+function isMetaStepsTool(name: string): boolean {
+  const n = normalizeMetaToolName(name)
+  return n === 'update_steps' || n.endsWith(':update_steps') || n.endsWith(': update_steps') || n.endsWith('.update_steps') || n.endsWith('__update_steps')
+}
+
+function parseFocusArg(args?: string): string | undefined {
+  if (!args) return undefined
+  try {
+    let parsed: unknown = JSON.parse(args)
+    for (let depth = 0; depth < 3 && parsed && typeof parsed === 'object'; depth++) {
+      const obj = parsed as Record<string, unknown>
+      const raw = typeof obj.focus === 'string' ? obj.focus : (typeof obj.Focus === 'string' ? obj.Focus : '')
+      const clean = raw.replace(/\s+/g, ' ').trim()
+      if (clean) return clean
+      const nested = obj.arguments ?? obj.Arguments
+      if (typeof nested === 'string') parsed = JSON.parse(nested)
+      else if (nested && typeof nested === 'object') parsed = nested
+      else break
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+function extractMetaTools(segment: Segment): string | undefined {
+  const drop = new Set<ToolCall>()
+  let fallbackFocus: string | undefined
+  for (const t of segment.tools) {
+    if (isMetaFocusTool(t.name)) {
+      const f = parseFocusArg(t.args)
+      if (f) fallbackFocus = f
+      drop.add(t)
+    } else if (isMetaStepsTool(t.name)) {
+      drop.add(t)
+    }
+  }
+  if (drop.size > 0) {
+    segment.tools = segment.tools.filter(t => !drop.has(t))
+    segment.trace = segment.trace.filter(entry => entry.kind !== 'tool' || !drop.has(entry.tool))
+  }
+  return fallbackFocus
+}
+
 function isPresentPlanToolName(name: string, args?: string): boolean {
   const trimmed = name.trim()
   if (
@@ -1614,6 +1772,7 @@ function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, tu
   const out: ChatMessage[] = []
   segments.forEach((segment, index) => {
     dedupeRenderUI(segment)
+    const fallbackFocus = extractMetaTools(segment)
     const planReview = extractPresentPlan(segment)
     const final = last && index === segments.length - 1
     // Of the messages still in the segment, commentary-phase ones are trace;
@@ -1632,10 +1791,13 @@ function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, tu
     const active = final && isTurnActive(turn)
     const plan = final ? state.plans?.get(turnID) : undefined
     const mode = final ? state.modes?.get(turnID) : undefined
+    const focus = (final ? state.focuses?.get(turnID) : undefined) || fallbackFocus
     const progress: ChatProgress = {
       status,
       startedAt: turn?.startedAt || turn?.createdAt,
+      ...(final && turn?.runningSince ? { runningSince: turn.runningSince } : {}),
       durationMS: final ? turn?.workedMS : undefined,
+      ...(focus ? { focus } : {}),
       ...(plan ? { plan } : {}),
       ...(mode ? { mode } : {}),
       trace: segment.trace,

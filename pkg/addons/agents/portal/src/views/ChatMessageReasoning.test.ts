@@ -2,6 +2,7 @@ import ts from 'typescript'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { isAITurnProgressActive } from '@portal/agentkit/conversation'
+import { presentToolActivity } from '../toolExecution'
 import chatMessageSource from './ChatMessage.vue?raw'
 import type { ChatMessage } from '../types'
 
@@ -60,7 +61,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     'useShowThinking', 'inlineHover', 'sanitizedMarkdown',
     'stoppedTurn', 'stoppedLabel', 'runFailurePresentation',
     'sanitizeTechnicalDiagnostic', 'useTurnWorkDuration',
-    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'aiPlanProgress', 'isAITurnProgressActive',
+    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'isAITurnProgressActive', 'presentToolActivity', 'toolsByID', 'expanded', 'progressChoice',
     `${compiled}
     return {
       showThinking,
@@ -75,6 +76,8 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
       progressStatus,
       activeThinkingHidden,
       progressLabel,
+      progressFocus,
+      editedDiffSummary,
     }`,
   )(
     computed,
@@ -95,15 +98,18 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     (get: () => { measuredMs?: number }) => computed(() => get().measuredMs),
     (ms: number) => `${Math.max(1, Math.round(ms / 1000))}s`,
     (status: string, duration?: string) => duration ? `${status} for ${duration}` : status,
-    (plan: { steps: Array<{ content: string; activeForm?: string; status: string }> }) => {
-      const active = plan.steps.find(step => step.status === 'in_progress')
-      return {
-        completed: plan.steps.filter(step => step.status === 'completed').length,
-        total: plan.steps.length,
-        activeLabel: active?.activeForm || active?.content || '',
-      }
-    },
     isAITurnProgressActive,
+    presentToolActivity,
+    computed(() => {
+      const m = new Map<string, ChatMessage['tools'][number]>()
+      for (const b of props.message.progress?.trace || []) {
+        if (b.kind === 'tool') m.set(b.tool.id, b.tool)
+      }
+      for (const t of props.message.tools || []) m.set(t.id, t)
+      return m
+    }),
+    ref(new Set<string>()),
+    ref<boolean | undefined>(undefined),
   )) as {
     showThinking: { value: boolean }
     expandedReasoning: { value: Set<string> }
@@ -117,6 +123,8 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     progressStatus: { value: string }
     activeThinkingHidden: { value: boolean }
     progressLabel: { value: string | undefined }
+    progressFocus: { value: string }
+    editedDiffSummary: { value: { files: number; additions: number; deletions: number } | null }
   }
 
   return {
@@ -130,7 +138,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
 
 describe('ChatMessage reasoning trace rendering', () => {
   it('wires thinking preference, collapsed disclosure, and preserves gallery-exclusion classes', () => {
-    expect(chatMessageSource).toContain("import { Check, ChevronRight, Circle, Download, Info, Loader2, MapPin } from 'lucide-vue-next'")
+    expect(chatMessageSource).toContain("import { ChevronRight, Download, Info, MapPin } from 'lucide-vue-next'")
     expect(chatMessageSource).toContain("import { sanitizedMarkdown } from '@portal/agentkit/markdown'")
     expect(chatMessageSource).toContain("import { useShowThinking } from '@portal/agentkit/thinkingPreference'")
     expect(chatMessageSource).toContain('showThinking?: boolean')
@@ -209,7 +217,8 @@ describe('ChatMessage reasoning trace rendering', () => {
     const withDuration = setupReasoningRuntime(base)
     try {
       expect(withDuration.activeThinkingHidden.value).toBe(true)
-      expect(withDuration.progressLabel.value).toBe('Thinking for 4s')
+      expect(withDuration.progressLabel.value).toBeUndefined()
+      expect(withDuration.progressFocus.value).toBe('Thinking…')
       expect(withDuration.progressVisible.value).toBe(true)
     } finally {
       withDuration.stop()
@@ -221,7 +230,8 @@ describe('ChatMessage reasoning trace rendering', () => {
     })
     try {
       expect(withoutDuration.activeThinkingHidden.value).toBe(true)
-      expect(withoutDuration.progressLabel.value).toBe('Thinking')
+      expect(withoutDuration.progressLabel.value).toBeUndefined()
+      expect(withoutDuration.progressFocus.value).toBe('Thinking…')
     } finally {
       withoutDuration.stop()
     }
@@ -359,15 +369,16 @@ describe('ChatMessage reasoning trace rendering', () => {
       expect(forcedOff.showThinking.value).toBe(false)
       expect(forcedOff.traceBlocks.value).toHaveLength(0)
       expect(forcedOff.activeThinkingHidden.value).toBe(true)
-      expect(forcedOff.progressLabel.value).toBe('Thinking')
+      expect(forcedOff.progressLabel.value).toBeUndefined()
+      expect(forcedOff.progressFocus.value).toBe('Thinking…')
     } finally {
       forcedOff.stop()
     }
   })
 
-  it('promotes the active ACP plan step into the live progress headline and keeps reasoning durationMS', () => {
+  it('prefers explicit focus in the subtitle without overriding the timer header and keeps reasoning durationMS', () => {
     const message: ChatMessage = {
-      id: 'm-plan',
+      id: 'm-focus',
       role: 'assistant',
       content: '',
       tools: [],
@@ -375,6 +386,7 @@ describe('ChatMessage reasoning trace rendering', () => {
       progress: {
         status: 'running',
         durationMS: 12_000,
+        focus: 'Inspecting AI portal harness options',
         plan: {
           steps: [
             { content: 'Read files', status: 'completed' },
@@ -389,7 +401,8 @@ describe('ChatMessage reasoning trace rendering', () => {
 
     const r = setupReasoningRuntime(message, { showThinkingProp: true })
     try {
-      expect(r.progressLabel.value).toBe('Tracing ACP events · 12s')
+      expect(r.progressLabel.value).toBeUndefined()
+      expect(r.progressFocus.value).toBe('Inspecting AI portal harness options')
       expect(r.traceBlocks.value[0]).toMatchObject({ kind: 'reasoning', id: 'r-1', durationMS: 6_000 })
     } finally {
       r.stop()
@@ -463,5 +476,115 @@ describe('ChatMessage reasoning trace rendering', () => {
     } finally {
       runningModeOnly.stop()
     }
+  })
+
+  it('hides focus once a turn finishes while keeping it visible and sticky during active runs', () => {
+    const running = setupReasoningRuntime({
+      id: 'm-running-focus',
+      role: 'assistant',
+      content: '',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        focus: 'Verifying portal views',
+        trace: [],
+      },
+    })
+    try {
+      expect(running.progressFocus.value).toBe('Verifying portal views')
+      expect(running.progressVisible.value).toBe(true)
+    } finally {
+      running.stop()
+    }
+
+    const gapAfterFastTool = setupReasoningRuntime({
+      id: 'm-gap',
+      role: 'assistant',
+      content: '',
+      tools: [{ id: 'tc-1', name: 'File events.go', pending: false }],
+      streaming: true,
+      progress: {
+        status: 'running',
+        trace: [
+          { id: 't-1', kind: 'tool', tool: { id: 'tc-1', name: 'File events.go', pending: false } },
+          { id: 'r-2', kind: 'reasoning', content: 'Reading next file', pending: true },
+        ],
+      },
+    })
+    try {
+      expect(gapAfterFastTool.progressFocus.value).toBe('File events.go')
+    } finally {
+      gapAfterFastTool.stop()
+    }
+
+    const waiting = setupReasoningRuntime({
+      id: 'm-wait',
+      role: 'assistant',
+      content: '',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'waiting',
+        focus: 'Inspecting files',
+        trace: [],
+      },
+    })
+    try {
+      expect(waiting.progressFocus.value).toBe('')
+    } finally {
+      waiting.stop()
+    }
+
+    const completedNoTrace = setupReasoningRuntime({
+      id: 'm-done-no-trace',
+      role: 'assistant',
+      content: 'All set.',
+      tools: [],
+      streaming: false,
+      progress: {
+        status: 'completed',
+        durationMS: 150_000,
+        focus: 'Verifying portal views',
+        trace: [],
+      },
+    })
+    try {
+      expect(completedNoTrace.progressFocus.value).toBe('')
+      expect(completedNoTrace.progressVisible.value).toBe(false)
+    } finally {
+      completedNoTrace.stop()
+    }
+
+    const multiEdit = setupReasoningRuntime({
+      id: 'm-diff',
+      role: 'assistant',
+      content: 'Edited.',
+      tools: [
+        { id: 't1', name: 'edit_file', pending: false, diffs: [{ path: 'src/a.ts', additions: 4, deletions: 1 }] },
+        { id: 't2', name: 'edit_file', pending: false, diffs: [{ path: 'src/a.ts', additions: 3, deletions: 2 }] },
+      ],
+      progress: {
+        status: 'completed',
+        durationMS: 150_000,
+        focus: 'Verifying portal views',
+        trace: [
+          { id: 't-1', kind: 'tool', tool: { id: 't1', name: 'edit_file', pending: false, diffs: [{ path: 'src/a.ts', additions: 4, deletions: 1 }] } },
+        ],
+      },
+    })
+    try {
+      expect(multiEdit.progressFocus.value).toBe('')
+      expect(multiEdit.progressVisible.value).toBe(true)
+      expect(multiEdit.editedDiffSummary.value).toEqual({ files: 1, additions: 7, deletions: 3 })
+    } finally {
+      multiEdit.stop()
+    }
+  })
+
+  it('expands failed turns by default, marks location/diff tools expandable, and omits plan steps UI', () => {
+    expect(chatMessageSource).toContain('const progressExpanded = computed(() => progressChoice.value ?? (stoppedTurn.value || Boolean(failurePhase.value)))')
+    expect(chatMessageSource).toContain('expandable: Boolean(outcome || tool.args || tool.result || tool.error || tool.locations?.length || tool.diffs?.length),')
+    expect(chatMessageSource).not.toContain('agents-trace-plan')
   })
 })

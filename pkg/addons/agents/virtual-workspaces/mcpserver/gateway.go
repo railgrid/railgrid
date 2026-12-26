@@ -283,15 +283,25 @@ func (o SelfConfigOptions) admit(r *http.Request, kept *gateways) (*gateway, fun
 // server is the MCP server of one admitted request.
 func (g *gateway) server() *mcp.Server {
 	hasUI := false
+	hasFocus := false
 	for _, t := range g.tools.set.Tools {
 		if t.Name == tools.RenderUIName || t.Name == tools.ReadUIName {
 			hasUI = true
-			break
+		}
+		if t.Name == engine.UpdateFocusToolName {
+			hasFocus = true
 		}
 	}
-	toolsDesc := "The tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, and skills_search and skills_read (which find and load the workspace's skills). "
+	extras := []string{}
 	if hasUI {
-		toolsDesc = "The tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, skills_search and skills_read (which find and load the workspace's skills), and render_ui and read_ui (which render and inspect interactive HTML widgets and prototype mocks in Railgrid). "
+		extras = append(extras, "render_ui and read_ui (which render and inspect interactive HTML widgets and prototype mocks in Railgrid)")
+	}
+	if hasFocus {
+		extras = append(extras, `update_focus (live status line; call with {"focus": "<3-8 word present-participle phrase>"})`)
+	}
+	toolsDesc := "The tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, and skills_search and skills_read (which find and load the workspace's skills). "
+	if len(extras) > 0 {
+		toolsDesc = "The tools are those of the add-ons bound in the workspace, each named <add-on>__<tool>, skills_search and skills_read (which find and load the workspace's skills), and " + strings.Join(extras, ", and ") + ". "
 	}
 	instructions := []string{
 		"The railgrid workspace this agent belongs to. " + toolsDesc +
