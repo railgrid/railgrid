@@ -1166,6 +1166,21 @@ func (s *Store) SessionSnapshot(ctx context.Context, scope assistant.Scope, view
 		for _, ev := range metaExt {
 			bySeq[ev.Seq] = ev
 		}
+		if len(turnIDs) > 0 {
+			planExt, err := queryAll(ctx, tx, scanEvent, `
+				SELECT `+eventColumns+` FROM (
+					SELECT DISTINCT ON (turn_id, type, COALESCE(data->>'planId', ''), COALESCE(data->>'planType', '')) `+eventColumns+` FROM assistant_events
+					WHERE cluster = $1 AND session_id = $2 AND turn_id = ANY($3)
+					  AND type IN ('x.agents.plan', 'x.agents.plan_removed')
+					ORDER BY turn_id, type, COALESCE(data->>'planId', ''), COALESCE(data->>'planType', ''), seq DESC
+				) latest ORDER BY seq`, scope.Cluster, id, pq.Array(turnIDs))
+			if err != nil {
+				return err
+			}
+			for _, ev := range planExt {
+				bySeq[ev.Seq] = ev
+			}
+		}
 		var extEvents []assistant.Event
 		if len(bySeq) > 0 {
 			extEvents = make([]assistant.Event, 0, len(bySeq))

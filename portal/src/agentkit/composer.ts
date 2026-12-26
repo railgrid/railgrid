@@ -51,6 +51,7 @@ export interface AgentKitAnnotationPart {
 export type AgentKitComposerPart =
   | { type: 'text'; text: string }
   | { type: 'skill'; skillID: string }
+  | { type: 'command'; commandID: string; label?: string }
   | { type: 'resource'; resourceIndex: number }
   | { type: 'quote'; text: string }
   | AgentKitAnnotationPart
@@ -221,6 +222,8 @@ export interface AgentKitSlashCommand {
   label: string
   description: string
   action?: boolean
+  inline?: boolean
+  active?: boolean
   icon?: 'side-question' | 'plan'
 }
 

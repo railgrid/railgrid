@@ -30,6 +30,7 @@ import (
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/dispatch"
 	runnerharness "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
@@ -162,22 +163,6 @@ func sessionMode(raw json.RawMessage) string {
 	return ""
 }
 
-// isExplicitExecutionMode reports whether an ACP mode string explicitly
-// represents exiting Plan Mode into an execution posture. OnModeChanged is
-// strictly gated on inPrompt == true (ai/assistant/runtime/harness/state.go:463),
-// so pre-prompt startup "default" notifications do not trigger it, while an
-// in-prompt switch to "default" (used by Codex, Antigravity, and Claude's
-// manual-approve option) is an intentional Plan Mode exit. "plan" and
-// "read-only" remain false.
-func isExplicitExecutionMode(mode string) bool {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "default", "accept-edits", "acceptedits", "bypasspermissions", "bypass", "agent-full-access", "full-auto", "code", "agent":
-		return true
-	default:
-		return false
-	}
-}
-
 func planModeSystemPrompt() string {
 	return strings.TrimSpace(`You are in Plan Mode.
 - Inspect files, code, and workspace state freely using read-only tools to understand the task.
@@ -229,6 +214,127 @@ func (a *Adapter) clearSessionPlanMode(ctx context.Context, scope assistant.Scop
 		return fmt.Errorf("updating session %s to clear plan mode: %w", sessionID, err)
 	}
 	return nil
+}
+
+func sessionConfigOptions(raw json.RawMessage) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var parsed struct {
+		ConfigOptions map[string]string `json:"configOptions"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.ConfigOptions) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(parsed.ConfigOptions))
+	for k, v := range parsed.ConfigOptions {
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if key == "" || val == "" || isModelOrEffortOption(key, "") {
+			continue
+		}
+		out[key] = val
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func isModelOrEffortOption(id, category string) bool {
+	normID := strings.ToLower(strings.TrimSpace(id))
+	normCat := strings.ToLower(strings.TrimSpace(category))
+	if normCat == "model" || normCat == "thought_level" {
+		return true
+	}
+	switch normID {
+	case "model", "effort", "reasoning_effort", "thinking_level":
+		return true
+	default:
+		return false
+	}
+}
+
+// syncSessionConfigOptions persists non-model ACP config option currentValues
+// into Session.Settings.configOptions and cleans up any legacy settings.mode.
+func (a *Adapter) syncSessionConfigOptions(ctx context.Context, scope assistant.Scope, sessionID string, opts []dispatch.ConfigOption) error {
+	if a == nil || a.engine == nil || sessionID == "" || len(opts) == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	desired := map[string]string{}
+	for _, opt := range opts {
+		id := strings.TrimSpace(opt.ID)
+		val := strings.TrimSpace(opt.CurrentValue)
+		if id == "" || val == "" || isModelOrEffortOption(id, opt.Category) {
+			continue
+		}
+		desired[id] = val
+	}
+	if len(desired) == 0 {
+		return nil
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	unlock := a.lockSessionProject(scope.Cluster, sessionID)
+	defer unlock()
+	current, err := a.engine.Session(syncCtx, scope, system("system"), sessionID)
+	if err != nil {
+		return fmt.Errorf("reading session %s to sync configOptions: %w", sessionID, err)
+	}
+	settings := map[string]any{}
+	if len(current.Settings) > 0 {
+		if err := json.Unmarshal(current.Settings, &settings); err != nil {
+			return fmt.Errorf("parsing session %s settings: %w", sessionID, err)
+		}
+	}
+	existing := sessionConfigOptions(current.Settings)
+	changed := false
+	if _, hasLegacyMode := settings["mode"]; hasLegacyMode {
+		delete(settings, "mode")
+		changed = true
+	}
+	merged := map[string]string{}
+	for k, v := range existing {
+		merged[k] = v
+	}
+	for k, v := range desired {
+		if merged[k] != v {
+			merged[k] = v
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	settings["configOptions"] = merged
+	nextRaw, err := json.Marshal(settings)
+	if err != nil {
+		return fmt.Errorf("encoding session %s settings: %w", sessionID, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := a.engine.EditSession(syncCtx, scope, system("system"), sessionID, assistantstore.SessionUpdate{
+		Settings: nextRaw,
+	}); err != nil {
+		return fmt.Errorf("updating session %s configOptions: %w", sessionID, err)
+	}
+	return nil
+}
+
+// syncSessionModeConfigOption persists a current_mode_update value into
+// Session.Settings.configOptions["mode"] and cleans up any legacy settings.mode.
+func (a *Adapter) syncSessionModeConfigOption(ctx context.Context, scope assistant.Scope, sessionID, mode string) error {
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return nil
+	}
+	return a.syncSessionConfigOptions(ctx, scope, sessionID, []dispatch.ConfigOption{
+		{ID: "mode", Category: "mode", CurrentValue: mode},
+	})
 }
 
 func truncateRunes(s string, max int) string {

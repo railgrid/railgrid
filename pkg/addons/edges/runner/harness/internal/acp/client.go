@@ -21,14 +21,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 // Capabilities summarizes the ACP v1 server capabilities reported on initialize.
 type Capabilities struct {
 	LoadSession             bool
 	ResumeSession           bool
+	CloseSession            bool
 	SessionOptions          bool
 	AuthStatus              bool
 	MCPHTTP                 bool
@@ -87,6 +92,7 @@ func ParseCapabilities(raw json.RawMessage) Capabilities {
 			LoadSession         bool `json:"loadSession"`
 			SessionCapabilities struct {
 				Resume       json.RawMessage `json:"resume"`
+				Close        json.RawMessage `json:"close"`
 				Options      json.RawMessage `json:"options"`
 				SystemPrompt json.RawMessage `json:"systemPrompt"`
 			} `json:"sessionCapabilities"`
@@ -120,6 +126,7 @@ func ParseCapabilities(raw json.RawMessage) Capabilities {
 	return Capabilities{
 		LoadSession:             ac.LoadSession,
 		ResumeSession:           hasCapability(ac.SessionCapabilities.Resume),
+		CloseSession:            hasCapability(ac.SessionCapabilities.Close),
 		SessionOptions:          hasCapability(ac.SessionCapabilities.Options),
 		AuthStatus:              hasCapability(ac.Auth.Status),
 		MCPHTTP:                 ac.MCPCapabilities.HTTP,
@@ -270,21 +277,145 @@ func ExtractSessionID(raw json.RawMessage) string {
 	return strings.TrimSpace(resp.SessionID)
 }
 
-// ConfigOptionEntry is one selectable choice in an ACP ConfigOption.
-type ConfigOptionEntry struct {
-	Value       string `json:"value"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+// ConfigOptionEntry aliases harness.ConfigOptionEntry.
+type ConfigOptionEntry = harness.ConfigOptionEntry
+
+// ConfigOption aliases harness.ConfigOption.
+type ConfigOption = harness.ConfigOption
+
+// IsModelOrEffortConfigOption reports whether opt is a model or reasoning/effort selector
+// handled separately from generic composer config options.
+func IsModelOrEffortConfigOption(id, category string) bool {
+	normID := strings.ToLower(strings.TrimSpace(id))
+	normCat := strings.ToLower(strings.TrimSpace(category))
+	if normCat == "model" || normCat == "thought_level" {
+		return true
+	}
+	switch normID {
+	case "model", "effort", "reasoning_effort", "thinking_level":
+		return true
+	default:
+		return false
+	}
 }
 
-// ConfigOption mirrors one entry of ACP's configOptions array.
-type ConfigOption struct {
-	ID           string              `json:"id"`
-	Name         string              `json:"name"`
-	Category     string              `json:"category,omitempty"`
-	Type         string              `json:"type,omitempty"`
-	CurrentValue string              `json:"currentValue,omitempty"`
-	Options      []ConfigOptionEntry `json:"options,omitempty"`
+// NonModelConfigOptions returns a deep copy of opts excluding model and
+// reasoning/effort selectors.
+func NonModelConfigOptions(opts []ConfigOption) []ConfigOption {
+	if len(opts) == 0 {
+		return nil
+	}
+	out := make([]ConfigOption, 0, len(opts))
+	for _, opt := range opts {
+		if IsModelOrEffortConfigOption(opt.ID, opt.Category) {
+			continue
+		}
+		cp := opt
+		if len(opt.Options) > 0 {
+			cp.Options = append([]ConfigOptionEntry(nil), opt.Options...)
+		}
+		out = append(out, cp)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// HasConfigOptionKey reports whether desired contains a non-empty entry whose
+// trimmed key matches target case-insensitively.
+func HasConfigOptionKey(desired map[string]string, target string) bool {
+	for k, v := range desired {
+		if strings.EqualFold(strings.TrimSpace(k), target) && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ValueExceedsPermissionCeiling reports whether a config option value, label,
+// or description represents a bypass / full-access privilege exceeding ceiling.
+func ValueExceedsPermissionCeiling(value, name, description, ceiling string) bool {
+	if ceiling == harness.PermissionModeBypass {
+		return false
+	}
+	fields := []string{
+		normalizeOptionFilterText(value),
+		normalizeOptionFilterText(name),
+		normalizeOptionFilterText(description),
+	}
+	return valueExceedsPermissionCeiling(fields, ceiling)
+}
+
+// FilterConfigOptions returns a deep copy of opts with any selectable values
+// exceeding ceiling removed (when ceiling != bypassPermissions).
+func FilterConfigOptions(opts []ConfigOption, ceiling string) []ConfigOption {
+	if len(opts) == 0 {
+		return nil
+	}
+	out := make([]ConfigOption, 0, len(opts))
+	for _, opt := range opts {
+		cp := opt
+		if len(opt.Options) > 0 {
+			filtered := make([]ConfigOptionEntry, 0, len(opt.Options))
+			for _, entry := range opt.Options {
+				if ValueExceedsPermissionCeiling(entry.Value, entry.Name, entry.Description, ceiling) {
+					continue
+				}
+				filtered = append(filtered, entry)
+			}
+			cp.Options = filtered
+			if cp.CurrentValue != "" && !slices.ContainsFunc(filtered, func(e ConfigOptionEntry) bool {
+				return e.Value == cp.CurrentValue
+			}) {
+				if ValueExceedsPermissionCeiling(cp.CurrentValue, "", "", ceiling) {
+					cp.CurrentValue = ""
+				}
+			}
+		} else if cp.CurrentValue != "" && ValueExceedsPermissionCeiling(cp.CurrentValue, "", "", ceiling) {
+			cp.CurrentValue = ""
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+// ValidateConfigOptionValue validates that setting configID to value does not
+// exceed ceiling and, when configID is present in opts with enumerated choices,
+// matches one of the allowed choices after ceiling filtering.
+func ValidateConfigOptionValue(opts []ConfigOption, configID, value, ceiling string) error {
+	id := strings.TrimSpace(configID)
+	val := strings.TrimSpace(value)
+	if id == "" || val == "" {
+		return errors.New("configId and value are required")
+	}
+	if opt, ok := FindConfigOption(opts, id, ""); ok {
+		if IsModelOrEffortConfigOption(opt.ID, opt.Category) {
+			return nil
+		}
+		for _, entry := range opt.Options {
+			if entry.Value == val {
+				if ValueExceedsPermissionCeiling(entry.Value, entry.Name, entry.Description, ceiling) {
+					return fmt.Errorf("%w: %q exceeds edge ceiling %q", harness.ErrPermissionCeilingExceeded, val, ceiling)
+				}
+				return nil
+			}
+		}
+		if ValueExceedsPermissionCeiling(val, "", "", ceiling) {
+			return fmt.Errorf("%w: %q exceeds edge ceiling %q", harness.ErrPermissionCeilingExceeded, val, ceiling)
+		}
+		if len(opt.Options) > 0 {
+			return fmt.Errorf("value %q is not advertised for config option %q", val, id)
+		}
+		return nil
+	}
+	if IsModelOrEffortConfigOption(id, "") {
+		return nil
+	}
+	if ValueExceedsPermissionCeiling(val, "", "", ceiling) {
+		return fmt.Errorf("%w: %q exceeds edge ceiling %q", harness.ErrPermissionCeilingExceeded, val, ceiling)
+	}
+	return nil
 }
 
 // ExtractConfigOptions parses configOptions from session/new, session/resume,
@@ -493,6 +624,43 @@ func ProbeSessionOptions(ctx context.Context, conn *Conn, cwd string, meta map[s
 	resp, err := conn.Call(ctx, "session/options", params, nil)
 	if err != nil {
 		return nil, err
+	}
+	return resp.Result, nil
+}
+
+// ProbeSessionOptionsWithFallback calls ACP session/options when advertised, and
+// if unavailable while sessionCapabilities.close is advertised, falls back to a
+// short-lived session/new + session/close handshake to read advertised
+// configOptions before turn 1.
+func ProbeSessionOptionsWithFallback(ctx context.Context, conn *Conn, caps Capabilities, cwd string, meta map[string]any) (json.RawMessage, error) {
+	if !caps.SessionOptions && !caps.CloseSession {
+		return nil, errors.New("server does not advertise session/options or session/close")
+	}
+	var raw json.RawMessage
+	var err error
+	if caps.SessionOptions {
+		raw, err = ProbeSessionOptions(ctx, conn, cwd, meta)
+		if err == nil || !IsRPCMethodNotFound(err) || !caps.CloseSession {
+			return raw, err
+		}
+	}
+	probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelProbe()
+	params := map[string]any{
+		"cwd":        cwd,
+		"mcpServers": []map[string]any{},
+	}
+	if len(meta) > 0 {
+		params["_meta"] = meta
+	}
+	resp, newErr := conn.Call(probeCtx, "session/new", params, nil)
+	if newErr != nil {
+		return nil, newErr
+	}
+	if sid := ExtractSessionID(resp.Result); sid != "" {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		_, _ = conn.Call(closeCtx, "session/close", map[string]any{"sessionId": sid}, nil)
+		cancel()
 	}
 	return resp.Result, nil
 }

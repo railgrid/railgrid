@@ -156,17 +156,7 @@ func TestPlanModeApproverRecheck(t *testing.T) {
 	}
 }
 
-func TestIsExplicitExecutionModeAndToolEffect(t *testing.T) {
-	for _, m := range []string{"", "plan", "read-only"} {
-		if isExplicitExecutionMode(m) {
-			t.Errorf("isExplicitExecutionMode(%q) = true, want false", m)
-		}
-	}
-	for _, m := range []string{"default", "accept-edits", "acceptEdits", "agent-full-access", "bypassPermissions"} {
-		if !isExplicitExecutionMode(m) {
-			t.Errorf("isExplicitExecutionMode(%q) = false, want true", m)
-		}
-	}
+func TestPlanModeReadOnlyToolEffect(t *testing.T) {
 	if isPlanModeReadOnlyTool(tools.Tool{Name: "get_and_delete"}) {
 		t.Error("expected get_and_delete to be non-read-only")
 	}
@@ -184,5 +174,15 @@ func TestClearSessionPlanModeCanceledContext(t *testing.T) {
 	cancel()
 	if err := a.clearSessionPlanMode(ctx, assistant.Scope{}, "ses-1"); err == nil {
 		t.Fatal("expected error on canceled context")
+	}
+}
+
+func TestSessionConfigOptions(t *testing.T) {
+	if got := sessionConfigOptions(nil); got != nil {
+		t.Fatalf("nil settings = %v, want nil", got)
+	}
+	got := sessionConfigOptions(json.RawMessage(`{"mode":"plan","configOptions":{"mode":"plan","collaboration_mode":"plan","model":"ignored","effort":"high","empty":"  "}}`))
+	if len(got) != 2 || got["mode"] != "plan" || got["collaboration_mode"] != "plan" {
+		t.Fatalf("unexpected sessionConfigOptions: %+v", got)
 	}
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatMessage, Turn } from '../types'
 import { emptyChatState } from './reducer'
 import {
-  authorLabel, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, readChatDraft, replyText,
+  authorLabel, draftCommandIDs, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, readChatDraft, replyText,
   sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
 } from './view'
 
@@ -170,6 +170,22 @@ describe('sendableContent', () => {
     const key = draftKey('ws-1', 'u-1', 'bot-1', '')
     writeChatDraft(key, { content: '', contentParts: [{ type: 'quote', text: '  quoted excerpt  ' }] }, storage)
     expect(readChatDraft(key, storage).contentParts).toEqual([{ type: 'quote', text: 'quoted excerpt' }])
+  })
+
+  it('persists inline command chips in drafts while keeping them out of message prose', () => {
+    const map = new Map<string, string>()
+    const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v) }, removeItem: (k: string) => { map.delete(k) } }
+    const key = draftKey('ws-1', 'u-1', 'bot-1', '')
+    const parts = [
+      { type: 'command' as const, commandID: 'plan', label: 'plan' },
+      { type: 'command' as const, commandID: 'PLAN', label: 'plan' },
+    ]
+    writeChatDraft(key, { content: '', contentParts: parts }, storage)
+    expect(readChatDraft(key, storage).contentParts).toEqual([{ type: 'command', commandID: 'plan', label: 'plan' }])
+    expect(draftCommandIDs(parts)).toEqual(['plan'])
+    expect(inlineMessageParts(parts)).toBeUndefined()
+    expect(inlineMessageParts([{ type: 'command', commandID: 'plan', label: 'plan' }, { type: 'text', text: 'hello' }])).toBeUndefined()
+    expect(sendableInlineContent([{ type: 'command', commandID: 'plan' }, { type: 'text', text: 'hello' }], 'hello', [], id => id)).toBe('hello')
   })
 })
 

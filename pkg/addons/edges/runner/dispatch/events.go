@@ -306,9 +306,19 @@ func (s *stream) progress(event runner.Event) {
 		}
 		return
 	}
-	if entries, ok := planUpdate(event.Data); ok {
-		if po, ok := s.obs.(PlanObserver); ok {
-			po.Plan(entries)
+	if plan, ok := parsePlanUpdate(event.Data); ok {
+		if puo, ok := s.obs.(PlanUpdateObserver); ok {
+			puo.PlanUpdate(plan)
+		} else if plan.PlanType != "markdown" {
+			if po, ok := s.obs.(PlanObserver); ok {
+				po.Plan(plan.Entries)
+			}
+		}
+		return
+	}
+	if planID, ok := parsePlanRemoved(event.Data); ok {
+		if puo, ok := s.obs.(PlanUpdateObserver); ok {
+			puo.PlanRemoved(planID)
 		}
 		return
 	}
@@ -322,9 +332,11 @@ func (s *stream) progress(event runner.Event) {
 		}
 		return
 	}
-	if opts, ok := configOptionsUpdate(event.Data); ok {
+	if opts, inPrompt, ok := configOptionsUpdate(event.Data); ok {
 		if len(opts) > 0 {
-			if smo, ok := s.obs.(SessionMetaObserver); ok {
+			if cto, ok := s.obs.(ConfigOptionsTransitionObserver); ok {
+				cto.ConfigOptionsChanged(opts, inPrompt)
+			} else if smo, ok := s.obs.(SessionMetaObserver); ok {
 				smo.ConfigOptions(opts)
 			}
 		}
@@ -470,18 +482,52 @@ func reasoningDelta(data json.RawMessage) (string, bool) {
 	return *rec.Delta, true
 }
 
-func planUpdate(data json.RawMessage) ([]PlanEntry, bool) {
+func parsePlanUpdate(data json.RawMessage) (PlanUpdate, bool) {
 	if len(data) == 0 {
-		return nil, false
+		return PlanUpdate{}, false
 	}
 	var rec struct {
-		Type    string      `json:"type"`
-		Entries []PlanEntry `json:"entries"`
+		Type     string      `json:"type"`
+		PlanID   string      `json:"planId"`
+		PlanType string      `json:"planType"`
+		Title    string      `json:"title"`
+		Entries  []PlanEntry `json:"entries"`
+		Content  string      `json:"content"`
+		Path     string      `json:"path"`
 	}
 	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.plan" {
-		return nil, false
+		return PlanUpdate{}, false
 	}
-	return rec.Entries, true
+	planType := strings.ToLower(strings.TrimSpace(rec.PlanType))
+	if planType == "" {
+		if strings.TrimSpace(rec.Content) != "" && len(rec.Entries) == 0 {
+			planType = "markdown"
+		} else {
+			planType = "items"
+		}
+	}
+	return PlanUpdate{
+		PlanID:   strings.TrimSpace(rec.PlanID),
+		PlanType: planType,
+		Title:    strings.TrimSpace(rec.Title),
+		Entries:  rec.Entries,
+		Content:  rec.Content,
+		Path:     strings.TrimSpace(rec.Path),
+	}, true
+}
+
+func parsePlanRemoved(data json.RawMessage) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
+	var rec struct {
+		Type   string `json:"type"`
+		PlanID string `json:"planId"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.plan_removed" {
+		return "", false
+	}
+	return strings.TrimSpace(rec.PlanID), true
 }
 
 func modeUpdate(data json.RawMessage) (string, bool, bool) {
@@ -499,18 +545,19 @@ func modeUpdate(data json.RawMessage) (string, bool, bool) {
 	return strings.TrimSpace(rec.Mode), rec.InPrompt, true
 }
 
-func configOptionsUpdate(data json.RawMessage) ([]ConfigOption, bool) {
+func configOptionsUpdate(data json.RawMessage) ([]ConfigOption, bool, bool) {
 	if len(data) == 0 {
-		return nil, false
+		return nil, false, false
 	}
 	var rec struct {
-		Type    string         `json:"type"`
-		Options []ConfigOption `json:"options"`
+		Type     string         `json:"type"`
+		Options  []ConfigOption `json:"options"`
+		InPrompt bool           `json:"inPrompt"`
 	}
 	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.config_options" {
-		return nil, false
+		return nil, false, false
 	}
-	return rec.Options, true
+	return rec.Options, rec.InPrompt, true
 }
 
 func availableCommandsUpdate(data json.RawMessage) ([]AvailableCommand, bool) {

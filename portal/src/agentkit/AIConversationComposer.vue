@@ -415,15 +415,54 @@ function chipLabel(part: AgentKitComposerPart): string {
       || props.skills.find((skill) => skill.id === part.skillID)?.name
       || part.skillID
   }
+  if (part.type === 'command') {
+    const label = part.label?.trim()
+      || props.commands.find((command) => command.id === part.commandID)?.label?.trim()
+      || part.commandID
+    return label.startsWith('/') ? label : `/${label}`
+  }
   if (part.type === 'resource') return localResources.value[part.resourceIndex]?.resourceRef.name || `resource ${part.resourceIndex + 1}`
   if (part.type === 'quote') return formatAgentKitQuoteLabel(part.text, 72)
   return ''
 }
 
-function chipKind(part: AgentKitComposerPart): 'skill' | 'resource' | 'quote' {
+function chipKind(part: AgentKitComposerPart): 'skill' | 'command' | 'resource' | 'quote' {
+  if (part.type === 'command') return 'command'
   if (part.type === 'resource') return 'resource'
   if (part.type === 'quote') return 'quote'
   return 'skill'
+}
+
+function createCommandIconSVG(commandID: string): SVGSVGElement {
+  const svg = document.createElementNS(QUOTE_SVG_NS, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('width', '14')
+  svg.setAttribute('height', '14')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.85')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  if (commandID.trim().toLowerCase() === 'plan') {
+    const rect = document.createElementNS(QUOTE_SVG_NS, 'rect')
+    rect.setAttribute('x', '8')
+    rect.setAttribute('y', '2')
+    rect.setAttribute('width', '8')
+    rect.setAttribute('height', '4')
+    rect.setAttribute('rx', '1')
+    rect.setAttribute('ry', '1')
+    const body = document.createElementNS(QUOTE_SVG_NS, 'path')
+    body.setAttribute('d', 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2')
+    const l1 = document.createElementNS(QUOTE_SVG_NS, 'path')
+    l1.setAttribute('d', 'M12 11h4M12 16h4M8 11h.01M8 16h.01')
+    svg.append(rect, body, l1)
+  } else {
+    const path = document.createElementNS(QUOTE_SVG_NS, 'path')
+    path.setAttribute('d', 'm4 17 6-6-6-6M12 19h8')
+    svg.append(path)
+  }
+  return svg
 }
 
 const QUOTE_SVG_NS = 'http://www.w3.org/2000/svg'
@@ -454,6 +493,10 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
   const chip = document.createElement('span')
   chip.dataset.assistantChip = chipKind(part)
   if (part.type === 'skill') chip.dataset.skillID = part.skillID
+  if (part.type === 'command') {
+    chip.dataset.commandID = part.commandID
+    if (part.label) chip.dataset.commandLabel = part.label
+  }
   if (part.type === 'resource') chip.dataset.resourceIndex = String(part.resourceIndex)
   if (part.type === 'quote') chip.dataset.quoteText = part.text
   chip.contentEditable = 'false'
@@ -461,6 +504,8 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
   chip.setAttribute('tabindex', '0')
   if (part.type === 'skill') {
     chip.setAttribute('aria-label', `Remove skill ${chipLabel(part)}`)
+  } else if (part.type === 'command') {
+    chip.setAttribute('aria-label', `Remove command ${chipLabel(part)}`)
   } else if (part.type === 'quote') {
     chip.setAttribute('aria-label', `Remove quote: ${formatAgentKitQuoteLabel(part.text, 60)}`)
   } else {
@@ -482,6 +527,10 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
     if (visual.colorful) icon.classList.add('assistant-composer-chip-icon--colorful')
     icon.append(createSkillIconSVG(visual, 14))
     label.className = 'assistant-composer-chip-label'
+  } else if (part.type === 'command') {
+    chip.className = 'assistant-composer-chip assistant-composer-chip--command'
+    icon.append(createCommandIconSVG(part.commandID))
+    label.className = 'assistant-composer-chip-label'
   } else if (part.type === 'quote') {
     chip.className = 'assistant-composer-chip assistant-composer-chip--quote'
     icon.append(createQuoteIconSVG())
@@ -492,13 +541,13 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
     label.className = 'assistant-composer-chip-label assistant-composer-chip-label--mono'
   }
   chip.append(icon, label)
-  if (part.type === 'skill') {
+  if (part.type === 'skill' || part.type === 'command') {
     const removeBtn = document.createElement('button')
     removeBtn.type = 'button'
     removeBtn.tabIndex = -1
     removeBtn.className = 'assistant-composer-chip__remove'
     removeBtn.dataset.assistantChipRemove = 'true'
-    removeBtn.setAttribute('aria-label', `Remove skill ${chipLabel(part)}`)
+    removeBtn.setAttribute('aria-label', part.type === 'command' ? `Remove command ${chipLabel(part)}` : `Remove skill ${chipLabel(part)}`)
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     svg.setAttribute('viewBox', '0 0 12 12')
     svg.setAttribute('width', '12')
@@ -613,6 +662,10 @@ function partsFromDOM(): AgentKitComposerPart[] {
     else if (segment.node instanceof HTMLElement) {
       const kind = segment.node.dataset.assistantChip
       if (kind === 'skill' && segment.node.dataset.skillID) append({ type: 'skill', skillID: segment.node.dataset.skillID })
+      if (kind === 'command' && segment.node.dataset.commandID) {
+        const label = segment.node.dataset.commandLabel
+        append({ type: 'command', commandID: segment.node.dataset.commandID, ...(label ? { label } : {}) })
+      }
       if (kind === 'resource' && segment.node.dataset.resourceIndex) {
         const resourceIndex = Number(segment.node.dataset.resourceIndex)
         if (Number.isSafeInteger(resourceIndex) && resourceIndex >= 0) append({ type: 'resource', resourceIndex })
@@ -1275,13 +1328,18 @@ function replaceSlashWithPart(part: Exclude<AgentKitComposerPart, { type: 'text'
   if (!token) {
     restoreSelection()
     const selection = selectionOffsets()
-    if (!selection) return
-    start = selection[0]
-    end = selection[1]
+    if (selection) {
+      start = selection[0]
+      end = selection[1]
+    } else {
+      const len = visibleTextFromDOM().length
+      start = len
+      end = len
+    }
   }
   const chip = createChip(part)
   if (start === undefined || end === undefined || !replaceOffsets(start, end, chip)) return
-  if (part.type === 'skill') {
+  if (part.type === 'skill' || part.type === 'command') {
     const afterOffset = start + segmentText(chip).length
     const nextChar = visibleTextFromDOM().slice(afterOffset, afterOffset + 1)
     if (!nextChar || !/\s/.test(nextChar)) {
@@ -1295,6 +1353,19 @@ function replaceSlashWithPart(part: Exclude<AgentKitComposerPart, { type: 'text'
 }
 
 function handleInvokeCommand(command: AgentKitSlashCommand) {
+  if (command.inline) {
+    if (localParts.value.some((p) => p.type === 'command' && p.commandID.toLowerCase() === command.id.toLowerCase())) {
+      const token = slashTokenRef.value
+      if (token) {
+        replaceOffsets(token.start, token.end)
+        emitState()
+      }
+      closePalette()
+      return
+    }
+    replaceSlashWithPart({ type: 'command', commandID: command.id, label: command.label })
+    return
+  }
   const token = slashTokenRef.value
   if (token) {
     replaceOffsets(token.start, token.end)
@@ -1368,7 +1439,7 @@ function handleKeydown(event: KeyboardEvent) {
         || localResources.value.length > 0
         || visibleAttachmentChips.value.length > 0
         || localAnnotations.value.length > 0
-        || localParts.value.some((part) => part.type === 'quote')
+        || localParts.value.some((part) => part.type === 'quote' || part.type === 'command')
       const actionCmd = !hasEmbeddedItems ? parseAgentKitActionCommand(visibleTextFromDOM(), props.commands) : null
       if (actionCmd) {
         skillHover.close()

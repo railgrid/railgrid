@@ -9,7 +9,7 @@
 // references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronRight, Download, Info, MapPin } from 'lucide-vue-next'
+import { ChevronRight, Download, FileText, Info, MapPin } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
 import AIHoverDetailCard from '@portal/agentkit/AIHoverDetailCard.vue'
@@ -489,6 +489,23 @@ const subagentTargets = computed(() => {
 const renderedAssistant = computed(() => props.message.role === 'assistant'
   ? renderAssistantReply(props.message.content, props.resourceCitations, subagentTargets.value, props.fileLinks)
   : { html: '', references: [] as CitedResource[] })
+const renderedMarkdownPlans = computed(() => {
+  if (props.message.role !== 'assistant') return []
+  const plans = props.message.progress?.markdownPlans
+  if (!plans?.length) return []
+  return plans.map(plan => {
+    const rendered = renderAssistantReply(plan.content, props.resourceCitations, subagentTargets.value, props.fileLinks)
+    const rawPath = plan.path?.trim() || ''
+    const resolvedTarget = rawPath && props.fileLinks ? props.fileLinks.resolve(rawPath) : undefined
+    return {
+      id: plan.id,
+      title: plan.title?.trim() || 'Plan',
+      path: rawPath,
+      resolvedTarget,
+      html: rendered.html,
+    }
+  })
+})
 const assistantHTML = computed(() => renderedAssistant.value.html)
 const citedResources = computed(() => renderedAssistant.value.references)
 const commentaryRendered = computed(() => {
@@ -1172,6 +1189,35 @@ onBeforeUnmount(() => {
           :subagent="block.subagent"
           @open-subagent="emit('open-subagent', $event)"
         />
+      </div>
+
+      <div v-if="message.role === 'assistant' && renderedMarkdownPlans.length" class="agents-md-plans">
+        <section
+          v-for="plan in renderedMarkdownPlans"
+          :key="plan.id"
+          class="agents-md-plan"
+          role="region"
+          :aria-label="plan.title"
+          data-testid="acp-markdown-plan"
+        >
+          <header class="agents-md-plan__header">
+            <FileText :size="14" :stroke-width="1.75" class="agents-md-plan__icon" aria-hidden="true" />
+            <span class="agents-md-plan__title">{{ plan.title }}</span>
+            <button
+              v-if="plan.path && plan.resolvedTarget && canOpenFile"
+              type="button"
+              class="agents-md-plan__path is-link"
+              :title="`Open ${plan.path}`"
+              @click="emit('open-file', plan.resolvedTarget)"
+            >{{ plan.path }}</button>
+            <code v-else-if="plan.path" class="agents-md-plan__path">{{ plan.path }}</code>
+          </header>
+          <div
+            class="agents-body agents-md-plan__body k-ai-prose"
+            @click="onBodyClick"
+            v-html="plan.html"
+          ></div>
+        </section>
       </div>
 
       <div

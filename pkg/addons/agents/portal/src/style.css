@@ -10036,3 +10036,66 @@ railgrid-addon-agents .agents-code-sidebar-backdrop {
     font-size: 12px;
   }
 }
+
+railgrid-addon-agents .agents-md-plans {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+railgrid-addon-agents .agents-md-plan {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 6px;
+  background: var(--color-surface-raised, #111320);
+}
+
+railgrid-addon-agents .agents-md-plan__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+railgrid-addon-agents .agents-md-plan__icon {
+  flex: none;
+  color: var(--color-text-secondary, #a7a9c2);
+}
+
+railgrid-addon-agents .agents-md-plan__title {
+  color: var(--color-text-primary, #e9e9f2);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+railgrid-addon-agents .agents-md-plan__path {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 4px;
+  background: var(--color-surface-overlay, rgba(255, 255, 255, 0.03));
+  color: var(--color-text-muted, #8587a1);
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 11px;
+}
+
+railgrid-addon-agents .agents-md-plan__path.is-link {
+  color: var(--color-accent-ink, #c2b2ff);
+  cursor: pointer;
+}
+
+railgrid-addon-agents .agents-md-plan__path.is-link:hover {
+  border-color: color-mix(in srgb, var(--color-accent, #8b6bff) 40%, transparent);
+}
+
+railgrid-addon-agents .agents-md-plan__body {
+  font-size: 13px;
+}

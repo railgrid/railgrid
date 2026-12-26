@@ -180,8 +180,8 @@ func (a *Adapter) EvictWorkdir(workdir string) error {
 }
 
 // SetSessionConfig applies a live configuration option update to an idle pooled
-// Claude Code session, enforcing the edge's permission ceiling for mode changes.
-func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, value string) error {
+// Claude Code session, enforcing the edge's permission ceiling generically.
+func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, value string) ([]harness.ConfigOption, error) {
 	configID = strings.TrimSpace(configID)
 	value = strings.TrimSpace(value)
 	a.poolMu.Lock()
@@ -189,25 +189,25 @@ func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, val
 	pool := a.pool
 	a.poolMu.Unlock()
 	if closed {
-		return acp.ErrPoolClosed
+		return nil, acp.ErrPoolClosed
 	}
 	if pool == nil {
-		return harness.ErrSessionNotFound
+		return nil, harness.ErrSessionNotFound
 	}
-	isMode, logicalMode, err := pool.ValidateLiveConfigUpdate(sessionID, configID, value, "Claude Code", string(a.cfg.PermissionMode))
-	if err != nil {
-		return err
+	ceiling, _ := a.permissionMode()
+	if err := pool.ValidateLiveConfigUpdate(sessionID, configID, value, string(ceiling)); err != nil {
+		return nil, err
 	}
-	if isMode {
-		configID = "mode"
-		value = logicalMode
-	} else if strings.EqualFold(configID, "effort") && value != "" {
+	if strings.EqualFold(configID, "effort") && value != "" {
 		if err := harness.ValidateReasoningEffort(HarnessName, value); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	_, err = pool.SetConfigOption(ctx, sessionID, configID, value)
-	return err
+	updated, err := pool.SetConfigOption(ctx, sessionID, configID, value)
+	if err != nil {
+		return nil, err
+	}
+	return acp.FilterConfigOptions(updated, string(ceiling)), nil
 }
 
 // CloseSession stops and removes an idle pooled Claude Code session for sessionID.
@@ -323,11 +323,14 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	}
 	defer func() { _ = procHandle.Stop() }()
 
-	if _, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil); err != nil {
+	initResp, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil)
+	if err != nil {
 		return info, fmt.Errorf("probing Claude Code ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
 	}
-
-	models := a.probeModelsFromConn(ctx, procHandle.Conn, probeDir)
+	caps := acp.ParseCapabilities(initResp.Result)
+	ceiling, _ := a.permissionMode()
+	models, probedConfigOpts := a.probeSessionMetaFromConn(ctx, procHandle.Conn, caps, probeDir, string(ceiling))
+	info.ConfigOptions = probedConfigOpts
 	probedLiveModels := len(models) > 0
 	if !probedLiveModels {
 		models = defaultClaudeModels()
@@ -663,13 +666,19 @@ func probeHostAuthCredentialFiles(configDir, userHome string) (string, bool) {
 	return "", false
 }
 
-func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) []harness.Model {
+func (a *Adapter) probeSessionMetaFromConn(ctx context.Context, conn *acp.Conn, caps acp.Capabilities, cwd, ceiling string) ([]harness.Model, []harness.ConfigOption) {
 	meta := sessionMeta(PermissionAcceptEdits, nil, nil)
-	raw, err := acp.ProbeSessionOptions(ctx, conn, cwd, meta)
+	raw, err := acp.ProbeSessionOptionsWithFallback(ctx, conn, caps, cwd, meta)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	return parseClaudeModels(raw)
+	opts := acp.FilterConfigOptions(acp.NonModelConfigOptions(acp.ExtractConfigOptions(raw)), ceiling)
+	return parseClaudeModels(raw), opts
+}
+
+func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) []harness.Model {
+	models, _ := a.probeSessionMetaFromConn(ctx, conn, acp.Capabilities{SessionOptions: true}, cwd, string(a.cfg.PermissionMode))
+	return models
 }
 
 // Run executes one ACP turn (`session/new` or `session/resume`/`session/load`
@@ -730,18 +739,11 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
 
 	attachedMCP := attachable(launch.Credential.MCPServers)
-	var allowedTools []string
-	if mode == PermissionPlan {
-		// In Plan Mode, omit MCP entries from allowedTools so Claude routes
-		// remote MCP calls through session/request_permission and isPlanModeReadOnlyMCPTool.
-		allowedTools = nil
-	} else {
-		configuredTools := a.cfg.AllowedTools
-		if mode == PermissionDefault {
-			configuredTools = nil
-		}
-		allowedTools = buildAllowedTools(configuredTools, attachedMCP)
+	configuredTools := a.cfg.AllowedTools
+	if mode == PermissionDefault {
+		configuredTools = nil
 	}
+	allowedTools := buildAllowedTools(configuredTools, attachedMCP)
 
 	env := acp.OverrideEnv(a.baseEnv(prep.home), prep.env)
 	pool, err := a.ensurePool()
@@ -816,18 +818,23 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		SteerMode:           acp.SteerExtension,
 		SessionReadyMessage: "Claude Code session ready",
 		Configure: func(ctx context.Context, h *acp.SessionHandle, _ bool, handle func(acp.WireMessage) error) error {
-			// Always set the explicit permission mode so Claude never remains on its
-			// default "auto" mode when the edge requested acceptEdits or bypassPermissions.
-			if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", string(mode), handle); err != nil {
-				if acp.IsRPCMethodNotFound(err) {
-					if _, modeErr := h.Conn.Call(ctx, "session/set_mode", map[string]any{"sessionId": h.SessionID, "modeId": string(mode)}, handle); modeErr == nil {
-						h.UpdateCurrentMode(string(mode))
-					} else if !acp.IsRPCMethodNotFound(modeErr) {
-						return modeErr
+			if !acp.HasConfigOptionKey(launch.DesiredConfigOptions, "mode") {
+				// Always set the explicit permission mode so Claude never remains on its
+				// default "auto" mode when the edge requested acceptEdits or bypassPermissions.
+				if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", string(mode), handle); err != nil {
+					if acp.IsRPCMethodNotFound(err) {
+						if _, modeErr := h.Conn.Call(ctx, "session/set_mode", map[string]any{"sessionId": h.SessionID, "modeId": string(mode)}, handle); modeErr == nil {
+							h.UpdateCurrentMode(string(mode))
+						} else if !acp.IsRPCMethodNotFound(modeErr) {
+							return modeErr
+						}
+					} else {
+						return err
 					}
-				} else {
-					return err
 				}
+			}
+			if err := h.ApplyDesiredConfigOptions(ctx, launch.DesiredConfigOptions, string(ceiling), handle); err != nil {
+				return err
 			}
 			if model := a.model(launch); model != "" {
 				if _, _, err := h.SetConfigOptionIfChanged(ctx, "model", model, handle); err != nil {
@@ -872,6 +879,7 @@ func clientCapabilities() map[string]any {
 			"form": map[string]any{},
 		},
 		"subagents": map[string]any{},
+		"plan":      map[string]any{},
 	}
 }
 

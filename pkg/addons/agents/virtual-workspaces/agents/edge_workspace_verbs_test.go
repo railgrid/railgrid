@@ -56,6 +56,10 @@ type fakeEdgeWorkspaces struct {
 	fileReadErr     error
 	filesResolveRes runner.WorkspaceFileResolveResponse
 	filesResolveErr error
+	configOptsRes   engine.EdgeConfigOptionsResponse
+	configOptsErr   error
+	setConfigRes    engine.SessionConfigUpdateResult
+	setConfigErr    error
 }
 
 func (f *fakeEdgeWorkspaces) SessionWorkspaceGitStatus(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string) (engine.SessionWorkspaceGitStatusResponse, error) {
@@ -92,6 +96,14 @@ func (f *fakeEdgeWorkspaces) ListEdgeFolderBranches(context.Context, string, *ag
 
 func (f *fakeEdgeWorkspaces) ListEdgeFolderWorkspaces(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string, []string) (runner.FolderWorktreesResponse, error) {
 	return f.worktreesRes, f.worktreesErr
+}
+
+func (f *fakeEdgeWorkspaces) EdgeConfigOptions(context.Context, string, *agentsv1alpha1.Agent) (engine.EdgeConfigOptionsResponse, error) {
+	return f.configOptsRes, f.configOptsErr
+}
+
+func (f *fakeEdgeWorkspaces) SetSessionConfigOption(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string, string, string) (engine.SessionConfigUpdateResult, error) {
+	return f.setConfigRes, f.setConfigErr
 }
 
 func callEdgeWorkspaceVerb(t *testing.T, svc EdgeWorkspaces, method, tail string) *httptest.ResponseRecorder {
@@ -355,6 +367,34 @@ func TestEdgeWorkspaceVerbs(t *testing.T) {
 		}, http.MethodPost, "sess-1/files/resolve", `{"paths":["src/main.go"]}`)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("files resolve unbound = %d %s, want 400", w.Code, w.Body)
+		}
+	})
+
+	t.Run("edge config-options", func(t *testing.T) {
+		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{
+			configOptsRes: engine.EdgeConfigOptionsResponse{},
+		}, http.MethodGet, "_edge/config-options")
+		if w.Code != http.StatusOK {
+			t.Fatalf("config-options = %d %s, want 200", w.Code, w.Body)
+		}
+	})
+
+	t.Run("session config update and validation", func(t *testing.T) {
+		w := callEdgeWorkspaceVerbBody(t, &fakeEdgeWorkspaces{
+			setConfigRes: engine.SessionConfigUpdateResult{AppliedLive: true},
+		}, http.MethodPost, "sess-1/config", `{"configId":"mode","value":"plan"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("session config = %d %s, want 200", w.Code, w.Body)
+		}
+		bad := callEdgeWorkspaceVerbBody(t, &fakeEdgeWorkspaces{}, http.MethodPost, "sess-1/config", `{"configId":"","value":"plan"}`)
+		if bad.Code != http.StatusBadRequest {
+			t.Fatalf("session config bad = %d %s, want 400", bad.Code, bad.Body)
+		}
+		forbidden := callEdgeWorkspaceVerbBody(t, &fakeEdgeWorkspaces{
+			setConfigErr: &runner.Error{Code: runner.ErrorForbidden, Message: "exceeds edge ceiling"},
+		}, http.MethodPost, "sess-1/config", `{"configId":"mode","value":"bypassPermissions"}`)
+		if forbidden.Code != http.StatusForbidden {
+			t.Fatalf("session config forbidden = %d %s, want 403", forbidden.Code, forbidden.Body)
 		}
 	})
 }

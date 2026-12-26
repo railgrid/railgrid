@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -348,6 +349,76 @@ func (h *SessionHandle) SetConfigOptionIfChanged(
 		h.mu.Unlock()
 	}
 	return true, resp.Result, nil
+}
+
+// ApplyDesiredConfigOptions applies generic non-model ACP config option
+// overrides in deterministic key order, enforcing ceiling before sending any
+// RPC and skipping options not advertised by this session.
+func (h *SessionHandle) ApplyDesiredConfigOptions(
+	ctx context.Context,
+	desired map[string]string,
+	ceiling string,
+	handle func(WireMessage) error,
+) error {
+	if len(desired) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(desired))
+	for k := range desired {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	opts := h.ConfigOptions()
+	for _, rawID := range keys {
+		id := strings.TrimSpace(rawID)
+		val := strings.TrimSpace(desired[rawID])
+		if id == "" || val == "" || IsModelOrEffortConfigOption(id, "") {
+			continue
+		}
+		if opt, found := FindConfigOption(opts, id, ""); found {
+			if IsModelOrEffortConfigOption(opt.ID, opt.Category) {
+				continue
+			}
+			if err := ValidateConfigOptionValue(opts, opt.ID, val, ceiling); err != nil {
+				return err
+			}
+			if _, _, err := h.SetConfigOptionIfChanged(ctx, opt.ID, val, handle); err != nil {
+				if IsRPCMethodNotFound(err) && strings.EqualFold(opt.Category, "mode") {
+					if _, modeErr := h.Conn.Call(ctx, "session/set_mode", map[string]any{"sessionId": h.SessionID, "modeId": val}, handle); modeErr == nil {
+						h.UpdateCurrentMode(val)
+						opts = h.ConfigOptions()
+						continue
+					} else if !IsRPCMethodNotFound(modeErr) {
+						return modeErr
+					}
+					continue
+				}
+				return err
+			}
+			opts = h.ConfigOptions()
+			continue
+		}
+		// Legacy session/modes fallback when no configOptions entry exists for "mode".
+		if strings.EqualFold(id, "mode") && h.SupportsMode(val) {
+			if ValueExceedsPermissionCeiling(val, "", "", ceiling) {
+				return fmt.Errorf("%w: %q exceeds edge ceiling %q", harness.ErrPermissionCeilingExceeded, val, ceiling)
+			}
+			if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", val, handle); err != nil {
+				if IsRPCMethodNotFound(err) {
+					if _, modeErr := h.Conn.Call(ctx, "session/set_mode", map[string]any{"sessionId": h.SessionID, "modeId": val}, handle); modeErr == nil {
+						h.UpdateCurrentMode(val)
+					} else if !IsRPCMethodNotFound(modeErr) {
+						return modeErr
+					}
+				} else {
+					return err
+				}
+			}
+			opts = h.ConfigOptions()
+			continue
+		}
+	}
+	return nil
 }
 
 // PoolConfig configures a SessionPool.
@@ -1098,74 +1169,18 @@ func (p *SessionPool) CurrentMode(key string) (string, bool) {
 	return h.CurrentMode(), true
 }
 
-// ValidateLiveConfigUpdate checks whether configID targets a mode option
-// (including case variants, aliases, or any cached option with category=="mode"),
-// enforces the edge permission ceiling, and returns the logical mode name when
-// isMode is true.
-func (p *SessionPool) ValidateLiveConfigUpdate(sessionID, configID, value, harnessDisplay, ceiling string) (isMode bool, logicalMode string, err error) {
+// ValidateLiveConfigUpdate checks configID/value generically against the pooled
+// session's advertised configOptions and enforces the edge permission ceiling.
+func (p *SessionPool) ValidateLiveConfigUpdate(sessionID, configID, value, ceiling string) error {
 	id := strings.TrimSpace(configID)
 	val := strings.TrimSpace(value)
-	lowerID := strings.ToLower(id)
-
-	isMode = lowerID == "mode" ||
-		lowerID == "permission_mode" ||
-		lowerID == "permissionmode" ||
-		lowerID == "approval" ||
-		lowerID == "approval_mode" ||
-		lowerID == "approvalmode" ||
-		lowerID == "approval_policy" ||
-		lowerID == "approvalpolicy" ||
-		lowerID == "sandbox" ||
-		lowerID == "sandbox_mode" ||
-		lowerID == "sandboxmode" ||
-		lowerID == "policy"
-
-	if !isMode && p != nil {
-		if opts, ok := p.ConfigOptions(sessionID); ok {
-			for _, opt := range opts {
-				if strings.EqualFold(opt.ID, id) && strings.EqualFold(opt.Category, "mode") {
-					isMode = true
-					break
-				}
-			}
+	var opts []ConfigOption
+	if p != nil {
+		if cached, ok := p.ConfigOptions(sessionID); ok {
+			opts = cached
 		}
 	}
-
-	normVal := strings.ToLower(val)
-	if !isMode {
-		switch lowerID {
-		case "model", "effort", "reasoning_effort", "thinking_level":
-			return false, "", nil
-		}
-		switch normVal {
-		case "bypass", "bypasspermissions", "bypass-permissions", "bypass_permissions",
-			"agent-full-access", "danger-full-access", "full-auto", "never",
-			"dontask", "dont-ask", "dont_ask", "yolo", "unrestricted", "auto-approve", "autoapprove":
-			return false, "", fmt.Errorf("%w: %q is not allowed on %q", harness.ErrPermissionCeilingExceeded, val, id)
-		}
-		return false, "", nil
-	}
-
-	switch normVal {
-	case "plan":
-		logicalMode = harness.PermissionModePlan
-	case "default", "read-only":
-		logicalMode = harness.PermissionModeDefault
-	case "accept-edits", "acceptedits":
-		logicalMode = harness.PermissionModeAcceptEdits
-	case "bypass", "bypasspermissions", "agent-full-access", "full-auto":
-		logicalMode = harness.PermissionModeBypass
-	default:
-		return true, "", fmt.Errorf("unsupported %s permission mode %q", harnessDisplay, val)
-	}
-	resolved, err := harness.ResolvePermissionMode(harnessDisplay, ceiling, logicalMode)
-	if err != nil {
-		return true, "", err
-	}
-	if resolved != logicalMode {
-		return true, "", fmt.Errorf("%w: %q exceeds edge ceiling %q", harness.ErrPermissionCeilingExceeded, logicalMode, resolved)
-	}
-	return true, logicalMode, nil
+	return ValidateConfigOptionValue(opts, id, val, ceiling)
 }
 
 // EvictIdle atomically stops and removes an idle pooled session for key.

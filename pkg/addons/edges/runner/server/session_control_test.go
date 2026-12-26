@@ -34,6 +34,7 @@ import (
 type sessionControlFakeAdapter struct {
 	fakeAdapter
 	setConfigErr error
+	setConfigOut []harness.ConfigOption
 	closeErr     error
 	lastSession  string
 	lastConfigID string
@@ -41,11 +42,11 @@ type sessionControlFakeAdapter struct {
 	closedID     string
 }
 
-func (a *sessionControlFakeAdapter) SetSessionConfig(_ context.Context, sessionID, configID, value string) error {
+func (a *sessionControlFakeAdapter) SetSessionConfig(_ context.Context, sessionID, configID, value string) ([]harness.ConfigOption, error) {
 	a.lastSession = sessionID
 	a.lastConfigID = configID
 	a.lastValue = value
-	return a.setConfigErr
+	return a.setConfigOut, a.setConfigErr
 }
 
 func (a *sessionControlFakeAdapter) CloseSession(sessionID string) error {

@@ -346,6 +346,10 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 		return s.handleToolCallUpdate(kind, params.Update)
 	case "plan":
 		return s.handlePlanUpdate(params.Update)
+	case "plan_update":
+		return s.handlePlanOperationUpdate(params.Update)
+	case "plan_removed":
+		return s.handlePlanRemoved(params.Update)
 	case "current_mode_update":
 		return s.handleModeUpdate(params.Update)
 	case "session_info_update":
@@ -639,6 +643,202 @@ func (s *RunState) handlePlanUpdate(raw json.RawMessage) error {
 	return nil
 }
 
+const (
+	maxPlanIDRunes    = 128
+	maxPlanTitleRunes = 160
+	maxPlanPathRunes  = 512
+	maxPlanBodyBytes  = 48 << 10
+)
+
+type rawPlanEntry struct {
+	Content  string `json:"content"`
+	Status   string `json:"status"`
+	Priority string `json:"priority"`
+}
+
+func normalizePlanEntries(rawEntries []rawPlanEntry, redact func(string) string) []PlanEntry {
+	entries := make([]PlanEntry, 0, min(len(rawEntries), maxPlanEntries))
+	for _, entry := range rawEntries {
+		if len(entries) >= maxPlanEntries {
+			break
+		}
+		content := normalizeBoundedRunes(redact(entry.Content), maxPlanEntryRunes)
+		if content == "" {
+			continue
+		}
+		status := "pending"
+		switch strings.ToLower(strings.TrimSpace(entry.Status)) {
+		case "in_progress", "inprogress", "running", "active":
+			status = "in_progress"
+		case "completed", "done", "succeeded":
+			status = "completed"
+		}
+		priority := strings.ToLower(strings.TrimSpace(entry.Priority))
+		switch priority {
+		case "high", "medium", "low":
+		default:
+			priority = ""
+		}
+		entries = append(entries, PlanEntry{
+			Content:  content,
+			Status:   status,
+			Priority: priority,
+		})
+	}
+	return entries
+}
+
+func (s *RunState) handlePlanOperationUpdate(raw json.RawMessage) error {
+	var payload struct {
+		PlanID   string          `json:"planId"`
+		ID       string          `json:"id"`
+		Title    string          `json:"title"`
+		Type     string          `json:"type"`
+		PlanType string          `json:"planType"`
+		Entries  *[]rawPlanEntry `json:"entries"`
+		Items    *[]rawPlanEntry `json:"items"`
+		Content  string          `json:"content"`
+		Markdown string          `json:"markdown"`
+		Text     string          `json:"text"`
+		Path     string          `json:"path"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil
+	}
+	planID := truncateRunes(s.redactText(FirstNonEmpty(payload.PlanID, payload.ID)), maxPlanIDRunes)
+	title := truncateRunes(s.redactText(payload.Title), maxPlanTitleRunes)
+	planPath := truncateRunes(s.redactText(payload.Path), maxPlanPathRunes)
+	rawBody := FirstNonEmpty(payload.Content, payload.Markdown, payload.Text)
+	rawType := strings.ToLower(strings.TrimSpace(FirstNonEmpty(payload.PlanType, payload.Type)))
+
+	var rawEntries []rawPlanEntry
+	hasEntries := false
+	if payload.Entries != nil {
+		rawEntries = *payload.Entries
+		hasEntries = true
+	} else if payload.Items != nil {
+		rawEntries = *payload.Items
+		hasEntries = true
+	}
+
+	planType := rawType
+	if planType != "markdown" && planType != "items" {
+		if rawBody != "" && !hasEntries {
+			planType = "markdown"
+		} else {
+			planType = "items"
+		}
+	}
+
+	if planType == "markdown" {
+		body := harness.TruncateUTF8(s.redactText(rawBody), maxPlanBodyBytes, "\n\n…[truncated]")
+		if strings.TrimSpace(body) == "" {
+			return nil
+		}
+		build := func(content string) ([]byte, error) {
+			msg := map[string]any{
+				"type":     "railgrid.plan",
+				"planType": "markdown",
+				"content":  content,
+			}
+			if planID != "" {
+				msg["planId"] = planID
+			}
+			if title != "" {
+				msg["title"] = title
+			}
+			if planPath != "" {
+				msg["path"] = planPath
+			}
+			return json.Marshal(msg)
+		}
+		data, err := build(body)
+		if err != nil {
+			return err
+		}
+		if len(data) > MaxEventData {
+			budget := maxPlanBodyBytes / 2
+			for len(data) > MaxEventData && budget >= 256 {
+				body = harness.TruncateUTF8(body, budget, "\n\n…[truncated]")
+				data, err = build(body)
+				if err != nil {
+					return err
+				}
+				budget /= 2
+			}
+		}
+		return s.EmitEvent(harness.Event{
+			Type:      "progress",
+			SessionID: s.SessionID,
+			TurnID:    s.AttemptID,
+			Data:      BoundedData(data),
+		})
+	}
+
+	if !hasEntries {
+		return nil
+	}
+	entries := normalizePlanEntries(rawEntries, s.redactText)
+	msg := map[string]any{
+		"type":     "railgrid.plan",
+		"planType": "items",
+		"entries":  entries,
+	}
+	if planID != "" {
+		msg["planId"] = planID
+	}
+	if title != "" {
+		msg["title"] = title
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	if err := s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      BoundedData(data),
+	}); err != nil {
+		return err
+	}
+	if !s.HasExplicitFocus {
+		for _, entry := range entries {
+			if entry.Status == "in_progress" && entry.Content != "" {
+				return s.EmitFocus(entry.Content)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *RunState) handlePlanRemoved(raw json.RawMessage) error {
+	var payload struct {
+		PlanID string `json:"planId"`
+		ID     string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil
+	}
+	planID := truncateRunes(s.redactText(FirstNonEmpty(payload.PlanID, payload.ID)), maxPlanIDRunes)
+	msg := map[string]any{
+		"type": "railgrid.plan_removed",
+	}
+	if planID != "" {
+		msg["planId"] = planID
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      BoundedData(data),
+	})
+}
+
 func (s *RunState) handleModeUpdate(raw json.RawMessage) error {
 	var payload struct {
 		CurrentModeID string `json:"currentModeId"`
@@ -652,7 +852,6 @@ func (s *RunState) handleModeUpdate(raw json.RawMessage) error {
 	if rawMode == "" {
 		return nil
 	}
-	s.applyLiveMode(rawMode)
 	if s.OnModeChanged != nil {
 		s.OnModeChanged(rawMode)
 	}
@@ -677,20 +876,6 @@ func (s *RunState) handleModeUpdate(raw json.RawMessage) error {
 		TurnID:    s.AttemptID,
 		Data:      BoundedData(data),
 	})
-}
-
-func (s *RunState) applyLiveMode(rawMode string) {
-	m := strings.ToLower(strings.TrimSpace(rawMode))
-	switch m {
-	case "plan":
-		s.EffectivePermissionMode = harness.PermissionModePlan
-	case "default", "read-only":
-		s.EffectivePermissionMode = harness.PermissionModeDefault
-	case "accept-edits", "acceptedits":
-		s.EffectivePermissionMode = harness.EffectivePermissionMode(s.PermissionCeiling, harness.PermissionModeAcceptEdits)
-	case "bypass", "bypasspermissions", "agent-full-access", "full-auto":
-		s.EffectivePermissionMode = harness.EffectivePermissionMode(s.PermissionCeiling, harness.PermissionModeBypass)
-	}
 }
 
 func (s *RunState) redactConfigOptions(opts []ConfigOption) []ConfigOption {
@@ -757,12 +942,10 @@ func (s *RunState) handleConfigOptionUpdate(raw json.RawMessage) error {
 	if s.OnConfigOptions != nil {
 		s.OnConfigOptions(rawOpts)
 	}
-	opts := s.redactConfigOptions(rawOpts)
-	_ = s.EmitConfigOptions(opts)
+	_ = s.EmitConfigOptions(rawOpts)
 	if rawModeOpt, ok := FindConfigOption(rawOpts, "mode", "mode"); ok {
 		rawMode := strings.TrimSpace(rawModeOpt.CurrentValue)
 		if rawMode != "" {
-			s.applyLiveMode(rawMode)
 			if s.OnModeChanged != nil {
 				s.OnModeChanged(rawMode)
 			}
@@ -794,6 +977,7 @@ func (s *RunState) handleConfigOptionUpdate(raw json.RawMessage) error {
 
 // EmitConfigOptions forwards ACP session config options as a bounded progress event.
 func (s *RunState) EmitConfigOptions(opts []ConfigOption) error {
+	opts = FilterConfigOptions(opts, s.PermissionCeiling)
 	if len(opts) == 0 {
 		return nil
 	}
@@ -802,10 +986,14 @@ func (s *RunState) EmitConfigOptions(opts []ConfigOption) error {
 		opts = opts[:maxOpts]
 	}
 	opts = s.redactConfigOptions(opts)
-	data, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"type":    "railgrid.config_options",
 		"options": opts,
-	})
+	}
+	if s.PromptActive {
+		payload["inPrompt"] = true
+	}
+	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}

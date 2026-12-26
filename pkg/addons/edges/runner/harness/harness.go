@@ -49,13 +49,14 @@ func CloneModels(models []Model) []Model {
 
 // Info describes an adapter's executable and readiness state.
 type Info struct {
-	Name        string   `json:"name"`
-	SandboxMode string   `json:"sandboxMode,omitempty"`
-	Version     string   `json:"version"`
-	Ready       bool     `json:"ready"`
-	HostAuth    string   `json:"hostAuth,omitempty"`
-	Reasons     []string `json:"reasons,omitempty"`
-	Models      []Model  `json:"models,omitempty"`
+	Name          string         `json:"name"`
+	SandboxMode   string         `json:"sandboxMode,omitempty"`
+	Version       string         `json:"version"`
+	Ready         bool           `json:"ready"`
+	HostAuth      string         `json:"hostAuth,omitempty"`
+	Reasons       []string       `json:"reasons,omitempty"`
+	Models        []Model        `json:"models,omitempty"`
+	ConfigOptions []ConfigOption `json:"configOptions,omitempty"`
 }
 
 // CredentialKind names which host-managed harness identity a launch requests.
@@ -197,6 +198,9 @@ type Launch struct {
 	// configured edge ceiling (plan, default, acceptEdits, or bypassPermissions).
 	// Empty keeps the edge ceiling; values above the ceiling are capped to it.
 	PermissionMode string `json:"permissionMode,omitempty"`
+	// DesiredConfigOptions carries generic ACP config option overrides (such as
+	// mode or collaboration_mode) validated against the edge permission ceiling.
+	DesiredConfigOptions map[string]string `json:"desiredConfigOptions,omitempty"`
 	// Steer receives mid-turn steering messages while Run is active. It is nil
 	// for repository attempts or adapters that do not implement SteerCapable.
 	Steer <-chan SteerRequest `json:"-"`
@@ -362,6 +366,6 @@ var (
 // SessionController is optionally implemented by adapters that pool persistent
 // ACP sessions and support live config updates or explicit eviction.
 type SessionController interface {
-	SetSessionConfig(ctx context.Context, sessionID, configID, value string) error
+	SetSessionConfig(ctx context.Context, sessionID, configID, value string) ([]ConfigOption, error)
 	CloseSession(sessionID string) error
 }
