@@ -350,11 +350,7 @@ func (r *Runner) serveFolderBranches(w http.ResponseWriter, request *http.Reques
 	}
 
 	currentBranch, _ := currentGitHead(request.Context(), resolved)
-	defaultBranch := ""
-	if sym, err := runFolderGit(request.Context(), resolved, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
-		defaultBranch = strings.TrimPrefix(strings.TrimSpace(sym), "origin/")
-	}
-	resolvedDefaultBaseRef := defaultWorktreeBaseRef(request.Context(), resolved)
+	resolvedDefaultBaseRef, defaultBranch := resolveOriginDefaultRef(request.Context(), resolved)
 	defaultBaseRef := resolvedDefaultBaseRef
 	if defaultBaseRef == "" {
 		defaultBaseRef = currentBranch

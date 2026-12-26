@@ -679,31 +679,37 @@ func runFolderGitWithTimeout(ctx context.Context, timeout time.Duration, dir str
 // repository (e.g. "origin/main" or "origin/master"). Returns "" when no origin
 // remote or matching remote-tracking ref exists so callers can fall back to HEAD.
 func defaultWorktreeBaseRef(ctx context.Context, dir string) string {
+	baseRef, _ := resolveOriginDefaultRef(ctx, dir)
+	return baseRef
+}
+
+// resolveOriginDefaultRef resolves origin's default remote-tracking base ref
+// (e.g. "origin/main") and the symbolic-ref short default branch name (e.g. "main")
+// in a single lookup so callers do not invoke symbolic-ref twice.
+func resolveOriginDefaultRef(ctx context.Context, dir string) (baseRef, defaultBranch string) {
 	if _, err := runFolderGit(ctx, dir, "remote", "get-url", "origin"); err != nil {
-		return ""
+		return "", ""
 	}
 	if sym, err := runFolderGit(ctx, dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		sym = strings.TrimSpace(sym)
-		if strings.HasPrefix(sym, "origin/") {
-			branch := strings.TrimPrefix(sym, "origin/")
-			if branch != "" && isSafeGitRef(sym) && isSafeGitRef(branch) {
-				if _, err := runFolderGit(ctx, dir, "rev-parse", "--verify", "refs/remotes/origin/"+branch+"^{commit}"); err == nil {
-					return sym
-				}
+		defaultBranch = strings.TrimPrefix(sym, "origin/")
+		if strings.HasPrefix(sym, "origin/") && defaultBranch != "" && isSafeGitRef(sym) && isSafeGitRef(defaultBranch) {
+			if _, err := runFolderGit(ctx, dir, "rev-parse", "--verify", "refs/remotes/origin/"+defaultBranch+"^{commit}"); err == nil {
+				return sym, defaultBranch
 			}
 		}
 	}
 	for _, branch := range []string{"main", "master"} {
 		if _, err := runFolderGit(ctx, dir, "rev-parse", "--verify", "refs/remotes/origin/"+branch+"^{commit}"); err == nil {
-			return "origin/" + branch
+			return "origin/" + branch, defaultBranch
 		}
 	}
-	return ""
+	return "", defaultBranch
 }
 
 // bestEffortFetchOriginRef refreshes refs/remotes/origin/<branch> from origin
 // with a short timeout before branching a new managed worktree. It never mutates
-// local refs/heads/* and logs-and-continues on network/auth/timeout failures.
+// local refs/heads/* or .git/FETCH_HEAD and logs-and-continues on network/auth/timeout failures.
 func bestEffortFetchOriginRef(ctx context.Context, workspaceKey, folderID, dir, baseRef string) {
 	if !strings.HasPrefix(baseRef, "origin/") {
 		return
@@ -716,9 +722,9 @@ func bestEffortFetchOriginRef(ctx context.Context, workspaceKey, folderID, dir, 
 		return
 	}
 	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
-	out, err := runFolderGitWithTimeout(ctx, folderGitFetchTimeout, dir, "fetch", "--no-tags", "--quiet", "origin", refspec)
+	out, err := runFolderGitWithTimeout(ctx, folderGitFetchTimeout, dir, "fetch", "--no-tags", "--no-write-fetch-head", "--quiet", "origin", refspec)
 	if err != nil {
-		detail := strings.Join(strings.Fields(out), " ")
+		detail := logLine(out)
 		if detail != "" {
 			log.Printf("folder workspace %s (%s): best-effort fetch of %s failed (using cached ref): %v: %s", workspaceKey, folderID, baseRef, err, detail)
 		} else {

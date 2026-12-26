@@ -464,6 +464,25 @@ test('EdgeWorkspaceTray falls back to currentBranch when defaultBaseRef is omitt
   assert.equal(t.customBranchCount.value, 0)
 })
 
+test('EdgeWorkspaceTray pickBranch keeps explicit ref when branchesByFolder failed to load', () => {
+  const catalog = makeCatalog()
+  catalog.folders[0].currentBranch = 'main'
+  const t = mountTrayScript({
+    catalog,
+    modelValue: { primaryFolderId: 'app', mode: 'worktree' },
+  })
+
+  // branchesByFolder is empty (e.g., listBranches failed); picking local main must NOT strip baseRefs.
+  assert.equal(t.defaultBaseRefFor('app'), '')
+  t.pickBranch('app', 'main')
+  const picked = t.emitted.at(-1)
+  assert.equal(picked.event, 'update:modelValue')
+  assert.deepEqual(picked.args[0].baseRefs, { app: 'main' })
+
+  t.props.modelValue = picked.args[0]
+  assert.equal(t.customBranchCount.value, 1)
+})
+
 test('ConfigureBranchesModal selects defaultBaseRef by default and pins Default and HEAD options without duplication', () => {
   const folder = {
     id: 'app',

@@ -184,11 +184,9 @@ const worktreeLabel = computed(() => {
 })
 
 function defaultBaseRefFor(folderId: string): string {
-  const folder = selectedGitFolders.value.find(f => f.id === folderId)
-  return branchesByFolder.value[folderId]?.defaultBaseRef
-    || branchesByFolder.value[folderId]?.currentBranch
-    || folder?.currentBranch
-    || ''
+  const loaded = branchesByFolder.value[folderId]
+  if (!loaded) return ''
+  return loaded.defaultBaseRef || loaded.currentBranch || ''
 }
 
 const customBranchCount = computed(() => {

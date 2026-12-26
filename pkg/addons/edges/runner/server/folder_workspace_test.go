@@ -711,6 +711,10 @@ func TestFolderWorkspaceDefaultsToFetchedOriginMainWithoutMutatingLocalMain(t *t
 	if afterOriginMain := runTestGit(t, localRepo, "rev-parse", "refs/remotes/origin/main"); afterOriginMain != remoteMainSHA {
 		t.Fatalf("refs/remotes/origin/main = %s, want %s", afterOriginMain, remoteMainSHA)
 	}
+	// Best-effort fetch passes --no-write-fetch-head so .git/FETCH_HEAD is not written into the enrolled repo.
+	if _, err := os.Stat(filepath.Join(localRepo, ".git", "FETCH_HEAD")); !os.IsNotExist(err) {
+		t.Fatalf("expected .git/FETCH_HEAD absent after best-effort fetch, err=%v", err)
+	}
 
 	// Offline / unreachable origin remote falls back seamlessly to cached refs/remotes/origin/main.
 	runTestGit(t, localRepo, "remote", "set-url", "origin", filepath.Join(base, "unreachable-origin.git"))
