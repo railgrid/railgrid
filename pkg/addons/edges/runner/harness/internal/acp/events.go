@@ -251,11 +251,11 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 	kind := FirstNonEmpty(base.SessionUpdate, base.Type)
 	switch kind {
 	case "agent_message_chunk":
-		s.ActiveReasoningID = ""
 		text := s.redactText(ExtractUpdateText(params.Update))
-		if text == "" {
+		if text == "" || (s.ActiveMsgID == "" && strings.TrimSpace(text) == "") {
 			return nil
 		}
+		s.ActiveReasoningID = ""
 		if s.ActiveMsgID == "" {
 			s.MsgSeq++
 			s.ActiveMsgID = fmt.Sprintf("%s-msg-%d", s.msgPrefix(), s.MsgSeq)
@@ -1830,6 +1830,10 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 		sub.PendingReasoningDirty = true
 		return nil
 	case "agent_message_chunk":
+		text := s.redactText(ExtractUpdateText(raw))
+		if text == "" || (sub.ActiveMsgID == "" && strings.TrimSpace(text) == "") {
+			return nil
+		}
 		if err := s.FlushSubagentReasoning(sub); err != nil {
 			return err
 		}
@@ -1837,10 +1841,6 @@ func (s *RunState) HandleChildSessionUpdate(sub *Subagent, raw json.RawMessage) 
 		sub.ActiveReasoningID = ""
 		sub.PendingReasoningDirty = false
 		sub.LastReasoningEmit = time.Time{}
-		text := s.redactText(ExtractUpdateText(raw))
-		if text == "" {
-			return nil
-		}
 		if sub.ActiveMsgID == "" {
 			sub.MsgSeq++
 			sub.ActiveMsgID = fmt.Sprintf("%s-msg-%d", sub.ID, sub.MsgSeq)

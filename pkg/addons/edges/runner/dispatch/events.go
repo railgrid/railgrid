@@ -39,9 +39,10 @@ type stream struct {
 	lastTextID         string
 	lastTextClassified bool
 
-	text  strings.Builder
-	final string
-	usage Usage
+	text     strings.Builder
+	tailText strings.Builder
+	final    string
+	usage    Usage
 	// usageAtStart is the accumulated usage in a restored checkpoint. Summary
 	// reports only the delta observed after that checkpoint; Snapshot reports
 	// the total through its cursor.
@@ -99,6 +100,8 @@ type streamSnapshot struct {
 	LastTextClassified       bool                      `json:"lastTextClassified,omitempty"`
 	Version                  int                       `json:"version"`
 	Text                     string                    `json:"text,omitempty"`
+	TailText                 string                    `json:"tailText,omitempty"`
+	HasTailText              bool                      `json:"hasTailText,omitempty"`
 	Final                    string                    `json:"final,omitempty"`
 	Tools                    map[string]toolSnapshot   `json:"tools,omitempty"`
 	Subagents                map[string]*SubagentState `json:"subagents,omitempty"`
@@ -135,6 +138,11 @@ func restoreStream(obs Observer, snap Snapshot) (*stream, error) {
 		return nil, fmt.Errorf("restoring dispatch snapshot: unsupported version %d", restored.Version)
 	}
 	s.text.WriteString(restored.Text)
+	if restored.HasTailText {
+		s.tailText.WriteString(restored.TailText)
+	} else {
+		s.tailText.WriteString(restored.Text)
+	}
 	s.final = restored.Final
 	if restored.Messages != nil {
 		s.messages = restored.Messages
@@ -168,7 +176,7 @@ func (s *stream) snapshot(pos Position) Snapshot {
 	}
 	state := streamSnapshot{
 		Messages: s.messages, LastTextID: s.lastTextID, LastTextClassified: s.lastTextClassified,
-		Version: streamSnapshotVersion, Text: s.text.String(), Final: s.final, Tools: tools,
+		Version: streamSnapshotVersion, Text: s.text.String(), TailText: s.tailText.String(), HasTailText: true, Final: s.final, Tools: tools,
 		Subagents:      boundedSubagentsSnapshot(s.subagents),
 		ToolDurationNS: int64(s.toolDuration), TurnDurationNS: int64(s.turnDuration),
 		CodexTurnID: s.codexTurnID, TurnStarted: s.turnStarted,
@@ -183,6 +191,22 @@ func (s *stream) snapshot(pos Position) Snapshot {
 		raw = json.RawMessage("{}")
 	}
 	return Snapshot{Position: s.position(pos), Usage: s.usage, State: raw}
+}
+
+// SubagentIDs returns the subagent IDs already observed in this snapshot.
+func (s Snapshot) SubagentIDs() []string {
+	if len(s.State) == 0 {
+		return nil
+	}
+	var restored streamSnapshot
+	if err := json.Unmarshal(s.State, &restored); err != nil || len(restored.Subagents) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(restored.Subagents))
+	for id := range restored.Subagents {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func usageDelta(total, start Usage) Usage {
@@ -387,6 +411,9 @@ func (s *stream) progress(event runner.Event) {
 				text += "\n"
 			}
 			s.text.WriteString(text)
+			if message.Phase != "commentary" {
+				s.tailText.WriteString(text)
+			}
 			s.obs.Text(text)
 		}
 		s.message(message)
@@ -432,6 +459,9 @@ func (s *stream) progress(event runner.Event) {
 			}
 			if id != "" && s.lastTextID != "" && id != s.lastTextID {
 				s.text.WriteString("\n\n")
+				if s.tailText.Len() > 0 {
+					s.tailText.WriteString("\n\n")
+				}
 				if _, structured := s.obs.(MessageObserver); !structured || !s.lastTextClassified {
 					s.obs.Text("\n\n")
 				}
@@ -441,11 +471,13 @@ func (s *stream) progress(event runner.Event) {
 				s.lastTextClassified = false
 			}
 			s.text.WriteString(delta)
+			s.tailText.WriteString(delta)
 			s.obs.Text(delta)
 		}
 		return
 	}
-	if text := event.Message; strings.TrimSpace(text) != "" {
+	if raw := event.Message; strings.TrimSpace(raw) != "" {
+		text := raw
 		if s.text.Len() > 0 && !strings.HasSuffix(s.text.String(), "\n") {
 			text = "\n\n" + text
 		}
@@ -453,6 +485,14 @@ func (s *stream) progress(event runner.Event) {
 			text += "\n"
 		}
 		s.text.WriteString(text)
+		tail := raw
+		if s.tailText.Len() > 0 && !strings.HasSuffix(s.tailText.String(), "\n") {
+			tail = "\n\n" + tail
+		}
+		if !strings.HasSuffix(tail, "\n") {
+			tail += "\n"
+		}
+		s.tailText.WriteString(tail)
 		s.obs.Text(text)
 	}
 }
@@ -716,6 +756,7 @@ func (s *stream) tool(item harnessItem) {
 			seen.output = item.Result
 		}
 		s.tools[item.ID] = seen
+		s.tailText.Reset()
 		if tmo, ok := s.obs.(ToolMetaObserver); ok {
 			tmo.ToolStartWithMeta(item.ID, item.Name, item.Args, item.Meta)
 		} else {

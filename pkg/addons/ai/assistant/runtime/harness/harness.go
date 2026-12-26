@@ -647,6 +647,7 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	d := res.Decision
 	if d == nil || st.Park == nil || d.CallID != st.Park.CallID {
 		obs := t.observer(ctx, false)
+		obs.seedSubagents(snapshot.SubagentIDs())
 		stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
 		stopMCPRefresh := t.startMCPTokenRefresh(ctx, t.pos)
 		out, err := dispatch.RejoinSnapshot(ctx, t.runner, snapshot, obs)
@@ -660,6 +661,7 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	}
 	if receipt.Phase != runner.PhaseNeedsInput || !st.Park.answers(receipt) {
 		obs := t.observer(ctx, false)
+		obs.seedSubagents(snapshot.SubagentIDs())
 		stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
 		stopMCPRefresh := t.startMCPTokenRefresh(ctx, t.pos)
 		out, err := dispatch.RejoinSnapshot(ctx, t.runner, snapshot, obs)
@@ -676,6 +678,7 @@ func (t *run) resume(ctx context.Context, res runtime.Resumption) (runtime.Outco
 	// sends none, which keeps it.
 	req := dispatch.ResumeRequest(newID(), receipt, t.pos, answer, nil, &credential)
 	obs := t.observer(ctx, true)
+	obs.seedSubagents(snapshot.SubagentIDs())
 	stopSteer := t.startSteering(ctx, t.pos, st.PendingSteers)
 	stopMCPRefresh := t.startMCPTokenRefresh(ctx, t.pos)
 	out, err := dispatch.ResumeSnapshot(ctx, t.runner, req, snapshot, obs)

@@ -1419,3 +1419,65 @@ test('sessionFreshness compares RFC3339Nano timestamps chronologically and merge
   assert.equal(state.session.eventSeq, 5)
   assert.equal(state.sessionMetadataVersion ?? 0, 0)
 })
+
+test('settleMessages retains phase: final across trailing tool calls and skips suppressed meta-tools', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests, './sessionFreshness': sessionFreshness })
+
+  // 1. Persisted final answer with lower seq than a trailing tool_call stays as assistant.content.
+  const s1 = reducer.emptyChatState('s-final-before-tool')
+  reducer.applyTurn(s1, { id: 't1', sessionID: 's-final-before-tool', actor: 'alice', status: 'completed', createdAt: '2026-12-25T10:00:00Z' })
+  reducer.applyItems(s1, [
+    { sessionID: 's-final-before-tool', seq: 1, id: 'u1', turnID: 't1', type: 'user_message', role: 'user', status: 'completed', content: 'ship it', createdAt: '2026-12-25T10:00:01Z' },
+    { sessionID: 's-final-before-tool', seq: 2, id: 'm1', turnID: 't1', type: 'agent_message', role: 'assistant', status: 'completed', phase: 'final', content: 'Opened PR #1464.', createdAt: '2026-12-25T10:00:02Z' },
+    { sessionID: 's-final-before-tool', seq: 3, id: 'tc1', turnID: 't1', type: 'tool_call', role: 'assistant', status: 'completed', content: 'ok', data: { callID: 'c1', name: 'Commit, push, and create GitHub PR' }, createdAt: '2026-12-25T10:00:03Z' },
+  ])
+  const a1 = reducer.project(s1).find(m => m.role === 'assistant')
+  assert.equal(a1.content, 'Opened PR #1464.')
+  assert.deepEqual(a1.progress.trace.map(b => b.kind), ['tool'])
+  assert.equal(a1.tools.length, 1)
+
+  // 2. Unphased and commentary messages before a tool_call still demote to trace commentary.
+  const s2 = reducer.emptyChatState('s-commentary')
+  reducer.applyTurn(s2, { id: 't1', sessionID: 's-commentary', actor: 'alice', status: 'completed', createdAt: '2026-12-25T10:00:00Z' })
+  reducer.applyItems(s2, [
+    { sessionID: 's-commentary', seq: 1, id: 'm1', turnID: 't1', type: 'agent_message', role: 'assistant', status: 'completed', content: 'Checking first.', createdAt: '2026-12-25T10:00:01Z' },
+    { sessionID: 's-commentary', seq: 2, id: 'm2', turnID: 't1', type: 'agent_message', role: 'assistant', status: 'completed', phase: 'commentary', content: 'Running tool.', createdAt: '2026-12-25T10:00:02Z' },
+    { sessionID: 's-commentary', seq: 3, id: 'tc1', turnID: 't1', type: 'tool_call', role: 'assistant', status: 'completed', content: 'ok', data: { callID: 'c1', name: 'run' }, createdAt: '2026-12-25T10:00:03Z' },
+  ])
+  const a2 = reducer.project(s2).find(m => m.role === 'assistant')
+  assert.equal(a2.content, '')
+  assert.deepEqual(a2.progress.trace.map(b => [b.kind, b.content]), [
+    ['commentary', 'Checking first.'],
+    ['commentary', 'Running tool.'],
+    ['tool', undefined],
+  ])
+
+  // 3. A newer final message after a tool_call promotes the newer answer and moves the earlier one to commentary.
+  const s3 = reducer.emptyChatState('s-two-finals')
+  reducer.applyTurn(s3, { id: 't1', sessionID: 's-two-finals', actor: 'alice', status: 'completed', createdAt: '2026-12-25T10:00:00Z' })
+  reducer.applyItems(s3, [
+    { sessionID: 's-two-finals', seq: 1, id: 'm1', turnID: 't1', type: 'agent_message', role: 'assistant', status: 'completed', phase: 'final', content: 'Old summary.', createdAt: '2026-12-25T10:00:01Z' },
+    { sessionID: 's-two-finals', seq: 2, id: 'tc1', turnID: 't1', type: 'tool_call', role: 'assistant', status: 'completed', content: 'ok', data: { callID: 'c1', name: 'run' }, createdAt: '2026-12-25T10:00:02Z' },
+    { sessionID: 's-two-finals', seq: 3, id: 'm2', turnID: 't1', type: 'agent_message', role: 'assistant', status: 'completed', phase: 'final', content: 'New summary.', createdAt: '2026-12-25T10:00:03Z' },
+  ])
+  const a3 = reducer.project(s3).find(m => m.role === 'assistant')
+  assert.equal(a3.content, 'New summary.')
+  assert.deepEqual(a3.progress.trace.map(b => [b.kind, b.content]), [
+    ['tool', undefined],
+    ['commentary', 'Old summary.'],
+  ])
+
+  // 4. Suppressed meta-tools (update_focus, update_steps) do not demote a preceding unphased/streaming message.
+  const s4 = reducer.emptyChatState('s-meta-no-settle')
+  reducer.applyTurn(s4, { id: 't1', sessionID: 's-meta-no-settle', actor: 'alice', status: 'running', createdAt: '2026-12-25T10:00:00Z' })
+  reducer.applyItems(s4, [
+    { sessionID: 's-meta-no-settle', seq: 1, id: 'm1', turnID: 't1', type: 'agent_message', role: 'assistant', status: 'in_progress', content: 'Streaming answer...', createdAt: '2026-12-25T10:00:01Z' },
+    { sessionID: 's-meta-no-settle', seq: 2, id: 'tc-f', turnID: 't1', type: 'tool_call', role: 'assistant', status: 'completed', data: { callID: 'c-f', name: 'MCP Tool update_focus', arguments: '{"focus":"Wrapping up"}' }, createdAt: '2026-12-25T10:00:02Z' },
+    { sessionID: 's-meta-no-settle', seq: 3, id: 'tc-s', turnID: 't1', type: 'tool_call', role: 'assistant', status: 'completed', data: { callID: 'c-s', name: 'update_steps', arguments: '{}' }, createdAt: '2026-12-25T10:00:03Z' },
+  ])
+  const a4 = reducer.project(s4).find(m => m.role === 'assistant')
+  assert.equal(a4.content, 'Streaming answer...')
+  assert.equal(a4.progress.trace.length, 0)
+  assert.equal(a4.tools.length, 0)
+  assert.equal(a4.progress.focus, 'Wrapping up')
+})

@@ -813,13 +813,6 @@ func (r *runner) notice(ctx context.Context, text string) error {
 // Sink.
 
 func (r *runner) Delta(text string) {
-	r.mu.Lock()
-	if r.sinkErr != nil {
-		r.mu.Unlock()
-		return
-	}
-	r.closeReasoningLocked(r.ctx, assistant.ItemCompleted)
-	r.mu.Unlock()
 	r.streamText(&r.message, assistant.ItemAgentMessage, "m-", text)
 }
 
@@ -992,6 +985,9 @@ func (r *runner) streamText(slot **stream, typ assistant.ItemType, prefix, text 
 		return
 	}
 	s := *slot
+	if s == nil && strings.TrimSpace(text) == "" {
+		return
+	}
 	if typ == assistant.ItemAgentMessage {
 		r.closeReasoningLocked(r.ctx, assistant.ItemCompleted)
 	}
@@ -1126,6 +1122,13 @@ func (r *runner) Compacted(ctx context.Context, summary string, retained []strin
 
 func toolItemID(turnID, callID string) string { return "t-" + turnID + "-" + callID }
 
+func (r *runner) closeMessageAsCommentaryLocked(ctx context.Context) error {
+	if r.message == nil {
+		return nil
+	}
+	return r.closeStream(ctx, &r.message, assistant.ItemCompleted, strings.TrimSpace(r.message.text.String()), assistant.PhaseCommentary, nil)
+}
+
 func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
 	r.mu.Lock()
 	// ToolStart/Subagent close reasoning cleanly via origin/main helper.
@@ -1135,6 +1138,11 @@ func (r *runner) ToolStart(ctx context.Context, call runtime.ToolCall) error {
 		return err
 	}
 	r.closeReasoningLocked(ctx, assistant.ItemCompleted)
+	if err := r.closeMessageAsCommentaryLocked(ctx); err != nil {
+		r.sinkErr = err
+		r.mu.Unlock()
+		return err
+	}
 	r.mu.Unlock()
 	var locs []runtime.ToolLocation
 	var diffs []runtime.ToolDiff
@@ -1473,6 +1481,18 @@ func (r *runner) Subagent(ctx context.Context, sub runtime.Subagent) error {
 
 	rec, known := r.subagents[itemID]
 	if !known {
+		r.mu.Lock()
+		if r.sinkErr != nil {
+			err := r.sinkErr
+			r.mu.Unlock()
+			return err
+		}
+		if err := r.closeMessageAsCommentaryLocked(ctx); err != nil {
+			r.sinkErr = err
+			r.mu.Unlock()
+			return err
+		}
+		r.mu.Unlock()
 		saved, err := r.item(ctx, assistant.Item{
 			ID:      itemID,
 			Type:    assistant.ItemSubagent,
