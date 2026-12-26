@@ -123,6 +123,7 @@ func (s *stream) observeSubagent(ev harness.SubagentEvent) {
 		if len(s.subagents) >= maxTrackedSubagents {
 			return
 		}
+		s.tailText.Reset()
 		st = &SubagentState{
 			ID:     id,
 			Role:   boundSubagentText(firstNonEmpty(ev.Role, ev.AgentType, "Subagent")),

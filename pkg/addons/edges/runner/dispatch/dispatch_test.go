@@ -692,3 +692,130 @@ func TestSubagentProgressDoesNotChangeRootSummary(t *testing.T) {
 		t.Fatalf("child progress contaminated summary: %+v", s)
 	}
 }
+
+func TestSummaryFinalUsesPostToolAndPostSubagentTailText(t *testing.T) {
+	t.Run("plain text after tool", func(t *testing.T) {
+		f := &fakeRunner{
+			receipt: receipt(runner.PhaseCompleted),
+			events: []runner.Event{
+				event(1, runner.EventStarted, "", ""),
+				event(2, runner.EventProgress, "Looking at the repo.", ""),
+				event(3, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"in_progress"}}`),
+				event(4, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"completed","output":"README.md"}}`),
+				event(5, runner.EventProgress, "Done: one file.", ""),
+				event(6, runner.EventCompleted, "", ""),
+			},
+		}
+		out, err := Start(ctxWithTimeout(t), f, runner.StartRequest{TaskID: "task-1", AttemptID: "attempt-1", AttemptEpoch: 1}, &recorder{})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if out.Summary.Final != "Done: one file." {
+			t.Errorf("Summary.Final = %q, want %q", out.Summary.Final, "Done: one file.")
+		}
+		if out.Summary.Text != "Looking at the repo.\nDone: one file." {
+			t.Errorf("Summary.Text = %q, want %q", out.Summary.Text, "Looking at the repo.\nDone: one file.")
+		}
+	})
+
+	t.Run("rejoin snapshot preserves reset empty tail text", func(t *testing.T) {
+		s := newStream(Noop{}, 0)
+		s.observe(event(1, runner.EventProgress, "Before tool.", ""))
+		s.observe(event(2, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"in_progress"}}`))
+		snap := s.snapshot(Position{TaskID: "task-1", AttemptID: "attempt-1", Epoch: 1})
+
+		f := &fakeRunner{
+			receipt: receipt(runner.PhaseCompleted),
+			events: []runner.Event{
+				event(1, runner.EventProgress, "Before tool.", ""),
+				event(2, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"in_progress"}}`),
+				event(3, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"completed","output":"ok"}}`),
+				event(4, runner.EventProgress, "After rejoin.", ""),
+				event(5, runner.EventCompleted, "", ""),
+			},
+		}
+		out, err := RejoinSnapshot(ctxWithTimeout(t), f, snap, &recorder{})
+		if err != nil {
+			t.Fatalf("RejoinSnapshot: %v", err)
+		}
+		if out.Summary.Final != "After rejoin." {
+			t.Errorf("Summary.Final = %q, want %q", out.Summary.Final, "After rejoin.")
+		}
+		if out.Summary.Text != "Before tool.\nAfter rejoin." {
+			t.Errorf("Summary.Text = %q, want %q", out.Summary.Text, "Before tool.\nAfter rejoin.")
+		}
+	})
+
+	t.Run("no post-tool text falls back to full text", func(t *testing.T) {
+		f := &fakeRunner{
+			receipt: receipt(runner.PhaseCompleted),
+			events: []runner.Event{
+				event(1, runner.EventStarted, "", ""),
+				event(2, runner.EventProgress, "Looking at the repo.", ""),
+				event(3, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"in_progress"}}`),
+				event(4, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"completed","output":"README.md"}}`),
+				event(5, runner.EventCompleted, "", ""),
+			},
+		}
+		out, err := Start(ctxWithTimeout(t), f, runner.StartRequest{TaskID: "task-1", AttemptID: "attempt-1", AttemptEpoch: 1}, &recorder{})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if out.Summary.Final != "Looking at the repo." {
+			t.Errorf("Summary.Final = %q, want %q", out.Summary.Final, "Looking at the repo.")
+		}
+	})
+
+	t.Run("new subagent resets tail but update does not", func(t *testing.T) {
+		f := &fakeRunner{
+			receipt: receipt(runner.PhaseCompleted),
+			events: []runner.Event{
+				event(1, runner.EventStarted, "", ""),
+				event(2, runner.EventProgress, "Launching helper.", ""),
+				event(3, runner.EventProgress, "", `{"type":"railgrid.subagent","action":"started","subagentID":"sub-1","role":"Explorer"}`),
+				event(4, runner.EventProgress, "Helper finished cleanly.", ""),
+				event(5, runner.EventProgress, "", `{"type":"railgrid.subagent","action":"completed","subagentID":"sub-1","text":"done"}`),
+				event(6, runner.EventCompleted, "", ""),
+			},
+		}
+		out, err := Start(ctxWithTimeout(t), f, runner.StartRequest{TaskID: "task-1", AttemptID: "attempt-1", AttemptEpoch: 1}, &recorder{})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if out.Summary.Final != "Helper finished cleanly." {
+			t.Errorf("Summary.Final = %q, want %q", out.Summary.Final, "Helper finished cleanly.")
+		}
+		if out.Summary.Text != "Launching helper.\nHelper finished cleanly." {
+			t.Errorf("Summary.Text = %q, want %q", out.Summary.Text, "Launching helper.\nHelper finished cleanly.")
+		}
+	})
+
+	t.Run("resume snapshot final is post-park text while text keeps full transcript", func(t *testing.T) {
+		f := &fakeRunner{
+			receipt: runner.Receipt{ProtocolVersion: runner.ProtocolVersion, TaskID: "task-1", AttemptID: "attempt-1", AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "session-1"},
+			events: []runner.Event{
+				event(1, runner.EventProgress, "before park", ""),
+				event(2, runner.EventNeedsInput, "", `{"clarification":{"id":"q-1","text":"Continue?"}}`),
+			},
+		}
+		first, err := FollowSnapshot(ctxWithTimeout(t), f, f.receipt, Snapshot{Position: Position{TaskID: "task-1", AttemptID: "attempt-1", Epoch: 1}}, &recorder{})
+		if err != nil {
+			t.Fatalf("initial FollowSnapshot: %v", err)
+		}
+		f.events = append(f.events,
+			event(3, runner.EventProgress, "after park", ""),
+			event(4, runner.EventCompleted, "", ""),
+		)
+		f.receipt = runner.Receipt{ProtocolVersion: runner.ProtocolVersion, TaskID: "task-1", AttemptID: "attempt-1", AttemptEpoch: 2, Phase: runner.PhaseCompleted, SessionID: "session-1"}
+		out, err := ResumeSnapshot(ctxWithTimeout(t), f, runner.ResumeRequest{TaskID: "task-1", AttemptID: "attempt-1", AttemptEpoch: 1, ClarificationID: "q-1"}, first.Snapshot, &recorder{})
+		if err != nil {
+			t.Fatalf("ResumeSnapshot: %v", err)
+		}
+		if out.Summary.Final != "after park" {
+			t.Errorf("Summary.Final = %q, want %q", out.Summary.Final, "after park")
+		}
+		if out.Summary.Text != "before park\nafter park" {
+			t.Errorf("Summary.Text = %q, want %q", out.Summary.Text, "before park\nafter park")
+		}
+	})
+}

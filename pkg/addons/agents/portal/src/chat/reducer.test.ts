@@ -1856,4 +1856,73 @@ describe('reducer', () => {
     expect(state.session?.updatedAt).toBe('2026-12-26T01:28:00Z')
     expect(state.sessionMetadataVersion).toBe(beforeMetaVersion + 1)
   })
+
+  it('retains phase: final messages across trailing tool calls and skips settling on meta-tools', () => {
+    itemSeq = 0
+    const s1 = emptyChatState(S)
+    applySnapshot(s1, {
+      eventSeq: 3,
+      turns: [turn('t1', 'completed')],
+      items: [
+        item('u1', 't1', 'user_message', 'completed', { content: 'ship it' }),
+        item('m1', 't1', 'agent_message', 'completed', { phase: 'final', content: 'Opened PR #1464.' }),
+        item('tc1', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'Commit, push, and create GitHub PR' } }),
+      ],
+      requests: [],
+    })
+    const a1 = project(s1).find(m => m.role === 'assistant')!
+    expect(a1.content).toBe('Opened PR #1464.')
+    expect(a1.progress?.trace.map(b => b.kind)).toEqual(['tool'])
+    expect(a1.tools).toHaveLength(1)
+
+    itemSeq = 0
+    const s2 = emptyChatState(S)
+    applySnapshot(s2, {
+      eventSeq: 3,
+      turns: [turn('t1', 'completed')],
+      items: [
+        item('m1', 't1', 'agent_message', 'completed', { content: 'Unphased commentary.' }),
+        item('m2', 't1', 'agent_message', 'completed', { phase: 'commentary', content: 'Explicit commentary.' }),
+        item('tc1', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'run' } }),
+      ],
+      requests: [],
+    })
+    const a2 = project(s2).find(m => m.role === 'assistant')!
+    expect(a2.content).toBe('')
+    expect(a2.progress?.trace.map(b => b.kind)).toEqual(['commentary', 'commentary', 'tool'])
+
+    itemSeq = 0
+    const s3 = emptyChatState(S)
+    applySnapshot(s3, {
+      eventSeq: 3,
+      turns: [turn('t1', 'completed')],
+      items: [
+        item('m1', 't1', 'agent_message', 'completed', { phase: 'final', content: 'Earlier final.' }),
+        item('tc1', 't1', 'tool_call', 'completed', { content: 'ok', data: { callID: 'c1', name: 'run' } }),
+        item('m2', 't1', 'agent_message', 'completed', { phase: 'final', content: 'Latest final.' }),
+      ],
+      requests: [],
+    })
+    const a3 = project(s3).find(m => m.role === 'assistant')!
+    expect(a3.content).toBe('Latest final.')
+    expect(a3.progress?.trace.map(b => b.kind === 'commentary' ? `commentary:${b.content}` : b.kind)).toEqual(['tool', 'commentary:Earlier final.'])
+
+    itemSeq = 0
+    const s4 = emptyChatState(S)
+    applySnapshot(s4, {
+      eventSeq: 3,
+      turns: [turn('t1', 'running')],
+      items: [
+        item('m1', 't1', 'agent_message', 'in_progress', { content: 'Streaming answer...' }),
+        item('tc-f', 't1', 'tool_call', 'completed', { data: { callID: 'c-f', name: 'MCP Tool update_focus', arguments: JSON.stringify({ focus: 'Wrapping up' }) } }),
+        item('tc-s', 't1', 'tool_call', 'completed', { data: { callID: 'c-s', name: 'update_steps', arguments: '{}' } }),
+      ],
+      requests: [],
+    })
+    const a4 = project(s4).find(m => m.role === 'assistant')!
+    expect(a4.content).toBe('Streaming answer...')
+    expect(a4.progress?.trace).toHaveLength(0)
+    expect(a4.tools).toHaveLength(0)
+    expect(a4.progress?.focus).toBe('Wrapping up')
+  })
 })

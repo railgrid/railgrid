@@ -346,7 +346,8 @@ type observer struct {
 	ctx context.Context
 	// open are the calls this follow saw start and not end; nil on a
 	// rejoin, whose earlier calls the dispatch normalizer closes itself.
-	open map[string]dispatch.ToolResult
+	open          map[string]dispatch.ToolResult
+	seenSubagents map[string]bool
 	// pending is text since the last message boundary.
 	pending  strings.Builder
 	duration time.Duration
@@ -359,6 +360,20 @@ func (t *run) observer(ctx context.Context, fresh bool) *observer {
 		o.open = map[string]dispatch.ToolResult{}
 	}
 	return o
+}
+
+func (o *observer) seedSubagents(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	if o.seenSubagents == nil {
+		o.seenSubagents = make(map[string]bool, len(ids))
+	}
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			o.seenSubagents[id] = true
+		}
+	}
 }
 
 func (o *observer) note(err error) {
@@ -583,6 +598,7 @@ func (o *observer) ToolStart(id, name, args string) {
 }
 
 func (o *observer) ToolStartWithMeta(id, name, args string, meta dispatch.ToolMeta) {
+	o.pending.Reset()
 	if o.open != nil {
 		o.open[id] = dispatch.ToolResult{ID: id, Name: name, Args: args, Meta: meta}
 	}
@@ -630,6 +646,15 @@ func (o *observer) Subagent(st dispatch.SubagentState) {
 	sink, ok := o.t.sink.(runtime.SubagentSink)
 	if !ok {
 		return
+	}
+	if id := strings.TrimSpace(st.ID); id != "" {
+		if o.seenSubagents == nil {
+			o.seenSubagents = map[string]bool{}
+		}
+		if !o.seenSubagents[id] {
+			o.seenSubagents[id] = true
+			o.pending.Reset()
+		}
 	}
 	steps := make([]runtime.SubagentStep, 0, len(st.Steps))
 	for _, s := range st.Steps {
@@ -686,7 +711,7 @@ func (o *observer) flush() error {
 	if o == nil {
 		return nil
 	}
-	if text := o.pending.String(); strings.TrimSpace(text) != "" {
+	if text := strings.TrimSpace(o.pending.String()); text != "" {
 		o.pending.Reset()
 		o.note(o.t.sink.AssistantMessage(o.ctx, runtime.AssistantMessage{Content: text, Phase: assistant.PhaseCommentary, Model: o.t.model.Model}))
 	}

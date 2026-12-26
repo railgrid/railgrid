@@ -352,3 +352,177 @@ func TestUnderTheEngineInterruptParkedFinishesCanceledWhenPrepareFails(t *testin
 		})
 	}
 }
+
+func TestUnderTheEnginePlainTextNoDuplicationOnCompleteAndPark(t *testing.T) {
+	ctx := context.Background()
+	alice := assistant.Viewer{User: "alice"}
+
+	t.Run("plain-text complete after tool", func(t *testing.T) {
+		f := &fakeRunner{
+			receipt: runner.Receipt{AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+			events: []runner.Event{
+				event(1, runner.EventProgress, "Looking at the repo.", ""),
+				event(2, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"in_progress"}}`),
+				event(3, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"completed","output":"README.md"}}`),
+				event(4, runner.EventProgress, "Done: one file.", ""),
+				event(5, runner.EventCompleted, "", ""),
+			},
+		}
+		e, st := newEngine(t, f)
+		sess, err := e.CreateSession(ctx, scope, alice, engine.SessionSpec{Runtime: Name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn, err := e.StartTurn(ctx, scope, alice, sess.ID, engine.TurnRequest{Content: "inspect"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := wait(t, e, turn)
+		if got.Status != assistant.TurnCompleted {
+			t.Fatalf("turn is %s: %s", got.Status, got.Error)
+		}
+		if strings.Contains(string(got.Result), "Looking at the repo.") {
+			t.Fatalf("turn.Result duplicated commentary: %s", got.Result)
+		}
+		items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 4 {
+			t.Fatalf("items = %d (%+v), want 4", len(items), items)
+		}
+		if items[0].Type != assistant.ItemUserMessage ||
+			items[1].Type != assistant.ItemAgentMessage || items[1].Phase != assistant.PhaseCommentary || items[1].Content != "Looking at the repo." ||
+			items[2].Type != assistant.ItemToolCall ||
+			items[3].Type != assistant.ItemAgentMessage || items[3].Phase != assistant.PhaseFinal || items[3].Content != "Done: one file." {
+			t.Fatalf("unexpected items: %+v", items)
+		}
+	})
+
+	t.Run("permission park after tool then approve and complete", func(t *testing.T) {
+		f := &fakeRunner{
+			receipt: runner.Receipt{
+				AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+				Permission: &runner.PermissionRequest{ID: "permission-1", Tool: "Bash", Input: `{"command":"ls"}`},
+			},
+			phases:        []runner.Phase{runner.PhaseNeedsInput, runner.PhaseNeedsInput, runner.PhaseCompleted},
+			resumeReceipt: &runner.Receipt{AttemptEpoch: 1, Phase: runner.PhaseRunning, SessionID: "sess-1"},
+			events: []runner.Event{
+				event(1, runner.EventProgress, "Let me check.", ""),
+				event(2, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"in_progress"}}`),
+				event(3, runner.EventNeedsInput, "permission", ""),
+			},
+			resumeEvents: []runner.Event{
+				event(4, runner.EventProgress, "", `{"item":{"id":"c1","type":"command_execution","command":"ls","status":"completed","output":"README.md"}}`),
+				event(5, runner.EventProgress, "All done.", ""),
+				event(6, runner.EventCompleted, "", ""),
+			},
+		}
+		e, st := newEngine(t, f)
+		sess, err := e.CreateSession(ctx, scope, alice, engine.SessionSpec{Runtime: Name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn, err := e.StartTurn(ctx, scope, alice, sess.ID, engine.TurnRequest{Content: "check"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := wait(t, e, turn); got.Status != assistant.TurnWaiting {
+			t.Fatalf("turn is %s: %s", got.Status, got.Error)
+		}
+		items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var agentMsgs []assistant.Item
+		toolIdx, msgIdx := -1, -1
+		for i, it := range items {
+			if it.Type == assistant.ItemToolCall && toolIdx == -1 {
+				toolIdx = i
+			}
+			if it.Type == assistant.ItemAgentMessage {
+				agentMsgs = append(agentMsgs, it)
+				msgIdx = i
+			}
+		}
+		if len(agentMsgs) != 1 || agentMsgs[0].Phase != assistant.PhaseCommentary || agentMsgs[0].Content != "Let me check." {
+			t.Fatalf("parked agent messages = %+v, want exactly one 'Let me check.' commentary (all items: %+v)", agentMsgs, items)
+		}
+		if toolIdx == -1 || msgIdx > toolIdx {
+			t.Fatalf("expected commentary before tool call: items=%+v", items)
+		}
+
+		requests, err := e.Requests(ctx, scope, alice, sess.ID, assistant.RequestPending)
+		if err != nil || len(requests) != 1 {
+			t.Fatalf("requests = %+v, %v", requests, err)
+		}
+		if _, err := e.Respond(ctx, scope, alice, sess.ID, requests[0].ID, engine.Response{Approved: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got := wait(t, e, turn); got.Status != assistant.TurnCompleted {
+			t.Fatalf("turn is %s: %s", got.Status, got.Error)
+		}
+		items, err = st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		agentMsgs = nil
+		for _, it := range items {
+			if it.Type == assistant.ItemAgentMessage {
+				agentMsgs = append(agentMsgs, it)
+			}
+		}
+		if len(agentMsgs) != 2 ||
+			agentMsgs[0].Phase != assistant.PhaseCommentary || agentMsgs[0].Content != "Let me check." ||
+			agentMsgs[1].Phase != assistant.PhaseFinal || agentMsgs[1].Content != "All done." {
+			t.Fatalf("final agent messages = %+v, want [commentary 'Let me check.', final 'All done.']", agentMsgs)
+		}
+	})
+
+	t.Run("park after new subagent", func(t *testing.T) {
+		f := &fakeRunner{
+			receipt: runner.Receipt{
+				AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+				Clarification: &runner.Clarification{ID: "q-1", Text: "Continue?"},
+			},
+			events: []runner.Event{
+				event(1, runner.EventProgress, "Spawning helper.", ""),
+				event(2, runner.EventProgress, "", `{"type":"railgrid.subagent","action":"started","subagentID":"sub-1","role":"Explorer"}`),
+				event(3, runner.EventNeedsInput, "question", ""),
+			},
+		}
+		e, st := newEngine(t, f)
+		sess, err := e.CreateSession(ctx, scope, alice, engine.SessionSpec{Runtime: Name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn, err := e.StartTurn(ctx, scope, alice, sess.ID, engine.TurnRequest{Content: "explore"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := wait(t, e, turn); got.Status != assistant.TurnWaiting {
+			t.Fatalf("turn is %s: %s", got.Status, got.Error)
+		}
+		items, err := st.ListItems(ctx, scope.Cluster, sess.ID, store.ListOptions{Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var agentMsgs []assistant.Item
+		subIdx, msgIdx := -1, -1
+		for i, it := range items {
+			if it.Type == assistant.ItemSubagent && subIdx == -1 {
+				subIdx = i
+			}
+			if it.Type == assistant.ItemAgentMessage {
+				agentMsgs = append(agentMsgs, it)
+				msgIdx = i
+			}
+		}
+		if len(agentMsgs) != 1 || agentMsgs[0].Phase != assistant.PhaseCommentary || agentMsgs[0].Content != "Spawning helper." {
+			t.Fatalf("parked agent messages = %+v, want exactly one 'Spawning helper.' commentary (all items: %+v)", agentMsgs, items)
+		}
+		if subIdx == -1 || msgIdx > subIdx {
+			t.Fatalf("expected commentary before subagent: items=%+v", items)
+		}
+	})
+}

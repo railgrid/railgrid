@@ -1299,8 +1299,10 @@ function projectTurn(
         break
       case 'tool_call': {
         segment.createdAt ??= item.createdAt
-        settleMessages(segment)
         const tool = toolOf(item)
+        if (!isMetaFocusTool(tool.name) && !isMetaStepsTool(tool.name)) {
+          settleMessages(segment)
+        }
         if (item.status === 'cancelled') {
           segment.cancelledTools.add(tool)
         }
@@ -1574,13 +1576,20 @@ function inferredTurn(turnID: string, items: Item[]): Turn {
   return { id: turnID, sessionID: '', actor: '', status: active ? 'running' : 'completed', createdAt: items[0]?.createdAt ?? '' }
 }
 
-// settleMessages moves every message of the segment so far into the trace:
-// the model kept working after it, so it was commentary, not the answer.
+// settleMessages moves every non-final message of the segment so far into the
+// trace: the model kept working after it, so it was commentary, not the answer.
+// Explicitly finalized messages stay retained so a trailing tool call with a
+// higher seq cannot hide a completed answer.
 function settleMessages(segment: Segment): void {
+  const retained: Item[] = []
   for (const item of segment.messages) {
+    if (item.phase === 'final') {
+      retained.push(item)
+      continue
+    }
     if (item.content) segment.trace.push({ id: item.id, kind: 'commentary', content: item.content, createdAt: item.createdAt })
   }
-  segment.messages = []
+  segment.messages = retained
 }
 
 function isPlatformRenderUIToolName(name: string, args?: string): boolean {

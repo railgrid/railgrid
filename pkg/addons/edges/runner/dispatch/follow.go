@@ -326,6 +326,7 @@ func ResumeSnapshot(ctx context.Context, r Runner, req runner.ResumeRequest, sna
 	if err != nil {
 		return Outcome{Position: snap.Position, Summary: s.summary(), Snapshot: s.snapshot(snap.Position)}, Describe("resuming the attempt", err)
 	}
+	s.tailText.Reset()
 	s.clarification = nil
 	s.clarificationFromReceipt = false
 	from := snap.Position
@@ -615,6 +616,9 @@ func outcomeFor(receipt runner.Receipt, pos Position, s *stream) (Outcome, error
 func (s *stream) summary() Summary {
 	text := harness.StripClarification(s.text.String())
 	final := harness.StripClarification(s.final)
+	if strings.TrimSpace(final) == "" {
+		final = strings.TrimSpace(harness.StripClarification(s.tailText.String()))
+	}
 	if strings.TrimSpace(final) == "" {
 		final = strings.TrimSpace(text)
 	}
