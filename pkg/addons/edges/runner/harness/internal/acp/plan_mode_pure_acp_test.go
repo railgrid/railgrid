@@ -263,3 +263,79 @@ func TestApplyDesiredConfigOptions(t *testing.T) {
 		t.Fatalf("calls = %v, want [collaboration_mode=plan mode=plan]", calls)
 	}
 }
+
+func TestDefaultCeilingRejectsAcceptEditsAndLegacyPlanFallbacks(t *testing.T) {
+	opts := []ConfigOption{
+		{
+			ID:           "mode",
+			Category:     "mode",
+			CurrentValue: "default",
+			Options: []ConfigOptionEntry{
+				{Value: "default", Name: "Default"},
+				{Value: "accept-edits", Name: "Accept edits"},
+				{Value: "plan", Name: "Plan"},
+				{Value: "bypassPermissions", Name: "Bypass permissions"},
+			},
+		},
+	}
+	if !ValueExceedsPermissionCeiling("accept-edits", "Accept edits", "", harness.PermissionModeDefault) {
+		t.Fatal("expected accept-edits to exceed default ceiling")
+	}
+	if ValueExceedsPermissionCeiling("accept-edits", "Accept edits", "", harness.PermissionModeAcceptEdits) {
+		t.Fatal("expected accept-edits allowed under acceptEdits ceiling")
+	}
+	if ValueExceedsPermissionCeiling("plan", "Plan", "", harness.PermissionModeDefault) {
+		t.Fatal("expected plan allowed under default ceiling")
+	}
+	filtered := FilterConfigOptions(opts, harness.PermissionModeDefault)
+	if len(filtered[0].Options) != 2 {
+		t.Fatalf("expected only [default, plan] under default ceiling, got %+v", filtered[0].Options)
+	}
+
+	// Legacy mode=plan routes to collaboration_mode=plan when mode lacks "plan".
+	srv1 := newFakeSteerServer(t)
+	var calls1 []string
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		msg := srv1.readMsg(t)
+		params, _ := msg["params"].(map[string]any)
+		calls1 = append(calls1, params["configId"].(string)+"="+params["value"].(string))
+		srv1.writeMsg(t, map[string]any{"jsonrpc": "2.0", "id": msg["id"], "result": map[string]any{}})
+	}()
+	h1 := &SessionHandle{SessionID: "ses-codex", Conn: srv1.conn}
+	h1.UpdateConfigOptions([]ConfigOption{
+		{ID: "mode", Category: "mode", CurrentValue: "default", Options: []ConfigOptionEntry{{Value: "read-only"}, {Value: "default"}}},
+		{ID: "collaboration_mode", CurrentValue: "default", Options: []ConfigOptionEntry{{Value: "default"}, {Value: "plan"}}},
+	})
+	if err := h1.ApplyDesiredConfigOptions(context.Background(), map[string]string{"mode": "plan"}, harness.PermissionModeDefault, nil); err != nil {
+		t.Fatalf("ApplyDesiredConfigOptions codex fallback: %v", err)
+	}
+	<-done1
+	if strings.Join(calls1, ",") != "collaboration_mode=plan" {
+		t.Fatalf("codex legacy fallback calls = %v, want [collaboration_mode=plan]", calls1)
+	}
+
+	// Legacy mode=plan falls back to mode=read-only when no option advertises "plan".
+	srv2 := newFakeSteerServer(t)
+	var calls2 []string
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		msg := srv2.readMsg(t)
+		params, _ := msg["params"].(map[string]any)
+		calls2 = append(calls2, params["configId"].(string)+"="+params["value"].(string))
+		srv2.writeMsg(t, map[string]any{"jsonrpc": "2.0", "id": msg["id"], "result": map[string]any{}})
+	}()
+	h2 := &SessionHandle{SessionID: "ses-ro", Conn: srv2.conn}
+	h2.UpdateConfigOptions([]ConfigOption{
+		{ID: "mode", Category: "mode", CurrentValue: "default", Options: []ConfigOptionEntry{{Value: "read-only"}, {Value: "default"}}},
+	})
+	if err := h2.ApplyDesiredConfigOptions(context.Background(), map[string]string{"mode": "plan"}, harness.PermissionModeDefault, nil); err != nil {
+		t.Fatalf("ApplyDesiredConfigOptions read-only fallback: %v", err)
+	}
+	<-done2
+	if strings.Join(calls2, ",") != "mode=read-only" {
+		t.Fatalf("read-only fallback calls = %v, want [mode=read-only]", calls2)
+	}
+}

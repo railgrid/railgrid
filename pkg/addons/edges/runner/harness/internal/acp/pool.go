@@ -379,6 +379,27 @@ func (h *SessionHandle) ApplyDesiredConfigOptions(
 			if IsModelOrEffortConfigOption(opt.ID, opt.Category) {
 				continue
 			}
+			// Legacy compatibility: when settings.mode="plan" targets a session
+			// whose "mode" option does not advertise "plan" (e.g. Codex where
+			// collaboration_mode owns "plan"), route to the plan-capable option
+			// or fall back to "read-only" so legacy plan sessions stay read-only.
+			if strings.EqualFold(id, "mode") && strings.EqualFold(val, "plan") && len(opt.Options) > 0 && !configOptionHasValue(opt, "plan") {
+				if planOpt, planVal, ok := findPlanOption(opts); ok && !HasConfigOptionKey(desired, planOpt.ID) {
+					if err := ValidateConfigOptionValue(opts, planOpt.ID, planVal, ceiling); err != nil {
+						return err
+					}
+					if _, _, err := h.SetConfigOptionIfChanged(ctx, planOpt.ID, planVal, handle); err != nil && !IsRPCMethodNotFound(err) {
+						return err
+					}
+					opts = h.ConfigOptions()
+					continue
+				}
+				if roVal, ok := configOptionMatchValue(opt, "read-only"); ok {
+					val = roVal
+				} else {
+					continue
+				}
+			}
 			if err := ValidateConfigOptionValue(opts, opt.ID, val, ceiling); err != nil {
 				return err
 			}
@@ -419,6 +440,32 @@ func (h *SessionHandle) ApplyDesiredConfigOptions(
 		}
 	}
 	return nil
+}
+
+func configOptionMatchValue(opt ConfigOption, want string) (string, bool) {
+	for _, entry := range opt.Options {
+		if strings.EqualFold(strings.TrimSpace(entry.Value), want) {
+			return entry.Value, true
+		}
+	}
+	return "", false
+}
+
+func configOptionHasValue(opt ConfigOption, want string) bool {
+	_, ok := configOptionMatchValue(opt, want)
+	return ok
+}
+
+func findPlanOption(opts []ConfigOption) (ConfigOption, string, bool) {
+	for _, opt := range opts {
+		if IsModelOrEffortConfigOption(opt.ID, opt.Category) {
+			continue
+		}
+		if val, ok := configOptionMatchValue(opt, "plan"); ok {
+			return opt, val, true
+		}
+	}
+	return ConfigOption{}, "", false
 }
 
 // PoolConfig configures a SessionPool.

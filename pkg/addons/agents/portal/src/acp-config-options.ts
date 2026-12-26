@@ -61,18 +61,30 @@ export function findPlanConfigOption(options: readonly ConfigOption[] | undefine
 }
 
 /**
- * Normalizes a persisted Session.Settings.configOptions record into a string map.
+ * Normalizes a persisted Session.Settings.configOptions record into a string map,
+ * preserving legacy settings.mode === "plan" sessions on harness agents.
  */
-export function savedConfigOptionsFromSettings(settings: Record<string, unknown> | undefined): Record<string, string> {
+export function savedConfigOptionsFromSettings(
+  settings: Record<string, unknown> | undefined,
+  fallbackPlanOptionID = 'mode',
+): Record<string, string> {
   const raw = settings?.configOptions
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
   const out: Record<string, string> = {}
-  for (const [key, value] of Object.entries(raw)) {
-    const k = key.trim()
-    if (!k || typeof value !== 'string') continue
-    const v = value.trim()
-    if (!v) continue
-    out[k] = v
+  let hasPlanValue = false
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [key, value] of Object.entries(raw)) {
+      const k = key.trim()
+      if (!k || typeof value !== 'string') continue
+      const v = value.trim()
+      if (!v) continue
+      out[k] = v
+      if (v.toLowerCase() === 'plan') hasPlanValue = true
+    }
+  }
+  const legacyMode = typeof settings?.mode === 'string' ? settings.mode.trim().toLowerCase() : ''
+  const targetID = fallbackPlanOptionID.trim() || 'mode'
+  if (legacyMode === 'plan' && !hasPlanValue && !(targetID in out)) {
+    out[targetID] = 'plan'
   }
   return out
 }

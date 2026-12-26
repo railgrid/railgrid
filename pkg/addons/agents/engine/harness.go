@@ -219,20 +219,21 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		}
 		config.Repository = repo
 	} else {
+		autonomyMode := harnessPermissionMode(tp.Autonomy)
 		if chat(turn.Trigger) && !tp.Background {
 			scope := tc.Session.Scope
 			sid := tc.Session.ID
 			config.OnSessionTitle = func(_ context.Context, title string) {
 				a.scheduleHarnessTitle(scope, sid, title)
 			}
-			config.DesiredConfigOptions = sessionConfigOptions(tc.Session.Settings)
+			config.DesiredConfigOptions = clampConfigOptionsForPermissionMode(sessionConfigOptions(tc.Session.Settings), autonomyMode)
 			config.OnConfigOptionsChanged = func(cbCtx context.Context, opts []dispatch.ConfigOption) {
 				if cbCtx.Err() != nil {
 					return
 				}
 				detachedCtx := context.WithoutCancel(cbCtx)
 				go func() {
-					if err := a.syncSessionConfigOptions(detachedCtx, scope, sid, opts); err != nil {
+					if err := a.syncSessionConfigOptions(detachedCtx, scope, sid, opts, autonomyMode); err != nil {
 						klog.FromContext(detachedCtx).V(2).Info("Failed to sync ACP configOptions", "cluster", scope.Cluster, "sessionID", sid, "err", err)
 					}
 				}()
@@ -243,13 +244,13 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 				}
 				detachedCtx := context.WithoutCancel(cbCtx)
 				go func() {
-					if err := a.syncSessionModeConfigOption(detachedCtx, scope, sid, mode); err != nil {
+					if err := a.syncSessionModeConfigOption(detachedCtx, scope, sid, mode, autonomyMode); err != nil {
 						klog.FromContext(detachedCtx).V(2).Info("Failed to sync ACP mode into configOptions", "cluster", scope.Cluster, "sessionID", sid, "mode", mode, "err", err)
 					}
 				}()
 			}
 		}
-		config.PermissionMode = harnessPermissionMode(tp.Autonomy)
+		config.PermissionMode = autonomyMode
 		inputFiles, err := a.harnessInputFiles(ctx, tc)
 		if err != nil {
 			return assistantengine.Plan{}, err

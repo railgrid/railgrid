@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -283,101 +282,29 @@ type ConfigOptionEntry = harness.ConfigOptionEntry
 // ConfigOption aliases harness.ConfigOption.
 type ConfigOption = harness.ConfigOption
 
-// IsModelOrEffortConfigOption reports whether opt is a model or reasoning/effort selector
-// handled separately from generic composer config options.
+// IsModelOrEffortConfigOption delegates to harness.IsModelOrEffortConfigOption.
 func IsModelOrEffortConfigOption(id, category string) bool {
-	normID := strings.ToLower(strings.TrimSpace(id))
-	normCat := strings.ToLower(strings.TrimSpace(category))
-	if normCat == "model" || normCat == "thought_level" {
-		return true
-	}
-	switch normID {
-	case "model", "effort", "reasoning_effort", "thinking_level":
-		return true
-	default:
-		return false
-	}
+	return harness.IsModelOrEffortConfigOption(id, category)
 }
 
-// NonModelConfigOptions returns a deep copy of opts excluding model and
-// reasoning/effort selectors.
+// NonModelConfigOptions delegates to harness.NonModelConfigOptions.
 func NonModelConfigOptions(opts []ConfigOption) []ConfigOption {
-	if len(opts) == 0 {
-		return nil
-	}
-	out := make([]ConfigOption, 0, len(opts))
-	for _, opt := range opts {
-		if IsModelOrEffortConfigOption(opt.ID, opt.Category) {
-			continue
-		}
-		cp := opt
-		if len(opt.Options) > 0 {
-			cp.Options = append([]ConfigOptionEntry(nil), opt.Options...)
-		}
-		out = append(out, cp)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return harness.NonModelConfigOptions(opts)
 }
 
-// HasConfigOptionKey reports whether desired contains a non-empty entry whose
-// trimmed key matches target case-insensitively.
+// HasConfigOptionKey delegates to harness.HasConfigOptionKey.
 func HasConfigOptionKey(desired map[string]string, target string) bool {
-	for k, v := range desired {
-		if strings.EqualFold(strings.TrimSpace(k), target) && strings.TrimSpace(v) != "" {
-			return true
-		}
-	}
-	return false
+	return harness.HasConfigOptionKey(desired, target)
 }
 
-// ValueExceedsPermissionCeiling reports whether a config option value, label,
-// or description represents a bypass / full-access privilege exceeding ceiling.
+// ValueExceedsPermissionCeiling delegates to harness.ValueExceedsPermissionCeiling.
 func ValueExceedsPermissionCeiling(value, name, description, ceiling string) bool {
-	if ceiling == harness.PermissionModeBypass {
-		return false
-	}
-	fields := []string{
-		normalizeOptionFilterText(value),
-		normalizeOptionFilterText(name),
-		normalizeOptionFilterText(description),
-	}
-	return valueExceedsPermissionCeiling(fields, ceiling)
+	return harness.ValueExceedsPermissionCeiling(value, name, description, ceiling)
 }
 
-// FilterConfigOptions returns a deep copy of opts with any selectable values
-// exceeding ceiling removed (when ceiling != bypassPermissions).
+// FilterConfigOptions delegates to harness.FilterConfigOptions.
 func FilterConfigOptions(opts []ConfigOption, ceiling string) []ConfigOption {
-	if len(opts) == 0 {
-		return nil
-	}
-	out := make([]ConfigOption, 0, len(opts))
-	for _, opt := range opts {
-		cp := opt
-		if len(opt.Options) > 0 {
-			filtered := make([]ConfigOptionEntry, 0, len(opt.Options))
-			for _, entry := range opt.Options {
-				if ValueExceedsPermissionCeiling(entry.Value, entry.Name, entry.Description, ceiling) {
-					continue
-				}
-				filtered = append(filtered, entry)
-			}
-			cp.Options = filtered
-			if cp.CurrentValue != "" && !slices.ContainsFunc(filtered, func(e ConfigOptionEntry) bool {
-				return e.Value == cp.CurrentValue
-			}) {
-				if ValueExceedsPermissionCeiling(cp.CurrentValue, "", "", ceiling) {
-					cp.CurrentValue = ""
-				}
-			}
-		} else if cp.CurrentValue != "" && ValueExceedsPermissionCeiling(cp.CurrentValue, "", "", ceiling) {
-			cp.CurrentValue = ""
-		}
-		out = append(out, cp)
-	}
-	return out
+	return harness.FilterConfigOptions(opts, ceiling)
 }
 
 // ValidateConfigOptionValue validates that setting configID to value does not

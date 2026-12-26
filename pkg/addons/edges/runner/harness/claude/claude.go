@@ -751,8 +751,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 
-	ceiling, err := a.permissionMode()
-	if err != nil {
+	if _, err := a.permissionMode(); err != nil {
 		return result, err
 	}
 	expandedSecrets := acp.ExpandSecrets(prep.secrets)
@@ -765,7 +764,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		SessionID:               launch.SessionID,
 		AttemptID:               launch.AttemptID,
 		Permissions:             launch.Permissions,
-		PermissionCeiling:       string(ceiling),
+		PermissionCeiling:       string(mode),
 		EffectivePermissionMode: string(mode),
 		MCPPolicy:               acp.NewMCPToolPolicy(attachedMCP),
 		Ctx:                     ctx,
@@ -833,7 +832,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 					}
 				}
 			}
-			if err := h.ApplyDesiredConfigOptions(ctx, launch.DesiredConfigOptions, string(ceiling), handle); err != nil {
+			if err := h.ApplyDesiredConfigOptions(ctx, launch.DesiredConfigOptions, string(mode), handle); err != nil {
 				return err
 			}
 			if model := a.model(launch); model != "" {

@@ -618,9 +618,8 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	}
 
 	launchStartedAt := time.Now()
-	ceiling, _ := a.permissionMode()
 	state := newRunState(emit, launch.SessionID, launch.AttemptID, launch.Permissions, ctx, nil, launch.Credential.Kind == harness.CredentialAntigravityHost)
-	state.PermissionCeiling = string(ceiling)
+	state.PermissionCeiling = string(mode)
 	state.EffectivePermissionMode = string(mode)
 	state.Secrets = acp.ExpandSecrets(prep.secrets)
 	state.MCPPolicy = acp.NewMCPToolPolicy(attachedMCP)
@@ -699,7 +698,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 					}
 				}
 			}
-			if err := h.ApplyDesiredConfigOptions(ctx, launch.DesiredConfigOptions, string(ceiling), handle); err != nil {
+			if err := h.ApplyDesiredConfigOptions(ctx, launch.DesiredConfigOptions, string(mode), handle); err != nil {
 				return err
 			}
 			wireModel, wireThinking, err := resolveModelAndEffortFromOptions(h.ConfigOptions(), a.model(launch), launch.ReasoningEffort)

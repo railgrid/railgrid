@@ -987,8 +987,16 @@ type EdgeConfigOptionsResponse struct {
 	ConfigOptions []runnerharness.ConfigOption `json:"configOptions"`
 }
 
+func agentMaxPermissionMode(agent *agentsv1alpha1.Agent) string {
+	if agent == nil {
+		return ""
+	}
+	return harnessPermissionMode(agent.Spec.Autonomy)
+}
+
 // EdgeConfigOptions queries the agent's edge runner capabilities and returns
-// the advertised non-model ACP configOptions for the agent's harness.
+// the advertised non-model ACP configOptions for the agent's harness, filtered
+// to the agent's configured autonomy ceiling.
 func (a *Adapter) EdgeConfigOptions(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (EdgeConfigOptionsResponse, error) {
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
@@ -1002,9 +1010,10 @@ func (a *Adapter) EdgeConfigOptions(ctx context.Context, cluster string, agent *
 	if agent != nil && agent.Spec.Runtime.Harness != nil {
 		want = string(agent.Spec.Runtime.Harness.Harness)
 	}
+	maxMode := agentMaxPermissionMode(agent)
 	for _, h := range caps.Harnesses {
 		if want == "" || h.Name == want {
-			out := runnerharness.CloneConfigOptions(h.ConfigOptions)
+			out := runnerharness.FilterConfigOptions(runnerharness.CloneConfigOptions(h.ConfigOptions), maxMode)
 			if out == nil {
 				out = []runnerharness.ConfigOption{}
 			}
@@ -1039,6 +1048,14 @@ func (a *Adapter) SetSessionConfigOption(ctx context.Context, scope assistant.Sc
 	}
 	if session.Archived {
 		return SessionConfigUpdateResult{}, fmt.Errorf("%w: session is archived", ErrWorkspaceInvalid)
+	}
+	if maxMode := agentMaxPermissionMode(agent); maxMode != "" &&
+		!runnerharness.IsModelOrEffortConfigOption(configID, "") &&
+		runnerharness.ValueExceedsPermissionCeiling(value, "", "", maxMode) {
+		return SessionConfigUpdateResult{}, &runner.Error{
+			Code:    runner.ErrorForbidden,
+			Message: fmt.Sprintf("config option %q value %q exceeds agent autonomy permission ceiling %q", configID, value, maxMode),
+		}
 	}
 	var rt struct {
 		Harness struct {

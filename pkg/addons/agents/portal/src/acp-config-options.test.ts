@@ -84,4 +84,11 @@ describe('acp-config-options', () => {
     expect(isModeOrPlanOption({ id: 'collaboration_mode' }, 'collaboration_mode')).toBe(true)
     expect(isModeOrPlanOption({ id: 'fast_mode' }, 'collaboration_mode')).toBe(false)
   })
+
+  it('preserves legacy settings.mode="plan" without overriding explicit configOptions', () => {
+    expect(savedConfigOptionsFromSettings({ mode: 'plan' })).toEqual({ mode: 'plan' })
+    expect(savedConfigOptionsFromSettings({ mode: 'plan' }, 'collaboration_mode')).toEqual({ collaboration_mode: 'plan' })
+    expect(savedConfigOptionsFromSettings({ mode: 'plan', configOptions: { mode: 'default' } })).toEqual({ mode: 'default' })
+    expect(savedConfigOptionsFromSettings({ mode: 'plan', configOptions: { collaboration_mode: 'plan' } })).toEqual({ collaboration_mode: 'plan' })
+  })
 })

@@ -185,4 +185,31 @@ func TestSessionConfigOptions(t *testing.T) {
 	if len(got) != 2 || got["mode"] != "plan" || got["collaboration_mode"] != "plan" {
 		t.Fatalf("unexpected sessionConfigOptions: %+v", got)
 	}
+	// Legacy settings.mode="plan" without configOptions is preserved.
+	legacy := sessionConfigOptions(json.RawMessage(`{"mode":"plan"}`))
+	if len(legacy) != 1 || legacy["mode"] != "plan" {
+		t.Fatalf("legacy plan settings = %+v, want map[mode:plan]", legacy)
+	}
+	// Explicit configOptions.mode takes precedence over legacy settings.mode.
+	explicit := sessionConfigOptions(json.RawMessage(`{"mode":"plan","configOptions":{"mode":"default"}}`))
+	if len(explicit) != 1 || explicit["mode"] != "default" {
+		t.Fatalf("explicit configOptions should override legacy mode, got %+v", explicit)
+	}
+	// Autonomy clamping drops accept-edits / bypass under default (AutonomySuggest).
+	suggestClamped := clampConfigOptionsForPermissionMode(map[string]string{
+		"mode":               "accept-edits",
+		"collaboration_mode": "plan",
+		"other":              "bypassPermissions",
+	}, harnessPermissionMode("suggest"))
+	if len(suggestClamped) != 1 || suggestClamped["collaboration_mode"] != "plan" {
+		t.Fatalf("suggestClamped = %+v, want map[collaboration_mode:plan]", suggestClamped)
+	}
+	// AutonomyAsk (acceptEdits) preserves accept-edits but drops bypassPermissions.
+	askClamped := clampConfigOptionsForPermissionMode(map[string]string{
+		"mode":  "accept-edits",
+		"other": "bypassPermissions",
+	}, harnessPermissionMode("ask"))
+	if len(askClamped) != 1 || askClamped["mode"] != "accept-edits" {
+		t.Fatalf("askClamped = %+v, want map[mode:accept-edits]", askClamped)
+	}
 }

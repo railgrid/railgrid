@@ -3048,9 +3048,18 @@ const liveAcpConfigOptions = computed<readonly ConfigOption[]>(() => {
   chatVersion.value
   return configOptionsOf(chat.value)
 })
+const rawAcpConfigOptions = computed<readonly ConfigOption[]>(() => {
+  if (!harnessBacked.value || props.sideQuestion) return []
+  if (liveAcpConfigOptions.value.length) return liveAcpConfigOptions.value
+  return previewConfigOptionsAgent.value === props.name ? previewConfigOptions.value : []
+})
+const rawAcpPlanOptionID = computed(() => findPlanConfigOption(rawAcpConfigOptions.value)?.option.id || 'mode')
 const savedAcpConfigOptions = computed<Record<string, string>>(() => {
   if (!sessionID.value) return pendingConfigOptions.value
-  return savedConfigOptionsFromSettings(effectiveActiveSession.value?.settings as Record<string, unknown> | undefined)
+  return savedConfigOptionsFromSettings(
+    effectiveActiveSession.value?.settings as Record<string, unknown> | undefined,
+    rawAcpPlanOptionID.value,
+  )
 })
 const acpComposerOptions = computed<ConfigOption[]>(() => {
   if (!harnessBacked.value || props.sideQuestion) return []

@@ -635,7 +635,6 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		return result, err
 	}
 
-	ceiling, _ := a.permissionMode()
 	expandedSecrets := acp.ExpandSecrets(secrets)
 	state := &acp.RunState{
 		ShortName:               "codex",
@@ -646,7 +645,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		SessionID:               launch.SessionID,
 		AttemptID:               launch.AttemptID,
 		Permissions:             launch.Permissions,
-		PermissionCeiling:       string(ceiling),
+		PermissionCeiling:       string(effectiveMode),
 		EffectivePermissionMode: string(effectiveMode),
 		MCPPolicy:               acp.NewMCPToolPolicy(attachedMCP),
 		Ctx:                     ctx,
@@ -728,7 +727,6 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		SteerMode:           acp.SteerExtension,
 		SessionReadyMessage: "Codex session ready",
 		Configure: func(ctx context.Context, h *acp.SessionHandle, _ bool, handle func(acp.WireMessage) error) error {
-			ceiling, _ := a.permissionMode()
 			if !acp.HasConfigOptionKey(launch.DesiredConfigOptions, "mode") {
 				if mode := a.acpAgentModeFor(effectiveMode); mode != "" {
 					if _, _, err := h.SetConfigOptionIfChanged(ctx, "mode", mode, handle); err != nil && !acp.IsRPCMethodNotFound(err) {
@@ -736,7 +734,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 					}
 				}
 			}
-			if err := h.ApplyDesiredConfigOptions(ctx, launch.DesiredConfigOptions, string(ceiling), handle); err != nil {
+			if err := h.ApplyDesiredConfigOptions(ctx, launch.DesiredConfigOptions, string(effectiveMode), handle); err != nil {
 				return err
 			}
 			if model := a.model(launch); model != "" {

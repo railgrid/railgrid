@@ -369,29 +369,7 @@ func (s *RunState) handlePermissionRequest(msg WireMessage) error {
 }
 
 func valueExceedsPermissionCeiling(fields []string, ceiling string) bool {
-	if ceiling == harness.PermissionModeBypass {
-		return false
-	}
-	return anyFieldHasSubstring(fields,
-		"bypass",
-		"dontask",
-		"fullaccess",
-		"yolo",
-		"unrestricted",
-		"autoapprove",
-		"dangerously",
-		"skip permissions",
-		"agent full access",
-		"full auto",
-	) || anyFieldHasWordPhrase(fields,
-		"dont ask",
-		"don't ask",
-		"full access",
-		"auto approve",
-		"allow all",
-		"skip permission",
-		"trust all",
-	)
+	return harness.ValueExceedsPermissionCeilingFields(fields, ceiling)
 }
 
 const (
@@ -402,16 +380,7 @@ const (
 )
 
 func normalizeOptionFilterText(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	replacer := strings.NewReplacer(
-		"\u2019", "'",
-		"\u2018", "'",
-	)
-	s = replacer.Replace(s)
-	tokens := strings.FieldsFunc(s, func(r rune) bool {
-		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '\''
-	})
-	return strings.Join(tokens, " ")
+	return harness.NormalizeOptionFilterText(s)
 }
 
 func hasAnySubstring(s string, needles ...string) bool {

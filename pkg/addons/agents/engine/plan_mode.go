@@ -221,16 +221,54 @@ func sessionConfigOptions(raw json.RawMessage) map[string]string {
 		return nil
 	}
 	var parsed struct {
+		Mode          string            `json:"mode"`
 		ConfigOptions map[string]string `json:"configOptions"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.ConfigOptions) == 0 {
+	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil
 	}
-	out := make(map[string]string, len(parsed.ConfigOptions))
+	out := make(map[string]string, len(parsed.ConfigOptions)+1)
+	hasPlanValue := false
 	for k, v := range parsed.ConfigOptions {
 		key := strings.TrimSpace(k)
 		val := strings.TrimSpace(v)
-		if key == "" || val == "" || isModelOrEffortOption(key, "") {
+		if key == "" || val == "" || runnerharness.IsModelOrEffortConfigOption(key, "") {
+			continue
+		}
+		out[key] = val
+		if strings.EqualFold(val, SessionModePlan) {
+			hasPlanValue = true
+		}
+	}
+	// Preserve legacy settings.mode="plan" sessions on harness agents until
+	// the session's configOptions are explicitly synced or changed.
+	if strings.EqualFold(strings.TrimSpace(parsed.Mode), SessionModePlan) &&
+		!runnerharness.HasConfigOptionKey(out, "mode") &&
+		!hasPlanValue {
+		out["mode"] = SessionModePlan
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// clampConfigOptionsForPermissionMode drops persisted non-model config option
+// overrides whose values exceed maxPermissionMode so a stored mode (for
+// example accept-edits written after exiting Plan Mode) can never escalate past
+// the agent's configured autonomy posture.
+func clampConfigOptionsForPermissionMode(opts map[string]string, maxPermissionMode string) map[string]string {
+	if len(opts) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(opts))
+	for k, v := range opts {
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if key == "" || val == "" || runnerharness.IsModelOrEffortConfigOption(key, "") {
+			continue
+		}
+		if runnerharness.ValueExceedsPermissionCeiling(val, "", "", maxPermissionMode) {
 			continue
 		}
 		out[key] = val
@@ -241,23 +279,11 @@ func sessionConfigOptions(raw json.RawMessage) map[string]string {
 	return out
 }
 
-func isModelOrEffortOption(id, category string) bool {
-	normID := strings.ToLower(strings.TrimSpace(id))
-	normCat := strings.ToLower(strings.TrimSpace(category))
-	if normCat == "model" || normCat == "thought_level" {
-		return true
-	}
-	switch normID {
-	case "model", "effort", "reasoning_effort", "thinking_level":
-		return true
-	default:
-		return false
-	}
-}
-
 // syncSessionConfigOptions persists non-model ACP config option currentValues
 // into Session.Settings.configOptions and cleans up any legacy settings.mode.
-func (a *Adapter) syncSessionConfigOptions(ctx context.Context, scope assistant.Scope, sessionID string, opts []dispatch.ConfigOption) error {
+// Values that exceed maxPermissionMode are removed from Session.Settings so
+// subsequent turns fall back cleanly to the agent's autonomy mode.
+func (a *Adapter) syncSessionConfigOptions(ctx context.Context, scope assistant.Scope, sessionID string, opts []dispatch.ConfigOption, maxPermissionMode string) error {
 	if a == nil || a.engine == nil || sessionID == "" || len(opts) == 0 {
 		return nil
 	}
@@ -265,15 +291,20 @@ func (a *Adapter) syncSessionConfigOptions(ctx context.Context, scope assistant.
 		return err
 	}
 	desired := map[string]string{}
+	disallowed := map[string]bool{}
 	for _, opt := range opts {
 		id := strings.TrimSpace(opt.ID)
 		val := strings.TrimSpace(opt.CurrentValue)
-		if id == "" || val == "" || isModelOrEffortOption(id, opt.Category) {
+		if id == "" || val == "" || runnerharness.IsModelOrEffortConfigOption(id, opt.Category) {
+			continue
+		}
+		if runnerharness.ValueExceedsPermissionCeiling(val, "", "", maxPermissionMode) {
+			disallowed[id] = true
 			continue
 		}
 		desired[id] = val
 	}
-	if len(desired) == 0 {
+	if len(desired) == 0 && len(disallowed) == 0 {
 		return nil
 	}
 	syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -298,6 +329,10 @@ func (a *Adapter) syncSessionConfigOptions(ctx context.Context, scope assistant.
 	}
 	merged := map[string]string{}
 	for k, v := range existing {
+		if disallowed[k] {
+			changed = true
+			continue
+		}
 		merged[k] = v
 	}
 	for k, v := range desired {
@@ -309,7 +344,11 @@ func (a *Adapter) syncSessionConfigOptions(ctx context.Context, scope assistant.
 	if !changed {
 		return nil
 	}
-	settings["configOptions"] = merged
+	if len(merged) == 0 {
+		delete(settings, "configOptions")
+	} else {
+		settings["configOptions"] = merged
+	}
 	nextRaw, err := json.Marshal(settings)
 	if err != nil {
 		return fmt.Errorf("encoding session %s settings: %w", sessionID, err)
@@ -326,15 +365,16 @@ func (a *Adapter) syncSessionConfigOptions(ctx context.Context, scope assistant.
 }
 
 // syncSessionModeConfigOption persists a current_mode_update value into
-// Session.Settings.configOptions["mode"] and cleans up any legacy settings.mode.
-func (a *Adapter) syncSessionModeConfigOption(ctx context.Context, scope assistant.Scope, sessionID, mode string) error {
+// Session.Settings.configOptions["mode"] (clamped to maxPermissionMode) and
+// cleans up any legacy settings.mode.
+func (a *Adapter) syncSessionModeConfigOption(ctx context.Context, scope assistant.Scope, sessionID, mode, maxPermissionMode string) error {
 	mode = strings.TrimSpace(mode)
 	if mode == "" {
 		return nil
 	}
 	return a.syncSessionConfigOptions(ctx, scope, sessionID, []dispatch.ConfigOption{
 		{ID: "mode", Category: "mode", CurrentValue: mode},
-	})
+	}, maxPermissionMode)
 }
 
 func truncateRunes(s string, max int) string {
