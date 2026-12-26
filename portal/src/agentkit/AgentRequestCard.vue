@@ -6,10 +6,10 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
-import { ChevronLeft, ChevronRight, CircleHelp, LoaderCircle, Pencil, ShieldCheck } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, CircleHelp, CornerDownLeft, LoaderCircle, Pencil, ShieldCheck } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from './styles'
 import { APPROVAL_DISCLOSURE_ERROR, approvalDisclosure } from './thread/approval'
-import { questionPresentation, skippedQuestionResponse } from './thread/question'
+import { focusQuestionCustomInput, handleQuestionKeydown, questionPresentation, skippedQuestionResponse } from './thread/question'
 import type { PendingApproval, QuestionAnswers, QuestionReply } from './thread/types'
 
 const props = withDefaults(defineProps<{
@@ -73,7 +73,9 @@ const questions = computed(() => props.approval.questions)
 const activeQuestion = computed(() => questions.value?.[activeIndex.value])
 const lastQuestion = computed(() => activeIndex.value === (questions.value?.length ?? 0) - 1)
 const firstInvalidReply = computed(() => questions.value?.findIndex(entry => !validReply(entry.id)) ?? -1)
+const hasOtherInvalidReply = computed(() => firstInvalidReply.value !== -1 && firstInvalidReply.value !== activeIndex.value)
 const singleQuestion = computed(() => questionPresentation(props.approval.question))
+const activePrompt = computed(() => (questions.value?.length ? activeQuestion.value?.prompt : undefined) ?? singleQuestion.value.prompt)
 const singleResponse = computed(() => choice.value || draft.value.trim())
 const canSendSingle = computed(() => Boolean(singleResponse.value) && !controlsDisabled.value)
 
@@ -143,6 +145,33 @@ function skipSingle(): void {
   if (controlsDisabled.value) return
   emit('answer', props.approval.inboxID, skippedQuestionResponse)
 }
+
+function handleCardKeydown(event: KeyboardEvent): void {
+  if (questions.value?.length) {
+    const entry = activeQuestion.value
+    const options = entry?.options ?? []
+    handleQuestionKeydown(event, {
+      disabled: controlsDisabled.value || !entry,
+      optionsCount: options.length,
+      onSelect: index => {
+        const option = options[index]
+        if (option && entry) setReply(entry.id, option.label)
+      },
+      onEnter: advanceGroup,
+    })
+    return
+  }
+  const options = singleQuestion.value.options
+  handleQuestionKeydown(event, {
+    disabled: controlsDisabled.value,
+    optionsCount: options.length,
+    onSelect: index => {
+      const option = options[index]
+      if (option) selectSingleChoice(option.label)
+    },
+    onEnter: submitSingle,
+  })
+}
 </script>
 
 <template>
@@ -205,17 +234,22 @@ function skipSingle(): void {
 
   <section
     v-else
-    class="k-ai-request-card"
+    class="k-ai-request-card k-ai-request-card--question"
     :aria-labelledby="`${id}-question-heading`"
     :aria-busy="busy || undefined"
+    @keydown="handleCardKeydown"
   >
     <div class="k-ai-request-card__heading">
       <span :id="`${id}-question-heading`" class="k-ai-request-card__heading-title">
-        <CircleHelp :size="16" :stroke-width="1.75" aria-hidden="true" />
-        <span>Question</span>
-        <span v-if="!approval.resolved" class="k-ai-request-card__muted">
-          · {{ questions && questions.length > 1 ? 'Waiting for your answers' : 'Waiting for your answer' }}
-        </span>
+        <CircleHelp :size="15" :stroke-width="1.75" class="k-ai-request-card__icon" aria-hidden="true" />
+        <span
+          ref="questionHeading"
+          :id="questions?.length ? undefined : `${id}-single-prompt`"
+          class="k-ai-request-card__prompt"
+          role="heading"
+          aria-level="3"
+          tabindex="-1"
+        >{{ activePrompt }}</span>
       </span>
       <div
         v-if="questions && questions.length > 1 && !approval.resolved"
@@ -225,22 +259,22 @@ function skipSingle(): void {
       >
         <button
           type="button"
-          class="k-btn k-btn--ghost"
+          class="k-btn k-btn--text k-ai-request-card__nav-btn"
           aria-label="Previous question"
           :disabled="activeIndex === 0 || controlsDisabled"
           @click="goToQuestion(activeIndex - 1)"
         >
-          <ChevronLeft :size="14" aria-hidden="true" />
+          <ChevronLeft :size="14" :stroke-width="1.75" aria-hidden="true" />
         </button>
         <span aria-live="polite">{{ activeIndex + 1 }} of {{ questions.length }}</span>
         <button
           type="button"
-          class="k-btn k-btn--ghost"
+          class="k-btn k-btn--text k-ai-request-card__nav-btn"
           aria-label="Next question"
           :disabled="lastQuestion || controlsDisabled"
           @click="goToQuestion(activeIndex + 1)"
         >
-          <ChevronRight :size="14" aria-hidden="true" />
+          <ChevronRight :size="14" :stroke-width="1.75" aria-hidden="true" />
         </button>
       </div>
     </div>
@@ -249,9 +283,7 @@ function skipSingle(): void {
       <p v-if="approval.resolved" class="k-ai-request-card__status" role="status">Answers sent.</p>
       <form v-else-if="activeQuestion" class="k-ai-request-card__form" @submit.prevent="advanceGroup">
         <fieldset class="k-ai-request-card__group" :disabled="controlsDisabled">
-          <legend ref="questionHeading" class="k-ai-request-card__prompt" tabindex="-1">
-            {{ activeQuestion.prompt }}
-          </legend>
+          <legend class="k-sr-only">{{ activeQuestion.prompt }}</legend>
           <fieldset v-if="activeQuestion.options?.length" class="k-ai-request-card__choices" :disabled="controlsDisabled">
             <label
               v-for="(option, index) in activeQuestion.options"
@@ -267,8 +299,8 @@ function skipSingle(): void {
                 @change="setReply(activeQuestion.id, option.label)"
               />
               <span class="k-ai-request-card__number" aria-hidden="true">{{ index + 1 }}</span>
-              <span>
-                <strong>{{ option.label }}</strong>
+              <span class="k-ai-request-card__choice-text">
+                <span class="k-ai-request-card__option-label">{{ option.label }}</span>
                 <span
                   v-if="option.description && option.description !== option.label"
                   class="k-ai-request-card__description"
@@ -276,34 +308,42 @@ function skipSingle(): void {
               </span>
             </label>
           </fieldset>
-          <p v-if="(questions?.length ?? 0) > 1 && replies[activeQuestion.id] === null" class="k-ai-request-card__skipped" role="status">
-            Skipped
-          </p>
           <p v-if="replyTooLong(activeQuestion.id)" :id="`${id}-reply-error`" class="k-ai-request-card__error" role="alert">
             This reply exceeds the 8,192-byte limit. Shorten it to continue.
           </p>
         </fieldset>
 
         <div class="k-ai-request-card__footer">
-          <div class="k-ai-request-card__custom">
-            <Pencil :size="15" :stroke-width="1.75" aria-hidden="true" />
+          <div
+            class="k-ai-request-card__custom"
+            :class="{
+              'is-active': Boolean(customDrafts[activeQuestion.id]),
+              'k-ai-request-card__custom--plain': !activeQuestion.options?.length,
+            }"
+            @click="focusQuestionCustomInput"
+          >
+            <span v-if="activeQuestion.options?.length" class="k-ai-request-card__number" aria-hidden="true">{{ activeQuestion.options.length + 1 }}</span>
+            <Pencil v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
             <input
               type="text"
-              class="k-input"
+              class="k-input k-ai-request-card__input"
               :aria-label="`Your answer to ${activeQuestion.prompt}`"
               :aria-invalid="replyTooLong(activeQuestion.id) || undefined"
               :aria-describedby="replyTooLong(activeQuestion.id) ? `${id}-reply-error` : undefined"
               :value="customDrafts[activeQuestion.id] ?? ''"
-              :placeholder="activeQuestion.options?.length ? 'Or write your own response…' : 'Write your answer…'"
+              :placeholder="activeQuestion.options?.length ? 'Other (write your answer)' : 'Write your answer…'"
               maxlength="8192"
               :disabled="controlsDisabled"
               @input="setReply(activeQuestion.id, ($event.target as HTMLInputElement).value, true)"
             />
           </div>
           <div class="k-ai-request-card__actions">
+            <span v-if="(questions?.length ?? 0) > 1 && replies[activeQuestion.id] === null" class="k-ai-request-card__skipped" role="status">
+              Skipped
+            </span>
             <button
               type="button"
-              class="k-btn k-btn--ghost"
+              class="k-btn k-btn--text k-btn--sm k-ai-request-card__action k-ai-request-card__skip"
               :disabled="controlsDisabled"
               @click="skipCurrentQuestion"
             >
@@ -311,11 +351,12 @@ function skipSingle(): void {
             </button>
             <button
               type="submit"
-              class="k-btn k-btn--primary"
+              class="k-btn k-btn--primary k-btn--sm k-ai-request-card__action k-ai-request-card__submit"
               :disabled="!validReply(activeQuestion.id) || controlsDisabled"
             >
-              <LoaderCircle v-if="busy" :size="14" class="k-spin" aria-hidden="true" />
-              {{ busy ? 'Sending…' : !lastQuestion ? 'Next' : firstInvalidReply !== -1 ? 'Review replies' : 'Send' }}
+              <LoaderCircle v-if="busy" :size="12" class="k-spin" aria-hidden="true" />
+              <span>{{ busy ? 'Sending…' : !lastQuestion ? 'Next' : hasOtherInvalidReply ? 'Review replies' : 'Submit' }}</span>
+              <CornerDownLeft v-if="!busy && lastQuestion && !hasOtherInvalidReply" :size="12" :stroke-width="2" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -323,7 +364,6 @@ function skipSingle(): void {
     </template>
 
     <template v-else>
-      <h3 :id="`${id}-single-prompt`" class="k-ai-request-card__prompt">{{ singleQuestion.prompt }}</h3>
       <p v-if="approval.resolved" class="k-ai-request-card__status" role="status">Answer sent.</p>
       <form v-else class="k-ai-request-card__form" @submit.prevent="submitSingle">
         <fieldset v-if="singleQuestion.options.length" class="k-ai-request-card__choices" :aria-labelledby="`${id}-single-prompt`" :disabled="controlsDisabled">
@@ -342,22 +382,30 @@ function skipSingle(): void {
               @change="selectSingleChoice(option.label)"
             />
             <span class="k-ai-request-card__number" aria-hidden="true">{{ index + 1 }}</span>
-            <span>
-              <strong>{{ option.label }}</strong>
+            <span class="k-ai-request-card__choice-text">
+              <span class="k-ai-request-card__option-label">{{ option.label }}</span>
               <span v-if="option.description !== option.label" class="k-ai-request-card__description"> — {{ option.description }}</span>
             </span>
           </label>
         </fieldset>
 
         <div class="k-ai-request-card__footer">
-          <div class="k-ai-request-card__custom">
-            <Pencil :size="15" :stroke-width="1.75" aria-hidden="true" />
+          <div
+            class="k-ai-request-card__custom"
+            :class="{
+              'is-active': Boolean(draft),
+              'k-ai-request-card__custom--plain': !singleQuestion.options.length,
+            }"
+            @click="focusQuestionCustomInput"
+          >
+            <span v-if="singleQuestion.options.length" class="k-ai-request-card__number" aria-hidden="true">{{ singleQuestion.options.length + 1 }}</span>
+            <Pencil v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
             <input
               v-model="draft"
               type="text"
-              class="k-input"
+              class="k-input k-ai-request-card__input"
               aria-label="Your answer"
-              :placeholder="singleQuestion.options.length ? 'Or write your own response…' : 'Write your answer…'"
+              :placeholder="singleQuestion.options.length ? 'Other (write your answer)' : 'Write your answer…'"
               maxlength="8192"
               :disabled="controlsDisabled"
               @input="choice = ''"
@@ -366,7 +414,7 @@ function skipSingle(): void {
           <div class="k-ai-request-card__actions">
             <button
               type="button"
-              class="k-btn k-btn--ghost"
+              class="k-btn k-btn--text k-btn--sm k-ai-request-card__action k-ai-request-card__skip"
               :disabled="controlsDisabled"
               @click="skipSingle"
             >
@@ -374,11 +422,13 @@ function skipSingle(): void {
             </button>
             <button
               type="submit"
-              class="k-btn k-btn--primary"
+              class="k-btn k-btn--primary k-btn--sm k-ai-request-card__action k-ai-request-card__submit"
               :disabled="!canSendSingle"
+              aria-label="Submit answer"
             >
-              <LoaderCircle v-if="busy" :size="14" class="k-spin" aria-hidden="true" />
-              {{ busy ? 'Sending…' : 'Send' }}
+              <LoaderCircle v-if="busy" :size="12" class="k-spin" aria-hidden="true" />
+              <span>{{ busy ? 'Sending…' : 'Submit' }}</span>
+              <CornerDownLeft v-if="!busy" :size="12" :stroke-width="2" aria-hidden="true" />
             </button>
           </div>
         </div>
