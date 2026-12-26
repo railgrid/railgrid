@@ -1502,11 +1502,14 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
     ).outputText
     const subagentViewState = new Function(
-      'computed', 'ref', 'watch', 'nextTick', 'defineProps', 'defineEmits', 'withDefaults',
+      'computed', 'ref', 'watch', 'nextTick', 'onMounted', 'onBeforeUnmount', 'createTranscriptScrollController', 'defineProps', 'defineEmits', 'withDefaults',
       `${compiledSubagentView}
       return { transcriptMessages }`,
     )(
       computed, ref, watch, nextTick,
+      () => {},
+      () => {},
+      () => ({ attach() {}, detach() {}, onScroll() {}, scrollToBottom() {}, scrollToBottomNow() {}, preserveScrollTop() {}, resetForSession() {} }),
       () => {},
       () => () => {},
       () => ({

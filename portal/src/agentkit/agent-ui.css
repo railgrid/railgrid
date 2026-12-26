@@ -608,6 +608,9 @@ html.light .k-ai-conversation-layout {
   overscroll-behavior-y: contain;
   padding: 20px 24px 52px;
 }
+.k-ai-transcript-scroll.is-pinned-bottom {
+  overflow-anchor: none;
+}
 @media (max-width: 639px) {
   .k-ai-transcript-scroll {
     padding: 14px 16px 48px;

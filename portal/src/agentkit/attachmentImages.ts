@@ -23,6 +23,8 @@ type CacheEntry = {
   status: 'loading' | 'ready' | 'error'
   url?: string
   error?: string
+  naturalWidth?: number
+  naturalHeight?: number
 }
 
 export interface AttachmentImageHydrator {
@@ -124,6 +126,24 @@ export function createAttachmentImageHydrator(
     cache.clear()
   }
 
+  function captureImageDimensions(img: HTMLImageElement, entry: CacheEntry): void {
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      entry.naturalWidth = img.naturalWidth
+      entry.naturalHeight = img.naturalHeight
+      return
+    }
+    if (!img.dataset.railgridDimsBound && typeof img.addEventListener === 'function') {
+      img.dataset.railgridDimsBound = '1'
+      img.addEventListener('load', () => {
+        if (disposed) return
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          entry.naturalWidth = img.naturalWidth
+          entry.naturalHeight = img.naturalHeight
+        }
+      }, { once: true })
+    }
+  }
+
   function applySingle(img: HTMLImageElement, loader: AttachmentImageLoader | undefined): void {
     const id = img.getAttribute('data-railgrid-attachment') || ''
     if (!isValidAssistantAttachmentID(id)) {
@@ -146,9 +166,14 @@ export function createAttachmentImageHydrator(
         img.setAttribute('src', entry.url)
       }
       img.setAttribute('data-railgrid-attachment-state', 'ready')
+      if (entry.naturalWidth && entry.naturalHeight && !img.getAttribute('width') && !img.getAttribute('height')) {
+        img.setAttribute('width', String(entry.naturalWidth))
+        img.setAttribute('height', String(entry.naturalHeight))
+      }
       if (!img.dataset.kGalleryFilename) {
         img.dataset.kGalleryFilename = (img.getAttribute('alt') || id).trim()
       }
+      captureImageDimensions(img, entry)
       return
     }
 

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Bot } from 'lucide-vue-next'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AITurnProgressStatus } from '@portal/agentkit/conversation'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
+import { createTranscriptScrollController } from '../chat/transcriptScroll'
 import ChatMessageView from '../views/ChatMessage.vue'
 import {
   fmtDuration,
@@ -26,11 +27,13 @@ const emit = defineEmits<{ 'open-subagent': [subagentID: string] }>()
 
 const log = ref<HTMLElement | null>(null)
 const nearBottom = ref(true)
+const transcriptScroll = createTranscriptScrollController({
+  atBottom: nearBottom,
+  getContainer: () => log.value,
+})
 
-function onScroll(): void {
-  const el = log.value
-  if (!el) return
-  nearBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+function onScroll(event: Event): void {
+  transcriptScroll.onScroll(event)
 }
 
 const statusBadge = computed<{ label: string; tone: 'success' | 'danger' | 'warning' | 'muted' | null }>(() => {
@@ -199,13 +202,16 @@ const subagentTargets = computed(() => props.allSubagents.length ? props.allSuba
 watch(
   () => `${props.subagent.id}:${props.subagent.steps.length}:${props.subagent.status}:${props.subagent.final ?? ''}`,
   () => {
-    if (!nearBottom.value) return
-    void nextTick(() => {
-      const el = log.value
-      if (el) el.scrollTop = el.scrollHeight
-    })
+    transcriptScroll.scrollToBottom()
   },
+  { flush: 'post' },
 )
+onMounted(() => {
+  transcriptScroll.attach()
+})
+onBeforeUnmount(() => {
+  transcriptScroll.detach()
+})
 </script>
 
 <template>
@@ -226,6 +232,7 @@ watch(
     <div
       ref="log"
       class="agents-log k-ai-transcript-scroll agents-subagent-view__log"
+      :class="{ 'is-pinned-bottom': nearBottom }"
       :aria-busy="subagent.status === 'running'"
       role="region"
       aria-label="Subagent conversation transcript"
