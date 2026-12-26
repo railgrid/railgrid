@@ -46,6 +46,15 @@ func setTestHome(t *testing.T, home string) {
 	}
 }
 
+func isolateWellKnownBinDirs(t *testing.T, dirs ...string) {
+	t.Helper()
+	prev := WellKnownBinDirs
+	WellKnownBinDirs = dirs
+	t.Cleanup(func() {
+		WellKnownBinDirs = prev
+	})
+}
+
 func testExecutableName(name string) string {
 	if runtime.GOOS == "windows" {
 		return name + ".exe"
@@ -54,6 +63,7 @@ func testExecutableName(name string) string {
 }
 
 func TestResolveBinaryFindsAPerUserInstallOutsidePATH(t *testing.T) {
+	isolateWellKnownBinDirs(t, "~/.local/bin", "~/bin", t.TempDir())
 	home := t.TempDir()
 	setTestHome(t, home)
 	t.Setenv("PATH", t.TempDir()) // a PATH that resolves nothing
@@ -68,6 +78,7 @@ func TestResolveBinaryFindsAPerUserInstallOutsidePATH(t *testing.T) {
 // What PATH already answers wins: an operator who set a working PATH or a
 // pinned build keeps exactly that.
 func TestResolveBinaryPrefersPATH(t *testing.T) {
+	isolateWellKnownBinDirs(t, "~/.local/bin", "~/bin", t.TempDir())
 	home := t.TempDir()
 	setTestHome(t, home)
 	onPath := t.TempDir()
@@ -82,6 +93,7 @@ func TestResolveBinaryPrefersPATH(t *testing.T) {
 }
 
 func TestResolveBinaryLeavesExplicitPathsAndUnknownNamesAlone(t *testing.T) {
+	isolateWellKnownBinDirs(t, "~/.local/bin", "~/bin", t.TempDir())
 	setTestHome(t, t.TempDir())
 	t.Setenv("PATH", t.TempDir())
 
@@ -98,6 +110,7 @@ func TestResolveBinaryLeavesExplicitPathsAndUnknownNamesAlone(t *testing.T) {
 
 // A directory or a non-executable file with the right name is not a candidate.
 func TestResolveBinarySkipsNonExecutables(t *testing.T) {
+	isolateWellKnownBinDirs(t, "~/.local/bin", "~/bin", t.TempDir())
 	home := t.TempDir()
 	setTestHome(t, home)
 	t.Setenv("PATH", t.TempDir())
