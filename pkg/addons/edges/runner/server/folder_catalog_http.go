@@ -354,6 +354,14 @@ func (r *Runner) serveFolderBranches(w http.ResponseWriter, request *http.Reques
 	if sym, err := runFolderGit(request.Context(), resolved, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		defaultBranch = strings.TrimPrefix(strings.TrimSpace(sym), "origin/")
 	}
+	resolvedDefaultBaseRef := defaultWorktreeBaseRef(request.Context(), resolved)
+	defaultBaseRef := resolvedDefaultBaseRef
+	if defaultBaseRef == "" {
+		defaultBaseRef = currentBranch
+		if defaultBaseRef == "" {
+			defaultBaseRef = "HEAD"
+		}
+	}
 
 	raw, err := runFolderGit(request.Context(), resolved,
 		"for-each-ref",
@@ -403,11 +411,35 @@ func (r *Runner) serveFolderBranches(w http.ResponseWriter, request *http.Reques
 		}
 	}
 
+	if resolvedDefaultBaseRef != "" && !seen[resolvedDefaultBaseRef] {
+		entry := runner.FolderBranch{
+			Name:   resolvedDefaultBaseRef,
+			Remote: true,
+		}
+		if len(branches) < maxBranchEntries {
+			branches = append(branches, entry)
+		} else {
+			replaced := false
+			for i := len(branches) - 1; i >= 0; i-- {
+				if !branches[i].Current {
+					branches[i] = entry
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				branches = append(branches, entry)
+			}
+		}
+		seen[resolvedDefaultBaseRef] = true
+	}
+
 	writeJSON(w, http.StatusOK, runner.FolderBranchesResponse{
-		FolderID:      folderID,
-		CurrentBranch: currentBranch,
-		DefaultBranch: defaultBranch,
-		Branches:      branches,
+		FolderID:       folderID,
+		CurrentBranch:  currentBranch,
+		DefaultBranch:  defaultBranch,
+		DefaultBaseRef: defaultBaseRef,
+		Branches:       branches,
 	})
 }
 

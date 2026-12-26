@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -36,10 +37,11 @@ import (
 )
 
 const (
-	folderWorktreesDir   = ".folder-worktrees"
-	folderMetaDir        = "folder-workspaces"
-	maxAdditionalFolders = 8
-	folderGitTimeout     = 15 * time.Second
+	folderWorktreesDir    = ".folder-worktrees"
+	folderMetaDir         = "folder-workspaces"
+	maxAdditionalFolders  = 8
+	folderGitTimeout      = 15 * time.Second
+	folderGitFetchTimeout = 5 * time.Second
 )
 
 type folderWorkspaceMeta struct {
@@ -292,10 +294,7 @@ func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request
 	}
 
 	branchName := folderWorkspaceBranchName(workspaceKey)
-	baseRef := strings.TrimSpace(req.BaseRef)
-	if baseRef == "" {
-		baseRef = "HEAD"
-	}
+	reqBaseRef := strings.TrimSpace(req.BaseRef)
 	managedRoot := folderManagedWorktreesRoot(cfg.StateDir)
 	allExternal := true
 	reusing := strings.TrimSpace(req.ReuseWorkspaceKey) != ""
@@ -412,13 +411,13 @@ func prepareFolderWorkspaceWithRollback(ctx context.Context, cfg Config, request
 				}
 			} else {
 				useBaseRef := strings.TrimSpace(req.BaseRefs[ef.ID])
-				if useBaseRef == "" {
-					useBaseRef = baseRef
-					if i > 0 {
-						// Sibling repos default to their own HEAD unless the primary ref exists there.
-						if _, checkErr := runFolderGit(ctx, ef.Path, "rev-parse", "--verify", useBaseRef+"^{commit}"); checkErr != nil {
-							useBaseRef = "HEAD"
-						}
+				if useBaseRef == "" && reqBaseRef != "" {
+					if i == 0 {
+						useBaseRef = reqBaseRef
+					} else if _, checkErr := runFolderGit(ctx, ef.Path, "rev-parse", "--verify", reqBaseRef+"^{commit}"); checkErr == nil {
+						// Sibling repos reuse primary's explicit baseRef when it exists there;
+						// otherwise leave empty so each repo resolves its own default independently.
+						useBaseRef = reqBaseRef
 					}
 				}
 				var fresh, branchCreated bool
@@ -537,14 +536,25 @@ func ensureManagedGitWorktree(ctx context.Context, stateDir, workspaceKey string
 	// Prune stale registrations before creating.
 	_, _ = runFolderGit(ctx, ef.Path, "worktree", "prune")
 
+	if baseRef == "" {
+		baseRef = defaultWorktreeBaseRef(ctx, ef.Path)
+		if baseRef == "" {
+			baseRef = "HEAD"
+		}
+	}
+
+	// Check if branch already exists in the repo.
+	_, branchErr := runFolderGit(ctx, ef.Path, "show-ref", "--verify", "--quiet", "refs/heads/"+branchName)
+	if branchErr != nil || !reusing {
+		bestEffortFetchOriginRef(ctx, workspaceKey, ef.ID, ef.Path, baseRef)
+	}
+
 	resolvedCommit, err := runFolderGit(ctx, ef.Path, "rev-parse", "--verify", baseRef+"^{commit}")
 	if err != nil {
 		return "", "", "", false, false, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("base ref %q not found in %q", baseRef, ef.ID), nil)
 	}
 	baseCommit = strings.TrimSpace(resolvedCommit)
 
-	// Check if branch already exists in the repo.
-	_, branchErr := runFolderGit(ctx, ef.Path, "show-ref", "--verify", "--quiet", "refs/heads/"+branchName)
 	var addOut string
 	if branchErr != nil {
 		branchCreated = true
@@ -646,7 +656,11 @@ const (
 )
 
 func runFolderGit(ctx context.Context, dir string, args ...string) (string, error) {
-	gCtx, cancel := context.WithTimeout(ctx, folderGitTimeout)
+	return runFolderGitWithTimeout(ctx, folderGitTimeout, dir, args...)
+}
+
+func runFolderGitWithTimeout(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
+	gCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmdArgs := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", dir}, args...)
 	cmd := exec.CommandContext(gCtx, "git", cmdArgs...) //nolint:gosec // fixed git binary, validated dir
@@ -659,6 +673,58 @@ func runFolderGit(ctx context.Context, dir string, args ...string) (string, erro
 		return stderr.buf.String(), err
 	}
 	return stdout.buf.String(), nil
+}
+
+// defaultWorktreeBaseRef resolves the remote default branch for an enrolled git
+// repository (e.g. "origin/main" or "origin/master"). Returns "" when no origin
+// remote or matching remote-tracking ref exists so callers can fall back to HEAD.
+func defaultWorktreeBaseRef(ctx context.Context, dir string) string {
+	if _, err := runFolderGit(ctx, dir, "remote", "get-url", "origin"); err != nil {
+		return ""
+	}
+	if sym, err := runFolderGit(ctx, dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		sym = strings.TrimSpace(sym)
+		if strings.HasPrefix(sym, "origin/") {
+			branch := strings.TrimPrefix(sym, "origin/")
+			if branch != "" && isSafeGitRef(sym) && isSafeGitRef(branch) {
+				if _, err := runFolderGit(ctx, dir, "rev-parse", "--verify", "refs/remotes/origin/"+branch+"^{commit}"); err == nil {
+					return sym
+				}
+			}
+		}
+	}
+	for _, branch := range []string{"main", "master"} {
+		if _, err := runFolderGit(ctx, dir, "rev-parse", "--verify", "refs/remotes/origin/"+branch+"^{commit}"); err == nil {
+			return "origin/" + branch
+		}
+	}
+	return ""
+}
+
+// bestEffortFetchOriginRef refreshes refs/remotes/origin/<branch> from origin
+// with a short timeout before branching a new managed worktree. It never mutates
+// local refs/heads/* and logs-and-continues on network/auth/timeout failures.
+func bestEffortFetchOriginRef(ctx context.Context, workspaceKey, folderID, dir, baseRef string) {
+	if !strings.HasPrefix(baseRef, "origin/") {
+		return
+	}
+	branch := strings.TrimPrefix(baseRef, "origin/")
+	if branch == "" || !isSafeGitRef(branch) {
+		return
+	}
+	if _, err := runFolderGit(ctx, dir, "remote", "get-url", "origin"); err != nil {
+		return
+	}
+	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
+	out, err := runFolderGitWithTimeout(ctx, folderGitFetchTimeout, dir, "fetch", "--no-tags", "--quiet", "origin", refspec)
+	if err != nil {
+		detail := strings.Join(strings.Fields(out), " ")
+		if detail != "" {
+			log.Printf("folder workspace %s (%s): best-effort fetch of %s failed (using cached ref): %v: %s", workspaceKey, folderID, baseRef, err, detail)
+		} else {
+			log.Printf("folder workspace %s (%s): best-effort fetch of %s failed (using cached ref): %v", workspaceKey, folderID, baseRef, err)
+		}
+	}
 }
 
 // DeleteFolderWorkspace removes managed git worktrees for workspaceKey and prunes

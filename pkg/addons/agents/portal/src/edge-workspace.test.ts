@@ -192,8 +192,12 @@ describe('edge workspace workbench tab', () => {
   it('uses ConfigureBranchesModal instead of a native select popover in EdgeWorkspaceTray', () => {
     expect(traySource).toContain('<ConfigureBranchesModal')
     expect(traySource).not.toContain('<select')
+    expect(traySource).toContain('defaultBaseRefFor')
     expect(branchesModalSource).toContain('Configure Branches')
     expect(branchesModalSource).toContain('Done')
+    expect(branchesModalSource).toContain('defaultBaseRefFor')
+    expect(branchesModalSource).toContain('Default')
+    expect(branchesModalSource).toContain('HEAD')
     expect(branchesModalSource).not.toContain('<select')
   })
 

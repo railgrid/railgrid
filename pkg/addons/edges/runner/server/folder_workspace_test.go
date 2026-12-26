@@ -590,3 +590,349 @@ func TestFolderRollbackKeepsWorkspacePreparingUntilComplete(t *testing.T) {
 	}
 	waitForPhase(t, r, req2.AttemptID, runner.PhaseCompleted)
 }
+
+func runTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git -C %s %v failed: %v\n%s", dir, args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// initBareOriginAndClone creates a bare origin repository with an initial commit
+// on defaultBranch, clones it to localDir, and returns (bareDir, initialSHA).
+func initBareOriginAndClone(t *testing.T, base, name, defaultBranch string) (bareDir, localDir, initSHA string) {
+	t.Helper()
+	bareDir = filepath.Join(base, name+"-origin.git")
+	seedDir := filepath.Join(base, name+"-seed")
+	localDir = filepath.Join(base, name)
+
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, bareDir, "init", "--bare", "-b", defaultBranch)
+
+	if err := os.MkdirAll(seedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, seedDir, "init", "-b", defaultBranch)
+	if err := os.WriteFile(filepath.Join(seedDir, "README.md"), []byte("initial "+name+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, seedDir, "add", "README.md")
+	runTestGit(t, seedDir, "commit", "-m", "initial")
+	initSHA = runTestGit(t, seedDir, "rev-parse", "HEAD")
+	runTestGit(t, seedDir, "remote", "add", "origin", bareDir)
+	runTestGit(t, seedDir, "push", "-u", "origin", defaultBranch)
+
+	cmd := exec.Command("git", "clone", bareDir, localDir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git clone %s %s failed: %v\n%s", bareDir, localDir, err, out)
+	}
+	return bareDir, localDir, initSHA
+}
+
+// pushNewCommitToBare clones bareDir into a temp dir, commits fileName=content
+// on branch (creating it if needed), pushes to origin, and returns the new SHA.
+func pushNewCommitToBare(t *testing.T, bareDir, branch, fileName, content string) string {
+	t.Helper()
+	pusher := filepath.Join(t.TempDir(), "pusher")
+	cmd := exec.Command("git", "clone", bareDir, pusher)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git clone for push failed: %v\n%s", err, out)
+	}
+	if _, err := exec.Command("git", "-C", pusher, "checkout", branch).CombinedOutput(); err != nil {
+		runTestGit(t, pusher, "checkout", "-b", branch)
+	}
+	if err := os.WriteFile(filepath.Join(pusher, fileName), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, pusher, "add", fileName)
+	runTestGit(t, pusher, "commit", "-m", "push "+fileName)
+	sha := runTestGit(t, pusher, "rev-parse", "HEAD")
+	runTestGit(t, pusher, "push", "-u", "origin", branch)
+	return sha
+}
+
+func TestFolderWorkspaceDefaultsToFetchedOriginMainWithoutMutatingLocalMain(t *testing.T) {
+	base := t.TempDir()
+	bareDir, localRepo, _ := initBareOriginAndClone(t, base, "railgrid", "main")
+
+	// Diverge local main so local HEAD != origin/main.
+	if err := os.WriteFile(filepath.Join(localRepo, "local-only.txt"), []byte("local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, localRepo, "add", "local-only.txt")
+	runTestGit(t, localRepo, "commit", "-m", "local diverged commit")
+	localMainSHA := runTestGit(t, localRepo, "rev-parse", "refs/heads/main")
+
+	// Push a newer commit to origin/main after clone (not yet fetched locally).
+	remoteMainSHA := pushNewCommitToBare(t, bareDir, "main", "remote-update.txt", "from origin\n")
+
+	cfg := Config{
+		StateDir: filepath.Join(base, "state"),
+		EnrolledFolders: []EnrolledFolder{
+			{ID: "railgrid", Path: localRepo, AllowDirect: true, DefaultMode: "worktree", IsGitRepo: true},
+		},
+	}
+
+	rec, err := prepareFolderWorkspace(t.Context(), cfg, runner.StartRequest{
+		TaskID: "ws-origin-main",
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+		},
+	})
+	if err != nil {
+		t.Fatalf("prepareFolderWorkspace failed: %v", err)
+	}
+	if rec.BaseCommit != remoteMainSHA {
+		t.Fatalf("BaseCommit = %s, want fetched origin/main %s (local main was %s)", rec.BaseCommit, remoteMainSHA, localMainSHA)
+	}
+	if gotHead := runTestGit(t, rec.Workdir, "rev-parse", "HEAD"); gotHead != remoteMainSHA {
+		t.Fatalf("worktree HEAD = %s, want %s", gotHead, remoteMainSHA)
+	}
+	if _, err := os.Stat(filepath.Join(rec.Workdir, "remote-update.txt")); err != nil {
+		t.Fatalf("expected remote-update.txt in worktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rec.Workdir, "local-only.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected local diverged file absent from origin/main worktree, err=%v", err)
+	}
+	// Local refs/heads/main must never be mutated.
+	if afterLocalMain := runTestGit(t, localRepo, "rev-parse", "refs/heads/main"); afterLocalMain != localMainSHA {
+		t.Fatalf("local refs/heads/main mutated from %s to %s", localMainSHA, afterLocalMain)
+	}
+	if afterOriginMain := runTestGit(t, localRepo, "rev-parse", "refs/remotes/origin/main"); afterOriginMain != remoteMainSHA {
+		t.Fatalf("refs/remotes/origin/main = %s, want %s", afterOriginMain, remoteMainSHA)
+	}
+
+	// Offline / unreachable origin remote falls back seamlessly to cached refs/remotes/origin/main.
+	runTestGit(t, localRepo, "remote", "set-url", "origin", filepath.Join(base, "unreachable-origin.git"))
+	recOffline, err := prepareFolderWorkspace(t.Context(), cfg, runner.StartRequest{
+		TaskID: "ws-offline-fallback",
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+		},
+	})
+	if err != nil {
+		t.Fatalf("prepareFolderWorkspace offline fallback failed: %v", err)
+	}
+	if recOffline.BaseCommit != remoteMainSHA {
+		t.Fatalf("offline fallback BaseCommit = %s, want cached origin/main %s", recOffline.BaseCommit, remoteMainSHA)
+	}
+	if afterLocalMain := runTestGit(t, localRepo, "rev-parse", "refs/heads/main"); afterLocalMain != localMainSHA {
+		t.Fatalf("local refs/heads/main mutated during offline fallback: %s != %s", afterLocalMain, localMainSHA)
+	}
+}
+
+func TestFolderWorkspaceDefaultBaseRefFallbacks(t *testing.T) {
+	base := t.TempDir()
+
+	// 1. Unset origin/HEAD with origin/main present -> uses origin/main and fetches.
+	bareMain, repoMain, _ := initBareOriginAndClone(t, base, "unset-head-main", "main")
+	runTestGit(t, repoMain, "symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+	remoteMainSHA := pushNewCommitToBare(t, bareMain, "main", "main-tip.txt", "main tip\n")
+
+	// 2. Unset origin/HEAD with only origin/master present -> uses origin/master and fetches.
+	bareMaster, repoMaster, _ := initBareOriginAndClone(t, base, "unset-head-master", "master")
+	runTestGit(t, repoMaster, "symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+	remoteMasterSHA := pushNewCommitToBare(t, bareMaster, "master", "master-tip.txt", "master tip\n")
+
+	// 3. Local-only repo (no origin remote) -> falls back to HEAD.
+	localOnly := filepath.Join(base, "local-only")
+	localOnlySHA := initFolderTestRepo(t, localOnly)
+
+	cfg := Config{
+		StateDir: filepath.Join(base, "state"),
+		EnrolledFolders: []EnrolledFolder{
+			{ID: "repo-main", Path: repoMain, DefaultMode: "worktree", IsGitRepo: true},
+			{ID: "repo-master", Path: repoMaster, DefaultMode: "worktree", IsGitRepo: true},
+			{ID: "local-only", Path: localOnly, DefaultMode: "worktree", IsGitRepo: true},
+		},
+	}
+
+	// Single multi-repo request exercises independent default resolution across all three.
+	rec, err := prepareFolderWorkspace(t.Context(), cfg, runner.StartRequest{
+		TaskID: "ws-multi-defaults",
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID:     "repo-main",
+			AdditionalFolderIDs: []string{"repo-master", "local-only"},
+			Mode:                "worktree",
+		},
+	})
+	if err != nil {
+		t.Fatalf("prepareFolderWorkspace multi-repo failed: %v", err)
+	}
+	if rec.BaseCommit != remoteMainSHA {
+		t.Fatalf("primary repo-main BaseCommit = %s, want %s", rec.BaseCommit, remoteMainSHA)
+	}
+	if len(rec.AdditionalFolders) != 2 {
+		t.Fatalf("expected 2 additional folders, got %+v", rec.AdditionalFolders)
+	}
+	if rec.AdditionalFolders[0].BaseCommit != remoteMasterSHA {
+		t.Fatalf("sibling repo-master BaseCommit = %s, want %s", rec.AdditionalFolders[0].BaseCommit, remoteMasterSHA)
+	}
+	if rec.AdditionalFolders[1].BaseCommit != localOnlySHA {
+		t.Fatalf("sibling local-only BaseCommit = %s, want %s", rec.AdditionalFolders[1].BaseCommit, localOnlySHA)
+	}
+}
+
+func TestFolderWorkspaceExplicitLocalAndRemoteBaseRefsAndReuseSkipFetch(t *testing.T) {
+	base := t.TempDir()
+	bareDir, localRepo, initSHA := initBareOriginAndClone(t, base, "railgrid", "main")
+
+	// Local diverged commit on main + a local feature branch.
+	if err := os.WriteFile(filepath.Join(localRepo, "local-main.txt"), []byte("local main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, localRepo, "add", "local-main.txt")
+	runTestGit(t, localRepo, "commit", "-m", "local main commit")
+	localMainSHA := runTestGit(t, localRepo, "rev-parse", "refs/heads/main")
+
+	runTestGit(t, localRepo, "checkout", "-b", "feat-local")
+	if err := os.WriteFile(filepath.Join(localRepo, "feat.txt"), []byte("feat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, localRepo, "add", "feat.txt")
+	runTestGit(t, localRepo, "commit", "-m", "feat local")
+	featLocalSHA := runTestGit(t, localRepo, "rev-parse", "HEAD")
+	runTestGit(t, localRepo, "checkout", "main")
+
+	// Push an unfetched commit to origin/main and a remote release branch.
+	remoteMainSHA := pushNewCommitToBare(t, bareDir, "main", "origin-ahead.txt", "ahead\n")
+	releaseSHA := pushNewCommitToBare(t, bareDir, "release", "rel.txt", "rel1\n")
+	// Fetch release once so refs/remotes/origin/release exists, then push a newer release commit.
+	runTestGit(t, localRepo, "fetch", "origin", "release:refs/remotes/origin/release")
+	releaseSHA2 := pushNewCommitToBare(t, bareDir, "release", "rel2.txt", "rel2\n")
+
+	cfg := Config{
+		StateDir: filepath.Join(base, "state"),
+		EnrolledFolders: []EnrolledFolder{
+			{ID: "railgrid", Path: localRepo, DefaultMode: "worktree", IsGitRepo: true},
+		},
+	}
+
+	// 1. Explicit local "main" override uses localMainSHA and does NOT fetch origin/main.
+	recLocalMain, err := prepareFolderWorkspace(t.Context(), cfg, runner.StartRequest{
+		TaskID: "ws-explicit-local-main",
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+			BaseRefs:        map[string]string{"railgrid": "main"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("explicit local main failed: %v", err)
+	}
+	if recLocalMain.BaseCommit != localMainSHA {
+		t.Fatalf("explicit local main BaseCommit = %s, want %s", recLocalMain.BaseCommit, localMainSHA)
+	}
+	if cachedOriginMain := runTestGit(t, localRepo, "rev-parse", "refs/remotes/origin/main"); cachedOriginMain != initSHA {
+		t.Fatalf("explicit local main unexpectedly fetched origin/main: got %s, want initial %s", cachedOriginMain, initSHA)
+	}
+
+	// 2. Explicit local feature branch override uses featLocalSHA and does NOT fetch.
+	recLocalFeat, err := prepareFolderWorkspace(t.Context(), cfg, runner.StartRequest{
+		TaskID: "ws-explicit-local-feat",
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+			BaseRefs:        map[string]string{"railgrid": "feat-local"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("explicit local feat failed: %v", err)
+	}
+	if recLocalFeat.BaseCommit != featLocalSHA {
+		t.Fatalf("explicit local feat BaseCommit = %s, want %s", recLocalFeat.BaseCommit, featLocalSHA)
+	}
+
+	// 3. Explicit remote "origin/release" override fetches and branches off releaseSHA2.
+	recRemoteRel, err := prepareFolderWorkspace(t.Context(), cfg, runner.StartRequest{
+		TaskID: "ws-explicit-origin-release",
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+			BaseRefs:        map[string]string{"railgrid": "origin/release"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("explicit origin/release failed: %v", err)
+	}
+	if recRemoteRel.BaseCommit != releaseSHA2 {
+		t.Fatalf("explicit origin/release BaseCommit = %s, want %s (old was %s)", recRemoteRel.BaseCommit, releaseSHA2, releaseSHA)
+	}
+
+	// 4. Create a default worktree (fetches remoteMainSHA), commit inside it, then push
+	// another commit to origin/main and verify ReuseWorkspaceKey neither fetches nor resets.
+	recOrig, err := prepareFolderWorkspace(t.Context(), cfg, runner.StartRequest{
+		TaskID: "ws-reuse-target",
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID: "railgrid",
+			Mode:            "worktree",
+		},
+	})
+	if err != nil {
+		t.Fatalf("create ws-reuse-target failed: %v", err)
+	}
+	if recOrig.BaseCommit != remoteMainSHA {
+		t.Fatalf("ws-reuse-target BaseCommit = %s, want %s", recOrig.BaseCommit, remoteMainSHA)
+	}
+	if err := os.WriteFile(filepath.Join(recOrig.Workdir, "work.txt"), []byte("in progress\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, recOrig.Workdir, "add", "work.txt")
+	runTestGit(t, recOrig.Workdir, "commit", "-m", "worktree commit")
+	wtCommit := runTestGit(t, recOrig.Workdir, "rev-parse", "HEAD")
+
+	_ = pushNewCommitToBare(t, bareDir, "main", "newer-after-create.txt", "newer\n")
+
+	// 4a. Reuse while worktree directory exists on disk.
+	recReused, err := prepareFolderWorkspace(t.Context(), cfg, runner.StartRequest{
+		TaskID: "ws-reuse-caller-1",
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID:   "railgrid",
+			Mode:              "worktree",
+			ReuseWorkspaceKey: "ws-reuse-target",
+		},
+	})
+	if err != nil {
+		t.Fatalf("reuse existing worktree failed: %v", err)
+	}
+	if recReused.Workdir != recOrig.Workdir {
+		t.Fatalf("reused workdir = %s, want %s", recReused.Workdir, recOrig.Workdir)
+	}
+	if gotHead := runTestGit(t, recReused.Workdir, "rev-parse", "HEAD"); gotHead != wtCommit {
+		t.Fatalf("reused worktree HEAD = %s, want preserved %s", gotHead, wtCommit)
+	}
+	if cachedOriginMain := runTestGit(t, localRepo, "rev-parse", "refs/remotes/origin/main"); cachedOriginMain != remoteMainSHA {
+		t.Fatalf("reusing worktree unexpectedly fetched origin/main: got %s, want %s", cachedOriginMain, remoteMainSHA)
+	}
+
+	// 4b. Reuse when worktree directory was removed but the managed branch still exists.
+	runTestGit(t, localRepo, "worktree", "remove", "--force", recOrig.Workdir)
+	recReattached, err := prepareFolderWorkspace(t.Context(), cfg, runner.StartRequest{
+		TaskID: "ws-reuse-caller-2",
+		FolderWorkspace: &runner.FolderWorkspaceRequest{
+			PrimaryFolderID:   "railgrid",
+			Mode:              "worktree",
+			ReuseWorkspaceKey: "ws-reuse-target",
+		},
+	})
+	if err != nil {
+		t.Fatalf("reattach existing managed branch failed: %v", err)
+	}
+	if gotHead := runTestGit(t, recReattached.Workdir, "rev-parse", "HEAD"); gotHead != wtCommit {
+		t.Fatalf("reattached branch HEAD = %s, want preserved %s", gotHead, wtCommit)
+	}
+	if cachedOriginMain := runTestGit(t, localRepo, "rev-parse", "refs/remotes/origin/main"); cachedOriginMain != remoteMainSHA {
+		t.Fatalf("reattaching existing branch unexpectedly fetched origin/main: got %s, want %s", cachedOriginMain, remoteMainSHA)
+	}
+}

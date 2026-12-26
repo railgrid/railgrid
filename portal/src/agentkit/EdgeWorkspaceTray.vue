@@ -183,12 +183,25 @@ const worktreeLabel = computed(() => {
   return 'New Worktree'
 })
 
+function defaultBaseRefFor(folderId: string): string {
+  const folder = selectedGitFolders.value.find(f => f.id === folderId)
+  return branchesByFolder.value[folderId]?.defaultBaseRef
+    || branchesByFolder.value[folderId]?.currentBranch
+    || folder?.currentBranch
+    || ''
+}
+
 const customBranchCount = computed(() => {
   let n = 0
   for (const f of selectedGitFolders.value) {
     const picked = props.modelValue?.baseRefs?.[f.id] ?? props.modelValue?.baseRef
-    const head = branchesByFolder.value[f.id]?.currentBranch || f.currentBranch
-    if (picked && picked !== head) n++
+    if (!picked) continue
+    if (!branchesByFolder.value[f.id]) {
+      n++
+      continue
+    }
+    const defaultRef = defaultBaseRefFor(f.id)
+    if (picked !== defaultRef) n++
   }
   return n
 })
@@ -315,9 +328,8 @@ function pickBranch(folderId: string, branch: string) {
     }
   }
   Object.assign(nextRefs, mv.baseRefs ?? {})
-  const folder = selectedGitFolders.value.find(f => f.id === folderId)
-  const head = branchesByFolder.value[folderId]?.currentBranch || folder?.currentBranch
-  if (!branch || (head && branch === head)) {
+  const defaultRef = defaultBaseRefFor(folderId)
+  if (!branch || (defaultRef && branch === defaultRef)) {
     delete nextRefs[folderId]
   } else {
     nextRefs[folderId] = branch
