@@ -382,7 +382,7 @@ func (c *Conn) WaitSessionUpdate(ctx context.Context, sessionID string, handle f
 			if handle != nil && handle(msg) {
 				return nil
 			}
-			if handle == nil && msg.Method != "" && HasID(msg.ID) {
+			if msg.Method != "" && HasID(msg.ID) {
 				_ = c.RespondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported while probing session", msg.Method))
 			}
 		}
@@ -527,9 +527,12 @@ func (c *Conn) routeIncoming(msg WireMessage) {
 	}
 	if len(targets) == 0 && len(c.unscoped) > 0 {
 		if HasID(msg.ID) {
-			// Server-initiated request: deliver to the most recent unscoped waiter
-			// so exactly one handler sends the JSON-RPC response.
-			targets = []*msgMailbox{c.unscoped[len(c.unscoped)-1]}
+			// Only route connection-level (no sessionId) server-initiated
+			// requests to unscoped waiters; requests carrying a foreign
+			// sessionId fall through to the -32601 responder below.
+			if sessionID == "" {
+				targets = []*msgMailbox{c.unscoped[len(c.unscoped)-1]}
+			}
 		} else {
 			targets = append(targets, c.unscoped...)
 		}
@@ -919,12 +922,21 @@ func (c *Conn) PromptWithSteer(
 			if err := drainMailbox(); err != nil {
 				return WireMessage{}, err
 			}
-			select {
-			case msg := <-activeRespCh:
-				if done, resp, err := handleActiveResp(msg); done {
-					return resp, err
+			for {
+				select {
+				case msg := <-activeRespCh:
+					if done, resp, err := handleActiveResp(msg); done {
+						return resp, err
+					}
+					continue
+				case msg := <-steerRespCh:
+					if done, resp, err := handleSteerResp(msg); done {
+						return resp, err
+					}
+					continue
+				default:
 				}
-			default:
+				break
 			}
 			err := c.getReadErr()
 			pendingSteer.finish(err)
@@ -961,12 +973,21 @@ func (c *Conn) PromptWithSteer(
 			if err := drainMailbox(); err != nil {
 				return WireMessage{}, err
 			}
-			select {
-			case msg := <-activeRespCh:
-				if done, resp, err := handleActiveResp(msg); done {
-					return resp, err
+			for {
+				select {
+				case msg := <-activeRespCh:
+					if done, resp, err := handleActiveResp(msg); done {
+						return resp, err
+					}
+					continue
+				case msg := <-steerRespCh:
+					if done, resp, err := handleSteerResp(msg); done {
+						return resp, err
+					}
+					continue
+				default:
 				}
-			default:
+				break
 			}
 			err := c.getReadErr()
 			pendingSteer.finish(err)
@@ -1191,12 +1212,21 @@ func (c *Conn) PromptWithExtSteer(
 			if err := drainMailbox(); err != nil {
 				return WireMessage{}, err
 			}
-			select {
-			case msg := <-activeRespCh:
-				if done, resp, err := handleActiveResp(msg); done {
-					return resp, err
+			for {
+				select {
+				case msg := <-activeRespCh:
+					if done, resp, err := handleActiveResp(msg); done {
+						return resp, err
+					}
+					continue
+				case msg := <-steerRespCh:
+					if done, resp, err := handleSteerResp(msg); done {
+						return resp, err
+					}
+					continue
+				default:
 				}
-			default:
+				break
 			}
 			err := c.getReadErr()
 			pendingSteer.finish(err)
@@ -1233,12 +1263,21 @@ func (c *Conn) PromptWithExtSteer(
 			if err := drainMailbox(); err != nil {
 				return WireMessage{}, err
 			}
-			select {
-			case msg := <-activeRespCh:
-				if done, resp, err := handleActiveResp(msg); done {
-					return resp, err
+			for {
+				select {
+				case msg := <-activeRespCh:
+					if done, resp, err := handleActiveResp(msg); done {
+						return resp, err
+					}
+					continue
+				case msg := <-steerRespCh:
+					if done, resp, err := handleSteerResp(msg); done {
+						return resp, err
+					}
+					continue
+				default:
 				}
-			default:
+				break
 			}
 			err := c.getReadErr()
 			pendingSteer.finish(err)

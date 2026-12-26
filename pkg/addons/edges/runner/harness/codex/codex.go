@@ -196,7 +196,7 @@ func (a *Adapter) ensurePreview() (*acp.PreviewManager, error) {
 			if !a.cfg.AllowHostAuth {
 				return nil
 			}
-			dirs := acp.DefaultGlobalSkillDirs("")
+			dirs := acp.DefaultGlobalSkillDirs(a.cfg.Home)
 			if cfgDir := a.hostConfigDir(); cfgDir != "" {
 				dirs = append(dirs, filepath.Join(cfgDir, "skills"))
 			}

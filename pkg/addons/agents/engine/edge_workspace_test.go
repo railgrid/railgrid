@@ -19,20 +19,28 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/rest"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
+	storememory "github.com/railgrid/railgrid/pkg/addons/agents/store/memory"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	runnerharness "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 func TestEdgeWorkspaceFromSettingsIsolationFromSidebarFolder(t *testing.T) {
@@ -393,5 +401,165 @@ func TestDiscardSessionWorkspaceCreatorAuth(t *testing.T) {
 				t.Fatalf("DiscardSessionWorkspace error = %v, want %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestEdgeSessionMetaOlderRunnerFallbackAndClamping(t *testing.T) {
+	ctx := t.Context()
+	const cluster = "c1"
+	const edgeName = "dev-box"
+
+	var sessionMetaHandler http.HandlerFunc
+	capsPayload := runner.Capabilities{
+		ProtocolVersion: runner.ProtocolVersion,
+		RunnerID:        "runner-1",
+		Version:         "0.1.0",
+		Ready:           true,
+		Harnesses: []runner.HarnessCapability{{
+			Name:    "antigravity",
+			Version: "1.6.4",
+			Ready:   true,
+			ConfigOptions: []runnerharness.ConfigOption{{
+				ID:           "mode",
+				Name:         "Mode",
+				Category:     "mode",
+				CurrentValue: "default",
+				Options: []runnerharness.ConfigOptionEntry{
+					{Value: "default", Name: "Ask"},
+					{Value: "acceptEdits", Name: "Accept edits"},
+					{Value: "bypassPermissions", Name: "Bypass permissions"},
+				},
+			}},
+			AvailableCommands: []runnerharness.AvailableCommand{
+				{Name: "cap-cmd", Description: "From capabilities fallback"},
+			},
+		}},
+	}
+
+	mux := http.NewServeMux()
+	base := "/clusters/" + cluster
+	edgePath := base + "/apis/edges.railgrid.ai/v1alpha1/linuxservers/" + edgeName
+	harnessBase := edgePath + "/harness/antigravity"
+	mux.HandleFunc(edgePath, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"apiVersion": "edges.railgrid.ai/v1alpha1",
+			"kind":       "LinuxServer",
+			"metadata":   map[string]any{"name": edgeName},
+			"status": map[string]any{
+				"phase":     "Connected",
+				"harnesses": []any{map[string]any{"name": "antigravity", "detected": true, "enabled": true, "ready": true}},
+			},
+		})
+	})
+	mux.HandleFunc(harnessBase+"/runner/v1/capabilities", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(capsPayload)
+	})
+	mux.HandleFunc(harnessBase+"/runner/v1/session-meta", func(w http.ResponseWriter, r *http.Request) {
+		sessionMetaHandler(w, r)
+	})
+
+	tlsSrv := httptest.NewTLSServer(mux)
+	t.Cleanup(tlsSrv.Close)
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw})
+
+	agent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "agy-bot", UID: "agent-uid"},
+		Spec: agentsv1alpha1.AgentSpec{
+			Autonomy: agentsv1alpha1.AutonomyAsk, // ceiling = acceptEdits
+			Runtime: agentsv1alpha1.AgentRuntime{
+				Type: agentsv1alpha1.RuntimeHarness,
+				Harness: &agentsv1alpha1.AgentHarnessRuntime{
+					Harness: agentsv1alpha1.HarnessAntigravity,
+					EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: edgeName},
+				},
+			},
+		},
+	}
+	adapter, err := New(Options{
+		Hooks: &Hooks{Clusters: fakes.Manager{C: fakes.Client(agent)}, Identities: allowAllIdentities{}, Store: storememory.New()},
+		Store: assistantmemory.New(),
+		KCP: &rest.Config{
+			Host:            tlsSrv.URL + "/clusters/root",
+			TLSClientConfig: rest.TLSClientConfig{CAData: caPEM},
+		},
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: modelruntime.New(modelruntime.Options{})},
+	})
+	if err != nil {
+		t.Fatalf("New adapter: %v", err)
+	}
+	t.Cleanup(adapter.Close)
+
+	// 1. Older runner returns HTTP 404 with JSON runner.Error{Code: "unavailable", Message: "runner route not found"}
+	//    which runnerclient decodes as *runner.Error (not *HTTPError). EdgeSessionMeta must fall back to Capabilities()
+	//    and clamp configOptions to the agent's autonomy ceiling.
+	sessionMetaHandler = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(runner.Error{
+			Code:      runner.ErrorUnavailable,
+			Retryable: false,
+			Message:   "runner route not found",
+		})
+	}
+	fallbackRes, err := adapter.EdgeSessionMeta(ctx, cluster, agent, "repo-1")
+	if err != nil {
+		t.Fatalf("EdgeSessionMeta older-runner fallback failed: %v", err)
+	}
+	if fallbackRes.Harness != "antigravity" {
+		t.Fatalf("fallback harness = %q, want antigravity", fallbackRes.Harness)
+	}
+	if len(fallbackRes.ConfigOptions) != 1 || len(fallbackRes.ConfigOptions[0].Options) != 2 {
+		t.Fatalf("expected clamped fallback configOptions (bypassPermissions removed), got %+v", fallbackRes.ConfigOptions)
+	}
+	if len(fallbackRes.AvailableCommands) != 1 || fallbackRes.AvailableCommands[0].Name != "cap-cmd" {
+		t.Fatalf("expected fallback availableCommands from Capabilities(), got %+v", fallbackRes.AvailableCommands)
+	}
+
+	// 2. Upgraded runner returns 200 OK with folder-scoped commands + configOptions (also clamped to agent ceiling).
+	sessionMetaHandler = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(runner.SessionMetaResponse{
+			Harness:  "antigravity",
+			FolderID: r.URL.Query().Get("folderId"),
+			ConfigOptions: []runnerharness.ConfigOption{{
+				ID:           "mode",
+				Name:         "Mode",
+				Category:     "mode",
+				CurrentValue: "default",
+				Options: []runnerharness.ConfigOptionEntry{
+					{Value: "default", Name: "Ask"},
+					{Value: "bypassPermissions", Name: "Bypass permissions"},
+				},
+			}},
+			AvailableCommands: []runnerharness.AvailableCommand{
+				{Name: "grill-me", Description: "Interview me to align on a plan."},
+			},
+		})
+	}
+	liveRes, err := adapter.EdgeSessionMeta(ctx, cluster, agent, "repo-1")
+	if err != nil {
+		t.Fatalf("EdgeSessionMeta live failed: %v", err)
+	}
+	if len(liveRes.ConfigOptions) != 1 || len(liveRes.ConfigOptions[0].Options) != 1 || liveRes.ConfigOptions[0].Options[0].Value != "default" {
+		t.Fatalf("expected clamped live configOptions, got %+v", liveRes.ConfigOptions)
+	}
+	if len(liveRes.AvailableCommands) != 1 || liveRes.AvailableCommands[0].Name != "grill-me" {
+		t.Fatalf("expected live grill-me command, got %+v", liveRes.AvailableCommands)
+	}
+
+	// 3. Upgraded runner returning explicit 404 ErrorNotFound for an unknown folder must propagate, not fall back.
+	sessionMetaHandler = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(runner.Error{
+			Code:      runner.ErrorNotFound,
+			Retryable: false,
+			Message:   `enrolled folder "missing" not found`,
+		})
+	}
+	if _, err := adapter.EdgeSessionMeta(ctx, cluster, agent, "missing"); err == nil {
+		t.Fatal("expected explicit folder not_found error to propagate")
 	}
 }

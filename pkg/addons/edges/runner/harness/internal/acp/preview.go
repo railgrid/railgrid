@@ -286,6 +286,9 @@ func (m *PreviewManager) probeMultiplexed(ctx context.Context, key, sig string) 
 	)
 	handleOpen := func(msg WireMessage) error {
 		if msg.Method != "session/update" {
+			if msg.Method != "" && HasID(msg.ID) {
+				_ = proc.Conn.RespondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported on preview session", msg.Method))
+			}
 			return nil
 		}
 		if sid, cmds, ok := extractAvailableCommandsUpdate(msg.Params); ok {

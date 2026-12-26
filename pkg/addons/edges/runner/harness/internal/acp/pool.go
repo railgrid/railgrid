@@ -871,15 +871,19 @@ func (p *SessionPool) acquireSharedProcess(
 
 		procHandle, caps, startErr := p.startAndInitializeProcess(ctx, spec, openHandle, proxySecrets, true)
 
-		var stopProcess *Process
+		var (
+			stopProcess *Process
+			closed      bool
+		)
 		p.mu.Lock()
 		sp.starting = false
+		closed = p.closed
 		if startErr != nil {
 			sp.startErr = startErr
 			if p.sharedProcs[procFP] == sp {
 				delete(p.sharedProcs, procFP)
 			}
-		} else if p.closed {
+		} else if closed {
 			sp.startErr = ErrPoolClosed
 			if p.sharedProcs[procFP] == sp {
 				delete(p.sharedProcs, procFP)
@@ -898,7 +902,7 @@ func (p *SessionPool) acquireSharedProcess(
 		if startErr != nil {
 			return nil, startErr
 		}
-		if p.closed {
+		if closed {
 			return nil, ErrPoolClosed
 		}
 		return sp, nil
@@ -1033,9 +1037,13 @@ func (p *SessionPool) coldStart(
 		}
 		cleanup = func() { _ = procHandle.Stop() }
 	}
-	const maxCapturedTitleSessions = 16
-	var capturedTitleMu sync.Mutex
+	const (
+		maxCapturedTitleSessions  = 16
+		maxCapturedUpdatesPerSess = 64
+	)
+	var capturedMu sync.Mutex
 	capturedTitles := map[string]string{}
+	capturedUpdates := map[string][]WireMessage{}
 	interceptOpen := func(msg WireMessage) error {
 		if msg.Method == "session/update" {
 			var params struct {
@@ -1049,18 +1057,38 @@ func (p *SessionPool) coldStart(
 				}
 				if json.Unmarshal(params.Update, &base) == nil && FirstNonEmpty(base.SessionUpdate, base.Type) == "session_info_update" {
 					if raw := ExtractRawSessionInfoTitle(params.Update); raw != "" {
-						capturedTitleMu.Lock()
+						capturedMu.Lock()
 						if _, exists := capturedTitles[params.SessionID]; exists || params.SessionID == "" || len(capturedTitles) < maxCapturedTitleSessions {
 							capturedTitles[params.SessionID] = raw
 						}
-						capturedTitleMu.Unlock()
+						capturedMu.Unlock()
 					}
+					return nil
+				}
+				// When opening a new session (spec.SessionID == ""), buffer
+				// session/update notifications keyed by params.SessionID so
+				// concurrent multiplexed session/new calls never leak foreign
+				// updates into openHandle before sessionID is known.
+				if spec.SessionID == "" {
+					capturedMu.Lock()
+					if _, exists := capturedUpdates[params.SessionID]; exists || params.SessionID == "" || len(capturedUpdates) < maxCapturedTitleSessions {
+						if len(capturedUpdates[params.SessionID]) < maxCapturedUpdatesPerSess {
+							capturedUpdates[params.SessionID] = append(capturedUpdates[params.SessionID], msg)
+						}
+					}
+					capturedMu.Unlock()
+					return nil
+				}
+				if params.SessionID != "" && params.SessionID != spec.SessionID {
 					return nil
 				}
 			}
 		}
 		if openHandle != nil {
 			return openHandle(msg)
+		}
+		if msg.Method != "" && HasID(msg.ID) {
+			_ = procHandle.Conn.RespondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported while opening session", msg.Method))
 		}
 		return nil
 	}
@@ -1118,11 +1146,18 @@ func (p *SessionPool) coldStart(
 	if mode != "" {
 		h.UpdateCurrentMode(mode)
 	}
-	capturedTitleMu.Lock()
+	capturedMu.Lock()
 	rawTitle := FirstNonEmpty(capturedTitles[sessionID], capturedTitles[""])
-	capturedTitleMu.Unlock()
+	matchedUpdates := append([]WireMessage(nil), capturedUpdates[sessionID]...)
+	if !spec.SupportsMultiplex {
+		matchedUpdates = append(matchedUpdates, capturedUpdates[""]...)
+	}
+	capturedMu.Unlock()
 	if rawTitle != "" {
 		h.RecordPendingTitle(rawTitle)
+	}
+	for _, msg := range matchedUpdates {
+		handleIdleMessage(h, msg)
 	}
 	return h, nil
 }

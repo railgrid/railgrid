@@ -686,6 +686,9 @@ func probeViaShortLivedSession(
 	)
 	handleMsg := func(msg WireMessage) error {
 		if msg.Method != "session/update" {
+			if msg.Method != "" && HasID(msg.ID) {
+				_ = conn.RespondError(msg.ID, -32601, fmt.Sprintf("method %q is not supported while probing session", msg.Method))
+			}
 			return nil
 		}
 		sid, updateCmds, ok := extractAvailableCommandsUpdate(msg.Params)

@@ -2291,7 +2291,10 @@ const harnessCommands = computed<readonly AvailableCommand[]>(() => {
 })
 const harnessCommandBadge = computed(() => {
   const previewName = previewSessionMetaAgent.value === props.name ? previewSessionMeta.value?.harness : ''
-  return harnessDisplayLabel.value || harnessLabelForName(previewName) || 'Harness'
+  return harnessLabelForName(agent.value?.spec.runtime.harness?.harness)
+    || harnessLabelForName(previewName)
+    || harnessDisplayLabel.value
+    || 'Harness'
 })
 const composerCommands = computed<AgentKitSlashCommand[]>(() => {
   const cmds: AgentKitSlashCommand[] = []

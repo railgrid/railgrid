@@ -113,6 +113,33 @@ func TestHelperMuxFakeACPServer(t *testing.T) {
 			}
 			sessions[sid] = st
 			stateMu.Unlock()
+			if os.Getenv("RAILGRID_MUX_PRE_OPEN_UPDATES") == "1" {
+				go func(id json.RawMessage, sessID, cwd string) {
+					time.Sleep(20 * time.Millisecond)
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": sessID,
+							"update": map[string]any{
+								"sessionUpdate": "available_commands_update",
+								"availableCommands": []map[string]any{
+									{"name": "pre-" + sessID, "description": "cwd=" + cwd},
+								},
+							},
+						},
+					})
+					time.Sleep(20 * time.Millisecond)
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      id,
+						"result": map[string]any{
+							"sessionId": sessID,
+						},
+					})
+				}(append(json.RawMessage(nil), req.ID...), sid, p.Cwd)
+				continue
+			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -472,5 +499,252 @@ func TestSessionPoolMultiplexSharesProcessAndIsolatesWorkdirAndMCP(t *testing.T)
 	}
 	if hB.Alive() {
 		t.Fatalf("shared process stayed alive after final session was evicted")
+	}
+}
+
+func TestConnForeignSessionRequestNotMisroutedToUnscoped(t *testing.T) {
+	srvR, clientW := io.Pipe()
+	clientR, srvW := io.Pipe()
+	defer func() {
+		_ = srvR.Close()
+		_ = clientW.Close()
+		_ = clientR.Close()
+		_ = srvW.Close()
+	}()
+
+	conn := NewConn("mux req isolation", clientW, clientR)
+	defer conn.Close()
+
+	var writeMu sync.Mutex
+	send := func(v any) {
+		data, _ := json.Marshal(v)
+		writeMu.Lock()
+		_, _ = srvW.Write(append(data, '\n'))
+		writeMu.Unlock()
+	}
+
+	gotMethodNotFound := make(chan bool, 1)
+	go func() {
+		scanner := bufio.NewScanner(srvR)
+		var newReqID json.RawMessage
+		for scanner.Scan() {
+			var msg WireMessage
+			if json.Unmarshal(scanner.Bytes(), &msg) != nil {
+				continue
+			}
+			if msg.Method == "session/new" {
+				newReqID = append(json.RawMessage(nil), msg.ID...)
+				// Send a server-initiated request carrying a foreign unregistered sessionId.
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      999,
+					"method":  "session/request_permission",
+					"params":  map[string]any{"sessionId": "foreign-unregistered"},
+				})
+				continue
+			}
+			if msg.Method == "" && string(msg.ID) == "999" {
+				gotMethodNotFound <- msg.Error != nil && msg.Error.Code == -32601
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      newReqID,
+					"result":  map[string]any{"sessionId": "sess-new-1"},
+				})
+			}
+		}
+	}()
+
+	var sawForeignRequest bool
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	resp, err := conn.Call(ctx, "session/new", map[string]any{"cwd": "/tmp", "mcpServers": []any{}}, func(m WireMessage) error {
+		if m.Method == "session/request_permission" {
+			sawForeignRequest = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("session/new failed: %v", err)
+	}
+	if ExtractSessionID(resp.Result) != "sess-new-1" {
+		t.Fatalf("unexpected sessionId: %s", resp.Result)
+	}
+	if sawForeignRequest {
+		t.Fatal("foreign session-scoped server request was misrouted to unscoped session/new caller")
+	}
+	select {
+	case ok := <-gotMethodNotFound:
+		if !ok {
+			t.Fatal("expected -32601 reply to foreign unregistered session request")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for -32601 reply")
+	}
+}
+
+func TestProbeAndWaitSessionUpdateReplyMethodNotFoundToServerRequests(t *testing.T) {
+	srvR, clientW := io.Pipe()
+	clientR, srvW := io.Pipe()
+	defer func() {
+		_ = srvR.Close()
+		_ = clientW.Close()
+		_ = clientR.Close()
+		_ = srvW.Close()
+	}()
+
+	conn := NewConn("probe req reply", clientW, clientR)
+	defer conn.Close()
+
+	var writeMu sync.Mutex
+	send := func(v any) {
+		data, _ := json.Marshal(v)
+		writeMu.Lock()
+		_, _ = srvW.Write(append(data, '\n'))
+		writeMu.Unlock()
+	}
+
+	repliedToOpenReq := make(chan bool, 1)
+	repliedToWaitReq := make(chan bool, 1)
+	go func() {
+		scanner := bufio.NewScanner(srvR)
+		var openReqID json.RawMessage
+		for scanner.Scan() {
+			var msg WireMessage
+			if json.Unmarshal(scanner.Bytes(), &msg) != nil {
+				continue
+			}
+			switch msg.Method {
+			case "session/new":
+				openReqID = append(json.RawMessage(nil), msg.ID...)
+				// Server-initiated connection-level request BEFORE responding to session/new.
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      701,
+					"method":  "fs/read_text_file",
+					"params":  map[string]any{"path": "/etc/hosts"},
+				})
+			case "session/close":
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+			case "":
+				if string(msg.ID) == "701" {
+					repliedToOpenReq <- msg.Error != nil && msg.Error.Code == -32601
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      openReqID,
+						"result":  map[string]any{"sessionId": "probe-s1"},
+					})
+					// Server-initiated session request during WaitSessionUpdate grace wait.
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      702,
+						"method":  "session/request_permission",
+						"params":  map[string]any{"sessionId": "probe-s1"},
+					})
+				} else if string(msg.ID) == "702" {
+					repliedToWaitReq <- msg.Error != nil && msg.Error.Code == -32601
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": "probe-s1",
+							"update": map[string]any{
+								"sessionUpdate":     "available_commands_update",
+								"availableCommands": []map[string]any{{"name": "grill-me", "description": "Plan"}},
+							},
+						},
+					})
+				}
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, cmds, err := ProbeSessionMetaFromConn(ctx, conn, Capabilities{CloseSession: true}, "/tmp", nil, time.Second)
+	if err != nil {
+		t.Fatalf("ProbeSessionMetaFromConn: %v", err)
+	}
+	if len(cmds) != 1 || cmds[0].Name != "grill-me" {
+		t.Fatalf("cmds = %+v, want [grill-me]", cmds)
+	}
+	if !<-repliedToOpenReq {
+		t.Fatal("expected -32601 reply to server request during session/new probe")
+	}
+	if !<-repliedToWaitReq {
+		t.Fatal("expected -32601 reply to server request during WaitSessionUpdate")
+	}
+}
+
+func TestSessionPoolMultiplexConcurrentNewIsolatesPreResponseUpdates(t *testing.T) {
+	pool, err := NewSessionPool(PoolConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pool.Close() }()
+
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	procFP := SessionFingerprint("mux-pre-open-shared")
+
+	makeSpec := func(cwd string) SessionSpec {
+		return SessionSpec{
+			Process: ProcessSpec{
+				Label:   "mux pre-open fake",
+				Binary:  os.Args[0],
+				Args:    []string{"-test.run=^TestHelperMuxFakeACPServer$"},
+				Env:     append(os.Environ(), "RAILGRID_MUX_FAKE_ACP=1", "RAILGRID_MUX_PRE_OPEN_UPDATES=1"),
+				Workdir: cwd,
+			},
+			Cwd:                cwd,
+			Fingerprint:        SessionFingerprint("sess", cwd),
+			ProcessFingerprint: procFP,
+			SupportsMultiplex:  true,
+		}
+	}
+
+	ctx := context.Background()
+	var (
+		wg             sync.WaitGroup
+		hA, hB         *SessionHandle
+		errA, errB     error
+		leakedUpdateMu sync.Mutex
+		leakedUpdates  int
+	)
+	openHandle := func(m WireMessage) error {
+		if m.Method == "session/update" {
+			leakedUpdateMu.Lock()
+			leakedUpdates++
+			leakedUpdateMu.Unlock()
+		}
+		return nil
+	}
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		hA, _, errA = pool.Acquire(ctx, "", makeSpec(dirA), openHandle)
+	}()
+	go func() {
+		defer wg.Done()
+		hB, _, errB = pool.Acquire(ctx, "", makeSpec(dirB), openHandle)
+	}()
+	wg.Wait()
+	if errA != nil || errB != nil {
+		t.Fatalf("concurrent Acquire failed: errA=%v errB=%v", errA, errB)
+	}
+	defer pool.Release(hA.Key, true)
+	defer pool.Release(hB.Key, true)
+
+	if leakedUpdates != 0 {
+		t.Fatalf("expected 0 raw session/update frames leaked to openHandle before sessionId known, got %d", leakedUpdates)
+	}
+	if hA.PID() != hB.PID() {
+		t.Fatalf("expected shared PID: %d vs %d", hA.PID(), hB.PID())
+	}
+	if cmdsA := hA.AvailableCommands(); len(cmdsA) != 1 || cmdsA[0].Name != "pre-"+hA.SessionID {
+		t.Fatalf("hA commands = %+v, want [pre-%s]", cmdsA, hA.SessionID)
+	}
+	if cmdsB := hB.AvailableCommands(); len(cmdsB) != 1 || cmdsB[0].Name != "pre-"+hB.SessionID {
+		t.Fatalf("hB commands = %+v, want [pre-%s]", cmdsB, hB.SessionID)
 	}
 }

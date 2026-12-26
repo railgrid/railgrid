@@ -1054,8 +1054,16 @@ func isUnsupportedSessionMetaError(err error) bool {
 		}
 	}
 	var protoErr *runner.Error
-	if errors.As(err, &protoErr) && protoErr.Code == runner.ErrorUnsupportedCapability {
-		return true
+	if errors.As(err, &protoErr) {
+		if protoErr.Code == runner.ErrorUnsupportedCapability {
+			return true
+		}
+		// Older runners answer unknown routes with HTTP 404 + JSON
+		// runner.Error{Code: "unavailable", Message: "runner route not found"},
+		// which runnerclient decodes as *runner.Error rather than *HTTPError.
+		if protoErr.Code == runner.ErrorUnavailable && strings.Contains(strings.ToLower(protoErr.Message), "route not found") {
+			return true
+		}
 	}
 	return false
 }
