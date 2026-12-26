@@ -51,7 +51,7 @@ var ErrNoCaller = errors.New("no caller identity on the request")
 // is many requests from one caller, and each would otherwise cost round trips
 // to kcp.
 const (
-	reviewTTL         = 30 * time.Second
+	reviewTTL         = 10 * time.Second
 	reviewCallTimeout = 10 * time.Second
 )
 

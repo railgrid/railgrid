@@ -214,6 +214,14 @@ func (w *workspaces) resolveRootPath(ctx context.Context, match framework.PathMa
 //   - a file of the micro-frontend: get on that object of UIResource.
 //
 // Anything else is not the add-on's to serve and is refused.
+func denyReason(who user.Info, attrs authorizationv1.ResourceAttributes) string {
+	what := attrs.Resource
+	if attrs.Subresource != "" {
+		what += "/" + attrs.Subresource
+	}
+	return fmt.Sprintf("%s cannot %s %s %s", who.GetName(), attrs.Verb, what, attrs.Name)
+}
+
 func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
 	cluster := genericapirequest.ClusterFrom(ctx)
 	who := a.GetUser()
@@ -248,11 +256,7 @@ func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (au
 			return authorizer.DecisionNoOpinion, "", err
 		}
 		if !allowed {
-			what := checks[0].Resource
-			if checks[0].Subresource != "" {
-				what += "/" + checks[0].Subresource
-			}
-			return authorizer.DecisionDeny, fmt.Sprintf("%s cannot %s %s %s", who.GetName(), checks[0].Verb, what, checks[0].Name), nil
+			return authorizer.DecisionDeny, denyReason(who, checks[0]), nil
 		}
 		return authorizer.DecisionAllow, "", nil
 	}
@@ -277,12 +281,7 @@ func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (au
 			return authorizer.DecisionNoOpinion, "", res.err
 		}
 		if !res.allowed {
-			attrs := checks[i]
-			what := attrs.Resource
-			if attrs.Subresource != "" {
-				what += "/" + attrs.Subresource
-			}
-			return authorizer.DecisionDeny, fmt.Sprintf("%s cannot %s %s %s", who.GetName(), attrs.Verb, what, attrs.Name), nil
+			return authorizer.DecisionDeny, denyReason(who, checks[i]), nil
 		}
 	}
 	return authorizer.DecisionAllow, "", nil

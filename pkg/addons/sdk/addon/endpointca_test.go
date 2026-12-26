@@ -53,8 +53,8 @@ func TestEndpointCA(t *testing.T) {
 	if err != nil || config.Host != "https://api.example.com/clusters/abc123" || len(config.CAData) != 0 {
 		t.Errorf("loadConfig() = %+v, %v", config, err)
 	}
-	if config.QPS != 50 || config.Burst != 100 || config.RateLimiter != nil {
-		t.Errorf("loadConfig() rate limits = (QPS=%v, Burst=%v, RateLimiter=%v); want (50, 100, nil)", config.QPS, config.Burst, config.RateLimiter)
+	if config.QPS != defaultClientQPS || config.Burst != defaultClientBurst || config.RateLimiter != nil {
+		t.Errorf("loadConfig() rate limits = (QPS=%v, Burst=%v, RateLimiter=%v); want (%v, %v, nil)", config.QPS, config.Burst, config.RateLimiter, defaultClientQPS, defaultClientBurst)
 	}
 
 	t.Setenv(EnvKubeconfig, write("without", kubeconfig.Options{ExternalURL: "https://api.example.com"}))

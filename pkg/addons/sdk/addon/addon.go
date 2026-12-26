@@ -104,6 +104,12 @@ const (
 	// when it forwards a request. Without it, and a certificate to serve
 	// with, nothing kcp forwards is believed.
 	EnvKCPClientCAFile = "RAILGRID_ADDON_KCP_CLIENT_CA_FILE"
+
+	// defaultClientQPS and defaultClientBurst raise client-go's 5 QPS / 10
+	// burst defaults for per-workspace addon clients while staying bounded
+	// against runaway loops or retry storms.
+	defaultClientQPS   float32 = 50
+	defaultClientBurst         = 100
 )
 
 // Addon is an add-on.
@@ -798,10 +804,10 @@ func loadConfig() (*rest.Config, error) {
 		return nil, fmt.Errorf("%s=%s: %w", name, path, err)
 	}
 	// client-go defaults to 5 QPS / 10 burst when unset. Give each scoped
-	// workspace client headroom matching pkg/hub/kcp/bootstrap.go and clear
-	// RateLimiter so copied configs build independent per-workspace limiters.
-	config.QPS = 50
-	config.Burst = 100
+	// workspace client headroom and clear RateLimiter so copied configs build
+	// independent per-workspace limiters.
+	config.QPS = defaultClientQPS
+	config.Burst = defaultClientBurst
 	config.RateLimiter = nil
 	return config, nil
 }

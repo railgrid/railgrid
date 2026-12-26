@@ -221,8 +221,16 @@ func TestAllowedRemembersGrantsOnlyReasksDenials(t *testing.T) {
 
 func TestWorkspacesAuthorizeConcurrentVerbChecks(t *testing.T) {
 	var calls atomic.Int32
+	bothArrived := make(chan struct{})
 	reviews := funcReviews{sar: func(_ context.Context, _ string, review *authorizationv1.SubjectAccessReview) error {
-		calls.Add(1)
+		if calls.Add(1) == 2 {
+			close(bothArrived)
+		}
+		select {
+		case <-bothArrived:
+		case <-time.After(2 * time.Second):
+			t.Error("expected both Authorize SAR checks to execute concurrently")
+		}
 		attrs := review.Spec.ResourceAttributes
 		// Allow subresource verb, deny parent get.
 		review.Status.Allowed = attrs.Subresource == "read"
