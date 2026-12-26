@@ -24,7 +24,7 @@ import type {
 } from './types'
 import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
 import { isAITurnProgressActive, type AIPlanStepStatus, type AIPlanStepView, type AIPlanView, type AITurnProgressStatus } from '../conversation'
-import { isTimestampNewer } from './sessionFreshness'
+import { compareTimestamps, isTimestampNewer } from './sessionFreshness'
 
 export interface ChatState {
   sessionID: string
@@ -533,7 +533,7 @@ export function isTurnActive(turn: Turn | undefined): boolean {
 export function activeTurn(state: ChatState): Turn | undefined {
   let found: Turn | undefined
   for (const turn of state.turns.values()) {
-    if (isTurnActive(turn) && (!found || turn.createdAt > found.createdAt)) found = turn
+    if (isTurnActive(turn) && (!found || compareTimestamps(turn.createdAt, found.createdAt) > 0)) found = turn
   }
   return found
 }
@@ -541,7 +541,7 @@ export function activeTurn(state: ChatState): Turn | undefined {
 // latestTurn is the most recent turn in the session.
 export function latestTurn(state: ChatState): Turn | undefined {
   let found: Turn | undefined
-  for (const turn of state.turns.values()) if (!found || turn.createdAt > found.createdAt) found = turn
+  for (const turn of state.turns.values()) if (!found || compareTimestamps(turn.createdAt, found.createdAt) > 0) found = turn
   return found
 }
 
@@ -549,7 +549,7 @@ export function latestTurn(state: ChatState): Turn | undefined {
 export function pendingRequests(state: ChatState): Request[] {
   return [...state.requests.values()]
     .filter(request => request.state === 'pending' && !turnEnded(state, request.turnID))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .sort((a, b) => compareTimestamps(a.createdAt, b.createdAt))
 }
 
 function turnEnded(state: ChatState, turnID: string): boolean {

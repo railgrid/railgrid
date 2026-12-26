@@ -40,8 +40,8 @@ const threadView = await load('thread/view.ts', {
   '../conversation': { formatAIMessageAuthor: () => '' },
   './reducer': { isTurnActive: () => false },
 })
-const pullRequests = await load('thread/pullRequests.ts')
 const sessionFreshness = await load('thread/sessionFreshness.ts')
+const pullRequests = await load('thread/pullRequests.ts', { './sessionFreshness': sessionFreshness })
 const genUIHost = await load('generativeUIHost.ts')
 
 test('generativeUIHost builds CSP-isolated HTML, bounds height, and enforces RPC lifecycle', () => {
@@ -1337,6 +1337,41 @@ test('sessionFreshness compares RFC3339Nano timestamps chronologically and merge
   assert.equal(hydrated.title, 'Fresh')
   assert.equal(hydrated.activeTurnID, undefined)
   assert.equal(hydrated.activeTurnStatus, undefined)
+
+  // Optimistic row stamped by a fast client clock (eventSeq === 0, itemSeq === 0)
+  // must never block server metadata or poison subsequent merges with client clock skew.
+  const optimisticFastClock = {
+    id: 's-opt', createdBy: 'u1', visibility: 'private',
+    eventSeq: 0, itemSeq: 0,
+    createdAt: '2026-12-26T02:01:00Z', updatedAt: '2026-12-26T02:01:00Z',
+  }
+  const serverInitialZero = {
+    id: 's-opt', createdBy: 'u1', visibility: 'shared', title: 'Created on server',
+    activeTurnID: 't-1', activeTurnStatus: 'running',
+    eventSeq: 0, itemSeq: 0,
+    createdAt: '2026-12-26T02:00:00Z', updatedAt: '2026-12-26T02:00:00Z',
+  }
+  const mergedZero = sessionFreshness.mergeSessionMonotonic(optimisticFastClock, serverInitialZero)
+  assert.equal(mergedZero.visibility, 'shared')
+  assert.equal(mergedZero.title, 'Created on server')
+  assert.equal(mergedZero.activeTurnID, 't-1')
+  assert.equal(mergedZero.activeTurnStatus, 'running')
+
+  const serverProgressed = {
+    id: 's-opt', createdBy: 'u1', visibility: 'shared', title: 'Server running',
+    activeTurnID: 't-1', activeTurnStatus: 'running',
+    eventSeq: 1, itemSeq: 1,
+    createdAt: '2026-12-26T02:00:00Z', updatedAt: '2026-12-26T02:00:01Z',
+  }
+  const mergedProgressed = sessionFreshness.mergeSessionMonotonic(optimisticFastClock, serverProgressed)
+  assert.equal(mergedProgressed.visibility, 'shared')
+  assert.equal(mergedProgressed.title, 'Server running')
+  assert.equal(mergedProgressed.activeTurnID, 't-1')
+  assert.equal(mergedProgressed.activeTurnStatus, 'running')
+  assert.equal(mergedProgressed.eventSeq, 1)
+  assert.equal(mergedProgressed.itemSeq, 1)
+  assert.equal(mergedProgressed.updatedAt, '2026-12-26T02:00:01Z')
+  assert.equal(sessionFreshness.pickFresherSession(optimisticFastClock, serverProgressed)?.eventSeq, 1)
 
   // Reducer advances session.updatedAt and eventSeq on new events without regressing.
   const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests, './sessionFreshness': sessionFreshness })

@@ -688,7 +688,7 @@ export function useAgentThread(
 
   const turns = computed(() => {
     void state.value.version
-    return [...state.value.turns.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    return [...state.value.turns.values()].sort((a, b) => compareTimestamps(a.createdAt, b.createdAt))
   })
 
   const activeTurn = computed(() => {

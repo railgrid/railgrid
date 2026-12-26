@@ -6599,10 +6599,21 @@ describe('stale thread cache freshness preservation on click', () => {
 
     const scope = effectScope()
     try {
-      const freshAlpha = {
+      const freshAlpha: {
+        id: string
+        createdBy: string
+        visibility: 'private' | 'shared'
+        title: string
+        eventSeq: number
+        itemSeq: number
+        activeTurnID?: string
+        activeTurnStatus?: string
+        createdAt: string
+        updatedAt: string
+      } = {
         id: 's-alpha',
         createdBy: 'u-1',
-        visibility: 'private' as const,
+        visibility: 'private',
         title: 'Alpha updated in background',
         eventSeq: 9,
         itemSeq: 4,
@@ -6691,6 +6702,45 @@ describe('stale thread cache freshness preservation on click', () => {
       expect(storedReadStateRaw).toBeTruthy()
       const storedReadState = JSON.parse(storedReadStateRaw!) as { seen: Record<string, string> }
       expect(storedReadState.seen['codex:s-alpha']).toBe('2026-12-26T01:25:00.5Z')
+
+      // An optimistic newly created row stamped by a fast client clock (eventSeq: 0, itemSeq: 0)
+      // must accept server metadata (visibility, title, activeTurnStatus) and server updatedAt
+      // when the first server-progressed session update arrives.
+      setupState.activeEntries.value.unshift({
+        agentName: 'codex',
+        session: {
+          id: 's-optimistic',
+          createdBy: 'u-1',
+          visibility: 'private',
+          title: 'Optimistic draft',
+          eventSeq: 0,
+          itemSeq: 0,
+          createdAt: '2026-12-26T02:10:00Z',
+          updatedAt: '2026-12-26T02:10:00Z',
+        },
+      })
+      setupState.onSessionUpdated({
+        agent: 'codex',
+        session: {
+          id: 's-optimistic',
+          createdBy: 'u-1',
+          visibility: 'shared',
+          title: 'Server title',
+          eventSeq: 1,
+          itemSeq: 1,
+          activeTurnID: 't-opt',
+          activeTurnStatus: 'running',
+          createdAt: '2026-12-26T02:09:00Z',
+          updatedAt: '2026-12-26T02:09:01Z',
+        },
+      })
+      await nextTick()
+      const optEntry = setupState.activeEntries.value.find(e => e.session.id === 's-optimistic')
+      expect(optEntry?.session.visibility).toBe('shared')
+      expect(optEntry?.session.title).toBe('Server title')
+      expect(optEntry?.session.activeTurnStatus).toBe('running')
+      expect(optEntry?.session.eventSeq).toBe(1)
+      expect(optEntry?.session.updatedAt).toBe('2026-12-26T02:09:01Z')
     } finally {
       scope.stop()
       if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })

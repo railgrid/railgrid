@@ -6,6 +6,7 @@
 // so older PRs survive snapshot pagination and reloads.
 
 import type { ChatState } from './reducer'
+import { compareTimestamps, compareTimestampsDesc } from './sessionFreshness'
 import type { Item, Session } from './types'
 
 export type PullRequestProvider = 'github' | 'gitlab' | 'bitbucket'
@@ -313,7 +314,7 @@ function applySignal(map: Map<string, TrackedEntry>, signal: PullRequestSignal, 
   if (signal.seq && signal.seq > (existing.pr.lastSeenSeq ?? 0)) {
     next.lastSeenSeq = signal.seq
   }
-  if (signal.updatedAt && (!existing.pr.updatedAt || signal.updatedAt >= existing.pr.updatedAt)) {
+  if (signal.updatedAt && (!existing.pr.updatedAt || compareTimestamps(signal.updatedAt, existing.pr.updatedAt) >= 0)) {
     next.updatedAt = signal.updatedAt
   }
   map.set(signal.key, { pr: next, titlePriority: nextPriority })
@@ -323,7 +324,7 @@ function sortAndCap(map: Map<string, TrackedEntry>): TrackedPullRequest[] {
   const sorted = [...map.values()].map(entry => entry.pr).sort((a, b) => {
     const seqDiff = (b.lastSeenSeq ?? 0) - (a.lastSeenSeq ?? 0)
     if (seqDiff !== 0) return seqDiff
-    const timeDiff = (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
+    const timeDiff = compareTimestampsDesc(a.updatedAt, b.updatedAt)
     if (timeDiff !== 0) return timeDiff
     const numDiff = b.number - a.number
     if (numDiff !== 0) return numDiff

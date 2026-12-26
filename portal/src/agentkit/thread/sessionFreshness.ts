@@ -75,10 +75,17 @@ export function newerTimestamp(a?: string | null, b?: string | null): string {
   return a?.trim() || b?.trim() || ''
 }
 
+function hasServerProgress(session: Pick<Session, 'eventSeq' | 'itemSeq'>): boolean {
+  return (session.eventSeq ?? 0) > 0 || (session.itemSeq ?? 0) > 0
+}
+
 export function compareSessionFreshness(
   a: Pick<Session, 'updatedAt' | 'eventSeq' | 'itemSeq'>,
   b: Pick<Session, 'updatedAt' | 'eventSeq' | 'itemSeq'>,
 ): number {
+  const aHasProgress = hasServerProgress(a)
+  const bHasProgress = hasServerProgress(b)
+  if (aHasProgress !== bHasProgress) return aHasProgress ? 1 : -1
   const tsCmp = compareTimestamps(a.updatedAt, b.updatedAt)
   if (tsCmp !== 0) return tsCmp
   const seqCmp = (a.eventSeq ?? 0) - (b.eventSeq ?? 0)
@@ -95,20 +102,26 @@ export interface MergeSessionMonotonicOptions {
 }
 
 /**
- * Merge `incoming` onto `current` without ever regressing `updatedAt`, `eventSeq`,
- * or `itemSeq`. When `incoming` is strictly older than `current`, fresher metadata
- * and active turn state on `current` are preserved. When `incoming` is newer or
- * equally fresh (e.g., optimistic local edits or server responses), `incoming`
- * fields take precedence while monotonic counters stay at their maximum.
+ * Merge `incoming` onto `current` without ever regressing server-backed
+ * `updatedAt`, `eventSeq`, or `itemSeq`. Optimistic client placeholders
+ * (`eventSeq === 0 && itemSeq === 0`) never block incoming server metadata even
+ * when the client clock runs ahead of the server; once an incoming record has
+ * server progress (`eventSeq > 0 || itemSeq > 0`), its server `updatedAt`
+ * replaces the optimistic client-clock timestamp.
  */
 export function mergeSessionMonotonic(
   current: Session,
   incoming: Session,
   opts?: MergeSessionMonotonicOptions,
 ): Session {
-  const updatedAt = isTimestampNewer(incoming.updatedAt, current.updatedAt)
+  const currentIsOptimistic = !hasServerProgress(current)
+  const incomingHasProgress = hasServerProgress(incoming)
+
+  const updatedAt = currentIsOptimistic && incomingHasProgress && incoming.updatedAt?.trim()
     ? incoming.updatedAt
-    : (current.updatedAt || incoming.updatedAt)
+    : (isTimestampNewer(incoming.updatedAt, current.updatedAt)
+        ? incoming.updatedAt
+        : (current.updatedAt || incoming.updatedAt))
   const eventSeq = Math.max(current.eventSeq ?? 0, incoming.eventSeq ?? 0)
   const itemSeq = Math.max(current.itemSeq ?? 0, incoming.itemSeq ?? 0)
 
@@ -119,9 +132,14 @@ export function mergeSessionMonotonic(
   const seqCmp = hasBothEventSeq ? incoming.eventSeq - current.eventSeq : 0
   const hasBothItemSeq = typeof incoming.itemSeq === 'number' && typeof current.itemSeq === 'number'
   const itemCmp = hasBothItemSeq ? incoming.itemSeq - current.itemSeq : 0
-  const incomingIsOlder = tsCmp < 0
-    || (tsCmp === 0 && seqCmp < 0)
-    || (tsCmp === 0 && seqCmp === 0 && itemCmp < 0)
+  const incomingAdvancedSeq = seqCmp > 0 || itemCmp > 0
+  const incomingIsOlder = !currentIsOptimistic
+    && !incomingAdvancedSeq
+    && (
+      tsCmp < 0
+      || (tsCmp === 0 && seqCmp < 0)
+      || (tsCmp === 0 && seqCmp === 0 && itemCmp < 0)
+    )
 
   if (incomingIsOlder) {
     return {

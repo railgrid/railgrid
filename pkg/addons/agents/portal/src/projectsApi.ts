@@ -10,6 +10,7 @@ import {
   type CodeRepositoryObject,
 } from '@portal/agentkit/projectImport'
 import { createKubeClient, isKubeNotFound, kubeVerbPath, type KubeClient, type KubeObject, type KubeResourceRef } from '@portal/portalkit/kube'
+import { compareTimestampsDesc } from '@portal/agentkit/thread/sessionFreshness'
 import type { RailgridContext } from './types'
 
 export const APPS_GROUP = 'apps.ai.railgrid.ai'
@@ -403,7 +404,7 @@ export async function listProjects(ctx: RailgridContext): Promise<{ items: Proje
     const crList = await appsClient(ctx).listAll<ProjectCR>(APPS_R.projects)
     const items = crList
       .map(projectSummaryFromCR)
-      .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt))
+      .sort((a, b) => compareTimestampsDesc(a.updatedAt || a.createdAt, b.updatedAt || b.createdAt))
     return { items, available: true }
   } catch (err) {
     if (isAppsUnavailableError(err)) return { items: [], available: false }
