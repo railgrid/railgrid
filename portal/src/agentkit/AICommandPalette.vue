@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, Boxes, ChevronRight, ClipboardList, Hash, Loader2, MessageSquarePlus, Plug, Search, TriangleAlert } from 'lucide-vue-next'
+import { ArrowLeft, Boxes, ChevronRight, ClipboardList, Hash, Loader2, MessageSquarePlus, Plug, Search, Terminal, TriangleAlert } from 'lucide-vue-next'
 import AISkillIcon from './AISkillIcon.vue'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
 import { resolveSkillVisual } from './skillIcons'
@@ -507,9 +507,12 @@ onBeforeUnmount(() => {
           <button v-for="(command, index) in commands" :id="optionID(index)" :key="command.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === index" :class="[optionClass, { 'is-active': activeIndex === index }]" @mousedown.prevent @mouseenter="hoverOption(index)" @click="chooseCommand(command)">
             <Plug v-if="command.id === 'skill'" class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
             <Boxes v-else-if="command.id === 'resource'" class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
+            <Terminal v-else-if="command.icon === 'harness'" class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
             <ClipboardList v-else class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
             <span class="k-ai-command-palette__option-title">{{ command.id }}</span>
             <span class="k-ai-command-palette__option-desc">{{ command.description }}</span>
+            <span v-if="command.active" class="k-ai-command-palette__option-badge k-ai-command-palette__option-badge--accent">Active</span>
+            <span v-else-if="command.badge" class="k-ai-command-palette__option-badge">{{ command.badge }}</span>
             <ChevronRight v-if="command.id === 'skill' || command.id === 'resource'" class="k-ai-command-palette__option-chevron" :stroke-width="1.75" />
           </button>
         </template>
@@ -529,10 +532,12 @@ onBeforeUnmount(() => {
             @click="chooseCommand(command)"
           >
             <MessageSquarePlus v-if="command.icon === 'side-question'" class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
+            <Terminal v-else-if="command.icon === 'harness'" class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
             <ClipboardList v-else class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
             <span class="k-ai-command-palette__option-title k-ai-command-palette__option-title--accent">{{ command.label }}</span>
             <span class="k-ai-command-palette__option-desc">{{ command.description }}</span>
             <span v-if="command.active" class="k-ai-command-palette__option-badge k-ai-command-palette__option-badge--accent">Active</span>
+            <span v-else-if="command.badge" class="k-ai-command-palette__option-badge">{{ command.badge }}</span>
           </button>
           <button v-for="(skill, index) in skills" :id="optionID(filteredActionCommands.length + index)" :key="skill.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === filteredActionCommands.length + index" :aria-disabled="optionDisabled(filteredActionCommands.length + index)" :disabled="optionDisabled(filteredActionCommands.length + index)" :class="[optionClass, { 'is-active': activeIndex === filteredActionCommands.length + index }]" @mousedown.prevent @mouseenter="hoverSkillOption(index, filteredActionCommands.length + index)" @click="chooseSkill(skill)">
             <AISkillIcon :skill="skill" :size="15" class="k-ai-command-palette__option-skill-icon" />

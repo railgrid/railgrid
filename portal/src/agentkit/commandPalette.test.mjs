@@ -248,6 +248,8 @@ test('inline command chips render inside the composer input and show active badg
   const cssSource = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
   assert.match(paletteSource, /if \(command\.inline\) return commitSelection\(\(\) => emit\('invokeCommand', command\), true\)/)
   assert.match(paletteSource, /v-if="command\.active"[^>]*>Active</)
+  assert.match(paletteSource, /<Terminal v-else-if="command\.icon === 'harness'"/)
+  assert.match(paletteSource, /v-else-if="command\.badge"[^>]*>\{\{\s*command\.badge\s*\}\}</)
   assert.match(composerSource, /chip\.className = 'assistant-composer-chip assistant-composer-chip--command'/)
   assert.match(composerSource, /chip\.dataset\.commandID = part\.commandID/)
   assert.match(composerSource, /if \(command\.inline\)/)

@@ -576,7 +576,7 @@ func TestAgentSkillsProgressiveIncludesAddonSkillsAndSelection(t *testing.T) {
 		cluster:  cluster,
 		token:    func(context.Context) (string, error) { return "sa-tok", nil },
 		selected: []string{"addon:worksuite/worksuite-slides"},
-		tags:     []string{"sheets"},
+		turnTags: []string{"sheets"},
 	}
 	set, err := src.Open(t.Context(), tools.TurnInfo{})
 	if err != nil {

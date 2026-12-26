@@ -179,11 +179,13 @@ type SourceFunc func(ctx context.Context, turn TurnInfo) (Set, error)
 func (f SourceFunc) Open(ctx context.Context, turn TurnInfo) (Set, error) { return f(ctx, turn) }
 
 // Set is what a Source opened: its tools, any instructions it adds to the
-// system prompt, and what to release when the turn ends.
+// system prompt, any turn-scoped instructions (when opened partitioned), and
+// what to release when the turn ends.
 type Set struct {
-	Tools        []Tool
-	Instructions []string
-	Close        func() error
+	Tools            []Tool
+	Instructions     []string
+	TurnInstructions []string
+	Close            func() error
 }
 
 // Static is a Source of fixed tools.

@@ -60,6 +60,7 @@ type EdgeWorkspaces interface {
 	ListEdgeFolderBranches(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (runner.FolderBranchesResponse, error)
 	ListEdgeFolderWorkspaces(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error)
 	EdgeConfigOptions(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (engine.EdgeConfigOptionsResponse, error)
+	EdgeSessionMeta(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (engine.EdgeSessionMetaResponse, error)
 	SetSessionConfigOption(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, configID, value string) (engine.SessionConfigUpdateResult, error)
 }
 
@@ -151,6 +152,27 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 				return
 			}
 			res, err := s.opts.EdgeWorkspaces.EdgeConfigOptions(r.Context(), c.Cluster, &agent)
+			if err != nil {
+				writeEdgeWorkspaceErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+		case "session-meta":
+			if !s.mayAccessAgentEdge(w, r, c, &agent, "get") {
+				return
+			}
+			for key := range q {
+				if key != "folderId" {
+					writeStatus(w, http.StatusBadRequest, "BadRequest", "unsupported query parameter")
+					return
+				}
+			}
+			folderID := strings.TrimSpace(q.Get("folderId"))
+			if folderID != "" && !runs.ValidEdgeIdentifier(folderID) {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "folderId must be a valid identifier")
+				return
+			}
+			res, err := s.opts.EdgeWorkspaces.EdgeSessionMeta(r.Context(), c.Cluster, &agent, folderID)
 			if err != nil {
 				writeEdgeWorkspaceErr(w, err)
 				return

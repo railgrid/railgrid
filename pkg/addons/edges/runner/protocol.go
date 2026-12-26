@@ -109,6 +109,19 @@ const (
 // /runner/v1/sessions/{id}.
 const ACPSessionsCapability = "acp-sessions-v1"
 
+// SessionMetaPreviewCapability advertises that this runner exposes
+// GET /runner/v1/session-meta[?folderId=<id>] to preview pre-turn ACP
+// configOptions and availableCommands for an enrolled folder or global defaults.
+const SessionMetaPreviewCapability = "session-meta-preview-v1"
+
+// SessionMetaResponse is returned by GET /runner/v1/session-meta.
+type SessionMetaResponse struct {
+	Harness           string                     `json:"harness,omitempty"`
+	FolderID          string                     `json:"folderId,omitempty"`
+	ConfigOptions     []harness.ConfigOption     `json:"configOptions,omitempty"`
+	AvailableCommands []harness.AvailableCommand `json:"availableCommands,omitempty"`
+}
+
 // SessionConfigRequest updates one live config option on an idle pooled ACP session.
 type SessionConfigRequest struct {
 	ConfigID string `json:"configId"`
@@ -324,13 +337,14 @@ type WorkspaceFileResolveResponse struct {
 
 // HarnessCapability describes an installed harness and its readiness.
 type HarnessCapability struct {
-	Name          string                 `json:"name"`
-	Version       string                 `json:"version"`
-	Ready         bool                   `json:"ready"`
-	HostAuth      string                 `json:"hostAuth,omitempty"`
-	Reasons       []string               `json:"reasons,omitempty"`
-	Models        []harness.Model        `json:"models,omitempty"`
-	ConfigOptions []harness.ConfigOption `json:"configOptions,omitempty"`
+	Name              string                     `json:"name"`
+	Version           string                     `json:"version"`
+	Ready             bool                       `json:"ready"`
+	HostAuth          string                     `json:"hostAuth,omitempty"`
+	Reasons           []string                   `json:"reasons,omitempty"`
+	Models            []harness.Model            `json:"models,omitempty"`
+	ConfigOptions     []harness.ConfigOption     `json:"configOptions,omitempty"`
+	AvailableCommands []harness.AvailableCommand `json:"availableCommands,omitempty"`
 }
 
 // Capacity is the execution capacity advertised by a runner.

@@ -159,6 +159,11 @@ type Config struct {
 	// railgrid-attachment://<id> Markdown links. Optional; nil leaves reply
 	// image paths unchanged.
 	StoreOutputImage func(ctx context.Context, img OutputImage) (string, error)
+	// TurnInstructions carries turn-scoped guidance (such as /slash-selected
+	// skills, attachment notices, and preview annotations) prepended to
+	// StartRequest.Instructions before the user's message so SystemPrompt
+	// remains strictly session-invariant across turns.
+	TurnInstructions []string
 }
 
 // OutputImage is a verified raster image exported by a runner from a
@@ -574,7 +579,7 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 	}
 	req.ApprovedInput = approved
 	req.SystemPrompt = systemPrompt(in.System, in.Messages)
-	req.Instructions = instructions(in.Messages, req.SessionID != "")
+	req.Instructions = instructions(in.Messages, req.SessionID != "", t.cfg.TurnInstructions...)
 	if strings.TrimSpace(req.Instructions) == "" {
 		return req, errors.New("the turn has nothing to ask the harness")
 	}

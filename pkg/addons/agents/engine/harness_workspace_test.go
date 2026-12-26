@@ -209,9 +209,13 @@ func TestHarnessPlanInjectsSelectedAndPinnedSkills(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "runbook"},
 		Spec:       aiv1alpha1.SkillSpec{Document: "---\nname: runbook\ndescription: Ops runbook.\ntags: [ops]\n---\nRunbook body.\n"},
 	}
+	agentTagged := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "design-guide"},
+		Spec:       aiv1alpha1.SkillSpec{Document: "---\nname: design-guide\ndescription: Design guide.\ntags: [design]\n---\nDesign guide body.\n"},
+	}
 	agent := harnessAgent("coder")
 	agent.Spec.Skills = []agentsv1alpha1.LocalObjectReference{{Name: "house-style"}}
-	c := fakes.Client(agent, pinned, selected, tagged)
+	c := fakes.Client(agent, pinned, selected, tagged, agentTagged)
 	adapter, err := New(Options{
 		Hooks:          &Hooks{Clusters: fakes.Manager{C: c}, Identities: allowAllIdentities{}, Store: storememory.New()},
 		Store:          assistantmemory.New(),
@@ -225,6 +229,10 @@ func TestHarnessPlanInjectsSelectedAndPinnedSkills(t *testing.T) {
 	t.Cleanup(adapter.Close)
 
 	scope := assistant.Scope{Cluster: cluster, OwnerKind: OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+	tcBase := assistantengine.TurnContext{
+		Session: assistant.Session{Scope: scope, ID: "s1"},
+		Turn:    assistant.Turn{ID: "t0", Cluster: cluster, SessionID: "s1", Trigger: "chat", Actor: "alice"},
+	}
 	tc := assistantengine.TurnContext{
 		Session: assistant.Session{Scope: scope, ID: "s1"},
 		Turn:    assistant.Turn{ID: "t1", Cluster: cluster, SessionID: "s1", Trigger: "chat", Actor: "alice"},
@@ -236,31 +244,54 @@ func TestHarnessPlanInjectsSelectedAndPinnedSkills(t *testing.T) {
 		Harness:   agent.Spec.Runtime.Harness,
 		Model:     "claude-sonnet",
 		Skills:    []string{"house-style"},
+		SkillTags: []string{"design"},
 		Workspace: c,
 		Token:     func(context.Context) (string, time.Time, error) { return "token", time.Now().Add(time.Hour), nil },
 	}
 
-	// 1. With Workspace MCP: pinned, selected, resource/tool hints, and tag shortlist are injected.
+	// 1. With Workspace MCP: pinned + agent SkillTags + tool hints go into session-invariant plan.System;
+	// /slash-selected skills + turn-only skillTags go into TurnInstructions so plan.System stays identical across turns.
+	planBase, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, tp, tcBase)
+	if err != nil {
+		t.Fatalf("harnessPlan (base): %v", err)
+	}
 	plan, err := adapter.harnessPlan(ctx, tools.Workspace{Cluster: cluster}, tp, tc)
 	if err != nil {
 		t.Fatalf("harnessPlan (with MCP): %v", err)
 	}
-	joined := strings.Join(plan.System, "\n\n")
+	joinedSystem := strings.Join(plan.System, "\n\n")
+	if joinedSystem != strings.Join(planBase.System, "\n\n") {
+		t.Fatalf("plan.System mutated when turn added selected skill and turn skillTags:\nbase:\n%s\nwith turn:\n%s", strings.Join(planBase.System, "\n\n"), joinedSystem)
+	}
 	for _, want := range []string{
 		`<pinned_skill id="workspace:house-style" name="house-style" scope="workspace">`,
 		"Pinned style guidance.",
-		`<selected_skill id="workspace:deploy" name="deploy" scope="workspace">`,
-		"Always run smoke tests before deploy.",
 		skills.SearchToolName,
 		skills.ReadToolName,
+		"workspace:design-guide",
+	} {
+		if !strings.Contains(joinedSystem, want) {
+			t.Errorf("with MCP, plan.System missing %q:\n%s", want, joinedSystem)
+		}
+	}
+	for _, forbid := range []string{`<selected_skill`, "Always run smoke tests before deploy.", "workspace:runbook"} {
+		if strings.Contains(joinedSystem, forbid) {
+			t.Errorf("with MCP, plan.System should stay session-invariant and omit %q:\n%s", forbid, joinedSystem)
+		}
+	}
+	cfgWithMCP := plan.RuntimeConfig.(harnessruntime.Config)
+	joinedTurn := strings.Join(cfgWithMCP.TurnInstructions, "\n\n")
+	for _, want := range []string{
+		`<selected_skill id="workspace:deploy" name="deploy" scope="workspace">`,
+		"Always run smoke tests before deploy.",
 		"workspace:runbook",
 	} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("with MCP, plan.System missing %q:\n%s", want, joined)
+		if !strings.Contains(joinedTurn, want) {
+			t.Errorf("with MCP, TurnInstructions missing %q:\n%s", want, joinedTurn)
 		}
 	}
 
-	// 2. With WorkspaceAccessNone (no Workspace MCP): pinned/selected bodies still inline, no tool hints or shortlist.
+	// 2. With WorkspaceAccessNone (no Workspace MCP): pinned stays in plan.System, selected goes to TurnInstructions; no tool hints or shortlist.
 	agentNoWS := agent.DeepCopy()
 	agentNoWS.Spec.WorkspacePermissions = agentsv1alpha1.WorkspaceAccessNone
 	tpNoWS := *tp
@@ -270,19 +301,26 @@ func TestHarnessPlanInjectsSelectedAndPinnedSkills(t *testing.T) {
 		t.Fatalf("harnessPlan (no MCP): %v", err)
 	}
 	joinedNoWS := strings.Join(planNoWS.System, "\n\n")
+	joinedNoWSTurn := strings.Join(planNoWS.RuntimeConfig.(harnessruntime.Config).TurnInstructions, "\n\n")
 	for _, want := range []string{
 		`<pinned_skill id="workspace:house-style" name="house-style" scope="workspace">`,
 		"Pinned style guidance.",
-		`<selected_skill id="workspace:deploy" name="deploy" scope="workspace">`,
-		"Always run smoke tests before deploy.",
 	} {
 		if !strings.Contains(joinedNoWS, want) {
 			t.Errorf("no MCP, plan.System missing %q:\n%s", want, joinedNoWS)
 		}
 	}
-	for _, forbid := range []string{skills.SearchToolName, skills.ReadToolName, "workspace:runbook"} {
-		if strings.Contains(joinedNoWS, forbid) {
-			t.Errorf("no MCP, plan.System should not contain %q:\n%s", forbid, joinedNoWS)
+	for _, want := range []string{
+		`<selected_skill id="workspace:deploy" name="deploy" scope="workspace">`,
+		"Always run smoke tests before deploy.",
+	} {
+		if !strings.Contains(joinedNoWSTurn, want) {
+			t.Errorf("no MCP, TurnInstructions missing %q:\n%s", want, joinedNoWSTurn)
+		}
+	}
+	for _, forbid := range []string{skills.SearchToolName, skills.ReadToolName, "workspace:runbook", "workspace:design-guide"} {
+		if strings.Contains(joinedNoWS+"\n"+joinedNoWSTurn, forbid) {
+			t.Errorf("no MCP should not contain %q:\nsystem=%s\nturn=%s", forbid, joinedNoWS, joinedNoWSTurn)
 		}
 	}
 
@@ -295,7 +333,7 @@ func TestHarnessPlanInjectsSelectedAndPinnedSkills(t *testing.T) {
 	if err != nil {
 		t.Fatalf("harnessPlan (no MCP, no skills): %v", err)
 	}
-	joinedNoSkills := strings.Join(planNoSkills.System, "\n\n")
+	joinedNoSkills := strings.Join(planNoSkills.System, "\n\n") + "\n" + strings.Join(planNoSkills.RuntimeConfig.(harnessruntime.Config).TurnInstructions, "\n\n")
 	if strings.Contains(joinedNoSkills, "Skills are guidance") || strings.Contains(joinedNoSkills, skills.SearchToolName) {
 		t.Errorf("no MCP & no pinned/selected skills should not inject skills preamble:\n%s", joinedNoSkills)
 	}

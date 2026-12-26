@@ -959,6 +959,32 @@ func (c *Client) ListFolderBranches(ctx context.Context, folderID string) (runne
 	return out, nil
 }
 
+// SessionMeta queries pre-turn ACP configOptions and availableCommands for an
+// enrolled folderID (or empty string for global harness defaults).
+func (c *Client) SessionMeta(ctx context.Context, folderID string) (runner.SessionMetaResponse, error) {
+	folderID = strings.TrimSpace(folderID)
+	if folderID != "" && !identifier.MatchString(folderID) {
+		return runner.SessionMetaResponse{}, errors.New("runner client: folderID must be a valid identifier")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.SessionMetaResponse{}, err
+	}
+	u := base + "/runner/v1/session-meta"
+	if folderID != "" {
+		u += "?" + url.Values{"folderId": {folderID}}.Encode()
+	}
+	resp, err := c.do(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return runner.SessionMetaResponse{}, err
+	}
+	var out runner.SessionMetaResponse
+	if err := readJSON(resp, &out); err != nil {
+		return runner.SessionMetaResponse{}, err
+	}
+	return out, nil
+}
+
 // ListFolderWorkspaces lists managed and external git worktrees eligible for reuse.
 func (c *Client) ListFolderWorkspaces(ctx context.Context, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error) {
 	if !identifier.MatchString(primaryFolderID) {

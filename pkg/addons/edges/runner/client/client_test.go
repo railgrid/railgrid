@@ -40,6 +40,7 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	runnerharness "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 const (
@@ -1139,5 +1140,41 @@ func TestRefreshMCPTokens(t *testing.T) {
 	}
 	if receipt.AttemptID != "attempt-1" || receipt.AttemptEpoch != 2 || receipt.Phase != runner.PhaseRunning {
 		t.Fatalf("receipt = %+v", receipt)
+	}
+}
+
+func TestClientSessionMeta(t *testing.T) {
+	c, f := newFixtureClient(t, edgeObject(testEdge, testHarness), enrolledCapabilities())
+
+	var gotFolderID string
+	f.operation = func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/runner/v1/session-meta") {
+			http.NotFound(w, r)
+			return
+		}
+		gotFolderID = r.URL.Query().Get("folderId")
+		writeJSON(w, http.StatusOK, runner.SessionMetaResponse{
+			Harness:  "antigravity",
+			FolderID: gotFolderID,
+			AvailableCommands: []runnerharness.AvailableCommand{
+				{Name: "grill-me", Description: "Interview me to align on a plan."},
+			},
+		})
+	}
+
+	// Raw paths must fail locally before making any HTTP call.
+	if _, err := c.SessionMeta(context.Background(), "/etc/passwd"); err == nil {
+		t.Fatal("expected validation error for raw path folderID")
+	}
+	if len(f.seen()) != 0 {
+		t.Fatalf("unexpected HTTP call for raw path folderID: %+v", f.seen())
+	}
+
+	meta, err := c.SessionMeta(context.Background(), "repo-1")
+	if err != nil {
+		t.Fatalf("SessionMeta: %v", err)
+	}
+	if gotFolderID != "repo-1" || meta.Harness != "antigravity" || len(meta.AvailableCommands) != 1 || meta.AvailableCommands[0].Name != "grill-me" {
+		t.Fatalf("unexpected session-meta: %+v (folderId=%q)", meta, gotFolderID)
 	}
 }

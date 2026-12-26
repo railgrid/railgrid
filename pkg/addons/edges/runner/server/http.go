@@ -44,6 +44,8 @@ func (r *Runner) serveHTTP(w http.ResponseWriter, request *http.Request) {
 	switch {
 	case request.Method == http.MethodGet && path == "/runner/v1/capabilities":
 		writeJSON(w, http.StatusOK, r.Capabilities())
+	case request.Method == http.MethodGet && path == "/runner/v1/session-meta":
+		r.serveSessionMeta(w, request)
 	case request.Method == http.MethodPut && strings.HasPrefix(path, "/runner/v1/attempts/"):
 		r.serveAttemptInputPut(w, request, path)
 	case request.Method == http.MethodPost && path == "/runner/v1/attempts":
@@ -75,6 +77,23 @@ func (r *Runner) serveHTTP(w http.ResponseWriter, request *http.Request) {
 	default:
 		writeHTTPError(w, http.StatusNotFound, protocolError(runner.ErrorUnavailable, false, "runner route not found", nil))
 	}
+}
+
+func (r *Runner) serveSessionMeta(w http.ResponseWriter, request *http.Request) {
+	q := request.URL.Query()
+	for key := range q {
+		if key != "folderId" {
+			writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("unsupported query parameter %q", key), nil))
+			return
+		}
+	}
+	folderID := strings.TrimSpace(q.Get("folderId"))
+	resp, err := r.SessionMeta(request.Context(), folderID)
+	if err != nil {
+		writeRunnerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (r *Runner) serveSession(w http.ResponseWriter, request *http.Request, path string) {

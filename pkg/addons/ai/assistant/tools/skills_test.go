@@ -471,3 +471,77 @@ type failingListReader struct {
 func (failingListReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
 	return errors.New("catalog unavailable")
 }
+
+func TestSkillsOpenPartitioned(t *testing.T) {
+	ctx := context.Background()
+	reader := fake.NewClientBuilder().WithScheme(aischeme.NewScheme()).WithObjects(
+		skillObject("pinned-a", "---\nname: pinned-a\ndescription: Always pinned.\n---\nPinned body.\n",
+			aiv1alpha1.SkillResource{Name: "ref.md", Content: "ref"}),
+		skillObject("selected-b", "---\nname: selected-b\ndescription: Chosen for this turn.\n---\nSelected body.\n",
+			aiv1alpha1.SkillResource{Name: "sel.md", Content: "sel"}),
+		skillObject("agent-tag-skill", "---\nname: agent-tag-skill\ndescription: Agent tagged.\ntags: [design]\n---\nAgent tag body.\n"),
+		skillObject("turn-tag-skill", "---\nname: turn-tag-skill\ndescription: Turn tagged.\ntags: [ops]\n---\nTurn tag body.\n"),
+	).Build()
+
+	base, err := Skills{
+		Reader: reader,
+		Pinned: []string{"pinned-a"},
+		Tags:   []string{"design"},
+	}.OpenPartitioned(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatalf("OpenPartitioned (base): %v", err)
+	}
+	if len(base.Instructions) != 1 || len(base.TurnInstructions) != 0 {
+		t.Fatalf("base = %+v, want 1 session instruction and 0 turn instructions", base)
+	}
+
+	withTurn, err := Skills{
+		Reader:   reader,
+		Pinned:   []string{"pinned-a"},
+		Selected: []string{"workspace:selected-b"},
+		Tags:     []string{"design"},
+		TurnTags: []string{"ops"},
+	}.OpenPartitioned(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatalf("OpenPartitioned (withTurn): %v", err)
+	}
+	// Session instructions must be byte-for-byte identical regardless of turn selection / turn tags.
+	if strings.Join(withTurn.Instructions, "\n") != strings.Join(base.Instructions, "\n") {
+		t.Fatalf("session instructions changed across turns:\nbase:\n%s\nwithTurn:\n%s", base.Instructions, withTurn.Instructions)
+	}
+	if len(withTurn.TurnInstructions) != 1 {
+		t.Fatalf("expected 1 turn instruction, got %d", len(withTurn.TurnInstructions))
+	}
+	turnInstr := withTurn.TurnInstructions[0]
+	for _, want := range []string{
+		`<selected_skill id="workspace:selected-b" name="selected-b" scope="workspace">`,
+		"Selected body.",
+		`Files of skill "workspace:selected-b", read with skills_read: sel.md`,
+		"workspace:turn-tag-skill",
+	} {
+		if !strings.Contains(turnInstr, want) {
+			t.Errorf("turn instructions missing %q:\n%s", want, turnInstr)
+		}
+	}
+	for _, forbid := range []string{"pinned-a", "agent-tag-skill"} {
+		if strings.Contains(turnInstr, forbid) {
+			t.Errorf("turn instructions should not duplicate session-invariant %q:\n%s", forbid, turnInstr)
+		}
+	}
+
+	// WithoutTools + no pinned skills + selected skill: session instructions stay empty, turn instructions carry preamble + selected skill.
+	noToolsBase, err := Skills{Reader: reader, WithoutTools: true}.OpenPartitioned(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatalf("OpenPartitioned (WithoutTools base): %v", err)
+	}
+	noToolsSel, err := Skills{Reader: reader, Selected: []string{"workspace:selected-b"}, WithoutTools: true}.OpenPartitioned(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatalf("OpenPartitioned (WithoutTools selected): %v", err)
+	}
+	if len(noToolsBase.Instructions) != 0 || len(noToolsSel.Instructions) != 0 {
+		t.Fatalf("WithoutTools session instructions should stay empty: base=%v sel=%v", noToolsBase.Instructions, noToolsSel.Instructions)
+	}
+	if len(noToolsSel.TurnInstructions) != 1 || !strings.Contains(noToolsSel.TurnInstructions[0], skillPreamble) || !strings.Contains(noToolsSel.TurnInstructions[0], "Selected body.") {
+		t.Fatalf("WithoutTools turn instructions = %v", noToolsSel.TurnInstructions)
+	}
+}

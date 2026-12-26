@@ -67,6 +67,20 @@ type ConfigOption struct {
 	Options      []ConfigOptionEntry `json:"options,omitempty"`
 }
 
+// AvailableCommand represents one slash command advertised by an ACP harness.
+type AvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	InputHint   string `json:"inputHint,omitempty"`
+}
+
+// SessionMeta holds pre-turn ACP session metadata (non-model ceiling-filtered
+// configOptions and bounded availableCommands) discovered for a workspace.
+type SessionMeta struct {
+	ConfigOptions     []ConfigOption     `json:"configOptions,omitempty"`
+	AvailableCommands []AvailableCommand `json:"availableCommands,omitempty"`
+}
+
 // CloneConfigOptions returns a deep copy of a ConfigOption slice.
 func CloneConfigOptions(opts []ConfigOption) []ConfigOption {
 	if len(opts) == 0 {
@@ -80,6 +94,14 @@ func CloneConfigOptions(opts []ConfigOption) []ConfigOption {
 		}
 	}
 	return out
+}
+
+// CloneAvailableCommands returns a defensive copy of an AvailableCommand slice.
+func CloneAvailableCommands(cmds []AvailableCommand) []AvailableCommand {
+	if len(cmds) == 0 {
+		return nil
+	}
+	return append([]AvailableCommand(nil), cmds...)
 }
 
 // MergeToolDiffs merges incoming diff summaries into existing by file Path,

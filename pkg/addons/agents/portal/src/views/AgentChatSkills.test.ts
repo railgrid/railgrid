@@ -37,9 +37,13 @@ const compiledSkills = ts.transpileModule(
 
 function setupAgentChatSkills(options: {
   runtimeType?: 'Model' | 'Harness'
+  harness?: string
   catalogSkills?: Array<{ id: string; name: string; description?: string; scope: string; enabled: boolean }>
   supported?: boolean
   reason?: string
+  liveCommands?: Array<{ name: string; description?: string }>
+  previewCommands?: Array<{ name: string; description?: string }>
+  previewHarness?: string
 } = {}) {
   const props = ref<Record<string, unknown>>({
     name: 'assistant-a',
@@ -65,7 +69,10 @@ function setupAgentChatSkills(options: {
   const agent = ref({
     metadata: { name: 'assistant-a' },
     spec: {
-      runtime: { type: options.runtimeType ?? 'Model' },
+      runtime: {
+        type: options.runtimeType ?? 'Model',
+        ...(options.runtimeType === 'Harness' ? { harness: { harness: options.harness ?? 'antigravity' } } : {}),
+      },
       skills: [{ name: 'deploy' }],
     },
   })
@@ -73,6 +80,25 @@ function setupAgentChatSkills(options: {
   const messagesHasSnapshot = ref(true)
   const selectingSessionID = ref('')
   const chat = ref({ sessionID: '' })
+  const liveCommandsRef = ref(options.liveCommands ?? [])
+  const previewSessionMeta = ref(
+    options.previewCommands
+      ? { harness: options.previewHarness ?? options.harness, configOptions: [], availableCommands: options.previewCommands }
+      : null,
+  )
+  const previewSessionMetaAgent = ref(options.previewCommands ? 'assistant-a' : '')
+  const harnessLabelForName = (name?: string) => {
+    const k = (name || '').toLowerCase()
+    if (k === 'antigravity') return 'Antigravity'
+    if (k === 'claude' || k === 'claude-code') return 'Claude Code'
+    if (k === 'codex') return 'Codex'
+    return ''
+  }
+  const harnessDisplayLabel = computed(() => (
+    agent.value.spec.runtime.type === 'Harness'
+      ? (harnessLabelForName((agent.value.spec.runtime as { harness?: { harness?: string } }).harness?.harness) || 'Harness')
+      : ''
+  ))
   const turn = ref(null)
   const stopping = ref(false)
   const draft = ref('')
@@ -90,26 +116,28 @@ function setupAgentChatSkills(options: {
     'draft', 'contentParts', 'attachmentsUnavailable', 'sending', 'agentReady', 'sessionPlanMode', 'acpPlanBinding', 'acpPlanActive', 'draftLoading',
     'draftReceipts', 'draftSkillIDs', 'draftCommandIDs', 'toast', 'captureAuthority', 'authorityIsCurrent',
     'getCachedSkillCatalog', 'loadOrDedupeSkillCatalog',
+    'previewSessionMeta', 'previewSessionMetaAgent', 'harnessDisplayLabel', 'harnessLabelForName',
     `return (() => {
       const propsProxy = new Proxy({}, { get: (_t, k) => props.value[k] });
       ${compiledSkills.replace(/props\./g, 'propsProxy.')}
       return {
         agentSkills, skillCatalog, skillCatalogAgent, skillInputCapabilities, skillsAvailable,
         skillsUnavailableReason, composerAttachmentsUnavailableLabel, composerAttachmentsUnavailableReason,
-        enabledComposerSkills, composerCommands, skillLabels,
+        enabledComposerSkills, harnessCommands, composerCommands, skillLabels,
         selectedComposerSkills, draftSkills, composerHasContent, harnessBacked, loadSkillCatalog,
       };
     })()`,
   )(
     computed, ref, watch, props, agent,
-    sessionID, messagesHasSnapshot, selectingSessionID, chat, ref(0), () => [], turn, stopping,
+    sessionID, messagesHasSnapshot, selectingSessionID, chat, ref(0), () => liveCommandsRef.value, turn, stopping,
     draft, contentParts, attachmentsUnavailable, sending, agentReady, sessionPlanMode, ref(null), ref(false), draftLoading,
     () => [], draftSkillIDs, draftCommandIDs, (kind: string, message: string) => toasts.push({ kind, message }),
     () => ({ api: props.value.api }), () => true,
     () => undefined, (_c: string, _a: string, _k: string, load: () => Promise<unknown>) => load(),
+    previewSessionMeta, previewSessionMetaAgent, harnessDisplayLabel, harnessLabelForName,
   )
 
-  return { props, agent, draft, contentParts, attachmentsUnavailable, toasts, ...state }
+  return { props, agent, draft, contentParts, attachmentsUnavailable, toasts, liveCommandsRef, previewSessionMeta, ...state }
 }
 
 describe('AgentChat /skill command palette integration', () => {
@@ -350,5 +378,39 @@ describe('AgentChat /skill command palette integration', () => {
 
     s.contentParts.value = [{ type: 'command', commandID: 'plan', label: 'plan' }]
     expect(s.composerHasContent.value).toBe(true)
+  })
+
+  it('surfaces preview harness commands on turn 0 with harness icon and source badge, preferring live commands once active', async () => {
+    const s = setupAgentChatSkills({
+      runtimeType: 'Harness',
+      harness: 'antigravity',
+      supported: true,
+      previewCommands: [{ name: 'grill-me', description: 'Interview me to align on a plan.' }],
+    })
+    await nextTick()
+    await Promise.resolve()
+
+    const previewCmd = s.composerCommands.value.find((c: { id: string }) => c.id === 'grill-me')
+    expect(previewCmd).toEqual({
+      id: 'grill-me',
+      label: 'grill-me',
+      description: 'Interview me to align on a plan.',
+      action: true,
+      icon: 'harness',
+      badge: 'Antigravity',
+    })
+
+    // Once live availableCommands arrive, they take precedence over preview commands.
+    s.liveCommandsRef.value = [{ name: 'live-only', description: 'From live session' }]
+    await nextTick()
+    expect(s.composerCommands.value.some((c: { id: string }) => c.id === 'live-only')).toBe(true)
+    expect(s.composerCommands.value.some((c: { id: string }) => c.id === 'grill-me')).toBe(false)
+    const liveCmd = s.composerCommands.value.find((c: { id: string }) => c.id === 'live-only')
+    expect(liveCmd?.icon).toBe('harness')
+    expect(liveCmd?.badge).toBe('Antigravity')
+
+    // Ensure AgentChat wires unified getAgentEdgeSessionMeta reactively with activePreviewFolderID.
+    expect(chatSource).toContain('getAgentEdgeSessionMeta')
+    expect(chatSource).toContain('activePreviewFolderID')
   })
 })

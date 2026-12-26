@@ -218,6 +218,9 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	if _, ok := adapter.(harness.SessionController); ok {
 		verificationCapabilities = appendUnique(verificationCapabilities, runner.ACPSessionsCapability)
 	}
+	if _, ok := adapter.(harness.SessionMetaProber); ok {
+		verificationCapabilities = appendUnique(verificationCapabilities, runner.SessionMetaPreviewCapability)
+	}
 	if adapterSupportsSteer(adapter) {
 		verificationCapabilities = appendUnique(verificationCapabilities, runner.SteerCapability)
 	}
@@ -233,13 +236,14 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		harnessReasons = append(harnessReasons, reason)
 	}
 	capabilities.Harnesses = []runner.HarnessCapability{{
-		Name:          info.Name,
-		Version:       info.Version,
-		Ready:         probeErr == nil && info.Ready && len(info.Reasons) == 0,
-		HostAuth:      info.HostAuth,
-		Reasons:       harnessReasons,
-		Models:        harness.CloneModels(info.Models),
-		ConfigOptions: harness.CloneConfigOptions(info.ConfigOptions),
+		Name:              info.Name,
+		Version:           info.Version,
+		Ready:             probeErr == nil && info.Ready && len(info.Reasons) == 0,
+		HostAuth:          info.HostAuth,
+		Reasons:           harnessReasons,
+		Models:            harness.CloneModels(info.Models),
+		ConfigOptions:     harness.CloneConfigOptions(info.ConfigOptions),
+		AvailableCommands: harness.CloneAvailableCommands(info.AvailableCommands),
 	}}
 	capabilities.Reasons = append(capabilities.Reasons, info.Reasons...)
 	if !info.Ready && probeErr == nil && len(info.Reasons) == 0 {
@@ -399,6 +403,7 @@ func (r *Runner) capabilitiesLocked() runner.Capabilities {
 		c.Harnesses[i].Reasons = append([]string(nil), h.Reasons...)
 		c.Harnesses[i].Models = harness.CloneModels(h.Models)
 		c.Harnesses[i].ConfigOptions = harness.CloneConfigOptions(h.ConfigOptions)
+		c.Harnesses[i].AvailableCommands = harness.CloneAvailableCommands(h.AvailableCommands)
 	}
 	c.Toolchains = append([]string(nil), c.Toolchains...)
 	c.Environment = append([]string(nil), c.Environment...)
@@ -994,6 +999,67 @@ func (r *Runner) Resume(ctx context.Context, request runner.ResumeRequest) (runn
 		return runner.Receipt{}, protocolError(runner.ErrorUnavailable, true, "persist starting resume: "+err.Error(), &attempt.Receipt)
 	}
 	return receiptForResponse(attempt.Receipt), nil
+}
+
+// SessionMeta previews pre-turn ACP configOptions and availableCommands for an
+// enrolled folderID (or global defaults when folderID is empty). Raw filesystem
+// paths are never accepted; folderID must match an enrolled folder identifier.
+func (r *Runner) SessionMeta(ctx context.Context, folderID string) (runner.SessionMetaResponse, error) {
+	r.mu.Lock()
+	closed := r.closed
+	var harnessName string
+	var cachedOpts []harness.ConfigOption
+	var cachedCmds []harness.AvailableCommand
+	if len(r.capabilities.Harnesses) > 0 {
+		h := r.capabilities.Harnesses[0]
+		harnessName = h.Name
+		cachedOpts = harness.CloneConfigOptions(h.ConfigOptions)
+		cachedCmds = harness.CloneAvailableCommands(h.AvailableCommands)
+	}
+	r.mu.Unlock()
+	if closed {
+		return runner.SessionMetaResponse{}, protocolError(runner.ErrorUnavailable, false, "runner is shutting down", nil)
+	}
+	folderID = strings.TrimSpace(folderID)
+	var cwd string
+	if folderID != "" {
+		if !identifierPattern.MatchString(folderID) {
+			return runner.SessionMetaResponse{}, protocolError(runner.ErrorInvalidRequest, false, "folderId must be a valid identifier", nil)
+		}
+		enrolled, ok := r.cfg.findEnrolledFolder(folderID)
+		if !ok {
+			return runner.SessionMetaResponse{}, protocolError(runner.ErrorNotFound, false, fmt.Sprintf("enrolled folder %q not found", folderID), nil)
+		}
+		cwd = enrolled.Path
+	}
+
+	resp := runner.SessionMetaResponse{
+		Harness:           harnessName,
+		FolderID:          folderID,
+		ConfigOptions:     cachedOpts,
+		AvailableCommands: cachedCmds,
+	}
+	prober, ok := r.adapter.(harness.SessionMetaProber)
+	if !ok {
+		return resp, nil
+	}
+	meta, err := prober.ProbeSessionMeta(ctx, cwd)
+	if err != nil {
+		if ctx.Err() != nil {
+			return runner.SessionMetaResponse{}, protocolError(runner.ErrorUnavailable, true, ctx.Err().Error(), nil)
+		}
+		if len(cachedOpts) > 0 || len(cachedCmds) > 0 {
+			return resp, nil
+		}
+		return runner.SessionMetaResponse{}, protocolError(runner.ErrorUnavailable, true, err.Error(), nil)
+	}
+	if len(meta.ConfigOptions) > 0 {
+		resp.ConfigOptions = harness.CloneConfigOptions(meta.ConfigOptions)
+	}
+	if meta.AvailableCommands != nil {
+		resp.AvailableCommands = harness.CloneAvailableCommands(meta.AvailableCommands)
+	}
+	return resp, nil
 }
 
 // SetSessionConfig applies a live configuration update to an idle pooled ACP
