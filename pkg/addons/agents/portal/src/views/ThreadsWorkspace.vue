@@ -206,6 +206,7 @@ import {
 import { isWaitingOnQuestion, sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type RequestKind, type Session, type SubagentCall, type ToolUI, type TrackedPullRequest, type TurnStatus } from '../types'
 import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
 import { applySnapshot, emptyChatState, openPullRequestExternal, pendingRequests } from '../chat/reducer'
+import { compareTimestampsDesc, mergeSessionMonotonic } from '@portal/agentkit/thread/sessionFreshness'
 import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
 import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 import { useAgentReadiness } from '../vue/agentReadiness'
@@ -319,7 +320,7 @@ function sideQuestionParentID(session: Session): string {
 }
 
 function sortByUpdatedDesc(items: AggregateThread[]): AggregateThread[] {
-  return [...items].sort((a, b) => (b.session.updatedAt || '').localeCompare(a.session.updatedAt || ''))
+  return [...items].sort((a, b) => compareTimestampsDesc(a.session.updatedAt, b.session.updatedAt))
 }
 
 async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
@@ -1851,14 +1852,19 @@ onBeforeUnmount(() => {
 
 function replaceEntryRecord(agentName: string, updated: Session): void {
   if (updated.title?.trim()) clearPendingTitle(updated.id)
+  let mergedForActive = updated
   const replaceIn = (list: AggregateThread[]) => {
     const idx = list.findIndex(e => e.session.id === updated.id && e.agentName === agentName)
-    if (idx >= 0) list.splice(idx, 1, { ...list[idx], session: { ...list[idx].session, ...updated } })
+    if (idx >= 0) {
+      const merged = mergeSessionMonotonic(list[idx].session, updated)
+      mergedForActive = merged
+      list.splice(idx, 1, { ...list[idx], session: merged })
+    }
   }
   replaceIn(activeEntries.value)
   replaceIn(settledEntries.value)
   if (activeSessionID.value === updated.id && activeAgent.value === agentName) {
-    chatRef.value?.applyExternalSessionUpdate?.(updated)
+    chatRef.value?.applyExternalSessionUpdate?.(mergedForActive)
   }
 }
 
@@ -1895,7 +1901,7 @@ async function saveInlineRename(entry: AggregateThread, nextTitle: string): Prom
         if (previousPendingTitle && !previousSession.title?.trim()) {
           pendingTitles.value = { ...pendingTitles.value, [entry.session.id]: previousPendingTitle }
         }
-        replaceEntryRecord(entry.agentName, previousSession)
+        replaceEntryRecord(entry.agentName, { ...current.session, title: previousSession.title })
       }
       toast('error', `Could not rename thread: ${(error as Error).message}`)
     }
@@ -2590,7 +2596,7 @@ async function assignSessionFolder(agentName: string, session: Session, folderNa
     const updated = await props.api.editSession(agentName, { sessionID: session.id, settings: nextSettings })
     const replaceIn = (list: AggregateThread[]) => {
       const idx = list.findIndex(e => e.session.id === session.id && e.agentName === agentName)
-      if (idx >= 0) list.splice(idx, 1, { ...list[idx], session: updated })
+      if (idx >= 0) list.splice(idx, 1, { ...list[idx], session: mergeSessionMonotonic(list[idx].session, updated) })
     }
     replaceIn(activeEntries.value)
     replaceIn(settledEntries.value)
@@ -4293,7 +4299,7 @@ async function inspectAndNotifyBackgroundThread(entry: AggregateThread, prevTurn
     }
 
     if (!isTurnStatusActive(sess.activeTurnStatus)) {
-      const targetTurn = [...snapState.turns.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+      const targetTurn = [...snapState.turns.values()].sort((a, b) => compareTimestampsDesc(a.createdAt, b.createdAt))[0]
       if (!targetTurn || (targetTurn.status !== 'completed' && targetTurn.status !== 'failed')) return
       handleThreadNotification({
         agentName: entry.agentName,

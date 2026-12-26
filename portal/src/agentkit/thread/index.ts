@@ -53,6 +53,17 @@ export {
 } from './pullRequests'
 
 export {
+  compareSessionFreshness,
+  compareTimestamps,
+  compareTimestampsDesc,
+  isTimestampNewer,
+  mergeSessionMonotonic,
+  newerTimestamp,
+  pickFresherSession,
+  type MergeSessionMonotonicOptions,
+} from './sessionFreshness'
+
+export {
   activeRequestKindForTurn,
   isWaitingOnQuestion,
   pendingIsQuestion,

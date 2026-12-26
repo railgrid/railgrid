@@ -1605,4 +1605,95 @@ describe('reducer', () => {
     const opts = messages[1]?.approval?.options ?? []
     expect(opts.map(o => o.optionId)).toEqual(['allow', 'deny'])
   })
+
+  it('monotonically advances state.session.updatedAt and eventSeq on new SSE events without regressing', () => {
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      session: {
+        id: S,
+        createdBy: 'alice',
+        visibility: 'private',
+        title: 'Cached thread',
+        eventSeq: 5,
+        itemSeq: 2,
+        createdAt: '2026-12-26T01:27:30Z',
+        updatedAt: '2026-12-26T01:27:32Z',
+      },
+      turns: [],
+      items: [],
+      requests: [],
+      eventSeq: 5,
+    })
+
+    // Newer fractional-second event in the same second advances updatedAt and eventSeq
+    // without bumping sessionMetadataVersion.
+    const beforeMetaVersion = state.sessionMetadataVersion ?? 0
+    applyEvent(state, {
+      sessionID: S,
+      seq: 6,
+      turnID: 't-new',
+      type: 'turn.started',
+      createdAt: '2026-12-26T01:27:32.5Z',
+      data: { turn: turn('t-new', 'running', { createdAt: '2026-12-26T01:27:32.5Z' }) },
+    })
+    expect(state.session?.updatedAt).toBe('2026-12-26T01:27:32.5Z')
+    expect(state.session?.eventSeq).toBe(6)
+    expect(state.sessionMetadataVersion ?? 0).toBe(beforeMetaVersion)
+
+    // An event with an older createdAt advances eventSeq but never regresses updatedAt.
+    applyEvent(state, {
+      sessionID: S,
+      seq: 7,
+      turnID: 't-new',
+      type: 'turn.completed',
+      createdAt: '2026-12-26T01:27:32Z',
+      data: { turn: turn('t-new', 'completed', { createdAt: '2026-12-26T01:27:32.5Z' }) },
+    })
+    expect(state.session?.updatedAt).toBe('2026-12-26T01:27:32.5Z')
+    expect(state.session?.eventSeq).toBe(7)
+
+    // Ephemeral seq 0 events do not mutate session.updatedAt or session.eventSeq.
+    const refBeforeEphemeral = state.session
+    applyEvent(state, {
+      sessionID: S,
+      seq: 0,
+      turnID: 't-new',
+      itemID: 'r-1',
+      type: 'item.delta',
+      createdAt: '2026-12-26T01:29:00Z',
+      data: { type: 'reasoning', delta: 'thinking' },
+    })
+    expect(state.session).toBe(refBeforeEphemeral)
+    expect(state.session?.updatedAt).toBe('2026-12-26T01:27:32.5Z')
+    expect(state.session?.eventSeq).toBe(7)
+
+    // Overlapping seq <= lastSeq is ignored completely.
+    applyEvent(state, {
+      sessionID: S,
+      seq: 7,
+      type: 'turn.completed',
+      createdAt: '2026-12-26T01:30:00Z',
+      data: {},
+    })
+    expect(state.session?.updatedAt).toBe('2026-12-26T01:27:32.5Z')
+
+    // session.updated bumps sessionMetadataVersion.
+    applyEvent(state, {
+      sessionID: S,
+      seq: 8,
+      type: 'session.updated',
+      createdAt: '2026-12-26T01:28:00Z',
+      data: {
+        session: {
+          ...state.session!,
+          title: 'Renamed on server',
+          eventSeq: 8,
+          updatedAt: '2026-12-26T01:28:00Z',
+        },
+      },
+    })
+    expect(state.session?.title).toBe('Renamed on server')
+    expect(state.session?.updatedAt).toBe('2026-12-26T01:28:00Z')
+    expect(state.sessionMetadataVersion).toBe(beforeMetaVersion + 1)
+  })
 })
