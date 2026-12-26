@@ -1228,10 +1228,15 @@ func testSessionSnapshot(t *testing.T, s store.Store) {
 		t.Fatalf("bob snapshot err = %v, want ErrNotFound", err)
 	}
 
-	// ListSessions / GetSession expose active turn while active.
+	// ListSessions / GetSession / UpdateSession expose active turn while active.
 	listed := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{}))
 	if len(listed.Sessions) != 1 || listed.Sessions[0].ActiveTurnID != tr2.ID || listed.Sessions[0].ActiveTurnStatus != assistant.TurnRunning {
 		t.Fatalf("listed session active turn = %+v", listed.Sessions)
+	}
+	renamed := "Updated title"
+	updated := must(s.UpdateSession(ctx(t), scope, sess.ID, store.SessionUpdate{Title: &renamed}))
+	if updated.ActiveTurnID != tr2.ID || updated.ActiveTurnStatus != assistant.TurnRunning {
+		t.Fatalf("updated session active turn = %+v, want %s/%s", updated, tr2.ID, assistant.TurnRunning)
 	}
 
 	snap := must(s.SessionSnapshot(ctx(t), scope, alice, sess.ID, store.ListOptions{Limit: 100}))

@@ -91,13 +91,14 @@ type Store struct {
 	// silently drops the subscription.
 	dsn string
 
-	instanceID string
-	watchers   storeutil.Broadcaster
-	ephemeral  storeutil.EventBroadcaster
-	turnFeed   feed.Feed[store.TurnChange]
-	listenOnce sync.Once
-	listener   *pq.Listener
-	listening  atomic.Bool
+	instanceID      string
+	watchers        storeutil.Broadcaster
+	ephemeral       storeutil.EventBroadcaster
+	turnFeed        feed.Feed[store.TurnChange]
+	listenOnce      sync.Once
+	listener        *pq.Listener
+	listening       atomic.Bool
+	eventsListening atomic.Bool
 
 	stop chan struct{}
 	done chan struct{}
@@ -615,10 +616,14 @@ func (s *Store) UpdateSession(ctx context.Context, scope assistant.Scope, id str
 		args = append(args, *update.ExpectedTitle)
 		where += fmt.Sprintf(" AND title = $%d", len(args))
 	}
-	session, err := scanSession(s.db.QueryRowContext(ctx, `
-		UPDATE assistant_sessions SET `+strings.Join(set, ", ")+`
-		WHERE `+where+`
-		RETURNING `+sessionColumns, args...))
+	session, err := scanSessionWithActiveTurn(s.db.QueryRowContext(ctx, `
+		WITH updated AS (
+			UPDATE assistant_sessions SET `+strings.Join(set, ", ")+`
+			WHERE `+where+`
+			RETURNING `+sessionColumns+`
+		)
+		SELECT `+sessionSelectColumns+` FROM updated s
+		`+sessionActiveTurnJoin, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		if update.ExpectedTitle != nil {
 			var exists int
@@ -1393,6 +1398,10 @@ func (s *Store) listen(listener *pq.Listener, channel string, logger klog.Logger
 	for attempt := 1; ; attempt++ {
 		err := listener.Listen(channel)
 		if err == nil || errors.Is(err, pq.ErrChannelAlreadyOpen) {
+			if channel == NotifyChannel {
+				s.eventsListening.Store(true)
+				s.watchers.PublishAll()
+			}
 			if attempt > 1 && channel == TurnsNotifyChannel {
 				s.turnFeed.PublishResync()
 			}
@@ -1476,7 +1485,7 @@ func (s *Store) poll(interval time.Duration) {
 		case <-s.stop:
 			return
 		case <-ticker.C:
-			if !s.listening.Load() {
+			if !s.listening.Load() || !s.eventsListening.Load() {
 				s.watchers.PublishAll()
 			}
 		}
