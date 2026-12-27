@@ -59,6 +59,9 @@ const (
 	// that address, and the hub creates that pending User; the first sign-in
 	// with the address adopts it.
 	InviteEmailAnnotation = "tenants.railgrid.ai/invite-email"
+	// InvitedUserLabel marks a pending User created for an invitation until
+	// the person's first sign-in adopts it and removes the label.
+	InvitedUserLabel = "tenants.railgrid.ai/invited"
 )
 
 // MembershipName is the metadata.name of the Membership of user in the

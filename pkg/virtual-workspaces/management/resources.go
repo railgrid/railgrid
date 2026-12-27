@@ -50,10 +50,6 @@ var (
 // add-on workspaces are listed, and the Addon in each read, from kcp.
 const addonReadConcurrency = 8
 
-// invitedUserLabel marks a pending User created for an email invitation before
-// the person signs in for the first time (cleared on adoption in oidc.go).
-const invitedUserLabel = "tenants.railgrid.ai/invited"
-
 func (h *Handler) newStorage(gr schema.GroupResource, singular string, newObj, newList func() runtime.Object, columns []resource.Column, ops resource.Operations) *resource.Storage {
 	return resource.NewStorage(h.begin, gr, singular, newObj, newList, columns, ops)
 }
@@ -340,7 +336,7 @@ func (h *Handler) orgHasOtherLiveAdmin(ctx context.Context, orgName, excludeUser
 		if err != nil {
 			return false, err
 		}
-		if coAdmin.DeletionTimestamp == nil && coAdmin.Labels[invitedUserLabel] == "" {
+		if coAdmin.DeletionTimestamp == nil && coAdmin.Labels[tenancyv1alpha1.InvitedUserLabel] == "" {
 			return true, nil
 		}
 	}

@@ -799,7 +799,7 @@ func TestDeleteUserSoleAdminGuard(t *testing.T) {
 		_, err := p.client.TenantsV1alpha1().Users().Create(context.Background(), &tenancyv1alpha1.User{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:   pendingName,
-				Labels: map[string]string{invitedUserLabel: "true"},
+				Labels: map[string]string{tenancyv1alpha1.InvitedUserLabel: "true"},
 			},
 			Spec: tenancyv1alpha1.UserSpec{Email: "pending@example.com"},
 		}, metav1.CreateOptions{})

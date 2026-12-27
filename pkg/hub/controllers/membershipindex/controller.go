@@ -60,10 +60,6 @@ import (
 
 const controllerName = "membership-index"
 
-// invitedLabel marks a pending User created for an invitation; the first
-// sign-in with its email adopts it and drops the label.
-const invitedLabel = "tenants.railgrid.ai/invited"
-
 // Reconciler projects one User's Memberships into its index per reconcile.
 // The request name is the User's name.
 type Reconciler struct {
@@ -327,7 +323,7 @@ func (r *Reconciler) resolveInvitations(ctx context.Context, name string, member
 			// Awaiting first sign-in. Deliberately not the subject label:
 			// only the identity provider's callback may bind an identity to
 			// this account.
-			Labels: map[string]string{invitedLabel: "true"},
+			Labels: map[string]string{tenancyv1alpha1.InvitedUserLabel: "true"},
 		},
 		Spec: tenancyv1alpha1.UserSpec{
 			Email:        email,
@@ -347,7 +343,7 @@ func (r *Reconciler) resolveInvitations(ctx context.Context, name string, member
 // holds its address, and removes the pending User, when one appeared beside
 // it (a sign-in that did not adopt it). It reports whether it did.
 func (r *Reconciler) mergePendingUser(ctx context.Context, user *tenancyv1alpha1.User, memberships []tenancyv1alpha1.Membership) (bool, error) {
-	if user.Labels[invitedLabel] != "true" || identity.HasOIDCIdentity(user) || user.Spec.Email == "" {
+	if user.Labels[tenancyv1alpha1.InvitedUserLabel] != "true" || identity.HasOIDCIdentity(user) || user.Spec.Email == "" {
 		return false, nil
 	}
 	account, err := r.accountFor(ctx, user.Spec.Email, user.Name)
