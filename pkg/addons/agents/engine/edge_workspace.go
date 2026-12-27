@@ -34,6 +34,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	harnessruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	edgesv1alpha1 "github.com/railgrid/railgrid/pkg/addons/edges/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
@@ -981,12 +982,6 @@ func (a *Adapter) ListEdgeFolderWorkspaces(ctx context.Context, scope assistant.
 	return res, nil
 }
 
-// EdgeConfigOptionsResponse returns pre-turn ACP configOptions discovered by
-// the agent's edge runner.
-type EdgeConfigOptionsResponse struct {
-	ConfigOptions []runnerharness.ConfigOption `json:"configOptions"`
-}
-
 // EdgeSessionMetaResponse returns unified pre-turn ACP configOptions,
 // availableCommands, and harness name discovered by the agent's edge runner
 // (optionally scoped to an enrolled folderId).
@@ -1013,7 +1008,7 @@ func matchesHarnessCapabilityName(want, capName string) bool {
 func sessionMetaFromCapabilities(caps runner.Capabilities, want, maxMode string) EdgeSessionMetaResponse {
 	for _, h := range caps.Harnesses {
 		if matchesHarnessCapabilityName(want, h.Name) {
-			opts := runnerharness.FilterConfigOptions(runnerharness.CloneConfigOptions(h.ConfigOptions), maxMode)
+			opts := runnerharness.FilterConfigOptions(runnerharness.NonModelConfigOptions(runnerharness.CloneConfigOptions(h.ConfigOptions)), maxMode)
 			if opts == nil {
 				opts = []runnerharness.ConfigOption{}
 			}
@@ -1047,7 +1042,6 @@ func isUnsupportedSessionMetaError(err error) bool {
 		}
 		if httpErr.StatusCode == 404 {
 			if pe, ok := httpErr.ProtocolError(); ok && pe.Code == runner.ErrorNotFound {
-				// Explicit folder-not-found from a runner that supports session-meta.
 				return false
 			}
 			return true
@@ -1058,9 +1052,6 @@ func isUnsupportedSessionMetaError(err error) bool {
 		if protoErr.Code == runner.ErrorUnsupportedCapability {
 			return true
 		}
-		// Older runners answer unknown routes with HTTP 404 + JSON
-		// runner.Error{Code: "unavailable", Message: "runner route not found"},
-		// which runnerclient decodes as *runner.Error rather than *HTTPError.
 		if protoErr.Code == runner.ErrorUnavailable && strings.Contains(strings.ToLower(protoErr.Message), "route not found") {
 			return true
 		}
@@ -1070,8 +1061,7 @@ func isUnsupportedSessionMetaError(err error) bool {
 
 // EdgeSessionMeta queries the agent's edge runner for pre-turn ACP configOptions
 // and availableCommands (optionally scoped to an enrolled folderID), clamping
-// configOptions to the agent's autonomy ceiling and falling back cleanly on
-// 404/501 to rc.Capabilities() for older runners.
+// configOptions to the agent's autonomy ceiling.
 func (a *Adapter) EdgeSessionMeta(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (EdgeSessionMetaResponse, error) {
 	empty := EdgeSessionMetaResponse{
 		ConfigOptions:     []runnerharness.ConfigOption{},
@@ -1117,25 +1107,314 @@ func (a *Adapter) EdgeSessionMeta(ctx context.Context, cluster string, agent *ag
 	}, nil
 }
 
-// EdgeConfigOptions queries the agent's edge runner capabilities and returns
-// the advertised non-model ACP configOptions for the agent's harness, filtered
-// to the agent's configured autonomy ceiling.
-func (a *Adapter) EdgeConfigOptions(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (EdgeConfigOptionsResponse, error) {
+func (a *Adapter) lockEnsureSession(key string) func() {
+	a.ensureSessionMu.Lock()
+	if a.ensureSessionLocks == nil {
+		a.ensureSessionLocks = map[string]*sessionProjectLock{}
+	}
+	entry := a.ensureSessionLocks[key]
+	if entry == nil {
+		entry = &sessionProjectLock{}
+		a.ensureSessionLocks[key] = entry
+	}
+	entry.refs++
+	a.ensureSessionMu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		a.ensureSessionMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(a.ensureSessionLocks, key)
+		}
+		a.ensureSessionMu.Unlock()
+	}
+}
+
+func hasPromptedHarnessSessionForEdge(runtimeState json.RawMessage, addr string) bool {
+	if len(runtimeState) == 0 {
+		return false
+	}
+	var outer struct {
+		Harness struct {
+			SessionID string `json:"sessionID"`
+			Address   string `json:"address"`
+			Epoch     uint64 `json:"epoch"`
+			HasTurn   bool   `json:"hasTurn"`
+			PreOpened bool   `json:"preOpened"`
+		} `json:"harness"`
+	}
+	if json.Unmarshal(runtimeState, &outer) != nil {
+		return false
+	}
+	h := outer.Harness
+	if strings.TrimSpace(h.SessionID) == "" {
+		return false
+	}
+	if h.Address != "" && addr != "" && h.Address != addr {
+		return false
+	}
+	return h.HasTurn || (h.Epoch > 0 && !h.PreOpened)
+}
+
+func isSessionNotFoundOrUnsupported(err error) bool {
+	var httpErr *runnerclient.HTTPError
+	if errors.As(err, &httpErr) {
+		if httpErr.StatusCode == 404 || httpErr.StatusCode == 501 {
+			return true
+		}
+	}
+	var protoErr *runner.Error
+	if errors.As(err, &protoErr) {
+		if protoErr.Code == runner.ErrorNotFound || protoErr.Code == runner.ErrorUnsupportedCapability {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeSessionInfoSlices(info *runner.SessionInfo, maxMode string) {
+	info.ConfigOptions = runnerharness.FilterConfigOptions(runnerharness.NonModelConfigOptions(info.ConfigOptions), maxMode)
+	if info.ConfigOptions == nil {
+		info.ConfigOptions = []runnerharness.ConfigOption{}
+	}
+	if info.AvailableCommands == nil {
+		info.AvailableCommands = []runnerharness.AvailableCommand{}
+	}
+}
+
+// EnsureSession opens or attaches the runner-managed logical ACP session for a
+// harness thread and returns its authoritative configOptions, availableCommands,
+// and currentMode.
+func (a *Adapter) EnsureSession(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (runner.SessionInfo, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return runner.SessionInfo{}, fmt.Errorf("%w: sessionID is required", ErrWorkspaceInvalid)
+	}
+	unlock := a.lockEnsureSession(scope.Cluster + "\x00" + scope.Owner + "\x00" + sessionID)
+	defer unlock()
+	session, err := a.store.GetSession(ctx, scope, viewer, sessionID)
+	if err != nil {
+		return runner.SessionInfo{}, err
+	}
+	if session.Archived {
+		return runner.SessionInfo{}, fmt.Errorf("%w: session is archived", ErrWorkspaceInvalid)
+	}
+	if agent == nil || agent.Spec.Runtime.Harness == nil {
+		return runner.SessionInfo{}, fmt.Errorf("%w: agent does not use a harness runtime", ErrWorkspaceInvalid)
+	}
+	h := agent.Spec.Runtime.Harness
+	var rt map[string]json.RawMessage
+	if len(session.RuntimeState) > 0 {
+		_ = json.Unmarshal(session.RuntimeState, &rt)
+	}
+	if rt == nil {
+		rt = map[string]json.RawMessage{}
+	}
+	var harnessState struct {
+		SessionID                string `json:"sessionID"`
+		Address                  string `json:"address"`
+		Epoch                    uint64 `json:"epoch"`
+		HasTurn                  bool   `json:"hasTurn"`
+		PreOpened                bool   `json:"preOpened"`
+		FolderWorkspaceDiscarded bool   `json:"folderWorkspaceDiscarded"`
+	}
+	if raw := rt["harness"]; len(raw) > 0 {
+		_ = json.Unmarshal(raw, &harnessState)
+	}
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
-		return EdgeConfigOptionsResponse{ConfigOptions: []runnerharness.ConfigOption{}}, err
-	}
-	caps, err := rc.Capabilities(ctx)
-	if err != nil {
-		return EdgeConfigOptionsResponse{ConfigOptions: []runnerharness.ConfigOption{}}, err
-	}
-	want := ""
-	if agent != nil && agent.Spec.Runtime.Harness != nil {
-		want = string(agent.Spec.Runtime.Harness.Harness)
+		return runner.SessionInfo{}, err
 	}
 	maxMode := agentMaxPermissionMode(agent)
-	meta := sessionMetaFromCapabilities(caps, want, maxMode)
-	return EdgeConfigOptionsResponse{ConfigOptions: meta.ConfigOptions}, nil
+	taskKey := harnessruntime.TaskIDForSession(session.Scope, session.ID)
+	addr := harnessruntime.AddressForEdge(runnerclient.EdgeRef{
+		Cluster: cluster,
+		Kind:    h.EdgeRef.Kind,
+		Edge:    h.EdgeRef.Name,
+		Harness: string(h.Harness),
+	})
+	existingID := strings.TrimSpace(harnessState.SessionID)
+	sameEdge := harnessState.Address == "" || harnessState.Address == addr
+	priorTurns := session.ItemSeq > 0 || harnessState.HasTurn || (harnessState.Epoch > 0 && !harnessState.PreOpened)
+	if existingID != "" && sameEdge {
+		info, getErr := rc.GetSession(ctx, existingID)
+		if getErr == nil {
+			normalizeSessionInfoSlices(&info, maxMode)
+			return info, nil
+		}
+		if !isSessionNotFoundOrUnsupported(getErr) {
+			return runner.SessionInfo{}, getErr
+		}
+		if priorTurns {
+			return runner.SessionInfo{}, &runner.Error{
+				Code:    runner.ErrorNotFound,
+				Message: fmt.Sprintf("harness session %q is no longer present on the runner", existingID),
+			}
+		}
+	}
+	ew, hasEW := EdgeWorkspaceFromSettings(session.Settings)
+	// Avoid recreating a discarded worktree or racing an active Turn 1.
+	if (hasEW && harnessState.FolderWorkspaceDiscarded) || (session.ActiveTurnID != "" && existingID == "") {
+		folderID := ""
+		if hasEW {
+			folderID = ew.PrimaryFolderID
+		}
+		meta, metaErr := a.EdgeSessionMeta(ctx, cluster, agent, folderID)
+		if metaErr != nil {
+			return runner.SessionInfo{}, metaErr
+		}
+		out := runner.SessionInfo{
+			SessionID:         existingID,
+			SessionKey:        taskKey,
+			Harness:           meta.Harness,
+			ConfigOptions:     meta.ConfigOptions,
+			AvailableCommands: meta.AvailableCommands,
+		}
+		if out.ConfigOptions == nil {
+			out.ConfigOptions = []runnerharness.ConfigOption{}
+		}
+		if out.AvailableCommands == nil {
+			out.AvailableCommands = []runnerharness.AvailableCommand{}
+		}
+		return out, nil
+	}
+	// If the session already ran turns (e.g. edge changed or prior workspace was
+	// discarded), do not persist a brand-new 0-turn sessionID that would strip
+	// history on the next turn.
+	if priorTurns && (!sameEdge || existingID == "") {
+		folderID := ""
+		if hasEW {
+			folderID = ew.PrimaryFolderID
+		}
+		meta, metaErr := a.EdgeSessionMeta(ctx, cluster, agent, folderID)
+		if metaErr != nil {
+			return runner.SessionInfo{}, metaErr
+		}
+		out := runner.SessionInfo{
+			SessionKey:        taskKey,
+			Harness:           meta.Harness,
+			ConfigOptions:     meta.ConfigOptions,
+			AvailableCommands: meta.AvailableCommands,
+		}
+		if out.ConfigOptions == nil {
+			out.ConfigOptions = []runnerharness.ConfigOption{}
+		}
+		if out.AvailableCommands == nil {
+			out.AvailableCommands = []runnerharness.AvailableCommand{}
+		}
+		return out, nil
+	}
+	credKind := ""
+	switch h.Harness {
+	case agentsv1alpha1.HarnessClaude:
+		credKind = string(runnerharness.CredentialClaudeHost)
+	case agentsv1alpha1.HarnessCodex:
+		credKind = string(runnerharness.CredentialCodexHost)
+	case agentsv1alpha1.HarnessAntigravity:
+		credKind = string(runnerharness.CredentialAntigravityHost)
+	}
+	// Never forward an evicted 0-turn existingID to OpenSession (the runner
+	// treats non-empty req.SessionID on an unknown record as HasTurn=true).
+	desiredOpts := clampConfigOptionsForPermissionMode(sessionConfigOptions(session.Settings), maxMode)
+	openReq := runner.OpenSessionRequest{
+		SessionKey:           taskKey,
+		PermissionMode:       maxMode,
+		DesiredConfigOptions: desiredOpts,
+		HarnessCredential:    &runner.HarnessCredential{Kind: credKind},
+	}
+	if hasEW {
+		if ew.ReuseWorkspaceKey != "" {
+			if err := a.verifyReuseWorkspaceAccess(ctx, scope, viewer, session, ew.ReuseWorkspaceKey); err != nil {
+				return runner.SessionInfo{}, err
+			}
+		}
+		ws, wsErr := a.hooks.workspace(ctx, cluster)
+		if wsErr != nil {
+			return runner.SessionInfo{}, wsErr
+		}
+		fwReq, _, fwErr := resolveEdgeFolderWorkspace(ctx, ws, h.EdgeRef, ew)
+		if fwErr != nil {
+			return runner.SessionInfo{}, fwErr
+		}
+		openReq.FolderWorkspace = fwReq
+		openReq.WorkspaceID = ""
+	} else {
+		openReq.WorkspaceID = taskKey
+	}
+	info, err := rc.OpenSession(ctx, openReq)
+	if err != nil {
+		return runner.SessionInfo{}, err
+	}
+	normalizeSessionInfoSlices(&info, maxMode)
+	if info.SessionID != "" {
+		latest, getErr := a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, sessionID)
+		if getErr != nil {
+			return info, nil
+		}
+		if latest.ActiveTurnID != "" || latest.ItemSeq > 0 {
+			return info, nil
+		}
+		var latestRT map[string]json.RawMessage
+		if len(latest.RuntimeState) > 0 {
+			if err := json.Unmarshal(latest.RuntimeState, &latestRT); err != nil {
+				return info, nil
+			}
+		}
+		if latestRT == nil {
+			latestRT = map[string]json.RawMessage{}
+		}
+		var hMap map[string]any
+		if raw := latestRT["harness"]; len(raw) > 0 {
+			if err := json.Unmarshal(raw, &hMap); err != nil {
+				return info, nil
+			}
+		}
+		if hMap == nil {
+			hMap = map[string]any{}
+		}
+		// Never clobber a discarded workspace or a session that already started
+		// a turn or holds a different live sessionID on this edge.
+		curID, _ := hMap["sessionID"].(string)
+		curAddr, _ := hMap["address"].(string)
+		curHasTurn, _ := hMap["hasTurn"].(bool)
+		curPreOpened, _ := hMap["preOpened"].(bool)
+		curDiscarded, _ := hMap["folderWorkspaceDiscarded"].(bool)
+		curEpoch, _ := hMap["epoch"].(float64)
+		if curDiscarded || curHasTurn || (curEpoch > 0 && !curPreOpened) {
+			return info, nil
+		}
+		if strings.TrimSpace(curID) != "" && (curAddr == "" || curAddr == addr) && curID != info.SessionID && curID != existingID {
+			return info, nil
+		}
+		changed := hMap["sessionID"] != info.SessionID || hMap["taskID"] != taskKey || hMap["address"] != addr || hMap["preOpened"] != true
+		hMap["taskID"] = taskKey
+		hMap["address"] = addr
+		hMap["sessionID"] = info.SessionID
+		hMap["preOpened"] = true
+		if _, ok := hMap["hasTurn"]; !ok {
+			hMap["hasTurn"] = false
+		}
+		if info.FolderWorkspace != nil {
+			hMap["folderWorkspace"] = info.FolderWorkspace
+			changed = true
+		}
+		if changed {
+			encoded, mErr := json.Marshal(hMap)
+			if mErr != nil {
+				return runner.SessionInfo{}, mErr
+			}
+			latestRT["harness"] = encoded
+			nextState, mErr := json.Marshal(latestRT)
+			if mErr != nil {
+				return runner.SessionInfo{}, mErr
+			}
+			if _, updErr := a.store.UpdateSession(ctx, scope, sessionID, assistantstore.SessionUpdate{RuntimeState: nextState}); updErr != nil {
+				return runner.SessionInfo{}, updErr
+			}
+		}
+	}
+	return info, nil
 }
 
 // SessionConfigUpdateResult reports whether a config option update was applied
@@ -1145,17 +1424,18 @@ type SessionConfigUpdateResult struct {
 	ConfigOptions []runnerharness.ConfigOption `json:"configOptions,omitempty"`
 }
 
-// SetSessionConfigOption applies a live ACP config option update when the
-// session has a warm pooled ACP handle on its edge runner. If the session has
-// not yet started or is no longer warm in the pool (or the runner is older), it
-// returns AppliedLive=false with a nil error so the caller can persist the
-// selection for the next turn. Permission-ceiling and busy errors propagate.
+// SetSessionConfigOption applies a config option update to the thread's logical
+// ACP session on its edge runner (warm or hibernated). Permission-ceiling and
+// busy errors propagate.
 func (a *Adapter) SetSessionConfigOption(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, configID, value string) (SessionConfigUpdateResult, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	configID = strings.TrimSpace(configID)
 	value = strings.TrimSpace(value)
 	if sessionID == "" || configID == "" || value == "" {
 		return SessionConfigUpdateResult{}, fmt.Errorf("%w: sessionID, configId, and value are required", ErrWorkspaceInvalid)
+	}
+	if runnerharness.IsModelOrEffortConfigOption(configID, "") {
+		return SessionConfigUpdateResult{}, fmt.Errorf("%w: model and effort options must be updated via edit-session", ErrWorkspaceInvalid)
 	}
 	session, err := a.store.GetSession(ctx, scope, viewer, sessionID)
 	if err != nil {
@@ -1164,9 +1444,8 @@ func (a *Adapter) SetSessionConfigOption(ctx context.Context, scope assistant.Sc
 	if session.Archived {
 		return SessionConfigUpdateResult{}, fmt.Errorf("%w: session is archived", ErrWorkspaceInvalid)
 	}
-	if maxMode := agentMaxPermissionMode(agent); maxMode != "" &&
-		!runnerharness.IsModelOrEffortConfigOption(configID, "") &&
-		runnerharness.ValueExceedsPermissionCeiling(value, "", "", maxMode) {
+	maxMode := agentMaxPermissionMode(agent)
+	if maxMode != "" && runnerharness.ValueExceedsPermissionCeiling(value, "", "", maxMode) {
 		return SessionConfigUpdateResult{}, &runner.Error{
 			Code:    runner.ErrorForbidden,
 			Message: fmt.Sprintf("config option %q value %q exceeds agent autonomy permission ceiling %q", configID, value, maxMode),
@@ -1175,6 +1454,7 @@ func (a *Adapter) SetSessionConfigOption(ctx context.Context, scope assistant.Sc
 	var rt struct {
 		Harness struct {
 			SessionID string `json:"sessionID"`
+			Address   string `json:"address"`
 		} `json:"harness"`
 	}
 	if len(session.RuntimeState) > 0 {
@@ -1184,31 +1464,39 @@ func (a *Adapter) SetSessionConfigOption(ctx context.Context, scope assistant.Sc
 	if harnessSessionID == "" {
 		return SessionConfigUpdateResult{AppliedLive: false}, nil
 	}
+	if agent != nil && agent.Spec.Runtime.Harness != nil && rt.Harness.Address != "" {
+		h := agent.Spec.Runtime.Harness
+		addr := harnessruntime.AddressForEdge(runnerclient.EdgeRef{
+			Cluster: cluster,
+			Kind:    h.EdgeRef.Kind,
+			Edge:    h.EdgeRef.Name,
+			Harness: string(h.Harness),
+		})
+		if rt.Harness.Address != addr {
+			return SessionConfigUpdateResult{AppliedLive: false}, nil
+		}
+	}
 	rc, _, err := a.sessionRunnerClient(ctx, cluster, agent)
 	if err != nil {
 		return SessionConfigUpdateResult{}, err
 	}
 	resp, err := rc.SetSessionConfig(ctx, harnessSessionID, runner.SessionConfigRequest{
-		ConfigID: configID,
-		Value:    value,
+		ConfigID:          configID,
+		Value:             value,
+		MaxPermissionMode: maxMode,
 	})
 	if err != nil {
-		var httpErr *runnerclient.HTTPError
-		if errors.As(err, &httpErr) {
-			if httpErr.StatusCode == 404 || httpErr.StatusCode == 501 {
-				return SessionConfigUpdateResult{AppliedLive: false}, nil
-			}
-		}
-		var protoErr *runner.Error
-		if errors.As(err, &protoErr) {
-			if protoErr.Code == runner.ErrorNotFound || protoErr.Code == runner.ErrorUnsupportedCapability {
-				return SessionConfigUpdateResult{AppliedLive: false}, nil
-			}
+		if isSessionNotFoundOrUnsupported(err) {
+			return SessionConfigUpdateResult{AppliedLive: false}, nil
 		}
 		return SessionConfigUpdateResult{}, err
 	}
+	opts := runnerharness.FilterConfigOptions(runnerharness.NonModelConfigOptions(resp.ConfigOptions), maxMode)
+	if opts == nil {
+		opts = []runnerharness.ConfigOption{}
+	}
 	return SessionConfigUpdateResult{
 		AppliedLive:   true,
-		ConfigOptions: runnerharness.CloneConfigOptions(resp.ConfigOptions),
+		ConfigOptions: opts,
 	}, nil
 }

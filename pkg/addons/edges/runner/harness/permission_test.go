@@ -87,3 +87,37 @@ func TestEffectivePermissionMode(t *testing.T) {
 		})
 	}
 }
+
+func TestFilterConfigOptionsClearsForbiddenCurrentValueByName(t *testing.T) {
+	opts := []ConfigOption{{
+		ID:           "mode",
+		Category:     "mode",
+		CurrentValue: "agent-turbo",
+		Options: []ConfigOptionEntry{
+			{Value: "default", Name: "Default"},
+			{Value: "agent-turbo", Name: "Auto approve all", Description: "Unrestricted access"},
+		},
+	}}
+	filtered := FilterConfigOptions(opts, PermissionModeDefault)
+	if len(filtered) != 1 || len(filtered[0].Options) != 1 || filtered[0].CurrentValue != "" {
+		t.Fatalf("expected stripped entry and cleared CurrentValue, got %+v", filtered)
+	}
+}
+
+func TestStricterPermissionModeFailsClosed(t *testing.T) {
+	cases := []struct {
+		a, b, want string
+	}{
+		{"", "", ""},
+		{"", PermissionModeBypass, PermissionModeBypass},
+		{PermissionModeAcceptEdits, PermissionModeDefault, PermissionModeDefault},
+		{PermissionModeBypass, PermissionModePlan, PermissionModePlan},
+		{PermissionModeBypass, "bogus", PermissionModeDefault},
+		{"bogus", "", PermissionModeDefault},
+	}
+	for _, tc := range cases {
+		if got := StricterPermissionMode(tc.a, tc.b); got != tc.want {
+			t.Errorf("StricterPermissionMode(%q, %q) = %q, want %q", tc.a, tc.b, got, tc.want)
+		}
+	}
+}

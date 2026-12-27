@@ -14,7 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package acp
+// Package mcpproxy provides the single runner-local loopback HTTP reverse proxy
+// shared by the runner server and ACP session pools. It keeps real upstream MCP
+// bearer tokens out of harness subprocesses and ACP payloads while allowing
+// in-place token rotation mid-turn and server-table swaps between turns.
+package mcpproxy
 
 import (
 	"context"
@@ -27,29 +31,50 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
-type proxyUpstream struct {
-	target       *url.URL
-	token        string
-	allowedTools []string
+// ServerNamePattern matches valid remote MCP server names accepted by Railgrid runners.
+var ServerNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// MaxTokenBytes bounds a remote MCP server bearer token.
+const MaxTokenBytes = 4096
+
+// ValidateToken validates a single upstream MCP bearer token.
+func ValidateToken(name, token string) error {
+	if token == "" {
+		return fmt.Errorf("harnessCredential mcpServers %s token is empty", name)
+	}
+	if len(token) > MaxTokenBytes {
+		return fmt.Errorf("harnessCredential mcpServers %s token is oversized", name)
+	}
+	for _, r := range token {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("harnessCredential mcpServers %s token contains invalid whitespace", name)
+		}
+	}
+	return nil
 }
 
-type proxySession struct {
+type upstream struct {
+	target *url.URL
+	token  string
+}
+
+type session struct {
 	secret  string
-	servers map[string]proxyUpstream
+	servers map[string]upstream
 }
 
-// MCPProxy is a runner-local loopback HTTP reverse proxy that exposes stable
-// local MCP URLs and secrets to long-lived ACP child processes while allowing
-// the runner to rotate upstream bearer tokens and server sets between turns
-// without restarting the ACP process.
-type MCPProxy struct {
+// Proxy is a runner-local loopback HTTP reverse proxy exposing stable local MCP
+// URLs and per-session secrets to long-lived ACP child processes.
+type Proxy struct {
 	listener      net.Listener
 	server        *http.Server
 	baseURL       string
@@ -57,14 +82,14 @@ type MCPProxy struct {
 	ownsTransport bool
 
 	mu       sync.RWMutex
-	sessions map[string]*proxySession
+	sessions map[string]*session
 	closed   bool
 }
 
-// NewMCPProxy binds a loopback listener on an ephemeral port and starts serving
+// New binds a loopback listener on an ephemeral port and starts serving
 // streamable-HTTP / SSE MCP requests. When transport is nil, a cloned
 // *http.Transport is used and closed on shutdown.
-func NewMCPProxy(transport http.RoundTripper) (*MCPProxy, error) {
+func New(transport http.RoundTripper) (*Proxy, error) {
 	ownsTransport := false
 	if transport == nil {
 		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
@@ -76,14 +101,14 @@ func NewMCPProxy(transport http.RoundTripper) (*MCPProxy, error) {
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, fmt.Errorf("binding ACP MCP proxy: %w", err)
+		return nil, fmt.Errorf("binding MCP proxy: %w", err)
 	}
-	p := &MCPProxy{
+	p := &Proxy{
 		listener:      ln,
 		baseURL:       "http://" + ln.Addr().String(),
 		transport:     transport,
 		ownsTransport: ownsTransport,
-		sessions:      make(map[string]*proxySession),
+		sessions:      make(map[string]*session),
 	}
 	p.server = &http.Server{
 		Handler:           http.HandlerFunc(p.serveHTTP),
@@ -100,39 +125,59 @@ func NewMCPProxy(transport http.RoundTripper) (*MCPProxy, error) {
 }
 
 // BaseURL returns the proxy's loopback base URL (e.g. "http://127.0.0.1:12345").
-func (p *MCPProxy) BaseURL() string {
+func (p *Proxy) BaseURL() string {
 	return p.baseURL
 }
 
 // UpdateSession validates and atomically replaces the upstream MCP server table
 // for sessionKey, returning rewritten harness.MCPServer entries pointing at the
 // loopback proxy with a stable per-session local bearer secret.
-func (p *MCPProxy) UpdateSession(sessionKey string, servers []harness.MCPServer) ([]harness.MCPServer, string, error) {
-	if strings.TrimSpace(sessionKey) == "" || strings.ContainsAny(sessionKey, "/\r\n\x00") {
+func (p *Proxy) UpdateSession(sessionKey string, servers []harness.MCPServer) ([]harness.MCPServer, string, error) {
+	if strings.TrimSpace(sessionKey) == "" || sessionKey == "." || sessionKey == ".." || strings.ContainsAny(sessionKey, "/\\\r\n\x00") {
 		return nil, "", fmt.Errorf("invalid MCP proxy session key %q", sessionKey)
 	}
-	upstreams := make(map[string]proxyUpstream, len(servers))
+	if len(servers) == 0 {
+		p.ClearSessionServers(sessionKey)
+		return nil, "", nil
+	}
+	upstreams := make(map[string]upstream, len(servers))
 	for _, s := range servers {
-		if !MCPServerNamePattern.MatchString(s.Name) {
+		if !ServerNamePattern.MatchString(s.Name) {
 			return nil, "", fmt.Errorf("remote MCP server name %q is not a valid server name", s.Name)
 		}
 		if _, dup := upstreams[s.Name]; dup {
 			return nil, "", fmt.Errorf("remote MCP server %q is named twice", s.Name)
 		}
-		if s.URL == "" || s.Token == "" || strings.ContainsAny(s.Token, "\r\n\x00") {
+		if s.URL == "" {
 			return nil, "", fmt.Errorf("remote MCP server %q has no usable url or token", s.Name)
 		}
+		if err := ValidateToken(s.Name, s.Token); err != nil {
+			return nil, "", err
+		}
+		if strings.Contains(s.URL, "#") {
+			return nil, "", fmt.Errorf("remote MCP server %q url must not contain fragment", s.Name)
+		}
 		parsed, err := url.Parse(s.URL)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		if err != nil || parsed.Host == "" {
 			return nil, "", fmt.Errorf("remote MCP server %q has an invalid url", s.Name)
 		}
 		if parsed.User != nil || parsed.Fragment != "" {
 			return nil, "", fmt.Errorf("remote MCP server %q url must not contain userinfo or fragment", s.Name)
 		}
-		upstreams[s.Name] = proxyUpstream{
-			target:       parsed,
-			token:        s.Token,
-			allowedTools: append([]string(nil), s.AllowedTools...),
+		switch parsed.Scheme {
+		case "https":
+		case "http":
+			host := parsed.Hostname()
+			ip := net.ParseIP(host)
+			if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+				return nil, "", fmt.Errorf("remote MCP server %q plain http url must target loopback", s.Name)
+			}
+		default:
+			return nil, "", fmt.Errorf("remote MCP server %q has an invalid url scheme", s.Name)
+		}
+		upstreams[s.Name] = upstream{
+			target: parsed,
+			token:  s.Token,
 		}
 	}
 
@@ -147,7 +192,7 @@ func (p *MCPProxy) UpdateSession(sessionKey string, servers []harness.MCPServer)
 		if err != nil {
 			return nil, "", err
 		}
-		sess = &proxySession{secret: secret}
+		sess = &session{secret: secret}
 		p.sessions[sessionKey] = sess
 	}
 	sess.servers = upstreams
@@ -165,10 +210,44 @@ func (p *MCPProxy) UpdateSession(sessionKey string, servers []harness.MCPServer)
 	return proxied, sess.secret, nil
 }
 
+// UpdateTokens atomically swaps upstream bearer tokens for named servers on an
+// existing sessionKey without changing local URLs or the local session secret.
+func (p *Proxy) UpdateTokens(sessionKey string, tokens map[string]string) error {
+	if len(tokens) == 0 {
+		return errors.New("tokens map must not be empty")
+	}
+	for name, token := range tokens {
+		if err := ValidateToken(name, token); err != nil {
+			return err
+		}
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errors.New("MCP proxy is closed")
+	}
+	sess := p.sessions[sessionKey]
+	if sess == nil || len(sess.servers) == 0 {
+		return fmt.Errorf("mcp proxy session %q has no active servers", sessionKey)
+	}
+	for name := range tokens {
+		if _, ok := sess.servers[name]; !ok {
+			return fmt.Errorf("unknown mcp server %q", name)
+		}
+	}
+	for name, token := range tokens {
+		u := sess.servers[name]
+		u.token = token
+		sess.servers[name] = u
+	}
+	return nil
+}
+
 // ClearSessionServers clears upstream MCP routes for sessionKey while keeping
 // its local secret registered so stray idle calls receive 404 instead of
-// hitting a closed per-attempt proxy port.
-func (p *MCPProxy) ClearSessionServers(sessionKey string) {
+// hitting a closed port.
+func (p *Proxy) ClearSessionServers(sessionKey string) {
 	p.mu.Lock()
 	if sess := p.sessions[sessionKey]; sess != nil {
 		sess.servers = nil
@@ -178,21 +257,21 @@ func (p *MCPProxy) ClearSessionServers(sessionKey string) {
 
 // RemoveSession drops all upstream MCP routes and revokes the local secret for
 // sessionKey. Subsequent requests to its URLs immediately receive 401.
-func (p *MCPProxy) RemoveSession(sessionKey string) {
+func (p *Proxy) RemoveSession(sessionKey string) {
 	p.mu.Lock()
 	delete(p.sessions, sessionKey)
 	p.mu.Unlock()
 }
 
 // Close shuts down the loopback server and clears all registered sessions.
-func (p *MCPProxy) Close() error {
+func (p *Proxy) Close() error {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		return nil
 	}
 	p.closed = true
-	p.sessions = make(map[string]*proxySession)
+	p.sessions = make(map[string]*session)
 	p.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -210,7 +289,7 @@ func (p *MCPProxy) Close() error {
 	return err
 }
 
-func (p *MCPProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
+func (p *Proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	gotToken, ok := bearerToken(r.Header.Get("Authorization"))
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -242,13 +321,13 @@ func (p *MCPProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.RLock()
 	sess := p.sessions[sessionKey]
 	var (
-		secret   string
-		upstream proxyUpstream
-		found    bool
+		secret string
+		up     upstream
+		found  bool
 	)
 	if sess != nil {
 		secret = sess.secret
-		upstream, found = sess.servers[serverName]
+		up, found = sess.servers[serverName]
 	}
 	p.mu.RUnlock()
 
@@ -261,7 +340,7 @@ func (p *MCPProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target := *upstream.target
+	target := *up.target
 
 	// httputil.ReverseProxy invokes Transport.RoundTrip directly and never
 	// follows HTTP redirects, ensuring upstream bearer tokens are never leaked.
@@ -273,10 +352,10 @@ func (p *MCPProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			pr.Out.URL.Host = target.Host
 			pr.Out.URL.Path = target.Path
 			pr.Out.URL.RawPath = target.RawPath
-			pr.Out.URL.RawQuery = mergeProxyQuery(target.RawQuery, pr.In.URL.RawQuery)
+			pr.Out.URL.RawQuery = mergeQuery(target.RawQuery, pr.In.URL.RawQuery)
 			pr.Out.Host = target.Host
 			pr.Out.Header.Del("Authorization")
-			pr.Out.Header.Set("Authorization", "Bearer "+upstream.token)
+			pr.Out.Header.Set("Authorization", "Bearer "+up.token)
 		},
 		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, _ error) {
 			http.Error(rw, "upstream mcp request failed", http.StatusBadGateway)
@@ -285,7 +364,7 @@ func (p *MCPProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
-func mergeProxyQuery(targetQuery, incomingQuery string) string {
+func mergeQuery(targetQuery, incomingQuery string) string {
 	if targetQuery == "" {
 		return incomingQuery
 	}

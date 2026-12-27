@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
-	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 // Position is where an attempt can be re-joined: the coordinates of work in
@@ -609,20 +608,17 @@ func outcomeFor(receipt runner.Receipt, pos Position, s *stream) (Outcome, error
 	}
 }
 
-// summary renders what the stream accumulated. The clarification block is
-// protocol, not prose: the question is carried as Parked.Question, and leaving
-// the raw markers in the text showed a person the machinery instead of the
-// question.
+// summary renders what the stream accumulated.
 func (s *stream) summary() Summary {
-	text := harness.StripClarification(s.text.String())
-	final := harness.StripClarification(s.final)
-	if strings.TrimSpace(final) == "" {
-		final = strings.TrimSpace(harness.StripClarification(s.tailText.String()))
+	text := strings.TrimSpace(s.text.String())
+	final := strings.TrimSpace(s.final)
+	if final == "" {
+		final = strings.TrimSpace(s.tailText.String())
 	}
-	if strings.TrimSpace(final) == "" {
-		final = strings.TrimSpace(text)
+	if final == "" {
+		final = text
 	}
-	if strings.TrimSpace(text) == "" {
+	if text == "" {
 		text = final
 	}
 	return Summary{Text: text, Final: final, Usage: usageDelta(s.usage, s.usageAtStart)}

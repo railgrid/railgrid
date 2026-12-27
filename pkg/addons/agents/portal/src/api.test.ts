@@ -458,4 +458,24 @@ describe('workspace role grants', () => {
       { kind: 'ServiceAccount', namespace: 'default', name: 'other-sa' },
     ])
   })
+
+  it('calls ensureHarnessSession and normalizes missing arrays', async () => {
+    const { api, calls } = client(() => json({
+      sessionId: 'ses-1',
+      harness: 'codex',
+      currentMode: 'default',
+      warm: true,
+    }))
+    const meta = await api.ensureHarnessSession('codex', 'chat/1')
+    expect(calls[0].method).toBe('POST')
+    expect(calls[0].url).toContain('/agents/codex/workspace/chat%2F1/session')
+    expect(meta).toEqual({
+      sessionId: 'ses-1',
+      harness: 'codex',
+      currentMode: 'default',
+      warm: true,
+      configOptions: [],
+      availableCommands: [],
+    })
+  })
 })

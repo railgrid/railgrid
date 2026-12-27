@@ -61,14 +61,16 @@ type ReplyMediaManifest struct {
 }
 
 // ReplyMediaItem describes one exported image artifact and the exact raw
-// Markdown destinations in the reply that resolved to it.
+// Markdown destinations in the reply that resolved to it (or Inline=true when
+// delivered natively as an ACP image content block without a Markdown link).
 type ReplyMediaItem struct {
 	ArtifactID string   `json:"artifactID"`
 	Filename   string   `json:"filename"`
 	MediaType  string   `json:"mediaType"`
 	Digest     string   `json:"digest"`
 	Size       int64    `json:"size"`
-	Sources    []string `json:"sources"`
+	Sources    []string `json:"sources,omitempty"`
+	Inline     bool     `json:"inline,omitempty"`
 }
 
 var uriSchemePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
@@ -195,9 +197,8 @@ func RewriteMarkdownImageDestinations(markdown string, replacements map[string]s
 // appends any embed entries whose URL was not already rewritten into an
 // existing image marker.
 func RewriteMarkdownReplyMedia(markdown string, replacements map[string]string, embeds []ReplyMediaEmbed) string {
-	if len(markdown) > MaxReplyMediaMarkdownBytes {
-		return markdown
-	}
+	// Skip rewriting oversized markdown bodies (handled inside rewriteMarkdownImages),
+	// while still appending explicit inline embeds (e.g. native ACP output images).
 	out, embedded := rewriteMarkdownImages(markdown, replacements)
 	if len(embeds) == 0 {
 		return out

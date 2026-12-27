@@ -30,7 +30,6 @@ import (
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
-	"github.com/railgrid/railgrid/pkg/addons/edges/runner/dispatch"
 	runnerharness "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
@@ -221,14 +220,12 @@ func sessionConfigOptions(raw json.RawMessage) map[string]string {
 		return nil
 	}
 	var parsed struct {
-		Mode          string            `json:"mode"`
 		ConfigOptions map[string]string `json:"configOptions"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil
 	}
-	out := make(map[string]string, len(parsed.ConfigOptions)+1)
-	hasPlanValue := false
+	out := make(map[string]string, len(parsed.ConfigOptions))
 	for k, v := range parsed.ConfigOptions {
 		key := strings.TrimSpace(k)
 		val := strings.TrimSpace(v)
@@ -236,16 +233,6 @@ func sessionConfigOptions(raw json.RawMessage) map[string]string {
 			continue
 		}
 		out[key] = val
-		if strings.EqualFold(val, SessionModePlan) {
-			hasPlanValue = true
-		}
-	}
-	// Preserve legacy settings.mode="plan" sessions on harness agents until
-	// the session's configOptions are explicitly synced or changed.
-	if strings.EqualFold(strings.TrimSpace(parsed.Mode), SessionModePlan) &&
-		!runnerharness.HasConfigOptionKey(out, "mode") &&
-		!hasPlanValue {
-		out["mode"] = SessionModePlan
 	}
 	if len(out) == 0 {
 		return nil
@@ -277,104 +264,6 @@ func clampConfigOptionsForPermissionMode(opts map[string]string, maxPermissionMo
 		return nil
 	}
 	return out
-}
-
-// syncSessionConfigOptions persists non-model ACP config option currentValues
-// into Session.Settings.configOptions and cleans up any legacy settings.mode.
-// Values that exceed maxPermissionMode are removed from Session.Settings so
-// subsequent turns fall back cleanly to the agent's autonomy mode.
-func (a *Adapter) syncSessionConfigOptions(ctx context.Context, scope assistant.Scope, sessionID string, opts []dispatch.ConfigOption, maxPermissionMode string) error {
-	if a == nil || a.engine == nil || sessionID == "" || len(opts) == 0 {
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	desired := map[string]string{}
-	disallowed := map[string]bool{}
-	for _, opt := range opts {
-		id := strings.TrimSpace(opt.ID)
-		val := strings.TrimSpace(opt.CurrentValue)
-		if id == "" || val == "" || runnerharness.IsModelOrEffortConfigOption(id, opt.Category) {
-			continue
-		}
-		if runnerharness.ValueExceedsPermissionCeiling(val, "", "", maxPermissionMode) {
-			disallowed[id] = true
-			continue
-		}
-		desired[id] = val
-	}
-	if len(desired) == 0 && len(disallowed) == 0 {
-		return nil
-	}
-	syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	unlock := a.lockSessionProject(scope.Cluster, sessionID)
-	defer unlock()
-	current, err := a.engine.Session(syncCtx, scope, system("system"), sessionID)
-	if err != nil {
-		return fmt.Errorf("reading session %s to sync configOptions: %w", sessionID, err)
-	}
-	settings := map[string]any{}
-	if len(current.Settings) > 0 {
-		if err := json.Unmarshal(current.Settings, &settings); err != nil {
-			return fmt.Errorf("parsing session %s settings: %w", sessionID, err)
-		}
-	}
-	existing := sessionConfigOptions(current.Settings)
-	changed := false
-	if _, hasLegacyMode := settings["mode"]; hasLegacyMode {
-		delete(settings, "mode")
-		changed = true
-	}
-	merged := map[string]string{}
-	for k, v := range existing {
-		if disallowed[k] {
-			changed = true
-			continue
-		}
-		merged[k] = v
-	}
-	for k, v := range desired {
-		if merged[k] != v {
-			merged[k] = v
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	if len(merged) == 0 {
-		delete(settings, "configOptions")
-	} else {
-		settings["configOptions"] = merged
-	}
-	nextRaw, err := json.Marshal(settings)
-	if err != nil {
-		return fmt.Errorf("encoding session %s settings: %w", sessionID, err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if _, err := a.engine.EditSession(syncCtx, scope, system("system"), sessionID, assistantstore.SessionUpdate{
-		Settings: nextRaw,
-	}); err != nil {
-		return fmt.Errorf("updating session %s configOptions: %w", sessionID, err)
-	}
-	return nil
-}
-
-// syncSessionModeConfigOption persists a current_mode_update value into
-// Session.Settings.configOptions["mode"] (clamped to maxPermissionMode) and
-// cleans up any legacy settings.mode.
-func (a *Adapter) syncSessionModeConfigOption(ctx context.Context, scope assistant.Scope, sessionID, mode, maxPermissionMode string) error {
-	mode = strings.TrimSpace(mode)
-	if mode == "" {
-		return nil
-	}
-	return a.syncSessionConfigOptions(ctx, scope, sessionID, []dispatch.ConfigOption{
-		{ID: "mode", Category: "mode", CurrentValue: mode},
-	}, maxPermissionMode)
 }
 
 func truncateRunes(s string, max int) string {
@@ -495,8 +384,7 @@ func isPlanModeReadOnlyTool(tool tools.Tool) bool {
 // read-only and exempt tools remain available while every potentially mutating
 // tool asks for approval. Once planExited is set to true (via exit_plan_mode)
 // or optional recheck confirms the session has exited Plan Mode in the store
-// (covering multi-replica MCP gateways and native ACP OnModeChanged updates),
-// it delegates straight to base.
+// (covering multi-replica MCP gateways), it delegates straight to base.
 func PlanModeApprover(base tools.Approver, planExited *atomic.Bool, recheck ...func(context.Context) (bool, error)) tools.Approver {
 	var recheckFn func(context.Context) (bool, error)
 	if len(recheck) > 0 {

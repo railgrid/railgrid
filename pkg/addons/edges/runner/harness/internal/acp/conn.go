@@ -38,7 +38,8 @@ import (
 
 const (
 	// MaxWireLine bounds one JSON-RPC line read from an ACP adapter's stdout.
-	MaxWireLine = 2 << 20
+	// Sized above base64-encoded MaxOutputImageBytes (8 MiB raw ≈ 10.7 MiB b64).
+	MaxWireLine = 16 << 20
 	// MaxEventData bounds serialized event payloads emitted to the runner.
 	MaxEventData = 64 << 10
 	// MaxMessageText bounds message/tool text emitted to the runner.
@@ -831,6 +832,23 @@ func parseUintID(raw json.RawMessage) (uint64, bool) {
 	return id, true
 }
 
+func isTerminalNonYieldResp(msg WireMessage) bool {
+	if msg.Error != nil {
+		return true
+	}
+	if len(msg.Result) == 0 {
+		return false
+	}
+	var payload struct {
+		StopReason string `json:"stopReason"`
+	}
+	if json.Unmarshal(msg.Result, &payload) != nil {
+		return false
+	}
+	sr := strings.ToLower(strings.TrimSpace(payload.StopReason))
+	return sr != "" && sr != "end_turn"
+}
+
 func isSteerWaitingRPCError(err *RPCError) bool {
 	if err == nil || err.Code != -32603 {
 		return false
@@ -960,23 +978,38 @@ func (c *Conn) PromptWithSteer(
 			steerRespCh = nil
 			return false, WireMessage{}, nil
 		}
+		// Some ACP adapters (e.g. Antigravity) resolve a concurrent steer
+		// session/prompt immediately while the original activeID continues
+		// streaming the steered turn. Treat that as an accepted steer and keep
+		// waiting for activeRespCh rather than returning an empty reply early.
+		if onSteerAccepted != nil {
+			if err := onSteerAccepted(msg.Result); err != nil {
+				pendingSteer.finish(err)
+				pendingSteer = nil
+				steerRespCh = nil
+				return true, WireMessage{}, err
+			}
+		}
 		pendingSteer.finish(nil)
 		pendingSteer = nil
 		steerRespCh = nil
-		return true, msg, nil
+		return false, WireMessage{}, nil
 	}
 
 	for {
 		if err := drainMailbox(); err != nil {
 			return WireMessage{}, err
 		}
-		// Prioritize cancellation, incoming notifications, responses, and transport errors
-		// before accepting another steer so a queued permission prompt or final
-		// response is never raced by a new steer.
+		// Prioritize cancellation, incoming notifications, active responses, steer
+		// responses, and transport errors before accepting another steer so a
+		// queued permission prompt or final response is never raced by a new steer.
 		select {
 		case <-ctx.Done():
 			pendingSteer.finish(ctx.Err())
-			pendingSteer = nil
+			if pendingSteer != nil {
+				c.unregisterPending(pendingSteer.id)
+				pendingSteer = nil
+			}
 			if onCancel != nil {
 				onCancel()
 			}
@@ -991,11 +1024,6 @@ func (c *Conn) PromptWithSteer(
 				return resp, err
 			}
 			continue
-		case msg := <-steerRespCh:
-			if done, resp, err := handleSteerResp(msg); done {
-				return resp, err
-			}
-			continue
 		case <-c.done:
 			if err := drainMailbox(); err != nil {
 				return WireMessage{}, err
@@ -1007,6 +1035,12 @@ func (c *Conn) PromptWithSteer(
 						return resp, err
 					}
 					continue
+				default:
+				}
+				break
+			}
+			for {
+				select {
 				case msg := <-steerRespCh:
 					if done, resp, err := handleSteerResp(msg); done {
 						return resp, err
@@ -1018,8 +1052,48 @@ func (c *Conn) PromptWithSteer(
 			}
 			err := c.getReadErr()
 			pendingSteer.finish(err)
-			pendingSteer = nil
+			if pendingSteer != nil {
+				c.unregisterPending(pendingSteer.id)
+				pendingSteer = nil
+			}
 			return WireMessage{}, err
+		default:
+		}
+		// Prioritize activeRespCh ahead of steerRespCh when both are ready,
+		// except when activeMsg carries an error or non-end_turn stopReason
+		// (preserve terminal stopReason on concurrent steer adapters).
+		select {
+		case msg := <-steerRespCh:
+			select {
+			case activeMsg := <-activeRespCh:
+				if isTerminalNonYieldResp(activeMsg) {
+					if pendingSteer != nil {
+						if activeMsg.Error != nil {
+							pendingSteer.finish(activeMsg.Error)
+						} else {
+							pendingSteer.finish(harness.ErrSteerWaitingForInput)
+						}
+						c.unregisterPending(pendingSteer.id)
+						pendingSteer = nil
+						steerRespCh = nil
+					}
+					return activeMsg, activeMsg.Error
+				}
+				done, resp, err := handleActiveResp(activeMsg)
+				if done {
+					return resp, err
+				}
+				// activeMsg promoted pendingSteer into activeID/activeRespCh;
+				// dispatch the already-received steer response as the new active response.
+				if done, resp, err := handleActiveResp(msg); done {
+					return resp, err
+				}
+			default:
+				if done, resp, err := handleSteerResp(msg); done {
+					return resp, err
+				}
+			}
+			continue
 		default:
 		}
 
@@ -1030,7 +1104,10 @@ func (c *Conn) PromptWithSteer(
 		select {
 		case <-ctx.Done():
 			pendingSteer.finish(ctx.Err())
-			pendingSteer = nil
+			if pendingSteer != nil {
+				c.unregisterPending(pendingSteer.id)
+				pendingSteer = nil
+			}
 			if onCancel != nil {
 				onCancel()
 			}
@@ -1044,8 +1121,32 @@ func (c *Conn) PromptWithSteer(
 				return resp, err
 			}
 		case msg := <-steerRespCh:
-			if done, resp, err := handleSteerResp(msg); done {
-				return resp, err
+			select {
+			case activeMsg := <-activeRespCh:
+				if isTerminalNonYieldResp(activeMsg) {
+					if pendingSteer != nil {
+						if activeMsg.Error != nil {
+							pendingSteer.finish(activeMsg.Error)
+						} else {
+							pendingSteer.finish(harness.ErrSteerWaitingForInput)
+						}
+						c.unregisterPending(pendingSteer.id)
+						pendingSteer = nil
+						steerRespCh = nil
+					}
+					return activeMsg, activeMsg.Error
+				}
+				done, resp, err := handleActiveResp(activeMsg)
+				if done {
+					return resp, err
+				}
+				if done, resp, err := handleActiveResp(msg); done {
+					return resp, err
+				}
+			default:
+				if done, resp, err := handleSteerResp(msg); done {
+					return resp, err
+				}
 			}
 		case <-c.done:
 			if err := drainMailbox(); err != nil {
@@ -1058,6 +1159,12 @@ func (c *Conn) PromptWithSteer(
 						return resp, err
 					}
 					continue
+				default:
+				}
+				break
+			}
+			for {
+				select {
 				case msg := <-steerRespCh:
 					if done, resp, err := handleSteerResp(msg); done {
 						return resp, err
@@ -1069,7 +1176,10 @@ func (c *Conn) PromptWithSteer(
 			}
 			err := c.getReadErr()
 			pendingSteer.finish(err)
-			pendingSteer = nil
+			if pendingSteer != nil {
+				c.unregisterPending(pendingSteer.id)
+				pendingSteer = nil
+			}
 			return WireMessage{}, err
 		case req, ok := <-activeSteerCh:
 			if !ok {
@@ -1266,7 +1376,10 @@ func (c *Conn) PromptWithExtSteer(
 		select {
 		case <-ctx.Done():
 			pendingSteer.finish(ctx.Err())
-			pendingSteer = nil
+			if pendingSteer != nil {
+				c.unregisterPending(pendingSteer.id)
+				pendingSteer = nil
+			}
 			if onCancel != nil {
 				onCancel()
 			}
@@ -1307,8 +1420,11 @@ func (c *Conn) PromptWithExtSteer(
 				break
 			}
 			err := c.getReadErr()
-			pendingSteer.finish(err)
-			pendingSteer = nil
+			if pendingSteer != nil {
+				c.unregisterPending(pendingSteer.id)
+				pendingSteer.finish(err)
+				pendingSteer = nil
+			}
 			return WireMessage{}, err
 		default:
 		}
@@ -1319,8 +1435,11 @@ func (c *Conn) PromptWithExtSteer(
 		}
 		select {
 		case <-ctx.Done():
-			pendingSteer.finish(ctx.Err())
-			pendingSteer = nil
+			if pendingSteer != nil {
+				c.unregisterPending(pendingSteer.id)
+				pendingSteer.finish(ctx.Err())
+				pendingSteer = nil
+			}
 			if onCancel != nil {
 				onCancel()
 			}
@@ -1358,8 +1477,11 @@ func (c *Conn) PromptWithExtSteer(
 				break
 			}
 			err := c.getReadErr()
-			pendingSteer.finish(err)
-			pendingSteer = nil
+			if pendingSteer != nil {
+				c.unregisterPending(pendingSteer.id)
+				pendingSteer.finish(err)
+				pendingSteer = nil
+			}
 			return WireMessage{}, err
 		case req, ok := <-activeSteerCh:
 			if !ok {

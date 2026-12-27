@@ -1035,11 +1035,6 @@ func TestExtractSchemaQuestionsAndCompanionFiltering(t *testing.T) {
 	if len(gotAgy) != 1 || gotAgy[0].Prompt != "What is your poetry goal?" {
 		t.Fatalf("agy generic topMessage overrode title: %+v", gotAgy)
 	}
-
-	// 5. ClarificationPreamble prefers native interactive question tool over markers.
-	if idxTool, idxMarker := strings.Index(ClarificationPreamble, "AskUserQuestion"), strings.Index(ClarificationPreamble, "Only if you have no interactive question tool"); idxTool < 0 || idxMarker < idxTool {
-		t.Fatalf("ClarificationPreamble should prefer interactive tools before marker fallback: %q", ClarificationPreamble)
-	}
 }
 
 func TestMCPOutputUnwrapAndToolTitleNormalization(t *testing.T) {
@@ -1161,30 +1156,27 @@ func TestPass1RedactionBoundsOrderingAndPermissionName(t *testing.T) {
 		t.Fatalf("expected commentary before reasoning, got %s then %s", string(emitted[0].Data), string(emitted[1].Data))
 	}
 
-	// 6. CompletePrompt emits result (with usage) BEFORE needs_input when a question is pending.
+	// 6. CompletePrompt completes cleanly with usage (marker fallback was pruned).
 	emitted = nil
 	state.PendingText.Reset()
 	state.Text.Reset()
-	state.Text.WriteString(harness.ClarificationOpen + "Pick one" + harness.ClarificationClose)
+	state.Text.WriteString("Done!")
 	state.Usage = UsageCounts{InputTokens: 12, OutputTokens: 4}
 	res, err := state.CompletePrompt(json.RawMessage(`{"stopReason":"end_turn"}`))
 	if err != nil {
 		t.Fatalf("CompletePrompt: %v", err)
 	}
-	if res.Phase != "needs_input" {
-		t.Fatalf("phase = %q, want needs_input", res.Phase)
+	if res.Phase != "completed" {
+		t.Fatalf("phase = %q, want completed", res.Phase)
 	}
-	resultIdx, needsInputIdx := -1, -1
+	resultIdx := -1
 	for i, ev := range emitted {
 		if ev.Type == "result" && resultIdx < 0 {
 			resultIdx = i
 		}
-		if ev.Type == "needs_input" && needsInputIdx < 0 {
-			needsInputIdx = i
-		}
 	}
-	if resultIdx < 0 || needsInputIdx < 0 || resultIdx >= needsInputIdx {
-		t.Fatalf("expected result before needs_input, got resultIdx=%d needsInputIdx=%d events=%+v", resultIdx, needsInputIdx, emitted)
+	if resultIdx < 0 {
+		t.Fatalf("expected result event, got %+v", emitted)
 	}
 }
 

@@ -27,6 +27,30 @@ export function isModeOrPlanOption(opt: Pick<ConfigOption, 'id' | 'category'>, p
 }
 
 /**
+ * Explicit Railgrid opt-in allowlist of ACP configOption IDs (lowercase) allowed
+ * to render as dynamic composer toolbar controls. Unlisted harness options such
+ * as `fast-mode`, `fast`, and `agent` are hidden from the toolbar by default.
+ */
+export const OPT_IN_ACP_TOOLBAR_OPTION_IDS: ReadonlySet<string> = new Set<string>()
+
+/**
+ * Returns only explicitly opted-in ACP configOptions eligible for rendering in
+ * the composer toolbar (never model/effort or mode/plan-bound options).
+ */
+export function toolbarConfigOptions(
+  options: readonly ConfigOption[] | undefined,
+  planOptionID?: string,
+  optInIDs: ReadonlySet<string> = OPT_IN_ACP_TOOLBAR_OPTION_IDS,
+): ConfigOption[] {
+  if (!options?.length || !optInIDs.size) return []
+  return options.filter(opt => (
+    !isModelOrEffortOption(opt)
+    && !isModeOrPlanOption(opt, planOptionID)
+    && optInIDs.has(opt.id.trim().toLowerCase())
+  ))
+}
+
+/**
  * Returns non-model, non-thought-level ACP configOptions in advertised order
  * for generic composer rendering.
  */
@@ -61,16 +85,13 @@ export function findPlanConfigOption(options: readonly ConfigOption[] | undefine
 }
 
 /**
- * Normalizes a persisted Session.Settings.configOptions record into a string map,
- * preserving legacy settings.mode === "plan" sessions on harness agents.
+ * Normalizes a persisted Session.Settings.configOptions record into a string map.
  */
 export function savedConfigOptionsFromSettings(
   settings: Record<string, unknown> | undefined,
-  fallbackPlanOptionID = 'mode',
 ): Record<string, string> {
   const raw = settings?.configOptions
   const out: Record<string, string> = {}
-  let hasPlanValue = false
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     for (const [key, value] of Object.entries(raw)) {
       const k = key.trim()
@@ -78,13 +99,7 @@ export function savedConfigOptionsFromSettings(
       const v = value.trim()
       if (!v) continue
       out[k] = v
-      if (v.toLowerCase() === 'plan') hasPlanValue = true
     }
-  }
-  const legacyMode = typeof settings?.mode === 'string' ? settings.mode.trim().toLowerCase() : ''
-  const targetID = fallbackPlanOptionID.trim() || 'mode'
-  if (legacyMode === 'plan' && !hasPlanValue && !(targetID in out)) {
-    out[targetID] = 'plan'
   }
   return out
 }
@@ -98,7 +113,10 @@ export function effectiveConfigOptions(
   previewOptions: readonly ConfigOption[] | undefined,
   savedSettings: Readonly<Record<string, string>> | undefined,
 ): ConfigOption[] {
-  const base = composerConfigOptions(liveOptions?.length ? liveOptions : previewOptions)
+  if (liveOptions?.length) {
+    return composerConfigOptions(liveOptions)
+  }
+  const base = composerConfigOptions(previewOptions)
   if (!savedSettings || !Object.keys(savedSettings).length) return base
   return base.map(opt => {
     const saved = savedSettings[opt.id]?.trim()

@@ -277,3 +277,68 @@ func TestImportReplyMediaAppendsLinkOnlyImageOnce(t *testing.T) {
 		t.Fatal("must not call StoreOutputImage when item.Sources contains only empty strings")
 	}
 }
+
+func TestImportReplyMediaInlineNativeWithAndWithoutProse(t *testing.T) {
+	png := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, []byte("inline-native")...)
+	imgArt := makeArt("art-inline", "reply-media-1", "image/png", png)
+	manifestBytes, err := json.Marshal(runner.ReplyMediaManifest{
+		Version: runner.ReplyMediaManifestVersion,
+		Items: []runner.ReplyMediaItem{
+			{
+				ArtifactID: imgArt.ID,
+				Filename:   "diagram.png",
+				MediaType:  "image/png",
+				Digest:     imgArt.Digest,
+				Size:       imgArt.Length,
+				Inline:     true,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestArt := makeArt("art-manifest-inline", runner.ReplyMediaManifestName, "application/json", manifestBytes)
+
+	for _, tc := range []struct {
+		name  string
+		final string
+		want  string
+	}{
+		{name: "with prose", final: "Generated diagram:", want: "Generated diagram:\n\n![diagram.png](railgrid-attachment://out-inline)"},
+		{name: "image only empty final", final: "", want: "![diagram.png](railgrid-attachment://out-inline)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resJSON, _ := json.Marshal(map[string]any{"type": "result", "result": tc.final})
+			f := &mediaFakeRunner{
+				fakeRunner: &fakeRunner{
+					receipt: runner.Receipt{
+						AttemptID: "t-inline", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1",
+						Artifacts: []runner.Artifact{imgArt, manifestArt},
+					},
+					events: []runner.Event{
+						event(1, runner.EventProgress, tc.final, string(resJSON)),
+						event(2, runner.EventCompleted, "", ""),
+					},
+				},
+				artifacts: map[string][]byte{
+					imgArt.ID:      png,
+					manifestArt.ID: manifestBytes,
+				},
+			}
+			in := input("draw a diagram", nil)
+			cfg := in.Config.(Config)
+			cfg.StoreOutputImage = func(context.Context, OutputImage) (string, error) {
+				return "out-inline", nil
+			}
+			in.Config = cfg
+			rt := New(Options{NewRunner: func(Config) (dispatch.Runner, error) { return f, nil }})
+			out, err := rt.Start(context.Background(), turnOf("t-inline"), in, &sink{})
+			if err != nil || out.Status != runtime.StatusCompleted {
+				t.Fatalf("Start = %+v, %v", out, err)
+			}
+			if out.Final != tc.want {
+				t.Fatalf("out.Final = %q, want %q", out.Final, tc.want)
+			}
+		})
+	}
+}

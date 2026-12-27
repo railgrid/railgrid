@@ -179,7 +179,7 @@ func TestStableClarificationIDDistinctAcrossRounds(t *testing.T) {
 	}
 }
 
-func TestProbeSessionOptionsWithFallback(t *testing.T) {
+func TestProbeSessionMetaFromConnFallback(t *testing.T) {
 	srv := newFakeSteerServer(t)
 	go func() {
 		// 1. session/options -> -32601
@@ -214,9 +214,9 @@ func TestProbeSessionOptionsWithFallback(t *testing.T) {
 	if !caps.CloseSession || !caps.SessionOptions {
 		t.Fatal("expected CloseSession and SessionOptions capabilities to be parsed")
 	}
-	raw, err := ProbeSessionOptionsWithFallback(context.Background(), srv.conn, caps, "/tmp", nil)
+	raw, _, err := ProbeSessionMetaFromConn(context.Background(), srv.conn, caps, "/tmp", nil, 0)
 	if err != nil {
-		t.Fatalf("ProbeSessionOptionsWithFallback: %v", err)
+		t.Fatalf("ProbeSessionMetaFromConn: %v", err)
 	}
 	opts := ExtractConfigOptions(raw)
 	if len(opts) != 1 || opts[0].ID != "mode" {
@@ -264,7 +264,7 @@ func TestApplyDesiredConfigOptions(t *testing.T) {
 	}
 }
 
-func TestDefaultCeilingRejectsAcceptEditsAndLegacyPlanFallbacks(t *testing.T) {
+func TestDefaultCeilingRejectsAcceptEdits(t *testing.T) {
 	opts := []ConfigOption{
 		{
 			ID:           "mode",
@@ -292,50 +292,13 @@ func TestDefaultCeilingRejectsAcceptEditsAndLegacyPlanFallbacks(t *testing.T) {
 		t.Fatalf("expected only [default, plan] under default ceiling, got %+v", filtered[0].Options)
 	}
 
-	// Legacy mode=plan routes to collaboration_mode=plan when mode lacks "plan".
-	srv1 := newFakeSteerServer(t)
-	var calls1 []string
-	done1 := make(chan struct{})
-	go func() {
-		defer close(done1)
-		msg := srv1.readMsg(t)
-		params, _ := msg["params"].(map[string]any)
-		calls1 = append(calls1, params["configId"].(string)+"="+params["value"].(string))
-		srv1.writeMsg(t, map[string]any{"jsonrpc": "2.0", "id": msg["id"], "result": map[string]any{}})
-	}()
-	h1 := &SessionHandle{SessionID: "ses-codex", Conn: srv1.conn}
+	// Unadvertised mode=plan is ignored without legacy remapping to collaboration_mode or read-only.
+	h1 := &SessionHandle{SessionID: "ses-codex"}
 	h1.UpdateConfigOptions([]ConfigOption{
 		{ID: "mode", Category: "mode", CurrentValue: "default", Options: []ConfigOptionEntry{{Value: "read-only"}, {Value: "default"}}},
 		{ID: "collaboration_mode", CurrentValue: "default", Options: []ConfigOptionEntry{{Value: "default"}, {Value: "plan"}}},
 	})
-	if err := h1.ApplyDesiredConfigOptions(context.Background(), map[string]string{"mode": "plan"}, harness.PermissionModeDefault, nil); err != nil {
-		t.Fatalf("ApplyDesiredConfigOptions codex fallback: %v", err)
-	}
-	<-done1
-	if strings.Join(calls1, ",") != "collaboration_mode=plan" {
-		t.Fatalf("codex legacy fallback calls = %v, want [collaboration_mode=plan]", calls1)
-	}
-
-	// Legacy mode=plan falls back to mode=read-only when no option advertises "plan".
-	srv2 := newFakeSteerServer(t)
-	var calls2 []string
-	done2 := make(chan struct{})
-	go func() {
-		defer close(done2)
-		msg := srv2.readMsg(t)
-		params, _ := msg["params"].(map[string]any)
-		calls2 = append(calls2, params["configId"].(string)+"="+params["value"].(string))
-		srv2.writeMsg(t, map[string]any{"jsonrpc": "2.0", "id": msg["id"], "result": map[string]any{}})
-	}()
-	h2 := &SessionHandle{SessionID: "ses-ro", Conn: srv2.conn}
-	h2.UpdateConfigOptions([]ConfigOption{
-		{ID: "mode", Category: "mode", CurrentValue: "default", Options: []ConfigOptionEntry{{Value: "read-only"}, {Value: "default"}}},
-	})
-	if err := h2.ApplyDesiredConfigOptions(context.Background(), map[string]string{"mode": "plan"}, harness.PermissionModeDefault, nil); err != nil {
-		t.Fatalf("ApplyDesiredConfigOptions read-only fallback: %v", err)
-	}
-	<-done2
-	if strings.Join(calls2, ",") != "mode=read-only" {
-		t.Fatalf("read-only fallback calls = %v, want [mode=read-only]", calls2)
+	if err := h1.ApplyDesiredConfigOptions(context.Background(), map[string]string{"mode": "plan"}, harness.PermissionModeDefault, nil); err == nil {
+		t.Fatal("expected unadvertised mode=plan to be rejected without legacy fallback")
 	}
 }

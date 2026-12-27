@@ -368,6 +368,7 @@ func runFakePrompt(t *testing.T, ctx context.Context, h *SessionHandle, text str
 	if err != nil {
 		t.Fatalf("prompt %q failed: %v", text, err)
 	}
+	h.MarkPrompted()
 	return out.String()
 }
 
@@ -668,23 +669,6 @@ func TestSessionPoolEvictWorkdirAdditionalDirsAndIdleClearsProxy(t *testing.T) {
 	}
 }
 
-func TestStableSystemPromptFingerprint(t *testing.T) {
-	p1 := `You are Dev AGY, an agent of this workspace (Agent "dev-agy"). The time is 2026-12-25T19:04:57Z.`
-	p2 := `You are Dev AGY, an agent of this workspace (Agent "dev-agy"). The time is 2026-12-25T19:05:26Z.`
-	p3 := p1 + "\n\nYou are in Plan Mode."
-
-	fp1 := SessionFingerprint("/repo", StableSystemPrompt(p1))
-	fp2 := SessionFingerprint("/repo", StableSystemPrompt(p2))
-	fp3 := SessionFingerprint("/repo", StableSystemPrompt(p3))
-
-	if fp1 != fp2 {
-		t.Fatalf("expected identical fingerprint across volatile timestamps: %s != %s", fp1, fp2)
-	}
-	if fp1 == fp3 {
-		t.Fatal("expected different fingerprint when instructions change")
-	}
-}
-
 func TestSessionPoolIdleTitleRedactionOpenDeferAndNoWarmReemit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -822,5 +806,133 @@ func TestSessionPoolIdleTitleRedactionOpenDeferAndNoWarmReemit(t *testing.T) {
 	}
 	if got := h.SessionTitle(); got != "Title A" {
 		t.Fatalf("SessionTitle() after revert = %q, want Title A", got)
+	}
+}
+
+func TestSessionPoolZeroTurnRecycleUsesNewSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := NewSessionPool(PoolConfig{
+		IdleTTL:      10 * time.Minute,
+		MaxSessions:  4,
+		ReapInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("NewSessionPool: %v", err)
+	}
+	defer func() { _ = pool.Close() }()
+
+	workdir := t.TempDir()
+	spec1 := fakePoolSpec(workdir, "fp-open", nil)
+	info, err := pool.OpenOrAttach(ctx, "", spec1, nil, "", 0, nil)
+	if err != nil || info.SessionID == "" {
+		t.Fatalf("OpenOrAttach: info=%+v err=%v", info, err)
+	}
+
+	// Changing fingerprint on a 0-turn pre-opened handle must open a fresh
+	// session/new (resume=0), not attempt session/resume on an un-prompted ID.
+	spec2 := fakePoolSpec(workdir, "fp-turn-1", nil)
+	h, reused, err := pool.Acquire(ctx, info.SessionID, spec2, nil)
+	if err != nil || reused {
+		t.Fatalf("Acquire after fingerprint mismatch: reused=%v err=%v", reused, err)
+	}
+	defer pool.Release(h.Key, true)
+	out := runFakePrompt(t, ctx, h, "hello")
+	if out != "init=1 new=1 resume=0 mode=default" {
+		t.Fatalf("expected fresh session/new (resume=0), got %q", out)
+	}
+}
+
+func TestEvictWorkdirActiveSharedSessionDefersCloseToRelease(t *testing.T) {
+	ctx := context.Background()
+	pool, err := NewSessionPool(PoolConfig{
+		IdleTTL:      10 * time.Minute,
+		MaxSessions:  4,
+		ReapInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("NewSessionPool: %v", err)
+	}
+	defer func() { _ = pool.Close() }()
+
+	workdir := t.TempDir()
+	spec := fakePoolSpec(workdir, "fp-shared", nil)
+	spec.SupportsMultiplex = true
+	h, _, err := pool.Acquire(ctx, "", spec, nil)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	if err := pool.EvictWorkdir(workdir); err != nil {
+		t.Fatalf("EvictWorkdir: %v", err)
+	}
+	pool.mu.Lock()
+	entry := pool.entries[h.Key]
+	marked := entry != nil && entry.evictOnRelease
+	pool.mu.Unlock()
+	if !marked {
+		t.Fatal("expected active shared session entry to stay tracked with evictOnRelease=true")
+	}
+	pool.Release(h.Key, true)
+	pool.mu.Lock()
+	_, stillPresent := pool.entries[h.Key]
+	pool.mu.Unlock()
+	if stillPresent {
+		t.Fatal("expected session marked evictOnRelease to be removed and closed on Release")
+	}
+}
+
+func TestSessionPoolZeroTurnRecycleReservesKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := NewSessionPool(PoolConfig{
+		IdleTTL:      10 * time.Minute,
+		MaxSessions:  4,
+		ReapInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("NewSessionPool: %v", err)
+	}
+	defer func() { _ = pool.Close() }()
+
+	workdir := t.TempDir()
+	spec1 := fakePoolSpec(workdir, "fp-open", nil)
+	info, err := pool.OpenOrAttach(ctx, "", spec1, nil, "", 0, nil)
+	if err != nil || info.SessionID == "" {
+		t.Fatalf("OpenOrAttach: info=%+v err=%v", info, err)
+	}
+
+	// Hold a coldStart lock during recycle so we can test a concurrent Acquire(ctx, key).
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	spec2 := fakePoolSpec(workdir, "fp-turn-1", nil)
+	spec2.ColdStartLock = func(context.Context) (func(), error) {
+		close(entered)
+		<-release
+		return func() {}, nil
+	}
+
+	type acquireRes struct {
+		h   *SessionHandle
+		err error
+	}
+	done := make(chan acquireRes, 1)
+	go func() {
+		h, _, err := pool.Acquire(ctx, info.SessionID, spec2, nil)
+		done <- acquireRes{h: h, err: err}
+	}()
+
+	<-entered
+	_, _, busyErr := pool.Acquire(ctx, info.SessionID, spec2, nil)
+	close(release)
+
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("first Acquire during 0-turn recycle failed: %v", res.err)
+	}
+	pool.Release(res.h.Key, true)
+	if !errors.Is(busyErr, ErrSessionBusy) {
+		t.Fatalf("concurrent Acquire(ctx, key) err = %v, want ErrSessionBusy", busyErr)
 	}
 }

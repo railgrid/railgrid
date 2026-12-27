@@ -29,6 +29,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/dispatch"
 )
 
@@ -88,8 +89,20 @@ type session struct {
 	SessionID string `json:"sessionID,omitempty"`
 	// Address is the runner SessionID belongs to.
 	Address string `json:"address,omitempty"`
+	// HasTurn records whether at least one prompt turn has started in SessionID.
+	HasTurn bool `json:"hasTurn,omitempty"`
+	// PreOpened marks a logical session created via EnsureSession before its
+	// first prompt turn has actually been accepted by the runner.
+	PreOpened bool `json:"preOpened,omitempty"`
 	// FolderWorkspace records the resolved local folder binding (branch, workdir, mode).
 	FolderWorkspace *runner.FolderWorkspaceReceipt `json:"folderWorkspace,omitempty"`
+}
+
+func (s session) hasPromptedTurn() bool {
+	if s.SessionID == "" {
+		return false
+	}
+	return s.HasTurn || (s.Epoch > 0 && !s.PreOpened)
 }
 
 // sessionKey is this runtime's key in the session state, which other
@@ -132,10 +145,10 @@ func (t *run) saveSession(ctx context.Context) error {
 // correctness, so a failure to write it is not the turn's.
 func (t *run) observeSession(ctx context.Context, pos dispatch.Position) {
 	if t.cfg.Repository != nil || pos.SessionID == "" || pos.TaskID != t.session.TaskID ||
-		(pos.SessionID == t.session.SessionID && t.session.Address == t.address) {
+		(pos.SessionID == t.session.SessionID && t.session.Address == t.address && t.session.HasTurn) {
 		return
 	}
-	t.session.SessionID, t.session.Address = pos.SessionID, t.address
+	t.session.SessionID, t.session.Address, t.session.HasTurn = pos.SessionID, t.address, true
 	_ = t.saveSession(ctx)
 }
 
@@ -187,8 +200,17 @@ func (t *run) checkpoint(ctx context.Context, snapshot dispatch.Snapshot, p *par
 // digest of the whole scope, so a recreated owner or another workspace never
 // shares a task.
 func taskID(turn runtime.Turn) string {
-	s := turn.Scope
-	return identifier(s.Owner+"-"+turn.SessionID, strings.Join([]string{s.Cluster, s.OwnerKind, s.Owner, s.OwnerUID, turn.SessionID}, "/"))
+	return TaskIDForSession(turn.Scope, turn.SessionID)
+}
+
+// TaskIDForSession returns the canonical runner taskID for an assistant session.
+func TaskIDForSession(scope assistant.Scope, sessionID string) string {
+	return identifier(scope.Owner+"-"+sessionID, strings.Join([]string{scope.Cluster, scope.OwnerKind, scope.Owner, scope.OwnerUID, sessionID}, "/"))
+}
+
+// AddressForEdge returns the canonical runner address for e.
+func AddressForEdge(e client.EdgeRef) string {
+	return address(e)
 }
 
 var lowerInputIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
@@ -556,9 +578,7 @@ func (o *observer) ModeChanged(mode string, inPrompt bool) {
 	if mode == "" {
 		return
 	}
-	if inPrompt && o.t.cfg.OnModeChanged != nil {
-		o.t.cfg.OnModeChanged(o.ctx, mode)
-	}
+	// Emit mode update for live observers.
 	es, ok := o.t.sink.(runtime.EventSink)
 	if !ok {
 		return
@@ -581,9 +601,7 @@ func (o *observer) ConfigOptionsChanged(options []dispatch.ConfigOption, inPromp
 	if o.t.cfg.Repository != nil {
 		return
 	}
-	if inPrompt && len(options) > 0 && o.t.cfg.OnConfigOptionsChanged != nil {
-		o.t.cfg.OnConfigOptionsChanged(o.ctx, options)
-	}
+
 	es, ok := o.t.sink.(runtime.EventSink)
 	if !ok || len(options) == 0 {
 		return

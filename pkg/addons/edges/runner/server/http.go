@@ -72,6 +72,18 @@ func (r *Runner) serveHTTP(w http.ResponseWriter, request *http.Request) {
 		r.serveListFolderWorkspaces(w, request)
 	case strings.HasPrefix(path, "/runner/v1/folder-workspaces/"):
 		r.serveFolderWorkspace(w, request, path)
+	case request.Method == http.MethodPost && path == "/runner/v1/sessions":
+		var body runner.OpenSessionRequest
+		if err := decodeJSONBody(request, &body, r.cfg.MaxBodyBytes); err != nil {
+			writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, err.Error(), nil))
+			return
+		}
+		info, err := r.OpenSession(request.Context(), body)
+		if err != nil {
+			writeRunnerError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, info)
 	case strings.HasPrefix(path, "/runner/v1/sessions/"):
 		r.serveSession(w, request, path)
 	default:
@@ -98,6 +110,15 @@ func (r *Runner) serveSessionMeta(w http.ResponseWriter, request *http.Request) 
 
 func (r *Runner) serveSession(w http.ResponseWriter, request *http.Request, path string) {
 	parts := strings.Split(strings.TrimPrefix(path, "/runner/v1/sessions/"), "/")
+	if len(parts) == 1 && parts[0] != "" && request.Method == http.MethodGet {
+		info, err := r.GetSession(request.Context(), parts[0])
+		if err != nil {
+			writeRunnerError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, info)
+		return
+	}
 	if len(parts) == 2 && parts[0] != "" && parts[1] == "config" && request.Method == http.MethodPost {
 		var body runner.SessionConfigRequest
 		if err := decodeJSONBody(request, &body, r.cfg.MaxBodyBytes); err != nil {

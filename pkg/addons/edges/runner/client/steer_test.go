@@ -86,3 +86,43 @@ func TestSteerPostsToAttemptSteerAndMapsErrors(t *testing.T) {
 		t.Fatalf("busy err = %v, want retryable runner.Error(%s)", err, runner.ErrorBusy)
 	}
 }
+
+func TestSessionEndpointsOpenGetAndRefreshMCPTokens(t *testing.T) {
+	c, f := newFixtureClient(t, edgeObject(testEdge, testHarness), runner.Capabilities{
+		ProtocolVersion: runner.ProtocolVersion,
+		RunnerID:        testRunner,
+		Ready:           true,
+		Verification:    []string{runner.ACPSessionsCapability},
+	})
+	f.operation = func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == harnessBase()+"/runner/v1/sessions":
+			writeJSON(w, http.StatusOK, runner.SessionInfo{
+				SessionID:   "ses-1",
+				CurrentMode: "default",
+				Warm:        true,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == harnessBase()+"/runner/v1/sessions/ses-1":
+			writeJSON(w, http.StatusOK, runner.SessionInfo{
+				SessionID:   "ses-1",
+				CurrentMode: "plan",
+				Warm:        false,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == harnessBase()+"/runner/v1/sessions/ses-1/mcp-tokens":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}
+	opened, err := c.OpenSession(context.Background(), runner.OpenSessionRequest{
+		SessionKey:     "task-1",
+		PermissionMode: "default",
+	})
+	if err != nil || opened.SessionID != "ses-1" || !opened.Warm {
+		t.Fatalf("OpenSession = %+v, %v", opened, err)
+	}
+	got, err := c.GetSession(context.Background(), "ses-1")
+	if err != nil || got.CurrentMode != "plan" || got.Warm {
+		t.Fatalf("GetSession = %+v, %v", got, err)
+	}
+}

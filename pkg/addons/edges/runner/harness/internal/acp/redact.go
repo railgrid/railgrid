@@ -176,6 +176,31 @@ func RedactingPermissionAsker(asker harness.PermissionAsker, secrets []string) h
 	return redactingPermissionAsker{inner: asker, expanded: expanded}
 }
 
+type redactingElicitationAsker struct {
+	inner    harness.ElicitationAsker
+	expanded []string
+}
+
+func (a redactingElicitationAsker) AskElicitation(ctx context.Context, req harness.ElicitationRequest) (harness.ElicitationAnswer, error) {
+	if c := RedactClarification(&req.Clarification, a.expanded); c != nil {
+		req.Clarification = *c
+	}
+	if len(req.RequestedSchema) > 0 {
+		req.RequestedSchema = json.RawMessage(RedactSecrets(string(req.RequestedSchema), a.expanded))
+	}
+	return a.inner.AskElicitation(ctx, req)
+}
+
+// RedactingElicitationAsker scrubs secrets from elicitation prompts, questions,
+// options, and schema payloads before persisting or forwarding to a human.
+func RedactingElicitationAsker(asker harness.ElicitationAsker, secrets []string) harness.ElicitationAsker {
+	expanded := ExpandSecrets(secrets)
+	if asker == nil || len(expanded) == 0 {
+		return asker
+	}
+	return redactingElicitationAsker{inner: asker, expanded: expanded}
+}
+
 type redactedError struct {
 	msg      string
 	cause    error

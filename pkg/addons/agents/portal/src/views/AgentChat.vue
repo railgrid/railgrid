@@ -102,9 +102,9 @@ import { extractPlanSummary } from '../plan-summary'
 import {
   effectiveConfigOptions,
   findPlanConfigOption,
-  isModeOrPlanOption,
   savedConfigOptionsFromSettings,
   togglePlanConfigOption,
+  toolbarConfigOptions,
 } from '../acp-config-options'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import type { AvailableCommand, ConfigOption } from '../types'
@@ -2285,12 +2285,14 @@ const liveHarnessCommands = computed<readonly AvailableCommand[]>(() => {
 const harnessCommands = computed<readonly AvailableCommand[]>(() => {
   if (liveHarnessCommands.value.length > 0) return liveHarnessCommands.value
   if (!harnessBacked.value || props.sideQuestion) return []
-  return previewSessionMetaAgent.value === props.name
+  return previewSessionMetaAgent.value === props.name && previewSessionMetaSessionID.value === sessionID.value.trim()
     ? (previewSessionMeta.value?.availableCommands ?? [])
     : []
 })
 const harnessCommandBadge = computed(() => {
-  const previewName = previewSessionMetaAgent.value === props.name ? previewSessionMeta.value?.harness : ''
+  const previewName = previewSessionMetaAgent.value === props.name && previewSessionMetaSessionID.value === sessionID.value.trim()
+    ? previewSessionMeta.value?.harness
+    : ''
   return harnessLabelForName(agent.value?.spec.runtime.harness?.harness)
     || harnessLabelForName(previewName)
     || harnessDisplayLabel.value
@@ -2910,15 +2912,19 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     }
     if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || (session && sessionID.value !== session)) return false
     optimistic.value = optimistic.value.filter(m => m.id !== pending.id)
-    if (!isDirect && !draft.value) {
+    let restored = false
+    if (!draft.value && (!isDirect || !contentParts.value.length)) {
       draft.value = text
+      restored = true
       if (isHandoff) contentParts.value = rawParts
     }
     if (hasAnnotations && activeAnnScope && !threadAnnotations(activeAnnScope).drafts.length) {
       setThreadAnnotations(activeAnnScope, pendingAnns)
     }
     toast('error', error instanceof ApiError && error.code === 'turn_active'
-      ? 'The agent is already working in this chat. Your message is back in the composer.'
+      ? (restored
+        ? 'The agent is already working in this chat. Your message is back in the composer.'
+        : 'The agent is already working in this chat. Your message was not sent.')
       : `Could not send: ${(error as Error).message}`)
     return false
   } finally {
@@ -2946,15 +2952,17 @@ async function steer(content: string): Promise<void> {
   const authority = captureAuthority()
   const name = props.name
   const session = sessionID.value
+  const sentTurnID = turn.value?.id
   const draftAtSend = currentDraftKey.value
   const prevDraft = draft.value
   const prevParts = contentParts.value
+  let fallbackMode: 'none' | 'draft' | 'direct' = 'none'
   sendingDraftKey = draftAtSend
   sending.value = true
   draft.value = ''
   contentParts.value = []
   try {
-    const item = await authority.api.steer(name, { sessionID: session, content, turnID: turn.value?.id, clientRequestID: newRequestID() })
+    const item = await authority.api.steer(name, { sessionID: session, content, turnID: sentTurnID, clientRequestID: newRequestID() })
     if (currentDraftKey.value !== draftAtSend || (!draft.value && !contentParts.value.length)) {
       writeChatDraft(draftAtSend, { content: '', contentParts: [] })
     }
@@ -2967,6 +2975,42 @@ async function steer(content: string): Promise<void> {
     scrollToBottom()
   } catch (error) {
     if (!authorityIsCurrent(authority) || props.name !== name || sessionID.value !== session) return
+    if (error instanceof ApiError && error.code === 'no_active_turn') {
+      if (sentTurnID && chat.value && typeof authority.api.turnStatus === 'function') {
+        try {
+          const status = await authority.api.turnStatus(name, { sessionID: session, turnID: sentTurnID })
+          if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session && chat.value && status?.turn) {
+            applyTurn(chat.value, status.turn)
+            chatVersion.value++
+          }
+        } catch {
+          // Leave local turn state for the event stream to reconcile.
+        }
+      }
+      if (!authorityIsCurrent(authority) || props.name !== name || sessionID.value !== session) return
+      if (!turn.value) {
+        if (
+          !draft.value
+          && !contentParts.value.length
+          && !draftAttachments.value.length
+          && !attachmentsPending.value
+          && !pendingAnnotations.value.drafts.length
+        ) {
+          draft.value = prevDraft
+          contentParts.value = prevParts
+          fallbackMode = 'draft'
+        } else {
+          fallbackMode = 'direct'
+        }
+        return
+      }
+      if (!draft.value && !contentParts.value.length) {
+        draft.value = prevDraft
+        contentParts.value = prevParts
+      }
+      toast('info', 'That turn already finished. Send again to continue.')
+      return
+    }
     if (!draft.value && !contentParts.value.length) {
       draft.value = prevDraft
       contentParts.value = prevParts
@@ -2979,7 +3023,15 @@ async function steer(content: string): Promise<void> {
   } finally {
     sendingDraftKey = ''
     sending.value = false
-    if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session && currentDraftKey.value === draftAtSend) {
+    if (fallbackMode !== 'none') {
+      if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session && !turn.value) {
+        if (fallbackMode === 'draft') {
+          void submitMessage()
+        } else {
+          void submitMessage(undefined, { directText: content })
+        }
+      }
+    } else if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session && currentDraftKey.value === draftAtSend) {
       writeChatDraft(currentDraftKey.value, { content: draft.value, contentParts: contentParts.value })
     }
   }
@@ -3088,6 +3140,7 @@ let planModeRequestSerial = 0
 
 const previewSessionMeta = ref<EdgeSessionMeta | null>(null)
 const previewSessionMetaAgent = ref('')
+const previewSessionMetaSessionID = ref('')
 const pendingConfigOptions = ref<Record<string, string>>({})
 const priorPlanOptionValues = ref<Record<string, string>>({})
 const configOptionSaving = ref(false)
@@ -3104,23 +3157,18 @@ const activePreviewFolderID = computed(() => {
 })
 
 const previewConfigOptions = computed<readonly ConfigOption[]>(() =>
-  previewSessionMetaAgent.value === props.name ? (previewSessionMeta.value?.configOptions ?? []) : [],
+  previewSessionMetaAgent.value === props.name && previewSessionMetaSessionID.value === sessionID.value.trim()
+    ? (previewSessionMeta.value?.configOptions ?? [])
+    : [],
 )
 const liveAcpConfigOptions = computed<readonly ConfigOption[]>(() => {
   chatVersion.value
   return configOptionsOf(chat.value)
 })
-const rawAcpConfigOptions = computed<readonly ConfigOption[]>(() => {
-  if (!harnessBacked.value || props.sideQuestion) return []
-  if (liveAcpConfigOptions.value.length) return liveAcpConfigOptions.value
-  return previewConfigOptions.value
-})
-const rawAcpPlanOptionID = computed(() => findPlanConfigOption(rawAcpConfigOptions.value)?.option.id || 'mode')
 const savedAcpConfigOptions = computed<Record<string, string>>(() => {
   if (!sessionID.value) return pendingConfigOptions.value
   return savedConfigOptionsFromSettings(
     effectiveActiveSession.value?.settings as Record<string, unknown> | undefined,
-    rawAcpPlanOptionID.value,
   )
 })
 const acpComposerOptions = computed<ConfigOption[]>(() => {
@@ -3134,72 +3182,111 @@ const acpPlanActive = computed(() => {
 })
 const acpToolbarOptions = computed(() => {
   const planID = acpPlanBinding.value?.option.id
-  return acpComposerOptions.value.filter(opt => !isModeOrPlanOption(opt, planID))
+  return toolbarConfigOptions(acpComposerOptions.value, planID)
 })
 
-async function loadPreviewSessionMeta(agentName: string, folderID: string): Promise<void> {
+async function loadPreviewSessionMeta(agentName: string, folderID: string, activeSessionID: string): Promise<void> {
   if (!agentName || !harnessBacked.value || props.sideQuestion) {
     previewSessionMeta.value = null
     previewSessionMetaAgent.value = ''
+    previewSessionMetaSessionID.value = ''
     return
   }
-  const sessionMetaFn = props.api.getAgentEdgeSessionMeta
-  const configOptsFn = props.api.getAgentEdgeConfigOptions
-  if (typeof sessionMetaFn !== 'function' && typeof configOptsFn !== 'function') return
-  const serial = ++previewSessionMetaSerial
+  if (activeSessionID && (sending.value || composerHasActiveRun.value || effectiveActiveSession.value?.archived)) {
+    return
+  }
   const authority = captureAuthority()
+  const ensureFn = authority.api.ensureHarnessSession
+  const sessionMetaFn = authority.api.getAgentEdgeSessionMeta
+  if (typeof ensureFn !== 'function' && typeof sessionMetaFn !== 'function') return
+  const serial = ++previewSessionMetaSerial
+  const configSerialAtStart = configOptionRequestSerial
+  const isStale = () =>
+    serial !== previewSessionMetaSerial
+    || configSerialAtStart !== configOptionRequestSerial
+    || sending.value
+    || !authorityIsCurrent(authority)
+    || props.name !== agentName
+    || sessionID.value.trim() !== activeSessionID
+    || (!activeSessionID && activePreviewFolderID.value !== folderID)
   try {
-    const res: EdgeSessionMeta = typeof sessionMetaFn === 'function'
-      ? await sessionMetaFn(agentName, folderID || undefined)
-      : {
-          configOptions: (await configOptsFn!(agentName))?.configOptions ?? [],
-          availableCommands: [],
-        }
-    if (
-      serial !== previewSessionMetaSerial
-      || !authorityIsCurrent(authority)
-      || props.name !== agentName
-      || activePreviewFolderID.value !== folderID
-    ) return
+    let res: EdgeSessionMeta
+    let ensured = false
+    if (activeSessionID && typeof ensureFn === 'function') {
+      try {
+        res = await ensureFn(agentName, activeSessionID)
+        ensured = true
+      } catch (err) {
+        if (isStale()) return
+        if (typeof sessionMetaFn !== 'function') throw err
+        res = await sessionMetaFn(agentName, folderID || undefined)
+      }
+    } else if (typeof sessionMetaFn === 'function') {
+      res = await sessionMetaFn(agentName, folderID || undefined)
+    } else {
+      return
+    }
+    if (isStale()) return
+    const nextOpts = Array.isArray(res?.configOptions) ? res.configOptions : []
+    const nextCmds = Array.isArray(res?.availableCommands) ? res.availableCommands : []
     previewSessionMeta.value = {
       ...(typeof res?.harness === 'string' && res.harness ? { harness: res.harness } : {}),
-      configOptions: Array.isArray(res?.configOptions) ? res.configOptions : [],
-      availableCommands: Array.isArray(res?.availableCommands) ? res.availableCommands : [],
+      configOptions: nextOpts,
+      availableCommands: nextCmds,
     }
     previewSessionMetaAgent.value = agentName
+    previewSessionMetaSessionID.value = activeSessionID
+    if (ensured && nextOpts.length && !composerHasActiveRun.value && chat.value && chat.value.sessionID === activeSessionID) {
+      chat.value.configOptions = nextOpts
+      chatVersion.value++
+    }
   } catch {
-    if (
-      serial !== previewSessionMetaSerial
-      || !authorityIsCurrent(authority)
-      || props.name !== agentName
-      || activePreviewFolderID.value !== folderID
-    ) return
+    if (isStale()) return
     previewSessionMeta.value = { configOptions: [], availableCommands: [] }
     previewSessionMetaAgent.value = agentName
+    previewSessionMetaSessionID.value = activeSessionID
   }
 }
 
 watch(
-  [() => props.name, harnessBacked, activePreviewFolderID],
-  ([agentName, isHarness, folderID], prev, onCleanup) => {
+  [() => props.name, harnessBacked, activePreviewFolderID, () => sessionID.value.trim()],
+  ([agentName, isHarness, folderID, activeSessionID], prev, onCleanup) => {
     if (!isHarness || props.sideQuestion) {
       previewSessionMetaSerial++
       previewSessionMeta.value = null
       previewSessionMetaAgent.value = ''
+      previewSessionMetaSessionID.value = ''
       return
     }
-    const folderOnlyChange = Boolean(prev && prev[0] === agentName && prev[1] === isHarness && prev[2] !== folderID)
-    if (folderOnlyChange) {
+    const folderOnlyChange = Boolean(
+      prev && prev[0] === agentName && prev[1] === isHarness && prev[2] !== folderID && prev[3] === activeSessionID,
+    )
+    if (activeSessionID && folderOnlyChange) {
+      return
+    }
+    const sessionSwitch = Boolean(prev && prev[3] !== activeSessionID)
+    if (sessionSwitch) {
+      previewSessionMeta.value = null
+      previewSessionMetaAgent.value = ''
+      previewSessionMetaSessionID.value = ''
+    }
+    if (folderOnlyChange || (activeSessionID && sessionSwitch)) {
       const timer = setTimeout(() => {
-        void loadPreviewSessionMeta(agentName, folderID)
+        void loadPreviewSessionMeta(agentName, folderID, activeSessionID)
       }, 150)
       onCleanup(() => clearTimeout(timer))
       return
     }
-    void loadPreviewSessionMeta(agentName, folderID)
+    void loadPreviewSessionMeta(agentName, folderID, activeSessionID)
   },
   { immediate: true },
 )
+
+watch(composerHasActiveRun, (active, wasActive) => {
+  if (wasActive && !active && harnessBacked.value && !props.sideQuestion && !chat.value?.configOptions?.length) {
+    void loadPreviewSessionMeta(props.name, activePreviewFolderID.value, sessionID.value.trim())
+  }
+})
 
 function configOptionDisplayValue(opt: ConfigOption, value: string): string {
   return opt.options?.find(entry => entry.value === value)?.name?.trim() || value
@@ -3229,19 +3316,64 @@ async function setAcpConfigOption(configId: string, value: string, nextPrior?: R
   const targetAgent = props.name
   const authority = captureAuthority()
   const serial = ++configOptionRequestSerial
+  let prevLiveConfigOptions: ConfigOption[] | undefined
   configOptionSaving.value = true
   try {
+    let appliedLive = false
     if (typeof authority.api.setSessionConfigOption === 'function') {
       const liveRes = await authority.api.setSessionConfigOption(targetAgent, targetSessionID, id, val)
       if (serial !== configOptionRequestSerial || !authorityIsCurrent(authority)) return false
-      if (Array.isArray(liveRes?.configOptions) && liveRes.configOptions.length && chat.value) {
-        chat.value.configOptions = liveRes.configOptions
+      appliedLive = Boolean(liveRes?.appliedLive)
+      if (appliedLive) {
+        if (Array.isArray(liveRes?.configOptions) && liveRes.configOptions.length) {
+          if (chat.value && chat.value.sessionID === targetSessionID) {
+            chat.value.configOptions = liveRes.configOptions
+            chatVersion.value++
+          }
+          if (previewSessionMetaAgent.value === targetAgent && previewSessionMetaSessionID.value === targetSessionID && previewSessionMeta.value) {
+            previewSessionMeta.value = { ...previewSessionMeta.value, configOptions: liveRes.configOptions }
+          }
+        } else {
+          if (chat.value && chat.value.sessionID === targetSessionID && Array.isArray(chat.value.configOptions)) {
+            chat.value.configOptions = chat.value.configOptions.map(opt => (
+              opt.id === id ? { ...opt, currentValue: val } : opt
+            ))
+            chatVersion.value++
+          }
+          if (previewSessionMetaAgent.value === targetAgent && previewSessionMetaSessionID.value === targetSessionID && previewSessionMeta.value) {
+            previewSessionMeta.value = {
+              ...previewSessionMeta.value,
+              configOptions: previewSessionMeta.value.configOptions.map(opt => (
+                opt.id === id ? { ...opt, currentValue: val } : opt
+              )),
+            }
+          }
+        }
+      } else if (chat.value && chat.value.sessionID === targetSessionID && Array.isArray(chat.value.configOptions) && chat.value.configOptions.length) {
+        // Fallback saved settings only take effect in effectiveConfigOptions
+        // when stale live options don't mask them. Save for rollback if editSession fails.
+        prevLiveConfigOptions = chat.value.configOptions
+        chat.value.configOptions = []
         chatVersion.value++
       }
     }
-    const nextSettings: Record<string, unknown> = { ...(effectiveActiveSession.value?.settings ?? {}) }
-    const nextConfig = { ...savedConfigOptionsFromSettings(nextSettings), [id]: val }
-    nextSettings.configOptions = nextConfig
+    const curSettings = (effectiveActiveSession.value?.settings ?? {}) as Record<string, unknown>
+    const hasSavedConfig = Boolean(curSettings.configOptions && typeof curSettings.configOptions === 'object') || curSettings.mode !== undefined
+    if (appliedLive && !hasSavedConfig) {
+      if (sessionID.value === targetSessionID && props.name === targetAgent) {
+        if (nextPrior) priorPlanOptionValues.value = nextPrior
+        persistCurrentThreadToCache()
+        return true
+      }
+      return false
+    }
+    const nextSettings: Record<string, unknown> = { ...curSettings }
+    if (appliedLive) {
+      delete nextSettings.configOptions
+    } else {
+      const nextConfig = { ...savedConfigOptionsFromSettings(nextSettings), [id]: val }
+      nextSettings.configOptions = nextConfig
+    }
     delete nextSettings.mode
     const updated = await authority.api.editSession(targetAgent, {
       sessionID: targetSessionID,
@@ -3256,6 +3388,10 @@ async function setAcpConfigOption(configId: string, value: string, nextPrior?: R
     }
     return false
   } catch (error) {
+    if (prevLiveConfigOptions && chat.value && chat.value.sessionID === targetSessionID && (!Array.isArray(chat.value.configOptions) || !chat.value.configOptions.length)) {
+      chat.value.configOptions = prevLiveConfigOptions
+      chatVersion.value++
+    }
     if (authorityIsCurrent(authority) && serial === configOptionRequestSerial) {
       toast('error', `Could not update ${id}: ${(error as Error).message}`)
     }

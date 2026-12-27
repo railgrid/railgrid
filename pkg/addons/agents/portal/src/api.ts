@@ -565,11 +565,22 @@ export class ApiClient {
     if (!response.ok) throw await failure(response)
     return (await response.json()) as WorkspaceFileContent
   }
-  getAgentEdgeConfigOptions = async (agent: string): Promise<{ configOptions: ConfigOption[] }> => {
-    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/_edge/config-options`
-    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
+  ensureHarnessSession = async (
+    agent: string,
+    sessionID: string,
+  ): Promise<EdgeSessionMeta & { sessionId?: string; currentMode?: string; warm?: boolean }> => {
+    const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/${encodeURIComponent(sessionID)}/session`
+    const response = await this.ctx.fetch(path, { method: 'POST', headers: { Accept: 'application/json' } })
     if (!response.ok) throw await failure(response)
-    return (await response.json()) as { configOptions: ConfigOption[] }
+    const payload = (await response.json()) as Partial<EdgeSessionMeta & { sessionId: string; currentMode: string; warm: boolean }>
+    return {
+      ...(typeof payload.sessionId === 'string' && payload.sessionId ? { sessionId: payload.sessionId } : {}),
+      ...(typeof payload.harness === 'string' && payload.harness ? { harness: payload.harness } : {}),
+      ...(typeof payload.currentMode === 'string' && payload.currentMode ? { currentMode: payload.currentMode } : {}),
+      ...(typeof payload.warm === 'boolean' ? { warm: payload.warm } : {}),
+      configOptions: Array.isArray(payload.configOptions) ? payload.configOptions : [],
+      availableCommands: Array.isArray(payload.availableCommands) ? payload.availableCommands : [],
+    }
   }
   getAgentEdgeSessionMeta = async (agent: string, folderID?: string): Promise<EdgeSessionMeta> => {
     const query = new URLSearchParams()
@@ -578,13 +589,6 @@ export class ApiClient {
     const qs = query.toString()
     const path = `${this.kube.verbPath(R.agents, agent, 'workspace')}/_edge/session-meta${qs ? `?${qs}` : ''}`
     const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
-    if (response.status === 404 || response.status === 501) {
-      const fallback = await this.getAgentEdgeConfigOptions(agent)
-      return {
-        configOptions: Array.isArray(fallback?.configOptions) ? fallback.configOptions : [],
-        availableCommands: [],
-      }
-    }
     if (!response.ok) throw await failure(response)
     const payload = (await response.json()) as Partial<EdgeSessionMeta>
     return {

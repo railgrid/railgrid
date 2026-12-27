@@ -238,6 +238,17 @@ func (r *Runner) parkOnPermission(attemptID string, request harness.PermissionRe
 	if attempt.Receipt.Phase.IsTerminal() || attempt.Receipt.Phase == runner.PhaseCancelling {
 		return nil, errors.New("attempt is no longer accepting a permission request")
 	}
+	if attempt.Receipt.Clarification != nil {
+		return nil, errors.New("attempt is already parked on an elicitation request")
+	}
+	if elic := r.elicitations[attemptID]; elic != nil {
+		elic.mu.Lock()
+		busy := elic.requestID != ""
+		elic.mu.Unlock()
+		if busy {
+			return nil, errors.New("attempt is already parked on an elicitation request")
+		}
+	}
 	gate := r.permissions[attemptID]
 	if gate == nil {
 		return nil, errors.New("attempt has no permission gate in this process")

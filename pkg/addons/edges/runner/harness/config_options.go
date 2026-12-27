@@ -17,6 +17,8 @@ limitations under the License.
 package harness
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -30,7 +32,7 @@ func IsModelOrEffortConfigOption(id, category string) bool {
 		return true
 	}
 	switch normID {
-	case "model", "effort", "reasoning_effort", "thinking_level":
+	case "model", "effort", "reasoning_effort", "thinking_level", "thought_level":
 		return true
 	default:
 		return false
@@ -177,6 +179,65 @@ func ValueExceedsPermissionCeiling(value, name, description, ceiling string) boo
 	return ValueExceedsPermissionCeilingFields(fields, ceiling)
 }
 
+// FindConfigOption looks up a config option by exact ID, falling back to category.
+func FindConfigOption(options []ConfigOption, id, category string) (ConfigOption, bool) {
+	for _, opt := range options {
+		if id != "" && opt.ID == id {
+			return opt, true
+		}
+	}
+	if category != "" {
+		for _, opt := range options {
+			if opt.Category == category {
+				return opt, true
+			}
+		}
+	}
+	return ConfigOption{}, false
+}
+
+// ValidateConfigOptionValue validates that setting configID to value does not
+// exceed ceiling and, when configID is present in opts with enumerated choices,
+// matches one of the allowed choices after ceiling filtering.
+func ValidateConfigOptionValue(opts []ConfigOption, configID, value, ceiling string) error {
+	id := strings.TrimSpace(configID)
+	val := strings.TrimSpace(value)
+	if id == "" || val == "" {
+		return errors.New("configId and value are required")
+	}
+	category := ""
+	if strings.EqualFold(id, "mode") {
+		category = "mode"
+	}
+	if opt, ok := FindConfigOption(opts, id, category); ok {
+		if IsModelOrEffortConfigOption(opt.ID, opt.Category) {
+			return nil
+		}
+		for _, entry := range opt.Options {
+			if entry.Value == val {
+				if ValueExceedsPermissionCeiling(entry.Value, entry.Name, entry.Description, ceiling) {
+					return fmt.Errorf("%w: %q exceeds edge ceiling %q", ErrPermissionCeilingExceeded, val, ceiling)
+				}
+				return nil
+			}
+		}
+		if ValueExceedsPermissionCeiling(val, "", "", ceiling) {
+			return fmt.Errorf("%w: %q exceeds edge ceiling %q", ErrPermissionCeilingExceeded, val, ceiling)
+		}
+		if len(opt.Options) > 0 {
+			return fmt.Errorf("value %q is not advertised for config option %q", val, id)
+		}
+		return nil
+	}
+	if IsModelOrEffortConfigOption(id, "") {
+		return nil
+	}
+	if ValueExceedsPermissionCeiling(val, "", "", ceiling) {
+		return fmt.Errorf("%w: %q exceeds edge ceiling %q", ErrPermissionCeilingExceeded, val, ceiling)
+	}
+	return nil
+}
+
 // FilterConfigOptions returns a deep copy of opts with any selectable values
 // exceeding ceiling removed (when ceiling != bypassPermissions).
 func FilterConfigOptions(opts []ConfigOption, ceiling string) []ConfigOption {
@@ -188,8 +249,12 @@ func FilterConfigOptions(opts []ConfigOption, ceiling string) []ConfigOption {
 		cp := opt
 		if len(opt.Options) > 0 {
 			filtered := make([]ConfigOptionEntry, 0, len(opt.Options))
+			removedCurrent := false
 			for _, entry := range opt.Options {
 				if ValueExceedsPermissionCeiling(entry.Value, entry.Name, entry.Description, ceiling) {
+					if cp.CurrentValue != "" && entry.Value == cp.CurrentValue {
+						removedCurrent = true
+					}
 					continue
 				}
 				filtered = append(filtered, entry)
@@ -198,7 +263,7 @@ func FilterConfigOptions(opts []ConfigOption, ceiling string) []ConfigOption {
 			if cp.CurrentValue != "" && !slices.ContainsFunc(filtered, func(e ConfigOptionEntry) bool {
 				return e.Value == cp.CurrentValue
 			}) {
-				if ValueExceedsPermissionCeiling(cp.CurrentValue, "", "", ceiling) {
+				if removedCurrent || ValueExceedsPermissionCeiling(cp.CurrentValue, "", "", ceiling) {
 					cp.CurrentValue = ""
 				}
 			}

@@ -265,7 +265,11 @@ func TestMarkdownScannerLinearOnAdversarialInput(t *testing.T) {
 	if got := RewriteMarkdownImageDestinations(huge, map[string]string{"/a/ok.png": "railgrid-attachment://out-1"}); got != huge {
 		t.Fatal("expected oversized input to be returned unchanged")
 	}
-	if got := RewriteMarkdownReplyMedia(huge, map[string]string{"/a/ok.png": "railgrid-attachment://out-1"}, []ReplyMediaEmbed{{Alt: "ok.png", URL: "railgrid-attachment://out-1"}}); got != huge {
-		t.Fatal("expected oversized input in RewriteMarkdownReplyMedia to be returned unchanged")
+	if got := RewriteMarkdownReplyMedia(huge, map[string]string{"/a/ok.png": "railgrid-attachment://out-1"}, nil); got != huge {
+		t.Fatal("expected oversized input without embeds in RewriteMarkdownReplyMedia to be returned unchanged")
+	}
+	wantAppended := huge + "\n\n![ok.png](railgrid-attachment://out-1)"
+	if got := RewriteMarkdownReplyMedia(huge, map[string]string{"/a/ok.png": "railgrid-attachment://out-1"}, []ReplyMediaEmbed{{Alt: "ok.png", URL: "railgrid-attachment://out-1"}}); got != wantAppended {
+		t.Fatal("expected oversized input in RewriteMarkdownReplyMedia to skip in-place rewrite while appending explicit embeds")
 	}
 }

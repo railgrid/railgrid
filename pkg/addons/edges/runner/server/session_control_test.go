@@ -42,6 +42,10 @@ type sessionControlFakeAdapter struct {
 	closedID     string
 }
 
+func (a *sessionControlFakeAdapter) OpenSession(_ context.Context, req harness.OpenSessionRequest) (harness.SessionInfo, error) {
+	return harness.SessionInfo{SessionID: req.SessionID, Warm: true}, nil
+}
+
 func (a *sessionControlFakeAdapter) SetSessionConfig(_ context.Context, sessionID, configID, value string) ([]harness.ConfigOption, error) {
 	a.lastSession = sessionID
 	a.lastConfigID = configID
@@ -260,8 +264,8 @@ func TestSessionMetaEndpointAndCapability(t *testing.T) {
 	t.Cleanup(func() { _ = r.Close() })
 
 	caps := r.Capabilities()
-	if !slices.Contains(caps.Verification, runner.SessionMetaPreviewCapability) {
-		t.Fatalf("capabilities missing %q: %+v", runner.SessionMetaPreviewCapability, caps.Verification)
+	if !slices.Contains(caps.Verification, runner.InBandElicitationCapability) {
+		t.Fatalf("capabilities missing %q: %+v", runner.InBandElicitationCapability, caps.Verification)
 	}
 	if len(caps.Harnesses) != 1 || len(caps.Harnesses[0].AvailableCommands) != 1 || caps.Harnesses[0].AvailableCommands[0].Name != "global-cmd" {
 		t.Fatalf("capabilities missing startup AvailableCommands: %+v", caps.Harnesses)

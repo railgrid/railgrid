@@ -846,6 +846,27 @@ func (r *Runner) DeleteFolderWorkspace(ctx context.Context, workspaceKey string)
 	if err := errors.Join(errs...); err != nil {
 		return protocolError(runner.ErrorUnavailable, false, err.Error(), nil)
 	}
+	r.mu.Lock()
+	removed := map[string]*sessionRecord{}
+	for sid, rec := range r.state.Sessions {
+		if rec == nil {
+			continue
+		}
+		if rec.Info.FolderWorkspace != nil && rec.Info.FolderWorkspace.WorkspaceKey == workspaceKey {
+			removed[sid] = rec
+			delete(r.state.Sessions, sid)
+		}
+	}
+	if len(removed) > 0 {
+		if err := r.persistLocked(); err != nil {
+			for sid, rec := range removed {
+				r.state.Sessions[sid] = rec
+			}
+			r.mu.Unlock()
+			return protocolError(runner.ErrorUnavailable, true, "persist session cleanup: "+err.Error(), nil)
+		}
+	}
+	r.mu.Unlock()
 	return nil
 }
 

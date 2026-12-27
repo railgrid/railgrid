@@ -136,12 +136,6 @@ type Config struct {
 	// DesiredConfigOptions carries generic ACP config option overrides (such as
 	// mode or collaboration_mode) forwarded on StartRequest.
 	DesiredConfigOptions map[string]string
-	// OnModeChanged is invoked when the ACP harness transitions mode while a
-	// prompt is actively executing (e.g. ExitPlanMode approving execution).
-	OnModeChanged func(ctx context.Context, mode string)
-	// OnConfigOptionsChanged is invoked when the ACP harness reports updated
-	// session configOptions.
-	OnConfigOptionsChanged func(ctx context.Context, options []dispatch.ConfigOption)
 	// OnSessionTitle is invoked when the ACP harness reports a session title
 	// update via session_info_update.
 	OnSessionTitle func(ctx context.Context, title string)
@@ -451,6 +445,7 @@ func (t *run) start(ctx context.Context, in runtime.Input) (runtime.Outcome, err
 		if t.session.Address != t.address {
 			// Another machine's session cannot be continued here.
 			t.session.SessionID, t.session.Address = "", t.address
+			t.session.HasTurn, t.session.PreOpened = false, false
 		}
 		if t.session.TurnID == t.turn.TurnID && t.session.AttemptID == attemptID && t.session.Epoch > 0 {
 			dispatched = true
@@ -505,6 +500,12 @@ func (t *run) start(ctx context.Context, in runtime.Input) (runtime.Outcome, err
 // follow checkpoints the attempt's coordinates and follows it from its start.
 func (t *run) follow(ctx context.Context, receipt runner.Receipt, rejoined bool) (runtime.Outcome, error) {
 	t.pos.Observe(receipt)
+	if t.cfg.Repository == nil && t.session.TaskID != "" && t.pos.TaskID == t.session.TaskID && t.pos.SessionID != "" && (t.session.PreOpened || !t.session.HasTurn) {
+		t.session.PreOpened = false
+		t.session.HasTurn = true
+		t.session.SessionID = t.pos.SessionID
+		_ = t.saveSession(ctx)
+	}
 	t.observeFolderWorkspace(ctx, receipt.FolderWorkspace)
 	snapshot := dispatch.Snapshot{Position: t.pos}
 	obs := t.observer(ctx, !rejoined)
@@ -579,7 +580,8 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 	}
 	req.ApprovedInput = approved
 	req.SystemPrompt = systemPrompt(in.System, in.Messages)
-	req.Instructions = instructions(in.Messages, req.SessionID != "", t.cfg.TurnInstructions...)
+	continuing := req.SessionID != "" && (t.session.hasPromptedTurn() || len(in.Messages) <= 1)
+	req.Instructions = instructions(in.Messages, continuing, t.cfg.TurnInstructions...)
 	if strings.TrimSpace(req.Instructions) == "" {
 		return req, errors.New("the turn has nothing to ask the harness")
 	}
@@ -766,7 +768,7 @@ func (t *run) finish(ctx context.Context, out dispatch.Outcome, err error, obs *
 	}
 
 	final := out.Summary.Final
-	if t.cfg.Repository == nil && t.cfg.StoreOutputImage != nil && final != "" {
+	if t.cfg.Repository == nil && t.cfg.StoreOutputImage != nil && len(out.Receipt.Artifacts) > 0 {
 		final = t.importReplyMedia(ctx, out.Position.AttemptID, out.Receipt.Artifacts, final)
 	}
 	var duration time.Duration

@@ -639,8 +639,8 @@ func TestCodexNativeSystemPrompt(t *testing.T) {
 				t.Fatalf("unexpected session/new systemPrompt: %#v", params["systemPrompt"])
 			}
 			text, _ := content[0].(map[string]any)["text"].(string)
-			if !strings.Contains(text, "You are Railgrid Codex.") || !strings.Contains(text, "Runner protocol:") {
-				t.Fatalf("systemPrompt missing expected instructions: %q", text)
+			if text != "You are Railgrid Codex." {
+				t.Fatalf("systemPrompt = %q, want %q", text, "You are Railgrid Codex.")
 			}
 		case "session/prompt":
 			foundPrompt = true

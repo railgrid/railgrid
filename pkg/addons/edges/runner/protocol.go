@@ -104,15 +104,44 @@ const (
 	PermissionModeBypass      = harness.PermissionModeBypass
 )
 
-// ACPSessionsCapability advertises that this runner pools persistent ACP
-// sessions and exposes live config/eviction endpoints under
-// /runner/v1/sessions/{id}.
-const ACPSessionsCapability = "acp-sessions-v1"
+// ACPSessionsCapability advertises that this runner manages first-class logical
+// ACP sessions under /runner/v1/sessions (open/attach, inspect, config,
+// mcp-tokens, close) with hibernatable process backing.
+const ACPSessionsCapability = "acp-sessions-v2"
 
-// SessionMetaPreviewCapability advertises that this runner exposes
-// GET /runner/v1/session-meta[?folderId=<id>] to preview pre-turn ACP
-// configOptions and availableCommands for an enrolled folder or global defaults.
-const SessionMetaPreviewCapability = "session-meta-preview-v1"
+// InBandElicitationCapability advertises that this runner parks ACP
+// elicitation/create and session/request_input requests in-band and accepts
+// structured answers on Resume (with durable fallback after park TTL expiry or
+// runner restart).
+const InBandElicitationCapability = "elicitation-inband-v1"
+
+// OpenSessionRequest opens or attaches a logical ACP session without executing
+// a prompt turn. HarnessCredential is dispatch-only and never persisted.
+type OpenSessionRequest struct {
+	ProtocolVersion      string                  `json:"protocolVersion,omitempty"`
+	SessionKey           string                  `json:"sessionKey,omitempty"`
+	SessionID            string                  `json:"sessionID,omitempty"`
+	WorkspaceID          string                  `json:"workspaceID,omitempty"`
+	FolderWorkspace      *FolderWorkspaceRequest `json:"folderWorkspace,omitempty"`
+	SystemPrompt         string                  `json:"systemPrompt,omitempty"`
+	PermissionMode       string                  `json:"permissionMode,omitempty"`
+	DesiredConfigOptions map[string]string       `json:"desiredConfigOptions,omitempty"`
+	HarnessCredential    *HarnessCredential      `json:"harnessCredential,omitempty"`
+}
+
+// SessionInfo describes the logical state of one runner-managed ACP session.
+type SessionInfo struct {
+	SessionID         string                     `json:"sessionId"`
+	SessionKey        string                     `json:"sessionKey,omitempty"`
+	Harness           string                     `json:"harness,omitempty"`
+	Workdir           string                     `json:"workdir,omitempty"`
+	FolderWorkspace   *FolderWorkspaceReceipt    `json:"folderWorkspace,omitempty"`
+	ConfigOptions     []harness.ConfigOption     `json:"configOptions"`
+	AvailableCommands []harness.AvailableCommand `json:"availableCommands"`
+	CurrentMode       string                     `json:"currentMode,omitempty"`
+	Warm              bool                       `json:"warm"`
+	UpdatedAt         time.Time                  `json:"updatedAt"`
+}
 
 // SessionMetaResponse is returned by GET /runner/v1/session-meta.
 type SessionMetaResponse struct {
@@ -122,18 +151,22 @@ type SessionMetaResponse struct {
 	AvailableCommands []harness.AvailableCommand `json:"availableCommands,omitempty"`
 }
 
-// SessionConfigRequest updates one live config option on an idle pooled ACP session.
+// SessionConfigRequest updates one live config option on a logical ACP session.
 type SessionConfigRequest struct {
-	ConfigID string `json:"configId"`
-	Value    string `json:"value"`
+	ConfigID          string `json:"configId"`
+	Value             string `json:"value"`
+	MaxPermissionMode string `json:"maxPermissionMode,omitempty"`
 }
 
-// SessionConfigResponse echoes the updated config option for a pooled ACP session.
+// SessionConfigResponse echoes the updated config option for a logical ACP session.
 type SessionConfigResponse struct {
-	SessionID     string                 `json:"sessionId"`
-	ConfigID      string                 `json:"configId"`
-	Value         string                 `json:"value"`
-	ConfigOptions []harness.ConfigOption `json:"configOptions,omitempty"`
+	SessionID         string                     `json:"sessionId"`
+	ConfigID          string                     `json:"configId"`
+	Value             string                     `json:"value"`
+	ConfigOptions     []harness.ConfigOption     `json:"configOptions,omitempty"`
+	AvailableCommands []harness.AvailableCommand `json:"availableCommands,omitempty"`
+	CurrentMode       string                     `json:"currentMode,omitempty"`
+	Warm              bool                       `json:"warm"`
 }
 
 // PermissionOption describes one ceiling-filtered choice offered on an ACP

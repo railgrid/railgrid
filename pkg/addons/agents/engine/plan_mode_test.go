@@ -185,10 +185,10 @@ func TestSessionConfigOptions(t *testing.T) {
 	if len(got) != 2 || got["mode"] != "plan" || got["collaboration_mode"] != "plan" {
 		t.Fatalf("unexpected sessionConfigOptions: %+v", got)
 	}
-	// Legacy settings.mode="plan" without configOptions is preserved.
+	// Legacy settings.mode="plan" without explicit configOptions is ignored.
 	legacy := sessionConfigOptions(json.RawMessage(`{"mode":"plan"}`))
-	if len(legacy) != 1 || legacy["mode"] != "plan" {
-		t.Fatalf("legacy plan settings = %+v, want map[mode:plan]", legacy)
+	if len(legacy) != 0 {
+		t.Fatalf("legacy plan settings = %+v, want empty map", legacy)
 	}
 	// Explicit configOptions.mode takes precedence over legacy settings.mode.
 	explicit := sessionConfigOptions(json.RawMessage(`{"mode":"plan","configOptions":{"mode":"default"}}`))

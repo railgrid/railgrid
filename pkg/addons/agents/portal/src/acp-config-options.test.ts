@@ -6,6 +6,7 @@ import {
   isModeOrPlanOption,
   savedConfigOptionsFromSettings,
   togglePlanConfigOption,
+  toolbarConfigOptions,
 } from './acp-config-options'
 import type { ConfigOption } from './types'
 
@@ -66,6 +67,9 @@ describe('acp-config-options', () => {
     expect(merged[0].currentValue).toBe('plan')
     const ignored = effectiveConfigOptions(agyOpts, undefined, { mode: 'removed-mode' })
     expect(ignored[0].currentValue).toBe('accept-edits')
+    // Live session options always win over stale savedSettings (e.g. after ExitPlanMode).
+    const liveWins = effectiveConfigOptions(agyOpts, undefined, { mode: 'plan' })
+    expect(liveWins[0].currentValue).toBe('accept-edits')
   })
 
   it('remembers and restores prior value when toggling plan mode', () => {
@@ -85,10 +89,23 @@ describe('acp-config-options', () => {
     expect(isModeOrPlanOption({ id: 'fast_mode' }, 'collaboration_mode')).toBe(false)
   })
 
-  it('preserves legacy settings.mode="plan" without overriding explicit configOptions', () => {
-    expect(savedConfigOptionsFromSettings({ mode: 'plan' })).toEqual({ mode: 'plan' })
-    expect(savedConfigOptionsFromSettings({ mode: 'plan' }, 'collaboration_mode')).toEqual({ collaboration_mode: 'plan' })
+  it('ignores legacy settings.mode="plan" and only reads explicit configOptions', () => {
+    expect(savedConfigOptionsFromSettings({ mode: 'plan' })).toEqual({})
     expect(savedConfigOptionsFromSettings({ mode: 'plan', configOptions: { mode: 'default' } })).toEqual({ mode: 'default' })
     expect(savedConfigOptionsFromSettings({ mode: 'plan', configOptions: { collaboration_mode: 'plan' } })).toEqual({ collaboration_mode: 'plan' })
+  })
+
+  it('keeps ACP toolbar options opt-in and hides fast-mode, fast, agent, and unknown options by default', () => {
+    const advertised: ConfigOption[] = [
+      ...codexOpts,
+      { id: 'fast-mode', category: 'speed', currentValue: 'fast', options: [{ value: 'off' }, { value: 'fast' }] },
+      { id: 'fast', category: 'speed', currentValue: 'off', options: [{ value: 'off' }, { value: 'on' }] },
+      { id: 'agent', currentValue: 'default', options: [{ value: 'default' }, { value: 'reviewer' }] },
+      { id: 'future_opt', currentValue: 'a', options: [{ value: 'a' }, { value: 'b' }] },
+    ]
+    expect(toolbarConfigOptions(advertised, 'collaboration_mode')).toEqual([])
+    expect(
+      toolbarConfigOptions(advertised, 'collaboration_mode', new Set(['future_opt', 'mode', 'collaboration_mode', 'model'])).map(o => o.id),
+    ).toEqual(['future_opt'])
   })
 })
