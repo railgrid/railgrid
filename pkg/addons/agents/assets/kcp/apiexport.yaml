@@ -291,17 +291,17 @@ spec:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: runs
-    schema: v261226-f9c813a59.runs.agents.ai.railgrid.ai
+    schema: v261227-b829df612.runs.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: schedules
-    schema: v261226-f9c813a59.schedules.agents.ai.railgrid.ai
+    schema: v261227-b829df612.schedules.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: triggers
-    schema: v261226-f9c813a59.triggers.agents.ai.railgrid.ai
+    schema: v261227-b829df612.triggers.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai

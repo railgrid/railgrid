@@ -419,6 +419,74 @@ func (a *Adapter) viewerVisibleWorkspaceKeys(ctx context.Context, scope assistan
 	return keys, nil
 }
 
+func (a *Adapter) subagentGroupHasWorkspaceKey(ctx context.Context, cluster string, session assistant.Session, sub *DelegatedSubagentSettings, reuseKey string) (bool, error) {
+	if sub == nil || sub.ParentSessionID == "" || sub.Subagent == nil {
+		return false, nil
+	}
+	owner := strings.TrimSpace(sub.Owner)
+	if owner == "" {
+		owner = strings.TrimSpace(session.CreatedBy)
+	}
+	scopes, err := a.clusterAgentScopes(ctx, cluster)
+	if err != nil {
+		return false, err
+	}
+	matchesKey := func(state json.RawMessage) bool {
+		if ownWorkspaceKey(state) == reuseKey || receiptWorkspaceKey(state) == reuseKey {
+			return true
+		}
+		return false
+	}
+	for _, scope := range scopes {
+		// 1. Check the parent session itself.
+		if sub.ParentAgentRef == "" || scope.Owner == sub.ParentAgentRef {
+			if pSess, perr := a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, sub.ParentSessionID); perr == nil {
+				if pSess.Visibility == assistant.VisibilityShared || owner == "" || pSess.CreatedBy == owner {
+					if matchesKey(pSess.RuntimeState) {
+						return true, nil
+					}
+				}
+			}
+		}
+		// 2. Check sibling subagent sessions in the same (parentSessionId, groupId) and owner.
+		continueToken := ""
+		for {
+			page, lerr := a.store.ListSessions(ctx, scope, assistant.Viewer{System: true}, assistantstore.ListSessionsOptions{
+				SettingsMatch: map[string]string{
+					"kind":            sessionKindSubagent,
+					"parentSessionId": sub.ParentSessionID,
+				},
+				Limit:    assistantstore.MaxLimit,
+				Continue: continueToken,
+			})
+			if lerr != nil {
+				return false, lerr
+			}
+			for _, sib := range page.Sessions {
+				sibSub, ok := ParseSubagentSettings(sib.Settings)
+				if !ok || sibSub.Subagent == nil || sibSub.Subagent.GroupID != sub.Subagent.GroupID {
+					continue
+				}
+				sibOwner := strings.TrimSpace(sibSub.Owner)
+				if sibOwner == "" {
+					sibOwner = strings.TrimSpace(sib.CreatedBy)
+				}
+				if sib.Visibility == assistant.VisibilityPrivate && owner != "" && sibOwner != owner {
+					continue
+				}
+				if matchesKey(sib.RuntimeState) {
+					return true, nil
+				}
+			}
+			if page.Continue == "" {
+				break
+			}
+			continueToken = page.Continue
+		}
+	}
+	return false, nil
+}
+
 func (a *Adapter) verifyReuseWorkspaceAccess(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, session assistant.Session, reuseKey string) error {
 	reuseKey = strings.TrimSpace(reuseKey)
 	if reuseKey == "" {
@@ -429,6 +497,21 @@ func (a *Adapter) verifyReuseWorkspaceAccess(ctx context.Context, scope assistan
 	}
 	if own := ownedSessionTaskID(session.RuntimeState); own != "" && own == reuseKey {
 		return nil
+	}
+	if sub, ok := ParseSubagentSettings(session.Settings); ok {
+		owner := strings.TrimSpace(sub.Owner)
+		if owner == "" {
+			owner = strings.TrimSpace(session.CreatedBy)
+		}
+		if viewer.System || session.Visibility == assistant.VisibilityShared || (owner != "" && viewer.User == owner) {
+			allowed, err := a.subagentGroupHasWorkspaceKey(ctx, scope.Cluster, session, &sub, reuseKey)
+			if err != nil {
+				return fmt.Errorf("checking subagent group workspace access: %w", err)
+			}
+			if allowed {
+				return nil
+			}
+		}
 	}
 	visible, err := a.viewerVisibleWorkspaceKeys(ctx, scope, viewer)
 	if err != nil {

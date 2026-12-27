@@ -368,12 +368,23 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	if d := run.Spec.Delivery; d != nil && d.SourceName != "" {
 		actor = d.Kind + "/" + d.SourceName
 	}
-	sessionTitle, sessionSettings, sessionVis, sessionOwner := runSession(run)
+	sessionTitle, sessionSettings, sessionVis, sessionOwner, sessionModel := runSession(run)
+	var reqModel, reqEffort string
+	if session != "" {
+		if hs := run.Spec.HarnessSettings; hs != nil {
+			reqModel = strings.TrimSpace(hs.Model)
+			reqEffort = strings.TrimSpace(hs.ReasoningEffort)
+		}
+	} else {
+		reqModel = sessionModel
+	}
 	turn, err := r.Engine.Start(ctx, engine.StartRequest{
 		Scope:           assistant.Scope{Cluster: cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)},
 		SessionID:       session,
 		Title:           sessionTitle,
 		Settings:        sessionSettings,
+		Model:           reqModel,
+		ReasoningEffort: reqEffort,
 		Visibility:      sessionVis,
 		Owner:           sessionOwner,
 		Actor:           actor,
@@ -753,11 +764,12 @@ func runSessionHidden(run *agentsv1alpha1.Run, s *agentsv1alpha1.RunSessionSetti
 	return run.Spec.Trigger == agentsv1alpha1.RunTriggerAPI || run.Spec.Trigger == agentsv1alpha1.RunTriggerDelegation
 }
 
-func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage, assistant.Visibility, string) {
+func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage, assistant.Visibility, string, string) {
 	sessionTitle := engine.SessionTitle(run.Spec.InputPreview, 120)
 	var settingsMap map[string]any
 	var vis assistant.Visibility
 	var owner string
+	var model string
 	s := runs.NormalizeSession(run.Spec.Session)
 	if s != nil {
 		if explicit := engine.SessionTitle(s.Title, engine.MaxSessionTitleRunes); explicit != "" {
@@ -768,19 +780,42 @@ func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage, assistant.Vis
 		} else if s.Project != "" {
 			settingsMap = map[string]any{"project": s.Project, "projects": []string{s.Project}}
 		}
+		if s.Model != "" {
+			model = s.Model
+		}
+		if s.ReasoningEffort != "" {
+			if settingsMap == nil {
+				settingsMap = map[string]any{}
+			}
+			settingsMap["reasoningEffort"] = s.ReasoningEffort
+			if model != "" {
+				settingsMap["reasoningEffortByModel"] = map[string]string{model: s.ReasoningEffort}
+			}
+		}
+		if len(s.ConfigOptions) > 0 {
+			if settingsMap == nil {
+				settingsMap = map[string]any{}
+			}
+			settingsMap["configOptions"] = s.ConfigOptions
+		}
 		if ew := s.EdgeWorkspace; ew != nil && ew.PrimaryFolderID != "" {
 			if settingsMap == nil {
 				settingsMap = map[string]any{}
 			}
 			settingsMap[engine.EdgeWorkspaceSettingKey] = engine.EdgeWorkspaceSetting{
-				PrimaryFolderID: ew.PrimaryFolderID,
-				Mode:            ew.Mode,
-				BaseRef:         ew.BaseRef,
+				PrimaryFolderID:   ew.PrimaryFolderID,
+				Mode:              ew.Mode,
+				BaseRef:           ew.BaseRef,
+				ReuseWorkspaceKey: ew.ReuseWorkspaceKey,
 			}
 		}
 		if s.Kind == "subagent" && s.Subagent != nil {
 			if settingsMap == nil {
 				settingsMap = map[string]any{}
+			}
+			subCopy := s.Subagent.DeepCopy()
+			if model != "" && subCopy.Model == "" {
+				subCopy.Model = model
 			}
 			settingsMap["kind"] = "subagent"
 			settingsMap["parentSessionId"] = s.ParentSessionID
@@ -794,7 +829,7 @@ func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage, assistant.Vis
 				settingsMap["owner"] = s.Owner
 				owner = s.Owner
 			}
-			settingsMap["subagent"] = s.Subagent
+			settingsMap["subagent"] = subCopy
 			if s.Visibility == "private" {
 				vis = assistant.VisibilityPrivate
 			} else if s.Visibility == "shared" {
@@ -809,11 +844,11 @@ func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage, assistant.Vis
 		settingsMap["hidden"] = true
 	}
 	if len(settingsMap) == 0 {
-		return sessionTitle, nil, vis, owner
+		return sessionTitle, nil, vis, owner, model
 	}
 	raw, err := json.Marshal(settingsMap)
 	if err != nil {
-		return sessionTitle, nil, vis, owner
+		return sessionTitle, nil, vis, owner, model
 	}
-	return sessionTitle, raw, vis, owner
+	return sessionTitle, raw, vis, owner, model
 }

@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -265,9 +266,12 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 		if resolvedOwner != "" {
 			turnOwner = resolvedOwner
 		}
+		if err := a.persistSubagentModelEffort(ctx, req.Scope, viewer, sess, req.Model, req.ReasoningEffort); err != nil {
+			return assistant.Turn{}, err
+		}
 	case id == "" || errors.Is(err, assistantstore.ErrNotFound):
 		session, err := a.engine.CreateSession(ctx, req.Scope, viewer, assistantengine.SessionSpec{
-			ID: id, Title: SessionTitle(req.Title, MaxSessionTitleRunes), Visibility: vis, Settings: req.Settings, CreatedBy: createdBy,
+			ID: id, Title: SessionTitle(req.Title, MaxSessionTitleRunes), Visibility: vis, Model: strings.TrimSpace(req.Model), Settings: req.Settings, CreatedBy: createdBy,
 		})
 		if errors.Is(err, assistantstore.ErrExists) {
 			existing, gerr := a.engine.Session(ctx, req.Scope, viewer, id)
@@ -280,6 +284,9 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 			}
 			if resolvedOwner != "" {
 				turnOwner = resolvedOwner
+			}
+			if err := a.persistSubagentModelEffort(ctx, req.Scope, viewer, existing, req.Model, req.ReasoningEffort); err != nil {
+				return assistant.Turn{}, err
 			}
 		} else if err != nil {
 			return assistant.Turn{}, fmt.Errorf("creating the run's session: %w", err)
@@ -305,6 +312,70 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 		turn = now
 	}
 	return turn, nil
+}
+
+// persistSubagentModelEffort updates a delegated subagent session's persisted
+// model and reasoning effort so resumed turns and drilled-in chats keep using
+// the switched ACP configuration.
+func (a *Adapter) persistSubagentModelEffort(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sess assistant.Session, model, effort string) error {
+	model = strings.TrimSpace(model)
+	effort = strings.TrimSpace(effort)
+	if model == "" && effort == "" {
+		return nil
+	}
+	sub, ok := ParseSubagentSettings(sess.Settings)
+	if !ok || sub.Subagent == nil {
+		return nil
+	}
+	var upd assistantstore.SessionUpdate
+	if model != "" {
+		if !agentsv1alpha1.ValidHarnessModelID(model) {
+			return fmt.Errorf("%w: invalid harness model id %q", assistantengine.ErrInvalid, model)
+		}
+		upd.Model = &model
+	}
+	patch := map[string]any{}
+	if model != "" && sub.Subagent.Model != model {
+		nextSub := sub.Subagent.DeepCopy()
+		nextSub.Model = model
+		patch["subagent"] = nextSub
+	}
+	if effort != "" {
+		if !reasoningEffortPattern.MatchString(effort) {
+			return fmt.Errorf("%w: invalid reasoning effort %q", assistantengine.ErrInvalid, effort)
+		}
+		targetModel := model
+		if targetModel == "" {
+			targetModel = strings.TrimSpace(sess.Model)
+		}
+		if targetModel != "" {
+			byModel := map[string]string{}
+			var parsed struct {
+				ReasoningEffortByModel map[string]string `json:"reasoningEffortByModel"`
+			}
+			if len(sess.Settings) > 0 {
+				_ = json.Unmarshal(sess.Settings, &parsed)
+				for k, v := range parsed.ReasoningEffortByModel {
+					byModel[k] = v
+				}
+			}
+			byModel[targetModel] = effort
+			patch["reasoningEffortByModel"] = byModel
+		}
+		patch["reasoningEffort"] = effort
+	}
+	if len(patch) > 0 {
+		rawPatch, err := json.Marshal(patch)
+		if err != nil {
+			return err
+		}
+		upd.SettingsPatch = rawPatch
+	}
+	if upd.Model == nil && len(upd.SettingsPatch) == 0 {
+		return nil
+	}
+	_, err := a.engine.EditSession(ctx, scope, viewer, sess.ID, upd)
+	return err
 }
 
 // Interrupt stops a turn as the system.

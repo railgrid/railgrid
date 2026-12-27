@@ -490,3 +490,62 @@ func TestRunSessionHiddenDefaultsAndOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestRunSessionModelEffortConfigAndReuseWorkspaceKey(t *testing.T) {
+	run := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "r-sub"},
+		Spec: agentsv1alpha1.RunSpec{
+			AgentRef: "dev-agy",
+			Session: &agentsv1alpha1.RunSessionSettings{
+				Kind:            "subagent",
+				ParentSessionID: "s-parent",
+				Visibility:      "private",
+				Owner:           "alice",
+				Model:           "claude-sonnet-4-6",
+				ReasoningEffort: "high",
+				ConfigOptions:   map[string]string{"mode": "review"},
+				EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{
+					PrimaryFolderID:   "providers",
+					Mode:              "worktree",
+					ReuseWorkspaceKey: "ws-impl-1",
+				},
+				Subagent: &agentsv1alpha1.RunSubagentSettings{
+					GroupID:     "g-1",
+					KindLabel:   "Delegated",
+					Addon:       "sample",
+					Role:        "Reviewer",
+					RoleKind:    "reviewer",
+					ContextMode: "artifacts-only",
+					Summary:     "Check diff",
+				},
+			},
+		},
+	}
+	_, raw, vis, owner, model := runSession(run)
+	if model != "claude-sonnet-4-6" || vis != assistant.VisibilityPrivate || owner != "alice" {
+		t.Fatalf("unexpected runSession return: model=%q vis=%q owner=%q", model, vis, owner)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal settings: %v", err)
+	}
+	if got["reasoningEffort"] != "high" {
+		t.Fatalf("reasoningEffort = %v, want high", got["reasoningEffort"])
+	}
+	byModel, _ := got["reasoningEffortByModel"].(map[string]any)
+	if byModel["claude-sonnet-4-6"] != "high" {
+		t.Fatalf("reasoningEffortByModel = %v", byModel)
+	}
+	cfgOpts, _ := got["configOptions"].(map[string]any)
+	if cfgOpts["mode"] != "review" {
+		t.Fatalf("configOptions = %v", cfgOpts)
+	}
+	ew, _ := got[engine.EdgeWorkspaceSettingKey].(map[string]any)
+	if ew["reuseWorkspaceKey"] != "ws-impl-1" {
+		t.Fatalf("edgeWorkspace = %v", ew)
+	}
+	sub, _ := got["subagent"].(map[string]any)
+	if sub["model"] != "claude-sonnet-4-6" || sub["summary"] != "Check diff" {
+		t.Fatalf("subagent = %v", sub)
+	}
+}

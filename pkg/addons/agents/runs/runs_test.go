@@ -187,3 +187,93 @@ func TestWaitIsWokenNotPolling(t *testing.T) {
 		t.Errorf("a failed read = %v", err)
 	}
 }
+
+func TestValidateAndNormalizeSessionExtensions(t *testing.T) {
+	harnessAgent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev-agy"},
+		Spec: agentsv1alpha1.AgentSpec{
+			Runtime: agentsv1alpha1.AgentRuntime{
+				Type: agentsv1alpha1.RuntimeHarness,
+				Harness: &agentsv1alpha1.AgentHarnessRuntime{
+					Harness: agentsv1alpha1.HarnessAntigravity,
+				},
+			},
+		},
+	}
+	modelAgent := helper()
+
+	valid := &agentsv1alpha1.RunSessionSettings{
+		Kind:            "subagent",
+		ParentSessionID: "s-parent",
+		Model:           "  claude-sonnet-4-6  ",
+		ReasoningEffort: "  high  ",
+		ConfigOptions:   map[string]string{" mode ": " plan "},
+		EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{
+			PrimaryFolderID:   "providers",
+			ReuseWorkspaceKey: "  ws-impl-1  ",
+		},
+		Subagent: &agentsv1alpha1.RunSubagentSettings{
+			GroupID:     "g-1",
+			KindLabel:   "Delegated",
+			Addon:       "sample",
+			Role:        "Reviewer",
+			RoleKind:    "reviewer",
+			ContextMode: "artifacts-only",
+			Summary:     "  Review auth diff  ",
+			Model:       "  claude-sonnet-4-6  ",
+		},
+	}
+	norm := runs.NormalizeSession(valid)
+	if norm.Model != "claude-sonnet-4-6" || norm.ReasoningEffort != "high" {
+		t.Fatalf("expected trimmed model/effort, got %+v", norm)
+	}
+	if norm.ConfigOptions["mode"] != "plan" {
+		t.Fatalf("expected trimmed configOptions, got %+v", norm.ConfigOptions)
+	}
+	if norm.EdgeWorkspace.ReuseWorkspaceKey != "ws-impl-1" {
+		t.Fatalf("expected trimmed reuseWorkspaceKey, got %q", norm.EdgeWorkspace.ReuseWorkspaceKey)
+	}
+	if norm.Subagent.Summary != "Review auth diff" || norm.Subagent.Model != "claude-sonnet-4-6" {
+		t.Fatalf("expected trimmed subagent summary/model, got %+v", norm.Subagent)
+	}
+	if err := runs.ValidateSession(valid, harnessAgent, false); err != nil {
+		t.Fatalf("expected valid harness subagent session, got %v", err)
+	}
+
+	// Non-harness agents reject session.model
+	if err := runs.ValidateSession(&agentsv1alpha1.RunSessionSettings{Model: "gpt-5"}, modelAgent, false); err == nil {
+		t.Fatal("expected session.model to be rejected for non-harness agent")
+	}
+	// Invalid reasoningEffort
+	if err := runs.ValidateSession(&agentsv1alpha1.RunSessionSettings{ReasoningEffort: "HIGH!"}, harnessAgent, false); err == nil {
+		t.Fatal("expected invalid reasoningEffort to be rejected")
+	}
+	// configOptions rejects model/effort keys
+	for _, k := range []string{"model", "reasoning_effort", "thought_level"} {
+		if err := runs.ValidateSession(&agentsv1alpha1.RunSessionSettings{ConfigOptions: map[string]string{k: "x"}}, harnessAgent, false); err == nil {
+			t.Fatalf("expected configOptions key %q to be rejected", k)
+		}
+	}
+	// Invalid reuseWorkspaceKey
+	if err := runs.ValidateSession(&agentsv1alpha1.RunSessionSettings{
+		EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{PrimaryFolderID: "repo", ReuseWorkspaceKey: "../escape"},
+	}, harnessAgent, false); err == nil {
+		t.Fatal("expected invalid reuseWorkspaceKey to be rejected")
+	}
+	// Summary > 120 runes rejected
+	tooLongSummary := valid.DeepCopy()
+	tooLongSummary.Subagent.Summary = string(make([]rune, 121))
+	if err := runs.ValidateSession(tooLongSummary, harnessAgent, false); err == nil {
+		t.Fatal("expected summary > 120 runes to be rejected")
+	}
+	// Subagent.Model > 128 chars rejected
+	tooLongModel := valid.DeepCopy()
+	buf := make([]byte, 129)
+	for i := range buf {
+		buf[i] = 'a'
+	}
+	tooLongModel.Subagent.Model = string(buf)
+	if err := runs.ValidateSession(tooLongModel, harnessAgent, false); err == nil {
+		t.Fatal("expected subagent.model > 128 chars to be rejected")
+	}
+}

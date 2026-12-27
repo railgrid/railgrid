@@ -149,6 +149,18 @@ func (p *Projector) ProjectRun(ctx context.Context, c client.Client, name string
 		}
 		repo = p.settleRepository(ctx, c, &run, turn)
 	}
+	var turnWorkspaceKey, turnBranch string
+	if p.Turns != nil && turn.SessionID != "" {
+		if sess, serr := p.Turns.GetSession(ctx, assistant.Scope{Cluster: turn.Cluster, OwnerKind: OwnerKind, Owner: run.Spec.AgentRef}, assistant.Viewer{System: true}, turn.SessionID); serr == nil {
+			if rec, hasRec := EdgeWorkspaceReceiptFromState(sess.RuntimeState); hasRec {
+				turnWorkspaceKey = strings.TrimSpace(rec.WorkspaceKey)
+				turnBranch = strings.TrimSpace(rec.Branch)
+			}
+			if turnWorkspaceKey == "" {
+				turnWorkspaceKey = ownWorkspaceKey(sess.RuntimeState)
+			}
+		}
+	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := c.Get(ctx, types.NamespacedName{Name: name}, &run); err != nil {
 			return err
@@ -165,6 +177,14 @@ func (p *Projector) ProjectRun(ctx context.Context, c client.Client, name string
 		}
 		before := run.Status.DeepCopy()
 		Project(&run, turn)
+		if run.Status.Turn != nil {
+			if turnWorkspaceKey != "" {
+				run.Status.Turn.WorkspaceKey = turnWorkspaceKey
+			}
+			if turnBranch != "" {
+				run.Status.Turn.Branch = turnBranch
+			}
+		}
 		settle(&run, turn, verdict, verdictErr, nothingRan && unattended, attempt)
 		repo.apply(&run)
 		if equalStatus(before, &run.Status) {

@@ -450,3 +450,123 @@ func TestParentContextAndReadUIFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestSubagentWorkspaceMetadataModelAndReuseAccess(t *testing.T) {
+	ctx := context.Background()
+	adapter, st, own, coord, rev := testSubagentAdapter(t, []byte("k"))
+	coordScope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	revScope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: rev.Name, OwnerUID: string(rev.UID)}
+
+	parentState := json.RawMessage(`{"harness":{"taskID":"ws-parent","folderWorkspace":{"workspaceKey":"ws-parent","branch":"feat/parent"}}}`)
+	parent, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-parent", Scope: coordScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+		Settings: json.RawMessage(`{"edgeWorkspace":{"primaryFolderId":"repo","mode":"worktree"}}`),
+		RuntimeState: parentState,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := own.PutDelegationGrant(ctx, "c1", "sa-orch", coord.Name, parent.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	resolved := adapter.buildResolvedParent(ctx, coordScope, coord, parent, "alice")
+	if resolved.WorkspaceKey != "ws-parent" || resolved.Branch != "feat/parent" {
+		t.Fatalf("expected resolved parent workspaceKey/branch, got %+v", resolved)
+	}
+
+	implSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": parent.ID, "parentAgentRef": coord.Name, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-1", "kindLabel": "Delegated", "addon": "sample",
+			"role": "Implementer", "roleKind": "worker", "contextMode": "none", "workerState": "waiting",
+		},
+	})
+	implState := json.RawMessage(`{"harness":{"taskID":"ws-impl","folderWorkspace":{"workspaceKey":"ws-impl","branch":"feat/impl"}}}`)
+	if _, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-impl", Scope: coordScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+		Settings: implSettings, RuntimeState: implState,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	revSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": parent.ID, "parentAgentRef": coord.Name, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-1", "kindLabel": "Delegated", "addon": "sample",
+			"role": "Reviewer", "roleKind": "reviewer", "contextMode": "artifacts-only", "workerState": "working",
+		},
+	})
+	revSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-rev", Scope: revScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+		Settings: revSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Other group sibling owned by bob must not be reusable by alice's reviewer.
+	otherSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": parent.ID, "parentAgentRef": coord.Name, "owner": "bob",
+		"subagent": map[string]any{
+			"groupId": "g-2", "kindLabel": "Delegated", "addon": "sample",
+			"role": "Other", "roleKind": "worker", "contextMode": "none", "workerState": "waiting",
+		},
+	})
+	if _, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-other", Scope: coordScope, CreatedBy: "bob", Visibility: assistant.VisibilityPrivate,
+		Settings: otherSettings, RuntimeState: json.RawMessage(`{"harness":{"taskID":"ws-other"}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same group sibling and parent are allowed for owner alice.
+	if err := adapter.verifyReuseWorkspaceAccess(ctx, revScope, assistant.Viewer{User: "alice"}, revSess, "ws-impl"); err != nil {
+		t.Fatalf("expected sibling workspace reuse to succeed, got %v", err)
+	}
+	if err := adapter.verifyReuseWorkspaceAccess(ctx, revScope, assistant.Viewer{User: "alice"}, revSess, "ws-parent"); err != nil {
+		t.Fatalf("expected parent workspace reuse to succeed, got %v", err)
+	}
+	// Cross-group/cross-user workspace reuse must be denied.
+	if err := adapter.verifyReuseWorkspaceAccess(ctx, revScope, assistant.Viewer{User: "alice"}, revSess, "ws-other"); !errors.Is(err, ErrWorkspaceForbidden) {
+		t.Fatalf("expected ErrWorkspaceForbidden for other group workspace, got %v", err)
+	}
+	// Non-owner viewer cannot reuse alice's private parent workspace.
+	if err := adapter.verifyReuseWorkspaceAccess(ctx, revScope, assistant.Viewer{User: "bob"}, revSess, "ws-parent"); !errors.Is(err, ErrWorkspaceForbidden) {
+		t.Fatalf("expected ErrWorkspaceForbidden for bob reusing alice's private parent, got %v", err)
+	}
+
+	// UpdateSubagentGroup updates model on the targeted role only.
+	newModel := "claude-sonnet-4-6"
+	res, err := adapter.UpdateSubagentGroup(ctx, UpdateSubagentGroupRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, ParentAgentRef: coord.Name, GroupID: "g-1", Role: "Reviewer", Model: &newModel, Caller: "sa-orch",
+	})
+	if err != nil || res.UpdatedCount != 1 {
+		t.Fatalf("expected 1 updated session for model, got %+v err=%v", res, err)
+	}
+
+	children, err := adapter.ListSubagentChildren(ctx, ListSubagentChildrenRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, ParentAgentRef: coord.Name, Viewer: assistant.Viewer{User: "alice"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawImpl, sawRev bool
+	for _, ch := range children {
+		if ch.SessionID == "s-impl" {
+			sawImpl = true
+			if ch.WorkspaceKey != "ws-impl" || ch.Branch != "feat/impl" {
+				t.Fatalf("expected impl child workspaceKey/branch, got %+v", ch)
+			}
+		}
+		if ch.SessionID == "s-rev" {
+			sawRev = true
+			if ch.Subagent.Model != "claude-sonnet-4-6" {
+				t.Fatalf("expected rev child model updated, got %+v", ch.Subagent)
+			}
+		}
+	}
+	if !sawImpl || !sawRev {
+		t.Fatalf("missing expected children in %+v", children)
+	}
+}

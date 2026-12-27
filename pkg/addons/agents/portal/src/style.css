@@ -10444,12 +10444,26 @@ railgrid-addon-agents .agents-delegated-worker__role {
   color: var(--color-text-primary, #e9e9f2);
 }
 
+railgrid-addon-agents .agents-delegated-worker__summary {
+  display: block;
+  font-size: 11px;
+  color: var(--color-text-secondary, #5b5d76);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 railgrid-addon-agents .agents-delegated-worker__sub {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   font-size: 11px;
   color: var(--color-text-muted, #8587a1);
+}
+
+railgrid-addon-agents .agents-delegated-worker__model {
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
 }
 
 railgrid-addon-agents .agents-delegated-worker__state {

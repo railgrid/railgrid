@@ -52,6 +52,8 @@ type ResolvedParent struct {
 	Visibility          string                `json:"visibility"`
 	Title               string                `json:"title,omitempty"`
 	EdgeWorkspace       *EdgeWorkspaceSetting `json:"edgeWorkspace,omitempty"`
+	WorkspaceKey        string                `json:"workspaceKey,omitempty"`
+	Branch              string                `json:"branch,omitempty"`
 	HasUncommittedEdits bool                  `json:"hasUncommittedEdits"`
 }
 
@@ -95,6 +97,7 @@ type UpdateSubagentGroupRequest struct {
 	Role            string
 	GroupStatus     *agentsv1alpha1.RunSubagentGroupStatus
 	WorkerState     *string
+	Model           *string
 	Caller          string
 	Viewer          assistant.Viewer
 }
@@ -139,6 +142,8 @@ type SubagentChildEntry struct {
 	Subagent        agentsv1alpha1.RunSubagentSettings `json:"subagent"`
 	ActiveTurnID    string                             `json:"activeTurnId,omitempty"`
 	ActiveTurnState string                             `json:"activeTurnState,omitempty"`
+	WorkspaceKey    string                             `json:"workspaceKey,omitempty"`
+	Branch          string                             `json:"branch,omitempty"`
 	PendingRequests []SubagentPendingRequest           `json:"pendingRequests,omitempty"`
 	CreatedAt       time.Time                          `json:"createdAt"`
 	UpdatedAt       time.Time                          `json:"updatedAt"`
@@ -318,6 +323,13 @@ func (a *Adapter) buildResolvedParent(ctx context.Context, scope assistant.Scope
 	}
 	if ew, ok := EdgeWorkspaceFromSettings(sess.Settings); ok {
 		out.EdgeWorkspace = ew
+		if rec, hasRec := EdgeWorkspaceReceiptFromState(sess.RuntimeState); hasRec {
+			out.WorkspaceKey = strings.TrimSpace(rec.WorkspaceKey)
+			out.Branch = strings.TrimSpace(rec.Branch)
+		}
+		if out.WorkspaceKey == "" {
+			out.WorkspaceKey = ownWorkspaceKey(sess.RuntimeState)
+		}
 		if agent.Spec.Runtime.Harness != nil {
 			if status, err := a.SessionWorkspaceGitStatus(ctx, scope, assistant.Viewer{System: true}, scope.Cluster, agent, sess.ID); err == nil {
 				for _, f := range status.Folders {
@@ -365,8 +377,8 @@ func (a *Adapter) UpdateSubagentGroup(ctx context.Context, req UpdateSubagentGro
 	if parentSessionID == "" || groupID == "" {
 		return UpdateSubagentGroupResult{}, fmt.Errorf("%w: parentSessionId and groupId are required", assistantstore.ErrInvalid)
 	}
-	if req.GroupStatus == nil && req.WorkerState == nil {
-		return UpdateSubagentGroupResult{}, fmt.Errorf("%w: groupStatus or workerState is required", assistantstore.ErrInvalid)
+	if req.GroupStatus == nil && req.WorkerState == nil && req.Model == nil {
+		return UpdateSubagentGroupResult{}, fmt.Errorf("%w: groupStatus, workerState, or model is required", assistantstore.ErrInvalid)
 	}
 	if req.WorkerState != nil {
 		switch strings.TrimSpace(*req.WorkerState) {
@@ -443,6 +455,9 @@ func (a *Adapter) UpdateSubagentGroup(ctx context.Context, req UpdateSubagentGro
 					if req.WorkerState != nil {
 						nextSub.WorkerState = strings.TrimSpace(*req.WorkerState)
 					}
+					if req.Model != nil {
+						nextSub.Model = strings.TrimSpace(*req.Model)
+					}
 					patch, err := json.Marshal(map[string]any{"subagent": nextSub})
 					if err != nil {
 						return UpdateSubagentGroupResult{}, err
@@ -518,6 +533,13 @@ func (a *Adapter) ListSubagentChildren(ctx context.Context, req ListSubagentChil
 					Subagent:        *sub.Subagent,
 					CreatedAt:       sess.CreatedAt,
 					UpdatedAt:       sess.UpdatedAt,
+				}
+				if rec, hasRec := EdgeWorkspaceReceiptFromState(sess.RuntimeState); hasRec {
+					entry.WorkspaceKey = strings.TrimSpace(rec.WorkspaceKey)
+					entry.Branch = strings.TrimSpace(rec.Branch)
+				}
+				if entry.WorkspaceKey == "" {
+					entry.WorkspaceKey = ownWorkspaceKey(sess.RuntimeState)
 				}
 				if sess.ActiveTurnID != "" {
 					entry.ActiveTurnID = sess.ActiveTurnID
