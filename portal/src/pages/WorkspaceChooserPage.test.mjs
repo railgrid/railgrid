@@ -69,7 +69,7 @@ function setup(historyState = {}) {
     },
     async createWorkspace() { state.createCalls++; return state.create ? state.create() : state.createResult },
   })
-  const api = runInNewContext(`${code}\n({ load, retry, retryNavigation, enter, create, loading, error, createError, navigationError, opening, hasSnapshot, waiting, timedOut, creating, name, org })`, {
+  const api = runInNewContext(`${code}\n({ load, retry, retryNavigation, enter, create, onNameInput, clearSearch, openCreateDrawer, closeCreateDrawer, workspaceLabel, duplicateSuffixById, pageHeading, visible, search, createDrawerOpen, loading, error, createError, navigationError, opening, hasSnapshot, waiting, timedOut, creating, name, org })`, {
     ...tenancyApi,
     ref, computed, nextTick, useRoute: () => route,
     useRouter: () => ({
@@ -406,4 +406,116 @@ test('refresh clears navigation failures for removed or unusable workspaces', as
     await api.retryNavigation()
     assert.equal(navigations.length, 1)
   }
+})
+
+test('disambiguates duplicate workspace names case-insensitively with unique UUIDv7 trailing suffixes', async () => {
+  const { api, state, tenant } = setup()
+  state.org.initialWorkspacePending = false
+  state.rows = [
+    { uuid: '0194e1a3-4a19-7d50-8400-11223344a104', displayName: 'Sandbox', clusterName: 'cluster-1' },
+    { uuid: '0194e1a3-6c04-7e60-8500-11223344b205', displayName: '  sandbox  ', clusterName: 'cluster-2' },
+    { uuid: '0194e1a3-8e72-7f70-8600-112233445506', displayName: 'Production', clusterName: 'cluster-3' },
+  ]
+  tenant.workspacesByOrg['org-a'] = state.rows
+
+  assert.equal(api.duplicateSuffixById.value.get('0194e1a3-4a19-7d50-8400-11223344a104'), '…44a104')
+  assert.equal(api.duplicateSuffixById.value.get('0194e1a3-6c04-7e60-8500-11223344b205'), '…44b205')
+  assert.equal(api.duplicateSuffixById.value.get('0194e1a3-8e72-7f70-8600-112233445506'), undefined)
+
+  // When two duplicate names also collide on their last 6 characters, expand
+  // the trailing suffix until every entry in the group is unique.
+  state.rows = [
+    { uuid: '0194e1a3-4a19-7d50-8400-1122aa445501', displayName: 'Staging', clusterName: 'cluster-1' },
+    { uuid: '0194e1a3-6c04-7e60-8500-1122bb445501', displayName: 'STAGING', clusterName: 'cluster-2' },
+  ]
+  tenant.workspacesByOrg['org-a'] = state.rows
+  assert.equal(api.duplicateSuffixById.value.get('0194e1a3-4a19-7d50-8400-1122aa445501'), '…aa445501')
+  assert.equal(api.duplicateSuffixById.value.get('0194e1a3-6c04-7e60-8500-1122bb445501'), '…bb445501')
+})
+
+test('editing the workspace name clears createError without losing the draft', async () => {
+  const { api, state } = setup()
+  state.org.initialWorkspacePending = false
+  await api.retry()
+  api.name.value = 'Development'
+  state.create = async () => { throw new Error('Workspace limit reached') }
+  await api.create()
+  assert.equal(api.createError.value, 'Workspace limit reached')
+
+  api.name.value = 'Development 2'
+  api.onNameInput()
+  assert.equal(api.createError.value, '')
+  assert.equal(api.name.value, 'Development 2')
+})
+
+test('derives context-aware headings for provisioning, empty admin, empty member, and populated states', async () => {
+  const { api, state, tenant } = setup()
+  await api.retry()
+  assert.equal(api.pageHeading.value, 'Preparing your workspace')
+
+  state.org = { ...state.org, initialWorkspacePending: false, role: 'admin' }
+  await api.retry()
+  assert.equal(api.pageHeading.value, 'Create a workspace')
+
+  state.org = { ...state.org, role: 'member', workspaceCreation: 'admins' }
+  await api.retry()
+  assert.equal(api.pageHeading.value, 'No workspaces available')
+
+  state.rows = [{ uuid: 'ws-a', displayName: 'Dev', clusterName: 'cluster-a' }]
+  tenant.workspacesByOrg['org-a'] = state.rows
+  assert.equal(api.pageHeading.value, 'Choose a workspace')
+})
+
+test('creating a workspace from a populated chooser pins polling to the created workspace until ready', async () => {
+  const { api, state, tenant, timers, navigations } = setup()
+  state.org = { ...state.org, initialWorkspacePending: false }
+  const existing = { uuid: 'ws-existing', orgUUID: 'org-a', displayName: 'Existing', clusterName: 'cluster-existing' }
+  const freshPreparing = { uuid: 'ws-fresh', orgUUID: 'org-a', displayName: 'Fresh' }
+  state.rows = [existing]
+  tenant.workspacesByOrg['org-a'] = state.rows
+
+  state.create = async () => {
+    state.rows = [existing, freshPreparing]
+    return freshPreparing
+  }
+  api.name.value = 'Fresh'
+  await api.create()
+
+  // Poll 1: ws-fresh is still preparing — must wait and must not redirect to ws-existing.
+  assert.deepEqual(navigations, [])
+  assert.equal(api.waiting.value, true)
+  assert.equal(timers.size, 1)
+
+  // Poll 2: ws-fresh is still preparing — must keep pinning ws-fresh across polls.
+  const [poll2] = [...timers.values()]
+  timers.clear()
+  poll2()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(navigations, [])
+  assert.equal(api.waiting.value, true)
+  assert.equal(timers.size, 1)
+
+  // Poll 3: ws-fresh becomes usable — must navigate specifically to ws-fresh.
+  state.rows = [existing, { ...freshPreparing, clusterName: 'cluster-fresh' }]
+  const [poll3] = [...timers.values()]
+  timers.clear()
+  poll3()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(navigations.map(to => to.params.workspaceID), ['ws-fresh'])
+  assert.equal(api.waiting.value, false)
+  assert.equal(timers.size, 0)
+})
+
+test('creating a workspace does not silently redirect to an existing workspace if the refresh omits the new workspace', async () => {
+  const { api, state, tenant, navigations } = setup()
+  state.org = { ...state.org, initialWorkspacePending: false }
+  const existing = { uuid: 'ws-existing', orgUUID: 'org-a', displayName: 'Existing', clusterName: 'cluster-existing' }
+  state.rows = [existing]
+  tenant.workspacesByOrg['org-a'] = state.rows
+
+  state.create = async () => ({ uuid: 'ws-fresh', orgUUID: 'org-a', displayName: 'Fresh' })
+  api.name.value = 'Fresh'
+  await api.create()
+
+  assert.deepEqual(navigations, [])
 })
