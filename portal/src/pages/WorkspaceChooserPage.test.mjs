@@ -465,3 +465,57 @@ test('derives context-aware headings for provisioning, empty admin, empty member
   tenant.workspacesByOrg['org-a'] = state.rows
   assert.equal(api.pageHeading.value, 'Choose a workspace')
 })
+
+test('creating a workspace from a populated chooser pins polling to the created workspace until ready', async () => {
+  const { api, state, tenant, timers, navigations } = setup()
+  state.org = { ...state.org, initialWorkspacePending: false }
+  const existing = { uuid: 'ws-existing', orgUUID: 'org-a', displayName: 'Existing', clusterName: 'cluster-existing' }
+  const freshPreparing = { uuid: 'ws-fresh', orgUUID: 'org-a', displayName: 'Fresh' }
+  state.rows = [existing]
+  tenant.workspacesByOrg['org-a'] = state.rows
+
+  state.create = async () => {
+    state.rows = [existing, freshPreparing]
+    return freshPreparing
+  }
+  api.name.value = 'Fresh'
+  await api.create()
+
+  // Poll 1: ws-fresh is still preparing — must wait and must not redirect to ws-existing.
+  assert.deepEqual(navigations, [])
+  assert.equal(api.waiting.value, true)
+  assert.equal(timers.size, 1)
+
+  // Poll 2: ws-fresh is still preparing — must keep pinning ws-fresh across polls.
+  const [poll2] = [...timers.values()]
+  timers.clear()
+  poll2()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(navigations, [])
+  assert.equal(api.waiting.value, true)
+  assert.equal(timers.size, 1)
+
+  // Poll 3: ws-fresh becomes usable — must navigate specifically to ws-fresh.
+  state.rows = [existing, { ...freshPreparing, clusterName: 'cluster-fresh' }]
+  const [poll3] = [...timers.values()]
+  timers.clear()
+  poll3()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(navigations.map(to => to.params.workspaceID), ['ws-fresh'])
+  assert.equal(api.waiting.value, false)
+  assert.equal(timers.size, 0)
+})
+
+test('creating a workspace does not silently redirect to an existing workspace if the refresh omits the new workspace', async () => {
+  const { api, state, tenant, navigations } = setup()
+  state.org = { ...state.org, initialWorkspacePending: false }
+  const existing = { uuid: 'ws-existing', orgUUID: 'org-a', displayName: 'Existing', clusterName: 'cluster-existing' }
+  state.rows = [existing]
+  tenant.workspacesByOrg['org-a'] = state.rows
+
+  state.create = async () => ({ uuid: 'ws-fresh', orgUUID: 'org-a', displayName: 'Fresh' })
+  api.name.value = 'Fresh'
+  await api.create()
+
+  assert.deepEqual(navigations, [])
+})

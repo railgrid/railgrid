@@ -141,6 +141,7 @@ let workspaceToRetry: string | null = null
 
 async function enter(workspace: WorkspaceRow) {
   if (!isWorkspaceUsable(workspace) || loading.value || error.value || opening.value || creating.value) return
+  clearTimeout(timer)
   const revision = generation
   const target = orgID.value
   const focused = typeof document === 'undefined' ? null : document.activeElement
@@ -186,7 +187,7 @@ function retryNavigation() {
   window.location.reload()
 }
 
-async function load(revision = generation) {
+async function load(revision = generation, targetWorkspace: string | null = null) {
   const target = orgID.value
   loading.value = true
   try {
@@ -218,8 +219,9 @@ async function load(revision = generation) {
   hasSnapshot.value = true
   error.value = ''
   if (!navigationRetryTarget.value) navigationError.value = null
-  const workspace = selectWorkspaceEntry(rows.value, readOrganizationWorkspace(auth.user, target), workspaceToRetry)
+  const explicitTarget = targetWorkspace ?? workspaceToRetry
   workspaceToRetry = null
+  const workspace = selectWorkspaceEntry(rows.value, readOrganizationWorkspace(auth.user, target), explicitTarget)
   if (workspace) {
     waiting.value = false
     timedOut.value = false
@@ -229,16 +231,18 @@ async function load(revision = generation) {
   waiting.value = isOrgProvisioning(org.value, rows.value)
   // Poll only while provisioning, and stop after a minute or leaving this page.
   timedOut.value = waiting.value && Date.now() - started >= WORKSPACE_PROVISIONING_TIMEOUT_MS
-  if (waiting.value && !timedOut.value) timer = setTimeout(() => { void load(revision) }, WORKSPACE_PROVISIONING_POLL_MS)
+  if (waiting.value && !timedOut.value) {
+    timer = setTimeout(() => { void load(revision, targetWorkspace) }, WORKSPACE_PROVISIONING_POLL_MS)
+  }
 }
-async function retry() {
+async function retry(targetWorkspace?: string) {
   if (loading.value || creating.value || opening.value) return
   const focused = typeof document === 'undefined' ? null : document.activeElement
   clearTimeout(timer)
   timedOut.value = false
   started = Date.now()
   const revision = ++generation
-  await load(revision)
+  await load(revision, targetWorkspace ?? null)
   await nextTick()
   if (revision === generation && focused && !focused.isConnected && document.activeElement === document.body) heading.value?.focus()
 }
@@ -261,7 +265,7 @@ async function create() {
     name.value = ''
     createDrawerOpen.value = false
     creating.value = false
-    await retry()
+    await retry(created.uuid)
   } catch (e) {
     if (revision === generation) createError.value = e instanceof Error ? e.message : 'Unable to create workspace.'
   } finally { if (revision === generation) creating.value = false }
@@ -352,7 +356,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
           action-label="Try again"
           action-busy-label="Trying again…"
           :action-busy="loading"
-          @action="retry"
+          @action="retry()"
         />
         <InlineNotification
           v-if="navigationError"
@@ -465,7 +469,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
                 class="k-btn k-btn--ghost k-btn--sm shrink-0"
                 :aria-disabled="loading ? 'true' : undefined"
                 :aria-busy="loading ? 'true' : undefined"
-                @click="retry"
+                @click="retry()"
               >
                 <Loader2 v-if="loading" class="h-3 w-3 k-spin" :stroke-width="1.75" aria-hidden="true" />
                 <RefreshCw v-else class="h-3 w-3" :stroke-width="1.75" aria-hidden="true" />
@@ -570,7 +574,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
                 class="k-btn k-btn--ghost mt-5"
                 :aria-disabled="loading ? 'true' : undefined"
                 :aria-busy="loading ? 'true' : undefined"
-                @click="retry"
+                @click="retry()"
               >
                 <Loader2 v-if="loading" class="h-3.5 w-3.5 k-spin" :stroke-width="1.75" aria-hidden="true" />
                 <RefreshCw v-else class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
