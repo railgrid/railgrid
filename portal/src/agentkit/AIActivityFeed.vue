@@ -5,10 +5,10 @@
   parsing, grouping, status interpretation, and the details slot projection.
 -->
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ChevronDown, Circle } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from '../agentkit/styles'
-import type { AIActivityGroup, AIActivityRow, AIActivitySummary } from '../agentkit/activity'
+import { ACTIVITY_COLLAPSED_ROW_LIMIT, activitySliceToggleLabel, type AIActivityGroup, type AIActivityRow, type AIActivitySummary } from '../agentkit/activity'
 import AIActionRow from './AIActionRow.vue'
 import AIActivityDisclosure from './AIActivityDisclosure.vue'
 
@@ -47,6 +47,7 @@ const emit = defineEmits<{
 
 const internalCollapsedGroups = ref(new Set<string>())
 const internalExpandedRows = ref(new Set<string>())
+const expandedSliceGroups = ref(new Set<string>())
 
 ensureAgentUIStyles()
 
@@ -110,9 +111,75 @@ function rowDetailsID(row: AIActivityRow): string | undefined {
   return row.detailsId || `${props.panelId}-${row.id.replace(/[^a-zA-Z0-9_-]/g, '-')}-details`
 }
 
-function isGroupScrollable(group: AIActivityGroup): boolean {
-  return !group.rows.some(isRowExpanded) && (group.scrollable ?? group.rows.length > 6)
+function isGroupSliceable(group: AIActivityGroup): boolean {
+  return group.scrollable !== false && group.rows.length > ACTIVITY_COLLAPSED_ROW_LIMIT
 }
+
+function isGroupShowingAll(group: AIActivityGroup): boolean {
+  return !isGroupSliceable(group) || expandedSliceGroups.value.has(group.key)
+}
+
+function visibleGroupRows(group: AIActivityGroup): readonly AIActivityRow[] {
+  return isGroupShowingAll(group) ? group.rows : group.rows.slice(0, ACTIVITY_COLLAPSED_ROW_LIMIT)
+}
+
+function hiddenGroupRows(group: AIActivityGroup): readonly AIActivityRow[] {
+  return isGroupSliceable(group) ? group.rows.slice(ACTIVITY_COLLAPSED_ROW_LIMIT) : []
+}
+
+function toggleGroupShowAll(group: AIActivityGroup): void {
+  const next = new Set(expandedSliceGroups.value)
+  if (next.has(group.key)) next.delete(group.key)
+  else next.add(group.key)
+  expandedSliceGroups.value = next
+}
+
+function groupSliceToggleLabel(group: AIActivityGroup): string {
+  return activitySliceToggleLabel(hiddenGroupRows(group), expandedSliceGroups.value.has(group.key))
+}
+
+const hiddenExpandedByGroup = computed(() => {
+  const map = new Map<string, string[]>()
+  for (const group of props.groups) {
+    if (!isGroupSliceable(group)) continue
+    const ids = group.rows
+      .slice(ACTIVITY_COLLAPSED_ROW_LIMIT)
+      .filter(isRowExpanded)
+      .map(row => row.id)
+    map.set(group.key, ids)
+  }
+  return map
+})
+
+let lastPanelId: string | undefined
+const seenHiddenExpandedByGroup = new Map<string, Set<string>>()
+watch([() => props.panelId, hiddenExpandedByGroup], ([panelId, current]) => {
+  let nextExpanded: Set<string> | undefined
+  if (panelId !== lastPanelId) {
+    lastPanelId = panelId
+    seenHiddenExpandedByGroup.clear()
+    nextExpanded = new Set()
+  }
+  const baseExpanded = nextExpanded ?? expandedSliceGroups.value
+  for (const key of baseExpanded) {
+    if (!current.has(key)) {
+      if (!nextExpanded) nextExpanded = new Set(baseExpanded)
+      nextExpanded.delete(key)
+    }
+  }
+  for (const [key, ids] of current) {
+    const seen = seenHiddenExpandedByGroup.get(key) ?? new Set<string>()
+    if (ids.some(id => !seen.has(id))) {
+      if (!nextExpanded) nextExpanded = new Set(baseExpanded)
+      nextExpanded.add(key)
+    }
+    seenHiddenExpandedByGroup.set(key, new Set(ids))
+  }
+  for (const key of [...seenHiddenExpandedByGroup.keys()]) {
+    if (!current.has(key)) seenHiddenExpandedByGroup.delete(key)
+  }
+  if (nextExpanded) expandedSliceGroups.value = nextExpanded
+}, { immediate: true })
 </script>
 
 <template>
@@ -158,11 +225,10 @@ function isGroupScrollable(group: AIActivityGroup): boolean {
           class="k-ai-activity-feed__group-rows"
           :class="{
             'k-ai-activity-feed__group-rows--ungrouped': !group.label,
-            'k-ai-activity-feed__group-rows--scrollable': isGroupScrollable(group),
           }"
         >
           <AIActionRow
-            v-for="row in group.rows"
+            v-for="row in visibleGroupRows(group)"
             :key="row.id"
             :id="row.id"
             :title="row.title"
@@ -190,6 +256,16 @@ function isGroupScrollable(group: AIActivityGroup): boolean {
             </template>
           </AIActionRow>
         </div>
+        <button
+          v-if="isGroupExpanded(group) && isGroupSliceable(group)"
+          type="button"
+          class="k-ai-activity-feed__more"
+          :class="{ 'k-ai-activity-feed__more--ungrouped': !group.label }"
+          data-disclosure-scroll="none"
+          :aria-expanded="expandedSliceGroups.has(group.key)"
+          :aria-controls="groupPanelID(group)"
+          @click="toggleGroupShowAll(group)"
+        >{{ groupSliceToggleLabel(group) }}</button>
       </section>
       <div v-if="!groups.length" class="k-ai-activity-feed__empty">No activity</div>
     </div>

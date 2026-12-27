@@ -64,7 +64,7 @@ export interface AIActivityGroup {
   busy?: boolean
   attention?: boolean
   error?: boolean
-  /** Long groups scroll by default; set false when a caller owns the bound. */
+  /** Long groups head-slice to 8 rows by default; set false to opt out of slicing when a caller owns the bound. */
   scrollable?: boolean
   /** Optional neutral hint for a caller-owned icon slot. */
   iconKey?: string
@@ -263,6 +263,48 @@ export function commandActivityPresentation(command: string, argv?: readonly str
     }
   }
   return fallback
+}
+
+/** Default number of rows rendered before head-slicing a long activity list. */
+export const ACTIVITY_COLLAPSED_ROW_LIMIT = 8
+
+export interface AIActivityHiddenSummary {
+  hiddenCount: number
+  busyCount: number
+  failedCount: number
+  reviewCount: number
+  attention: boolean
+}
+
+export function activityHiddenSummary(hiddenRows: readonly AIActivityRow[]): AIActivityHiddenSummary {
+  let busyCount = 0
+  let failedCount = 0
+  let reviewCount = 0
+  let attention = false
+  for (const row of hiddenRows) {
+    if (row.busy) busyCount += 1
+    if (row.error || (row.exitCode !== undefined && row.exitCode !== 0)) failedCount += 1
+    if (row.needsReview) reviewCount += 1
+    if (row.attention) attention = true
+  }
+  return {
+    hiddenCount: hiddenRows.length,
+    busyCount,
+    failedCount,
+    reviewCount,
+    attention,
+  }
+}
+
+export function activitySliceToggleLabel(hiddenRows: readonly AIActivityRow[], expanded: boolean): string {
+  if (expanded) return 'Show fewer'
+  const summary = activityHiddenSummary(hiddenRows)
+  const parts = [`Show ${summary.hiddenCount} more`]
+  if (summary.busyCount) parts.push(`${summary.busyCount} running`)
+  if (summary.failedCount) parts.push(`${summary.failedCount} failed`)
+  if (summary.reviewCount) parts.push(`${summary.reviewCount} to review`)
+  else if (summary.attention && !summary.failedCount) parts.push('needs attention')
+  return parts.join(' · ')
 }
 
 export function activityCategory(row: AIActivityRow): AIActivityCategory {

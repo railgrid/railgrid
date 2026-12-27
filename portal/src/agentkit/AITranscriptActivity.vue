@@ -1,8 +1,8 @@
 <!-- Canonical: portal/src/agentkit (the console). Add-on bundles import it from source as @portal/agentkit/... -->
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ArrowRightLeft, BookOpen, ChevronRight, Folder, GitCommitHorizontal, Globe, Image, Loader2, Pencil, Plug, Search, Sparkles, TerminalSquare, Trash2, TriangleAlert } from 'lucide-vue-next'
-import { activityCategory, activitySummaryTitle, type AIActivityRow } from '../agentkit/activity'
+import { ACTIVITY_COLLAPSED_ROW_LIMIT, activityCategory, activitySliceToggleLabel, activitySummaryTitle, type AIActivityRow } from '../agentkit/activity'
 import { useDisclosureScroll } from './useDisclosureScroll'
 import { ensureAgentUIStyles } from '../agentkit/styles'
 import AIActionRow from './AIActionRow.vue'
@@ -16,8 +16,6 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ toggleRow: [id: string] }>()
 const manualOpen = ref<boolean>()
 const animateDisclosure = ref(false)
-const list = ref<HTMLElement | null>(null)
-const follow = ref(true)
 const showAll = ref(false)
 const expandedRows = ref(new Set<string>())
 const single = computed(() => props.rows.length === 1 || Boolean(props.flat))
@@ -30,7 +28,29 @@ const title = computed(() => activitySummaryTitle(props.rows))
 const categories = computed(() => new Set(props.rows.map(activityCategory)))
 const summaryIcon = computed(() => categories.value.has('edit') ? Pencil : categories.value.has('inspect') ? (props.rows.some(row => activityCategory(row) === 'inspect' && !['read', 'list', 'search'].includes(row.iconKey || '')) ? Search : Folder) : categories.value.has('run') ? TerminalSquare : Plug)
 const open = computed(() => manualOpen.value ?? props.rows.some(isExpanded))
-const bounded = computed(() => props.rows.length > 8 && !showAll.value && !props.rows.some(isExpanded))
+const isSliceable = computed(() => props.rows.length > ACTIVITY_COLLAPSED_ROW_LIMIT)
+const visibleRows = computed(() => (!isSliceable.value || showAll.value) ? props.rows : props.rows.slice(0, ACTIVITY_COLLAPSED_ROW_LIMIT))
+const hiddenRows = computed(() => isSliceable.value ? props.rows.slice(ACTIVITY_COLLAPSED_ROW_LIMIT) : [])
+const sliceToggleLabel = computed(() => activitySliceToggleLabel(hiddenRows.value, showAll.value))
+const hiddenExpandedIds = computed(() => hiddenRows.value.filter(isExpanded).map(row => row.id))
+let lastPanelId: string | undefined
+let seenHiddenExpandedIds = new Set<string>()
+watch([() => props.panelId, isSliceable, hiddenExpandedIds], ([panelId, sliceable, ids]) => {
+  if (panelId !== lastPanelId) {
+    lastPanelId = panelId
+    showAll.value = false
+    seenHiddenExpandedIds = new Set()
+  }
+  if (!sliceable) {
+    showAll.value = false
+    seenHiddenExpandedIds = new Set()
+    return
+  }
+  if (ids.some(id => !seenHiddenExpandedIds.has(id))) {
+    showAll.value = true
+  }
+  seenHiddenExpandedIds = new Set(ids)
+}, { immediate: true })
 function isExpanded(row: AIActivityRow): boolean {
   return Boolean(row.expandable && (props.expandedRowKeys ? props.expandedRowKeys.includes(row.id) : expandedRows.value.has(row.id)))
 }
@@ -47,20 +67,14 @@ function toggleGroup(): void {
   animateDisclosure.value = true
   manualOpen.value = !open.value
 }
+function toggleShowAll(): void {
+  showAll.value = !showAll.value
+}
 watch(single, (isSingle, wasSingle) => {
   animateDisclosure.value = false
   if (!isSingle && wasSingle && manualOpen.value === undefined && props.rows.some(isExpanded)) {
     manualOpen.value = true
   }
-})
-function onScroll(): void {
-  const el = list.value
-  if (el) follow.value = el.scrollHeight - el.scrollTop - el.clientHeight < 36
-}
-// Keep newly started calls visible in a bounded list until the reader scrolls up.
-watch([() => props.rows.length, () => props.rows.filter(row => row.busy).map(row => row.id).join('\0'), open, bounded], async () => {
-  await nextTick()
-  if (follow.value && open.value && busy.value && bounded.value && list.value) list.value.scrollTop = list.value.scrollHeight
 })
 function icon(row: AIActivityRow) {
   switch (row.iconKey) {
@@ -95,13 +109,13 @@ ensureAgentUIStyles()
     <Transition :css="animateDisclosure" name="k-ai-disclosure">
       <div v-if="single || open" class="k-ai-disclosure">
         <div class="k-ai-disclosure__inner">
-          <div ref="list" :id="panelId" @scroll="onScroll" class="k-ai-transcript-activity__list" :class="{ 'is-bounded': bounded, 'is-grouped': !single }">
-            <AIActionRow v-for="row in rows" :key="row.id" :id="row.id" :title="row.title" :status="row.status" :status-label="row.statusLabel" :target="row.target" :outcome="row.outcome" :busy="row.busy" :attention="row.attention" :error="row.error" :canceled="row.canceled" :expandable="row.expandable" :expanded="isExpanded(row)" :details-id="row.detailsId || `${panelId}-${row.id}-details`" @toggle="toggleRow(row)">
+          <div :id="panelId" class="k-ai-transcript-activity__list" :class="{ 'is-grouped': !single }">
+            <AIActionRow v-for="row in visibleRows" :key="row.id" :id="row.id" :title="row.title" :status="row.status" :status-label="row.statusLabel" :target="row.target" :outcome="row.outcome" :busy="row.busy" :attention="row.attention" :error="row.error" :canceled="row.canceled" :expandable="row.expandable" :expanded="isExpanded(row)" :details-id="row.detailsId || `${panelId}-${row.id}-details`" @toggle="toggleRow(row)">
               <template #icon><component :is="icon(row)" class="k-ai-action-row__icon" aria-hidden="true" /></template>
               <template v-if="$slots.details" #details><slot name="details" :row="row" /></template>
             </AIActionRow>
           </div>
-          <button v-if="(!single || flat) && (flat || open) && rows.length > 8" type="button" class="k-ai-transcript-activity__more" :aria-expanded="showAll" @click="showAll = !showAll">{{ showAll ? 'Show fewer activities' : 'Show all activities' }}</button>
+          <button v-if="(!single || flat) && (flat || open) && isSliceable" type="button" class="k-ai-transcript-activity__more" data-disclosure-scroll="none" :aria-expanded="showAll" :aria-controls="panelId" @click="toggleShowAll">{{ sliceToggleLabel }}</button>
         </div>
       </div>
     </Transition>
