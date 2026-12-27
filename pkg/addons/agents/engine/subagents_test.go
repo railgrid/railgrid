@@ -25,6 +25,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
@@ -568,5 +569,60 @@ func TestSubagentWorkspaceMetadataModelAndReuseAccess(t *testing.T) {
 	}
 	if !sawImpl || !sawRev {
 		t.Fatalf("missing expected children in %+v", children)
+	}
+}
+
+func TestProjectRunPopulatesWorkspaceKeyAndBranch(t *testing.T) {
+	ctx := context.Background()
+	st := assistantmemory.New()
+	agent := &agentsv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "dev-agy", UID: "agent-uid-1"}}
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+	sess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-run-ws", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+		RuntimeState: json.RawMessage(`{"harness":{"taskID":"ws-1","folderWorkspace":{"workspaceKey":"ws-1","branch":"railgrid/feat-x"}}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runObj := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "r-ws-1",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
+				Kind:       "Agent",
+				Name:       agent.Name,
+				UID:        agent.UID,
+			}},
+		},
+		Spec: agentsv1alpha1.RunSpec{AgentRef: agent.Name},
+	}
+	c := fakes.Client(agent, runObj)
+	p := &Projector{Turns: st}
+
+	// Running turn projects workspaceKey and branch.
+	if err := p.ProjectRun(ctx, c, runObj.Name, assistant.Turn{
+		ID: "t-1", Cluster: "c1", SessionID: sess.ID, Status: assistant.TurnRunning,
+	}); err != nil {
+		t.Fatalf("ProjectRun running: %v", err)
+	}
+	var got agentsv1alpha1.Run
+	if err := c.Get(ctx, client.ObjectKey{Name: runObj.Name}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Turn == nil || got.Status.Turn.WorkspaceKey != "ws-1" || got.Status.Turn.Branch != "railgrid/feat-x" {
+		t.Fatalf("running turn missing workspaceKey/branch: %+v", got.Status.Turn)
+	}
+
+	// Completed turn keeps workspaceKey and branch.
+	if err := p.ProjectRun(ctx, c, runObj.Name, assistant.Turn{
+		ID: "t-1", Cluster: "c1", SessionID: sess.ID, Status: assistant.TurnCompleted,
+	}); err != nil {
+		t.Fatalf("ProjectRun completed: %v", err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: runObj.Name}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Turn == nil || got.Status.Turn.WorkspaceKey != "ws-1" || got.Status.Turn.Branch != "railgrid/feat-x" {
+		t.Fatalf("completed turn missing workspaceKey/branch: %+v", got.Status.Turn)
 	}
 }
