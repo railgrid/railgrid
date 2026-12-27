@@ -852,7 +852,7 @@ function focusEditor(restore = true) {
 function rangeForOffsets(start: number, end: number): Range | null {
   if (start > end) return null
   const from = boundaryAt(start)
-  const to = boundaryAt(end, true)
+  const to = start === end ? from : boundaryAt(end, true)
   if (!from || !to) return null
   const range = document.createRange()
   try {

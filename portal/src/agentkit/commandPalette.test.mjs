@@ -456,4 +456,121 @@ test('planLeadingHarnessCommandInsert never produces inverted ranges and keeps s
   assert.match(composerSource, /planLeadingHarnessCommandInsert\(/)
   assert.match(composerSource, /if \(start > end\) return null/)
   assert.match(composerSource, /if \(start > end\) return false/)
+  assert.match(composerSource, /const to = start === end \? from : boundaryAt\(end, true\)/)
+})
+
+test('rangeForOffsets collapses zero-length ranges so leading non-plan chips are preserved on leading harness command insert', () => {
+  const sliceMatch = composerSource.match(
+    /interface Segment \{[\s\S]*?(?=\nfunction setCaretOffset)/,
+  )
+  const rangeMatch = composerSource.match(
+    /function rangeForOffsets\(start: number, end: number\): Range \| null \{[\s\S]*?\n\}/,
+  )
+  assert.ok(sliceMatch && rangeMatch, 'expected Segment/boundaryAt and rangeForOffsets in AIConversationComposer.vue')
+
+  const { outputText } = ts.transpileModule(
+    `${sliceMatch[0]}\n${rangeMatch[0]}`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  )
+
+  class FakeNode {
+    constructor(nodeType, nodeName, textContent = '') {
+      this.nodeType = nodeType
+      this.nodeName = nodeName
+      this.textContent = textContent
+      this.parentNode = null
+      this.childNodes = []
+    }
+    get lastChild() {
+      return this.childNodes[this.childNodes.length - 1] ?? null
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        n.parentNode = this
+        this.childNodes.push(n)
+      }
+    }
+  }
+  class FakeElement extends FakeNode {
+    constructor(tagName, dataset = {}, textContent = '') {
+      super(1, tagName.toUpperCase(), textContent)
+      this.dataset = dataset
+    }
+  }
+  const makeText = text => new FakeNode(3, '#text', text)
+  const fakeDocument = {
+    createTextNode: makeText,
+    createRange() {
+      const range = {
+        startContainer: null,
+        startOffset: 0,
+        endContainer: null,
+        endOffset: 0,
+        get collapsed() {
+          return this.startContainer === this.endContainer && this.startOffset === this.endOffset
+        },
+        setStart(node, offset) {
+          this.startContainer = node
+          this.startOffset = offset
+        },
+        setEnd(node, offset) {
+          this.endContainer = node
+          this.endOffset = offset
+        },
+        deleteContents() {
+          if (this.collapsed) return
+          if (this.startContainer === this.endContainer && this.startContainer.nodeType === 1) {
+            this.startContainer.childNodes.splice(this.startOffset, this.endOffset - this.startOffset)
+            this.endOffset = this.startOffset
+          }
+        },
+        insertNode(nodes) {
+          const list = Array.isArray(nodes) ? nodes : [nodes]
+          if (this.startContainer.nodeType === 1) {
+            for (const n of list) n.parentNode = this.startContainer
+            this.startContainer.childNodes.splice(this.startOffset, 0, ...list)
+          }
+        },
+      }
+      return range
+    },
+  }
+
+  // Composer starts with a leading skill chip: [skill:deploy] + " check auth "
+  const editor = new FakeElement('div')
+  const skillChip = new FakeElement('span', { assistantChip: 'skill', skillID: 'workspace:deploy' }, 'deploy')
+  const trailingText = makeText(' check auth ')
+  editor.append(skillChip, trailingText)
+
+  const helpers = new Function(
+    'editorRef', 'Node', 'HTMLElement', 'document',
+    `${outputText}\nreturn { visibleTextFromDOM, rangeForOffsets }`,
+  )({ value: editor }, { TEXT_NODE: 3 }, FakeElement, fakeDocument)
+
+  const plan = composer.planLeadingHarnessCommandInsert({
+    visibleText: helpers.visibleTextFromDOM(),
+    planEndOffset: 0,
+    removedTokenStart: 'deploy check auth '.length,
+    chipLength: '/compact'.length,
+  })
+  assert.equal(plan.replaceStart, 0)
+  assert.equal(plan.replaceEnd, 0)
+  assert.equal(plan.needsLeadingSpace, false)
+  assert.equal(plan.needsTrailingSpace, true)
+
+  const range = helpers.rangeForOffsets(plan.replaceStart, plan.replaceEnd)
+  assert.ok(range)
+  assert.equal(range.collapsed, true, 'rangeForOffsets(0, 0) must be collapsed so it never spans a leading chip')
+  assert.equal(range.startContainer, editor)
+  assert.equal(range.startOffset, 0)
+  assert.equal(range.endContainer, editor)
+  assert.equal(range.endOffset, 0)
+
+  range.deleteContents()
+  const cmdChip = new FakeElement('span', { assistantChip: 'command', commandID: 'compact' }, '/compact')
+  range.insertNode([cmdChip, makeText(' ')])
+
+  assert.equal(editor.childNodes.includes(skillChip), true, 'leading skill chip must be preserved')
+  assert.equal(helpers.visibleTextFromDOM(), '/compact deploy check auth ')
+  assert.equal(plan.nextCaret, '/compact deploy check auth '.length)
 })
