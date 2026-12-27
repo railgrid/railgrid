@@ -120,7 +120,8 @@ type child struct {
 	// observed is the last capabilities probe. It is what the heartbeat and the
 	// tunnel report, so a probe that fails clears readiness rather
 	// than leaving a stale "ready".
-	observed observation
+	observed                 observation
+	consecutiveProbeFailures int
 	// permissionMode and allowedTools are the machine's ceiling as of the last
 	// reconcile. They are on the child rather than in childConfig because
 	// spec.harness can change them while the machine runs, and the restart hash
@@ -141,6 +142,7 @@ type permissionLimits struct {
 
 // observation is the readable part of a capabilities response.
 type observation struct {
+	Probed   bool
 	Version  string
 	Ready    bool
 	HostAuth string
@@ -284,6 +286,7 @@ func (c *child) stop(ctx context.Context) error {
 	c.sup = nil
 	c.hash = ""
 	c.observed = observation{}
+	c.consecutiveProbeFailures = 0
 	c.mu.Unlock()
 	if sup == nil {
 		return nil
@@ -467,6 +470,8 @@ func (c *child) ensureSupervisor(ctx context.Context, args []string, config []by
 	c.mu.Lock()
 	c.sup = sup
 	c.hash = hash
+	c.observed = observation{}
+	c.consecutiveProbeFailures = 0
 	c.mu.Unlock()
 	return nil
 }
@@ -503,6 +508,22 @@ func (c *child) snapshot() observation {
 	return c.observed
 }
 
+// warming reports whether a supervised child has not yet answered a
+// capabilities probe and is still within its fast-retry budget. A child that
+// already answered (even with Ready=false) or has exhausted its fast-retry
+// budget falls back to the normal Resync interval.
+func (c *child) warming(maxFastRetries int) bool {
+	if !c.supervised() {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.observed.Probed {
+		return false
+	}
+	return c.consecutiveProbeFailures > 0 && c.consecutiveProbeFailures <= maxFastRetries
+}
+
 // probe asks the loopback runner for its capabilities with the same bearer the
 // tunnel injects, and records what it said. Readiness is a live protocol
 // answer, not merely a live process: a runner that is up but not serving
@@ -518,6 +539,7 @@ func (c *child) probe(ctx context.Context) error {
 		if err == nil {
 			c.mu.Lock()
 			c.observed = observed
+			c.consecutiveProbeFailures = 0
 			c.mu.Unlock()
 			return nil
 		}
@@ -525,18 +547,21 @@ func (c *child) probe(ctx context.Context) error {
 		if errors.Is(err, errPortOccupied) {
 			c.mu.Lock()
 			c.observed = observation{}
+			c.consecutiveProbeFailures++
 			c.mu.Unlock()
 			return lastErr
 		}
 		if !c.supervised() && c.cfg.PortFree != nil && !c.cfg.PortFree(port) {
 			c.mu.Lock()
 			c.observed = observation{}
+			c.consecutiveProbeFailures++
 			c.mu.Unlock()
 			return fmt.Errorf("%w: %w", lastErr, errPortOccupied)
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			c.mu.Lock()
 			c.observed = observation{}
+			c.consecutiveProbeFailures++
 			c.mu.Unlock()
 			return lastErr
 		}
@@ -544,6 +569,7 @@ func (c *child) probe(ctx context.Context) error {
 		case <-ctx.Done():
 			c.mu.Lock()
 			c.observed = observation{}
+			c.consecutiveProbeFailures++
 			c.mu.Unlock()
 			return lastErr
 		case <-time.After(300 * time.Millisecond):
@@ -588,6 +614,7 @@ func (c *child) probeOnce(ctx context.Context, url, token string) (observation, 
 	}
 	h := caps.Harnesses[0]
 	return observation{
+		Probed:   true,
 		Version:  truncateField(h.Version),
 		Ready:    h.Ready,
 		HostAuth: truncateField(h.HostAuth),

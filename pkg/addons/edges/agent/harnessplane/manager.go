@@ -58,9 +58,10 @@ const DefaultResync = 60 * time.Second
 const DefaultBasePort = 8787
 
 const (
-	defaultProbeDeadline = 15 * time.Second
-	defaultProbeTimeout  = 2 * time.Second
-	defaultPendingRetry  = 3 * time.Second
+	defaultProbeDeadline  = 15 * time.Second
+	defaultProbeTimeout   = 2 * time.Second
+	defaultPendingRetry   = 3 * time.Second
+	maxPendingFastRetries = 3
 	// stopTimeout bounds a stop. It is longer than the supervisor's SIGTERM
 	// grace so the child gets its full drain window before the agent gives up
 	// waiting — an in-flight attempt is persisted and parked in that window.
@@ -341,7 +342,7 @@ func (m *Manager) hasPendingChildren() bool {
 	}
 	m.mu.Unlock()
 	for _, name := range enabled {
-		if c, ok := children[name]; ok && c.supervised() && !c.snapshot().Ready {
+		if c, ok := children[name]; ok && c.warming(maxPendingFastRetries) {
 			return true
 		}
 	}
