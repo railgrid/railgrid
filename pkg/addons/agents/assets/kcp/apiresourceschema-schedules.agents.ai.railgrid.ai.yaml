@@ -354,6 +354,7 @@ spec:
                           - danger
                           type: string
                         updatedAt:
+                          maxLength: 64
                           type: string
                       required:
                       - label

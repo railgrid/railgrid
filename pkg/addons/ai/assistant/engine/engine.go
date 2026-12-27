@@ -37,6 +37,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
@@ -255,7 +256,7 @@ func (e *Engine) CreateSession(ctx context.Context, scope assistant.Scope, viewe
 		return assistant.Session{}, fmt.Errorf("%w: unknown runtime %q", ErrInvalid, spec.Runtime)
 	}
 	if !viewer.System && len(spec.Settings) > 0 {
-		spec.Settings = stripServerOwnedSettings(spec.Settings)
+		spec.Settings = stripServerOwnedSettings(sanitizeJSONForGuard(spec.Settings))
 	}
 	session, err := e.cfg.Store.CreateSession(ctx, assistant.Session{
 		Scope: scope, ID: spec.ID, CreatedBy: createdBy, Visibility: spec.Visibility,
@@ -322,6 +323,8 @@ func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer 
 		}
 	}
 	if !viewer.System {
+		update.Settings = sanitizeJSONForGuard(update.Settings)
+		update.SettingsPatch = sanitizeJSONForGuard(update.SettingsPatch)
 		var err error
 		update.Settings, update.SettingsPatch, err = reconcileEditSettings(before.Settings, update.Settings, update.SettingsPatch, update.Title != nil)
 		if err != nil {
@@ -479,6 +482,80 @@ func reconcileServerOwnedSettingsPatch(beforeRaw, patchRaw json.RawMessage) json
 	return next
 }
 
+var escapedNULJSON = []byte(`\u0000`)
+
+// sanitizeJSONForGuard mirrors storeutil.SanitizeJSON so server-owned key/value
+// checks see the exact JSON strings that the store will persist (preventing
+// \u0000 / NUL smuggling past stripServerOwnedSettings and reconcileEditSettings).
+func sanitizeJSONForGuard(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	if !bytes.ContainsRune(raw, 0) && !bytes.Contains(raw, escapedNULJSON) && utf8.Valid(raw) {
+		return raw
+	}
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	inString := false
+	for i := 0; i < len(raw); {
+		b := raw[i]
+		if b == 0 {
+			i++
+			continue
+		}
+		if b >= utf8.RuneSelf {
+			r, size := utf8.DecodeRune(raw[i:])
+			if r == utf8.RuneError && size == 1 {
+				out.WriteString("\uFFFD")
+				i++
+				continue
+			}
+			out.Write(raw[i : i+size])
+			i += size
+			continue
+		}
+		if inString {
+			if b == '\\' {
+				if i+6 <= len(raw) && bytes.Equal(raw[i+1:i+6], escapedNULJSON[1:]) {
+					i += 6
+					continue
+				}
+				if i+1 < len(raw) {
+					next := raw[i+1]
+					if next == 0 {
+						i += 2
+						continue
+					}
+					if next >= utf8.RuneSelf {
+						out.WriteByte(b)
+						i++
+						continue
+					}
+					out.WriteByte(b)
+					out.WriteByte(next)
+					i += 2
+					continue
+				}
+				out.WriteByte(b)
+				i++
+				continue
+			}
+			if b == '"' {
+				inString = false
+			}
+			out.WriteByte(b)
+			i++
+			continue
+		}
+		if b == '"' {
+			inString = true
+		}
+		out.WriteByte(b)
+		i++
+	}
+	return out.Bytes()
+}
+
 func reconcileEditSettings(beforeRaw, updateRaw, patchRaw json.RawMessage, titleEdited bool) (json.RawMessage, json.RawMessage, error) {
 	var beforeObj map[string]any
 	if len(beforeRaw) > 0 {
@@ -493,6 +570,13 @@ func reconcileEditSettings(beforeRaw, updateRaw, patchRaw json.RawMessage, title
 
 	// SettingsPatch path: never synthesize update.Settings alongside SettingsPatch.
 	if len(patchRaw) > 0 && updateRaw == nil {
+		var rawPatchObj map[string]any
+		if err := json.Unmarshal(patchRaw, &rawPatchObj); err != nil || rawPatchObj == nil {
+			if titleEdited && beforeHasAuto {
+				return nil, nil, fmt.Errorf("%w: settingsPatch must be a JSON object", ErrInvalid)
+			}
+			return nil, patchRaw, nil
+		}
 		reconciledPatch := reconcileServerOwnedSettingsPatch(beforeRaw, patchRaw)
 		if titleEdited && beforeHasAuto {
 			merged := make(map[string]any, len(beforeObj))
@@ -502,13 +586,12 @@ func reconcileEditSettings(beforeRaw, updateRaw, patchRaw json.RawMessage, title
 				}
 			}
 			var patchObj map[string]any
-			if len(reconciledPatch) > 0 && json.Unmarshal(reconciledPatch, &patchObj) == nil {
+			if len(reconciledPatch) > 0 {
+				if err := json.Unmarshal(reconciledPatch, &patchObj); err != nil || patchObj == nil {
+					return nil, nil, fmt.Errorf("%w: settingsPatch must be a JSON object", ErrInvalid)
+				}
 				for k, v := range patchObj {
-					if v == nil {
-						delete(merged, k)
-					} else {
-						merged[k] = v
-					}
+					merged[k] = v
 				}
 			}
 			preserveServerSubagentFields(beforeObj, merged)

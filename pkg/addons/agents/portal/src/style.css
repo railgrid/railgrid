@@ -10168,6 +10168,10 @@ railgrid-addon-agents .agents-addon-event__toggle {
   background: transparent;
   color: var(--color-text-secondary, #a7a9c2);
   text-align: left;
+  cursor: default;
+}
+
+railgrid-addon-agents button.agents-addon-event__toggle {
   cursor: pointer;
 }
 
@@ -10308,9 +10312,18 @@ railgrid-addon-agents .agents-drilled-header__meta {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--color-text-muted, #8587a1);
   font-size: 12px;
   white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  railgrid-addon-agents .agents-drilled-header__meta {
+    display: none;
+  }
 }
 
 /* ---- Delegated Workbench Pane ---- */

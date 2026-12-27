@@ -298,6 +298,7 @@ type RunSubagentGroupStatus struct {
 	// +kubebuilder:validation:MaxItems=8
 	Badges []RunSubagentBadge `json:"badges,omitempty"`
 	// +optional
+	// +kubebuilder:validation:MaxLength=64
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 

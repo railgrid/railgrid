@@ -153,6 +153,9 @@ func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Sco
 	if chat(turn.Trigger) {
 		tc := assistantengine.TurnContext{Session: session, Turn: turn}
 		sources = append(sources, a.generativeUITools(tc), a.focusTools(tc))
+	} else if _, isSub := ParseSubagentSettings(session.Settings); isSub {
+		tc := assistantengine.TurnContext{Session: session, Turn: turn}
+		sources = append(sources, a.readUITools(tc))
 	}
 	var skipGroups []string
 	if HasEdgeWorkspace(session) {

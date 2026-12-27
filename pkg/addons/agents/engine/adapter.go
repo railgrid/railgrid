@@ -247,7 +247,17 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 		if sess.Visibility == assistant.VisibilityPrivate {
 			turnUser = owner
 		}
-		if req.SubagentAuthSignature != "" && VerifySubagentAuthSignature(a.signingKey, req.Scope.Cluster, req.Scope.OwnerUID, pAgent, existingSub.ParentSessionID, owner, string(sess.Visibility), sess.ID, req.SubagentAuthSignature) {
+		if req.SubagentAuthSignature != "" && VerifySubagentContinuationSignature(a.signingKey, SubagentAuthTuple{
+			Cluster:         req.Scope.Cluster,
+			AgentUID:        req.Scope.OwnerUID,
+			RunName:         req.RunName,
+			RunUID:          req.RunUID,
+			ParentAgent:     pAgent,
+			ParentSessionID: existingSub.ParentSessionID,
+			Owner:           owner,
+			Visibility:      string(sess.Visibility),
+			SessionID:       sess.ID,
+		}, req.SubagentAuthSignature) {
 			if sess.Visibility == assistant.VisibilityPrivate && owner == "" {
 				return false, ""
 			}

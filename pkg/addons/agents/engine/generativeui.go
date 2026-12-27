@@ -34,7 +34,15 @@ const (
 )
 
 func (a *Adapter) generativeUITools(tc assistantengine.TurnContext) tools.Source {
-	return tools.GenerativeUI(func(ctx context.Context, id string) (*tools.UIReceipt, error) {
+	return tools.GenerativeUI(a.uiLookupFunc(tc))
+}
+
+func (a *Adapter) readUITools(tc assistantengine.TurnContext) tools.Source {
+	return tools.ReadUI(a.uiLookupFunc(tc))
+}
+
+func (a *Adapter) uiLookupFunc(tc assistantengine.TurnContext) tools.UILookup {
+	return func(ctx context.Context, id string) (*tools.UIReceipt, error) {
 		if a.engine == nil || strings.TrimSpace(tc.Session.ID) == "" {
 			return nil, nil
 		}
@@ -96,5 +104,5 @@ func (a *Adapter) generativeUITools(tc assistantengine.TurnContext) tools.Source
 			}
 		}
 		return nil, nil
-	})
+	}
 }

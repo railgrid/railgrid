@@ -102,25 +102,90 @@ func VerifyTurnToken(key []byte, cluster, agentUID, turnID, targetGroup, token s
 // create or continue a delegated subagent session.
 const RunSubagentAuthAnnotation = "agents.ai.railgrid.ai/subagent-auth"
 
+// SubagentAuthTuple holds the exact fields bound into RunSubagentAuthAnnotation.
+// Creation runs (SessionID == "") bind GroupID, ContextMode, and EdgeWorkspace
+// in addition to RunName/RunUID so a copied annotation cannot be replayed onto
+// another Run CR or used to escalate contextMode or edgeWorkspace reuse.
+type SubagentAuthTuple struct {
+	Cluster         string
+	AgentUID        string
+	RunName         string
+	RunUID          string
+	ParentAgent     string
+	ParentSessionID string
+	Owner           string
+	Visibility      string
+	SessionID       string
+	GroupID         string
+	ContextMode     string
+	EdgeWorkspace   *agentsv1alpha1.RunEdgeWorkspaceSettings
+}
+
 // ComputeSubagentAuthSignature derives an HMAC-SHA256 hex signature binding a
 // Run CR to the delegated subagent tuple that passed HasDelegationGrant in
-// agents/run. Returns "" when key is empty.
-func ComputeSubagentAuthSignature(key []byte, cluster, agentUID, parentAgent, parentSessionID, owner, visibility, sessionID string) string {
-	if len(key) == 0 || cluster == "" || agentUID == "" || parentAgent == "" || parentSessionID == "" {
+// agents/run. Returns "" when required binding fields are missing.
+func ComputeSubagentAuthSignature(key []byte, t SubagentAuthTuple) string {
+	if len(key) == 0 || t.Cluster == "" || t.AgentUID == "" || t.RunName == "" || t.ParentAgent == "" || t.ParentSessionID == "" {
 		return ""
 	}
+	var ewFolder, ewMode, ewBaseRef, ewReuse string
+	if t.SessionID == "" && t.EdgeWorkspace != nil {
+		ewFolder = strings.TrimSpace(t.EdgeWorkspace.PrimaryFolderID)
+		ewMode = strings.TrimSpace(t.EdgeWorkspace.Mode)
+		ewBaseRef = strings.TrimSpace(t.EdgeWorkspace.BaseRef)
+		ewReuse = strings.TrimSpace(t.EdgeWorkspace.ReuseWorkspaceKey)
+	}
+	var groupID, contextMode string
+	if t.SessionID == "" {
+		groupID = strings.TrimSpace(t.GroupID)
+		contextMode = strings.TrimSpace(t.ContextMode)
+	}
 	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte("railgrid-agents-subagent-auth:" + cluster + "\x00" + agentUID + "\x00" + parentAgent + "\x00" + parentSessionID + "\x00" + owner + "\x00" + visibility + "\x00" + sessionID))
+	parts := []string{
+		"railgrid-agents-subagent-auth-v2:" + t.Cluster,
+		t.AgentUID,
+		t.RunName,
+		t.RunUID,
+		t.ParentAgent,
+		t.ParentSessionID,
+		t.Owner,
+		t.Visibility,
+		t.SessionID,
+		groupID,
+		contextMode,
+		ewFolder,
+		ewMode,
+		ewBaseRef,
+		ewReuse,
+	}
+	_, _ = mac.Write([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // VerifySubagentAuthSignature checks sig against ComputeSubagentAuthSignature in constant time.
-func VerifySubagentAuthSignature(key []byte, cluster, agentUID, parentAgent, parentSessionID, owner, visibility, sessionID, sig string) bool {
-	expected := ComputeSubagentAuthSignature(key, cluster, agentUID, parentAgent, parentSessionID, owner, visibility, sessionID)
+func VerifySubagentAuthSignature(key []byte, t SubagentAuthTuple, sig string) bool {
+	expected := ComputeSubagentAuthSignature(key, t)
 	if expected == "" || strings.TrimSpace(sig) == "" {
 		return false
 	}
 	return hmac.Equal([]byte(expected), []byte(strings.TrimSpace(sig)))
+}
+
+// VerifySubagentContinuationSignature verifies a continuation Run signature,
+// allowing a one-way private -> shared session promotion that happened between
+// signing and execution (while never allowing shared -> private).
+func VerifySubagentContinuationSignature(key []byte, t SubagentAuthTuple, sig string) bool {
+	if t.SessionID == "" {
+		return false
+	}
+	if VerifySubagentAuthSignature(key, t, sig) {
+		return true
+	}
+	if t.Visibility == "shared" {
+		t.Visibility = "private"
+		return VerifySubagentAuthSignature(key, t, sig)
+	}
+	return false
 }
 
 // parentScopeFor returns the assistant.Scope of parentAgentRef within childScope.Cluster.

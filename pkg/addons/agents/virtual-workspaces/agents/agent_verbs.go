@@ -183,7 +183,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		in.Repository = repo
 	}
-	var runAnnotations map[string]string
+	var signTuple *engine.SubagentAuthTuple
 	signingKey := []byte(nil)
 	if s.opts.Engine != nil {
 		signingKey = s.opts.Engine.SigningKey()
@@ -206,12 +206,26 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 			writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to create subagent session")
 			return
 		}
-		sig := engine.ComputeSubagentAuthSignature(signingKey, c.Cluster, string(agent.UID), parentAgent, session.ParentSessionID, session.Owner, session.Visibility, "")
-		if sig == "" {
+		if len(signingKey) == 0 {
 			writeStatus(w, http.StatusInternalServerError, "InternalError", "subagent signing key unavailable")
 			return
 		}
-		runAnnotations = map[string]string{engine.RunSubagentAuthAnnotation: sig}
+		var groupID, contextMode string
+		if session.Subagent != nil {
+			groupID = session.Subagent.GroupID
+			contextMode = session.Subagent.ContextMode
+		}
+		signTuple = &engine.SubagentAuthTuple{
+			Cluster:         c.Cluster,
+			AgentUID:        string(agent.UID),
+			ParentAgent:     parentAgent,
+			ParentSessionID: session.ParentSessionID,
+			Owner:           session.Owner,
+			Visibility:      session.Visibility,
+			GroupID:         groupID,
+			ContextMode:     contextMode,
+			EdgeWorkspace:   session.EdgeWorkspace,
+		}
 	}
 	var subagentGroupID string
 	if session != nil && session.Subagent != nil {
@@ -257,16 +271,34 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 						return
 					}
 				}
-				sig := engine.ComputeSubagentAuthSignature(signingKey, c.Cluster, string(agent.UID), parentAgent, sub.ParentSessionID, owner, string(sess.Visibility), in.SessionID)
-				if sig == "" {
+				if len(signingKey) == 0 {
 					writeStatus(w, http.StatusInternalServerError, "InternalError", "subagent signing key unavailable")
 					return
 				}
-				if runAnnotations == nil {
-					runAnnotations = map[string]string{}
+				signTuple = &engine.SubagentAuthTuple{
+					Cluster:         c.Cluster,
+					AgentUID:        string(agent.UID),
+					ParentAgent:     parentAgent,
+					ParentSessionID: sub.ParentSessionID,
+					Owner:           owner,
+					Visibility:      string(sess.Visibility),
+					SessionID:       in.SessionID,
 				}
-				runAnnotations[engine.RunSubagentAuthAnnotation] = sig
 			}
+		}
+	}
+	var signAnnotations func(*agentsv1alpha1.Run) map[string]string
+	if signTuple != nil {
+		tuple := *signTuple
+		signAnnotations = func(createdRun *agentsv1alpha1.Run) map[string]string {
+			t := tuple
+			t.RunName = createdRun.Name
+			t.RunUID = string(createdRun.UID)
+			sig := engine.ComputeSubagentAuthSignature(signingKey, t)
+			if sig == "" {
+				return nil
+			}
+			return map[string]string{engine.RunSubagentAuthAnnotation: sig}
 		}
 	}
 	run, created, err := runs.Create(r.Context(), c.client, s.opts.Store, c.Cluster, runs.Request{
@@ -277,7 +309,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		SessionID:       in.SessionID,
 		Session:         session,
 		SubagentGroupID: subagentGroupID,
-		Annotations:     runAnnotations,
+		SignAnnotations: signAnnotations,
 		IdempotencyKey:  in.IdempotencyKey,
 		HarnessSettings: harness,
 		Repository:      in.Repository,
@@ -379,6 +411,10 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request, c *call) {
 				visOk = false
 				if s.opts.Store != nil && c.caller != "" {
 					sysSess, serr := s.opts.Turns.GetSession(r.Context(), scope, assistant.Viewer{System: true}, req.SessionID)
+					if serr != nil && !errors.Is(serr, assistantstore.ErrNotFound) {
+						writeError(w, serr)
+						return
+					}
 					if serr == nil {
 						if sub, isSub := engine.ParseSubagentSettings(sysSess.Settings); isSub {
 							effectiveParent := strings.TrimSpace(sub.ParentAgentRef)

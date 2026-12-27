@@ -82,6 +82,10 @@ type StartRequest struct {
 	// SubagentAuthSignature carries the Run CR's HMAC authorization signature
 	// for verifying continuation of an existing private subagent session.
 	SubagentAuthSignature string
+	// RunName and RunUID identify the Run CR executing this turn so
+	// SubagentAuthSignature cannot be replayed across Run objects.
+	RunName string
+	RunUID  string
 	// Actor is who the turn runs for: the person who started the run, or the
 	// Schedule, Trigger or Channel that did.
 	Actor string

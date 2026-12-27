@@ -373,19 +373,44 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	}
 	var subagentAuthorized bool
 	var subagentAuthSig string
+	inputStored := run.Annotations[agentsv1alpha1.RunInputAnnotation] == agentsv1alpha1.RunInputStored
 	if ns != nil && (ns.Kind == "subagent" || ns.Visibility == "private") {
+		if !inputStored {
+			return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "delegated subagent runs require stored input")
+		}
 		parentAgent := ns.ParentAgentRef
 		if parentAgent == "" {
 			parentAgent = agent.Name
 		}
+		var groupID, contextMode string
+		if ns.Subagent != nil {
+			groupID = ns.Subagent.GroupID
+			contextMode = ns.Subagent.ContextMode
+		}
 		sig := strings.TrimSpace(run.Annotations[engine.RunSubagentAuthAnnotation])
-		if !engine.VerifySubagentAuthSignature(r.Engine.SigningKey(), cluster, string(agent.UID), parentAgent, ns.ParentSessionID, ns.Owner, ns.Visibility, "", sig) {
+		if !engine.VerifySubagentAuthSignature(r.Engine.SigningKey(), engine.SubagentAuthTuple{
+			Cluster:         cluster,
+			AgentUID:        string(agent.UID),
+			RunName:         run.Name,
+			RunUID:          string(run.UID),
+			ParentAgent:     parentAgent,
+			ParentSessionID: ns.ParentSessionID,
+			Owner:           ns.Owner,
+			Visibility:      ns.Visibility,
+			GroupID:         groupID,
+			ContextMode:     contextMode,
+			EdgeWorkspace:   ns.EdgeWorkspace,
+		}, sig) {
 			return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "delegated subagent runs must be created via agents/run with a valid delegation grant")
 		}
 		subagentAuthorized = true
 		subagentAuthSig = sig
 	} else if run.Spec.SessionID != "" {
-		subagentAuthSig = strings.TrimSpace(run.Annotations[engine.RunSubagentAuthAnnotation])
+		sig := strings.TrimSpace(run.Annotations[engine.RunSubagentAuthAnnotation])
+		if sig != "" && !inputStored {
+			return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "delegated subagent continuation runs require stored input")
+		}
+		subagentAuthSig = sig
 	}
 	actor := "run/" + run.Name
 	if d := run.Spec.Delivery; d != nil && d.SourceName != "" {
@@ -414,6 +439,8 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 		Owner:                 sessionOwner,
 		SubagentAuthorized:    subagentAuthorized,
 		SubagentAuthSignature: subagentAuthSig,
+		RunName:               run.Name,
+		RunUID:                string(run.UID),
 		Actor:                 actor,
 		Trigger:               run.Spec.Trigger,
 		ClientRequestID:       engine.RunAttemptRequestID(run.Name, n),

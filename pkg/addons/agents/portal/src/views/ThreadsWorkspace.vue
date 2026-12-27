@@ -3011,6 +3011,7 @@ function goBackToMobileInbox(): void {
   }
 }
 function openMobileHeaderRename(): void {
+  if (drilledChild.value) return
   mobileDetailsOpen.value = false
   chatRef.value?.startRename?.()
 }
@@ -3020,6 +3021,7 @@ function onMobileDetailsToggleDraftVisibility(): void {
   mobileDetailsOpen.value = false
 }
 async function onMobileDetailsShareThread(): Promise<void> {
+  if (drilledChild.value) return
   if (!activeChatVisibilityState.value?.canShare || activeChatVisibilityState.value?.busy) return
   mobileDetailsOpen.value = false
   if (selectedEntry.value) {
@@ -3320,6 +3322,8 @@ async function refreshDelegatedChildren(opts: { autoOpenNew?: boolean } = {}): P
 
 function openDelegatedChild(child: SubagentChildEntry): void {
   drilledChild.value = child
+  if (workbenchMaximized.value) workbenchMaximized.value = false
+  if (mobileViewport.value || workspaceCompact.value) workspaceOpen.value = false
 }
 
 function openDelegatedChildDiff(child: SubagentChildEntry): void {
@@ -3426,15 +3430,18 @@ function onDelegatedVisibilityChange(): void {
 watch(
   () => {
     const live = liveActiveTurn.value
-    return live && live.agent === activeAgent.value && live.id === activeSessionID.value
+    const status = live && live.agent === activeAgent.value && live.id === activeSessionID.value
       ? live.activeTurnStatus ?? ''
       : ''
+    return [props.api.cluster, activeAgent.value, activeSessionID.value, status] as const
   },
-  (status, prevStatus) => {
+  ([cluster, agent, sessionID, status], prev) => {
+    const [prevCluster, prevAgent, prevSessionID, prevStatus] = prev ?? ['', '', '', '']
+    const sameThread = cluster === prevCluster && agent === prevAgent && sessionID === prevSessionID
     if (status === 'running' || status === 'queued') {
       delegatedTurnEndedWhileHidden = false
       scheduleDelegatedPoll()
-    } else if (prevStatus === 'running' || prevStatus === 'queued') {
+    } else if (sameThread && (prevStatus === 'running' || prevStatus === 'queued')) {
       delegatedPostTurnUntil = Date.now() + 12_000
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         void refreshDelegatedChildren().then(() => {
@@ -3509,8 +3516,9 @@ function setSideQuestionChatRef(tabID: string, el: unknown): void {
   }
 }
 
-watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionID, prevAgent]) => {
-  if (nextSessionID !== prevSessionID || nextAgent !== prevAgent) {
+watch([() => props.api.cluster, activeSessionID, activeAgent], ([nextCluster, nextSessionID, nextAgent], [prevCluster, prevSessionID, prevAgent]) => {
+  if (nextCluster !== prevCluster || nextSessionID !== prevSessionID || nextAgent !== prevAgent) {
+    delegatedFetchSeq++
     if (!workspaceOpen.value) {
       workbench.value = createDefaultAgentWorkbenchState()
     } else {
@@ -3524,13 +3532,16 @@ watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionI
     delegatedInitialLoaded.value = false
     knownDelegatedGroupIDs.value = new Set()
     delegatedError.value = ''
+    delegatedBusyRequestIds.value = new Set()
     delegatedFetchInFlight = false
+    delegatedPostTurnUntil = 0
+    delegatedTurnEndedWhileHidden = false
     stopDelegatedPoll()
     void refreshDelegatedChildren({ autoOpenNew: false }).then(() => {
-      startDelegatedPoll()
+      if (!unmounted) startDelegatedPoll()
     })
     activeThreadUIMocks.value = []
-    if (prevSessionID || !nextSessionID || nextAgent !== prevAgent) {
+    if (nextCluster !== prevCluster || prevSessionID || !nextSessionID || nextAgent !== prevAgent) {
       activeThreadSubagents.value = []
       activeThreadPullRequests.value = []
     }
@@ -3606,6 +3617,7 @@ function onPullRequestsChange(items: TrackedPullRequest[]): void {
 }
 
 function openSubagentByID(subagentID: string): void {
+  if (drilledChild.value) return
   const parentSessionId = activeSessionID.value
   if (!parentSessionId) return
   const match = activeThreadSubagents.value.find(item => item.id === subagentID || item.conversationID === subagentID)
@@ -3629,6 +3641,7 @@ function childSubagentsOf(parentSubagentID: string): SubagentCall[] {
 }
 
 function buildMockAsApp(ui: ToolUI): void {
+  drilledChild.value = null
   if (workbenchMaximized.value) workbenchMaximized.value = false
   if (mobileViewport.value || workspaceCompact.value) workspaceOpen.value = false
   void nextTick(() => {
@@ -3643,9 +3656,10 @@ function openNewSideQuestion(initialPrompt = ''): void {
   const parentSessionId = activeSessionID.value
   const agentName = activeAgent.value
   if (!parentSessionId || !agentName) return
-  const parentItemSeq = chatRef.value?.latestItemSeq?.() || selectedEntry.value?.session.itemSeq || 0
-  const initialModel = chatRef.value?.currentModel?.() || selectedEntry.value?.session.model || ''
-  const initialReasoningEffortByModel = chatRef.value?.currentReasoningEffortByModel?.() || {}
+  const parentChat = drilledChild.value ? null : chatRef.value
+  const parentItemSeq = parentChat?.latestItemSeq?.() || selectedEntry.value?.session.itemSeq || 0
+  const initialModel = parentChat?.currentModel?.() || selectedEntry.value?.session.model || ''
+  const initialReasoningEffortByModel = parentChat?.currentReasoningEffortByModel?.() || {}
   const cleanedPrompt = initialPrompt.trim()
   const nextState = openSideQuestionTab(workbench.value, {
     parentSessionId,
@@ -4092,8 +4106,9 @@ function handleChatNavigate(route: Route, mode?: NavMode): void {
     return
   }
   if (route.kind === 'run') {
-    if (activeAgent.value) {
-      navigateWithThreadReturn({ kind: 'agent', name: activeAgent.value, tab: 'runs', runID: route.id }, mode)
+    const targetAgent = displayedChatAgent.value || activeAgent.value
+    if (targetAgent) {
+      navigateWithThreadReturn({ kind: 'agent', name: targetAgent, tab: 'runs', runID: route.id }, mode)
     } else {
       navigateWithThreadReturn(route, mode)
     }
@@ -4228,6 +4243,7 @@ function onSessionCreated(info: { id: string; title: string; agent: string; proj
 function onSessionUpdated(info: { agent: string; session: Session }): void {
   const { agent: agentName, session: updated } = info
   if (!agentName || !updated.id) return
+  if (drilledChild.value || isHiddenChildSession(updated)) return
   if (updated.id === activeSessionID.value && updated.title?.trim()) {
     activeChatTitle.value = updated.title.trim()
   }
@@ -4302,8 +4318,9 @@ function selectWorkbenchProject(projectName: string): void {
 }
 
 function openSkillsRoute(skillID?: string): void {
-  if (!activeAgent.value) return
-  navigateWithThreadReturn({ kind: 'agent', name: activeAgent.value, tab: 'skills', ...(skillID ? { skillID } : {}) })
+  const targetAgent = displayedChatAgent.value || activeAgent.value
+  if (!targetAgent) return
+  navigateWithThreadReturn({ kind: 'agent', name: targetAgent, tab: 'skills', ...(skillID ? { skillID } : {}) })
 }
 
 function openLocalCodeTab(): void {
@@ -4353,6 +4370,7 @@ watch([activeSessionID, activeProjectName], () => {
 })
 
 function openProjectInWorkbench(projectName: string): void {
+  if (drilledChild.value) return
   const clean = projectName.trim()
   if (!clean) return
   selectWorkbenchProject(clean)
@@ -4361,6 +4379,7 @@ function openProjectInWorkbench(projectName: string): void {
 }
 
 function onImportedProject(projectName: string): void {
+  if (drilledChild.value) return
   const clean = projectName.trim()
   if (!clean) return
   pendingProject.value = clean
@@ -4395,6 +4414,7 @@ function stripProjectFromEntries(targetID: string, agentName: string, projects: 
 }
 
 async function unlinkActiveProject(): Promise<void> {
+  if (drilledChild.value) return
   const targetID = activeSessionID.value
   const agentName = activeAgent.value
   const currentActive = activeProjectName.value
@@ -4957,7 +4977,7 @@ function isGroupExpanded(key: string): boolean {
           :allow-btw="Boolean(activeSessionID && activeAgent && !drilledChild)"
           :side-question-count="activeSideQuestionCount"
           :can-open-ui-in-workbench="!drilledChild"
-          :can-open-project-in-workbench="true"
+          :can-open-project-in-workbench="!drilledChild"
           :can-open-file-in-workbench="true"
           hide-rail
           hide-desktop-header-actions-on-mobile
@@ -5500,7 +5520,7 @@ function isGroupExpanded(key: string): boolean {
               :project="activeProject"
               :projects="activeThreadProjects"
               :pull-requests="mergedPullRequests"
-              :can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"
+              :can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild)"
               @open-project="emit('navigate', { kind: 'project', name: activeProjectName })"
               @select-project="selectWorkbenchProject"
               @share="shareDialogOpen = true"
@@ -6124,7 +6144,7 @@ function isGroupExpanded(key: string): boolean {
         <span>Visibility: {{ activeSessionVisibility === 'shared' ? 'Shared' : 'Private' }} (tap to switch)</span>
       </button>
       <button
-        v-else-if="activeSessionVisibility === 'private' && activeChatVisibilityState?.canShare"
+        v-else-if="activeSessionVisibility === 'private' && activeChatVisibilityState?.canShare && !drilledChild"
         type="button"
         class="k-ai-mobile-sheet__action-row"
         :disabled="Boolean(activeChatVisibilityState?.busy)"
@@ -6159,7 +6179,7 @@ function isGroupExpanded(key: string): boolean {
         <span>Shared with everyone in this workspace</span>
       </div>
       <button
-        v-if="activeSessionID"
+        v-if="activeSessionID && !drilledChild"
         type="button"
         class="k-ai-mobile-sheet__action-row"
         @click="openMobileHeaderRename"

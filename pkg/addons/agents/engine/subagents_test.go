@@ -1032,4 +1032,210 @@ func TestRound2BackendSecurityAndEdgeCases(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected backslash root-relative href rejected")
 	}
+	if err := runs.ValidateSubagentGroupStatus(&agentsv1alpha1.RunSubagentGroupStatus{
+		Label: "Bad", UpdatedAt: strings.Repeat("9", 65),
+	}); err == nil {
+		t.Fatal("expected updatedAt > 64 chars rejected")
+	}
+}
+
+func TestRound3BackendSecurityAndReadUI(t *testing.T) {
+	ctx := context.Background()
+	key := []byte("test-signing-key-32-bytes-long!!")
+	adapter, st, own, parentAgent, _ := testSubagentAdapter(t, key)
+	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: OwnerKind, Owner: parentAgent.Name, OwnerUID: string(parentAgent.UID)}
+
+	// 1. P0 #1: \u0000 smuggling in CreateSession, EditSession(Settings), EditSession(SettingsPatch).
+	smuggledCreate, err := adapter.engine.CreateSession(ctx, scope, assistant.Viewer{User: "alice"}, assistantengine.SessionSpec{
+		ID:         "s-nul-create",
+		Visibility: assistant.VisibilityShared,
+		Settings:   json.RawMessage(`{"ki\u0000nd":"sub\u0000agent","ow\u0000ner":"victim","sub\u0000agent":{"groupId":"g-x"},"auto\u0000Title":"Spoof","keep":1}`),
+	})
+	if err != nil {
+		t.Fatalf("CreateSession with smuggled NUL keys: %v", err)
+	}
+	if _, isSub := ParseSubagentSettings(smuggledCreate.Settings); isSub {
+		t.Fatalf("expected NUL-smuggled subagent metadata stripped on CreateSession, got %s", smuggledCreate.Settings)
+	}
+	for _, forbidden := range []string{`"owner"`, `"subagent"`, `"autoTitle"`, `"subagent"`} {
+		if strings.Contains(string(smuggledCreate.Settings), forbidden) {
+			t.Fatalf("expected %s stripped from CreateSession settings, got %s", forbidden, smuggledCreate.Settings)
+		}
+	}
+
+	if _, err := adapter.engine.EditSession(ctx, scope, assistant.Viewer{User: "alice"}, smuggledCreate.ID, assistantstore.SessionUpdate{
+		Settings: json.RawMessage(`{"ki\u0000nd":"subagent","ow\u0000ner":"victim","sub\u0000agent":{"groupId":"g-x"},"auto\u0000Title":"Spoof"}`),
+	}); err != nil {
+		t.Fatalf("EditSession(Settings) with smuggled NUL keys: %v", err)
+	}
+	afterEdit, _ := st.GetSession(ctx, scope, assistant.Viewer{System: true}, smuggledCreate.ID)
+	if _, isSub := ParseSubagentSettings(afterEdit.Settings); isSub || strings.Contains(string(afterEdit.Settings), `"autoTitle"`) {
+		t.Fatalf("expected NUL-smuggled fields stripped on EditSession(Settings), got %s", afterEdit.Settings)
+	}
+
+	if _, err := adapter.engine.EditSession(ctx, scope, assistant.Viewer{User: "alice"}, smuggledCreate.ID, assistantstore.SessionUpdate{
+		SettingsPatch: json.RawMessage(`{"ki\u0000nd":"subagent","ow\u0000ner":"victim","sub\u0000agent":{"groupId":"g-x"},"auto\u0000Title":"Spoof","ok":true}`),
+	}); err != nil {
+		t.Fatalf("EditSession(SettingsPatch) with smuggled NUL keys: %v", err)
+	}
+	afterPatch, _ := st.GetSession(ctx, scope, assistant.Viewer{System: true}, smuggledCreate.ID)
+	if _, isSub := ParseSubagentSettings(afterPatch.Settings); isSub || strings.Contains(string(afterPatch.Settings), `"autoTitle"`) || !strings.Contains(string(afterPatch.Settings), `"ok":true`) {
+		t.Fatalf("expected NUL-smuggled fields stripped and ok preserved on SettingsPatch, got %s", afterPatch.Settings)
+	}
+
+	// 2. P2 #12: invalid/non-object SettingsPatch on titleEdited && beforeHasAuto returns ErrInvalid; null patch value persists.
+	autoSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-auto-r3", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+		Title: "Auto", Settings: json.RawMessage(`{"autoTitle":"Auto","keep":1,"dropMe":"old"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTitle := "Manual"
+	if _, err := adapter.engine.EditSession(ctx, scope, assistant.Viewer{User: "alice"}, autoSess.ID, assistantstore.SessionUpdate{
+		Title:         &newTitle,
+		SettingsPatch: json.RawMessage(`[1,2,3]`),
+	}); !errors.Is(err, assistantengine.ErrInvalid) {
+		t.Fatalf("expected non-object SettingsPatch with title edit to return ErrInvalid, got %v", err)
+	}
+	if _, err := adapter.engine.EditSession(ctx, scope, assistant.Viewer{User: "alice"}, autoSess.ID, assistantstore.SessionUpdate{
+		Title:         &newTitle,
+		SettingsPatch: json.RawMessage(`{"dropMe":null}`),
+	}); err != nil {
+		t.Fatalf("expected null patch value to succeed, got %v", err)
+	}
+	afterNullPatch, _ := st.GetSession(ctx, scope, assistant.Viewer{System: true}, autoSess.ID)
+	if !strings.Contains(string(afterNullPatch.Settings), `"dropMe":null`) {
+		t.Fatalf("expected JSON null patch value preserved, got %s", afterNullPatch.Settings)
+	}
+
+	// 3. P1 #2 & P3: SubagentAuthTuple binds RunName/RunUID & allows private -> shared continuation promotion.
+	privSubSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": "s-parent", "parentAgentRef": parentAgent.Name, "owner": "alice",
+		"subagent": map[string]any{"groupId": "g-r3", "kindLabel": "Coord", "addon": "coord", "role": "Impl", "roleKind": "worker", "contextMode": "artifacts-only"},
+	})
+	sharedAfterPromo, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-sub-promo", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: privSubSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Signature minted while session was private for run-1/uid-1.
+	privSig := ComputeSubagentAuthSignature(key, SubagentAuthTuple{
+		Cluster: fakes.Cluster, AgentUID: string(parentAgent.UID), RunName: "run-1", RunUID: "uid-1",
+		ParentAgent: parentAgent.Name, ParentSessionID: "s-parent", Owner: "alice",
+		Visibility: "private", SessionID: sharedAfterPromo.ID,
+	})
+	// Replaying onto run-2/uid-2 must fail.
+	if _, err := adapter.Start(ctx, StartRequest{
+		Scope: scope, SessionID: sharedAfterPromo.ID, Actor: "api/sa", Trigger: agentsv1alpha1.RunTriggerAPI,
+		SubagentAuthSignature: privSig, RunName: "run-2", RunUID: "uid-2", Input: "replay",
+	}); !errors.Is(err, assistantengine.ErrInvalid) {
+		t.Fatalf("expected replayed continuation signature rejected, got %v", err)
+	}
+	// Same run-1/uid-1 after private -> shared promotion must succeed.
+	if _, err := adapter.Start(ctx, StartRequest{
+		Scope: scope, SessionID: sharedAfterPromo.ID, Actor: "api/sa", Trigger: agentsv1alpha1.RunTriggerAPI,
+		SubagentAuthSignature: privSig, RunName: "run-1", RunUID: "uid-1", Input: "promoted continue",
+	}); err != nil {
+		t.Fatalf("expected private->shared promoted continuation to succeed, got %v", err)
+	}
+
+	// 4. P1 #4: read_ui is wired on delegated subagent RunTriggerAPI turns via adapter.prepare (and render_ui is NOT).
+	parentSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-parent-ui", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentTurn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		ID: "t-parent-ui", Cluster: fakes.Cluster, SessionID: parentSess.ID, Actor: "alice", Status: assistant.TurnCompleted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiData, _ := json.Marshal(map[string]any{
+		"ui": map[string]any{"id": "mock-flow", "title": "Mock Flow", "placement": "workbench", "html": "<div>hi</div>"},
+	})
+	if _, err := st.AppendItem(ctx, assistant.Item{
+		Cluster: fakes.Cluster, SessionID: parentSess.ID, TurnID: parentTurn.ID,
+		Type: assistant.ItemToolCall, Status: assistant.ItemCompleted, Data: uiData,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	childUISettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": parentSess.ID, "parentAgentRef": parentAgent.Name, "parentItemSeq": 1, "owner": "alice",
+		"subagent": map[string]any{"groupId": "g-ui", "kindLabel": "Coord", "addon": "coord", "role": "Impl", "roleKind": "worker", "contextMode": "artifacts-only"},
+	})
+	childUISess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-child-ui", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: childUISettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childTurn := assistant.Turn{
+		ID: "t-child-ui", Cluster: fakes.Cluster, SessionID: childUISess.ID, Actor: "alice", Trigger: agentsv1alpha1.RunTriggerAPI,
+	}
+	plan, err := adapter.prepare(ctx, assistantengine.TurnContext{Session: childUISess, Turn: childTurn})
+	if err != nil {
+		t.Fatalf("adapter.prepare subagent turn: %v", err)
+	}
+	var foundReadUI, foundRenderUI bool
+	var readUITool tools.Tool
+	for _, src := range plan.Sources {
+		set, err := src.Open(ctx, tools.TurnInfo{Scope: scope, SessionID: childUISess.ID, TurnID: childTurn.ID, Actor: "alice"})
+		if err != nil {
+			continue
+		}
+		for _, tl := range set.Tools {
+			if tl.Name == tools.ReadUIName {
+				foundReadUI = true
+				readUITool = tl
+			}
+			if tl.Name == tools.RenderUIName {
+				foundRenderUI = true
+			}
+		}
+	}
+	if !foundReadUI {
+		t.Fatal("expected read_ui tool exposed on subagent RunTriggerAPI turn")
+	}
+	if foundRenderUI {
+		t.Fatal("expected render_ui NOT exposed on subagent RunTriggerAPI turn")
+	}
+	uiOut, err := readUITool.Exec(ctx, json.RawMessage(`{"id":"mock-flow"}`))
+	if err != nil || !strings.Contains(uiOut, "Mock Flow") {
+		t.Fatalf("expected read_ui to read parent UI mock, got %q err=%v", uiOut, err)
+	}
+
+	// 5. P3: DiscardSessionWorkspace enforces delegation grants for subagent sessions.
+	privDiscardSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": "s-parent", "parentAgentRef": parentAgent.Name, "owner": "alice",
+		"subagent": map[string]any{"groupId": "g-disc", "kindLabel": "Coord", "addon": "coord", "role": "Impl", "roleKind": "worker", "contextMode": "none"},
+	})
+	privDiscardSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-priv-discard", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Settings: privDiscardSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedDiscardSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-shared-discard", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: privDiscardSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.DiscardSessionWorkspace(ctx, scope, assistant.Viewer{User: "system:serviceaccount:ns:rogue"}, fakes.Cluster, parentAgent, privDiscardSess.ID); !errors.Is(err, assistantstore.ErrNotFound) {
+		t.Fatalf("ungranted SA private subagent discard: want ErrNotFound, got %v", err)
+	}
+	if err := adapter.DiscardSessionWorkspace(ctx, scope, assistant.Viewer{User: "system:serviceaccount:ns:rogue"}, fakes.Cluster, parentAgent, sharedDiscardSess.ID); !errors.Is(err, ErrWorkspaceForbidden) {
+		t.Fatalf("ungranted SA shared subagent discard: want ErrWorkspaceForbidden, got %v", err)
+	}
+	if err := own.PutDelegationGrant(ctx, fakes.Cluster, "system:serviceaccount:ns:granted", parentAgent.Name, "s-parent", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	// Granted SA passes authz and reaches ErrWorkspaceNotBound (no edge workspace bound).
+	if err := adapter.DiscardSessionWorkspace(ctx, scope, assistant.Viewer{User: "system:serviceaccount:ns:granted"}, fakes.Cluster, parentAgent, privDiscardSess.ID); !errors.Is(err, ErrWorkspaceNotBound) {
+		t.Fatalf("granted SA private subagent discard: want ErrWorkspaceNotBound (past authz), got %v", err)
+	}
 }
