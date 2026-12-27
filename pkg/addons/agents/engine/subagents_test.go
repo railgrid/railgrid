@@ -29,6 +29,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	storememory "github.com/railgrid/railgrid/pkg/addons/agents/store/memory"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -935,5 +936,100 @@ func TestSubagentGroupHasWorkspaceKeyIncludesArchived(t *testing.T) {
 	ok, err := adapter.subagentGroupHasWorkspaceKey(ctx, "c1", cur, &sub, "ws-arch-1")
 	if err != nil || !ok {
 		t.Fatalf("expected archived sibling workspace key to be allowed, got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestRound2BackendSecurityAndEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	key := []byte("round2-security-test-key-32-byt!")
+	adapter, st, own, coord, _ := testSubagentAdapter(t, key)
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+
+	subSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": "s-parent", "parentAgentRef": coord.Name, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-r2", "kindLabel": "Delegated", "addon": "sample",
+			"role": "Worker", "roleKind": "worker", "contextMode": "parent-snapshot",
+		},
+	})
+	privSub, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-priv-sub-r2", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Settings: subSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedSub, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-shared-sub-r2", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: subSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Grant SA on parent — spoofed delivery.sourceName without HMAC must STILL fail closed!
+	if err := own.PutDelegationGrant(ctx, "c1", "system:serviceaccount:addon:sa", coord.Name, "s-parent", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.Start(ctx, StartRequest{
+		Scope: scope, SessionID: privSub.ID, Actor: "/system:serviceaccount:addon:sa",
+		Trigger: agentsv1alpha1.RunTriggerAPI, Input: "hijack",
+	}); !errors.Is(err, assistantengine.ErrInvalid) {
+		t.Fatalf("expected spoofed Actor private continuation without HMAC to fail closed, got %v", err)
+	}
+	if _, err := adapter.Start(ctx, StartRequest{
+		Scope: scope, SessionID: sharedSub.ID, Actor: "/system:serviceaccount:addon:sa",
+		Trigger: agentsv1alpha1.RunTriggerAPI, Input: "hijack shared",
+	}); !errors.Is(err, assistantengine.ErrInvalid) {
+		t.Fatalf("expected spoofed Actor shared continuation without HMAC to fail closed, got %v", err)
+	}
+
+	// EditSession with settings: null preserves server-owned subagent metadata.
+	if _, err := adapter.engine.EditSession(ctx, scope, assistant.Viewer{User: "alice"}, privSub.ID, assistantstore.SessionUpdate{
+		Settings: json.RawMessage(`null`),
+	}); err != nil {
+		t.Fatalf("EditSession null settings: %v", err)
+	}
+	afterNull, err := st.GetSession(ctx, scope, assistant.Viewer{System: true}, privSub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, isSub := ParseSubagentSettings(afterNull.Settings); !isSub {
+		t.Fatalf("expected settings: null to preserve subagent metadata, got %s", afterNull.Settings)
+	}
+
+	// EditSession with Title + SettingsPatch on autoTitle session succeeds (no ErrInvalid).
+	autoSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-auto", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+		Title: "Auto", Settings: json.RawMessage(`{"autoTitle":"Auto","keep":1}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTitle := "Manual"
+	if _, err := adapter.engine.EditSession(ctx, scope, assistant.Viewer{User: "alice"}, autoSess.ID, assistantstore.SessionUpdate{
+		Title:         &newTitle,
+		SettingsPatch: json.RawMessage(`{"extra":true}`),
+	}); err != nil {
+		t.Fatalf("EditSession title+settingsPatch failed: %v", err)
+	}
+	afterAuto, _ := st.GetSession(ctx, scope, assistant.Viewer{System: true}, autoSess.ID)
+	if strings.Contains(string(afterAuto.Settings), "autoTitle") || !strings.Contains(string(afterAuto.Settings), `"extra":true`) {
+		t.Fatalf("expected autoTitle stripped and patch merged, got %s", afterAuto.Settings)
+	}
+
+	// ValidateSubagentGroupStatus accepts "neutral" and rejects empty / >80 / backslash paths.
+	if err := runs.ValidateSubagentGroupStatus(&agentsv1alpha1.RunSubagentGroupStatus{
+		Label: "Detached", Tone: "neutral",
+		Badges: []agentsv1alpha1.RunSubagentBadge{{Label: "Info", Tone: "neutral", Href: "/safe/path"}},
+	}); err != nil {
+		t.Fatalf("expected neutral tone accepted, got %v", err)
+	}
+	if err := runs.ValidateSubagentGroupStatus(&agentsv1alpha1.RunSubagentGroupStatus{
+		Label: "", Tone: "info",
+	}); err == nil {
+		t.Fatal("expected empty groupStatus label rejected")
+	}
+	if err := runs.ValidateSubagentGroupStatus(&agentsv1alpha1.RunSubagentGroupStatus{
+		Label: "Bad", Badges: []agentsv1alpha1.RunSubagentBadge{{Label: "X", Href: `/\evil.com`}},
+	}); err == nil {
+		t.Fatal("expected backslash root-relative href rejected")
 	}
 }

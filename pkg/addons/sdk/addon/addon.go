@@ -234,6 +234,17 @@ func (c Call) TurnContext() (TurnContext, bool) {
 	return TurnContext{TurnID: c.turnID, TurnToken: c.turnToken}, true
 }
 
+// extractTurnContext extracts turnID and turnToken from the request, preferring
+// the X-Railgrid-Turn-Token header over the legacy query parameter.
+func extractTurnContext(r *http.Request) (turnID, turnToken string) {
+	q := r.URL.Query()
+	turnToken = strings.TrimSpace(r.Header.Get("X-Railgrid-Turn-Token"))
+	if turnToken == "" {
+		turnToken = strings.TrimSpace(q.Get("turnToken"))
+	}
+	return strings.TrimSpace(q.Get("turn")), turnToken
+}
+
 // release is the Addon's spec.release: the one Spec names, or else the
 // binary's version, whatever the build stamped, as the hub's /config.json
 // does. Only a build that stamped none ("dev") reports none.
@@ -705,18 +716,14 @@ func (a Addon) handler(clients *workspaces.Dynamic, reviewer *virtualworkspace.R
 			Fail(w, http.StatusServiceUnavailable, "WorkspaceNotReady", "the add-on is not serving this workspace yet")
 			return
 		}
-		q := r.URL.Query()
-		turnToken := strings.TrimSpace(r.Header.Get("X-Railgrid-Turn-Token"))
-		if turnToken == "" {
-			turnToken = strings.TrimSpace(q.Get("turnToken"))
-		}
+		turnID, turnToken := extractTurnContext(r)
 		serve(Call{
 			Request:   req,
 			Caller:    caller,
 			Workspace: client,
 			Config:    config,
 			reviewer:  reviewer,
-			turnID:    strings.TrimSpace(q.Get("turn")),
+			turnID:    turnID,
 			turnToken: turnToken,
 		})
 	})

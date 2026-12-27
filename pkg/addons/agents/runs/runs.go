@@ -301,36 +301,44 @@ func ValidateSubagentGroupStatus(gs *agentsv1alpha1.RunSubagentGroupStatus) erro
 	if gs == nil {
 		return nil
 	}
-	if utf8.RuneCountInString(strings.TrimSpace(gs.Label)) > 128 {
-		return errors.New("groupStatus.label must be at most 128 characters")
+	labelLen := utf8.RuneCountInString(strings.TrimSpace(gs.Label))
+	if labelLen == 0 || labelLen > 80 {
+		return errors.New("groupStatus.label must be 1 to 80 characters")
 	}
 	switch strings.TrimSpace(gs.Tone) {
-	case "", "info", "success", "warning", "danger":
+	case "", "neutral", "info", "success", "warning", "danger":
 	default:
-		return errors.New("groupStatus.tone must be info, success, warning, or danger")
+		return errors.New("groupStatus.tone must be neutral, info, success, warning, or danger")
 	}
 	if len(gs.Badges) > 8 {
 		return errors.New("groupStatus.badges must have at most 8 entries")
 	}
 	for i, b := range gs.Badges {
-		if utf8.RuneCountInString(strings.TrimSpace(b.Label)) > 64 {
-			return fmt.Errorf("groupStatus.badges[%d].label must be at most 64 characters", i)
+		bLen := utf8.RuneCountInString(strings.TrimSpace(b.Label))
+		if bLen == 0 || bLen > 80 {
+			return fmt.Errorf("groupStatus.badges[%d].label must be 1 to 80 characters", i)
 		}
 		switch strings.TrimSpace(b.Tone) {
-		case "", "info", "success", "warning", "danger":
+		case "", "neutral", "info", "success", "warning", "danger":
 		default:
-			return fmt.Errorf("groupStatus.badges[%d].tone must be info, success, warning, or danger", i)
+			return fmt.Errorf("groupStatus.badges[%d].tone must be neutral, info, success, warning, or danger", i)
 		}
 		href := strings.TrimSpace(b.Href)
 		if href == "" {
 			continue
 		}
-		if strings.HasPrefix(href, "/") && !strings.HasPrefix(href, "//") {
+		if len(href) > 512 {
+			return fmt.Errorf("groupStatus.badges[%d].href must be at most 512 characters", i)
+		}
+		if strings.HasPrefix(href, "/") {
+			if strings.HasPrefix(href, "//") || strings.HasPrefix(href, "/\\") || strings.ContainsAny(href, "\\\r\n") {
+				return fmt.Errorf("groupStatus.badges[%d].href must be an http(s) URL or safe root-relative path", i)
+			}
 			continue
 		}
 		u, err := url.Parse(href)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("groupStatus.badges[%d].href must be an http(s) URL or root-relative path", i)
+			return fmt.Errorf("groupStatus.badges[%d].href must be an http(s) URL or safe root-relative path", i)
 		}
 	}
 	return nil

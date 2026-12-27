@@ -1061,6 +1061,7 @@ onBeforeUnmount(() => {
       data-testid="addon-event-line"
     >
       <button
+        v-if="message.content"
         type="button"
         class="agents-addon-event__toggle"
         :aria-expanded="addonEventExpanded"
@@ -1071,6 +1072,11 @@ onBeforeUnmount(() => {
         <span v-if="message.addonEvent.source" class="agents-addon-event__source">{{ message.addonEvent.source }}</span>
         <span class="agents-addon-event__summary">{{ message.addonEvent.summary }}</span>
       </button>
+      <div v-else class="agents-addon-event__toggle">
+        <span class="agents-addon-event__dot" aria-hidden="true" />
+        <span v-if="message.addonEvent.source" class="agents-addon-event__source">{{ message.addonEvent.source }}</span>
+        <span class="agents-addon-event__summary">{{ message.addonEvent.summary }}</span>
+      </div>
       <pre v-if="addonEventExpanded && message.content" class="agents-addon-event__body">{{ message.content }}</pre>
     </div>
     <AIConversationTurn

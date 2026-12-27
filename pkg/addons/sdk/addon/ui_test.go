@@ -127,10 +127,14 @@ func TestCallTurnContext(t *testing.T) {
 	if _, ok := (Call{}).TurnContext(); ok {
 		t.Fatal("expected empty Call.TurnContext() to report ok=false")
 	}
-	req := httptest.NewRequest(http.MethodPost, "/mcp?turn=turn-99", nil)
-	req.Header.Set("X-Railgrid-Turn-Token", "hdr-token")
-	if got := req.Header.Get("X-Railgrid-Turn-Token"); got != "hdr-token" {
-		t.Fatalf("header = %q, want hdr-token", got)
+	reqHdr := httptest.NewRequest(http.MethodPost, "/mcp?turn=turn-99", nil)
+	reqHdr.Header.Set("X-Railgrid-Turn-Token", "hdr-token")
+	if id, tok := extractTurnContext(reqHdr); id != "turn-99" || tok != "hdr-token" {
+		t.Fatalf("extractTurnContext header = (%q, %q), want (turn-99, hdr-token)", id, tok)
+	}
+	reqQuery := httptest.NewRequest(http.MethodPost, "/mcp?turn=turn-77&turnToken=query-token", nil)
+	if id, tok := extractTurnContext(reqQuery); id != "turn-77" || tok != "query-token" {
+		t.Fatalf("extractTurnContext query fallback = (%q, %q), want (turn-77, query-token)", id, tok)
 	}
 }
 

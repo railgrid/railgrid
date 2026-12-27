@@ -991,18 +991,24 @@ export class ApiClient {
   }
 }
 
+const verbTargetGroupRe = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i
+const verbTargetIdentRe = /^[a-z0-9][a-z0-9_-]*$/i
+const verbTargetNameRe = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i
+
+function assertSafeSegment(value: string, label: string, pattern: RegExp): string {
+  const trimmed = value.trim()
+  if (!trimmed || trimmed === '.' || trimmed === '..' || trimmed.includes('..') || /[/\\?#%\s]/.test(trimmed) || !pattern.test(trimmed)) {
+    throw new Error(`Invalid action target ${label}.`)
+  }
+  return trimmed
+}
+
 export function buildVerbTargetPath(cluster: string, target: RunVerbTarget): string {
-  const group = (target.group ?? '').trim()
-  const version = (target.version ?? '').trim() || 'v1alpha1'
-  const resource = (target.resource ?? '').trim()
-  const name = (target.name ?? '').trim()
-  const verb = (target.verb ?? '').trim()
-  if (!group || !resource || !name || !verb) {
-    throw new Error('Invalid action target: group, resource, name, and verb are required.')
-  }
-  if (verb.includes('/') || verb.includes('..') || verb.includes('?') || verb.includes('#')) {
-    throw new Error('Invalid action target verb.')
-  }
+  const group = assertSafeSegment(target.group ?? '', 'group', verbTargetGroupRe)
+  const version = assertSafeSegment((target.version ?? '').trim() || 'v1alpha1', 'version', verbTargetIdentRe)
+  const resource = assertSafeSegment(target.resource ?? '', 'resource', verbTargetIdentRe)
+  const name = assertSafeSegment(target.name ?? '', 'name', verbTargetNameRe)
+  const verb = assertSafeSegment(target.verb ?? '', 'verb', verbTargetIdentRe)
   return kubeVerbPath(cluster, { group, version, resource }, name, verb)
 }
 

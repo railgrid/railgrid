@@ -118,13 +118,14 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
   const takeNewProjectDraftHandoff = vi.fn(() => undefined)
   const hasNewProjectDraftHandoff = vi.fn(() => false)
   const agentReadyToMount = ref(true)
+  const drilledChild = ref<unknown>(null)
   const entryTitle = (entry: { session: { title?: string; id: string } }) => entry.session.title?.trim() || entry.session.id
 
   const state = new Function(
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport', 'mobileViewport',
-    'emit', 'clearHoverCard', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
+    'emit', 'clearHoverCard', 'drilledChild', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft', 'agentReadiness', 'pickHealthyFallbackAgent',
     `${compiled}
     return {
@@ -136,7 +137,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport, ref(false),
-    emit, clearHoverCard, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takePendingProjectTabHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
+    emit, clearHoverCard, drilledChild, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takePendingProjectTabHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
     draftKey, readChatDraft, writeChatDraft, agentReadiness, pickHealthyFallbackAgent,
   )
   state.chatRef.value = chatRefValue
@@ -1099,7 +1100,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
 
       expect(chatSource).toContain('Ask a side question without interrupting the main conversation')
       expect(chatSource).toContain("id: 'btw'")
-      expect(workspaceSource).toContain(':allow-btw="Boolean(activeSessionID && activeAgent)"')
+      expect(workspaceSource).toContain(':allow-btw="Boolean(activeSessionID && activeAgent && !drilledChild)"')
       expect(workspaceSource).toContain(':can-create-side-question="Boolean(activeSessionID && activeAgent)"')
     } finally {
       scope.stop()
@@ -1461,7 +1462,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
   })
 
   it('wires Generative UI mock tabs, live workbench open, and Build as App seeding', () => {
-    expect(workspaceSource).toContain(':can-open-ui-in-workbench="true"')
+    expect(workspaceSource).toContain(':can-open-ui-in-workbench="!drilledChild"')
     expect(workspaceSource).toContain('@open-ui="openUIMock"')
     expect(workspaceSource).toContain('@ui-artifacts-change="onUIArtifactsChange"')
     expect(workspaceSource).toContain('<GenerativeUIView')

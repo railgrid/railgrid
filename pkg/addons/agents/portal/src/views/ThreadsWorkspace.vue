@@ -131,7 +131,7 @@ import {
 } from '../projectAffinity'
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
 import { isHiddenChildSession, isHiddenSession, isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
-import { groupSubagentChildren, mergeDelegatedPullRequests, workerStateLabel, workerStateTone } from '../chat/delegatedWorkbench'
+import { groupSubagentChildren, isTerminalGroupStatus, mergeDelegatedPullRequests, workerStateLabel, workerStateTone } from '../chat/delegatedWorkbench'
 import { pathFor, type Route } from '../routes'
 import type { AppStore, SliceKey } from '../store'
 import {
@@ -2695,6 +2695,7 @@ function selectThread(entry: AggregateThread, projectContext = ''): void {
     emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
   } else {
     clearOptimisticSelection()
+    drilledChild.value = null
   }
 }
 
@@ -3237,17 +3238,22 @@ const drilledBreadcrumb = computed(() => {
 let delegatedPollTimer: ReturnType<typeof setTimeout> | null = null
 let delegatedFetchSeq = 0
 let delegatedFetchInFlight = false
+let delegatedPostTurnUntil = 0
+let delegatedTurnEndedWhileHidden = false
 
 function shouldPollDelegated(): boolean {
-  if (!activeAgent.value || !activeSessionID.value) return false
-  if (delegatedGroups.value.length > 0) return true
+  if (unmounted || !activeAgent.value || !activeSessionID.value) return false
+  if (delegatedGroups.value.some(g => !isTerminalGroupStatus(g.groupStatus))) return true
   const live = liveActiveTurn.value
-  return Boolean(
+  if (
     live
     && live.agent === activeAgent.value
     && live.id === activeSessionID.value
-    && (live.activeTurnStatus === 'running' || live.activeTurnStatus === 'queued'),
-  )
+    && (live.activeTurnStatus === 'running' || live.activeTurnStatus === 'queued')
+  ) {
+    return true
+  }
+  return Date.now() < delegatedPostTurnUntil
 }
 
 function scheduleDelegatedPoll(): void {
@@ -3255,17 +3261,19 @@ function scheduleDelegatedPoll(): void {
   if (!shouldPollDelegated()) return
   delegatedPollTimer = setTimeout(async () => {
     delegatedPollTimer = null
-    if (document.visibilityState === 'visible') {
+    if (unmounted) return
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
       await refreshDelegatedChildren()
     }
-    scheduleDelegatedPoll()
+    if (!unmounted) scheduleDelegatedPoll()
   }, 3000)
 }
 
 async function refreshDelegatedChildren(opts: { autoOpenNew?: boolean } = {}): Promise<void> {
+  const cluster = props.api.cluster
   const agentName = activeAgent.value
   const parentID = activeSessionID.value
-  if (!agentName || !parentID) {
+  if (unmounted || !agentName || !parentID) {
     delegatedFetchSeq++
     delegatedFetchInFlight = false
     delegatedLoading.value = false
@@ -3280,7 +3288,7 @@ async function refreshDelegatedChildren(opts: { autoOpenNew?: boolean } = {}): P
   if (!delegatedChildren.value.length) delegatedLoading.value = true
   try {
     const items = await props.api.listSubagentChildren(agentName, parentID)
-    if (seq !== delegatedFetchSeq || activeSessionID.value !== parentID || activeAgent.value !== agentName) return
+    if (unmounted || props.api.cluster !== cluster || seq !== delegatedFetchSeq || activeSessionID.value !== parentID || activeAgent.value !== agentName) return
     delegatedChildren.value = items
     delegatedError.value = ''
     const visibleGroups = groupSubagentChildren(items)
@@ -3306,7 +3314,7 @@ async function refreshDelegatedChildren(opts: { autoOpenNew?: boolean } = {}): P
       if (!workspaceOpen.value) workspaceOpen.value = true
     }
   } catch (e) {
-    if (seq !== delegatedFetchSeq || activeSessionID.value !== parentID || activeAgent.value !== agentName) return
+    if (unmounted || props.api.cluster !== cluster || seq !== delegatedFetchSeq || activeSessionID.value !== parentID || activeAgent.value !== agentName) return
     delegatedError.value = e instanceof Error ? e.message : 'Failed to load delegated workers.'
   } finally {
     if (seq === delegatedFetchSeq) {
@@ -3332,12 +3340,13 @@ const delegatedBusyAction = ref(false)
 
 async function invokeDelegatedAction(target: RunVerbTarget): Promise<void> {
   if (delegatedBusyAction.value) return
+  const cluster = props.api.cluster
   const agentName = activeAgent.value
   const parentID = activeSessionID.value
   delegatedBusyAction.value = true
   try {
     await props.api.callVerbTarget(target)
-    if (activeAgent.value !== agentName || activeSessionID.value !== parentID) return
+    if (unmounted || props.api.cluster !== cluster || activeAgent.value !== agentName || activeSessionID.value !== parentID) return
     delegatedError.value = ''
     const verb = (target.verb ?? '').toLowerCase()
     if (verb === 'detach-thread' || verb.includes('detach')) {
@@ -3348,6 +3357,7 @@ async function invokeDelegatedAction(target: RunVerbTarget): Promise<void> {
       toast('ok', 'Action completed.')
     }
     await refreshDelegatedChildren({ autoOpenNew: false })
+    if (unmounted || props.api.cluster !== cluster || activeAgent.value !== agentName || activeSessionID.value !== parentID) return
     if (delegatedGroups.value.length === 0) {
       workbench.value = stripDelegatedWorkbenchTab(workbench.value)
     }
@@ -3360,7 +3370,7 @@ async function invokeDelegatedAction(target: RunVerbTarget): Promise<void> {
     scheduleDelegatedPoll()
   } catch (e) {
     const message = e instanceof Error ? e.message : 'Action failed.'
-    if (activeAgent.value === agentName && activeSessionID.value === parentID) {
+    if (!unmounted && props.api.cluster === cluster && activeAgent.value === agentName && activeSessionID.value === parentID) {
       delegatedError.value = message
     }
     toast('error', message)
@@ -3372,6 +3382,7 @@ async function invokeDelegatedAction(target: RunVerbTarget): Promise<void> {
 async function respondDelegatedRequest(detail: { child: SubagentChildEntry; request: SubagentPendingRequest; approved?: boolean; answer?: string }): Promise<void> {
   const reqId = detail.request.id
   if (delegatedBusyRequestIds.value.has(reqId)) return
+  const cluster = props.api.cluster
   const agentName = activeAgent.value
   const parentID = activeSessionID.value
   const nextBusy = new Set(delegatedBusyRequestIds.value)
@@ -3382,11 +3393,11 @@ async function respondDelegatedRequest(detail: { child: SubagentChildEntry; requ
       ? { sessionID: detail.child.sessionId, requestID: reqId, answer: detail.answer ?? '' }
       : { sessionID: detail.child.sessionId, requestID: reqId, approved: Boolean(detail.approved) }
     await props.api.respond(detail.child.agentRef, input)
-    if (activeAgent.value === agentName && activeSessionID.value === parentID) {
+    if (!unmounted && props.api.cluster === cluster && activeAgent.value === agentName && activeSessionID.value === parentID) {
       await refreshDelegatedChildren({ autoOpenNew: false })
     }
   } catch (e) {
-    if (activeAgent.value === agentName && activeSessionID.value === parentID) {
+    if (!unmounted && props.api.cluster === cluster && activeAgent.value === agentName && activeSessionID.value === parentID) {
       delegatedError.value = e instanceof Error ? e.message : 'Failed to submit response.'
     }
   } finally {
@@ -3407,6 +3418,17 @@ function startDelegatedPoll(): void {
   scheduleDelegatedPoll()
 }
 
+function onDelegatedVisibilityChange(): void {
+  if (unmounted || typeof document === 'undefined' || document.visibilityState !== 'visible') return
+  if (!activeAgent.value || !activeSessionID.value) return
+  if (delegatedTurnEndedWhileHidden || shouldPollDelegated() || delegatedGroups.value.length > 0) {
+    delegatedTurnEndedWhileHidden = false
+    void refreshDelegatedChildren().then(() => {
+      if (!unmounted) scheduleDelegatedPoll()
+    })
+  }
+}
+
 watch(
   () => {
     const live = liveActiveTurn.value
@@ -3414,21 +3436,40 @@ watch(
       ? live.activeTurnStatus ?? ''
       : ''
   },
-  (status) => {
+  (status, prevStatus) => {
     if (status === 'running' || status === 'queued') {
+      delegatedTurnEndedWhileHidden = false
       scheduleDelegatedPoll()
+    } else if (prevStatus === 'running' || prevStatus === 'queued') {
+      delegatedPostTurnUntil = Date.now() + 12_000
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void refreshDelegatedChildren().then(() => {
+          if (!unmounted) scheduleDelegatedPoll()
+        })
+      } else {
+        delegatedTurnEndedWhileHidden = true
+      }
     }
   },
 )
 
 onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onDelegatedVisibilityChange)
+  }
   if (activeAgent.value && activeSessionID.value) {
     void refreshDelegatedChildren({ autoOpenNew: false }).then(() => {
-      scheduleDelegatedPoll()
+      if (!unmounted) scheduleDelegatedPoll()
     })
   }
 })
-onBeforeUnmount(() => { stopDelegatedPoll() })
+onBeforeUnmount(() => {
+  delegatedFetchSeq++
+  stopDelegatedPoll()
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onDelegatedVisibilityChange)
+  }
+})
 const activeThreadSideQuestions = computed(() => {
   const sid = activeSessionID.value
   const ag = activeAgent.value
@@ -3519,6 +3560,7 @@ function onUIArtifactsChange(items: ToolUI[]): void {
 }
 
 function openUIMock(ui: ToolUI): void {
+  if (drilledChild.value) return
   const parentSessionId = activeSessionID.value
   if (!parentSessionId) return
   const existingIndex = activeThreadUIMocks.value.findIndex(item => item.id === ui.id)
@@ -4234,6 +4276,7 @@ function onSessionProjects(projects: string[]): void {
 }
 
 function onProjectBound(projectName: string): void {
+  if (drilledChild.value) return
   pendingProject.value = ''
   anchoredProjectName.value = projectName
   sessionProjectName.value = projectName
@@ -4527,7 +4570,7 @@ function onAgentTurnStatus(info: { agent: string; sessionId: string; turnId?: st
     trackedInFlightTurns.set(key, { turnId: info.turnId || '', status: info.status })
   } else {
     const hadInFlight = trackedInFlightTurns.delete(key)
-    if (hadInFlight && info.sessionId === activeSessionID.value && activeSessionHasEdgeWorkspace.value) {
+    if (hadInFlight && info.sessionId === displayedCodeSessionID.value && activeSessionHasEdgeWorkspace.value) {
       changesRefreshToken.value++
     }
   }
@@ -4917,9 +4960,9 @@ function isGroupExpanded(key: string): boolean {
           :readiness="readiness"
           :agent-choices="composerAgentChoices"
           :can-switch-agent="!activeSessionID"
-          :allow-btw="Boolean(activeSessionID && activeAgent)"
+          :allow-btw="Boolean(activeSessionID && activeAgent && !drilledChild)"
           :side-question-count="activeSideQuestionCount"
-          :can-open-ui-in-workbench="true"
+          :can-open-ui-in-workbench="!drilledChild"
           :can-open-project-in-workbench="true"
           :can-open-file-in-workbench="true"
           hide-rail

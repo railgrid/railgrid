@@ -257,12 +257,15 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 						return
 					}
 				}
-				if sig := engine.ComputeSubagentAuthSignature(signingKey, c.Cluster, string(agent.UID), parentAgent, sub.ParentSessionID, owner, string(sess.Visibility), in.SessionID); sig != "" {
-					if runAnnotations == nil {
-						runAnnotations = map[string]string{}
-					}
-					runAnnotations[engine.RunSubagentAuthAnnotation] = sig
+				sig := engine.ComputeSubagentAuthSignature(signingKey, c.Cluster, string(agent.UID), parentAgent, sub.ParentSessionID, owner, string(sess.Visibility), in.SessionID)
+				if sig == "" {
+					writeStatus(w, http.StatusInternalServerError, "InternalError", "subagent signing key unavailable")
+					return
 				}
+				if runAnnotations == nil {
+					runAnnotations = map[string]string{}
+				}
+				runAnnotations[engine.RunSubagentAuthAnnotation] = sig
 			}
 		}
 	}
@@ -374,6 +377,30 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request, c *call) {
 				sessionVis[req.SessionID] = sess.Visibility
 			case errors.Is(err, assistantstore.ErrNotFound):
 				visOk = false
+				if s.opts.Store != nil && c.caller != "" {
+					sysSess, serr := s.opts.Turns.GetSession(r.Context(), scope, assistant.Viewer{System: true}, req.SessionID)
+					if serr == nil {
+						if sub, isSub := engine.ParseSubagentSettings(sysSess.Settings); isSub {
+							effectiveParent := strings.TrimSpace(sub.ParentAgentRef)
+							if effectiveParent == "" {
+								effectiveParent = agent.Name
+							}
+							owner := strings.TrimSpace(sub.Owner)
+							if owner == "" {
+								owner = sysSess.CreatedBy
+							}
+							okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, effectiveParent, sub.ParentSessionID, owner)
+							if gerr != nil {
+								writeError(w, gerr)
+								return
+							}
+							if okGrant {
+								visOk = true
+								sessionVis[req.SessionID] = sysSess.Visibility
+							}
+						}
+					}
+				}
 			default:
 				writeError(w, err)
 				return

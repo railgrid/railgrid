@@ -315,7 +315,10 @@ func (a *Adapter) SteerSubagent(ctx context.Context, req SteerSubagentRequest) (
 	}
 	sess, err := a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, req.SessionID)
 	if err != nil {
-		return false, assistant.Item{}, nil
+		if errors.Is(err, assistantstore.ErrNotFound) {
+			return false, assistant.Item{}, nil
+		}
+		return true, assistant.Item{}, err
 	}
 	sub, ok := ParseSubagentSettings(sess.Settings)
 	if !ok {

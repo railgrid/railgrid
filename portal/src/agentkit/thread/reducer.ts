@@ -1298,7 +1298,7 @@ export function project(state: ChatState, opts: ProjectOptions = {}): ChatMessag
 
   const out: ChatMessage[] = []
   for (const item of loose) {
-    if (item.type === 'user_message' && (item.content || attachmentsOf(item) || annotationsOf(item) || skillsOf(item))) out.push(userMessage(item, {}))
+    if (item.type === 'user_message' && (item.content || addonEventOf(item) || attachmentsOf(item) || annotationsOf(item) || skillsOf(item))) out.push(userMessage(item, {}))
   }
   const knownSubagents: Array<{ id: string; conversationID?: string; role: string; agentType?: string; model?: string; aliases: Set<string> }> = []
   for (const { key: turnID } of order) {
@@ -1370,7 +1370,7 @@ function projectTurn(
           }
         } else if (!sawInput) {
           sawInput = true
-          if (item.content || attachmentsOf(item) || annotationsOf(item) || skillsOf(item)) out.push(userMessage(item, { turnID, runID, actorID: turn?.actor }))
+          if (item.content || addonEventOf(item) || attachmentsOf(item) || annotationsOf(item) || skillsOf(item)) out.push(userMessage(item, { turnID, runID, actorID: turn?.actor }))
         }
         break
       case 'agent_message':

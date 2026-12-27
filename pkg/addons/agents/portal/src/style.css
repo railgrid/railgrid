@@ -10472,6 +10472,41 @@ railgrid-addon-agents .agents-delegated-worker__state {
   white-space: nowrap;
 }
 
+railgrid-addon-agents .agents-delegated-chip.is-accent,
+railgrid-addon-agents .agents-delegated-meta-link.is-accent,
+railgrid-addon-agents .agents-delegated-worker__icon.is-accent,
+railgrid-addon-agents .agents-delegated-worker__state.is-accent {
+  color: var(--color-accent, #7c9cff);
+}
+
+railgrid-addon-agents .agents-delegated-chip.is-info,
+railgrid-addon-agents .agents-delegated-meta-link.is-info,
+railgrid-addon-agents .agents-delegated-worker__icon.is-info,
+railgrid-addon-agents .agents-delegated-worker__state.is-info {
+  color: var(--color-accent, #7c9cff);
+}
+
+railgrid-addon-agents .agents-delegated-chip.is-success,
+railgrid-addon-agents .agents-delegated-meta-link.is-success,
+railgrid-addon-agents .agents-delegated-worker__icon.is-success,
+railgrid-addon-agents .agents-delegated-worker__state.is-success {
+  color: var(--color-success, #34d399);
+}
+
+railgrid-addon-agents .agents-delegated-chip.is-warning,
+railgrid-addon-agents .agents-delegated-meta-link.is-warning,
+railgrid-addon-agents .agents-delegated-worker__icon.is-warning,
+railgrid-addon-agents .agents-delegated-worker__state.is-warning {
+  color: var(--color-warning, #fbbf24);
+}
+
+railgrid-addon-agents .agents-delegated-chip.is-danger,
+railgrid-addon-agents .agents-delegated-meta-link.is-danger,
+railgrid-addon-agents .agents-delegated-worker__icon.is-danger,
+railgrid-addon-agents .agents-delegated-worker__state.is-danger {
+  color: var(--color-danger, #f87171);
+}
+
 railgrid-addon-agents .agents-delegated-worker__diff {
   flex: none;
   padding: 4px 7px;
