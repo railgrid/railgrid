@@ -49,7 +49,17 @@ export function groupSubagentChildren(
     )
     if (isUnread) group.hasUnread = true
   }
-  return [...byGroup.values()].filter(group => !isDetachedGroupStatus(group.groupStatus))
+  const groups = [...byGroup.values()].filter(group => !isDetachedGroupStatus(group.groupStatus))
+  for (const group of groups) {
+    group.children.sort((a, b) => {
+      const ta = Date.parse(a.createdAt || '')
+      const tb = Date.parse(b.createdAt || '')
+      if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return ta - tb
+      if (a.createdAt !== b.createdAt) return (a.createdAt || '').localeCompare(b.createdAt || '')
+      return a.sessionId.localeCompare(b.sessionId)
+    })
+  }
+  return groups
 }
 
 export function isDetachedGroupStatus(status?: RunSubagentGroupStatus): boolean {
