@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -598,5 +599,11 @@ func (a *Adapter) ListSubagentChildren(ctx context.Context, req ListSubagentChil
 			continueToken = page.Continue
 		}
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].SessionID < out[j].SessionID
+	})
 	return out, nil
 }

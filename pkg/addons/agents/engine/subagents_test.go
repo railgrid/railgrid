@@ -334,6 +334,10 @@ func TestSubagentGroupAndChildrenAndSteerAndCascade(t *testing.T) {
 	if err != nil || len(aliceItems) != 2 {
 		t.Fatalf("expected alice to see 2 children, got %d err=%v", len(aliceItems), err)
 	}
+	if aliceItems[0].CreatedAt.After(aliceItems[1].CreatedAt) || (aliceItems[0].CreatedAt.Equal(aliceItems[1].CreatedAt) && aliceItems[0].SessionID > aliceItems[1].SessionID) {
+		t.Fatalf("expected chronological ordering of children, got %s (%s) then %s (%s)",
+			aliceItems[0].SessionID, aliceItems[0].CreatedAt, aliceItems[1].SessionID, aliceItems[1].CreatedAt)
+	}
 
 	// SteerSubagent: ungranted returns (false, nil); granted handles it
 	handled, _ := adapter.SteerSubagent(ctx, SteerSubagentRequest{

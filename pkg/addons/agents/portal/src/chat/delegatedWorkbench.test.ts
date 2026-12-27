@@ -132,6 +132,17 @@ describe('delegatedWorkbench', () => {
     expect(agentWorkbenchSource).toContain(':inert="!isActive(')
   })
 
+  it('sorts children chronologically within each group with sessionId tie-break', () => {
+    const groups = groupSubagentChildren([
+      child({ sessionId: 's-aud-2', createdAt: '2026-12-26T20:05:00Z', subagent: { ...child().subagent, role: 'Auditor 2' } }),
+      child({ sessionId: 's-rev', createdAt: '2026-12-26T20:02:00Z', subagent: { ...child().subagent, role: 'Reviewer' } }),
+      child({ sessionId: 's-aud-1', createdAt: '2026-12-26T20:05:00Z', subagent: { ...child().subagent, role: 'Auditor 1' } }),
+      child({ sessionId: 's-impl', createdAt: '2026-12-26T20:00:00Z', subagent: { ...child().subagent, role: 'Implementer' } }),
+    ])
+    expect(groups).toHaveLength(1)
+    expect(groups[0].children.map(c => c.sessionId)).toEqual(['s-impl', 's-rev', 's-aud-1', 's-aud-2'])
+  })
+
   it('renders optional worker summary and model in DelegatedSubagentGroup', () => {
     expect(delegatedGroupSource).toContain('child.subagent.summary')
     expect(delegatedGroupSource).toContain('child.subagent.model')
