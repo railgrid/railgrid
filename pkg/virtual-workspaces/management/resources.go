@@ -18,6 +18,9 @@ package management
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -27,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/klog/v2"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
@@ -122,9 +126,9 @@ func (h *Handler) workspaceList() *resource.Storage {
 		})
 }
 
-// users serves every User, addressed without a scope; get and list. What is
-// served is a projection: never the identity-provider links, which hold the
-// User's tokens.
+// users serves every User, addressed without a scope; get, list and delete.
+// What is served is a projection: never the identity-provider links, which
+// hold the User's tokens.
 func (h *Handler) users() *resource.Storage {
 	return h.newStorage(usersResource, "user",
 		func() runtime.Object { return &tenancyv1alpha1.User{} },
@@ -147,7 +151,7 @@ func (h *Handler) users() *resource.Storage {
 				}
 				out := &tenancyv1alpha1.UserList{ListMeta: metav1.ListMeta{ResourceVersion: list.ResourceVersion}, Items: make([]tenancyv1alpha1.User, 0, len(list.Items))}
 				for i := range list.Items {
-					out.Items = append(out.Items, *servedUser(&list.Items[i]))
+					out.Items = append(out.Items, *h.servedUser(&list.Items[i]))
 				}
 				return out, nil
 			},
@@ -159,14 +163,15 @@ func (h *Handler) users() *resource.Storage {
 				if err != nil {
 					return nil, err
 				}
-				return servedUser(u), nil
+				return h.servedUser(u), nil
 			},
+			Delete: h.deleteUser,
 		})
 }
 
 // servedUser is the User as a manager sees it. Fields are copied one by one,
 // so a field added to the User later is not served until it is named here.
-func servedUser(u *tenancyv1alpha1.User) *tenancyv1alpha1.User {
+func (h *Handler) servedUser(u *tenancyv1alpha1.User) *tenancyv1alpha1.User {
 	out := &tenancyv1alpha1.User{
 		ObjectMeta: metav1.ObjectMeta{Name: u.Name, CreationTimestamp: u.CreationTimestamp},
 		Spec: tenancyv1alpha1.UserSpec{
@@ -179,6 +184,12 @@ func servedUser(u *tenancyv1alpha1.User) *tenancyv1alpha1.User {
 			PersonalOrg: u.Status.PersonalOrg,
 		},
 	}
+	if u.DeletionTimestamp != nil {
+		out.DeletionTimestamp = u.DeletionTimestamp.DeepCopy()
+	}
+	if h.isManagerUser(u) {
+		out.Annotations = map[string]string{ManagerAnnotation: "true"}
+	}
 	if u.Spec.Quota != nil {
 		out.Spec.Quota = u.Spec.Quota.DeepCopy()
 	}
@@ -186,6 +197,169 @@ func servedUser(u *tenancyv1alpha1.User) *tenancyv1alpha1.User {
 		out.Status.LastLogin = u.Status.LastLogin.DeepCopy()
 	}
 	return out
+}
+
+// deleteUser initiates asynchronous deletion of a User after verifying that it
+// is not a platform manager, not the sole live admin of any live shared
+// organization, and does not have an active personal-org subscription.
+func (h *Handler) deleteUser(ctx context.Context, req *resource.Request, name string) error {
+	if err := requireNoScope(req, usersResource); err != nil {
+		return err
+	}
+	target, err := h.client.Users().Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if target.DeletionTimestamp != nil {
+		return nil
+	}
+
+	if target.Name == req.User || h.isManagerUser(target) {
+		return apierrors.NewForbidden(usersResource, target.Name, errors.New("platform manager accounts cannot be deleted here"))
+	}
+
+	if err := h.checkSoleAdminSharedOrgs(ctx, target); err != nil {
+		return err
+	}
+	if err := h.checkPersonalOrgSubscription(ctx, target); err != nil {
+		return err
+	}
+
+	uid := target.UID
+	if err := h.client.Users().Delete(ctx, target.Name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+
+	klog.FromContext(ctx).Info("Manager deleted user",
+		"manager", req.User,
+		"user", target.Name,
+		"email", target.Spec.Email,
+		"personalOrg", target.Status.PersonalOrg,
+	)
+	return nil
+}
+
+func (h *Handler) checkSoleAdminSharedOrgs(ctx context.Context, target *tenancyv1alpha1.User) error {
+	memberships, err := h.client.Memberships().List(ctx, metav1.ListOptions{
+		LabelSelector: tenancyv1alpha1.MembershipUserLabel + "=" + target.Name,
+	})
+	if err != nil {
+		return err
+	}
+
+	seen := map[string]struct{}{}
+	var blocking []string
+	for i := range memberships.Items {
+		m := &memberships.Items[i]
+		if m.DeletionTimestamp != nil ||
+			m.Spec.Scope != tenancyv1alpha1.MembershipScopeOrg ||
+			m.Spec.Workspace != "" ||
+			m.Spec.Role != tenancyv1alpha1.MembershipRoleAdmin {
+			continue
+		}
+		orgName := m.Spec.Organization
+		if orgName == "" {
+			continue
+		}
+		if _, dup := seen[orgName]; dup {
+			continue
+		}
+		seen[orgName] = struct{}{}
+
+		org, err := h.client.Organizations().Get(ctx, orgName, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if org.DeletionTimestamp != nil || org.Spec.Personal {
+			continue
+		}
+
+		hasCoAdmin, err := h.orgHasOtherLiveAdmin(ctx, org.Name, target.Name)
+		if err != nil {
+			return err
+		}
+		if !hasCoAdmin {
+			label := strings.TrimSpace(org.Spec.DisplayName)
+			if label == "" {
+				label = org.Name
+			}
+			blocking = append(blocking, label)
+		}
+	}
+
+	if len(blocking) == 0 {
+		return nil
+	}
+	sort.Strings(blocking)
+	if len(blocking) == 1 {
+		return apierrors.NewConflict(usersResource, target.Name, fmt.Errorf("user is the sole admin of organization %q; add another admin or delete the organization first", blocking[0]))
+	}
+	quoted := make([]string, len(blocking))
+	for i, name := range blocking {
+		quoted[i] = strconv.Quote(name)
+	}
+	return apierrors.NewConflict(usersResource, target.Name, fmt.Errorf("user is the sole admin of organizations %s; add another admin or delete the organizations first", strings.Join(quoted, ", ")))
+}
+
+func (h *Handler) orgHasOtherLiveAdmin(ctx context.Context, orgName, excludeUser string) (bool, error) {
+	orgMemberships, err := h.client.Memberships().List(ctx, metav1.ListOptions{
+		LabelSelector: tenancyv1alpha1.MembershipOrganizationLabel + "=" + orgName,
+	})
+	if err != nil {
+		return false, err
+	}
+	for i := range orgMemberships.Items {
+		m := &orgMemberships.Items[i]
+		if m.DeletionTimestamp != nil ||
+			m.Spec.User == "" ||
+			m.Spec.User == excludeUser ||
+			m.Spec.Scope != tenancyv1alpha1.MembershipScopeOrg ||
+			m.Spec.Workspace != "" ||
+			m.Spec.Role != tenancyv1alpha1.MembershipRoleAdmin {
+			continue
+		}
+		coAdmin, err := h.client.Users().Get(ctx, m.Spec.User, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if coAdmin.DeletionTimestamp == nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (h *Handler) checkPersonalOrgSubscription(ctx context.Context, target *tenancyv1alpha1.User) error {
+	if h.billing == nil || target.Status.PersonalOrg == "" {
+		return nil
+	}
+	summary, err := h.billing.Summary(ctx, target.Status.PersonalOrg)
+	if err != nil {
+		return apierrors.NewInternalError(fmt.Errorf("checking billing for personal organization %s: %w", target.Status.PersonalOrg, err))
+	}
+	if !summary.Installed || summary.Subscription == nil {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(summary.Subscription.Status)) {
+	case "", "canceled", "incomplete_expired":
+		return nil
+	default:
+		return apierrors.NewConflict(usersResource, target.Name, fmt.Errorf("user's personal organization has an active subscription (status %q); cancel the subscription before deleting the user", summary.Subscription.Status))
+	}
 }
 
 // addons serves every Addon on the platform: the core add-ons, then each

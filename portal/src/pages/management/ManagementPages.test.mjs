@@ -18,6 +18,7 @@ globalThis.localStorage = {
   removeItem: (key) => values.delete(key),
   clear: () => values.clear(),
 }
+if (typeof globalThis.HTMLElement === 'undefined') globalThis.HTMLElement = class {}
 
 const vite = await createServer({
   appType: 'custom',
@@ -36,6 +37,8 @@ const OrganizationsPage = await load('/src/pages/management/ManagementOrganizati
 const UsersPage = await load('/src/pages/management/ManagementUsersPage.vue')
 const AddonsPage = await load('/src/pages/management/ManagementAddonsPage.vue')
 const { useManagementResourcesStore } = await vite.ssrLoadModule('/src/stores/managementResources.ts')
+const { confirmState, resolveConfirm } = await vite.ssrLoadModule('/src/portalkit/confirm.ts')
+const { subscribeToasts, clearToasts } = await vite.ssrLoadModule('/src/portalkit/toast.ts')
 
 const BASE = '/services/management'
 const ORGS = `${BASE}/apis/tenants.railgrid.ai/v1alpha1/organizations`
@@ -60,13 +63,14 @@ function list(kind, items) {
   return new Response(JSON.stringify({ kind, items }), { status: 200 })
 }
 
-// hub answers by URL and records every call.
+// hub answers by URL (or "METHOD URL") and records every call.
 function hub(routes) {
   const calls = []
-  globalThis.fetch = async url => {
-    calls.push(String(url))
-    const handler = routes[String(url)]
-    return handler ? handler() : new Response('', { status: 404 })
+  globalThis.fetch = async (url, init) => {
+    const method = (init?.method ?? 'GET').toUpperCase()
+    calls.push(method === 'GET' ? String(url) : `${method} ${String(url)}`)
+    const handler = routes[`${method} ${String(url)}`] ?? routes[String(url)]
+    return handler ? handler(init) : new Response('', { status: 404 })
   }
   return calls
 }
@@ -192,25 +196,131 @@ const users = [
     status: { active: true, lastLogin: '2026-12-01T00:00:00Z', personalOrg: 'org-alice' },
   },
   { metadata: { name: 'static-admin' }, spec: { rbacIdentity: 'static:admin' }, status: {} },
+  {
+    metadata: { name: 'user-mgr', annotations: { 'management.railgrid.ai/manager': 'true' } },
+    spec: { email: 'mgr@example.test', name: 'Manager', rbacIdentity: 'oidc:mgr' },
+    status: { active: true },
+  },
+  {
+    metadata: { name: 'user-going', deletionTimestamp: '2026-12-27T00:00:00Z' },
+    spec: { email: 'going@example.test', name: 'Going', rbacIdentity: 'oidc:going' },
+    status: { active: true },
+  },
 ]
 
-test('users: rows show email or a dash, quota or default, and link the personal organization', async () => {
+test('users: rows show email or a dash, quota or default, personal org link, deleting badge, and delete button gating', async () => {
   const { pinia, store } = signIn()
   hub({ [USERS]: () => list('UserList', users), [ORGS]: () => list('OrganizationList', organizations) })
   await Promise.all([store.loadUsers(), store.loadOrganizations()])
   const { html } = await render(UsersPage, pinia)
   assert.match(html, /<h1 id="management-users-title"[^>]*>Users<\/h1>/)
-  assert.equal(count(html), '2 users')
+  assert.equal(count(html), '4 users')
   assert.match(html, /alice@example\.test/)
   assert.match(html, /—<span class="sr-only">No email<\/span>/, 'a static-token user has no email')
   assert.match(html, /oidc:alice/)
   assert.match(html, />\s*Active</)
   assert.match(html, />\s*Inactive</)
+  assert.match(html, />\s*Deleting</)
   assert.match(html, />Never</)
   assert.match(html, /class="k-cell-mono">5</)
   assert.match(html, />Default</)
   assert.match(html, /href="\/management\/organizations\?q=org-alice"[^>]*>[\s\S]*?Alice personal/, 'personal organization by name, linked to its row')
-  assert.doesNotMatch(html, /\b(Delete|Create|Edit|Remove)\b/, 'read-only')
+
+  // Regular and static-token users have enabled Delete buttons.
+  assert.match(html, /<button[^>]*aria-label="Delete alice@example\.test"[^>]*>/)
+  assert.doesNotMatch(html, /<button[^>]*aria-label="Delete alice@example\.test"[^>]*disabled/)
+  assert.match(html, /<button[^>]*aria-label="Delete static-admin"[^>]*>/)
+  assert.doesNotMatch(html, /<button[^>]*aria-label="Delete static-admin"[^>]*disabled/)
+
+  // Platform managers and already-deleting users have disabled Delete buttons with aria-label and title.
+  assert.match(html, /<button[^>]*aria-label="Platform manager mgr@example\.test cannot be deleted here"[^>]*disabled[^>]*title="Platform manager mgr@example\.test cannot be deleted here"/)
+  assert.match(html, /<button[^>]*aria-label="going@example\.test is already being deleted"[^>]*disabled[^>]*title="going@example\.test is already being deleted"/)
+})
+
+test('users: deleting a user confirms with typed verification, handles 403/409 errors, and refreshes on success', async () => {
+  const { pinia, store } = signIn()
+  const toasts = []
+  const unsub = subscribeToasts(commands => {
+    for (const c of commands) {
+      if (!toasts.some(t => t.id === c.id)) toasts.push({ id: c.id, kind: c.kind, message: c.message })
+    }
+  })
+  test.after(() => { unsub(); clearToasts('default') })
+
+  let deleteResponder = () => new Response(JSON.stringify({ kind: 'Status', status: 'Success' }), { status: 200 })
+  const calls = hub({
+    [USERS]: () => list('UserList', users),
+    [ORGS]: () => list('OrganizationList', organizations),
+    [`DELETE ${USERS}/user-alice`]: () => deleteResponder(),
+    [`DELETE ${USERS}/static-admin`]: () => deleteResponder(),
+  })
+  await Promise.all([store.loadUsers(), store.loadOrganizations()])
+
+  let state
+  await render(UsersPage, pinia, { created: s => { state = s } })
+  const aliceRow = state.rows.find(r => r.name === 'user-alice')
+  const staticRow = state.rows.find(r => r.name === 'static-admin')
+  const mgrRow = state.rows.find(r => r.name === 'user-mgr')
+
+  // Guard prevents deleting a manager row directly.
+  await state.remove(mgrRow)
+  assert.equal(confirmState.open, false)
+
+  // Typed confirmation uses email when present and warns about permanent removal.
+  calls.length = 0
+  const cancelPending = state.remove(aliceRow)
+  assert.equal(confirmState.open, true)
+  assert.equal(confirmState.verificationText, 'alice@example.test')
+  assert.equal(confirmState.danger, true)
+  assert.equal(confirmState.confirmLabel, 'Delete')
+  assert.match(confirmState.irreversibleMessage, /personal organization[\s\S]*workspaces[\s\S]*memberships/i)
+  resolveConfirm(false)
+  await cancelPending
+  assert.deepEqual(calls, [], 'cancelling sends no DELETE')
+
+  // Static-token user without email uses user name as verificationText.
+  const staticPending = state.remove(staticRow)
+  assert.equal(confirmState.verificationText, 'static-admin')
+  resolveConfirm(false)
+  await staticPending
+
+  // 409 Conflict surfaces server message as error toast without refreshing lists.
+  deleteResponder = () => new Response(JSON.stringify({
+    kind: 'Status',
+    message: 'user is the sole admin of organization "Acme"; add another admin or delete the organization first',
+  }), { status: 409 })
+  calls.length = 0
+  const conflictPending = state.remove(aliceRow)
+  resolveConfirm(true)
+  await conflictPending
+  assert.deepEqual(calls, [`DELETE ${USERS}/user-alice`])
+  assert.equal(toasts.at(-1).kind, 'error')
+  assert.match(toasts.at(-1).message, /sole admin of organization "Acme"/)
+
+  // 403 Forbidden surfaces server message as error toast.
+  deleteResponder = () => new Response(JSON.stringify({
+    kind: 'Status',
+    message: 'platform manager accounts cannot be deleted here',
+  }), { status: 403 })
+  calls.length = 0
+  const forbiddenPending = state.remove(aliceRow)
+  resolveConfirm(true)
+  await forbiddenPending
+  assert.deepEqual(calls, [`DELETE ${USERS}/user-alice`])
+  assert.equal(toasts.at(-1).kind, 'error')
+  assert.match(toasts.at(-1).message, /platform manager accounts cannot be deleted here/)
+
+  // 200 OK shows confirmation toast and refreshes both users and organizations.
+  deleteResponder = () => new Response(JSON.stringify({ kind: 'Status', status: 'Success' }), { status: 200 })
+  calls.length = 0
+  const okPending = state.remove(aliceRow)
+  resolveConfirm(true)
+  await okPending
+  assert.equal(calls[0], `DELETE ${USERS}/user-alice`)
+  assert.ok(calls.includes(USERS), 'refreshes users list')
+  assert.ok(calls.includes(ORGS), 'refreshes organizations list')
+  assert.equal(toasts.at(-1).kind, 'ok')
+  assert.equal(toasts.at(-1).message, 'alice@example.test is being deleted.')
 })
 
 test('users: the search narrows rows and count; empty and error states', async () => {
@@ -218,12 +328,12 @@ test('users: the search narrows rows and count; empty and error states', async (
   hub({ [USERS]: () => list('UserList', users) })
   await store.loadUsers()
   let page = await render(UsersPage, pinia, { created: state => { state.query = 'static' } })
-  assert.equal(count(page.html), '1 of 2 users')
+  assert.equal(count(page.html), '1 of 4 users')
   assert.match(page.html, /static:admin/)
   assert.doesNotMatch(page.html, /alice@example\.test/)
 
   page = await render(UsersPage, pinia, { created: state => { state.query = 'nobody' } })
-  assert.equal(count(page.html), '0 of 2 users')
+  assert.equal(count(page.html), '0 of 4 users')
   assert.match(page.html, /No users match your search\./)
 
   ;({ pinia, store } = signIn())

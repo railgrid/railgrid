@@ -476,7 +476,8 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	virtualWorkspaces = append(virtualWorkspaces, management.NamedVirtualWorkspaces(
 		management.New(management.Options{Users: s.opts.ManagementUsers}, userClient, bootstrapper, tenancyManager).
-			WithPlatformServices(managementClientset.ManagementV1alpha1(), bootstrapper))...)
+			WithPlatformServices(managementClientset.ManagementV1alpha1(), bootstrapper).
+			WithBilling(s.billing))...)
 	// The add-ons the hub hosts, each at /services/<name> and acting as
 	// itself: kcp forwards their verbs here because their EndpointSlices say
 	// so, not through the front proxy's mappings.

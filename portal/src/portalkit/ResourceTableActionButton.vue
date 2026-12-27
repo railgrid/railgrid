@@ -51,6 +51,7 @@ function onClick(event: MouseEvent): void {
     :aria-busy="busy || undefined"
     :aria-disabled="busy ? 'true' : undefined"
     :disabled="disabled && !busy"
+    :title="disabled && !busy ? accessibleLabel : undefined"
     @click.stop="onClick"
   >
     <Loader2 v-if="busy" class="k-table-action__icon k-table-action__icon--spinning" :stroke-width="1.75" aria-hidden="true" />
