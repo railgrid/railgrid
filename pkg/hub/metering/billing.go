@@ -174,6 +174,29 @@ type billingStatus struct {
 	DefaultPlan string `json:"defaultPlan"`
 }
 
+// SubscriptionStatus reads only org's Entitlement status.billing.status,
+// avoiding /billing/status, Plan listing, and /billing/prices calls. It
+// returns "", nil when org is empty, metering is not installed, or org has no
+// Entitlement yet. Any other Entitlement read error is returned so callers can
+// fail closed.
+func (b *Billing) SubscriptionStatus(ctx context.Context, org string) (string, error) {
+	if org == "" {
+		return "", nil
+	}
+	if _, ok := b.discovery.Current(ctx); !ok {
+		return "", nil
+	}
+	ent, err := b.store.Resource(gvrEntitlements).Get(ctx, org, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("reading entitlement: %w", err)
+	}
+	status, _, _ := unstructured.NestedString(ent.Object, "status", "billing", "status")
+	return status, nil
+}
+
 // Summary composes OrgBilling for org. An empty org returns only the deployment catalog.
 func (b *Billing) Summary(ctx context.Context, org string) (OrgBilling, error) {
 	out := OrgBilling{Limits: []Limit{}, Overrides: []Limit{}, Usage: map[string]string{}, Plans: []PlanOffer{}}

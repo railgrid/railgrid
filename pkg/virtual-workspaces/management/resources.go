@@ -50,6 +50,10 @@ var (
 // add-on workspaces are listed, and the Addon in each read, from kcp.
 const addonReadConcurrency = 8
 
+// invitedUserLabel marks a pending User created for an email invitation before
+// the person signs in for the first time (cleared on adoption in oidc.go).
+const invitedUserLabel = "tenants.railgrid.ai/invited"
+
 func (h *Handler) newStorage(gr schema.GroupResource, singular string, newObj, newList func() runtime.Object, columns []resource.Column, ops resource.Operations) *resource.Storage {
 	return resource.NewStorage(h.begin, gr, singular, newObj, newList, columns, ops)
 }
@@ -336,7 +340,7 @@ func (h *Handler) orgHasOtherLiveAdmin(ctx context.Context, orgName, excludeUser
 		if err != nil {
 			return false, err
 		}
-		if coAdmin.DeletionTimestamp == nil {
+		if coAdmin.DeletionTimestamp == nil && coAdmin.Labels[invitedUserLabel] == "" {
 			return true, nil
 		}
 	}
@@ -347,18 +351,15 @@ func (h *Handler) checkPersonalOrgSubscription(ctx context.Context, target *tena
 	if h.billing == nil || target.Status.PersonalOrg == "" {
 		return nil
 	}
-	summary, err := h.billing.Summary(ctx, target.Status.PersonalOrg)
+	status, err := h.billing.SubscriptionStatus(ctx, target.Status.PersonalOrg)
 	if err != nil {
 		return apierrors.NewInternalError(fmt.Errorf("checking billing for personal organization %s: %w", target.Status.PersonalOrg, err))
 	}
-	if !summary.Installed || summary.Subscription == nil {
-		return nil
-	}
-	switch strings.ToLower(strings.TrimSpace(summary.Subscription.Status)) {
+	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "", "canceled", "incomplete_expired":
 		return nil
 	default:
-		return apierrors.NewConflict(usersResource, target.Name, fmt.Errorf("user's personal organization has an active subscription (status %q); cancel the subscription before deleting the user", summary.Subscription.Status))
+		return apierrors.NewConflict(usersResource, target.Name, fmt.Errorf("user's personal organization has an active subscription (status %q); cancel the subscription before deleting the user", status))
 	}
 }
 

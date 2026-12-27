@@ -43,7 +43,6 @@ import (
 	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyfake "github.com/railgrid/railgrid/pkg/client/clientset/versioned/fake"
-	"github.com/railgrid/railgrid/pkg/hub/metering"
 	"github.com/railgrid/railgrid/pkg/util/identity"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
@@ -566,17 +565,17 @@ func TestWorkspaceSeedsValidateAddonsAndImmutability(t *testing.T) {
 }
 
 type fakeBilling struct {
-	summaries map[string]metering.OrgBilling
-	err       error
-	calls     []string
+	statuses map[string]string
+	err      error
+	calls    []string
 }
 
-func (f *fakeBilling) Summary(_ context.Context, org string) (metering.OrgBilling, error) {
+func (f *fakeBilling) SubscriptionStatus(_ context.Context, org string) (string, error) {
 	f.calls = append(f.calls, org)
 	if f.err != nil {
-		return metering.OrgBilling{}, f.err
+		return "", f.err
 	}
-	return f.summaries[org], nil
+	return f.statuses[org], nil
 }
 
 func createMembership(t *testing.T, client *tenancyfake.Clientset, org, workspace, user, scope, role string, deleting bool) {
@@ -794,6 +793,62 @@ func TestDeleteUserSoleAdminGuard(t *testing.T) {
 		wantCode(t, err, 0)
 	})
 
+	t.Run("pending invited co-admin does not satisfy sole-admin check", func(t *testing.T) {
+		p := newPlatform(t)
+		pendingName := tenancyv1alpha1.InvitedUserName("pending@example.com")
+		_, err := p.client.TenantsV1alpha1().Users().Create(context.Background(), &tenancyv1alpha1.User{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   pendingName,
+				Labels: map[string]string{invitedUserLabel: "true"},
+			},
+			Spec: tenancyv1alpha1.UserSpec{Email: "pending@example.com"},
+		}, metav1.CreateOptions{})
+		wantCode(t, err, 0)
+
+		createMembership(t, p.client, "o1", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+		_, err = p.client.TenantsV1alpha1().Memberships().Create(context.Background(), &tenancyv1alpha1.Membership{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        tenancyv1alpha1.MembershipName("o1", "", pendingName),
+				Labels:      tenancyv1alpha1.MembershipLabels("o1", "", pendingName),
+				Annotations: map[string]string{tenancyv1alpha1.InviteEmailAnnotation: "pending@example.com"},
+			},
+			Spec: tenancyv1alpha1.MembershipSpec{
+				User:         pendingName,
+				Organization: "o1",
+				Scope:        tenancyv1alpha1.MembershipScopeOrg,
+				Role:         tenancyv1alpha1.MembershipRoleAdmin,
+			},
+		}, metav1.CreateOptions{})
+		wantCode(t, err, 0)
+
+		_, _, err = p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+		wantCode(t, err, http.StatusConflict)
+	})
+
+	t.Run("adopted invited co-admin satisfies sole-admin check even when Membership retains invite annotation", func(t *testing.T) {
+		p := newPlatform(t)
+		createMembership(t, p.client, "o1", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+		// carol has no tenants.railgrid.ai/invited label (adopted), while her
+		// Membership still carries InviteEmailAnnotation.
+		_, err := p.client.TenantsV1alpha1().Memberships().Create(context.Background(), &tenancyv1alpha1.Membership{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        tenancyv1alpha1.MembershipName("o1", "", "carol"),
+				Labels:      tenancyv1alpha1.MembershipLabels("o1", "", "carol"),
+				Annotations: map[string]string{tenancyv1alpha1.InviteEmailAnnotation: "carol@example.com"},
+			},
+			Spec: tenancyv1alpha1.MembershipSpec{
+				User:         "carol",
+				Organization: "o1",
+				Scope:        tenancyv1alpha1.MembershipScopeOrg,
+				Role:         tenancyv1alpha1.MembershipRoleAdmin,
+			},
+		}, metav1.CreateOptions{})
+		wantCode(t, err, 0)
+
+		_, _, err = p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+		wantCode(t, err, 0)
+	})
+
 	t.Run("allowed for personal org, deleting shared org, non-admin member, or workspace-scoped admin", func(t *testing.T) {
 		p := newPlatform(t)
 		now := metav1.NewTime(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
@@ -818,9 +873,7 @@ func TestDeleteUserBillingSubscriptionGuard(t *testing.T) {
 	for _, status := range []string{"active", "trialing", "past_due", "unpaid", "incomplete"} {
 		t.Run("refuses non-terminal status "+status, func(t *testing.T) {
 			p := newPlatform(t)
-			billing := &fakeBilling{summaries: map[string]metering.OrgBilling{
-				"p-bob": {Installed: true, Subscription: &metering.OrgSubscription{Status: status}},
-			}}
+			billing := &fakeBilling{statuses: map[string]string{"p-bob": status}}
 			p.h.WithBilling(billing)
 
 			_, _, err := p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
@@ -848,16 +901,14 @@ func TestDeleteUserBillingSubscriptionGuard(t *testing.T) {
 		}
 	})
 
-	for name, summary := range map[string]metering.OrgBilling{
-		"canceled":           {Installed: true, Subscription: &metering.OrgSubscription{Status: "canceled"}},
-		"incomplete_expired": {Installed: true, Subscription: &metering.OrgSubscription{Status: "incomplete_expired"}},
-		"empty status":       {Installed: true, Subscription: &metering.OrgSubscription{Status: ""}},
-		"no subscription":    {Installed: true, Subscription: nil},
-		"not installed":      {Installed: false, Subscription: &metering.OrgSubscription{Status: "active"}},
+	for name, status := range map[string]string{
+		"canceled":           "canceled",
+		"incomplete_expired": "incomplete_expired",
+		"empty status":       "",
 	} {
 		t.Run("allows "+name, func(t *testing.T) {
 			p := newPlatform(t)
-			p.h.WithBilling(&fakeBilling{summaries: map[string]metering.OrgBilling{"p-bob": summary}})
+			p.h.WithBilling(&fakeBilling{statuses: map[string]string{"p-bob": status}})
 
 			_, _, err := p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
 			wantCode(t, err, 0)

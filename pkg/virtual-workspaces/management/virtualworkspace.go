@@ -84,7 +84,6 @@ import (
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	managementclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/management/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
-	"github.com/railgrid/railgrid/pkg/hub/metering"
 	"github.com/railgrid/railgrid/pkg/openapi"
 	"github.com/railgrid/railgrid/pkg/util/identity"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
@@ -151,10 +150,10 @@ type Workspaces interface {
 	OrganizationWorkspaces(ctx context.Context, orgName string) (*tenancyv1alpha1.WorkspaceList, error)
 }
 
-// Billing reads an organization's billing summary. Implemented by
+// Billing reads an organization's subscription status. Implemented by
 // *pkg/hub/metering.Billing.
 type Billing interface {
-	Summary(ctx context.Context, org string) (metering.OrgBilling, error)
+	SubscriptionStatus(ctx context.Context, org string) (string, error)
 }
 
 // Handler serves the management virtual workspace and decides who may reach
@@ -170,7 +169,7 @@ type Handler struct {
 	services Services
 }
 
-// WithBilling gives the handler access to organization billing summaries so
+// WithBilling gives the handler access to organization subscription status so
 // user deletion can refuse accounts whose personal organization has an active
 // subscription.
 func (h *Handler) WithBilling(b Billing) *Handler {
