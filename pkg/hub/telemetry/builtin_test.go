@@ -97,7 +97,7 @@ func TestAnonymizePreservesTrailingSlashAndPlaceholder(t *testing.T) {
 			t.Errorf("anonymize(%q).Route = %q, want %q", route, got.Route, route)
 		}
 	}
-	if got := anonymize(Event{Type: "event", Name: "project_created", Route: "/:orgID/:workspaceID/addons/apps", Props: map[string]string{"addon": "apps"}}); got.Props["addon"] != "apps" {
+	if got := anonymize(Event{Type: "event", Name: "addon_bound", Route: "/hub", Props: map[string]string{"addon": "apps"}}); got.Props["addon"] != "apps" {
 		t.Errorf("anonymize apps prop = %q, want apps", got.Props["addon"])
 	}
 }

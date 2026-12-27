@@ -221,7 +221,7 @@ automatically include `addon: <core-name>` added by the host.
   (`surface`, `reason`), `run_finished` (`status`, `surface`),
   `approval_resolved` (`decision`, `surface`), `automation_created` (`kind`),
   `channel_connected` (`channel`).
-- **`apps` (Projects UI):** `project_created` (`kind`, `source`),
+- **`agents` (Projects UI):** `project_created` (`kind`, `source`),
   `project_published` / `project_publish_failed` (`target`, `reason`),
   `project_shared` (`visibility`).
 - **`ai`:** `model_provider_created` / `model_provider_failed`

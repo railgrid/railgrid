@@ -2885,7 +2885,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
       ...(Object.keys(turnData).length ? { data: turnData } : {}),
     })
     // Count only: no message content, agent name, attachment, or skill detail.
-    authority.api.ctx?.track?.('chat_message_sent', { surface: props.compact ? 'overlay' : 'chat' })
+    trackAddon(authority.api.ctx, 'chat_message_sent', { surface: props.compact ? 'overlay' : 'chat' })
     if (props.name === name && sessionID.value === session) {
       locallyStartedTurnIDs.add(started.id)
     }

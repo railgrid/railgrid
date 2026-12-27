@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Shared, vendor-neutral telemetry helpers for core add-ons.
+// Shared, vendor-neutral telemetry helpers for the console and core add-ons.
 // Only fixed enum labels may leave the browser — never error messages,
 // resource names, prompts, or tenant identifiers. See docs/telemetry.md.
 
@@ -31,11 +31,45 @@ export type TelemetryFailureReason =
   | 'aborted'
   | 'error'
 
+export type TrackFn = (name: string, props?: Record<string, string>) => void
+
 export interface TrackableContext {
-  track?: (name: string, props?: Record<string, string>) => void
+  track?: TrackFn
+}
+
+export interface AddonTracker {
+  set: (fn?: TrackFn) => void
+  track: TrackFn
 }
 
 const LIMIT_PATTERN = /\b(metering|quota|limit)\b/i
+
+// statusReason maps an HTTP status code to a fixed telemetry reason label.
+export function statusReason(status: number): TelemetryFailureReason {
+  switch (status) {
+    case 0:
+      return 'network'
+    case 400:
+    case 422:
+      return 'validation'
+    case 401:
+      return 'unauthorized'
+    case 403:
+      return 'forbidden'
+    case 404:
+    case 410:
+      return 'not_found'
+    case 408:
+    case 504:
+      return 'timeout'
+    case 409:
+      return 'conflict'
+    case 429:
+      return 'rate_limited'
+    default:
+      return status >= 500 ? 'server' : 'error'
+  }
+}
 
 // failureReason maps an error object to a fixed telemetry reason label.
 // The error message itself is never returned.
@@ -44,23 +78,14 @@ export function failureReason(error: unknown, opts?: { notReady?: boolean }): Te
   try {
     const failure = error as { status?: unknown; message?: unknown; technicalDiagnostic?: unknown } | null
     if (failure && typeof failure === 'object' && typeof failure.status === 'number') {
-      const status = failure.status
-      if (status === 0) return 'network'
-      if (status === 400 || status === 422) return 'validation'
-      if (status === 401) return 'unauthorized'
-      if (status === 403) {
+      if (failure.status === 403) {
         const hint = [
           typeof failure.technicalDiagnostic === 'string' ? failure.technicalDiagnostic : '',
           typeof failure.message === 'string' ? failure.message : '',
         ].join(' ')
-        return LIMIT_PATTERN.test(hint) ? 'limit' : 'forbidden'
+        if (LIMIT_PATTERN.test(hint)) return 'limit'
       }
-      if (status === 404 || status === 410) return 'not_found'
-      if (status === 409) return 'conflict'
-      if (status === 429) return 'rate_limited'
-      if (status === 408 || status === 504) return 'timeout'
-      if (status >= 500) return 'server'
-      return 'error'
+      return statusReason(failure.status)
     }
     if (error instanceof Error && error.name === 'AbortError') return 'aborted'
     if (error instanceof TypeError) return 'network'
@@ -80,5 +105,19 @@ export function trackAddon(
     ctx?.track?.(name, props)
   } catch {
     // Telemetry never affects the app.
+  }
+}
+
+// createAddonTracker holds a swappable host track callback for add-ons whose
+// views import a shared api module instead of threading railgridContext.
+export function createAddonTracker(): AddonTracker {
+  let trackFn: TrackFn | undefined
+  return {
+    set(fn?: TrackFn) {
+      trackFn = fn
+    },
+    track(name: string, props?: Record<string, string>) {
+      trackAddon(trackFn ? { track: trackFn } : null, name, props)
+    },
   }
 }

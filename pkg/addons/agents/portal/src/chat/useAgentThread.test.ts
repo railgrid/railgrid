@@ -1196,6 +1196,21 @@ describe('useAgentThread composable', () => {
       { name: 'chat_send_failed', props: { surface: 'embedded', reason: 'server' } },
     ])
 
+    // If track throws after sendTurn succeeded, the accepted turn is still returned
+    // and chat_send_failed must not fire.
+    failTurn = false
+    const thrownEvents: string[] = []
+    ctxRef.value = {
+      ...ctxRef.value,
+      track: (name) => {
+        thrownEvents.push(name)
+        if (name === 'chat_message_sent') throw new Error('telemetry failure')
+      },
+    }
+    const accepted = await thread.send('Accepted despite track error')
+    expect(accepted?.id).toBe('t-1')
+    expect(thrownEvents).toEqual(['chat_message_sent'])
+
     scope.stop()
   })
 })

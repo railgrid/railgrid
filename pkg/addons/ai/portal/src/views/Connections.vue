@@ -608,7 +608,7 @@ async function submitCreate(mode: 'primary' | 'save-only' = 'primary') {
     })
     trackEvent('tool_connection_created', { kind: type, auth: auth.mode })
   } catch (e) {
-    trackEvent('tool_connection_failed', { kind: type, reason: failureReason(e) })
+    trackEvent('tool_connection_failed', { kind: type, auth: auth.mode, reason: failureReason(e) })
     try { popup?.close() } catch { /* ignore */ }
     if (activeOAuthPopup === popup) activeOAuthPopup = null
     if (componentMounted) {

@@ -19,7 +19,7 @@ import {
   type ShallowRef,
 } from 'vue'
 import type { AddonContext } from '../../addons/addonContext'
-import { failureReason } from '../../portalkit/telemetry'
+import { failureReason, trackAddon } from '../../portalkit/telemetry'
 import { AgentChatError, createAgentChatClient, type AgentChatClient, type AgentSessionMatch } from '../agentClient'
 import { citedObjectsFromItems, indexCitedObjects, type CitedObject } from '../resourceCitations'
 import { followSession, loadWithRetry, type FollowStatus } from './follow'
@@ -575,7 +575,7 @@ export function useAgentThread(
         data: opts.data,
       })) as Turn
       // Count only: no message content, agent name, or skill detail.
-      c.track?.('chat_message_sent', { surface: 'embedded' })
+      trackAddon(c, 'chat_message_sent', { surface: 'embedded' })
 
       if (!sameSession(epochAtStart, expectedFollowEpoch, sid)) return turn
       if (turn?.id) {
@@ -594,7 +594,7 @@ export function useAgentThread(
       }
       return turn
     } catch (err) {
-      c.track?.('chat_send_failed', { surface: 'embedded', reason: failureReason(err) })
+      trackAddon(c, 'chat_send_failed', { surface: 'embedded', reason: failureReason(err) })
       if (!disposed && epochAtStart === scopeEpoch && expectedFollowEpoch === followEpoch && (!sid || sessionID.value === sid)) {
         optimistic.value = optimistic.value.filter(entry => entry.id !== optID)
         error.value = errorMessage(err)
