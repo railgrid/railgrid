@@ -88,6 +88,10 @@ func (a *Adapter) generativeUITools(tc assistantengine.TurnContext) tools.Source
 		}
 		if sub, ok := ParseSubagentSettings(tc.Session.Settings); ok && sub.ParentSessionID != "" && sub.ParentItemSeq > 0 {
 			if parentScope, found := a.parentScopeFor(ctx, tc.Session.Scope, sub.ParentAgentRef); found {
+				parent, perr := a.engine.Session(ctx, parentScope, viewer, sub.ParentSessionID)
+				if perr != nil || (tc.Session.Visibility == assistant.VisibilityShared && parent.Visibility == assistant.VisibilityPrivate) {
+					return nil, nil
+				}
 				return findIn(parentScope, sub.ParentSessionID, sub.ParentItemSeq)
 			}
 		}

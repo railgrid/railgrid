@@ -5,7 +5,7 @@ import type { DelegatedSubagentGroupView } from '../chat/delegatedWorkbench'
 import type { RunVerbTarget, SubagentChildEntry, SubagentPendingRequest } from '../types'
 import DelegatedSubagentGroup from './DelegatedSubagentGroup.vue'
 
-defineProps<{
+const props = defineProps<{
   groups: readonly DelegatedSubagentGroupView[]
   activeChildSessionId?: string
   loading?: boolean
@@ -24,8 +24,10 @@ const emit = defineEmits<{
 const answers = ref<Record<string, string>>({})
 
 function submitAnswer(child: SubagentChildEntry, request: SubagentPendingRequest): void {
+  if (props.busyRequestId === request.id) return
   const answer = (answers.value[request.id] ?? '').trim()
   if (!answer) return
+  answers.value[request.id] = ''
   emit('respond-request', { child, request, answer })
 }
 </script>

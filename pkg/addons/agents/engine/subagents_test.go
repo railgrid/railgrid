@@ -450,6 +450,24 @@ func TestParentContextAndReadUIFallback(t *testing.T) {
 			}
 		}
 	}
+
+	// Shared subagent must not read UI mockups from a private parent even with matching Actor.
+	sharedRevSess := revSess
+	sharedRevSess.ID = "s-r-shared"
+	sharedRevSess.Visibility = assistant.VisibilityShared
+	sharedSrc := adapter.generativeUITools(assistantengine.TurnContext{Session: sharedRevSess, Turn: assistant.Turn{ID: "t3", Actor: "alice"}})
+	sharedSet, err := sharedSrc.Open(ctx, tools.TurnInfo{Scope: revScope, SessionID: sharedRevSess.ID, TurnID: "t3", Actor: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range sharedSet.Tools {
+		if tl.Name == "read_ui" {
+			out, _ := tl.Exec(ctx, json.RawMessage(`{"id":"mock-1"}`))
+			if strings.Contains(out, "<div>hi</div>") {
+				t.Fatalf("expected shared subagent read_ui not to leak private parent mockup, got %+v", out)
+			}
+		}
+	}
 }
 
 func TestSubagentWorkspaceMetadataModelAndReuseAccess(t *testing.T) {
