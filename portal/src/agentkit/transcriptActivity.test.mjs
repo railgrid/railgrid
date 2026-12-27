@@ -334,7 +334,7 @@ test('hidden-row status hints reflect running, failed/nonzero exit, review, and 
   const running = makeRows(12, { 9: { busy: true } })
   assert.equal(activitySliceToggleLabel(running.slice(8), false), 'Show 4 more · 1 running')
 
-  // Error + nonzero exitCode on the same row counts once; exitCode 0 is not failed.
+  // Error + nonzero exitCode on the same row counts once; canceled and exitCode 0 are not failed.
   const failed = makeRows(12, {
     9: { error: true, exitCode: 1 },
     10: { exitCode: 2 },
@@ -344,11 +344,14 @@ test('hidden-row status hints reflect running, failed/nonzero exit, review, and 
   assert.deepEqual(activityHiddenSummary(failed.slice(8)), {
     hiddenCount: 4,
     busyCount: 0,
-    failedCount: 3,
+    failedCount: 2,
     reviewCount: 0,
     attention: false,
   })
-  assert.equal(activitySliceToggleLabel(failed.slice(8), false), 'Show 4 more · 3 failed')
+  assert.equal(activitySliceToggleLabel(failed.slice(8), false), 'Show 4 more · 2 failed')
+
+  const canceledOnly = makeRows(12, { 9: { canceled: true }, 10: { canceled: true } })
+  assert.equal(activitySliceToggleLabel(canceledOnly.slice(8), false), 'Show 4 more')
 
   const review = makeRows(12, { 10: { needsReview: true, attention: true } })
   assert.equal(activitySliceToggleLabel(review.slice(8), false), 'Show 4 more · 1 to review')
@@ -370,6 +373,29 @@ test('hidden-row status hints reflect running, failed/nonzero exit, review, and 
     assert.equal(combined.sliceToggleLabel.value, 'Show 6 more · 1 running · 2 failed · 1 to review')
   } finally {
     combined.scope.stop()
+  }
+})
+
+test('live growth past 8 rows with a running appended row keeps visibleRows head-anchored and surfaces running hint', async () => {
+  const ctx = mountActivity(makeRows(8), undefined, true)
+  try {
+    assert.equal(ctx.isSliceable.value, false)
+    assert.deepEqual(ctx.visibleRows.value.map(r => r.id), ['1', '2', '3', '4', '5', '6', '7', '8'])
+
+    ctx.props.rows = makeRows(9, { 9: { busy: true } })
+    await vue.nextTick()
+    assert.equal(ctx.isSliceable.value, true)
+    assert.equal(ctx.showAll.value, false)
+    assert.deepEqual(ctx.visibleRows.value.map(r => r.id), ['1', '2', '3', '4', '5', '6', '7', '8'])
+    assert.equal(ctx.sliceToggleLabel.value, 'Show 1 more · 1 running')
+
+    ctx.props.rows = makeRows(10, { 10: { busy: true } })
+    await vue.nextTick()
+    assert.equal(ctx.showAll.value, false)
+    assert.deepEqual(ctx.visibleRows.value.map(r => r.id), ['1', '2', '3', '4', '5', '6', '7', '8'])
+    assert.equal(ctx.sliceToggleLabel.value, 'Show 2 more · 1 running')
+  } finally {
+    ctx.scope.stop()
   }
 })
 

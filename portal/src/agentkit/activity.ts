@@ -283,7 +283,7 @@ export function activityHiddenSummary(hiddenRows: readonly AIActivityRow[]): AIA
   let attention = false
   for (const row of hiddenRows) {
     if (row.busy) busyCount += 1
-    if (row.error || row.canceled || (row.exitCode !== undefined && row.exitCode !== 0)) failedCount += 1
+    if (row.error || (row.exitCode !== undefined && row.exitCode !== 0)) failedCount += 1
     if (row.needsReview) reviewCount += 1
     if (row.attention) attention = true
   }
