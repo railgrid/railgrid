@@ -247,6 +247,30 @@ describe('sendableContent', () => {
       { type: 'quote' as const, text: 'line one\nline two' },
     ]
     expect(sendableInlineContent(withQuoteOnly, '', [], labelOf)).toBe('/review\n\n> line one\n> line two')
+
+    // Command ID sanitization: "/plan" is rejected as a non-plan harness command,
+    // "///", whitespace/control-char IDs, and overlong (>64 char) IDs are dropped.
+    const invalidAndPlan = [
+      { type: 'command' as const, commandID: '/plan', label: 'plan' },
+      { type: 'command' as const, commandID: '///', label: '///' },
+      { type: 'command' as const, commandID: 'bad cmd', label: 'bad cmd' },
+      { type: 'command' as const, commandID: 'bad\u0007cmd', label: 'bad' },
+      { type: 'command' as const, commandID: 'a'.repeat(65), label: 'too-long' },
+      { type: 'text' as const, text: 'hello' },
+    ]
+    expect(inlineMessageParts(invalidAndPlan)).toBeUndefined()
+    expect(sendableInlineContent(invalidAndPlan, 'hello', [], labelOf)).toBe('hello')
+    expect(sendableInlineContent([{ type: 'command', commandID: '///' }], '', [], labelOf)).toBe('')
+    expect(draftCommandIDs(invalidAndPlan)).toEqual(['plan'])
+
+    const map = new Map<string, string>()
+    const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v) }, removeItem: (k: string) => { map.delete(k) } }
+    const key = draftKey('ws-1', 'u-1', 'bot-1', '')
+    writeChatDraft(key, { content: '', contentParts: invalidAndPlan }, storage)
+    expect(readChatDraft(key, storage).contentParts).toEqual([
+      { type: 'command', commandID: 'plan', label: 'plan' },
+      { type: 'text', text: 'hello' },
+    ])
   })
 })
 

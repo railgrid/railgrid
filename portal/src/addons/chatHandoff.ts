@@ -12,7 +12,7 @@
 //     person, so it is never sent for them.
 
 import { normalizeEdgeWorkspaceSetting, type EdgeWorkspaceSetting } from '../agentkit/edgeWorkspace'
-import type { AgentKitAttachmentReceipt } from '../agentkit/composer'
+import { isPlanCommandID, MAX_AGENTKIT_COMMAND_ID_CHARS, normalizeAgentKitCommandID, type AgentKitAttachmentReceipt } from '../agentkit/composer'
 
 export type ChatHandoffInlinePart =
   | { type: 'text'; text: string }
@@ -110,10 +110,10 @@ function normalizeHandoffParts(parts?: readonly unknown[]): ChatHandoffInlinePar
       continue
     }
     if (candidate.type === 'command' && typeof candidate.commandID === 'string') {
-      const commandID = candidate.commandID.trim()
-      if (!commandID || commandID.toLowerCase() === 'plan' || seenCommand) continue
+      const commandID = normalizeAgentKitCommandID(candidate.commandID)
+      if (!commandID || isPlanCommandID(commandID) || seenCommand) continue
       seenCommand = true
-      const label = typeof candidate.label === 'string' && candidate.label.trim() ? candidate.label.trim().slice(0, 64) : undefined
+      const label = typeof candidate.label === 'string' && candidate.label.trim() ? candidate.label.trim().slice(0, MAX_AGENTKIT_COMMAND_ID_CHARS) : undefined
       out.push({ type: 'command', commandID, ...(label ? { label } : {}) })
     }
   }

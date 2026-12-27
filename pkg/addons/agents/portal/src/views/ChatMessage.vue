@@ -17,7 +17,7 @@ import AIMobileSheet from '@portal/agentkit/AIMobileSheet.vue'
 import { useHoverDetailCard } from '@portal/agentkit/useHoverDetailCard'
 import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import { resolveSkillVisual } from '@portal/agentkit/skillIcons'
-import { formatAgentKitQuoteLabel, type AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
+import { formatAgentKitQuoteLabel, isPlanCommandID, normalizeAgentKitCommandID, type AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import { assistantAttachmentContentTypeKind } from '@portal/agentkit/composerAttachments'
 import AITimestamp from '@portal/agentkit/AITimestamp.vue'
 import AITranscriptActivity from '@portal/agentkit/AITranscriptActivity.vue'
@@ -220,7 +220,7 @@ function resolveSkillLabel(skillID: string): string {
 }
 
 function resolveCommandLabel(part: { commandID: string; label?: string }): string {
-  const raw = (part.label || part.commandID).trim()
+  const raw = (part.label?.trim() || normalizeAgentKitCommandID(part.commandID)).trim()
   return raw.startsWith('/') ? raw : `/${raw}`
 }
 
@@ -233,14 +233,14 @@ type UserInlinePart =
 const userInlineParts = computed<UserInlinePart[]>(() => {
   if (props.message.role !== 'user' || props.message.questionPrompt !== undefined) return []
   const stored = props.message.contentParts
-  if (stored?.some(part => part.type === 'skill' || part.type === 'quote' || part.type === 'command')) {
+  if (stored?.some(part => part.type === 'skill' || part.type === 'quote' || (part.type === 'command' && Boolean(normalizeAgentKitCommandID(part.commandID)) && !isPlanCommandID(part.commandID)))) {
     const out: UserInlinePart[] = []
     for (const part of stored) {
       if (part.type === 'skill') {
         out.push({ type: 'skill', skillID: part.skillID })
       } else if (part.type === 'command') {
-        const commandID = part.commandID.trim()
-        if (!commandID || commandID.toLowerCase() === 'plan') continue
+        const commandID = normalizeAgentKitCommandID(part.commandID)
+        if (!commandID || isPlanCommandID(commandID)) continue
         const label = part.label?.trim() || undefined
         out.push({ type: 'command', commandID, ...(label ? { label } : {}) })
       } else if (part.type === 'quote' && part.text.trim()) {

@@ -7,6 +7,12 @@ import ts from 'typescript'
 
 const here = path.resolve(new URL('.', import.meta.url).pathname)
 
+const composerSource = await readFile(path.join(here, '../agentkit/composer.ts'), 'utf8')
+const composerMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(composerSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(composerMod, composerMod.exports)
+
 const sseSource = await readFile(path.join(here, '../agentkit/thread/sse.ts'), 'utf8')
 const sseMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(sseSource, {
@@ -41,6 +47,7 @@ async function load(file) {
     // The API origin the console learned from the hub; in these tests the console's own.
     if (name.endsWith('/lib/apiOrigin')) return { apiOrigin: () => 'https://console.example' }
     if (name.endsWith('/agentkit/edgeWorkspace')) return edgeWorkspaceMod.exports
+    if (name.endsWith('/agentkit/composer')) return composerMod.exports
     throw new Error(`unexpected import ${name}`)
   })
   return mod.exports

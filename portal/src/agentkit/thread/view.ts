@@ -5,7 +5,7 @@
 // whether a session has finished loading, who a message is from, the reply
 // sent for a question, and where a draft is kept.
 
-import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitAttachmentReceipt, type AgentKitComposerPart } from '../composer'
+import { isPlanCommandID, MAX_AGENTKIT_COMMAND_ID_CHARS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, type AgentKitAttachmentReceipt, type AgentKitComposerPart } from '../composer'
 import { formatAIMessageAuthor } from '../conversation'
 import type { ChatMessage, PreviewAnnotation, QuestionReply, Session, Turn } from './types'
 import { isTurnActive, type ChatState } from './reducer'
@@ -151,15 +151,15 @@ function normalizeParts(value: unknown): AgentKitComposerPart[] {
       return [{ type: 'skill', skillID }]
     }
     if (candidate.type === 'command' && typeof candidate.commandID === 'string') {
-      const commandID = candidate.commandID.trim()
+      const commandID = normalizeAgentKitCommandID(candidate.commandID)
       const commandKey = commandID.toLowerCase()
       if (!commandID || seenCommands.has(commandKey)) return []
-      if (commandKey !== 'plan') {
+      if (!isPlanCommandID(commandID)) {
         if (seenHarnessCommand) return []
         seenHarnessCommand = true
       }
       seenCommands.add(commandKey)
-      const label = typeof candidate.label === 'string' && candidate.label.trim() ? candidate.label.trim().slice(0, 64) : undefined
+      const label = typeof candidate.label === 'string' && candidate.label.trim() ? candidate.label.trim().slice(0, MAX_AGENTKIT_COMMAND_ID_CHARS) : undefined
       return [{ type: 'command', commandID, ...(label ? { label } : {}) }]
     }
     if (candidate.type === 'quote' && typeof candidate.text === 'string') {
@@ -228,7 +228,7 @@ export function draftCommandIDs(parts: readonly AgentKitComposerPart[]): string[
   const out: string[] = []
   for (const part of parts) {
     if (part.type !== 'command') continue
-    const id = part.commandID.trim()
+    const id = normalizeAgentKitCommandID(part.commandID)
     const key = id.toLowerCase()
     if (!id || seen.has(key)) continue
     seen.add(key)
@@ -282,10 +282,10 @@ export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): Agen
       continue
     }
     if (part.type === 'command' && typeof part.commandID === 'string') {
-      const commandID = part.commandID.trim()
-      if (!commandID || commandID.toLowerCase() === 'plan' || seenCommand) continue
+      const commandID = normalizeAgentKitCommandID(part.commandID)
+      if (!commandID || isPlanCommandID(commandID) || seenCommand) continue
       seenCommand = true
-      const label = typeof part.label === 'string' && part.label.trim() ? part.label.trim().slice(0, 64) : undefined
+      const label = typeof part.label === 'string' && part.label.trim() ? part.label.trim().slice(0, MAX_AGENTKIT_COMMAND_ID_CHARS) : undefined
       out.push({ type: 'command', commandID, ...(label ? { label } : {}) })
       continue
     }
@@ -326,7 +326,8 @@ export function sendableInlineContent(
   const inline = inlineMessageParts(parts)
   if (!inline) return sendableContent(text, receipts, [])
   const commandPart = inline.find((part): part is Extract<AgentKitComposerPart, { type: 'command' }> => part.type === 'command')
-  const commandPrefix = commandPart ? `/${commandPart.commandID.replace(/^\/+/, '')}` : ''
+  const normalizedCommandID = commandPart ? normalizeAgentKitCommandID(commandPart.commandID) : ''
+  const commandPrefix = normalizedCommandID ? `/${normalizedCommandID}` : ''
   const bodyParts = commandPart ? inline.filter(part => part.type !== 'command') : inline
   const hasProse = bodyParts.some(part => part.type === 'text' && part.text.trim().length > 0)
   const skillLabels = bodyParts.flatMap(part => (part.type === 'skill' ? [resolveSkillLabel(part.skillID)] : []))

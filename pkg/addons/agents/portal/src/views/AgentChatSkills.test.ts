@@ -6,6 +6,7 @@ import overlaySource from './AgentOverlay.vue?raw'
 import chatMessageSource from './ChatMessage.vue?raw'
 import chatSource from './AgentChat.vue?raw'
 import { draftCommandIDs, draftSkillIDs, inlineMessageParts, sendableContent, sendableInlineContent } from '../chat/view'
+import { isPlanCommandID, normalizeAgentKitCommandID } from '@portal/agentkit/composer'
 import { splitPageContext } from '@portal/addons/pageContext'
 
 const userInlineSlice = chatMessageSource.match(
@@ -16,12 +17,16 @@ const compiledUserInline = ts.transpileModule(userInlineSlice, { compilerOptions
 function evalChatMessageInline(message: Record<string, unknown>, skillLabels: Record<string, string> = {}) {
   const props = { message, skillLabels }
   return new Function(
-    'computed', 'props', 'splitPageContext',
+    'computed', 'props', 'splitPageContext', 'isPlanCommandID', 'normalizeAgentKitCommandID',
     `${compiledUserInline}
     return { userText: userText.value, userInlineParts: userInlineParts.value, userHasBubbleContent: userHasBubbleContent.value }`,
-  )(computed, props, splitPageContext) as {
+  )(computed, props, splitPageContext, isPlanCommandID, normalizeAgentKitCommandID) as {
     userText: string
-    userInlineParts: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
+    userInlineParts: Array<
+      | { type: 'text'; text: string }
+      | { type: 'skill'; skillID: string }
+      | { type: 'command'; commandID: string; label?: string }
+    >
     userHasBubbleContent: boolean
   }
 }
@@ -115,7 +120,7 @@ function setupAgentChatSkills(options: {
     'computed', 'ref', 'watch', 'props', 'agent',
     'sessionID', 'messagesHasSnapshot', 'selectingSessionID', 'chat', 'chatVersion', 'availableCommandsOf', 'turn', 'stopping',
     'draft', 'contentParts', 'attachmentsUnavailable', 'sending', 'agentReady', 'sessionPlanMode', 'acpPlanBinding', 'acpPlanActive', 'draftLoading',
-    'draftReceipts', 'draftSkillIDs', 'draftCommandIDs', 'toast', 'captureAuthority', 'authorityIsCurrent',
+    'draftReceipts', 'draftSkillIDs', 'draftCommandIDs', 'normalizeAgentKitCommandID', 'toast', 'captureAuthority', 'authorityIsCurrent',
     'getCachedSkillCatalog', 'loadOrDedupeSkillCatalog',
     'previewSessionMeta', 'previewSessionMetaAgent', 'previewSessionMetaSessionID', 'harnessDisplayLabel', 'harnessLabelForName',
     `return (() => {
@@ -132,7 +137,7 @@ function setupAgentChatSkills(options: {
     computed, ref, watch, props, agent,
     sessionID, messagesHasSnapshot, selectingSessionID, chat, ref(0), () => liveCommandsRef.value, turn, stopping,
     draft, contentParts, attachmentsUnavailable, sending, agentReady, sessionPlanMode, ref(null), ref(false), draftLoading,
-    () => [], draftSkillIDs, draftCommandIDs, (kind: string, message: string) => toasts.push({ kind, message }),
+    () => [], draftSkillIDs, draftCommandIDs, normalizeAgentKitCommandID, (kind: string, message: string) => toasts.push({ kind, message }),
     () => ({ api: props.value.api }), () => true,
     () => undefined, (_c: string, _a: string, _k: string, load: () => Promise<unknown>) => load(),
     previewSessionMeta, previewSessionMetaAgent, previewSessionMetaSessionID, harnessDisplayLabel, harnessLabelForName,
@@ -323,14 +328,16 @@ describe('AgentChat /skill command palette integration', () => {
     expect(inlineMessageParts(handoffParts)).toEqual(handoffParts)
     expect(sendableInlineContent(handoffParts, 'how does  work?', [], id => id.replace(/^[^:]+:/, ''))).toBe('how does grill-me work?')
 
-    // Non-plan inline command chips render as inline command tokens alongside text and skills, while /plan is ignored.
+    // Non-plan inline command chips render as inline command tokens alongside text and skills, while /plan and invalid IDs are ignored.
     const withCommand = evalChatMessageInline({
       id: 'm4',
       role: 'user',
       content: '/grill-me design auth',
       contentParts: [
-        { type: 'command', commandID: 'plan', label: 'plan' },
-        { type: 'command', commandID: 'grill-me', label: 'grill-me' },
+        { type: 'command', commandID: '/plan', label: 'plan' },
+        { type: 'command', commandID: '///', label: '///' },
+        { type: 'command', commandID: 'bad cmd', label: 'bad cmd' },
+        { type: 'command', commandID: '/grill-me', label: 'grill-me' },
         { type: 'text', text: ' design auth' },
       ],
     })
@@ -457,7 +464,7 @@ describe('AgentChat /skill command palette integration', () => {
     expect(s.composerCommands.value.some((c: { id: string }) => c.id === 'grill-me')).toBe(true)
 
     // Ensure AgentChat strips only /plan (preserving harness command chips) and uses sendableInlineContent for handoff optimistic text.
-    expect(chatSource).toContain("part.type !== 'command' || part.commandID.trim().toLowerCase() !== 'plan'")
+    expect(chatSource).toContain("part.type !== 'command' || !isPlanCommandID(part.commandID)")
     expect(chatSource).toContain('parseAgentKitActionCommand(text, composerCommands.value, { includeInline: true })')
     expect(chatSource).toContain('getAgentEdgeSessionMeta')
     expect(chatSource).toContain('activePreviewFolderID')

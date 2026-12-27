@@ -256,7 +256,7 @@ test('inline command chips render inside the composer input and show active badg
   assert.match(composerSource, /chip\.className = 'assistant-composer-chip assistant-composer-chip--command'/)
   assert.match(composerSource, /chip\.dataset\.commandID = part\.commandID/)
   assert.match(composerSource, /if \(command\.inline\)/)
-  assert.match(composerSource, /insertLeadingHarnessCommandChip\(command\)/)
+  assert.match(composerSource, /insertLeadingHarnessCommandChip\(/)
   assert.match(composerSource, /part\.type === 'quote' \|\| part\.type === 'command'/)
   assert.match(cssSource, /\.assistant-composer-chip--command\s*\{/)
   assert.match(cssSource, /\.k-ai-command-palette__section-label--divided\s*\{/)
@@ -376,4 +376,84 @@ test('parseAgentKitActionCommand skips inline commands by default and applyInlin
     { type: 'text', text: ' ' },
     { type: 'text', text: 'check auth' },
   ])
+})
+
+test('normalizeAgentKitCommandID strips leading slashes, rejects invalid/overlong IDs, and identifies /plan', () => {
+  assert.equal(composer.normalizeAgentKitCommandID(' grill-me '), 'grill-me')
+  assert.equal(composer.normalizeAgentKitCommandID('///grill-me'), 'grill-me')
+  assert.equal(composer.normalizeAgentKitCommandID('/plan'), 'plan')
+  assert.equal(composer.isPlanCommandID('/plan'), true)
+  assert.equal(composer.isPlanCommandID('///PLAN'), true)
+  assert.equal(composer.normalizeAgentKitCommandID('///'), '')
+  assert.equal(composer.normalizeAgentKitCommandID('   '), '')
+  assert.equal(composer.normalizeAgentKitCommandID('bad cmd'), '')
+  assert.equal(composer.normalizeAgentKitCommandID('bad\ncmd'), '')
+  assert.equal(composer.normalizeAgentKitCommandID('bad\u0000cmd'), '')
+  assert.equal(composer.normalizeAgentKitCommandID('a'.repeat(64)), 'a'.repeat(64))
+  assert.equal(composer.normalizeAgentKitCommandID('a'.repeat(65)), '')
+  assert.equal(composer.normalizeAgentKitCommandID(null), '')
+})
+
+test('planLeadingHarnessCommandInsert never produces inverted ranges and keeps single spaces between /plan, harness chip, and text', () => {
+  const applyPlan = (visibleText, chipText, plan) => {
+    assert.ok(plan.replaceStart <= plan.replaceEnd, `inverted range: ${plan.replaceStart} > ${plan.replaceEnd}`)
+    const inserted = `${plan.needsLeadingSpace ? ' ' : ''}${chipText}${plan.needsTrailingSpace ? ' ' : ''}`
+    return visibleText.slice(0, plan.replaceStart) + inserted + visibleText.slice(plan.replaceEnd)
+  }
+
+  // Scenario: [/plan] world -> user types /com after [/plan]  -> deleting /com at 6..10 leaves "/plan  world" (removedTokenStart=6).
+  const betweenPlanAndText = composer.planLeadingHarnessCommandInsert({
+    visibleText: '/plan  world',
+    planEndOffset: 5,
+    removedTokenStart: 6,
+    chipLength: '/compact'.length,
+  })
+  assert.equal(betweenPlanAndText.replaceStart, 6)
+  assert.equal(betweenPlanAndText.replaceEnd, 7)
+  assert.equal(applyPlan('/plan  world', '/compact', betweenPlanAndText), '/plan /compact world')
+  assert.equal(betweenPlanAndText.nextCaret, '/plan /compact '.length)
+
+  // Scenario: [/plan]/com world (no space before /com) -> deleting /com at 5..9 leaves "/plan world" (removedTokenStart=5).
+  const tightPlanAndText = composer.planLeadingHarnessCommandInsert({
+    visibleText: '/plan world',
+    planEndOffset: 5,
+    removedTokenStart: 5,
+    chipLength: '/compact'.length,
+  })
+  assert.equal(applyPlan('/plan world', '/compact', tightPlanAndText), '/plan /compact world')
+  assert.equal(tightPlanAndText.nextCaret, '/plan /compact '.length)
+
+  // Scenario: [/plan]/com (nothing after, no space) -> adds both leading and trailing single spaces.
+  const bareAfterTightPlan = composer.planLeadingHarnessCommandInsert({
+    visibleText: '/plan',
+    planEndOffset: 5,
+    removedTokenStart: 5,
+    chipLength: '/compact'.length,
+  })
+  assert.equal(applyPlan('/plan', '/compact', bareAfterTightPlan), '/plan /compact ')
+  assert.equal(bareAfterTightPlan.nextCaret, '/plan /compact '.length)
+
+  // Scenario: [/plan] check auth /com -> deleting /com at 17..21 leaves "/plan check auth " (removedTokenStart=17).
+  const trailingSlashAfterPlan = composer.planLeadingHarnessCommandInsert({
+    visibleText: '/plan check auth ',
+    planEndOffset: 5,
+    removedTokenStart: 17,
+    chipLength: '/compact'.length,
+  })
+  assert.equal(applyPlan('/plan check auth ', '/compact', trailingSlashAfterPlan), '/plan /compact check auth ')
+  assert.equal(trailingSlashAfterPlan.nextCaret, '/plan /compact check auth '.length)
+
+  // Scenario: /com world (no /plan) -> deleting /com at 0..4 leaves " world" (removedTokenStart=0).
+  const leadingNoPlan = composer.planLeadingHarnessCommandInsert({
+    visibleText: ' world',
+    planEndOffset: 0,
+    removedTokenStart: 0,
+    chipLength: '/compact'.length,
+  })
+  assert.equal(applyPlan(' world', '/compact', leadingNoPlan), '/compact world')
+  assert.equal(leadingNoPlan.nextCaret, '/compact '.length)
+
+  assert.match(composerSource, /planLeadingHarnessCommandInsert\(/)
+  assert.match(composerSource, /if \(start > end\) return null/)
+  assert.match(composerSource, /if \(start > end\) return false/)
 })

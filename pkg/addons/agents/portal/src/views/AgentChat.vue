@@ -28,7 +28,7 @@ import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITextSelectionMenu from '@portal/agentkit/AITextSelectionMenu.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
-import { assistantComposerPlainContent, MAX_AGENTKIT_COMPOSER_PARTS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
+import { assistantComposerPlainContent, isPlanCommandID, MAX_AGENTKIT_COMPOSER_PARTS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
 import { welcomeFirstName as extractWelcomeFirstName } from '@portal/agentkit/welcome'
 import type { AgentWorkbenchSideQuestion } from '../agent-workbench'
 import { detectAIModelBrand, harnessLabelForName, providerTypeForHarness } from '@portal/agentkit/modelBrand'
@@ -2336,13 +2336,14 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
   if (!props.sideQuestion) {
     const badge = harnessCommandBadge.value
     for (const cmd of harnessCommands.value) {
-      const key = cmd.name.toLowerCase()
-      if (!cmd.name || seen.has(key)) continue
+      const name = normalizeAgentKitCommandID(cmd.name)
+      const key = name.toLowerCase()
+      if (!name || seen.has(key)) continue
       seen.add(key)
       cmds.push({
-        id: cmd.name,
-        label: cmd.name,
-        description: cmd.description || `Run /${cmd.name}`,
+        id: name,
+        label: name,
+        description: cmd.description || `Run /${name}`,
         action: true,
         inline: true,
         icon: 'harness',
@@ -2593,9 +2594,9 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     ? (text ? [{ type: 'text' as const, text }] : [])
     : (handoff ? (handoff.contentParts ?? []) : contentParts.value)
   const hasPlanCommandChip = !isHandoff && !isDirect && !props.sideQuestion
-    && rawParts.some(part => part.type === 'command' && part.commandID.trim().toLowerCase() === 'plan')
+    && rawParts.some(part => part.type === 'command' && isPlanCommandID(part.commandID))
   const promptParts = hasPlanCommandChip
-    ? rawParts.filter(part => part.type !== 'command' || part.commandID.trim().toLowerCase() !== 'plan')
+    ? rawParts.filter(part => part.type !== 'command' || !isPlanCommandID(part.commandID))
     : rawParts
   const inlineParts = inlineMessageParts(promptParts)
   const labelForSkill = (skillID: string) =>

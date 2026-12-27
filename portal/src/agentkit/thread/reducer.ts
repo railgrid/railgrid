@@ -22,7 +22,7 @@ import type {
   AgentQuestion, AvailableCommand, ChatMessage, ChatProgress, ChatTraceBlock, ConfigOption, ConfigOptionValue, ContextUsage, DelegatedCall, Item, PendingApproval, PlanReviewCard, PreviewAnnotation, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolDiff, ToolLocation, ToolUI, Turn,
   TurnStatus, Usage,
 } from './types'
-import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
+import { isPlanCommandID, MAX_AGENTKIT_COMMAND_ID_CHARS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, type AgentKitComposerPart } from '../composer'
 import { isAITurnProgressActive, type AIMarkdownPlanView, type AIPlanStepStatus, type AIPlanStepView, type AIPlanView, type AITurnProgressStatus } from '../conversation'
 import { compareTimestamps, isTimestampNewer } from './sessionFreshness'
 
@@ -325,7 +325,7 @@ function parseAvailableCommandsData(raw: Record<string, unknown>): AvailableComm
   const seen = new Set<string>()
   for (const entry of list.slice(0, 64)) {
     const obj = record(entry)
-    const name = typeof obj.name === 'string' ? obj.name.trim().replace(/^\/+/, '') : ''
+    const name = normalizeAgentKitCommandID(obj.name)
     if (!name || seen.has(name.toLowerCase())) continue
     seen.add(name.toLowerCase())
     const description = typeof obj.description === 'string' && obj.description.trim() ? obj.description.trim() : undefined
@@ -1160,10 +1160,10 @@ export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
       continue
     }
     if (candidate.type === 'command' && typeof candidate.commandID === 'string') {
-      const commandID = candidate.commandID.trim()
-      if (!commandID || commandID.toLowerCase() === 'plan' || seenCommand) continue
+      const commandID = normalizeAgentKitCommandID(candidate.commandID)
+      if (!commandID || isPlanCommandID(commandID) || seenCommand) continue
       seenCommand = true
-      const label = typeof candidate.label === 'string' && candidate.label.trim() ? candidate.label.trim().slice(0, 64) : undefined
+      const label = typeof candidate.label === 'string' && candidate.label.trim() ? candidate.label.trim().slice(0, MAX_AGENTKIT_COMMAND_ID_CHARS) : undefined
       out.push({ type: 'command', commandID, ...(label ? { label } : {}) })
       continue
     }

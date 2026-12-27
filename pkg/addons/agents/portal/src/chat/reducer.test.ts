@@ -1146,7 +1146,12 @@ describe('reducer', () => {
           data: {
             contentParts: [
               { type: 'command', commandID: 'plan', label: 'plan' },
-              { type: 'command', commandID: ' grill-me ', label: ' grill-me ' },
+              { type: 'command', commandID: '/plan', label: 'plan' },
+              { type: 'command', commandID: '///', label: '///' },
+              { type: 'command', commandID: 'bad cmd', label: 'bad cmd' },
+              { type: 'command', commandID: 'bad\u0000cmd', label: 'bad' },
+              { type: 'command', commandID: 'a'.repeat(65), label: 'too-long' },
+              { type: 'command', commandID: ' /grill-me ', label: ' grill-me ' },
               { type: 'command', commandID: 'compact', label: 'compact' },
               { type: 'text', text: ' design auth' },
             ],

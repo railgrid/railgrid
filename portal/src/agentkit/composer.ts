@@ -231,8 +231,23 @@ export interface AgentKitSlashCommand {
   inputHint?: string
 }
 
-export function isPlanCommandID(commandID: string): boolean {
-  return commandID.trim().toLowerCase() === 'plan'
+export const MAX_AGENTKIT_COMMAND_ID_CHARS = 64
+
+/**
+ * Validate and normalize an inline slash command identifier: trim, strip
+ * leading slashes, reject whitespace/control characters or overlong IDs, and
+ * return '' when invalid.
+ */
+export function normalizeAgentKitCommandID(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const cleaned = raw.trim().replace(/^\/+/, '')
+  if (!cleaned || cleaned.length > MAX_AGENTKIT_COMMAND_ID_CHARS) return ''
+  if (/[\s\u0000-\u001F\u007F]/u.test(cleaned)) return ''
+  return cleaned
+}
+
+export function isPlanCommandID(commandID: unknown): boolean {
+  return normalizeAgentKitCommandID(commandID).toLowerCase() === 'plan'
 }
 
 export function isHarnessSlashCommand(command: Pick<AgentKitSlashCommand, 'source' | 'icon'>): boolean {
@@ -330,9 +345,9 @@ export function applyInlineCommandPart(
   parts: readonly AgentKitComposerPart[],
   command: Pick<AgentKitSlashCommand, 'id' | 'label'>,
 ): AgentKitComposerPart[] {
-  const commandID = command.id.trim()
+  const commandID = normalizeAgentKitCommandID(command.id)
   if (!commandID) return [...parts]
-  const label = command.label?.trim() || commandID
+  const label = command.label?.trim().slice(0, MAX_AGENTKIT_COMMAND_ID_CHARS) || commandID
   const nextPart: AgentKitComposerPart = { type: 'command', commandID, label }
 
   if (isPlanCommandID(commandID)) {
@@ -351,7 +366,7 @@ export function applyInlineCommandPart(
   const existingIndex = parts.findIndex((part) => part.type === 'command' && !isPlanCommandID(part.commandID))
   if (existingIndex >= 0) {
     const existing = parts[existingIndex] as Extract<AgentKitComposerPart, { type: 'command' }>
-    if (existing.commandID.trim().toLowerCase() === commandID.toLowerCase()) {
+    if (normalizeAgentKitCommandID(existing.commandID).toLowerCase() === commandID.toLowerCase()) {
       return [...parts]
     }
     const out: AgentKitComposerPart[] = []
@@ -392,6 +407,43 @@ export function applyInlineCommandPart(
   }
   out.push(...after)
   return out
+}
+
+export interface LeadingHarnessCommandInsertPlan {
+  replaceStart: number
+  replaceEnd: number
+  needsLeadingSpace: boolean
+  needsTrailingSpace: boolean
+  nextCaret: number
+}
+
+/**
+ * Compute safe, non-inverted DOM replacement offsets and caret position for
+ * inserting a leading harness command chip (optionally right after a leading
+ * /plan chip), consuming duplicate separating spaces cleanly.
+ */
+export function planLeadingHarnessCommandInsert(params: {
+  visibleText: string
+  planEndOffset: number
+  removedTokenStart: number | null
+  chipLength: number
+}): LeadingHarnessCommandInsertPlan {
+  const { visibleText, removedTokenStart, chipLength } = params
+  const planEnd = Math.max(0, Math.min(params.planEndOffset, visibleText.length))
+  const leadingSepMatch = /^[ \t]+/.exec(visibleText.slice(planEnd))
+  const leadingSepLen = leadingSepMatch ? leadingSepMatch[0].length : 0
+  const wsEnd = planEnd + leadingSepLen
+  const needsLeadingSpace = planEnd > 0 && leadingSepLen === 0
+  const replaceStart = planEnd > 0 ? planEnd + Math.min(1, leadingSepLen) : 0
+  const replaceEnd = Math.max(replaceStart, wsEnd)
+  const afterChar = visibleText.slice(replaceEnd, replaceEnd + 1)
+  const needsTrailingSpace = !afterChar || !/\s/.test(afterChar)
+  const insertedLen = (needsLeadingSpace ? 1 : 0) + chipLength + (needsTrailingSpace ? 1 : 0)
+  const replacedLen = replaceEnd - replaceStart
+  const nextCaret = removedTokenStart !== null && removedTokenStart > wsEnd
+    ? removedTokenStart + (insertedLen - replacedLen)
+    : replaceStart + insertedLen
+  return { replaceStart, replaceEnd, needsLeadingSpace, needsTrailingSpace, nextCaret }
 }
 
 export const MAX_AGENTKIT_COMPOSER_PARTS = 64

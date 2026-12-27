@@ -19,11 +19,12 @@ async function load(file, deps = {}) {
   return mod.exports
 }
 
+const composer = await load('../agentkit/composer.ts')
 const sse = await load('../agentkit/thread/sse.ts')
 const projectImport = await load('../agentkit/projectImport.ts', { './thread/sse': sse })
 const edgeWorkspace = await load('../agentkit/edgeWorkspace.ts', { './projectImport': projectImport })
 const page = await load('pageContext.ts')
-const handoff = await load('chatHandoff.ts', { '../agentkit/edgeWorkspace': edgeWorkspace })
+const handoff = await load('chatHandoff.ts', { '../agentkit/edgeWorkspace': edgeWorkspace, '../agentkit/composer': composer })
 const registry = await load('viewStateRegistry.ts', { './pageContext': page })
 
 const catalog = [
@@ -213,7 +214,7 @@ test('a handoff is taken once, by its own key, within its time', () => {
   })
   assert.equal(handoff.takeChatHandoffPayload(key, 1000), undefined)
 
-  // Non-plan inline command chips survive handoff (capped to one), while /plan is stripped.
+  // Non-plan inline command chips survive handoff (capped to one), while /plan and invalid IDs are dropped.
   handoff.offerChatHandoff(
     key,
     '',
@@ -221,7 +222,12 @@ test('a handoff is taken once, by its own key, within its time', () => {
     undefined,
     [
       { type: 'command', commandID: 'plan', label: 'plan' },
-      { type: 'command', commandID: ' compact ', label: ' compact ' },
+      { type: 'command', commandID: '/plan', label: 'plan' },
+      { type: 'command', commandID: '///', label: '///' },
+      { type: 'command', commandID: 'bad cmd', label: 'bad cmd' },
+      { type: 'command', commandID: 'bad\ncmd', label: 'bad' },
+      { type: 'command', commandID: 'a'.repeat(65), label: 'too-long' },
+      { type: 'command', commandID: ' /compact ', label: ' compact ' },
       { type: 'command', commandID: 'review', label: 'review' },
     ],
   )
@@ -229,6 +235,21 @@ test('a handoff is taken once, by its own key, within its time', () => {
     text: '',
     contentParts: [{ type: 'command', commandID: 'compact', label: 'compact' }],
   })
+
+  // Handoff containing only invalid or /plan command parts is dropped completely.
+  handoff.offerChatHandoff(
+    key,
+    '',
+    1000,
+    undefined,
+    [
+      { type: 'command', commandID: '/plan' },
+      { type: 'command', commandID: '///' },
+      { type: 'command', commandID: 'bad\u0000id' },
+      { type: 'command', commandID: 'x'.repeat(65) },
+    ],
+  )
+  assert.equal(handoff.takeChatHandoffPayload(key, 1000), undefined)
 })
 
 test('a page asks for skills by tag, in the turn\'s data and not in the envelope', () => {

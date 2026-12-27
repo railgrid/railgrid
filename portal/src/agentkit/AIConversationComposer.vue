@@ -9,7 +9,9 @@ import {
   agentKitResourceSelectionKey,
   formatAgentKitQuoteLabel,
   isPlanCommandID,
+  normalizeAgentKitCommandID,
   parseAgentKitActionCommand,
+  planLeadingHarnessCommandInsert,
   MAX_AGENTKIT_COMPOSER_PARTS,
   MAX_AGENTKIT_COMPOSER_CHIPS,
   MAX_AGENTKIT_QUOTE_CHARS,
@@ -417,9 +419,10 @@ function chipLabel(part: AgentKitComposerPart): string {
       || part.skillID
   }
   if (part.type === 'command') {
+    const commandID = normalizeAgentKitCommandID(part.commandID)
     const label = part.label?.trim()
-      || props.commands.find((command) => command.id === part.commandID)?.label?.trim()
-      || part.commandID
+      || props.commands.find((command) => normalizeAgentKitCommandID(command.id).toLowerCase() === commandID.toLowerCase())?.label?.trim()
+      || commandID
     return label.startsWith('/') ? label : `/${label}`
   }
   if (part.type === 'resource') return localResources.value[part.resourceIndex]?.resourceRef.name || `resource ${part.resourceIndex + 1}`
@@ -445,7 +448,7 @@ function createCommandIconSVG(commandID: string): SVGSVGElement {
   svg.setAttribute('stroke-linecap', 'round')
   svg.setAttribute('stroke-linejoin', 'round')
   svg.setAttribute('aria-hidden', 'true')
-  if (commandID.trim().toLowerCase() === 'plan') {
+  if (isPlanCommandID(commandID)) {
     const rect = document.createElementNS(QUOTE_SVG_NS, 'rect')
     rect.setAttribute('x', '8')
     rect.setAttribute('y', '2')
@@ -664,8 +667,11 @@ function partsFromDOM(): AgentKitComposerPart[] {
       const kind = segment.node.dataset.assistantChip
       if (kind === 'skill' && segment.node.dataset.skillID) append({ type: 'skill', skillID: segment.node.dataset.skillID })
       if (kind === 'command' && segment.node.dataset.commandID) {
-        const label = segment.node.dataset.commandLabel
-        append({ type: 'command', commandID: segment.node.dataset.commandID, ...(label ? { label } : {}) })
+        const commandID = normalizeAgentKitCommandID(segment.node.dataset.commandID)
+        if (commandID) {
+          const label = segment.node.dataset.commandLabel
+          append({ type: 'command', commandID, ...(label ? { label } : {}) })
+        }
       }
       if (kind === 'resource' && segment.node.dataset.resourceIndex) {
         const resourceIndex = Number(segment.node.dataset.resourceIndex)
@@ -844,6 +850,7 @@ function focusEditor(restore = true) {
 }
 
 function rangeForOffsets(start: number, end: number): Range | null {
+  if (start > end) return null
   const from = boundaryAt(start)
   const to = boundaryAt(end, true)
   if (!from || !to) return null
@@ -858,6 +865,7 @@ function rangeForOffsets(start: number, end: number): Range | null {
 }
 
 function replaceOffsets(start: number, end: number, node?: Node): boolean {
+  if (start > end) return false
   const range = rangeForOffsets(start, end)
   if (!range) return false
   range.deleteContents()
@@ -1353,20 +1361,14 @@ function replaceSlashWithPart(part: Exclude<AgentKitComposerPart, { type: 'text'
   closePalette()
 }
 
-function leadingHarnessInsertOffset(): number {
-  const segments = collectSegments()
-  const first = segments[0]
+function leadingPlanEndOffset(): number {
+  const first = collectSegments()[0]
   if (
     first?.kind === 'chip'
     && first.node instanceof HTMLElement
     && first.node.dataset.assistantChip === 'command'
     && isPlanCommandID(first.node.dataset.commandID || '')
   ) {
-    const second = segments[1]
-    if (second?.kind === 'text') {
-      const ws = /^[ \t]+/.exec(segmentText(second.node))
-      if (ws) return first.end + ws[0].length
-    }
     return first.end
   }
   return 0
@@ -1375,8 +1377,13 @@ function leadingHarnessInsertOffset(): number {
 function insertLeadingHarnessCommandChip(command: AgentKitSlashCommand) {
   const editor = editorRef.value
   if (!editor) return
+  const normalizedID = normalizeAgentKitCommandID(command.id)
+  if (!normalizedID || isPlanCommandID(normalizedID)) {
+    closePalette()
+    return
+  }
+  const normalizedLabel = command.label?.trim() || normalizedID
   const token = slashTokenRef.value
-  const hadToken = Boolean(token)
   let removedTokenStart: number | null = null
   if (token) {
     removedTokenStart = token.start
@@ -1388,9 +1395,9 @@ function insertLeadingHarnessCommandChip(command: AgentKitSlashCommand) {
   const existing = existingCommandChips[0]
 
   if (existing) {
-    const existingID = (existing.dataset.commandID || '').trim().toLowerCase()
+    const existingID = normalizeAgentKitCommandID(existing.dataset.commandID || '').toLowerCase()
     for (let i = 1; i < existingCommandChips.length; i++) existingCommandChips[i].remove()
-    if (existingID === command.id.trim().toLowerCase()) {
+    if (existingID === normalizedID.toLowerCase()) {
       emitState()
       closePalette()
       return
@@ -1399,7 +1406,7 @@ function insertLeadingHarnessCommandChip(command: AgentKitSlashCommand) {
     const oldLen = existingSegment ? existingSegment.end - existingSegment.start : segmentText(existing).length
     const oldStart = existingSegment?.start ?? 0
     const prevCaret = removedTokenStart ?? caretOffset()
-    const replacement = createChip({ type: 'command', commandID: command.id, label: command.label })
+    const replacement = createChip({ type: 'command', commandID: normalizedID, label: normalizedLabel })
     const newLen = segmentText(replacement).length
     existing.replaceWith(replacement)
     let addedSpace = 0
@@ -1419,46 +1426,22 @@ function insertLeadingHarnessCommandChip(command: AgentKitSlashCommand) {
     return
   }
 
-  const insertAt = leadingHarnessInsertOffset()
-  const visibleBeforeInsert = visibleTextFromDOM()
-  if (hadToken && removedTokenStart !== null) {
-    const between = visibleBeforeInsert.slice(insertAt, removedTokenStart)
-    if (!between.trim() && (insertAt === 0 || /\s$/.test(visibleBeforeInsert.slice(0, insertAt)))) {
-      const chip = createChip({ type: 'command', commandID: command.id, label: command.label })
-      if (replaceOffsets(insertAt, removedTokenStart, chip)) {
-        const afterOffset = insertAt + segmentText(chip).length
-        const nextChar = visibleTextFromDOM().slice(afterOffset, afterOffset + 1)
-        if (!nextChar || !/\s/.test(nextChar)) {
-          chip.after(document.createTextNode(' '))
-          setCaretOffset(afterOffset + 1, true)
-        } else {
-          setCaretOffset(afterOffset + 1, true)
-        }
-        saveSelection()
-        emitState()
-        closePalette()
-        return
-      }
-    }
-  }
-
-  const chip = createChip({ type: 'command', commandID: command.id, label: command.label })
-  const chipLen = segmentText(chip).length
-  const needsLeadingSpace = insertAt > 0 && !/\s$/.test(visibleBeforeInsert.slice(0, insertAt))
-  const afterChar = visibleBeforeInsert.slice(insertAt, insertAt + 1)
-  const needsTrailingSpace = !afterChar || !/\s/.test(afterChar)
-  const range = rangeForOffsets(insertAt, insertAt)
+  const chip = createChip({ type: 'command', commandID: normalizedID, label: normalizedLabel })
+  const plan = planLeadingHarnessCommandInsert({
+    visibleText: visibleTextFromDOM(),
+    planEndOffset: leadingPlanEndOffset(),
+    removedTokenStart,
+    chipLength: segmentText(chip).length,
+  })
+  const range = rangeForOffsets(plan.replaceStart, plan.replaceEnd)
   if (!range) return
+  range.deleteContents()
   const fragment = document.createDocumentFragment()
-  if (needsLeadingSpace) fragment.append(document.createTextNode(' '))
+  if (plan.needsLeadingSpace) fragment.append(document.createTextNode(' '))
   fragment.append(chip)
-  if (needsTrailingSpace) fragment.append(document.createTextNode(' '))
+  if (plan.needsTrailingSpace) fragment.append(document.createTextNode(' '))
   range.insertNode(fragment)
-  const insertedDelta = (needsLeadingSpace ? 1 : 0) + chipLen + (needsTrailingSpace ? 1 : 0)
-  const nextCaret = hadToken && removedTokenStart !== null && removedTokenStart > insertAt
-    ? removedTokenStart + insertedDelta
-    : insertAt + insertedDelta
-  setCaretOffset(nextCaret, true)
+  setCaretOffset(plan.nextCaret, true)
   saveSelection()
   emitState()
   closePalette()
@@ -1466,7 +1449,12 @@ function insertLeadingHarnessCommandChip(command: AgentKitSlashCommand) {
 
 function handleInvokeCommand(command: AgentKitSlashCommand) {
   if (command.inline) {
-    if (isPlanCommandID(command.id)) {
+    const normalizedID = normalizeAgentKitCommandID(command.id)
+    if (!normalizedID) {
+      closePalette()
+      return
+    }
+    if (isPlanCommandID(normalizedID)) {
       if (localParts.value.some((p) => p.type === 'command' && isPlanCommandID(p.commandID))) {
         const token = slashTokenRef.value
         if (token) {
@@ -1476,10 +1464,10 @@ function handleInvokeCommand(command: AgentKitSlashCommand) {
         closePalette()
         return
       }
-      replaceSlashWithPart({ type: 'command', commandID: command.id, label: command.label })
+      replaceSlashWithPart({ type: 'command', commandID: normalizedID, label: command.label })
       return
     }
-    insertLeadingHarnessCommandChip(command)
+    insertLeadingHarnessCommandChip({ ...command, id: normalizedID })
     return
   }
   const token = slashTokenRef.value

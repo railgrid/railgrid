@@ -70,7 +70,7 @@ import { welcomeFirstName, welcomeGreeting } from '@/agentkit/welcome'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
 import { createAgentAttachmentTransport } from '@/agentkit/attachmentTransport'
 import { draftCommandIDs, draftReceipts, newSessionID } from '@/agentkit/thread/view'
-import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
+import { normalizeAgentKitCommandID, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@/agentkit/composer'
 import {
   detectAIModelBrand,
   harnessLabelForName,
@@ -640,7 +640,7 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
   if (activeAgentChoice.value?.runtimeType === 'Harness') {
     const badge = harnessCommandBadge.value
     for (const cmd of harnessSessionMeta.value.availableCommands) {
-      const name = cmd.name?.trim()
+      const name = normalizeAgentKitCommandID(cmd.name)
       if (!name) continue
       const key = name.toLowerCase()
       if (seen.has(key)) continue

@@ -23,6 +23,12 @@ const agentsOverlaySource = readFileSync(new URL('../stores/agentsOverlay.ts', i
 const agentsOverlayJs = ts.transpileModule(agentsOverlaySource.replace(/^import .*$/gm, ''), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText
+const composerSource = readFileSync(new URL('../agentkit/composer.ts', import.meta.url), 'utf8')
+const composerMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(composerSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(composerMod, composerMod.exports)
+const { normalizeAgentKitCommandID } = composerMod.exports
 const modelReasoningSource = readFileSync(new URL('../agentkit/modelReasoning.ts', import.meta.url), 'utf8')
 const modelReasoningMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(modelReasoningSource, {
@@ -273,7 +279,7 @@ function mountComposer(options = {}) {
     'createClusterEdgeWorkspaceClient', 'edgeFolderCatalogForEdge', 'loadEdgeWorkspaceDefault', 'localProjectCatalogForEdges', 'saveEdgeWorkspaceDefault', 'stripTransientWorkspaceFields',
     'selectWorkspaceActions', 'AINoModelsSetupCard', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
     'welcomeFirstName', 'welcomeGreeting',
-    'createAgentAttachmentTransport', 'draftCommandIDs', 'draftReceipts', 'newSessionID',
+    'createAgentAttachmentTransport', 'draftCommandIDs', 'draftReceipts', 'newSessionID', 'normalizeAgentKitCommandID',
     'detectAIModelBrand', 'harnessLabelForName', 'isHarnessProviderType', 'providerTypeForHarness', 'loadAgentModelPreference', 'saveAgentModelPreference', 'modelUnreadyMessage',
     'fetchClusterProviderUsage', 'mayReportProviderUsage',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
@@ -288,7 +294,7 @@ function mountComposer(options = {}) {
     createClusterEdgeWorkspaceClient, edgeFolderCatalogForEdge, loadEdgeWorkspaceDefault, localProjectCatalogForEdges, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields,
     selectWorkspaceActions, {}, {}, {},
     welcomeFirstName, welcomeGreeting,
-    createAgentAttachmentTransport, draftCommandIDs, draftReceipts, newSessionID,
+    createAgentAttachmentTransport, draftCommandIDs, draftReceipts, newSessionID, normalizeAgentKitCommandID,
     detectAIModelBrand, harnessLabelForName, isHarnessProviderType, providerTypeForHarness, loadAgentModelPreference, saveAgentModelPreference, modelUnreadyMessage,
     fetchClusterProviderUsage, mayReportProviderUsage,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
