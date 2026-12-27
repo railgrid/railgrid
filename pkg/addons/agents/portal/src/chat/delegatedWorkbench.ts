@@ -105,6 +105,8 @@ export function mergeDelegatedPullRequests(
   const seen = new Set(base.map(pr => pr.url || pr.key))
   const out = [...base]
   for (const g of groups) {
+    const label = (g.groupStatus?.label ?? '').trim().toLowerCase()
+    const state: TrackedPullRequest['state'] = label === 'merged' ? 'merged' : label === 'closed' ? 'closed' : 'open'
     const badges = g.groupStatus?.badges ?? []
     for (const badge of badges) {
       const href = badge.href?.trim()
@@ -122,7 +124,7 @@ export function mergeDelegatedPullRequests(
         number: Number(match?.[3] || 0),
         title: badge.label,
         url: href,
-        state: 'open',
+        state,
       })
     }
   }

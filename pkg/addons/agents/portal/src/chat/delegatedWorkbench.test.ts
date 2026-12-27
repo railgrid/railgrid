@@ -65,6 +65,13 @@ describe('delegatedWorkbench', () => {
     const prs = mergeDelegatedPullRequests([], groups)
     expect(prs).toHaveLength(1)
     expect(prs[0].number).toBe(5)
+    expect(prs[0].state).toBe('open')
+
+    const terminalPrs = mergeDelegatedPullRequests([], [
+      { ...groups[0], groupStatus: { label: 'Merged', tone: 'success', badges: [{ label: 'PR #6', href: 'https://github.com/org/repo/pull/6' }] } },
+      { ...groups[0], groupStatus: { label: 'Closed', tone: 'warning', badges: [{ label: 'PR #7', href: 'https://github.com/org/repo/pull/7' }] } },
+    ])
+    expect(terminalPrs.map(p => [p.number, p.state])).toEqual([[6, 'merged'], [7, 'closed']])
   })
 
   it('recognizes detached/terminal group statuses and filters out detached groups', () => {
