@@ -33,8 +33,19 @@ const visibleRows = computed(() => (!isSliceable.value || showAll.value) ? props
 const hiddenRows = computed(() => isSliceable.value ? props.rows.slice(ACTIVITY_COLLAPSED_ROW_LIMIT) : [])
 const sliceToggleLabel = computed(() => activitySliceToggleLabel(hiddenRows.value, showAll.value))
 const hiddenExpandedIds = computed(() => hiddenRows.value.filter(isExpanded).map(row => row.id))
+let lastPanelId: string | undefined
 let seenHiddenExpandedIds = new Set<string>()
-watch(hiddenExpandedIds, (ids) => {
+watch([() => props.panelId, isSliceable, hiddenExpandedIds], ([panelId, sliceable, ids]) => {
+  if (panelId !== lastPanelId) {
+    lastPanelId = panelId
+    showAll.value = false
+    seenHiddenExpandedIds = new Set()
+  }
+  if (!sliceable) {
+    showAll.value = false
+    seenHiddenExpandedIds = new Set()
+    return
+  }
   if (ids.some(id => !seenHiddenExpandedIds.has(id))) {
     showAll.value = true
   }
@@ -104,7 +115,7 @@ ensureAgentUIStyles()
               <template v-if="$slots.details" #details><slot name="details" :row="row" /></template>
             </AIActionRow>
           </div>
-          <button v-if="(!single || flat) && (flat || open) && isSliceable" type="button" class="k-ai-transcript-activity__more" :aria-expanded="showAll" :aria-controls="panelId" @click="toggleShowAll">{{ sliceToggleLabel }}</button>
+          <button v-if="(!single || flat) && (flat || open) && isSliceable" type="button" class="k-ai-transcript-activity__more" data-disclosure-scroll="none" :aria-expanded="showAll" :aria-controls="panelId" @click="toggleShowAll">{{ sliceToggleLabel }}</button>
         </div>
       </div>
     </Transition>

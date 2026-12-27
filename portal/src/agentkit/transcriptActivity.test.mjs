@@ -427,10 +427,55 @@ test('programmatically expanded hidden row auto-reveals, Show fewer stays collap
   }
 })
 
+test('panelId changes and shrinking to <= 8 rows reset slice expansion and seen hidden keys', async () => {
+  const ctx = mountActivity(makeRows(12), [], true)
+  try {
+    ctx.toggleShowAll()
+    assert.equal(ctx.showAll.value, true)
+
+    // Changing panelId to a plain >8 list resets showAll
+    ctx.props.panelId = 'test-activity-2'
+    await vue.nextTick()
+    assert.equal(ctx.showAll.value, false)
+    assert.equal(ctx.visibleRows.value.length, 8)
+
+    // Dismissing a hidden expanded row then switching panelId to a panel with
+    // that hidden row already expanded in the same tick auto-reveals cleanly
+    ctx.props.expandedRowKeys = ['10']
+    await vue.nextTick()
+    assert.equal(ctx.showAll.value, true)
+
+    ctx.toggleShowAll()
+    await vue.nextTick()
+    assert.equal(ctx.showAll.value, false)
+
+    ctx.props.panelId = 'test-activity-3'
+    await vue.nextTick()
+    assert.equal(ctx.showAll.value, true)
+    assert.equal(ctx.visibleRows.value.length, 12)
+
+    // Shrinking to <= 8 rows resets showAll and seen keys so regrowing starts sliced
+    ctx.props.expandedRowKeys = []
+    ctx.props.rows = makeRows(6)
+    await vue.nextTick()
+    assert.equal(ctx.isSliceable.value, false)
+    assert.equal(ctx.showAll.value, false)
+
+    ctx.props.rows = makeRows(12)
+    await vue.nextTick()
+    assert.equal(ctx.isSliceable.value, true)
+    assert.equal(ctx.showAll.value, false)
+    assert.equal(ctx.visibleRows.value.length, 8)
+  } finally {
+    ctx.scope.stop()
+  }
+})
+
 test('template and CSS replace bounded scrollbox with rendered slicing and preserve disclosure contracts', () => {
   assert.match(source, /<Transition\s+:css="animateDisclosure"\s+name="k-ai-disclosure">/)
   assert.match(source, /v-if="single \|\| open"/)
   assert.match(source, /v-for="row in visibleRows"/)
+  assert.match(source, /class="k-ai-transcript-activity__more"[^>]*data-disclosure-scroll="none"[^>]*:aria-controls="panelId"/)
   assert.doesNotMatch(source, /\bis-bounded\b/)
   assert.doesNotMatch(source, /\bonScroll\b/)
   assert.doesNotMatch(source, /\bscrollTop\b/)

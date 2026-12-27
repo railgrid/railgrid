@@ -17,6 +17,7 @@ export function useDisclosureScroll(): (event: MouseEvent) => void {
     const button = target instanceof Element ? target.closest<HTMLElement>('button[aria-controls][aria-expanded]') : null
     if (!button) return
     handled.add(event)
+    if (button.dataset.disclosureScroll === 'none') return
     cancel()
     const scroller = button.closest<HTMLElement>('.k-ai-transcript-scroll')
     if (!scroller) return
@@ -56,6 +57,7 @@ export function useDisclosureScroll(): (event: MouseEvent) => void {
         if (stopped) return
         const panel = button.ownerDocument.getElementById(panelID)
         if (!button.isConnected || !panel || button.getAttribute('aria-expanded') !== 'true') { stop(); return }
+        if (typeof Node !== 'undefined' && typeof button.compareDocumentPosition === 'function' && Boolean(button.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_PRECEDING)) { stop(); return }
         // The controlled region can be inside a clipped grid transition. Its
         // contents already have their final height; follow the wrapper's
         // visible edge instead. An ancestor containing the trigger is not

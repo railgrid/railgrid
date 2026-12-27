@@ -151,13 +151,26 @@ const hiddenExpandedByGroup = computed(() => {
   return map
 })
 
+let lastPanelId: string | undefined
 const seenHiddenExpandedByGroup = new Map<string, Set<string>>()
-watch(hiddenExpandedByGroup, (current) => {
+watch([() => props.panelId, hiddenExpandedByGroup], ([panelId, current]) => {
   let nextExpanded: Set<string> | undefined
+  if (panelId !== lastPanelId) {
+    lastPanelId = panelId
+    seenHiddenExpandedByGroup.clear()
+    nextExpanded = new Set()
+  }
+  const baseExpanded = nextExpanded ?? expandedSliceGroups.value
+  for (const key of baseExpanded) {
+    if (!current.has(key)) {
+      if (!nextExpanded) nextExpanded = new Set(baseExpanded)
+      nextExpanded.delete(key)
+    }
+  }
   for (const [key, ids] of current) {
     const seen = seenHiddenExpandedByGroup.get(key) ?? new Set<string>()
     if (ids.some(id => !seen.has(id))) {
-      if (!nextExpanded) nextExpanded = new Set(expandedSliceGroups.value)
+      if (!nextExpanded) nextExpanded = new Set(baseExpanded)
       nextExpanded.add(key)
     }
     seenHiddenExpandedByGroup.set(key, new Set(ids))
@@ -248,6 +261,7 @@ watch(hiddenExpandedByGroup, (current) => {
           type="button"
           class="k-ai-activity-feed__more"
           :class="{ 'k-ai-activity-feed__more--ungrouped': !group.label }"
+          data-disclosure-scroll="none"
           :aria-expanded="expandedSliceGroups.has(group.key)"
           :aria-controls="groupPanelID(group)"
           @click="toggleGroupShowAll(group)"

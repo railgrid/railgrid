@@ -218,10 +218,77 @@ test('programmatically expanded hidden row auto-reveals only its group, respects
   }
 })
 
+test('panelId changes and non-sliceable/removed groups reset and prune expandedSliceGroups', async () => {
+  const groupA = { key: 'a', label: 'Group A', rows: makeRows('a', 12) }
+  const groupB = { key: 'b', label: 'Group B', rows: makeRows('b', 12) }
+
+  const ctx = mountFeed([groupA, groupB], [])
+  try {
+    ctx.toggleGroupShowAll(groupA)
+    assert.equal(ctx.expandedSliceGroups.value.has('a'), true)
+
+    // Shrinking group A to <= 8 rows prunes 'a' so regrowing starts sliced
+    ctx.props.groups = [{ key: 'a', label: 'Group A', rows: makeRows('a', 8) }, groupB]
+    await vue.nextTick()
+    assert.equal(ctx.expandedSliceGroups.value.has('a'), false)
+    ctx.props.groups = [groupA, groupB]
+    await vue.nextTick()
+    assert.equal(ctx.isGroupShowingAll(groupA), false)
+    assert.equal(ctx.visibleGroupRows(groupA).length, 8)
+
+    // Setting scrollable: false prunes 'a' so re-enabling slicing starts sliced
+    ctx.toggleGroupShowAll(groupA)
+    assert.equal(ctx.expandedSliceGroups.value.has('a'), true)
+    ctx.props.groups = [{ ...groupA, scrollable: false }, groupB]
+    await vue.nextTick()
+    assert.equal(ctx.expandedSliceGroups.value.has('a'), false)
+    ctx.props.groups = [groupA, groupB]
+    await vue.nextTick()
+    assert.equal(ctx.isGroupShowingAll(groupA), false)
+
+    // Removing a group prunes its key so re-adding starts sliced
+    ctx.toggleGroupShowAll(groupA)
+    assert.equal(ctx.expandedSliceGroups.value.has('a'), true)
+    ctx.props.groups = [groupB]
+    await vue.nextTick()
+    assert.equal(ctx.expandedSliceGroups.value.has('a'), false)
+    ctx.props.groups = [groupA, groupB]
+    await vue.nextTick()
+    assert.equal(ctx.isGroupShowingAll(groupA), false)
+
+    // Changing panelId resets expandedSliceGroups for a plain >8 group
+    ctx.toggleGroupShowAll(groupA)
+    assert.equal(ctx.expandedSliceGroups.value.has('a'), true)
+    ctx.props.panelId = 'test-feed-2'
+    await vue.nextTick()
+    assert.equal(ctx.expandedSliceGroups.value.size, 0)
+    assert.equal(ctx.isGroupShowingAll(groupA), false)
+
+    // Dismissing a hidden expanded row then changing panelId in the same tick
+    // to a panel where that hidden row is expanded auto-reveals cleanly
+    ctx.props.expandedRowKeys = ['b-11']
+    await vue.nextTick()
+    assert.equal(ctx.isGroupShowingAll(groupB), true)
+
+    ctx.toggleGroupShowAll(groupB)
+    await vue.nextTick()
+    assert.equal(ctx.isGroupShowingAll(groupB), false)
+
+    ctx.props.panelId = 'test-feed-3'
+    await vue.nextTick()
+    assert.equal(ctx.isGroupShowingAll(groupB), true)
+    assert.equal(ctx.visibleGroupRows(groupB).length, 12)
+  } finally {
+    ctx.scope.stop()
+  }
+})
+
 test('AIActivityFeed template and activity.css remove scrollable clamp and style slice toggle cleanly', () => {
   assert.match(source, /v-for="row in visibleGroupRows\(group\)"/)
   assert.match(source, /class="k-ai-activity-feed__more"/)
   assert.match(source, /'k-ai-activity-feed__more--ungrouped': !group\.label/)
+  assert.match(source, /data-disclosure-scroll="none"/)
+  assert.match(source, /:aria-controls="groupPanelID\(group\)"/)
   assert.doesNotMatch(source, /isGroupScrollable/)
   assert.doesNotMatch(source, /k-ai-activity-feed__group-rows--scrollable/)
   assert.doesNotMatch(activityCss, /\.k-ai-activity-feed__group-rows--scrollable\b/)
