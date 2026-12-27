@@ -5,12 +5,18 @@ import {
   isDetachedGroupStatus,
   isTerminalGroupStatus,
   mergeDelegatedPullRequests,
+  safeExternalHref,
   workerStateLabel,
 } from './delegatedWorkbench'
+import { buildVerbTargetPath } from '../api'
+import {
+  enrichWorkbenchForEdgeWorkspace,
+  enrichWorkbenchForProject,
+  openAgentWorkbenchTab,
+  stripDelegatedWorkbenchTab,
+  createDefaultAgentWorkbenchState,
+} from '../agent-workbench'
 import type { SubagentChildEntry } from '../types'
-import delegatedGroupSource from '../components/DelegatedSubagentGroup.vue?raw'
-import agentWorkbenchSource from '../views/AgentWorkbench.vue?raw'
-import threadsWorkspaceSource from '../views/ThreadsWorkspace.vue?raw'
 
 function child(overrides: Partial<SubagentChildEntry> = {}): SubagentChildEntry {
   return {
@@ -117,19 +123,102 @@ describe('delegatedWorkbench', () => {
     expect(groups.map(g => g.groupId)).toEqual(['g-merged'])
   })
 
-  it('wires terminal Stop hiding, detach toast, and synchronous workbench blur', () => {
-    expect(delegatedGroupSource).toContain('isTerminalGroupStatus')
-    expect(delegatedGroupSource).toContain('showCancelAction')
-    expect(delegatedGroupSource).toContain('showDetachAction')
+  it('sanitizes external badge hrefs and rejects javascript/data PR URLs', () => {
+    expect(safeExternalHref('https://github.com/org/repo/pull/5')).toBe('https://github.com/org/repo/pull/5')
+    expect(safeExternalHref('http://example.com/status')).toBe('http://example.com/status')
+    expect(safeExternalHref('javascript:alert(1)')).toBeNull()
+    expect(safeExternalHref('data:text/html,<script>alert(1)</script>')).toBeNull()
+    expect(safeExternalHref('vbscript:msgbox(1)')).toBeNull()
+    expect(safeExternalHref('not a url')).toBeNull()
 
-    expect(threadsWorkspaceSource).toContain('const delegatedBusyAction = ref(false)')
-    expect(threadsWorkspaceSource).toContain(':busy-action="delegatedBusyAction"')
-    expect(threadsWorkspaceSource).toContain("toast('ok', 'Detached from thread.')")
-    expect(threadsWorkspaceSource).toContain("toast('ok', 'Stopped delegated group.')")
+    const groups = groupSubagentChildren([
+      child({
+        subagent: {
+          ...child().subagent,
+          groupStatus: {
+            label: 'Merged',
+            tone: 'success',
+            badges: [
+              { label: 'Evil PR', href: 'javascript:alert(1)//org/repo/pull/99' },
+              { label: 'Data PR', href: 'data:text/plain,/org/repo/pull/98' },
+              { label: 'Real PR', href: 'https://github.com/org/repo/pull/5/files' },
+            ],
+          },
+        },
+      }),
+    ])
+    // Rejects unsafe URLs, canonicalizes /files URL, and upgrades existing open PR to merged.
+    const merged = mergeDelegatedPullRequests([
+      {
+        key: 'github:github.com:org/repo#5',
+        provider: 'github',
+        host: 'github.com',
+        owner: 'org',
+        repo: 'repo',
+        number: 5,
+        title: 'PR #5',
+        url: 'https://github.com/org/repo/pull/5',
+        state: 'open',
+      },
+    ], groups)
+    expect(merged).toHaveLength(1)
+    expect(merged[0].state).toBe('merged')
+    expect(merged[0].number).toBe(5)
+  })
 
-    expect(agentWorkbenchSource).toContain("flush: 'sync'")
-    expect(agentWorkbenchSource).toContain('focused.blur()')
-    expect(agentWorkbenchSource).toContain(':inert="!isActive(')
+  it('orders groupStatus timestamps numerically across sub-second precision and promotes explicit groupTitle', () => {
+    const groups = groupSubagentChildren([
+      child({
+        sessionId: 's-1',
+        title: 'Fallback Title',
+        subagent: {
+          ...child().subagent,
+          groupTitle: '',
+          groupStatus: { label: 'Newer', tone: 'success', updatedAt: '2026-12-26T20:02:00.500Z' },
+        },
+      }),
+      child({
+        sessionId: 's-2',
+        subagent: {
+          ...child().subagent,
+          groupTitle: 'Explicit Group Title',
+          groupStatus: { label: 'Older', tone: 'info', updatedAt: '2026-12-26T20:02:00Z' },
+        },
+      }),
+    ])
+    expect(groups).toHaveLength(1)
+    expect(groups[0].groupTitle).toBe('Explicit Group Title')
+    expect(groups[0].groupStatus?.label).toBe('Newer')
+  })
+
+  it('validates verb target paths and prevents traversal or empty segments', () => {
+    expect(buildVerbTargetPath('root:ws', {
+      group: 'sample.example.com', version: 'v1alpha1', resource: 'items', name: 'my-item', verb: 'detach-thread',
+    })).toContain('/items/my-item/detach-thread')
+
+    expect(() => buildVerbTargetPath('root:ws', {
+      group: '', version: 'v1alpha1', resource: 'items', name: 'my-item', verb: 'cancel',
+    })).toThrow()
+    expect(() => buildVerbTargetPath('root:ws', {
+      group: 'sample.example.com', version: 'v1alpha1', resource: 'items', name: 'my-item', verb: '../delete',
+    })).toThrow()
+    expect(() => buildVerbTargetPath('root:ws', {
+      group: 'sample.example.com', version: 'v1alpha1', resource: 'items', name: 'my-item', verb: 'cancel?x=1',
+    })).toThrow()
+  })
+
+  it('preserves and strips the delegated workbench tab across edge/project enrichment', () => {
+    const withDelegated = openAgentWorkbenchTab(createDefaultAgentWorkbenchState(), 'delegated')
+    expect(withDelegated.tabs.some(t => t.kind === 'delegated')).toBe(true)
+
+    const enrichedEdge = enrichWorkbenchForEdgeWorkspace(withDelegated, 'code')
+    expect(enrichedEdge.tabs.some(t => t.kind === 'delegated')).toBe(true)
+
+    const enrichedProject = enrichWorkbenchForProject(withDelegated, 'preview')
+    expect(enrichedProject.tabs.some(t => t.kind === 'delegated')).toBe(true)
+
+    const stripped = stripDelegatedWorkbenchTab(withDelegated)
+    expect(stripped.tabs.some(t => t.kind === 'delegated')).toBe(false)
   })
 
   it('sorts children chronologically within each group with sessionId tie-break', () => {
@@ -143,8 +232,20 @@ describe('delegatedWorkbench', () => {
     expect(groups[0].children.map(c => c.sessionId)).toEqual(['s-impl', 's-rev', 's-aud-1', 's-aud-2'])
   })
 
-  it('renders optional worker summary and model in DelegatedSubagentGroup', () => {
-    expect(delegatedGroupSource).toContain('child.subagent.summary')
-    expect(delegatedGroupSource).toContain('child.subagent.model')
+  it('marks unseen blocked/failed workers unread when seenSet is provided', () => {
+    const groups = groupSubagentChildren([
+      child({
+        sessionId: 's-blocked',
+        subagent: { ...child().subagent, workerState: 'blocked' },
+      }),
+    ], new Set())
+    expect(groups[0].hasUnread).toBe(true)
+    const seenGroups = groupSubagentChildren([
+      child({
+        sessionId: 's-blocked',
+        subagent: { ...child().subagent, workerState: 'blocked' },
+      }),
+    ], new Set(['s-blocked']))
+    expect(seenGroups[0].hasUnread).toBe(false)
   })
 })

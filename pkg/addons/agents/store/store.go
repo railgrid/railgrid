@@ -134,6 +134,9 @@ type Store interface {
 	// HasDelegationGrant reports whether an active delegation grant exists for
 	// (cluster, grantee, parentAgent, parentSessionID, owner).
 	HasDelegationGrant(ctx context.Context, cluster, grantee, parentAgent, parentSessionID, owner string) (bool, error)
+	// DeleteDelegationGrantsByAgent removes all delegation grants whose
+	// parentAgent matches agent deletion cleanup.
+	DeleteDelegationGrantsByAgent(ctx context.Context, cluster, parentAgent string) error
 
 	// Close releases the store's connections.
 	Close() error

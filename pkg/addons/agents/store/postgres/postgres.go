@@ -583,3 +583,11 @@ func (s *Store) HasDelegationGrant(ctx context.Context, cluster, grantee, parent
 		cluster, grantee, parentAgent, parentSessionID, owner).Scan(&exists)
 	return exists, err
 }
+
+func (s *Store) DeleteDelegationGrantsByAgent(ctx context.Context, cluster, parentAgent string) error {
+	if cluster == "" || parentAgent == "" {
+		return invalid("cluster and parent agent")
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agents_delegation_grants WHERE cluster = $1 AND parent_agent = $2`, cluster, parentAgent)
+	return err
+}

@@ -1,3 +1,4 @@
+import { parsePullRequestURL } from '@portal/agentkit/thread/pullRequests'
 import type { RunSubagentGroupActions, RunSubagentGroupStatus, SubagentChildEntry, TrackedPullRequest } from '../types'
 
 export interface DelegatedSubagentGroupView {
@@ -11,19 +12,40 @@ export interface DelegatedSubagentGroupView {
   hasUnread: boolean
 }
 
+export function safeExternalHref(raw?: string | null): string | null {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
+    if (!parsed.host) return null
+    return parsed.href
+  } catch {
+    return null
+  }
+}
+
+function parseTimestampMs(raw?: string): number {
+  if (!raw) return Number.NaN
+  return Date.parse(raw)
+}
+
 export function groupSubagentChildren(
   children: readonly SubagentChildEntry[],
   seenSet?: ReadonlySet<string>,
 ): DelegatedSubagentGroupView[] {
   const byGroup = new Map<string, DelegatedSubagentGroupView>()
+  const hasExplicitTitle = new Set<string>()
   for (const child of children) {
     const sub = child.subagent
     if (!sub?.groupId) continue
+    const explicitTitle = sub.groupTitle?.trim() || ''
     let group = byGroup.get(sub.groupId)
     if (!group) {
+      if (explicitTitle) hasExplicitTitle.add(sub.groupId)
       group = {
         groupId: sub.groupId,
-        groupTitle: sub.groupTitle?.trim() || child.title || sub.groupId,
+        groupTitle: explicitTitle || child.title || sub.groupId,
         kindLabel: sub.kindLabel?.trim() || 'Delegated',
         addon: sub.addon?.trim() || '',
         ...(sub.groupStatus ? { groupStatus: sub.groupStatus } : {}),
@@ -33,10 +55,18 @@ export function groupSubagentChildren(
       }
       byGroup.set(sub.groupId, group)
     } else {
-      if (!group.groupTitle && sub.groupTitle?.trim()) group.groupTitle = sub.groupTitle.trim()
+      if (!hasExplicitTitle.has(sub.groupId) && explicitTitle) {
+        group.groupTitle = explicitTitle
+        hasExplicitTitle.add(sub.groupId)
+      }
       if (sub.groupStatus?.updatedAt) {
-        const prevAt = group.groupStatus?.updatedAt ?? ''
-        if (!prevAt || sub.groupStatus.updatedAt >= prevAt) group.groupStatus = sub.groupStatus
+        const nextMs = parseTimestampMs(sub.groupStatus.updatedAt)
+        const prevMs = parseTimestampMs(group.groupStatus?.updatedAt)
+        if (Number.isNaN(prevMs)) {
+          group.groupStatus = sub.groupStatus
+        } else if (!Number.isNaN(nextMs) && nextMs >= prevMs) {
+          group.groupStatus = sub.groupStatus
+        }
       } else if (!group.groupStatus && sub.groupStatus) {
         group.groupStatus = sub.groupStatus
       }
@@ -112,28 +142,40 @@ export function mergeDelegatedPullRequests(
   base: readonly TrackedPullRequest[],
   groups: readonly DelegatedSubagentGroupView[],
 ): TrackedPullRequest[] {
-  const seen = new Set(base.map(pr => pr.url || pr.key))
   const out = [...base]
+  const indexByKey = new Map<string, number>()
+  for (let i = 0; i < out.length; i++) {
+    const parsed = parsePullRequestURL(out[i].url || '')
+    const key = parsed?.key || out[i].key || out[i].url
+    if (key) indexByKey.set(key, i)
+  }
   for (const g of groups) {
     const label = (g.groupStatus?.label ?? '').trim().toLowerCase()
     const state: TrackedPullRequest['state'] = label === 'merged' ? 'merged' : label === 'closed' ? 'closed' : 'open'
     const badges = g.groupStatus?.badges ?? []
     for (const badge of badges) {
-      const href = badge.href?.trim()
-      if (!href || !/\/pull\/\d+/i.test(href) || seen.has(href)) continue
-      seen.add(href)
-      const match = href.match(/\/([^/]+)\/([^/]+)\/pull\/(\d+)/i)
-      let host = ''
-      try { host = new URL(href).host } catch { host = '' }
+      const safeHref = safeExternalHref(badge.href)
+      if (!safeHref) continue
+      const parsed = parsePullRequestURL(safeHref)
+      if (!parsed) continue
+      const existingIdx = indexByKey.get(parsed.key)
+      if (existingIdx !== undefined) {
+        out[existingIdx] = {
+          ...out[existingIdx],
+          state,
+        }
+        continue
+      }
+      indexByKey.set(parsed.key, out.length)
       out.push({
-        key: href,
-        provider: 'github',
-        host,
-        owner: match?.[1] || '',
-        repo: match?.[2] || '',
-        number: Number(match?.[3] || 0),
+        key: parsed.key,
+        provider: parsed.provider,
+        host: parsed.host,
+        owner: parsed.owner,
+        repo: parsed.repo,
+        number: parsed.number,
         title: badge.label,
-        url: href,
+        url: parsed.url,
         state,
       })
     }

@@ -194,11 +194,11 @@ export function enrichWorkbenchForEdgeWorkspace(
     tabs.push(cloneTab(builtInTabs[activeTab]))
   }
   for (const existingTab of retainedTabs) {
-    if (!tabs.some(tab => tab.id === existingTab.id) && (existingTab.kind === 'automation' || existingTab.kind === 'side-question' || existingTab.kind === 'ui-mock' || existingTab.kind === 'subagent')) {
+    if (!tabs.some(tab => tab.id === existingTab.id) && (existingTab.kind === 'automation' || existingTab.kind === 'side-question' || existingTab.kind === 'ui-mock' || existingTab.kind === 'subagent' || existingTab.kind === 'delegated')) {
       tabs.push(cloneTab(existingTab))
     }
   }
-  const nextActive = tabs.some(tab => tab.id === state.activeTabID && (tab.kind === 'side-question' || tab.kind === 'ui-mock' || tab.kind === 'subagent'))
+  const nextActive = tabs.some(tab => tab.id === state.activeTabID && (tab.kind === 'side-question' || tab.kind === 'ui-mock' || tab.kind === 'subagent' || tab.kind === 'delegated'))
     ? state.activeTabID
     : activeTab
   return normalizeAgentWorkbenchState({ tabs, activeTabID: nextActive })
@@ -268,11 +268,11 @@ export function enrichWorkbenchForProject(
     tabs.push(cloneTab(builtInTabs[activeTab]))
   }
   for (const agentTab of retainedAgentTabs) {
-    if (!tabs.some(tab => tab.id === agentTab.id) && (agentTab.kind === 'automation' || agentTab.kind === 'side-question' || agentTab.kind === 'ui-mock' || agentTab.kind === 'subagent')) {
+    if (!tabs.some(tab => tab.id === agentTab.id) && (agentTab.kind === 'automation' || agentTab.kind === 'side-question' || agentTab.kind === 'ui-mock' || agentTab.kind === 'subagent' || agentTab.kind === 'delegated')) {
       tabs.push(cloneTab(agentTab))
     }
   }
-  const nextActive = tabs.some(tab => tab.id === state.activeTabID && (tab.kind === 'side-question' || tab.kind === 'ui-mock' || tab.kind === 'subagent'))
+  const nextActive = tabs.some(tab => tab.id === state.activeTabID && (tab.kind === 'side-question' || tab.kind === 'ui-mock' || tab.kind === 'subagent' || tab.kind === 'delegated'))
     ? state.activeTabID
     : activeTab
   return normalizeAgentWorkbenchState({ tabs, activeTabID: nextActive })

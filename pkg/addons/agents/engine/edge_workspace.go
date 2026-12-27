@@ -448,41 +448,44 @@ func (a *Adapter) subagentGroupHasWorkspaceKey(ctx context.Context, cluster stri
 			}
 		}
 		// 2. Check sibling subagent sessions in the same (parentSessionId, groupId) and owner.
-		continueToken := ""
-		for {
-			page, lerr := a.store.ListSessions(ctx, scope, assistant.Viewer{System: true}, assistantstore.ListSessionsOptions{
-				SettingsMatch: map[string]string{
-					"kind":            sessionKindSubagent,
-					"parentSessionId": sub.ParentSessionID,
-				},
-				Limit:    assistantstore.MaxLimit,
-				Continue: continueToken,
-			})
-			if lerr != nil {
-				return false, lerr
+		for _, archived := range []bool{false, true} {
+			continueToken := ""
+			for {
+				page, lerr := a.store.ListSessions(ctx, scope, assistant.Viewer{System: true}, assistantstore.ListSessionsOptions{
+					Archived: archived,
+					SettingsMatch: map[string]string{
+						"kind":            sessionKindSubagent,
+						"parentSessionId": sub.ParentSessionID,
+					},
+					Limit:    assistantstore.MaxLimit,
+					Continue: continueToken,
+				})
+				if lerr != nil {
+					return false, lerr
+				}
+				for _, sib := range page.Sessions {
+					sibSub, ok := ParseSubagentSettings(sib.Settings)
+					if !ok || sibSub.Subagent == nil || sibSub.Subagent.GroupID != sub.Subagent.GroupID {
+						continue
+					}
+					sibOwner := strings.TrimSpace(sibSub.Owner)
+					if sibOwner == "" {
+						sibOwner = strings.TrimSpace(sib.CreatedBy)
+					}
+					allowSib := sib.Visibility == assistant.VisibilityShared ||
+						(session.Visibility != assistant.VisibilityShared && owner != "" && sibOwner == owner)
+					if !allowSib {
+						continue
+					}
+					if matchesKey(sib.RuntimeState) {
+						return true, nil
+					}
+				}
+				if page.Continue == "" {
+					break
+				}
+				continueToken = page.Continue
 			}
-			for _, sib := range page.Sessions {
-				sibSub, ok := ParseSubagentSettings(sib.Settings)
-				if !ok || sibSub.Subagent == nil || sibSub.Subagent.GroupID != sub.Subagent.GroupID {
-					continue
-				}
-				sibOwner := strings.TrimSpace(sibSub.Owner)
-				if sibOwner == "" {
-					sibOwner = strings.TrimSpace(sib.CreatedBy)
-				}
-				allowSib := sib.Visibility == assistant.VisibilityShared ||
-					(session.Visibility != assistant.VisibilityShared && owner != "" && sibOwner == owner)
-				if !allowSib {
-					continue
-				}
-				if matchesKey(sib.RuntimeState) {
-					return true, nil
-				}
-			}
-			if page.Continue == "" {
-				break
-			}
-			continueToken = page.Continue
 		}
 	}
 	return false, nil

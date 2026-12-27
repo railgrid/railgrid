@@ -35,6 +35,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -69,6 +70,7 @@ type Request struct {
 	SessionID       string
 	Session         *agentsv1alpha1.RunSessionSettings
 	SubagentGroupID string
+	Annotations     map[string]string
 	Delivery        *agentsv1alpha1.RunDelivery
 	IdempotencyKey string
 	// HarnessSettings and Repository are a harness run's.
@@ -147,10 +149,15 @@ func Create(ctx context.Context, c client.Client, s store.Store, cluster string,
 		},
 	}
 	run.Annotations = map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputPending}
+	for k, v := range req.Annotations {
+		if k != "" && k != agentsv1alpha1.RunInputAnnotation && v != "" {
+			run.Annotations[k] = v
+		}
+	}
 	if ns := run.Spec.Session; ns != nil && ns.Subagent != nil && ns.Subagent.GroupID != "" {
-		run.Labels[agentsv1alpha1.RunSubagentGroupLabel] = Label(ns.Subagent.GroupID)
+		run.Labels[agentsv1alpha1.RunSubagentGroupLabel] = SubagentGroupLabel(ns.Subagent.GroupID)
 	} else if g := strings.TrimSpace(req.SubagentGroupID); g != "" {
-		run.Labels[agentsv1alpha1.RunSubagentGroupLabel] = Label(g)
+		run.Labels[agentsv1alpha1.RunSubagentGroupLabel] = SubagentGroupLabel(g)
 	}
 	for k, v := range ParentLabels(req.ParentRunRef) {
 		run.Labels[k] = v
@@ -274,6 +281,74 @@ func Label(agent string) string {
 	return agent
 }
 
+// SubagentGroupLabel encodes an arbitrary group ID into a valid Kubernetes
+// label value without truncation collisions.
+func SubagentGroupLabel(groupID string) string {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" {
+		return ""
+	}
+	if len(validation.IsValidLabelValue(groupID)) == 0 {
+		return groupID
+	}
+	sum := sha256.Sum256([]byte(groupID))
+	return "g-" + hex.EncodeToString(sum[:])[:16]
+}
+
+// ValidateSubagentGroupStatus validates groupStatus fields and ensures every
+// badge href uses an http(s) URL or a safe root-relative path.
+func ValidateSubagentGroupStatus(gs *agentsv1alpha1.RunSubagentGroupStatus) error {
+	if gs == nil {
+		return nil
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(gs.Label)) > 128 {
+		return errors.New("groupStatus.label must be at most 128 characters")
+	}
+	switch strings.TrimSpace(gs.Tone) {
+	case "", "info", "success", "warning", "danger":
+	default:
+		return errors.New("groupStatus.tone must be info, success, warning, or danger")
+	}
+	if len(gs.Badges) > 8 {
+		return errors.New("groupStatus.badges must have at most 8 entries")
+	}
+	for i, b := range gs.Badges {
+		if utf8.RuneCountInString(strings.TrimSpace(b.Label)) > 64 {
+			return fmt.Errorf("groupStatus.badges[%d].label must be at most 64 characters", i)
+		}
+		switch strings.TrimSpace(b.Tone) {
+		case "", "info", "success", "warning", "danger":
+		default:
+			return fmt.Errorf("groupStatus.badges[%d].tone must be info, success, warning, or danger", i)
+		}
+		href := strings.TrimSpace(b.Href)
+		if href == "" {
+			continue
+		}
+		if strings.HasPrefix(href, "/") && !strings.HasPrefix(href, "//") {
+			continue
+		}
+		u, err := url.Parse(href)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("groupStatus.badges[%d].href must be an http(s) URL or root-relative path", i)
+		}
+	}
+	return nil
+}
+
+// ValidateAutomationSession checks session settings for Schedules and Triggers,
+// forbidding delegated subagent and private sessions.
+func ValidateAutomationSession(s *agentsv1alpha1.RunSessionSettings, agent *agentsv1alpha1.Agent) error {
+	s = NormalizeSession(s)
+	if s == nil {
+		return nil
+	}
+	if s.Kind == "subagent" || s.Visibility == "private" {
+		return errors.New("schedules and triggers cannot create delegated subagent or private sessions")
+	}
+	return ValidateSession(s, agent, false)
+}
+
 // Preview is the opening of an input.
 func Preview(input string) string {
 	input = strings.TrimSpace(input)
@@ -392,6 +467,12 @@ func ValidateSession(s *agentsv1alpha1.RunSessionSettings, agent *agentsv1alpha1
 		}
 		if len(sub.Model) > 128 {
 			return errors.New("session.subagent.model must be at most 128 characters")
+		}
+		if s.Visibility == "private" && s.Owner == "" {
+			return errors.New("session.owner is required for private delegated subagent sessions")
+		}
+		if err := ValidateSubagentGroupStatus(sub.GroupStatus); err != nil {
+			return fmt.Errorf("session.subagent.%w", err)
 		}
 	} else if s.Visibility == "private" {
 		return errors.New("session.visibility private is only allowed for delegated subagent sessions")

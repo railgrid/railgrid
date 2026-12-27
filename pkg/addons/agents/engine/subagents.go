@@ -26,6 +26,7 @@ import (
 	"time"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/agents/runs"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
@@ -82,11 +83,13 @@ type WakeSessionResult struct {
 
 // SteerSubagentRequest steers an active turn on a delegated subagent session.
 type SteerSubagentRequest struct {
-	Cluster   string
-	Agent     *agentsv1alpha1.Agent
-	SessionID string
-	Content   string
-	Caller    string
+	Cluster         string
+	Agent           *agentsv1alpha1.Agent
+	SessionID       string
+	TurnID          string
+	ClientRequestID string
+	Content         string
+	Caller          string
 }
 
 // UpdateSubagentGroupRequest updates groupStatus and/or workerState across
@@ -177,11 +180,14 @@ func (a *Adapter) ResolveTurn(ctx context.Context, req ResolveTurnRequest) (Reso
 	if turn.Cluster != req.Cluster {
 		return ResolvedParent{}, fmt.Errorf("%w: turn does not belong to cluster %q", ErrSubagentForbidden, req.Cluster)
 	}
+	if !turn.Status.Active() {
+		return ResolvedParent{}, fmt.Errorf("%w: turn is no longer active", ErrSubagentForbidden)
+	}
 	if !chat(turn.Trigger) {
 		return ResolvedParent{}, fmt.Errorf("%w: only interactive chat turns may delegate parent threads", ErrSubagentForbidden)
 	}
 	actor := strings.TrimSpace(turn.Actor)
-	if actor == "" || strings.HasPrefix(actor, "system:") {
+	if actor == "" || actor == "system" || strings.HasPrefix(actor, "system:") {
 		return ResolvedParent{}, fmt.Errorf("%w: turn lacks a verified human actor", ErrSubagentForbidden)
 	}
 	scope := assistant.Scope{
@@ -234,9 +240,10 @@ func (a *Adapter) WakeSession(ctx context.Context, req WakeSessionRequest) (Wake
 		allowed := req.Viewer.System || (req.Viewer.User != "" && req.Viewer.User == sess.CreatedBy)
 		if !allowed && req.Caller != "" && a.hooks != nil && a.hooks.Store != nil {
 			okGrant, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, req.Agent.Name, sess.ID, sess.CreatedBy)
-			if gerr == nil && okGrant {
-				allowed = true
+			if gerr != nil {
+				return WakeSessionResult{}, fmt.Errorf("checking delegation grant: %w", gerr)
 			}
+			allowed = okGrant
 		}
 		if !allowed {
 			return WakeSessionResult{}, fmt.Errorf("%w: missing delegation grant to wake private session", ErrSubagentForbidden)
@@ -248,9 +255,11 @@ func (a *Adapter) WakeSession(ctx context.Context, req WakeSessionRequest) (Wake
 		}
 		allowed := false
 		if a.hooks != nil && a.hooks.Store != nil && grantOwner != "" {
-			if okGrant, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, req.Agent.Name, sess.ID, grantOwner); gerr == nil && okGrant {
-				allowed = true
+			okGrant, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, req.Agent.Name, sess.ID, grantOwner)
+			if gerr != nil {
+				return WakeSessionResult{}, fmt.Errorf("checking delegation grant: %w", gerr)
 			}
+			allowed = okGrant
 		}
 		if !allowed {
 			return WakeSessionResult{}, fmt.Errorf("%w: missing delegation grant to wake shared session", ErrSubagentForbidden)
@@ -294,9 +303,9 @@ func (a *Adapter) WakeSession(ctx context.Context, req WakeSessionRequest) (Wake
 // private delegated subagent session and, if so, steers its active turn.
 // Returns (false, nil) when the session is not a granted private subagent so
 // callers can fall through to standard human chat steering.
-func (a *Adapter) SteerSubagent(ctx context.Context, req SteerSubagentRequest) (bool, error) {
+func (a *Adapter) SteerSubagent(ctx context.Context, req SteerSubagentRequest) (bool, assistant.Item, error) {
 	if req.Agent == nil || req.Caller == "" || req.SessionID == "" {
-		return false, nil
+		return false, assistant.Item{}, nil
 	}
 	scope := assistant.Scope{
 		Cluster:   req.Cluster,
@@ -306,15 +315,15 @@ func (a *Adapter) SteerSubagent(ctx context.Context, req SteerSubagentRequest) (
 	}
 	sess, err := a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, req.SessionID)
 	if err != nil {
-		return false, nil
+		return false, assistant.Item{}, nil
 	}
 	sub, ok := ParseSubagentSettings(sess.Settings)
 	if !ok {
-		return false, nil
+		return false, assistant.Item{}, nil
 	}
 	isSA := strings.HasPrefix(req.Caller, "system:serviceaccount:")
 	if sess.Visibility != assistant.VisibilityPrivate && !isSA {
-		return false, nil
+		return false, assistant.Item{}, nil
 	}
 	pAgent := sub.ParentAgentRef
 	if pAgent == "" {
@@ -326,20 +335,24 @@ func (a *Adapter) SteerSubagent(ctx context.Context, req SteerSubagentRequest) (
 	}
 	okGrant := false
 	if a.hooks != nil && a.hooks.Store != nil {
-		if granted, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, pAgent, sub.ParentSessionID, owner); gerr == nil && granted {
-			okGrant = true
+		granted, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, pAgent, sub.ParentSessionID, owner)
+		if gerr != nil {
+			return true, assistant.Item{}, fmt.Errorf("checking delegation grant: %w", gerr)
 		}
+		okGrant = granted
 	}
 	if !okGrant {
 		if isSA {
-			return true, fmt.Errorf("%w: missing delegation grant to steer subagent session", ErrSubagentForbidden)
+			return true, assistant.Item{}, fmt.Errorf("%w: missing delegation grant to steer subagent session", ErrSubagentForbidden)
 		}
-		return false, nil
+		return false, assistant.Item{}, nil
 	}
-	_, err = a.engine.Steer(ctx, scope, assistant.Viewer{System: true, User: owner}, sess.ID, assistantengine.SteerRequest{
-		Content: req.Content,
+	item, err := a.engine.Steer(ctx, scope, assistant.Viewer{System: true, User: owner}, sess.ID, assistantengine.SteerRequest{
+		TurnID:          req.TurnID,
+		ClientRequestID: req.ClientRequestID,
+		Content:         req.Content,
 	})
-	return true, err
+	return true, item, err
 }
 
 func (a *Adapter) buildResolvedParent(ctx context.Context, scope assistant.Scope, agent *agentsv1alpha1.Agent, sess assistant.Session, actor string) ResolvedParent {
@@ -417,6 +430,17 @@ func (a *Adapter) UpdateSubagentGroup(ctx context.Context, req UpdateSubagentGro
 			return UpdateSubagentGroupResult{}, fmt.Errorf("%w: invalid workerState %q", assistantstore.ErrInvalid, *req.WorkerState)
 		}
 	}
+	if req.GroupStatus != nil {
+		if err := runs.ValidateSubagentGroupStatus(req.GroupStatus); err != nil {
+			return UpdateSubagentGroupResult{}, fmt.Errorf("%w: %v", assistantstore.ErrInvalid, err)
+		}
+	}
+	if req.Model != nil {
+		m := strings.TrimSpace(*req.Model)
+		if m != "" && !agentsv1alpha1.ValidHarnessModelID(m) {
+			return UpdateSubagentGroupResult{}, fmt.Errorf("%w: invalid model %q", assistantstore.ErrInvalid, m)
+		}
+	}
 	parentAgentFilter := strings.TrimSpace(req.ParentAgentRef)
 	roleFilter := strings.TrimSpace(req.Role)
 	scopes, err := a.clusterAgentScopes(ctx, req.Cluster)
@@ -447,33 +471,31 @@ func (a *Adapter) UpdateSubagentGroup(ctx context.Context, req UpdateSubagentGro
 					if !ok || sub.Subagent == nil || sub.Subagent.GroupID != groupID {
 						continue
 					}
-					if parentAgentFilter != "" && sub.ParentAgentRef != "" && sub.ParentAgentRef != parentAgentFilter {
+					effectiveParent := strings.TrimSpace(sub.ParentAgentRef)
+					if effectiveParent == "" {
+						effectiveParent = scope.Owner
+					}
+					if parentAgentFilter != "" && effectiveParent != parentAgentFilter {
 						continue
 					}
 					if roleFilter != "" && sub.Subagent.Role != roleFilter {
 						continue
 					}
-					isSA := strings.HasPrefix(req.Caller, "system:serviceaccount:")
-					if sess.Visibility == assistant.VisibilityPrivate || isSA {
-						allowed := req.Viewer.System || (sess.Visibility == assistant.VisibilityPrivate && req.Viewer.User != "" && req.Viewer.User == sess.CreatedBy)
-						if !allowed && req.Caller != "" && a.hooks != nil && a.hooks.Store != nil {
-							pAgent := sub.ParentAgentRef
-							if pAgent == "" {
-								pAgent = scope.Owner
-							}
-							owner := sub.Owner
-							if owner == "" {
-								owner = sess.CreatedBy
-							}
-							okGrant, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, pAgent, sub.ParentSessionID, owner)
-							if gerr == nil && okGrant {
-								allowed = true
-							}
+					allowed := req.Viewer.System || (req.Viewer.User != "" && req.Viewer.User == sess.CreatedBy)
+					if !allowed && req.Caller != "" && a.hooks != nil && a.hooks.Store != nil {
+						owner := sub.Owner
+						if owner == "" {
+							owner = sess.CreatedBy
 						}
-						if !allowed {
-							sawDenied = true
-							continue
+						okGrant, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, effectiveParent, sub.ParentSessionID, owner)
+						if gerr != nil {
+							return UpdateSubagentGroupResult{}, fmt.Errorf("checking delegation grant: %w", gerr)
 						}
+						allowed = okGrant
+					}
+					if !allowed {
+						sawDenied = true
+						continue
 					}
 					nextSub := sub.Subagent.DeepCopy()
 					if req.GroupStatus != nil {
@@ -546,7 +568,11 @@ func (a *Adapter) ListSubagentChildren(ctx context.Context, req ListSubagentChil
 				if !ok || sub.Subagent == nil {
 					continue
 				}
-				if parentAgentFilter != "" && sub.ParentAgentRef != "" && sub.ParentAgentRef != parentAgentFilter {
+				effectiveParent := strings.TrimSpace(sub.ParentAgentRef)
+				if effectiveParent == "" {
+					effectiveParent = scope.Owner
+				}
+				if parentAgentFilter != "" && effectiveParent != parentAgentFilter {
 					continue
 				}
 				if groupFilter != "" && sub.Subagent.GroupID != groupFilter {

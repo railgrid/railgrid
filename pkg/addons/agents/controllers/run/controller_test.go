@@ -45,7 +45,10 @@ import (
 type fakeEngine struct {
 	turns    *assistantmemory.Store
 	requests []engine.StartRequest
+	key      []byte
 }
+
+func (e *fakeEngine) SigningKey() []byte { return e.key }
 
 func (e *fakeEngine) Start(ctx context.Context, req engine.StartRequest) (assistant.Turn, error) {
 	e.requests = append(e.requests, req)
@@ -427,5 +430,71 @@ func TestRunSessionModelEffortConfigAndReuseWorkspaceKey(t *testing.T) {
 	sub, _ := got["subagent"].(map[string]any)
 	if sub["model"] != "claude-sonnet-4-6" || sub["summary"] != "Check diff" {
 		t.Fatalf("subagent = %v", sub)
+	}
+}
+
+func TestRunControllerRejectsUnauthorizedSubagentAndMixedSession(t *testing.T) {
+	ctx := context.Background()
+	eng := &fakeEngine{turns: assistantmemory.New(), key: []byte("run-controller-test-key-32-byte!")}
+	r, c, _ := setup(t, eng)
+
+	// Hand-created subagent Run without HMAC signature annotation fails closed.
+	unauthRun := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "r-unauth-sub",
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{
+			AgentRef: "helper",
+			Trigger:  agentsv1alpha1.RunTriggerAPI,
+			Session: &agentsv1alpha1.RunSessionSettings{
+				Kind:            "subagent",
+				ParentSessionID: "s-alice",
+				Visibility:      "private",
+				Owner:           "alice",
+				Subagent: &agentsv1alpha1.RunSubagentSettings{
+					GroupID: "g-1", KindLabel: "Delegated", Addon: "sample", Role: "Worker", RoleKind: "worker", ContextMode: "parent-snapshot",
+				},
+			},
+		},
+	}
+	if err := c.Create(ctx, unauthRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, unauthRun.Name, "steal"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, unauthRun.Name) // first reconcile attaches finalizer + ownerRef
+	got := reconcileRun(t, r, c, unauthRun.Name)
+	if got.Status.Phase != agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected unauthorized subagent run Failed, got %s", got.Status.Phase)
+	}
+	if len(eng.requests) != 0 {
+		t.Fatalf("expected engine.Start NOT to be called, got %d requests", len(eng.requests))
+	}
+
+	// Mixing sessionId and session settings fails closed.
+	mixedRun := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "r-mixed",
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{
+			AgentRef:  "helper",
+			Trigger:   agentsv1alpha1.RunTriggerAPI,
+			SessionID: "s-existing",
+			Session:   &agentsv1alpha1.RunSessionSettings{Owner: "alice"},
+		},
+	}
+	if err := c.Create(ctx, mixedRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, mixedRun.Name, "hi"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, mixedRun.Name) // first reconcile attaches finalizer + ownerRef
+	got = reconcileRun(t, r, c, mixedRun.Name)
+	if got.Status.Phase != agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected mixed sessionId+session run Failed, got %s", got.Status.Phase)
 	}
 }

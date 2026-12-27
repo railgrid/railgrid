@@ -344,7 +344,7 @@ func (r *Reconciler) validate(ctx context.Context, c client.Client, sched *agent
 	} else if strings.TrimSpace(sched.Spec.Task) == "" {
 		return nil, shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.task is required for "+sched.Spec.Type+" schedules"), nil
 	}
-	if err := runs.ValidateSession(sched.Spec.Session, nil, false); err != nil {
+	if err := runs.ValidateAutomationSession(sched.Spec.Session, nil); err != nil {
 		return nil, shared.Fail(agentsv1alpha1.ReasonInvalidSpec, err.Error()), nil
 	}
 	agentRef := strings.TrimSpace(sched.Spec.AgentRef)
@@ -355,7 +355,7 @@ func (r *Reconciler) validate(ctx context.Context, c client.Client, sched *agent
 	case err != nil:
 		return nil, shared.Verdict{}, err
 	}
-	if err := runs.ValidateSession(sched.Spec.Session, &agent, false); err != nil {
+	if err := runs.ValidateAutomationSession(sched.Spec.Session, &agent); err != nil {
 		return nil, shared.Fail(agentsv1alpha1.ReasonInvalidSpec, err.Error()), nil
 	}
 	// A channelRef naming nothing delivers to the primary channel: the

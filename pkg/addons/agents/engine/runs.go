@@ -189,13 +189,22 @@ func (p *Projector) ProjectRun(ctx context.Context, c client.Client, name string
 			return c.Status().Update(ctx, &run)
 		}
 		before := run.Status.DeepCopy()
+		var prevWorkspaceKey, prevBranch string
+		if before.Turn != nil {
+			prevWorkspaceKey = before.Turn.WorkspaceKey
+			prevBranch = before.Turn.Branch
+		}
 		Project(&run, turn)
 		if run.Status.Turn != nil {
 			if turnWorkspaceKey != "" {
 				run.Status.Turn.WorkspaceKey = turnWorkspaceKey
+			} else if prevWorkspaceKey != "" {
+				run.Status.Turn.WorkspaceKey = prevWorkspaceKey
 			}
 			if turnBranch != "" {
 				run.Status.Turn.Branch = turnBranch
+			} else if prevBranch != "" {
+				run.Status.Turn.Branch = prevBranch
 			}
 		}
 		settle(&run, turn, verdict, verdictErr, nothingRan && unattended, attempt)

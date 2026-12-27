@@ -10447,7 +10447,7 @@ railgrid-addon-agents .agents-delegated-worker__role {
 railgrid-addon-agents .agents-delegated-worker__summary {
   display: block;
   font-size: 11px;
-  color: var(--color-text-secondary, #5b5d76);
+  color: var(--color-text-secondary, #a7a9c2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

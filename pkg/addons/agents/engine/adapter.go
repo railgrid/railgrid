@@ -217,10 +217,14 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 	vis := assistant.VisibilityShared
 	createdBy := actor
 	if wantPrivateSubagent {
-		vis = assistant.VisibilityPrivate
-		if strings.TrimSpace(req.Owner) != "" {
-			createdBy = strings.TrimSpace(req.Owner)
+		if !req.SubagentAuthorized {
+			return assistant.Turn{}, fmt.Errorf("%w: private subagent run requires a verified delegation grant", assistantengine.ErrInvalid)
 		}
+		if strings.TrimSpace(req.Owner) == "" {
+			return assistant.Turn{}, fmt.Errorf("%w: private subagent run requires an owner", assistantengine.ErrInvalid)
+		}
+		vis = assistant.VisibilityPrivate
+		createdBy = strings.TrimSpace(req.Owner)
 	}
 	turnOwner := ""
 	if wantPrivateSubagent {
@@ -238,14 +242,17 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 		if owner == "" {
 			owner = sess.CreatedBy
 		}
-		if owner != "" && (owner == strings.TrimSpace(req.Owner) || owner == actor) {
+		pAgent := strings.TrimSpace(existingSub.ParentAgentRef)
+		if pAgent == "" {
+			pAgent = req.Scope.Owner
+		}
+		if owner != "" && req.SubagentAuthSignature != "" && VerifySubagentAuthSignature(a.signingKey, req.Scope.Cluster, req.Scope.OwnerUID, pAgent, existingSub.ParentSessionID, owner, string(sess.Visibility), sess.ID, req.SubagentAuthSignature) {
+			return true, owner
+		}
+		if owner != "" && req.SubagentAuthorized && (owner == strings.TrimSpace(req.Owner) || owner == actor) {
 			return true, owner
 		}
 		if owner != "" && a.hooks != nil && a.hooks.Store != nil {
-			pAgent := strings.TrimSpace(existingSub.ParentAgentRef)
-			if pAgent == "" {
-				pAgent = req.Scope.Owner
-			}
 			for _, candidate := range []string{actor, strings.TrimPrefix(actor, "/")} {
 				if candidate == "" {
 					continue
@@ -460,7 +467,11 @@ func (a *Adapter) onSessionEdited(ctx context.Context, viewer assistant.Viewer, 
 						if !ok || strings.TrimSpace(sub.ParentSessionID) != after.ID {
 							continue
 						}
-						if sub.ParentAgentRef != "" && sub.ParentAgentRef != after.Scope.Owner {
+						effectiveParent := strings.TrimSpace(sub.ParentAgentRef)
+						if effectiveParent == "" {
+							effectiveParent = targetScope.Owner
+						}
+						if effectiveParent != after.Scope.Owner {
 							continue
 						}
 					}
@@ -535,6 +546,9 @@ func (a *Adapter) Purge(ctx context.Context, cluster string, agent *agentsv1alph
 	if a.hooks.Store != nil {
 		if err := a.hooks.Store.DeleteMemories(ctx, cluster, string(agent.UID)); err != nil {
 			return fmt.Errorf("deleting the agent's memory: %w", err)
+		}
+		if err := a.hooks.Store.DeleteDelegationGrantsByAgent(ctx, cluster, agent.Name); err != nil {
+			return fmt.Errorf("deleting the agent's delegation grants: %w", err)
 		}
 	}
 	return nil

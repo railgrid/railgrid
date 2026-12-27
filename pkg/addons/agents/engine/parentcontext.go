@@ -98,6 +98,31 @@ func VerifyTurnToken(key []byte, cluster, agentUID, turnID, targetGroup, token s
 	return hmac.Equal([]byte(expected), []byte(strings.TrimSpace(token)))
 }
 
+// RunSubagentAuthAnnotation holds the HMAC signature authorizing a Run CR to
+// create or continue a delegated subagent session.
+const RunSubagentAuthAnnotation = "agents.ai.railgrid.ai/subagent-auth"
+
+// ComputeSubagentAuthSignature derives an HMAC-SHA256 hex signature binding a
+// Run CR to the delegated subagent tuple that passed HasDelegationGrant in
+// agents/run. Returns "" when key is empty.
+func ComputeSubagentAuthSignature(key []byte, cluster, agentUID, parentAgent, parentSessionID, owner, visibility, sessionID string) string {
+	if len(key) == 0 || cluster == "" || agentUID == "" || parentAgent == "" || parentSessionID == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("railgrid-agents-subagent-auth:" + cluster + "\x00" + agentUID + "\x00" + parentAgent + "\x00" + parentSessionID + "\x00" + owner + "\x00" + visibility + "\x00" + sessionID))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifySubagentAuthSignature checks sig against ComputeSubagentAuthSignature in constant time.
+func VerifySubagentAuthSignature(key []byte, cluster, agentUID, parentAgent, parentSessionID, owner, visibility, sessionID, sig string) bool {
+	expected := ComputeSubagentAuthSignature(key, cluster, agentUID, parentAgent, parentSessionID, owner, visibility, sessionID)
+	if expected == "" || strings.TrimSpace(sig) == "" {
+		return false
+	}
+	return hmac.Equal([]byte(expected), []byte(strings.TrimSpace(sig)))
+}
+
 // parentScopeFor returns the assistant.Scope of parentAgentRef within childScope.Cluster.
 func (a *Adapter) parentScopeFor(ctx context.Context, childScope assistant.Scope, parentAgentRef string) (assistant.Scope, bool) {
 	parentAgentRef = strings.TrimSpace(parentAgentRef)
@@ -148,17 +173,11 @@ func (a *Adapter) parentContextSystemPrompts(ctx context.Context, tc assistanten
 		if !found {
 			return nil
 		}
-		owner := strings.TrimSpace(sub.Owner)
-		if owner == "" {
-			owner = strings.TrimSpace(tc.Turn.Actor)
+		actor := strings.TrimSpace(tc.Turn.Actor)
+		if actor == "" {
+			return nil
 		}
-		if owner == "" {
-			owner = strings.TrimSpace(tc.Session.CreatedBy)
-		}
-		viewer := assistant.Viewer{User: owner}
-		if tc.Session.Visibility == assistant.VisibilityShared && owner == "" {
-			viewer = assistant.Viewer{User: "shared"}
-		}
+		viewer := assistant.Viewer{User: actor}
 		parent, err := a.engine.Session(ctx, parentScope, viewer, parentID)
 		if err != nil || (tc.Session.Visibility == assistant.VisibilityShared && parent.Visibility == assistant.VisibilityPrivate) {
 			return nil

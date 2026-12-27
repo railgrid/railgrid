@@ -1,18 +1,21 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { AlertTriangle, Check, X } from 'lucide-vue-next'
 import type { DelegatedSubagentGroupView } from '../chat/delegatedWorkbench'
 import type { RunVerbTarget, SubagentChildEntry, SubagentPendingRequest } from '../types'
 import DelegatedSubagentGroup from './DelegatedSubagentGroup.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   groups: readonly DelegatedSubagentGroupView[]
   activeChildSessionId?: string
   loading?: boolean
   error?: string
-  busyRequestId?: string
+  busyRequestIds?: ReadonlySet<string>
   busyAction?: boolean
-}>()
+  showDiffAction?: boolean
+}>(), {
+  showDiffAction: true,
+})
 
 const emit = defineEmits<{
   'open-child': [child: SubagentChildEntry]
@@ -23,11 +26,30 @@ const emit = defineEmits<{
 
 const answers = ref<Record<string, string>>({})
 
+function isRequestBusy(id: string): boolean {
+  return Boolean(props.busyRequestIds?.has(id))
+}
+
+watch(
+  () => props.groups,
+  (groups) => {
+    const activeIds = new Set<string>()
+    for (const g of groups) {
+      for (const c of g.children) {
+        for (const r of c.pendingRequests ?? []) activeIds.add(r.id)
+      }
+    }
+    for (const key of Object.keys(answers.value)) {
+      if (!activeIds.has(key)) delete answers.value[key]
+    }
+  },
+  { deep: true },
+)
+
 function submitAnswer(child: SubagentChildEntry, request: SubagentPendingRequest): void {
-  if (props.busyRequestId === request.id) return
+  if (isRequestBusy(request.id)) return
   const answer = (answers.value[request.id] ?? '').trim()
   if (!answer) return
-  answers.value[request.id] = ''
   emit('respond-request', { child, request, answer })
 }
 </script>
@@ -44,6 +66,7 @@ function submitAnswer(child: SubagentChildEntry, request: SubagentPendingRequest
       <DelegatedSubagentGroup
         :group="group"
         :active-child-session-id="activeChildSessionId"
+        :show-diff-action="showDiffAction"
         :busy-action="busyAction"
         @open-child="emit('open-child', $event)"
         @open-child-diff="emit('open-child-diff', $event)"
@@ -73,7 +96,7 @@ function submitAnswer(child: SubagentChildEntry, request: SubagentPendingRequest
             <button
               type="button"
               class="k-btn k-btn--primary"
-              :disabled="busyRequestId === req.id || !(answers[req.id] ?? '').trim()"
+              :disabled="isRequestBusy(req.id) || !(answers[req.id] ?? '').trim()"
               @click="submitAnswer(child, req)"
             >Send</button>
           </div>
@@ -81,7 +104,7 @@ function submitAnswer(child: SubagentChildEntry, request: SubagentPendingRequest
             <button
               type="button"
               class="k-btn k-btn--primary"
-              :disabled="busyRequestId === req.id"
+              :disabled="isRequestBusy(req.id)"
               @click="emit('respond-request', { child, request: req, approved: true })"
             >
               <Check :size="13" :stroke-width="2" aria-hidden="true" />
@@ -90,7 +113,7 @@ function submitAnswer(child: SubagentChildEntry, request: SubagentPendingRequest
             <button
               type="button"
               class="k-btn k-btn--ghost"
-              :disabled="busyRequestId === req.id"
+              :disabled="isRequestBusy(req.id)"
               @click="emit('respond-request', { child, request: req, approved: false })"
             >
               <X :size="13" :stroke-width="2" aria-hidden="true" />

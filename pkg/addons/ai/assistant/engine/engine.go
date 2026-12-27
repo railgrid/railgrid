@@ -254,7 +254,7 @@ func (e *Engine) CreateSession(ctx context.Context, scope assistant.Scope, viewe
 		return assistant.Session{}, fmt.Errorf("%w: unknown runtime %q", ErrInvalid, spec.Runtime)
 	}
 	if !viewer.System && len(spec.Settings) > 0 {
-		spec.Settings = stripAutoTitleSetting(spec.Settings)
+		spec.Settings = stripServerOwnedSettings(spec.Settings)
 	}
 	session, err := e.cfg.Store.CreateSession(ctx, assistant.Session{
 		Scope: scope, ID: spec.ID, CreatedBy: createdBy, Visibility: spec.Visibility,
@@ -321,7 +321,8 @@ func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer 
 		}
 	}
 	if !viewer.System {
-		update.Settings = reconcileAutoTitleSettings(before.Settings, update.Settings, update.Title != nil)
+		update.Settings = reconcileServerOwnedSettings(before.Settings, update.Settings, update.Title != nil)
+		update.SettingsPatch = reconcileServerOwnedSettingsPatch(before.Settings, update.SettingsPatch)
 	}
 	session, err := e.cfg.Store.UpdateSession(ctx, scope, id, update)
 	if err != nil {
@@ -338,15 +339,34 @@ func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer 
 	return session, nil
 }
 
-func stripAutoTitleSetting(raw json.RawMessage) json.RawMessage {
+func stripServerOwnedSettings(raw json.RawMessage) json.RawMessage {
 	var obj map[string]any
 	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil || obj == nil {
 		return raw
 	}
-	if _, exists := obj["autoTitle"]; !exists {
+	changed := false
+	if _, exists := obj["autoTitle"]; exists {
+		delete(obj, "autoTitle")
+		changed = true
+	}
+	if _, exists := obj["owner"]; exists {
+		delete(obj, "owner")
+		changed = true
+	}
+	if _, exists := obj["subagent"]; exists {
+		delete(obj, "subagent")
+		changed = true
+	}
+	if kind, _ := obj["kind"].(string); strings.TrimSpace(kind) == "subagent" {
+		delete(obj, "kind")
+		delete(obj, "parentSessionId")
+		delete(obj, "parentAgentRef")
+		delete(obj, "parentItemSeq")
+		changed = true
+	}
+	if !changed {
 		return raw
 	}
-	delete(obj, "autoTitle")
 	next, err := json.Marshal(obj)
 	if err != nil {
 		return raw
@@ -354,14 +374,117 @@ func stripAutoTitleSetting(raw json.RawMessage) json.RawMessage {
 	return next
 }
 
-// reconcileAutoTitleSettings protects server-owned "autoTitle" metadata from
-// non-system EditSession callers:
+// preserveServerSubagentFields restores any server-owned subagent metadata
+// from beforeObj into obj (or removes forged subagent keys when beforeObj is
+// not a server-created subagent session). Returns true if obj was mutated.
+func preserveServerSubagentFields(beforeObj, obj map[string]any) bool {
+	changed := false
+	beforeKind, _ := beforeObj["kind"].(string)
+	beforeIsSubagent := strings.TrimSpace(beforeKind) == "subagent"
+	if beforeIsSubagent {
+		for _, k := range []string{"kind", "owner", "subagent", "parentSessionId", "parentAgentRef", "parentItemSeq"} {
+			if bv, ok := beforeObj[k]; ok {
+				cur, exists := obj[k]
+				if !exists || !jsonValuesEqual(cur, bv) {
+					obj[k] = bv
+					changed = true
+				}
+			} else if _, exists := obj[k]; exists {
+				delete(obj, k)
+				changed = true
+			}
+		}
+		return changed
+	}
+	for _, k := range []string{"owner", "subagent"} {
+		if _, exists := obj[k]; exists {
+			delete(obj, k)
+			changed = true
+		}
+	}
+	if curKind, _ := obj["kind"].(string); strings.TrimSpace(curKind) == "subagent" {
+		delete(obj, "kind")
+		delete(obj, "parentSessionId")
+		delete(obj, "parentAgentRef")
+		delete(obj, "parentItemSeq")
+		changed = true
+	}
+	return changed
+}
+
+func jsonValuesEqual(a, b any) bool {
+	ab, aerr := json.Marshal(a)
+	bb, berr := json.Marshal(b)
+	return aerr == nil && berr == nil && string(ab) == string(bb)
+}
+
+func reconcileServerOwnedSettingsPatch(beforeRaw, patchRaw json.RawMessage) json.RawMessage {
+	if len(patchRaw) == 0 {
+		return patchRaw
+	}
+	var patchObj map[string]any
+	if json.Unmarshal(patchRaw, &patchObj) != nil || patchObj == nil {
+		return patchRaw
+	}
+	var beforeObj map[string]any
+	if len(beforeRaw) > 0 {
+		_ = json.Unmarshal(beforeRaw, &beforeObj)
+	}
+	changed := false
+	if _, exists := patchObj["autoTitle"]; exists {
+		if ba, ok := beforeObj["autoTitle"].(string); ok && strings.TrimSpace(ba) != "" {
+			if cur, cok := patchObj["autoTitle"].(string); !cok || cur != strings.TrimSpace(ba) {
+				patchObj["autoTitle"] = strings.TrimSpace(ba)
+				changed = true
+			}
+		} else {
+			delete(patchObj, "autoTitle")
+			changed = true
+		}
+	}
+	for _, k := range []string{"owner", "subagent"} {
+		if _, exists := patchObj[k]; exists {
+			delete(patchObj, k)
+			changed = true
+		}
+	}
+	if curKind, _ := patchObj["kind"].(string); strings.TrimSpace(curKind) == "subagent" {
+		delete(patchObj, "kind")
+		delete(patchObj, "parentSessionId")
+		delete(patchObj, "parentAgentRef")
+		delete(patchObj, "parentItemSeq")
+		changed = true
+	} else if beforeKind, _ := beforeObj["kind"].(string); strings.TrimSpace(beforeKind) == "subagent" {
+		for _, k := range []string{"kind", "parentSessionId", "parentAgentRef", "parentItemSeq"} {
+			if _, exists := patchObj[k]; exists {
+				delete(patchObj, k)
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return patchRaw
+	}
+	if len(patchObj) == 0 {
+		return nil
+	}
+	next, err := json.Marshal(patchObj)
+	if err != nil {
+		return patchRaw
+	}
+	return next
+}
+
+// reconcileServerOwnedSettings protects server-owned "autoTitle" and subagent
+// metadata from non-system EditSession callers:
 //   - Any non-system title edit strips "autoTitle" so manual renames lock out
 //     subsequent auto-title refinements (even if renamed to the same text).
 //   - Settings-only edits preserve an existing non-empty "autoTitle" and reject
 //     forged "autoTitle" values, leaving non-object/invalid JSON untouched so
 //     storeutil.SessionUpdate reports ErrInvalid.
-func reconcileAutoTitleSettings(beforeRaw, updateRaw json.RawMessage, titleEdited bool) json.RawMessage {
+//   - Subagent ownership/context fields ("owner", "subagent", "kind": "subagent")
+//     can never be forged, overwritten, or deleted by non-system callers.
+func reconcileServerOwnedSettings(beforeRaw, updateRaw json.RawMessage, titleEdited bool) json.RawMessage {
 	beforeAuto := ""
 	beforeHasAuto := false
 	var beforeObj map[string]any
@@ -379,9 +502,29 @@ func reconcileAutoTitleSettings(beforeRaw, updateRaw json.RawMessage, titleEdite
 			if !beforeHasAuto {
 				return updateRaw
 			}
-			return stripAutoTitleSetting(beforeRaw)
+			out := make(map[string]any, len(beforeObj))
+			for k, v := range beforeObj {
+				if k != "autoTitle" {
+					out[k] = v
+				}
+			}
+			next, err := json.Marshal(out)
+			if err != nil {
+				return updateRaw
+			}
+			return next
 		}
-		return stripAutoTitleSetting(updateRaw)
+		var obj map[string]any
+		if json.Unmarshal(updateRaw, &obj) != nil || obj == nil {
+			return updateRaw
+		}
+		delete(obj, "autoTitle")
+		preserveServerSubagentFields(beforeObj, obj)
+		next, err := json.Marshal(obj)
+		if err != nil {
+			return updateRaw
+		}
+		return next
 	}
 
 	if len(updateRaw) == 0 {
@@ -391,18 +534,24 @@ func reconcileAutoTitleSettings(beforeRaw, updateRaw json.RawMessage, titleEdite
 	if json.Unmarshal(updateRaw, &obj) != nil || obj == nil {
 		return updateRaw
 	}
+	changed := preserveServerSubagentFields(beforeObj, obj)
 	if beforeAuto != "" {
-		if cur, ok := obj["autoTitle"].(string); ok && cur == beforeAuto {
-			return updateRaw
+		if cur, ok := obj["autoTitle"].(string); !ok || cur != beforeAuto {
+			obj["autoTitle"] = beforeAuto
+			changed = true
 		}
-		obj["autoTitle"] = beforeAuto
-		next, err := json.Marshal(obj)
-		if err != nil {
-			return updateRaw
-		}
-		return next
+	} else if _, exists := obj["autoTitle"]; exists {
+		delete(obj, "autoTitle")
+		changed = true
 	}
-	return stripAutoTitleSetting(updateRaw)
+	if !changed {
+		return updateRaw
+	}
+	next, err := json.Marshal(obj)
+	if err != nil {
+		return updateRaw
+	}
+	return next
 }
 
 // DiscardSession deletes a session that has no active turn.

@@ -13,7 +13,7 @@
 //     the session's journal as server-sent events.
 
 import { EDGE_RESOURCES, LINUX_SERVER, MACOS_SERVER, WINDOWS_SERVER, edgeRefOf, isEdgeKind } from './edges'
-import { createKubeClient, isKubeNotFound, kubeResourcePath, type KubeClient, type KubeResourceRef } from '@portal/portalkit/kube'
+import { createKubeClient, isKubeNotFound, kubeResourcePath, kubeVerbPath, type KubeClient, type KubeResourceRef } from '@portal/portalkit/kube'
 import {
   APP_BUILDER_ROLE,
   WORKSPACE_TOOLS_ROLE,
@@ -974,7 +974,7 @@ export class ApiClient {
 
   // callVerbTarget invokes a generic RunVerbTarget on any bound add-on.
   callVerbTarget = async (target: RunVerbTarget): Promise<unknown> => {
-    const path = `${kubeResourcePath(this.cluster, { group: target.group, version: target.version || 'v1alpha1', resource: target.resource }, { name: target.name })}/${target.verb}`
+    const path = buildVerbTargetPath(this.cluster, target)
     const res = await this.ctx.fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -982,8 +982,28 @@ export class ApiClient {
     })
     if (!res.ok) throw await failure(res)
     const text = await res.text()
-    return text ? JSON.parse(text) : {}
+    if (!text) return {}
+    try {
+      return JSON.parse(text)
+    } catch {
+      return { text }
+    }
   }
+}
+
+export function buildVerbTargetPath(cluster: string, target: RunVerbTarget): string {
+  const group = (target.group ?? '').trim()
+  const version = (target.version ?? '').trim() || 'v1alpha1'
+  const resource = (target.resource ?? '').trim()
+  const name = (target.name ?? '').trim()
+  const verb = (target.verb ?? '').trim()
+  if (!group || !resource || !name || !verb) {
+    throw new Error('Invalid action target: group, resource, name, and verb are required.')
+  }
+  if (verb.includes('/') || verb.includes('..') || verb.includes('?') || verb.includes('#')) {
+    throw new Error('Invalid action target verb.')
+  }
+  return kubeVerbPath(cluster, { group, version, resource }, name, verb)
 }
 
 function runTime(run: Run): string {

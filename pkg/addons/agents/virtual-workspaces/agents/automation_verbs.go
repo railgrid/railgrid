@@ -84,6 +84,10 @@ func (s *Server) runSchedule(w http.ResponseWriter, r *http.Request, c *call) {
 	if !ok {
 		return
 	}
+	if err := runs.ValidateAutomationSession(sched.Spec.Session, agent); err != nil {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", err.Error())
+		return
+	}
 	run, _, err := runs.Create(r.Context(), c.client, s.opts.Store, c.Cluster, runs.Request{
 		Agent: agent, Trigger: trigger, Input: task, SessionID: schedule.SessionID(&sched), Session: sched.Spec.Session,
 		Delivery: &agentsv1alpha1.RunDelivery{Kind: agentsv1alpha1.DeliverySchedule, SourceName: sched.Name, NotifyChannel: sched.Spec.ChannelRef},
@@ -164,6 +168,10 @@ func (s *Server) runTrigger(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		agent, ok := agentOf(w, r, c, trig.Spec.AgentRef)
 		if !ok {
+			return
+		}
+		if err := runs.ValidateAutomationSession(trig.Spec.Session, agent); err != nil {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", err.Error())
 			return
 		}
 		run, _, err := runs.Create(r.Context(), c.client, s.opts.Store, c.Cluster, runs.Request{

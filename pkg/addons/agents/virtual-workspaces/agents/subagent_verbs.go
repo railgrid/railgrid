@@ -38,6 +38,7 @@ import (
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -47,7 +48,7 @@ import (
 type Subagents interface {
 	ResolveTurn(ctx context.Context, req engine.ResolveTurnRequest) (engine.ResolvedParent, error)
 	WakeSession(ctx context.Context, req engine.WakeSessionRequest) (engine.WakeSessionResult, error)
-	SteerSubagent(ctx context.Context, req engine.SteerSubagentRequest) (bool, error)
+	SteerSubagent(ctx context.Context, req engine.SteerSubagentRequest) (bool, assistant.Item, error)
 	UpdateSubagentGroup(ctx context.Context, req engine.UpdateSubagentGroupRequest) (engine.UpdateSubagentGroupResult, error)
 	ListSubagentChildren(ctx context.Context, req engine.ListSubagentChildrenRequest) ([]engine.SubagentChildEntry, error)
 }
@@ -153,13 +154,14 @@ func (s *Server) updateSubagentGroup(w http.ResponseWriter, r *http.Request, c *
 		return
 	}
 	parentAgent := strings.TrimSpace(in.ParentAgentRef)
-	if parentAgent == "" {
-		parentAgent = agent.Name
+	if parentAgent != "" && parentAgent != agent.Name {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", "parentAgentRef must match the agent in the request path")
+		return
 	}
 	res, err := s.opts.Subagents.UpdateSubagentGroup(r.Context(), engine.UpdateSubagentGroupRequest{
 		Cluster:         c.Cluster,
 		ParentSessionID: in.ParentSessionID,
-		ParentAgentRef:  parentAgent,
+		ParentAgentRef:  agent.Name,
 		GroupID:         in.GroupID,
 		Role:            in.Role,
 		GroupStatus:     in.GroupStatus,
@@ -190,13 +192,14 @@ func (s *Server) listChildren(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	parentAgent := strings.TrimSpace(r.URL.Query().Get("parentAgentRef"))
-	if parentAgent == "" {
-		parentAgent = agent.Name
+	if parentAgent != "" && parentAgent != agent.Name {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", "parentAgentRef must match the agent in the request path")
+		return
 	}
 	items, err := s.opts.Subagents.ListSubagentChildren(r.Context(), engine.ListSubagentChildrenRequest{
 		Cluster:         c.Cluster,
 		ParentSessionID: parentSessionID,
-		ParentAgentRef:  parentAgent,
+		ParentAgentRef:  agent.Name,
 		GroupID:         strings.TrimSpace(r.URL.Query().Get("groupId")),
 		Viewer:          callerViewer(r),
 	})
@@ -211,34 +214,51 @@ func (s *Server) listChildren(w http.ResponseWriter, r *http.Request, c *call) {
 // holds a valid delegation grant for a private kind: "subagent" session.
 // Returns true if the request was handled and the caller should return.
 func (s *Server) maybeSteerGrantedSubagent(w http.ResponseWriter, r *http.Request, req virtualworkspace.Request) bool {
-	if s.opts.Subagents == nil || r.Method != http.MethodPost {
+	if s.opts.Subagents == nil || r.Method != http.MethodPost || req.Tail != "" {
 		return false
 	}
 	who, ok := virtualworkspace.CallerFrom(r.Context())
 	if !ok || strings.TrimSpace(who.GetName()) == "" {
 		return false
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	const maxSteerBody = 256 << 10
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxSteerBody+1))
 	if err != nil {
-		r.Body = io.NopCloser(bytes.NewReader(raw))
+		r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), r.Body))
+		return false
+	}
+	if len(raw) > maxSteerBody {
+		r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), r.Body))
 		return false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	var payload struct {
-		SessionID string `json:"sessionId"`
-		Content   string `json:"content"`
-		Input     *struct {
-			SessionID string `json:"sessionId"`
-			Content   string `json:"content"`
+		SessionID       string `json:"sessionId"`
+		TurnID          string `json:"turnId"`
+		ClientRequestID string `json:"clientRequestId"`
+		Content         string `json:"content"`
+		Input           *struct {
+			SessionID       string `json:"sessionId"`
+			TurnID          string `json:"turnId"`
+			ClientRequestID string `json:"clientRequestId"`
+			Content         string `json:"content"`
 		} `json:"input"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return false
 	}
 	sessionID := strings.TrimSpace(payload.SessionID)
+	turnID := strings.TrimSpace(payload.TurnID)
+	clientReqID := strings.TrimSpace(payload.ClientRequestID)
 	content := payload.Content
 	if sessionID == "" && payload.Input != nil {
 		sessionID = strings.TrimSpace(payload.Input.SessionID)
+		if turnID == "" {
+			turnID = strings.TrimSpace(payload.Input.TurnID)
+		}
+		if clientReqID == "" {
+			clientReqID = strings.TrimSpace(payload.Input.ClientRequestID)
+		}
 		content = payload.Input.Content
 	}
 	if sessionID == "" || strings.TrimSpace(content) == "" {
@@ -253,12 +273,14 @@ func (s *Server) maybeSteerGrantedSubagent(w http.ResponseWriter, r *http.Reques
 	if err := c.client.Get(r.Context(), types.NamespacedName{Name: c.Name}, &agent); err != nil {
 		return false
 	}
-	handled, err := s.opts.Subagents.SteerSubagent(r.Context(), engine.SteerSubagentRequest{
-		Cluster:   req.Cluster,
-		Agent:     &agent,
-		SessionID: sessionID,
-		Content:   content,
-		Caller:    who.GetName(),
+	handled, item, err := s.opts.Subagents.SteerSubagent(r.Context(), engine.SteerSubagentRequest{
+		Cluster:         req.Cluster,
+		Agent:           &agent,
+		SessionID:       sessionID,
+		TurnID:          turnID,
+		ClientRequestID: clientReqID,
+		Content:         content,
+		Caller:          who.GetName(),
 	})
 	if !handled {
 		return false
@@ -267,7 +289,7 @@ func (s *Server) maybeSteerGrantedSubagent(w http.ResponseWriter, r *http.Reques
 		writeSubagentError(w, err)
 		return true
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"sessionId": sessionID, "steered": true})
+	writeJSON(w, http.StatusOK, map[string]any{"result": map[string]any{"item": item}})
 	return true
 }
 
@@ -280,13 +302,13 @@ func callerViewer(r *http.Request) assistant.Viewer {
 
 func writeSubagentError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, engine.ErrSubagentForbidden):
+	case errors.Is(err, engine.ErrSubagentForbidden), errors.Is(err, assistantengine.ErrForbidden):
 		writeStatus(w, http.StatusForbidden, "Forbidden", err.Error())
-	case errors.Is(err, assistantstore.ErrTurnActive):
+	case errors.Is(err, assistantstore.ErrTurnActive), errors.Is(err, assistantengine.ErrNoActiveTurn):
 		writeStatus(w, http.StatusConflict, "Conflict", err.Error())
 	case errors.Is(err, assistantstore.ErrNotFound):
 		writeStatus(w, http.StatusNotFound, "NotFound", err.Error())
-	case errors.Is(err, assistantstore.ErrInvalid):
+	case errors.Is(err, assistantstore.ErrInvalid), errors.Is(err, assistantengine.ErrInvalid):
 		writeStatus(w, http.StatusBadRequest, "BadRequest", err.Error())
 	default:
 		writeError(w, err)
