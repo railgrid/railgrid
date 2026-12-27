@@ -28,7 +28,7 @@ import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITextSelectionMenu from '@portal/agentkit/AITextSelectionMenu.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
-import { assistantComposerPlainContent, isPlanCommandID, MAX_AGENTKIT_COMPOSER_PARTS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
+import { assistantComposerPlainContent, isHarnessSlashCommand, isPlanCommandID, MAX_AGENTKIT_COMPOSER_PARTS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
 import { welcomeFirstName as extractWelcomeFirstName } from '@portal/agentkit/welcome'
 import type { AgentWorkbenchSideQuestion } from '../agent-workbench'
 import { detectAIModelBrand, harnessLabelForName, providerTypeForHarness } from '@portal/agentkit/modelBrand'
@@ -2690,6 +2690,21 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     }
     if (skills.length) {
       toast('info', 'Skills cannot be added while steering an active turn. Wait for the agent to finish, or stop it, then send.')
+      return false
+    }
+    const hasHarnessCommandChip = promptParts.some(
+      part => part.type === 'command' && Boolean(normalizeAgentKitCommandID(part.commandID)) && !isPlanCommandID(part.commandID),
+    )
+    const typedCmd = !props.sideQuestion
+      ? parseAgentKitActionCommand(text, composerCommands.value, { includeInline: true })
+      : null
+    const hasTypedHarnessCommand = Boolean(
+      typedCmd && composerCommands.value.some(
+        cmd => isHarnessSlashCommand(cmd) && cmd.id.toLowerCase() === typedCmd.id.toLowerCase(),
+      ),
+    )
+    if (hasHarnessCommandChip || hasTypedHarnessCommand) {
+      toast('info', 'Commands cannot be run while steering an active turn. Wait for the agent to finish, or stop it, then send.')
       return false
     }
     if (steerUnsupported.value) return false

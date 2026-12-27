@@ -329,7 +329,7 @@ test('buildAgentKitDirectPaletteSections groups Railgrid above Harness, keeps co
   )
 })
 
-test('parseAgentKitActionCommand skips inline commands by default and applyInlineCommandPart enforces a single leading harness chip', () => {
+test('parseAgentKitActionCommand skips inline commands by default and sanitizeAgentKitCommandPart validates/normalizes parts', () => {
   const planCmd = { id: 'plan', label: 'plan', description: 'Toggle plan mode', action: true, inline: true, icon: 'plan', source: 'railgrid' }
   const btwCmd = { id: 'btw', label: 'btw', description: 'Side question', action: true, icon: 'side-question', source: 'railgrid' }
   const harnessCmd = { id: 'grill-me', label: 'grill-me', description: 'Interview', action: true, inline: true, icon: 'harness', source: 'harness' }
@@ -340,42 +340,19 @@ test('parseAgentKitActionCommand skips inline commands by default and applyInlin
   assert.equal(composer.parseAgentKitActionCommand('/plan design auth', all), null)
   assert.deepEqual(composer.parseAgentKitActionCommand('/plan design auth', all, { includeInline: true }), { id: 'plan', argument: 'design auth' })
 
-  // Inserting first harness command prepends chip + trailing space.
-  const withFirst = composer.applyInlineCommandPart([{ type: 'text', text: 'design auth' }], { id: 'grill-me', label: 'grill-me' })
-  assert.deepEqual(withFirst, [
-    { type: 'command', commandID: 'grill-me', label: 'grill-me' },
-    { type: 'text', text: ' ' },
-    { type: 'text', text: 'design auth' },
-  ])
-
-  // Selecting a second harness command replaces the first rather than stacking.
-  const replaced = composer.applyInlineCommandPart(withFirst, { id: 'compact', label: 'compact' })
-  assert.deepEqual(replaced, [
-    { type: 'command', commandID: 'compact', label: 'compact' },
-    { type: 'text', text: ' ' },
-    { type: 'text', text: 'design auth' },
-  ])
-
-  // /plan stays independent alongside a leading harness command chip.
-  const withPlanFirst = composer.applyInlineCommandPart(
-    [{ type: 'command', commandID: 'plan', label: 'plan' }, { type: 'text', text: ' ' }, { type: 'text', text: 'check auth' }],
-    { id: 'grill-me', label: 'grill-me' },
+  assert.equal('applyInlineCommandPart' in composer, false)
+  assert.deepEqual(
+    composer.sanitizeAgentKitCommandPart({ type: 'command', commandID: ' /grill-me ', label: ` ${'x'.repeat(80)} ` }),
+    { type: 'command', commandID: 'grill-me', label: 'x'.repeat(64) },
   )
-  assert.deepEqual(withPlanFirst, [
+  assert.equal(composer.sanitizeAgentKitCommandPart({ type: 'command', commandID: '/plan', label: 'plan' }), null)
+  assert.deepEqual(
+    composer.sanitizeAgentKitCommandPart({ type: 'command', commandID: '/plan', label: 'plan' }, { allowPlan: true }),
     { type: 'command', commandID: 'plan', label: 'plan' },
-    { type: 'text', text: ' ' },
-    { type: 'command', commandID: 'grill-me', label: 'grill-me' },
-    { type: 'text', text: ' ' },
-    { type: 'text', text: 'check auth' },
-  ])
-  const replacedUnderPlan = composer.applyInlineCommandPart(withPlanFirst, { id: 'review', label: 'review' })
-  assert.deepEqual(replacedUnderPlan, [
-    { type: 'command', commandID: 'plan', label: 'plan' },
-    { type: 'text', text: ' ' },
-    { type: 'command', commandID: 'review', label: 'review' },
-    { type: 'text', text: ' ' },
-    { type: 'text', text: 'check auth' },
-  ])
+  )
+  assert.equal(composer.sanitizeAgentKitCommandPart({ type: 'command', commandID: '///' }), null)
+  assert.equal(composer.sanitizeAgentKitCommandPart({ type: 'command', commandID: 'bad cmd' }), null)
+  assert.equal(composer.sanitizeAgentKitCommandPart({ type: 'text', text: 'nope' }), null)
 })
 
 test('normalizeAgentKitCommandID strips leading slashes, rejects invalid/overlong IDs, and identifies /plan', () => {
@@ -573,4 +550,227 @@ test('rangeForOffsets collapses zero-length ranges so leading non-plan chips are
   assert.equal(editor.childNodes.includes(skillChip), true, 'leading skill chip must be preserved')
   assert.equal(helpers.visibleTextFromDOM(), '/compact deploy check auth ')
   assert.equal(plan.nextCaret, '/compact deploy check auth '.length)
+})
+
+test('insertLeadingHarnessCommandChip DOM path inserts, replaces, skips same-command re-select, and keeps /plan independent', () => {
+  const segSlice = composerSource.match(/interface Segment \{[\s\S]*?(?=\nfunction partsFromDOM)/)
+  const boundarySlice = composerSource.match(/function boundaryAt\(offset: number, preferAfter = false\)[\s\S]*?(?=\nfunction setCaretOffset)/)
+  const rangeSlice = composerSource.match(/function rangeForOffsets\(start: number, end: number\): Range \| null \{[\s\S]*?(?=\nfunction closePalette)/)
+  const insertSlice = composerSource.match(/function leadingPlanEndOffset\(\): number \{[\s\S]*?(?=\nfunction handleInvokeCommand)/)
+  assert.ok(segSlice && boundarySlice && rangeSlice && insertSlice, 'expected DOM helper slices in AIConversationComposer.vue')
+
+  const { outputText } = ts.transpileModule(
+    `${segSlice[0]}\n${boundarySlice[0]}\n${rangeSlice[0]}\n${insertSlice[0]}`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  )
+
+  class FakeNode {
+    constructor(nodeType, nodeName, textContent = '') {
+      this.nodeType = nodeType
+      this.nodeName = nodeName
+      this.textContent = textContent
+      this.parentNode = null
+      this.childNodes = []
+    }
+    get lastChild() {
+      return this.childNodes[this.childNodes.length - 1] ?? null
+    }
+    append(...nodes) {
+      for (const raw of nodes) {
+        const list = raw?.nodeType === 11 ? [...raw.childNodes] : [raw]
+        for (const n of list) {
+          n.parentNode = this
+          this.childNodes.push(n)
+        }
+      }
+    }
+    remove() {
+      if (!this.parentNode) return
+      const idx = this.parentNode.childNodes.indexOf(this)
+      if (idx >= 0) this.parentNode.childNodes.splice(idx, 1)
+      this.parentNode = null
+    }
+    replaceWith(node) {
+      if (!this.parentNode) return
+      const parent = this.parentNode
+      const idx = parent.childNodes.indexOf(this)
+      if (idx < 0) return
+      node.parentNode = parent
+      parent.childNodes.splice(idx, 1, node)
+      this.parentNode = null
+    }
+    after(...nodes) {
+      if (!this.parentNode) return
+      const parent = this.parentNode
+      const idx = parent.childNodes.indexOf(this)
+      if (idx < 0) return
+      for (const n of nodes) n.parentNode = parent
+      parent.childNodes.splice(idx + 1, 0, ...nodes)
+    }
+  }
+  class FakeElement extends FakeNode {
+    constructor(tagName, dataset = {}, textContent = '') {
+      super(1, tagName.toUpperCase(), textContent)
+      this.dataset = dataset
+    }
+    querySelectorAll(selector) {
+      if (selector !== '[data-assistant-chip="command"]') return []
+      return this.childNodes.filter(n => n instanceof FakeElement && n.dataset.assistantChip === 'command')
+    }
+  }
+  const makeText = text => new FakeNode(3, '#text', text)
+  const makeFragment = () => new FakeNode(11, '#document-fragment', '')
+  const fakeDocument = {
+    createTextNode: makeText,
+    createDocumentFragment: makeFragment,
+    createRange() {
+      const range = {
+        startContainer: null,
+        startOffset: 0,
+        endContainer: null,
+        endOffset: 0,
+        get collapsed() {
+          return this.startContainer === this.endContainer && this.startOffset === this.endOffset
+        },
+        setStart(node, offset) {
+          this.startContainer = node
+          this.startOffset = offset
+        },
+        setEnd(node, offset) {
+          this.endContainer = node
+          this.endOffset = offset
+        },
+        deleteContents() {
+          if (this.collapsed) return
+          if (this.startContainer === this.endContainer) {
+            if (this.startContainer.nodeType === 3) {
+              const t = this.startContainer.textContent
+              this.startContainer.textContent = t.slice(0, this.startOffset) + t.slice(this.endOffset)
+              this.endOffset = this.startOffset
+            } else if (this.startContainer.nodeType === 1) {
+              this.startContainer.childNodes.splice(this.startOffset, this.endOffset - this.startOffset)
+              this.endOffset = this.startOffset
+            }
+            return
+          }
+          if (this.startContainer.nodeType === 3 && this.endContainer.nodeType === 3 && this.startContainer.parentNode === this.endContainer.parentNode) {
+            const parent = this.startContainer.parentNode
+            const startIdx = parent.childNodes.indexOf(this.startContainer)
+            const endIdx = parent.childNodes.indexOf(this.endContainer)
+            this.startContainer.textContent = this.startContainer.textContent.slice(0, this.startOffset)
+            this.endContainer.textContent = this.endContainer.textContent.slice(this.endOffset)
+            if (endIdx > startIdx + 1) parent.childNodes.splice(startIdx + 1, endIdx - startIdx - 1)
+            this.endContainer = this.startContainer
+            this.endOffset = this.startOffset
+          }
+        },
+        insertNode(node) {
+          const items = node.nodeType === 11 ? [...node.childNodes] : [node]
+          if (this.startContainer.nodeType === 1) {
+            for (const item of items) item.parentNode = this.startContainer
+            this.startContainer.childNodes.splice(this.startOffset, 0, ...items)
+            return
+          }
+          if (this.startContainer.nodeType === 3 && this.startContainer.parentNode) {
+            const parent = this.startContainer.parentNode
+            const idx = parent.childNodes.indexOf(this.startContainer)
+            const before = this.startContainer.textContent.slice(0, this.startOffset)
+            const after = this.startContainer.textContent.slice(this.startOffset)
+            const replacement = []
+            if (before) replacement.push(makeText(before))
+            replacement.push(...items)
+            if (after) replacement.push(makeText(after))
+            for (const item of replacement) item.parentNode = parent
+            parent.childNodes.splice(idx, 1, ...replacement)
+          }
+        },
+      }
+      return range
+    },
+  }
+
+  function createHarnessDOM(initialNodes) {
+    const editor = new FakeElement('div')
+    editor.append(...initialNodes)
+    let caret = 0
+    const slashTokenRef = { value: null }
+    let emitCount = 0
+    let closeCount = 0
+    const createChip = part => new FakeElement(
+      'span',
+      { assistantChip: 'command', commandID: part.commandID, ...(part.label ? { commandLabel: part.label } : {}) },
+      `/${part.label || part.commandID}`,
+    )
+    const helpers = new Function(
+      'editorRef', 'slashTokenRef', 'Node', 'HTMLElement', 'document',
+      'isPlanCommandID', 'normalizeAgentKitCommandID', 'planLeadingHarnessCommandInsert',
+      'createChip', 'setCaretOffset', 'caretOffset', 'saveSelection', 'emitState', 'closePalette',
+      `${outputText}\nreturn { visibleTextFromDOM, insertLeadingHarnessCommandChip }`,
+    )(
+      { value: editor },
+      slashTokenRef,
+      { TEXT_NODE: 3 },
+      FakeElement,
+      fakeDocument,
+      composer.isPlanCommandID,
+      composer.normalizeAgentKitCommandID,
+      composer.planLeadingHarnessCommandInsert,
+      createChip,
+      offset => { caret = offset },
+      () => caret,
+      () => {},
+      () => { emitCount++ },
+      () => { closeCount++ },
+    )
+    const commandIDs = () => editor.querySelectorAll('[data-assistant-chip="command"]').map(el => el.dataset.commandID)
+    return {
+      editor,
+      slashTokenRef,
+      getCaret: () => caret,
+      getEmitCount: () => emitCount,
+      getCloseCount: () => closeCount,
+      commandIDs,
+      ...helpers,
+    }
+  }
+
+  // 1. Insert leading harness command before existing prose (no slash token).
+  const dom = createHarnessDOM([makeText('design auth')])
+  dom.insertLeadingHarnessCommandChip({ id: 'grill-me', label: 'grill-me', description: 'Interview', action: true, inline: true })
+  assert.deepEqual(dom.commandIDs(), ['grill-me'])
+  assert.equal(dom.visibleTextFromDOM(), '/grill-me design auth')
+  assert.equal(dom.getCaret(), '/grill-me '.length)
+
+  // 2. Selecting a second harness command replaces the first (never stacks) and consumes its slash token.
+  dom.editor.append(makeText(' /com'))
+  const tokenStart = dom.visibleTextFromDOM().indexOf('/com')
+  dom.slashTokenRef.value = { start: tokenStart, end: tokenStart + 4, query: 'com' }
+  dom.insertLeadingHarnessCommandChip({ id: 'compact', label: 'compact', description: 'Compact', action: true, inline: true })
+  assert.deepEqual(dom.commandIDs(), ['compact'])
+  assert.equal(dom.visibleTextFromDOM(), '/compact design auth ')
+  assert.equal(dom.getCaret(), '/compact design auth '.length)
+
+  // 3. Re-selecting the same harness command consumes its slash token without duplicating or replacing the chip.
+  const existingChip = dom.editor.querySelectorAll('[data-assistant-chip="command"]')[0]
+  dom.editor.append(makeText('/com'))
+  const sameStart = dom.visibleTextFromDOM().lastIndexOf('/com')
+  dom.slashTokenRef.value = { start: sameStart, end: sameStart + 4, query: 'com' }
+  dom.insertLeadingHarnessCommandChip({ id: 'compact', label: 'compact', description: 'Compact', action: true, inline: true })
+  assert.deepEqual(dom.commandIDs(), ['compact'])
+  assert.equal(dom.editor.querySelectorAll('[data-assistant-chip="command"]')[0], existingChip)
+  assert.equal(dom.visibleTextFromDOM(), '/compact design auth ')
+
+  // 4. /plan stays independent when inserting and then replacing a harness command chip.
+  const planChip = new FakeElement('span', { assistantChip: 'command', commandID: 'plan', commandLabel: 'plan' }, '/plan')
+  const withPlan = createHarnessDOM([planChip, makeText(' check auth')])
+  withPlan.insertLeadingHarnessCommandChip({ id: 'grill-me', label: 'grill-me', description: 'Interview', action: true, inline: true })
+  assert.deepEqual(withPlan.commandIDs(), ['plan', 'grill-me'])
+  assert.equal(withPlan.visibleTextFromDOM(), '/plan /grill-me check auth')
+  assert.equal(withPlan.getCaret(), '/plan /grill-me '.length)
+
+  withPlan.slashTokenRef.value = null
+  withPlan.insertLeadingHarnessCommandChip({ id: 'review', label: 'review', description: 'Review', action: true, inline: true })
+  assert.deepEqual(withPlan.commandIDs(), ['plan', 'review'])
+  assert.equal(withPlan.editor.querySelectorAll('[data-assistant-chip="command"]')[0], planChip)
+  assert.equal(withPlan.visibleTextFromDOM(), '/plan /review check auth')
 })

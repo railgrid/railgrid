@@ -22,7 +22,7 @@ import type {
   AgentQuestion, AvailableCommand, ChatMessage, ChatProgress, ChatTraceBlock, ConfigOption, ConfigOptionValue, ContextUsage, DelegatedCall, Item, PendingApproval, PlanReviewCard, PreviewAnnotation, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolDiff, ToolLocation, ToolUI, Turn,
   TurnStatus, Usage,
 } from './types'
-import { isPlanCommandID, MAX_AGENTKIT_COMMAND_ID_CHARS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, type AgentKitComposerPart } from '../composer'
+import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, sanitizeAgentKitCommandPart, type AgentKitComposerPart } from '../composer'
 import { isAITurnProgressActive, type AIMarkdownPlanView, type AIPlanStepStatus, type AIPlanStepView, type AIPlanView, type AITurnProgressStatus } from '../conversation'
 import { compareTimestamps, isTimestampNewer } from './sessionFreshness'
 
@@ -1159,12 +1159,12 @@ export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
       out.push({ type: 'skill', skillID })
       continue
     }
-    if (candidate.type === 'command' && typeof candidate.commandID === 'string') {
-      const commandID = normalizeAgentKitCommandID(candidate.commandID)
-      if (!commandID || isPlanCommandID(commandID) || seenCommand) continue
+    if (candidate.type === 'command') {
+      if (seenCommand) continue
+      const cmd = sanitizeAgentKitCommandPart(candidate)
+      if (!cmd) continue
       seenCommand = true
-      const label = typeof candidate.label === 'string' && candidate.label.trim() ? candidate.label.trim().slice(0, MAX_AGENTKIT_COMMAND_ID_CHARS) : undefined
-      out.push({ type: 'command', commandID, ...(label ? { label } : {}) })
+      out.push(cmd)
       continue
     }
     if (candidate.type === 'quote' && typeof candidate.text === 'string') {

@@ -6,7 +6,7 @@ import overlaySource from './AgentOverlay.vue?raw'
 import chatMessageSource from './ChatMessage.vue?raw'
 import chatSource from './AgentChat.vue?raw'
 import { draftCommandIDs, draftSkillIDs, inlineMessageParts, sendableContent, sendableInlineContent } from '../chat/view'
-import { isPlanCommandID, normalizeAgentKitCommandID } from '@portal/agentkit/composer'
+import { isHarnessSlashCommand, isPlanCommandID, normalizeAgentKitCommandID, parseAgentKitActionCommand } from '@portal/agentkit/composer'
 import { splitPageContext } from '@portal/addons/pageContext'
 
 const userInlineSlice = chatMessageSource.match(
@@ -468,5 +468,116 @@ describe('AgentChat /skill command palette integration', () => {
     expect(chatSource).toContain('parseAgentKitActionCommand(text, composerCommands.value, { includeInline: true })')
     expect(chatSource).toContain('getAgentEdgeSessionMeta')
     expect(chatSource).toContain('activePreviewFolderID')
+  })
+
+  it('blocks harness command chips and typed harness commands while a turn is active without steering', async () => {
+    const submitMatch = chatSource.match(/async function submitMessage\(handoff\?: PendingHandoff,[\s\S]*?\n\}/)
+    expect(submitMatch).not.toBeNull()
+    const compiledSubmit = ts.transpileModule(submitMatch![0], {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+
+    function buildActiveRunSubmit(opts: { draftText: string; parts: Array<Record<string, unknown>> }) {
+      const toasts: Array<{ kind: string; message: string }> = []
+      const steer = vi.fn(async () => {})
+      const draft = ref(opts.draftText)
+      const contentParts = ref(opts.parts)
+      const composerCommands = ref([
+        { id: 'plan', label: 'plan', description: 'Toggle plan mode', action: true, inline: true, icon: 'plan', source: 'railgrid' },
+        { id: 'btw', label: 'btw', description: 'Side question', action: true, icon: 'side-question', source: 'railgrid' },
+        { id: 'skill', label: 'Skill', description: 'Attach skill' },
+        { id: 'compact', label: 'compact', description: 'Compact context', action: true, inline: true, icon: 'harness', source: 'harness', group: 'Antigravity', badge: 'Antigravity' },
+        { id: 'grill-me', label: 'grill-me', description: 'Interview', action: true, inline: true, icon: 'harness', source: 'harness', group: 'Antigravity', badge: 'Antigravity' },
+      ])
+      const submitMessage = new Function(
+        'props', 'draft', 'draftAttachments', 'draftSkills', 'contentParts',
+        'isPlanCommandID', 'normalizeAgentKitCommandID', 'isHarnessSlashCommand',
+        'inlineMessageParts', 'skillLabels', 'annotationScope', 'emptyAnnotations',
+        'pendingAnnotations', 'sendableInlineContent', 'sendableContent', 'ANNOTATION_FALLBACK_PROMPT',
+        'sending', 'attachmentsPending', 'sessionInputReady', 'agentReady',
+        'composerHasActiveRun', 'toast', 'harnessBacked', 'acpPlanBinding',
+        'currentDraftKey', 'sessionPlanMode', 'setPlanMode', 'writeChatDraft',
+        'capturesPending', 'parseAgentKitActionCommand', 'composerCommands',
+        'sessionID', 'handleComposerInvokeCommand', 'emit', 'steerUnsupported', 'steer',
+        `${compiledSubmit}\nreturn submitMessage`,
+      )(
+        { sideQuestion: null, allowBtw: true, name: 'agy-coder' },
+        draft,
+        ref([]),
+        ref([]),
+        contentParts,
+        isPlanCommandID,
+        normalizeAgentKitCommandID,
+        isHarnessSlashCommand,
+        inlineMessageParts,
+        ref({}),
+        ref(''),
+        () => ({ drafts: [] }),
+        ref({ drafts: [] }),
+        sendableInlineContent,
+        sendableContent,
+        'Review comments',
+        ref(false),
+        ref(false),
+        ref(true),
+        ref(true),
+        ref(true),
+        (kind: string, message: string) => toasts.push({ kind, message }),
+        ref(true),
+        ref(null),
+        ref('draft-k'),
+        ref(false),
+        vi.fn(async () => true),
+        vi.fn(),
+        () => false,
+        parseAgentKitActionCommand,
+        composerCommands,
+        ref('sess-1'),
+        vi.fn(async () => true),
+        vi.fn(),
+        ref(false),
+        steer,
+      ) as () => Promise<boolean>
+      return { submitMessage, steer, toasts }
+    }
+
+    // 1. Harness command chip while active run -> blocked with toast, never calls steer.
+    const chipRun = buildActiveRunSubmit({
+      draftText: '',
+      parts: [{ type: 'command', commandID: 'compact', label: 'compact' }],
+    })
+    expect(await chipRun.submitMessage()).toBe(false)
+    expect(chipRun.steer).not.toHaveBeenCalled()
+    expect(chipRun.toasts).toEqual([{
+      kind: 'info',
+      message: 'Commands cannot be run while steering an active turn. Wait for the agent to finish, or stop it, then send.',
+    }])
+
+    // 2. Typed bare /compact while active run -> blocked with toast, never calls steer.
+    const typedBare = buildActiveRunSubmit({
+      draftText: '/compact',
+      parts: [{ type: 'text', text: '/compact' }],
+    })
+    expect(await typedBare.submitMessage()).toBe(false)
+    expect(typedBare.steer).not.toHaveBeenCalled()
+    expect(typedBare.toasts).toHaveLength(1)
+
+    // 3. Typed /grill-me with arguments while active run -> blocked with toast, never calls steer.
+    const typedWithArgs = buildActiveRunSubmit({
+      draftText: '/grill-me design auth',
+      parts: [{ type: 'text', text: '/grill-me design auth' }],
+    })
+    expect(await typedWithArgs.submitMessage()).toBe(false)
+    expect(typedWithArgs.steer).not.toHaveBeenCalled()
+    expect(typedWithArgs.toasts).toHaveLength(1)
+
+    // 4. Plain steer message while active run -> still steers normally.
+    const plainSteer = buildActiveRunSubmit({
+      draftText: 'also check edge cases',
+      parts: [{ type: 'text', text: 'also check edge cases' }],
+    })
+    expect(await plainSteer.submitMessage()).toBe(true)
+    expect(plainSteer.steer).toHaveBeenCalledWith('also check edge cases')
+    expect(plainSteer.toasts).toEqual([])
   })
 })

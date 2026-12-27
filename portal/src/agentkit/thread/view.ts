@@ -5,7 +5,7 @@
 // whether a session has finished loading, who a message is from, the reply
 // sent for a question, and where a draft is kept.
 
-import { isPlanCommandID, MAX_AGENTKIT_COMMAND_ID_CHARS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, type AgentKitAttachmentReceipt, type AgentKitComposerPart } from '../composer'
+import { isPlanCommandID, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, sanitizeAgentKitCommandPart, type AgentKitAttachmentReceipt, type AgentKitComposerPart } from '../composer'
 import { formatAIMessageAuthor } from '../conversation'
 import type { ChatMessage, PreviewAnnotation, QuestionReply, Session, Turn } from './types'
 import { isTurnActive, type ChatState } from './reducer'
@@ -150,17 +150,17 @@ function normalizeParts(value: unknown): AgentKitComposerPart[] {
       seenSkills.add(skillID)
       return [{ type: 'skill', skillID }]
     }
-    if (candidate.type === 'command' && typeof candidate.commandID === 'string') {
-      const commandID = normalizeAgentKitCommandID(candidate.commandID)
-      const commandKey = commandID.toLowerCase()
-      if (!commandID || seenCommands.has(commandKey)) return []
-      if (!isPlanCommandID(commandID)) {
+    if (candidate.type === 'command') {
+      const cmd = sanitizeAgentKitCommandPart(candidate, { allowPlan: true })
+      if (!cmd) return []
+      const commandKey = cmd.commandID.toLowerCase()
+      if (seenCommands.has(commandKey)) return []
+      if (!isPlanCommandID(cmd.commandID)) {
         if (seenHarnessCommand) return []
         seenHarnessCommand = true
       }
       seenCommands.add(commandKey)
-      const label = typeof candidate.label === 'string' && candidate.label.trim() ? candidate.label.trim().slice(0, MAX_AGENTKIT_COMMAND_ID_CHARS) : undefined
-      return [{ type: 'command', commandID, ...(label ? { label } : {}) }]
+      return [cmd]
     }
     if (candidate.type === 'quote' && typeof candidate.text === 'string') {
       const text = Array.from(candidate.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
@@ -281,12 +281,12 @@ export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): Agen
       out.push({ type: 'skill', skillID })
       continue
     }
-    if (part.type === 'command' && typeof part.commandID === 'string') {
-      const commandID = normalizeAgentKitCommandID(part.commandID)
-      if (!commandID || isPlanCommandID(commandID) || seenCommand) continue
+    if (part.type === 'command') {
+      if (seenCommand) continue
+      const cmd = sanitizeAgentKitCommandPart(part)
+      if (!cmd) continue
       seenCommand = true
-      const label = typeof part.label === 'string' && part.label.trim() ? part.label.trim().slice(0, MAX_AGENTKIT_COMMAND_ID_CHARS) : undefined
-      out.push({ type: 'command', commandID, ...(label ? { label } : {}) })
+      out.push(cmd)
       continue
     }
     if (part.type === 'quote' && typeof part.text === 'string') {

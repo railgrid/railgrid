@@ -246,8 +246,30 @@ export function normalizeAgentKitCommandID(raw: unknown): string {
   return cleaned
 }
 
+export type AgentKitCommandPart = Extract<AgentKitComposerPart, { type: 'command' }>
+
 export function isPlanCommandID(commandID: unknown): boolean {
   return normalizeAgentKitCommandID(commandID).toLowerCase() === 'plan'
+}
+
+/**
+ * Validate and normalize an inline command part (`{ type: 'command', commandID, label? }`).
+ * Returns null when invalid or when `/plan` is excluded (default).
+ */
+export function sanitizeAgentKitCommandPart(
+  raw: unknown,
+  options?: { allowPlan?: boolean },
+): AgentKitCommandPart | null {
+  if (!raw || typeof raw !== 'object') return null
+  const candidate = raw as Record<string, unknown>
+  if (candidate.type !== 'command' || typeof candidate.commandID !== 'string') return null
+  const commandID = normalizeAgentKitCommandID(candidate.commandID)
+  if (!commandID) return null
+  if (options?.allowPlan !== true && isPlanCommandID(commandID)) return null
+  const label = typeof candidate.label === 'string' && candidate.label.trim()
+    ? candidate.label.trim().slice(0, MAX_AGENTKIT_COMMAND_ID_CHARS)
+    : undefined
+  return { type: 'command', commandID, ...(label ? { label } : {}) }
 }
 
 export function isHarnessSlashCommand(command: Pick<AgentKitSlashCommand, 'source' | 'icon'>): boolean {
@@ -335,78 +357,6 @@ export function parseAgentKitActionCommand(
   )
   if (!command) return null
   return { id: command.id, argument: (match[2] ?? '').trim() }
-}
-
-/**
- * Apply an inline slash command chip to composer parts while keeping /plan
- * independent and enforcing at most one leading non-plan (harness) command chip.
- */
-export function applyInlineCommandPart(
-  parts: readonly AgentKitComposerPart[],
-  command: Pick<AgentKitSlashCommand, 'id' | 'label'>,
-): AgentKitComposerPart[] {
-  const commandID = normalizeAgentKitCommandID(command.id)
-  if (!commandID) return [...parts]
-  const label = command.label?.trim().slice(0, MAX_AGENTKIT_COMMAND_ID_CHARS) || commandID
-  const nextPart: AgentKitComposerPart = { type: 'command', commandID, label }
-
-  if (isPlanCommandID(commandID)) {
-    if (parts.some((part) => part.type === 'command' && isPlanCommandID(part.commandID))) {
-      return [...parts]
-    }
-    const out: AgentKitComposerPart[] = [nextPart]
-    const first = parts[0]
-    if (!first || first.type !== 'text' || !/^\s/.test(first.text)) {
-      out.push({ type: 'text', text: ' ' })
-    }
-    out.push(...parts)
-    return out
-  }
-
-  const existingIndex = parts.findIndex((part) => part.type === 'command' && !isPlanCommandID(part.commandID))
-  if (existingIndex >= 0) {
-    const existing = parts[existingIndex] as Extract<AgentKitComposerPart, { type: 'command' }>
-    if (normalizeAgentKitCommandID(existing.commandID).toLowerCase() === commandID.toLowerCase()) {
-      return [...parts]
-    }
-    const out: AgentKitComposerPart[] = []
-    let replaced = false
-    for (const part of parts) {
-      if (part.type === 'command' && !isPlanCommandID(part.commandID)) {
-        if (!replaced) {
-          out.push(nextPart)
-          replaced = true
-        }
-        continue
-      }
-      out.push(part)
-    }
-    return out
-  }
-
-  let insertAt = 0
-  if (parts[0]?.type === 'command' && isPlanCommandID(parts[0].commandID)) {
-    insertAt = 1
-    if (parts[1]?.type === 'text' && /^[ \t]+$/.test(parts[1].text)) {
-      insertAt = 2
-    }
-  }
-  const before = parts.slice(0, insertAt)
-  const after = parts.slice(insertAt)
-  const out: AgentKitComposerPart[] = [...before]
-  if (before.length > 0) {
-    const prev = out[out.length - 1]
-    if (prev.type !== 'text' || !/\s$/.test(prev.text)) {
-      out.push({ type: 'text', text: ' ' })
-    }
-  }
-  out.push(nextPart)
-  const next = after[0]
-  if (!next || next.type !== 'text' || !/^\s/.test(next.text)) {
-    out.push({ type: 'text', text: ' ' })
-  }
-  out.push(...after)
-  return out
 }
 
 export interface LeadingHarnessCommandInsertPlan {
