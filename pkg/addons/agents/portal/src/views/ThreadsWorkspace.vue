@@ -2556,6 +2556,7 @@ const sessionProjects = ref<string[]>([])
 const projectRefreshTick = ref(0)
 const codeFileOpenRequest = ref<CodeFileOpenRequest | null>(null)
 let codeFileOpenNonce = 0
+const codeDiffOpenNonce = ref(0)
 const shareDialogOpen = ref(false)
 const activeProjectName = computed(() => {
   if (anchoredProjectName.value) return anchoredProjectName.value
@@ -3273,16 +3274,40 @@ function openDelegatedChild(child: SubagentChildEntry): void {
 
 function openDelegatedChildDiff(child: SubagentChildEntry): void {
   drilledChild.value = child
+  codeDiffOpenNonce.value++
   workbench.value = openAgentWorkbenchTab(workbench.value, 'code')
   if (!workspaceOpen.value) workspaceOpen.value = true
 }
 
+const delegatedBusyAction = ref(false)
+
 async function invokeDelegatedAction(target: RunVerbTarget): Promise<void> {
+  if (delegatedBusyAction.value) return
+  delegatedBusyAction.value = true
   try {
     await props.api.callVerbTarget(target)
+    delegatedError.value = ''
+    const verb = (target.verb ?? '').toLowerCase()
+    if (verb === 'detach-thread' || verb.includes('detach')) {
+      toast('ok', 'Detached from thread.')
+    } else if (verb === 'cancel') {
+      toast('ok', 'Stopped delegated group.')
+    } else {
+      toast('ok', 'Action completed.')
+    }
     await refreshDelegatedChildren({ autoOpenNew: false })
+    if (drilledChild.value) {
+      const stillVisible = delegatedGroups.value.some(g =>
+        g.children.some(c => c.sessionId === drilledChild.value?.sessionId),
+      )
+      if (!stillVisible) drilledChild.value = null
+    }
   } catch (e) {
-    delegatedError.value = e instanceof Error ? e.message : 'Action failed.'
+    const message = e instanceof Error ? e.message : 'Action failed.'
+    delegatedError.value = message
+    toast('error', message)
+  } finally {
+    delegatedBusyAction.value = false
   }
 }
 
@@ -5630,6 +5655,7 @@ function isGroupExpanded(key: string): boolean {
               :project-title="activeLocalProjectOverview?.displayName"
               :edge-name="activeLocalProjectOverview?.edgeName"
               :open-request="codeFileOpenRequest"
+              :open-diff-nonce="codeDiffOpenNonce"
             />
           </template>
           <template v-if="delegatedGroups.length > 0" #delegated>
@@ -5639,6 +5665,7 @@ function isGroupExpanded(key: string): boolean {
               :loading="delegatedLoading"
               :error="delegatedError"
               :busy-request-id="delegatedBusyRequestId"
+              :busy-action="delegatedBusyAction"
               @open-child="openDelegatedChild"
               @open-child-diff="openDelegatedChildDiff"
               @invoke-action="invokeDelegatedAction"

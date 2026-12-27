@@ -49,7 +49,20 @@ export function groupSubagentChildren(
     )
     if (isUnread) group.hasUnread = true
   }
-  return [...byGroup.values()]
+  return [...byGroup.values()].filter(group => !isDetachedGroupStatus(group.groupStatus))
+}
+
+export function isDetachedGroupStatus(status?: RunSubagentGroupStatus): boolean {
+  return (status?.label ?? '').trim().toLowerCase() === 'detached'
+}
+
+export function isTerminalGroupStatus(status?: RunSubagentGroupStatus): boolean {
+  const label = (status?.label ?? '').trim().toLowerCase()
+  return label === 'merged'
+    || label === 'closed'
+    || label === 'cancelled'
+    || label === 'canceled'
+    || label === 'detached'
 }
 
 export function countDelegatedActionable(groups: readonly DelegatedSubagentGroupView[]): number {

@@ -11,6 +11,7 @@ defineProps<{
   loading?: boolean
   error?: string
   busyRequestId?: string
+  busyAction?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -41,6 +42,7 @@ function submitAnswer(child: SubagentChildEntry, request: SubagentPendingRequest
       <DelegatedSubagentGroup
         :group="group"
         :active-child-session-id="activeChildSessionId"
+        :busy-action="busyAction"
         @open-child="emit('open-child', $event)"
         @open-child-diff="emit('open-child-diff', $event)"
         @invoke-action="emit('invoke-action', $event)"
