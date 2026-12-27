@@ -20,6 +20,7 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import CopyValue from '@portal/portalkit/CopyValue.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
+import { trackAddon } from '@portal/portalkit/telemetry'
 import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import FormSelect from '@portal/portalkit/FormSelect.vue'
 import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
@@ -272,6 +273,7 @@ async function create(): Promise<void> {
       reload: ['webhooks'],
     })
     if (!result || !authorityIsCurrent(authority)) return
+    trackAddon(authority.api.ctx, 'automation_created', { kind: 'webhook' })
     // The detail page is where the minted URL is handed over.
     emit('navigate', { kind: 'edit', resource: 'webhook', name }, 'replace')
   } finally {

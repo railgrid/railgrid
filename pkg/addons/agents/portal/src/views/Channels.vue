@@ -20,6 +20,7 @@ import { sameDeleteTarget, useTableDeletionFeedback } from '../vue/tableDeletion
 import { AlertCircle, ArrowLeft, ArrowRight, ExternalLink, Link, Megaphone, Plug, Plus, Send, Shuffle, Trash2 } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { aiPageHref, channelSecretName, followAddonLink, CREDENTIAL_LABEL, CREDENTIAL_NAMESPACE, isNotFound, R, type ApiClient } from '../api'
+import { trackAddon } from '@portal/portalkit/telemetry'
 import SecretHandoff from '../components/SecretHandoff.vue'
 import {
   CHAT_COMMANDS,
@@ -213,6 +214,7 @@ async function create(def: ConnTypeDef): Promise<void> {
       reload: ['channels'],
     })
     if (!result || !authorityIsCurrent(authority)) return
+    trackAddon(authority.api.ctx, 'channel_connected', { channel: body.type })
     createValues.value = {}
     emit('navigate', { kind: 'edit', resource: 'channel', name }, 'replace')
     if (body.oauth) void oauth(name)

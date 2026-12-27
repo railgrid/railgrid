@@ -86,3 +86,37 @@ func TestTenancyTelemetryHooks(t *testing.T) {
 		t.Errorf("events = %+v, want %+v", rec.events, want)
 	}
 }
+
+func TestMemberInvitedTelemetryHook(t *testing.T) {
+	e, ms := membershipEnv(t)
+	rec := &fakeRecorder{}
+	e.mgr.WithTelemetry(rec)
+
+	invite := []string{tenancyv1alpha1.InviteAnnotation, "true"}
+
+	// Invalid email fails and records nothing.
+	_, err := ms.Create(as("alice", "o1"), newMembership("not-an-email", member, invite...), nil, nil)
+	wantCode(t, err, http.StatusBadRequest)
+
+	// Adding an existing account records nothing.
+	_, err = ms.Create(as("alice", "o1"), newMembership("dave@example.com", member, invite...), nil, nil)
+	wantCode(t, err, 0)
+
+	// Org invite records once; duplicate invite records nothing extra.
+	_, err = ms.Create(as("alice", "o1"), newMembership("new.person@example.com", member, invite...), nil, nil)
+	wantCode(t, err, 0)
+	_, err = ms.Create(as("alice", "o1"), newMembership("new.person@example.com", member, invite...), nil, nil)
+	wantCode(t, err, 0)
+
+	// Workspace invite records with scope=workspace.
+	_, err = ms.Create(as("alice", "o1:w2"), newMembership("ws.person@example.com", member, invite...), nil, nil)
+	wantCode(t, err, 0)
+
+	want := []recordedEvent{
+		{name: "member_invited", props: map[string]string{"scope": "org"}},
+		{name: "member_invited", props: map[string]string{"scope": "workspace"}},
+	}
+	if !reflect.DeepEqual(rec.events, want) {
+		t.Errorf("events = %+v, want %+v", rec.events, want)
+	}
+}

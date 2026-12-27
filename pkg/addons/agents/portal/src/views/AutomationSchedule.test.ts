@@ -183,7 +183,7 @@ function mountAutomation(options: {
   const state = scope.run(() =>
     new Function(
       'LoadingSkeleton', 'ResourceDeleteFailure', 'sameDeleteTarget', 'useTableDeletionFeedback',
-      'vFocusOnRecovery', 'InlineNotification', 'ModalDialog', 'containModalTab',
+      'vFocusOnRecovery', 'InlineNotification', 'ModalDialog', 'containModalTab', 'trackAddon',
       'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'reactive', 'ref', 'watch',
       'CalendarClock', 'ChevronRight', 'Loader2', 'Plus', 'X',
       'mutate', 'pathFor', 'fmtTime', 'objectDeleting', 'routeHref',
@@ -198,7 +198,7 @@ function mountAutomation(options: {
       return { draft, editing, scheduleHydrationKey, nameError, timeZoneError, runAtError, cronError, formError, formBusy, resetDraft, hydrateEdit, specOf, save }`,
     )(
       {}, {}, () => false, () => ({ failures: ref({}), fail: () => {}, clear: () => {} }),
-      {}, {}, {}, () => {},
+      {}, {}, {}, () => {}, () => {},
       computed, nextTick, () => {}, () => {}, reactive, ref, watch,
       {}, {}, {}, {}, {},
       async (_store: unknown, opts: { run: () => Promise<unknown>; onFailure?: (err: unknown) => void }) => {

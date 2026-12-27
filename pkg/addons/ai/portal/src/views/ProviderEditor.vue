@@ -7,10 +7,11 @@ import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
+import { failureReason } from '@portal/portalkit/telemetry'
 import { toast } from '@portal/portalkit/toast'
 import { ArrowLeft, Eye, EyeOff, Loader2, Server, Star, X } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { api, errorMessage, type ProviderDraft } from '../api'
+import { api, errorMessage, trackEvent, type ProviderDraft } from '../api'
 import ModelPickerList from '../components/ModelPickerList.vue'
 import ModelSettingsFields from '../components/ModelSettingsFields.vue'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
@@ -270,6 +271,7 @@ async function save(options: { skipVerification?: boolean; skipModels?: boolean 
     let providerName = createdProviderName.value
     if (!providerName || providerName !== name.value) {
       await api.createProvider(name.value, draft.value)
+      trackEvent('model_provider_created', { provider_type: draft.value.type })
       providerName = name.value
       createdProviderName.value = providerName
     }
@@ -287,6 +289,7 @@ async function save(options: { skipVerification?: boolean; skipModels?: boolean 
           ...modelValues,
           default: plan.isDefault,
         })
+        trackEvent('model_created', { provider_type: draft.value.type })
         createdModelNames.value.push(created.name)
         if (plan.isDefault) {
           createdDefault.value = true
@@ -332,6 +335,7 @@ async function save(options: { skipVerification?: boolean; skipModels?: boolean 
     } else if (providerSaved) {
       saveError.value = `Provider ${providerSaved} saved before adding models failed: ${errorMessage(e)}. Remaining models are still selected to retry.`
     } else {
+      trackEvent('model_provider_failed', { provider_type: draft.value.type, reason: failureReason(e) })
       saveError.value = errorMessage(e)
     }
   } finally {

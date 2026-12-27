@@ -5,6 +5,7 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ModalDialog from '@portal/portalkit/ModalDialog.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
+import { failureReason, trackAddon } from '@portal/portalkit/telemetry'
 import type { ApiClient } from '../../api'
 import { getDevelopmentProcesses, getProjectView, requestDevelopmentAddon, type DevelopmentProcess, type ProjectDevelopmentAddon } from '../../projectsApi'
 import { addonPreviewStatus, pickServerProcess, shouldPollDevelopmentAddon } from './addonPreview'
@@ -142,11 +143,13 @@ async function handleRequestAddon(): Promise<void> {
   requestError.value = ''
   try {
     const next = await requestDevelopmentAddon(props.api.ctx, name)
+    trackAddon(props.api.ctx, 'project_published', { target: 'addon' })
     if (seq !== requestSeq || unmounted || !props.open || props.projectName !== name || props.api.cluster !== cluster) return
     addon.value = next
     emit('updated', next)
     await refresh({ resetBackoff: true })
   } catch (err) {
+    trackAddon(props.api.ctx, 'project_publish_failed', { target: 'addon', reason: failureReason(err) })
     if (seq !== requestSeq || unmounted || !props.open || props.projectName !== name || props.api.cluster !== cluster) return
     requestError.value = err instanceof Error ? err.message : 'Could not request the development add-on.'
   } finally {

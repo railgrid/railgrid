@@ -67,6 +67,7 @@ import {
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
+import { failureReason, trackAddon } from '@portal/portalkit/telemetry'
 import { toast } from '@portal/portalkit/toast'
 import { aiPageHref, ApiError, codePageHref, edgesPageHref, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient, type EdgeSessionMeta } from '../api'
 import { createAgentsEdgeWorkspaceClient, edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, edgeWorkspaceFromSession, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
@@ -1037,8 +1038,12 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
     title: (state.session?.id === id && state.session?.title) || currentSession?.title,
   })
   for (const t of state.turns.values()) {
-    if ((t.status !== 'completed' && t.status !== 'failed') || seenTerminalTurnIDs.has(t.id)) continue
+    if ((t.status !== 'completed' && t.status !== 'failed' && t.status !== 'interrupted') || seenTerminalTurnIDs.has(t.id)) continue
     seenTerminalTurnIDs.add(t.id)
+    if (locallyStartedTurnIDs.has(t.id)) {
+      trackAddon(props.api.ctx, 'run_finished', { status: t.status, surface: props.compact ? 'overlay' : 'chat' })
+    }
+    if (t.status === 'interrupted') continue
     let detail: string | undefined
     if (t.status === 'failed') {
       detail = t.error?.message || undefined
@@ -2879,6 +2884,8 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
       ...(skills.length ? { skills } : {}),
       ...(Object.keys(turnData).length ? { data: turnData } : {}),
     })
+    // Count only: no message content, agent name, attachment, or skill detail.
+    trackAddon(authority.api.ctx, 'chat_message_sent', { surface: props.compact ? 'overlay' : 'chat' })
     if (props.name === name && sessionID.value === session) {
       locallyStartedTurnIDs.add(started.id)
     }
@@ -2921,6 +2928,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     // console hands a new context when a first message's session is
     // navigated to, so this holds for the same agent, not the same client.
     if (isNotReadyAnswer(error) && props.name === name) {
+      trackAddon(authority.api.ctx, 'chat_send_failed', { surface: props.compact ? 'overlay' : 'chat', reason: 'not_ready' })
       optimistic.value = optimistic.value.filter(m => m.id !== pending.id)
       if (!isDirect && !draft.value) {
         draft.value = text
@@ -2933,6 +2941,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
       return false
     }
     if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || (session && sessionID.value !== session)) return false
+    trackAddon(authority.api.ctx, 'chat_send_failed', { surface: props.compact ? 'overlay' : 'chat', reason: failureReason(error) })
     optimistic.value = optimistic.value.filter(m => m.id !== pending.id)
     let restored = false
     if (!draft.value && (!isDirect || !contentParts.value.length)) {
@@ -3136,6 +3145,7 @@ async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | '
       ? { sessionID: sid, requestID: inboxID, answer: replyText(response) }
       : { sessionID: sid, requestID: inboxID, approved: decision === 'approve', ...(optionID ? { optionID } : {}) }
     const request = await authority.api.respond(props.name, input)
+    trackAddon(authority.api.ctx, 'approval_resolved', { decision, surface: props.compact ? 'overlay' : 'chat' })
     if (!authorityIsCurrent(authority) || sessionID.value !== sid) return
     if (chat.value?.sessionID === sid && request) {
       applyRequests(chat.value, [request])

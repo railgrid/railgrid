@@ -297,6 +297,13 @@ func (m *Manager) createMembership(ctx context.Context, req *resource.Request, o
 	switch {
 	case err == nil:
 		role = created.Spec.Role
+		if target.Invite != "" && m.telemetry != nil {
+			scope := "org"
+			if req.Scope.Workspace != "" {
+				scope = "workspace"
+			}
+			m.telemetry.Record(ctx, "member_invited", map[string]string{"scope": scope})
+		}
 	case apierrors.IsAlreadyExists(err):
 		// An existing member keeps their role.
 		existing, getErr := m.client.Memberships().Get(ctx, tenancyv1alpha1.MembershipName(req.Scope.Org, req.Scope.Workspace, target.Name), metav1.GetOptions{})

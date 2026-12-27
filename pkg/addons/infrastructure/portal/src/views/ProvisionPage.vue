@@ -5,7 +5,8 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
 import { addonHref } from '../links'
 import DynamicForm from '../components/DynamicForm.vue'
-import { api, isContextChangedError } from '../api'
+import { api, isContextChangedError, trackEvent } from '../api'
+import { failureReason } from '@portal/portalkit/telemetry'
 import { createWritableValues } from '../createValues'
 import type { Template, ErrorResponse } from '../types'
 import { toast } from '@portal/portalkit/toast'
@@ -151,12 +152,14 @@ async function submit() {
       name: normalizedName,
       values: writableValues,
     })
+    trackEvent('infra_instance_created')
     if (submissionStillCurrent(submissionSerial, currentTemplate)) {
       toast('info', `Provisioning started for ${inst.name}.`)
       emit('provisioned', inst.name)
     }
   } catch (e: unknown) {
     if (!submissionStillCurrent(submissionSerial, currentTemplate) || isContextChangedError(e)) return
+    trackEvent('infra_instance_create_failed', { reason: failureReason(e) })
     const err = e as ErrorResponse
     if (err.reason === REASON_CLOUD_CREDENTIALS_MISSING) {
       emit('navigate', 'missing-credentials')

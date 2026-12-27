@@ -19,7 +19,7 @@ import { toast } from '@portal/portalkit/toast'
 import { isKubeConflict } from '@portal/portalkit/kube'
 import { BookOpen, Download, FileUp, Loader2, Package, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-vue-next'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { api, errorMessage, isForbidden } from '../api'
+import { api, errorMessage, isForbidden, trackEvent } from '../api'
 import { addonHref } from '../links'
 import { buildNewSkillDraft, customizeReadOnlySkillDraft, improveWorkspaceSkillDraft } from '../skill-assistant'
 import { creditLine, formatBytes, parseTagInput, RECOMMENDED_TAGS, routeSkillID, skillRouteName, sourceLabel, userSkillID, userSkillName, MAX_SKILL_TAGS, type SkillDetail, type SkillSource, type SkillView } from '../skill-catalog'
@@ -301,8 +301,10 @@ async function save() {
   saving.value = true
   saveError.value = ''
   try {
-    if (props.mode === 'create') await api.createSkill(packageName.value, skillDocument.value, value.resources)
-    else if (editSource.value) await api.updateSkill(editSource.value, skillDocument.value, value.resources)
+    if (props.mode === 'create') {
+      await api.createSkill(packageName.value, skillDocument.value, value.resources)
+      trackEvent('skill_created', { source: 'manual' })
+    } else if (editSource.value) await api.updateSkill(editSource.value, skillDocument.value, value.resources)
     toast('info', props.mode === 'create' ? `Created workspace skill “${value.name}”.` : `Saved workspace skill “${value.name}”.`)
     const saved = packageName.value
     editSource.value = null

@@ -129,11 +129,13 @@ separate origins:
 - The hub's `telemetry.WithRequest` middleware attaches the caller's IP and
   User-Agent to the request context so virtual workspace handlers can record
   authoritative outcomes via `telemetry.Recorder`:
-  - `user_signed_up` (`method: oidc | token`) — recorded in `authentication`
-    only when a brand-new `User` object is created or a pending invited `User`
-    is adopted on first OIDC sign-in.
+  - `user_signed_up` (`method: oidc | token`, `source: organic | invited`) —
+    recorded in `authentication` only when a brand-new `User` object is created
+    or a pending invited `User` is adopted on first OIDC sign-in.
   - `organization_created` — recorded in `tenancy` after creation settles.
   - `workspace_created` — recorded in `tenancy` after creation settles.
+  - `member_invited` (`scope: org | workspace`) — recorded in `tenancy` when a
+    new invite membership is created.
   - `addon_bound` (`addon: <core-name> | org-addon`) — recorded in `extensions`
     after binding succeeds.
 
@@ -199,6 +201,41 @@ ctx.track?.('table_imported', { source: 'catalog' })
 The host labels every core add-on event with `addon: <name>` (bundles cannot
 spoof it). Organization add-ons (`addon-*`) are tenant-authored code: the host
 drops all clicks inside their elements and provides a no-op `track` function.
+
+Core agent chat surfaces emit `chat_message_sent` (`surface: chat | overlay |
+embedded`) once a turn request is accepted by the server. It is count-only and
+never carries prompt text, agent names, attachments, or skills.
+
+### Core product events
+
+All events below are count-only and carry only fixed enum labels (never prompts,
+resource names, error messages, URLs, or tenant identifiers). Add-on events
+automatically include `addon: <core-name>` added by the host.
+
+- **Console & platform:** `sign_in` (`method`), `onboarding_started` /
+  `onboarding_completed` / `onboarding_failed` (`start`), `onboarding_reset`,
+  `create_organization`, `organization_create_failed` (`reason`), `bind_addon`
+  (`placement`), `mcp_config_copied` (`client`), `mcp_token_created`.
+- **`agents`:** `agent_template_select`, `agent_created` / `agent_create_failed`
+  (`runtime`, `source`, `reason`), `chat_message_sent` / `chat_send_failed`
+  (`surface`, `reason`), `run_finished` (`status`, `surface`),
+  `approval_resolved` (`decision`, `surface`), `automation_created` (`kind`),
+  `channel_connected` (`channel`).
+- **`agents` (Projects UI):** `project_created` (`kind`, `source`),
+  `project_published` / `project_publish_failed` (`target`, `reason`),
+  `project_shared` (`visibility`).
+- **`ai`:** `model_provider_created` / `model_provider_failed`
+  (`provider_type`, `reason`), `model_created` (`provider_type`),
+  `tool_connection_created` / `tool_connection_failed` (`kind`, `auth`,
+  `reason`), `skill_created` (`source`).
+- **`edges`:** `edge_wizard_started`, `edge_created` (`kind`),
+  `edge_command_copied` (`kind`), `edge_connected` (`kind`),
+  `edge_harness_enabled` (`harness`).
+- **`code`:** `code_connection_created` / `code_connection_failed`
+  (`provider`, `auth`, `reason`), `repository_created` /
+  `repository_create_failed` (`mode`, `reason`).
+- **`infrastructure`:** `infra_template_selected`, `infra_instance_created`,
+  `infra_instance_create_failed` (`reason`).
 
 ## Changing the backend
 

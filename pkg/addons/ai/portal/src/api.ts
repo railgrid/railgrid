@@ -7,6 +7,7 @@ import { providerTypeForHarness } from '@portal/agentkit/modelBrand'
 import { createKubeClient, isKubeAlreadyExists, isKubeConflict, isKubeError, isKubeForbidden, isKubeNotFound, isKubeResourceUnavailable, type KubeClient, type KubeObject, type KubeResourceRef, type ProviderFetch } from '@portal/portalkit/kube'
 import type { WatchTarget } from '@portal/portalkit/watch'
 import { skillCatalogPath } from '@portal/addons/addonFetch'
+import { createAddonTracker } from '@portal/portalkit/telemetry'
 import { nextOverrides, readOverrides, skillCatalog, skillDetail, type SkillCatalog, type SkillDetail, type SkillOverride, type SkillView, withOverrides } from './skill-catalog'
 import { grantsFor, useGrantName, useRole, withSubject, withoutSubject, USE_GRANT_LABEL, type ClusterRole, type ClusterRoleBinding, type Grant, type Subject, type UseResource } from './access'
 import {
@@ -81,12 +82,20 @@ let client: KubeClient | null = null
 // verb's own envelope rather than a Kubernetes object.
 let verbFetch: ProviderFetch | null = null
 let base: string | null = null
+const telemetry = createAddonTracker()
 
 // setContext points the client at the workspace the console shows.
-export function setContext(fetch: ProviderFetch | undefined, cluster: string | undefined): void {
+export function setContext(
+  fetch: ProviderFetch | undefined,
+  cluster: string | undefined,
+  track?: (name: string, props?: Record<string, string>) => void,
+): void {
   client = fetch && cluster ? createKubeClient({ fetch, cluster, fieldManager: 'addon-ai' }) : null
   verbFetch = fetch && cluster ? fetch : null
+  telemetry.set(track)
 }
+
+export const trackEvent = telemetry.track
 
 export function currentCluster(): string | null {
   return client?.cluster ?? null

@@ -96,7 +96,7 @@ watch(
     // A replacement host transport belongs to the same scope; update the
     // client without discarding its collection search, filters, and drafts.
     setBasePath(basePath)
-    setAPIContext({ fetch: props.ctx?.fetch, tenant, user: userSub })
+    setAPIContext({ fetch: props.ctx?.fetch, tenant, user: userSub, track: props.ctx?.track })
   },
   { immediate: true, flush: 'sync' },
 )

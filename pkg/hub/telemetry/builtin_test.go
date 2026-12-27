@@ -90,11 +90,15 @@ func TestAnonymizePreservesTrailingSlashAndPlaceholder(t *testing.T) {
 	for _, route := range []string{
 		"/:orgID/:workspaceID/addons/",
 		"/:orgID/:workspaceID/addons/:addon",
+		"/:orgID/:workspaceID/addons/apps",
 	} {
 		got := anonymize(Event{Type: "page", Name: "addons", Route: route})
 		if got.Route != route {
 			t.Errorf("anonymize(%q).Route = %q, want %q", route, got.Route, route)
 		}
+	}
+	if got := anonymize(Event{Type: "event", Name: "addon_bound", Route: "/hub", Props: map[string]string{"addon": "apps"}}); got.Props["addon"] != "apps" {
+		t.Errorf("anonymize apps prop = %q, want apps", got.Props["addon"])
 	}
 }
 

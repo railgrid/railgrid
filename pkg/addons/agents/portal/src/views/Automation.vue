@@ -6,6 +6,7 @@ import { vFocusOnRecovery } from '../vue/noticeFocus'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import ModalDialog from '@portal/portalkit/ModalDialog.vue'
 import { containModalTab } from '@portal/portalkit/modal-focus'
+import { trackAddon } from '@portal/portalkit/telemetry'
 
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { CalendarClock, ChevronRight, Loader2, Plus, X } from 'lucide-vue-next'
@@ -817,6 +818,9 @@ async function save(): Promise<void> {
           reload: [kind === 'schedule' ? 'schedules' : 'triggers'],
         })
     if (result && authorityIsCurrent(authority) && kind === props.kind && agent === props.agent) {
+      if (!editingName) {
+        trackAddon(authority.api.ctx, 'automation_created', { kind: kind === 'schedule' ? 'schedule' : 'trigger' })
+      }
       emit('navigate', automationRoute.value)
     }
   } finally {

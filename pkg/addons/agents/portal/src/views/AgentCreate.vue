@@ -17,6 +17,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { ArrowLeft, Check, ChevronRight, ExternalLink, LayoutTemplate, X } from 'lucide-vue-next'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { containModalTab } from '@portal/portalkit/modal-focus'
+import { failureReason, trackAddon } from '@portal/portalkit/telemetry'
 import { toast } from '@portal/portalkit/toast'
 import AgentTemplateCards from '../components/AgentTemplateCards.vue'
 import AgentModelField from '../components/AgentModelField.vue'
@@ -498,6 +499,7 @@ async function submit(): Promise<void> {
   busy.value = true
   let result: Agent | undefined
   let grantWarning = ''
+  const runtimeLabel = isHarness.value ? 'harness' : 'model'
   try {
     result = await mutate(authority.store, {
       run: async () => {
@@ -512,13 +514,19 @@ async function submit(): Promise<void> {
         return out
       },
       failure: 'Create failed',
+      onFailure: e => {
+        trackAddon(authority.api.ctx, 'agent_create_failed', { runtime: runtimeLabel, source: 'custom', reason: failureReason(e) })
+      },
       reload: ['agents'],
     })
   } finally {
     busy.value = false
   }
   if (grantWarning && authorityIsCurrent(authority)) toast('error', grantWarning)
-  if (result && authorityIsCurrent(authority)) emit('navigate', { kind: 'agent', name: normalizedName, tab: 'chat' }, 'replace')
+  if (result && authorityIsCurrent(authority)) {
+    trackAddon(authority.api.ctx, 'agent_created', { runtime: runtimeLabel, source: 'custom' })
+    emit('navigate', { kind: 'agent', name: normalizedName, tab: 'chat' }, 'replace')
+  }
 }
 
 // submitTemplate instantiates the chosen template with this form's fields as
@@ -587,6 +595,7 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
       })
       if (!confirmed || !authorityIsCurrent(authority)) return
     }
+    const templateRuntime = agent.spec.runtime.type === 'Harness' ? 'harness' : 'model'
     created = await mutate(authority.store, {
       run: async () => {
         const out = await authority.api.createAgent(agent as Agent)
@@ -607,12 +616,16 @@ async function submitTemplate(chosen: AgentTemplate, normalizedName: string): Pr
         return out
       },
       failure: 'Create failed',
+      onFailure: e => {
+        trackAddon(authority.api.ctx, 'agent_create_failed', { runtime: templateRuntime, source: 'template', reason: failureReason(e) })
+      },
       reload: schedules.length ? ['agents', 'schedules'] : ['agents'],
     })
   } finally {
     busy.value = false
   }
   if (!created || !authorityIsCurrent(authority)) return
+  trackAddon(authority.api.ctx, 'agent_created', { runtime: created.spec.runtime?.type === 'Harness' ? 'harness' : 'model', source: 'template' })
   for (const failure of failures) toast('error', failure)
   emit('navigate', { kind: 'agent', name: normalizedName, tab: 'chat' }, 'replace')
 }

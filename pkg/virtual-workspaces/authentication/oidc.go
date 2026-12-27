@@ -586,7 +586,7 @@ func (h *Handler) adoptInvitedUser(ctx context.Context, id oidcIdentity, subHash
 			return nil, fmt.Errorf("adopting invited user %s: %w", user.Name, err)
 		}
 		if h.telemetry != nil {
-			h.telemetry.Record(ctx, "user_signed_up", map[string]string{"method": "oidc"})
+			h.telemetry.Record(ctx, "user_signed_up", map[string]string{"method": "oidc", "source": "invited"})
 		}
 		return updated, nil
 	}
@@ -787,7 +787,7 @@ func (h *Handler) seedUser(ctx context.Context, id oidcIdentity) (string, bool, 
 		return "", false, fmt.Errorf("creating user: %w", err)
 	}
 	if h.telemetry != nil {
-		h.telemetry.Record(ctx, "user_signed_up", map[string]string{"method": "oidc"})
+		h.telemetry.Record(ctx, "user_signed_up", map[string]string{"method": "oidc", "source": "organic"})
 	}
 
 	// Update status.

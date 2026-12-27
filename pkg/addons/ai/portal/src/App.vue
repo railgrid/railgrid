@@ -31,9 +31,9 @@ const route = computed(() => parseRoute(props.ctx?.subPath))
 const generation = ref(0)
 
 watch(
-  [() => props.ctx?.cluster, () => props.ctx?.user?.id || props.ctx?.user?.email, () => props.ctx?.fetch, () => props.ctx?.basePath],
+  [() => props.ctx?.cluster, () => props.ctx?.user?.id || props.ctx?.user?.email, () => props.ctx?.fetch, () => props.ctx?.basePath, () => props.ctx?.track],
   ([cluster, user], previous) => {
-    setContext(props.ctx?.fetch, cluster)
+    setContext(props.ctx?.fetch, cluster, props.ctx?.track)
     setBasePath(props.ctx?.basePath)
     if (!previous.length || cluster !== previous[0] || user !== previous[1]) {
       generation.value += 1

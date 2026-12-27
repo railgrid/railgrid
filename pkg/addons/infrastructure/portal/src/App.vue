@@ -12,7 +12,7 @@ import Tabs from '@portal/portalkit/Tabs.vue'
 import { provideAgentThreadReturn } from '@portal/portalkit/agentThreadReturn'
 import { Boxes, LayoutTemplate } from 'lucide-vue-next'
 import { resolveConfirm } from '@portal/portalkit/confirm'
-import { setBasePath, setHostFetch, setTenant } from './api'
+import { setBasePath, setHostFetch, setTenant, setTrack } from './api'
 import { setLinkBase } from './links'
 import { createResourceTombstones } from './refresh'
 import { legacyInfrastructurePath, parseInfrastructureSubPath } from './routes'
@@ -66,6 +66,7 @@ watch(
     setLinkBase(basePath)
     setHostFetch(hostFetch)
     setTenant(tenant)
+    setTrack(props.ctx?.track)
     resolveConfirm(false)
     // A new transport for the same workspace is still the same KRM authority.
     // Preserve deletion markers across it, but never across tenants.

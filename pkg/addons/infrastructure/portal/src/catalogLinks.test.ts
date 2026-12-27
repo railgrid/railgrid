@@ -5,7 +5,7 @@ import { setLinkBase } from './links'
 import CatalogPage from './views/CatalogPage.vue'
 import { api } from './api'
 
-vi.mock('./api', () => ({ api: { listTemplates: vi.fn() }, isContextChangedError: vi.fn(() => false) }))
+vi.mock('./api', () => ({ api: { listTemplates: vi.fn() }, isContextChangedError: vi.fn(() => false), trackEvent: vi.fn() }))
 
 it('keeps scoped template links and native modified clicks', async () => {
   const originalURL = location.href

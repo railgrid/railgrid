@@ -55,7 +55,7 @@ func TestTokenLoginRecordsSignupOnce(t *testing.T) {
 		t.Fatalf("second login: %v", err)
 	}
 
-	want := []recordedEvent{{name: "user_signed_up", props: map[string]string{"method": "token"}}}
+	want := []recordedEvent{{name: "user_signed_up", props: map[string]string{"method": "token", "source": "organic"}}}
 	if !reflect.DeepEqual(rec.events, want) {
 		t.Errorf("events = %+v, want %+v", rec.events, want)
 	}
@@ -81,7 +81,7 @@ func TestOIDCRecordsSignupOnce(t *testing.T) {
 		t.Fatalf("second sign-in: %v", err)
 	}
 
-	want := []recordedEvent{{name: "user_signed_up", props: map[string]string{"method": "oidc"}}}
+	want := []recordedEvent{{name: "user_signed_up", props: map[string]string{"method": "oidc", "source": "organic"}}}
 	if !reflect.DeepEqual(rec.events, want) {
 		t.Errorf("events = %+v, want %+v", rec.events, want)
 	}
@@ -118,7 +118,7 @@ func TestOIDCAdoptedInvitedUserRecordsSignupOnce(t *testing.T) {
 		t.Fatalf("second sign-in: %v", err)
 	}
 
-	want := []recordedEvent{{name: "user_signed_up", props: map[string]string{"method": "oidc"}}}
+	want := []recordedEvent{{name: "user_signed_up", props: map[string]string{"method": "oidc", "source": "invited"}}}
 	if !reflect.DeepEqual(rec.events, want) {
 		t.Errorf("events = %+v, want %+v", rec.events, want)
 	}
@@ -156,7 +156,7 @@ func TestOIDCLinkedIdentityDoesNotDuplicateSignup(t *testing.T) {
 		t.Fatalf("second IdP link sign-in: %v", err)
 	}
 
-	want := []recordedEvent{{name: "user_signed_up", props: map[string]string{"method": "oidc"}}}
+	want := []recordedEvent{{name: "user_signed_up", props: map[string]string{"method": "oidc", "source": "organic"}}}
 	if !reflect.DeepEqual(rec.events, want) {
 		t.Errorf("events = %+v, want %+v", rec.events, want)
 	}

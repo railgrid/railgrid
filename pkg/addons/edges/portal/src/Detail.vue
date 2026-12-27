@@ -22,6 +22,7 @@ import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { toast } from '@portal/portalkit/toast'
 import { useClipboardFeedback } from '@portal/portalkit/useClipboardFeedback'
+import { trackAddon } from '@portal/portalkit/telemetry'
 import { deleteEdge, edgeWatch, getEdge, isStale, patchEdge } from './api'
 import { MASKED, agentCommand, agentCredential, helmCommand, verbPath } from './config'
 import { href } from './links'
@@ -197,6 +198,12 @@ async function toggleHostAuth(harnessName: string, label: string) {
       },
     })
     toast('info', enabling ? `${label} host login enabled on this edge.` : `${label} host login disabled on this edge.`)
+    if (enabling) {
+      const harness = harnessName === 'claude-code' || harnessName === 'codex' || harnessName === 'antigravity'
+        ? harnessName
+        : (harnessName === 'claude' ? 'claude-code' : 'other')
+      trackAddon(props.ctx, 'edge_harness_enabled', { harness })
+    }
     await read.refresh()
   } catch (e) {
     if (!isStale(e)) hostAuthError.value = e instanceof Error ? e.message : `Could not update ${label} host login setting.`
