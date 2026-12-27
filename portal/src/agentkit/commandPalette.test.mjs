@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import test from 'node:test'
 import ts from 'typescript'
+import { computed, reactive, ref } from 'vue'
 
 const here = path.resolve(new URL('.', import.meta.url).pathname)
 
@@ -174,7 +175,7 @@ test('the palette and the catalog list mark a pinned skill and show its tags', a
   assert.match(listSource, /toggleSkillTagQuery\(query, tag\)/)
 })
 
-test('attachment strip uses unified 48px tiles, hover preview card, direct file picker, and removes legacy preview cards', async () => {
+test('attachment strip uses unified 48px tiles, hover preview card, consistent Add Context menu, and removes legacy preview cards', async () => {
   const attachments = await loadTS('composerAttachments.ts')
   assert.equal(attachments.assistantAttachmentTypeLabel('test.txt', 'text/plain'), 'TXT')
   assert.equal(attachments.assistantAttachmentTypeLabel('archive.tar.gz', 'application/gzip'), 'GZ')
@@ -190,9 +191,11 @@ test('attachment strip uses unified 48px tiles, hover preview card, direct file 
   assert.doesNotMatch(composerSource, /AgentKitAttachmentTextPreview/)
   assert.doesNotMatch(composerSource, /Ready to attach/)
   assert.doesNotMatch(composerSource, /Stored file; contents unavailable for analysis/)
+  assert.doesNotMatch(composerSource, /directFilePickerOnly/)
   assert.match(composerSource, /k-ai-composer__chips-wrap/)
   assert.match(composerSource, /k-ai-attachment-dismiss/)
-  assert.match(composerSource, /directFilePickerOnly/)
+  assert.match(composerSource, /aria-haspopup="menu"/)
+  assert.match(composerSource, /:aria-expanded="attachmentMenuOpen"/)
   assert.match(composerSource, /kind:\s*'attachment'/)
 
   assert.match(previewSource, /k-agentkit-attachment-preview__frame/)
@@ -203,6 +206,66 @@ test('attachment strip uses unified 48px tiles, hover preview card, direct file 
   assert.doesNotMatch(cssSource, /k-ai-composer__file-chip--ready/)
   assert.match(cssSource, /\.k-ai-composer__file-chip\s*\{[\s\S]*height:\s*48px;/)
   assert.match(cssSource, /\.k-agentkit-attachment-preview\s*\{[\s\S]*width:\s*48px;[\s\S]*height:\s*48px;/)
+})
+
+test('Add Context trigger always opens the popover when attachmentsAvailable is true and commands is empty (0-agent Home view)', () => {
+  const triggerComputedSlice = composerSource.match(
+    /const singleSkillCommand = computed\([\s\S]*?const addMenuTriggerLabel = computed\([\s\S]*?\n\}\)/,
+  )
+  const toggleSlice = composerSource.match(
+    /function toggleAttachmentMenu\(\) \{[\s\S]*?\n\}/,
+  )
+  assert.ok(triggerComputedSlice && toggleSlice, 'expected Add Context trigger computeds and toggleAttachmentMenu in AIConversationComposer.vue')
+  assert.doesNotMatch(toggleSlice[0], /openAttachmentPicker/)
+
+  const { outputText } = ts.transpileModule(
+    `${triggerComputedSlice[0]}\n${toggleSlice[0]}`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  )
+
+  const props = reactive({
+    attachmentsAvailable: true,
+    attachmentsUnavailableReason: '',
+    commands: [],
+  })
+  const attachmentMenuOpen = ref(false)
+  let pickerOpened = 0
+  let paletteClosed = 0
+
+  const state = new Function(
+    'computed', 'props', 'attachmentMenuOpen', 'attachmentsBlocked', 'closePalette', 'openAttachmentPicker',
+    `${outputText}\nreturn { addMenuTriggerTitle, addMenuTriggerLabel, toggleAttachmentMenu }`,
+  )(
+    computed,
+    props,
+    attachmentMenuOpen,
+    () => false,
+    () => { paletteClosed += 1 },
+    () => { pickerOpened += 1 },
+  )
+
+  // 0-agent Home case: attachments available, no slash commands yet.
+  assert.equal(state.addMenuTriggerTitle.value, 'Add context')
+  assert.equal(state.addMenuTriggerLabel.value, 'Add context')
+
+  state.toggleAttachmentMenu()
+  assert.equal(attachmentMenuOpen.value, true)
+  assert.equal(pickerOpened, 0, 'clicking + must open Add Context popover rather than bypassing to file picker')
+  assert.equal(paletteClosed, 1)
+
+  state.toggleAttachmentMenu()
+  assert.equal(attachmentMenuOpen.value, false)
+  assert.equal(pickerOpened, 0)
+
+  // With skill command available, labels reflect files + skill.
+  props.commands = [{ id: 'skill', label: 'Skill', description: 'Attach a skill' }]
+  assert.equal(state.addMenuTriggerTitle.value, 'Add files or skill')
+  assert.equal(state.addMenuTriggerLabel.value, 'Add files or skill')
+
+  // Template renders the Files item inside Add Context when attachmentsAvailable is true even with empty commands.
+  assert.match(composerSource, /v-if="attachmentsAvailable \|\| hasUnavailableContextNote \|\| commands\.length"/)
+  assert.match(composerSource, /v-if="attachmentsAvailable"[\s\S]*?data-testid="composer-add-files"[\s\S]*?@click="openAttachmentPicker"/)
+  assert.match(composerSource, /class="k-agentkit-touch-target k-ai-composer__add-trigger"[\s\S]*?aria-haspopup="menu"[\s\S]*?:aria-expanded="attachmentMenuOpen"[\s\S]*?@click="toggleAttachmentMenu"/)
 })
 
 test('expanded text attachment policy allows 10 MiB and common UTF-8 config, data, log, and source formats', async () => {

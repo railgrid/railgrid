@@ -388,20 +388,13 @@ const singleSkillCommand = computed(() =>
 const hasUnavailableContextNote = computed(() =>
   !props.attachmentsAvailable && Boolean(props.attachmentsUnavailableReason?.trim()),
 )
-const directFilePickerOnly = computed(() =>
-  props.attachmentsAvailable && !props.commands.length && !hasUnavailableContextNote.value,
-)
 const addMenuTriggerTitle = computed(() => {
-  if (!props.attachmentsAvailable) return 'Add context'
-  return props.commands.length
-    ? (singleSkillCommand.value ? 'Add files or skill' : 'Add files, skill, resource, or command')
-    : 'Attach files'
+  if (!props.attachmentsAvailable || !props.commands.length) return 'Add context'
+  return singleSkillCommand.value ? 'Add files or skill' : 'Add files, skill, resource, or command'
 })
 const addMenuTriggerLabel = computed(() => {
-  if (!props.attachmentsAvailable) return 'Add context'
-  return props.commands.length
-    ? (singleSkillCommand.value ? 'Add files or skill' : 'Add files or open slash commands')
-    : 'Attach files'
+  if (!props.attachmentsAvailable || !props.commands.length) return 'Add context'
+  return singleSkillCommand.value ? 'Add files or skill' : 'Add files or open slash commands'
 })
 
 function partSignature(parts: readonly AgentKitComposerPart[]): string {
@@ -922,10 +915,6 @@ function openPalette() {
 function toggleAttachmentMenu() {
   if (attachmentsBlocked()) return
   closePalette(false)
-  if (directFilePickerOnly.value) {
-    openAttachmentPicker()
-    return
-  }
   attachmentMenuOpen.value = !attachmentMenuOpen.value
 }
 
@@ -2235,8 +2224,8 @@ defineExpose({
             :disabled="disabled || activeRun"
             :title="addMenuTriggerTitle"
             :aria-label="addMenuTriggerLabel"
-            :aria-haspopup="directFilePickerOnly ? undefined : 'menu'"
-            :aria-expanded="directFilePickerOnly ? undefined : attachmentMenuOpen"
+            aria-haspopup="menu"
+            :aria-expanded="attachmentMenuOpen"
             @click="toggleAttachmentMenu"
           >
             <Plus class="k-ai-composer__add-trigger-icon" :stroke-width="1.75" />
