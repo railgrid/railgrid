@@ -146,6 +146,8 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		add(tools.AskUser())
 		add(a.generativeUITools(tc))
 		add(a.focusTools(tc))
+	} else if _, isSub := ParseSubagentSettings(tc.Session.Settings); isSub {
+		add(a.readUITools(tc))
 	}
 	if a.hooks.Attachments != nil {
 		// The files of the conversation: read when a model is asked, and

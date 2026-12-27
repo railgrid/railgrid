@@ -92,4 +92,15 @@ describe('edge-workspace-diff', () => {
     expect(edgeCodePaneSource).toContain('resolveInitialDiffView')
     expect(edgeCodePaneSource).toContain('async function applyDiffRequest')
   })
+
+  it('checks loading before clearing pendingBackgroundRefresh on tab activation', () => {
+    const watchBlock = edgeCodePaneSource.match(
+      /watch\(\[\(\) => props\.active, \(\) => props\.refreshToken\][\s\S]*?\n\}\, \{ immediate: true \}\)/,
+    )?.[0] ?? ''
+    expect(watchBlock).toBeTruthy()
+    const guardIdx = watchBlock.indexOf('if (!tokenChanged && !pendingBackgroundRefresh && loading.value) return')
+    const clearIdx = watchBlock.indexOf('pendingBackgroundRefresh = false')
+    expect(guardIdx).toBeGreaterThan(-1)
+    expect(clearIdx).toBeGreaterThan(guardIdx)
+  })
 })

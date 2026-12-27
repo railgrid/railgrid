@@ -697,3 +697,104 @@ func TestScheduleRunAndRetryAllowSessionSettings(t *testing.T) {
 		t.Fatalf("expected retry start request on s-from-attempt-1, got %+v", eng.requests[prevReqs:])
 	}
 }
+
+func TestSubagentAuthReplayAndInputStored(t *testing.T) {
+	ctx := context.Background()
+	eng := &fakeEngine{turns: assistantmemory.New(), key: []byte("test-signing-key-32-bytes-long!!")}
+	r, c, _ := setup(t, eng)
+	var ag agentsv1alpha1.Agent
+	if err := c.Get(ctx, client.ObjectKey{Name: "helper"}, &ag); err != nil {
+		t.Fatal(err)
+	}
+	subSpec := &agentsv1alpha1.RunSessionSettings{
+		Kind: "subagent", ParentSessionID: "s-parent", ParentAgentRef: "helper", Owner: "alice", Visibility: "private",
+		Subagent: &agentsv1alpha1.RunSubagentSettings{
+			GroupID: "g-1", KindLabel: "Coord", Addon: "coord", Role: "Impl", RoleKind: "worker", ContextMode: "artifacts-only",
+		},
+	}
+	validRun := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "r-sub-orig", UID: types.UID("uid-orig"),
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{AgentRef: "helper", Trigger: agentsv1alpha1.RunTriggerAPI, Session: subSpec},
+	}
+	origSig := engine.ComputeSubagentAuthSignature(eng.key, engine.SubagentAuthTuple{
+		Cluster: fakes.Cluster, AgentUID: string(ag.UID), RunName: validRun.Name, RunUID: string(validRun.UID),
+		ParentAgent: "helper", ParentSessionID: "s-parent", Owner: "alice", Visibility: "private",
+		GroupID: "g-1", ContextMode: "artifacts-only",
+	})
+	validRun.Annotations[engine.RunSubagentAuthAnnotation] = origSig
+	if err := c.Create(ctx, validRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, validRun.Name, "do work"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, validRun.Name)
+	gotValid := reconcileRun(t, r, c, validRun.Name)
+	if gotValid.Status.Phase == agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected valid signed subagent Run to succeed, got Failed: %s", gotValid.Status.Message)
+	}
+
+	// 1. Replaying origSig onto a different Run name/UID fails.
+	replayRun := validRun.DeepCopy()
+	replayRun.ResourceVersion = ""
+	replayRun.Name = "r-sub-replay"
+	replayRun.UID = types.UID("uid-replay")
+	if err := c.Create(ctx, replayRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, replayRun.Name, "evil"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, replayRun.Name)
+	gotReplay := reconcileRun(t, r, c, replayRun.Name)
+	if gotReplay.Status.Phase != agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected replayed subagent Run to fail, got %s (%s)", gotReplay.Status.Phase, gotReplay.Status.Message)
+	}
+
+	// 2. Direct subagent Run without RunInputStored fails even with a valid signature.
+	noInputRun := validRun.DeepCopy()
+	noInputRun.ResourceVersion = ""
+	noInputRun.Name = "r-sub-preview"
+	noInputRun.UID = types.UID("uid-preview")
+	noInputRun.Annotations = map[string]string{
+		engine.RunSubagentAuthAnnotation: engine.ComputeSubagentAuthSignature(eng.key, engine.SubagentAuthTuple{
+			Cluster: fakes.Cluster, AgentUID: string(ag.UID), RunName: noInputRun.Name, RunUID: string(noInputRun.UID),
+			ParentAgent: "helper", ParentSessionID: "s-parent", Owner: "alice", Visibility: "private",
+			GroupID: "g-1", ContextMode: "artifacts-only",
+		}),
+	}
+	noInputRun.Spec.InputPreview = "smuggled preview"
+	if err := c.Create(ctx, noInputRun); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, noInputRun.Name)
+	gotPreview := reconcileRun(t, r, c, noInputRun.Name)
+	if gotPreview.Status.Phase != agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected direct-CR subagent Run without stored input to fail, got %s (%s)", gotPreview.Status.Phase, gotPreview.Status.Message)
+	}
+
+	// 3. Escalating contextMode from artifacts-only -> parent-snapshot invalidates origSig.
+	escalatedRun := validRun.DeepCopy()
+	escalatedRun.ResourceVersion = ""
+	escalatedRun.Name = "r-sub-escalate"
+	escalatedSpec := *subSpec
+	escSub := *subSpec.Subagent
+	escSub.ContextMode = "parent-snapshot"
+	escalatedSpec.Subagent = &escSub
+	escalatedRun.Spec.Session = &escalatedSpec
+	escalatedRun.UID = types.UID("uid-orig")
+	if err := c.Create(ctx, escalatedRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, escalatedRun.Name, "exfil"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, escalatedRun.Name)
+	gotEsc := reconcileRun(t, r, c, escalatedRun.Name)
+	if gotEsc.Status.Phase != agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected escalated contextMode subagent Run to fail, got %s (%s)", gotEsc.Status.Phase, gotEsc.Status.Message)
+	}
+}

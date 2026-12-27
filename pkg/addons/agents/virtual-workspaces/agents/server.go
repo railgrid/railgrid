@@ -274,6 +274,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if req.Verb == assistantverbs.Steer && s.maybeSteerGrantedSubagent(w, r, req) {
 			return
 		}
+		if s.blockUngrantedServiceAccountOnSubagent(w, r, req) {
+			return
+		}
 		if s.chat == nil {
 			writeStatus(w, http.StatusServiceUnavailable, "Unavailable", "the add-on runs without the assistant turn engine")
 			return

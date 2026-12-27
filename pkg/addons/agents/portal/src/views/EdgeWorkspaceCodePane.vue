@@ -914,9 +914,9 @@ watch([() => props.active, () => props.refreshToken], ([rawActive, token]) => {
     return
   }
   if (props.agent && props.sessionId && (becameActive || tokenChanged)) {
+    if (!tokenChanged && !pendingBackgroundRefresh && loading.value) return
     const resetDirs = pendingBackgroundRefresh || (tokenChanged && Boolean(token))
     pendingBackgroundRefresh = false
-    if (!tokenChanged && loading.value) return
     void loadStatus({ resetDirs })
   }
 }, { immediate: true })

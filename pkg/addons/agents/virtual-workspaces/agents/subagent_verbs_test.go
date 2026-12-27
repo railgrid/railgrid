@@ -267,3 +267,45 @@ func TestSubagentVerbsStatusCodes(t *testing.T) {
 		t.Fatalf("expected ungranted SA inbox to hide private subagent question, got %d %s", w.Code, w.Body)
 	}
 }
+
+func TestServiceAccountBlockedOnSharedSubagentChatVerbs(t *testing.T) {
+	f, own := newSubagentFixture(&fakeSubagents{})
+	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"}
+	subSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": "s-parent", "parentAgentRef": "helper", "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-1", "kindLabel": "Orchestrator", "addon": "orchestrator", "role": "Implementer", "roleKind": "worker", "contextMode": "parent-snapshot",
+		},
+	})
+	if _, err := f.turns.CreateSession(context.Background(), assistant.Session{
+		ID: "s-shared-guard", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: subSettings,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := own.PutDelegationGrant(context.Background(), fakes.Cluster, "system:serviceaccount:ns:granted", "helper", "s-parent", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	verbs := []struct {
+		verb string
+		body string
+	}{
+		{"turn", `{"sessionID":"s-shared-guard","content":"hi"}`},
+		{"interrupt", `{"sessionID":"s-shared-guard"}`},
+		{"respond", `{"sessionID":"s-shared-guard","requestID":"r1","approved":true}`},
+		{"edit-session", `{"sessionID":"s-shared-guard","title":"x"}`},
+		{"discard-session", `{"sessionID":"s-shared-guard"}`},
+	}
+	for _, tc := range verbs {
+		if w := f.callAs(t, "system:serviceaccount:ns:rogue", http.MethodPost, "agents", "helper", tc.verb, "", tc.body); w.Code != http.StatusForbidden {
+			t.Fatalf("ungranted SA %s on shared subagent: want 403, got %d %s", tc.verb, w.Code, w.Body)
+		}
+		// Granted SA passes guard and hits nil s.chat -> 503.
+		if w := f.callAs(t, "system:serviceaccount:ns:granted", http.MethodPost, "agents", "helper", tc.verb, "", tc.body); w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("granted SA %s on shared subagent: want 503 (past guard), got %d %s", tc.verb, w.Code, w.Body)
+		}
+		// Non-SA user is unaffected by the SA guard.
+		if w := f.callAs(t, "bob", http.MethodPost, "agents", "helper", tc.verb, "", tc.body); w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("human user %s on shared subagent: want 503 (past guard), got %d %s", tc.verb, w.Code, w.Body)
+		}
+	}
+}

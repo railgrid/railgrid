@@ -32,6 +32,7 @@ import (
 	"net/http"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
@@ -40,6 +41,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	assistantverbs "github.com/railgrid/railgrid/pkg/addons/ai/assistant/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -291,6 +293,111 @@ func (s *Server) maybeSteerGrantedSubagent(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"result": map[string]any{"item": item}})
 	return true
+}
+
+// blockUngrantedServiceAccountOnSubagent enforces the same delegation-grant
+// requirement on all mutating session-scoped chat verbs that agents/run,
+// agents/wake, and agents/steer enforce for ServiceAccount callers acting on
+// kind: "subagent" sessions (including shared ones).
+func (s *Server) blockUngrantedServiceAccountOnSubagent(w http.ResponseWriter, r *http.Request, req virtualworkspace.Request) bool {
+	if req.Tail != "" || r.Method != http.MethodPost {
+		return false
+	}
+	switch req.Verb {
+	case assistantverbs.Turn, assistantverbs.Steer, assistantverbs.Interrupt,
+		assistantverbs.Respond, assistantverbs.EditSession, assistantverbs.DiscardSession:
+	default:
+		return false
+	}
+	who, ok := virtualworkspace.CallerFrom(r.Context())
+	if !ok {
+		return false
+	}
+	caller := strings.TrimSpace(who.GetName())
+	if !strings.HasPrefix(caller, "system:serviceaccount:") {
+		return false
+	}
+	const maxVerbBody = 256 << 10
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxVerbBody+1))
+	if err != nil {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", "reading request body failed")
+		return true
+	}
+	if len(raw) > maxVerbBody {
+		writeStatus(w, http.StatusRequestEntityTooLarge, "RequestEntityTooLarge", "request body exceeds maximum allowed size")
+		return true
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+
+	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionID"))
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(r.URL.Query().Get("sessionId"))
+	}
+	if sessionID == "" && len(raw) > 0 {
+		var payload struct {
+			SessionID string `json:"sessionID"`
+			Input     *struct {
+				SessionID string `json:"sessionID"`
+			} `json:"input"`
+		}
+		if json.Unmarshal(raw, &payload) == nil {
+			sessionID = strings.TrimSpace(payload.SessionID)
+			if sessionID == "" && payload.Input != nil {
+				sessionID = strings.TrimSpace(payload.Input.SessionID)
+			}
+		}
+	}
+	if sessionID == "" || s.opts.Turns == nil {
+		return false
+	}
+	ws, err := s.opts.Clusters.GetCluster(r.Context(), multicluster.ClusterName(req.Cluster))
+	if err != nil {
+		writeStatus(w, http.StatusServiceUnavailable, "Unavailable", "the add-on cannot reach the workspace")
+		return true
+	}
+	var agent agentsv1alpha1.Agent
+	if err := ws.GetClient().Get(r.Context(), types.NamespacedName{Name: req.Name}, &agent); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false
+		}
+		writeError(w, err)
+		return true
+	}
+	scope := assistant.Scope{Cluster: req.Cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+	sess, err := s.opts.Turns.GetSession(r.Context(), scope, assistant.Viewer{System: true}, sessionID)
+	if err != nil {
+		if errors.Is(err, assistantstore.ErrNotFound) {
+			return false
+		}
+		writeError(w, err)
+		return true
+	}
+	sub, isSub := engine.ParseSubagentSettings(sess.Settings)
+	if !isSub {
+		return false
+	}
+	if s.opts.Store == nil {
+		writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
+		return true
+	}
+	parentAgent := strings.TrimSpace(sub.ParentAgentRef)
+	if parentAgent == "" {
+		parentAgent = agent.Name
+	}
+	owner := strings.TrimSpace(sub.Owner)
+	if owner == "" {
+		owner = sess.CreatedBy
+	}
+	okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), req.Cluster, caller, parentAgent, sub.ParentSessionID, owner)
+	if gerr != nil {
+		writeError(w, gerr)
+		return true
+	}
+	if !okGrant {
+		writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant for subagent session")
+		return true
+	}
+	return false
 }
 
 func callerViewer(r *http.Request) assistant.Viewer {

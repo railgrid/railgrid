@@ -182,6 +182,11 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		}
 		includeApps := hasApps && !hasLocalWorkspace && tp.Agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessWrite
 		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger), includeApps))
+		if !chat(turn.Trigger) {
+			if _, isSub := ParseSubagentSettings(tc.Session.Settings); isSub {
+				system = append(system, "The \""+HarnessWorkspaceMCPName+"\" MCP server also provides `read_ui` to inspect HTML and metadata of UI mocks rendered in this or the parent conversation.")
+			}
+		}
 		system = append(system, addonInstructions...)
 	}
 	// Resolve pinned skills and agent-level skillTags into session-invariant

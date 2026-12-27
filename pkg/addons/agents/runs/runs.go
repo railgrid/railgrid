@@ -71,6 +71,9 @@ type Request struct {
 	Session         *agentsv1alpha1.RunSessionSettings
 	SubagentGroupID string
 	Annotations     map[string]string
+	// SignAnnotations computes additional annotations after c.Create populates
+	// run.Name and run.UID, patched onto the Run alongside RunInputStored.
+	SignAnnotations func(*agentsv1alpha1.Run) map[string]string
 	Delivery        *agentsv1alpha1.RunDelivery
 	IdempotencyKey string
 	// HarnessSettings and Repository are a harness run's.
@@ -224,6 +227,13 @@ func keep(ctx context.Context, c client.Client, s store.Store, cluster string, r
 	if run.Annotations == nil {
 		run.Annotations = map[string]string{}
 	}
+	if req.SignAnnotations != nil {
+		for k, v := range req.SignAnnotations(run) {
+			if k != "" && k != agentsv1alpha1.RunInputAnnotation && v != "" {
+				run.Annotations[k] = v
+			}
+		}
+	}
 	run.Annotations[agentsv1alpha1.RunInputAnnotation] = agentsv1alpha1.RunInputStored
 	if err := c.Patch(ctx, run, patch); err != nil {
 		return fmt.Errorf("marking the run's input stored: %w", err)
@@ -312,6 +322,9 @@ func ValidateSubagentGroupStatus(gs *agentsv1alpha1.RunSubagentGroupStatus) erro
 	}
 	if len(gs.Badges) > 8 {
 		return errors.New("groupStatus.badges must have at most 8 entries")
+	}
+	if len(strings.TrimSpace(gs.UpdatedAt)) > 64 {
+		return errors.New("groupStatus.updatedAt must be at most 64 characters")
 	}
 	for i, b := range gs.Badges {
 		bLen := utf8.RuneCountInString(strings.TrimSpace(b.Label))

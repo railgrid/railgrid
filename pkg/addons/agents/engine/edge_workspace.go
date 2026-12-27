@@ -973,7 +973,10 @@ func (a *Adapter) DiscardSessionWorkspace(ctx context.Context, scope assistant.S
 			var serr error
 			sysSess, serr = a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, sessionID)
 			if serr != nil {
-				return err
+				if errors.Is(serr, assistantstore.ErrNotFound) {
+					return err
+				}
+				return serr
 			}
 		}
 		allowedByGrant := false
