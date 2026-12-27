@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useAgentDOMID } from '../vue/runtime'
 import type { AgentWorkbenchTabDescriptor, AgentWorkbenchTabID } from '../agent-workbench'
 
 const domID = useAgentDOMID()
+const rootRef = ref<HTMLElement | null>(null)
 
 const props = defineProps<{
   active: AgentWorkbenchTabID
@@ -31,10 +32,22 @@ function panelLabelledBy(tabID: AgentWorkbenchTabID): string | undefined {
 function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | undefined {
   return panelLabelledBy(tabID) ? undefined : fallback
 }
+
+// Blur any focused descendant inside a panel before Vue sets aria-hidden="true"
+// on tab change (prevents browser a11y warnings on e.g. launcher search input).
+watch(() => props.active, nextActive => {
+  if (typeof document === 'undefined') return
+  const focused = document.activeElement
+  if (!(focused instanceof HTMLElement) || !rootRef.value?.contains(focused)) return
+  const panel = focused.closest<HTMLElement>('.agents-workbench-panel')
+  if (panel && panel.id !== domID(`agents-workbench-panel-${nextActive}`)) {
+    focused.blur()
+  }
+}, { flush: 'sync' })
 </script>
 
 <template>
-  <div class="agents-workbench" data-agent-workbench>
+  <div ref="rootRef" class="agents-workbench" data-agent-workbench>
     <template v-if="hasProject">
       <section
         :id="domID('agents-workbench-panel-preview')"
@@ -44,6 +57,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
         :aria-label="panelLabel('preview', 'Preview')"
         :class="{ 'is-active': isActive('preview') }"
         :aria-hidden="!isActive('preview') ? 'true' : undefined"
+        :inert="!isActive('preview')"
         v-show="isActive('preview')"
       >
         <slot name="preview" />
@@ -56,6 +70,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
         :aria-label="panelLabel('publishing', 'Publishing')"
         :class="{ 'is-active': isActive('publishing') }"
         :aria-hidden="!isActive('publishing') ? 'true' : undefined"
+        :inert="!isActive('publishing')"
         v-show="isActive('publishing')"
       >
         <slot name="publishing" />
@@ -68,6 +83,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
         :aria-label="panelLabel('history', 'History')"
         :class="{ 'is-active': isActive('history') }"
         :aria-hidden="!isActive('history') ? 'true' : undefined"
+        :inert="!isActive('history')"
         v-show="isActive('history')"
       >
         <slot name="history" />
@@ -80,6 +96,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
         :aria-label="panelLabel('integrations', 'Integrations')"
         :class="{ 'is-active': isActive('integrations') }"
         :aria-hidden="!isActive('integrations') ? 'true' : undefined"
+        :inert="!isActive('integrations')"
         v-show="isActive('integrations')"
       >
         <slot name="integrations" />
@@ -92,6 +109,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
         :aria-label="panelLabel('project-settings', 'Project Settings')"
         :class="{ 'is-active': isActive('project-settings') }"
         :aria-hidden="!isActive('project-settings') ? 'true' : undefined"
+        :inert="!isActive('project-settings')"
         v-show="isActive('project-settings')"
       >
         <slot name="project-settings" />
@@ -107,6 +125,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
       :aria-label="panelLabel('code', 'Code')"
       :class="{ 'is-active': isActive('code') }"
       :aria-hidden="!isActive('code') ? 'true' : undefined"
+      :inert="!isActive('code')"
       v-show="isActive('code')"
     >
       <slot name="code" />
@@ -121,6 +140,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
       :aria-label="panelLabel('delegated', 'Delegated')"
       :class="{ 'is-active': isActive('delegated') }"
       :aria-hidden="!isActive('delegated') ? 'true' : undefined"
+      :inert="!isActive('delegated')"
       v-show="isActive('delegated')"
     >
       <slot name="delegated" />
@@ -135,6 +155,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
         :aria-label="panelLabel('config', 'Config')"
         :class="{ 'is-active': isActive('config') }"
         :aria-hidden="!isActive('config') ? 'true' : undefined"
+        :inert="!isActive('config')"
         v-show="isActive('config')"
       >
         <slot name="config" />
@@ -147,6 +168,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
         :aria-label="panelLabel('tools', 'Tools')"
         :class="{ 'is-active': isActive('tools') }"
         :aria-hidden="!isActive('tools') ? 'true' : undefined"
+        :inert="!isActive('tools')"
         v-show="isActive('tools')"
       >
         <slot name="tools" />
@@ -159,6 +181,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
         :aria-label="panelLabel('automation', 'Schedules & triggers')"
         :class="{ 'is-active': isActive('automation') }"
         :aria-hidden="!isActive('automation') ? 'true' : undefined"
+        :inert="!isActive('automation')"
         v-show="isActive('automation')"
       >
         <slot name="automation" />
@@ -171,6 +194,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
         :aria-label="panelLabel('runs', 'Runs')"
         :class="{ 'is-active': isActive('runs') }"
         :aria-hidden="!isActive('runs') ? 'true' : undefined"
+        :inert="!isActive('runs')"
         v-show="isActive('runs')"
       >
         <slot name="runs" />
@@ -183,6 +207,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
         :aria-label="panelLabel('skills', 'Skills')"
         :class="{ 'is-active': isActive('skills') }"
         :aria-hidden="!isActive('skills') ? 'true' : undefined"
+        :inert="!isActive('skills')"
         v-show="isActive('skills')"
       >
         <slot name="skills" />
@@ -198,6 +223,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
       :aria-label="panelLabel(tab.id, tab.title)"
       :class="{ 'is-active': isActive(tab.id) }"
       :aria-hidden="!isActive(tab.id) ? 'true' : undefined"
+      :inert="!isActive(tab.id)"
       v-show="isActive(tab.id)"
     >
       <slot name="side-question" :tab="tab" :active="isActive(tab.id)" />
@@ -212,6 +238,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
       :aria-label="panelLabel(tab.id, tab.title)"
       :class="{ 'is-active': isActive(tab.id) }"
       :aria-hidden="!isActive(tab.id) ? 'true' : undefined"
+      :inert="!isActive(tab.id)"
       v-show="isActive(tab.id)"
     >
       <slot name="ui-mock" :tab="tab" :active="isActive(tab.id)" />
@@ -226,6 +253,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
       :aria-label="panelLabel(tab.id, tab.title)"
       :class="{ 'is-active': isActive(tab.id) }"
       :aria-hidden="!isActive(tab.id) ? 'true' : undefined"
+      :inert="!isActive(tab.id)"
       v-show="isActive(tab.id)"
     >
       <slot name="subagent" :tab="tab" :active="isActive(tab.id)" />
@@ -238,6 +266,7 @@ function panelLabel(tabID: AgentWorkbenchTabID, fallback: string): string | unde
       :aria-label="panelLabel('launcher', 'New tab launcher')"
       :class="{ 'is-active': isActive('launcher') }"
       :aria-hidden="!isActive('launcher') ? 'true' : undefined"
+      :inert="!isActive('launcher')"
       v-show="isActive('launcher')"
     >
       <slot name="launcher" />

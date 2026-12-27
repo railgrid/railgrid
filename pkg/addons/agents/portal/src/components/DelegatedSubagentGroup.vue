@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { CheckCircle2, ChevronRight, Code2, ExternalLink, Loader2, AlertTriangle, XCircle } from 'lucide-vue-next'
 import type { DelegatedSubagentGroupView } from '../chat/delegatedWorkbench'
-import { workerStateLabel, workerStateTone } from '../chat/delegatedWorkbench'
+import { isDetachedGroupStatus, isTerminalGroupStatus, workerStateLabel, workerStateTone } from '../chat/delegatedWorkbench'
 import type { RunVerbTarget, SubagentChildEntry } from '../types'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   group: DelegatedSubagentGroupView
   activeChildSessionId?: string
   showDiffAction?: boolean
@@ -14,6 +15,13 @@ withDefaults(defineProps<{
   showDiffAction: true,
   busyAction: false,
 })
+
+const showCancelAction = computed(() =>
+  Boolean(props.group.actions?.cancel && !isTerminalGroupStatus(props.group.groupStatus)),
+)
+const showDetachAction = computed(() =>
+  Boolean(props.group.actions?.detach && !isDetachedGroupStatus(props.group.groupStatus)),
+)
 
 const emit = defineEmits<{
   'open-child': [child: SubagentChildEntry]
@@ -116,20 +124,20 @@ function hasNoParentChat(child: SubagentChildEntry): boolean {
       </li>
     </ul>
 
-    <footer v-if="group.actions?.cancel || group.actions?.detach" class="agents-delegated-group__actions">
+    <footer v-if="showCancelAction || showDetachAction" class="agents-delegated-group__actions">
       <button
-        v-if="group.actions.cancel"
+        v-if="showCancelAction"
         type="button"
         class="k-btn k-btn--ghost"
         :disabled="busyAction"
-        @click="emit('invoke-action', group.actions.cancel)"
+        @click="emit('invoke-action', group.actions!.cancel!)"
       >Stop</button>
       <button
-        v-if="group.actions.detach"
+        v-if="showDetachAction"
         type="button"
         class="k-btn k-btn--ghost"
         :disabled="busyAction"
-        @click="emit('invoke-action', group.actions.detach)"
+        @click="emit('invoke-action', group.actions!.detach!)"
       >Detach</button>
     </footer>
   </section>

@@ -2,10 +2,15 @@ import { describe, expect, it } from 'vitest'
 import {
   countDelegatedActionable,
   groupSubagentChildren,
+  isDetachedGroupStatus,
+  isTerminalGroupStatus,
   mergeDelegatedPullRequests,
   workerStateLabel,
 } from './delegatedWorkbench'
 import type { SubagentChildEntry } from '../types'
+import delegatedGroupSource from '../components/DelegatedSubagentGroup.vue?raw'
+import agentWorkbenchSource from '../views/AgentWorkbench.vue?raw'
+import threadsWorkspaceSource from '../views/ThreadsWorkspace.vue?raw'
 
 function child(overrides: Partial<SubagentChildEntry> = {}): SubagentChildEntry {
   return {
@@ -60,5 +65,63 @@ describe('delegatedWorkbench', () => {
     const prs = mergeDelegatedPullRequests([], groups)
     expect(prs).toHaveLength(1)
     expect(prs[0].number).toBe(5)
+  })
+
+  it('recognizes detached/terminal group statuses and filters out detached groups', () => {
+    expect(isDetachedGroupStatus({ label: 'Detached' })).toBe(true)
+    expect(isDetachedGroupStatus({ label: 'Merged' })).toBe(false)
+    expect(isTerminalGroupStatus({ label: 'Merged' })).toBe(true)
+    expect(isTerminalGroupStatus({ label: 'Closed' })).toBe(true)
+    expect(isTerminalGroupStatus({ label: 'Cancelled' })).toBe(true)
+    expect(isTerminalGroupStatus({ label: 'Detached' })).toBe(true)
+    expect(isTerminalGroupStatus({ label: 'Waiting' })).toBe(false)
+    expect(isTerminalGroupStatus({ label: 'PR Open' })).toBe(false)
+
+    const groups = groupSubagentChildren([
+      child({
+        sessionId: 's-detached',
+        subagent: {
+          groupId: 'g-detached',
+          groupTitle: 'Old task',
+          kindLabel: 'Delegated',
+          addon: 'sample',
+          role: 'Implementer',
+          roleKind: 'worker',
+          contextMode: 'parent-snapshot',
+          workerState: 'done',
+          groupStatus: { label: 'Detached', tone: 'neutral', updatedAt: '2026-12-26T20:05:00Z' },
+        },
+      }),
+      child({
+        sessionId: 's-merged',
+        subagent: {
+          groupId: 'g-merged',
+          groupTitle: 'Merged task',
+          kindLabel: 'Delegated',
+          addon: 'sample',
+          role: 'Implementer',
+          roleKind: 'worker',
+          contextMode: 'parent-snapshot',
+          workerState: 'done',
+          groupStatus: { label: 'Merged', tone: 'success', updatedAt: '2026-12-26T20:06:00Z' },
+        },
+      }),
+    ])
+    expect(groups.map(g => g.groupId)).toEqual(['g-merged'])
+  })
+
+  it('wires terminal Stop hiding, detach toast, and synchronous workbench blur', () => {
+    expect(delegatedGroupSource).toContain('isTerminalGroupStatus')
+    expect(delegatedGroupSource).toContain('showCancelAction')
+    expect(delegatedGroupSource).toContain('showDetachAction')
+
+    expect(threadsWorkspaceSource).toContain('const delegatedBusyAction = ref(false)')
+    expect(threadsWorkspaceSource).toContain(':busy-action="delegatedBusyAction"')
+    expect(threadsWorkspaceSource).toContain("toast('ok', 'Detached from thread.')")
+    expect(threadsWorkspaceSource).toContain("toast('ok', 'Stopped delegated group.')")
+
+    expect(agentWorkbenchSource).toContain("flush: 'sync'")
+    expect(agentWorkbenchSource).toContain('focused.blur()')
+    expect(agentWorkbenchSource).toContain(':inert="!isActive(')
   })
 })

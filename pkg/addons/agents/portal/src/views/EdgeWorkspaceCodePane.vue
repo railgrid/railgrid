@@ -38,6 +38,7 @@ import {
   flattenCodeTree,
   type CodeTreeRow,
 } from './projects/codeTree'
+import { folderHasBranchChanges, resolveInitialDiffView } from '../edge-workspace-diff'
 
 const props = defineProps<{
   api: ApiClient
@@ -48,6 +49,7 @@ const props = defineProps<{
   projectTitle?: string
   edgeName?: string
   openRequest?: CodeFileOpenRequest | null
+  openDiffNonce?: number
 }>()
 
 const loading = ref(false)
@@ -61,6 +63,7 @@ const fileError = ref('')
 const status = ref<SessionWorkspaceGitStatus | null>(null)
 const sidebarMode = ref<'changes' | 'files'>('changes')
 const userPickedMode = ref(false)
+const userPickedScope = ref(false)
 const scope = ref<'working' | 'staged' | 'branch'>('working')
 
 const selectedFolderID = ref('')
@@ -88,8 +91,10 @@ const headerActionsRef = ref<HTMLElement | null>(null)
 const scrollerRef = ref<HTMLElement | null>(null)
 const highlightRange = ref<{ folderId: string; path: string; startLine: number; endLine: number } | null>(null)
 const pendingOpenRequest = ref<CodeFileOpenRequest | null>(null)
+const pendingDiffRequest = ref(false)
 const pendingScrollLine = ref<number | null>(null)
 let lastHandledOpenNonce = 0
+let lastHandledDiffNonce = 0
 
 let statusSerial = 0
 let diffSerial = 0
@@ -335,7 +340,8 @@ async function loadStatus(opts: { resetDirs?: boolean } = {}): Promise<void> {
 
     if (res.folders.length && !res.folders.some(f => f.folderId === selectedFolderID.value)) {
       const firstDirty = res.folders.find(f => visibleFilesForFolder(f).length > 0)
-      selectedFolderID.value = firstDirty?.folderId || res.primaryFolderId || res.folders[0].folderId
+      const firstBranch = res.folders.find(folderHasBranchChanges)
+      selectedFolderID.value = firstDirty?.folderId || firstBranch?.folderId || res.primaryFolderId || res.folders[0].folderId
     }
 
     const pending = pendingOpenRequest.value
@@ -350,10 +356,27 @@ async function loadStatus(opts: { resetDirs?: boolean } = {}): Promise<void> {
       return
     }
 
+    if (pendingDiffRequest.value && res.folders.length > 0) {
+      if (opts.resetDirs) {
+        dirSerials.clear()
+        dirEntries.value = {}
+        dirLoading.value = {}
+        dirTruncated.value = {}
+      }
+      await applyDiffRequest(res.folders)
+      return
+    }
+
     const totalChanges = res.folders.reduce((sum, f) => sum + visibleFilesForFolder(f).length, 0)
     if (!userPickedMode.value && res.folders.length > 0) {
-      const anyChanges = res.folders.reduce((sum, f) => sum + (f.files?.length ?? 0), 0)
-      sidebarMode.value = anyChanges > 0 ? 'changes' : 'files'
+      const resolved = resolveInitialDiffView(res.folders)
+      sidebarMode.value = resolved.sidebarMode
+      if (!userPickedScope.value) {
+        scope.value = resolved.scope
+        if (resolved.scope === 'branch' && resolved.folderId) {
+          selectedFolderID.value = resolved.folderId
+        }
+      }
     }
 
     if (opts.resetDirs) {
@@ -413,6 +436,8 @@ async function loadStatus(opts: { resetDirs?: boolean } = {}): Promise<void> {
       loading.value = false
       if (pendingOpenRequest.value && props.active !== false && folders.value.length > 0) {
         void applyOpenRequest(pendingOpenRequest.value)
+      } else if (pendingDiffRequest.value && props.active !== false && folders.value.length > 0) {
+        void applyDiffRequest(folders.value)
       }
     }
   }
@@ -547,6 +572,7 @@ function setSidebarMode(next: 'changes' | 'files', explicit = true): void {
 }
 
 function setScope(next: 'working' | 'staged' | 'branch'): void {
+  userPickedScope.value = true
   if (scope.value === next) return
   scope.value = next
   if (next === 'branch') {
@@ -656,6 +682,37 @@ async function applyOpenRequest(req: CodeFileOpenRequest): Promise<void> {
   await readFile(targetFolderId, req.path)
 }
 
+async function applyDiffRequest(list: WorkspaceGitStatus[]): Promise<void> {
+  pendingDiffRequest.value = false
+  pendingOpenRequest.value = null
+  highlightRange.value = null
+  pendingScrollLine.value = null
+  userPickedMode.value = true
+  userPickedScope.value = true
+  const resolved = resolveInitialDiffView(list, { forceChanges: true })
+  sidebarMode.value = 'changes'
+  scope.value = resolved.scope
+  if (resolved.folderId) {
+    selectedFolderID.value = resolved.folderId
+  }
+  if (resolved.scope === 'branch') {
+    selectedPath.value = ''
+    await loadDiff()
+    return
+  }
+  const folder = list.find(f => f.folderId === selectedFolderID.value) ?? list[0]
+  const files = folder ? visibleFilesForFolder(folder) : []
+  selectedPath.value = files[0]?.path ?? ''
+  if (selectedPath.value) {
+    await loadDiff()
+  } else {
+    diffSerial++
+    diffLoading.value = false
+    diffError.value = ''
+    diff.value = null
+  }
+}
+
 function selectChangedFile(folderId: string, file: WorkspaceGitFile): void {
   highlightRange.value = null
   pendingScrollLine.value = null
@@ -735,6 +792,7 @@ async function discardWorktree(): Promise<void> {
     readSerial++
     status.value = null
     userPickedMode.value = false
+    userPickedScope.value = false
     scope.value = 'working'
     selectedFolderID.value = ''
     selectedPath.value = ''
@@ -799,6 +857,7 @@ watch(() => [props.agent, props.sessionId], () => {
   pendingBackgroundRefresh = false
   status.value = null
   userPickedMode.value = false
+  userPickedScope.value = false
   sidebarMode.value = 'changes'
   scope.value = 'working'
   selectedFolderID.value = ''
@@ -826,9 +885,20 @@ watch(() => [props.agent, props.sessionId], () => {
 watch(() => props.openRequest, req => {
   if (!req || !req.path || req.nonce === lastHandledOpenNonce) return
   lastHandledOpenNonce = req.nonce
+  pendingDiffRequest.value = false
   pendingOpenRequest.value = req
   if (props.active !== false && status.value && folders.value.length > 0 && !loading.value) {
     void applyOpenRequest(req)
+  }
+}, { immediate: true })
+
+watch(() => props.openDiffNonce, nonce => {
+  if (!nonce || nonce === lastHandledDiffNonce) return
+  lastHandledDiffNonce = nonce
+  pendingDiffRequest.value = true
+  pendingOpenRequest.value = null
+  if (props.active !== false && status.value && folders.value.length > 0 && !loading.value) {
+    void applyDiffRequest(folders.value)
   }
 }, { immediate: true })
 
