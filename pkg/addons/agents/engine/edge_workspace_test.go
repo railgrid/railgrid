@@ -563,3 +563,169 @@ func TestEdgeSessionMetaOlderRunnerFallbackAndClamping(t *testing.T) {
 		t.Fatal("expected explicit folder not_found error to propagate")
 	}
 }
+
+func TestEnsureSessionAndSetConfigOptionGuards(t *testing.T) {
+	ctx := t.Context()
+	const cluster = "c1"
+	const edgeName = "dev-box"
+
+	var gotOpenReq runner.OpenSessionRequest
+	var getSessionHandler http.HandlerFunc
+	mux := http.NewServeMux()
+	base := "/clusters/" + cluster
+	edgePath := base + "/apis/edges.railgrid.ai/v1alpha1/linuxservers/" + edgeName
+	harnessBase := edgePath + "/harness/antigravity"
+	mux.HandleFunc(edgePath, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"apiVersion": "edges.railgrid.ai/v1alpha1",
+			"kind":       "LinuxServer",
+			"metadata":   map[string]any{"name": edgeName},
+			"status": map[string]any{
+				"phase":     "Connected",
+				"harnesses": []any{map[string]any{"name": "antigravity", "detected": true, "enabled": true, "ready": true}},
+			},
+		})
+	})
+	mux.HandleFunc(harnessBase+"/runner/v1/capabilities", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(runner.Capabilities{
+			ProtocolVersion: runner.ProtocolVersion,
+			RunnerID:        "runner-1",
+			Ready:           true,
+			Verification:    []string{runner.ACPSessionsCapability},
+			Harnesses:       []runner.HarnessCapability{{Name: "antigravity", Ready: true}},
+		})
+	})
+	mux.HandleFunc(harnessBase+"/runner/v1/sessions", func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&gotOpenReq); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(runner.SessionInfo{
+			SessionID:   "ses-ensured",
+			CurrentMode: "default",
+			Warm:        true,
+			ConfigOptions: []runnerharness.ConfigOption{{
+				ID:           "mode",
+				Category:     "mode",
+				CurrentValue: "default",
+				Options: []runnerharness.ConfigOptionEntry{
+					{Value: "default", Name: "Default"},
+					{Value: "bypassPermissions", Name: "Bypass"},
+				},
+			}},
+		})
+	})
+	mux.HandleFunc(harnessBase+"/runner/v1/sessions/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/config") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(runner.SessionConfigResponse{
+				ConfigOptions: []runnerharness.ConfigOption{
+					{ID: "model", Category: "model", CurrentValue: "m1"},
+					{
+						ID:           "mode",
+						Category:     "mode",
+						CurrentValue: "default",
+						Options: []runnerharness.ConfigOptionEntry{
+							{Value: "default", Name: "Default"},
+							{Value: "bypassPermissions", Name: "Bypass"},
+						},
+					},
+				},
+			})
+			return
+		}
+		getSessionHandler(w, r)
+	})
+
+	tlsSrv := httptest.NewTLSServer(mux)
+	t.Cleanup(tlsSrv.Close)
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw})
+
+	agent := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "agy-bot", UID: "agent-uid"},
+		Spec: agentsv1alpha1.AgentSpec{
+			Autonomy: agentsv1alpha1.AutonomyAsk,
+			Runtime: agentsv1alpha1.AgentRuntime{
+				Type: agentsv1alpha1.RuntimeHarness,
+				Harness: &agentsv1alpha1.AgentHarnessRuntime{
+					Harness: agentsv1alpha1.HarnessAntigravity,
+					EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: edgeName},
+				},
+			},
+		},
+	}
+	store := assistantmemory.New()
+	scope := assistant.Scope{Cluster: cluster, OwnerKind: OwnerKind, Owner: "agy-bot", OwnerUID: "agent-uid"}
+	viewer := assistant.Viewer{User: "u1"}
+	if _, err := store.CreateSession(ctx, assistant.Session{
+		Scope:      scope,
+		ID:         "chat-1",
+		CreatedBy:  viewer.User,
+		Visibility: assistant.VisibilityShared,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	adapter, err := New(Options{
+		Hooks: &Hooks{Clusters: fakes.Manager{C: fakes.Client(agent)}, Identities: allowAllIdentities{}, Store: storememory.New()},
+		Store: store,
+		KCP: &rest.Config{
+			Host:            tlsSrv.URL + "/clusters/root",
+			TLSClientConfig: rest.TLSClientConfig{CAData: caPEM},
+		},
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: modelruntime.New(modelruntime.Options{})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(adapter.Close)
+
+	// EnsureSession passes taskKey as WorkspaceID (never "persistent") and clamps options.
+	info, err := adapter.EnsureSession(ctx, scope, viewer, cluster, agent, "chat-1")
+	if err != nil {
+		t.Fatalf("EnsureSession: %v", err)
+	}
+	if gotOpenReq.WorkspaceID == "" || gotOpenReq.WorkspaceID == "persistent" {
+		t.Fatalf("unexpected OpenSession WorkspaceID = %q", gotOpenReq.WorkspaceID)
+	}
+	if len(info.ConfigOptions) != 1 || len(info.ConfigOptions[0].Options) != 1 || info.ConfigOptions[0].Options[0].Value != "default" {
+		t.Fatalf("EnsureSession did not clamp configOptions: %+v", info.ConfigOptions)
+	}
+
+	// Non-404 GetSession error must propagate rather than silently opening a new session.
+	getSessionHandler = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(runner.Error{Code: runner.ErrorUnavailable, Retryable: true, Message: "runner down"})
+	}
+	if _, err := adapter.EnsureSession(ctx, scope, viewer, cluster, agent, "chat-1"); err == nil {
+		t.Fatal("expected non-404 GetSession error to propagate")
+	}
+
+	// SetSessionConfigOption rejects model/effort IDs and clamps returned options.
+	for _, forbiddenID := range []string{"model", "reasoning_effort", "thought_level"} {
+		if _, err := adapter.SetSessionConfigOption(ctx, scope, viewer, cluster, agent, "chat-1", forbiddenID, "x"); err == nil {
+			t.Fatalf("expected error for forbidden configID %q", forbiddenID)
+		}
+	}
+	upd, err := adapter.SetSessionConfigOption(ctx, scope, viewer, cluster, agent, "chat-1", "mode", "default")
+	if err != nil {
+		t.Fatalf("SetSessionConfigOption: %v", err)
+	}
+	if !upd.AppliedLive || len(upd.ConfigOptions) != 1 || upd.ConfigOptions[0].ID != "mode" || len(upd.ConfigOptions[0].Options) != 1 {
+		t.Fatalf("unexpected SetSessionConfigOption result: %+v", upd)
+	}
+}
+
+func TestHasPromptedHarnessSessionForEdgeRespectsPreOpened(t *testing.T) {
+	preOpened := json.RawMessage(`{"harness":{"sessionID":"ses-1","address":"a1","epoch":1,"preOpened":true,"hasTurn":false}}`)
+	if hasPromptedHarnessSessionForEdge(preOpened, "a1") {
+		t.Fatal("preOpened session with epoch=1 and hasTurn=false must not be treated as prompted")
+	}
+	prompted := json.RawMessage(`{"harness":{"sessionID":"ses-1","address":"a1","epoch":1,"preOpened":false,"hasTurn":true}}`)
+	if !hasPromptedHarnessSessionForEdge(prompted, "a1") {
+		t.Fatal("session with hasTurn=true must be treated as prompted")
+	}
+}

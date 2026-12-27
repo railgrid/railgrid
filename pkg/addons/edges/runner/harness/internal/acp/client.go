@@ -39,6 +39,9 @@ type Capabilities struct {
 	Steering                bool
 	SystemPrompt            bool
 	AntigravitySystemPrompt bool
+	PromptImage             bool
+	PromptEmbeddedContext   bool
+	PromptAudio             bool
 }
 
 // SupportsSystemPrompt reports whether the server advertised a native
@@ -48,32 +51,18 @@ func (c Capabilities) SupportsSystemPrompt() bool {
 	return c.SystemPrompt || c.AntigravitySystemPrompt
 }
 
-// BuildSystemAndUserPrompts splits Railgrid's system prompt and clarification
-// protocol between the native ACP systemPrompt channel (when advertised) and
-// a legacy user-prompt fallback (for older ACP servers).
+// BuildSystemAndUserPrompts splits Railgrid's system prompt between the native
+// ACP systemPrompt channel (when advertised) and a user-prompt fallback (for
+// older ACP servers).
 func BuildSystemAndUserPrompts(caps Capabilities, systemPrompt, userInstructions string) (sysPrompt, userPrompt string) {
-	var sysParts []string
-	if s := strings.TrimSpace(systemPrompt); s != "" {
-		sysParts = append(sysParts, s)
-	}
-	if p := strings.TrimSpace(ClarificationPreamble); p != "" {
-		sysParts = append(sysParts, p)
-	}
+	s := strings.TrimSpace(systemPrompt)
 	if caps.SupportsSystemPrompt() {
-		return strings.Join(sysParts, "\n\n"), userInstructions
+		return s, userInstructions
 	}
-	if len(sysParts) == 0 {
+	if s == "" {
 		return "", userInstructions
 	}
-	var fallback []string
-	if s := strings.TrimSpace(systemPrompt); s != "" {
-		fallback = append(fallback, "[standing instructions]\n"+s)
-	}
-	if p := strings.TrimSpace(ClarificationPreamble); p != "" {
-		fallback = append(fallback, p)
-	}
-	fallback = append(fallback, userInstructions)
-	return "", strings.Join(fallback, "\n\n")
+	return "", "[standing instructions]\n" + s + "\n\n" + userInstructions
 }
 
 func hasCapability(raw json.RawMessage) bool {
@@ -101,6 +90,11 @@ func ParseCapabilities(raw json.RawMessage) Capabilities {
 			MCPCapabilities struct {
 				HTTP bool `json:"http"`
 			} `json:"mcpCapabilities"`
+			PromptCapabilities struct {
+				Image           bool `json:"image"`
+				EmbeddedContext bool `json:"embeddedContext"`
+				Audio           bool `json:"audio"`
+			} `json:"promptCapabilities"`
 			Meta struct {
 				Steering struct {
 					Supported bool `json:"supported"`
@@ -132,6 +126,9 @@ func ParseCapabilities(raw json.RawMessage) Capabilities {
 		Steering:                resp.Meta.Steering.Supported || ac.Meta.Steering.Supported,
 		SystemPrompt:            hasCapability(ac.SessionCapabilities.SystemPrompt),
 		AntigravitySystemPrompt: ac.Meta.Antigravity.SystemPrompt.Append,
+		PromptImage:             ac.PromptCapabilities.Image,
+		PromptEmbeddedContext:   ac.PromptCapabilities.EmbeddedContext,
+		PromptAudio:             ac.PromptCapabilities.Audio,
 	}
 }
 
@@ -307,42 +304,9 @@ func FilterConfigOptions(opts []ConfigOption, ceiling string) []ConfigOption {
 	return harness.FilterConfigOptions(opts, ceiling)
 }
 
-// ValidateConfigOptionValue validates that setting configID to value does not
-// exceed ceiling and, when configID is present in opts with enumerated choices,
-// matches one of the allowed choices after ceiling filtering.
+// ValidateConfigOptionValue delegates to harness.ValidateConfigOptionValue.
 func ValidateConfigOptionValue(opts []ConfigOption, configID, value, ceiling string) error {
-	id := strings.TrimSpace(configID)
-	val := strings.TrimSpace(value)
-	if id == "" || val == "" {
-		return errors.New("configId and value are required")
-	}
-	if opt, ok := FindConfigOption(opts, id, ""); ok {
-		if IsModelOrEffortConfigOption(opt.ID, opt.Category) {
-			return nil
-		}
-		for _, entry := range opt.Options {
-			if entry.Value == val {
-				if ValueExceedsPermissionCeiling(entry.Value, entry.Name, entry.Description, ceiling) {
-					return fmt.Errorf("%w: %q exceeds edge ceiling %q", harness.ErrPermissionCeilingExceeded, val, ceiling)
-				}
-				return nil
-			}
-		}
-		if ValueExceedsPermissionCeiling(val, "", "", ceiling) {
-			return fmt.Errorf("%w: %q exceeds edge ceiling %q", harness.ErrPermissionCeilingExceeded, val, ceiling)
-		}
-		if len(opt.Options) > 0 {
-			return fmt.Errorf("value %q is not advertised for config option %q", val, id)
-		}
-		return nil
-	}
-	if IsModelOrEffortConfigOption(id, "") {
-		return nil
-	}
-	if ValueExceedsPermissionCeiling(val, "", "", ceiling) {
-		return fmt.Errorf("%w: %q exceeds edge ceiling %q", harness.ErrPermissionCeilingExceeded, val, ceiling)
-	}
-	return nil
+	return harness.ValidateConfigOptionValue(opts, configID, value, ceiling)
 }
 
 // ExtractConfigOptions parses configOptions from session/new, session/resume,
@@ -513,20 +477,9 @@ func ExtractAvailableCommandsPresent(raw json.RawMessage) ([]AvailableCommand, b
 }
 
 // FindConfigOption looks up a ConfigOption by exact id or category.
+// FindConfigOption delegates to harness.FindConfigOption.
 func FindConfigOption(options []ConfigOption, id, category string) (ConfigOption, bool) {
-	for _, opt := range options {
-		if id != "" && opt.ID == id {
-			return opt, true
-		}
-	}
-	if category != "" {
-		for _, opt := range options {
-			if opt.Category == category {
-				return opt, true
-			}
-		}
-	}
-	return ConfigOption{}, false
+	return harness.FindConfigOption(options, id, category)
 }
 
 // AuthState values returned by ProbeAuthStatus.
@@ -604,15 +557,6 @@ func ProbeSessionOptions(ctx context.Context, conn *Conn, cwd string, meta map[s
 		return nil, err
 	}
 	return resp.Result, nil
-}
-
-// ProbeSessionOptionsWithFallback calls ACP session/options when advertised, and
-// if unavailable while sessionCapabilities.close is advertised, falls back to a
-// short-lived session/new + session/close handshake to read advertised
-// configOptions before turn 1.
-func ProbeSessionOptionsWithFallback(ctx context.Context, conn *Conn, caps Capabilities, cwd string, meta map[string]any) (json.RawMessage, error) {
-	raw, _, err := ProbeSessionMetaFromConn(ctx, conn, caps, cwd, meta, 0)
-	return raw, err
 }
 
 // ProbeSessionMetaFromConn probes ACP configOptions and availableCommands over

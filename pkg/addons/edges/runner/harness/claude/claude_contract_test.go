@@ -639,8 +639,8 @@ func TestClaudeNativeSystemPrompt(t *testing.T) {
 				t.Fatalf("unexpected session/new systemPrompt: %#v", params["systemPrompt"])
 			}
 			text, _ := content[0].(map[string]any)["text"].(string)
-			if !strings.Contains(text, "You are Railgrid Claude.") || !strings.Contains(text, "Runner protocol:") {
-				t.Fatalf("systemPrompt missing expected instructions: %q", text)
+			if text != "You are Railgrid Claude." {
+				t.Fatalf("systemPrompt = %q, want clean native prompt without clarification preamble", text)
 			}
 		case "session/prompt":
 			foundPrompt = true
@@ -1002,5 +1002,18 @@ func TestClaudeSessionInfoUpdateEmitsSessionTitle(t *testing.T) {
 	}
 	if len(titles) != 1 || titles[0] != "Claude ACP Title" {
 		t.Fatalf("titles = %v, want [Claude ACP Title]", titles)
+	}
+}
+
+func TestClaudeProbeSessionMetaTransientErrorNotCached(t *testing.T) {
+	a := New(Config{Binary: filepath.Join(t.TempDir(), "does-not-exist"), Home: t.TempDir(), AllowHostAuth: true}).(*Adapter)
+	if _, err := a.ProbeSessionMeta(context.Background(), t.TempDir()); err == nil {
+		t.Fatal("expected error when claude binary is missing")
+	}
+	a.metaMu.Lock()
+	cached := len(a.metaCache)
+	a.metaMu.Unlock()
+	if cached != 0 {
+		t.Fatalf("transient probe failure must not poison metaCache, got %d entries", cached)
 	}
 }

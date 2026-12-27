@@ -57,11 +57,11 @@ type fakeEdgeWorkspaces struct {
 	fileReadErr     error
 	filesResolveRes runner.WorkspaceFileResolveResponse
 	filesResolveErr error
-	configOptsRes   engine.EdgeConfigOptionsResponse
-	configOptsErr   error
 	sessionMetaRes  engine.EdgeSessionMetaResponse
 	sessionMetaErr  error
 	lastMetaFolder  string
+	ensureSessRes   runner.SessionInfo
+	ensureSessErr   error
 	setConfigRes    engine.SessionConfigUpdateResult
 	setConfigErr    error
 }
@@ -102,13 +102,13 @@ func (f *fakeEdgeWorkspaces) ListEdgeFolderWorkspaces(context.Context, assistant
 	return f.worktreesRes, f.worktreesErr
 }
 
-func (f *fakeEdgeWorkspaces) EdgeConfigOptions(context.Context, string, *agentsv1alpha1.Agent) (engine.EdgeConfigOptionsResponse, error) {
-	return f.configOptsRes, f.configOptsErr
-}
-
 func (f *fakeEdgeWorkspaces) EdgeSessionMeta(_ context.Context, _ string, _ *agentsv1alpha1.Agent, folderID string) (engine.EdgeSessionMetaResponse, error) {
 	f.lastMetaFolder = folderID
 	return f.sessionMetaRes, f.sessionMetaErr
+}
+
+func (f *fakeEdgeWorkspaces) EnsureSession(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string) (runner.SessionInfo, error) {
+	return f.ensureSessRes, f.ensureSessErr
 }
 
 func (f *fakeEdgeWorkspaces) SetSessionConfigOption(context.Context, assistant.Scope, assistant.Viewer, string, *agentsv1alpha1.Agent, string, string, string) (engine.SessionConfigUpdateResult, error) {
@@ -379,12 +379,12 @@ func TestEdgeWorkspaceVerbs(t *testing.T) {
 		}
 	})
 
-	t.Run("edge config-options", func(t *testing.T) {
+	t.Run("ensure session", func(t *testing.T) {
 		w := callEdgeWorkspaceVerb(t, &fakeEdgeWorkspaces{
-			configOptsRes: engine.EdgeConfigOptionsResponse{},
-		}, http.MethodGet, "_edge/config-options")
+			ensureSessRes: runner.SessionInfo{SessionID: "acp-1", Warm: true},
+		}, http.MethodPost, "sess-1/session")
 		if w.Code != http.StatusOK {
-			t.Fatalf("config-options = %d %s, want 200", w.Code, w.Body)
+			t.Fatalf("ensure session = %d %s, want 200", w.Code, w.Body)
 		}
 	})
 

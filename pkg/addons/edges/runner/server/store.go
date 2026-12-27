@@ -43,6 +43,7 @@ type persistedState struct {
 	Events       map[string][]runner.Event    `json:"events"`
 	Artifacts    map[string]artifactRecord    `json:"artifacts"`
 	Reservations map[string]reservationRecord `json:"reservations"`
+	Sessions     map[string]*sessionRecord    `json:"sessions,omitempty"`
 
 	// migratedLegacyShutdown holds one-shot in-memory markers. They let the
 	// runner append a truthful needs_input event after the narrowly-scoped
@@ -84,6 +85,19 @@ type artifactRecord struct {
 
 type reservationRecord struct {
 	AttemptID string `json:"attemptID"`
+}
+
+// sessionRecord persists the non-secret logical state of one runner-managed
+// ACP session so hibernated sessions can be inspected and resumed cleanly.
+type sessionRecord struct {
+	Info                 runner.SessionInfo `json:"info"`
+	FolderID             string             `json:"folderId,omitempty"`
+	SystemPromptHash     string             `json:"systemPromptHash,omitempty"`
+	PermissionMode       string             `json:"permissionMode,omitempty"`
+	MCPServerNames       string             `json:"mcpServerNames,omitempty"`
+	DesiredConfigOptions map[string]string  `json:"desiredConfigOptions,omitempty"`
+	ProxyKey             string             `json:"proxyKey,omitempty"`
+	HasTurn              bool               `json:"hasTurn,omitempty"`
 }
 
 type stateStore struct {
@@ -170,6 +184,9 @@ func (s *stateStore) load() (persistedState, error) {
 	if state.Reservations == nil {
 		state.Reservations = map[string]reservationRecord{}
 	}
+	if state.Sessions == nil {
+		state.Sessions = map[string]*sessionRecord{}
+	}
 	return state, nil
 }
 
@@ -181,6 +198,7 @@ func emptyPersistedState() persistedState {
 		Events:                 map[string][]runner.Event{},
 		Artifacts:              map[string]artifactRecord{},
 		Reservations:           map[string]reservationRecord{},
+		Sessions:               map[string]*sessionRecord{},
 		migratedLegacyShutdown: map[string]struct{}{},
 	}
 }
@@ -228,7 +246,18 @@ func hasCancelOperation(operations map[string]operationRecord, attemptID string)
 }
 
 func validSessionID(sessionID string) bool {
-	return sessionID != "" && sessionID == strings.TrimSpace(sessionID) && len(sessionID) <= maxIdentifierBytes
+	if sessionID == "" || sessionID == "." || sessionID == ".." || sessionID != strings.TrimSpace(sessionID) || len(sessionID) > maxIdentifierBytes {
+		return false
+	}
+	if strings.ContainsAny(sessionID, "/\\") || strings.Contains(sessionID, "..") {
+		return false
+	}
+	for _, r := range sessionID {
+		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *stateStore) save(state persistedState) error {

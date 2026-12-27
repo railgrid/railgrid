@@ -87,6 +87,7 @@ function setupAgentChatSkills(options: {
       : null,
   )
   const previewSessionMetaAgent = ref(options.previewCommands ? 'assistant-a' : '')
+  const previewSessionMetaSessionID = ref('')
   const harnessLabelForName = (name?: string) => {
     const k = (name || '').toLowerCase()
     if (k === 'antigravity') return 'Antigravity'
@@ -116,7 +117,7 @@ function setupAgentChatSkills(options: {
     'draft', 'contentParts', 'attachmentsUnavailable', 'sending', 'agentReady', 'sessionPlanMode', 'acpPlanBinding', 'acpPlanActive', 'draftLoading',
     'draftReceipts', 'draftSkillIDs', 'draftCommandIDs', 'toast', 'captureAuthority', 'authorityIsCurrent',
     'getCachedSkillCatalog', 'loadOrDedupeSkillCatalog',
-    'previewSessionMeta', 'previewSessionMetaAgent', 'harnessDisplayLabel', 'harnessLabelForName',
+    'previewSessionMeta', 'previewSessionMetaAgent', 'previewSessionMetaSessionID', 'harnessDisplayLabel', 'harnessLabelForName',
     `return (() => {
       const propsProxy = new Proxy({}, { get: (_t, k) => props.value[k] });
       ${compiledSkills.replace(/props\./g, 'propsProxy.')}
@@ -134,10 +135,10 @@ function setupAgentChatSkills(options: {
     () => [], draftSkillIDs, draftCommandIDs, (kind: string, message: string) => toasts.push({ kind, message }),
     () => ({ api: props.value.api }), () => true,
     () => undefined, (_c: string, _a: string, _k: string, load: () => Promise<unknown>) => load(),
-    previewSessionMeta, previewSessionMetaAgent, harnessDisplayLabel, harnessLabelForName,
+    previewSessionMeta, previewSessionMetaAgent, previewSessionMetaSessionID, harnessDisplayLabel, harnessLabelForName,
   )
 
-  return { props, agent, draft, contentParts, attachmentsUnavailable, toasts, liveCommandsRef, previewSessionMeta, ...state }
+  return { props, agent, draft, contentParts, attachmentsUnavailable, toasts, liveCommandsRef, previewSessionMeta, previewSessionMetaSessionID, ...state }
 }
 
 describe('AgentChat /skill command palette integration', () => {
@@ -366,7 +367,7 @@ describe('AgentChat /skill command palette integration', () => {
 
   it('uses inline /plan chip without toolbar plan pill or mode dropdown widgets', async () => {
     expect(chatSource).not.toContain('agents-plan-pill')
-    expect(chatSource).toContain('isModeOrPlanOption(opt, planID)')
+    expect(chatSource).toContain('toolbarConfigOptions(acpComposerOptions.value, planID)')
     expect(chatSource).toContain('acpToolbarOptions')
     expect(chatSource).toContain('inline: true')
 
@@ -408,6 +409,15 @@ describe('AgentChat /skill command palette integration', () => {
     const liveCmd = s.composerCommands.value.find((c: { id: string }) => c.id === 'live-only')
     expect(liveCmd?.icon).toBe('harness')
     expect(liveCmd?.badge).toBe('Antigravity')
+
+    // Preview commands scoped to a different session must not leak into this session.
+    s.liveCommandsRef.value = []
+    s.previewSessionMetaSessionID.value = 'other-session'
+    await nextTick()
+    expect(s.composerCommands.value.some((c: { id: string }) => c.id === 'grill-me')).toBe(false)
+    s.previewSessionMetaSessionID.value = ''
+    await nextTick()
+    expect(s.composerCommands.value.some((c: { id: string }) => c.id === 'grill-me')).toBe(true)
 
     // Ensure AgentChat wires unified getAgentEdgeSessionMeta reactively with activePreviewFolderID.
     expect(chatSource).toContain('getAgentEdgeSessionMeta')

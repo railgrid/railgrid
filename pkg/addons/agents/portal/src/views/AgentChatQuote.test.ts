@@ -7,6 +7,7 @@ import {
   MAX_AGENTKIT_QUOTE_CHIPS,
   type AgentKitComposerPart,
 } from '@portal/agentkit/composer'
+import { ApiError } from '../api'
 
 const fsSpec = ['node', 'fs'].join(':')
 const { readFileSync } = await import(/* @vite-ignore */ fsSpec) as { readFileSync: (p: URL, enc: string) => string }
@@ -308,14 +309,21 @@ describe('AgentChat quote selection and side-question behavior', () => {
     const runSteer = async (opts: {
       steerUnsupported?: boolean
       steerImpl?: () => Promise<unknown>
+      turnStatusImpl?: () => Promise<{ turn: { id: string; status: string } }>
+      draftAttachments?: unknown[]
+      attachmentsPending?: boolean
+      pendingAnnotations?: { drafts: unknown[] }
       whileInFlight?: (state: { draft: { value: string }; contentParts: { value: AgentKitComposerPart[] } }) => void
     }) => {
       const steerUnsupported = { value: opts.steerUnsupported ?? false }
       const sessionID = { value: 'sess-1' }
       const draft = { value: 'follow up' }
       const contentParts = { value: [{ type: 'quote', text: 'quoted' }, { type: 'text', text: 'follow up' }] as AgentKitComposerPart[] }
+      const draftAttachments = { value: opts.draftAttachments ?? [] }
+      const attachmentsPending = { value: opts.attachmentsPending ?? false }
+      const pendingAnnotations = { value: opts.pendingAnnotations ?? { drafts: [] } }
       const sending = { value: false }
-      const turn = { value: { id: 'turn-1' } }
+      const turn = { value: { id: 'turn-1' } as { id: string } | undefined }
       const currentDraftKey = { value: 'draft-key' }
       const chat = { value: { id: 'chat-1' } }
       const chatVersion = { value: 0 }
@@ -324,8 +332,17 @@ describe('AgentChat quote selection and side-question behavior', () => {
         opts.whileInFlight?.({ draft, contentParts })
         return await (opts.steerImpl ? opts.steerImpl() : Promise.resolve({ id: 'item-1' }))
       })
+      const apiTurnStatus = vi.fn(async () =>
+        opts.turnStatusImpl ? opts.turnStatusImpl() : { turn: { id: 'turn-1', status: 'completed' } },
+      )
       const writeChatDraft = vi.fn()
       const applyItems = vi.fn()
+      const applyTurn = vi.fn((_state: unknown, nextTurn: { id: string; status: string }) => {
+        if (nextTurn.status === 'completed' || nextTurn.status === 'failed' || nextTurn.status === 'interrupted') {
+          turn.value = undefined
+        }
+      })
+      const submitMessage = vi.fn(async () => true)
       const atBottom = { value: false }
       const scrollToBottom = vi.fn()
       const emit = vi.fn()
@@ -340,6 +357,9 @@ describe('AgentChat quote selection and side-question behavior', () => {
           'sessionID',
           'draft',
           'contentParts',
+          'draftAttachments',
+          'attachmentsPending',
+          'pendingAnnotations',
           'sending',
           'turn',
           'currentDraftKey',
@@ -349,6 +369,9 @@ describe('AgentChat quote selection and side-question behavior', () => {
           'newRequestID',
           'writeChatDraft',
           'applyItems',
+          'applyTurn',
+          'submitMessage',
+          'ApiError',
           'atBottom',
           'scrollToBottom',
           'isNotReadyAnswer',
@@ -357,11 +380,14 @@ describe('AgentChat quote selection and side-question behavior', () => {
           'toast',
         ],
         steerUnsupported,
-        () => ({ api: { steer: apiSteer } }),
+        () => ({ api: { steer: apiSteer, turnStatus: apiTurnStatus } }),
         () => true,
         sessionID,
         draft,
         contentParts,
+        draftAttachments,
+        attachmentsPending,
+        pendingAnnotations,
         sending,
         turn,
         currentDraftKey,
@@ -371,6 +397,9 @@ describe('AgentChat quote selection and side-question behavior', () => {
         () => 'req-1',
         writeChatDraft,
         applyItems,
+        applyTurn,
+        submitMessage,
+        ApiError,
         atBottom,
         scrollToBottom,
         () => false,
@@ -379,7 +408,7 @@ describe('AgentChat quote selection and side-question behavior', () => {
         toast,
       )
       await steerFn('follow up')
-      return { apiSteer, draft, contentParts, sending, writeChatDraft, applyItems, atBottom, toast, draftState: { draft, contentParts } }
+      return { apiSteer, apiTurnStatus, draft, contentParts, sending, turn, writeChatDraft, applyItems, applyTurn, submitMessage, atBottom, toast, draftState: { draft, contentParts } }
     }
 
     const ok = await runSteer({})
@@ -414,6 +443,43 @@ describe('AgentChat quote selection and side-question behavior', () => {
     const unsupported = await runSteer({ steerUnsupported: true })
     expect(unsupported.apiSteer).not.toHaveBeenCalled()
     expect(unsupported.contentParts.value).toHaveLength(2)
+
+    const staleTurn = await runSteer({
+      steerImpl: () => Promise.reject(new ApiError(409, 'the session has no active turn', 'no_active_turn')),
+    })
+    expect(staleTurn.apiTurnStatus).toHaveBeenCalledWith('agent-1', { sessionID: 'sess-1', turnID: 'turn-1' })
+    expect(staleTurn.applyTurn).toHaveBeenCalledWith({ id: 'chat-1' }, { id: 'turn-1', status: 'completed' })
+    expect(staleTurn.turn.value).toBeUndefined()
+    expect(staleTurn.draft.value).toBe('follow up')
+    expect(staleTurn.contentParts.value).toEqual([
+      { type: 'quote', text: 'quoted' },
+      { type: 'text', text: 'follow up' },
+    ])
+    expect(staleTurn.submitMessage).toHaveBeenCalledWith()
+    expect(staleTurn.toast).not.toHaveBeenCalled()
+    expect(staleTurn.sending.value).toBe(false)
+
+    // When draft attachments/pending annotations exist, fall back via directText
+    // without clobbering the user's staged draft attachments.
+    const directFallback = await runSteer({
+      steerImpl: () => Promise.reject(new ApiError(409, 'the session has no active turn', 'no_active_turn')),
+      draftAttachments: [{ id: 'att-1' }],
+    })
+    expect(directFallback.submitMessage).toHaveBeenCalledWith(undefined, { directText: 'follow up' })
+    expect(directFallback.draft.value).toBe('')
+    expect(directFallback.toast).not.toHaveBeenCalled()
+    expect(directFallback.sending.value).toBe(false)
+
+    // When turnStatus reports the turn is still running, keep the message in the draft
+    // and surface the info toast instead of submitting a duplicate turn.
+    const stillActive = await runSteer({
+      steerImpl: () => Promise.reject(new ApiError(409, 'the session has no active turn', 'no_active_turn')),
+      turnStatusImpl: () => Promise.resolve({ turn: { id: 'turn-1', status: 'running' } }),
+    })
+    expect(stillActive.submitMessage).not.toHaveBeenCalled()
+    expect(stillActive.draft.value).toBe('follow up')
+    expect(stillActive.toast).toHaveBeenCalledWith('info', 'That turn already finished. Send again to continue.')
+    expect(stillActive.sending.value).toBe(false)
   })
 
   it('wires AITextSelectionMenu sending gate and centers Side Question empty-state layout', () => {

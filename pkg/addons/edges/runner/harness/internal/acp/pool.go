@@ -18,6 +18,7 @@ package acp
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -25,24 +26,23 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/mcpproxy"
 )
 
-var volatilePromptTimeRe = regexp.MustCompile(`The time is \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\.`)
-
-// StableSystemPrompt defensively replaces volatile per-turn RFC3339 timestamps
-// still injected by older coordinators or callers so consecutive turns with
-// identical instructions reuse the warm pooled ACP session instead of churning
-// processes every second.
-func StableSystemPrompt(prompt string) string {
-	return volatilePromptTimeRe.ReplaceAllString(prompt, "The time is <timestamp>.")
+func randomHexSecret(numBytes int) (string, error) {
+	buf := make([]byte, numBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generating random key: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 // SessionFingerprint computes a deterministic SHA-256 hex digest over
@@ -91,6 +91,9 @@ type SessionSpec struct {
 	SystemPrompt   string
 	Meta           map[string]any
 	MCPServers     []harness.MCPServer
+	// Secrets are caller-supplied secret values (e.g. GH_TOKEN, MCP bearers)
+	// to scrub from cold-start stderr and OpenOrAttach responses/errors.
+	Secrets []string
 	// Fingerprint identifies session-scoped invariants (workdir, additionalDirs,
 	// env, sandbox mode, systemPrompt, MCP server names). When a warm handle's
 	// Fingerprint differs, the pool recycles the session and resumes SessionID.
@@ -124,6 +127,7 @@ type SessionHandle struct {
 	Caps           Capabilities
 	ProxySecret    string
 	OpenResult     json.RawMessage
+	hasPrompted    atomic.Bool
 
 	sharedProc *sharedProcess
 
@@ -138,6 +142,19 @@ type SessionHandle struct {
 // Alive reports whether the handle's underlying JSON-RPC reader is still active.
 func (h *SessionHandle) Alive() bool {
 	return h != nil && h.Conn != nil && h.Conn.Alive()
+}
+
+// HasPrompted reports whether this handle has begun at least one prompt turn
+// or resumed a pre-existing session with transcript history.
+func (h *SessionHandle) HasPrompted() bool {
+	return h != nil && h.hasPrompted.Load()
+}
+
+// MarkPrompted records that this handle owns real prompt/transcript state.
+func (h *SessionHandle) MarkPrompted() {
+	if h != nil {
+		h.hasPrompted.Store(true)
+	}
 }
 
 // PID returns the OS process ID of the ACP child, or 0 if unavailable.
@@ -392,27 +409,6 @@ func (h *SessionHandle) ApplyDesiredConfigOptions(
 			if IsModelOrEffortConfigOption(opt.ID, opt.Category) {
 				continue
 			}
-			// Legacy compatibility: when settings.mode="plan" targets a session
-			// whose "mode" option does not advertise "plan" (e.g. Codex where
-			// collaboration_mode owns "plan"), route to the plan-capable option
-			// or fall back to "read-only" so legacy plan sessions stay read-only.
-			if strings.EqualFold(id, "mode") && strings.EqualFold(val, "plan") && len(opt.Options) > 0 && !configOptionHasValue(opt, "plan") {
-				if planOpt, planVal, ok := findPlanOption(opts); ok && !HasConfigOptionKey(desired, planOpt.ID) {
-					if err := ValidateConfigOptionValue(opts, planOpt.ID, planVal, ceiling); err != nil {
-						return err
-					}
-					if _, _, err := h.SetConfigOptionIfChanged(ctx, planOpt.ID, planVal, handle); err != nil && !IsRPCMethodNotFound(err) {
-						return err
-					}
-					opts = h.ConfigOptions()
-					continue
-				}
-				if roVal, ok := configOptionMatchValue(opt, "read-only"); ok {
-					val = roVal
-				} else {
-					continue
-				}
-			}
 			if err := ValidateConfigOptionValue(opts, opt.ID, val, ceiling); err != nil {
 				return err
 			}
@@ -455,47 +451,22 @@ func (h *SessionHandle) ApplyDesiredConfigOptions(
 	return nil
 }
 
-func configOptionMatchValue(opt ConfigOption, want string) (string, bool) {
-	for _, entry := range opt.Options {
-		if strings.EqualFold(strings.TrimSpace(entry.Value), want) {
-			return entry.Value, true
-		}
-	}
-	return "", false
-}
-
-func configOptionHasValue(opt ConfigOption, want string) bool {
-	_, ok := configOptionMatchValue(opt, want)
-	return ok
-}
-
-func findPlanOption(opts []ConfigOption) (ConfigOption, string, bool) {
-	for _, opt := range opts {
-		if IsModelOrEffortConfigOption(opt.ID, opt.Category) {
-			continue
-		}
-		if val, ok := configOptionMatchValue(opt, "plan"); ok {
-			return opt, val, true
-		}
-	}
-	return ConfigOption{}, "", false
-}
-
 // PoolConfig configures a SessionPool.
 type PoolConfig struct {
 	IdleTTL        time.Duration
 	MaxSessions    int
 	ReapInterval   time.Duration
-	MCPProxy       *MCPProxy
+	MCPProxy       *mcpproxy.Proxy
 	EnableMCPProxy bool
 	Now            func() time.Time
 }
 
 type poolEntry struct {
-	handle    *SessionHandle
-	inUse     bool
-	lastUsed  time.Time
-	leaveIdle func()
+	handle         *SessionHandle
+	inUse          bool
+	evictOnRelease bool
+	lastUsed       time.Time
+	leaveIdle      func()
 }
 
 // SessionPool manages persistent per-session ACP child processes with idle TTL
@@ -526,7 +497,7 @@ type SessionPool struct {
 	maxSessions  int
 	reapInterval time.Duration
 	now          func() time.Time
-	mcpProxy     *MCPProxy
+	mcpProxy     *mcpproxy.Proxy
 	ownsProxy    bool
 
 	mu          sync.Mutex
@@ -563,7 +534,7 @@ func NewSessionPool(cfg PoolConfig) (*SessionPool, error) {
 	ownsProxy := false
 	if proxy == nil && cfg.EnableMCPProxy {
 		var err error
-		proxy, err = NewMCPProxy(nil)
+		proxy, err = mcpproxy.New(nil)
 		if err != nil {
 			return nil, err
 		}
@@ -696,9 +667,29 @@ func (p *SessionPool) Acquire(
 			return existing.handle, true, nil
 		}
 
-		// Dead or incompatible fingerprint: recycle the process and resume its SessionID.
+		// Dead or incompatible fingerprint: recycle the process. Only resume
+		// the prior SessionID if it already has prompt/transcript state; a
+		// 0-turn handle pre-opened by OpenOrAttach may have no transcript on
+		// disk (e.g. Claude -32002, Codex -32603).
 		staleHandle = existing.handle
-		if spec.SessionID == "" && staleHandle.SessionID != "" {
+		if !existing.handle.HasPrompted() {
+			spec.SessionID = ""
+			isNew = true
+			if suffix, err := randomHexSecret(12); err == nil {
+				startKey = "new-" + suffix
+			} else {
+				p.mu.Lock()
+				if cur, ok := p.entries[key]; ok && cur == existing {
+					delete(p.entries, key)
+				}
+				p.mu.Unlock()
+				_ = p.stopSession(staleHandle, nil)
+				if p.mcpProxy != nil && staleHandle.ProxyKey != "" {
+					p.mcpProxy.RemoveSession(staleHandle.ProxyKey)
+				}
+				return nil, false, err
+			}
+		} else if spec.SessionID == "" && staleHandle.SessionID != "" {
 			spec.SessionID = staleHandle.SessionID
 		}
 		p.mu.Lock()
@@ -949,6 +940,10 @@ func (p *SessionPool) startAndInitializeProcess(
 			return nil, Capabilities{}, err
 		}
 	}
+	if origOnStop := procSpec.OnStop; origOnStop != nil {
+		var once sync.Once
+		procSpec.OnStop = func() { once.Do(origOnStop) }
+	}
 	if takeColdStartLock && spec.ColdStartLock != nil {
 		releaseLock, lockErr := spec.ColdStartLock(ctx)
 		if lockErr != nil {
@@ -967,16 +962,17 @@ func (p *SessionPool) startAndInitializeProcess(
 		return nil, Capabilities{}, err
 	}
 	initResp, err := procHandle.Conn.Call(ctx, "initialize", InitializeParams(spec.ClientCapabilities), openHandle)
+	allSecrets := append(append([]string(nil), proxySecrets...), spec.Secrets...)
 	if err != nil {
 		_ = procHandle.Stop()
-		return nil, Capabilities{}, WithRedactedStderr(err, procHandle.Stderr, proxySecrets)
+		return nil, Capabilities{}, WithRedactedStderr(err, procHandle.Stderr, allSecrets)
 	}
 	caps := ParseCapabilities(initResp.Result)
 	procHandle.Conn.SetSupportsCloseSession(caps.CloseSession)
 	if spec.PreOpen != nil {
 		if err := spec.PreOpen(ctx, procHandle.Conn, caps); err != nil {
 			_ = procHandle.Stop()
-			return nil, Capabilities{}, WithRedactedStderr(err, procHandle.Stderr, proxySecrets)
+			return nil, Capabilities{}, WithRedactedStderr(err, procHandle.Stderr, allSecrets)
 		}
 	}
 	return procHandle, caps, nil
@@ -1102,8 +1098,11 @@ func (p *SessionPool) coldStart(
 		SystemPrompt: sysPrompt,
 	}, interceptOpen)
 	if err != nil {
+		if sp != nil && spec.SessionID != "" && procHandle != nil && procHandle.Conn != nil && !p.hasActiveSessionID(spec.SessionID) {
+			procHandle.Conn.UnregisterSession(spec.SessionID)
+		}
 		cleanup()
-		return nil, WithRedactedStderr(err, procHandle.Stderr, proxySecrets)
+		return nil, WithRedactedStderr(err, procHandle.Stderr, append(append([]string(nil), proxySecrets...), spec.Secrets...))
 	}
 	releaseLock()
 	sessionID := ExtractSessionID(sessionResp.Result)
@@ -1145,6 +1144,9 @@ func (p *SessionPool) coldStart(
 		ProxySecret:    proxySecret,
 		OpenResult:     append(json.RawMessage(nil), sessionResp.Result...),
 		sharedProc:     sp,
+	}
+	if spec.SessionID != "" {
+		h.MarkPrompted()
 	}
 	if len(opts) > 0 {
 		h.UpdateConfigOptions(opts)
@@ -1200,7 +1202,7 @@ func (p *SessionPool) releaseIfSame(key string, expected *poolEntry, healthy boo
 		p.mu.Unlock()
 		return
 	}
-	if !healthy || !entry.handle.Alive() || p.closed {
+	if !healthy || entry.evictOnRelease || !entry.handle.Alive() || p.closed {
 		delete(p.entries, key)
 		leave := entry.leaveIdle
 		entry.leaveIdle = nil
@@ -1533,12 +1535,21 @@ func (p *SessionPool) EvictWorkdir(workdir string) error {
 		key    string
 		handle *SessionHandle
 		leave  func()
+		inUse  bool
 	}
 	var victims []victim
+	var activeShared []*SessionHandle
 	p.mu.Lock()
 	for k, e := range p.entries {
 		if handleMatchesDir(e.handle, clean) {
-			victims = append(victims, victim{key: k, handle: e.handle, leave: e.leaveIdle})
+			if e.inUse && e.handle != nil && e.handle.sharedProc != nil {
+				// Keep the entry until Release runs full session/close +
+				// UnregisterSession + releaseSharedProcessRef so nothing leaks.
+				e.evictOnRelease = true
+				activeShared = append(activeShared, e.handle)
+				continue
+			}
+			victims = append(victims, victim{key: k, handle: e.handle, leave: e.leaveIdle, inUse: e.inUse})
 			delete(p.entries, k)
 		}
 	}
@@ -1548,6 +1559,11 @@ func (p *SessionPool) EvictWorkdir(workdir string) error {
 		}
 	}
 	p.mu.Unlock()
+	for _, h := range activeShared {
+		if h.Conn != nil && h.SessionID != "" && h.Conn.Alive() {
+			_ = h.Conn.Notify("session/cancel", map[string]any{"sessionId": h.SessionID})
+		}
+	}
 	var errs []error
 	for _, v := range victims {
 		errs = append(errs, p.stopSession(v.handle, v.leave))
@@ -1599,6 +1615,95 @@ func (p *SessionPool) reapLoop() {
 			p.Reap()
 		}
 	}
+}
+
+// OpenOrAttach opens or attaches a pooled ACP session without running a prompt
+// turn, waits briefly for async available_commands_update if none arrived
+// inline, applies any desired non-model config options within ceiling, and
+// releases the handle back to the pool warm.
+func (p *SessionPool) OpenOrAttach(
+	ctx context.Context,
+	key string,
+	spec SessionSpec,
+	desired map[string]string,
+	ceiling string,
+	commandsGraceWait time.Duration,
+	secrets []string,
+) (harness.SessionInfo, error) {
+	h, reused, err := p.Acquire(ctx, key, spec, nil)
+	if err != nil {
+		return harness.SessionInfo{}, err
+	}
+	healthy := true
+	defer func() {
+		p.Release(h.Key, healthy)
+	}()
+
+	allSecrets := append([]string(nil), secrets...)
+	allSecrets = append(allSecrets, spec.Secrets...)
+	if h.ProxySecret != "" {
+		allSecrets = append(allSecrets, h.ProxySecret)
+	}
+	if len(desired) > 0 {
+		if err := h.ApplyDesiredConfigOptions(ctx, desired, ceiling, func(msg WireMessage) error {
+			handleIdleMessage(h, msg)
+			return nil
+		}); err != nil {
+			if errors.Is(err, harness.ErrPermissionCeilingExceeded) || ctx.Err() != nil || !h.Alive() {
+				if !reused {
+					healthy = false
+				}
+				_, redErr := RedactResult(harness.Result{}, err, allSecrets)
+				return harness.SessionInfo{}, redErr
+			}
+			// Non-fatal on initial attach if an option is unsupported.
+		}
+	}
+	if len(h.AvailableCommands()) == 0 && commandsGraceWait > 0 && h.Alive() {
+		leave := h.Conn.EnterIdleSession(h.SessionID, func(msg WireMessage) {
+			handleIdleMessage(h, msg)
+		})
+		timer := time.NewTimer(commandsGraceWait)
+		poll := time.NewTicker(25 * time.Millisecond)
+		connDone := h.Conn.Done()
+	waitLoop:
+		for {
+			select {
+			case <-ctx.Done():
+				break waitLoop
+			case <-connDone:
+				break waitLoop
+			case <-timer.C:
+				break waitLoop
+			case <-poll.C:
+				if len(h.AvailableCommands()) > 0 {
+					break waitLoop
+				}
+			}
+		}
+		timer.Stop()
+		poll.Stop()
+		leave()
+	}
+	if !h.Alive() {
+		healthy = false
+	}
+	filteredOpts := FilterConfigOptions(NonModelConfigOptions(h.ConfigOptions()), ceiling)
+	for i := range filteredOpts {
+		filteredOpts[i].Name = RedactSecrets(filteredOpts[i].Name, allSecrets)
+		filteredOpts[i].CurrentValue = RedactSecrets(filteredOpts[i].CurrentValue, allSecrets)
+		for j := range filteredOpts[i].Options {
+			filteredOpts[i].Options[j].Name = RedactSecrets(filteredOpts[i].Options[j].Name, allSecrets)
+			filteredOpts[i].Options[j].Description = RedactSecrets(filteredOpts[i].Options[j].Description, allSecrets)
+		}
+	}
+	return harness.SessionInfo{
+		SessionID:         h.SessionID,
+		ConfigOptions:     filteredOpts,
+		AvailableCommands: NormalizeAvailableCommands(h.AvailableCommands(), MaxPreviewAvailableCommands, allSecrets),
+		CurrentMode:       RedactSecrets(h.CurrentMode(), allSecrets),
+		Warm:              h.Alive(),
+	}, nil
 }
 
 // SessionKeys returns a sorted snapshot of currently tracked session keys.

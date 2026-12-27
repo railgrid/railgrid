@@ -44,8 +44,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
-
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/mcpproxy"
 )
 
 const (
@@ -93,8 +93,12 @@ type Runner struct {
 	// Like credentials it is in-process only: it is the waiting state of a
 	// running child, and a restart takes the child with it.
 	permissions               map[string]*permissionGate
+	elicitations              map[string]*elicitationGate
 	steers                    map[string]*steerGate
-	mcpProxies                map[string]*mcpAuthProxy
+	mcpProxy                  *mcpproxy.Proxy
+	ownsMCPProxy              bool
+	mcpProxyKeys              map[string]string
+	pendingMCPTokens          map[string]map[string]string
 	wg                        sync.WaitGroup
 	listener                  net.Listener
 	closed                    bool
@@ -215,11 +219,9 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.FolderCatalogCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.ReplyMediaCapability)
 	verificationCapabilities = appendUnique(verificationCapabilities, runner.MCPTokenRefreshCapability)
+	verificationCapabilities = appendUnique(verificationCapabilities, runner.InBandElicitationCapability)
 	if _, ok := adapter.(harness.SessionController); ok {
 		verificationCapabilities = appendUnique(verificationCapabilities, runner.ACPSessionsCapability)
-	}
-	if _, ok := adapter.(harness.SessionMetaProber); ok {
-		verificationCapabilities = appendUnique(verificationCapabilities, runner.SessionMetaPreviewCapability)
 	}
 	if adapterSupportsSteer(adapter) {
 		verificationCapabilities = appendUnique(verificationCapabilities, runner.SteerCapability)
@@ -250,6 +252,19 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		capabilities.Reasons = append(capabilities.Reasons, "harness is not ready")
 	}
 	hostAuthCtx, hostAuthCancel := context.WithCancel(context.Background())
+	proxy := cfg.MCPProxy
+	ownsProxy := false
+	if proxy == nil {
+		var proxyErr error
+		proxy, proxyErr = mcpproxy.New(nil)
+		if proxyErr != nil {
+			hostAuthCancel()
+			_ = store.closeJournals()
+			_ = lock.Close()
+			return nil, proxyErr
+		}
+		ownsProxy = true
+	}
 	r := &Runner{
 		cleanupSlots:    make(chan struct{}, 2),
 		environmentStop: make(chan struct{}),
@@ -262,21 +277,33 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		subscribers:     map[string]map[chan runner.Event]struct{}{},
 		credentials:     map[string]harness.Credential{},
 		permissions:     map[string]*permissionGate{},
+		elicitations:    map[string]*elicitationGate{},
 		steers:          map[string]*steerGate{},
-		mcpProxies:      map[string]*mcpAuthProxy{},
+		mcpProxy:        proxy,
+		ownsMCPProxy:    ownsProxy,
+		mcpProxyKeys:    map[string]string{},
+		pendingMCPTokens: map[string]map[string]string{},
 		closeDone:       make(chan struct{}),
 		shutdown:        map[string]struct{}{},
 		capabilities:    capabilities,
 		hostAuthCtx:     hostAuthCtx,
 		hostAuthCancel:  hostAuthCancel,
 	}
+	closeProxyOnErr := func() {
+		if ownsProxy && proxy != nil {
+			_ = proxy.Close()
+		}
+	}
 	if err := store.pruneJournals(state); err != nil {
 		hostAuthCancel()
+		closeProxyOnErr()
+		_ = store.closeJournals()
 		_ = lock.Close()
 		return nil, err
 	}
 	if err := r.recoverLocked(); err != nil {
 		hostAuthCancel()
+		closeProxyOnErr()
 		_ = store.closeJournals()
 		_ = lock.Close()
 		return nil, err
@@ -287,6 +314,7 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 	}
 	if err := r.persistLocked(); err != nil {
 		hostAuthCancel()
+		closeProxyOnErr()
 		_ = store.closeJournals()
 		_ = lock.Close()
 		return nil, err
@@ -484,15 +512,15 @@ func (r *Runner) Close() error {
 	for _, sg := range r.steers {
 		sg.close()
 	}
-	proxies := make([]*mcpAuthProxy, 0, len(r.mcpProxies))
-	for id, proxy := range r.mcpProxies {
-		proxies = append(proxies, proxy)
-		delete(r.mcpProxies, id)
+	var closeProxy *mcpproxy.Proxy
+	if r.ownsMCPProxy && r.mcpProxy != nil {
+		closeProxy = r.mcpProxy
+		r.mcpProxy = nil
 	}
 	listener := r.listener
 	r.mu.Unlock()
-	for _, proxy := range proxies {
-		proxy.close()
+	if closeProxy != nil {
+		_ = closeProxy.Close()
 	}
 	if listener != nil {
 		_ = listener.Close()
@@ -902,6 +930,12 @@ func (r *Runner) Resume(ctx context.Context, request runner.ResumeRequest) (runn
 	if receipt, handled, err := r.resumePermissionLocked(attempt, request, opKey, fingerprint); handled {
 		return receipt, err
 	}
+	if receipt, handled, err := r.resumeElicitationLocked(attempt, request, credential, opKey, fingerprint); handled {
+		return receipt, err
+	}
+	if _, running := r.running[request.AttemptID]; running {
+		return runner.Receipt{}, protocolError(runner.ErrorBusy, true, "attempt is still finalizing previous execution", &attempt.Receipt)
+	}
 	if outstanding := attempt.Receipt.Clarification; outstanding != nil {
 		if request.ClarificationID == "" || request.ClarificationID != outstanding.ID {
 			return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, "resume clarification does not match the outstanding question", &attempt.Receipt)
@@ -939,6 +973,9 @@ func (r *Runner) Resume(ctx context.Context, request runner.ResumeRequest) (runn
 			if _, deleting := r.deletingWorkspaces[fwWSKey]; deleting {
 				return runner.Receipt{}, protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently being deleted", fwWSKey), &attempt.Receipt)
 			}
+			if _, preparing := r.preparingWorkspaces[fwWSKey]; preparing {
+				return runner.Receipt{}, protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is currently being prepared", fwWSKey), &attempt.Receipt)
+			}
 			r.preparingWorkspaces[fwWSKey] = struct{}{}
 		}
 	}
@@ -967,6 +1004,9 @@ func (r *Runner) Resume(ctx context.Context, request runner.ResumeRequest) (runn
 			return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, "attempt is not resumable", &attempt.Receipt)
 		}
 		return runner.Receipt{}, protocolError(runner.ErrorBusy, true, "attempt is still executing", &attempt.Receipt)
+	}
+	if _, running := r.running[request.AttemptID]; running {
+		return runner.Receipt{}, protocolError(runner.ErrorBusy, true, "attempt is still finalizing previous execution", &attempt.Receipt)
 	}
 	if attempt.Receipt.SessionID == "" || request.SessionID != attempt.Receipt.SessionID {
 		return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, "resume session does not match the attempt", &attempt.Receipt)
@@ -1039,6 +1079,17 @@ func (r *Runner) SessionMeta(ctx context.Context, folderID string) (runner.Sessi
 		ConfigOptions:     cachedOpts,
 		AvailableCommands: cachedCmds,
 	}
+	if folderID != "" {
+		if cached, ok := r.cachedSessionMetaForFolder(folderID); ok {
+			if len(cached.ConfigOptions) > 0 {
+				resp.ConfigOptions = cached.ConfigOptions
+			}
+			if cached.AvailableCommands != nil {
+				resp.AvailableCommands = cached.AvailableCommands
+			}
+			return resp, nil
+		}
+	}
 	prober, ok := r.adapter.(harness.SessionMetaProber)
 	if !ok {
 		return resp, nil
@@ -1080,14 +1131,157 @@ func (r *Runner) SetSessionConfig(ctx context.Context, sessionID string, req run
 	if configID == "" || value == "" {
 		return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, "configId and value are required", nil)
 	}
+	if req.MaxPermissionMode != "" && !harness.ValidPermissionMode(req.MaxPermissionMode) {
+		return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, "unsupported maxPermissionMode", nil)
+	}
 	ctrl, ok := r.adapter.(harness.SessionController)
 	if !ok {
 		return runner.SessionConfigResponse{}, protocolError(runner.ErrorUnsupportedCapability, false, "adapter does not support live session configuration", nil)
 	}
+	r.mu.Lock()
+	rec := r.state.Sessions[sessionID]
+	var maxMode string
+	if rec != nil {
+		maxMode = stricterPermissionMode(rec.PermissionMode, req.MaxPermissionMode)
+	} else {
+		maxMode = strings.TrimSpace(req.MaxPermissionMode)
+	}
+	category := ""
+	if strings.EqualFold(configID, "mode") {
+		category = "mode"
+	}
+	var matchedOpt harness.ConfigOption
+	var hasOpt bool
+	if rec != nil {
+		matchedOpt, hasOpt = harness.FindConfigOption(rec.Info.ConfigOptions, configID, category)
+	}
+	if harness.IsModelOrEffortConfigOption(configID, matchedOpt.Category) {
+		r.mu.Unlock()
+		return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, "model and effort options cannot be changed via session config", nil)
+	}
+	if maxMode != "" {
+		entryName, entryDesc := "", ""
+		if hasOpt {
+			for _, e := range matchedOpt.Options {
+				if e.Value == value {
+					entryName, entryDesc = e.Name, e.Description
+					break
+				}
+			}
+		}
+		if harness.ValueExceedsPermissionCeiling(value, entryName, entryDesc, maxMode) {
+			r.mu.Unlock()
+			return runner.SessionConfigResponse{}, protocolError(runner.ErrorForbidden, false, "requested permission mode exceeds session permission ceiling", nil)
+		}
+		if hasOpt {
+			if valErr := harness.ValidateConfigOptionValue(rec.Info.ConfigOptions, configID, value, maxMode); valErr != nil {
+				r.mu.Unlock()
+				if errors.Is(valErr, harness.ErrPermissionCeilingExceeded) {
+					return runner.SessionConfigResponse{}, protocolError(runner.ErrorForbidden, false, "requested permission mode exceeds session permission ceiling", nil)
+				}
+				return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, valErr.Error(), nil)
+			}
+		}
+	}
+	r.mu.Unlock()
 	updatedOpts, err := ctrl.SetSessionConfig(ctx, sessionID, configID, value)
 	if err != nil {
 		if errors.Is(err, harness.ErrSessionNotFound) {
-			return runner.SessionConfigResponse{}, protocolError(runner.ErrorNotFound, false, err.Error(), nil)
+			r.mu.Lock()
+			rec := r.state.Sessions[sessionID]
+			if rec == nil {
+				r.mu.Unlock()
+				return runner.SessionConfigResponse{}, protocolError(runner.ErrorNotFound, false, err.Error(), nil)
+			}
+			ceiling := stricterPermissionMode(rec.PermissionMode, req.MaxPermissionMode)
+			if ceiling == "" {
+				// Fail closed on hibernated sessions when neither session nor
+				// caller specifies a ceiling so unverified values cannot poison wake.
+				ceiling = harness.PermissionModeDefault
+			}
+			matchedOpt, hasOpt := harness.FindConfigOption(rec.Info.ConfigOptions, configID, category)
+			if harness.IsModelOrEffortConfigOption(configID, matchedOpt.Category) {
+				r.mu.Unlock()
+				return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, "model and effort options cannot be changed via session config", nil)
+			}
+			if ceiling != "" {
+				entryName, entryDesc := "", ""
+				if hasOpt {
+					for _, e := range matchedOpt.Options {
+						if e.Value == value {
+							entryName, entryDesc = e.Name, e.Description
+							break
+						}
+					}
+				}
+				if harness.ValueExceedsPermissionCeiling(value, entryName, entryDesc, ceiling) {
+					r.mu.Unlock()
+					return runner.SessionConfigResponse{}, protocolError(runner.ErrorForbidden, false, "requested permission mode exceeds edge ceiling", nil)
+				}
+				if hasOpt {
+					if valErr := harness.ValidateConfigOptionValue(rec.Info.ConfigOptions, configID, value, ceiling); valErr != nil {
+						r.mu.Unlock()
+						if errors.Is(valErr, harness.ErrPermissionCeilingExceeded) {
+							return runner.SessionConfigResponse{}, protocolError(runner.ErrorForbidden, false, "requested permission mode exceeds edge ceiling", nil)
+						}
+						return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, valErr.Error(), nil)
+					}
+				}
+			}
+			nextDesired := maps.Clone(rec.DesiredConfigOptions)
+			if nextDesired == nil {
+				nextDesired = map[string]string{}
+			}
+			matchedMode := strings.EqualFold(configID, "mode") || matchedOpt.Category == "mode"
+			if matchedMode {
+				delete(nextDesired, "mode")
+				for _, opt := range rec.Info.ConfigOptions {
+					if opt.Category == "mode" {
+						delete(nextDesired, opt.ID)
+					}
+				}
+			}
+			nextDesired[configID] = value
+			if err := validateDesiredConfigOptions(nextDesired); err != nil {
+				r.mu.Unlock()
+				return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, err.Error(), nil)
+			}
+			prevInfo := cloneSessionInfo(rec.Info)
+			prevDesired := maps.Clone(rec.DesiredConfigOptions)
+			for i := range rec.Info.ConfigOptions {
+				if rec.Info.ConfigOptions[i].ID == configID || (category == "mode" && rec.Info.ConfigOptions[i].Category == "mode") {
+					rec.Info.ConfigOptions[i].CurrentValue = value
+					if rec.Info.ConfigOptions[i].Category == "mode" {
+						matchedMode = true
+					}
+					break
+				}
+			}
+			if matchedMode {
+				rec.Info.CurrentMode = value
+			}
+			rec.DesiredConfigOptions = nextDesired
+			rec.Info.Warm = false
+			rec.Info.UpdatedAt = eventNow()
+			if err := r.persistLocked(); err != nil {
+				rec.Info = prevInfo
+				rec.DesiredConfigOptions = prevDesired
+				r.mu.Unlock()
+				return runner.SessionConfigResponse{}, protocolError(runner.ErrorUnavailable, true, "persist session config: "+err.Error(), nil)
+			}
+			optsCopy := harness.CloneConfigOptions(rec.Info.ConfigOptions)
+			cmdsCopy := harness.CloneAvailableCommands(rec.Info.AvailableCommands)
+			modeCopy := rec.Info.CurrentMode
+			r.mu.Unlock()
+			return runner.SessionConfigResponse{
+				SessionID:         sessionID,
+				ConfigID:          configID,
+				Value:             value,
+				ConfigOptions:     optsCopy,
+				AvailableCommands: cmdsCopy,
+				CurrentMode:       modeCopy,
+				Warm:              false,
+			}, nil
 		}
 		if errors.Is(err, harness.ErrSessionBusy) {
 			return runner.SessionConfigResponse{}, protocolError(runner.ErrorBusy, true, err.Error(), nil)
@@ -1100,7 +1294,54 @@ func (r *Runner) SetSessionConfig(ctx context.Context, sessionID string, req run
 		}
 		return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, "session config update rejected", nil)
 	}
-	return runner.SessionConfigResponse{SessionID: sessionID, ConfigID: configID, Value: value, ConfigOptions: harness.CloneConfigOptions(updatedOpts)}, nil
+	r.mu.Lock()
+	var cmdsCopy []harness.AvailableCommand
+	var modeCopy string
+	if rec := r.state.Sessions[sessionID]; rec != nil {
+		prevInfo := cloneSessionInfo(rec.Info)
+		prevDesired := maps.Clone(rec.DesiredConfigOptions)
+		rec.Info.ConfigOptions = harness.CloneConfigOptions(updatedOpts)
+		matchedMode := strings.EqualFold(configID, "mode")
+		for _, opt := range updatedOpts {
+			if opt.ID == configID && opt.Category == "mode" {
+				matchedMode = true
+				break
+			}
+		}
+		if matchedMode {
+			rec.Info.CurrentMode = value
+			delete(rec.DesiredConfigOptions, "mode")
+			for _, opt := range updatedOpts {
+				if opt.Category == "mode" {
+					delete(rec.DesiredConfigOptions, opt.ID)
+				}
+			}
+		}
+		delete(rec.DesiredConfigOptions, configID)
+		if len(rec.DesiredConfigOptions) == 0 {
+			rec.DesiredConfigOptions = nil
+		}
+		rec.Info.Warm = true
+		rec.Info.UpdatedAt = eventNow()
+		if err := r.persistLocked(); err != nil {
+			rec.Info = prevInfo
+			rec.DesiredConfigOptions = prevDesired
+			r.mu.Unlock()
+			return runner.SessionConfigResponse{}, protocolError(runner.ErrorUnavailable, true, "persist session config: "+err.Error(), nil)
+		}
+		cmdsCopy = harness.CloneAvailableCommands(rec.Info.AvailableCommands)
+		modeCopy = rec.Info.CurrentMode
+	}
+	r.mu.Unlock()
+	return runner.SessionConfigResponse{
+		SessionID:         sessionID,
+		ConfigID:          configID,
+		Value:             value,
+		ConfigOptions:     harness.CloneConfigOptions(updatedOpts),
+		AvailableCommands: cmdsCopy,
+		CurrentMode:       modeCopy,
+		Warm:              true,
+	}, nil
 }
 
 // CloseSession stops and evicts an idle pooled ACP session managed by the adapter.
@@ -1112,21 +1353,44 @@ func (r *Runner) CloseSession(_ context.Context, sessionID string) error {
 		return protocolError(runner.ErrorUnavailable, false, "runner is shutting down", nil)
 	}
 	sessionID = strings.TrimSpace(sessionID)
-	if !validSessionID(sessionID) || strings.ContainsAny(sessionID, "/\\ \t\r\n") || strings.Contains(sessionID, "..") {
+	if !validSessionID(sessionID) {
 		return protocolError(runner.ErrorInvalidRequest, false, "sessionID is invalid", nil)
 	}
 	ctrl, ok := r.adapter.(harness.SessionController)
 	if !ok {
 		return protocolError(runner.ErrorUnsupportedCapability, false, "adapter does not support live session eviction", nil)
 	}
-	if err := ctrl.CloseSession(sessionID); err != nil {
-		if errors.Is(err, harness.ErrSessionNotFound) {
-			return protocolError(runner.ErrorNotFound, false, err.Error(), nil)
-		}
-		if errors.Is(err, harness.ErrSessionBusy) {
-			return protocolError(runner.ErrorBusy, true, err.Error(), nil)
+	closeErr := ctrl.CloseSession(sessionID)
+	if closeErr != nil && !errors.Is(closeErr, harness.ErrSessionNotFound) {
+		if errors.Is(closeErr, harness.ErrSessionBusy) {
+			return protocolError(runner.ErrorBusy, true, closeErr.Error(), nil)
 		}
 		return protocolError(runner.ErrorUnavailable, false, "session eviction failed", nil)
+	}
+	r.mu.Lock()
+	rec, hadRecord := r.state.Sessions[sessionID]
+	proxyKey := sessionID
+	if rec != nil && rec.ProxyKey != "" {
+		proxyKey = rec.ProxyKey
+	}
+	delete(r.state.Sessions, sessionID)
+	proxy := r.mcpProxy
+	if hadRecord {
+		if err := r.persistLocked(); err != nil {
+			r.state.Sessions[sessionID] = rec
+			r.mu.Unlock()
+			return protocolError(runner.ErrorUnavailable, true, "persist session deletion: "+err.Error(), nil)
+		}
+	}
+	r.mu.Unlock()
+	if proxy != nil {
+		proxy.RemoveSession(proxyKey)
+		if proxyKey != sessionID {
+			proxy.RemoveSession(sessionID)
+		}
+	}
+	if !hadRecord && errors.Is(closeErr, harness.ErrSessionNotFound) {
+		return protocolError(runner.ErrorNotFound, false, harness.ErrSessionNotFound.Error(), nil)
 	}
 	return nil
 }
@@ -1383,35 +1647,17 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 	clock := newWorkClock(time.Duration(attempt.Start.Limits.MaxDurationSeconds)*time.Second, cancel)
 	r.running[attemptID] = cancel
 	r.permissions[attemptID] = &permissionGate{clock: clock}
+	r.elicitations[attemptID] = &elicitationGate{clock: clock}
 	attempt.Receipt.Phase = runner.PhaseStarting
 	attempt.Receipt.Blocker = ""
 	attempt.Receipt.UpdatedAt = eventNow()
-	var proxy *mcpAuthProxy
 	launchCredential := credential
-	if len(credential.MCPServers) > 0 {
-		proxy, err = startMCPAuthProxy(credential.MCPServers)
-		if err != nil {
-			cancel()
-			clock.stop()
-			delete(r.running, attemptID)
-			delete(r.permissions, attemptID)
-			attempt.Receipt.Phase = previousPhase
-			attempt.Receipt.Blocker = previousBlocker
-			attempt.Receipt.UpdatedAt = previousUpdatedAt
-			return err
-		}
-		r.mcpProxies[attemptID] = proxy
-		launchCredential.MCPServers = proxy.proxiedServers()
-	}
 	if err := r.persistLocked(); err != nil {
-		if proxy != nil {
-			delete(r.mcpProxies, attemptID)
-			proxy.close()
-		}
 		cancel()
 		clock.stop()
 		delete(r.running, attemptID)
 		delete(r.permissions, attemptID)
+		delete(r.elicitations, attemptID)
 		attempt.Receipt.Phase = previousPhase
 		attempt.Receipt.Blocker = previousBlocker
 		attempt.Receipt.UpdatedAt = previousUpdatedAt
@@ -1423,8 +1669,50 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 	// answer with a different session id when it forks one, and the caller
 	// learns the real one from the receipt.
 	sessionID := attempt.Receipt.SessionID
+	var desiredConfigOptions map[string]string
+	if len(attempt.Start.DesiredConfigOptions) > 0 {
+		desiredConfigOptions = make(map[string]string, len(attempt.Start.DesiredConfigOptions))
+		for k, v := range attempt.Start.DesiredConfigOptions {
+			desiredConfigOptions[k] = v
+		}
+	}
 	if sessionID == "" {
 		sessionID = attempt.Start.SessionID
+		if sessionID != "" {
+			if rec := r.state.Sessions[sessionID]; rec != nil {
+				if len(rec.DesiredConfigOptions) > 0 {
+					if desiredConfigOptions == nil {
+						desiredConfigOptions = make(map[string]string, len(rec.DesiredConfigOptions))
+					}
+					for k, v := range rec.DesiredConfigOptions {
+						if _, exists := desiredConfigOptions[k]; !exists {
+							desiredConfigOptions[k] = v
+						}
+					}
+				}
+				if !rec.HasTurn && (!rec.Info.Warm || rec.SystemPromptHash != hashPrompt(attempt.Start.SystemPrompt) || rec.MCPServerNames != mcpServerNamesKey(launchCredential.MCPServers)) {
+					evictID := sessionID
+					delete(r.state.Sessions, evictID)
+					sessionID = ""
+					if ctrl, ok := r.adapter.(harness.SessionController); ok {
+						r.wg.Add(1)
+						go func(id string) {
+							defer r.wg.Done()
+							_ = ctrl.CloseSession(id)
+						}(evictID)
+					}
+				}
+			}
+		}
+	} else if rec := r.state.Sessions[sessionID]; rec != nil && len(rec.DesiredConfigOptions) > 0 {
+		if desiredConfigOptions == nil {
+			desiredConfigOptions = make(map[string]string, len(rec.DesiredConfigOptions))
+		}
+		for k, v := range rec.DesiredConfigOptions {
+			if _, exists := desiredConfigOptions[k]; !exists {
+				desiredConfigOptions[k] = v
+			}
+		}
 	}
 	if attempt.Start.ExportGitResult {
 		instructions += screenshotInstructions(attempt.Receipt.Workdir)
@@ -1450,7 +1738,7 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		InputFiles:           inputFiles,
 		InputDir:             inputDir,
 		PermissionMode:       attempt.Start.PermissionMode,
-		DesiredConfigOptions: attempt.Start.DesiredConfigOptions,
+		DesiredConfigOptions: desiredConfigOptions,
 		Ephemeral:            attempt.Start.WorkspaceID == "" && attempt.Start.FolderWorkspace == nil,
 		RegisterProcessScope: func(reference string) error {
 			r.mu.Lock()
@@ -1474,6 +1762,25 @@ func (r *Runner) startExecutionLocked(attemptID, instructions, model string) err
 		// what every coordinator that has not opted in gets — an adapter keeps
 		// its harness from prompting at all.
 		launch.Permissions = &attemptPermissions{runner: r, attemptID: attemptID}
+		launch.Elicitations = &attemptElicitations{runner: r, attemptID: attemptID, timeout: r.cfg.elicitationParkTimeout()}
+	}
+	launch.OnMCPProxyKey = func(proxyKey string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if _, active := r.running[attemptID]; !active {
+			return
+		}
+		r.mcpProxyKeys[attemptID] = proxyKey
+		if att := r.state.Attempts[attemptID]; att != nil && att.Receipt.SessionID != "" {
+			if rec := r.state.Sessions[att.Receipt.SessionID]; rec != nil {
+				rec.ProxyKey = proxyKey
+			}
+		}
+		if pending := r.pendingMCPTokens[attemptID]; len(pending) > 0 && r.mcpProxy != nil {
+			if err := r.mcpProxy.UpdateTokens(proxyKey, pending); err == nil {
+				delete(r.pendingMCPTokens, attemptID)
+			}
+		}
 	}
 	if adapterSupportsSteer(r.adapter) && attempt.Start.RepositoryID == "" && !attempt.Start.ExportGitResult {
 		sg := newSteerGate()
@@ -1514,26 +1821,24 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 		permissions.close()
 		delete(r.permissions, attemptID)
 	}
+	if elic := r.elicitations[attemptID]; elic != nil {
+		elic.close()
+		delete(r.elicitations, attemptID)
+	}
 	if sg := r.steers[attemptID]; sg != nil {
 		sg.close()
 		delete(r.steers, attemptID)
 	}
-	proxy := r.mcpProxies[attemptID]
-	delete(r.mcpProxies, attemptID)
+	delete(r.mcpProxyKeys, attemptID)
+	delete(r.pendingMCPTokens, attemptID)
 	attempt, ok := r.state.Attempts[attemptID]
 	if !ok {
 		delete(r.shutdown, attemptID)
 		delete(r.running, attemptID)
 		r.mu.Unlock()
-		if proxy != nil {
-			proxy.close()
-		}
 		return
 	}
 	r.mu.Unlock()
-	if proxy != nil {
-		proxy.close()
-	}
 	r.mu.Lock()
 	_, shutdown := r.shutdown[attemptID]
 	if errors.Is(runErr, harness.ErrProcessCleanupUnconfirmed) {
@@ -1551,6 +1856,11 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 		if blocker == "" {
 			blocker = attempt.Receipt.LastError.Message
 		}
+		if attempt.Receipt.SessionID != "" {
+			if rec := r.state.Sessions[attempt.Receipt.SessionID]; rec != nil {
+				rec.Info.Warm = false
+			}
+		}
 		delete(r.running, attemptID)
 		delete(r.shutdown, attemptID)
 		r.finishLocked(attempt, runner.PhaseFailed, blocker, nil)
@@ -1559,6 +1869,15 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 	}
 	if attempt.Receipt.SessionID == "" && result.SessionID != "" {
 		attempt.Receipt.SessionID = result.SessionID
+	}
+	if attempt.Receipt.SessionID != "" && attempt.Start.RepositoryID == "" {
+		r.updateSessionFromTurnLocked(attempt, attempt.Receipt.SessionID, nil, nil, "")
+		if rec := r.state.Sessions[attempt.Receipt.SessionID]; rec != nil {
+			phase := runner.Phase(result.Phase)
+			warm := runErr == nil && !shutdown && !launch.Ephemeral && !attempt.LimitExceeded && !durationExceeded && !attempt.CancelPending &&
+				(phase == runner.PhaseCompleted || phase == runner.PhaseNeedsInput)
+			rec.Info.Warm = warm
+		}
 	}
 	if result.SessionID != "" && result.SessionID != attempt.Receipt.SessionID {
 		delete(r.running, attemptID)
@@ -1619,7 +1938,7 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 	case runner.PhaseCompleted:
 		if !attempt.Start.ExportGitResult {
 			var exportedMedia []replyMediaArtifact
-			if runner.MayContainMarkdownMedia(result.Final) {
+			if runner.MayContainMarkdownMedia(result.Final) || len(result.OutputImages) > 0 {
 				cfgSnap := r.cfg
 				afterExport := r.testAfterExportReplyMedia
 				roots := replyMediaRoots{
@@ -1636,8 +1955,9 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 					}
 				}
 				replyText := result.Final
+				nativeImages := append([]harness.OutputImage(nil), result.OutputImages...)
 				r.mu.Unlock()
-				exportedMedia = exportReplyMedia(cfgSnap, attemptID, replyText, roots)
+				exportedMedia = exportReplyMedia(cfgSnap, attemptID, replyText, roots, nativeImages)
 				if afterExport != nil {
 					afterExport(attemptID)
 				}
@@ -1815,6 +2135,30 @@ func (r *Runner) handleHarnessEvent(attemptID string, event harness.Event) error
 	attempt.OutputBytes += eventBytes
 	if event.Type == "" {
 		event.Type = runner.EventProgress
+	}
+	if attempt.Receipt.SessionID != "" && attempt.Start.RepositoryID == "" {
+		switch event.Type {
+		case "session", "turn_started", "turn_completed":
+			r.updateSessionFromTurnLocked(attempt, attempt.Receipt.SessionID, nil, nil, "")
+		}
+		if len(event.Data) > 0 {
+			var meta struct {
+				Type              string                     `json:"type"`
+				ConfigOptions     []harness.ConfigOption     `json:"options"`
+				AvailableCommands []harness.AvailableCommand `json:"commands"`
+				Mode              string                     `json:"mode"`
+			}
+			if json.Unmarshal(event.Data, &meta) == nil {
+				switch meta.Type {
+				case "railgrid.config_options":
+					r.updateSessionFromTurnLocked(attempt, attempt.Receipt.SessionID, meta.ConfigOptions, nil, "")
+				case "railgrid.available_commands":
+					r.updateSessionFromTurnLocked(attempt, attempt.Receipt.SessionID, nil, meta.AvailableCommands, "")
+				case "railgrid.mode":
+					r.updateSessionFromTurnLocked(attempt, attempt.Receipt.SessionID, nil, nil, meta.Mode)
+				}
+			}
+		}
 	}
 	protocolType := event.Type
 	switch event.Type {
@@ -2269,6 +2613,17 @@ func (r *Runner) recoverLocked() error {
 		}
 		changed = true
 	}
+	for sid, rec := range r.state.Sessions {
+		if rec == nil || !rec.HasTurn {
+			delete(r.state.Sessions, sid)
+			changed = true
+			continue
+		}
+		if rec.Info.Warm {
+			rec.Info.Warm = false
+			changed = true
+		}
+	}
 	if changed {
 		return nil
 	}
@@ -2469,16 +2824,8 @@ func validateStartRequest(request runner.StartRequest) error {
 	if !harness.ValidPermissionMode(request.PermissionMode) {
 		return fmt.Errorf("permissionMode %q is invalid (use %s, %s, %s, or %s)", request.PermissionMode, harness.PermissionModePlan, harness.PermissionModeDefault, harness.PermissionModeAcceptEdits, harness.PermissionModeBypass)
 	}
-	if len(request.DesiredConfigOptions) > 16 {
-		return errors.New("desiredConfigOptions exceeds 16 entries")
-	}
-	for k, v := range request.DesiredConfigOptions {
-		if strings.TrimSpace(k) == "" || len(k) > 128 || strings.ContainsAny(k, "\x00\r\n") {
-			return fmt.Errorf("desiredConfigOptions key %q is invalid", k)
-		}
-		if strings.TrimSpace(v) == "" || len(v) > 128 || strings.ContainsAny(v, "\x00\r\n") {
-			return fmt.Errorf("desiredConfigOptions value for %q is invalid", k)
-		}
+	if err := validateDesiredConfigOptions(request.DesiredConfigOptions); err != nil {
+		return err
 	}
 	return nil
 }
@@ -2576,17 +2923,6 @@ func credentialEnvironmentOf(variables []runner.EnvironmentVariable) ([]harness.
 // endpoint; the bound leaves room without letting a caller fan a turn out.
 const maxCredentialMCPServers = 4
 
-// maxMCPServerTokenBytes bounds a server's bearer. It is sent as a header on
-// every request, where an oversized value would be refused by the server
-// anyway; failing here says which field was wrong.
-const maxMCPServerTokenBytes = 4096
-
-// mcpServerNamePattern is the shape of a server key. The name becomes part of
-// every tool name the harness exposes (mcp__<name>__<tool>), a TOML key in a
-// Codex override and part of an environment variable name, so it stays to the
-// characters all three accept without quoting.
-var mcpServerNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-
 // reservedMCPServerName is the key the Claude adapter gives the runner's own
 // permission server. A caller's server under that name would replace it in
 // the one config document a launch writes, and with it the permission gate.
@@ -2610,7 +2946,7 @@ func credentialMCPServersOf(servers []runner.MCPServer) ([]harness.MCPServer, er
 	seen := make(map[string]struct{}, len(servers))
 	for _, server := range servers {
 		name := server.Name
-		if !mcpServerNamePattern.MatchString(name) {
+		if !mcpproxy.ServerNamePattern.MatchString(name) {
 			return nil, fmt.Errorf("harnessCredential mcpServers name %q is not a lower-case server name", server.Name)
 		}
 		if name == reservedMCPServerName {
@@ -2623,7 +2959,7 @@ func credentialMCPServersOf(servers []runner.MCPServer) ([]harness.MCPServer, er
 		if err := validateMCPServerURL(server.URL); err != nil {
 			return nil, fmt.Errorf("harnessCredential mcpServers %s url: %w", name, err)
 		}
-		if err := validateMCPServerToken(name, server.Token); err != nil {
+		if err := mcpproxy.ValidateToken(name, server.Token); err != nil {
 			return nil, err
 		}
 		if len(server.AllowedTools) > maxMCPServerAllowedTools {

@@ -1009,7 +1009,85 @@ func (c *Client) ListFolderWorkspaces(ctx context.Context, primaryFolderID strin
 	return out, nil
 }
 
-// SetSessionConfig updates a live configuration option on an idle pooled ACP session.
+// OpenSession opens or attaches a first-class logical ACP session on the runner
+// without executing a prompt turn.
+func (c *Client) OpenSession(ctx context.Context, req runner.OpenSessionRequest) (runner.SessionInfo, error) {
+	if err := stampProtocol(&req.ProtocolVersion); err != nil {
+		return runner.SessionInfo{}, err
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.SessionInfo{}, err
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return runner.SessionInfo{}, err
+	}
+	if len(body) > jsonLimit {
+		return runner.SessionInfo{}, fmt.Errorf("runner client: open session request exceeds %d bytes", jsonLimit)
+	}
+	resp, err := c.do(ctx, http.MethodPost, base+"/runner/v1/sessions", body)
+	if err != nil {
+		return runner.SessionInfo{}, err
+	}
+	var out runner.SessionInfo
+	if err := readJSON(resp, &out); err != nil {
+		return runner.SessionInfo{}, err
+	}
+	return out, nil
+}
+
+// GetSession returns the logical state of sessionID without waking a hibernated
+// ACP process.
+func (c *Client) GetSession(ctx context.Context, sessionID string) (runner.SessionInfo, error) {
+	if !identifier.MatchString(sessionID) {
+		return runner.SessionInfo{}, errors.New("runner client: sessionID must be a valid identifier")
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return runner.SessionInfo{}, err
+	}
+	resp, err := c.do(ctx, http.MethodGet, base+"/runner/v1/sessions/"+url.PathEscape(sessionID), nil)
+	if err != nil {
+		return runner.SessionInfo{}, err
+	}
+	var out runner.SessionInfo
+	if err := readJSON(resp, &out); err != nil {
+		return runner.SessionInfo{}, err
+	}
+	return out, nil
+}
+
+// RefreshSessionMCPTokens rotates upstream MCP bearer tokens on a logical
+// session's single loopback MCP proxy.
+func (c *Client) RefreshSessionMCPTokens(ctx context.Context, sessionID string, req runner.RefreshSessionMCPTokensRequest) error {
+	if !identifier.MatchString(sessionID) {
+		return errors.New("runner client: sessionID must be a valid identifier")
+	}
+	if err := stampProtocol(&req.ProtocolVersion); err != nil {
+		return err
+	}
+	base, err := c.discover(ctx)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	if len(body) > jsonLimit {
+		return fmt.Errorf("runner client: refresh session mcp tokens request exceeds %d bytes", jsonLimit)
+	}
+	resp, err := c.do(ctx, http.MethodPost, base+"/runner/v1/sessions/"+url.PathEscape(sessionID)+"/mcp-tokens", body)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, jsonLimit))
+	_ = resp.Body.Close()
+	return nil
+}
+
+// SetSessionConfig updates a live configuration option on a logical ACP session.
 func (c *Client) SetSessionConfig(ctx context.Context, sessionID string, req runner.SessionConfigRequest) (runner.SessionConfigResponse, error) {
 	if !identifier.MatchString(sessionID) {
 		return runner.SessionConfigResponse{}, errors.New("runner client: sessionID must be a valid identifier")
@@ -1021,6 +1099,9 @@ func (c *Client) SetSessionConfig(ctx context.Context, sessionID string, req run
 	body, err := json.Marshal(req)
 	if err != nil {
 		return runner.SessionConfigResponse{}, err
+	}
+	if len(body) > jsonLimit {
+		return runner.SessionConfigResponse{}, fmt.Errorf("runner client: set session config request exceeds %d bytes", jsonLimit)
 	}
 	resp, err := c.do(ctx, http.MethodPost, base+"/runner/v1/sessions/"+url.PathEscape(sessionID)+"/config", body)
 	if err != nil {

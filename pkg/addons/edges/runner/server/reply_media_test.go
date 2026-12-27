@@ -122,7 +122,7 @@ func TestExportReplyMediaRootsAndSafety(t *testing.T) {
 		AdditionalDirs:  []string{extraDir},
 		MediaRoots:      []string{sessBrain},
 		MediaFreshRoots: []harness.MediaFreshRoot{{Dir: brainDir, NotBefore: launchStart}},
-	})
+	}, nil)
 	if len(items) != 6 {
 		t.Fatalf("got %d artifacts (want 5 images + 1 manifest): %+v", len(items), items)
 	}
@@ -170,7 +170,7 @@ func TestExportReplyMediaItemCap(t *testing.T) {
 		}
 		reply += fmt.Sprintf("![%d](%s)\n", i, name)
 	}
-	items := exportReplyMedia(Config{StateDir: stateDir}, "att-cap", reply, replyMediaRoots{Workdir: workdir})
+	items := exportReplyMedia(Config{StateDir: stateDir}, "att-cap", reply, replyMediaRoots{Workdir: workdir}, nil)
 	if len(items) != runner.MaxReplyMediaItems+1 {
 		t.Fatalf("got %d artifacts, want %d images + 1 manifest", len(items), runner.MaxReplyMediaItems)
 	}
@@ -485,7 +485,7 @@ func TestExportReplyMediaLinkedFreshAndDigestDedup(t *testing.T) {
 		Workdir:       workdir,
 		MediaRoots:    []string{sessBrain},
 		TurnStartedAt: turnStart,
-	})
+	}, nil)
 	if len(items) != 2 {
 		t.Fatalf("got %d artifacts (want 1 deduplicated image + 1 manifest): %+v", len(items), items)
 	}
@@ -512,7 +512,7 @@ func TestExportReplyMediaLinkedFreshAndDigestDedup(t *testing.T) {
 		Workdir:       workdir,
 		MediaRoots:    []string{sessBrain},
 		TurnStartedAt: turnStart,
-	})
+	}, nil)
 	if len(explicitItems) != 3 {
 		t.Fatalf("explicit images of stale files: got %d artifacts, want 3", len(explicitItems))
 	}

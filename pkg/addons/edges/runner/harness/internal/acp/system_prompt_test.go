@@ -45,8 +45,8 @@ func TestParseCapabilitiesSystemPrompt(t *testing.T) {
 func TestBuildSystemAndUserPrompts(t *testing.T) {
 	stdCaps := Capabilities{SystemPrompt: true}
 	sys, user := BuildSystemAndUserPrompts(stdCaps, "You are Railgrid.", "Build a todo app.")
-	if !strings.Contains(sys, "You are Railgrid.") || !strings.Contains(sys, strings.TrimSpace(ClarificationPreamble)) {
-		t.Fatalf("native systemPrompt missing content: %q", sys)
+	if sys != "You are Railgrid." {
+		t.Fatalf("native systemPrompt mismatch: %q", sys)
 	}
 	if user != "Build a todo app." {
 		t.Fatalf("native userPrompt should be clean, got %q", user)
@@ -54,7 +54,7 @@ func TestBuildSystemAndUserPrompts(t *testing.T) {
 
 	agyCaps := Capabilities{AntigravitySystemPrompt: true}
 	sys, user = BuildSystemAndUserPrompts(agyCaps, "You are Railgrid.", "Fix bug.")
-	if !strings.Contains(sys, "You are Railgrid.") || user != "Fix bug." {
+	if sys != "You are Railgrid." || user != "Fix bug." {
 		t.Fatalf("antigravity split mismatch: sys=%q user=%q", sys, user)
 	}
 
@@ -64,7 +64,6 @@ func TestBuildSystemAndUserPrompts(t *testing.T) {
 		t.Fatalf("fallback sysPrompt = %q, want empty", sys)
 	}
 	if !strings.Contains(user, "[standing instructions]\nYou are Railgrid.") ||
-		!strings.Contains(user, strings.TrimSpace(ClarificationPreamble)) ||
 		!strings.HasSuffix(user, "Hello.") {
 		t.Fatalf("fallback userPrompt mismatch: %q", user)
 	}

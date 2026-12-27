@@ -87,3 +87,19 @@ func TestEffectivePermissionMode(t *testing.T) {
 		})
 	}
 }
+
+func TestFilterConfigOptionsClearsForbiddenCurrentValueByName(t *testing.T) {
+	opts := []ConfigOption{{
+		ID:           "mode",
+		Category:     "mode",
+		CurrentValue: "agent-turbo",
+		Options: []ConfigOptionEntry{
+			{Value: "default", Name: "Default"},
+			{Value: "agent-turbo", Name: "Auto approve all", Description: "Unrestricted access"},
+		},
+	}}
+	filtered := FilterConfigOptions(opts, PermissionModeDefault)
+	if len(filtered) != 1 || len(filtered[0].Options) != 1 || filtered[0].CurrentValue != "" {
+		t.Fatalf("expected stripped entry and cleared CurrentValue, got %+v", filtered)
+	}
+}

@@ -41,6 +41,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/antigravity"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/claude"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/codex"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/mcpproxy"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/server"
 	"github.com/railgrid/railgrid/pkg/addons/edges/utils/localuser"
 	"github.com/railgrid/railgrid/pkg/version"
@@ -226,7 +227,13 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("resolve runner state directory: %w", err)
 	}
-	adapter, err := opts.adapter(stateRoot, cfg.EnrolledFolders)
+	proxy, err := mcpproxy.New(nil)
+	if err != nil {
+		return err
+	}
+	defer func() { runErr = errors.Join(runErr, proxy.Close()) }()
+	cfg.MCPProxy = proxy
+	adapter, err := opts.adapter(stateRoot, cfg.EnrolledFolders, proxy)
 	if err != nil {
 		return err
 	}
@@ -244,7 +251,7 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 // adapter builds the selected harness. Both adapters get the same managed
 // worktree root, so neither will run a turn in a directory the runner did not
 // create.
-func (o Options) adapter(stateRoot string, enrolledFolders []server.EnrolledFolder) (harness.Adapter, error) {
+func (o Options) adapter(stateRoot string, enrolledFolders []server.EnrolledFolder, proxy *mcpproxy.Proxy) (harness.Adapter, error) {
 	worktreeRoot := filepath.Join(stateRoot, "worktrees")
 	path := o.EnvironmentConfig
 	optional := path == ""
@@ -283,6 +290,7 @@ func (o Options) adapter(stateRoot string, enrolledFolders []server.EnrolledFold
 			PermissionMode:  claude.PermissionMode(o.ClaudePermissionMode),
 			AllowedTools:    o.ClaudeAllowedTools,
 			AllowHostAuth:   o.ClaudeHostAuth,
+			MCPProxy:        proxy,
 		}), nil
 	case HarnessCodex:
 		return codex.New(codex.Config{
@@ -296,6 +304,7 @@ func (o Options) adapter(stateRoot string, enrolledFolders []server.EnrolledFold
 			ExpectedVersion: o.VersionPin,
 			PermissionMode:  codex.PermissionMode(o.CodexPermissionMode),
 			AllowHostAuth:   o.CodexHostAuth,
+			MCPProxy:        proxy,
 		}), nil
 	case HarnessAntigravity:
 		return antigravity.New(antigravity.Config{
@@ -309,6 +318,7 @@ func (o Options) adapter(stateRoot string, enrolledFolders []server.EnrolledFold
 			PermissionMode:  antigravity.PermissionMode(o.AntigravityPermissionMode),
 			AllowedTools:    o.AntigravityAllowedTools,
 			AllowHostAuth:   o.AntigravityHostAuth,
+			MCPProxy:        proxy,
 		}), nil
 	default:
 		return nil, fmt.Errorf("unknown harness %q", o.Harness)

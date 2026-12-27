@@ -42,6 +42,8 @@ type TurnSpec struct {
 	State               *RunState
 	Ephemeral           bool
 	RawInstructions     string
+	InputFiles          []harness.InputFile
+	OnMCPProxyKey       func(proxyKey string)
 	Steer               <-chan harness.SteerRequest
 	SteerMode           SteerMode
 	SessionReadyMessage string
@@ -103,12 +105,16 @@ func RunTurn(ctx context.Context, spec TurnSpec) (harness.Result, error) {
 	if spec.OnSessionBound != nil {
 		spec.OnSessionBound(h)
 	}
+	if spec.OnMCPProxyKey != nil && h.ProxyKey != "" {
+		spec.OnMCPProxyKey(h.ProxyKey)
+	}
 	var proxySecrets []string
 	if h.ProxySecret != "" {
 		proxySecrets = []string{h.ProxySecret}
 		state.Secrets = append(state.Secrets, ExpandSecrets(proxySecrets)...)
 		state.Emit = RedactingEmit(state.Emit, proxySecrets)
 		state.Permissions = RedactingPermissionAsker(state.Permissions, proxySecrets)
+		state.Elicitations = RedactingElicitationAsker(state.Elicitations, proxySecrets)
 	}
 	evictWithErr := func(baseErr error) error {
 		if evErr := spec.Pool.Evict(h.Key); errors.Is(evErr, harness.ErrProcessCleanupUnconfirmed) {
@@ -136,7 +142,7 @@ func RunTurn(ctx context.Context, spec TurnSpec) (harness.Result, error) {
 	}
 
 	userPrompt := spec.RawInstructions
-	if !reused {
+	if !h.HasPrompted() {
 		_, userPrompt = BuildSystemAndUserPrompts(h.Caps, spec.Session.SystemPrompt, spec.RawInstructions)
 	}
 
@@ -161,15 +167,13 @@ func RunTurn(ctx context.Context, spec TurnSpec) (harness.Result, error) {
 
 	promptParams := map[string]any{
 		"sessionId": state.SessionID,
-		"prompt": []map[string]any{{
-			"type": "text",
-			"text": userPrompt,
-		}},
+		"prompt":    BuildPromptBlocks(userPrompt, spec.InputFiles, h.Caps.PromptImage),
 	}
 	onCancel := func() {
 		_ = h.Conn.Notify("session/cancel", map[string]any{"sessionId": state.SessionID})
 	}
 	state.PromptActive = true
+	h.MarkPrompted()
 	defer func() { state.PromptActive = false }()
 	var promptResp WireMessage
 	var callErr error

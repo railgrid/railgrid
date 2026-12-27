@@ -117,10 +117,11 @@ type RunState struct {
 	HostAuthHint string
 
 	Emit        harness.Emit
-	SessionID   string
-	AttemptID   string
-	Permissions harness.PermissionAsker
-	MCPPolicy   *MCPToolPolicy
+	SessionID    string
+	AttemptID    string
+	Permissions  harness.PermissionAsker
+	Elicitations harness.ElicitationAsker
+	MCPPolicy    *MCPToolPolicy
 	Ctx         context.Context
 	Conn        *Conn
 	HostAuth    bool
@@ -155,6 +156,7 @@ type RunState struct {
 	lastContextUsage     ContextUsage
 	lastFocus            string
 	HasExplicitFocus     bool
+	elicitationSeq       int
 	ToolNames            map[string]string
 	ToolOutputs          map[string]*strings.Builder
 	toolCalls            map[string]toolCallSnapshot
@@ -163,6 +165,7 @@ type RunState struct {
 	Subagents            map[string]*Subagent
 	SubagentOrder        []string
 	SubagentByConv       map[string]string
+	OutputImages         []harness.OutputImage
 }
 
 func (s *RunState) shortName() string {
@@ -251,6 +254,7 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 	kind := FirstNonEmpty(base.SessionUpdate, base.Type)
 	switch kind {
 	case "agent_message_chunk":
+		s.recordOutputImages(params.Update)
 		text := s.redactText(ExtractUpdateText(params.Update))
 		if text == "" || (s.ActiveMsgID == "" && strings.TrimSpace(text) == "") {
 			return nil
@@ -1298,6 +1302,8 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 	if delta, ok := extractMetaToolOutputDelta(tc.Meta); ok {
 		appendToolOutput(&s.ToolOutputs, id, s.redactText(delta))
 	}
+	s.recordOutputImages(tc.Content)
+	s.recordOutputImages(tc.RawOutput)
 	output := s.extractToolOutput(tc.RawOutput, tc.Content)
 	if isNonTerminalToolStatus(status) && isJSONEmptyOrNull(tc.RawOutput) && output != "" {
 		if desc := s.redactText(rawInputDescription(tc.RawInput)); desc != "" && strings.TrimSpace(output) == desc {
@@ -2070,27 +2076,19 @@ func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
 		final = strings.TrimSpace(s.Text.String())
 	}
 	final = s.redactText(final)
-	clarification := ParseClarificationMarker(s.SessionID, final)
 
 	phase := "completed"
 	var blocker string
-	if clarification != nil {
-		phase = "needs_input"
-		blocker = s.displayName() + " asked a product question"
-	} else {
-		switch strings.ToLower(strings.TrimSpace(resp.StopReason)) {
-		case "cancelled":
-			phase = "cancelled"
-		case "refusal", "error":
-			phase = "failed"
-			blocker = FirstNonEmpty(final, s.displayName()+" refused or failed the turn")
-		}
+	switch strings.ToLower(strings.TrimSpace(resp.StopReason)) {
+	case "cancelled":
+		phase = "cancelled"
+	case "refusal", "error":
+		phase = "failed"
+		blocker = FirstNonEmpty(final, s.displayName()+" refused or failed the turn")
 	}
 
-	if phase != "needs_input" {
-		if err := s.settleOpenSubagents(phase, blocker); err != nil {
-			return s.ErrorResult(err), err
-		}
+	if err := s.settleOpenSubagents(phase, blocker); err != nil {
+		return s.ErrorResult(err), err
 	}
 
 	resultPayload := map[string]any{
@@ -2113,25 +2111,16 @@ func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
 	}); err != nil {
 		return s.ErrorResult(err), err
 	}
-	// Emit needs_input after result so dispatch.Follow reads token usage before
-	// stopping on the pause event and finishLocked sees needs_input as the last event.
-	if clarification != nil {
-		if err := s.EmitEvent(harness.Event{
-			Type:          "needs_input",
-			SessionID:     s.SessionID,
-			TurnID:        s.AttemptID,
-			Message:       blocker,
-			Clarification: clarification,
-		}); err != nil {
-			return s.ErrorResult(err), err
-		}
+	var outputImages []harness.OutputImage
+	if len(s.OutputImages) > 0 {
+		outputImages = append([]harness.OutputImage(nil), s.OutputImages...)
 	}
 	return harness.Result{
-		Phase:         phase,
-		SessionID:     s.SessionID,
-		Blocker:       blocker,
-		Clarification: clarification,
-		Final:         final,
+		Phase:        phase,
+		SessionID:    s.SessionID,
+		Blocker:      blocker,
+		Final:        final,
+		OutputImages: outputImages,
 	}, nil
 }
 

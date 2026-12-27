@@ -34,6 +34,7 @@ import (
 	"strings"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/mcpproxy"
 )
 
 const (
@@ -126,6 +127,13 @@ type Config struct {
 	EnrolledFolders []EnrolledFolder            `json:"enrolledFolders,omitempty"`
 	Repositories    map[string]RepositoryConfig `json:"repositories,omitempty"`
 	Resources       map[string]ResourceConfig   `json:"resources,omitempty"`
+	// ElicitationParkTimeoutSeconds bounds how long an interactive ACP elicitation
+	// stays parked in-band before cancelling the live RPC and falling back to
+	// durable needs_input parking (default 30m).
+	ElicitationParkTimeoutSeconds int `json:"elicitationParkTimeoutSeconds,omitempty"`
+	// MCPProxy is the single runner-owned loopback MCP reverse proxy shared
+	// with the harness adapter. When nil, server.New creates and owns one.
+	MCPProxy *mcpproxy.Proxy `json:"-"`
 }
 
 // EnrolledFolder is one host-validated local directory or git repository
@@ -204,6 +212,9 @@ func (c *Config) applyDefaults() error {
 	}
 	if c.ParkedAttemptRetentionHours <= 0 {
 		c.ParkedAttemptRetentionHours = defaultParkedAttemptRetentionHours
+	}
+	if c.ElicitationParkTimeoutSeconds < 0 {
+		return errors.New("runner elicitationParkTimeoutSeconds cannot be negative")
 	}
 	if c.MaxRetainedAttempts <= 0 {
 		c.MaxRetainedAttempts = defaultMaxRetainedAttempts

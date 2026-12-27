@@ -18,24 +18,17 @@ package acp
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
-
-// ClarificationPreamble instructs the model to prefer its native interactive
-// question/elicitation tool and fall back to delimited markers only when no
-// interactive question tool is available.
-const ClarificationPreamble = "Runner protocol: when asking the user a question that needs a reply, prefer your native interactive question or elicitation tool " +
-	"(such as AskUserQuestion, request_user_input, ask_question, or ACP elicitation) with structured options whenever available. " +
-	"Only if you have no interactive question tool available, delimit the question using " +
-	harness.ClarificationOpen + " and " + harness.ClarificationClose + ". " +
-	harness.ClarificationGuidance + "\n\nTask:\n"
 
 // NeedsInputError signals that an ACP turn must park durably for user input.
 type NeedsInputError struct {
@@ -315,14 +308,6 @@ func (s *RunState) handleClarificationRequest(msg WireMessage) error {
 		}
 		return fmt.Errorf("%s clarification request referenced foreign session %q", s.shortName(), params.SessionID)
 	}
-	if HasID(msg.ID) && s.Conn != nil {
-		// Decline/cancel in-band so the turn parks durably in Railgrid and
-		// resumes cleanly on the next turn with the user's answer.
-		_ = s.Conn.Respond(msg.ID, map[string]any{"action": "cancel"})
-		if s.SessionID != "" {
-			_ = s.Conn.Notify("session/cancel", map[string]any{"sessionId": s.SessionID})
-		}
-	}
 	text := FirstNonEmpty(params.Message, params.Prompt)
 	var questions []harness.Question
 	for _, q := range params.Questions {
@@ -356,8 +341,13 @@ func (s *RunState) handleClarificationRequest(msg WireMessage) error {
 			questions[i].Options[j].Description = s.redactText(questions[i].Options[j].Description)
 		}
 	}
+	s.elicitationSeq++
+	attemptKey := s.AttemptID
+	if s.Elicitations != nil && s.elicitationSeq > 0 {
+		attemptKey = fmt.Sprintf("%s#%d", s.AttemptID, s.elicitationSeq)
+	}
 	clarification := &harness.Clarification{
-		ID:        StableClarificationID(s.SessionID, s.AttemptID, text, questions...),
+		ID:        StableClarificationID(s.SessionID, attemptKey, text, questions...),
 		Text:      BoundedText(text),
 		Questions: questions,
 	}
@@ -366,21 +356,108 @@ func (s *RunState) handleClarificationRequest(msg WireMessage) error {
 			return err
 		}
 	}
-	if s.Usage.InputTokens > 0 || s.Usage.OutputTokens > 0 {
-		resultPayload, err := json.Marshal(map[string]any{
-			"type":  "result",
-			"usage": s.Usage,
+	emitPartialUsage := func() error {
+		if s.Usage.InputTokens > 0 || s.Usage.OutputTokens > 0 {
+			resultPayload, err := json.Marshal(map[string]any{
+				"type":  "result",
+				"usage": s.Usage,
+			})
+			if err != nil {
+				return err
+			}
+			if err := s.EmitEvent(harness.Event{
+				Type:      "result",
+				SessionID: s.SessionID,
+				TurnID:    s.AttemptID,
+				Data:      BoundedData(resultPayload),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	// Hybrid in-band elicitation: when an interactive asker is attached, keep
+	// the ACP RPC open until the user responds, falling back to durable cancel
+	// + NeedsInputError only when the in-band park TTL expires.
+	if s.Elicitations != nil && HasID(msg.ID) && s.Conn != nil {
+		ctx := s.Ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		elicCtx, cancelElic := context.WithCancel(ctx)
+		stopWatch := make(chan struct{})
+		defer close(stopWatch)
+		connDone := s.Conn.Done()
+		go func() {
+			select {
+			case <-connDone:
+				cancelElic()
+			case <-stopWatch:
+			}
+		}()
+		ans, err := s.Elicitations.AskElicitation(elicCtx, harness.ElicitationRequest{
+			ID:              clarification.ID,
+			Clarification:   *clarification,
+			RequestedSchema: append(json.RawMessage(nil), params.RequestedSchema...),
 		})
-		if err != nil {
+		elicErr := elicCtx.Err()
+		cancelElic()
+		if elicErr != nil {
+			_ = s.Conn.Respond(msg.ID, map[string]any{"action": "cancel"})
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if readErr := s.Conn.getReadErr(); readErr != nil {
+				return readErr
+			}
+			return elicErr
+		}
+		if err == nil {
+			action := strings.ToLower(strings.TrimSpace(ans.Action))
+			if action == "" {
+				action = "accept"
+			}
+			if action == "accept" {
+				content := ans.Content
+				if content == nil {
+					content = MapElicitationContent(params.RequestedSchema, clarification.Questions, ans.RawText)
+				}
+				return s.Conn.Respond(msg.ID, map[string]any{
+					"action":  "accept",
+					"content": content,
+				})
+			}
+			return s.Conn.Respond(msg.ID, map[string]any{"action": action})
+		}
+		if !errors.Is(err, harness.ErrElicitationParkExpired) {
+			_ = s.Conn.Respond(msg.ID, map[string]any{"action": "cancel"})
 			return err
 		}
-		if err := s.EmitEvent(harness.Event{
-			Type:      "result",
-			SessionID: s.SessionID,
-			TurnID:    s.AttemptID,
-			Data:      BoundedData(resultPayload),
-		}); err != nil {
+		// Park TTL expired: emit partial usage, cancel the live RPC, and fall
+		// through to durable park.
+		if err := emitPartialUsage(); err != nil {
 			return err
+		}
+		_ = s.Conn.Respond(msg.ID, map[string]any{"action": "cancel"})
+		if s.SessionID != "" {
+			_ = s.Conn.Notify("session/cancel", map[string]any{"sessionId": s.SessionID})
+		}
+		return &NeedsInputError{
+			Method:        msg.Method,
+			Message:       s.displayName() + " asked a product question",
+			Clarification: clarification,
+		}
+	}
+
+	if err := emitPartialUsage(); err != nil {
+		return err
+	}
+	if HasID(msg.ID) && s.Conn != nil {
+		// Unattended run: cancel in-band and park durably.
+		_ = s.Conn.Respond(msg.ID, map[string]any{"action": "cancel"})
+		if s.SessionID != "" {
+			_ = s.Conn.Notify("session/cancel", map[string]any{"sessionId": s.SessionID})
 		}
 	}
 	if err := s.EmitEvent(harness.Event{
@@ -399,25 +476,321 @@ func (s *RunState) handleClarificationRequest(msg WireMessage) error {
 	}
 }
 
-// ParseClarificationMarker extracts a delimited clarification request from text.
-func ParseClarificationMarker(sessionID, text string) *harness.Clarification {
-	open := strings.Index(text, harness.ClarificationOpen)
-	if open < 0 {
-		return nil
+// MapElicitationContent maps a user's resolution string (either plain text or a
+// JSON object keyed by question ID, matching portal replyAnswer) back onto the
+// elicitation requestedSchema properties, including label->const lookup and
+// companion _note/_other/_custom fields for free-text overrides.
+func MapElicitationContent(rawSchema json.RawMessage, questions []harness.Question, resolution string) map[string]any {
+	out := map[string]any{}
+	trimmed := strings.TrimSpace(resolution)
+	var byID map[string]any
+	if strings.HasPrefix(trimmed, "{") {
+		_ = json.Unmarshal([]byte(trimmed), &byID)
 	}
-	rest := text[open+len(harness.ClarificationOpen):]
-	closer := strings.Index(rest, harness.ClarificationClose)
-	if closer < 0 {
-		return nil
+	var schema struct {
+		Properties json.RawMessage `json:"properties"`
 	}
-	body := strings.TrimSpace(rest[:closer])
-	if body == "" {
-		return nil
+	if len(rawSchema) == 0 || json.Unmarshal(rawSchema, &schema) != nil || len(bytes.TrimSpace(schema.Properties)) == 0 {
+		if len(byID) > 0 {
+			return byID
+		}
+		if len(questions) == 1 && questions[0].ID != "" {
+			out[questions[0].ID] = trimmed
+			return out
+		}
+		if trimmed != "" {
+			out["answer"] = trimmed
+		}
+		return out
 	}
-	return &harness.Clarification{
-		ID:   StableClarificationID(sessionID, "", body),
-		Text: BoundedText(body),
+	entries, ok := decodeOrderedProperties(schema.Properties)
+	if !ok || len(entries) == 0 {
+		if len(byID) > 0 {
+			return byID
+		}
+		return out
 	}
+	choiceIDs := map[string]bool{}
+	var choiceOrder []string
+	optsByID := make(map[string][]harness.QuestionOption, len(entries))
+	for _, e := range entries {
+		if opts := extractPropertyOptions(e.prop); len(opts) > 0 {
+			choiceIDs[e.id] = true
+			choiceOrder = append(choiceOrder, e.id)
+			optsByID[e.id] = opts
+		}
+	}
+	var primary []orderedSchemaEntry
+	companionFor := map[string]string{}
+	companionIDs := map[string]bool{}
+	lastChoiceID := ""
+	for _, e := range entries {
+		if len(optsByID[e.id]) == 0 && isCompanionNoteField(e.id, e.prop, choiceIDs) {
+			companionIDs[e.id] = true
+			matched := false
+			for _, cid := range choiceOrder {
+				for _, suffix := range []string{"_note", "_custom", "_other"} {
+					prefix := cid + suffix
+					if strings.HasPrefix(e.id, prefix) {
+						rest := e.id[len(prefix):]
+						if rest == "" || isAllDigits(rest) {
+							companionFor[cid] = e.id
+							matched = true
+							break
+						}
+					}
+				}
+				if matched {
+					break
+				}
+			}
+			if !matched && lastChoiceID != "" {
+				companionFor[lastChoiceID] = e.id
+			}
+			continue
+		}
+		if choiceIDs[e.id] {
+			lastChoiceID = e.id
+		}
+		primary = append(primary, e)
+	}
+	for idx, e := range primary {
+		var rawVal any
+		hasVal := false
+		if byID != nil {
+			if v, ok := byID[e.id]; ok {
+				rawVal = v
+				hasVal = true
+			} else if v, ok := byID[strconv.Itoa(idx)]; ok {
+				rawVal = v
+				hasVal = true
+			} else if prompt := strings.TrimSpace(FirstNonEmpty(e.prop.Title, e.prop.Description)); prompt != "" {
+				if v, ok := byID[prompt]; ok {
+					rawVal = v
+					hasVal = true
+				}
+			}
+			if !hasVal && len(primary) == 1 && len(byID) == 1 {
+				for _, v := range byID {
+					rawVal = v
+					hasVal = true
+					break
+				}
+			}
+		} else if trimmed != "" && (len(primary) == 1 || idx == 0) {
+			rawVal = trimmed
+			hasVal = true
+		}
+		if !hasVal {
+			continue
+		}
+		val, customText, matched := coerceSchemaValue(e.prop, rawVal)
+		if !matched {
+			if noteID := companionFor[e.id]; noteID != "" && customText != "" {
+				if otherVal, ok := findOtherChoiceValue(e.prop); ok {
+					out[e.id] = otherVal
+				}
+				if _, explicit := byID[noteID]; !explicit {
+					out[noteID] = customText
+				}
+				continue
+			}
+		} else if customText != "" {
+			if noteID := companionFor[e.id]; noteID != "" {
+				if _, explicit := byID[noteID]; !explicit {
+					out[noteID] = customText
+				}
+			}
+		}
+		out[e.id] = val
+	}
+	// Preserve explicit companion note values supplied directly in JSON answers.
+	if byID != nil {
+		for cid := range companionIDs {
+			if v, ok := byID[cid]; ok {
+				if _, exists := out[cid]; !exists {
+					out[cid] = v
+				}
+			}
+		}
+	}
+	return out
+}
+
+func findOtherChoiceValue(prop schemaProperty) (any, bool) {
+	checkChoices := func(choices []schemaChoice) (any, bool) {
+		for _, ch := range choices {
+			label := strings.ToLower(strings.TrimSpace(FirstNonEmpty(ch.Title, jsonScalarString(ch.Const))))
+			desc := strings.ToLower(strings.TrimSpace(ch.Description))
+			if label == "none of the above" || label == "other" || strings.Contains(desc, "note field") {
+				return decodeScalar(ch.Const, ch.Title), true
+			}
+		}
+		return nil, false
+	}
+	if v, ok := checkChoices(prop.OneOf); ok {
+		return v, true
+	}
+	if v, ok := checkChoices(prop.AnyOf); ok {
+		return v, true
+	}
+	for i, raw := range prop.Enum {
+		label := strings.ToLower(jsonScalarString(raw))
+		if i < len(prop.EnumNames) && strings.TrimSpace(prop.EnumNames[i]) != "" {
+			label = strings.ToLower(strings.TrimSpace(prop.EnumNames[i]))
+		}
+		if label == "none of the above" || label == "other" {
+			return decodeScalar(raw, label), true
+		}
+	}
+	return nil, false
+}
+
+func decodeScalar(raw json.RawMessage, fallback string) any {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return fallback
+	}
+	var v any
+	if json.Unmarshal(trimmed, &v) == nil {
+		return v
+	}
+	return strings.TrimSpace(string(trimmed))
+}
+
+func coerceSchemaValue(prop schemaProperty, raw any) (val any, customText string, matched bool) {
+	strVal, isStr := raw.(string)
+	if isStr {
+		strVal = strings.TrimSpace(strVal)
+	}
+	matchChoice := func(choices []schemaChoice) (any, bool) {
+		if !isStr {
+			return nil, false
+		}
+		for _, ch := range choices {
+			title := strings.TrimSpace(ch.Title)
+			cStr := strings.TrimSpace(jsonScalarString(ch.Const))
+			if (title != "" && strings.EqualFold(title, strVal)) || (cStr != "" && strings.EqualFold(cStr, strVal)) {
+				return decodeScalar(ch.Const, FirstNonEmpty(cStr, title)), true
+			}
+		}
+		return nil, false
+	}
+	if len(prop.OneOf) > 0 {
+		if v, ok := matchChoice(prop.OneOf); ok {
+			return v, "", true
+		}
+		return raw, strVal, false
+	}
+	if len(prop.AnyOf) > 0 {
+		if v, ok := matchChoice(prop.AnyOf); ok {
+			return v, "", true
+		}
+		return raw, strVal, false
+	}
+	if len(prop.Enum) > 0 {
+		if isStr {
+			for i, ev := range prop.Enum {
+				name := ""
+				if i < len(prop.EnumNames) {
+					name = strings.TrimSpace(prop.EnumNames[i])
+				}
+				eStr := strings.TrimSpace(jsonScalarString(ev))
+				if (name != "" && strings.EqualFold(name, strVal)) || (eStr != "" && strings.EqualFold(eStr, strVal)) {
+					return decodeScalar(ev, FirstNonEmpty(eStr, name)), "", true
+				}
+			}
+		}
+		return raw, strVal, false
+	}
+	switch strings.ToLower(strings.TrimSpace(prop.Type)) {
+	case "boolean":
+		if b, ok := raw.(bool); ok {
+			return b, "", true
+		}
+		if isStr {
+			switch strings.ToLower(strVal) {
+			case "true", "yes", "1":
+				return true, "", true
+			case "false", "no", "0":
+				return false, "", true
+			}
+		}
+	case "integer":
+		switch n := raw.(type) {
+		case int, int64:
+			return n, "", true
+		case float64:
+			if n == float64(int64(n)) {
+				return int64(n), "", true
+			}
+		case string:
+			if parsed, err := strconv.ParseInt(strVal, 10, 64); err == nil {
+				return parsed, "", true
+			}
+		}
+	case "number":
+		switch n := raw.(type) {
+		case float64, int, int64:
+			return n, "", true
+		case string:
+			if parsed, err := strconv.ParseFloat(strVal, 64); err == nil {
+				return parsed, "", true
+			}
+		}
+	case "array":
+		var rawItems []any
+		switch arr := raw.(type) {
+		case []any:
+			rawItems = arr
+		case []string:
+			for _, item := range arr {
+				rawItems = append(rawItems, item)
+			}
+		case string:
+			if strVal == "" {
+				return []any{}, "", true
+			}
+			if strings.Contains(strVal, ",") {
+				if prop.Items != nil && (len(prop.Items.OneOf) > 0 || len(prop.Items.AnyOf) > 0 || len(prop.Items.Enum) > 0) {
+					if _, _, exact := coerceSchemaValue(*prop.Items, strVal); exact {
+						rawItems = []any{strVal}
+						break
+					}
+				}
+				for _, part := range strings.Split(strVal, ",") {
+					if p := strings.TrimSpace(part); p != "" {
+						rawItems = append(rawItems, p)
+					}
+				}
+			} else {
+				rawItems = []any{strVal}
+			}
+		}
+		if rawItems != nil {
+			if prop.Items != nil && (len(prop.Items.OneOf) > 0 || len(prop.Items.AnyOf) > 0 || len(prop.Items.Enum) > 0) {
+				out := make([]any, 0, len(rawItems))
+				var unmatched []string
+				for _, elem := range rawItems {
+					mv, ct, ok := coerceSchemaValue(*prop.Items, elem)
+					if ok {
+						out = append(out, mv)
+					} else if ct != "" {
+						unmatched = append(unmatched, ct)
+					}
+				}
+				if len(unmatched) > 0 && len(out) == 0 {
+					return rawItems, strings.Join(unmatched, ", "), false
+				}
+				if len(unmatched) > 0 {
+					return out, strings.Join(unmatched, ", "), true
+				}
+				return out, "", true
+			}
+			return rawItems, "", true
+		}
+	}
+	return raw, strVal, true
 }
 
 // StableClarificationID computes a deterministic ID for a clarification prompt,

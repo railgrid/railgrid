@@ -76,7 +76,7 @@ func readVerifiedArtifact(ctx context.Context, reader ArtifactReader, attemptID 
 // individual image or manifest leaves the affected link unrewritten without
 // failing the turn.
 func (t *run) importReplyMedia(ctx context.Context, attemptID string, artifacts []runner.Artifact, final string) string {
-	if attemptID == "" || len(artifacts) == 0 || final == "" {
+	if attemptID == "" || len(artifacts) == 0 {
 		return final
 	}
 	reader, ok := t.runner.(ArtifactReader)
@@ -122,7 +122,7 @@ func (t *run) importReplyMedia(ctx context.Context, attemptID string, artifacts 
 				break
 			}
 		}
-		if !hasSource {
+		if !hasSource && !item.Inline {
 			continue
 		}
 		ref, exists := byID[item.ArtifactID]
@@ -160,7 +160,7 @@ func (t *run) importReplyMedia(ctx context.Context, attemptID string, artifacts 
 			URL: attachURL,
 		})
 	}
-	if len(replacements) == 0 {
+	if len(replacements) == 0 && len(embeds) == 0 {
 		return final
 	}
 	return runner.RewriteMarkdownReplyMedia(final, replacements, embeds)

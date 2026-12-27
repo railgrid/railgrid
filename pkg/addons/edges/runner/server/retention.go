@@ -180,6 +180,61 @@ func (r *Runner) dropAttemptLocked(id string) []string {
 	return paths
 }
 
+const defaultMaxRetainedSessions = 500
+
+func (r *Runner) purgeSessionsLocked(now time.Time) int {
+	if len(r.state.Sessions) == 0 {
+		return 0
+	}
+	activeSessions := map[string]bool{}
+	for _, att := range r.state.Attempts {
+		if att == nil || att.Receipt.Phase.IsTerminal() {
+			continue
+		}
+		if att.Receipt.SessionID != "" {
+			activeSessions[att.Receipt.SessionID] = true
+		}
+		if att.Start.SessionID != "" {
+			activeSessions[att.Start.SessionID] = true
+		}
+	}
+	window := time.Duration(r.cfg.ParkedAttemptRetentionHours) * time.Hour
+	type sessCandidate struct {
+		id   string
+		seen time.Time
+	}
+	var retained []sessCandidate
+	removed := 0
+	for id, rec := range r.state.Sessions {
+		if rec == nil {
+			delete(r.state.Sessions, id)
+			removed++
+			continue
+		}
+		if activeSessions[id] {
+			continue
+		}
+		seen := rec.Info.UpdatedAt
+		if !seen.IsZero() && now.Sub(seen) > window {
+			delete(r.state.Sessions, id)
+			removed++
+			continue
+		}
+		if rec.Info.Warm {
+			continue
+		}
+		retained = append(retained, sessCandidate{id: id, seen: seen})
+	}
+	if over := len(retained) - defaultMaxRetainedSessions; over > 0 {
+		sort.Slice(retained, func(i, j int) bool { return retained[i].seen.Before(retained[j].seen) })
+		for i := 0; i < over && i < len(retained); i++ {
+			delete(r.state.Sessions, retained[i].id)
+			removed++
+		}
+	}
+	return removed
+}
+
 // removeAttemptFiles deletes what dropAttemptLocked handed back. It runs
 // without the runner mutex; a directory that is already gone is fine, and a
 // task directory emptied by the removal is taken with it.
@@ -205,6 +260,7 @@ func removeAttemptFiles(paths []string) {
 func (r *Runner) purgeLocked(now time.Time) int {
 	r.scheduleProcessCleanupRecoveryLocked()
 	removed, paths := r.purgeAttemptsLocked(now)
+	removed += r.purgeSessionsLocked(now)
 	paths = append(paths, r.purgeStagedInputs(now)...)
 	paths = append(paths, r.purgeFolderInputs(now)...)
 	r.lastPurge = now

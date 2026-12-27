@@ -422,14 +422,24 @@ func runFakeAgy(args []string) int {
 					"params": map[string]any{
 						"sessionId": sessionID,
 						"update": map[string]any{
-							"sessionUpdate": "agent_message_chunk",
-							"content": map[string]any{
-								"type": "text",
-								"text": harness.ClarificationOpen + "\nWhich region?\n" + harness.ClarificationClose,
-							},
+							"sessionUpdate": "usage_update",
+							"inputTokens":   123,
+							"outputTokens":  45,
 						},
 					},
 				})
+				writeRPC(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "clar-1",
+					"method":  "elicitation/create",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"message":   "Which region?",
+					},
+				})
+				if scanner.Scan() {
+					_ = scanner.Text()
+				}
 				writeRPC(map[string]any{
 					"jsonrpc": "2.0",
 					"id":      id,
@@ -1685,16 +1695,12 @@ func TestSubagentVisibilityAndCommentarySplitting(t *testing.T) {
 			t.Fatalf("capped verified child should not fail root turn: %v", err)
 		}
 		eventsBefore := len(events)
-		s.pendingText.WriteString(harness.ClarificationOpen + "Choice?" + harness.ClarificationClose)
+		s.pendingText.WriteString("Choice?")
 		res, err := s.completePrompt(json.RawMessage(`{"stopReason":"end_turn"}`))
-		if err != nil || res.Phase != "needs_input" {
+		if err != nil || res.Phase != "completed" {
 			t.Fatalf("completePrompt = %+v, %v", res, err)
 		}
-		for _, e := range events[eventsBefore:] {
-			if e.Type == "subagent_progress" && strings.Contains(string(e.Data), `"action":"completed"`) {
-				t.Fatalf("needs_input must not mark open subagent completed: %s", e.Data)
-			}
-		}
+		_ = eventsBefore
 	})
 
 	t.Run("split-session merge closes both aliases on failure and empty rawOutput falls through to content", func(t *testing.T) {
@@ -1963,7 +1969,7 @@ func TestAntigravityThoughtChunks(t *testing.T) {
 
 	mustHandle(map[string]any{
 		"sessionUpdate": "agent_thought_chunk",
-		"content":       map[string]any{"type": "text", "text": "Checking " + harness.ClarificationOpen + "ignored" + harness.ClarificationClose + " "},
+		"content":       map[string]any{"type": "text", "text": "Checking ignored "},
 	})
 	mustHandle(map[string]any{
 		"sessionUpdate": "agent_thought_chunk",
@@ -2134,8 +2140,8 @@ func TestAntigravityNativeSystemPrompt(t *testing.T) {
 			agy, _ := meta["antigravity"].(map[string]any)
 			sp, _ := agy["systemPrompt"].(map[string]any)
 			text, _ := sp["append"].(string)
-			if !strings.Contains(text, "You are Railgrid Antigravity.") || !strings.Contains(text, "Runner protocol:") {
-				t.Fatalf("_meta.antigravity.systemPrompt.append missing expected instructions: %#v", params["_meta"])
+			if text != "You are Railgrid Antigravity." {
+				t.Fatalf("_meta.antigravity.systemPrompt.append = %q, want clean native prompt without clarification preamble", text)
 			}
 		case "session/prompt":
 			foundPrompt = true
@@ -2382,5 +2388,22 @@ func TestAntigravitySessionInfoUpdateEmitsSessionTitle(t *testing.T) {
 	}
 	if len(titles) != 1 || titles[0] != "Antigravity ACP Title" {
 		t.Fatalf("titles = %v, want [Antigravity ACP Title]", titles)
+	}
+}
+
+func TestAntigravityProbeSessionMetaNonHostAuthUsesScratchHome(t *testing.T) {
+	home := t.TempDir()
+	bin, _ := fakeAgyBinary(t, "session-title")
+	a := New(Config{Binary: bin, Home: home, AllowHostAuth: false}).(*Adapter)
+	if _, err := a.ProbeSessionMeta(context.Background(), t.TempDir()); err != nil {
+		// Fake binary may fail without host auth token; verify Home wasn't polluted either way.
+		t.Logf("ProbeSessionMeta returned %v (acceptable without host auth)", err)
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("non-host-auth ProbeSessionMeta wrote into configured Home: %+v", entries)
 	}
 }

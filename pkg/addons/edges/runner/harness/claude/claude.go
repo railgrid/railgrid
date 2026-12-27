@@ -45,6 +45,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness/internal/acp"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/mcpproxy"
 )
 
 const (
@@ -118,6 +119,9 @@ type Config struct {
 	// AllowHostAuth permits CredentialClaudeHost launches using the host
 	// account's native login (or cached login in Home when overridden).
 	AllowHostAuth bool
+	// MCPProxy is the single runner-owned loopback MCP reverse proxy shared
+	// with the runner server so token rotation happens in-place with one hop.
+	MCPProxy *mcpproxy.Proxy
 }
 
 // Adapter is the Claude Code ACP implementation of harness.Adapter.
@@ -129,7 +133,8 @@ type Adapter struct {
 	poolMu                 sync.Mutex
 	poolClosed             bool
 	pool                   *acp.SessionPool
-	preview                *acp.PreviewManager
+	metaMu                 sync.Mutex
+	metaCache              map[string]harness.SessionMeta
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -148,7 +153,10 @@ func (a *Adapter) ensurePool() (*acp.SessionPool, error) {
 	if a.pool != nil {
 		return a.pool, nil
 	}
-	pool, err := acp.NewSessionPool(acp.PoolConfig{EnableMCPProxy: true})
+	pool, err := acp.NewSessionPool(acp.PoolConfig{
+		MCPProxy:       a.cfg.MCPProxy,
+		EnableMCPProxy: a.cfg.MCPProxy == nil,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -156,116 +164,209 @@ func (a *Adapter) ensurePool() (*acp.SessionPool, error) {
 	return pool, nil
 }
 
-func (a *Adapter) ensurePreview() (*acp.PreviewManager, error) {
-	a.poolMu.Lock()
-	defer a.poolMu.Unlock()
-	if a.poolClosed {
-		return nil, acp.ErrPoolClosed
-	}
-	if a.preview != nil {
-		return a.preview, nil
-	}
-	a.preview = acp.NewPreviewManager(acp.PreviewConfig{
-		SupportsMultiplex:  false,
-		PrepareProcess:     a.previewProcessSpec,
-		ColdStartLock:      a.acquireHostHome,
-		ClientCapabilities: clientCapabilities(),
-		SessionMetaParams: func(_ string) map[string]any {
-			return sessionMeta(PermissionAcceptEdits, nil, nil)
-		},
-		PermissionCeiling: func() string {
-			ceiling, _ := a.permissionMode()
-			return string(ceiling)
-		},
-		GlobalSkillDirs: func() []string {
-			if !a.cfg.AllowHostAuth {
-				return nil
-			}
-			configDir, userHome := a.hostConfigDir()
-			dirs := acp.DefaultGlobalSkillDirs(userHome)
-			if configDir != "" {
-				dirs = append(dirs, filepath.Join(configDir, "skills"), filepath.Join(configDir, "commands"))
-			}
-			return dirs
-		},
-	})
-	return a.preview, nil
-}
-
-func (a *Adapter) previewProcessSpec(cwd string) (acp.ProcessSpec, error) {
-	var (
-		scratchDir   string
-		homeForProbe string
-	)
-	if a.cfg.AllowHostAuth {
-		homeForProbe = a.cfg.Home
-	} else {
-		var err error
-		scratchDir, err = os.MkdirTemp("", "railgrid-claude-preview-*")
-		if err != nil {
-			return acp.ProcessSpec{}, fmt.Errorf("creating claude preview scratch directory: %w", err)
-		}
-		homeForProbe = scratchDir
-	}
-	var onStop func()
-	if scratchDir != "" {
-		onStop = func() { _ = os.RemoveAll(scratchDir) }
-	}
-	return acp.ProcessSpec{
-		Label:       "claude ACP preview",
-		Binary:      a.cfg.Binary,
-		Env:         a.baseEnv(homeForProbe),
-		Workdir:     cwd,
-		StopGrace:   processStopGrace,
-		StopTimeout: processStopTimeout,
-		OnStop:      onStop,
-	}, nil
-}
-
-// ProbeSessionMeta previews pre-turn ACP configOptions and availableCommands
-// for cwd (or empty string for global defaults) without starting a turn.
+// ProbeSessionMeta returns cached pre-turn ACP configOptions and
+// availableCommands for cwd (or empty string for global defaults), running a
+// single short-lived probe on cache miss.
 func (a *Adapter) ProbeSessionMeta(ctx context.Context, cwd string) (harness.SessionMeta, error) {
 	cwd = strings.TrimSpace(cwd)
 	if cwd != "" {
 		if err := a.validateWorkdir(cwd); err != nil {
 			return harness.SessionMeta{}, err
 		}
+		cwd = filepath.Clean(cwd)
 	}
-	preview, err := a.ensurePreview()
+	a.metaMu.Lock()
+	if cached, ok := a.metaCache[cwd]; ok {
+		a.metaMu.Unlock()
+		return harness.SessionMeta{
+			ConfigOptions:     harness.CloneConfigOptions(cached.ConfigOptions),
+			AvailableCommands: harness.CloneAvailableCommands(cached.AvailableCommands),
+		}, nil
+	}
+	a.metaMu.Unlock()
+
+	probeDir := cwd
+	if probeDir == "" {
+		d, err := os.MkdirTemp("", "railgrid-claude-meta-*")
+		if err != nil {
+			return harness.SessionMeta{}, fmt.Errorf("creating claude meta probe directory: %w", err)
+		}
+		probeDir = d
+		defer func() { _ = os.RemoveAll(d) }()
+	}
+	homeForProbe := probeDir
+	if a.cfg.AllowHostAuth {
+		releaseHostHome, lockErr := a.acquireHostHome(ctx)
+		if lockErr != nil {
+			return harness.SessionMeta{}, lockErr
+		}
+		defer releaseHostHome()
+		homeForProbe = a.cfg.Home
+	} else if cwd != "" {
+		d, err := os.MkdirTemp("", "railgrid-claude-meta-home-*")
+		if err != nil {
+			return harness.SessionMeta{}, fmt.Errorf("creating claude meta home directory: %w", err)
+		}
+		homeForProbe = d
+		defer func() { _ = os.RemoveAll(d) }()
+	}
+	procHandle, err := a.startServer(ctx, probeDir, a.baseEnv(homeForProbe))
 	if err != nil {
 		return harness.SessionMeta{}, err
 	}
-	return preview.Probe(ctx, cwd)
+	defer func() { _ = procHandle.Stop() }()
+	initResp, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil)
+	if err != nil {
+		return harness.SessionMeta{}, fmt.Errorf("probing Claude Code ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
+	}
+	caps := acp.ParseCapabilities(initResp.Result)
+	ceiling, _ := a.permissionMode()
+	_, probedConfigOpts, probedCmds, err := a.probeSessionMetaFromConn(ctx, procHandle.Conn, caps, probeDir, string(ceiling), acp.DefaultPreviewCommandsWait)
+	if err != nil {
+		return harness.SessionMeta{}, err
+	}
+	meta := harness.SessionMeta{
+		ConfigOptions:     probedConfigOpts,
+		AvailableCommands: probedCmds,
+	}
+	a.metaMu.Lock()
+	if a.metaCache == nil {
+		a.metaCache = map[string]harness.SessionMeta{}
+	}
+	a.metaCache[cwd] = meta
+	a.metaMu.Unlock()
+	return harness.SessionMeta{
+		ConfigOptions:     harness.CloneConfigOptions(meta.ConfigOptions),
+		AvailableCommands: harness.CloneAvailableCommands(meta.AvailableCommands),
+	}, nil
 }
 
-// Close shuts down all pooled ACP processes, preview caches, and the local MCP proxy.
+// OpenSession opens or attaches a logical Claude Code ACP session without
+// executing a prompt turn. The backing process stays warm up to the pool's
+// idle TTL / LRU cap and hibernates transparently afterwards.
+func (a *Adapter) OpenSession(ctx context.Context, req harness.OpenSessionRequest) (harness.SessionInfo, error) {
+	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
+		return harness.SessionInfo{}, err
+	}
+	if strings.TrimSpace(a.cfg.Home) != "" {
+		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
+			return harness.SessionInfo{}, err
+		}
+	}
+	if err := a.validateWorkdir(req.Workdir); err != nil {
+		return harness.SessionInfo{}, err
+	}
+	for _, dir := range req.AdditionalDirs {
+		if err := a.validateWorkdir(dir); err != nil {
+			return harness.SessionInfo{}, fmt.Errorf("additional directory %q rejected: %w", dir, err)
+		}
+	}
+	mode, err := a.effectivePermissionMode(harness.Launch{PermissionMode: req.PermissionMode})
+	if err != nil {
+		return harness.SessionInfo{}, err
+	}
+	prep, blocker, err := a.prepareLaunchCredential(harness.Launch{Credential: req.Credential})
+	if err != nil {
+		return harness.SessionInfo{}, err
+	}
+	if blocker != "" {
+		return harness.SessionInfo{}, errors.New(blocker)
+	}
+	pool, err := a.ensurePool()
+	if err != nil {
+		return harness.SessionInfo{}, err
+	}
+	attachedMCP := attachable(req.Credential.MCPServers)
+	configuredTools := a.cfg.AllowedTools
+	if mode == PermissionDefault {
+		configuredTools = nil
+	}
+	allowedTools := buildAllowedTools(configuredTools, attachedMCP)
+	env := acp.OverrideEnv(a.baseEnv(prep.home), prep.env)
+	processFingerprint := acp.SessionFingerprint(
+		a.cfg.Binary,
+		a.cfg.CLIBinary,
+		prep.home,
+		strings.Join(prep.env, "\x00"),
+	)
+	fingerprint := acp.SessionFingerprint(
+		req.Workdir,
+		strings.Join(req.AdditionalDirs, "\x00"),
+		fmt.Sprint(mode == PermissionBypass),
+		fmt.Sprint(mode == PermissionDefault),
+		strings.Join(allowedTools, "\x00"),
+		prep.home,
+		strings.Join(prep.env, "\x00"),
+		req.SystemPrompt,
+		acp.MCPServerNames(attachedMCP),
+	)
+	spec := acp.SessionSpec{
+		Process: acp.ProcessSpec{
+			Label:       "claude ACP",
+			Binary:      a.cfg.Binary,
+			Env:         env,
+			Workdir:     req.Workdir,
+			StopGrace:   processStopGrace,
+			StopTimeout: processStopTimeout,
+		},
+		ColdStartLock:      a.acquireHostHome,
+		ClientCapabilities: clientCapabilities(),
+		SessionID:          req.SessionID,
+		Cwd:                req.Workdir,
+		AdditionalDirs:     req.AdditionalDirs,
+		SystemPrompt:       req.SystemPrompt,
+		Meta:               sessionMeta(mode, allowedTools, req.AdditionalDirs),
+		MCPServers:         attachedMCP,
+		Secrets:            prep.secrets,
+		Fingerprint:        fingerprint,
+		ProcessFingerprint: processFingerprint,
+		SupportsMultiplex:  false,
+	}
+	info, err := pool.OpenOrAttach(ctx, req.SessionID, spec, req.DesiredConfigOptions, string(mode), acp.DefaultPreviewCommandsWait, prep.secrets)
+	if err != nil {
+		_, err = acp.RedactResult(harness.Result{}, err, prep.secrets)
+		return info, err
+	}
+	if req.Workdir != "" && len(req.Credential.MCPServers) == 0 && len(req.AdditionalDirs) == 0 {
+		if edgeCeiling, cErr := a.permissionMode(); cErr == nil && mode == edgeCeiling && len(req.DesiredConfigOptions) == 0 {
+			a.metaMu.Lock()
+			if a.metaCache == nil {
+				a.metaCache = map[string]harness.SessionMeta{}
+			}
+			a.metaCache[filepath.Clean(req.Workdir)] = harness.SessionMeta{
+				ConfigOptions:     harness.CloneConfigOptions(info.ConfigOptions),
+				AvailableCommands: harness.CloneAvailableCommands(info.AvailableCommands),
+			}
+			a.metaMu.Unlock()
+		}
+	}
+	return info, nil
+}
+
+// Close shuts down all pooled ACP processes and the local MCP proxy.
 func (a *Adapter) Close() error {
 	a.poolMu.Lock()
 	a.poolClosed = true
 	pool := a.pool
 	a.pool = nil
-	preview := a.preview
-	a.preview = nil
 	a.poolMu.Unlock()
-	var errs []error
-	if preview != nil {
-		errs = append(errs, preview.Close())
+	a.metaMu.Lock()
+	a.metaCache = nil
+	a.metaMu.Unlock()
+	if pool == nil {
+		return nil
 	}
-	if pool != nil {
-		errs = append(errs, pool.Close())
-	}
-	return errors.Join(errs...)
+	return pool.Close()
 }
 
-// EvictWorkdir stops and removes any pooled ACP session or preview bound to workdir.
+// EvictWorkdir stops and removes any pooled ACP session bound to workdir.
 func (a *Adapter) EvictWorkdir(workdir string) error {
+	a.metaMu.Lock()
+	delete(a.metaCache, filepath.Clean(workdir))
+	a.metaMu.Unlock()
 	a.poolMu.Lock()
 	pool := a.pool
-	preview := a.preview
 	a.poolMu.Unlock()
-	if preview != nil {
-		preview.EvictWorkdir(workdir)
-	}
 	if pool == nil {
 		return nil
 	}
@@ -300,7 +401,7 @@ func (a *Adapter) SetSessionConfig(ctx context.Context, sessionID, configID, val
 	if err != nil {
 		return nil, err
 	}
-	return acp.FilterConfigOptions(updated, string(ceiling)), nil
+	return acp.FilterConfigOptions(acp.NonModelConfigOptions(updated), string(ceiling)), nil
 }
 
 // CloseSession stops and removes an idle pooled Claude Code session for sessionID.
@@ -423,7 +524,7 @@ func (a *Adapter) Probe(ctx context.Context) (harness.Info, error) {
 	}
 	caps := acp.ParseCapabilities(initResp.Result)
 	ceiling, _ := a.permissionMode()
-	models, probedConfigOpts, probedCmds := a.probeSessionMetaFromConn(ctx, procHandle.Conn, caps, probeDir, string(ceiling), acp.DefaultPreviewCommandsWait)
+	models, probedConfigOpts, probedCmds, _ := a.probeSessionMetaFromConn(ctx, procHandle.Conn, caps, probeDir, string(ceiling), acp.DefaultPreviewCommandsWait)
 	info.ConfigOptions = probedConfigOpts
 	info.AvailableCommands = probedCmds
 	probedLiveModels := len(models) > 0
@@ -761,19 +862,19 @@ func probeHostAuthCredentialFiles(configDir, userHome string) (string, bool) {
 	return "", false
 }
 
-func (a *Adapter) probeSessionMetaFromConn(ctx context.Context, conn *acp.Conn, caps acp.Capabilities, cwd, ceiling string, graceWait time.Duration) ([]harness.Model, []harness.ConfigOption, []harness.AvailableCommand) {
+func (a *Adapter) probeSessionMetaFromConn(ctx context.Context, conn *acp.Conn, caps acp.Capabilities, cwd, ceiling string, graceWait time.Duration) ([]harness.Model, []harness.ConfigOption, []harness.AvailableCommand, error) {
 	meta := sessionMeta(PermissionAcceptEdits, nil, nil)
 	raw, cmds, err := acp.ProbeSessionMetaFromConn(ctx, conn, caps, cwd, meta, graceWait)
 	if err != nil {
-		return nil, nil, nil
+		return nil, nil, nil, err
 	}
 	opts := acp.FilterConfigOptions(acp.NonModelConfigOptions(acp.ExtractConfigOptions(raw)), ceiling)
 	normCmds := acp.NormalizeAvailableCommands(cmds, acp.MaxPreviewAvailableCommands, nil)
-	return parseClaudeModels(raw), opts, normCmds
+	return parseClaudeModels(raw), opts, normCmds, nil
 }
 
 func (a *Adapter) probeModelsFromConn(ctx context.Context, conn *acp.Conn, cwd string) []harness.Model {
-	models, _, _ := a.probeSessionMetaFromConn(ctx, conn, acp.Capabilities{SessionOptions: true}, cwd, string(a.cfg.PermissionMode), 0)
+	models, _, _, _ := a.probeSessionMetaFromConn(ctx, conn, acp.Capabilities{SessionOptions: true}, cwd, string(a.cfg.PermissionMode), 0)
 	return models
 }
 
@@ -829,10 +930,9 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 	if len(prep.secrets) > 0 {
 		emit = acp.RedactingEmit(emit, prep.secrets)
 		launch.Permissions = acp.RedactingPermissionAsker(launch.Permissions, prep.secrets)
+		launch.Elicitations = acp.RedactingElicitationAsker(launch.Elicitations, prep.secrets)
 		defer func() { result, err = acp.RedactResult(result, err, prep.secrets) }()
 	}
-
-	launch.Instructions = harness.AppendInputFiles(launch.Instructions, launch.InputFiles)
 
 	attachedMCP := attachable(launch.Credential.MCPServers)
 	configuredTools := a.cfg.AllowedTools
@@ -860,6 +960,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		SessionID:               launch.SessionID,
 		AttemptID:               launch.AttemptID,
 		Permissions:             launch.Permissions,
+		Elicitations:            launch.Elicitations,
 		PermissionCeiling:       string(mode),
 		EffectivePermissionMode: string(mode),
 		MCPPolicy:               acp.NewMCPToolPolicy(attachedMCP),
@@ -886,7 +987,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		strings.Join(allowedTools, "\x00"),
 		prep.home,
 		strings.Join(prep.env, "\x00"),
-		acp.StableSystemPrompt(launch.SystemPrompt),
+		launch.SystemPrompt,
 		acp.MCPServerNames(attachedMCP),
 	)
 
@@ -910,6 +1011,7 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 			SystemPrompt:       launch.SystemPrompt,
 			Meta:               sessionMeta(mode, allowedTools, extraDirs),
 			MCPServers:         attachedMCP,
+			Secrets:            prep.secrets,
 			Fingerprint:        fingerprint,
 			ProcessFingerprint: processFingerprint,
 			SupportsMultiplex:  false,
@@ -917,6 +1019,8 @@ func (a *Adapter) Run(ctx context.Context, launch harness.Launch, emit harness.E
 		State:               state,
 		Ephemeral:           launch.Ephemeral,
 		RawInstructions:     launch.Instructions,
+		InputFiles:          launch.InputFiles,
+		OnMCPProxyKey:       launch.OnMCPProxyKey,
 		Steer:               launch.Steer,
 		SteerMode:           acp.SteerExtension,
 		SessionReadyMessage: "Claude Code session ready",

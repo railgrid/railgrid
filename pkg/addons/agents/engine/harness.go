@@ -25,7 +25,6 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/klog/v2"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
@@ -39,7 +38,6 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
-	"github.com/railgrid/railgrid/pkg/addons/edges/runner/dispatch"
 )
 
 // harnessPermissionMode maps an Agent's autonomy posture to the runner
@@ -229,28 +227,9 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 			config.OnSessionTitle = func(_ context.Context, title string) {
 				a.scheduleHarnessTitle(scope, sid, title)
 			}
-			config.DesiredConfigOptions = clampConfigOptionsForPermissionMode(sessionConfigOptions(tc.Session.Settings), autonomyMode)
-			config.OnConfigOptionsChanged = func(cbCtx context.Context, opts []dispatch.ConfigOption) {
-				if cbCtx.Err() != nil {
-					return
-				}
-				detachedCtx := context.WithoutCancel(cbCtx)
-				go func() {
-					if err := a.syncSessionConfigOptions(detachedCtx, scope, sid, opts, autonomyMode); err != nil {
-						klog.FromContext(detachedCtx).V(2).Info("Failed to sync ACP configOptions", "cluster", scope.Cluster, "sessionID", sid, "err", err)
-					}
-				}()
-			}
-			config.OnModeChanged = func(cbCtx context.Context, mode string) {
-				if cbCtx.Err() != nil {
-					return
-				}
-				detachedCtx := context.WithoutCancel(cbCtx)
-				go func() {
-					if err := a.syncSessionModeConfigOption(detachedCtx, scope, sid, mode, autonomyMode); err != nil {
-						klog.FromContext(detachedCtx).V(2).Info("Failed to sync ACP mode into configOptions", "cluster", scope.Cluster, "sessionID", sid, "mode", mode, "err", err)
-					}
-				}()
+			addr := harness.AddressForEdge(config.Edge)
+			if !hasPromptedHarnessSessionForEdge(tc.Session.RuntimeState, addr) {
+				config.DesiredConfigOptions = clampConfigOptionsForPermissionMode(sessionConfigOptions(tc.Session.Settings), autonomyMode)
 			}
 		}
 		config.PermissionMode = autonomyMode

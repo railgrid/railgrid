@@ -101,6 +101,8 @@ type Adapter struct {
 
 	projectLockMu        sync.Mutex
 	projectLocks         map[string]*sessionProjectLock
+	ensureSessionMu      sync.Mutex
+	ensureSessionLocks   map[string]*sessionProjectLock
 	sessionFilesResolver func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (folderFilesResolver, error)
 }
 

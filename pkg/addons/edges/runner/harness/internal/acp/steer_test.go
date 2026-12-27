@@ -527,3 +527,117 @@ func TestPromptWithExtSteerContextCancelUnblocksReplyAndCancelsSession(t *testin
 		t.Fatalf("done err = %v, want context.Canceled", err)
 	}
 }
+
+func TestPromptWithSteerWaitsForActiveResponseAfterSteerResponse(t *testing.T) {
+	srv := newFakeSteerServer(t)
+	state := &RunState{
+		ShortName:   "antigravity",
+		DisplayName: "Antigravity",
+		MsgIDPrefix: "agy",
+		SessionID:   "sess-agy",
+		AttemptID:   "att-agy",
+		Emit:        func(harness.Event) error { return nil },
+	}
+	steerCh := make(chan harness.SteerRequest, 1)
+	doneCh := make(chan struct {
+		resp WireMessage
+		err  error
+	}, 1)
+	go func() {
+		resp, err := srv.conn.PromptWithSteer(
+			context.Background(),
+			map[string]any{"sessionId": "sess-agy", "prompt": []map[string]any{{"type": "text", "text": "first"}}},
+			steerCh,
+			func(instr string) map[string]any {
+				return map[string]any{"sessionId": "sess-agy", "prompt": []map[string]any{{"type": "text", "text": instr}}}
+			},
+			state.OnSteerAccepted,
+			state.Handle,
+			nil,
+		)
+		doneCh <- struct {
+			resp WireMessage
+			err  error
+		}{resp, err}
+	}()
+
+	req1 := srv.readMsg(t)
+	reply := make(chan error, 1)
+	steerCh <- harness.SteerRequest{Instructions: "STEER_CONFIRMED_42", Reply: reply}
+	req2 := srv.readMsg(t)
+
+	// Steer response arrives FIRST with non-error result: PromptWithSteer must
+	// acknowledge the steer and KEEP waiting for activeID (req1).
+	srv.writeMsg(t, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      req2["id"],
+		"result":  map[string]any{"stopReason": "end_turn"},
+	})
+	select {
+	case err := <-reply:
+		if err != nil {
+			t.Fatalf("steer reply = %v, want nil", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("steer reply blocked")
+	}
+	select {
+	case out := <-doneCh:
+		t.Fatalf("PromptWithSteer returned prematurely on steer response: %+v", out)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Now complete the original active prompt.
+	state.PendingText.WriteString("STEER_CONFIRMED_42")
+	srv.writeMsg(t, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      req1["id"],
+		"result":  map[string]any{"stopReason": "end_turn"},
+	})
+	out := <-doneCh
+	if out.err != nil {
+		t.Fatalf("PromptWithSteer err = %v", out.err)
+	}
+	res, err := state.CompletePrompt(out.resp.Result)
+	if err != nil {
+		t.Fatalf("CompletePrompt: %v", err)
+	}
+	if res.Final != "STEER_CONFIRMED_42" {
+		t.Fatalf("Final = %q, want STEER_CONFIRMED_42", res.Final)
+	}
+}
+
+func TestPromptWithExtSteerUnregistersPendingOnCancel(t *testing.T) {
+	srv := newFakeSteerServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	steerCh := make(chan harness.SteerRequest, 1)
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := srv.conn.PromptWithExtSteer(
+			ctx,
+			map[string]any{"sessionId": "sess-1", "prompt": []map[string]any{{"type": "text", "text": "go"}}},
+			steerCh,
+			SteerExtMethod,
+			func(instr string) map[string]any { return ExtSteerParams("sess-1", instr) },
+			nil,
+			nil,
+			nil,
+		)
+		doneCh <- err
+	}()
+	_ = srv.readMsg(t)
+	reply := make(chan error, 1)
+	steerCh <- harness.SteerRequest{Instructions: "steer", Reply: reply}
+	_ = srv.readMsg(t)
+	cancel()
+	if err := <-doneCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("done err = %v, want context.Canceled", err)
+	}
+	<-reply
+	srv.conn.pendingMu.Lock()
+	left := len(srv.conn.pending)
+	srv.conn.pendingMu.Unlock()
+	if left != 0 {
+		t.Fatalf("c.pending leaked %d entries after cancel", left)
+	}
+}

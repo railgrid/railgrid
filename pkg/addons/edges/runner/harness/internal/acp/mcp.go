@@ -18,15 +18,15 @@ package acp
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner/mcpproxy"
 )
 
 // MCPServerNamePattern matches valid remote MCP server names accepted by Railgrid runners.
-var MCPServerNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+var MCPServerNamePattern = mcpproxy.ServerNamePattern
 
 // EncodeMCPServers converts runner MCP server declarations into ACP v1 HTTP
 // mcpServers entries.

@@ -21,10 +21,14 @@ package agents
 //	GET    agents/{name}/workspace/_edge/browse?path=...
 //	GET    agents/{name}/workspace/_edge/branches?folderId=...
 //	GET    agents/{name}/workspace/_edge/worktrees?primaryFolderId=...&additionalFolderIds=...
+//	GET    agents/{name}/workspace/_edge/session-meta?folderId=...
+//	POST   agents/{name}/workspace/{sessionId}/session
+//	POST   agents/{name}/workspace/{sessionId}/config
 //	GET    agents/{name}/workspace/{sessionId}/git/status
 //	GET    agents/{name}/workspace/{sessionId}/git/diff?folderId=...&path=...&scope=...
 //	GET    agents/{name}/workspace/{sessionId}/files/list?folderId=...&path=...
 //	GET    agents/{name}/workspace/{sessionId}/files/read?folderId=...&path=...
+//	POST   agents/{name}/workspace/{sessionId}/files/resolve
 //	DELETE agents/{name}/workspace/{sessionId}
 
 import (
@@ -59,8 +63,8 @@ type EdgeWorkspaces interface {
 	BrowseEdgeFolders(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, dirPath string) (runner.FolderBrowseResponse, error)
 	ListEdgeFolderBranches(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (runner.FolderBranchesResponse, error)
 	ListEdgeFolderWorkspaces(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, primaryFolderID string, additionalFolderIDs []string) (runner.FolderWorktreesResponse, error)
-	EdgeConfigOptions(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (engine.EdgeConfigOptionsResponse, error)
 	EdgeSessionMeta(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent, folderID string) (engine.EdgeSessionMetaResponse, error)
+	EnsureSession(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) (runner.SessionInfo, error)
 	SetSessionConfigOption(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID, configID, value string) (engine.SessionConfigUpdateResult, error)
 }
 
@@ -147,16 +151,6 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 				return
 			}
 			writeJSON(w, http.StatusOK, res)
-		case "config-options":
-			if !s.mayAccessAgentEdge(w, r, c, &agent, "get") {
-				return
-			}
-			res, err := s.opts.EdgeWorkspaces.EdgeConfigOptions(r.Context(), c.Cluster, &agent)
-			if err != nil {
-				writeEdgeWorkspaceErr(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, res)
 		case "session-meta":
 			if !s.mayAccessAgentEdge(w, r, c, &agent, "get") {
 				return
@@ -233,6 +227,13 @@ func (s *Server) edgeWorkspace(w http.ResponseWriter, r *http.Request, c *call) 
 			return
 		}
 		res, err := s.opts.EdgeWorkspaces.SessionWorkspaceFilesResolve(r.Context(), scope, viewer, c.Cluster, &agent, sessionID, req.Paths)
+		if err != nil {
+			writeEdgeWorkspaceErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	case len(parts) == 2 && parts[1] == "session" && r.Method == http.MethodPost:
+		res, err := s.opts.EdgeWorkspaces.EnsureSession(r.Context(), scope, viewer, c.Cluster, &agent, sessionID)
 		if err != nil {
 			writeEdgeWorkspaceErr(w, err)
 			return

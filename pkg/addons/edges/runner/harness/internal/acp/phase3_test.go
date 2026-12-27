@@ -340,3 +340,94 @@ func TestPass2PermissionAndRedactionRegressions(t *testing.T) {
 		t.Fatalf("explicit empty availableCommands got (%+v, %v), want ([], true)", cmds, present)
 	}
 }
+
+type elicitationAskerFunc func(context.Context, harness.ElicitationRequest) (harness.ElicitationAnswer, error)
+
+func (f elicitationAskerFunc) AskElicitation(ctx context.Context, req harness.ElicitationRequest) (harness.ElicitationAnswer, error) {
+	return f(ctx, req)
+}
+
+func TestHandleClarificationRequestInBandLifecycle(t *testing.T) {
+	srv := newFakeSteerServer(t)
+	var seenIDs []string
+	var call int
+	state := &RunState{
+		ShortName:   "codex",
+		DisplayName: "Codex",
+		SessionID:   "ses-elicit",
+		AttemptID:   "att-elicit",
+		Conn:        srv.conn,
+		Ctx:         context.Background(),
+		Elicitations: elicitationAskerFunc(func(_ context.Context, req harness.ElicitationRequest) (harness.ElicitationAnswer, error) {
+			seenIDs = append(seenIDs, req.ID)
+			call++
+			switch call {
+			case 1:
+				return harness.ElicitationAnswer{Action: "accept", RawText: "Option B"}, nil
+			case 2:
+				return harness.ElicitationAnswer{Action: "cancel"}, nil
+			default:
+				return harness.ElicitationAnswer{}, harness.ErrElicitationParkExpired
+			}
+		}),
+	}
+	params := json.RawMessage(`{
+		"message": "Pick one",
+		"requestedSchema": {
+			"type": "object",
+			"properties": {
+				"choice": {"type": "string", "enum": ["Option A", "Option B"]}
+			}
+		}
+	}`)
+	// 1. Accept returns mapped content over JSON-RPC.
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- state.handleClarificationRequest(WireMessage{ID: json.RawMessage(`10`), Method: "elicitation/create", Params: params})
+	}()
+	resp1 := srv.readMsg(t)
+	if err := <-errCh; err != nil {
+		t.Fatalf("accept handleClarificationRequest: %v", err)
+	}
+	res1, _ := resp1["result"].(map[string]any)
+	content1, _ := res1["content"].(map[string]any)
+	if res1["action"] != "accept" || content1["choice"] != "Option B" {
+		t.Fatalf("resp1 = %+v, want action=accept choice=Option B", resp1)
+	}
+
+	// 2. Repeated elicitation mints a distinct ID and cancel returns action=cancel.
+	go func() {
+		errCh <- state.handleClarificationRequest(WireMessage{ID: json.RawMessage(`11`), Method: "elicitation/create", Params: params})
+	}()
+	resp2 := srv.readMsg(t)
+	if err := <-errCh; err != nil {
+		t.Fatalf("cancel handleClarificationRequest: %v", err)
+	}
+	res2, _ := resp2["result"].(map[string]any)
+	if res2["action"] != "cancel" {
+		t.Fatalf("resp2 = %+v, want action=cancel", resp2)
+	}
+	if len(seenIDs) != 2 || seenIDs[0] == seenIDs[1] {
+		t.Fatalf("repeated elicitations must mint distinct IDs: %v", seenIDs)
+	}
+
+	// 3. Park expiry sends cancel response over JSON-RPC and falls back durably
+	//    with NeedsInputError and clarification.
+	go func() {
+		errCh <- state.handleClarificationRequest(WireMessage{ID: json.RawMessage(`12`), Method: "elicitation/create", Params: params})
+	}()
+	resp3 := srv.readMsg(t)
+	res3, _ := resp3["result"].(map[string]any)
+	if res3["action"] != "cancel" {
+		t.Fatalf("resp3 = %+v, want action=cancel on park expiry", resp3)
+	}
+	notify3 := srv.readMsg(t)
+	if notify3["method"] != "session/cancel" {
+		t.Fatalf("notify3 = %+v, want session/cancel", notify3)
+	}
+	err := <-errCh
+	var needsInput *NeedsInputError
+	if !errors.As(err, &needsInput) || needsInput.Clarification == nil {
+		t.Fatalf("park expiry err = %v, want NeedsInputError with clarification", err)
+	}
+}

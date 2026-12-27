@@ -195,6 +195,15 @@ type Launch struct {
 	// ask, and an adapter must then keep its harness from prompting at all —
 	// which is what every caller that predates this field gets, unchanged.
 	Permissions PermissionAsker `json:"-"`
+	// Elicitations, when set, parks ACP elicitation/create and
+	// session/request_input calls in-band until a human answers (or the park
+	// TTL expires, falling back to durable resume). nil keeps unattended runs
+	// cancelling the RPC and parking durably.
+	Elicitations ElicitationAsker `json:"-"`
+	// OnMCPProxyKey reports the session-keyed MCP proxy key assigned to this
+	// launch so the runner can rotate upstream bearer tokens in-place on the
+	// single shared loopback proxy.
+	OnMCPProxyKey func(proxyKey string) `json:"-"`
 	// PermissionMode optionally lowers this launch below the adapter's
 	// configured edge ceiling (plan, default, acceptEdits, or bypassPermissions).
 	// Empty keeps the edge ceiling; values above the ceiling are capped to it.
@@ -300,6 +309,15 @@ type MediaFreshRoot struct {
 	NotBefore time.Time
 }
 
+// OutputImage is a validated raster image delivered natively in an ACP content
+// block (agent_message_chunk or tool_call_update).
+type OutputImage struct {
+	Filename  string
+	MediaType string
+	Digest    string
+	Data      []byte
+}
+
 // Result is the terminal state of one adapter launch.
 type Result struct {
 	Phase           string           `json:"phase"`
@@ -307,6 +325,7 @@ type Result struct {
 	Blocker         string           `json:"blocker,omitempty"`
 	Clarification   *Clarification   `json:"clarification,omitempty"`
 	Final           string           `json:"final,omitempty"`
+	OutputImages    []OutputImage    `json:"-"`
 	MediaRoots      []string         `json:"-"`
 	MediaFreshRoots []MediaFreshRoot `json:"-"`
 }
@@ -364,9 +383,33 @@ var (
 	ErrSessionBusy     = errors.New("pooled session is busy with an active turn")
 )
 
+// OpenSessionRequest configures opening or attaching a logical ACP session
+// without executing a prompt turn.
+type OpenSessionRequest struct {
+	SessionKey           string
+	SessionID            string
+	Workdir              string
+	AdditionalDirs       []string
+	SystemPrompt         string
+	PermissionMode       string
+	DesiredConfigOptions map[string]string
+	Credential           Credential
+}
+
+// SessionInfo describes the live or cached state of one logical ACP session.
+type SessionInfo struct {
+	SessionID         string             `json:"sessionId"`
+	ConfigOptions     []ConfigOption     `json:"configOptions,omitempty"`
+	AvailableCommands []AvailableCommand `json:"availableCommands,omitempty"`
+	CurrentMode       string             `json:"currentMode,omitempty"`
+	Warm              bool               `json:"warm"`
+}
+
 // SessionController is optionally implemented by adapters that pool persistent
-// ACP sessions and support live config updates or explicit eviction.
+// ACP sessions and support opening/attaching sessions, live config updates, and
+// explicit eviction.
 type SessionController interface {
+	OpenSession(ctx context.Context, req OpenSessionRequest) (SessionInfo, error)
 	SetSessionConfig(ctx context.Context, sessionID, configID, value string) ([]ConfigOption, error)
 	CloseSession(sessionID string) error
 }
