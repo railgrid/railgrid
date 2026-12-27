@@ -1058,35 +1058,6 @@ func (c *Client) GetSession(ctx context.Context, sessionID string) (runner.Sessi
 	return out, nil
 }
 
-// RefreshSessionMCPTokens rotates upstream MCP bearer tokens on a logical
-// session's single loopback MCP proxy.
-func (c *Client) RefreshSessionMCPTokens(ctx context.Context, sessionID string, req runner.RefreshSessionMCPTokensRequest) error {
-	if !identifier.MatchString(sessionID) {
-		return errors.New("runner client: sessionID must be a valid identifier")
-	}
-	if err := stampProtocol(&req.ProtocolVersion); err != nil {
-		return err
-	}
-	base, err := c.discover(ctx)
-	if err != nil {
-		return err
-	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	if len(body) > jsonLimit {
-		return fmt.Errorf("runner client: refresh session mcp tokens request exceeds %d bytes", jsonLimit)
-	}
-	resp, err := c.do(ctx, http.MethodPost, base+"/runner/v1/sessions/"+url.PathEscape(sessionID)+"/mcp-tokens", body)
-	if err != nil {
-		return err
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, jsonLimit))
-	_ = resp.Body.Close()
-	return nil
-}
-
 // SetSessionConfig updates a live configuration option on a logical ACP session.
 func (c *Client) SetSessionConfig(ctx context.Context, sessionID string, req runner.SessionConfigRequest) (runner.SessionConfigResponse, error) {
 	if !identifier.MatchString(sessionID) {
@@ -1112,21 +1083,4 @@ func (c *Client) SetSessionConfig(ctx context.Context, sessionID string, req run
 		return runner.SessionConfigResponse{}, err
 	}
 	return out, nil
-}
-
-// CloseSession stops and evicts a pooled ACP session on the runner.
-func (c *Client) CloseSession(ctx context.Context, sessionID string) error {
-	if !identifier.MatchString(sessionID) {
-		return errors.New("runner client: sessionID must be a valid identifier")
-	}
-	base, err := c.discover(ctx)
-	if err != nil {
-		return err
-	}
-	resp, err := c.do(ctx, http.MethodDelete, base+"/runner/v1/sessions/"+url.PathEscape(sessionID), nil)
-	if err != nil {
-		return err
-	}
-	_ = resp.Body.Close()
-	return nil
 }

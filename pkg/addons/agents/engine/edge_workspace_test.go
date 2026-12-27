@@ -704,6 +704,29 @@ func TestEnsureSessionAndSetConfigOptionGuards(t *testing.T) {
 		t.Fatal("expected non-404 GetSession error to propagate")
 	}
 
+	// Evicted 0-turn existingID must call OpenSession with empty SessionID so the runner keeps HasTurn=false.
+	if _, err := store.CreateSession(ctx, assistant.Session{
+		Scope:        scope,
+		ID:           "chat-evicted",
+		CreatedBy:    viewer.User,
+		Visibility:   assistant.VisibilityShared,
+		RuntimeState: json.RawMessage(`{"harness":{"sessionID":"ses-evicted-0","preOpened":true,"hasTurn":false}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gotOpenReq = runner.OpenSessionRequest{}
+	getSessionHandler = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(runner.Error{Code: runner.ErrorNotFound, Message: "not found"})
+	}
+	if _, err := adapter.EnsureSession(ctx, scope, viewer, cluster, agent, "chat-evicted"); err != nil {
+		t.Fatalf("EnsureSession evicted 0-turn: %v", err)
+	}
+	if gotOpenReq.SessionID != "" {
+		t.Fatalf("OpenSession SessionID for evicted 0-turn session = %q, want empty", gotOpenReq.SessionID)
+	}
+
 	// SetSessionConfigOption rejects model/effort IDs and clamps returned options.
 	for _, forbiddenID := range []string{"model", "reasoning_effort", "thought_level"} {
 		if _, err := adapter.SetSessionConfigOption(ctx, scope, viewer, cluster, agent, "chat-1", forbiddenID, "x"); err == nil {

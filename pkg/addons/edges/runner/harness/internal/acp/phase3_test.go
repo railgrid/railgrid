@@ -430,4 +430,25 @@ func TestHandleClarificationRequestInBandLifecycle(t *testing.T) {
 	if !errors.As(err, &needsInput) || needsInput.Clarification == nil {
 		t.Fatalf("park expiry err = %v, want NeedsInputError with clarification", err)
 	}
+
+	// 4. Non-expiry park error (e.g. concurrent permission park) falls back to durable NeedsInputError.
+	state.Elicitations = elicitationAskerFunc(func(context.Context, harness.ElicitationRequest) (harness.ElicitationAnswer, error) {
+		return harness.ElicitationAnswer{Action: "cancel"}, errors.New("attempt is already parked on a permission request")
+	})
+	go func() {
+		errCh <- state.handleClarificationRequest(WireMessage{ID: json.RawMessage(`13`), Method: "elicitation/create", Params: params})
+	}()
+	resp4 := srv.readMsg(t)
+	res4, _ := resp4["result"].(map[string]any)
+	if res4["action"] != "cancel" {
+		t.Fatalf("resp4 = %+v, want action=cancel", resp4)
+	}
+	notify4 := srv.readMsg(t)
+	if notify4["method"] != "session/cancel" {
+		t.Fatalf("notify4 = %+v, want session/cancel", notify4)
+	}
+	err = <-errCh
+	if !errors.As(err, &needsInput) || needsInput.Clarification == nil {
+		t.Fatalf("concurrent permission park error should fall back to NeedsInputError, got %v", err)
+	}
 }

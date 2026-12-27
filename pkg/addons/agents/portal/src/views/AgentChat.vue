@@ -2912,15 +2912,19 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     }
     if (!authorityIsCurrent(authority, { ignoreRoute: newlyCreatedSession }) || props.name !== name || (session && sessionID.value !== session)) return false
     optimistic.value = optimistic.value.filter(m => m.id !== pending.id)
-    if (!isDirect && !draft.value) {
+    let restored = false
+    if (!draft.value && (!isDirect || !contentParts.value.length)) {
       draft.value = text
+      restored = true
       if (isHandoff) contentParts.value = rawParts
     }
     if (hasAnnotations && activeAnnScope && !threadAnnotations(activeAnnScope).drafts.length) {
       setThreadAnnotations(activeAnnScope, pendingAnns)
     }
     toast('error', error instanceof ApiError && error.code === 'turn_active'
-      ? 'The agent is already working in this chat. Your message is back in the composer.'
+      ? (restored
+        ? 'The agent is already working in this chat. Your message is back in the composer.'
+        : 'The agent is already working in this chat. Your message was not sent.')
       : `Could not send: ${(error as Error).message}`)
     return false
   } finally {
@@ -3196,8 +3200,11 @@ async function loadPreviewSessionMeta(agentName: string, folderID: string, activ
   const sessionMetaFn = authority.api.getAgentEdgeSessionMeta
   if (typeof ensureFn !== 'function' && typeof sessionMetaFn !== 'function') return
   const serial = ++previewSessionMetaSerial
+  const configSerialAtStart = configOptionRequestSerial
   const isStale = () =>
     serial !== previewSessionMetaSerial
+    || configSerialAtStart !== configOptionRequestSerial
+    || sending.value
     || !authorityIsCurrent(authority)
     || props.name !== agentName
     || sessionID.value.trim() !== activeSessionID
@@ -3309,6 +3316,7 @@ async function setAcpConfigOption(configId: string, value: string, nextPrior?: R
   const targetAgent = props.name
   const authority = captureAuthority()
   const serial = ++configOptionRequestSerial
+  let prevLiveConfigOptions: ConfigOption[] | undefined
   configOptionSaving.value = true
   try {
     let appliedLive = false
@@ -3343,7 +3351,8 @@ async function setAcpConfigOption(configId: string, value: string, nextPrior?: R
         }
       } else if (chat.value && chat.value.sessionID === targetSessionID && Array.isArray(chat.value.configOptions) && chat.value.configOptions.length) {
         // Fallback saved settings only take effect in effectiveConfigOptions
-        // when stale live options don't mask them.
+        // when stale live options don't mask them. Save for rollback if editSession fails.
+        prevLiveConfigOptions = chat.value.configOptions
         chat.value.configOptions = []
         chatVersion.value++
       }
@@ -3379,6 +3388,10 @@ async function setAcpConfigOption(configId: string, value: string, nextPrior?: R
     }
     return false
   } catch (error) {
+    if (prevLiveConfigOptions && chat.value && chat.value.sessionID === targetSessionID && (!Array.isArray(chat.value.configOptions) || !chat.value.configOptions.length)) {
+      chat.value.configOptions = prevLiveConfigOptions
+      chatVersion.value++
+    }
     if (authorityIsCurrent(authority) && serial === configOptionRequestSerial) {
       toast('error', `Could not update ${id}: ${(error as Error).message}`)
     }

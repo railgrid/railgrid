@@ -126,13 +126,13 @@ func TestInBandElicitationParkExpiryFallsBackDurably(t *testing.T) {
 		},
 	}
 	r, err := New(Config{
-		RunnerID:                       "test-runner",
-		Version:                        "test",
-		StateDir:                       t.TempDir(),
-		Token:                          "test-token",
-		Listen:                         "127.0.0.1:0",
-		ElicitationParkTimeoutSeconds:  1,
-		Repositories:                   map[string]RepositoryConfig{"repo": {Source: source, BaseCommit: commit}},
+		RunnerID:                      "test-runner",
+		Version:                       "test",
+		StateDir:                      t.TempDir(),
+		Token:                         "test-token",
+		Listen:                        "127.0.0.1:0",
+		ElicitationParkTimeoutSeconds: 1,
+		Repositories:                  map[string]RepositoryConfig{"repo": {Source: source, BaseCommit: commit}},
 	}, adapter)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -196,10 +196,10 @@ func TestExportReplyMediaNativeImagesDedup(t *testing.T) {
 
 type logicalSessionFakeAdapter struct {
 	fakeAdapter
-	mu         sync.Mutex
-	openOut    harness.SessionInfo
-	warm       map[string]bool
-	closedID   string
+	mu       sync.Mutex
+	openOut  harness.SessionInfo
+	warm     map[string]bool
+	closedID string
 }
 
 func (a *logicalSessionFakeAdapter) OpenSession(_ context.Context, req harness.OpenSessionRequest) (harness.SessionInfo, error) {
@@ -236,23 +236,7 @@ func (a *logicalSessionFakeAdapter) CloseSession(sessionID string) error {
 	return nil
 }
 
-func TestLogicalSessionLifecycleAndSingleHopMCPProxyRefresh(t *testing.T) {
-	var seenAuth []string
-	var authMu sync.Mutex
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authMu.Lock()
-		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
-		authMu.Unlock()
-		_, _ = io.WriteString(w, "ok")
-	}))
-	defer upstream.Close()
-
-	proxy, err := mcpproxy.New(upstream.Client().Transport)
-	if err != nil {
-		t.Fatalf("mcpproxy.New: %v", err)
-	}
-	defer func() { _ = proxy.Close() }()
-
+func TestLogicalSessionLifecycle(t *testing.T) {
 	folderDir := t.TempDir()
 	adapter := &logicalSessionFakeAdapter{
 		openOut: harness.SessionInfo{
@@ -279,7 +263,6 @@ func TestLogicalSessionLifecycleAndSingleHopMCPProxyRefresh(t *testing.T) {
 		StateDir:        t.TempDir(),
 		Token:           "test-token",
 		Listen:          "127.0.0.1:0",
-		MCPProxy:        proxy,
 		EnrolledFolders: []EnrolledFolder{{ID: "repo-1", Path: folderDir, AllowDirect: true}},
 	}, adapter)
 	if err != nil {
@@ -348,44 +331,6 @@ func TestLogicalSessionLifecycleAndSingleHopMCPProxyRefresh(t *testing.T) {
 		t.Fatalf("hibernated valid config status = %d, want 200 body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Verify single-hop MCP proxy token refresh via /runner/v1/sessions/{id}/mcp-tokens.
-	proxied, secret, err := proxy.UpdateSession("ses-life-1", []harness.MCPServer{{
-		Name:  "tools",
-		URL:   upstream.URL,
-		Token: "tok-1",
-	}})
-	if err != nil {
-		t.Fatalf("proxy.UpdateSession: %v", err)
-	}
-	hit := func() {
-		req, err := http.NewRequest(http.MethodPost, proxied[0].URL, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+secret)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("proxy request status = %d, want 200", resp.StatusCode)
-		}
-	}
-	hit()
-	if rec := do(http.MethodPost, "/runner/v1/sessions/ses-life-1/mcp-tokens", runner.RefreshSessionMCPTokensRequest{
-		ProtocolVersion: runner.ProtocolVersion,
-		Tokens:          map[string]string{"tools": "tok-2"},
-	}); rec.Code != http.StatusOK {
-		t.Fatalf("POST mcp-tokens status = %d body = %s", rec.Code, rec.Body.String())
-	}
-	hit()
-	authMu.Lock()
-	defer authMu.Unlock()
-	if len(seenAuth) != 2 || seenAuth[0] != "Bearer tok-1" || seenAuth[1] != "Bearer tok-2" {
-		t.Fatalf("unexpected upstream Authorization headers: %v", seenAuth)
-	}
-
 	// DELETE closes session and removes logical record.
 	if rec := do(http.MethodDelete, "/runner/v1/sessions/ses-life-1", nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE session status = %d, want 204", rec.Code)
@@ -445,7 +390,10 @@ func TestHandleHarnessEventWireKeysAndRecoverPrunesZeroTurn(t *testing.T) {
 		r.mu.Unlock()
 		t.Fatalf("unexpected session record after wire events: %+v", rec)
 	}
-	r.recoverLocked()
+	if err := r.recoverLocked(); err != nil {
+		r.mu.Unlock()
+		t.Fatalf("recoverLocked: %v", err)
+	}
 	if _, stillZero := r.state.Sessions["ses-zero-turn"]; stillZero {
 		r.mu.Unlock()
 		t.Fatal("recoverLocked must prune 0-turn sessions")
@@ -538,14 +486,6 @@ func TestRefreshMCPTokensColdStartBufferingAndErrors(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = r.Close() })
 
-	// Unknown session returns ErrorNotFound.
-	if _, err := r.RefreshSessionMCPTokens(context.Background(), "missing", runner.RefreshSessionMCPTokensRequest{
-		ProtocolVersion: runner.ProtocolVersion,
-		Tokens:          map[string]string{"docs": "tok"},
-	}); err == nil {
-		t.Fatal("expected ErrorNotFound for missing session")
-	}
-
 	req := testStartRequest(commit)
 	req.HarnessCredential.MCPServers = []runner.MCPServer{{Name: "docs", URL: upstream.URL, Token: "tok-init"}}
 	receipt, err := r.Start(context.Background(), req)
@@ -614,6 +554,14 @@ func TestWave2ServerRegressions(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForPhase(t, r, receipt.AttemptID, runner.PhaseNeedsInput)
+	// parkOnPermission must reject while an elicitation is parked on the same attempt.
+	if _, permErr := r.parkOnPermission(receipt.AttemptID, harness.PermissionRequest{
+		ID:   "perm-during-elic",
+		Tool: "Bash",
+	}); permErr == nil {
+		close(releaseElic)
+		t.Fatal("expected parkOnPermission to reject while elicitation is parked")
+	}
 	_, mismatchErr := r.Resume(context.Background(), runner.ResumeRequest{
 		ProtocolVersion:   runner.ProtocolVersion,
 		RequestID:         "req-mismatch",
@@ -647,20 +595,32 @@ func TestWave2ServerRegressions(t *testing.T) {
 	close(releaseElic)
 	waitForPhase(t, r, receipt.AttemptID, runner.PhaseCompleted)
 
-	// 3. purgeSessionsLocked returns removed count and purges stale warm sessions past window.
+	// 3. purgeSessionsLocked preserves stale warm sessions and purges stale non-warm sessions past window.
+	staleAt := time.Now().Add(-time.Duration(r.cfg.ParkedAttemptRetentionHours+24) * time.Hour)
 	r.mu.Lock()
+	r.state.Sessions["ses-stale-warm"] = &sessionRecord{
+		Info: runner.SessionInfo{
+			SessionID: "ses-stale-warm",
+			Warm:      true,
+			UpdatedAt: staleAt,
+		},
+	}
 	r.state.Sessions["ses-stale"] = &sessionRecord{
 		Info: runner.SessionInfo{
 			SessionID: "ses-stale",
-			Warm:      true,
-			UpdatedAt: time.Now().Add(-time.Duration(r.cfg.ParkedAttemptRetentionHours+24) * time.Hour),
+			Warm:      false,
+			UpdatedAt: staleAt,
 		},
 	}
 	purged := r.purgeSessionsLocked(time.Now())
-	_, stillThere := r.state.Sessions["ses-stale"]
+	_, warmStillThere := r.state.Sessions["ses-stale-warm"]
+	_, staleStillThere := r.state.Sessions["ses-stale"]
 	r.mu.Unlock()
-	if purged < 1 || stillThere {
-		t.Fatalf("purgeSessionsLocked = %d stillThere=%v, want >=1 and false", purged, stillThere)
+	if !warmStillThere {
+		t.Fatal("purgeSessionsLocked must retain warm sessions even past retention window")
+	}
+	if purged < 1 || staleStillThere {
+		t.Fatalf("purgeSessionsLocked = %d staleStillThere=%v, want >=1 and false", purged, staleStillThere)
 	}
 
 	// 4. SetSessionConfig enforces MaxPermissionMode and rejects model/effort by category.
@@ -738,5 +698,48 @@ func TestWave2ServerRegressions(t *testing.T) {
 		ConfigID: "mode", Value: harness.PermissionModeBypass,
 	}); !errors.As(err, &rerr) || rerr.Code != runner.ErrorForbidden {
 		t.Fatalf("expected hibernated empty-ceiling session to fail closed with ErrorForbidden, got %v", err)
+	}
+
+	// Warm session with empty PermissionMode and empty MaxPermissionMode also fails closed to default.
+	r2.mu.Lock()
+	r2.state.Sessions["ses-warm-empty"] = &sessionRecord{
+		PermissionMode: "",
+		Info:           runner.SessionInfo{SessionID: "ses-warm-empty", Warm: true},
+	}
+	ctrl.mu.Lock()
+	if ctrl.warm == nil {
+		ctrl.warm = map[string]bool{}
+	}
+	ctrl.warm["ses-warm-empty"] = true
+	ctrl.mu.Unlock()
+	r2.mu.Unlock()
+	if _, err := r2.SetSessionConfig(context.Background(), "ses-warm-empty", runner.SessionConfigRequest{
+		ConfigID: "mode", Value: harness.PermissionModeBypass,
+	}); !errors.As(err, &rerr) || rerr.Code != runner.ErrorForbidden {
+		t.Fatalf("expected warm empty-ceiling session to fail closed with ErrorForbidden, got %v", err)
+	}
+
+	// OpenSession re-attach with empty PermissionMode preserves stricter existing.PermissionMode.
+	r2.mu.Lock()
+	r2.state.Sessions["ses-strict"] = &sessionRecord{
+		PermissionMode: harness.PermissionModeDefault,
+		Info:           runner.SessionInfo{SessionID: "ses-strict", Warm: true},
+	}
+	r2.mu.Unlock()
+	if _, err := r2.OpenSession(context.Background(), runner.OpenSessionRequest{
+		ProtocolVersion:   runner.ProtocolVersion,
+		SessionKey:        "task-strict",
+		SessionID:         "ses-strict",
+		PermissionMode:    "",
+		FolderWorkspace:   &runner.FolderWorkspaceRequest{PrimaryFolderID: "repo-1", Mode: "direct"},
+		HarnessCredential: &runner.HarnessCredential{Kind: string(harness.CredentialAntigravityHost)},
+	}); err != nil {
+		t.Fatalf("OpenSession re-attach: %v", err)
+	}
+	r2.mu.Lock()
+	gotMode := r2.state.Sessions["ses-strict"].PermissionMode
+	r2.mu.Unlock()
+	if gotMode != harness.PermissionModeDefault {
+		t.Fatalf("re-attach PermissionMode = %q, want preserved %q", gotMode, harness.PermissionModeDefault)
 	}
 }

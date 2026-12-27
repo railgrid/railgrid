@@ -133,20 +133,6 @@ func (r *Runner) serveSession(w http.ResponseWriter, request *http.Request, path
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	if len(parts) == 2 && parts[0] != "" && parts[1] == "mcp-tokens" && request.Method == http.MethodPost {
-		var body runner.RefreshSessionMCPTokensRequest
-		if err := decodeJSONBody(request, &body, r.cfg.MaxBodyBytes); err != nil {
-			writeHTTPError(w, http.StatusBadRequest, protocolError(runner.ErrorInvalidRequest, false, err.Error(), nil))
-			return
-		}
-		info, err := r.RefreshSessionMCPTokens(request.Context(), parts[0], body)
-		if err != nil {
-			writeRunnerError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, info)
-		return
-	}
 	if len(parts) == 1 && parts[0] != "" && request.Method == http.MethodDelete {
 		if err := r.CloseSession(request.Context(), parts[0]); err != nil {
 			writeRunnerError(w, err)

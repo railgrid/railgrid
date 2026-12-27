@@ -431,8 +431,20 @@ func (s *RunState) handleClarificationRequest(msg WireMessage) error {
 			return s.Conn.Respond(msg.ID, map[string]any{"action": action})
 		}
 		if !errors.Is(err, harness.ErrElicitationParkExpired) {
+			// Concurrent permission park / missing gate / busy gate: fall back
+			// to a durable NeedsInputError park rather than failing the whole turn.
+			if err := emitPartialUsage(); err != nil {
+				return err
+			}
 			_ = s.Conn.Respond(msg.ID, map[string]any{"action": "cancel"})
-			return err
+			if s.SessionID != "" {
+				_ = s.Conn.Notify("session/cancel", map[string]any{"sessionId": s.SessionID})
+			}
+			return &NeedsInputError{
+				Method:        msg.Method,
+				Message:       s.displayName() + " asked a product question",
+				Clarification: clarification,
+			}
 		}
 		// Park TTL expired: emit partial usage, cancel the live RPC, and fall
 		// through to durable park.
@@ -664,13 +676,17 @@ func coerceSchemaValue(prop schemaProperty, raw any) (val any, customText string
 		strVal = strings.TrimSpace(strVal)
 	}
 	matchChoice := func(choices []schemaChoice) (any, bool) {
+		cmpVal := strVal
 		if !isStr {
-			return nil, false
+			if raw == nil {
+				return nil, false
+			}
+			cmpVal = strings.TrimSpace(fmt.Sprint(raw))
 		}
 		for _, ch := range choices {
 			title := strings.TrimSpace(ch.Title)
 			cStr := strings.TrimSpace(jsonScalarString(ch.Const))
-			if (title != "" && strings.EqualFold(title, strVal)) || (cStr != "" && strings.EqualFold(cStr, strVal)) {
+			if (isStr && title != "" && strings.EqualFold(title, cmpVal)) || (cStr != "" && strings.EqualFold(cStr, cmpVal)) {
 				return decodeScalar(ch.Const, FirstNonEmpty(cStr, title)), true
 			}
 		}
@@ -689,19 +705,23 @@ func coerceSchemaValue(prop schemaProperty, raw any) (val any, customText string
 		return raw, strVal, false
 	}
 	if len(prop.Enum) > 0 {
-		if isStr {
+		cmpVal := strVal
+		if !isStr && raw != nil {
+			cmpVal = strings.TrimSpace(fmt.Sprint(raw))
+		}
+		if cmpVal != "" {
 			for i, ev := range prop.Enum {
 				name := ""
 				if i < len(prop.EnumNames) {
 					name = strings.TrimSpace(prop.EnumNames[i])
 				}
 				eStr := strings.TrimSpace(jsonScalarString(ev))
-				if (name != "" && strings.EqualFold(name, strVal)) || (eStr != "" && strings.EqualFold(eStr, strVal)) {
+				if (isStr && name != "" && strings.EqualFold(name, cmpVal)) || (eStr != "" && strings.EqualFold(eStr, cmpVal)) {
 					return decodeScalar(ev, FirstNonEmpty(eStr, name)), "", true
 				}
 			}
 		}
-		return raw, strVal, false
+		return raw, FirstNonEmpty(strVal, cmpVal), false
 	}
 	switch strings.ToLower(strings.TrimSpace(prop.Type)) {
 	case "boolean":

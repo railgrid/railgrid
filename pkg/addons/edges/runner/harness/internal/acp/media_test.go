@@ -239,4 +239,17 @@ func TestMapElicitationContent(t *testing.T) {
 	if len(labels) != 2 || labels[0] != "foo" || labels[1] != "bar" {
 		t.Fatalf("free array split = %#v, want [foo bar]", arrRes["labels"])
 	}
+
+	// Numeric enum array preserves matched non-string scalar items.
+	numEnumArray := json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"ports": {"type": "array", "items": {"type": "integer", "enum": [80, 443]}}
+		}
+	}`)
+	numRes := MapElicitationContent(numEnumArray, nil, `{"ports":[80,443]}`)
+	ports, _ := numRes["ports"].([]any)
+	if len(ports) != 2 || ports[0] != float64(80) || ports[1] != float64(443) {
+		t.Fatalf("numeric enum array = %#v, want [80 443]", numRes["ports"])
+	}
 }

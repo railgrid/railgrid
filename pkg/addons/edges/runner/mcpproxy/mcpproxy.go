@@ -169,7 +169,7 @@ func (p *Proxy) UpdateSession(sessionKey string, servers []harness.MCPServer) ([
 		case "http":
 			host := parsed.Hostname()
 			ip := net.ParseIP(host)
-			if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
 				return nil, "", fmt.Errorf("remote MCP server %q plain http url must target loopback", s.Name)
 			}
 		default:

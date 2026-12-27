@@ -120,7 +120,7 @@ func BuildPromptBlocks(userPrompt string, inputFiles []harness.InputFile, suppor
 		totalRaw    int64
 	)
 	for _, f := range inputFiles {
-		mime, _, isRaster := normalizeRasterMIME(f.MediaType)
+		_, _, isRaster := normalizeRasterMIME(f.MediaType)
 		canInline := supportsImages &&
 			isRaster &&
 			f.RelativePath == "" &&
@@ -143,7 +143,6 @@ func BuildPromptBlocks(userPrompt string, inputFiles []harness.InputFile, suppor
 			diskFiles = append(diskFiles, f)
 			continue
 		}
-		_ = mime
 		totalRaw += int64(len(data))
 		imageBlocks = append(imageBlocks, map[string]any{
 			"type":     "image",

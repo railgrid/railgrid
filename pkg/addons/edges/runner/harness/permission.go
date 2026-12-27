@@ -137,6 +137,36 @@ func permissionModeRank(mode string) int {
 	}
 }
 
+// StricterPermissionMode returns the stricter (lower-privilege) of two
+// permission modes, treating any unknown non-empty mode as PermissionModeDefault
+// (fail closed). Empty means unspecified; if both are empty, returns "".
+func StricterPermissionMode(a, b string) string {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" && b == "" {
+		return ""
+	}
+	if a == "" {
+		if !ValidPermissionMode(b) {
+			return PermissionModeDefault
+		}
+		return b
+	}
+	if b == "" {
+		if !ValidPermissionMode(a) {
+			return PermissionModeDefault
+		}
+		return a
+	}
+	if !ValidPermissionMode(a) || !ValidPermissionMode(b) {
+		return PermissionModeDefault
+	}
+	if permissionModeRank(a) <= permissionModeRank(b) {
+		return a
+	}
+	return b
+}
+
 // ResolvePermissionMode validates the edge ceiling (empty, acceptEdits, or
 // bypassPermissions) and the per-launch requested mode (empty, plan, default,
 // acceptEdits, or bypassPermissions), then caps requested at the ceiling.

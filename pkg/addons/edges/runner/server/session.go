@@ -26,7 +26,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
@@ -63,47 +62,6 @@ func validateDesiredConfigOptions(opts map[string]string) error {
 		}
 	}
 	return nil
-}
-
-func effectivePermissionCeiling(mode string) string {
-	return strings.TrimSpace(mode)
-}
-
-func permissionModeRank(mode string) int {
-	switch strings.TrimSpace(mode) {
-	case harness.PermissionModePlan:
-		return 0
-	case harness.PermissionModeDefault:
-		return 1
-	case harness.PermissionModeAcceptEdits:
-		return 2
-	case harness.PermissionModeBypass:
-		return 3
-	default:
-		return -1
-	}
-}
-
-func stricterPermissionMode(a, b string) string {
-	a = strings.TrimSpace(a)
-	b = strings.TrimSpace(b)
-	if a == "" {
-		return b
-	}
-	if b == "" {
-		return a
-	}
-	ra, rb := permissionModeRank(a), permissionModeRank(b)
-	if ra < 0 {
-		return b
-	}
-	if rb < 0 {
-		return a
-	}
-	if ra <= rb {
-		return a
-	}
-	return b
 }
 
 func cloneFolderWorkspaceReceipt(in *runner.FolderWorkspaceReceipt) *runner.FolderWorkspaceReceipt {
@@ -229,7 +187,7 @@ func (r *Runner) OpenSession(ctx context.Context, req runner.OpenSessionRequest)
 		}
 		resolved, rb, resolveErr := prepareFolderWorkspaceWithRollback(ctx, cfgSnap, runner.StartRequest{
 			TaskID:          wsKey,
-			AttemptID:       "open-" + hashPrompt(wsKey+folderID)[:12],
+			AttemptID:       "open-" + hashPrompt(wsKey + folderID)[:12],
 			FolderWorkspace: req.FolderWorkspace,
 		}, r.lockFolderRepo)
 		if resolveErr != nil {
@@ -327,16 +285,32 @@ func (r *Runner) OpenSession(ctx context.Context, req runner.OpenSessionRequest)
 		}
 		maps.Copy(desiredCopy, req.DesiredConfigOptions)
 	}
-	var proxyKey string
+	var (
+		proxyKey   string
+		permMode   = strings.TrimSpace(req.PermissionMode)
+		promptHash = hashPrompt(req.SystemPrompt)
+		mcpNames   = mcpServerNamesKey(credential.MCPServers)
+	)
 	if existing != nil {
 		proxyKey = existing.ProxyKey
+		// Preserve stricter existing ceiling and prompt/MCP hashes on re-attach
+		// so an omitted permissionMode cannot widen a session's ceiling.
+		permMode = harness.StricterPermissionMode(existing.PermissionMode, permMode)
+		if existing.HasTurn {
+			if existing.SystemPromptHash != "" {
+				promptHash = existing.SystemPromptHash
+			}
+			if existing.MCPServerNames != "" {
+				mcpNames = existing.MCPServerNames
+			}
+		}
 	}
 	r.state.Sessions[info.SessionID] = &sessionRecord{
 		Info:                 cloneSessionInfo(info),
 		FolderID:             folderID,
-		SystemPromptHash:     hashPrompt(req.SystemPrompt),
-		PermissionMode:       effectivePermissionCeiling(req.PermissionMode),
-		MCPServerNames:       mcpServerNamesKey(credential.MCPServers),
+		SystemPromptHash:     promptHash,
+		PermissionMode:       permMode,
+		MCPServerNames:       mcpNames,
 		DesiredConfigOptions: desiredCopy,
 		ProxyKey:             proxyKey,
 		HasTurn:              hasTurn,
@@ -377,151 +351,53 @@ func (r *Runner) GetSession(_ context.Context, sessionID string) (runner.Session
 	return cloneSessionInfo(rec.Info), nil
 }
 
-// RefreshSessionMCPTokens rotates upstream MCP bearer tokens in-place on the
-// single shared loopback proxy for a logical session.
-func (r *Runner) RefreshSessionMCPTokens(_ context.Context, sessionID string, req runner.RefreshSessionMCPTokensRequest) (runner.SessionInfo, error) {
-	if req.ProtocolVersion != "" && req.ProtocolVersion != runner.ProtocolVersion {
-		return runner.SessionInfo{}, protocolError(runner.ErrorUnsupportedVersion, false, "protocolVersion must be runner/v1", nil)
+// updateAttemptMCPTokensLocked updates in-memory upstream MCP bearer tokens
+// for attemptID when its credential carries remote MCP servers.
+func (r *Runner) updateAttemptMCPTokensLocked(attemptID string, tokens map[string]string) {
+	if len(tokens) == 0 {
+		return
 	}
-	sessionID = strings.TrimSpace(sessionID)
-	if !validSessionID(sessionID) {
-		return runner.SessionInfo{}, protocolError(runner.ErrorInvalidRequest, false, "sessionID is invalid", nil)
+	cred, ok := r.credentials[attemptID]
+	if !ok || len(cred.MCPServers) == 0 {
+		return
 	}
-	if len(req.Tokens) == 0 {
-		return runner.SessionInfo{}, protocolError(runner.ErrorInvalidRequest, false, "tokens map must not be empty", nil)
-	}
-	for name, token := range req.Tokens {
-		if err := mcpproxy.ValidateToken(name, token); err != nil {
-			return runner.SessionInfo{}, protocolError(runner.ErrorInvalidRequest, false, err.Error(), nil)
+	updated := append([]harness.MCPServer(nil), cred.MCPServers...)
+	for i := range updated {
+		if tok, ok := tokens[updated[i].Name]; ok {
+			updated[i].Token = tok
 		}
 	}
-	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
-		return runner.SessionInfo{}, protocolError(runner.ErrorUnavailable, false, "runner is shutting down", nil)
-	}
-	rec := r.state.Sessions[sessionID]
-	if rec == nil {
-		r.mu.Unlock()
-		return runner.SessionInfo{}, protocolError(runner.ErrorNotFound, false, fmt.Sprintf("session %q not found", sessionID), nil)
-	}
-	proxy := r.mcpProxy
-	proxyKey := rec.ProxyKey
-	if proxyKey == "" {
-		proxyKey = sessionID
-	}
-	var (
-		activeAttemptID string
-		activeRunning   bool
-		activeEpoch     uint64
-		activeUpdatedAt time.Time
-		activeProxyKey  string
-	)
-	for attemptID, att := range r.state.Attempts {
-		if att == nil || att.Receipt.Phase.IsTerminal() ||
-			(att.Receipt.SessionID != sessionID && att.Start.SessionID != sessionID) {
-			continue
-		}
-		_, isRunning := r.running[attemptID]
-		pk := r.mcpProxyKeys[attemptID]
-		better := activeAttemptID == "" ||
-			(isRunning && !activeRunning) ||
-			(isRunning == activeRunning && att.Receipt.AttemptEpoch > activeEpoch) ||
-			(isRunning == activeRunning && att.Receipt.AttemptEpoch == activeEpoch && att.Receipt.UpdatedAt.After(activeUpdatedAt))
-		if better {
-			activeAttemptID = attemptID
-			activeRunning = isRunning
-			activeEpoch = att.Receipt.AttemptEpoch
-			activeUpdatedAt = att.Receipt.UpdatedAt
-			activeProxyKey = pk
-		}
-	}
-	if activeProxyKey != "" {
-		proxyKey = activeProxyKey
-	}
-	infoCopy := cloneSessionInfo(rec.Info)
-	if activeAttemptID != "" && activeProxyKey == "" && activeRunning {
-		if cred, ok := r.credentials[activeAttemptID]; ok {
-			known := make(map[string]struct{}, len(cred.MCPServers))
-			for _, srv := range cred.MCPServers {
-				known[srv.Name] = struct{}{}
-			}
-			for name := range req.Tokens {
-				if _, exists := known[name]; !exists {
-					r.mu.Unlock()
-					return runner.SessionInfo{}, protocolError(runner.ErrorInvalidRequest, false, fmt.Sprintf("MCP server %q is not configured for this session", name), nil)
-				}
-			}
-		}
-		if r.pendingMCPTokens == nil {
-			r.pendingMCPTokens = map[string]map[string]string{}
-		}
-		if r.pendingMCPTokens[activeAttemptID] == nil {
-			r.pendingMCPTokens[activeAttemptID] = map[string]string{}
-		}
-		maps.Copy(r.pendingMCPTokens[activeAttemptID], req.Tokens)
-		if cred, ok := r.credentials[activeAttemptID]; ok && len(cred.MCPServers) > 0 {
-			updated := append([]harness.MCPServer(nil), cred.MCPServers...)
-			for i := range updated {
-				if tok, ok := req.Tokens[updated[i].Name]; ok {
-					updated[i].Token = tok
-				}
-			}
-			cred.MCPServers = updated
-			r.credentials[activeAttemptID] = cred
-		}
-		r.mu.Unlock()
-		return infoCopy, nil
-	}
-	r.mu.Unlock()
-	if proxy == nil {
-		return runner.SessionInfo{}, protocolError(runner.ErrorUnavailable, false, "runner MCP proxy unavailable", nil)
-	}
-	if err := proxy.UpdateTokens(proxyKey, req.Tokens); err != nil {
-		return runner.SessionInfo{}, protocolError(runner.ErrorInvalidRequest, false, err.Error(), nil)
-	}
-	if activeAttemptID != "" {
-		r.mu.Lock()
-		if cred, ok := r.credentials[activeAttemptID]; ok && len(cred.MCPServers) > 0 {
-			updated := append([]harness.MCPServer(nil), cred.MCPServers...)
-			for i := range updated {
-				if tok, ok := req.Tokens[updated[i].Name]; ok {
-					updated[i].Token = tok
-				}
-			}
-			cred.MCPServers = updated
-			r.credentials[activeAttemptID] = cred
-		}
-		r.mu.Unlock()
-	}
-	return infoCopy, nil
+	cred.MCPServers = updated
+	r.credentials[attemptID] = cred
 }
 
 // cachedSessionMetaForFolder returns cached configOptions and availableCommands
-// from the most recently updated logical session bound to folderID, if any.
+// from the most recently updated logical session bound to folderID that has
+// both (so callers never serve empty configOptions without probing).
 func (r *Runner) cachedSessionMetaForFolder(folderID string) (harness.SessionMeta, bool) {
 	if folderID == "" {
 		return harness.SessionMeta{}, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var bestCmds *sessionRecord
+	var best *sessionRecord
 	for _, rec := range r.state.Sessions {
 		if rec == nil || rec.FolderID != folderID {
 			continue
 		}
-		if len(rec.Info.AvailableCommands) == 0 {
+		if len(rec.Info.AvailableCommands) == 0 || len(rec.Info.ConfigOptions) == 0 {
 			continue
 		}
-		if bestCmds == nil || rec.Info.UpdatedAt.After(bestCmds.Info.UpdatedAt) {
-			bestCmds = rec
+		if best == nil || rec.Info.UpdatedAt.After(best.Info.UpdatedAt) {
+			best = rec
 		}
 	}
-	if bestCmds == nil {
+	if best == nil {
 		return harness.SessionMeta{}, false
 	}
 	return harness.SessionMeta{
-		AvailableCommands: harness.CloneAvailableCommands(bestCmds.Info.AvailableCommands),
+		ConfigOptions:     harness.CloneConfigOptions(best.Info.ConfigOptions),
+		AvailableCommands: harness.CloneAvailableCommands(best.Info.AvailableCommands),
 	}, true
 }
 
@@ -561,7 +437,7 @@ func (r *Runner) updateSessionFromTurnLocked(attempt *attemptRecord, sessionID s
 			},
 			FolderID:         folderID,
 			SystemPromptHash: hashPrompt(attempt.Start.SystemPrompt),
-			PermissionMode:   effectivePermissionCeiling(attempt.Start.PermissionMode),
+			PermissionMode:   strings.TrimSpace(attempt.Start.PermissionMode),
 		}
 		r.state.Sessions[sessionID] = rec
 	}
@@ -620,7 +496,6 @@ func cloneSessionInfo(in runner.SessionInfo) runner.SessionInfo {
 	out.FolderWorkspace = cloneFolderWorkspaceReceipt(in.FolderWorkspace)
 	out.ConfigOptions = harness.CloneConfigOptions(in.ConfigOptions)
 	out.AvailableCommands = harness.CloneAvailableCommands(in.AvailableCommands)
-	out.Models = harness.CloneModels(in.Models)
 	if out.ConfigOptions == nil {
 		out.ConfigOptions = []harness.ConfigOption{}
 	}
@@ -687,12 +562,6 @@ func (r *Runner) RefreshMCPTokens(_ context.Context, request runner.RefreshMCPTo
 		}
 		maps.Copy(r.pendingMCPTokens[request.AttemptID], request.Tokens)
 	}
-	updated := append([]harness.MCPServer(nil), cred.MCPServers...)
-	for name, token := range request.Tokens {
-		idx := known[name]
-		updated[idx].Token = token
-	}
-	cred.MCPServers = updated
-	r.credentials[request.AttemptID] = cred
+	r.updateAttemptMCPTokensLocked(request.AttemptID, request.Tokens)
 	return receipt, nil
 }

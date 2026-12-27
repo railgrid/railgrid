@@ -117,8 +117,7 @@ type Adapter struct {
 	poolMu                 sync.Mutex
 	poolClosed             bool
 	pool                   *acp.SessionPool
-	metaMu                 sync.Mutex
-	metaCache              map[string]harness.SessionMeta
+	metaCache              acp.MetaCache
 	hostAuthMu             sync.Mutex
 	hostAuthCacheState     string
 	hostAuthCacheSig       string
@@ -152,6 +151,14 @@ func (a *Adapter) ensurePool() (*acp.SessionPool, error) {
 // availableCommands for cwd (or empty string for global defaults), running a
 // single short-lived probe on cache miss.
 func (a *Adapter) ProbeSessionMeta(ctx context.Context, cwd string) (harness.SessionMeta, error) {
+	if err := a.cfg.Environment.ValidateForWorktreeRoot(a.cfg.WorktreeRoot); err != nil {
+		return harness.SessionMeta{}, err
+	}
+	if strings.TrimSpace(a.cfg.Home) != "" {
+		if err := ensureIsolatedDir(a.cfg.Home); err != nil {
+			return harness.SessionMeta{}, err
+		}
+	}
 	cwd = strings.TrimSpace(cwd)
 	if cwd != "" {
 		if err := a.validateWorkdir(cwd); err != nil {
@@ -159,78 +166,60 @@ func (a *Adapter) ProbeSessionMeta(ctx context.Context, cwd string) (harness.Ses
 		}
 		cwd = filepath.Clean(cwd)
 	}
-	a.metaMu.Lock()
-	if cached, ok := a.metaCache[cwd]; ok {
-		a.metaMu.Unlock()
-		return harness.SessionMeta{
-			ConfigOptions:     harness.CloneConfigOptions(cached.ConfigOptions),
-			AvailableCommands: harness.CloneAvailableCommands(cached.AvailableCommands),
-		}, nil
-	}
-	a.metaMu.Unlock()
-
-	probeDir := cwd
-	var cleanup func()
-	if probeDir == "" {
-		d, err := os.MkdirTemp("", "railgrid-agy-meta-*")
-		if err != nil {
-			return harness.SessionMeta{}, fmt.Errorf("creating antigravity meta probe directory: %w", err)
-		}
-		probeDir = d
-		cleanup = func() { _ = os.RemoveAll(d) }
-	}
-	if cleanup != nil {
-		defer cleanup()
-	}
-	homeForProbe := probeDir
+	authSig := ""
 	if a.cfg.AllowHostAuth {
-		releaseHostHome, lockErr := a.acquireHostHome(ctx)
-		if lockErr != nil {
-			return harness.SessionMeta{}, lockErr
+		authSig = hostAuthFileSignature(a.hostHomeDir())
+	}
+	return a.metaCache.GetOrProbe(ctx, cwd, authSig, func(probeCtx context.Context) (harness.SessionMeta, error) {
+		probeDir := cwd
+		if probeDir == "" {
+			d, err := os.MkdirTemp("", "railgrid-agy-meta-*")
+			if err != nil {
+				return harness.SessionMeta{}, fmt.Errorf("creating antigravity meta probe directory: %w", err)
+			}
+			probeDir = d
+			defer func() { _ = os.RemoveAll(d) }()
 		}
-		defer releaseHostHome()
-		homeForProbe = a.cfg.Home
-	} else if cwd != "" {
-		d, err := os.MkdirTemp("", "railgrid-agy-meta-home-*")
+		homeForProbe := probeDir
+		if a.cfg.AllowHostAuth {
+			releaseHostHome, lockErr := a.acquireHostHome(probeCtx)
+			if lockErr != nil {
+				return harness.SessionMeta{}, lockErr
+			}
+			defer releaseHostHome()
+			homeForProbe = a.cfg.Home
+		} else if cwd != "" {
+			d, err := os.MkdirTemp("", "railgrid-agy-meta-home-*")
+			if err != nil {
+				return harness.SessionMeta{}, fmt.Errorf("creating antigravity meta home directory: %w", err)
+			}
+			homeForProbe = d
+			defer func() { _ = os.RemoveAll(d) }()
+		}
+		args := []string{"acp", "--process-per-session", "--disable-telemetry", "--log-file", os.DevNull}
+		if strings.TrimSpace(homeForProbe) != "" {
+			args = append(args, "--gemini-dir", filepath.Join(homeForProbe, ".gemini"))
+		}
+		procHandle, err := a.startServer(probeCtx, probeDir, args, a.probeEnv(homeForProbe))
 		if err != nil {
-			return harness.SessionMeta{}, fmt.Errorf("creating antigravity meta home directory: %w", err)
+			return harness.SessionMeta{}, err
 		}
-		homeForProbe = d
-		defer func() { _ = os.RemoveAll(d) }()
-	}
-	args := []string{"acp", "--process-per-session", "--disable-telemetry", "--log-file", os.DevNull}
-	if strings.TrimSpace(homeForProbe) != "" {
-		args = append(args, "--gemini-dir", filepath.Join(homeForProbe, ".gemini"))
-	}
-	procHandle, err := a.startServer(ctx, probeDir, args, a.probeEnv(homeForProbe))
-	if err != nil {
-		return harness.SessionMeta{}, err
-	}
-	defer func() { _ = procHandle.Stop() }()
-	initResp, err := procHandle.Conn.Call(ctx, "initialize", acp.InitializeParams(clientCapabilities()), nil)
-	if err != nil {
-		return harness.SessionMeta{}, fmt.Errorf("probing Antigravity ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
-	}
-	caps := acp.ParseCapabilities(initResp.Result)
-	ceiling, _ := a.permissionMode()
-	rawOpts, probedCmds, err := acp.ProbeSessionMetaFromConn(ctx, procHandle.Conn, caps, probeDir, nil, acp.DefaultPreviewCommandsWait)
-	if err != nil {
-		return harness.SessionMeta{}, err
-	}
-	meta := harness.SessionMeta{
-		ConfigOptions:     acp.FilterConfigOptions(acp.NonModelConfigOptions(acp.ExtractConfigOptions(rawOpts)), string(ceiling)),
-		AvailableCommands: acp.NormalizeAvailableCommands(probedCmds, acp.MaxPreviewAvailableCommands, nil),
-	}
-	a.metaMu.Lock()
-	if a.metaCache == nil {
-		a.metaCache = map[string]harness.SessionMeta{}
-	}
-	a.metaCache[cwd] = meta
-	a.metaMu.Unlock()
-	return harness.SessionMeta{
-		ConfigOptions:     harness.CloneConfigOptions(meta.ConfigOptions),
-		AvailableCommands: harness.CloneAvailableCommands(meta.AvailableCommands),
-	}, nil
+		defer func() { _ = procHandle.Stop() }()
+		initResp, err := procHandle.Conn.Call(probeCtx, "initialize", acp.InitializeParams(clientCapabilities()), nil)
+		if err != nil {
+			return harness.SessionMeta{}, fmt.Errorf("probing Antigravity ACP handshake: %w", acp.WithStderr(err, procHandle.Stderr))
+		}
+		caps := acp.ParseCapabilities(initResp.Result)
+		ceiling, _ := a.permissionMode()
+		rawOpts, probedCmds, err := acp.ProbeSessionMetaFromConn(probeCtx, procHandle.Conn, caps, probeDir, nil, acp.DefaultPreviewCommandsWait)
+		if err != nil {
+			return harness.SessionMeta{}, err
+		}
+		return harness.SessionMeta{
+			ConfigOptions:     acp.FilterConfigOptions(acp.NonModelConfigOptions(acp.ExtractConfigOptions(rawOpts)), string(ceiling)),
+			AvailableCommands: acp.NormalizeAvailableCommands(probedCmds, acp.MaxPreviewAvailableCommands, nil),
+		}, nil
+	})
 }
 
 // OpenSession opens or attaches a logical Antigravity ACP session without
@@ -323,32 +312,29 @@ func (a *Adapter) OpenSession(ctx context.Context, req harness.OpenSessionReques
 		_, err = acp.RedactResult(harness.Result{}, err, prep.secrets)
 		return info, err
 	}
-	if req.Workdir != "" && len(req.Credential.MCPServers) == 0 && len(req.AdditionalDirs) == 0 {
+	if req.Workdir != "" && req.SystemPrompt == "" && len(req.Credential.Environment) == 0 && len(req.Credential.MCPServers) == 0 && len(req.AdditionalDirs) == 0 {
 		if edgeCeiling, cErr := a.permissionMode(); cErr == nil && mode == edgeCeiling && len(req.DesiredConfigOptions) == 0 {
-			a.metaMu.Lock()
-			if a.metaCache == nil {
-				a.metaCache = map[string]harness.SessionMeta{}
+			authSig := ""
+			if a.cfg.AllowHostAuth {
+				authSig = hostAuthFileSignature(a.hostHomeDir())
 			}
-			a.metaCache[filepath.Clean(req.Workdir)] = harness.SessionMeta{
-				ConfigOptions:     harness.CloneConfigOptions(info.ConfigOptions),
-				AvailableCommands: harness.CloneAvailableCommands(info.AvailableCommands),
-			}
-			a.metaMu.Unlock()
+			a.metaCache.Put(req.Workdir, authSig, harness.SessionMeta{
+				ConfigOptions:     info.ConfigOptions,
+				AvailableCommands: info.AvailableCommands,
+			})
 		}
 	}
 	return info, nil
 }
 
-// Close shuts down all pooled ACP processes and the local MCP proxy.
+// Close shuts down all pooled ACP processes (and any adapter-owned MCP proxy).
 func (a *Adapter) Close() error {
 	a.poolMu.Lock()
 	a.poolClosed = true
 	pool := a.pool
 	a.pool = nil
 	a.poolMu.Unlock()
-	a.metaMu.Lock()
-	a.metaCache = nil
-	a.metaMu.Unlock()
+	a.metaCache.Close()
 	if pool == nil {
 		return nil
 	}
@@ -357,9 +343,7 @@ func (a *Adapter) Close() error {
 
 // EvictWorkdir stops and removes any pooled ACP session bound to workdir.
 func (a *Adapter) EvictWorkdir(workdir string) error {
-	a.metaMu.Lock()
-	delete(a.metaCache, filepath.Clean(workdir))
-	a.metaMu.Unlock()
+	a.metaCache.Evict(workdir)
 	a.poolMu.Lock()
 	pool := a.pool
 	a.poolMu.Unlock()

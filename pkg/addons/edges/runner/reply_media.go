@@ -197,9 +197,8 @@ func RewriteMarkdownImageDestinations(markdown string, replacements map[string]s
 // appends any embed entries whose URL was not already rewritten into an
 // existing image marker.
 func RewriteMarkdownReplyMedia(markdown string, replacements map[string]string, embeds []ReplyMediaEmbed) string {
-	if len(markdown) > MaxReplyMediaMarkdownBytes {
-		return markdown
-	}
+	// Skip rewriting oversized markdown bodies (handled inside rewriteMarkdownImages),
+	// while still appending explicit inline embeds (e.g. native ACP output images).
 	out, embedded := rewriteMarkdownImages(markdown, replacements)
 	if len(embeds) == 0 {
 		return out

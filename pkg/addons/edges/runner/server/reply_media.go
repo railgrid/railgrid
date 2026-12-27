@@ -533,6 +533,10 @@ func sanitizeNativeImageFilename(raw, fallback string) string {
 		base := strings.TrimSpace(strings.TrimSuffix(s, ext))
 		maxBase := 128 - len(ext)
 		if len(base) > maxBase {
+			// Truncate at a UTF-8 rune boundary.
+			for maxBase > 0 && (base[maxBase]&0xc0) == 0x80 {
+				maxBase--
+			}
 			base = base[:maxBase]
 		}
 		s = base + ext

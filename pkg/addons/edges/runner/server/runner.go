@@ -266,28 +266,28 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		ownsProxy = true
 	}
 	r := &Runner{
-		cleanupSlots:    make(chan struct{}, 2),
-		environmentStop: make(chan struct{}),
-		cfg:             cfg,
-		adapter:         adapter,
-		store:           store,
-		state:           state,
-		lock:            lock,
-		running:         map[string]context.CancelFunc{},
-		subscribers:     map[string]map[chan runner.Event]struct{}{},
-		credentials:     map[string]harness.Credential{},
-		permissions:     map[string]*permissionGate{},
-		elicitations:    map[string]*elicitationGate{},
-		steers:          map[string]*steerGate{},
-		mcpProxy:        proxy,
-		ownsMCPProxy:    ownsProxy,
-		mcpProxyKeys:    map[string]string{},
+		cleanupSlots:     make(chan struct{}, 2),
+		environmentStop:  make(chan struct{}),
+		cfg:              cfg,
+		adapter:          adapter,
+		store:            store,
+		state:            state,
+		lock:             lock,
+		running:          map[string]context.CancelFunc{},
+		subscribers:      map[string]map[chan runner.Event]struct{}{},
+		credentials:      map[string]harness.Credential{},
+		permissions:      map[string]*permissionGate{},
+		elicitations:     map[string]*elicitationGate{},
+		steers:           map[string]*steerGate{},
+		mcpProxy:         proxy,
+		ownsMCPProxy:     ownsProxy,
+		mcpProxyKeys:     map[string]string{},
 		pendingMCPTokens: map[string]map[string]string{},
-		closeDone:       make(chan struct{}),
-		shutdown:        map[string]struct{}{},
-		capabilities:    capabilities,
-		hostAuthCtx:     hostAuthCtx,
-		hostAuthCancel:  hostAuthCancel,
+		closeDone:        make(chan struct{}),
+		shutdown:         map[string]struct{}{},
+		capabilities:     capabilities,
+		hostAuthCtx:      hostAuthCtx,
+		hostAuthCancel:   hostAuthCancel,
 	}
 	closeProxyOnErr := func() {
 		if ownsProxy && proxy != nil {
@@ -1081,12 +1081,8 @@ func (r *Runner) SessionMeta(ctx context.Context, folderID string) (runner.Sessi
 	}
 	if folderID != "" {
 		if cached, ok := r.cachedSessionMetaForFolder(folderID); ok {
-			if len(cached.ConfigOptions) > 0 {
-				resp.ConfigOptions = cached.ConfigOptions
-			}
-			if cached.AvailableCommands != nil {
-				resp.AvailableCommands = cached.AvailableCommands
-			}
+			resp.ConfigOptions = cached.ConfigOptions
+			resp.AvailableCommands = cached.AvailableCommands
 			return resp, nil
 		}
 	}
@@ -1111,6 +1107,50 @@ func (r *Runner) SessionMeta(ctx context.Context, folderID string) (runner.Sessi
 		resp.AvailableCommands = harness.CloneAvailableCommands(meta.AvailableCommands)
 	}
 	return resp, nil
+}
+
+func validateSessionConfigLocked(rec *sessionRecord, configID, value, maxPermissionMode string) (harness.ConfigOption, string, error) {
+	category := ""
+	if strings.EqualFold(configID, "mode") {
+		category = "mode"
+	}
+	var matchedOpt harness.ConfigOption
+	var hasOpt bool
+	var recMode string
+	if rec != nil {
+		recMode = rec.PermissionMode
+		matchedOpt, hasOpt = harness.FindConfigOption(rec.Info.ConfigOptions, configID, category)
+	}
+	if harness.IsModelOrEffortConfigOption(configID, matchedOpt.Category) {
+		return matchedOpt, category, protocolError(runner.ErrorInvalidRequest, false, "model and effort options cannot be changed via session config", nil)
+	}
+	ceiling := harness.StricterPermissionMode(recMode, maxPermissionMode)
+	if ceiling == "" {
+		// Fail closed whenever neither session nor caller specifies a ceiling
+		// so unverified values cannot widen permissions or poison wake-up.
+		ceiling = harness.PermissionModeDefault
+	}
+	entryName, entryDesc := "", ""
+	if hasOpt {
+		for _, e := range matchedOpt.Options {
+			if e.Value == value {
+				entryName, entryDesc = e.Name, e.Description
+				break
+			}
+		}
+	}
+	if harness.ValueExceedsPermissionCeiling(value, entryName, entryDesc, ceiling) {
+		return matchedOpt, category, protocolError(runner.ErrorForbidden, false, "requested permission mode exceeds session permission ceiling", nil)
+	}
+	if hasOpt && rec != nil {
+		if valErr := harness.ValidateConfigOptionValue(rec.Info.ConfigOptions, configID, value, ceiling); valErr != nil {
+			if errors.Is(valErr, harness.ErrPermissionCeilingExceeded) {
+				return matchedOpt, category, protocolError(runner.ErrorForbidden, false, "requested permission mode exceeds session permission ceiling", nil)
+			}
+			return matchedOpt, category, protocolError(runner.ErrorInvalidRequest, false, valErr.Error(), nil)
+		}
+	}
+	return matchedOpt, category, nil
 }
 
 // SetSessionConfig applies a live configuration update to an idle pooled ACP
@@ -1140,48 +1180,9 @@ func (r *Runner) SetSessionConfig(ctx context.Context, sessionID string, req run
 	}
 	r.mu.Lock()
 	rec := r.state.Sessions[sessionID]
-	var maxMode string
-	if rec != nil {
-		maxMode = stricterPermissionMode(rec.PermissionMode, req.MaxPermissionMode)
-	} else {
-		maxMode = strings.TrimSpace(req.MaxPermissionMode)
-	}
-	category := ""
-	if strings.EqualFold(configID, "mode") {
-		category = "mode"
-	}
-	var matchedOpt harness.ConfigOption
-	var hasOpt bool
-	if rec != nil {
-		matchedOpt, hasOpt = harness.FindConfigOption(rec.Info.ConfigOptions, configID, category)
-	}
-	if harness.IsModelOrEffortConfigOption(configID, matchedOpt.Category) {
+	if _, _, valErr := validateSessionConfigLocked(rec, configID, value, req.MaxPermissionMode); valErr != nil {
 		r.mu.Unlock()
-		return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, "model and effort options cannot be changed via session config", nil)
-	}
-	if maxMode != "" {
-		entryName, entryDesc := "", ""
-		if hasOpt {
-			for _, e := range matchedOpt.Options {
-				if e.Value == value {
-					entryName, entryDesc = e.Name, e.Description
-					break
-				}
-			}
-		}
-		if harness.ValueExceedsPermissionCeiling(value, entryName, entryDesc, maxMode) {
-			r.mu.Unlock()
-			return runner.SessionConfigResponse{}, protocolError(runner.ErrorForbidden, false, "requested permission mode exceeds session permission ceiling", nil)
-		}
-		if hasOpt {
-			if valErr := harness.ValidateConfigOptionValue(rec.Info.ConfigOptions, configID, value, maxMode); valErr != nil {
-				r.mu.Unlock()
-				if errors.Is(valErr, harness.ErrPermissionCeilingExceeded) {
-					return runner.SessionConfigResponse{}, protocolError(runner.ErrorForbidden, false, "requested permission mode exceeds session permission ceiling", nil)
-				}
-				return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, valErr.Error(), nil)
-			}
-		}
+		return runner.SessionConfigResponse{}, valErr
 	}
 	r.mu.Unlock()
 	updatedOpts, err := ctrl.SetSessionConfig(ctx, sessionID, configID, value)
@@ -1193,40 +1194,10 @@ func (r *Runner) SetSessionConfig(ctx context.Context, sessionID string, req run
 				r.mu.Unlock()
 				return runner.SessionConfigResponse{}, protocolError(runner.ErrorNotFound, false, err.Error(), nil)
 			}
-			ceiling := stricterPermissionMode(rec.PermissionMode, req.MaxPermissionMode)
-			if ceiling == "" {
-				// Fail closed on hibernated sessions when neither session nor
-				// caller specifies a ceiling so unverified values cannot poison wake.
-				ceiling = harness.PermissionModeDefault
-			}
-			matchedOpt, hasOpt := harness.FindConfigOption(rec.Info.ConfigOptions, configID, category)
-			if harness.IsModelOrEffortConfigOption(configID, matchedOpt.Category) {
+			matchedOpt, category, valErr := validateSessionConfigLocked(rec, configID, value, req.MaxPermissionMode)
+			if valErr != nil {
 				r.mu.Unlock()
-				return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, "model and effort options cannot be changed via session config", nil)
-			}
-			if ceiling != "" {
-				entryName, entryDesc := "", ""
-				if hasOpt {
-					for _, e := range matchedOpt.Options {
-						if e.Value == value {
-							entryName, entryDesc = e.Name, e.Description
-							break
-						}
-					}
-				}
-				if harness.ValueExceedsPermissionCeiling(value, entryName, entryDesc, ceiling) {
-					r.mu.Unlock()
-					return runner.SessionConfigResponse{}, protocolError(runner.ErrorForbidden, false, "requested permission mode exceeds edge ceiling", nil)
-				}
-				if hasOpt {
-					if valErr := harness.ValidateConfigOptionValue(rec.Info.ConfigOptions, configID, value, ceiling); valErr != nil {
-						r.mu.Unlock()
-						if errors.Is(valErr, harness.ErrPermissionCeilingExceeded) {
-							return runner.SessionConfigResponse{}, protocolError(runner.ErrorForbidden, false, "requested permission mode exceeds edge ceiling", nil)
-						}
-						return runner.SessionConfigResponse{}, protocolError(runner.ErrorInvalidRequest, false, valErr.Error(), nil)
-					}
-				}
+				return runner.SessionConfigResponse{}, valErr
 			}
 			nextDesired := maps.Clone(rec.DesiredConfigOptions)
 			if nextDesired == nil {

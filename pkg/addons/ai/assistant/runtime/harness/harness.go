@@ -136,12 +136,6 @@ type Config struct {
 	// DesiredConfigOptions carries generic ACP config option overrides (such as
 	// mode or collaboration_mode) forwarded on StartRequest.
 	DesiredConfigOptions map[string]string
-	// OnModeChanged is invoked when the ACP harness transitions mode while a
-	// prompt is actively executing (e.g. ExitPlanMode approving execution).
-	OnModeChanged func(ctx context.Context, mode string)
-	// OnConfigOptionsChanged is invoked when the ACP harness reports updated
-	// session configOptions.
-	OnConfigOptionsChanged func(ctx context.Context, options []dispatch.ConfigOption)
 	// OnSessionTitle is invoked when the ACP harness reports a session title
 	// update via session_info_update.
 	OnSessionTitle func(ctx context.Context, title string)
@@ -451,6 +445,7 @@ func (t *run) start(ctx context.Context, in runtime.Input) (runtime.Outcome, err
 		if t.session.Address != t.address {
 			// Another machine's session cannot be continued here.
 			t.session.SessionID, t.session.Address = "", t.address
+			t.session.HasTurn, t.session.PreOpened = false, false
 		}
 		if t.session.TurnID == t.turn.TurnID && t.session.AttemptID == attemptID && t.session.Epoch > 0 {
 			dispatched = true
@@ -505,12 +500,10 @@ func (t *run) start(ctx context.Context, in runtime.Input) (runtime.Outcome, err
 // follow checkpoints the attempt's coordinates and follows it from its start.
 func (t *run) follow(ctx context.Context, receipt runner.Receipt, rejoined bool) (runtime.Outcome, error) {
 	t.pos.Observe(receipt)
-	if t.session.TaskID != "" && (t.session.PreOpened || (!t.session.HasTurn && t.pos.SessionID != "")) {
+	if t.cfg.Repository == nil && t.session.TaskID != "" && t.pos.TaskID == t.session.TaskID && t.pos.SessionID != "" && (t.session.PreOpened || !t.session.HasTurn) {
 		t.session.PreOpened = false
 		t.session.HasTurn = true
-		if t.pos.SessionID != "" {
-			t.session.SessionID = t.pos.SessionID
-		}
+		t.session.SessionID = t.pos.SessionID
 		_ = t.saveSession(ctx)
 	}
 	t.observeFolderWorkspace(ctx, receipt.FolderWorkspace)

@@ -116,15 +116,15 @@ type RunState struct {
 	// HostAuthHint is shown on auth_failure when HostAuth is true.
 	HostAuthHint string
 
-	Emit        harness.Emit
+	Emit         harness.Emit
 	SessionID    string
 	AttemptID    string
 	Permissions  harness.PermissionAsker
 	Elicitations harness.ElicitationAsker
 	MCPPolicy    *MCPToolPolicy
-	Ctx         context.Context
-	Conn        *Conn
-	HostAuth    bool
+	Ctx          context.Context
+	Conn         *Conn
+	HostAuth     bool
 	// PermissionCeiling is the edge's configured maximum permission mode.
 	PermissionCeiling string
 	// EffectivePermissionMode is the resolved permission mode for the current turn.
@@ -2125,9 +2125,6 @@ func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
 }
 
 func (s *RunState) settleOpenSubagents(phase, blocker string) error {
-	if phase == "needs_input" {
-		return nil
-	}
 	for _, id := range s.SubagentOrder {
 		sub := s.Subagents[id]
 		if sub == nil || sub.Closed {

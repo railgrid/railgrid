@@ -41,10 +41,6 @@ const (
 	SelectorAntigravity = "antigravity"
 )
 
-// Selectors are every harness a railgrid agent can supervise, in the order a
-// port allocator should consider them.
-var Selectors = []string{SelectorClaude, SelectorCodex, SelectorAntigravity} //nolint:gochecknoglobals
-
 // advertisedBySelector maps a selector to the name its harness reports. It is
 // the one table; AdvertisedName and SelectorFor are both views of it.
 var advertisedBySelector = map[string]string{ //nolint:gochecknoglobals // immutable name table

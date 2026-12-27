@@ -1010,9 +1010,7 @@ func TestClaudeProbeSessionMetaTransientErrorNotCached(t *testing.T) {
 	if _, err := a.ProbeSessionMeta(context.Background(), t.TempDir()); err == nil {
 		t.Fatal("expected error when claude binary is missing")
 	}
-	a.metaMu.Lock()
-	cached := len(a.metaCache)
-	a.metaMu.Unlock()
+	cached := a.metaCache.Len()
 	if cached != 0 {
 		t.Fatalf("transient probe failure must not poison metaCache, got %d entries", cached)
 	}

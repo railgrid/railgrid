@@ -881,3 +881,58 @@ func TestEvictWorkdirActiveSharedSessionDefersCloseToRelease(t *testing.T) {
 		t.Fatal("expected session marked evictOnRelease to be removed and closed on Release")
 	}
 }
+
+func TestSessionPoolZeroTurnRecycleReservesKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := NewSessionPool(PoolConfig{
+		IdleTTL:      10 * time.Minute,
+		MaxSessions:  4,
+		ReapInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("NewSessionPool: %v", err)
+	}
+	defer func() { _ = pool.Close() }()
+
+	workdir := t.TempDir()
+	spec1 := fakePoolSpec(workdir, "fp-open", nil)
+	info, err := pool.OpenOrAttach(ctx, "", spec1, nil, "", 0, nil)
+	if err != nil || info.SessionID == "" {
+		t.Fatalf("OpenOrAttach: info=%+v err=%v", info, err)
+	}
+
+	// Hold a coldStart lock during recycle so we can test a concurrent Acquire(ctx, key).
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	spec2 := fakePoolSpec(workdir, "fp-turn-1", nil)
+	spec2.ColdStartLock = func(context.Context) (func(), error) {
+		close(entered)
+		<-release
+		return func() {}, nil
+	}
+
+	type acquireRes struct {
+		h   *SessionHandle
+		err error
+	}
+	done := make(chan acquireRes, 1)
+	go func() {
+		h, _, err := pool.Acquire(ctx, info.SessionID, spec2, nil)
+		done <- acquireRes{h: h, err: err}
+	}()
+
+	<-entered
+	_, _, busyErr := pool.Acquire(ctx, info.SessionID, spec2, nil)
+	close(release)
+
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("first Acquire during 0-turn recycle failed: %v", res.err)
+	}
+	pool.Release(res.h.Key, true)
+	if !errors.Is(busyErr, ErrSessionBusy) {
+		t.Fatalf("concurrent Acquire(ctx, key) err = %v, want ErrSessionBusy", busyErr)
+	}
+}

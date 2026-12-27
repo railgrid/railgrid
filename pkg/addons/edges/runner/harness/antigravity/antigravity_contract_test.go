@@ -1694,13 +1694,11 @@ func TestSubagentVisibilityAndCommentarySplitting(t *testing.T) {
 		if err := s.handle(wireMessage{Method: "session/update", Params: raw}); err != nil {
 			t.Fatalf("capped verified child should not fail root turn: %v", err)
 		}
-		eventsBefore := len(events)
 		s.pendingText.WriteString("Choice?")
 		res, err := s.completePrompt(json.RawMessage(`{"stopReason":"end_turn"}`))
 		if err != nil || res.Phase != "completed" {
 			t.Fatalf("completePrompt = %+v, %v", res, err)
 		}
-		_ = eventsBefore
 	})
 
 	t.Run("split-session merge closes both aliases on failure and empty rawOutput falls through to content", func(t *testing.T) {

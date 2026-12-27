@@ -211,16 +211,13 @@ func (r *Runner) purgeSessionsLocked(now time.Time) int {
 			removed++
 			continue
 		}
-		if activeSessions[id] {
+		if activeSessions[id] || rec.Info.Warm {
 			continue
 		}
 		seen := rec.Info.UpdatedAt
 		if !seen.IsZero() && now.Sub(seen) > window {
 			delete(r.state.Sessions, id)
 			removed++
-			continue
-		}
-		if rec.Info.Warm {
 			continue
 		}
 		retained = append(retained, sessCandidate{id: id, seen: seen})

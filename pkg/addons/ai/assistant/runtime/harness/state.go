@@ -578,9 +578,7 @@ func (o *observer) ModeChanged(mode string, inPrompt bool) {
 	if mode == "" {
 		return
 	}
-	if inPrompt && o.t.cfg.OnModeChanged != nil {
-		o.t.cfg.OnModeChanged(o.ctx, mode)
-	}
+	// Emit mode update for live observers.
 	es, ok := o.t.sink.(runtime.EventSink)
 	if !ok {
 		return
@@ -603,9 +601,7 @@ func (o *observer) ConfigOptionsChanged(options []dispatch.ConfigOption, inPromp
 	if o.t.cfg.Repository != nil {
 		return
 	}
-	if inPrompt && len(options) > 0 && o.t.cfg.OnConfigOptionsChanged != nil {
-		o.t.cfg.OnConfigOptionsChanged(o.ctx, options)
-	}
+
 	es, ok := o.t.sink.(runtime.EventSink)
 	if !ok || len(options) == 0 {
 		return

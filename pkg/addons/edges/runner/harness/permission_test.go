@@ -103,3 +103,21 @@ func TestFilterConfigOptionsClearsForbiddenCurrentValueByName(t *testing.T) {
 		t.Fatalf("expected stripped entry and cleared CurrentValue, got %+v", filtered)
 	}
 }
+
+func TestStricterPermissionModeFailsClosed(t *testing.T) {
+	cases := []struct {
+		a, b, want string
+	}{
+		{"", "", ""},
+		{"", PermissionModeBypass, PermissionModeBypass},
+		{PermissionModeAcceptEdits, PermissionModeDefault, PermissionModeDefault},
+		{PermissionModeBypass, PermissionModePlan, PermissionModePlan},
+		{PermissionModeBypass, "bogus", PermissionModeDefault},
+		{"bogus", "", PermissionModeDefault},
+	}
+	for _, tc := range cases {
+		if got := StricterPermissionMode(tc.a, tc.b); got != tc.want {
+			t.Errorf("StricterPermissionMode(%q, %q) = %q, want %q", tc.a, tc.b, got, tc.want)
+		}
+	}
+}

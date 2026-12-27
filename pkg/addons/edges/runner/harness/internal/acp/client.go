@@ -40,8 +40,6 @@ type Capabilities struct {
 	SystemPrompt            bool
 	AntigravitySystemPrompt bool
 	PromptImage             bool
-	PromptEmbeddedContext   bool
-	PromptAudio             bool
 }
 
 // SupportsSystemPrompt reports whether the server advertised a native
@@ -91,9 +89,7 @@ func ParseCapabilities(raw json.RawMessage) Capabilities {
 				HTTP bool `json:"http"`
 			} `json:"mcpCapabilities"`
 			PromptCapabilities struct {
-				Image           bool `json:"image"`
-				EmbeddedContext bool `json:"embeddedContext"`
-				Audio           bool `json:"audio"`
+				Image bool `json:"image"`
 			} `json:"promptCapabilities"`
 			Meta struct {
 				Steering struct {
@@ -127,8 +123,6 @@ func ParseCapabilities(raw json.RawMessage) Capabilities {
 		SystemPrompt:            hasCapability(ac.SessionCapabilities.SystemPrompt),
 		AntigravitySystemPrompt: ac.Meta.Antigravity.SystemPrompt.Append,
 		PromptImage:             ac.PromptCapabilities.Image,
-		PromptEmbeddedContext:   ac.PromptCapabilities.EmbeddedContext,
-		PromptAudio:             ac.PromptCapabilities.Audio,
 	}
 }
 

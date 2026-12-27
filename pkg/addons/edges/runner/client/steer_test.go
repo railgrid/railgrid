@@ -125,12 +125,4 @@ func TestSessionEndpointsOpenGetAndRefreshMCPTokens(t *testing.T) {
 	if err != nil || got.CurrentMode != "plan" || got.Warm {
 		t.Fatalf("GetSession = %+v, %v", got, err)
 	}
-	if err := c.RefreshSessionMCPTokens(context.Background(), "ses-1", runner.RefreshSessionMCPTokensRequest{
-		Tokens: map[string]string{"docs": "tok-new"},
-	}); err != nil {
-		t.Fatalf("RefreshSessionMCPTokens: %v", err)
-	}
-	if err := c.RefreshSessionMCPTokens(context.Background(), "../bad", runner.RefreshSessionMCPTokensRequest{}); err == nil {
-		t.Fatal("expected error for invalid sessionID")
-	}
 }

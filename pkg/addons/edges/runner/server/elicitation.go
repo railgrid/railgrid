@@ -301,16 +301,7 @@ func (r *Runner) resumeElicitationLocked(attempt *attemptRecord, request runner.
 			}
 			if len(tokens) > 0 {
 				if r.mcpProxy.UpdateTokens(proxyKey, tokens) == nil {
-					if cur, ok := r.credentials[attemptID]; ok {
-						updated := append([]harness.MCPServer(nil), cur.MCPServers...)
-						for i := range updated {
-							if tok, ok := tokens[updated[i].Name]; ok {
-								updated[i].Token = tok
-							}
-						}
-						cur.MCPServers = updated
-						r.credentials[attemptID] = cur
-					}
+					r.updateAttemptMCPTokensLocked(attemptID, tokens)
 				}
 			}
 		}

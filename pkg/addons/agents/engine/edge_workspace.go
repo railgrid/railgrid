@@ -1191,6 +1191,8 @@ func (a *Adapter) EnsureSession(ctx context.Context, scope assistant.Scope, view
 	if sessionID == "" {
 		return runner.SessionInfo{}, fmt.Errorf("%w: sessionID is required", ErrWorkspaceInvalid)
 	}
+	unlock := a.lockEnsureSession(scope.Cluster + "\x00" + scope.Owner + "\x00" + sessionID)
+	defer unlock()
 	session, err := a.store.GetSession(ctx, scope, viewer, sessionID)
 	if err != nil {
 		return runner.SessionInfo{}, err
@@ -1312,17 +1314,11 @@ func (a *Adapter) EnsureSession(ctx context.Context, scope assistant.Scope, view
 	case agentsv1alpha1.HarnessAntigravity:
 		credKind = string(runnerharness.CredentialAntigravityHost)
 	}
-	openSessionID := ""
-	if sameEdge {
-		openSessionID = existingID
-	}
-	var desiredOpts map[string]string
-	if !hasPromptedHarnessSessionForEdge(session.RuntimeState, addr) {
-		desiredOpts = clampConfigOptionsForPermissionMode(sessionConfigOptions(session.Settings), maxMode)
-	}
+	// Never forward an evicted 0-turn existingID to OpenSession (the runner
+	// treats non-empty req.SessionID on an unknown record as HasTurn=true).
+	desiredOpts := clampConfigOptionsForPermissionMode(sessionConfigOptions(session.Settings), maxMode)
 	openReq := runner.OpenSessionRequest{
 		SessionKey:           taskKey,
-		SessionID:            openSessionID,
 		PermissionMode:       maxMode,
 		DesiredConfigOptions: desiredOpts,
 		HarnessCredential:    &runner.HarnessCredential{Kind: credKind},
@@ -1352,13 +1348,11 @@ func (a *Adapter) EnsureSession(ctx context.Context, scope assistant.Scope, view
 	}
 	normalizeSessionInfoSlices(&info, maxMode)
 	if info.SessionID != "" {
-		unlock := a.lockEnsureSession(scope.Cluster + "\x00" + scope.Owner + "\x00" + sessionID)
-		defer unlock()
 		latest, getErr := a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, sessionID)
 		if getErr != nil {
 			return info, nil
 		}
-		if latest.ActiveTurnID != "" {
+		if latest.ActiveTurnID != "" || latest.ItemSeq > 0 {
 			return info, nil
 		}
 		var latestRT map[string]json.RawMessage
@@ -1379,15 +1373,15 @@ func (a *Adapter) EnsureSession(ctx context.Context, scope assistant.Scope, view
 		if hMap == nil {
 			hMap = map[string]any{}
 		}
-		// Never clobber a session that has already started a turn or holds a
-		// different live sessionID on this edge; allow replacing an evicted
-		// 0-turn existingID.
+		// Never clobber a discarded workspace or a session that already started
+		// a turn or holds a different live sessionID on this edge.
 		curID, _ := hMap["sessionID"].(string)
 		curAddr, _ := hMap["address"].(string)
 		curHasTurn, _ := hMap["hasTurn"].(bool)
 		curPreOpened, _ := hMap["preOpened"].(bool)
+		curDiscarded, _ := hMap["folderWorkspaceDiscarded"].(bool)
 		curEpoch, _ := hMap["epoch"].(float64)
-		if curHasTurn || (curEpoch > 0 && !curPreOpened) {
+		if curDiscarded || curHasTurn || (curEpoch > 0 && !curPreOpened) {
 			return info, nil
 		}
 		if strings.TrimSpace(curID) != "" && (curAddr == "" || curAddr == addr) && curID != info.SessionID && curID != existingID {

@@ -1068,12 +1068,14 @@ func (c *Conn) PromptWithSteer(
 			case activeMsg := <-activeRespCh:
 				if isTerminalNonYieldResp(activeMsg) {
 					if pendingSteer != nil {
-						if done, resp, err := handleSteerResp(msg); done {
-							return resp, err
+						if activeMsg.Error != nil {
+							pendingSteer.finish(activeMsg.Error)
+						} else {
+							pendingSteer.finish(harness.ErrSteerWaitingForInput)
 						}
-					}
-					if done, resp, err := handleActiveResp(activeMsg); done {
-						return resp, err
+						c.unregisterPending(pendingSteer.id)
+						pendingSteer = nil
+						steerRespCh = nil
 					}
 					return activeMsg, activeMsg.Error
 				}
@@ -1123,12 +1125,14 @@ func (c *Conn) PromptWithSteer(
 			case activeMsg := <-activeRespCh:
 				if isTerminalNonYieldResp(activeMsg) {
 					if pendingSteer != nil {
-						if done, resp, err := handleSteerResp(msg); done {
-							return resp, err
+						if activeMsg.Error != nil {
+							pendingSteer.finish(activeMsg.Error)
+						} else {
+							pendingSteer.finish(harness.ErrSteerWaitingForInput)
 						}
-					}
-					if done, resp, err := handleActiveResp(activeMsg); done {
-						return resp, err
+						c.unregisterPending(pendingSteer.id)
+						pendingSteer = nil
+						steerRespCh = nil
 					}
 					return activeMsg, activeMsg.Error
 				}

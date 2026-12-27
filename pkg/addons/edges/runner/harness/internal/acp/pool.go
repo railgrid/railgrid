@@ -702,12 +702,20 @@ func (p *SessionPool) Acquire(
 			return nil, false, errors.New("acp session evicted while recycling")
 		}
 		delete(p.entries, key)
-		p.starting[startKey] = &startingEntry{
+		stEntry := &startingEntry{
 			workdir:        filepath.Clean(spec.Cwd),
 			additionalDirs: cleanDirSlice(spec.AdditionalDirs),
 		}
+		p.starting[startKey] = stEntry
+		deduct := 1
+		// When recycling a 0-turn keyed session under a fresh startKey, also
+		// reserve the original key so concurrent Acquire(ctx, key) returns ErrSessionBusy.
+		if key != "" && startKey != key {
+			p.starting[key] = stEntry
+			deduct = 2
+		}
 		p.startingWG.Add(1)
-		if len(p.entries)+len(p.starting)-1 >= p.maxSessions {
+		if len(p.entries)+len(p.starting)-deduct >= p.maxSessions {
 			evictKey, evictHandle, evictLeave = p.popOldestIdleLocked()
 		}
 		p.mu.Unlock()
@@ -730,6 +738,9 @@ func (p *SessionPool) Acquire(
 	if err != nil {
 		p.mu.Lock()
 		delete(p.starting, startKey)
+		if key != "" && startKey != key {
+			delete(p.starting, key)
+		}
 		p.mu.Unlock()
 		p.startingWG.Done()
 		if p.mcpProxy != nil {
@@ -754,6 +765,9 @@ func (p *SessionPool) Acquire(
 	p.mu.Lock()
 	st := p.starting[startKey]
 	delete(p.starting, startKey)
+	if key != "" && startKey != key {
+		delete(p.starting, key)
+	}
 	if p.closed {
 		stopLate = handle
 		lateErr = ErrPoolClosed
@@ -1439,26 +1453,6 @@ func (p *SessionPool) ConfigOptions(key string) ([]ConfigOption, bool) {
 	return h.ConfigOptions(), true
 }
 
-// CurrentMode returns the last known ACP mode ID for an idle or active pooled
-// session without mutating it.
-func (p *SessionPool) CurrentMode(key string) (string, bool) {
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return "", false
-	}
-	p.mu.Lock()
-	entry, ok := p.entries[key]
-	var h *SessionHandle
-	if ok {
-		h = entry.handle
-	}
-	p.mu.Unlock()
-	if h == nil {
-		return "", false
-	}
-	return h.CurrentMode(), true
-}
-
 // ValidateLiveConfigUpdate checks configID/value generically against the pooled
 // session's advertised configOptions and enforces the edge permission ceiling.
 func (p *SessionPool) ValidateLiveConfigUpdate(sessionID, configID, value, ceiling string) error {
@@ -1688,6 +1682,12 @@ func (p *SessionPool) OpenOrAttach(
 	if !h.Alive() {
 		healthy = false
 	}
+	evictPending := false
+	p.mu.Lock()
+	if e, ok := p.entries[h.Key]; ok && e.evictOnRelease {
+		evictPending = true
+	}
+	p.mu.Unlock()
 	filteredOpts := FilterConfigOptions(NonModelConfigOptions(h.ConfigOptions()), ceiling)
 	for i := range filteredOpts {
 		filteredOpts[i].Name = RedactSecrets(filteredOpts[i].Name, allSecrets)
@@ -1702,7 +1702,7 @@ func (p *SessionPool) OpenOrAttach(
 		ConfigOptions:     filteredOpts,
 		AvailableCommands: NormalizeAvailableCommands(h.AvailableCommands(), MaxPreviewAvailableCommands, allSecrets),
 		CurrentMode:       RedactSecrets(h.CurrentMode(), allSecrets),
-		Warm:              h.Alive(),
+		Warm:              h.Alive() && !evictPending,
 	}, nil
 }
 

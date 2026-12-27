@@ -138,17 +138,9 @@ type SessionInfo struct {
 	FolderWorkspace   *FolderWorkspaceReceipt    `json:"folderWorkspace,omitempty"`
 	ConfigOptions     []harness.ConfigOption     `json:"configOptions"`
 	AvailableCommands []harness.AvailableCommand `json:"availableCommands"`
-	Models            []harness.Model            `json:"models,omitempty"`
 	CurrentMode       string                     `json:"currentMode,omitempty"`
 	Warm              bool                       `json:"warm"`
 	UpdatedAt         time.Time                  `json:"updatedAt"`
-}
-
-// RefreshSessionMCPTokensRequest replaces upstream MCP bearer tokens on a
-// logical session's single loopback MCP proxy.
-type RefreshSessionMCPTokensRequest struct {
-	ProtocolVersion string            `json:"protocolVersion,omitempty"`
-	Tokens          map[string]string `json:"tokens"`
 }
 
 // SessionMetaResponse is returned by GET /runner/v1/session-meta.
