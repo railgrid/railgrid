@@ -21,6 +21,8 @@ test('every list is under /services/management, workspaces scoped to their organ
   assert.equal(api.workspacesURL('org-a'), '/services/management/clusters/org-a/apis/tenants.railgrid.ai/v1alpha1/workspaces')
   assert.equal(api.workspacesURL('a/b'), '/services/management/clusters/a%2Fb/apis/tenants.railgrid.ai/v1alpha1/workspaces')
   assert.equal(api.usersURL(), '/services/management/apis/tenants.railgrid.ai/v1alpha1/users')
+  assert.equal(api.usersURL('user-a'), '/services/management/apis/tenants.railgrid.ai/v1alpha1/users/user-a')
+  assert.equal(api.usersURL('a/b'), '/services/management/apis/tenants.railgrid.ai/v1alpha1/users/a%2Fb')
   assert.equal(api.addonsURL(), '/services/management/apis/extensions.railgrid.ai/v1alpha1/addons')
 })
 
@@ -64,7 +66,7 @@ test('missing optional fields do not break the rows', () => {
   })
   assert.deepEqual(api.workspaceRow({}, 'org-a'), { uuid: '', orgUUID: 'org-a', displayName: '', type: 'Team', phase: '', clusterName: '' })
   assert.deepEqual(api.userRow({}), {
-    name: '', email: '', displayName: '', rbacIdentity: '', active: false, lastLogin: '',
+    name: '', email: '', displayName: '', rbacIdentity: '', active: false, deleting: false, manager: false, lastLogin: '',
     organizationQuota: null, personalOrg: '', createdAt: '',
   })
   assert.deepEqual(api.addonRow({}), {
@@ -89,8 +91,13 @@ test('a User becomes a row; a quota is explicit only when set', () => {
   }
   assert.deepEqual(api.userRow(user), {
     name: 'user-a', email: 'alice@example.test', displayName: 'Alice', rbacIdentity: 'oidc:alice', active: true,
-    lastLogin: '2026-12-04T08:00:00Z', organizationQuota: 0, personalOrg: 'org-p', createdAt: '2026-11-01T00:00:00Z',
+    deleting: false, manager: false, lastLogin: '2026-12-04T08:00:00Z', organizationQuota: 0, personalOrg: 'org-p',
+    createdAt: '2026-11-01T00:00:00Z',
   })
+  assert.equal(api.MANAGER_ANNOTATION, 'management.railgrid.ai/manager')
+  assert.equal(api.userRow({ metadata: { annotations: { 'management.railgrid.ai/manager': 'true' } } }).manager, true)
+  assert.equal(api.userRow({ metadata: { annotations: { 'management.railgrid.ai/manager': 'false' } } }).manager, false)
+  assert.equal(api.userRow({ metadata: { deletionTimestamp: '2026-12-27T00:00:00Z' } }).deleting, true)
   assert.equal(api.userRow({ spec: { quota: {} } }).organizationQuota, null)
   assert.equal(api.userRow({ spec: { quota: null } }).organizationQuota, null)
   assert.equal(api.userRow({ spec: { rbacIdentity: 'static:admin' } }).email, '', 'static-token users have no email')

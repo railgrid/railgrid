@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/klog/v2"
 )
 
@@ -536,5 +537,76 @@ func TestDeploymentWithoutBillingRoutes(t *testing.T) {
 	b.ForwardWebhook(rec, httptest.NewRequest(http.MethodPost, WebhookPath, strings.NewReader(`{"id":"evt_1"}`)))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("webhook: %d", rec.Code)
+	}
+}
+
+func TestSubscriptionStatus(t *testing.T) {
+	entWithStatus := func(name, status string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("metering.contrib.kcp.io/v1alpha1")
+		u.SetKind("Entitlement")
+		u.SetName(name)
+		if status != "" {
+			_ = unstructured.SetNestedField(u.Object, status, "status", "billing", "status")
+		}
+		return u
+	}
+
+	httpHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpHits++
+		http.Error(w, "unexpected HTTP call: "+r.URL.Path, http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	store := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		gvrPlans: "PlanList", gvrEntitlements: "EntitlementList",
+	},
+		entWithStatus("org-active", "active"),
+		entWithStatus("org-canceled", "canceled"),
+		entWithStatus("org-free", ""),
+	)
+	// Plan listing must never be invoked by SubscriptionStatus.
+	store.PrependReactor("list", "plans", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("unexpected plans list")
+	})
+
+	b := NewBilling(discovered{PortalURL: srv.URL, token: "tok"}, store, klog.Background())
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		org  string
+		want string
+	}{
+		{org: "", want: ""},
+		{org: "org-missing", want: ""},
+		{org: "org-free", want: ""},
+		{org: "org-active", want: "active"},
+		{org: "org-canceled", want: "canceled"},
+	} {
+		got, err := b.SubscriptionStatus(ctx, tc.org)
+		if err != nil {
+			t.Fatalf("SubscriptionStatus(%q) error = %v", tc.org, err)
+		}
+		if got != tc.want {
+			t.Fatalf("SubscriptionStatus(%q) = %q, want %q", tc.org, got, tc.want)
+		}
+	}
+	if httpHits != 0 {
+		t.Fatalf("expected 0 HTTP requests to billing endpoints, got %d", httpHits)
+	}
+
+	// Metering not installed returns "", nil without touching the store.
+	notInstalled := NewBilling(installed(false), store, klog.Background())
+	if got, err := notInstalled.SubscriptionStatus(ctx, "org-active"); err != nil || got != "" {
+		t.Fatalf("not installed: got (%q, %v), want (\"\", nil)", got, err)
+	}
+
+	// Entitlement lookup error fails closed.
+	store.PrependReactor("get", "entitlements", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("apiserver unavailable")
+	})
+	if _, err := b.SubscriptionStatus(ctx, "org-active"); err == nil || !strings.Contains(err.Error(), "reading entitlement") {
+		t.Fatalf("expected fail-closed entitlement error, got %v", err)
 	}
 }

@@ -19,6 +19,7 @@ package management
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -31,10 +32,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
+	k8stesting "k8s.io/client-go/testing"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	managementv1alpha1 "github.com/railgrid/railgrid/apis/management/v1alpha1"
@@ -122,7 +125,12 @@ func newPlatform(t *testing.T) *platform {
 	orgs := int32(7)
 	for _, name := range []string{"alice", "bob", "carol"} {
 		u := &tenancyv1alpha1.User{
-			ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				UID:               types.UID("uid-" + name),
+				CreationTimestamp: metav1.NewTime(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)),
+				Finalizers:        []string{tenancyv1alpha1.UserFinalizer},
+			},
 			Spec: tenancyv1alpha1.UserSpec{
 				Email: name + "@example.com", Name: strings.ToUpper(name[:1]) + name[1:], RBACIdentity: identityOf(name),
 				DefaultCluster: "cluster-" + name,
@@ -426,7 +434,8 @@ func TestNonManagerIsRefusedEverywhere(t *testing.T) {
 	}
 }
 
-// Everything is read-only, for managers too.
+// Organizations, workspaces and add-ons are read-only for managers too; users
+// support delete (tested separately) but not create or update.
 func TestWritesAreRefused(t *testing.T) {
 	p := newPlatform(t)
 	unchanged := rest.DefaultUpdatedObjectInfo(nil)
@@ -439,6 +448,9 @@ func TestWritesAreRefused(t *testing.T) {
 		_, _, err = st.s.Update(ctx, "o1", unchanged, nil, nil, false, &metav1.UpdateOptions{})
 		if !apierrors.IsMethodNotSupported(err) {
 			t.Errorf("update %s: %v, want MethodNotSupported", name, err)
+		}
+		if name == "users" {
+			continue
 		}
 		_, _, err = st.s.Delete(ctx, "o1", nil, &metav1.DeleteOptions{})
 		if !apierrors.IsMethodNotSupported(err) {
@@ -549,5 +561,357 @@ func TestWorkspaceSeedsValidateAddonsAndImmutability(t *testing.T) {
 	wantCode(t, err, http.StatusBadRequest)
 	if !strings.Contains(err.Error(), "requires ai, edges") {
 		t.Fatalf("err = %v, want missing deps", err)
+	}
+}
+
+type fakeBilling struct {
+	statuses map[string]string
+	err      error
+	calls    []string
+}
+
+func (f *fakeBilling) SubscriptionStatus(_ context.Context, org string) (string, error) {
+	f.calls = append(f.calls, org)
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.statuses[org], nil
+}
+
+func createMembership(t *testing.T, client *tenancyfake.Clientset, org, workspace, user, scope, role string, deleting bool) {
+	t.Helper()
+	m := &tenancyv1alpha1.Membership{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   tenancyv1alpha1.MembershipName(org, workspace, user),
+			Labels: tenancyv1alpha1.MembershipLabels(org, workspace, user),
+		},
+		Spec: tenancyv1alpha1.MembershipSpec{
+			User:         user,
+			Organization: org,
+			Workspace:    workspace,
+			Scope:        scope,
+			Role:         role,
+		},
+	}
+	if deleting {
+		now := metav1.NewTime(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+		m.DeletionTimestamp = &now
+	}
+	if _, err := client.TenantsV1alpha1().Memberships().Create(context.Background(), m, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServedUserProjectsManagerAndDeletionTimestamp(t *testing.T) {
+	p := newPlatform(t)
+	ctx := context.Background()
+	deletedAt := metav1.NewTime(time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC))
+	carol, err := p.client.TenantsV1alpha1().Users().Get(ctx, "carol", metav1.GetOptions{})
+	wantCode(t, err, 0)
+	carol.DeletionTimestamp = &deletedAt
+	_, err = p.client.TenantsV1alpha1().Users().Update(ctx, carol, metav1.UpdateOptions{})
+	wantCode(t, err, 0)
+
+	s := p.h.users()
+	listObj, err := s.List(as("alice", ""), nil)
+	wantCode(t, err, 0)
+	byName := map[string]*tenancyv1alpha1.User{}
+	for i := range listObj.(*tenancyv1alpha1.UserList).Items {
+		u := &listObj.(*tenancyv1alpha1.UserList).Items[i]
+		byName[u.Name] = u
+	}
+
+	if got := byName["alice"].Annotations[ManagerAnnotation]; got != "true" {
+		t.Fatalf("alice ManagerAnnotation = %q, want true", got)
+	}
+	if byName["bob"].Annotations != nil {
+		t.Fatalf("bob annotations = %v, want nil", byName["bob"].Annotations)
+	}
+	if byName["carol"].DeletionTimestamp == nil || !byName["carol"].DeletionTimestamp.Equal(&deletedAt) {
+		t.Fatalf("carol DeletionTimestamp = %v, want %v", byName["carol"].DeletionTimestamp, deletedAt)
+	}
+	if byName["bob"].DeletionTimestamp != nil {
+		t.Fatalf("bob DeletionTimestamp = %v, want nil", byName["bob"].DeletionTimestamp)
+	}
+
+	gotAlice, err := s.Get(as("alice", ""), "alice", nil)
+	wantCode(t, err, 0)
+	if got := gotAlice.(*tenancyv1alpha1.User).Annotations[ManagerAnnotation]; got != "true" {
+		t.Fatalf("Get alice ManagerAnnotation = %q, want true", got)
+	}
+	gotCarol, err := s.Get(as("alice", ""), "carol", nil)
+	wantCode(t, err, 0)
+	servedCarol := gotCarol.(*tenancyv1alpha1.User)
+	if servedCarol.DeletionTimestamp == nil || !servedCarol.DeletionTimestamp.Equal(&deletedAt) {
+		t.Fatalf("Get carol DeletionTimestamp = %v, want %v", servedCarol.DeletionTimestamp, deletedAt)
+	}
+	// Mutating the projected DeletionTimestamp must not mutate stored state.
+	later := metav1.NewTime(deletedAt.Add(time.Hour))
+	*servedCarol.DeletionTimestamp = later
+	storedCarol, err := p.client.TenantsV1alpha1().Users().Get(ctx, "carol", metav1.GetOptions{})
+	wantCode(t, err, 0)
+	if !storedCarol.DeletionTimestamp.Equal(&deletedAt) {
+		t.Fatalf("stored carol DeletionTimestamp mutated to %v", storedCarol.DeletionTimestamp)
+	}
+}
+
+func TestDeleteUserSuccessAndIdempotency(t *testing.T) {
+	p := newPlatform(t)
+	s := p.h.users()
+
+	// Non-managers are refused.
+	_, _, err := s.Delete(as("bob", ""), "carol", nil, &metav1.DeleteOptions{})
+	wantCode(t, err, http.StatusForbidden)
+
+	// Cluster-scoped delete is rejected.
+	_, _, err = s.Delete(as("alice", "o1"), "bob", nil, &metav1.DeleteOptions{})
+	wantCode(t, err, http.StatusBadRequest)
+
+	// Regular user delete succeeds and passes the UID precondition.
+	p.client.ClearActions()
+	_, _, err = s.Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+	wantCode(t, err, 0)
+
+	var sawDeleteUID types.UID
+	for _, action := range p.client.Actions() {
+		if da, ok := action.(k8stesting.DeleteAction); ok && da.GetResource().Resource == "users" && da.GetName() == "bob" {
+			opts := da.GetDeleteOptions()
+			if opts.Preconditions != nil && opts.Preconditions.UID != nil {
+				sawDeleteUID = *opts.Preconditions.UID
+			}
+		}
+	}
+	if sawDeleteUID != types.UID("uid-bob") {
+		t.Fatalf("delete precondition UID = %q, want %q", sawDeleteUID, "uid-bob")
+	}
+	if _, err := p.client.TenantsV1alpha1().Users().Get(context.Background(), "bob", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("bob still exists after delete: %v", err)
+	}
+
+	// Idempotent on NotFound.
+	_, _, err = s.Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+	wantCode(t, err, 0)
+
+	// Idempotent on already-deleting user (does not call Delete again).
+	now := metav1.NewTime(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+	carol, err := p.client.TenantsV1alpha1().Users().Get(context.Background(), "carol", metav1.GetOptions{})
+	wantCode(t, err, 0)
+	carol.DeletionTimestamp = &now
+	_, err = p.client.TenantsV1alpha1().Users().Update(context.Background(), carol, metav1.UpdateOptions{})
+	wantCode(t, err, 0)
+
+	p.client.ClearActions()
+	_, _, err = s.Delete(as("alice", ""), "carol", nil, &metav1.DeleteOptions{})
+	wantCode(t, err, 0)
+	for _, action := range p.client.Actions() {
+		if action.GetVerb() == "delete" {
+			t.Fatalf("unexpected delete action for already-deleting user: %+v", action)
+		}
+	}
+
+	// Racing NotFound during Delete is treated as success.
+	p2 := newPlatform(t)
+	p2.client.PrependReactor("delete", "users", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewNotFound(usersResource, "bob")
+	})
+	_, _, err = p2.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+	wantCode(t, err, 0)
+}
+
+func TestDeleteUserRefusesSelfAndManagers(t *testing.T) {
+	p := newPlatform(t)
+	// Make carol a second platform manager (matched by User name).
+	p.h = New(Options{Users: []string{"alice@example.com", "carol"}}, p.client.TenantsV1alpha1(), p.ops, p.h.workspaces)
+	s := p.h.users()
+
+	for _, target := range []string{"alice", "carol"} {
+		_, _, err := s.Delete(as("alice", ""), target, nil, &metav1.DeleteOptions{})
+		wantCode(t, err, http.StatusForbidden)
+		if !strings.Contains(err.Error(), "platform manager accounts cannot be deleted here") {
+			t.Fatalf("delete %s error = %v, want manager refusal message", target, err)
+		}
+		if _, err := p.client.TenantsV1alpha1().Users().Get(context.Background(), target, metav1.GetOptions{}); err != nil {
+			t.Fatalf("%s should not have been deleted: %v", target, err)
+		}
+	}
+}
+
+func TestDeleteUserSoleAdminGuard(t *testing.T) {
+	t.Run("sole admin of single live shared org is refused", func(t *testing.T) {
+		p := newPlatform(t)
+		createMembership(t, p.client, "o1", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+
+		_, _, err := p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+		wantCode(t, err, http.StatusConflict)
+		if !strings.Contains(err.Error(), `user is the sole admin of organization "Bob's team"; add another admin or delete the organization first`) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("sole admin of multiple shared orgs lists names deterministically with fallback", func(t *testing.T) {
+		p := newPlatform(t)
+		_, err := p.client.TenantsV1alpha1().Organizations().Create(context.Background(), &tenancyv1alpha1.Organization{
+			ObjectMeta: metav1.ObjectMeta{Name: "acme-fallback"},
+		}, metav1.CreateOptions{})
+		wantCode(t, err, 0)
+		createMembership(t, p.client, "o1", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+		createMembership(t, p.client, "acme-fallback", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+
+		_, _, err = p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+		wantCode(t, err, http.StatusConflict)
+		if !strings.Contains(err.Error(), `user is the sole admin of organizations "Bob's team", "acme-fallback"; add another admin or delete the organizations first`) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("terminating or missing co-admin does not satisfy sole-admin check", func(t *testing.T) {
+		p := newPlatform(t)
+		now := metav1.NewTime(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+		carol, err := p.client.TenantsV1alpha1().Users().Get(context.Background(), "carol", metav1.GetOptions{})
+		wantCode(t, err, 0)
+		carol.DeletionTimestamp = &now
+		_, err = p.client.TenantsV1alpha1().Users().Update(context.Background(), carol, metav1.UpdateOptions{})
+		wantCode(t, err, 0)
+
+		createMembership(t, p.client, "o1", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+		// carol is terminating, ghost does not exist, alice is only a member, workspace admin is not org admin.
+		createMembership(t, p.client, "o1", "", "carol", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+		createMembership(t, p.client, "o1", "", "ghost", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+		createMembership(t, p.client, "o1", "", "alice", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleMember, false)
+		createMembership(t, p.client, "o1", "team", "alice", tenancyv1alpha1.MembershipScopeWorkspace, tenancyv1alpha1.MembershipRoleAdmin, false)
+
+		_, _, err = p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+		wantCode(t, err, http.StatusConflict)
+	})
+
+	t.Run("allowed when live co-admin exists", func(t *testing.T) {
+		p := newPlatform(t)
+		createMembership(t, p.client, "o1", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+		createMembership(t, p.client, "o1", "", "carol", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+
+		_, _, err := p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+		wantCode(t, err, 0)
+	})
+
+	t.Run("pending invited co-admin does not satisfy sole-admin check", func(t *testing.T) {
+		p := newPlatform(t)
+		pendingName := tenancyv1alpha1.InvitedUserName("pending@example.com")
+		_, err := p.client.TenantsV1alpha1().Users().Create(context.Background(), &tenancyv1alpha1.User{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   pendingName,
+				Labels: map[string]string{tenancyv1alpha1.InvitedUserLabel: "true"},
+			},
+			Spec: tenancyv1alpha1.UserSpec{Email: "pending@example.com"},
+		}, metav1.CreateOptions{})
+		wantCode(t, err, 0)
+
+		createMembership(t, p.client, "o1", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+		_, err = p.client.TenantsV1alpha1().Memberships().Create(context.Background(), &tenancyv1alpha1.Membership{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        tenancyv1alpha1.MembershipName("o1", "", pendingName),
+				Labels:      tenancyv1alpha1.MembershipLabels("o1", "", pendingName),
+				Annotations: map[string]string{tenancyv1alpha1.InviteEmailAnnotation: "pending@example.com"},
+			},
+			Spec: tenancyv1alpha1.MembershipSpec{
+				User:         pendingName,
+				Organization: "o1",
+				Scope:        tenancyv1alpha1.MembershipScopeOrg,
+				Role:         tenancyv1alpha1.MembershipRoleAdmin,
+			},
+		}, metav1.CreateOptions{})
+		wantCode(t, err, 0)
+
+		_, _, err = p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+		wantCode(t, err, http.StatusConflict)
+	})
+
+	t.Run("adopted invited co-admin satisfies sole-admin check even when Membership retains invite annotation", func(t *testing.T) {
+		p := newPlatform(t)
+		createMembership(t, p.client, "o1", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+		// carol has no tenants.railgrid.ai/invited label (adopted), while her
+		// Membership still carries InviteEmailAnnotation.
+		_, err := p.client.TenantsV1alpha1().Memberships().Create(context.Background(), &tenancyv1alpha1.Membership{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        tenancyv1alpha1.MembershipName("o1", "", "carol"),
+				Labels:      tenancyv1alpha1.MembershipLabels("o1", "", "carol"),
+				Annotations: map[string]string{tenancyv1alpha1.InviteEmailAnnotation: "carol@example.com"},
+			},
+			Spec: tenancyv1alpha1.MembershipSpec{
+				User:         "carol",
+				Organization: "o1",
+				Scope:        tenancyv1alpha1.MembershipScopeOrg,
+				Role:         tenancyv1alpha1.MembershipRoleAdmin,
+			},
+		}, metav1.CreateOptions{})
+		wantCode(t, err, 0)
+
+		_, _, err = p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+		wantCode(t, err, 0)
+	})
+
+	t.Run("allowed for personal org, deleting shared org, non-admin member, or workspace-scoped admin", func(t *testing.T) {
+		p := newPlatform(t)
+		now := metav1.NewTime(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC))
+		o1, err := p.client.TenantsV1alpha1().Organizations().Get(context.Background(), "o1", metav1.GetOptions{})
+		wantCode(t, err, 0)
+		o1.DeletionTimestamp = &now
+		_, err = p.client.TenantsV1alpha1().Organizations().Update(context.Background(), o1, metav1.UpdateOptions{})
+		wantCode(t, err, 0)
+
+		createMembership(t, p.client, "p-bob", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+		createMembership(t, p.client, "o1", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+		createMembership(t, p.client, "o2", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleMember, false)
+		createMembership(t, p.client, "o2", "team", "bob", tenancyv1alpha1.MembershipScopeWorkspace, tenancyv1alpha1.MembershipRoleAdmin, false)
+		createMembership(t, p.client, "missing-org", "", "bob", tenancyv1alpha1.MembershipScopeOrg, tenancyv1alpha1.MembershipRoleAdmin, false)
+
+		_, _, err = p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+		wantCode(t, err, 0)
+	})
+}
+
+func TestDeleteUserBillingSubscriptionGuard(t *testing.T) {
+	for _, status := range []string{"active", "trialing", "past_due", "unpaid", "incomplete"} {
+		t.Run("refuses non-terminal status "+status, func(t *testing.T) {
+			p := newPlatform(t)
+			billing := &fakeBilling{statuses: map[string]string{"p-bob": status}}
+			p.h.WithBilling(billing)
+
+			_, _, err := p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+			wantCode(t, err, http.StatusConflict)
+			if !strings.Contains(err.Error(), "active subscription") {
+				t.Fatalf("err = %v, want active subscription conflict", err)
+			}
+			if _, err := p.client.TenantsV1alpha1().Users().Get(context.Background(), "bob", metav1.GetOptions{}); err != nil {
+				t.Fatalf("bob should not have been deleted: %v", err)
+			}
+		})
+	}
+
+	t.Run("fails closed on billing lookup error", func(t *testing.T) {
+		p := newPlatform(t)
+		p.h.WithBilling(&fakeBilling{err: errors.New("metering unreachable")})
+
+		_, _, err := p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+		if err == nil {
+			t.Fatal("expected error on billing lookup failure")
+		}
+		wantCode(t, err, http.StatusInternalServerError)
+		if _, err := p.client.TenantsV1alpha1().Users().Get(context.Background(), "bob", metav1.GetOptions{}); err != nil {
+			t.Fatalf("bob should not have been deleted on billing error: %v", err)
+		}
+	})
+
+	for name, status := range map[string]string{
+		"canceled":           "canceled",
+		"incomplete_expired": "incomplete_expired",
+		"empty status":       "",
+	} {
+		t.Run("allows "+name, func(t *testing.T) {
+			p := newPlatform(t)
+			p.h.WithBilling(&fakeBilling{statuses: map[string]string{"p-bob": status}})
+
+			_, _, err := p.h.users().Delete(as("alice", ""), "bob", nil, &metav1.DeleteOptions{})
+			wantCode(t, err, 0)
+		})
 	}
 }

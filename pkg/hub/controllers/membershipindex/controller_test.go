@@ -242,7 +242,7 @@ func TestInvitationCreatesThePendingUser(t *testing.T) {
 	if err := c.Get(context.Background(), types.NamespacedName{Name: name}, &u); err != nil {
 		t.Fatalf("the invited user: %v", err)
 	}
-	if u.Spec.Email != email || u.Spec.RBACIdentity != "railgrid:"+email || u.Labels[invitedLabel] != "true" ||
+	if u.Spec.Email != email || u.Spec.RBACIdentity != "railgrid:"+email || u.Labels[tenancyv1alpha1.InvitedUserLabel] != "true" ||
 		u.Labels[identity.LabelRBACIdentity] != identity.RBACIdentityHash("railgrid:"+email) || u.Labels[identity.LabelSubject] != "" {
 		t.Errorf("invited user: %+v", u)
 	}
@@ -329,7 +329,7 @@ func TestPendingAccountIsMergedIntoTheAccountWithItsAddress(t *testing.T) {
 	email := "twin@example.com"
 	pendingName := tenancyv1alpha1.InvitedUserName(email)
 	pending := user(pendingName)
-	pending.Labels = map[string]string{invitedLabel: "true"}
+	pending.Labels = map[string]string{tenancyv1alpha1.InvitedUserLabel: "true"}
 	pending.Spec = tenancyv1alpha1.UserSpec{Email: email, RBACIdentity: "railgrid:" + email}
 	r, c := newTestReconciler(t, org("o1"), pending, signedIn("user-twin", email), inviteFor("o1", "", email))
 
@@ -347,7 +347,7 @@ func TestPendingAccountIsMergedIntoTheAccountWithItsAddress(t *testing.T) {
 
 	// A pending account nobody else has the address of stays.
 	alone := user(tenancyv1alpha1.InvitedUserName("alone@example.com"))
-	alone.Labels = map[string]string{invitedLabel: "true"}
+	alone.Labels = map[string]string{tenancyv1alpha1.InvitedUserLabel: "true"}
 	alone.Spec = tenancyv1alpha1.UserSpec{Email: "alone@example.com", RBACIdentity: "railgrid:alone@example.com"}
 	r, c = newTestReconciler(t, org("o1"), alone, inviteFor("o1", "", "alone@example.com"))
 	reconcileUser(t, r, alone.Name)

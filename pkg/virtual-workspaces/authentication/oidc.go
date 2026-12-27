@@ -579,7 +579,7 @@ func (h *Handler) adoptInvitedUser(ctx context.Context, id oidcIdentity, subHash
 			user.Labels = map[string]string{}
 		}
 		user.Labels[identity.LabelSubject] = subHash
-		delete(user.Labels, "tenants.railgrid.ai/invited")
+		delete(user.Labels, tenancyv1alpha1.InvitedUserLabel)
 		user.Spec.OIDCProviders = append(user.Spec.OIDCProviders, id.provider())
 		updated, err := h.railgridClient.Users().Update(ctx, user, metav1.UpdateOptions{})
 		if err != nil {

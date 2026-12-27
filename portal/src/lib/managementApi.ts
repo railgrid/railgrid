@@ -8,9 +8,10 @@
 //   users:         /services/management/apis/tenants.railgrid.ai/v1alpha1/users
 //   add-ons:       /services/management/apis/extensions.railgrid.ai/v1alpha1/addons
 //
-// Those are read-only. What managers decide is written here too: the platform
-// services that are not add-ons, each in a workspace of its own, and what
-// every team workspace gets from them.
+// Organizations, workspaces and add-ons are read-only; users may also be
+// deleted (with server-side guards). What managers decide is written here too:
+// the platform services that are not add-ons, each in a workspace of its own,
+// and what every team workspace gets from them.
 //
 //   services:      /services/management/apis/management.railgrid.ai/v1alpha1/systemworkspaces
 //   seeds:         /services/management/apis/management.railgrid.ai/v1alpha1/workspaceseeds
@@ -32,6 +33,8 @@ export const SERVICE_WORKSPACE_PREFIX = 'root:railgrid:system:services:'
 export const ORGANIZATION_ANNOTATION = 'management.railgrid.ai/organization'
 export const WORKSPACE_ANNOTATION = 'management.railgrid.ai/workspace'
 export const BINDINGS_ANNOTATION = 'management.railgrid.ai/bindings'
+// Set to "true" on a served User that is a platform manager.
+export const MANAGER_ANNOTATION = 'management.railgrid.ai/manager'
 
 interface Condition {
   type?: string
@@ -125,6 +128,8 @@ export interface ManagementUserRow {
   displayName: string
   rbacIdentity: string
   active: boolean
+  deleting: boolean
+  manager: boolean
   lastLogin: string
   // The user's own organization limit; null means the platform default.
   organizationQuota: number | null
@@ -209,8 +214,8 @@ export function workspacesURL(orgUUID: string): string {
   return `${MANAGEMENT_API}/clusters/${encoded(orgUUID)}/apis/${TENANCY_VERSION}/workspaces`
 }
 
-export function usersURL(): string {
-  return `${MANAGEMENT_API}/apis/${TENANCY_VERSION}/users`
+export function usersURL(name = ''): string {
+  return `${MANAGEMENT_API}/apis/${TENANCY_VERSION}/users${name ? `/${encoded(name)}` : ''}`
 }
 
 export function addonsURL(): string {
@@ -294,6 +299,8 @@ export function userRow(object: ManagementObject): ManagementUserRow {
     displayName: object.spec?.name ?? '',
     rbacIdentity: object.spec?.rbacIdentity ?? '',
     active: object.status?.active === true,
+    deleting: !!object.metadata?.deletionTimestamp,
+    manager: object.metadata?.annotations?.[MANAGER_ANNOTATION] === 'true',
     lastLogin: object.status?.lastLogin ?? '',
     organizationQuota: typeof quota === 'number' && Number.isFinite(quota) ? quota : null,
     personalOrg: object.status?.personalOrg ?? '',
