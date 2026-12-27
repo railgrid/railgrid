@@ -294,7 +294,7 @@ func (a *Adapter) WakeSession(ctx context.Context, req WakeSessionRequest) (Wake
 // Returns (false, nil) when the session is not a granted private subagent so
 // callers can fall through to standard human chat steering.
 func (a *Adapter) SteerSubagent(ctx context.Context, req SteerSubagentRequest) (bool, error) {
-	if req.Agent == nil || req.Caller == "" || req.SessionID == "" || a.hooks == nil || a.hooks.Store == nil {
+	if req.Agent == nil || req.Caller == "" || req.SessionID == "" {
 		return false, nil
 	}
 	scope := assistant.Scope{
@@ -304,11 +304,15 @@ func (a *Adapter) SteerSubagent(ctx context.Context, req SteerSubagentRequest) (
 		OwnerUID:  string(req.Agent.UID),
 	}
 	sess, err := a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, req.SessionID)
-	if err != nil || sess.Visibility != assistant.VisibilityPrivate {
+	if err != nil {
 		return false, nil
 	}
 	sub, ok := ParseSubagentSettings(sess.Settings)
 	if !ok {
+		return false, nil
+	}
+	isSA := strings.HasPrefix(req.Caller, "system:serviceaccount:")
+	if sess.Visibility != assistant.VisibilityPrivate && !isSA {
 		return false, nil
 	}
 	pAgent := sub.ParentAgentRef
@@ -319,8 +323,16 @@ func (a *Adapter) SteerSubagent(ctx context.Context, req SteerSubagentRequest) (
 	if owner == "" {
 		owner = sess.CreatedBy
 	}
-	okGrant, err := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, pAgent, sub.ParentSessionID, owner)
-	if err != nil || !okGrant {
+	okGrant := false
+	if a.hooks != nil && a.hooks.Store != nil {
+		if granted, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, pAgent, sub.ParentSessionID, owner); gerr == nil && granted {
+			okGrant = true
+		}
+	}
+	if !okGrant {
+		if isSA {
+			return true, fmt.Errorf("%w: missing delegation grant to steer subagent session", ErrSubagentForbidden)
+		}
 		return false, nil
 	}
 	_, err = a.engine.Steer(ctx, scope, assistant.Viewer{System: true, User: owner}, sess.ID, assistantengine.SteerRequest{
