@@ -215,6 +215,11 @@ type RunEdgeWorkspaceSettings struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=255
 	BaseRef string `json:"baseRef,omitempty"`
+	// ReuseWorkspaceKey reuses an existing authorized worktree workspace key
+	// (for example, the parent session's or a sibling subagent's worktree).
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	ReuseWorkspaceKey string `json:"reuseWorkspaceKey,omitempty"`
 }
 
 // RunResourceRef identifies a workspace resource for console deep-linking.
@@ -334,6 +339,14 @@ type RunSubagentSettings struct {
 	// +optional
 	// +kubebuilder:validation:Enum="";working;waiting;blocked;done;failed
 	WorkerState string `json:"workerState,omitempty"`
+	// Summary is an optional concise label describing the worker's slice.
+	// +optional
+	// +kubebuilder:validation:MaxLength=120
+	Summary string `json:"summary,omitempty"`
+	// Model records the resolved model ID shown quietly on the worker row.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	Model string `json:"model,omitempty"`
 	// +optional
 	// +kubebuilder:validation:MaxItems=8
 	Metadata []RunSubagentMetaItem `json:"metadata,omitempty"`
@@ -397,6 +410,20 @@ type RunSessionSettings struct {
 	// Subagent holds domain-agnostic delegated subagent metadata.
 	// +optional
 	Subagent *RunSubagentSettings `json:"subagent,omitempty"`
+
+	// Model persists a default harness model ID on the newly created session.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	Model string `json:"model,omitempty"`
+
+	// ReasoningEffort persists a default reasoning/thinking effort on the newly created session.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+
+	// ConfigOptions persists non-model session config options (e.g. mode) on the newly created session.
+	// +optional
+	ConfigOptions map[string]string `json:"configOptions,omitempty"`
 }
 
 // RunRepository is what a repository run runs against: a code.railgrid.ai
@@ -587,6 +614,14 @@ type RunTurnRef struct {
 	// TurnID is the turn.
 	// +kubebuilder:validation:MaxLength=253
 	TurnID string `json:"turnID"`
+	// WorkspaceKey is the runner-allocated folder workspace key for this session, when bound.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	WorkspaceKey string `json:"workspaceKey,omitempty"`
+	// Branch is the checked-out git branch for this session's folder workspace, when bound.
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	Branch string `json:"branch,omitempty"`
 }
 
 // RunUsage is a run's cost.

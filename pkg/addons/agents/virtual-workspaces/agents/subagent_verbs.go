@@ -134,6 +134,7 @@ type updateSubagentGroupRequest struct {
 	Role            string                               `json:"role,omitempty"`
 	GroupStatus     *agentsv1alpha1.RunSubagentGroupStatus `json:"groupStatus,omitempty"`
 	WorkerState     *string                              `json:"workerState,omitempty"`
+	Model           *string                              `json:"model,omitempty"`
 }
 
 func (s *Server) updateSubagentGroup(w http.ResponseWriter, r *http.Request, c *call) {
@@ -161,6 +162,7 @@ func (s *Server) updateSubagentGroup(w http.ResponseWriter, r *http.Request, c *
 		Role:            in.Role,
 		GroupStatus:     in.GroupStatus,
 		WorkerState:     in.WorkerState,
+		Model:           in.Model,
 		Caller:          c.caller,
 		Viewer:          callerViewer(r),
 	})

@@ -177,6 +177,8 @@ export interface RunSubagentSettings {
   roleKind: 'worker' | 'reviewer' | 'planner' | 'custom' | string
   contextMode: 'parent-snapshot' | 'artifacts-only' | 'none' | string
   workerState?: 'working' | 'waiting' | 'blocked' | 'done' | 'failed' | string
+  summary?: string
+  model?: string
   groupStatus?: RunSubagentGroupStatus
   groupActions?: RunSubagentGroupActions
   metadata?: RunSubagentMetaItem[]
@@ -203,6 +205,8 @@ export interface SubagentChildEntry {
   subagent: RunSubagentSettings
   activeTurnId?: string
   activeTurnState?: string
+  workspaceKey?: string
+  branch?: string
   pendingRequests?: SubagentPendingRequest[]
   createdAt: string
   updatedAt: string

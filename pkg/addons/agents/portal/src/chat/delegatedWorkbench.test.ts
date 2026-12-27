@@ -124,4 +124,9 @@ describe('delegatedWorkbench', () => {
     expect(agentWorkbenchSource).toContain('focused.blur()')
     expect(agentWorkbenchSource).toContain(':inert="!isActive(')
   })
+
+  it('renders optional worker summary and model in DelegatedSubagentGroup', () => {
+    expect(delegatedGroupSource).toContain('child.subagent.summary')
+    expect(delegatedGroupSource).toContain('child.subagent.model')
+  })
 })

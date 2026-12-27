@@ -50,20 +50,25 @@ var ErrHarnessUnavailable = errors.New("this add-on cannot run Harness agents: i
 var reasoningEffortPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 func sessionReasoningEffort(raw json.RawMessage, model string) string {
-	if len(raw) == 0 || strings.TrimSpace(model) == "" {
+	if len(raw) == 0 {
 		return ""
 	}
 	var parsed struct {
+		ReasoningEffort        string            `json:"reasoningEffort"`
 		ReasoningEffortByModel map[string]string `json:"reasoningEffortByModel"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.ReasoningEffortByModel) == 0 {
+	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return ""
 	}
-	effort := strings.TrimSpace(parsed.ReasoningEffortByModel[model])
-	if !reasoningEffortPattern.MatchString(effort) {
-		return ""
+	if m := strings.TrimSpace(model); m != "" && len(parsed.ReasoningEffortByModel) > 0 {
+		if effort := strings.TrimSpace(parsed.ReasoningEffortByModel[m]); reasoningEffortPattern.MatchString(effort) {
+			return effort
+		}
 	}
-	return effort
+	if effort := strings.TrimSpace(parsed.ReasoningEffort); reasoningEffortPattern.MatchString(effort) {
+		return effort
+	}
+	return ""
 }
 
 // prepare is the engine's PrepareTurn: the Agent's spec as it is now, made

@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261226-f9c813a59.schedules.agents.ai.railgrid.ai
+  name: v261227-b829df612.schedules.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -86,6 +86,12 @@ spec:
                 Session configures the assistant session created when this schedule
                 first starts a conversation (title, folder or project placement).
               properties:
+                configOptions:
+                  additionalProperties:
+                    type: string
+                  description: ConfigOptions persists non-model session config options
+                    (e.g. mode) on the newly created session.
+                  type: object
                 edgeWorkspace:
                   description: EdgeWorkspace binds the new session to a registered
                     folder on the harness agent's edge.
@@ -108,6 +114,12 @@ spec:
                       minLength: 1
                       pattern: ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$
                       type: string
+                    reuseWorkspaceKey:
+                      description: |-
+                        ReuseWorkspaceKey reuses an existing authorized worktree workspace key
+                        (for example, the parent session's or a sibling subagent's worktree).
+                      maxLength: 128
+                      type: string
                   required:
                   - primaryFolderId
                   type: object
@@ -122,6 +134,11 @@ spec:
                   enum:
                   - ""
                   - subagent
+                  type: string
+                model:
+                  description: Model persists a default harness model ID on the newly
+                    created session.
+                  maxLength: 128
                   type: string
                 owner:
                   description: Owner records the verified owning human user when Visibility
@@ -149,6 +166,11 @@ spec:
                     Project associates the new session with an Apps Project (session.settings.project / projects).
                     Soft metadata link: does not fail if the project does not exist.
                   maxLength: 253
+                  type: string
+                reasoningEffort:
+                  description: ReasoningEffort persists a default reasoning/thinking
+                    effort on the newly created session.
+                  maxLength: 32
                   type: string
                 subagent:
                   description: Subagent holds domain-agnostic delegated subagent metadata.
@@ -364,6 +386,11 @@ spec:
                         type: object
                       maxItems: 8
                       type: array
+                    model:
+                      description: Model records the resolved model ID shown quietly
+                        on the worker row.
+                      maxLength: 128
+                      type: string
                     role:
                       maxLength: 64
                       minLength: 1
@@ -374,6 +401,11 @@ spec:
                       - reviewer
                       - planner
                       - custom
+                      type: string
+                    summary:
+                      description: Summary is an optional concise label describing
+                        the worker's slice.
+                      maxLength: 120
                       type: string
                     workerState:
                       enum:

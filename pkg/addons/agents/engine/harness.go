@@ -75,13 +75,15 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		return assistantengine.Plan{}, fmt.Errorf("runtime.harness.providerRef.name is empty")
 	}
 	chosenModel, effort := strings.TrimSpace(tp.Model), ""
-	if override := strings.TrimSpace(tc.Session.Model); override != "" && chat(tc.Turn.Trigger) && !tp.Background {
+	_, isSubagent := ParseSubagentSettings(tc.Session.Settings)
+	allowSessionConfig := (chat(tc.Turn.Trigger) && !tp.Background) || isSubagent
+	if override := strings.TrimSpace(tc.Session.Model); override != "" && allowSessionConfig {
 		if !agentsv1alpha1.ValidHarnessModelID(override) {
 			return assistantengine.Plan{}, fmt.Errorf("invalid harness model id %q", override)
 		}
 		chosenModel = override
 	}
-	if chat(tc.Turn.Trigger) && chosenModel != "" {
+	if allowSessionConfig {
 		if sessionEffort := sessionReasoningEffort(tc.Session.Settings, chosenModel); sessionEffort != "" {
 			effort = sessionEffort
 		}
@@ -227,6 +229,8 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 			config.OnSessionTitle = func(_ context.Context, title string) {
 				a.scheduleHarnessTitle(scope, sid, title)
 			}
+		}
+		if allowSessionConfig {
 			addr := harness.AddressForEdge(config.Edge)
 			if !hasPromptedHarnessSessionForEdge(tc.Session.RuntimeState, addr) {
 				config.DesiredConfigOptions = clampConfigOptionsForPermissionMode(sessionConfigOptions(tc.Session.Settings), autonomyMode)

@@ -65,6 +65,10 @@ type StartRequest struct {
 	Title string
 	// Settings initializes a newly created session's settings JSON.
 	Settings json.RawMessage
+	// Model persists a default model ID on a new session, or updates a delegated subagent session in place.
+	Model string
+	// ReasoningEffort persists a reasoning effort override when continuing a delegated subagent session in place.
+	ReasoningEffort string
 	// Visibility sets a newly created session's visibility (empty defaults to shared).
 	Visibility assistant.Visibility
 	// Owner overrides CreatedBy for private delegated subagent sessions.
