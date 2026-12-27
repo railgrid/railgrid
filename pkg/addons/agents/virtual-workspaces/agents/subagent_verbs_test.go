@@ -169,6 +169,14 @@ func TestSubagentVerbsStatusCodes(t *testing.T) {
 		t.Fatalf("non-subagent private continuation: want 400, got %d %s", w.Code, w.Body)
 	}
 
+	// Shared subagent continuation by ungranted SA -> 403
+	_, _ = f.turns.CreateSession(context.Background(), assistant.Session{
+		ID: "s-shared-sub", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: subSettings,
+	})
+	if w := f.callAs(t, "system:serviceaccount:default:rogue", http.MethodPost, "agents", "helper", "run", "", `{"task":"hijack","sessionId":"s-shared-sub"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("shared subagent continuation without grant: want 403, got %d %s", w.Code, w.Body)
+	}
+
 	// Private subagent creation without grant -> 403
 	createBody := `{"task":"do it","session":{"kind":"subagent","parentSessionId":"s-parent","parentAgentRef":"helper","owner":"alice","visibility":"private","subagent":{"groupId":"g-1","kindLabel":"Orchestrator","addon":"orchestrator","role":"Implementer","roleKind":"worker","contextMode":"parent-snapshot"}}}`
 	if w := f.callAs(t, "sa-other", http.MethodPost, "agents", "helper", "run", "", createBody); w.Code != http.StatusForbidden {

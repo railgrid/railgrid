@@ -214,11 +214,11 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 			if isSub && sub.Subagent != nil && sub.Subagent.GroupID != "" {
 				subagentGroupID = sub.Subagent.GroupID
 			}
-			if sess.Visibility != assistant.VisibilityShared {
-				if !isSub {
-					writeStatus(w, http.StatusBadRequest, "BadRequest", "a run cannot continue a private session")
-					return
-				}
+			if sess.Visibility != assistant.VisibilityShared && !isSub {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "a run cannot continue a private session")
+				return
+			}
+			if isSub && (sess.Visibility != assistant.VisibilityShared || strings.HasPrefix(c.caller, "system:serviceaccount:")) {
 				if s.opts.Store == nil {
 					writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
 					return
@@ -233,7 +233,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 				}
 				okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, parentAgent, sub.ParentSessionID, owner)
 				if gerr != nil || !okGrant {
-					writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to continue private subagent session")
+					writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to continue subagent session")
 					return
 				}
 			}

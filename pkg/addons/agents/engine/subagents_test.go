@@ -361,6 +361,29 @@ func TestSubagentGroupAndChildrenAndSteerAndCascade(t *testing.T) {
 	if gotImpl.Visibility != assistant.VisibilityShared || gotRev.Visibility != assistant.VisibilityShared {
 		t.Fatalf("expected cross-agent cascade to shared, got impl=%s rev=%s", gotImpl.Visibility, gotRev.Visibility)
 	}
+
+	// On a shared subagent: ungranted SA is denied (403); human falls through; granted SA is handled.
+	handled, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
+		Cluster: "c1", Agent: coord, SessionID: implSess.ID, Content: "hijack", Caller: "system:serviceaccount:default:rogue",
+	})
+	if !handled || !errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected ungranted SA on shared subagent to return (true, ErrSubagentForbidden), got (%v, %v)", handled, err)
+	}
+	handled, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
+		Cluster: "c1", Agent: coord, SessionID: implSess.ID, Content: "human steer", Caller: "bob",
+	})
+	if handled || err != nil {
+		t.Fatalf("expected human caller on shared subagent to fall through (false, nil), got (%v, %v)", handled, err)
+	}
+	if err := adapter.hooks.Store.PutDelegationGrant(ctx, "c1", "system:serviceaccount:default:orchestrator", coord.Name, parent.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	handled, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
+		Cluster: "c1", Agent: coord, SessionID: implSess.ID, Content: "ok", Caller: "system:serviceaccount:default:orchestrator",
+	})
+	if !handled || errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected granted SA on shared subagent to be handled without ErrSubagentForbidden, got (%v, %v)", handled, err)
+	}
 }
 
 func TestParentContextAndReadUIFallback(t *testing.T) {
