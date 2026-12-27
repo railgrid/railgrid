@@ -94,7 +94,7 @@ func (a *Adapter) uiLookupFunc(tc assistantengine.TurnContext) tools.UILookup {
 		if receipt, err := findIn(tc.Session.Scope, tc.Session.ID, 0); err != nil || receipt != nil {
 			return receipt, err
 		}
-		if sub, ok := ParseSubagentSettings(tc.Session.Settings); ok && sub.ParentSessionID != "" && sub.ParentItemSeq > 0 {
+		if sub, ok := ParseSubagentSettings(tc.Session.Settings); ok && sub.ParentSessionID != "" && sub.ParentItemSeq > 0 && subagentAllowsParentUI(tc.Session.Settings) {
 			if parentScope, found := a.parentScopeFor(ctx, tc.Session.Scope, sub.ParentAgentRef); found {
 				parent, perr := a.engine.Session(ctx, parentScope, viewer, sub.ParentSessionID)
 				if perr != nil || (tc.Session.Visibility == assistant.VisibilityShared && parent.Visibility == assistant.VisibilityPrivate) {

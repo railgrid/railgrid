@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261227-b829df612.runs.agents.ai.railgrid.ai
+  name: v261227-bc2fc7a5b.runs.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:

@@ -4419,8 +4419,31 @@ function stripProjectFromEntries(targetID: string, agentName: string, projects: 
   patch(settledEntries.value)
 }
 
+async function persistParentSessionProjectsDirect(agentName: string, sessionID: string, projects: readonly string[]): Promise<void> {
+  const cluster = props.api.cluster
+  const entry = activeEntries.value.find(e => e.session.id === sessionID && e.agentName === agentName)
+    ?? settledEntries.value.find(e => e.session.id === sessionID && e.agentName === agentName)
+  const base = entry?.session.settings && typeof entry.session.settings === 'object' && !Array.isArray(entry.session.settings)
+    ? { ...(entry.session.settings as Record<string, unknown>) }
+    : {}
+  if (projects.length) {
+    base.project = projects[0]
+    base.projects = [...projects]
+  } else {
+    delete base.project
+    delete base.projects
+  }
+  setSessionProjectsCache(cluster, agentName, sessionID, projects.length ? [...projects] : null)
+  const updated = await props.api.editSession(agentName, { sessionID, settings: base })
+  if (!projects.length && props.api.cluster === cluster) {
+    settleSessionUnlinkCache(cluster, agentName, sessionID)
+  }
+  if (props.api.cluster === cluster) {
+    replaceEntryRecord(agentName, updated, { replaceActiveTurn: true })
+  }
+}
+
 async function unlinkActiveProject(): Promise<void> {
-  if (drilledChild.value) return
   const targetID = activeSessionID.value
   const agentName = activeAgent.value
   const currentActive = activeProjectName.value
@@ -4437,7 +4460,11 @@ async function unlinkActiveProject(): Promise<void> {
     if (targetID) {
       loadSerial += 1
       stripProjectFromEntries(targetID, agentName, remaining)
-      await chatRef.value?.setSessionProjects(remaining)
+      if (drilledChild.value) {
+        await persistParentSessionProjectsDirect(agentName, targetID, remaining)
+      } else {
+        await chatRef.value?.setSessionProjects(remaining)
+      }
       void loadAllThreads()
     }
     return
@@ -4449,7 +4476,11 @@ async function unlinkActiveProject(): Promise<void> {
   if (targetID) {
     loadSerial += 1
     stripProjectFromEntries(targetID, agentName, [])
-    await chatRef.value?.setSessionProject(null)
+    if (drilledChild.value) {
+      await persistParentSessionProjectsDirect(agentName, targetID, [])
+    } else {
+      await chatRef.value?.setSessionProject(null)
+    }
     void loadAllThreads()
   }
 }
@@ -6227,7 +6258,7 @@ function isGroupExpanded(key: string): boolean {
           </button>
         </template>
         <button
-          v-if="activeSessionID && activeLinkedProjects.includes(activeProjectName)"
+          v-if="activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild"
           type="button"
           class="k-ai-mobile-sheet__action-row k-ai-mobile-sheet__action-row--danger"
           @click="mobileDetailsOpen = false; unlinkActiveProject()"
@@ -6276,10 +6307,10 @@ function isGroupExpanded(key: string): boolean {
         </button>
       </template>
 
-      <template v-if="activeThreadPullRequests.length">
+      <template v-if="mergedPullRequests.length">
         <div class="k-ai-mobile-sheet__divider" role="separator" />
         <ThreadPullRequestsSection
-          :pull-requests="activeThreadPullRequests"
+          :pull-requests="mergedPullRequests"
           @select="mobileDetailsOpen = false"
         />
       </template>

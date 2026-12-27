@@ -234,35 +234,33 @@ func (s *Server) maybeSteerGrantedSubagent(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
+	// Decode the v2 envelope using Input json.RawMessage first so duplicate
+	// "input" keys resolve identically to assistant/verbs/wire.go.
+	var env struct {
+		Input json.RawMessage `json:"input"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return false
+	}
 	var payload struct {
 		SessionID       string `json:"sessionId"`
 		TurnID          string `json:"turnId"`
 		ClientRequestID string `json:"clientRequestId"`
 		Content         string `json:"content"`
-		Input           *struct {
-			SessionID       string `json:"sessionId"`
-			TurnID          string `json:"turnId"`
-			ClientRequestID string `json:"clientRequestId"`
-			Content         string `json:"content"`
-		} `json:"input"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return false
+	if len(env.Input) > 0 && !bytes.Equal(bytes.TrimSpace(env.Input), []byte("null")) {
+		if err := json.Unmarshal(env.Input, &payload); err != nil {
+			return false
+		}
+	} else {
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return false
+		}
 	}
 	sessionID := strings.TrimSpace(payload.SessionID)
 	turnID := strings.TrimSpace(payload.TurnID)
 	clientReqID := strings.TrimSpace(payload.ClientRequestID)
 	content := payload.Content
-	if sessionID == "" && payload.Input != nil {
-		sessionID = strings.TrimSpace(payload.Input.SessionID)
-		if turnID == "" {
-			turnID = strings.TrimSpace(payload.Input.TurnID)
-		}
-		if clientReqID == "" {
-			clientReqID = strings.TrimSpace(payload.Input.ClientRequestID)
-		}
-		content = payload.Input.Content
-	}
 	if sessionID == "" || strings.TrimSpace(content) == "" {
 		return false
 	}
@@ -329,24 +327,35 @@ func (s *Server) blockUngrantedServiceAccountOnSubagent(w http.ResponseWriter, r
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 
-	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionID"))
-	if sessionID == "" {
-		sessionID = strings.TrimSpace(r.URL.Query().Get("sessionId"))
+	// POST chat verbs read sessionID exclusively from the JSON body (never URL
+	// query params). Decode Input as json.RawMessage first to match
+	// assistant/verbs/wire.go even when duplicate "input" keys are supplied.
+	var env struct {
+		Input json.RawMessage `json:"input"`
 	}
-	if sessionID == "" && len(raw) > 0 {
-		var payload struct {
-			SessionID string `json:"sessionID"`
-			Input     *struct {
-				SessionID string `json:"sessionID"`
-			} `json:"input"`
+	if len(bytes.TrimSpace(raw)) == 0 {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", "request body is required")
+		return true
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", "invalid JSON request body")
+		return true
+	}
+	var payload struct {
+		SessionID string `json:"sessionID"`
+	}
+	if len(env.Input) > 0 && !bytes.Equal(bytes.TrimSpace(env.Input), []byte("null")) {
+		if err := json.Unmarshal(env.Input, &payload); err != nil {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "invalid JSON input payload")
+			return true
 		}
-		if json.Unmarshal(raw, &payload) == nil {
-			sessionID = strings.TrimSpace(payload.SessionID)
-			if sessionID == "" && payload.Input != nil {
-				sessionID = strings.TrimSpace(payload.Input.SessionID)
-			}
+	} else {
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			writeStatus(w, http.StatusBadRequest, "BadRequest", "invalid JSON request body")
+			return true
 		}
 	}
+	sessionID := strings.TrimSpace(payload.SessionID)
 	if sessionID == "" || s.opts.Turns == nil {
 		return false
 	}

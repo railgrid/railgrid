@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,6 +44,7 @@ import (
 )
 
 type recordingModelIdentities struct {
+	mu         sync.Mutex
 	usedModels []string
 }
 
@@ -52,7 +54,9 @@ func (r *recordingModelIdentities) Mint(context.Context, string, client.Object) 
 
 func (r *recordingModelIdentities) CanUse(_ context.Context, _ string, _ client.Object, gr schema.GroupResource, name string) (bool, error) {
 	if gr.Group == aiv1alpha1.SchemeGroupVersion.Group && gr.Resource == "models" {
+		r.mu.Lock()
 		r.usedModels = append(r.usedModels, name)
+		r.mu.Unlock()
 	}
 	return true, nil
 }

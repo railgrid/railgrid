@@ -346,30 +346,73 @@ func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer 
 	return session, nil
 }
 
+var serverOwnedSubagentKeys = []string{
+	"kind",
+	"owner",
+	"subagent",
+	"parentSessionId",
+	"parentAgentRef",
+	"parentItemSeq",
+}
+
+func deleteFoldedKeys(obj map[string]any, names ...string) bool {
+	changed := false
+	for k := range obj {
+		for _, name := range names {
+			if strings.EqualFold(k, name) {
+				delete(obj, k)
+				changed = true
+				break
+			}
+		}
+	}
+	return changed
+}
+
+func deleteNonCanonicalFoldedKeys(obj map[string]any, canonical string) bool {
+	changed := false
+	for k := range obj {
+		if k != canonical && strings.EqualFold(k, canonical) {
+			delete(obj, k)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func hasFoldedSubagentKind(obj map[string]any) bool {
+	for k, v := range obj {
+		if strings.EqualFold(k, "kind") {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) == "subagent" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func foldedValue(obj map[string]any, name string) (any, bool) {
+	if v, ok := obj[name]; ok {
+		return v, true
+	}
+	for k, v := range obj {
+		if strings.EqualFold(k, name) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
 func stripServerOwnedSettings(raw json.RawMessage) json.RawMessage {
 	var obj map[string]any
 	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil || obj == nil {
 		return raw
 	}
-	changed := false
-	if _, exists := obj["autoTitle"]; exists {
-		delete(obj, "autoTitle")
-		changed = true
-	}
-	if _, exists := obj["owner"]; exists {
-		delete(obj, "owner")
-		changed = true
-	}
-	if _, exists := obj["subagent"]; exists {
-		delete(obj, "subagent")
-		changed = true
-	}
-	if kind, _ := obj["kind"].(string); strings.TrimSpace(kind) == "subagent" {
-		delete(obj, "kind")
-		delete(obj, "parentSessionId")
-		delete(obj, "parentAgentRef")
-		delete(obj, "parentItemSeq")
-		changed = true
+	changed := deleteFoldedKeys(obj, "autoTitle", "owner", "subagent")
+	if hasFoldedSubagentKind(obj) {
+		if deleteFoldedKeys(obj, "kind", "parentSessionId", "parentAgentRef", "parentItemSeq") {
+			changed = true
+		}
 	}
 	if !changed {
 		return raw
@@ -386,10 +429,11 @@ func stripServerOwnedSettings(raw json.RawMessage) json.RawMessage {
 // not a server-created subagent session). Returns true if obj was mutated.
 func preserveServerSubagentFields(beforeObj, obj map[string]any) bool {
 	changed := false
-	beforeKind, _ := beforeObj["kind"].(string)
-	beforeIsSubagent := strings.TrimSpace(beforeKind) == "subagent"
-	if beforeIsSubagent {
-		for _, k := range []string{"kind", "owner", "subagent", "parentSessionId", "parentAgentRef", "parentItemSeq"} {
+	if hasFoldedSubagentKind(beforeObj) {
+		for _, k := range serverOwnedSubagentKeys {
+			if deleteNonCanonicalFoldedKeys(obj, k) {
+				changed = true
+			}
 			if bv, ok := beforeObj[k]; ok {
 				cur, exists := obj[k]
 				if !exists || !jsonValuesEqual(cur, bv) {
@@ -403,18 +447,13 @@ func preserveServerSubagentFields(beforeObj, obj map[string]any) bool {
 		}
 		return changed
 	}
-	for _, k := range []string{"owner", "subagent"} {
-		if _, exists := obj[k]; exists {
-			delete(obj, k)
+	if deleteFoldedKeys(obj, "owner", "subagent") {
+		changed = true
+	}
+	if hasFoldedSubagentKind(obj) {
+		if deleteFoldedKeys(obj, "kind", "parentSessionId", "parentAgentRef", "parentItemSeq") {
 			changed = true
 		}
-	}
-	if curKind, _ := obj["kind"].(string); strings.TrimSpace(curKind) == "subagent" {
-		delete(obj, "kind")
-		delete(obj, "parentSessionId")
-		delete(obj, "parentAgentRef")
-		delete(obj, "parentItemSeq")
-		changed = true
 	}
 	return changed
 }
@@ -437,11 +476,16 @@ func reconcileServerOwnedSettingsPatch(beforeRaw, patchRaw json.RawMessage) json
 	if len(beforeRaw) > 0 {
 		_ = json.Unmarshal(beforeRaw, &beforeObj)
 	}
-	changed := false
+	changed := deleteNonCanonicalFoldedKeys(patchObj, "autoTitle")
 	if _, exists := patchObj["autoTitle"]; exists {
-		if ba, ok := beforeObj["autoTitle"].(string); ok && strings.TrimSpace(ba) != "" {
-			if cur, cok := patchObj["autoTitle"].(string); !cok || cur != strings.TrimSpace(ba) {
-				patchObj["autoTitle"] = strings.TrimSpace(ba)
+		if bv, ok := foldedValue(beforeObj, "autoTitle"); ok {
+			if ba, ok := bv.(string); ok && strings.TrimSpace(ba) != "" {
+				if cur, cok := patchObj["autoTitle"].(string); !cok || cur != strings.TrimSpace(ba) {
+					patchObj["autoTitle"] = strings.TrimSpace(ba)
+					changed = true
+				}
+			} else {
+				delete(patchObj, "autoTitle")
 				changed = true
 			}
 		} else {
@@ -449,24 +493,12 @@ func reconcileServerOwnedSettingsPatch(beforeRaw, patchRaw json.RawMessage) json
 			changed = true
 		}
 	}
-	for _, k := range []string{"owner", "subagent"} {
-		if _, exists := patchObj[k]; exists {
-			delete(patchObj, k)
-			changed = true
-		}
-	}
-	if curKind, _ := patchObj["kind"].(string); strings.TrimSpace(curKind) == "subagent" {
-		delete(patchObj, "kind")
-		delete(patchObj, "parentSessionId")
-		delete(patchObj, "parentAgentRef")
-		delete(patchObj, "parentItemSeq")
+	if deleteFoldedKeys(patchObj, "owner", "subagent") {
 		changed = true
-	} else if beforeKind, _ := beforeObj["kind"].(string); strings.TrimSpace(beforeKind) == "subagent" {
-		for _, k := range []string{"kind", "parentSessionId", "parentAgentRef", "parentItemSeq"} {
-			if _, exists := patchObj[k]; exists {
-				delete(patchObj, k)
-				changed = true
-			}
+	}
+	if hasFoldedSubagentKind(patchObj) || hasFoldedSubagentKind(beforeObj) {
+		if deleteFoldedKeys(patchObj, "kind", "parentSessionId", "parentAgentRef", "parentItemSeq") {
+			changed = true
 		}
 	}
 	if !changed {
@@ -487,7 +519,21 @@ var escapedNULJSON = []byte(`\u0000`)
 // sanitizeJSONForGuard mirrors storeutil.SanitizeJSON so server-owned key/value
 // checks see the exact JSON strings that the store will persist (preventing
 // \u0000 / NUL smuggling past stripServerOwnedSettings and reconcileEditSettings).
+// It iterates to a fixed point so split sequences like \u\x000000 cannot
+// synthesize \u0000 on a single pass.
 func sanitizeJSONForGuard(raw json.RawMessage) json.RawMessage {
+	cur := raw
+	for range 4 {
+		next := sanitizeJSONForGuardOnce(cur)
+		if bytes.Equal(next, cur) {
+			return next
+		}
+		cur = next
+	}
+	return cur
+}
+
+func sanitizeJSONForGuardOnce(raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
 		return raw
 	}
@@ -595,7 +641,7 @@ func reconcileEditSettings(beforeRaw, updateRaw, patchRaw json.RawMessage, title
 				}
 			}
 			preserveServerSubagentFields(beforeObj, merged)
-			delete(merged, "autoTitle")
+			deleteFoldedKeys(merged, "autoTitle")
 			out, err := json.Marshal(merged)
 			if err != nil {
 				return updateRaw, patchRaw, err
@@ -661,7 +707,7 @@ func reconcileServerOwnedSettings(beforeRaw, updateRaw json.RawMessage, titleEdi
 		if json.Unmarshal(updateRaw, &obj) != nil || obj == nil {
 			return updateRaw
 		}
-		delete(obj, "autoTitle")
+		deleteFoldedKeys(obj, "autoTitle")
 		preserveServerSubagentFields(beforeObj, obj)
 		next, err := json.Marshal(obj)
 		if err != nil {
@@ -678,6 +724,9 @@ func reconcileServerOwnedSettings(beforeRaw, updateRaw json.RawMessage, titleEdi
 		return updateRaw
 	}
 	changed := preserveServerSubagentFields(beforeObj, obj)
+	if deleteNonCanonicalFoldedKeys(obj, "autoTitle") {
+		changed = true
+	}
 	if beforeAuto != "" {
 		if cur, ok := obj["autoTitle"].(string); !ok || cur != beforeAuto {
 			obj["autoTitle"] = beforeAuto

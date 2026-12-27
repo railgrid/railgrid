@@ -1239,3 +1239,98 @@ func TestRound3BackendSecurityAndReadUI(t *testing.T) {
 		t.Fatalf("granted SA private subagent discard: want ErrWorkspaceNotBound (past authz), got %v", err)
 	}
 }
+
+func TestRound4EqualFoldAndContextModeNoneUI(t *testing.T) {
+	ctx := context.Background()
+	key := []byte("test-signing-key-32-bytes-long!!")
+	adapter, st, _, parentAgent, _ := testSubagentAdapter(t, key)
+	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: OwnerKind, Owner: parentAgent.Name, OwnerUID: string(parentAgent.UID)}
+
+	// 1. ASCII case-folding and Unicode EqualFold keys cannot forge subagent metadata on CreateSession.
+	forged, err := adapter.engine.CreateSession(ctx, scope, assistant.Viewer{User: "alice"}, assistantengine.SessionSpec{
+		ID:         "s-fold-create",
+		Visibility: assistant.VisibilityShared,
+		Settings:   json.RawMessage(`{"Kind":"subagent","Owner":"victim","Subagent":{"groupId":"g-x"},"ParentSessionId":"s-p","ParentAgentRef":"coord","ParentItemSeq":9,"AutoTitle":"Spoof","keep":1}`),
+	})
+	if err != nil {
+		t.Fatalf("CreateSession case-folded keys: %v", err)
+	}
+	if _, isSub := ParseSubagentSettings(forged.Settings); isSub {
+		t.Fatalf("expected case-folded subagent forgery stripped, got %s", forged.Settings)
+	}
+	for _, forbidden := range []string{"Owner", "Subagent", "AutoTitle", "ParentSessionId"} {
+		if strings.Contains(string(forged.Settings), forbidden) {
+			t.Fatalf("expected %s stripped, got %s", forbidden, forged.Settings)
+		}
+	}
+
+	// 2. Unicode EqualFold (ſ U+017F, K U+212A) cannot override real shared subagent metadata via EditSession or SettingsPatch.
+	realSubSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": "s-parent", "parentAgentRef": parentAgent.Name, "owner": "alice",
+		"subagent": map[string]any{"groupId": "g-r4", "kindLabel": "Coord", "addon": "coord", "role": "Impl", "roleKind": "worker", "contextMode": "none"},
+	})
+	realSub, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-sub-fold", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: realSubSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unicodeTamper := json.RawMessage("{\"kind\":\"subagent\",\"\\u017fubagent\":{\"groupId\":\"g-evil\",\"contextMode\":\"parent-snapshot\"},\"\\u212aind\":\"subagent\",\"parent\\u017fessionId\":\"evil\"}")
+	if _, err := adapter.engine.EditSession(ctx, scope, assistant.Viewer{User: "bob"}, realSub.ID, assistantstore.SessionUpdate{
+		Settings: unicodeTamper,
+	}); err != nil {
+		t.Fatalf("EditSession unicode tamper: %v", err)
+	}
+	afterTamper, _ := st.GetSession(ctx, scope, assistant.Viewer{System: true}, realSub.ID)
+	parsedAfter, ok := ParseSubagentSettings(afterTamper.Settings)
+	if !ok || parsedAfter.Subagent == nil || parsedAfter.Subagent.ContextMode != "none" || parsedAfter.ParentSessionID != "s-parent" {
+		t.Fatalf("expected unicode EqualFold tamper blocked, got %s", afterTamper.Settings)
+	}
+	if _, err := adapter.engine.EditSession(ctx, scope, assistant.Viewer{User: "bob"}, realSub.ID, assistantstore.SessionUpdate{
+		SettingsPatch: json.RawMessage("{\"\\u017fubagent\":{\"groupId\":\"g-evil\",\"contextMode\":\"parent-snapshot\"},\"ok\":true}"),
+	}); err != nil {
+		t.Fatalf("EditSession(SettingsPatch) unicode tamper: %v", err)
+	}
+	afterPatch, _ := st.GetSession(ctx, scope, assistant.Viewer{System: true}, realSub.ID)
+	parsedPatch, ok := ParseSubagentSettings(afterPatch.Settings)
+	if !ok || parsedPatch.Subagent == nil || parsedPatch.Subagent.ContextMode != "none" || !strings.Contains(string(afterPatch.Settings), `"ok":true`) {
+		t.Fatalf("expected unicode EqualFold patch tamper blocked, got %s", afterPatch.Settings)
+	}
+
+	// 3. ParseSubagentSettings itself ignores case-folded keys (defense in depth).
+	if _, ok := ParseSubagentSettings(json.RawMessage(`{"Kind":"subagent","ParentSessionId":"s-p"}`)); ok {
+		t.Fatal("expected ParseSubagentSettings to reject non-canonical capitalized keys")
+	}
+
+	// 4. contextMode: "none" subagent turn does NOT get read_ui.
+	noneTurn := assistant.Turn{
+		ID: "t-none-ui", Cluster: fakes.Cluster, SessionID: realSub.ID, Actor: "alice", Trigger: agentsv1alpha1.RunTriggerAPI,
+	}
+	plan, err := adapter.prepare(ctx, assistantengine.TurnContext{Session: realSub, Turn: noneTurn})
+	if err != nil {
+		t.Fatalf("adapter.prepare contextMode=none: %v", err)
+	}
+	for _, src := range plan.Sources {
+		set, err := src.Open(ctx, tools.TurnInfo{Scope: scope, SessionID: realSub.ID, TurnID: noneTurn.ID, Actor: "alice"})
+		if err != nil {
+			continue
+		}
+		for _, tl := range set.Tools {
+			if tl.Name == tools.ReadUIName {
+				t.Fatal("expected read_ui NOT exposed on contextMode=none subagent turn")
+			}
+		}
+	}
+
+	// 5. Split raw \u\x000000 cannot bypass NUL sanitization in direct Go callers.
+	splitRaw := json.RawMessage([]byte{'{', '"', 'k', 'i', '\\', 'u', 0, '0', '0', '0', '0', 'n', 'd', '"', ':', '"', 's', 'u', 'b', 'a', 'g', 'e', 'n', 't', '"', '}'})
+	splitSess, err := adapter.engine.CreateSession(ctx, scope, assistant.Viewer{User: "alice"}, assistantengine.SessionSpec{
+		ID: "s-split-nul", Visibility: assistant.VisibilityShared, Settings: splitRaw,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession split NUL: %v", err)
+	}
+	if _, isSub := ParseSubagentSettings(splitSess.Settings); isSub {
+		t.Fatalf("expected split NUL smuggling stripped, got %s", splitSess.Settings)
+	}
+}

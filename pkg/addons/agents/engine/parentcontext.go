@@ -53,19 +53,63 @@ type DelegatedSubagentSettings struct {
 	Subagent        *agentsv1alpha1.RunSubagentSettings `json:"subagent,omitempty"`
 }
 
-// ParseSubagentSettings decodes kind: "subagent" session settings.
+// ParseSubagentSettings decodes kind: "subagent" session settings using exact
+// lowercase keys so case-folded or Unicode EqualFold keys are never honored.
 func ParseSubagentSettings(raw json.RawMessage) (DelegatedSubagentSettings, bool) {
 	if len(raw) == 0 {
 		return DelegatedSubagentSettings{}, false
 	}
-	var parsed DelegatedSubagentSettings
-	if err := json.Unmarshal(raw, &parsed); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 		return DelegatedSubagentSettings{}, false
+	}
+	var parsed DelegatedSubagentSettings
+	if v, ok := fields["kind"]; ok {
+		if err := json.Unmarshal(v, &parsed.Kind); err != nil {
+			return DelegatedSubagentSettings{}, false
+		}
+	}
+	if v, ok := fields["parentSessionId"]; ok {
+		if err := json.Unmarshal(v, &parsed.ParentSessionID); err != nil {
+			return DelegatedSubagentSettings{}, false
+		}
 	}
 	if strings.TrimSpace(parsed.Kind) != sessionKindSubagent || strings.TrimSpace(parsed.ParentSessionID) == "" {
 		return DelegatedSubagentSettings{}, false
 	}
+	if v, ok := fields["parentAgentRef"]; ok {
+		if err := json.Unmarshal(v, &parsed.ParentAgentRef); err != nil {
+			return DelegatedSubagentSettings{}, false
+		}
+	}
+	if v, ok := fields["parentItemSeq"]; ok {
+		if err := json.Unmarshal(v, &parsed.ParentItemSeq); err != nil {
+			return DelegatedSubagentSettings{}, false
+		}
+	}
+	if v, ok := fields["owner"]; ok {
+		if err := json.Unmarshal(v, &parsed.Owner); err != nil {
+			return DelegatedSubagentSettings{}, false
+		}
+	}
+	if v, ok := fields["subagent"]; ok && len(v) > 0 && string(v) != "null" {
+		var sub agentsv1alpha1.RunSubagentSettings
+		if err := json.Unmarshal(v, &sub); err != nil {
+			return DelegatedSubagentSettings{}, false
+		}
+		parsed.Subagent = &sub
+	}
 	return parsed, true
+}
+
+// subagentAllowsParentUI reports whether a delegated subagent session may
+// inspect parent UI mockups via read_ui (false for contextMode: "none").
+func subagentAllowsParentUI(raw json.RawMessage) bool {
+	sub, ok := ParseSubagentSettings(raw)
+	if !ok || sub.Subagent == nil {
+		return false
+	}
+	return strings.TrimSpace(sub.Subagent.ContextMode) != contextModeNone
 }
 
 // IsHiddenChildSession reports whether raw session settings belong to a hidden

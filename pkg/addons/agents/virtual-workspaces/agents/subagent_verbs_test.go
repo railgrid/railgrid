@@ -269,7 +269,11 @@ func TestSubagentVerbsStatusCodes(t *testing.T) {
 }
 
 func TestServiceAccountBlockedOnSharedSubagentChatVerbs(t *testing.T) {
-	f, own := newSubagentFixture(&fakeSubagents{})
+	f, own := newSubagentFixture(&fakeSubagents{
+		steerFn: func(context.Context, engine.SteerSubagentRequest) (bool, assistant.Item, error) {
+			return false, assistant.Item{}, nil
+		},
+	})
 	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"}
 	subSettings, _ := json.Marshal(map[string]any{
 		"kind": "subagent", "parentSessionId": "s-parent", "parentAgentRef": "helper", "owner": "alice",
@@ -289,11 +293,11 @@ func TestServiceAccountBlockedOnSharedSubagentChatVerbs(t *testing.T) {
 		verb string
 		body string
 	}{
-		{"turn", `{"sessionID":"s-shared-guard","content":"hi"}`},
-		{"interrupt", `{"sessionID":"s-shared-guard"}`},
-		{"respond", `{"sessionID":"s-shared-guard","requestID":"r1","approved":true}`},
-		{"edit-session", `{"sessionID":"s-shared-guard","title":"x"}`},
-		{"discard-session", `{"sessionID":"s-shared-guard"}`},
+		{"turn", `{"input":{"sessionID":"s-shared-guard","content":"hi"}}`},
+		{"interrupt", `{"input":{"sessionID":"s-shared-guard"}}`},
+		{"respond", `{"input":{"sessionID":"s-shared-guard","requestID":"r1","approved":true}}`},
+		{"edit-session", `{"input":{"sessionID":"s-shared-guard","title":"x"}}`},
+		{"discard-session", `{"input":{"sessionID":"s-shared-guard"}}`},
 	}
 	for _, tc := range verbs {
 		if w := f.callAs(t, "system:serviceaccount:ns:rogue", http.MethodPost, "agents", "helper", tc.verb, "", tc.body); w.Code != http.StatusForbidden {
@@ -307,5 +311,29 @@ func TestServiceAccountBlockedOnSharedSubagentChatVerbs(t *testing.T) {
 		if w := f.callAs(t, "bob", http.MethodPost, "agents", "helper", tc.verb, "", tc.body); w.Code != http.StatusServiceUnavailable {
 			t.Fatalf("human user %s on shared subagent: want 503 (past guard), got %d %s", tc.verb, w.Code, w.Body)
 		}
+	}
+	// Query-param smuggling must NOT bypass body parsing.
+	qReq := httptest.NewRequest(http.MethodPost, "/?sessionID=nonexistent", strings.NewReader(`{"input":{"sessionID":"s-shared-guard","content":"hi"}}`))
+	qCtx := virtualworkspace.WithRequest(qReq.Context(), virtualworkspace.Request{
+		Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version,
+		Resource: "agents", Name: "helper", Verb: "turn",
+	})
+	qCtx = genericapirequest.WithUser(qCtx, &user.DefaultInfo{Name: "system:serviceaccount:ns:rogue"})
+	qw := httptest.NewRecorder()
+	f.server.ServeHTTP(qw, qReq.WithContext(qCtx))
+	if qw.Code != http.StatusForbidden {
+		t.Fatalf("query-param bypass on turn: want 403, got %d %s", qw.Code, qw.Body)
+	}
+	// Duplicate "input" key must resolve to the last object (matching assistant/verbs/wire.go).
+	dupBody := `{"input":"x","input":{"sessionID":"s-shared-guard","content":"hi"}}`
+	if w := f.callAs(t, "system:serviceaccount:ns:rogue", http.MethodPost, "agents", "helper", "turn", "", dupBody); w.Code != http.StatusForbidden {
+		t.Fatalf("duplicate input bypass on turn: want 403, got %d %s", w.Code, w.Body)
+	}
+	if w := f.callAs(t, "system:serviceaccount:ns:rogue", http.MethodPost, "agents", "helper", "steer", "", dupBody); w.Code != http.StatusForbidden {
+		t.Fatalf("duplicate input bypass on steer: want 403, got %d %s", w.Code, w.Body)
+	}
+	// Malformed JSON from an SA fails closed with 400.
+	if w := f.callAs(t, "system:serviceaccount:ns:rogue", http.MethodPost, "agents", "helper", "turn", "", `{bad`); w.Code != http.StatusBadRequest {
+		t.Fatalf("malformed SA body: want 400, got %d %s", w.Code, w.Body)
 	}
 }
