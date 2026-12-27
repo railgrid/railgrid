@@ -172,7 +172,7 @@ describe('sendableContent', () => {
     expect(readChatDraft(key, storage).contentParts).toEqual([{ type: 'quote', text: 'quoted excerpt' }])
   })
 
-  it('persists inline command chips in drafts while keeping them out of message prose', () => {
+  it('persists inline command chips in drafts while keeping /plan out of message prose', () => {
     const map = new Map<string, string>()
     const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v) }, removeItem: (k: string) => { map.delete(k) } }
     const key = draftKey('ws-1', 'u-1', 'bot-1', '')
@@ -186,6 +186,67 @@ describe('sendableContent', () => {
     expect(inlineMessageParts(parts)).toBeUndefined()
     expect(inlineMessageParts([{ type: 'command', commandID: 'plan', label: 'plan' }, { type: 'text', text: 'hello' }])).toBeUndefined()
     expect(sendableInlineContent([{ type: 'command', commandID: 'plan' }, { type: 'text', text: 'hello' }], 'hello', [], id => id)).toBe('hello')
+
+    // Draft normalization allows /plan alongside at most one non-plan (harness) command chip.
+    writeChatDraft(key, {
+      content: 'check auth',
+      contentParts: [
+        { type: 'command', commandID: 'plan', label: 'plan' },
+        { type: 'command', commandID: 'grill-me', label: 'grill-me' },
+        { type: 'command', commandID: 'compact', label: 'compact' },
+        { type: 'text', text: ' check auth' },
+      ],
+    }, storage)
+    expect(readChatDraft(key, storage).contentParts).toEqual([
+      { type: 'command', commandID: 'plan', label: 'plan' },
+      { type: 'command', commandID: 'grill-me', label: 'grill-me' },
+      { type: 'text', text: ' check auth' },
+    ])
+  })
+
+  it('preserves non-plan command chips in inlineMessageParts and serializes leading /<cmd> in sendableInlineContent', () => {
+    const labelOf = (id: string) => (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id)
+
+    // Bare harness command chip (with trailing composer space).
+    const bare = [
+      { type: 'command' as const, commandID: 'compact', label: 'compact' },
+      { type: 'text' as const, text: ' ' },
+    ]
+    expect(inlineMessageParts(bare)).toEqual([{ type: 'command', commandID: 'compact', label: 'compact' }])
+    expect(sendableInlineContent(bare, ' ', [], labelOf)).toBe('/compact')
+    expect(sendableInlineContent(bare, ' ', [receipt], labelOf)).toBe('/compact')
+
+    // Leading harness command + prose + /plan (stripped) + duplicate second command (dropped).
+    const withPlanAndProse = [
+      { type: 'command' as const, commandID: 'plan', label: 'plan' },
+      { type: 'text' as const, text: ' ' },
+      { type: 'command' as const, commandID: 'grill-me', label: 'grill-me' },
+      { type: 'command' as const, commandID: 'review', label: 'review' },
+      { type: 'text' as const, text: ' design auth  ' },
+    ]
+    expect(inlineMessageParts(withPlanAndProse)).toEqual([
+      { type: 'command', commandID: 'grill-me', label: 'grill-me' },
+      { type: 'text', text: ' design auth' },
+    ])
+    expect(sendableInlineContent(withPlanAndProse, '  design auth  ', [], labelOf)).toBe('/grill-me design auth')
+
+    // Command chip composed with prose, skill chip, and quote chip.
+    const composed = [
+      { type: 'command' as const, commandID: 'grill-me', label: 'grill-me' },
+      { type: 'text' as const, text: ' using ' },
+      { type: 'skill' as const, skillID: 'workspace:deploy' },
+      { type: 'text' as const, text: ' about ' },
+      { type: 'quote' as const, text: 'auth flow' },
+    ]
+    expect(inlineMessageParts(composed)).toEqual(composed)
+    expect(sendableInlineContent(composed, ' using  about ', [], labelOf)).toBe('/grill-me using deploy about "auth flow"')
+
+    // Command chip + multiline quote with no prose.
+    const withQuoteOnly = [
+      { type: 'command' as const, commandID: 'review', label: 'review' },
+      { type: 'quote' as const, text: 'line one\nline two' },
+    ]
+    expect(sendableInlineContent(withQuoteOnly, '', [], labelOf)).toBe('/review\n\n> line one\n> line two')
   })
 })
 

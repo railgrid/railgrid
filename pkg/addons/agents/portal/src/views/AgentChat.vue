@@ -2314,6 +2314,7 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
       inline: true,
       active,
       icon: 'plan',
+      source: 'railgrid',
     })
     seen.add('plan')
   }
@@ -2324,6 +2325,7 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
       description: 'Ask a quick question without interrupting the main conversation.',
       action: true,
       icon: 'side-question',
+      source: 'railgrid',
     })
     seen.add('btw')
   }
@@ -2342,8 +2344,12 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
         label: cmd.name,
         description: cmd.description || `Run /${cmd.name}`,
         action: true,
+        inline: true,
         icon: 'harness',
+        source: 'harness',
+        group: badge,
         badge,
+        ...(cmd.inputHint ? { inputHint: cmd.inputHint } : {}),
       })
     }
   }
@@ -2589,7 +2595,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
   const hasPlanCommandChip = !isHandoff && !isDirect && !props.sideQuestion
     && rawParts.some(part => part.type === 'command' && part.commandID.trim().toLowerCase() === 'plan')
   const promptParts = hasPlanCommandChip
-    ? rawParts.filter(part => part.type !== 'command')
+    ? rawParts.filter(part => part.type !== 'command' || part.commandID.trim().toLowerCase() !== 'plan')
     : rawParts
   const inlineParts = inlineMessageParts(promptParts)
   const labelForSkill = (skillID: string) =>
@@ -2644,7 +2650,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     && !hasAnnotations
     && (!inlineParts || inlineParts.every(part => part.type === 'text'))
   ) {
-    const cmd = parseAgentKitActionCommand(text, composerCommands.value)
+    const cmd = parseAgentKitActionCommand(text, composerCommands.value, { includeInline: true })
     if (cmd?.id === 'plan') {
       const commandDraftKey = currentDraftKey.value
       const commandText = draft.value
@@ -3743,7 +3749,11 @@ const rawHandoffPayload = props.threadId || props.sideQuestion
 let handoffPayload: {
   text: string
   skills: string[]
-  contentParts?: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
+  contentParts?: Array<
+    | { type: 'text'; text: string }
+    | { type: 'skill'; skillID: string }
+    | { type: 'command'; commandID: string; label?: string }
+  >
   model?: string
   reasoningEffortByModel?: Record<string, string>
   project?: string
@@ -3844,11 +3854,18 @@ if (handoffPayload) {
   } else {
     const handedSkills = [...handoffPayload.skills]
     const inlineHanded = inlineMessageParts(baseHandedParts)
-    const fallbackContent = sendableContent(
-      handoffPayload.text,
-      handedAttachments,
-      handedSkills.map(id => (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id)),
-    )
+    const fallbackContent = inlineHanded
+      ? sendableInlineContent(
+          baseHandedParts,
+          handoffPayload.text,
+          handedAttachments,
+          id => (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id),
+        )
+      : sendableContent(
+          handoffPayload.text,
+          handedAttachments,
+          handedSkills.map(id => (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id)),
+        )
     pendingHandoff.value = {
       text: handoffPayload.text,
       skills: handedSkills,

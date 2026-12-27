@@ -137,6 +137,7 @@ function normalizeParts(value: unknown): AgentKitComposerPart[] {
   if (!Array.isArray(value)) return []
   const seenSkills = new Set<string>()
   const seenCommands = new Set<string>()
+  let seenHarnessCommand = false
   let quoteCount = 0
   return value.slice(0, MAX_DRAFT_PARTS).flatMap((part): AgentKitComposerPart[] => {
     if (!part || typeof part !== 'object') return []
@@ -153,6 +154,10 @@ function normalizeParts(value: unknown): AgentKitComposerPart[] {
       const commandID = candidate.commandID.trim()
       const commandKey = commandID.toLowerCase()
       if (!commandID || seenCommands.has(commandKey)) return []
+      if (commandKey !== 'plan') {
+        if (seenHarnessCommand) return []
+        seenHarnessCommand = true
+      }
       seenCommands.add(commandKey)
       const label = typeof candidate.label === 'string' && candidate.label.trim() ? candidate.label.trim().slice(0, 64) : undefined
       return [{ type: 'command', commandID, ...(label ? { label } : {}) }]
@@ -252,11 +257,13 @@ function formatQuotedText(text: string, inline: boolean): string {
   return clean.split('\n').map(line => `> ${line}`).join('\n')
 }
 
-// inlineMessageParts extracts validated inline text, skill, and quote parts when a
-// message carries at least one inline skill or quote token, trimming outer whitespace.
+// inlineMessageParts extracts validated inline text, skill, non-plan command,
+// and quote parts when a message carries at least one inline token, trimming
+// outer whitespace. /plan chips control mode and stay out of sent message parts.
 export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): AgentKitComposerPart[] | undefined {
   if (!Array.isArray(parts) || !parts.length) return undefined
   const seenSkills = new Set<string>()
+  let seenCommand = false
   let quoteCount = 0
   const out: AgentKitComposerPart[] = []
   for (const part of parts.slice(0, MAX_DRAFT_PARTS)) {
@@ -274,6 +281,14 @@ export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): Agen
       out.push({ type: 'skill', skillID })
       continue
     }
+    if (part.type === 'command' && typeof part.commandID === 'string') {
+      const commandID = part.commandID.trim()
+      if (!commandID || commandID.toLowerCase() === 'plan' || seenCommand) continue
+      seenCommand = true
+      const label = typeof part.label === 'string' && part.label.trim() ? part.label.trim().slice(0, 64) : undefined
+      out.push({ type: 'command', commandID, ...(label ? { label } : {}) })
+      continue
+    }
     if (part.type === 'quote' && typeof part.text === 'string') {
       const text = Array.from(part.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
       if (!text || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) continue
@@ -281,7 +296,9 @@ export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): Agen
       out.push({ type: 'quote', text })
     }
   }
-  if (!out.some(part => part.type === 'skill' || part.type === 'quote')) return undefined
+  const hasInlineToken = (list: readonly AgentKitComposerPart[]) =>
+    list.some(part => part.type === 'skill' || part.type === 'quote' || part.type === 'command')
+  if (!hasInlineToken(out)) return undefined
   if (out[0]?.type === 'text') {
     const trimmedStart = out[0].text.replace(/^\s+/, '')
     if (trimmedStart) out[0] = { type: 'text', text: trimmedStart }
@@ -293,12 +310,13 @@ export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): Agen
     if (trimmedEnd) out[lastIndex] = { type: 'text', text: trimmedEnd }
     else out.pop()
   }
-  return out.some(part => part.type === 'skill' || part.type === 'quote') ? out : undefined
+  return hasInlineToken(out) ? out : undefined
 }
 
-// sendableInlineContent builds natural LLM-readable text when inline skill or
-// quote tokens sit inside a sentence (e.g. "how does grill-me work?"), falling
-// back to sendableContent when no prose or inline tokens are present.
+// sendableInlineContent builds natural LLM-readable text when inline command,
+// skill, or quote tokens sit inside a sentence (e.g. "/grill-me design auth"
+// or "how does grill-me work?"), falling back to sendableContent when no prose
+// or inline tokens are present.
 export function sendableInlineContent(
   parts: readonly AgentKitComposerPart[],
   text: string,
@@ -307,18 +325,26 @@ export function sendableInlineContent(
 ): string {
   const inline = inlineMessageParts(parts)
   if (!inline) return sendableContent(text, receipts, [])
-  const hasProse = inline.some(part => part.type === 'text' && part.text.trim().length > 0)
-  const skillLabels = inline.flatMap(part => (part.type === 'skill' ? [resolveSkillLabel(part.skillID)] : []))
-  const quoteParts = inline.filter((part): part is Extract<AgentKitComposerPart, { type: 'quote' }> => part.type === 'quote')
+  const commandPart = inline.find((part): part is Extract<AgentKitComposerPart, { type: 'command' }> => part.type === 'command')
+  const commandPrefix = commandPart ? `/${commandPart.commandID.replace(/^\/+/, '')}` : ''
+  const bodyParts = commandPart ? inline.filter(part => part.type !== 'command') : inline
+  const hasProse = bodyParts.some(part => part.type === 'text' && part.text.trim().length > 0)
+  const skillLabels = bodyParts.flatMap(part => (part.type === 'skill' ? [resolveSkillLabel(part.skillID)] : []))
+  const quoteParts = bodyParts.filter((part): part is Extract<AgentKitComposerPart, { type: 'quote' }> => part.type === 'quote')
   if (!hasProse) {
+    if (commandPrefix) {
+      if (!quoteParts.length) return commandPrefix
+      const renderedQuotes = quoteParts.map(q => formatQuotedText(q.text, false)).filter(Boolean).join('\n\n')
+      return renderedQuotes ? `${commandPrefix}\n\n${renderedQuotes}` : commandPrefix
+    }
     if (!quoteParts.length) return sendableContent('', receipts, skillLabels)
     const renderedQuotes = quoteParts.map(q => formatQuotedText(q.text, false)).filter(Boolean).join('\n\n')
     const extra = sendableContent('', receipts, skillLabels)
     return extra ? `${renderedQuotes}\n\n${extra}` : renderedQuotes
   }
   let out = ''
-  for (let i = 0; i < inline.length; i++) {
-    const part = inline[i]
+  for (let i = 0; i < bodyParts.length; i++) {
+    const part = bodyParts[i]
     if (part.type === 'text') {
       const chunk = part.text
       if (out && !/\s$/.test(out) && chunk && !/^[\s.,!?;:)\]}]/.test(chunk)) out += ' '
@@ -343,7 +369,7 @@ export function sendableInlineContent(
         } else {
           out = block
         }
-        const hasRemainingContent = inline.slice(i + 1).some(rest =>
+        const hasRemainingContent = bodyParts.slice(i + 1).some(rest =>
           (rest.type === 'text' && Boolean(rest.text.trim()))
           || rest.type === 'skill'
           || rest.type === 'quote',
@@ -356,7 +382,9 @@ export function sendableInlineContent(
       }
     }
   }
-  return out.trim()
+  const body = out.trim()
+  if (!commandPrefix) return body
+  return body ? `${commandPrefix} ${body}` : commandPrefix
 }
 
 // newSessionID is a session id made in the browser for a chat not created

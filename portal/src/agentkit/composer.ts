@@ -226,6 +226,76 @@ export interface AgentKitSlashCommand {
   active?: boolean
   badge?: string
   icon?: 'side-question' | 'plan' | 'harness'
+  source?: 'railgrid' | 'harness'
+  group?: string
+  inputHint?: string
+}
+
+export function isPlanCommandID(commandID: string): boolean {
+  return commandID.trim().toLowerCase() === 'plan'
+}
+
+export function isHarnessSlashCommand(command: Pick<AgentKitSlashCommand, 'source' | 'icon'>): boolean {
+  return command.source === 'harness' || command.icon === 'harness'
+}
+
+export type AgentKitDirectPaletteEntry =
+  | { kind: 'command'; section: 'railgrid' | 'harness'; command: AgentKitSlashCommand }
+  | { kind: 'skill'; section: 'railgrid'; skill: AgentKitSkill }
+
+export interface AgentKitDirectPaletteSections {
+  hasHarnessCommands: boolean
+  harnessLabel: string
+  railgridCommands: AgentKitSlashCommand[]
+  skills: AgentKitSkill[]
+  harnessCommands: AgentKitSlashCommand[]
+  showRailgridHeader: boolean
+  showHarnessHeader: boolean
+  skillStartIndex: number
+  harnessStartIndex: number
+  entries: AgentKitDirectPaletteEntry[]
+}
+
+/**
+ * Partition direct-skills palette items into priority-ordered Railgrid and
+ * Harness sections: Railgrid UI commands + enabled Railgrid skills come first,
+ * followed by local harness commands. Section headers only appear when the
+ * agent exposes harness commands.
+ */
+export function buildAgentKitDirectPaletteSections(
+  allActionCommands: readonly AgentKitSlashCommand[],
+  filteredActionCommands: readonly AgentKitSlashCommand[],
+  filteredSkills: readonly AgentKitSkill[],
+): AgentKitDirectPaletteSections {
+  const allHarnessCommands = allActionCommands.filter(isHarnessSlashCommand)
+  const hasHarnessCommands = allHarnessCommands.length > 0
+  const harnessLabel = allHarnessCommands.find((cmd) => cmd.group?.trim())?.group?.trim()
+    || allHarnessCommands.find((cmd) => cmd.badge?.trim())?.badge?.trim()
+    || 'Harness'
+  const railgridCommands = filteredActionCommands.filter((cmd) => !isHarnessSlashCommand(cmd))
+  const harnessCommands = filteredActionCommands.filter(isHarnessSlashCommand)
+  const skills = [...filteredSkills]
+  const skillStartIndex = railgridCommands.length
+  const harnessStartIndex = skillStartIndex + skills.length
+  const showRailgridHeader = hasHarnessCommands && (railgridCommands.length > 0 || skills.length > 0)
+  const showHarnessHeader = hasHarnessCommands && harnessCommands.length > 0
+  const entries: AgentKitDirectPaletteEntry[] = [
+    ...railgridCommands.map((command): AgentKitDirectPaletteEntry => ({ kind: 'command', section: 'railgrid', command })),
+    ...skills.map((skill): AgentKitDirectPaletteEntry => ({ kind: 'skill', section: 'railgrid', skill })),
+    ...harnessCommands.map((command): AgentKitDirectPaletteEntry => ({ kind: 'command', section: 'harness', command })),
+  ]
+  return {
+    hasHarnessCommands,
+    harnessLabel,
+    railgridCommands,
+    skills,
+    harnessCommands,
+    showRailgridHeader,
+    showHarnessHeader,
+    skillStartIndex,
+    harnessStartIndex,
+    entries,
+  }
 }
 
 export function filterAgentKitSlashCommands(query: string, commands: readonly AgentKitSlashCommand[]): AgentKitSlashCommand[] {
@@ -237,13 +307,91 @@ export function filterAgentKitSlashCommands(query: string, commands: readonly Ag
 export function parseAgentKitActionCommand(
   text: string,
   commands: readonly AgentKitSlashCommand[],
+  options?: { includeInline?: boolean },
 ): { id: string; argument: string } | null {
   const match = /^\/([A-Za-z0-9_:-]+)(?:\s+([\s\S]*))?$/u.exec(text.trim())
   if (!match) return null
   const name = match[1].toLowerCase()
-  const command = commands.find((candidate) => candidate.action === true && candidate.id.toLowerCase() === name)
+  const includeInline = options?.includeInline === true
+  const command = commands.find((candidate) =>
+    candidate.action === true
+    && (includeInline || candidate.inline !== true)
+    && candidate.id.toLowerCase() === name,
+  )
   if (!command) return null
   return { id: command.id, argument: (match[2] ?? '').trim() }
+}
+
+/**
+ * Apply an inline slash command chip to composer parts while keeping /plan
+ * independent and enforcing at most one leading non-plan (harness) command chip.
+ */
+export function applyInlineCommandPart(
+  parts: readonly AgentKitComposerPart[],
+  command: Pick<AgentKitSlashCommand, 'id' | 'label'>,
+): AgentKitComposerPart[] {
+  const commandID = command.id.trim()
+  if (!commandID) return [...parts]
+  const label = command.label?.trim() || commandID
+  const nextPart: AgentKitComposerPart = { type: 'command', commandID, label }
+
+  if (isPlanCommandID(commandID)) {
+    if (parts.some((part) => part.type === 'command' && isPlanCommandID(part.commandID))) {
+      return [...parts]
+    }
+    const out: AgentKitComposerPart[] = [nextPart]
+    const first = parts[0]
+    if (!first || first.type !== 'text' || !/^\s/.test(first.text)) {
+      out.push({ type: 'text', text: ' ' })
+    }
+    out.push(...parts)
+    return out
+  }
+
+  const existingIndex = parts.findIndex((part) => part.type === 'command' && !isPlanCommandID(part.commandID))
+  if (existingIndex >= 0) {
+    const existing = parts[existingIndex] as Extract<AgentKitComposerPart, { type: 'command' }>
+    if (existing.commandID.trim().toLowerCase() === commandID.toLowerCase()) {
+      return [...parts]
+    }
+    const out: AgentKitComposerPart[] = []
+    let replaced = false
+    for (const part of parts) {
+      if (part.type === 'command' && !isPlanCommandID(part.commandID)) {
+        if (!replaced) {
+          out.push(nextPart)
+          replaced = true
+        }
+        continue
+      }
+      out.push(part)
+    }
+    return out
+  }
+
+  let insertAt = 0
+  if (parts[0]?.type === 'command' && isPlanCommandID(parts[0].commandID)) {
+    insertAt = 1
+    if (parts[1]?.type === 'text' && /^[ \t]+$/.test(parts[1].text)) {
+      insertAt = 2
+    }
+  }
+  const before = parts.slice(0, insertAt)
+  const after = parts.slice(insertAt)
+  const out: AgentKitComposerPart[] = [...before]
+  if (before.length > 0) {
+    const prev = out[out.length - 1]
+    if (prev.type !== 'text' || !/\s$/.test(prev.text)) {
+      out.push({ type: 'text', text: ' ' })
+    }
+  }
+  out.push(nextPart)
+  const next = after[0]
+  if (!next || next.type !== 'text' || !/^\s/.test(next.text)) {
+    out.push({ type: 'text', text: ' ' })
+  }
+  out.push(...after)
+  return out
 }
 
 export const MAX_AGENTKIT_COMPOSER_PARTS = 64

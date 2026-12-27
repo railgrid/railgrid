@@ -69,7 +69,7 @@ import AIWelcomeCanvas from '@/agentkit/AIWelcomeCanvas.vue'
 import { welcomeFirstName, welcomeGreeting } from '@/agentkit/welcome'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
 import { createAgentAttachmentTransport } from '@/agentkit/attachmentTransport'
-import { draftReceipts, newSessionID } from '@/agentkit/thread/view'
+import { draftCommandIDs, draftReceipts, newSessionID } from '@/agentkit/thread/view'
 import type { AgentKitComposerPart, AgentKitSkill, AgentKitSlashCommand } from '@/agentkit/composer'
 import {
   detectAIModelBrand,
@@ -614,6 +614,7 @@ const homeAttachmentTransport = computed<AgentKitAttachmentTransport | null>(() 
   })
 })
 const draftAttachments = computed(() => draftReceipts(contentParts.value))
+const draftCommands = computed(() => draftCommandIDs(contentParts.value))
 const skillsAvailable = computed(() => Boolean(agent.value) && skillsSupported.value)
 const harnessSessionMeta = ref<{
   harness?: string
@@ -649,14 +650,23 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
         label: name,
         description: cmd.description?.trim() || `Run /${name}`,
         action: true,
+        inline: true,
         icon: 'harness',
+        source: 'harness',
+        group: badge,
         badge,
+        ...(cmd.inputHint ? { inputHint: cmd.inputHint } : {}),
       })
     }
   }
   return cmds
 })
-const canSend = computed(() => (!!draft.value.trim() || selectedSkills.value.length > 0 || draftAttachments.value.length > 0) && !sending.value && !attachmentsPending.value && !!overlay.cluster)
+const canSend = computed(() => (
+  !!draft.value.trim()
+  || selectedSkills.value.length > 0
+  || draftCommands.value.length > 0
+  || draftAttachments.value.length > 0
+) && !sending.value && !attachmentsPending.value && !!overlay.cluster)
 const hasPausedSideChat = computed(() => overlay.available && overlay.open)
 const pausedSession = computed(() => overlay.activeSession)
 const pausedSessionAgent = computed(() => pausedSession.value?.agent || agent.value)
@@ -885,12 +895,14 @@ async function handleComposerInvokeCommand(detail: { id: string; argument: strin
 // Option 2: hands every Home prompt straight into the native Agents conversation
 // UI; app creation prompts create a Project from inside that thread and bind affinity.
 async function send(directPrompt?: unknown) {
-  const prompt = (typeof directPrompt === 'string' ? directPrompt : draft.value).trim()
-  const skillIDs = selectedSkills.value.map(skill => skill.id).filter(Boolean)
-  const attachedReceipts = draftAttachments.value
+  const isDirectPrompt = typeof directPrompt === 'string'
+  const prompt = (isDirectPrompt ? directPrompt : draft.value).trim()
+  const skillIDs = isDirectPrompt ? [] : selectedSkills.value.map(skill => skill.id).filter(Boolean)
+  const commandIDs = isDirectPrompt ? [] : draftCommands.value
+  const attachedReceipts = isDirectPrompt ? [] : draftAttachments.value
   const draftSessionID = pendingSessionID.value
   const ownerKey = homeAttachmentOwnerKey.value
-  if ((!prompt && !skillIDs.length && !attachedReceipts.length) || sending.value || attachmentsPending.value || !overlay.cluster) return
+  if ((!prompt && !skillIDs.length && !commandIDs.length && !attachedReceipts.length) || sending.value || attachmentsPending.value || !overlay.cluster) return
   sending.value = true
   sendError.value = ''
   try {
@@ -934,13 +946,14 @@ async function send(directPrompt?: unknown) {
     if (attachedReceipts.length) {
       input.value?.commitAttachments(attachedReceipts.map(receipt => receipt.id), draftSessionID, ownerKey)
     }
-    if (skillIDs.length || hasPrefs) {
+    const hasInlineParts = !isDirectPrompt && (skillIDs.length > 0 || commandIDs.length > 0)
+    if (hasInlineParts || hasPrefs) {
       offerChatHandoff(
         key,
         prompt,
         Date.now(),
         skillIDs.length ? skillIDs : undefined,
-        skillIDs.length ? contentParts.value : undefined,
+        hasInlineParts ? contentParts.value : undefined,
         hasPrefs
           ? {
               ...(chosenModel ? { model: chosenModel } : {}),

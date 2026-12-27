@@ -854,6 +854,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     writeChatDraft(sourceKey, {
       content: 'deploy the app',
       contentParts: [
+        { type: 'command', commandID: 'grill-me', label: 'grill-me' },
         { type: 'skill', skillID: 'workspace:deploy' },
         { type: 'text', text: 'deploy the app' },
         {
@@ -868,6 +869,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(readChatDraft(targetKey, memStorage)).toEqual({
       content: 'deploy the app',
       contentParts: [
+        { type: 'command', commandID: 'grill-me', label: 'grill-me' },
         { type: 'skill', skillID: 'workspace:deploy' },
         { type: 'text', text: 'deploy the app' },
       ],

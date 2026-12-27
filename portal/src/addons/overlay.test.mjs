@@ -212,6 +212,23 @@ test('a handoff is taken once, by its own key, within its time', () => {
     attachments: [oversizedReceipt, badMimeReceipt],
   })
   assert.equal(handoff.takeChatHandoffPayload(key, 1000), undefined)
+
+  // Non-plan inline command chips survive handoff (capped to one), while /plan is stripped.
+  handoff.offerChatHandoff(
+    key,
+    '',
+    1000,
+    undefined,
+    [
+      { type: 'command', commandID: 'plan', label: 'plan' },
+      { type: 'command', commandID: ' compact ', label: ' compact ' },
+      { type: 'command', commandID: 'review', label: 'review' },
+    ],
+  )
+  assert.deepEqual(handoff.takeChatHandoffPayload(key, 1000), {
+    text: '',
+    contentParts: [{ type: 'command', commandID: 'compact', label: 'compact' }],
+  })
 })
 
 test('a page asks for skills by tag, in the turn\'s data and not in the envelope', () => {

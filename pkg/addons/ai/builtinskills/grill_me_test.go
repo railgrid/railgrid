@@ -51,7 +51,7 @@ func TestGrillMeSkillReplacesProjectSummary(t *testing.T) {
 	if strings.TrimSpace(entry.Description) == "" {
 		t.Fatal("expected non-empty description for grill-me")
 	}
-	for _, want := range []string{"<GRILL_ME>", "ask_user", "(Recommended)", "</GRILL_ME>"} {
+	for _, want := range []string{"<GRILL_ME>", "ask_user", "ask_question", "AskUserQuestion", "(Recommended)", "</GRILL_ME>"} {
 		if !strings.Contains(entry.Content, want) {
 			t.Errorf("expected %q in system:grill-me content:\n%s", want, entry.Content)
 		}

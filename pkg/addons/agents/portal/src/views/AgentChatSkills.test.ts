@@ -157,6 +157,7 @@ describe('AgentChat /skill command palette integration', () => {
         inline: true,
         active: false,
         icon: 'plan',
+        source: 'railgrid',
       },
       { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' },
     ])
@@ -248,6 +249,9 @@ describe('AgentChat /skill command palette integration', () => {
     expect(chatMessageSource).not.toContain('class="agents-page-context"')
     expect(chatMessageSource).toContain('agents-inline-skill')
     expect(chatMessageSource).toContain('data-testid="message-inline-skill"')
+    expect(chatMessageSource).toContain('agents-inline-command')
+    expect(chatMessageSource).toContain('data-testid="message-inline-command"')
+    expect(chatMessageSource).toContain('resolveCommandLabel')
     expect(chatMessageSource).toContain('triggerInlineSkillClick')
     expect(chatMessageSource).toContain('handleInlineSkillKeydown')
     expect(chatMessageSource).toContain("'is-clickable': canOpenSkill")
@@ -318,6 +322,23 @@ describe('AgentChat /skill command palette integration', () => {
     ]
     expect(inlineMessageParts(handoffParts)).toEqual(handoffParts)
     expect(sendableInlineContent(handoffParts, 'how does  work?', [], id => id.replace(/^[^:]+:/, ''))).toBe('how does grill-me work?')
+
+    // Non-plan inline command chips render as inline command tokens alongside text and skills, while /plan is ignored.
+    const withCommand = evalChatMessageInline({
+      id: 'm4',
+      role: 'user',
+      content: '/grill-me design auth',
+      contentParts: [
+        { type: 'command', commandID: 'plan', label: 'plan' },
+        { type: 'command', commandID: 'grill-me', label: 'grill-me' },
+        { type: 'text', text: ' design auth' },
+      ],
+    })
+    expect(withCommand.userHasBubbleContent).toBe(true)
+    expect(withCommand.userInlineParts).toEqual([
+      { type: 'command', commandID: 'grill-me', label: 'grill-me' },
+      { type: 'text', text: ' design auth' },
+    ])
   })
 
   it('merges distinct attachment and skill unavailable reasons without duplicating shared harness copy', async () => {
@@ -381,25 +402,38 @@ describe('AgentChat /skill command palette integration', () => {
     expect(s.composerHasContent.value).toBe(true)
   })
 
-  it('surfaces preview harness commands on turn 0 with harness icon and source badge, preferring live commands once active', async () => {
+  it('surfaces preview harness commands on turn 0 as inline harness commands with source/group metadata, preferring live commands once active', async () => {
     const s = setupAgentChatSkills({
       runtimeType: 'Harness',
       harness: 'antigravity',
       supported: true,
+      catalogSkills: [
+        { id: 'system:grill-me', name: 'grill-me', description: 'Built-in interview.', scope: 'system', enabled: true },
+        { id: 'workspace:deploy', name: 'deploy', description: 'Deploy services.', scope: 'workspace', enabled: true },
+      ],
       previewCommands: [{ name: 'grill-me', description: 'Interview me to align on a plan.' }],
     })
     await nextTick()
     await Promise.resolve()
 
+    // Collision: both the Railgrid platform skill and the Antigravity harness command remain present.
+    expect(s.enabledComposerSkills.value.some((sk: { id: string }) => sk.id === 'system:grill-me')).toBe(true)
     const previewCmd = s.composerCommands.value.find((c: { id: string }) => c.id === 'grill-me')
     expect(previewCmd).toEqual({
       id: 'grill-me',
       label: 'grill-me',
       description: 'Interview me to align on a plan.',
       action: true,
+      inline: true,
       icon: 'harness',
+      source: 'harness',
+      group: 'Antigravity',
       badge: 'Antigravity',
     })
+
+    // A bare harness command chip counts as sendable composer content.
+    s.contentParts.value = [{ type: 'command', commandID: 'grill-me', label: 'grill-me' }]
+    expect(s.composerHasContent.value).toBe(true)
 
     // Once live availableCommands arrive, they take precedence over preview commands.
     s.liveCommandsRef.value = [{ name: 'live-only', description: 'From live session' }]
@@ -407,7 +441,10 @@ describe('AgentChat /skill command palette integration', () => {
     expect(s.composerCommands.value.some((c: { id: string }) => c.id === 'live-only')).toBe(true)
     expect(s.composerCommands.value.some((c: { id: string }) => c.id === 'grill-me')).toBe(false)
     const liveCmd = s.composerCommands.value.find((c: { id: string }) => c.id === 'live-only')
+    expect(liveCmd?.inline).toBe(true)
     expect(liveCmd?.icon).toBe('harness')
+    expect(liveCmd?.source).toBe('harness')
+    expect(liveCmd?.group).toBe('Antigravity')
     expect(liveCmd?.badge).toBe('Antigravity')
 
     // Preview commands scoped to a different session must not leak into this session.
@@ -419,7 +456,9 @@ describe('AgentChat /skill command palette integration', () => {
     await nextTick()
     expect(s.composerCommands.value.some((c: { id: string }) => c.id === 'grill-me')).toBe(true)
 
-    // Ensure AgentChat wires unified getAgentEdgeSessionMeta reactively with activePreviewFolderID.
+    // Ensure AgentChat strips only /plan (preserving harness command chips) and uses sendableInlineContent for handoff optimistic text.
+    expect(chatSource).toContain("part.type !== 'command' || part.commandID.trim().toLowerCase() !== 'plan'")
+    expect(chatSource).toContain('parseAgentKitActionCommand(text, composerCommands.value, { includeInline: true })')
     expect(chatSource).toContain('getAgentEdgeSessionMeta')
     expect(chatSource).toContain('activePreviewFolderID')
   })

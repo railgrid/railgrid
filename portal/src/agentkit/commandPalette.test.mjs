@@ -250,9 +250,130 @@ test('inline command chips render inside the composer input and show active badg
   assert.match(paletteSource, /v-if="command\.active"[^>]*>Active</)
   assert.match(paletteSource, /<Terminal v-else-if="command\.icon === 'harness'"/)
   assert.match(paletteSource, /v-else-if="command\.badge"[^>]*>\{\{\s*command\.badge\s*\}\}</)
+  assert.match(paletteSource, /data-testid="palette-section-railgrid"/)
+  assert.match(paletteSource, /data-testid="palette-section-harness"/)
+  assert.match(paletteSource, /directPaletteSections\.skillStartIndex/)
   assert.match(composerSource, /chip\.className = 'assistant-composer-chip assistant-composer-chip--command'/)
   assert.match(composerSource, /chip\.dataset\.commandID = part\.commandID/)
   assert.match(composerSource, /if \(command\.inline\)/)
+  assert.match(composerSource, /insertLeadingHarnessCommandChip\(command\)/)
   assert.match(composerSource, /part\.type === 'quote' \|\| part\.type === 'command'/)
   assert.match(cssSource, /\.assistant-composer-chip--command\s*\{/)
+  assert.match(cssSource, /\.k-ai-command-palette__section-label--divided\s*\{/)
+})
+
+test('buildAgentKitDirectPaletteSections groups Railgrid above Harness, keeps collisions visible with Railgrid first, and hides headers on non-harness agents', () => {
+  const planCmd = { id: 'plan', label: 'plan', description: 'Toggle plan mode', action: true, inline: true, icon: 'plan', source: 'railgrid' }
+  const btwCmd = { id: 'btw', label: 'btw', description: 'Side question', action: true, icon: 'side-question', source: 'railgrid' }
+  const harnessGrill = { id: 'grill-me', label: 'grill-me', description: 'Antigravity interview', action: true, inline: true, icon: 'harness', source: 'harness', group: 'Antigravity', badge: 'Antigravity' }
+  const harnessCompact = { id: 'compact', label: 'compact', description: 'Compact context', action: true, inline: true, icon: 'harness', source: 'harness', group: 'Antigravity', badge: 'Antigravity' }
+  const allSkills = [
+    { id: 'workspace:deploy', name: 'deploy', description: 'Deploy service', scope: 'workspace', enabled: true },
+    { id: 'system:grill-me', name: 'grill-me', description: 'Built-in interview', scope: 'system', enabled: true },
+  ]
+
+  // Non-harness agent: no section headers rendered.
+  const modelAll = composer.buildAgentKitDirectPaletteSections([planCmd, btwCmd], [planCmd, btwCmd], allSkills)
+  assert.equal(modelAll.hasHarnessCommands, false)
+  assert.equal(modelAll.showRailgridHeader, false)
+  assert.equal(modelAll.showHarnessHeader, false)
+  assert.equal(modelAll.skillStartIndex, 2)
+  assert.deepEqual(
+    modelAll.entries.map((entry) => (entry.kind === 'command' ? `cmd:${entry.command.id}` : `skill:${entry.skill.id}`)),
+    ['cmd:plan', 'cmd:btw', 'skill:workspace:deploy', 'skill:system:grill-me'],
+  )
+
+  // Harness agent with unfiltered list: Railgrid section (UI commands + skills) above Antigravity section.
+  const allAction = [planCmd, btwCmd, harnessGrill, harnessCompact]
+  const harnessAll = composer.buildAgentKitDirectPaletteSections(allAction, allAction, allSkills)
+  assert.equal(harnessAll.hasHarnessCommands, true)
+  assert.equal(harnessAll.harnessLabel, 'Antigravity')
+  assert.equal(harnessAll.showRailgridHeader, true)
+  assert.equal(harnessAll.showHarnessHeader, true)
+  assert.equal(harnessAll.skillStartIndex, 2)
+  assert.equal(harnessAll.harnessStartIndex, 4)
+  assert.deepEqual(
+    harnessAll.entries.map((entry) => `${entry.section}:${entry.kind}:${entry.kind === 'command' ? entry.command.id : entry.skill.id}`),
+    [
+      'railgrid:command:plan',
+      'railgrid:command:btw',
+      'railgrid:skill:workspace:deploy',
+      'railgrid:skill:system:grill-me',
+      'harness:command:grill-me',
+      'harness:command:compact',
+    ],
+  )
+
+  // Collision query ("grill-me"): both stay visible, Railgrid skill is index 0 (default Enter match), Antigravity command is index 1.
+  const grillFilteredCmds = composer.filterAgentKitSlashCommands('grill-me', allAction)
+  const grillFilteredSkills = skillsSearch.filterAssistantSkills(allSkills, 'grill-me')
+  const grillSections = composer.buildAgentKitDirectPaletteSections(allAction, grillFilteredCmds, grillFilteredSkills)
+  assert.equal(grillSections.showRailgridHeader, true)
+  assert.equal(grillSections.showHarnessHeader, true)
+  assert.equal(grillSections.skillStartIndex, 0)
+  assert.equal(grillSections.harnessStartIndex, 1)
+  assert.deepEqual(
+    grillSections.entries.map((entry) => `${entry.section}:${entry.kind}:${entry.kind === 'command' ? entry.command.id : entry.skill.id}`),
+    ['railgrid:skill:system:grill-me', 'harness:command:grill-me'],
+  )
+
+  // Harness-only query ("compact"): only Antigravity header shown.
+  const compactFilteredCmds = composer.filterAgentKitSlashCommands('compact', allAction)
+  const compactFilteredSkills = skillsSearch.filterAssistantSkills(allSkills, 'compact')
+  const compactSections = composer.buildAgentKitDirectPaletteSections(allAction, compactFilteredCmds, compactFilteredSkills)
+  assert.equal(compactSections.showRailgridHeader, false)
+  assert.equal(compactSections.showHarnessHeader, true)
+  assert.deepEqual(
+    compactSections.entries.map((entry) => `${entry.section}:${entry.kind}:${entry.kind === 'command' ? entry.command.id : entry.skill.id}`),
+    ['harness:command:compact'],
+  )
+})
+
+test('parseAgentKitActionCommand skips inline commands by default and applyInlineCommandPart enforces a single leading harness chip', () => {
+  const planCmd = { id: 'plan', label: 'plan', description: 'Toggle plan mode', action: true, inline: true, icon: 'plan', source: 'railgrid' }
+  const btwCmd = { id: 'btw', label: 'btw', description: 'Side question', action: true, icon: 'side-question', source: 'railgrid' }
+  const harnessCmd = { id: 'grill-me', label: 'grill-me', description: 'Interview', action: true, inline: true, icon: 'harness', source: 'harness' }
+  const all = [planCmd, btwCmd, harnessCmd]
+
+  assert.deepEqual(composer.parseAgentKitActionCommand('/btw quick check', all), { id: 'btw', argument: 'quick check' })
+  assert.equal(composer.parseAgentKitActionCommand('/grill-me design auth', all), null)
+  assert.equal(composer.parseAgentKitActionCommand('/plan design auth', all), null)
+  assert.deepEqual(composer.parseAgentKitActionCommand('/plan design auth', all, { includeInline: true }), { id: 'plan', argument: 'design auth' })
+
+  // Inserting first harness command prepends chip + trailing space.
+  const withFirst = composer.applyInlineCommandPart([{ type: 'text', text: 'design auth' }], { id: 'grill-me', label: 'grill-me' })
+  assert.deepEqual(withFirst, [
+    { type: 'command', commandID: 'grill-me', label: 'grill-me' },
+    { type: 'text', text: ' ' },
+    { type: 'text', text: 'design auth' },
+  ])
+
+  // Selecting a second harness command replaces the first rather than stacking.
+  const replaced = composer.applyInlineCommandPart(withFirst, { id: 'compact', label: 'compact' })
+  assert.deepEqual(replaced, [
+    { type: 'command', commandID: 'compact', label: 'compact' },
+    { type: 'text', text: ' ' },
+    { type: 'text', text: 'design auth' },
+  ])
+
+  // /plan stays independent alongside a leading harness command chip.
+  const withPlanFirst = composer.applyInlineCommandPart(
+    [{ type: 'command', commandID: 'plan', label: 'plan' }, { type: 'text', text: ' ' }, { type: 'text', text: 'check auth' }],
+    { id: 'grill-me', label: 'grill-me' },
+  )
+  assert.deepEqual(withPlanFirst, [
+    { type: 'command', commandID: 'plan', label: 'plan' },
+    { type: 'text', text: ' ' },
+    { type: 'command', commandID: 'grill-me', label: 'grill-me' },
+    { type: 'text', text: ' ' },
+    { type: 'text', text: 'check auth' },
+  ])
+  const replacedUnderPlan = composer.applyInlineCommandPart(withPlanFirst, { id: 'review', label: 'review' })
+  assert.deepEqual(replacedUnderPlan, [
+    { type: 'command', commandID: 'plan', label: 'plan' },
+    { type: 'text', text: ' ' },
+    { type: 'command', commandID: 'review', label: 'review' },
+    { type: 'text', text: ' ' },
+    { type: 'text', text: 'check auth' },
+  ])
 })

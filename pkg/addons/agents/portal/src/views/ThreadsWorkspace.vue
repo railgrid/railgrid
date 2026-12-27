@@ -2860,12 +2860,12 @@ function selectComposeAgent(next: string): void {
     if (sourceKey && targetKey) {
       const sourceDraft = readChatDraft(sourceKey)
       const targetDraft = readChatDraft(targetKey)
-      const sourceHasTransferable = Boolean(sourceDraft.content.trim()) || sourceDraft.contentParts.some(part => part.type === 'skill' || part.type === 'quote')
-      const targetHasDraft = Boolean(targetDraft.content.trim()) || targetDraft.contentParts.some(part => part.type === 'attachment' || part.type === 'skill' || part.type === 'quote')
+      const sourceHasTransferable = Boolean(sourceDraft.content.trim()) || sourceDraft.contentParts.some(part => part.type === 'skill' || part.type === 'quote' || part.type === 'command')
+      const targetHasDraft = Boolean(targetDraft.content.trim()) || targetDraft.contentParts.some(part => part.type === 'attachment' || part.type === 'skill' || part.type === 'quote' || part.type === 'command')
       if (sourceHasTransferable && !targetHasDraft) {
         writeChatDraft(targetKey, {
           content: sourceDraft.content,
-          contentParts: sourceDraft.contentParts.filter(part => part.type === 'text' || part.type === 'skill' || part.type === 'quote'),
+          contentParts: sourceDraft.contentParts.filter(part => part.type === 'text' || part.type === 'skill' || part.type === 'quote' || part.type === 'command'),
         })
         if (!sourceDraft.contentParts.some(part => part.type === 'attachment')) {
           writeChatDraft(sourceKey, { content: '', contentParts: [] })
