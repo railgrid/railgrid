@@ -1579,7 +1579,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(chatSource).toContain("emit('pull-requests-change', items)")
 
     expect(workspaceSource).toContain('@pull-requests-change="onPullRequestsChange"')
-    expect(workspaceSource).toContain(':pull-requests="activeThreadPullRequests"')
+    expect(workspaceSource).toContain(':pull-requests="mergedPullRequests"')
     expect(workspaceSource).toContain('<ThreadOverviewPopover')
     expect(workspaceSource).toContain('@open-pull-request="openPullRequestExternal"')
     const onPRsFn = workspaceSource.match(/function onPullRequestsChange\([\s\S]*?\n\}\n/)?.[0] ?? ''
@@ -7003,6 +7003,11 @@ describe('round-3 delegated guards in ThreadsWorkspace', () => {
     expect(workspaceSource).toContain('else if (sameThread && (prevStatus === \'running\' || prevStatus === \'queued\'))')
     expect(workspaceSource).toContain('if (drilledChild.value || isHiddenChildSession(updated)) return')
     expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild)"')
+    expect(workspaceSource).toContain('async function persistParentSessionProjectsDirect(')
+    expect(workspaceSource).toContain('if (drilledChild.value) {\n        await persistParentSessionProjectsDirect(agentName, targetID, remaining)')
+    expect(workspaceSource).toContain('v-if="mergedPullRequests.length"')
+    expect(workspaceSource).toContain(':pull-requests="mergedPullRequests"')
+    expect(workspaceSource).not.toContain(':pull-requests="activeThreadPullRequests"')
 
     const openChildSlice = workspaceSource.match(
       /function openDelegatedChild\(child: SubagentChildEntry\): void \{[\s\S]*?\n\}/,

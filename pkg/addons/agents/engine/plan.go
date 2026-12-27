@@ -146,7 +146,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		add(tools.AskUser())
 		add(a.generativeUITools(tc))
 		add(a.focusTools(tc))
-	} else if _, isSub := ParseSubagentSettings(tc.Session.Settings); isSub {
+	} else if subagentAllowsParentUI(tc.Session.Settings) {
 		add(a.readUITools(tc))
 	}
 	if a.hooks.Attachments != nil {
