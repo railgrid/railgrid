@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -595,32 +596,72 @@ func TestWave2ServerRegressions(t *testing.T) {
 	close(releaseElic)
 	waitForPhase(t, r, receipt.AttemptID, runner.PhaseCompleted)
 
-	// 3. purgeSessionsLocked preserves stale warm sessions and purges stale non-warm sessions past window.
-	staleAt := time.Now().Add(-time.Duration(r.cfg.ParkedAttemptRetentionHours+24) * time.Hour)
-	r.mu.Lock()
-	r.state.Sessions["ses-stale-warm"] = &sessionRecord{
-		Info: runner.SessionInfo{
-			SessionID: "ses-stale-warm",
-			Warm:      true,
-			UpdatedAt: staleAt,
+	// 3. purgeSessionsLocked purges stale inactive Warm=true sessions, retains active
+	// sessions regardless of age, and caps inactive Warm=true sessions at defaultMaxRetainedSessions.
+	now := time.Now()
+	staleAt := now.Add(-time.Duration(r.cfg.ParkedAttemptRetentionHours+24) * time.Hour)
+	rRet, err := New(Config{
+		RunnerID: "test-runner-ret",
+		Version:  "test",
+		StateDir: t.TempDir(),
+		Token:    "test-token",
+		Listen:   "127.0.0.1:0",
+	}, &fakeAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rRet.Close() })
+	rRet.mu.Lock()
+	rRet.state.Attempts["att-active"] = &attemptRecord{
+		Receipt: runner.Receipt{
+			AttemptID: "att-active",
+			SessionID: "ses-stale-active",
+			Phase:     runner.PhaseRunning,
 		},
 	}
-	r.state.Sessions["ses-stale"] = &sessionRecord{
-		Info: runner.SessionInfo{
-			SessionID: "ses-stale",
-			Warm:      false,
-			UpdatedAt: staleAt,
-		},
+	rRet.state.Sessions["ses-stale-active"] = &sessionRecord{
+		Info: runner.SessionInfo{SessionID: "ses-stale-active", Warm: true, UpdatedAt: staleAt},
 	}
-	purged := r.purgeSessionsLocked(time.Now())
-	_, warmStillThere := r.state.Sessions["ses-stale-warm"]
-	_, staleStillThere := r.state.Sessions["ses-stale"]
-	r.mu.Unlock()
-	if !warmStillThere {
-		t.Fatal("purgeSessionsLocked must retain warm sessions even past retention window")
+	rRet.state.Sessions["ses-stale-warm"] = &sessionRecord{
+		Info: runner.SessionInfo{SessionID: "ses-stale-warm", Warm: true, UpdatedAt: staleAt},
 	}
-	if purged < 1 || staleStillThere {
-		t.Fatalf("purgeSessionsLocked = %d staleStillThere=%v, want >=1 and false", purged, staleStillThere)
+	rRet.state.Sessions["ses-stale"] = &sessionRecord{
+		Info: runner.SessionInfo{SessionID: "ses-stale", Warm: false, UpdatedAt: staleAt},
+	}
+	purged := rRet.purgeSessionsLocked(now)
+	_, activeStillThere := rRet.state.Sessions["ses-stale-active"]
+	_, warmStillThere := rRet.state.Sessions["ses-stale-warm"]
+	_, staleStillThere := rRet.state.Sessions["ses-stale"]
+	rRet.mu.Unlock()
+	if !activeStillThere {
+		t.Fatal("purgeSessionsLocked must retain sessions referenced by non-terminal attempts")
+	}
+	if purged != 2 || warmStillThere || staleStillThere {
+		t.Fatalf("purgeSessionsLocked = %d warmStillThere=%v staleStillThere=%v, want 2, false, false", purged, warmStillThere, staleStillThere)
+	}
+
+	// Verify oldest-first cap applies to inactive Warm=true sessions within the retention window.
+	rRet.mu.Lock()
+	delete(rRet.state.Attempts, "att-active")
+	delete(rRet.state.Sessions, "ses-stale-active")
+	totalCap := defaultMaxRetainedSessions + 5
+	for i := range totalCap {
+		id := fmt.Sprintf("ses-cap-%03d", i)
+		rRet.state.Sessions[id] = &sessionRecord{
+			Info: runner.SessionInfo{
+				SessionID: id,
+				Warm:      true,
+				UpdatedAt: now.Add(-time.Duration(totalCap-i) * time.Second),
+			},
+		}
+	}
+	capPurged := rRet.purgeSessionsLocked(now)
+	remaining := len(rRet.state.Sessions)
+	_, oldestStillThere := rRet.state.Sessions["ses-cap-000"]
+	_, newestStillThere := rRet.state.Sessions[fmt.Sprintf("ses-cap-%03d", totalCap-1)]
+	rRet.mu.Unlock()
+	if capPurged != 5 || remaining != defaultMaxRetainedSessions || oldestStillThere || !newestStillThere {
+		t.Fatalf("cap purge: purged=%d remaining=%d oldestStillThere=%v newestStillThere=%v", capPurged, remaining, oldestStillThere, newestStillThere)
 	}
 
 	// 4. SetSessionConfig enforces MaxPermissionMode and rejects model/effort by category.

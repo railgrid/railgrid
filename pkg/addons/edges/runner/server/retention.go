@@ -211,9 +211,13 @@ func (r *Runner) purgeSessionsLocked(now time.Time) int {
 			removed++
 			continue
 		}
-		if activeSessions[id] || rec.Info.Warm {
+		if activeSessions[id] {
 			continue
 		}
+		// Do not exempt rec.Info.Warm from TTL or the retained-session cap:
+		// Warm is set on turn completion and is not cleared when SessionPool.Reap
+		// evicts idle processes, while DefaultPoolMaxSessions (16) << defaultMaxRetainedSessions (500)
+		// keeps genuinely warm sessions among the most recently updated.
 		seen := rec.Info.UpdatedAt
 		if !seen.IsZero() && now.Sub(seen) > window {
 			delete(r.state.Sessions, id)

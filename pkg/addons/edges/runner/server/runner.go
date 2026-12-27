@@ -1830,6 +1830,7 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 		if attempt.Receipt.SessionID != "" {
 			if rec := r.state.Sessions[attempt.Receipt.SessionID]; rec != nil {
 				rec.Info.Warm = false
+				rec.Info.UpdatedAt = eventNow()
 			}
 		}
 		delete(r.running, attemptID)
@@ -1848,6 +1849,7 @@ func (r *Runner) execute(ctx context.Context, launch harness.Launch, attemptID s
 			warm := runErr == nil && !shutdown && !launch.Ephemeral && !attempt.LimitExceeded && !durationExceeded && !attempt.CancelPending &&
 				(phase == runner.PhaseCompleted || phase == runner.PhaseNeedsInput)
 			rec.Info.Warm = warm
+			rec.Info.UpdatedAt = eventNow()
 		}
 	}
 	if result.SessionID != "" && result.SessionID != attempt.Receipt.SessionID {
