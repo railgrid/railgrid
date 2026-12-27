@@ -149,24 +149,37 @@ func (p *Projector) ProjectRun(ctx context.Context, c client.Client, name string
 		}
 		repo = p.settleRepository(ctx, c, &run, turn)
 	}
-	var turnWorkspaceKey, turnBranch string
-	if p.Turns != nil && turn.SessionID != "" {
-		if sess, serr := p.Turns.GetSession(ctx, assistant.Scope{Cluster: turn.Cluster, OwnerKind: OwnerKind, Owner: run.Spec.AgentRef}, assistant.Viewer{System: true}, turn.SessionID); serr == nil {
-			if rec, hasRec := EdgeWorkspaceReceiptFromState(sess.RuntimeState); hasRec {
-				turnWorkspaceKey = strings.TrimSpace(rec.WorkspaceKey)
-				turnBranch = strings.TrimSpace(rec.Branch)
-			}
-			if turnWorkspaceKey == "" {
-				turnWorkspaceKey = ownWorkspaceKey(sess.RuntimeState)
-			}
-		}
-	}
+	var (
+		sessionLookedUp  bool
+		turnWorkspaceKey string
+		turnBranch       string
+	)
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := c.Get(ctx, types.NamespacedName{Name: name}, &run); err != nil {
 			return err
 		}
 		if agentsv1alpha1.RunFinished(run.Status.Phase) {
 			return nil
+		}
+		if !sessionLookedUp && p.Turns != nil && turn.SessionID != "" {
+			sessionLookedUp = true
+			if ownerUID := runAgentUID(ctx, c, &run); ownerUID != "" {
+				scope := assistant.Scope{
+					Cluster:   turn.Cluster,
+					OwnerKind: OwnerKind,
+					Owner:     run.Spec.AgentRef,
+					OwnerUID:  ownerUID,
+				}
+				if sess, serr := p.Turns.GetSession(ctx, scope, assistant.Viewer{System: true}, turn.SessionID); serr == nil {
+					if rec, hasRec := EdgeWorkspaceReceiptFromState(sess.RuntimeState); hasRec {
+						turnWorkspaceKey = strings.TrimSpace(rec.WorkspaceKey)
+						turnBranch = strings.TrimSpace(rec.Branch)
+					}
+					if turnWorkspaceKey == "" {
+						turnWorkspaceKey = ownWorkspaceKey(sess.RuntimeState)
+					}
+				}
+			}
 		}
 		attempt, unattended := Attempt(turn), run.Spec.Delivery != nil && run.Spec.Delivery.Kind != ""
 		if nothingRan && unattended && attempt < p.maxAttempts() && !CancelRequested(&run) {
@@ -598,4 +611,23 @@ func postCallback(ctx context.Context, client *http.Client, cb *store.RunCallbac
 		return fmt.Errorf("the callback answered HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func runAgentUID(ctx context.Context, c client.Client, run *agentsv1alpha1.Run) string {
+	if run == nil || run.Spec.AgentRef == "" {
+		return ""
+	}
+	for _, ref := range run.OwnerReferences {
+		if ref.Kind == "Agent" && ref.Name == run.Spec.AgentRef && ref.UID != "" {
+			return string(ref.UID)
+		}
+	}
+	if c == nil {
+		return ""
+	}
+	var agent agentsv1alpha1.Agent
+	if err := c.Get(ctx, types.NamespacedName{Name: run.Spec.AgentRef}, &agent); err == nil && agent.UID != "" {
+		return string(agent.UID)
+	}
+	return ""
 }
