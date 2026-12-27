@@ -231,12 +231,9 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 		turnOwner = createdBy
 	}
 	allowExisting := func(sess assistant.Session) (bool, string) {
-		if sess.Visibility == assistant.VisibilityShared {
-			return true, ""
-		}
 		existingSub, ok := ParseSubagentSettings(sess.Settings)
 		if !ok {
-			return false, ""
+			return sess.Visibility == assistant.VisibilityShared, ""
 		}
 		owner := strings.TrimSpace(existingSub.Owner)
 		if owner == "" {
@@ -246,20 +243,22 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 		if pAgent == "" {
 			pAgent = req.Scope.Owner
 		}
-		if owner != "" && req.SubagentAuthSignature != "" && VerifySubagentAuthSignature(a.signingKey, req.Scope.Cluster, req.Scope.OwnerUID, pAgent, existingSub.ParentSessionID, owner, string(sess.Visibility), sess.ID, req.SubagentAuthSignature) {
-			return true, owner
+		turnUser := ""
+		if sess.Visibility == assistant.VisibilityPrivate {
+			turnUser = owner
 		}
-		if owner != "" && req.SubagentAuthorized && (owner == strings.TrimSpace(req.Owner) || owner == actor) {
-			return true, owner
+		if req.SubagentAuthSignature != "" && VerifySubagentAuthSignature(a.signingKey, req.Scope.Cluster, req.Scope.OwnerUID, pAgent, existingSub.ParentSessionID, owner, string(sess.Visibility), sess.ID, req.SubagentAuthSignature) {
+			if sess.Visibility == assistant.VisibilityPrivate && owner == "" {
+				return false, ""
+			}
+			return true, turnUser
 		}
-		if owner != "" && a.hooks != nil && a.hooks.Store != nil {
-			for _, candidate := range []string{actor, strings.TrimPrefix(actor, "/")} {
-				if candidate == "" {
-					continue
-				}
-				if okGrant, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Scope.Cluster, candidate, pAgent, existingSub.ParentSessionID, owner); gerr == nil && okGrant {
-					return true, owner
-				}
+		if req.SubagentAuthorized {
+			if sess.Visibility == assistant.VisibilityShared {
+				return true, ""
+			}
+			if owner != "" && owner == strings.TrimSpace(req.Owner) {
+				return true, owner
 			}
 		}
 		return false, ""

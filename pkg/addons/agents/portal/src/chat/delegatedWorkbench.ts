@@ -160,9 +160,12 @@ export function mergeDelegatedPullRequests(
       if (!parsed) continue
       const existingIdx = indexByKey.get(parsed.key)
       if (existingIdx !== undefined) {
-        out[existingIdx] = {
-          ...out[existingIdx],
-          state,
+        const curState = out[existingIdx].state
+        if (state === 'merged' || (state === 'closed' && curState !== 'merged') || !curState) {
+          out[existingIdx] = {
+            ...out[existingIdx],
+            state,
+          }
         }
         continue
       }

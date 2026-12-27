@@ -252,4 +252,18 @@ func TestSubagentVerbsStatusCodes(t *testing.T) {
 	if createdRun.Labels[agentsv1alpha1.RunSubagentGroupLabel] != "g-1" {
 		t.Fatalf("expected continuation run labeled %s=g-1, got %v", agentsv1alpha1.RunSubagentGroupLabel, createdRun.Labels)
 	}
+
+	// Inbox honors delegation grants for private subagent sessions and hides them from ungranted callers.
+	if _, err := f.turns.CreateRequest(context.Background(), assistant.Request{
+		ID: "req-priv-1", Scope: scope, SessionID: "s-priv-sub", TurnID: "t-sub-1",
+		Kind: assistant.RequestInput, Prompt: "Which branch?", State: assistant.RequestPending,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.callAs(t, "sa-orchestrator", http.MethodGet, "agents", "helper", "inbox", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "req-priv-1") {
+		t.Fatalf("expected granted SA inbox to include private subagent question, got %d %s", w.Code, w.Body)
+	}
+	if w := f.callAs(t, "sa-other", http.MethodGet, "agents", "helper", "inbox", "", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "req-priv-1") {
+		t.Fatalf("expected ungranted SA inbox to hide private subagent question, got %d %s", w.Code, w.Body)
+	}
 }

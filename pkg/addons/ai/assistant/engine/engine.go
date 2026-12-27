@@ -27,6 +27,7 @@ limitations under the License.
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -321,8 +322,11 @@ func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer 
 		}
 	}
 	if !viewer.System {
-		update.Settings = reconcileServerOwnedSettings(before.Settings, update.Settings, update.Title != nil)
-		update.SettingsPatch = reconcileServerOwnedSettingsPatch(before.Settings, update.SettingsPatch)
+		var err error
+		update.Settings, update.SettingsPatch, err = reconcileEditSettings(before.Settings, update.Settings, update.SettingsPatch, update.Title != nil)
+		if err != nil {
+			return assistant.Session{}, err
+		}
 	}
 	session, err := e.cfg.Store.UpdateSession(ctx, scope, id, update)
 	if err != nil {
@@ -473,6 +477,62 @@ func reconcileServerOwnedSettingsPatch(beforeRaw, patchRaw json.RawMessage) json
 		return patchRaw
 	}
 	return next
+}
+
+func reconcileEditSettings(beforeRaw, updateRaw, patchRaw json.RawMessage, titleEdited bool) (json.RawMessage, json.RawMessage, error) {
+	var beforeObj map[string]any
+	if len(beforeRaw) > 0 {
+		_ = json.Unmarshal(beforeRaw, &beforeObj)
+	}
+	beforeHasAuto := false
+	if beforeObj != nil {
+		_, beforeHasAuto = beforeObj["autoTitle"]
+	}
+	beforeKind, _ := beforeObj["kind"].(string)
+	beforeHasProtected := strings.TrimSpace(beforeKind) == "subagent" || (beforeHasAuto && !titleEdited)
+
+	// SettingsPatch path: never synthesize update.Settings alongside SettingsPatch.
+	if len(patchRaw) > 0 && updateRaw == nil {
+		reconciledPatch := reconcileServerOwnedSettingsPatch(beforeRaw, patchRaw)
+		if titleEdited && beforeHasAuto {
+			merged := make(map[string]any, len(beforeObj))
+			for k, v := range beforeObj {
+				if k != "autoTitle" {
+					merged[k] = v
+				}
+			}
+			var patchObj map[string]any
+			if len(reconciledPatch) > 0 && json.Unmarshal(reconciledPatch, &patchObj) == nil {
+				for k, v := range patchObj {
+					if v == nil {
+						delete(merged, k)
+					} else {
+						merged[k] = v
+					}
+				}
+			}
+			preserveServerSubagentFields(beforeObj, merged)
+			delete(merged, "autoTitle")
+			out, err := json.Marshal(merged)
+			if err != nil {
+				return updateRaw, patchRaw, err
+			}
+			return out, nil, nil
+		}
+		return nil, reconciledPatch, nil
+	}
+
+	if updateRaw != nil {
+		trimmed := bytes.TrimSpace(updateRaw)
+		if bytes.Equal(trimmed, []byte("null")) || len(trimmed) == 0 {
+			if beforeHasProtected {
+				updateRaw = json.RawMessage(`{}`)
+			}
+		} else if len(trimmed) > 0 && trimmed[0] != '{' && (beforeHasProtected || (beforeHasAuto && titleEdited)) {
+			return nil, nil, fmt.Errorf("%w: settings must be a JSON object", ErrInvalid)
+		}
+	}
+	return reconcileServerOwnedSettings(beforeRaw, updateRaw, titleEdited), reconcileServerOwnedSettingsPatch(beforeRaw, patchRaw), nil
 }
 
 // reconcileServerOwnedSettings protects server-owned "autoTitle" and subagent

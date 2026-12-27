@@ -205,6 +205,44 @@ describe('delegatedWorkbench', () => {
     expect(() => buildVerbTargetPath('root:ws', {
       group: 'sample.example.com', version: 'v1alpha1', resource: 'items', name: 'my-item', verb: 'cancel?x=1',
     })).toThrow()
+    expect(() => buildVerbTargetPath('root:ws', {
+      group: '..', version: 'v1alpha1', resource: 'items', name: 'my-item', verb: 'cancel',
+    })).toThrow()
+    expect(() => buildVerbTargetPath('root:ws', {
+      group: 'sample.example.com', version: '..', resource: 'items', name: 'my-item', verb: 'cancel',
+    })).toThrow()
+    expect(() => buildVerbTargetPath('root:ws', {
+      group: 'sample.example.com', version: 'v1alpha1', resource: '.', name: 'my-item', verb: 'cancel',
+    })).toThrow()
+    expect(() => buildVerbTargetPath('root:ws', {
+      group: 'sample.example.com', version: 'v1alpha1', resource: 'items', name: '..', verb: 'cancel',
+    })).toThrow()
+    expect(() => buildVerbTargetPath('root:ws', {
+      group: 'sample.example.com', version: 'v1alpha1', resource: 'items', name: 'my-item', verb: '.',
+    })).toThrow()
+
+    // Does not downgrade merged/closed PRs back to open when a group has a non-terminal status.
+    const noDowngrade = mergeDelegatedPullRequests([
+      {
+        key: 'github:github.com:org/repo#5',
+        provider: 'github',
+        host: 'github.com',
+        owner: 'org',
+        repo: 'repo',
+        number: 5,
+        title: 'PR #5',
+        url: 'https://github.com/org/repo/pull/5',
+        state: 'merged',
+      },
+    ], groupSubagentChildren([
+      child({
+        subagent: {
+          ...child().subagent,
+          groupStatus: { label: 'Done', tone: 'success', badges: [{ label: 'PR #5', href: 'https://github.com/org/repo/pull/5' }] },
+        },
+      }),
+    ]))
+    expect(noDowngrade[0].state).toBe('merged')
   })
 
   it('preserves and strips the delegated workbench tab across edge/project enrichment', () => {

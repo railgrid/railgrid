@@ -498,3 +498,82 @@ func TestRunControllerRejectsUnauthorizedSubagentAndMixedSession(t *testing.T) {
 		t.Fatalf("expected mixed sessionId+session run Failed, got %s", got.Status.Phase)
 	}
 }
+
+func TestScheduleRunAndRetryAllowSessionSettings(t *testing.T) {
+	ctx := context.Background()
+	eng := &fakeEngine{turns: assistantmemory.New(), key: []byte("run-controller-test-key-32-byte!")}
+	r, c, _ := setup(t, eng)
+
+	// 1. Schedule Run with both SessionID and Spec.Session (including Model) succeeds on attempt 1.
+	schedRun := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "r-sched-sess",
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{
+			AgentRef:  "helper",
+			Trigger:   agentsv1alpha1.RunTriggerSchedule,
+			SessionID: "schedule-uid-1",
+			Delivery:  &agentsv1alpha1.RunDelivery{Kind: agentsv1alpha1.DeliverySchedule, SourceName: "daily"},
+			Session:   &agentsv1alpha1.RunSessionSettings{Title: "Daily", Model: "claude-sonnet-4-6"},
+		},
+	}
+	if err := c.Create(ctx, schedRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, schedRun.Name, "report"); err != nil {
+		t.Fatal(err)
+	}
+	// Note: helper agent in setup() is Model runtime; update to Harness so Session.Model validates.
+	var ag agentsv1alpha1.Agent
+	if err := c.Get(ctx, client.ObjectKey{Name: "helper"}, &ag); err != nil {
+		t.Fatal(err)
+	}
+	ag.Spec.Runtime = agentsv1alpha1.AgentRuntime{
+		Type: agentsv1alpha1.RuntimeHarness,
+		Harness: &agentsv1alpha1.AgentHarnessRuntime{
+			EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "dev"},
+			Harness: agentsv1alpha1.HarnessClaude,
+		},
+	}
+	if err := c.Update(ctx, &ag); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, schedRun.Name)
+	got := reconcileRun(t, r, c, schedRun.Name)
+	if got.Status.Phase == agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected schedule run with sessionId+session to succeed, got Failed: %s", got.Status.Message)
+	}
+	if len(eng.requests) == 0 || eng.requests[0].Model != "claude-sonnet-4-6" {
+		t.Fatalf("expected schedule run to preserve session.model, got %+v", eng.requests)
+	}
+
+	// 2. Retry (attempt 2) on a Run with Spec.Session != nil and empty Spec.SessionID succeeds.
+	retryRun := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "r-retry-sess",
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{
+			AgentRef: "helper",
+			Trigger:  agentsv1alpha1.RunTriggerAPI,
+			Session:  &agentsv1alpha1.RunSessionSettings{Title: "Retry Test", Model: "claude-sonnet-4-6"},
+		},
+	}
+	if err := c.Create(ctx, retryRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, retryRun.Name, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, retryRun.Name)
+	prevReqs := len(eng.requests)
+	var latest agentsv1alpha1.Run
+	_ = c.Get(ctx, client.ObjectKey{Name: retryRun.Name}, &latest)
+	if _, err := r.start(ctx, c, fakes.Cluster, &latest, &ag, 2, "s-from-attempt-1"); err != nil {
+		t.Fatalf("expected retry attempt 2 with spec.session to succeed, got %v", err)
+	}
+	if len(eng.requests) != prevReqs+1 || eng.requests[len(eng.requests)-1].SessionID != "s-from-attempt-1" {
+		t.Fatalf("expected retry start request on s-from-attempt-1, got %+v", eng.requests[prevReqs:])
+	}
+}

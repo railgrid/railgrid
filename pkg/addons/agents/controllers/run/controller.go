@@ -361,17 +361,19 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	case failed != "":
 		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, failed)
 	}
-	if session != "" && run.Spec.Session != nil {
-		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "session settings cannot be combined with sessionId")
+	ns := runs.NormalizeSession(run.Spec.Session)
+	isScheduleDelivery := run.Spec.Delivery != nil && run.Spec.Delivery.Kind == agentsv1alpha1.DeliverySchedule
+	if run.Spec.SessionID != "" && ns != nil {
+		if ns.Kind == "subagent" || ns.Visibility == "private" || !isScheduleDelivery {
+			return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "session settings cannot be combined with sessionId")
+		}
 	}
 	if err := runs.ValidateSession(run.Spec.Session, agent, run.Spec.Repository != nil); err != nil {
 		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, err.Error())
 	}
 	var subagentAuthorized bool
 	var subagentAuthSig string
-	if session != "" {
-		subagentAuthSig = strings.TrimSpace(run.Annotations[engine.RunSubagentAuthAnnotation])
-	} else if ns := runs.NormalizeSession(run.Spec.Session); ns != nil && (ns.Kind == "subagent" || ns.Visibility == "private") {
+	if ns != nil && (ns.Kind == "subagent" || ns.Visibility == "private") {
 		parentAgent := ns.ParentAgentRef
 		if parentAgent == "" {
 			parentAgent = agent.Name
@@ -382,6 +384,8 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 		}
 		subagentAuthorized = true
 		subagentAuthSig = sig
+	} else if run.Spec.SessionID != "" {
+		subagentAuthSig = strings.TrimSpace(run.Annotations[engine.RunSubagentAuthAnnotation])
 	}
 	actor := "run/" + run.Name
 	if d := run.Spec.Delivery; d != nil && d.SourceName != "" {
@@ -389,14 +393,15 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	}
 	sessionTitle, sessionSettings, sessionVis, sessionOwner, sessionModel := runSession(run)
 	var reqModel, reqEffort string
-	if session != "" {
-		sessionOwner = ""
-		if hs := run.Spec.HarnessSettings; hs != nil {
-			reqModel = strings.TrimSpace(hs.Model)
-			reqEffort = strings.TrimSpace(hs.ReasoningEffort)
-		}
-	} else {
+	if hs := run.Spec.HarnessSettings; hs != nil {
+		reqModel = strings.TrimSpace(hs.Model)
+		reqEffort = strings.TrimSpace(hs.ReasoningEffort)
+	}
+	if reqModel == "" {
 		reqModel = sessionModel
+	}
+	if run.Spec.SessionID != "" {
+		sessionOwner = ""
 	}
 	turn, err := r.Engine.Start(ctx, engine.StartRequest{
 		Scope:                 assistant.Scope{Cluster: cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)},
