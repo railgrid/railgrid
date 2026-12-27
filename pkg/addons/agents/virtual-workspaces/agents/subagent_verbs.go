@@ -93,6 +93,7 @@ type wakeRequest struct {
 	Summary        string `json:"summary"`
 	Tone           string `json:"tone,omitempty"`
 	Content        string `json:"content"`
+	Owner          string `json:"owner,omitempty"`
 }
 
 func (s *Server) wakeAgent(w http.ResponseWriter, r *http.Request, c *call) {
@@ -117,6 +118,7 @@ func (s *Server) wakeAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		Summary:        in.Summary,
 		Tone:           in.Tone,
 		Content:        in.Content,
+		Owner:          in.Owner,
 		Caller:         c.caller,
 		Viewer:         callerViewer(r),
 	})
