@@ -58,8 +58,9 @@ const DefaultResync = 60 * time.Second
 const DefaultBasePort = 8787
 
 const (
-	defaultProbeDeadline = 3 * time.Second
+	defaultProbeDeadline = 15 * time.Second
 	defaultProbeTimeout  = 2 * time.Second
+	defaultPendingRetry  = 3 * time.Second
 	// stopTimeout bounds a stop. It is longer than the supervisor's SIGTERM
 	// grace so the child gets its full drain window before the agent gives up
 	// waiting — an in-flight attempt is persisted and parked in that window.
@@ -94,8 +95,9 @@ type Options struct {
 	// cache exists yet and is never consulted again, which is the whole of the
 	// "config wins over flags" rule.
 	Seed Setting
-	// Resync, BasePort, probe and backoff knobs; zero means the default.
+	// Resync, PendingRetry, BasePort, probe and backoff knobs; zero means the default.
 	Resync         time.Duration
+	PendingRetry   time.Duration
 	BasePort       int
 	ProbeDeadline  time.Duration
 	ProbeTimeout   time.Duration
@@ -126,9 +128,12 @@ type Manager struct {
 	cfg  childConfig
 
 	// reconcileMu serializes converge passes. The watch handler, the resync
-	// ticker and the initial apply all call the same code, and two of them
+	// timer and the initial apply all call the same code, and two of them
 	// running at once could start the same harness twice or race on a port.
 	reconcileMu sync.Mutex
+	// wake shortens the Run loop's wait when a reconcile leaves a supervised
+	// child still warming up and not yet reporting Ready.
+	wake chan struct{}
 
 	mu              sync.Mutex
 	setting         Setting
@@ -176,6 +181,12 @@ func NewManager(hub dynamic.Interface, opts Options) (*Manager, error) {
 	if opts.Resync <= 0 {
 		opts.Resync = DefaultResync
 	}
+	if opts.PendingRetry <= 0 {
+		opts.PendingRetry = defaultPendingRetry
+		if opts.PendingRetry > opts.Resync {
+			opts.PendingRetry = opts.Resync
+		}
+	}
 	if opts.BasePort <= 0 {
 		opts.BasePort = DefaultBasePort
 	}
@@ -221,6 +232,7 @@ func NewManager(hub dynamic.Interface, opts Options) (*Manager, error) {
 	return &Manager{
 		hub:  hub,
 		opts: opts,
+		wake: make(chan struct{}, 1),
 		cfg: childConfig{
 			EdgeName:       opts.EdgeName,
 			StateRoot:      opts.StateRoot,
@@ -288,20 +300,59 @@ func (m *Manager) Run(ctx context.Context) error {
 		}
 	}
 
-	ticker := time.NewTicker(m.opts.Resync)
-	defer ticker.Stop()
+	timer := time.NewTimer(m.nextReconcileDelay())
+	defer timer.Stop()
+	resetTimer := func(d time.Duration) {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(d)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			logger.Info("Shutting down the harness plane; stopping supervised runners")
 			m.StopAll()
 			return nil
-		case <-ticker.C:
+		case <-m.wake:
+			resetTimer(m.nextReconcileDelay())
+		case <-timer.C:
 			if err := m.Reconcile(ctx); err != nil {
 				logger.Error(err, "harness reconcile")
 			}
+			select {
+			case <-m.wake:
+			default:
+			}
+			resetTimer(m.nextReconcileDelay())
 		}
 	}
+}
+
+func (m *Manager) hasPendingChildren() bool {
+	m.mu.Lock()
+	enabled := append([]string(nil), m.enabled...)
+	children := make(map[string]*child, len(m.children))
+	for name, c := range m.children {
+		children[name] = c
+	}
+	m.mu.Unlock()
+	for _, name := range enabled {
+		if c, ok := children[name]; ok && c.supervised() && !c.snapshot().Ready {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) nextReconcileDelay() time.Duration {
+	if m.hasPendingChildren() {
+		return m.opts.PendingRetry
+	}
+	return m.opts.Resync
 }
 
 // watchEdge starts an informer on this agent's OWN edge object. The agent holds
@@ -616,6 +667,13 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	m.enabled = wanted
 	m.reasons = reasons
 	m.mu.Unlock()
+
+	if m.hasPendingChildren() {
+		select {
+		case m.wake <- struct{}{}:
+		default:
+		}
+	}
 
 	if len(errs) > 0 {
 		return errs[0]

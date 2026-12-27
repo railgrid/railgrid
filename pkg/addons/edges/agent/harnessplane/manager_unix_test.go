@@ -827,3 +827,163 @@ func TestReallocatePortDropsChildWhenExhaustedAndRecovers(t *testing.T) {
 		t.Fatal("claude missing from Statuses() after recovery")
 	}
 }
+
+// TestManagerRetriesWarmingChildAfterPendingRetry: when a supervised runner
+// takes longer than ProbeDeadline to answer /runner/v1/capabilities, Run must
+// re-probe after PendingRetry instead of waiting for the full Resync interval.
+func TestManagerRetriesWarmingChildAfterPendingRetry(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	agyBin := stubHarness(t, home, HarnessAntigravity)
+	var mu sync.Mutex
+	ready := false
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect:     func() (Detection, Blocked) { return Detection{HarnessAntigravity: agyBin}, nil },
+		PortFree:   func(int) bool { return true },
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				mu.Lock()
+				isReady := ready
+				mu.Unlock()
+				if !isReady {
+					return nil, errors.New("connection refused")
+				}
+				return capabilitiesHTTPResponse(req, "antigravity"), nil
+			}),
+		},
+		Resync:         10 * time.Second,
+		PendingRetry:   50 * time.Millisecond,
+		ProbeDeadline:  40 * time.Millisecond,
+		ProbeTimeout:   20 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = m.Run(ctx)
+	}()
+
+	time.AfterFunc(80*time.Millisecond, func() {
+		mu.Lock()
+		ready = true
+		mu.Unlock()
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, st := range m.Statuses() {
+			if st.Name == HarnessAntigravity && st.Ready {
+				cancel()
+				<-done
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	t.Fatalf("antigravity did not become ready via PendingRetry; statuses = %+v", m.Statuses())
+}
+
+// TestManagerWakeShortensResyncWhenObserveStartsWarmingChild: when Run is
+// already sleeping for Resync with no pending children and Observe spawns a
+// warming runner, the wake signal must shorten the sleep to PendingRetry.
+func TestManagerWakeShortensResyncWhenObserveStartsWarmingChild(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	agyBin := stubHarness(t, home, HarnessAntigravity)
+	var mu sync.Mutex
+	ready := false
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Seed:       Setting{Mode: ModeNone},
+		Detect:     func() (Detection, Blocked) { return Detection{HarnessAntigravity: agyBin}, nil },
+		PortFree:   func(int) bool { return true },
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				mu.Lock()
+				isReady := ready
+				mu.Unlock()
+				if !isReady {
+					return nil, errors.New("connection refused")
+				}
+				return capabilitiesHTTPResponse(req, "antigravity"), nil
+			}),
+		},
+		Resync:         10 * time.Second,
+		PendingRetry:   50 * time.Millisecond,
+		ProbeDeadline:  40 * time.Millisecond,
+		ProbeTimeout:   20 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = m.Run(ctx)
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	m.Observe(ctx, Setting{Mode: ModeAuto})
+
+	time.AfterFunc(80*time.Millisecond, func() {
+		mu.Lock()
+		ready = true
+		mu.Unlock()
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, st := range m.Statuses() {
+			if st.Name == HarnessAntigravity && st.Ready {
+				cancel()
+				<-done
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	t.Fatalf("antigravity did not become ready via wake signal; statuses = %+v", m.Statuses())
+}
+
+func TestNewManagerClampsDefaultPendingRetryToResync(t *testing.T) {
+	home := tempHome(t)
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect:     func() (Detection, Blocked) { return nil, nil },
+		Resync:     500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.opts.PendingRetry != 500*time.Millisecond {
+		t.Fatalf("PendingRetry = %v, want clamped 500ms", m.opts.PendingRetry)
+	}
+}
