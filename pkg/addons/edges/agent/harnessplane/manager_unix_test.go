@@ -31,6 +31,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 )
 
 // stubExecutable writes a script that stands in for `railgrid-agent runner`: it
@@ -826,4 +828,337 @@ func TestReallocatePortDropsChildWhenExhaustedAndRecovers(t *testing.T) {
 	if !found {
 		t.Fatal("claude missing from Statuses() after recovery")
 	}
+}
+
+// TestManagerRetriesWarmingChildAfterPendingRetry: when a supervised runner
+// takes longer than ProbeDeadline to answer /runner/v1/capabilities, Run must
+// re-probe after PendingRetry instead of waiting for the full Resync interval.
+func TestManagerRetriesWarmingChildAfterPendingRetry(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	agyBin := stubHarness(t, home, HarnessAntigravity)
+	var mu sync.Mutex
+	ready := false
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect:     func() (Detection, Blocked) { return Detection{HarnessAntigravity: agyBin}, nil },
+		PortFree:   func(int) bool { return true },
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				mu.Lock()
+				isReady := ready
+				mu.Unlock()
+				if !isReady {
+					return nil, errors.New("connection refused")
+				}
+				return capabilitiesHTTPResponse(req, "antigravity"), nil
+			}),
+		},
+		Resync:         10 * time.Second,
+		PendingRetry:   50 * time.Millisecond,
+		ProbeDeadline:  40 * time.Millisecond,
+		ProbeTimeout:   20 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = m.Run(ctx)
+	}()
+
+	time.AfterFunc(80*time.Millisecond, func() {
+		mu.Lock()
+		ready = true
+		mu.Unlock()
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, st := range m.Statuses() {
+			if st.Name == HarnessAntigravity && st.Ready {
+				cancel()
+				<-done
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	t.Fatalf("antigravity did not become ready via PendingRetry; statuses = %+v", m.Statuses())
+}
+
+// TestManagerWakeShortensResyncWhenObserveStartsWarmingChild: when Run is
+// already sleeping for Resync with no pending children and Observe spawns a
+// warming runner, the wake signal must shorten the sleep to PendingRetry.
+func TestManagerWakeShortensResyncWhenObserveStartsWarmingChild(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	agyBin := stubHarness(t, home, HarnessAntigravity)
+	var mu sync.Mutex
+	ready := false
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Seed:       Setting{Mode: ModeNone},
+		Detect:     func() (Detection, Blocked) { return Detection{HarnessAntigravity: agyBin}, nil },
+		PortFree:   func(int) bool { return true },
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				mu.Lock()
+				isReady := ready
+				mu.Unlock()
+				if !isReady {
+					return nil, errors.New("connection refused")
+				}
+				return capabilitiesHTTPResponse(req, "antigravity"), nil
+			}),
+		},
+		Resync:         10 * time.Second,
+		PendingRetry:   50 * time.Millisecond,
+		ProbeDeadline:  40 * time.Millisecond,
+		ProbeTimeout:   20 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = m.Run(ctx)
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	m.Observe(ctx, Setting{Mode: ModeAuto})
+
+	time.AfterFunc(80*time.Millisecond, func() {
+		mu.Lock()
+		ready = true
+		mu.Unlock()
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, st := range m.Statuses() {
+			if st.Name == HarnessAntigravity && st.Ready {
+				cancel()
+				<-done
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	t.Fatalf("antigravity did not become ready via wake signal; statuses = %+v", m.Statuses())
+}
+
+func TestNewManagerClampsDefaultPendingRetryToResync(t *testing.T) {
+	home := tempHome(t)
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect:     func() (Detection, Blocked) { return nil, nil },
+		Resync:     500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.opts.PendingRetry != 500*time.Millisecond {
+		t.Fatalf("PendingRetry = %v, want clamped 500ms", m.opts.PendingRetry)
+	}
+}
+
+func TestManagerFallsBackToResyncWhenRunnerAnswersNotReady(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	agyBin := stubHarness(t, home, HarnessAntigravity)
+	var mu sync.Mutex
+	detectCalls := 0
+	const persistentReason = "expected Antigravity 2.0.0, found 1.0.0"
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect: func() (Detection, Blocked) {
+			mu.Lock()
+			detectCalls++
+			mu.Unlock()
+			return Detection{HarnessAntigravity: agyBin}, nil
+		},
+		PortFree: func(int) bool { return true },
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body := fmt.Sprintf(`{"protocolVersion":%q,"runnerID":"build-01-antigravity","version":"1.0.0","harnesses":[{"name":"antigravity","version":"1.0.0","ready":false,"reasons":[%q]}]}`,
+					runner.ProtocolVersion, persistentReason)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    req,
+				}, nil
+			}),
+		},
+		Resync:         10 * time.Second,
+		PendingRetry:   30 * time.Millisecond,
+		ProbeDeadline:  40 * time.Millisecond,
+		ProbeTimeout:   20 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = m.Run(ctx)
+	}()
+
+	time.Sleep(200 * time.Millisecond)
+
+	if m.hasPendingChildren() {
+		cancel()
+		<-done
+		t.Fatal("hasPendingChildren() = true after runner answered ready=false, want false")
+	}
+	if got := m.nextReconcileDelay(); got != 10*time.Second {
+		cancel()
+		<-done
+		t.Fatalf("nextReconcileDelay() = %v, want 10s", got)
+	}
+	mu.Lock()
+	calls := detectCalls
+	mu.Unlock()
+	if calls != 1 {
+		cancel()
+		<-done
+		t.Fatalf("detectCalls = %d, want 1 (should not fast-retry probed not-ready runner)", calls)
+	}
+	var found bool
+	for _, st := range m.Statuses() {
+		if st.Name == HarnessAntigravity {
+			found = true
+			if st.Ready {
+				cancel()
+				<-done
+				t.Fatalf("antigravity Ready = true, want false")
+			}
+			if len(st.Reasons) == 0 || st.Reasons[0] != persistentReason {
+				cancel()
+				<-done
+				t.Fatalf("antigravity Reasons = %v, want [%q]", st.Reasons, persistentReason)
+			}
+		}
+	}
+	cancel()
+	<-done
+	if !found {
+		t.Fatal("antigravity missing from Statuses()")
+	}
+}
+
+func TestManagerCapsFastRetriesForUnresponsiveRunner(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	agyBin := stubHarness(t, home, HarnessAntigravity)
+	var mu sync.Mutex
+	detectCalls := 0
+	m, err := NewManager(nil, Options{
+		EdgeName:   "build-01",
+		Executable: stubExecutable(t),
+		Account:    RunAsAccount{Home: home, UID: InheritUID, GID: InheritUID},
+		CachePath:  filepath.Join(home, "agent-build-01.harness.json"),
+		Detect: func() (Detection, Blocked) {
+			mu.Lock()
+			detectCalls++
+			mu.Unlock()
+			return Detection{HarnessAntigravity: agyBin}, nil
+		},
+		PortFree: func(int) bool { return true },
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("connection refused")
+			}),
+		},
+		Resync:         10 * time.Second,
+		PendingRetry:   20 * time.Millisecond,
+		ProbeDeadline:  15 * time.Millisecond,
+		ProbeTimeout:   10 * time.Millisecond,
+		InitialBackoff: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = m.Run(ctx)
+	}()
+
+	const wantCalls = 1 + maxPendingFastRetries
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		calls := detectCalls
+		mu.Unlock()
+		if calls >= wantCalls && !m.hasPendingChildren() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	time.Sleep(150 * time.Millisecond)
+
+	mu.Lock()
+	calls := detectCalls
+	mu.Unlock()
+	if calls != wantCalls {
+		cancel()
+		<-done
+		t.Fatalf("detectCalls = %d, want %d (must cap fast retries)", calls, wantCalls)
+	}
+	if m.hasPendingChildren() {
+		cancel()
+		<-done
+		t.Fatal("hasPendingChildren() = true after exhausting fast retries, want false")
+	}
+	if got := m.nextReconcileDelay(); got != 10*time.Second {
+		cancel()
+		<-done
+		t.Fatalf("nextReconcileDelay() = %v, want 10s", got)
+	}
+	cancel()
+	<-done
 }

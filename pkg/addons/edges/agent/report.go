@@ -139,7 +139,7 @@ func normalizeWindowsSSHUsername(username, hostname string) string {
 // harnessReportInterval is how often the agent compares what its harnesses
 // are doing with what it last reported. It writes on a difference: a runner
 // that becomes ready, a harness installed or switched off.
-const harnessReportInterval = 10 * time.Second
+const harnessReportInterval = 3 * time.Second
 
 // harnessVerifyInterval is how often the agent also reads back what the edge
 // says, and writes again when that differs from what it reported. The edge
