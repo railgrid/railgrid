@@ -363,6 +363,10 @@ func (a *Adapter) persistSubagentModelEffort(ctx context.Context, scope assistan
 			patch["reasoningEffortByModel"] = byModel
 		}
 		patch["reasoningEffort"] = effort
+	} else if model != "" {
+		// Clear top-level reasoningEffort when switching models without an explicit effort
+		// so the previous model's effort does not leak via sessionReasoningEffort fallback.
+		patch["reasoningEffort"] = ""
 	}
 	if len(patch) > 0 {
 		rawPatch, err := json.Marshal(patch)

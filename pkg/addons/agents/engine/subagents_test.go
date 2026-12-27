@@ -536,6 +536,30 @@ func TestSubagentWorkspaceMetadataModelAndReuseAccess(t *testing.T) {
 	if err := adapter.verifyReuseWorkspaceAccess(ctx, revScope, assistant.Viewer{User: "bob"}, revSess, "ws-parent"); !errors.Is(err, ErrWorkspaceForbidden) {
 		t.Fatalf("expected ErrWorkspaceForbidden for bob reusing alice's private parent, got %v", err)
 	}
+	// Shared subagent must NOT reuse a private parent's or private sibling's workspace even with matching owner.
+	sharedRevSess := revSess
+	sharedRevSess.ID = "s-rev-shared"
+	sharedRevSess.Visibility = assistant.VisibilityShared
+	if err := adapter.verifyReuseWorkspaceAccess(ctx, revScope, assistant.Viewer{User: "alice"}, sharedRevSess, "ws-parent"); !errors.Is(err, ErrWorkspaceForbidden) {
+		t.Fatalf("expected ErrWorkspaceForbidden for shared subagent reusing private parent, got %v", err)
+	}
+	if err := adapter.verifyReuseWorkspaceAccess(ctx, revScope, assistant.Viewer{User: "alice"}, sharedRevSess, "ws-impl"); !errors.Is(err, ErrWorkspaceForbidden) {
+		t.Fatalf("expected ErrWorkspaceForbidden for shared subagent reusing private sibling, got %v", err)
+	}
+	// Private subagent with empty owner fails closed against private parent.
+	emptyOwnerSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": parent.ID, "parentAgentRef": coord.Name,
+		"subagent": map[string]any{
+			"groupId": "g-1", "kindLabel": "Delegated", "addon": "sample",
+			"role": "Reviewer", "roleKind": "reviewer", "contextMode": "artifacts-only",
+		},
+	})
+	emptyOwnerSess := assistant.Session{
+		ID: "s-rev-empty-owner", Scope: revScope, CreatedBy: "", Visibility: assistant.VisibilityPrivate, Settings: emptyOwnerSettings,
+	}
+	if err := adapter.verifyReuseWorkspaceAccess(ctx, revScope, assistant.Viewer{System: true}, emptyOwnerSess, "ws-parent"); !errors.Is(err, ErrWorkspaceForbidden) {
+		t.Fatalf("expected ErrWorkspaceForbidden for empty-owner subagent reusing private parent, got %v", err)
+	}
 
 	// UpdateSubagentGroup updates model on the targeted role only.
 	newModel := "claude-sonnet-4-6"

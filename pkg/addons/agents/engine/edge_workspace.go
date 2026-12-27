@@ -440,10 +440,10 @@ func (a *Adapter) subagentGroupHasWorkspaceKey(ctx context.Context, cluster stri
 		// 1. Check the parent session itself.
 		if sub.ParentAgentRef == "" || scope.Owner == sub.ParentAgentRef {
 			if pSess, perr := a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, sub.ParentSessionID); perr == nil {
-				if pSess.Visibility == assistant.VisibilityShared || owner == "" || pSess.CreatedBy == owner {
-					if matchesKey(pSess.RuntimeState) {
-						return true, nil
-					}
+				allowParent := pSess.Visibility == assistant.VisibilityShared ||
+					(session.Visibility != assistant.VisibilityShared && owner != "" && pSess.CreatedBy == owner)
+				if allowParent && matchesKey(pSess.RuntimeState) {
+					return true, nil
 				}
 			}
 		}
@@ -470,7 +470,9 @@ func (a *Adapter) subagentGroupHasWorkspaceKey(ctx context.Context, cluster stri
 				if sibOwner == "" {
 					sibOwner = strings.TrimSpace(sib.CreatedBy)
 				}
-				if sib.Visibility == assistant.VisibilityPrivate && owner != "" && sibOwner != owner {
+				allowSib := sib.Visibility == assistant.VisibilityShared ||
+					(session.Visibility != assistant.VisibilityShared && owner != "" && sibOwner == owner)
+				if !allowSib {
 					continue
 				}
 				if matchesKey(sib.RuntimeState) {

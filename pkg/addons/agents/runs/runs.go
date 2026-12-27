@@ -341,7 +341,7 @@ func ValidateSession(s *agentsv1alpha1.RunSessionSettings, agent *agentsv1alpha1
 			return errors.New("session.model is for a Harness agent")
 		}
 	}
-	if s.ReasoningEffort != "" && !validSessionReasoningEffort(s.ReasoningEffort) {
+	if s.ReasoningEffort != "" && !ValidSessionReasoningEffort(s.ReasoningEffort) {
 		return errors.New("session.reasoningEffort must be a lowercase identifier (at most 32 chars)")
 	}
 	if len(s.ConfigOptions) > 16 {
@@ -468,6 +468,7 @@ func NormalizeSession(s *agentsv1alpha1.RunSessionSettings) *agentsv1alpha1.RunS
 
 var sessionEffortPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
-func validSessionReasoningEffort(effort string) bool {
-	return sessionEffortPattern.MatchString(effort)
+// ValidSessionReasoningEffort reports whether effort matches the allowed lowercase identifier pattern.
+func ValidSessionReasoningEffort(effort string) bool {
+	return sessionEffortPattern.MatchString(strings.TrimSpace(effort))
 }
