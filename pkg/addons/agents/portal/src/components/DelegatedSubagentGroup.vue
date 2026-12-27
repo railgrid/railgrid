@@ -105,8 +105,14 @@ function hasNoParentChat(child: SubagentChildEntry): boolean {
             <span v-if="child.subagent.summary" class="agents-delegated-worker__summary" :title="child.subagent.summary">{{ child.subagent.summary }}</span>
             <span class="agents-delegated-worker__sub">
               <span>{{ child.agentRef }}</span>
-              <span v-if="child.subagent.model" class="agents-delegated-worker__model">· {{ child.subagent.model }}</span>
-              <span v-if="hasNoParentChat(child)" title="Runs independently without the parent conversation history.">· No parent chat</span>
+              <template v-if="child.subagent.model">
+                <span aria-hidden="true">·</span>
+                <span class="agents-delegated-worker__model">{{ child.subagent.model }}</span>
+              </template>
+              <template v-if="hasNoParentChat(child)">
+                <span aria-hidden="true">·</span>
+                <span title="Runs independently without the parent conversation history.">No parent chat</span>
+              </template>
             </span>
           </span>
           <span class="agents-delegated-worker__state" :class="`is-${workerStateTone(child.subagent.workerState, child.activeTurnState)}`">

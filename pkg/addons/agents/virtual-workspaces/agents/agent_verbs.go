@@ -164,7 +164,12 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 			harness.Model = m
 		}
 		if in.ReasoningEffort != nil {
-			harness.ReasoningEffort = *in.ReasoningEffort
+			effort := strings.TrimSpace(*in.ReasoningEffort)
+			if effort != "" && !runs.ValidSessionReasoningEffort(effort) {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "reasoningEffort must be a lowercase identifier (at most 32 chars)")
+				return
+			}
+			harness.ReasoningEffort = effort
 		}
 		if in.Repository != nil && in.SessionID != "" {
 			writeStatus(w, http.StatusBadRequest, "BadRequest", "a repository run gets a session of its own: leave sessionId empty")
@@ -178,7 +183,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		in.Repository = repo
 	}
-	if session != nil && session.Visibility == string(assistant.VisibilityPrivate) && session.Kind == "subagent" {
+	if session != nil && session.Kind == "subagent" {
 		if s.opts.Store == nil {
 			writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
 			return
@@ -189,7 +194,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, parentAgent, session.ParentSessionID, session.Owner)
 		if gerr != nil || !okGrant {
-			writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to create private subagent session")
+			writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to create subagent session")
 			return
 		}
 	}

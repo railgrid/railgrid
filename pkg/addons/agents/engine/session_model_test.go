@@ -478,4 +478,24 @@ func TestSessionReasoningEffortFallbackAndSubagentRunOverride(t *testing.T) {
 	if got := sessionReasoningEffort(updated.Settings, "claude-opus-4-6"); got != "max" {
 		t.Fatalf("updated effort for switched model = %q, want max", got)
 	}
+
+	// Switching models without an explicit effort clears top-level reasoningEffort so the
+	// previous model's effort does not leak onto the new model.
+	if err := adapter.persistSubagentModelEffort(ctx, scope, assistant.Viewer{System: true}, updated, "claude-sonnet-5-5", ""); err != nil {
+		t.Fatalf("persistSubagentModelEffort switch without effort: %v", err)
+	}
+	switched, err := memStore.GetSession(ctx, scope, assistant.Viewer{System: true}, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if switched.Model != "claude-sonnet-5-5" {
+		t.Fatalf("switched.Model = %q, want claude-sonnet-5-5", switched.Model)
+	}
+	if got := sessionReasoningEffort(switched.Settings, "claude-sonnet-5-5"); got != "" {
+		t.Fatalf("switched model leaked previous reasoningEffort: got %q, want empty", got)
+	}
+	// Previous model retains its per-model effort entry.
+	if got := sessionReasoningEffort(switched.Settings, "claude-opus-4-6"); got != "max" {
+		t.Fatalf("previous model lost per-model effort: got %q, want max", got)
+	}
 }
