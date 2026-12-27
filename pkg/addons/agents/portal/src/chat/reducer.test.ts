@@ -1136,6 +1136,59 @@ describe('reducer', () => {
     ])
   })
 
+  it('extracts non-plan inline command contentParts onto projected user messages and parses command inputHint', () => {
+    itemSeq = 0
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      items: [
+        item('in-cmd-1', 't1', 'user_message', 'completed', {
+          content: '/grill-me design auth',
+          data: {
+            contentParts: [
+              { type: 'command', commandID: 'plan', label: 'plan' },
+              { type: 'command', commandID: '/plan', label: 'plan' },
+              { type: 'command', commandID: '///', label: '///' },
+              { type: 'command', commandID: 'bad cmd', label: 'bad cmd' },
+              { type: 'command', commandID: 'bad\u0000cmd', label: 'bad' },
+              { type: 'command', commandID: 'a'.repeat(65), label: 'too-long' },
+              { type: 'command', commandID: ' /grill-me ', label: ' grill-me ' },
+              { type: 'command', commandID: 'compact', label: 'compact' },
+              { type: 'text', text: ' design auth' },
+            ],
+          },
+        }),
+      ],
+      turns: [turn('t1', 'completed')],
+      requests: [],
+      events: [
+        {
+          seq: 2,
+          sessionID: S,
+          type: 'x.agents.available_commands',
+          createdAt: '2026-12-01T00:00:00Z',
+          data: {
+            commands: [
+              { name: '/grill-me', description: 'Interview me', inputHint: 'topic' },
+            ],
+          },
+        },
+      ],
+      eventSeq: 2,
+    })
+    expect(contentPartsOf(state.items.get('in-cmd-1')!)).toEqual([
+      { type: 'command', commandID: 'grill-me', label: 'grill-me' },
+      { type: 'text', text: ' design auth' },
+    ])
+    const msgs = project(state)
+    expect(msgs[0].contentParts).toEqual([
+      { type: 'command', commandID: 'grill-me', label: 'grill-me' },
+      { type: 'text', text: ' design auth' },
+    ])
+    expect(availableCommandsOf(state)).toEqual([
+      { name: 'grill-me', description: 'Interview me', inputHint: 'topic' },
+    ])
+  })
+
   it('extracts settled render_ui tool receipts and deduplicates updated mocks by id', () => {
     itemSeq = 0
     const state = emptyChatState(S)

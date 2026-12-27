@@ -106,7 +106,11 @@ export interface AddonContext {
   takeChatHandoffPayload?: (agent: string) => {
     text: string
     skills?: string[]
-    contentParts?: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
+    contentParts?: Array<
+      | { type: 'text'; text: string }
+      | { type: 'skill'; skillID: string }
+      | { type: 'command'; commandID: string; label?: string }
+    >
     model?: string
     reasoningEffortByModel?: Record<string, string>
     project?: string

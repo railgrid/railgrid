@@ -1399,6 +1399,32 @@ railgrid-addon-agents .agents-inline-skill__label {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+railgrid-addon-agents .agents-inline-command {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0 5px;
+  margin-inline: 1px;
+  border-radius: 4px;
+  vertical-align: baseline;
+  font: inherit;
+  font-weight: 500;
+  line-height: inherit;
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.12));
+  color: var(--color-accent, #8b6bff);
+}
+railgrid-addon-agents .agents-inline-command__icon {
+  flex: none;
+  align-self: center;
+  color: inherit;
+}
+railgrid-addon-agents .agents-inline-command__label {
+  min-width: 0;
+  overflow: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 railgrid-addon-agents .agents-inline-quote {
   display: inline-flex;
   align-items: baseline;

@@ -4363,6 +4363,11 @@ html.light .k-ai-file-link__icon.is-py { color: #2563eb; }
   text-transform: uppercase;
   color: var(--color-text-muted, #8587a1);
 }
+.k-ai-command-palette__section-label--divided {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border-subtle, rgba(255, 255, 255, .08));
+}
 .k-ai-command-palette__resource-icon { width: 16px; height: 16px; flex: none; }
 .k-ai-command-palette__resource-name {
   display: block;

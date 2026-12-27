@@ -4,7 +4,7 @@ import { ArrowLeft, Boxes, ChevronRight, ClipboardList, Hash, Loader2, MessageSq
 import AISkillIcon from './AISkillIcon.vue'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
 import { resolveSkillVisual } from './skillIcons'
-import { agentKitResourceSelectionKey, filterAgentKitSlashCommands, type AgentKitContextResource, type AgentKitResourceDiscoveryResult, type AgentKitResourceGroup, type AgentKitResourceInstance, type AgentKitResourceProvider, type AgentKitSkill, type AgentKitSlashCommand } from './composer'
+import { agentKitResourceSelectionKey, buildAgentKitDirectPaletteSections, filterAgentKitSlashCommands, type AgentKitContextResource, type AgentKitResourceDiscoveryResult, type AgentKitResourceGroup, type AgentKitResourceInstance, type AgentKitResourceProvider, type AgentKitSkill, type AgentKitSlashCommand } from './composer'
 import { filterAssistantSkills } from './composerSkillsSearch'
 
 type PaletteView = 'commands' | 'skills' | 'providers' | 'resources'
@@ -94,6 +94,11 @@ const filteredActionCommands = computed(() => (directSkillsMode.value ? filterAg
 const skills = computed(() => (hasSkillCommand.value || !directSkillsMode.value
   ? filterAssistantSkills(props.skills.filter((skill) => skill.enabled !== false), effectiveSkillQuery.value)
   : []))
+const directPaletteSections = computed(() => buildAgentKitDirectPaletteSections(
+  actionCommands.value,
+  filteredActionCommands.value,
+  skills.value,
+))
 const resources = computed(() => {
   const normalized = query.value.trim().toLowerCase()
   return resourceGroups.value.flatMap((group) => group.items.map((item) => ({ item, kind: group.type.kind })))
@@ -101,7 +106,7 @@ const resources = computed(() => {
 })
 const optionCount = computed(() => {
   if (view.value === 'commands') return commands.value.length
-  if (view.value === 'skills') return filteredActionCommands.value.length + skills.value.length
+  if (view.value === 'skills') return directPaletteSections.value.entries.length
   if (view.value === 'providers') return providers.value.length
   return resources.value.length
 })
@@ -109,8 +114,10 @@ const activeOptionID = computed(() => optionCount.value ? optionID(activeIndex.v
 const previewSkillIndex = computed(() => {
   if (!props.open || view.value !== 'skills' || !desktopViewport.value) return null
   if (hoveredSkillIndex.value !== null && skills.value[hoveredSkillIndex.value]) return hoveredSkillIndex.value
-  const activeSkillOffset = activeIndex.value - filteredActionCommands.value.length
-  return activeSkillOffset >= 0 && skills.value[activeSkillOffset] ? activeSkillOffset : null
+  const activeSkillOffset = activeIndex.value - directPaletteSections.value.skillStartIndex
+  return activeSkillOffset >= 0 && activeSkillOffset < skills.value.length && skills.value[activeSkillOffset]
+    ? activeSkillOffset
+    : null
 })
 const previewSkill = computed(() => previewSkillIndex.value !== null ? skills.value[previewSkillIndex.value] ?? null : null)
 const selectedResourceKeys = computed(() => new Set(props.selectedResources.map(agentKitResourceSelectionKey)))
@@ -184,7 +191,7 @@ function updatePreviewPosition() {
     previewVisible.value = false
     return
   }
-  const rowEl = document.getElementById(optionID(filteredActionCommands.value.length + previewSkillIndex.value))
+  const rowEl = document.getElementById(optionID(directPaletteSections.value.skillStartIndex + previewSkillIndex.value))
   const anchorTop = rowEl?.getBoundingClientRect().top ?? panelRect.top
   const maxTop = Math.max(MARGIN, window.innerHeight - ESTIMATED_HEIGHT - MARGIN)
   const top = Math.max(MARGIN, Math.min(anchorTop, maxTop))
@@ -274,9 +281,9 @@ function optionID(index: number): string { return `${listboxID}-${view.value}-${
 
 function optionDisabled(index: number): boolean {
   if (view.value === 'skills') {
-    if (index < filteredActionCommands.value.length) return false
-    const skill = skills.value[index - filteredActionCommands.value.length]
-    return !skill || props.selectedSkillIDs.includes(skill.id) || props.selectedSkillIDs.length >= 8
+    const entry = directPaletteSections.value.entries[index]
+    if (!entry || entry.kind !== 'skill') return false
+    return props.selectedSkillIDs.includes(entry.skill.id) || props.selectedSkillIDs.length >= 8
   }
   if (view.value === 'resources') {
     const resource = resources.value[index]?.item
@@ -351,13 +358,10 @@ function activateCurrent() {
   if (optionDisabled(activeIndex.value)) return
   if (view.value === 'commands') return commands.value[activeIndex.value] && chooseCommand(commands.value[activeIndex.value])
   if (view.value === 'skills') {
-    if (activeIndex.value < filteredActionCommands.value.length) {
-      const cmd = filteredActionCommands.value[activeIndex.value]
-      if (cmd) chooseCommand(cmd)
-      return
-    }
-    const skill = skills.value[activeIndex.value - filteredActionCommands.value.length]
-    if (skill) chooseSkill(skill)
+    const entry = directPaletteSections.value.entries[activeIndex.value]
+    if (!entry) return
+    if (entry.kind === 'command') chooseCommand(entry.command)
+    else chooseSkill(entry.skill)
     return
   }
   if (view.value === 'providers') return providers.value[activeIndex.value] && void chooseProvider(providers.value[activeIndex.value].name)
@@ -518,10 +522,15 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="view === 'skills'">
+          <div
+            v-if="directPaletteSections.showRailgridHeader"
+            class="k-ai-command-palette__section-label"
+            data-testid="palette-section-railgrid"
+          >Railgrid</div>
           <button
-            v-for="(command, index) in filteredActionCommands"
+            v-for="(command, index) in directPaletteSections.railgridCommands"
             :id="optionID(index)"
-            :key="`cmd:${command.id}`"
+            :key="`cmd:railgrid:${command.id}`"
             type="button"
             role="option"
             tabindex="-1"
@@ -539,7 +548,21 @@ onBeforeUnmount(() => {
             <span v-if="command.active" class="k-ai-command-palette__option-badge k-ai-command-palette__option-badge--accent">Active</span>
             <span v-else-if="command.badge" class="k-ai-command-palette__option-badge">{{ command.badge }}</span>
           </button>
-          <button v-for="(skill, index) in skills" :id="optionID(filteredActionCommands.length + index)" :key="skill.id" type="button" role="option" tabindex="-1" :aria-selected="activeIndex === filteredActionCommands.length + index" :aria-disabled="optionDisabled(filteredActionCommands.length + index)" :disabled="optionDisabled(filteredActionCommands.length + index)" :class="[optionClass, { 'is-active': activeIndex === filteredActionCommands.length + index }]" @mousedown.prevent @mouseenter="hoverSkillOption(index, filteredActionCommands.length + index)" @click="chooseSkill(skill)">
+          <button
+            v-for="(skill, index) in directPaletteSections.skills"
+            :id="optionID(directPaletteSections.skillStartIndex + index)"
+            :key="skill.id"
+            type="button"
+            role="option"
+            tabindex="-1"
+            :aria-selected="activeIndex === directPaletteSections.skillStartIndex + index"
+            :aria-disabled="optionDisabled(directPaletteSections.skillStartIndex + index)"
+            :disabled="optionDisabled(directPaletteSections.skillStartIndex + index)"
+            :class="[optionClass, { 'is-active': activeIndex === directPaletteSections.skillStartIndex + index }]"
+            @mousedown.prevent
+            @mouseenter="hoverSkillOption(index, directPaletteSections.skillStartIndex + index)"
+            @click="chooseSkill(skill)"
+          >
             <AISkillIcon :skill="skill" :size="15" class="k-ai-command-palette__option-skill-icon" />
             <span class="k-ai-command-palette__option-title">{{ skill.name }}</span>
             <span class="k-ai-command-palette__option-desc">{{ skill.description || skill.scope }}</span>
@@ -547,7 +570,32 @@ onBeforeUnmount(() => {
             <span v-else-if="skill.pinned" class="k-ai-command-palette__option-badge">Pinned</span>
             <span v-else-if="skillBadge(skill)" class="k-ai-command-palette__option-badge">{{ skillBadge(skill) }}</span>
           </button>
-          <p v-if="!filteredActionCommands.length && !skills.length" :class="emptyClass" aria-hidden="true">No matching results</p>
+          <div
+            v-if="directPaletteSections.showHarnessHeader"
+            class="k-ai-command-palette__section-label"
+            :class="{ 'k-ai-command-palette__section-label--divided': directPaletteSections.showRailgridHeader }"
+            data-testid="palette-section-harness"
+          >{{ directPaletteSections.harnessLabel }}</div>
+          <button
+            v-for="(command, index) in directPaletteSections.harnessCommands"
+            :id="optionID(directPaletteSections.harnessStartIndex + index)"
+            :key="`cmd:harness:${command.id}`"
+            type="button"
+            role="option"
+            tabindex="-1"
+            :aria-selected="activeIndex === directPaletteSections.harnessStartIndex + index"
+            :class="[optionClass, { 'is-active': activeIndex === directPaletteSections.harnessStartIndex + index }]"
+            @mousedown.prevent
+            @mouseenter="hoverOption(directPaletteSections.harnessStartIndex + index)"
+            @click="chooseCommand(command)"
+          >
+            <Terminal class="k-ai-command-palette__option-icon" :stroke-width="1.75" aria-hidden="true" />
+            <span class="k-ai-command-palette__option-title k-ai-command-palette__option-title--accent">{{ command.label }}</span>
+            <span class="k-ai-command-palette__option-desc">{{ command.description }}</span>
+            <span v-if="command.inputHint" class="k-ai-command-palette__option-badge">{{ command.inputHint }}</span>
+            <span v-else-if="command.badge && command.badge !== directPaletteSections.harnessLabel" class="k-ai-command-palette__option-badge">{{ command.badge }}</span>
+          </button>
+          <p v-if="!directPaletteSections.entries.length" :class="emptyClass" aria-hidden="true">No matching results</p>
         </template>
 
         <template v-else-if="view === 'providers'">

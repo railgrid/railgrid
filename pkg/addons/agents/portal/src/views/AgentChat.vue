@@ -28,7 +28,7 @@ import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITextSelectionMenu from '@portal/agentkit/AITextSelectionMenu.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
-import { assistantComposerPlainContent, MAX_AGENTKIT_COMPOSER_PARTS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
+import { assistantComposerPlainContent, isHarnessSlashCommand, isPlanCommandID, MAX_AGENTKIT_COMPOSER_PARTS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
 import { welcomeFirstName as extractWelcomeFirstName } from '@portal/agentkit/welcome'
 import type { AgentWorkbenchSideQuestion } from '../agent-workbench'
 import { detectAIModelBrand, harnessLabelForName, providerTypeForHarness } from '@portal/agentkit/modelBrand'
@@ -2314,6 +2314,7 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
       inline: true,
       active,
       icon: 'plan',
+      source: 'railgrid',
     })
     seen.add('plan')
   }
@@ -2324,6 +2325,7 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
       description: 'Ask a quick question without interrupting the main conversation.',
       action: true,
       icon: 'side-question',
+      source: 'railgrid',
     })
     seen.add('btw')
   }
@@ -2334,16 +2336,21 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
   if (!props.sideQuestion) {
     const badge = harnessCommandBadge.value
     for (const cmd of harnessCommands.value) {
-      const key = cmd.name.toLowerCase()
-      if (!cmd.name || seen.has(key)) continue
+      const name = normalizeAgentKitCommandID(cmd.name)
+      const key = name.toLowerCase()
+      if (!name || seen.has(key)) continue
       seen.add(key)
       cmds.push({
-        id: cmd.name,
-        label: cmd.name,
-        description: cmd.description || `Run /${cmd.name}`,
+        id: name,
+        label: name,
+        description: cmd.description || `Run /${name}`,
         action: true,
+        inline: true,
         icon: 'harness',
+        source: 'harness',
+        group: badge,
         badge,
+        ...(cmd.inputHint ? { inputHint: cmd.inputHint } : {}),
       })
     }
   }
@@ -2587,9 +2594,9 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     ? (text ? [{ type: 'text' as const, text }] : [])
     : (handoff ? (handoff.contentParts ?? []) : contentParts.value)
   const hasPlanCommandChip = !isHandoff && !isDirect && !props.sideQuestion
-    && rawParts.some(part => part.type === 'command' && part.commandID.trim().toLowerCase() === 'plan')
+    && rawParts.some(part => part.type === 'command' && isPlanCommandID(part.commandID))
   const promptParts = hasPlanCommandChip
-    ? rawParts.filter(part => part.type !== 'command')
+    ? rawParts.filter(part => part.type !== 'command' || !isPlanCommandID(part.commandID))
     : rawParts
   const inlineParts = inlineMessageParts(promptParts)
   const labelForSkill = (skillID: string) =>
@@ -2644,7 +2651,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     && !hasAnnotations
     && (!inlineParts || inlineParts.every(part => part.type === 'text'))
   ) {
-    const cmd = parseAgentKitActionCommand(text, composerCommands.value)
+    const cmd = parseAgentKitActionCommand(text, composerCommands.value, { includeInline: true })
     if (cmd?.id === 'plan') {
       const commandDraftKey = currentDraftKey.value
       const commandText = draft.value
@@ -2683,6 +2690,21 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     }
     if (skills.length) {
       toast('info', 'Skills cannot be added while steering an active turn. Wait for the agent to finish, or stop it, then send.')
+      return false
+    }
+    const hasHarnessCommandChip = promptParts.some(
+      part => part.type === 'command' && Boolean(normalizeAgentKitCommandID(part.commandID)) && !isPlanCommandID(part.commandID),
+    )
+    const typedCmd = !props.sideQuestion
+      ? parseAgentKitActionCommand(text, composerCommands.value, { includeInline: true })
+      : null
+    const hasTypedHarnessCommand = Boolean(
+      typedCmd && composerCommands.value.some(
+        cmd => isHarnessSlashCommand(cmd) && cmd.id.toLowerCase() === typedCmd.id.toLowerCase(),
+      ),
+    )
+    if (hasHarnessCommandChip || hasTypedHarnessCommand) {
+      toast('info', 'Commands cannot be run while steering an active turn. Wait for the agent to finish, or stop it, then send.')
       return false
     }
     if (steerUnsupported.value) return false
@@ -3743,7 +3765,11 @@ const rawHandoffPayload = props.threadId || props.sideQuestion
 let handoffPayload: {
   text: string
   skills: string[]
-  contentParts?: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
+  contentParts?: Array<
+    | { type: 'text'; text: string }
+    | { type: 'skill'; skillID: string }
+    | { type: 'command'; commandID: string; label?: string }
+  >
   model?: string
   reasoningEffortByModel?: Record<string, string>
   project?: string
@@ -3844,11 +3870,18 @@ if (handoffPayload) {
   } else {
     const handedSkills = [...handoffPayload.skills]
     const inlineHanded = inlineMessageParts(baseHandedParts)
-    const fallbackContent = sendableContent(
-      handoffPayload.text,
-      handedAttachments,
-      handedSkills.map(id => (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id)),
-    )
+    const fallbackContent = inlineHanded
+      ? sendableInlineContent(
+          baseHandedParts,
+          handoffPayload.text,
+          handedAttachments,
+          id => (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id),
+        )
+      : sendableContent(
+          handoffPayload.text,
+          handedAttachments,
+          handedSkills.map(id => (id.includes(':') ? id.slice(id.indexOf(':') + 1) : id)),
+        )
     pendingHandoff.value = {
       text: handoffPayload.text,
       skills: handedSkills,

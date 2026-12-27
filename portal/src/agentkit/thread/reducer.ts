@@ -22,7 +22,7 @@ import type {
   AgentQuestion, AvailableCommand, ChatMessage, ChatProgress, ChatTraceBlock, ConfigOption, ConfigOptionValue, ContextUsage, DelegatedCall, Item, PendingApproval, PlanReviewCard, PreviewAnnotation, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolDiff, ToolLocation, ToolUI, Turn,
   TurnStatus, Usage,
 } from './types'
-import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, type AgentKitComposerPart } from '../composer'
+import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, sanitizeAgentKitCommandPart, type AgentKitComposerPart } from '../composer'
 import { isAITurnProgressActive, type AIMarkdownPlanView, type AIPlanStepStatus, type AIPlanStepView, type AIPlanView, type AITurnProgressStatus } from '../conversation'
 import { compareTimestamps, isTimestampNewer } from './sessionFreshness'
 
@@ -325,11 +325,12 @@ function parseAvailableCommandsData(raw: Record<string, unknown>): AvailableComm
   const seen = new Set<string>()
   for (const entry of list.slice(0, 64)) {
     const obj = record(entry)
-    const name = typeof obj.name === 'string' ? obj.name.trim().replace(/^\/+/, '') : ''
+    const name = normalizeAgentKitCommandID(obj.name)
     if (!name || seen.has(name.toLowerCase())) continue
     seen.add(name.toLowerCase())
     const description = typeof obj.description === 'string' && obj.description.trim() ? obj.description.trim() : undefined
-    out.push({ name, ...(description ? { description } : {}) })
+    const inputHint = typeof obj.inputHint === 'string' && obj.inputHint.trim() ? obj.inputHint.trim() : undefined
+    out.push({ name, ...(description ? { description } : {}), ...(inputHint ? { inputHint } : {}) })
   }
   return out
 }
@@ -1132,12 +1133,14 @@ export function skillsOf(item: Item): string[] | undefined {
   return ids.length ? ids : undefined
 }
 
-// contentPartsOf extracts validated inline text, skill, and quote parts recorded on
-// data.contentParts so sent user bubbles preserve inline skill and quote positions.
+// contentPartsOf extracts validated inline text, skill, non-plan command, and
+// quote parts recorded on data.contentParts so sent user bubbles preserve inline
+// chip positions.
 export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
   const list = record(item.data).contentParts
   if (!Array.isArray(list)) return undefined
   const seenSkills = new Set<string>()
+  let seenCommand = false
   let quoteCount = 0
   const out: AgentKitComposerPart[] = []
   for (const entry of list.slice(0, 64)) {
@@ -1156,6 +1159,14 @@ export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
       out.push({ type: 'skill', skillID })
       continue
     }
+    if (candidate.type === 'command') {
+      if (seenCommand) continue
+      const cmd = sanitizeAgentKitCommandPart(candidate)
+      if (!cmd) continue
+      seenCommand = true
+      out.push(cmd)
+      continue
+    }
     if (candidate.type === 'quote' && typeof candidate.text === 'string') {
       const text = Array.from(candidate.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
       if (!text || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) continue
@@ -1163,7 +1174,7 @@ export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
       out.push({ type: 'quote', text })
     }
   }
-  return out.some(part => part.type === 'skill' || part.type === 'quote') ? out : undefined
+  return out.some(part => part.type === 'skill' || part.type === 'quote' || part.type === 'command') ? out : undefined
 }
 
 // annotationsOf extracts validated preview element annotations carried on

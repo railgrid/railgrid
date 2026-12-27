@@ -273,6 +273,7 @@ export interface ConfigOption {
 export interface AvailableCommand {
   readonly name: string
   readonly description?: string
+  readonly inputHint?: string
 }
 
 export interface ContextUsage {

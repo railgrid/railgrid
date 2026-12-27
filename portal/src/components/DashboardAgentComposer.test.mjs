@@ -23,6 +23,12 @@ const agentsOverlaySource = readFileSync(new URL('../stores/agentsOverlay.ts', i
 const agentsOverlayJs = ts.transpileModule(agentsOverlaySource.replace(/^import .*$/gm, ''), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText
+const composerSource = readFileSync(new URL('../agentkit/composer.ts', import.meta.url), 'utf8')
+const composerMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(composerSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(composerMod, composerMod.exports)
+const { normalizeAgentKitCommandID } = composerMod.exports
 const modelReasoningSource = readFileSync(new URL('../agentkit/modelReasoning.ts', import.meta.url), 'utf8')
 const modelReasoningMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(modelReasoningSource, {
@@ -251,6 +257,20 @@ function mountComposer(options = {}) {
   }
   let sessionSeq = 0
   const draftReceipts = (parts) => (Array.isArray(parts) ? parts.filter(part => part && part.type === 'attachment' && part.attachment).map(part => part.attachment) : [])
+  const draftCommandIDs = (parts) => {
+    if (!Array.isArray(parts)) return []
+    const seen = new Set()
+    const out = []
+    for (const part of parts) {
+      if (!part || part.type !== 'command' || typeof part.commandID !== 'string') continue
+      const id = part.commandID.trim()
+      const key = id.toLowerCase()
+      if (!id || seen.has(key)) continue
+      seen.add(key)
+      out.push(id)
+    }
+    return out
+  }
   const newSessionID = () => `chat-test-${++sessionSeq}`
   const res = new Function(
     'computed', 'ref', 'shallowRef', 'watch', 'useRouter',
@@ -259,7 +279,7 @@ function mountComposer(options = {}) {
     'createClusterEdgeWorkspaceClient', 'edgeFolderCatalogForEdge', 'loadEdgeWorkspaceDefault', 'localProjectCatalogForEdges', 'saveEdgeWorkspaceDefault', 'stripTransientWorkspaceFields',
     'selectWorkspaceActions', 'AINoModelsSetupCard', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
     'welcomeFirstName', 'welcomeGreeting',
-    'createAgentAttachmentTransport', 'draftReceipts', 'newSessionID',
+    'createAgentAttachmentTransport', 'draftCommandIDs', 'draftReceipts', 'newSessionID', 'normalizeAgentKitCommandID',
     'detectAIModelBrand', 'harnessLabelForName', 'isHarnessProviderType', 'providerTypeForHarness', 'loadAgentModelPreference', 'saveAgentModelPreference', 'modelUnreadyMessage',
     'fetchClusterProviderUsage', 'mayReportProviderUsage',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
@@ -274,7 +294,7 @@ function mountComposer(options = {}) {
     createClusterEdgeWorkspaceClient, edgeFolderCatalogForEdge, loadEdgeWorkspaceDefault, localProjectCatalogForEdges, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields,
     selectWorkspaceActions, {}, {}, {},
     welcomeFirstName, welcomeGreeting,
-    createAgentAttachmentTransport, draftReceipts, newSessionID,
+    createAgentAttachmentTransport, draftCommandIDs, draftReceipts, newSessionID, normalizeAgentKitCommandID,
     detectAIModelBrand, harnessLabelForName, isHarnessProviderType, providerTypeForHarness, loadAgentModelPreference, saveAgentModelPreference, modelUnreadyMessage,
     fetchClusterProviderUsage, mayReportProviderUsage,
     effectiveEffortForModel, isUnsupportedReasoningEffort, normalizeReasoningEffortMap, reasoningEffortLabel, reasoningOptionsForModel,
@@ -1440,7 +1460,10 @@ test('Home DashboardAgentComposer loads harness session-meta commands reactively
     label: 'grill-me',
     description: 'Interview me to align on a plan.',
     action: true,
+    inline: true,
     icon: 'harness',
+    source: 'harness',
+    group: 'Antigravity',
     badge: 'Antigravity',
   })
 
@@ -1449,9 +1472,38 @@ test('Home DashboardAgentComposer loads harness session-meta commands reactively
   await nextTick()
   await new Promise(resolve => setTimeout(resolve, 220))
   assert.ok(seenSessionMeta.some(u => u.endsWith('/agents/agy-coder/workspace/_edge/session-meta?folderId=repo-2')))
-  assert.equal(mounted.composerCommands.value.some(c => c.id === 'repo-two-cmd'), true)
+  const repoTwoCmd = mounted.composerCommands.value.find(c => c.id === 'repo-two-cmd')
+  assert.equal(repoTwoCmd?.inline, true)
+  assert.equal(repoTwoCmd?.source, 'harness')
+  assert.equal(repoTwoCmd?.group, 'Antigravity')
 
-  // Invoking a harness command submits /<id> <arg>.
+  // Bare inline harness command chip enables send and hands off contentParts cleanly.
+  mounted.draft.value = ''
+  mounted.contentParts.value = [{ type: 'command', commandID: 'repo-two-cmd', label: 'repo-two-cmd' }]
+  await nextTick()
+  assert.equal(mounted.canSend.value, true)
+  await mounted.send()
+  assert.deepEqual(mounted.handoffs.at(-1)?.contentParts, [
+    { type: 'command', commandID: 'repo-two-cmd', label: 'repo-two-cmd' },
+  ])
+  assert.equal(mounted.handoffs.at(-1)?.prompt, '')
+
+  // Inline harness command chip + prose hands off both text and command part.
+  mounted.draft.value = 'check tests'
+  mounted.contentParts.value = [
+    { type: 'command', commandID: 'repo-two-cmd', label: 'repo-two-cmd' },
+    { type: 'text', text: ' check tests' },
+  ]
+  await nextTick()
+  assert.equal(mounted.canSend.value, true)
+  await mounted.send()
+  assert.equal(mounted.handoffs.at(-1)?.prompt, 'check tests')
+  assert.deepEqual(mounted.handoffs.at(-1)?.contentParts, [
+    { type: 'command', commandID: 'repo-two-cmd', label: 'repo-two-cmd' },
+    { type: 'text', text: ' check tests' },
+  ])
+
+  // Direct programmatic invokeCommand still submits /<id> <arg>.
   await mounted.handleComposerInvokeCommand({ id: 'repo-two-cmd', argument: 'check tests' })
   assert.equal(mounted.handoffs.at(-1)?.prompt, '/repo-two-cmd check tests')
 })

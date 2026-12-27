@@ -12,11 +12,12 @@
 //     person, so it is never sent for them.
 
 import { normalizeEdgeWorkspaceSetting, type EdgeWorkspaceSetting } from '../agentkit/edgeWorkspace'
-import type { AgentKitAttachmentReceipt } from '../agentkit/composer'
+import { sanitizeAgentKitCommandPart, type AgentKitAttachmentReceipt } from '../agentkit/composer'
 
 export type ChatHandoffInlinePart =
   | { type: 'text'; text: string }
   | { type: 'skill'; skillID: string }
+  | { type: 'command'; commandID: string; label?: string }
 
 export interface ChatHandoffModelPreferences {
   model?: string
@@ -90,6 +91,7 @@ function normalizeHandoffSkills(skills?: readonly string[]): string[] | undefine
 function normalizeHandoffParts(parts?: readonly unknown[]): ChatHandoffInlinePart[] | undefined {
   if (!Array.isArray(parts) || !parts.length) return undefined
   const seenSkills = new Set<string>()
+  let seenCommand = false
   const out: ChatHandoffInlinePart[] = []
   for (const raw of parts.slice(0, MAX_HANDOFF_PARTS)) {
     if (!raw || typeof raw !== 'object') continue
@@ -105,9 +107,17 @@ function normalizeHandoffParts(parts?: readonly unknown[]): ChatHandoffInlinePar
       if (!skillID || seenSkills.has(skillID) || seenSkills.size >= MAX_HANDOFF_SKILLS) continue
       seenSkills.add(skillID)
       out.push({ type: 'skill', skillID })
+      continue
+    }
+    if (candidate.type === 'command') {
+      if (seenCommand) continue
+      const cmd = sanitizeAgentKitCommandPart(candidate)
+      if (!cmd) continue
+      seenCommand = true
+      out.push(cmd)
     }
   }
-  return out.some(part => part.type === 'skill') ? out : undefined
+  return out.some(part => part.type === 'skill' || part.type === 'command') ? out : undefined
 }
 
 function normalizeHandoffEfforts(raw: unknown): Record<string, string> | undefined {

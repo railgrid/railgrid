@@ -6,6 +6,7 @@ import overlaySource from './AgentOverlay.vue?raw'
 import chatMessageSource from './ChatMessage.vue?raw'
 import chatSource from './AgentChat.vue?raw'
 import { draftCommandIDs, draftSkillIDs, inlineMessageParts, sendableContent, sendableInlineContent } from '../chat/view'
+import { isHarnessSlashCommand, isPlanCommandID, normalizeAgentKitCommandID, parseAgentKitActionCommand } from '@portal/agentkit/composer'
 import { splitPageContext } from '@portal/addons/pageContext'
 
 const userInlineSlice = chatMessageSource.match(
@@ -16,12 +17,16 @@ const compiledUserInline = ts.transpileModule(userInlineSlice, { compilerOptions
 function evalChatMessageInline(message: Record<string, unknown>, skillLabels: Record<string, string> = {}) {
   const props = { message, skillLabels }
   return new Function(
-    'computed', 'props', 'splitPageContext',
+    'computed', 'props', 'splitPageContext', 'isPlanCommandID', 'normalizeAgentKitCommandID',
     `${compiledUserInline}
     return { userText: userText.value, userInlineParts: userInlineParts.value, userHasBubbleContent: userHasBubbleContent.value }`,
-  )(computed, props, splitPageContext) as {
+  )(computed, props, splitPageContext, isPlanCommandID, normalizeAgentKitCommandID) as {
     userText: string
-    userInlineParts: Array<{ type: 'text'; text: string } | { type: 'skill'; skillID: string }>
+    userInlineParts: Array<
+      | { type: 'text'; text: string }
+      | { type: 'skill'; skillID: string }
+      | { type: 'command'; commandID: string; label?: string }
+    >
     userHasBubbleContent: boolean
   }
 }
@@ -115,7 +120,7 @@ function setupAgentChatSkills(options: {
     'computed', 'ref', 'watch', 'props', 'agent',
     'sessionID', 'messagesHasSnapshot', 'selectingSessionID', 'chat', 'chatVersion', 'availableCommandsOf', 'turn', 'stopping',
     'draft', 'contentParts', 'attachmentsUnavailable', 'sending', 'agentReady', 'sessionPlanMode', 'acpPlanBinding', 'acpPlanActive', 'draftLoading',
-    'draftReceipts', 'draftSkillIDs', 'draftCommandIDs', 'toast', 'captureAuthority', 'authorityIsCurrent',
+    'draftReceipts', 'draftSkillIDs', 'draftCommandIDs', 'normalizeAgentKitCommandID', 'toast', 'captureAuthority', 'authorityIsCurrent',
     'getCachedSkillCatalog', 'loadOrDedupeSkillCatalog',
     'previewSessionMeta', 'previewSessionMetaAgent', 'previewSessionMetaSessionID', 'harnessDisplayLabel', 'harnessLabelForName',
     `return (() => {
@@ -132,7 +137,7 @@ function setupAgentChatSkills(options: {
     computed, ref, watch, props, agent,
     sessionID, messagesHasSnapshot, selectingSessionID, chat, ref(0), () => liveCommandsRef.value, turn, stopping,
     draft, contentParts, attachmentsUnavailable, sending, agentReady, sessionPlanMode, ref(null), ref(false), draftLoading,
-    () => [], draftSkillIDs, draftCommandIDs, (kind: string, message: string) => toasts.push({ kind, message }),
+    () => [], draftSkillIDs, draftCommandIDs, normalizeAgentKitCommandID, (kind: string, message: string) => toasts.push({ kind, message }),
     () => ({ api: props.value.api }), () => true,
     () => undefined, (_c: string, _a: string, _k: string, load: () => Promise<unknown>) => load(),
     previewSessionMeta, previewSessionMetaAgent, previewSessionMetaSessionID, harnessDisplayLabel, harnessLabelForName,
@@ -157,6 +162,7 @@ describe('AgentChat /skill command palette integration', () => {
         inline: true,
         active: false,
         icon: 'plan',
+        source: 'railgrid',
       },
       { id: 'skill', label: 'Skill', description: 'Attach an enabled skill to this turn' },
     ])
@@ -248,6 +254,9 @@ describe('AgentChat /skill command palette integration', () => {
     expect(chatMessageSource).not.toContain('class="agents-page-context"')
     expect(chatMessageSource).toContain('agents-inline-skill')
     expect(chatMessageSource).toContain('data-testid="message-inline-skill"')
+    expect(chatMessageSource).toContain('agents-inline-command')
+    expect(chatMessageSource).toContain('data-testid="message-inline-command"')
+    expect(chatMessageSource).toContain('resolveCommandLabel')
     expect(chatMessageSource).toContain('triggerInlineSkillClick')
     expect(chatMessageSource).toContain('handleInlineSkillKeydown')
     expect(chatMessageSource).toContain("'is-clickable': canOpenSkill")
@@ -318,6 +327,25 @@ describe('AgentChat /skill command palette integration', () => {
     ]
     expect(inlineMessageParts(handoffParts)).toEqual(handoffParts)
     expect(sendableInlineContent(handoffParts, 'how does  work?', [], id => id.replace(/^[^:]+:/, ''))).toBe('how does grill-me work?')
+
+    // Non-plan inline command chips render as inline command tokens alongside text and skills, while /plan and invalid IDs are ignored.
+    const withCommand = evalChatMessageInline({
+      id: 'm4',
+      role: 'user',
+      content: '/grill-me design auth',
+      contentParts: [
+        { type: 'command', commandID: '/plan', label: 'plan' },
+        { type: 'command', commandID: '///', label: '///' },
+        { type: 'command', commandID: 'bad cmd', label: 'bad cmd' },
+        { type: 'command', commandID: '/grill-me', label: 'grill-me' },
+        { type: 'text', text: ' design auth' },
+      ],
+    })
+    expect(withCommand.userHasBubbleContent).toBe(true)
+    expect(withCommand.userInlineParts).toEqual([
+      { type: 'command', commandID: 'grill-me', label: 'grill-me' },
+      { type: 'text', text: ' design auth' },
+    ])
   })
 
   it('merges distinct attachment and skill unavailable reasons without duplicating shared harness copy', async () => {
@@ -381,25 +409,38 @@ describe('AgentChat /skill command palette integration', () => {
     expect(s.composerHasContent.value).toBe(true)
   })
 
-  it('surfaces preview harness commands on turn 0 with harness icon and source badge, preferring live commands once active', async () => {
+  it('surfaces preview harness commands on turn 0 as inline harness commands with source/group metadata, preferring live commands once active', async () => {
     const s = setupAgentChatSkills({
       runtimeType: 'Harness',
       harness: 'antigravity',
       supported: true,
+      catalogSkills: [
+        { id: 'system:grill-me', name: 'grill-me', description: 'Built-in interview.', scope: 'system', enabled: true },
+        { id: 'workspace:deploy', name: 'deploy', description: 'Deploy services.', scope: 'workspace', enabled: true },
+      ],
       previewCommands: [{ name: 'grill-me', description: 'Interview me to align on a plan.' }],
     })
     await nextTick()
     await Promise.resolve()
 
+    // Collision: both the Railgrid platform skill and the Antigravity harness command remain present.
+    expect(s.enabledComposerSkills.value.some((sk: { id: string }) => sk.id === 'system:grill-me')).toBe(true)
     const previewCmd = s.composerCommands.value.find((c: { id: string }) => c.id === 'grill-me')
     expect(previewCmd).toEqual({
       id: 'grill-me',
       label: 'grill-me',
       description: 'Interview me to align on a plan.',
       action: true,
+      inline: true,
       icon: 'harness',
+      source: 'harness',
+      group: 'Antigravity',
       badge: 'Antigravity',
     })
+
+    // A bare harness command chip counts as sendable composer content.
+    s.contentParts.value = [{ type: 'command', commandID: 'grill-me', label: 'grill-me' }]
+    expect(s.composerHasContent.value).toBe(true)
 
     // Once live availableCommands arrive, they take precedence over preview commands.
     s.liveCommandsRef.value = [{ name: 'live-only', description: 'From live session' }]
@@ -407,7 +448,10 @@ describe('AgentChat /skill command palette integration', () => {
     expect(s.composerCommands.value.some((c: { id: string }) => c.id === 'live-only')).toBe(true)
     expect(s.composerCommands.value.some((c: { id: string }) => c.id === 'grill-me')).toBe(false)
     const liveCmd = s.composerCommands.value.find((c: { id: string }) => c.id === 'live-only')
+    expect(liveCmd?.inline).toBe(true)
     expect(liveCmd?.icon).toBe('harness')
+    expect(liveCmd?.source).toBe('harness')
+    expect(liveCmd?.group).toBe('Antigravity')
     expect(liveCmd?.badge).toBe('Antigravity')
 
     // Preview commands scoped to a different session must not leak into this session.
@@ -419,8 +463,121 @@ describe('AgentChat /skill command palette integration', () => {
     await nextTick()
     expect(s.composerCommands.value.some((c: { id: string }) => c.id === 'grill-me')).toBe(true)
 
-    // Ensure AgentChat wires unified getAgentEdgeSessionMeta reactively with activePreviewFolderID.
+    // Ensure AgentChat strips only /plan (preserving harness command chips) and uses sendableInlineContent for handoff optimistic text.
+    expect(chatSource).toContain("part.type !== 'command' || !isPlanCommandID(part.commandID)")
+    expect(chatSource).toContain('parseAgentKitActionCommand(text, composerCommands.value, { includeInline: true })')
     expect(chatSource).toContain('getAgentEdgeSessionMeta')
     expect(chatSource).toContain('activePreviewFolderID')
+  })
+
+  it('blocks harness command chips and typed harness commands while a turn is active without steering', async () => {
+    const submitMatch = chatSource.match(/async function submitMessage\(handoff\?: PendingHandoff,[\s\S]*?\n\}/)
+    expect(submitMatch).not.toBeNull()
+    const compiledSubmit = ts.transpileModule(submitMatch![0], {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+
+    function buildActiveRunSubmit(opts: { draftText: string; parts: Array<Record<string, unknown>> }) {
+      const toasts: Array<{ kind: string; message: string }> = []
+      const steer = vi.fn(async () => {})
+      const draft = ref(opts.draftText)
+      const contentParts = ref(opts.parts)
+      const composerCommands = ref([
+        { id: 'plan', label: 'plan', description: 'Toggle plan mode', action: true, inline: true, icon: 'plan', source: 'railgrid' },
+        { id: 'btw', label: 'btw', description: 'Side question', action: true, icon: 'side-question', source: 'railgrid' },
+        { id: 'skill', label: 'Skill', description: 'Attach skill' },
+        { id: 'compact', label: 'compact', description: 'Compact context', action: true, inline: true, icon: 'harness', source: 'harness', group: 'Antigravity', badge: 'Antigravity' },
+        { id: 'grill-me', label: 'grill-me', description: 'Interview', action: true, inline: true, icon: 'harness', source: 'harness', group: 'Antigravity', badge: 'Antigravity' },
+      ])
+      const submitMessage = new Function(
+        'props', 'draft', 'draftAttachments', 'draftSkills', 'contentParts',
+        'isPlanCommandID', 'normalizeAgentKitCommandID', 'isHarnessSlashCommand',
+        'inlineMessageParts', 'skillLabels', 'annotationScope', 'emptyAnnotations',
+        'pendingAnnotations', 'sendableInlineContent', 'sendableContent', 'ANNOTATION_FALLBACK_PROMPT',
+        'sending', 'attachmentsPending', 'sessionInputReady', 'agentReady',
+        'composerHasActiveRun', 'toast', 'harnessBacked', 'acpPlanBinding',
+        'currentDraftKey', 'sessionPlanMode', 'setPlanMode', 'writeChatDraft',
+        'capturesPending', 'parseAgentKitActionCommand', 'composerCommands',
+        'sessionID', 'handleComposerInvokeCommand', 'emit', 'steerUnsupported', 'steer',
+        `${compiledSubmit}\nreturn submitMessage`,
+      )(
+        { sideQuestion: null, allowBtw: true, name: 'agy-coder' },
+        draft,
+        ref([]),
+        ref([]),
+        contentParts,
+        isPlanCommandID,
+        normalizeAgentKitCommandID,
+        isHarnessSlashCommand,
+        inlineMessageParts,
+        ref({}),
+        ref(''),
+        () => ({ drafts: [] }),
+        ref({ drafts: [] }),
+        sendableInlineContent,
+        sendableContent,
+        'Review comments',
+        ref(false),
+        ref(false),
+        ref(true),
+        ref(true),
+        ref(true),
+        (kind: string, message: string) => toasts.push({ kind, message }),
+        ref(true),
+        ref(null),
+        ref('draft-k'),
+        ref(false),
+        vi.fn(async () => true),
+        vi.fn(),
+        () => false,
+        parseAgentKitActionCommand,
+        composerCommands,
+        ref('sess-1'),
+        vi.fn(async () => true),
+        vi.fn(),
+        ref(false),
+        steer,
+      ) as () => Promise<boolean>
+      return { submitMessage, steer, toasts }
+    }
+
+    // 1. Harness command chip while active run -> blocked with toast, never calls steer.
+    const chipRun = buildActiveRunSubmit({
+      draftText: '',
+      parts: [{ type: 'command', commandID: 'compact', label: 'compact' }],
+    })
+    expect(await chipRun.submitMessage()).toBe(false)
+    expect(chipRun.steer).not.toHaveBeenCalled()
+    expect(chipRun.toasts).toEqual([{
+      kind: 'info',
+      message: 'Commands cannot be run while steering an active turn. Wait for the agent to finish, or stop it, then send.',
+    }])
+
+    // 2. Typed bare /compact while active run -> blocked with toast, never calls steer.
+    const typedBare = buildActiveRunSubmit({
+      draftText: '/compact',
+      parts: [{ type: 'text', text: '/compact' }],
+    })
+    expect(await typedBare.submitMessage()).toBe(false)
+    expect(typedBare.steer).not.toHaveBeenCalled()
+    expect(typedBare.toasts).toHaveLength(1)
+
+    // 3. Typed /grill-me with arguments while active run -> blocked with toast, never calls steer.
+    const typedWithArgs = buildActiveRunSubmit({
+      draftText: '/grill-me design auth',
+      parts: [{ type: 'text', text: '/grill-me design auth' }],
+    })
+    expect(await typedWithArgs.submitMessage()).toBe(false)
+    expect(typedWithArgs.steer).not.toHaveBeenCalled()
+    expect(typedWithArgs.toasts).toHaveLength(1)
+
+    // 4. Plain steer message while active run -> still steers normally.
+    const plainSteer = buildActiveRunSubmit({
+      draftText: 'also check edge cases',
+      parts: [{ type: 'text', text: 'also check edge cases' }],
+    })
+    expect(await plainSteer.submitMessage()).toBe(true)
+    expect(plainSteer.steer).toHaveBeenCalledWith('also check edge cases')
+    expect(plainSteer.toasts).toEqual([])
   })
 })

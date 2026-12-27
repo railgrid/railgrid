@@ -226,6 +226,113 @@ export interface AgentKitSlashCommand {
   active?: boolean
   badge?: string
   icon?: 'side-question' | 'plan' | 'harness'
+  source?: 'railgrid' | 'harness'
+  group?: string
+  inputHint?: string
+}
+
+export const MAX_AGENTKIT_COMMAND_ID_CHARS = 64
+
+/**
+ * Validate and normalize an inline slash command identifier: trim, strip
+ * leading slashes, reject whitespace/control characters or overlong IDs, and
+ * return '' when invalid.
+ */
+export function normalizeAgentKitCommandID(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const cleaned = raw.trim().replace(/^\/+/, '')
+  if (!cleaned || cleaned.length > MAX_AGENTKIT_COMMAND_ID_CHARS) return ''
+  if (/[\s\u0000-\u001F\u007F]/u.test(cleaned)) return ''
+  return cleaned
+}
+
+export type AgentKitCommandPart = Extract<AgentKitComposerPart, { type: 'command' }>
+
+export function isPlanCommandID(commandID: unknown): boolean {
+  return normalizeAgentKitCommandID(commandID).toLowerCase() === 'plan'
+}
+
+/**
+ * Validate and normalize an inline command part (`{ type: 'command', commandID, label? }`).
+ * Returns null when invalid or when `/plan` is excluded (default).
+ */
+export function sanitizeAgentKitCommandPart(
+  raw: unknown,
+  options?: { allowPlan?: boolean },
+): AgentKitCommandPart | null {
+  if (!raw || typeof raw !== 'object') return null
+  const candidate = raw as Record<string, unknown>
+  if (candidate.type !== 'command' || typeof candidate.commandID !== 'string') return null
+  const commandID = normalizeAgentKitCommandID(candidate.commandID)
+  if (!commandID) return null
+  if (options?.allowPlan !== true && isPlanCommandID(commandID)) return null
+  const label = typeof candidate.label === 'string' && candidate.label.trim()
+    ? candidate.label.trim().slice(0, MAX_AGENTKIT_COMMAND_ID_CHARS)
+    : undefined
+  return { type: 'command', commandID, ...(label ? { label } : {}) }
+}
+
+export function isHarnessSlashCommand(command: Pick<AgentKitSlashCommand, 'source' | 'icon'>): boolean {
+  return command.source === 'harness' || command.icon === 'harness'
+}
+
+export type AgentKitDirectPaletteEntry =
+  | { kind: 'command'; section: 'railgrid' | 'harness'; command: AgentKitSlashCommand }
+  | { kind: 'skill'; section: 'railgrid'; skill: AgentKitSkill }
+
+export interface AgentKitDirectPaletteSections {
+  hasHarnessCommands: boolean
+  harnessLabel: string
+  railgridCommands: AgentKitSlashCommand[]
+  skills: AgentKitSkill[]
+  harnessCommands: AgentKitSlashCommand[]
+  showRailgridHeader: boolean
+  showHarnessHeader: boolean
+  skillStartIndex: number
+  harnessStartIndex: number
+  entries: AgentKitDirectPaletteEntry[]
+}
+
+/**
+ * Partition direct-skills palette items into priority-ordered Railgrid and
+ * Harness sections: Railgrid UI commands + enabled Railgrid skills come first,
+ * followed by local harness commands. Section headers only appear when the
+ * agent exposes harness commands.
+ */
+export function buildAgentKitDirectPaletteSections(
+  allActionCommands: readonly AgentKitSlashCommand[],
+  filteredActionCommands: readonly AgentKitSlashCommand[],
+  filteredSkills: readonly AgentKitSkill[],
+): AgentKitDirectPaletteSections {
+  const allHarnessCommands = allActionCommands.filter(isHarnessSlashCommand)
+  const hasHarnessCommands = allHarnessCommands.length > 0
+  const harnessLabel = allHarnessCommands.find((cmd) => cmd.group?.trim())?.group?.trim()
+    || allHarnessCommands.find((cmd) => cmd.badge?.trim())?.badge?.trim()
+    || 'Harness'
+  const railgridCommands = filteredActionCommands.filter((cmd) => !isHarnessSlashCommand(cmd))
+  const harnessCommands = filteredActionCommands.filter(isHarnessSlashCommand)
+  const skills = [...filteredSkills]
+  const skillStartIndex = railgridCommands.length
+  const harnessStartIndex = skillStartIndex + skills.length
+  const showRailgridHeader = hasHarnessCommands && (railgridCommands.length > 0 || skills.length > 0)
+  const showHarnessHeader = hasHarnessCommands && harnessCommands.length > 0
+  const entries: AgentKitDirectPaletteEntry[] = [
+    ...railgridCommands.map((command): AgentKitDirectPaletteEntry => ({ kind: 'command', section: 'railgrid', command })),
+    ...skills.map((skill): AgentKitDirectPaletteEntry => ({ kind: 'skill', section: 'railgrid', skill })),
+    ...harnessCommands.map((command): AgentKitDirectPaletteEntry => ({ kind: 'command', section: 'harness', command })),
+  ]
+  return {
+    hasHarnessCommands,
+    harnessLabel,
+    railgridCommands,
+    skills,
+    harnessCommands,
+    showRailgridHeader,
+    showHarnessHeader,
+    skillStartIndex,
+    harnessStartIndex,
+    entries,
+  }
 }
 
 export function filterAgentKitSlashCommands(query: string, commands: readonly AgentKitSlashCommand[]): AgentKitSlashCommand[] {
@@ -237,13 +344,56 @@ export function filterAgentKitSlashCommands(query: string, commands: readonly Ag
 export function parseAgentKitActionCommand(
   text: string,
   commands: readonly AgentKitSlashCommand[],
+  options?: { includeInline?: boolean },
 ): { id: string; argument: string } | null {
   const match = /^\/([A-Za-z0-9_:-]+)(?:\s+([\s\S]*))?$/u.exec(text.trim())
   if (!match) return null
   const name = match[1].toLowerCase()
-  const command = commands.find((candidate) => candidate.action === true && candidate.id.toLowerCase() === name)
+  const includeInline = options?.includeInline === true
+  const command = commands.find((candidate) =>
+    candidate.action === true
+    && (includeInline || candidate.inline !== true)
+    && candidate.id.toLowerCase() === name,
+  )
   if (!command) return null
   return { id: command.id, argument: (match[2] ?? '').trim() }
+}
+
+export interface LeadingHarnessCommandInsertPlan {
+  replaceStart: number
+  replaceEnd: number
+  needsLeadingSpace: boolean
+  needsTrailingSpace: boolean
+  nextCaret: number
+}
+
+/**
+ * Compute safe, non-inverted DOM replacement offsets and caret position for
+ * inserting a leading harness command chip (optionally right after a leading
+ * /plan chip), consuming duplicate separating spaces cleanly.
+ */
+export function planLeadingHarnessCommandInsert(params: {
+  visibleText: string
+  planEndOffset: number
+  removedTokenStart: number | null
+  chipLength: number
+}): LeadingHarnessCommandInsertPlan {
+  const { visibleText, removedTokenStart, chipLength } = params
+  const planEnd = Math.max(0, Math.min(params.planEndOffset, visibleText.length))
+  const leadingSepMatch = /^[ \t]+/.exec(visibleText.slice(planEnd))
+  const leadingSepLen = leadingSepMatch ? leadingSepMatch[0].length : 0
+  const wsEnd = planEnd + leadingSepLen
+  const needsLeadingSpace = planEnd > 0 && leadingSepLen === 0
+  const replaceStart = planEnd > 0 ? planEnd + Math.min(1, leadingSepLen) : 0
+  const replaceEnd = Math.max(replaceStart, wsEnd)
+  const afterChar = visibleText.slice(replaceEnd, replaceEnd + 1)
+  const needsTrailingSpace = !afterChar || !/\s/.test(afterChar)
+  const insertedLen = (needsLeadingSpace ? 1 : 0) + chipLength + (needsTrailingSpace ? 1 : 0)
+  const replacedLen = replaceEnd - replaceStart
+  const nextCaret = removedTokenStart !== null && removedTokenStart > wsEnd
+    ? removedTokenStart + (insertedLen - replacedLen)
+    : replaceStart + insertedLen
+  return { replaceStart, replaceEnd, needsLeadingSpace, needsTrailingSpace, nextCaret }
 }
 
 export const MAX_AGENTKIT_COMPOSER_PARTS = 64
