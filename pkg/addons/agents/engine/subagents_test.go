@@ -650,3 +650,64 @@ func TestProjectRunPopulatesWorkspaceKeyAndBranch(t *testing.T) {
 		t.Fatalf("completed turn missing workspaceKey/branch: %+v", got.Status.Turn)
 	}
 }
+
+func TestSharedSessionRequiresDelegationGrantForServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	adapter, st, own, coord, _ := testSubagentAdapter(t, []byte("k"))
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	sharedSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-shared", Scope: scope, CreatedBy: "bob", Visibility: assistant.VisibilityShared, Title: "Shared Thread",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": sharedSess.ID, "parentAgentRef": coord.Name, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-shared", "kindLabel": "Delegated", "addon": "sample",
+			"role": "Implementer", "roleKind": "worker", "contextMode": "none", "workerState": "working",
+		},
+	})
+	if _, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-shared-sub", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: subSettings,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ungranted service account is forbidden from waking or mutating shared sessions.
+	if _, err := adapter.WakeSession(ctx, WakeSessionRequest{
+		Cluster: "c1", Agent: coord, SessionID: sharedSess.ID, Source: "Sample", Summary: "Unauth", Content: "no", Caller: "system:serviceaccount:other:sa",
+	}); !errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected ErrSubagentForbidden for ungranted SA wake on shared session, got %v", err)
+	}
+	done := "done"
+	if _, err := adapter.UpdateSubagentGroup(ctx, UpdateSubagentGroupRequest{
+		Cluster: "c1", ParentSessionID: sharedSess.ID, ParentAgentRef: coord.Name, GroupID: "g-shared", WorkerState: &done, Caller: "system:serviceaccount:other:sa",
+	}); !errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected ErrSubagentForbidden for ungranted SA UpdateSubagentGroup on shared session, got %v", err)
+	}
+
+	// Granted service account succeeds using grantOwner ("alice") rather than session creator ("bob").
+	if err := own.PutDelegationGrant(ctx, "c1", "system:serviceaccount:orch:sa", coord.Name, sharedSess.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := adapter.WakeSession(ctx, WakeSessionRequest{
+		Cluster: "c1", Agent: coord, SessionID: sharedSess.ID, Source: "Sample", Summary: "OK", Content: "details", Owner: "alice", Caller: "system:serviceaccount:orch:sa",
+	})
+	if err != nil {
+		t.Fatalf("expected granted SA wake on shared session to succeed, got %v", err)
+	}
+	turn, err := st.GetTurn(ctx, "c1", res.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Actor != "alice" {
+		t.Fatalf("expected wake turn actor=alice, got %q", turn.Actor)
+	}
+	upd, err := adapter.UpdateSubagentGroup(ctx, UpdateSubagentGroupRequest{
+		Cluster: "c1", ParentSessionID: sharedSess.ID, ParentAgentRef: coord.Name, GroupID: "g-shared", WorkerState: &done, Caller: "system:serviceaccount:orch:sa",
+	})
+	if err != nil || upd.UpdatedCount != 1 {
+		t.Fatalf("expected granted SA UpdateSubagentGroup on shared session to update 1, got %+v err=%v", upd, err)
+	}
+}

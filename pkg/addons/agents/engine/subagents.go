@@ -67,6 +67,7 @@ type WakeSessionRequest struct {
 	Summary        string
 	Tone           string
 	Content        string
+	Owner          string
 	Caller         string
 	Viewer         assistant.Viewer
 }
@@ -227,6 +228,7 @@ func (a *Adapter) WakeSession(ctx context.Context, req WakeSessionRequest) (Wake
 		return WakeSessionResult{}, err
 	}
 	actor := sess.CreatedBy
+	isServiceAccount := strings.HasPrefix(req.Caller, "system:serviceaccount:")
 	if sess.Visibility == assistant.VisibilityPrivate {
 		allowed := req.Viewer.System || (req.Viewer.User != "" && req.Viewer.User == sess.CreatedBy)
 		if !allowed && req.Caller != "" && a.hooks != nil && a.hooks.Store != nil {
@@ -238,7 +240,22 @@ func (a *Adapter) WakeSession(ctx context.Context, req WakeSessionRequest) (Wake
 		if !allowed {
 			return WakeSessionResult{}, fmt.Errorf("%w: missing delegation grant to wake private session", ErrSubagentForbidden)
 		}
-	} else if strings.TrimSpace(req.Viewer.User) != "" && !strings.HasPrefix(req.Viewer.User, "system:serviceaccount:") {
+	} else if isServiceAccount && !req.Viewer.System {
+		grantOwner := strings.TrimSpace(req.Owner)
+		if grantOwner == "" {
+			grantOwner = sess.CreatedBy
+		}
+		allowed := false
+		if a.hooks != nil && a.hooks.Store != nil && grantOwner != "" {
+			if okGrant, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, req.Agent.Name, sess.ID, grantOwner); gerr == nil && okGrant {
+				allowed = true
+			}
+		}
+		if !allowed {
+			return WakeSessionResult{}, fmt.Errorf("%w: missing delegation grant to wake shared session", ErrSubagentForbidden)
+		}
+		actor = grantOwner
+	} else if strings.TrimSpace(req.Viewer.User) != "" && !isServiceAccount {
 		actor = req.Viewer.User
 	}
 	if actor == "" {
@@ -423,8 +440,9 @@ func (a *Adapter) UpdateSubagentGroup(ctx context.Context, req UpdateSubagentGro
 					if roleFilter != "" && sub.Subagent.Role != roleFilter {
 						continue
 					}
-					if sess.Visibility == assistant.VisibilityPrivate {
-						allowed := req.Viewer.System || (req.Viewer.User != "" && req.Viewer.User == sess.CreatedBy)
+					isSA := strings.HasPrefix(req.Caller, "system:serviceaccount:")
+					if sess.Visibility == assistant.VisibilityPrivate || isSA {
+						allowed := req.Viewer.System || (sess.Visibility == assistant.VisibilityPrivate && req.Viewer.User != "" && req.Viewer.User == sess.CreatedBy)
 						if !allowed && req.Caller != "" && a.hooks != nil && a.hooks.Store != nil {
 							pAgent := sub.ParentAgentRef
 							if pAgent == "" {
