@@ -13,6 +13,7 @@ vi.mock('./api', () => ({
     createInstance: vi.fn(),
   },
   isContextChangedError: vi.fn(() => false),
+  trackEvent: vi.fn(),
 }))
 vi.mock('@portal/portalkit/toast', () => ({ toast: toastMock }))
 

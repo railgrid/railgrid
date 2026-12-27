@@ -13,6 +13,7 @@ import ResourceTableDeleteButton from '@portal/portalkit/ResourceTableDeleteButt
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { readLayoutPreference, writeLayoutPreference, type LayoutMode } from '@portal/portalkit/layoutPreference'
+import { trackAddon } from '@portal/portalkit/telemetry'
 import { toast } from '@portal/portalkit/toast'
 import { codePageHref, followAddonLink, type ApiClient } from '../api'
 import {
@@ -386,6 +387,10 @@ const importClient = computed<EdgeWorkspaceClient>(() => ({
         ...(opts.templateName ? { templateName: opts.templateName } : {}),
         ...(opts.existingRepositoryRef ? { existingRepositoryRef: opts.existingRepositoryRef } : {}),
       })
+    trackAddon(props.api.ctx, 'project_created', {
+      kind: 'hosted',
+      source: opts.existingRepositoryRef ? 'import' : (opts.templateName ? 'template' : 'prompt'),
+    })
     return { name: view.name, displayName: view.displayName || opts.displayName || view.name }
   },
   listDevelopmentTemplates: () => listDevelopmentTemplates(props.api.ctx),

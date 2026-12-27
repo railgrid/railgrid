@@ -5,6 +5,7 @@ import AITimestamp from '@portal/agentkit/AITimestamp.vue'
 import AIWorkbenchPane from '@portal/agentkit/AIWorkbenchPane.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
+import { failureReason, trackAddon } from '@portal/portalkit/telemetry'
 import { toast } from '@portal/portalkit/toast'
 import type { ApiClient } from '../../api'
 import {
@@ -108,12 +109,14 @@ async function deployProduction(): Promise<void> {
   promoting.value = true
   try {
     const res = await promoteProject(props.api.ctx, targetProject, commitSHA)
+    trackAddon(props.api.ctx, 'project_published', { target: 'app' })
     toast('ok', res.url ? `Deployed to ${res.url}` : 'Production deployment started.')
     if (props.projectName === targetProject) {
       emit('promoted')
       await load()
     }
   } catch (err) {
+    trackAddon(props.api.ctx, 'project_publish_failed', { target: 'app', reason: failureReason(err) })
     toast('error', err instanceof Error ? err.message : 'Production deployment failed.')
   } finally {
     promoting.value = false

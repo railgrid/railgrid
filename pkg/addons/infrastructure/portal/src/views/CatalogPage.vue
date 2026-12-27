@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowRight, Cloud, ExternalLink, Search, X } from 'lucide-vue-next'
-import { api, isContextChangedError } from '../api'
+import { api, isContextChangedError, trackEvent } from '../api'
 import DeploymentTarget from '../components/DeploymentTarget.vue'
 import ResourcePage from '@portal/portalkit/ResourcePage.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
@@ -149,7 +149,10 @@ function dismissCloudGuide() {
 }
 
 function selectTemplateRow(row: Record<string, unknown>) {
-  if (typeof row.name === 'string') emit('select', row.name)
+  if (typeof row.name === 'string') {
+    trackEvent('infra_template_selected')
+    emit('select', row.name)
+  }
 }
 
 function templateHref(name: string): string {

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import ShareDialog from '@portal/portalkit/ShareDialog.vue'
 import type { ShareAccessOption, ShareDialogLink, ShareFooterStatus } from '@portal/portalkit/share'
+import { trackAddon } from '@portal/portalkit/telemetry'
 import { toast } from '@portal/portalkit/toast'
 import type { ApiClient } from '../../api'
 import { getPreviewAccess, setPreviewAccess, type ProjectPreviewAccess } from '../../projectsApi'
@@ -94,6 +95,7 @@ async function updateMode(mode: string): Promise<void> {
   saveError.value = ''
   try {
     access.value = await setPreviewAccess(props.api.ctx, props.projectName, mode)
+    trackAddon(props.api.ctx, 'project_shared', { visibility: access.value.mode })
     const label = access.value.mode === 'public' ? 'Anyone with the link' : 'Workspace members'
     toast('ok', `Visibility set to ${label}.`)
   } catch (err) {

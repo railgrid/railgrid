@@ -1153,4 +1153,49 @@ describe('useAgentThread composable', () => {
     manualScope.stop()
     scope.stop()
   })
+
+  it('tracks chat_message_sent with surface embedded only after sendTurn succeeds', async () => {
+    const scope = effectScope()
+    const events: Array<{ name: string; props?: Record<string, string> }> = []
+    let failTurn = false
+    const ctxRef = ref<AddonContext>({
+      ...makeCtx(async (input) => {
+        const url = String(input)
+        if (url.endsWith('/sessions')) {
+          return jsonResponse({ result: { items: [] } })
+        }
+        if (url.endsWith('/create-session')) {
+          return jsonResponse({
+            result: { id: 's-tel', title: 'Hello', visibility: 'private', eventSeq: 0, itemSeq: 0 },
+          })
+        }
+        if (url.endsWith('/turn')) {
+          if (failTurn) return jsonResponse({ error: { message: 'boom', code: 'server_error' } }, 500)
+          return jsonResponse({
+            result: { id: 't-1', sessionID: 's-tel', status: 'running', itemSeq: 1 },
+          })
+        }
+        if (url.endsWith('/events')) {
+          return sseResponse([], true)
+        }
+        throw new Error(`unexpected URL ${url}`)
+      }),
+      track: (name, props) => {
+        events.push({ name, props })
+      },
+    })
+
+    const thread = scope.run(() => useAgentThread(ctxRef, { agent: 'workspace-assistant', autoLoadSessions: false }))!
+    await thread.send('First message')
+    expect(events).toEqual([{ name: 'chat_message_sent', props: { surface: 'embedded' } }])
+
+    failTurn = true
+    await thread.send('Failed message')
+    expect(events).toEqual([
+      { name: 'chat_message_sent', props: { surface: 'embedded' } },
+      { name: 'chat_send_failed', props: { surface: 'embedded', reason: 'server' } },
+    ])
+
+    scope.stop()
+  })
 })

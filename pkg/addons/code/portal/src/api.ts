@@ -19,6 +19,7 @@ import {
   type KubeResourceRef,
   type ProviderFetch,
 } from '@portal/portalkit/kube'
+import { trackAddon } from '@portal/portalkit/telemetry'
 import type {
   Collaborator,
   Connection,
@@ -109,6 +110,7 @@ export interface APIReadContext {
   token?: string | null
   tenant?: string | null
   user?: string | null
+  track?: (name: string, props?: Record<string, string>) => void
 }
 
 function captureRequestContext(): APIRequestContext {
@@ -149,11 +151,18 @@ export function setBasePath(ctxBasePath?: string | null) {
 export function basePath(): string | null {
   return providerBasePath
 }
+let trackFn: ((name: string, props?: Record<string, string>) => void) | undefined
+
+export function trackEvent(name: string, props?: Record<string, string>): void {
+  trackAddon(trackFn ? { track: trackFn } : null, name, props)
+}
+
 export function setAPIContext(context: APIReadContext): void {
   const nextToken = context.token || null
   const nextTenant = context.tenant || null
   const nextUser = context.user || null
   hostFetch = context.fetch ?? null
+  trackFn = context.track
   if (nextToken === bearerToken && nextTenant === clusterName && nextUser === callerUser) return
   bearerToken = nextToken
   clusterName = nextTenant

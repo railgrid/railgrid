@@ -4,7 +4,8 @@ import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { REMOTE_REPOSITORY_PATTERN, REPOSITORY_NAME_PATTERN } from '../repositoryIdentity'
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowLeft } from 'lucide-vue-next'
-import { api, normalizeResourceName } from '../api'
+import { api, normalizeResourceName, trackEvent } from '../api'
+import { failureReason } from '@portal/portalkit/telemetry'
 import { contextGenerationKey } from '../context'
 import type { Connection, ErrorResponse, Repository } from '../types'
 import type { ResourceDeletions } from '../refresh'
@@ -259,10 +260,12 @@ async function submit(): Promise<void> {
     }
     if (!isCurrentMutation(generation, expectedContext)) return
     const created = await api.createRepository(payload)
+    trackEvent('repository_created', { mode: payload.mode })
     if (!isCurrentMutation(generation, expectedContext)) return
     toast('info', `Repository ${payload.mode === 'import' ? 'import' : 'creation'} requested for ${created.name}.`)
     emit('created', created.name)
   } catch (e) {
+    trackEvent('repository_create_failed', { mode: payload.mode, reason: failureReason(e) })
     if (isCurrentMutation(generation, expectedContext)) formError.value = errMessage(e)
   } finally {
     operations.release(lock)

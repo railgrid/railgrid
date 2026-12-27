@@ -5,7 +5,8 @@
   the agent.
 -->
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { trackAddon } from '@portal/portalkit/telemetry'
 import { ArrowLeft, ArrowRight, Boxes, Laptop, Loader2, Monitor, PartyPopper, Server } from 'lucide-vue-next'
 import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
@@ -17,6 +18,23 @@ import { KINDS, type EdgeKind, type EdgesContext } from './types'
 
 const props = defineProps<{ ctx: EdgesContext }>()
 const emit = defineEmits<{ cancel: []; created: [name: string, kind: EdgeKind] }>()
+
+function edgeKindLabel(k: EdgeKind): string {
+  switch (k) {
+    case 'kubernetes': return 'kubernetes'
+    case 'server': return 'linux'
+    case 'mac': return 'macos'
+    case 'windows': return 'windows'
+  }
+}
+
+onMounted(() => {
+  trackAddon(props.ctx, 'edge_wizard_started')
+})
+
+function onCommandCopied() {
+  trackAddon(props.ctx, 'edge_command_copied', { kind: edgeKindLabel(kind.value) })
+}
 
 type Step = 1 | 2 | 3
 const step = ref<Step>(1)
@@ -80,6 +98,7 @@ async function create() {
   error.value = ''
   try {
     await createEdge(props.ctx, kind.value, trimmed.value)
+    trackAddon(props.ctx, 'edge_created', { kind: edgeKindLabel(kind.value) })
     if (!active) return
     step.value = 2
     watchEdge()
@@ -132,6 +151,7 @@ async function checkConnected(edgeKind: EdgeKind, edgeName: string) {
     if (!active || step.value !== 2 || !edge) return
     if (edge.connected) {
       agentVersion.value = edge.agentVersion
+      trackAddon(props.ctx, 'edge_connected', { kind: edgeKindLabel(edgeKind) })
       stop()
       credential.value = ''
       step.value = 3
@@ -256,9 +276,9 @@ function duration(seconds: number) {
         <div v-else-if="!credential" class="muted row"><Loader2 :size="14" class="k-spin" aria-hidden="true" /> Preparing the agent credential…</div>
 
         <template v-if="credential && kind === 'kubernetes'">
-          <Snippet title="Helm: in the cluster" label="Helm install command" :text="helmShown" :copy-text="helmCopied" />
+          <Snippet title="Helm: in the cluster" label="Helm install command" :text="helmShown" :copy-text="helmCopied" @copied="onCommandCopied" />
           <p class="muted">The agent acts in the cluster as cluster-admin; set <code>rbac.clusterRole</code> to bind less.</p>
-          <Snippet title="railgrid-agent: outside the cluster" label="agent command" :text="`${shown} [--kubeconfig <path>]`" :copy-text="copied" />
+          <Snippet title="railgrid-agent: outside the cluster" label="agent command" :text="`${shown} [--kubeconfig <path>]`" :copy-text="copied" @copied="onCommandCopied" />
         </template>
         <Snippet
           v-else-if="credential"
@@ -266,6 +286,7 @@ function duration(seconds: number) {
           label="agent command"
           :text="shown"
           :copy-text="copied"
+          @copied="onCommandCopied"
         />
         <p v-if="credential" class="muted">The credential is shown masked and is in what you copy. It is this edge's own and stops working when the edge is deleted.</p>
 

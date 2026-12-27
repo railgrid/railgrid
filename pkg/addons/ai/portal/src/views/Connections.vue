@@ -19,7 +19,8 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, Globe, KeyRound, Loader2, Plug, Plus, Search, Trash2, Wrench, type LucideIcon } from 'lucide-vue-next'
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
-import { api, currentCluster, errorMessage } from '../api'
+import { api, currentCluster, errorMessage, trackEvent } from '../api'
+import { failureReason } from '@portal/portalkit/telemetry'
 import AccessSection from '../components/AccessSection.vue'
 import { connDef } from '../conn-defs'
 import { isValidEndpoint, isValidOAuthEndpoint } from '../endpoint'
@@ -605,7 +606,9 @@ async function submitCreate(mode: 'primary' | 'save-only' = 'primary') {
       headers: headerOut.headers.length ? headerOut.headers : undefined,
       secretData,
     })
+    trackEvent('tool_connection_created', { kind: type, auth: auth.mode })
   } catch (e) {
+    trackEvent('tool_connection_failed', { kind: type, reason: failureReason(e) })
     try { popup?.close() } catch { /* ignore */ }
     if (activeOAuthPopup === popup) activeOAuthPopup = null
     if (componentMounted) {

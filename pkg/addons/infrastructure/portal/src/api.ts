@@ -25,6 +25,7 @@ import {
   type ProviderFetch,
 } from '@portal/portalkit/kube'
 import { columnsNeedInstanceData } from './view'
+import { trackAddon } from '@portal/portalkit/telemetry'
 
 const GROUP = 'infrastructure.railgrid.ai'
 const VERSION = 'v1alpha1'
@@ -74,6 +75,13 @@ export function setBasePath(_ctxBasePath?: string | null) {
 // here reads railgridContext.token, and a host that stops exposing it changes
 // nothing.
 let hostFetch: ProviderFetch | null = null
+let trackFn: ((name: string, props?: Record<string, string>) => void) | undefined
+export function setTrack(fn?: (name: string, props?: Record<string, string>) => void) {
+  trackFn = fn
+}
+export function trackEvent(name: string, props?: Record<string, string>) {
+  trackAddon(trackFn ? { track: trackFn } : null, name, props)
+}
 export function setHostFetch(fetchImpl?: ProviderFetch | null) {
   const next = fetchImpl ?? null
   if (next !== hostFetch) {

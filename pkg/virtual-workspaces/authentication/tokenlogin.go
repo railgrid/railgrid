@@ -196,7 +196,7 @@ func (p *TokenLogin) ensureStaticTokenUserOnce(ctx context.Context, id identity.
 		return nil, fmt.Errorf("creating user: %w", err)
 	}
 	if p.telemetry != nil {
-		p.telemetry.Record(ctx, "user_signed_up", map[string]string{"method": "token"})
+		p.telemetry.Record(ctx, "user_signed_up", map[string]string{"method": "token", "source": "organic"})
 	}
 
 	// Update status (best-effort).

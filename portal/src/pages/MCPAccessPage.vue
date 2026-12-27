@@ -43,6 +43,7 @@ import ResourceTableDeleteButton from '@/portalkit/ResourceTableDeleteButton.vue
 import StatusBadge from '@/portalkit/StatusBadge.vue'
 import Tabs, { type PortalTabItem } from '@/portalkit/Tabs.vue'
 import { toast } from '@/portalkit/toast'
+import { trackEvent } from '@/telemetry/track'
 import { useClipboardFeedback } from '@/portalkit/useClipboardFeedback'
 import { useTenantStore } from '@/stores/tenant'
 
@@ -63,7 +64,9 @@ const displaySnippet = computed(() => endpoint.value ? snippet(selectedClient.va
 const { copy, copiedField, pendingField, errors: copyErrors } = useClipboardFeedback(() => [cluster.value, selectedClient.value])
 async function copySnippet() {
   const token = (await getBearerToken()) ?? TOKEN_PLACEHOLDER
-  await copy(snippet(selectedClient.value, endpoint.value, token), 'snippet', 'Could not copy. Copy the snippet shown and put your token in.')
+  if (await copy(snippet(selectedClient.value, endpoint.value, token), 'snippet', 'Could not copy. Copy the snippet shown and put your token in.')) {
+    trackEvent('mcp_config_copied', { client: selectedClient.value })
+  }
 }
 
 // ===== tokens =====
@@ -125,6 +128,7 @@ async function createToken() {
       return
     }
     minted.value = tokenRow((await response.json()) as TokenObject)
+    trackEvent('mcp_token_created')
     name.value = ''
     description.value = ''
     await loadTokens()

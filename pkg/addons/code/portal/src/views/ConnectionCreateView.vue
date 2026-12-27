@@ -3,7 +3,8 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowLeft } from 'lucide-vue-next'
-import { api, normalizeResourceName } from '../api'
+import { api, normalizeResourceName, trackEvent } from '../api'
+import { failureReason } from '@portal/portalkit/telemetry'
 import { readOAuthResult, type OAuthResult } from '../oauthPopup'
 import { contextGenerationKey } from '../context'
 import type { Connection, ErrorResponse } from '../types'
@@ -274,10 +275,12 @@ async function submit(): Promise<void> {
     }
     if (!isCurrentMutation(generation, expectedContext)) return
     const created = await api.connect(payload)
+    trackEvent('code_connection_created', { provider: 'github', auth: payload.type })
     if (!isCurrentMutation(generation, expectedContext)) return
     toast('info', `Connection creation requested for ${created.name}.`)
     emit('created', created.name)
   } catch (e) {
+    trackEvent('code_connection_failed', { provider: 'github', auth: payload.type, reason: failureReason(e) })
     if (isCurrentMutation(generation, expectedContext)) formError.value = errMessage(e)
   } finally {
     if (mounted && generation === mutationGeneration) submitting.value = false

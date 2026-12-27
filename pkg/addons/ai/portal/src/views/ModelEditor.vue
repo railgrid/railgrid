@@ -8,7 +8,7 @@ import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
 import { ArrowLeft, Loader2, Server, Star, X } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
-import { api, errorMessage } from '../api'
+import { api, errorMessage, trackEvent } from '../api'
 import ModelPickerList from '../components/ModelPickerList.vue'
 import ModelSettingsFields from '../components/ModelSettingsFields.vue'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
@@ -226,6 +226,7 @@ async function save() {
         displayName: single ? values.displayName : undefined,
         default: plan.isDefault,
       })
+      trackEvent('model_created', { provider_type: connection.value.type })
       createdModelNames.value.push(created.name)
       if (plan.isDefault) {
         createdDefault.value = true
