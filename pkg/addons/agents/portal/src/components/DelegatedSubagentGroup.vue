@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { CheckCircle2, ChevronRight, Code2, ExternalLink, Loader2, AlertTriangle, XCircle } from 'lucide-vue-next'
 import type { DelegatedSubagentGroupView } from '../chat/delegatedWorkbench'
-import { isDetachedGroupStatus, isTerminalGroupStatus, workerStateLabel, workerStateTone } from '../chat/delegatedWorkbench'
+import { isDetachedGroupStatus, isTerminalGroupStatus, safeExternalHref, workerStateLabel, workerStateTone } from '../chat/delegatedWorkbench'
 import type { RunVerbTarget, SubagentChildEntry } from '../types'
 
 const props = withDefaults(defineProps<{
@@ -62,10 +62,10 @@ function hasNoParentChat(child: SubagentChildEntry): boolean {
     <div v-if="group.groupStatus?.badges?.length" class="agents-delegated-group__meta">
       <template v-for="(badge, idx) in group.groupStatus.badges ?? []" :key="`b-${idx}`">
         <a
-          v-if="badge.href"
+          v-if="safeExternalHref(badge.href)"
           class="agents-delegated-meta-link"
           :class="badge.tone ? `is-${badge.tone}` : ''"
-          :href="badge.href"
+          :href="safeExternalHref(badge.href)!"
           target="_blank"
           rel="noopener noreferrer"
         >

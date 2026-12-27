@@ -276,4 +276,36 @@ func TestValidateAndNormalizeSessionExtensions(t *testing.T) {
 	if err := runs.ValidateSession(tooLongModel, harnessAgent, false); err == nil {
 		t.Fatal("expected subagent.model > 128 chars to be rejected")
 	}
+	// Private subagent without owner rejected
+	noOwner := valid.DeepCopy()
+	noOwner.Visibility = "private"
+	noOwner.Owner = ""
+	if err := runs.ValidateSession(noOwner, harnessAgent, false); err == nil {
+		t.Fatal("expected private subagent without owner to be rejected")
+	}
+	// javascript: badge href rejected
+	badHref := valid.DeepCopy()
+	badHref.Subagent.GroupStatus = &agentsv1alpha1.RunSubagentGroupStatus{
+		Label:  "PR",
+		Badges: []agentsv1alpha1.RunSubagentBadge{{Label: "Click", Href: "javascript:alert(1)"}},
+	}
+	if err := runs.ValidateSession(badHref, harnessAgent, false); err == nil {
+		t.Fatal("expected javascript: badge href to be rejected")
+	}
+	// Automation forbids subagent and private sessions
+	if err := runs.ValidateAutomationSession(valid, harnessAgent); err == nil {
+		t.Fatal("expected ValidateAutomationSession to reject subagent session")
+	}
+	if err := runs.ValidateAutomationSession(&agentsv1alpha1.RunSessionSettings{Visibility: "private"}, harnessAgent); err == nil {
+		t.Fatal("expected ValidateAutomationSession to reject private session")
+	}
+	// SubagentGroupLabel avoids invalid k8s chars and >63-char prefix collisions
+	if got := runs.SubagentGroupLabel("org/repo:123"); len(got) > 63 || got == "org/repo:123" {
+		t.Fatalf("unexpected SubagentGroupLabel for invalid chars: %q", got)
+	}
+	longA := string(make([]byte, 70)) + "A"
+	longB := string(make([]byte, 70)) + "B"
+	if runs.SubagentGroupLabel(longA) == runs.SubagentGroupLabel(longB) {
+		t.Fatalf("expected distinct SubagentGroupLabel values for >63-char IDs sharing prefix")
+	}
 }

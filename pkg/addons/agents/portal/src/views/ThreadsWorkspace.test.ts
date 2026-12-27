@@ -3200,8 +3200,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     )
     expect(workbench.value.activeTabID).toBe('side-question:sq-1')
 
+    const drilledChild = ref<unknown>(null)
     const fn = new Function(
-      'pendingProject', 'anchoredProjectName', 'sessionProjectName', 'sessionProjects', 'activeProjectName',
+      'drilledChild', 'pendingProject', 'anchoredProjectName', 'sessionProjectName', 'sessionProjects', 'activeProjectName',
       'activeSessionID', 'activeEntries', 'projectRefreshTick', 'requestedSkill', 'skillRequestNonce',
       'props', 'workbench', 'workspaceOpen', 'normalizeProjectList',
       'openAgentWorkbenchTab', 'activateAgentWorkbenchTab', 'enrichWorkbenchForProject', 'ensureWorkbenchSurfaceMounted', 'loadAllThreads',
@@ -3209,7 +3210,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       `${compiledAnchor}
       return { onSessionProject, onSessionProjects, onProjectBound, selectWorkbenchProject, openProjectInWorkbench }`,
     )(
-      pendingProject, anchoredProjectName, sessionProjectName, sessionProjects, activeProjectName,
+      drilledChild, pendingProject, anchoredProjectName, sessionProjectName, sessionProjects, activeProjectName,
       activeSessionID, activeEntries, projectRefreshTick, requestedSkill, skillRequestNonce,
       { store }, workbench, workspaceOpen, (list: string[]) => Array.from(new Set(list)),
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),

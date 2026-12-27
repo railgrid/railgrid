@@ -183,6 +183,11 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		in.Repository = repo
 	}
+	var runAnnotations map[string]string
+	signingKey := []byte(nil)
+	if s.opts.Engine != nil {
+		signingKey = s.opts.Engine.SigningKey()
+	}
 	if session != nil && session.Kind == "subagent" {
 		if s.opts.Store == nil {
 			writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
@@ -193,10 +198,20 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 			parentAgent = agent.Name
 		}
 		okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, parentAgent, session.ParentSessionID, session.Owner)
-		if gerr != nil || !okGrant {
+		if gerr != nil {
+			writeError(w, gerr)
+			return
+		}
+		if !okGrant {
 			writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to create subagent session")
 			return
 		}
+		sig := engine.ComputeSubagentAuthSignature(signingKey, c.Cluster, string(agent.UID), parentAgent, session.ParentSessionID, session.Owner, session.Visibility, "")
+		if sig == "" {
+			writeStatus(w, http.StatusInternalServerError, "InternalError", "subagent signing key unavailable")
+			return
+		}
+		runAnnotations = map[string]string{engine.RunSubagentAuthAnnotation: sig}
 	}
 	var subagentGroupID string
 	if session != nil && session.Subagent != nil {
@@ -218,11 +233,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 				writeStatus(w, http.StatusBadRequest, "BadRequest", "a run cannot continue a private session")
 				return
 			}
-			if isSub && (sess.Visibility != assistant.VisibilityShared || strings.HasPrefix(c.caller, "system:serviceaccount:")) {
-				if s.opts.Store == nil {
-					writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
-					return
-				}
+			if isSub {
 				parentAgent := sub.ParentAgentRef
 				if parentAgent == "" {
 					parentAgent = agent.Name
@@ -231,10 +242,26 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 				if owner == "" {
 					owner = sess.CreatedBy
 				}
-				okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, parentAgent, sub.ParentSessionID, owner)
-				if gerr != nil || !okGrant {
-					writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to continue subagent session")
-					return
+				if sess.Visibility != assistant.VisibilityShared || strings.HasPrefix(c.caller, "system:serviceaccount:") {
+					if s.opts.Store == nil {
+						writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
+						return
+					}
+					okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, parentAgent, sub.ParentSessionID, owner)
+					if gerr != nil {
+						writeError(w, gerr)
+						return
+					}
+					if !okGrant {
+						writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to continue subagent session")
+						return
+					}
+				}
+				if sig := engine.ComputeSubagentAuthSignature(signingKey, c.Cluster, string(agent.UID), parentAgent, sub.ParentSessionID, owner, string(sess.Visibility), in.SessionID); sig != "" {
+					if runAnnotations == nil {
+						runAnnotations = map[string]string{}
+					}
+					runAnnotations[engine.RunSubagentAuthAnnotation] = sig
 				}
 			}
 		}
@@ -247,6 +274,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		SessionID:       in.SessionID,
 		Session:         session,
 		SubagentGroupID: subagentGroupID,
+		Annotations:     runAnnotations,
 		IdempotencyKey:  in.IdempotencyKey,
 		HarnessSettings: harness,
 		Repository:      in.Repository,

@@ -53,6 +53,9 @@ type Engine interface {
 	// sessions, turn, respond, ...), mounted on the add-on's virtual
 	// workspace next to its own.
 	Verbs() http.Handler
+	// SigningKey returns the adapter's HMAC signing key for turn tokens and
+	// delegated subagent run authorizations.
+	SigningKey() []byte
 }
 
 // StartRequest is one turn the add-on asks for.
@@ -73,6 +76,12 @@ type StartRequest struct {
 	Visibility assistant.Visibility
 	// Owner overrides CreatedBy for private delegated subagent sessions.
 	Owner string
+	// SubagentAuthorized is true when the caller already verified the HMAC
+	// subagent authorization signature on the Run CR.
+	SubagentAuthorized bool
+	// SubagentAuthSignature carries the Run CR's HMAC authorization signature
+	// for verifying continuation of an existing private subagent session.
+	SubagentAuthSignature string
 	// Actor is who the turn runs for: the person who started the run, or the
 	// Schedule, Trigger or Channel that did.
 	Actor string

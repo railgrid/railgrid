@@ -349,9 +349,8 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		up, found = sess.servers[serverName]
 		cleared = sess.cleared
 	}
-	p.mu.RUnlock()
-
 	if sess == nil || subtle.ConstantTimeCompare([]byte(gotToken), []byte(secret)) != 1 {
+		p.mu.RUnlock()
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -359,9 +358,11 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if cleared && r.URL.Path == "/mcp/"+sessionKey+"/"+serverName {
 			sess.sawCleared.Store(true)
 		}
+		p.mu.RUnlock()
 		http.NotFound(w, r)
 		return
 	}
+	p.mu.RUnlock()
 
 	target := *up.target
 

@@ -33,6 +33,14 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/feed"
 )
 
+type grantKey struct {
+	cluster         string
+	grantee         string
+	parentAgent     string
+	parentSessionID string
+	owner           string
+}
+
 // Store keeps everything in maps.
 type Store struct {
 	mu         sync.Mutex
@@ -43,7 +51,7 @@ type Store struct {
 	options    map[string]store.RunOptions        // cluster/run
 	sessions   map[string]string                  // cluster/channel/chat
 	commands   map[string]time.Time               // cluster/channelUID/id
-	grants     map[string]struct{}                // cluster/grantee/parentAgent/parentSessionID/owner
+	grants     map[grantKey]struct{}
 	notices    feed.Feed[store.WebhookDeliveryNotice]
 }
 
@@ -59,7 +67,7 @@ func New() *Store {
 		options:    map[string]store.RunOptions{},
 		sessions:   map[string]string{},
 		commands:   map[string]time.Time{},
-		grants:     map[string]struct{}{},
+		grants:     map[grantKey]struct{}{},
 		notices:    feed.Feed[store.WebhookDeliveryNotice]{Resync: store.WebhookDeliveryNotice{Resync: true}},
 	}
 }
@@ -400,7 +408,7 @@ func (s *Store) PutDelegationGrant(_ context.Context, cluster, grantee, parentAg
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.grants[key(cluster, grantee, parentAgent, parentSessionID, owner)] = struct{}{}
+	s.grants[grantKey{cluster: cluster, grantee: grantee, parentAgent: parentAgent, parentSessionID: parentSessionID, owner: owner}] = struct{}{}
 	return nil
 }
 
@@ -410,8 +418,22 @@ func (s *Store) HasDelegationGrant(_ context.Context, cluster, grantee, parentAg
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.grants[key(cluster, grantee, parentAgent, parentSessionID, owner)]
+	_, ok := s.grants[grantKey{cluster: cluster, grantee: grantee, parentAgent: parentAgent, parentSessionID: parentSessionID, owner: owner}]
 	return ok, nil
+}
+
+func (s *Store) DeleteDelegationGrantsByAgent(_ context.Context, cluster, parentAgent string) error {
+	if cluster == "" || parentAgent == "" {
+		return fmt.Errorf("%w: cluster and parent agent are required", store.ErrInvalid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.grants {
+		if k.cluster == cluster && k.parentAgent == parentAgent {
+			delete(s.grants, k)
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error { return nil }

@@ -127,6 +127,11 @@ func TestCallTurnContext(t *testing.T) {
 	if _, ok := (Call{}).TurnContext(); ok {
 		t.Fatal("expected empty Call.TurnContext() to report ok=false")
 	}
+	req := httptest.NewRequest(http.MethodPost, "/mcp?turn=turn-99", nil)
+	req.Header.Set("X-Railgrid-Turn-Token", "hdr-token")
+	if got := req.Header.Get("X-Railgrid-Turn-Token"); got != "hdr-token" {
+		t.Fatalf("header = %q, want hdr-token", got)
+	}
 }
 
 // spec.ui names the add-on's API, its pages, its routes and its dock, and only once

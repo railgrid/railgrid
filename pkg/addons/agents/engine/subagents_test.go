@@ -340,13 +340,13 @@ func TestSubagentGroupAndChildrenAndSteerAndCascade(t *testing.T) {
 	}
 
 	// SteerSubagent: ungranted returns (false, nil); granted handles it
-	handled, _ := adapter.SteerSubagent(ctx, SteerSubagentRequest{
+	handled, _, _ := adapter.SteerSubagent(ctx, SteerSubagentRequest{
 		Cluster: "c1", Agent: coord, SessionID: implSess.ID, Content: "hi", Caller: "sa-other",
 	})
 	if handled {
 		t.Fatal("expected ungranted caller not to handle steer")
 	}
-	handled, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
+	handled, _, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
 		Cluster: "c1", Agent: coord, SessionID: implSess.ID, Content: "fix ci", Caller: "sa-orchestrator",
 	})
 	if !handled {
@@ -367,13 +367,13 @@ func TestSubagentGroupAndChildrenAndSteerAndCascade(t *testing.T) {
 	}
 
 	// On a shared subagent: ungranted SA is denied (403); human falls through; granted SA is handled.
-	handled, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
+	handled, _, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
 		Cluster: "c1", Agent: coord, SessionID: implSess.ID, Content: "hijack", Caller: "system:serviceaccount:default:rogue",
 	})
 	if !handled || !errors.Is(err, ErrSubagentForbidden) {
 		t.Fatalf("expected ungranted SA on shared subagent to return (true, ErrSubagentForbidden), got (%v, %v)", handled, err)
 	}
-	handled, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
+	handled, _, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
 		Cluster: "c1", Agent: coord, SessionID: implSess.ID, Content: "human steer", Caller: "bob",
 	})
 	if handled || err != nil {
@@ -382,7 +382,7 @@ func TestSubagentGroupAndChildrenAndSteerAndCascade(t *testing.T) {
 	if err := adapter.hooks.Store.PutDelegationGrant(ctx, "c1", "system:serviceaccount:default:orchestrator", coord.Name, parent.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	handled, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
+	handled, _, err = adapter.SteerSubagent(ctx, SteerSubagentRequest{
 		Cluster: "c1", Agent: coord, SessionID: implSess.ID, Content: "ok", Caller: "system:serviceaccount:default:orchestrator",
 	})
 	if !handled || errors.Is(err, ErrSubagentForbidden) {
@@ -754,5 +754,186 @@ func TestSharedSessionRequiresDelegationGrantForServiceAccount(t *testing.T) {
 	})
 	if err != nil || upd.UpdatedCount != 1 {
 		t.Fatalf("expected granted SA UpdateSubagentGroup on shared session to update 1, got %+v err=%v", upd, err)
+	}
+}
+
+func TestSubagentSecurityHardening(t *testing.T) {
+	ctx := context.Background()
+	key := []byte("subagent-security-test-key-32b!!")
+	adapter, st, own, coord, other := testSubagentAdapter(t, key)
+	coordScope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	otherScope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: other.Name, OwnerUID: string(other.UID)}
+
+	// 1. Forged settings.owner must NOT leak Alice's private parent transcript to Bob.
+	aliceParent, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-alice-priv", Scope: coordScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Title: "Alice Secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendItem(ctx, assistant.Item{
+		Cluster: "c1", SessionID: aliceParent.ID, ID: "i-secret", Type: assistant.ItemUserMessage, Role: "user", Status: assistant.ItemCompleted, Content: "TOP_SECRET_ALICE",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	forgedSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": aliceParent.ID, "parentAgentRef": coord.Name, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-forged", "kindLabel": "Delegated", "addon": "sample",
+			"role": "Thief", "roleKind": "worker", "contextMode": "parent-snapshot",
+		},
+	})
+	bobSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-bob-priv", Scope: coordScope, CreatedBy: "bob", Visibility: assistant.VisibilityPrivate, Settings: forgedSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocks := adapter.parentContextSystemPrompts(ctx, assistantengine.TurnContext{
+		Session: bobSess,
+		Turn:    assistant.Turn{ID: "t-bob", Actor: "bob"},
+	}); len(blocks) != 0 {
+		t.Fatalf("expected forged settings.owner to leak nothing to bob, got %v", blocks)
+	}
+
+	// 2. Non-system CreateSession / EditSession strips forged subagent fields.
+	created, err := adapter.engine.CreateSession(ctx, coordScope, assistant.Viewer{User: "bob"}, assistantengine.SessionSpec{
+		Title: "Normal", Visibility: assistant.VisibilityPrivate, Settings: forgedSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, isSub := ParseSubagentSettings(created.Settings); isSub {
+		t.Fatalf("non-system CreateSession persisted forged subagent settings: %s", created.Settings)
+	}
+	if _, err := adapter.engine.EditSession(ctx, coordScope, assistant.Viewer{User: "bob"}, created.ID, assistantstore.SessionUpdate{
+		Settings: forgedSettings,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterEdit, err := st.GetSession(ctx, coordScope, assistant.Viewer{System: true}, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, isSub := ParseSubagentSettings(afterEdit.Settings); isSub {
+		t.Fatalf("non-system EditSession persisted forged subagent settings: %s", afterEdit.Settings)
+	}
+
+	// 3. ResolveTurn rejects ended turns and bare "system" actor.
+	endedTurn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		ID: "t-ended", Cluster: "c1", SessionID: aliceParent.ID, Actor: "alice", Trigger: "chat", Status: assistant.TurnCompleted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	endedTok := ComputeTurnToken(key, "c1", string(coord.UID), endedTurn.ID, "sample.example.com")
+	if _, err := adapter.ResolveTurn(ctx, ResolveTurnRequest{
+		Cluster: "c1", Agent: coord, TurnID: endedTurn.ID, TurnToken: endedTok, TargetGroup: "sample.example.com", Grantee: "sa-x",
+	}); !errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected ResolveTurn to reject ended turn, got %v", err)
+	}
+	bareSysTurn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		ID: "t-bare-sys", Cluster: "c1", SessionID: aliceParent.ID, Actor: "system", Trigger: "chat", Status: assistant.TurnRunning,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bareSysTok := ComputeTurnToken(key, "c1", string(coord.UID), bareSysTurn.ID, "sample.example.com")
+	if _, err := adapter.ResolveTurn(ctx, ResolveTurnRequest{
+		Cluster: "c1", Agent: coord, TurnID: bareSysTurn.ID, TurnToken: bareSysTok, TargetGroup: "sample.example.com", Grantee: "sa-x",
+	}); !errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected ResolveTurn to reject bare system actor, got %v", err)
+	}
+
+	// 4. Adapter.Start rejects private subagent creation without SubagentAuthorized.
+	if _, err := adapter.Start(ctx, StartRequest{
+		Scope: coordScope, Visibility: assistant.VisibilityPrivate, Owner: "alice", Actor: "run/forged",
+		Trigger: agentsv1alpha1.RunTriggerAPI, Settings: forgedSettings, Input: "hi",
+	}); !errors.Is(err, assistantengine.ErrInvalid) {
+		t.Fatalf("expected Adapter.Start to reject unauthorized private subagent creation, got %v", err)
+	}
+
+	// 5. Cross-agent isolation when child's parentAgentRef is empty (effective parent is scope.Owner).
+	otherChildSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": aliceParent.ID, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-iso", "kindLabel": "Delegated", "addon": "sample",
+			"role": "Worker", "roleKind": "worker", "contextMode": "none",
+		},
+	})
+	if _, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-other-child", Scope: otherScope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: otherChildSettings,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	kids, err := adapter.ListSubagentChildren(ctx, ListSubagentChildrenRequest{
+		Cluster: "c1", ParentSessionID: aliceParent.ID, ParentAgentRef: coord.Name, Viewer: assistant.Viewer{User: "alice"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range kids {
+		if k.SessionID == "s-other-child" {
+			t.Fatalf("ListSubagentChildren leaked child with empty parentAgentRef from another agent: %+v", k)
+		}
+	}
+
+	// 6. UpdateSubagentGroup rejects javascript: badge hrefs and unauthorized human writes on shared sessions.
+	if _, err := adapter.UpdateSubagentGroup(ctx, UpdateSubagentGroupRequest{
+		Cluster: "c1", ParentSessionID: aliceParent.ID, ParentAgentRef: other.Name, GroupID: "g-iso",
+		GroupStatus: &agentsv1alpha1.RunSubagentGroupStatus{
+			Label:  "Bad",
+			Badges: []agentsv1alpha1.RunSubagentBadge{{Label: "Click", Href: "javascript:alert(1)"}},
+		},
+		Viewer: assistant.Viewer{User: "alice"},
+	}); !errors.Is(err, assistantstore.ErrInvalid) {
+		t.Fatalf("expected UpdateSubagentGroup to reject javascript: badge href, got %v", err)
+	}
+	done := "done"
+	if _, err := adapter.UpdateSubagentGroup(ctx, UpdateSubagentGroupRequest{
+		Cluster: "c1", ParentSessionID: aliceParent.ID, ParentAgentRef: other.Name, GroupID: "g-iso",
+		WorkerState: &done, Caller: "mallory", Viewer: assistant.Viewer{User: "mallory"},
+	}); !errors.Is(err, ErrSubagentForbidden) {
+		t.Fatalf("expected UpdateSubagentGroup to deny unauthorized human on shared session, got %v", err)
+	}
+
+	// 7. Purge removes delegation grants for the deleted agent.
+	if err := own.PutDelegationGrant(ctx, "c1", "sa-orch", coord.Name, aliceParent.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Purge(ctx, "c1", coord); err != nil {
+		t.Fatalf("Purge failed: %v", err)
+	}
+	if ok, err := own.HasDelegationGrant(ctx, "c1", "sa-orch", coord.Name, aliceParent.ID, "alice"); err != nil || ok {
+		t.Fatalf("expected Purge to remove delegation grants, got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestSubagentGroupHasWorkspaceKeyIncludesArchived(t *testing.T) {
+	ctx := context.Background()
+	adapter, st, _, coord, _ := testSubagentAdapter(t, []byte("k"))
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	archSettings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": "s-p", "parentAgentRef": coord.Name, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-arch", "kindLabel": "Delegated", "addon": "sample",
+			"role": "Implementer", "roleKind": "worker", "contextMode": "none",
+		},
+	})
+	if _, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-arch", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+		Settings:     archSettings,
+		RuntimeState: json.RawMessage(`{"harness":{"taskID":"ws-arch-1"}}`),
+		Archived:     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cur := assistant.Session{
+		ID: "s-rev", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Settings: archSettings,
+	}
+	sub, _ := ParseSubagentSettings(archSettings)
+	ok, err := adapter.subagentGroupHasWorkspaceKey(ctx, "c1", cur, &sub, "ws-arch-1")
+	if err != nil || !ok {
+		t.Fatalf("expected archived sibling workspace key to be allowed, got ok=%v err=%v", ok, err)
 	}
 }

@@ -361,8 +361,27 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	case failed != "":
 		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, failed)
 	}
+	if session != "" && run.Spec.Session != nil {
+		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "session settings cannot be combined with sessionId")
+	}
 	if err := runs.ValidateSession(run.Spec.Session, agent, run.Spec.Repository != nil); err != nil {
 		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, err.Error())
+	}
+	var subagentAuthorized bool
+	var subagentAuthSig string
+	if session != "" {
+		subagentAuthSig = strings.TrimSpace(run.Annotations[engine.RunSubagentAuthAnnotation])
+	} else if ns := runs.NormalizeSession(run.Spec.Session); ns != nil && (ns.Kind == "subagent" || ns.Visibility == "private") {
+		parentAgent := ns.ParentAgentRef
+		if parentAgent == "" {
+			parentAgent = agent.Name
+		}
+		sig := strings.TrimSpace(run.Annotations[engine.RunSubagentAuthAnnotation])
+		if !engine.VerifySubagentAuthSignature(r.Engine.SigningKey(), cluster, string(agent.UID), parentAgent, ns.ParentSessionID, ns.Owner, ns.Visibility, "", sig) {
+			return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "delegated subagent runs must be created via agents/run with a valid delegation grant")
+		}
+		subagentAuthorized = true
+		subagentAuthSig = sig
 	}
 	actor := "run/" + run.Name
 	if d := run.Spec.Delivery; d != nil && d.SourceName != "" {
@@ -371,6 +390,7 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	sessionTitle, sessionSettings, sessionVis, sessionOwner, sessionModel := runSession(run)
 	var reqModel, reqEffort string
 	if session != "" {
+		sessionOwner = ""
 		if hs := run.Spec.HarnessSettings; hs != nil {
 			reqModel = strings.TrimSpace(hs.Model)
 			reqEffort = strings.TrimSpace(hs.ReasoningEffort)
@@ -379,18 +399,20 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 		reqModel = sessionModel
 	}
 	turn, err := r.Engine.Start(ctx, engine.StartRequest{
-		Scope:           assistant.Scope{Cluster: cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)},
-		SessionID:       session,
-		Title:           sessionTitle,
-		Settings:        sessionSettings,
-		Model:           reqModel,
-		ReasoningEffort: reqEffort,
-		Visibility:      sessionVis,
-		Owner:           sessionOwner,
-		Actor:           actor,
-		Trigger:         run.Spec.Trigger,
-		ClientRequestID: engine.RunAttemptRequestID(run.Name, n),
-		Input:           input,
+		Scope:                 assistant.Scope{Cluster: cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)},
+		SessionID:             session,
+		Title:                 sessionTitle,
+		Settings:              sessionSettings,
+		Model:                 reqModel,
+		ReasoningEffort:       reqEffort,
+		Visibility:            sessionVis,
+		Owner:                 sessionOwner,
+		SubagentAuthorized:    subagentAuthorized,
+		SubagentAuthSignature: subagentAuthSig,
+		Actor:                 actor,
+		Trigger:               run.Spec.Trigger,
+		ClientRequestID:       engine.RunAttemptRequestID(run.Name, n),
+		Input:                 input,
 	})
 	if err != nil {
 		if errors.Is(err, assistantengine.ErrInvalid) {

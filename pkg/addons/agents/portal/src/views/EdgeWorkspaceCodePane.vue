@@ -877,6 +877,7 @@ watch(() => [props.agent, props.sessionId], () => {
   expandedChangeDirs.value = new Set()
   highlightRange.value = null
   pendingOpenRequest.value = null
+  pendingDiffRequest.value = false
   pendingScrollLine.value = null
   error.value = ''
   if (props.active !== false) void loadStatus()

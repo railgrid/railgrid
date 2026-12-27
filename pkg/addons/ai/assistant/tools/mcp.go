@@ -112,13 +112,16 @@ type MCP struct {
 	// Only set it for a workspace add-on endpoint: a turn id is no secret,
 	// but an external server has no use for it.
 	NameTurn bool
-	// TurnToken, when set alongside NameTurn, appends ?turnToken=<hex> so a
-	// bound add-on can cryptographically verify the invoking turn via resolve-turn.
+	// TurnToken, when set alongside NameTurn, sends X-Railgrid-Turn-Token so a
+	// bound add-on can cryptographically verify the invoking turn via resolve-turn
+	// without exposing the token in URL query strings or transport errors.
 	TurnToken string
 }
 
-// endpointFor is the endpoint for turn: Endpoint, with ?turn=<id> (and
-// optional &turnToken=<hex>) when NameTurn says so.
+const turnTokenHeader = "X-Railgrid-Turn-Token"
+
+// endpointFor is the endpoint for turn: Endpoint, with ?turn=<id> when NameTurn
+// says so.
 func (m MCP) endpointFor(turn TurnInfo) string {
 	if !m.NameTurn || turn.TurnID == "" {
 		return m.Endpoint
@@ -129,11 +132,29 @@ func (m MCP) endpointFor(turn TurnInfo) string {
 	}
 	q := u.Query()
 	q.Set("turn", turn.TurnID)
-	if m.TurnToken != "" {
-		q.Set("turnToken", m.TurnToken)
-	}
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// redactTurnTokenError strips any turnToken query parameter from URL errors.
+func redactTurnTokenError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		if parsed, perr := url.Parse(ue.URL); perr == nil {
+			q := parsed.Query()
+			if q.Has("turnToken") {
+				q.Set("turnToken", "[redacted]")
+				parsed.RawQuery = q.Encode()
+				copied := *ue
+				copied.URL = parsed.String()
+				return &copied
+			}
+		}
+	}
+	return err
 }
 
 // WorkspaceMCPEndpoint is the URL of an add-on's workspace mcp resource,
@@ -191,9 +212,19 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 			return Set{}, fmt.Errorf("token for MCP server %s: %w", m.Prefix, err)
 		}
 	}
-	if token != "" || len(m.Headers) > 0 {
+	var headers http.Header
+	if len(m.Headers) > 0 {
+		headers = m.Headers.Clone()
+	}
+	if m.NameTurn && turn.TurnID != "" && m.TurnToken != "" {
+		if headers == nil {
+			headers = make(http.Header, 1)
+		}
+		headers.Set(turnTokenHeader, m.TurnToken)
+	}
+	if token != "" || len(headers) > 0 {
 		authed := *httpClient
-		authed.Transport = headerTransport{headers: m.Headers, token: token, scheme: endpointScheme, host: endpointHost, base: transport(httpClient)}
+		authed.Transport = headerTransport{headers: headers, token: token, scheme: endpointScheme, host: endpointHost, base: transport(httpClient)}
 		httpClient = &authed
 	}
 	var unauth *statusWatcher
@@ -223,6 +254,7 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 		Endpoint: m.Endpoint, HTTPClient: httpClient, DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
+		err = redactTurnTokenError(err)
 		if refused != nil && refused.seen.Load() {
 			return Set{}, nil
 		}
@@ -233,6 +265,7 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 	}
 	listed, err := session.ListTools(openCtx, &mcp.ListToolsParams{})
 	if err != nil {
+		err = redactTurnTokenError(err)
 		_ = session.Close()
 		if unauth != nil && unauth.seen.Load() {
 			return Set{}, fmt.Errorf("OAuth token for MCP server %s was rejected (401 Unauthorized); reconnect it in AI → Tool connections: %w", m.Prefix, err)

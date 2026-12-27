@@ -35,13 +35,14 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 type fakeSubagents struct {
 	resolveFn  func(context.Context, engine.ResolveTurnRequest) (engine.ResolvedParent, error)
 	wakeFn     func(context.Context, engine.WakeSessionRequest) (engine.WakeSessionResult, error)
-	steerFn    func(context.Context, engine.SteerSubagentRequest) (bool, error)
+	steerFn    func(context.Context, engine.SteerSubagentRequest) (bool, assistant.Item, error)
 	updateFn   func(context.Context, engine.UpdateSubagentGroupRequest) (engine.UpdateSubagentGroupResult, error)
 	childrenFn func(context.Context, engine.ListSubagentChildrenRequest) ([]engine.SubagentChildEntry, error)
 }
@@ -52,7 +53,7 @@ func (f *fakeSubagents) ResolveTurn(ctx context.Context, req engine.ResolveTurnR
 func (f *fakeSubagents) WakeSession(ctx context.Context, req engine.WakeSessionRequest) (engine.WakeSessionResult, error) {
 	return f.wakeFn(ctx, req)
 }
-func (f *fakeSubagents) SteerSubagent(ctx context.Context, req engine.SteerSubagentRequest) (bool, error) {
+func (f *fakeSubagents) SteerSubagent(ctx context.Context, req engine.SteerSubagentRequest) (bool, assistant.Item, error) {
 	return f.steerFn(ctx, req)
 }
 func (f *fakeSubagents) UpdateSubagentGroup(ctx context.Context, req engine.UpdateSubagentGroupRequest) (engine.UpdateSubagentGroupResult, error) {
@@ -62,6 +63,17 @@ func (f *fakeSubagents) ListSubagentChildren(ctx context.Context, req engine.Lis
 	return f.childrenFn(ctx, req)
 }
 
+type fakeSigningEngine struct{ key []byte }
+
+func (e fakeSigningEngine) Start(context.Context, engine.StartRequest) (assistant.Turn, error) {
+	return assistant.Turn{}, nil
+}
+func (e fakeSigningEngine) Interrupt(context.Context, assistant.Scope, string, string) (assistant.Turn, error) {
+	return assistant.Turn{}, nil
+}
+func (e fakeSigningEngine) Verbs() http.Handler { return nil }
+func (e fakeSigningEngine) SigningKey() []byte  { return e.key }
+
 func newSubagentFixture(sub Subagents) (fixture, *memory.Store) {
 	c := fakes.Client(agent())
 	own := memory.New()
@@ -70,6 +82,7 @@ func newSubagentFixture(sub Subagents) (fixture, *memory.Store) {
 		Clusters:  fakes.Manager{C: c},
 		Store:     own,
 		Turns:     turns,
+		Engine:    fakeSigningEngine{key: []byte("test-signing-key-32-bytes-long!!")},
 		Subagents: sub,
 	})
 	return fixture{server: srv, client: c, turns: turns}, own
@@ -93,11 +106,14 @@ func TestSubagentVerbsStatusCodes(t *testing.T) {
 				return engine.WakeSessionResult{SessionID: req.SessionID, TurnID: "t-wake", Status: "queued"}, nil
 			}
 		},
-		steerFn: func(_ context.Context, req engine.SteerSubagentRequest) (bool, error) {
+		steerFn: func(_ context.Context, req engine.SteerSubagentRequest) (bool, assistant.Item, error) {
 			if req.SessionID == "s-sub" {
-				return true, nil
+				return true, assistant.Item{ID: "i-steer", Content: req.Content}, nil
 			}
-			return false, nil
+			if req.SessionID == "s-no-active" {
+				return true, assistant.Item{}, assistantengine.ErrNoActiveTurn
+			}
+			return false, assistant.Item{}, nil
 		},
 		updateFn: func(_ context.Context, req engine.UpdateSubagentGroupRequest) (engine.UpdateSubagentGroupResult, error) {
 			return engine.UpdateSubagentGroupResult{UpdatedCount: 2}, nil
@@ -126,12 +142,15 @@ func TestSubagentVerbsStatusCodes(t *testing.T) {
 		t.Fatalf("wake forbidden: %d %s", w.Code, w.Body)
 	}
 
-	// update-subagent-group: 200
+	// update-subagent-group: 200 and cross-agent rejection 400
 	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "update-subagent-group", "", `{"parentSessionId":"s-p","groupId":"g-1","groupStatus":{"label":"PR Open"}}`); w.Code != http.StatusOK {
 		t.Fatalf("update-subagent-group: %d %s", w.Code, w.Body)
 	}
+	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "update-subagent-group", "", `{"parentSessionId":"s-p","parentAgentRef":"other-agent","groupId":"g-1","groupStatus":{"label":"PR Open"}}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("update-subagent-group cross-agent: want 400, got %d %s", w.Code, w.Body)
+	}
 
-	// children: 200
+	// children: 200, missing parentSessionId -> 400, cross-agent parentAgentRef -> 400
 	r := httptest.NewRequest(http.MethodGet, "/?parentSessionId=s-p", nil)
 	ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
 		Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version,
@@ -143,10 +162,30 @@ func TestSubagentVerbsStatusCodes(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "s-sub") {
 		t.Fatalf("children: %d %s", w.Code, w.Body)
 	}
+	rMissing := httptest.NewRequest(http.MethodGet, "/", nil)
+	wMissing := httptest.NewRecorder()
+	f.server.ServeHTTP(wMissing, rMissing.WithContext(ctx))
+	if wMissing.Code != http.StatusBadRequest {
+		t.Fatalf("children missing parentSessionId: want 400, got %d %s", wMissing.Code, wMissing.Body)
+	}
+	rCross := httptest.NewRequest(http.MethodGet, "/?parentSessionId=s-p&parentAgentRef=other-agent", nil)
+	wCross := httptest.NewRecorder()
+	f.server.ServeHTTP(wCross, rCross.WithContext(ctx))
+	if wCross.Code != http.StatusBadRequest {
+		t.Fatalf("children cross-agent parentAgentRef: want 400, got %d %s", wCross.Code, wCross.Body)
+	}
 
-	// steer intercept: 202 for granted subagent
-	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "steer", "", `{"sessionId":"s-sub","content":"fix CI"}`); w.Code != http.StatusAccepted {
+	// steer intercept: 200 v2 envelope for granted subagent, 409 for ErrNoActiveTurn
+	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "steer", "", `{"sessionId":"s-sub","content":"fix CI"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"result"`) {
 		t.Fatalf("steer intercept: %d %s", w.Code, w.Body)
+	}
+	if w := f.callAs(t, "sa-orchestrator", http.MethodPost, "agents", "helper", "steer", "", `{"sessionId":"s-no-active","content":"fix CI"}`); w.Code != http.StatusConflict {
+		t.Fatalf("steer ErrNoActiveTurn: want 409, got %d %s", w.Code, w.Body)
+	}
+	// steer body between 192 KiB and 256 KiB must NOT be truncated before falling through to chat handler (503 since chat is nil).
+	largeContent := strings.Repeat("a", 210<<10)
+	if w := f.callAs(t, "alice", http.MethodPost, "agents", "helper", "steer", "", `{"sessionId":"s-other","content":"`+largeContent+`"}`); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("steer 210KiB fallthrough: want 503 (chat nil), got %d %s", w.Code, w.Body)
 	}
 
 	// run creation/continuation checks for private sessions

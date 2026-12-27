@@ -200,7 +200,7 @@ type Verb struct {
 }
 
 // TurnContext carries the invoking agent turn's ID and per-addon HMAC token
-// passed by the Agents MCP gateway on ?turn=<id>&turnToken=<hex>.
+// passed by the Agents MCP gateway (?turn=<id> and X-Railgrid-Turn-Token header).
 type TurnContext struct {
 	TurnID    string
 	TurnToken string
@@ -706,6 +706,10 @@ func (a Addon) handler(clients *workspaces.Dynamic, reviewer *virtualworkspace.R
 			return
 		}
 		q := r.URL.Query()
+		turnToken := strings.TrimSpace(r.Header.Get("X-Railgrid-Turn-Token"))
+		if turnToken == "" {
+			turnToken = strings.TrimSpace(q.Get("turnToken"))
+		}
 		serve(Call{
 			Request:   req,
 			Caller:    caller,
@@ -713,7 +717,7 @@ func (a Addon) handler(clients *workspaces.Dynamic, reviewer *virtualworkspace.R
 			Config:    config,
 			reviewer:  reviewer,
 			turnID:    strings.TrimSpace(q.Get("turn")),
-			turnToken: strings.TrimSpace(q.Get("turnToken")),
+			turnToken: turnToken,
 		})
 	})
 }
