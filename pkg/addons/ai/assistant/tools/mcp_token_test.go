@@ -126,35 +126,52 @@ func TestMCPTokenRefreshesAcrossCalls(t *testing.T) {
 	}
 }
 
-func TestHeaderTransportOffOriginSkipsTokenFn(t *testing.T) {
+func TestRefreshingBearerTransportOffOriginSkipsToken(t *testing.T) {
 	var tokenCalls atomic.Int32
 	var gotAuth string
 	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		gotAuth = req.Header.Get("Authorization")
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}, nil
 	})
-	rt := headerTransport{
-		prefix: "a",
-		scheme: "https",
-		host:   "api.example.com",
-		tokenFn: func(context.Context) (string, error) {
+	rt := &RefreshingBearerTransport{
+		Base:             base,
+		Scheme:           "https",
+		Host:             "api.example.com",
+		PreserveExisting: true,
+		ErrorPrefix:      "token for MCP server a",
+		Token: func(context.Context) (string, error) {
 			tokenCalls.Add(1)
 			return "secret-token", nil
 		},
-		base: base,
 	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://other.example.com/mcp", nil)
+
+	reqOffOrigin, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://other.example.com/mcp", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rt.RoundTrip(req); err != nil {
-		t.Fatalf("RoundTrip: %v", err)
+	if _, err := rt.RoundTrip(reqOffOrigin); err != nil {
+		t.Fatalf("off-origin RoundTrip: %v", err)
 	}
 	if tokenCalls.Load() != 0 {
-		t.Fatalf("expected tokenFn not to be called for off-origin request, got %d calls", tokenCalls.Load())
+		t.Fatalf("expected Token not to be called for off-origin request, got %d calls", tokenCalls.Load())
 	}
 	if gotAuth != "" {
 		t.Fatalf("expected empty Authorization header for off-origin request, got %q", gotAuth)
+	}
+
+	reqWithAuth, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://api.example.com/mcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqWithAuth.Header.Set("Authorization", "Bearer custom")
+	if _, err := rt.RoundTrip(reqWithAuth); err != nil {
+		t.Fatalf("existing-auth RoundTrip: %v", err)
+	}
+	if tokenCalls.Load() != 0 {
+		t.Fatalf("expected Token not to be called when Authorization is already set, got %d calls", tokenCalls.Load())
+	}
+	if gotAuth != "Bearer custom" {
+		t.Fatalf("expected preserved Authorization header, got %q", gotAuth)
 	}
 }
 

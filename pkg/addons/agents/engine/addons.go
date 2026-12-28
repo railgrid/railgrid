@@ -21,7 +21,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -129,13 +128,21 @@ func (d *addonEndpoints) workspace(cluster, bearer string) *rest.Config {
 }
 
 // workspaceWithToken is a config for the cluster that obtains a fresh bearer
-// token from mint on every request via WrapTransport. We use a custom
-// RoundTripper instead of client-go's transport.TokenSourceWrapTransport
-// because oauth2.TokenSource.Token takes no context.Context and would lose
-// request-scoped cancellation and deadlines on Identities.Mint.
+// token from mint on every request via WrapTransport. We use
+// tools.RefreshingBearerTransport instead of client-go's
+// transport.TokenSourceWrapTransport because oauth2.TokenSource.Token takes
+// no context.Context and would lose request-scoped cancellation and deadlines
+// on Identities.Mint.
 func (d *addonEndpoints) workspaceWithToken(cluster string, mint func(context.Context) (string, time.Time, error)) *rest.Config {
 	cfg := d.workspace(cluster, "")
 	cfg.BearerTokenFile = ""
+	var tokenFn func(context.Context) (string, error)
+	if mint != nil {
+		tokenFn = func(ctx context.Context) (string, error) {
+			token, _, err := mint(ctx)
+			return token, err
+		}
+	}
 	prev := cfg.WrapTransport
 	cfg.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
 		if rt == nil {
@@ -144,47 +151,13 @@ func (d *addonEndpoints) workspaceWithToken(cluster string, mint func(context.Co
 		if prev != nil {
 			rt = prev(rt)
 		}
-		return &refreshingBearerTransport{base: rt, mint: mint}
-	}
-	return cfg
-}
-
-type refreshingBearerTransport struct {
-	base http.RoundTripper
-	mint func(context.Context) (string, time.Time, error)
-}
-
-func (t *refreshingBearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	closeBody := func() {
-		if req.Body != nil {
-			_ = req.Body.Close()
+		return &tools.RefreshingBearerTransport{
+			Base:        rt,
+			Token:       tokenFn,
+			ErrorPrefix: "minting workspace bearer token",
 		}
 	}
-	if t.mint == nil {
-		closeBody()
-		return nil, errors.New("minting workspace bearer token: no token minter configured")
-	}
-	token, _, err := t.mint(req.Context())
-	if err != nil {
-		closeBody()
-		return nil, fmt.Errorf("minting workspace bearer token: %w", err)
-	}
-	token = strings.TrimSpace(token)
-	if token == "" {
-		closeBody()
-		return nil, errors.New("minting workspace bearer token: empty token")
-	}
-	base := t.base
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	cloned := req.Clone(req.Context())
-	cloned.Header.Set("Authorization", "Bearer "+token)
-	return base.RoundTrip(cloned)
-}
-
-func (t *refreshingBearerTransport) WrappedRoundTripper() http.RoundTripper {
-	return t.base
+	return cfg
 }
 
 // sources is one Source per bound add-on endpoint of the cluster, found as

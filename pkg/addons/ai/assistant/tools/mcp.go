@@ -231,9 +231,21 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 		}
 		headers.Set(turnTokenHeader, m.TurnToken)
 	}
-	if m.Token != nil || len(headers) > 0 {
+	if m.Token != nil {
 		authed := *httpClient
-		authed.Transport = headerTransport{prefix: m.Prefix, headers: headers, tokenFn: m.Token, scheme: endpointScheme, host: endpointHost, base: transport(httpClient)}
+		authed.Transport = &RefreshingBearerTransport{
+			Base:             transport(httpClient),
+			Token:            m.Token,
+			Scheme:           endpointScheme,
+			Host:             endpointHost,
+			PreserveExisting: true,
+			ErrorPrefix:      fmt.Sprintf("token for MCP server %s", m.Prefix),
+		}
+		httpClient = &authed
+	}
+	if len(headers) > 0 {
+		authed := *httpClient
+		authed.Transport = headerTransport{headers: headers, scheme: endpointScheme, host: endpointHost, base: transport(httpClient)}
 		httpClient = &authed
 	}
 	var unauth *statusWatcher
@@ -541,10 +553,8 @@ func (s *statusWatcher) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 type headerTransport struct {
-	prefix  string
 	headers http.Header
 	token   string
-	tokenFn func(context.Context) (string, error)
 	scheme  string
 	host    string
 	base    http.RoundTripper
@@ -567,34 +577,8 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			}
 		}
 	}
-	if clone.Header.Get("Authorization") == "" {
-		token := h.token
-		if h.tokenFn != nil {
-			var err error
-			token, err = h.tokenFn(r.Context())
-			if err != nil {
-				if r.Body != nil {
-					_ = r.Body.Close()
-				}
-				if h.prefix != "" {
-					return nil, fmt.Errorf("token for MCP server %s: %w", h.prefix, err)
-				}
-				return nil, fmt.Errorf("token for MCP server: %w", err)
-			}
-			token = strings.TrimSpace(token)
-			if token == "" {
-				if r.Body != nil {
-					_ = r.Body.Close()
-				}
-				if h.prefix != "" {
-					return nil, fmt.Errorf("token for MCP server %s: empty token", h.prefix)
-				}
-				return nil, errors.New("token for MCP server: empty token")
-			}
-		}
-		if token != "" {
-			clone.Header.Set("Authorization", "Bearer "+token)
-		}
+	if h.token != "" && clone.Header.Get("Authorization") == "" {
+		clone.Header.Set("Authorization", "Bearer "+h.token)
 	}
 	return h.base.RoundTrip(clone)
 }
