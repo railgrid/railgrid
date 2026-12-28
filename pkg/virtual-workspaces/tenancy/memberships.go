@@ -18,7 +18,10 @@ package tenancy
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"hash/crc32"
+	"net/http"
 	"sort"
 	"strconv"
 
@@ -33,6 +36,7 @@ import (
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy/quota"
 )
 
 var membershipsResource = tenancyv1alpha1.Resource("memberships")
@@ -54,7 +58,9 @@ var membershipsResource = tenancyv1alpha1.Resource("memberships")
 //
 // Changing and removing others takes an admin of that organization or
 // workspace. Removing someone from an organization removes them from its
-// workspaces too.
+// workspaces too. A personal organization belongs to a single user, so
+// creating, changing, or removing memberships in one is rejected with
+// BadRequest (reading still works for its owner).
 //
 // Each operation writes the one Membership (removing someone from an
 // organization, all of theirs in it at once); the hub's controllers project
@@ -256,13 +262,9 @@ func ownerReference(owner metav1.Object, kind string) metav1.OwnerReference {
 	}
 }
 
-// scopeOwner is what a Membership in the addressed scope is owned by: the
-// organization, or its workspace.
-func (m *Manager) scopeOwner(ctx context.Context, sc resource.Scope) (metav1.Object, string, error) {
-	org, err := m.liveOrganization(ctx, sc.Org)
-	if err != nil {
-		return nil, "", err
-	}
+// scopeOwnerForOrg is what a Membership in the addressed scope is owned by:
+// the organization, or its workspace.
+func (m *Manager) scopeOwnerForOrg(ctx context.Context, org *tenancyv1alpha1.Organization, sc resource.Scope) (metav1.Object, string, error) {
 	if sc.Workspace == "" {
 		return org, "Organization", nil
 	}
@@ -271,6 +273,55 @@ func (m *Manager) scopeOwner(ctx context.Context, sc resource.Scope) (metav1.Obj
 		return nil, "", err
 	}
 	return ws, "Workspace", nil
+}
+
+// checkFreeOrgMemberQuota enforces the per-organization distinct-user cap
+// (including pending email invitations) on shared Organizations on the free
+// metering plan. Already-counted members being added to another workspace or
+// re-added idempotently do not consume another seat.
+func (m *Manager) checkFreeOrgMemberQuota(ctx context.Context, org *tenancyv1alpha1.Organization, targetUser string) error {
+	if m.plans == nil || m.freeOrgMembers <= 0 || org.Spec.Personal {
+		return nil
+	}
+	installed, err := m.plans.Installed(ctx)
+	if err != nil {
+		return fmt.Errorf("quota: looking for metering: %w", err)
+	}
+	if !installed {
+		return nil
+	}
+	plan, err := m.plans.OrganizationPlan(ctx, org.Name)
+	if err != nil {
+		return err
+	}
+	if plan != "" && plan != m.freePlan {
+		return nil
+	}
+	roles, _, err := m.memberRoles(ctx, resource.Scope{Org: org.Name})
+	if err != nil {
+		return err
+	}
+	if _, exists := roles[targetUser]; exists {
+		return nil
+	}
+	err = quota.CheckFreeOrgMemberQuota(ctx, org.Name, m.freeOrgMembers, quota.CounterFunc(func(context.Context) (int32, error) {
+		return int32(len(roles)), nil
+	}))
+	var exceeded *quota.QuotaExceededError
+	if errors.As(err, &exceeded) {
+		limitLabel := fmt.Sprintf("%d members", exceeded.Cap)
+		if exceeded.Cap == 1 {
+			limitLabel = "1 member"
+		}
+		return &apierrors.StatusError{ErrStatus: metav1.Status{
+			Status:  metav1.StatusFailure,
+			Code:    http.StatusConflict,
+			Reason:  "QuotaExceeded",
+			Message: fmt.Sprintf("this organization is on the free plan and has reached its limit of %s; remove a member, or upgrade the organization to a larger plan", limitLabel),
+			Details: &metav1.StatusDetails{Kind: "members"},
+		}}
+	}
+	return err
 }
 
 func (m *Manager) createMembership(ctx context.Context, req *resource.Request, obj runtime.Object) (runtime.Object, error) {
@@ -284,16 +335,31 @@ func (m *Manager) createMembership(ctx context.Context, req *resource.Request, o
 	if err := validRole(in.Spec.Role); err != nil {
 		return nil, err
 	}
+	org, err := m.liveOrganization(ctx, req.Scope.Org)
+	if err != nil {
+		return nil, err
+	}
+	if org.Spec.Personal {
+		return nil, apierrors.NewBadRequest("a personal organization is for one user and cannot have other members; create or use a shared organization instead")
+	}
 	target, err := m.resolveMember(ctx, in.Spec.User, in.Annotations[tenancyv1alpha1.InviteAnnotation] == "true")
 	if err != nil {
 		return nil, err
 	}
-	owner, kind, err := m.scopeOwner(ctx, req.Scope)
+	owner, kind, err := m.scopeOwnerForOrg(ctx, org, req.Scope)
 	if err != nil {
 		return nil, err
 	}
 	role := in.Spec.Role
+	// Hold the organization's create lock across the count and write only;
+	// never across awaitIndex.
+	unlock := m.memberCreate.Lock(req.Scope.Org)
+	if err := m.checkFreeOrgMemberQuota(ctx, org, target.Name); err != nil {
+		unlock()
+		return nil, err
+	}
 	created, err := m.client.Memberships().Create(ctx, storedMembership(req.Scope, owner, kind, target.Name, role, target.Invite), metav1.CreateOptions{})
+	unlock()
 	switch {
 	case err == nil:
 		role = created.Spec.Role
@@ -333,6 +399,13 @@ func (m *Manager) updateMembership(ctx context.Context, req *resource.Request, n
 	if roleInScope(req) != tenancyv1alpha1.MembershipRoleAdmin {
 		return nil, resource.Forbidden(membershipsResource, name, "only an admin may change a member's role")
 	}
+	org, err := m.liveOrganization(ctx, req.Scope.Org)
+	if err != nil {
+		return nil, err
+	}
+	if org.Spec.Personal {
+		return nil, apierrors.NewBadRequest("memberships in a personal organization cannot be changed")
+	}
 	current, err := m.getMembership(ctx, req, name)
 	if err != nil {
 		return nil, err
@@ -350,7 +423,7 @@ func (m *Manager) updateMembership(ctx context.Context, req *resource.Request, n
 		if apierrors.IsNotFound(err) && req.Scope.Workspace == "" {
 			// A member through a workspace only: the role makes them one of
 			// the organization in their own right.
-			owner, kind, err := m.scopeOwner(ctx, req.Scope)
+			owner, kind, err := m.scopeOwnerForOrg(ctx, org, req.Scope)
 			if err != nil {
 				return err
 			}
@@ -390,6 +463,16 @@ func (m *Manager) deleteMembership(ctx context.Context, req *resource.Request, n
 	leaving := name == req.User && roleInScope(req) != ""
 	if !leaving && roleInScope(req) != tenancyv1alpha1.MembershipRoleAdmin {
 		return resource.Forbidden(membershipsResource, name, "only an admin may remove other members")
+	}
+	org, err := m.liveOrganization(ctx, req.Scope.Org)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if org.Spec.Personal {
+		return apierrors.NewBadRequest("memberships in a personal organization cannot be removed")
 	}
 	if ws := req.Scope.Workspace; ws != "" {
 		err := m.client.Memberships().Delete(ctx, tenancyv1alpha1.MembershipName(req.Scope.Org, ws, name), metav1.DeleteOptions{})

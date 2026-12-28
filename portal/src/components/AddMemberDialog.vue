@@ -3,7 +3,8 @@ import FormSelect from '@/portalkit/FormSelect.vue'
 import ModalDialog from '@/portalkit/ModalDialog.vue'
 
 import { computed, nextTick, onBeforeUnmount, ref, useId } from 'vue'
-import { Loader2, User as UserIcon } from 'lucide-vue-next'
+import type { RouteLocationRaw } from 'vue-router'
+import { ArrowRight, Loader2, User as UserIcon } from 'lucide-vue-next'
 import type { MemberRow } from '@/stores/tenant'
 import { useUserSuggestions, type UserSuggestion } from '@/composables/useUserSuggestions'
 
@@ -14,6 +15,8 @@ const props = defineProps<{
   organizationName: string
   organizationSettingsPath?: string
   canManageOrganization?: boolean
+  planLimitReached?: boolean
+  reviewPlansPath?: RouteLocationRaw
   add: (user: string, role: 'admin' | 'member') => Promise<boolean>
   errorMessage?: string | null
 }>()
@@ -198,6 +201,20 @@ onBeforeUnmount(() => {
       </div>
 
       <p v-if="error" role="alert" class="mt-4 text-sm text-danger">{{ error }}</p>
+      <div v-if="planLimitReached && !busy" class="mt-3">
+        <RouterLink
+          v-if="canManageOrganization && reviewPlansPath"
+          :to="reviewPlansPath"
+          class="k-btn k-btn--ghost"
+          @click="close"
+        >
+          Review plans
+          <ArrowRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
+        </RouterLink>
+        <p v-else-if="!canManageOrganization" class="text-xs text-text-secondary">
+          An organization admin can move {{ organizationName }} to a larger plan.
+        </p>
+      </div>
     </form>
 
     <template #footer>

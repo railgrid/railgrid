@@ -688,6 +688,16 @@ type PlatformHub struct {
 	// +kubebuilder:validation:Minimum=0
 	FreeOrgsPerUser *int32 `json:"freeOrgsPerUser,omitempty"`
 
+	// FreeOrgMembers is how many distinct users (including pending email
+	// invitations) may belong to a shared organization on the default
+	// metering plan. Setting 0 disables the cap. It applies only once the
+	// metering platform service is installed. Unset, the hub's own default
+	// applies.
+	//
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	FreeOrgMembers *int32 `json:"freeOrgMembers,omitempty"`
+
 	// MeteringDefaultPlan names the metering Plan a new organization starts
 	// on, once the metering platform service is installed. Unset, the hub's
 	// own default applies.

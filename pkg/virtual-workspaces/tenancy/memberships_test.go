@@ -17,9 +17,12 @@ limitations under the License.
 package tenancy
 
 import (
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
@@ -298,4 +301,173 @@ func TestMembershipChangeTimesOutHonestly(t *testing.T) {
 	wantCode(t, err, http.StatusGatewayTimeout)
 	// The writes themselves are done.
 	equal(t, "stored", e.memberships(), []string{"o1//alice=member", "o1//dave=member", "o2//carol=admin"})
+}
+
+func TestPersonalOrganizationMembershipRestrictions(t *testing.T) {
+	e := newEnv(t)
+	for _, u := range []string{"alice", "bob", "dave"} {
+		e.user(u)
+	}
+	e.org("p1", func(o *tenancyv1alpha1.Organization) {
+		o.Spec.Personal = true
+		o.Labels = map[string]string{tenancyv1alpha1.OrganizationPersonalOwnerLabel: "alice"}
+	})
+	e.workspace("p1", "pw1")
+	e.join("alice", "p1", "", admin)
+	ms := e.mgr.memberships()
+	invite := []string{tenancyv1alpha1.InviteAnnotation, "true"}
+
+	// Reading still works for the owner.
+	equal(t, "personal org members", memberNames(t, ms, "alice", "p1"), []string{"alice=admin"})
+	_, err := ms.Get(as("alice", "p1"), "alice", nil)
+	wantCode(t, err, 0)
+	equal(t, "personal workspace members", memberNames(t, ms, "alice", "p1:pw1"), nil)
+
+	// Non-members get Forbidden before the personal check, so they cannot probe.
+	toMember := func(m *tenancyv1alpha1.Membership) { m.Spec.Role = member }
+	_, err = ms.Create(as("bob", "p1"), newMembership("dave", member), nil, nil)
+	wantCode(t, err, http.StatusForbidden)
+	_, err = ms.Create(as("bob", "p1:pw1"), newMembership("dave", member), nil, nil)
+	wantCode(t, err, http.StatusForbidden)
+	_, err = update(as("bob", "p1"), ms, "alice", toMember)
+	wantCode(t, err, http.StatusForbidden)
+	_, err = update(as("bob", "p1:pw1"), ms, "alice", toMember)
+	wantCode(t, err, http.StatusForbidden)
+	wantCode(t, remove(as("bob", "p1"), ms, "alice"), http.StatusForbidden)
+	wantCode(t, remove(as("bob", "p1:pw1"), ms, "alice"), http.StatusForbidden)
+
+	// Existing-user additions and email invites are rejected at both org and workspace scope.
+	for _, tc := range []struct {
+		name  string
+		scope string
+		in    *tenancyv1alpha1.Membership
+	}{
+		{"org existing user", "p1", newMembership("dave", member)},
+		{"org email invite", "p1", newMembership("new@example.com", member, invite...)},
+		{"workspace existing user", "p1:pw1", newMembership("dave", member)},
+		{"workspace email invite", "p1:pw1", newMembership("new@example.com", member, invite...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ms.Create(as("alice", tc.scope), tc.in, nil, nil)
+			wantCode(t, err, http.StatusBadRequest)
+			if err == nil || !strings.Contains(err.Error(), "personal") {
+				t.Errorf("got %v, want error mentioning personal organization", err)
+			}
+		})
+	}
+	equal(t, "stored after rejected creates", e.memberships(), []string{"p1//alice=admin"})
+
+	// Updates and deletes are rejected at both org and workspace scope.
+	_, err = update(as("alice", "p1"), ms, "alice", toMember)
+	wantCode(t, err, http.StatusBadRequest)
+	_, err = update(as("alice", "p1:pw1"), ms, "alice", toMember)
+	wantCode(t, err, http.StatusBadRequest)
+	wantCode(t, remove(as("alice", "p1"), ms, "alice"), http.StatusBadRequest)
+	wantCode(t, remove(as("alice", "p1:pw1"), ms, "alice"), http.StatusBadRequest)
+	wantCode(t, remove(as("alice", "p1"), ms, "dave"), http.StatusBadRequest)
+	equal(t, "stored after rejected updates and deletes", e.memberships(), []string{"p1//alice=admin"})
+
+	// Deleting a membership on an already-deleted or terminating shared org is idempotent.
+	e.org("gone", func(o *tenancyv1alpha1.Organization) {
+		now := metav1.Now()
+		o.DeletionTimestamp = &now
+	})
+	e.join("alice", "gone", "", admin)
+	wantCode(t, remove(as("alice", "gone"), ms, "alice"), 0)
+}
+
+func TestFreeOrgMemberLimit(t *testing.T) {
+	e := newEnv(t)
+	for _, u := range []string{"alice", "bob", "carol", "dave"} {
+		e.user(u)
+	}
+	e.org("o1")
+	e.workspace("o1", "w1")
+	e.join("alice", "o1", "", admin)
+	plans := &fakePlans{installed: true, plans: map[string]string{"o1": "free"}}
+	e.mgr.WithFreeOrganizations(1, "free", plans).WithFreeOrgMembers(3)
+	ms := e.mgr.memberships()
+	invite := []string{tenancyv1alpha1.InviteAnnotation, "true"}
+
+	wantMembersQuota := func(err error) {
+		t.Helper()
+		var status *apierrors.StatusError
+		if !errors.As(err, &status) || status.Status().Code != http.StatusConflict ||
+			status.Status().Reason != "QuotaExceeded" ||
+			status.Status().Details == nil || status.Status().Details.Kind != "members" {
+			t.Fatalf("got %v, want 409 QuotaExceeded with details.kind=members", err)
+		}
+	}
+
+	// Up to 3 distinct users succeed (creator alice + existing bob + pending invite).
+	_, err := ms.Create(as("alice", "o1"), newMembership("bob", member), nil, nil)
+	wantCode(t, err, 0)
+	_, err = ms.Create(as("alice", "o1"), newMembership("pending@example.com", member, invite...), nil, nil)
+	wantCode(t, err, 0)
+
+	// A 4th distinct user is blocked at both org and workspace scope, existing or invite.
+	for _, tc := range []struct {
+		name  string
+		scope string
+		in    *tenancyv1alpha1.Membership
+	}{
+		{"org existing", "o1", newMembership("carol", member)},
+		{"org invite", "o1", newMembership("extra@example.com", member, invite...)},
+		{"workspace existing", "o1:w1", newMembership("carol", member)},
+		{"workspace invite", "o1:w1", newMembership("extra@example.com", member, invite...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ms.Create(as("alice", tc.scope), tc.in, nil, nil)
+			wantMembersQuota(err)
+		})
+	}
+
+	// Already-counted users (and pending invitees) can still be added to workspaces at 3/3.
+	_, err = ms.Create(as("alice", "o1:w1"), newMembership("bob", member), nil, nil)
+	wantCode(t, err, 0)
+	_, err = ms.Create(as("alice", "o1:w1"), newMembership("pending@example.com", member, invite...), nil, nil)
+	wantCode(t, err, 0)
+
+	// Removing a member frees a slot.
+	wantCode(t, remove(as("alice", "o1"), ms, "bob"), 0)
+	_, err = ms.Create(as("alice", "o1"), newMembership("carol", member), nil, nil)
+	wantCode(t, err, 0)
+	_, err = ms.Create(as("alice", "o1"), newMembership("dave", member), nil, nil)
+	wantMembersQuota(err)
+
+	// Upgrading off the free plan lifts the cap.
+	plans.plans["o1"] = "team"
+	_, err = ms.Create(as("alice", "o1"), newMembership("dave", member), nil, nil)
+	wantCode(t, err, 0)
+
+	// Back on free plan: cap=0 disables enforcement.
+	plans.plans["o1"] = "free"
+	e.mgr.WithFreeOrgMembers(0)
+	_, err = ms.Create(as("alice", "o1"), newMembership("bob", member), nil, nil)
+	wantCode(t, err, 0)
+
+	// Re-enabled cap: metering not installed disables enforcement.
+	e.mgr.WithFreeOrgMembers(3)
+	plans.installed = false
+	_, err = ms.Create(as("alice", "o1"), newMembership("unmetered@example.com", member, invite...), nil, nil)
+	wantCode(t, err, 0)
+
+	// Metering lookup error fails closed.
+	plans.installed = true
+	plans.err = errors.New("metering unreachable")
+	if _, err := ms.Create(as("alice", "o1"), newMembership("blocked@example.com", member, invite...), nil, nil); err == nil {
+		t.Fatal("expected create to fail closed when metering cannot be reached")
+	}
+
+	// An org with no Entitlement yet (plan == "") is treated as on the free plan,
+	// and a cap of 1 formats singular wording ("1 member").
+	plans.err = nil
+	e.org("o2")
+	e.join("alice", "o2", "", admin)
+	e.mgr.WithFreeOrgMembers(1)
+	_, err = ms.Create(as("alice", "o2"), newMembership("bob", member), nil, nil)
+	wantMembersQuota(err)
+	if !strings.Contains(err.Error(), "limit of 1 member;") {
+		t.Errorf("got %q, want singular 'limit of 1 member;'", err.Error())
+	}
 }

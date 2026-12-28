@@ -2343,6 +2343,21 @@ html.light .k-toast {
 .k-inline-notification__action:disabled { cursor: wait; opacity: 0.65; }
 .k-inline-notification__dismiss { display: grid; place-items: center; min-width: 24px; color: var(--color-text-muted, #8587a1); padding: 2px; }
 .k-inline-notification__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; }
+.k-inline-notification--stack-actions {
+  flex-wrap: wrap;
+}
+.k-inline-notification--stack-actions > .k-inline-notification__actions {
+  flex-basis: 100%;
+}
+@media (min-width: 768px) {
+  .k-inline-notification--stack-actions {
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+  .k-inline-notification--stack-actions > .k-inline-notification__actions {
+    flex-basis: auto;
+  }
+}
 .k-inline-notification__dismiss svg { inline-size: 13px; block-size: 13px; }
 .k-inline-notification__dismiss:hover { background: var(--color-surface-hover, #1e2033); color: var(--color-text-primary, #e9e9f2); }
 

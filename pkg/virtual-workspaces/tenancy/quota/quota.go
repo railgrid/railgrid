@@ -46,12 +46,19 @@ const (
 	// personal organization is free on top of it, so a user gets one shared
 	// organization to try for free, and the next needs a plan on one of them.
 	DefaultFreeOrgsPerUser int32 = 1
+	// DefaultFreeOrgMembers is the hub-wide cap on distinct users (including
+	// pending email invitations) in a shared Organization on the free plan
+	// when --free-org-members is not set. Three: the creator plus two others.
+	DefaultFreeOrgMembers int32 = 3
 
 	// KindOrganizations is QuotaExceededError.Kind for the organizations cap.
 	KindOrganizations = "Organization"
 	// KindFreeOrganizations is QuotaExceededError.Kind for the free
 	// organizations cap.
 	KindFreeOrganizations = "FreeOrganization"
+	// KindFreeOrgMembers is QuotaExceededError.Kind for the free
+	// organization member cap.
+	KindFreeOrgMembers = "FreeOrgMember"
 )
 
 // OrgsForUser returns the cap that applies to user: User.spec.quota when set
@@ -114,6 +121,13 @@ func CheckOrgQuota(ctx context.Context, owner string, cap int32, counter Counter
 // Same contract as CheckOrgQuota.
 func CheckFreeOrgQuota(ctx context.Context, owner string, cap int32, counter Counter) error {
 	return check(ctx, KindFreeOrganizations, owner, cap, counter)
+}
+
+// CheckFreeOrgMemberQuota verifies the Organization named org has fewer than
+// cap distinct users (including pending email invitations) on the free plan,
+// counter supplying that count. Same contract as CheckOrgQuota.
+func CheckFreeOrgMemberQuota(ctx context.Context, org string, cap int32, counter Counter) error {
+	return check(ctx, KindFreeOrgMembers, org, cap, counter)
 }
 
 func check(ctx context.Context, kind, owner string, cap int32, counter Counter) error {

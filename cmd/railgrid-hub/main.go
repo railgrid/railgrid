@@ -107,6 +107,8 @@ func main() {
 		"How many organizations one user may create; personal organizations do not count, and a platform admin can override it per user in User.spec.quota. Must be positive.")
 	cmd.Flags().Int32Var(&opts.FreeOrgsPerUser, "free-orgs-per-user", opts.FreeOrgsPerUser,
 		"How many shared organizations on the default metering plan one user may administer at once; a platform admin can override it per user in User.spec.quota. It applies only once the metering platform service is installed.")
+	cmd.Flags().Int32Var(&opts.FreeOrgMembers, "free-org-members", opts.FreeOrgMembers,
+		"How many distinct users (including pending email invitations) may belong to a shared organization on the default metering plan; 0 disables the cap. It applies only once the metering platform service is installed.")
 	cmd.Flags().StringVar(&opts.MeteringDefaultPlan, "metering-default-plan", opts.MeteringDefaultPlan, "The metering Plan a new organization starts on, once the metering platform service is installed. The hub only creates an organization's Entitlement; its plan is changed in metering.")
 	cmd.Flags().StringVar(&opts.PortalDevURL, "portal-dev-url", "", "Proxy the console to this URL (e.g. http://localhost:3000 for the Vite dev server); takes precedence over the embedded portal build")
 	cmd.Flags().StringSliceVar(&opts.PortalFrameSources, "portal-frame-source", nil, "Additional CSP frame-src source expressions allowed by the portal, e.g. https://*.preview.example.com")

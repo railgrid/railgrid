@@ -234,6 +234,9 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 	if hub.FreeOrgsPerUser != nil {
 		args = append(args, "--free-orgs-per-user="+strconv.Itoa(int(*hub.FreeOrgsPerUser)))
 	}
+	if hub.FreeOrgMembers != nil {
+		args = append(args, "--free-org-members="+strconv.Itoa(int(*hub.FreeOrgMembers)))
+	}
 	// The default plan is metering's unless spec.hub says otherwise; the
 	// hub's own default applies without either.
 	defaultPlan := hub.MeteringDefaultPlan
