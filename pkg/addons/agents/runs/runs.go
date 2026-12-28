@@ -489,8 +489,10 @@ func ValidateSession(s *agentsv1alpha1.RunSessionSettings, agent *agentsv1alpha1
 		if len(sub.Model) > 128 {
 			return errors.New("session.subagent.model must be at most 128 characters")
 		}
-		if s.Visibility == "private" && s.Owner == "" {
-			return errors.New("session.owner is required for private delegated subagent sessions")
+		// The delegation grant that admits a subagent run names its owner,
+		// shared or private: without one no grant can match.
+		if s.Owner == "" {
+			return errors.New("session.owner is required when session.kind is subagent")
 		}
 		if err := ValidateSubagentGroupStatus(sub.GroupStatus); err != nil {
 			return fmt.Errorf("session.subagent.%w", err)

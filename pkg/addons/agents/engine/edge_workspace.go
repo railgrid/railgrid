@@ -983,14 +983,7 @@ func (a *Adapter) DiscardSessionWorkspace(ctx context.Context, scope assistant.S
 		allowedByGrant := false
 		if !viewer.System && viewer.User != "" && a.hooks != nil && a.hooks.Store != nil {
 			if sub, isSub := ParseSubagentSettings(sysSess.Settings); isSub {
-				effectiveParent := strings.TrimSpace(sub.ParentAgentRef)
-				if effectiveParent == "" {
-					effectiveParent = scope.Owner
-				}
-				owner := strings.TrimSpace(sub.Owner)
-				if owner == "" {
-					owner = sysSess.CreatedBy
-				}
+				effectiveParent, owner := sub.GrantSubject(scope.Owner, sysSess.CreatedBy)
 				granted, gerr := a.hooks.Store.HasDelegationGrant(ctx, cluster, viewer.User, effectiveParent, sub.ParentSessionID, owner)
 				if gerr != nil {
 					return fmt.Errorf("checking delegation grant: %w", gerr)

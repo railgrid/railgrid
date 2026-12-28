@@ -102,6 +102,22 @@ func ParseSubagentSettings(raw json.RawMessage) (DelegatedSubagentSettings, bool
 	return parsed, true
 }
 
+// GrantSubject is the (parentAgent, owner) a delegation grant on this
+// subagent session names: its parentAgentRef, else the Agent the session is
+// on; its owner, else the session's creator. Every HasDelegationGrant check
+// on an existing subagent session takes them from here.
+func (d DelegatedSubagentSettings) GrantSubject(sessionAgent, createdBy string) (parentAgent, owner string) {
+	parentAgent = strings.TrimSpace(d.ParentAgentRef)
+	if parentAgent == "" {
+		parentAgent = sessionAgent
+	}
+	owner = strings.TrimSpace(d.Owner)
+	if owner == "" {
+		owner = createdBy
+	}
+	return parentAgent, owner
+}
+
 // subagentAllowsParentUI reports whether a delegated subagent session may
 // inspect parent UI mockups via read_ui (false for contextMode: "none").
 func subagentAllowsParentUI(raw json.RawMessage) bool {

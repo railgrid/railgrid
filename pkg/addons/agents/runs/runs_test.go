@@ -205,6 +205,7 @@ func TestValidateAndNormalizeSessionExtensions(t *testing.T) {
 	valid := &agentsv1alpha1.RunSessionSettings{
 		Kind:            "subagent",
 		ParentSessionID: "s-parent",
+		Owner:           "alice",
 		Model:           "  claude-sonnet-4-6  ",
 		ReasoningEffort: "  high  ",
 		ConfigOptions:   map[string]string{" mode ": " plan "},
@@ -276,12 +277,15 @@ func TestValidateAndNormalizeSessionExtensions(t *testing.T) {
 	if err := runs.ValidateSession(tooLongModel, harnessAgent, false); err == nil {
 		t.Fatal("expected subagent.model > 128 chars to be rejected")
 	}
-	// Private subagent without owner rejected
-	noOwner := valid.DeepCopy()
-	noOwner.Visibility = "private"
-	noOwner.Owner = ""
-	if err := runs.ValidateSession(noOwner, harnessAgent, false); err == nil {
-		t.Fatal("expected private subagent without owner to be rejected")
+	// A subagent without owner is rejected, private or shared: the
+	// delegation grant that admits it names the owner.
+	for _, vis := range []string{"private", "shared", ""} {
+		noOwner := valid.DeepCopy()
+		noOwner.Visibility = vis
+		noOwner.Owner = ""
+		if err := runs.ValidateSession(noOwner, harnessAgent, false); err == nil {
+			t.Fatalf("expected %q subagent without owner to be rejected", vis)
+		}
 	}
 	// javascript: badge href rejected
 	badHref := valid.DeepCopy()

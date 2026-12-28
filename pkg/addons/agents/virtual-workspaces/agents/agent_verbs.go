@@ -248,14 +248,7 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 				return
 			}
 			if isSub {
-				parentAgent := sub.ParentAgentRef
-				if parentAgent == "" {
-					parentAgent = agent.Name
-				}
-				owner := sub.Owner
-				if owner == "" {
-					owner = sess.CreatedBy
-				}
+				parentAgent, owner := sub.GrantSubject(agent.Name, sess.CreatedBy)
 				if sess.Visibility != assistant.VisibilityShared || strings.HasPrefix(c.caller, "system:serviceaccount:") {
 					if s.opts.Store == nil {
 						writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
@@ -417,14 +410,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request, c *call) {
 					}
 					if serr == nil {
 						if sub, isSub := engine.ParseSubagentSettings(sysSess.Settings); isSub {
-							effectiveParent := strings.TrimSpace(sub.ParentAgentRef)
-							if effectiveParent == "" {
-								effectiveParent = agent.Name
-							}
-							owner := strings.TrimSpace(sub.Owner)
-							if owner == "" {
-								owner = sysSess.CreatedBy
-							}
+							effectiveParent, owner := sub.GrantSubject(agent.Name, sysSess.CreatedBy)
 							okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, effectiveParent, sub.ParentSessionID, owner)
 							if gerr != nil {
 								writeError(w, gerr)

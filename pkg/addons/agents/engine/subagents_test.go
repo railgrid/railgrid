@@ -308,6 +308,11 @@ func TestWakeSessionRateLimited(t *testing.T) {
 	if err := wake(seed("s-at", MaxAddonEventTurnsPerHour, 0)); !errors.Is(err, ErrWakeRateLimited) {
 		t.Fatalf("wake at the limit: %v, want ErrWakeRateLimited", err)
 	}
+	// A wake turn that calls tools writes many items: the wakes still count
+	// when they are more than a page of the transcript back.
+	if err := wake(seed("s-busy", MaxAddonEventTurnsPerHour, maxWakeCountItems)); !errors.Is(err, ErrWakeRateLimited) {
+		t.Fatalf("wake at the limit behind a page of other items: %v, want ErrWakeRateLimited", err)
+	}
 	// A person's turns are not wakes, however many.
 	if err := wake(seed("s-chatty", 0, MaxAddonEventTurnsPerHour*2)); err != nil {
 		t.Fatalf("wake after a person's turns: %v", err)
@@ -370,6 +375,14 @@ func TestSubagentChildrenHonourAgentFilter(t *testing.T) {
 		AgentAllowed: func(context.Context, string) (bool, error) { return false, errors.New("kcp away") },
 	}); err == nil {
 		t.Fatal("a failing AgentAllowed listed children")
+	}
+	// An Agent holding no child of the parent costs no access check.
+	checks := 0
+	counting := func(context.Context, string) (bool, error) { checks++; return true, nil }
+	if none, err := adapter.ListSubagentChildren(ctx, ListSubagentChildrenRequest{
+		Cluster: "c1", ParentSessionID: "s-childless", Viewer: assistant.Viewer{User: "bob"}, AgentAllowed: counting,
+	}); err != nil || len(none) != 0 || checks != 0 {
+		t.Fatalf("childless parent: %d children, %d access checks, %v; want none", len(none), checks, err)
 	}
 	// The same filter on a group update touches coord's child alone.
 	done := "done"

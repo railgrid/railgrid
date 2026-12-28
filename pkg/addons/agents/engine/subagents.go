@@ -48,9 +48,10 @@ var ErrWakeRateLimited = errors.New("too many wake turns on the session in the l
 // a wake loop does not.
 const MaxAddonEventTurnsPerHour = 20
 
-// maxWakeCountItems is how far back WakeSession reads a session's transcript
-// to count its recent wake turns: one input item per turn, so this many
-// turns, of which at most MaxAddonEventTurnsPerHour may be wakes.
+// maxWakeCountItems is the page WakeSession reads a session's transcript in,
+// newest first, to count its recent wake turns. A turn writes its input and
+// then any number of messages, tool calls and reasoning items, so the count
+// pages back to the start of the hour and does not stop at one page.
 const maxWakeCountItems = 200
 
 // AgentFilter says whether a caller may see one Agent of the workspace, by
@@ -349,28 +350,34 @@ func (a *Adapter) checkWakeRate(ctx context.Context, scope assistant.Scope, sess
 	if a.engine == nil {
 		return nil
 	}
-	items, err := a.engine.Items(ctx, scope, assistant.Viewer{System: true}, sessionID, assistantstore.ListOptions{
-		Before: math.MaxInt64,
-		Limit:  maxWakeCountItems,
-	})
-	if err != nil {
-		return fmt.Errorf("counting the session's wake turns: %w", err)
-	}
 	since := time.Now().Add(-time.Hour)
 	recent := 0
-	for _, it := range slices.Backward(items) {
-		if it.CreatedAt.Before(since) {
-			break
+	before := int64(math.MaxInt64)
+	for {
+		items, err := a.engine.Items(ctx, scope, assistant.Viewer{System: true}, sessionID, assistantstore.ListOptions{
+			Before: before,
+			Limit:  maxWakeCountItems,
+		})
+		if err != nil {
+			return fmt.Errorf("counting the session's wake turns: %w", err)
 		}
-		if it.Type != assistant.ItemUserMessage || !isWakeInput(it.Data) {
-			continue
+		for _, it := range slices.Backward(items) {
+			if it.CreatedAt.Before(since) {
+				return nil
+			}
+			if it.Type != assistant.ItemUserMessage || !isWakeInput(it.Data) {
+				continue
+			}
+			recent++
+			if recent >= MaxAddonEventTurnsPerHour {
+				return fmt.Errorf("%w: %d in the last hour", ErrWakeRateLimited, recent)
+			}
 		}
-		recent++
-		if recent >= MaxAddonEventTurnsPerHour {
-			return fmt.Errorf("%w: %d in the last hour", ErrWakeRateLimited, recent)
+		if len(items) < maxWakeCountItems || items[0].Seq >= before {
+			return nil
 		}
+		before = items[0].Seq
 	}
-	return nil
 }
 
 // isWakeInput reports whether a turn's input Data is a wake's (WakeSession).
@@ -413,14 +420,7 @@ func (a *Adapter) SteerSubagent(ctx context.Context, req SteerSubagentRequest) (
 	if sess.Visibility != assistant.VisibilityPrivate && !isSA {
 		return false, assistant.Item{}, nil
 	}
-	pAgent := sub.ParentAgentRef
-	if pAgent == "" {
-		pAgent = req.Agent.Name
-	}
-	owner := sub.Owner
-	if owner == "" {
-		owner = sess.CreatedBy
-	}
+	pAgent, owner := sub.GrantSubject(req.Agent.Name, sess.CreatedBy)
 	okGrant := false
 	if a.hooks != nil && a.hooks.Store != nil {
 		granted, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, pAgent, sub.ParentSessionID, owner)
@@ -574,10 +574,7 @@ func (a *Adapter) UpdateSubagentGroup(ctx context.Context, req UpdateSubagentGro
 					if !ok || sub.Subagent == nil || sub.Subagent.GroupID != groupID {
 						continue
 					}
-					effectiveParent := strings.TrimSpace(sub.ParentAgentRef)
-					if effectiveParent == "" {
-						effectiveParent = scope.Owner
-					}
+					effectiveParent, owner := sub.GrantSubject(scope.Owner, sess.CreatedBy)
 					if parentAgentFilter != "" && effectiveParent != parentAgentFilter {
 						continue
 					}
@@ -586,10 +583,6 @@ func (a *Adapter) UpdateSubagentGroup(ctx context.Context, req UpdateSubagentGro
 					}
 					allowed := req.Viewer.System || (req.Viewer.User != "" && req.Viewer.User == sess.CreatedBy)
 					if !allowed && req.Caller != "" && a.hooks != nil && a.hooks.Store != nil {
-						owner := sub.Owner
-						if owner == "" {
-							owner = sess.CreatedBy
-						}
 						okGrant, gerr := a.hooks.Store.HasDelegationGrant(ctx, req.Cluster, req.Caller, effectiveParent, sub.ParentSessionID, owner)
 						if gerr != nil {
 							return UpdateSubagentGroupResult{}, fmt.Errorf("checking delegation grant: %w", gerr)
@@ -647,13 +640,18 @@ func (a *Adapter) ListSubagentChildren(ctx context.Context, req ListSubagentChil
 	}
 	parentAgentFilter := strings.TrimSpace(req.ParentAgentRef)
 	groupFilter := strings.TrimSpace(req.GroupID)
-	scopes, err := a.clusterAgentScopes(ctx, req.Cluster, req.AgentAllowed)
+	// The caller's access to an Agent is checked once the Agent turns out to
+	// hold a matching child, not for every Agent of the workspace: this runs
+	// on every Workbench poll, and each check is an access review.
+	scopes, err := a.clusterAgentScopes(ctx, req.Cluster, nil)
 	if err != nil {
 		return nil, err
 	}
 	var out []SubagentChildEntry
 	for _, scope := range scopes {
 		continueToken := ""
+		agentChecked := req.AgentAllowed == nil
+	pages:
 		for {
 			page, err := a.store.ListSessions(ctx, scope, req.Viewer, assistantstore.ListSessionsOptions{
 				IncludeHidden: true,
@@ -681,6 +679,16 @@ func (a *Adapter) ListSubagentChildren(ctx context.Context, req ListSubagentChil
 				}
 				if groupFilter != "" && sub.Subagent.GroupID != groupFilter {
 					continue
+				}
+				if !agentChecked {
+					ok, err := req.AgentAllowed(ctx, scope.Owner)
+					if err != nil {
+						return nil, fmt.Errorf("checking access to agent %q: %w", scope.Owner, err)
+					}
+					if !ok {
+						break pages
+					}
+					agentChecked = true
 				}
 				entry := SubagentChildEntry{
 					AgentRef:        scope.Owner,

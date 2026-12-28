@@ -392,14 +392,7 @@ func (s *Server) blockUngrantedServiceAccountOnSubagent(w http.ResponseWriter, r
 		writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
 		return true
 	}
-	parentAgent := strings.TrimSpace(sub.ParentAgentRef)
-	if parentAgent == "" {
-		parentAgent = agent.Name
-	}
-	owner := strings.TrimSpace(sub.Owner)
-	if owner == "" {
-		owner = sess.CreatedBy
-	}
+	parentAgent, owner := sub.GrantSubject(agent.Name, sess.CreatedBy)
 	okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), req.Cluster, caller, parentAgent, sub.ParentSessionID, owner)
 	if gerr != nil {
 		writeError(w, gerr)
