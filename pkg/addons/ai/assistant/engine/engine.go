@@ -27,6 +27,7 @@ limitations under the License.
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -36,6 +37,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
@@ -94,6 +96,10 @@ type Hooks struct {
 	// already taken effect while post-edit side effects failed; implementations
 	// should be idempotent for retry.
 	OnSessionEdited func(ctx context.Context, viewer assistant.Viewer, before, after assistant.Session, update store.SessionUpdate) error
+	// OnSessionDeleted runs after DiscardSession or PurgeSession deleted a
+	// session from the store: what hung off the session outside the store
+	// goes with it. Its failures are its own; the deletion stands.
+	OnSessionDeleted func(ctx context.Context, scope assistant.Scope, id string)
 }
 
 // Policy is who may do what in a scope's sessions.
@@ -254,7 +260,7 @@ func (e *Engine) CreateSession(ctx context.Context, scope assistant.Scope, viewe
 		return assistant.Session{}, fmt.Errorf("%w: unknown runtime %q", ErrInvalid, spec.Runtime)
 	}
 	if !viewer.System && len(spec.Settings) > 0 {
-		spec.Settings = stripAutoTitleSetting(spec.Settings)
+		spec.Settings = stripServerOwnedSettings(sanitizeJSONForGuard(spec.Settings))
 	}
 	session, err := e.cfg.Store.CreateSession(ctx, assistant.Session{
 		Scope: scope, ID: spec.ID, CreatedBy: createdBy, Visibility: spec.Visibility,
@@ -321,7 +327,13 @@ func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer 
 		}
 	}
 	if !viewer.System {
-		update.Settings = reconcileAutoTitleSettings(before.Settings, update.Settings, update.Title != nil)
+		update.Settings = sanitizeJSONForGuard(update.Settings)
+		update.SettingsPatch = sanitizeJSONForGuard(update.SettingsPatch)
+		var err error
+		update.Settings, update.SettingsPatch, err = reconcileEditSettings(before.Settings, update.Settings, update.SettingsPatch, update.Title != nil)
+		if err != nil {
+			return assistant.Session{}, err
+		}
 	}
 	session, err := e.cfg.Store.UpdateSession(ctx, scope, id, update)
 	if err != nil {
@@ -338,15 +350,77 @@ func (e *Engine) EditSession(ctx context.Context, scope assistant.Scope, viewer 
 	return session, nil
 }
 
-func stripAutoTitleSetting(raw json.RawMessage) json.RawMessage {
+var serverOwnedSubagentKeys = []string{
+	"kind",
+	"owner",
+	"subagent",
+	"parentSessionId",
+	"parentAgentRef",
+	"parentItemSeq",
+}
+
+func deleteFoldedKeys(obj map[string]any, names ...string) bool {
+	changed := false
+	for k := range obj {
+		for _, name := range names {
+			if strings.EqualFold(k, name) {
+				delete(obj, k)
+				changed = true
+				break
+			}
+		}
+	}
+	return changed
+}
+
+func deleteNonCanonicalFoldedKeys(obj map[string]any, canonical string) bool {
+	changed := false
+	for k := range obj {
+		if k != canonical && strings.EqualFold(k, canonical) {
+			delete(obj, k)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func hasFoldedSubagentKind(obj map[string]any) bool {
+	for k, v := range obj {
+		if strings.EqualFold(k, "kind") {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) == "subagent" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func foldedValue(obj map[string]any, name string) (any, bool) {
+	if v, ok := obj[name]; ok {
+		return v, true
+	}
+	for k, v := range obj {
+		if strings.EqualFold(k, name) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func stripServerOwnedSettings(raw json.RawMessage) json.RawMessage {
 	var obj map[string]any
 	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil || obj == nil {
 		return raw
 	}
-	if _, exists := obj["autoTitle"]; !exists {
+	changed := deleteFoldedKeys(obj, "autoTitle", "owner", "subagent")
+	if hasFoldedSubagentKind(obj) {
+		if deleteFoldedKeys(obj, "kind", "parentSessionId", "parentAgentRef", "parentItemSeq") {
+			changed = true
+		}
+	}
+	if !changed {
 		return raw
 	}
-	delete(obj, "autoTitle")
 	next, err := json.Marshal(obj)
 	if err != nil {
 		return raw
@@ -354,14 +428,256 @@ func stripAutoTitleSetting(raw json.RawMessage) json.RawMessage {
 	return next
 }
 
-// reconcileAutoTitleSettings protects server-owned "autoTitle" metadata from
-// non-system EditSession callers:
+// preserveServerSubagentFields restores any server-owned subagent metadata
+// from beforeObj into obj (or removes forged subagent keys when beforeObj is
+// not a server-created subagent session). Returns true if obj was mutated.
+func preserveServerSubagentFields(beforeObj, obj map[string]any) bool {
+	changed := false
+	if hasFoldedSubagentKind(beforeObj) {
+		for _, k := range serverOwnedSubagentKeys {
+			if deleteNonCanonicalFoldedKeys(obj, k) {
+				changed = true
+			}
+			if bv, ok := beforeObj[k]; ok {
+				cur, exists := obj[k]
+				if !exists || !jsonValuesEqual(cur, bv) {
+					obj[k] = bv
+					changed = true
+				}
+			} else if _, exists := obj[k]; exists {
+				delete(obj, k)
+				changed = true
+			}
+		}
+		return changed
+	}
+	if deleteFoldedKeys(obj, "owner", "subagent") {
+		changed = true
+	}
+	if hasFoldedSubagentKind(obj) {
+		if deleteFoldedKeys(obj, "kind", "parentSessionId", "parentAgentRef", "parentItemSeq") {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func jsonValuesEqual(a, b any) bool {
+	ab, aerr := json.Marshal(a)
+	bb, berr := json.Marshal(b)
+	return aerr == nil && berr == nil && string(ab) == string(bb)
+}
+
+func reconcileServerOwnedSettingsPatch(beforeRaw, patchRaw json.RawMessage) json.RawMessage {
+	if len(patchRaw) == 0 {
+		return patchRaw
+	}
+	var patchObj map[string]any
+	if json.Unmarshal(patchRaw, &patchObj) != nil || patchObj == nil {
+		return patchRaw
+	}
+	var beforeObj map[string]any
+	if len(beforeRaw) > 0 {
+		_ = json.Unmarshal(beforeRaw, &beforeObj)
+	}
+	changed := deleteNonCanonicalFoldedKeys(patchObj, "autoTitle")
+	if _, exists := patchObj["autoTitle"]; exists {
+		if bv, ok := foldedValue(beforeObj, "autoTitle"); ok {
+			if ba, ok := bv.(string); ok && strings.TrimSpace(ba) != "" {
+				if cur, cok := patchObj["autoTitle"].(string); !cok || cur != strings.TrimSpace(ba) {
+					patchObj["autoTitle"] = strings.TrimSpace(ba)
+					changed = true
+				}
+			} else {
+				delete(patchObj, "autoTitle")
+				changed = true
+			}
+		} else {
+			delete(patchObj, "autoTitle")
+			changed = true
+		}
+	}
+	if deleteFoldedKeys(patchObj, "owner", "subagent") {
+		changed = true
+	}
+	if hasFoldedSubagentKind(patchObj) || hasFoldedSubagentKind(beforeObj) {
+		if deleteFoldedKeys(patchObj, "kind", "parentSessionId", "parentAgentRef", "parentItemSeq") {
+			changed = true
+		}
+	}
+	if !changed {
+		return patchRaw
+	}
+	if len(patchObj) == 0 {
+		return nil
+	}
+	next, err := json.Marshal(patchObj)
+	if err != nil {
+		return patchRaw
+	}
+	return next
+}
+
+var escapedNULJSON = []byte(`\u0000`)
+
+// sanitizeJSONForGuard mirrors storeutil.SanitizeJSON so server-owned key/value
+// checks see the exact JSON strings that the store will persist (preventing
+// \u0000 / NUL smuggling past stripServerOwnedSettings and reconcileEditSettings).
+// It iterates to a fixed point so split sequences like \u\x000000 cannot
+// synthesize \u0000 on a single pass.
+func sanitizeJSONForGuard(raw json.RawMessage) json.RawMessage {
+	cur := raw
+	for range 4 {
+		next := sanitizeJSONForGuardOnce(cur)
+		if bytes.Equal(next, cur) {
+			return next
+		}
+		cur = next
+	}
+	return cur
+}
+
+func sanitizeJSONForGuardOnce(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	if !bytes.ContainsRune(raw, 0) && !bytes.Contains(raw, escapedNULJSON) && utf8.Valid(raw) {
+		return raw
+	}
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	inString := false
+	for i := 0; i < len(raw); {
+		b := raw[i]
+		if b == 0 {
+			i++
+			continue
+		}
+		if b >= utf8.RuneSelf {
+			r, size := utf8.DecodeRune(raw[i:])
+			if r == utf8.RuneError && size == 1 {
+				out.WriteString("\uFFFD")
+				i++
+				continue
+			}
+			out.Write(raw[i : i+size])
+			i += size
+			continue
+		}
+		if inString {
+			if b == '\\' {
+				if i+6 <= len(raw) && bytes.Equal(raw[i+1:i+6], escapedNULJSON[1:]) {
+					i += 6
+					continue
+				}
+				if i+1 < len(raw) {
+					next := raw[i+1]
+					if next == 0 {
+						i += 2
+						continue
+					}
+					if next >= utf8.RuneSelf {
+						out.WriteByte(b)
+						i++
+						continue
+					}
+					out.WriteByte(b)
+					out.WriteByte(next)
+					i += 2
+					continue
+				}
+				out.WriteByte(b)
+				i++
+				continue
+			}
+			if b == '"' {
+				inString = false
+			}
+			out.WriteByte(b)
+			i++
+			continue
+		}
+		if b == '"' {
+			inString = true
+		}
+		out.WriteByte(b)
+		i++
+	}
+	return out.Bytes()
+}
+
+func reconcileEditSettings(beforeRaw, updateRaw, patchRaw json.RawMessage, titleEdited bool) (json.RawMessage, json.RawMessage, error) {
+	var beforeObj map[string]any
+	if len(beforeRaw) > 0 {
+		_ = json.Unmarshal(beforeRaw, &beforeObj)
+	}
+	beforeHasAuto := false
+	if beforeObj != nil {
+		_, beforeHasAuto = beforeObj["autoTitle"]
+	}
+	beforeKind, _ := beforeObj["kind"].(string)
+	beforeHasProtected := strings.TrimSpace(beforeKind) == "subagent" || (beforeHasAuto && !titleEdited)
+
+	// SettingsPatch path: never synthesize update.Settings alongside SettingsPatch.
+	if len(patchRaw) > 0 && updateRaw == nil {
+		var rawPatchObj map[string]any
+		if err := json.Unmarshal(patchRaw, &rawPatchObj); err != nil || rawPatchObj == nil {
+			if titleEdited && beforeHasAuto {
+				return nil, nil, fmt.Errorf("%w: settingsPatch must be a JSON object", ErrInvalid)
+			}
+			return nil, patchRaw, nil
+		}
+		reconciledPatch := reconcileServerOwnedSettingsPatch(beforeRaw, patchRaw)
+		if titleEdited && beforeHasAuto {
+			merged := make(map[string]any, len(beforeObj))
+			for k, v := range beforeObj {
+				if k != "autoTitle" {
+					merged[k] = v
+				}
+			}
+			var patchObj map[string]any
+			if len(reconciledPatch) > 0 {
+				if err := json.Unmarshal(reconciledPatch, &patchObj); err != nil || patchObj == nil {
+					return nil, nil, fmt.Errorf("%w: settingsPatch must be a JSON object", ErrInvalid)
+				}
+				for k, v := range patchObj {
+					merged[k] = v
+				}
+			}
+			preserveServerSubagentFields(beforeObj, merged)
+			deleteFoldedKeys(merged, "autoTitle")
+			out, err := json.Marshal(merged)
+			if err != nil {
+				return updateRaw, patchRaw, err
+			}
+			return out, nil, nil
+		}
+		return nil, reconciledPatch, nil
+	}
+
+	if updateRaw != nil {
+		trimmed := bytes.TrimSpace(updateRaw)
+		if bytes.Equal(trimmed, []byte("null")) || len(trimmed) == 0 {
+			if beforeHasProtected {
+				updateRaw = json.RawMessage(`{}`)
+			}
+		} else if len(trimmed) > 0 && trimmed[0] != '{' && (beforeHasProtected || (beforeHasAuto && titleEdited)) {
+			return nil, nil, fmt.Errorf("%w: settings must be a JSON object", ErrInvalid)
+		}
+	}
+	return reconcileServerOwnedSettings(beforeRaw, updateRaw, titleEdited), reconcileServerOwnedSettingsPatch(beforeRaw, patchRaw), nil
+}
+
+// reconcileServerOwnedSettings protects server-owned "autoTitle" and subagent
+// metadata from non-system EditSession callers:
 //   - Any non-system title edit strips "autoTitle" so manual renames lock out
 //     subsequent auto-title refinements (even if renamed to the same text).
 //   - Settings-only edits preserve an existing non-empty "autoTitle" and reject
 //     forged "autoTitle" values, leaving non-object/invalid JSON untouched so
 //     storeutil.SessionUpdate reports ErrInvalid.
-func reconcileAutoTitleSettings(beforeRaw, updateRaw json.RawMessage, titleEdited bool) json.RawMessage {
+//   - Subagent ownership/context fields ("owner", "subagent", "kind": "subagent")
+//     can never be forged, overwritten, or deleted by non-system callers.
+func reconcileServerOwnedSettings(beforeRaw, updateRaw json.RawMessage, titleEdited bool) json.RawMessage {
 	beforeAuto := ""
 	beforeHasAuto := false
 	var beforeObj map[string]any
@@ -379,9 +695,29 @@ func reconcileAutoTitleSettings(beforeRaw, updateRaw json.RawMessage, titleEdite
 			if !beforeHasAuto {
 				return updateRaw
 			}
-			return stripAutoTitleSetting(beforeRaw)
+			out := make(map[string]any, len(beforeObj))
+			for k, v := range beforeObj {
+				if k != "autoTitle" {
+					out[k] = v
+				}
+			}
+			next, err := json.Marshal(out)
+			if err != nil {
+				return updateRaw
+			}
+			return next
 		}
-		return stripAutoTitleSetting(updateRaw)
+		var obj map[string]any
+		if json.Unmarshal(updateRaw, &obj) != nil || obj == nil {
+			return updateRaw
+		}
+		deleteFoldedKeys(obj, "autoTitle")
+		preserveServerSubagentFields(beforeObj, obj)
+		next, err := json.Marshal(obj)
+		if err != nil {
+			return updateRaw
+		}
+		return next
 	}
 
 	if len(updateRaw) == 0 {
@@ -391,18 +727,27 @@ func reconcileAutoTitleSettings(beforeRaw, updateRaw json.RawMessage, titleEdite
 	if json.Unmarshal(updateRaw, &obj) != nil || obj == nil {
 		return updateRaw
 	}
-	if beforeAuto != "" {
-		if cur, ok := obj["autoTitle"].(string); ok && cur == beforeAuto {
-			return updateRaw
-		}
-		obj["autoTitle"] = beforeAuto
-		next, err := json.Marshal(obj)
-		if err != nil {
-			return updateRaw
-		}
-		return next
+	changed := preserveServerSubagentFields(beforeObj, obj)
+	if deleteNonCanonicalFoldedKeys(obj, "autoTitle") {
+		changed = true
 	}
-	return stripAutoTitleSetting(updateRaw)
+	if beforeAuto != "" {
+		if cur, ok := obj["autoTitle"].(string); !ok || cur != beforeAuto {
+			obj["autoTitle"] = beforeAuto
+			changed = true
+		}
+	} else if _, exists := obj["autoTitle"]; exists {
+		delete(obj, "autoTitle")
+		changed = true
+	}
+	if !changed {
+		return updateRaw
+	}
+	next, err := json.Marshal(obj)
+	if err != nil {
+		return updateRaw
+	}
+	return next
 }
 
 // DiscardSession deletes a session that has no active turn.
@@ -415,7 +760,17 @@ func (e *Engine) DiscardSession(ctx context.Context, scope assistant.Scope, view
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	return e.cfg.Store.DeleteSession(ctx, scope, id)
+	if err := e.cfg.Store.DeleteSession(ctx, scope, id); err != nil {
+		return err
+	}
+	e.sessionDeleted(ctx, scope, id)
+	return nil
+}
+
+func (e *Engine) sessionDeleted(ctx context.Context, scope assistant.Scope, id string) {
+	if e.cfg.Hooks.OnSessionDeleted != nil {
+		e.cfg.Hooks.OnSessionDeleted(ctx, scope, id)
+	}
 }
 
 // ErrTurnStopping is a purge that found a turn still running somewhere: it
@@ -453,6 +808,7 @@ func (e *Engine) PurgeSession(ctx context.Context, scope assistant.Scope, id str
 	if err := e.cfg.Store.DeleteSession(ctx, scope, id); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
+	e.sessionDeleted(ctx, scope, id)
 	return nil
 }
 

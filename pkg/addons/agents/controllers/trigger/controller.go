@@ -240,7 +240,7 @@ func validate(ctx context.Context, c client.Client, trig *agentsv1alpha1.Trigger
 	if strings.TrimSpace(trig.Spec.Task) == "" {
 		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, "spec.task is empty: a delivery that passes the filter has nothing to run"), nil
 	}
-	if err := runs.ValidateSession(trig.Spec.Session, nil, false); err != nil {
+	if err := runs.ValidateAutomationSession(trig.Spec.Session, nil); err != nil {
 		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, err.Error()), nil
 	}
 	var wh agentsv1alpha1.Webhook
@@ -257,7 +257,7 @@ func validate(ctx context.Context, c client.Client, trig *agentsv1alpha1.Trigger
 	case err != nil:
 		return shared.Verdict{}, err
 	}
-	if err := runs.ValidateSession(trig.Spec.Session, &agent, false); err != nil {
+	if err := runs.ValidateAutomationSession(trig.Spec.Session, &agent); err != nil {
 		return shared.Fail(agentsv1alpha1.ReasonInvalidSpec, err.Error()), nil
 	}
 	if role := strings.TrimSpace(trig.Spec.ChannelRef); role != "" {

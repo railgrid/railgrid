@@ -45,7 +45,10 @@ import (
 type fakeEngine struct {
 	turns    *assistantmemory.Store
 	requests []engine.StartRequest
+	key      []byte
 }
+
+func (e *fakeEngine) SigningKey() []byte { return e.key }
 
 func (e *fakeEngine) Start(ctx context.Context, req engine.StartRequest) (assistant.Turn, error) {
 	e.requests = append(e.requests, req)
@@ -488,5 +491,342 @@ func TestRunSessionHiddenDefaultsAndOverrides(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRunSessionModelEffortConfigAndReuseWorkspaceKey(t *testing.T) {
+	run := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "r-sub"},
+		Spec: agentsv1alpha1.RunSpec{
+			AgentRef: "dev-agy",
+			Session: &agentsv1alpha1.RunSessionSettings{
+				Kind:            "subagent",
+				ParentSessionID: "s-parent",
+				Visibility:      "private",
+				Owner:           "alice",
+				Model:           "claude-sonnet-4-6",
+				ReasoningEffort: "high",
+				ConfigOptions:   map[string]string{"mode": "review"},
+				EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{
+					PrimaryFolderID:   "providers",
+					Mode:              "worktree",
+					ReuseWorkspaceKey: "ws-impl-1",
+				},
+				Subagent: &agentsv1alpha1.RunSubagentSettings{
+					GroupID:     "g-1",
+					KindLabel:   "Delegated",
+					Addon:       "sample",
+					Role:        "Reviewer",
+					RoleKind:    "reviewer",
+					ContextMode: "artifacts-only",
+					Summary:     "Check diff",
+				},
+			},
+		},
+	}
+	_, raw, vis, owner, model := runSession(run)
+	if model != "claude-sonnet-4-6" || vis != assistant.VisibilityPrivate || owner != "alice" {
+		t.Fatalf("unexpected runSession return: model=%q vis=%q owner=%q", model, vis, owner)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal settings: %v", err)
+	}
+	if got["reasoningEffort"] != "high" {
+		t.Fatalf("reasoningEffort = %v, want high", got["reasoningEffort"])
+	}
+	byModel, _ := got["reasoningEffortByModel"].(map[string]any)
+	if byModel["claude-sonnet-4-6"] != "high" {
+		t.Fatalf("reasoningEffortByModel = %v", byModel)
+	}
+	cfgOpts, _ := got["configOptions"].(map[string]any)
+	if cfgOpts["mode"] != "review" {
+		t.Fatalf("configOptions = %v", cfgOpts)
+	}
+	ew, _ := got[engine.EdgeWorkspaceSettingKey].(map[string]any)
+	if ew["reuseWorkspaceKey"] != "ws-impl-1" {
+		t.Fatalf("edgeWorkspace = %v", ew)
+	}
+	sub, _ := got["subagent"].(map[string]any)
+	if sub["model"] != "claude-sonnet-4-6" || sub["summary"] != "Check diff" {
+		t.Fatalf("subagent = %v", sub)
+	}
+}
+
+// A wake turn's trigger (AddonEvent) is agents/{name}/wake's to start on a
+// session, never a Run's: a Run claiming it would run unattended with a chat
+// turn's tools and without a background turn's gates.
+func TestRunControllerRejectsAddonEventTrigger(t *testing.T) {
+	ctx := context.Background()
+	eng := &fakeEngine{turns: assistantmemory.New(), key: []byte("run-controller-test-key-32-byte!")}
+	r, c, _ := setup(t, eng)
+
+	run := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "r-addon-event",
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{AgentRef: "helper", Trigger: agentsv1alpha1.RunTriggerAddonEvent},
+	}
+	if err := c.Create(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, run.Name, "wake yourself"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, run.Name) // first reconcile attaches finalizer + ownerRef
+	got := reconcileRun(t, r, c, run.Name)
+	cond := apimeta.FindStatusCondition(got.Status.Conditions, agentsv1alpha1.ConditionTurnStarted)
+	if got.Status.Phase != agentsv1alpha1.RunPhaseFailed || cond == nil || cond.Reason != agentsv1alpha1.ReasonInvalidSpec {
+		t.Fatalf("expected AddonEvent run Failed/InvalidSpec, got phase %s cond %+v msg %q", got.Status.Phase, cond, got.Status.Message)
+	}
+	if len(eng.requests) != 0 {
+		t.Fatalf("expected engine.Start NOT to be called, got %d requests", len(eng.requests))
+	}
+}
+
+func TestRunControllerRejectsUnauthorizedSubagentAndMixedSession(t *testing.T) {
+	ctx := context.Background()
+	eng := &fakeEngine{turns: assistantmemory.New(), key: []byte("run-controller-test-key-32-byte!")}
+	r, c, _ := setup(t, eng)
+
+	// Hand-created subagent Run without HMAC signature annotation fails closed.
+	unauthRun := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "r-unauth-sub",
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{
+			AgentRef: "helper",
+			Trigger:  agentsv1alpha1.RunTriggerAPI,
+			Session: &agentsv1alpha1.RunSessionSettings{
+				Kind:            "subagent",
+				ParentSessionID: "s-alice",
+				Visibility:      "private",
+				Owner:           "alice",
+				Subagent: &agentsv1alpha1.RunSubagentSettings{
+					GroupID: "g-1", KindLabel: "Delegated", Addon: "sample", Role: "Worker", RoleKind: "worker", ContextMode: "parent-snapshot",
+				},
+			},
+		},
+	}
+	if err := c.Create(ctx, unauthRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, unauthRun.Name, "steal"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, unauthRun.Name) // first reconcile attaches finalizer + ownerRef
+	got := reconcileRun(t, r, c, unauthRun.Name)
+	if got.Status.Phase != agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected unauthorized subagent run Failed, got %s", got.Status.Phase)
+	}
+	if len(eng.requests) != 0 {
+		t.Fatalf("expected engine.Start NOT to be called, got %d requests", len(eng.requests))
+	}
+
+	// Mixing sessionId and session settings fails closed.
+	mixedRun := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "r-mixed",
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{
+			AgentRef:  "helper",
+			Trigger:   agentsv1alpha1.RunTriggerAPI,
+			SessionID: "s-existing",
+			Session:   &agentsv1alpha1.RunSessionSettings{Owner: "alice"},
+		},
+	}
+	if err := c.Create(ctx, mixedRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, mixedRun.Name, "hi"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, mixedRun.Name) // first reconcile attaches finalizer + ownerRef
+	got = reconcileRun(t, r, c, mixedRun.Name)
+	if got.Status.Phase != agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected mixed sessionId+session run Failed, got %s", got.Status.Phase)
+	}
+}
+
+func TestScheduleRunAndRetryAllowSessionSettings(t *testing.T) {
+	ctx := context.Background()
+	eng := &fakeEngine{turns: assistantmemory.New(), key: []byte("run-controller-test-key-32-byte!")}
+	r, c, _ := setup(t, eng)
+
+	// 1. Schedule Run with both SessionID and Spec.Session (including Model) succeeds on attempt 1.
+	schedRun := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "r-sched-sess",
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{
+			AgentRef:  "helper",
+			Trigger:   agentsv1alpha1.RunTriggerSchedule,
+			SessionID: "schedule-uid-1",
+			Delivery:  &agentsv1alpha1.RunDelivery{Kind: agentsv1alpha1.DeliverySchedule, SourceName: "daily"},
+			Session:   &agentsv1alpha1.RunSessionSettings{Title: "Daily", Model: "claude-sonnet-4-6"},
+		},
+	}
+	if err := c.Create(ctx, schedRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, schedRun.Name, "report"); err != nil {
+		t.Fatal(err)
+	}
+	// Note: helper agent in setup() is Model runtime; update to Harness so Session.Model validates.
+	var ag agentsv1alpha1.Agent
+	if err := c.Get(ctx, client.ObjectKey{Name: "helper"}, &ag); err != nil {
+		t.Fatal(err)
+	}
+	ag.Spec.Runtime = agentsv1alpha1.AgentRuntime{
+		Type: agentsv1alpha1.RuntimeHarness,
+		Harness: &agentsv1alpha1.AgentHarnessRuntime{
+			EdgeRef: agentsv1alpha1.HarnessEdgeRef{Kind: "LinuxServer", Name: "dev"},
+			Harness: agentsv1alpha1.HarnessClaude,
+		},
+	}
+	if err := c.Update(ctx, &ag); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, schedRun.Name)
+	got := reconcileRun(t, r, c, schedRun.Name)
+	if got.Status.Phase == agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected schedule run with sessionId+session to succeed, got Failed: %s", got.Status.Message)
+	}
+	if len(eng.requests) == 0 || eng.requests[0].Model != "claude-sonnet-4-6" {
+		t.Fatalf("expected schedule run to preserve session.model, got %+v", eng.requests)
+	}
+
+	// 2. Retry (attempt 2) on a Run with Spec.Session != nil and empty Spec.SessionID succeeds.
+	retryRun := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "r-retry-sess",
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{
+			AgentRef: "helper",
+			Trigger:  agentsv1alpha1.RunTriggerAPI,
+			Session:  &agentsv1alpha1.RunSessionSettings{Title: "Retry Test", Model: "claude-sonnet-4-6"},
+		},
+	}
+	if err := c.Create(ctx, retryRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, retryRun.Name, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, retryRun.Name)
+	prevReqs := len(eng.requests)
+	var latest agentsv1alpha1.Run
+	_ = c.Get(ctx, client.ObjectKey{Name: retryRun.Name}, &latest)
+	if _, err := r.start(ctx, c, fakes.Cluster, &latest, &ag, 2, "s-from-attempt-1"); err != nil {
+		t.Fatalf("expected retry attempt 2 with spec.session to succeed, got %v", err)
+	}
+	if len(eng.requests) != prevReqs+1 || eng.requests[len(eng.requests)-1].SessionID != "s-from-attempt-1" {
+		t.Fatalf("expected retry start request on s-from-attempt-1, got %+v", eng.requests[prevReqs:])
+	}
+}
+
+func TestSubagentAuthReplayAndInputStored(t *testing.T) {
+	ctx := context.Background()
+	eng := &fakeEngine{turns: assistantmemory.New(), key: []byte("test-signing-key-32-bytes-long!!")}
+	r, c, _ := setup(t, eng)
+	var ag agentsv1alpha1.Agent
+	if err := c.Get(ctx, client.ObjectKey{Name: "helper"}, &ag); err != nil {
+		t.Fatal(err)
+	}
+	subSpec := &agentsv1alpha1.RunSessionSettings{
+		Kind: "subagent", ParentSessionID: "s-parent", ParentAgentRef: "helper", Owner: "alice", Visibility: "private",
+		Subagent: &agentsv1alpha1.RunSubagentSettings{
+			GroupID: "g-1", KindLabel: "Coord", Addon: "coord", Role: "Impl", RoleKind: "worker", ContextMode: "artifacts-only",
+		},
+	}
+	validRun := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "r-sub-orig", UID: types.UID("uid-orig"),
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{AgentRef: "helper", Trigger: agentsv1alpha1.RunTriggerAPI, Session: subSpec},
+	}
+	origSig := engine.ComputeSubagentAuthSignature(eng.key, engine.SubagentAuthTuple{
+		Cluster: fakes.Cluster, AgentUID: string(ag.UID), RunName: validRun.Name, RunUID: string(validRun.UID),
+		ParentAgent: "helper", ParentSessionID: "s-parent", Owner: "alice", Visibility: "private",
+		GroupID: "g-1", ContextMode: "artifacts-only",
+	})
+	validRun.Annotations[engine.RunSubagentAuthAnnotation] = origSig
+	if err := c.Create(ctx, validRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, validRun.Name, "do work"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, validRun.Name)
+	gotValid := reconcileRun(t, r, c, validRun.Name)
+	if gotValid.Status.Phase == agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected valid signed subagent Run to succeed, got Failed: %s", gotValid.Status.Message)
+	}
+
+	// 1. Replaying origSig onto a different Run name/UID fails.
+	replayRun := validRun.DeepCopy()
+	replayRun.ResourceVersion = ""
+	replayRun.Name = "r-sub-replay"
+	replayRun.UID = types.UID("uid-replay")
+	if err := c.Create(ctx, replayRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, replayRun.Name, "evil"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, replayRun.Name)
+	gotReplay := reconcileRun(t, r, c, replayRun.Name)
+	if gotReplay.Status.Phase != agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected replayed subagent Run to fail, got %s (%s)", gotReplay.Status.Phase, gotReplay.Status.Message)
+	}
+
+	// 2. Direct subagent Run without RunInputStored fails even with a valid signature.
+	noInputRun := validRun.DeepCopy()
+	noInputRun.ResourceVersion = ""
+	noInputRun.Name = "r-sub-preview"
+	noInputRun.UID = types.UID("uid-preview")
+	noInputRun.Annotations = map[string]string{
+		engine.RunSubagentAuthAnnotation: engine.ComputeSubagentAuthSignature(eng.key, engine.SubagentAuthTuple{
+			Cluster: fakes.Cluster, AgentUID: string(ag.UID), RunName: noInputRun.Name, RunUID: string(noInputRun.UID),
+			ParentAgent: "helper", ParentSessionID: "s-parent", Owner: "alice", Visibility: "private",
+			GroupID: "g-1", ContextMode: "artifacts-only",
+		}),
+	}
+	noInputRun.Spec.InputPreview = "smuggled preview"
+	if err := c.Create(ctx, noInputRun); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, noInputRun.Name)
+	gotPreview := reconcileRun(t, r, c, noInputRun.Name)
+	if gotPreview.Status.Phase != agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected direct-CR subagent Run without stored input to fail, got %s (%s)", gotPreview.Status.Phase, gotPreview.Status.Message)
+	}
+
+	// 3. Escalating contextMode from artifacts-only -> parent-snapshot invalidates origSig.
+	escalatedRun := validRun.DeepCopy()
+	escalatedRun.ResourceVersion = ""
+	escalatedRun.Name = "r-sub-escalate"
+	escalatedSpec := *subSpec
+	escSub := *subSpec.Subagent
+	escSub.ContextMode = "parent-snapshot"
+	escalatedSpec.Subagent = &escSub
+	escalatedRun.Spec.Session = &escalatedSpec
+	escalatedRun.UID = types.UID("uid-orig")
+	if err := c.Create(ctx, escalatedRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, escalatedRun.Name, "exfil"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, escalatedRun.Name)
+	gotEsc := reconcileRun(t, r, c, escalatedRun.Name)
+	if gotEsc.Status.Phase != agentsv1alpha1.RunPhaseFailed {
+		t.Fatalf("expected escalated contextMode subagent Run to fail, got %s (%s)", gotEsc.Status.Phase, gotEsc.Status.Message)
 	}
 }

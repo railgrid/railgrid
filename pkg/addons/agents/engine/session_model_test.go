@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,6 +44,7 @@ import (
 )
 
 type recordingModelIdentities struct {
+	mu         sync.Mutex
 	usedModels []string
 }
 
@@ -52,7 +54,9 @@ func (r *recordingModelIdentities) Mint(context.Context, string, client.Object) 
 
 func (r *recordingModelIdentities) CanUse(_ context.Context, _ string, _ client.Object, gr schema.GroupResource, name string) (bool, error) {
 	if gr.Group == aiv1alpha1.SchemeGroupVersion.Group && gr.Resource == "models" {
+		r.mu.Lock()
 		r.usedModels = append(r.usedModels, name)
+		r.mu.Unlock()
 	}
 	return true, nil
 }
@@ -382,4 +386,120 @@ func TestAdapterPrepareHarnessSessionModelAndReasoningOverrides(t *testing.T) {
 		t.Fatal("expected control character in defaultModel to fail")
 	}
 	var _ = resolve.Settings{}
+}
+
+func TestSessionReasoningEffortFallbackAndSubagentRunOverride(t *testing.T) {
+	ctx := context.Background()
+	id := &recordingModelIdentities{}
+	agentObj := &agentsv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev-agy", UID: "agent-uid"},
+		Spec: agentsv1alpha1.AgentSpec{
+			DisplayName: "Dev Agy",
+			Runtime: agentsv1alpha1.AgentRuntime{
+				Type: agentsv1alpha1.RuntimeHarness,
+				Harness: &agentsv1alpha1.AgentHarnessRuntime{
+					Harness:         agentsv1alpha1.HarnessAntigravity,
+					DefaultModel:    "gemini-4-helium",
+					BackgroundModel: "gemini-4-carbon",
+				},
+			},
+		},
+	}
+	memStore := assistantmemory.New()
+	adapter, err := New(Options{
+		Hooks:    &Hooks{Clusters: fakes.Manager{C: fakes.Client(agentObj)}, Identities: id, Store: storememory.New()},
+		Store:    memStore,
+		KCP:      &rest.Config{Host: "https://kcp.example"},
+		Runtimes: map[string]runtime.Runtime{harnessruntime.Name: harnessruntime.New(harnessruntime.Options{})},
+	})
+	if err != nil {
+		t.Fatalf("New adapter: %v", err)
+	}
+
+	// sessionReasoningEffort prefers reasoningEffortByModel[model], falls back to reasoningEffort.
+	raw, _ := json.Marshal(map[string]any{
+		"reasoningEffort": "medium",
+		"reasoningEffortByModel": map[string]string{
+			"gemini-4-neon": "xhigh",
+		},
+	})
+	if got := sessionReasoningEffort(raw, "gemini-4-neon"); got != "xhigh" {
+		t.Fatalf("by-model effort = %q, want xhigh", got)
+	}
+	if got := sessionReasoningEffort(raw, "gemini-4-helium"); got != "medium" {
+		t.Fatalf("fallback effort = %q, want medium", got)
+	}
+
+	// Subagent session on trigger="run" (Background==true) still honors session model & effort.
+	scope := assistant.Scope{Cluster: "root:ws", OwnerKind: OwnerKind, Owner: "dev-agy", OwnerUID: "agent-uid"}
+	subSettings, _ := json.Marshal(map[string]any{
+		"kind":            "subagent",
+		"parentSessionId": "s-parent",
+		"owner":           "alice",
+		"reasoningEffort": "high",
+		"configOptions":   map[string]string{"mode": "plan"},
+		"subagent": map[string]any{
+			"groupId": "g-1", "kindLabel": "Delegated", "addon": "sample", "role": "Implementer", "roleKind": "worker", "contextMode": "none",
+		},
+	})
+	sess, err := memStore.CreateSession(ctx, assistant.Session{
+		ID: "s-sub", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Model: "gemini-4-neon", Settings: subSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := adapter.prepare(ctx, assistantengine.TurnContext{
+		Session: sess,
+		Turn:    assistant.Turn{ID: "t1", Trigger: agentsv1alpha1.RunTriggerAPI},
+	})
+	if err != nil {
+		t.Fatalf("prepare subagent run turn: %v", err)
+	}
+	if plan.Model != "gemini-4-neon" {
+		t.Fatalf("subagent run plan.Model = %q, want gemini-4-neon", plan.Model)
+	}
+	if cfg, _ := plan.RuntimeConfig.(harnessruntime.Config); cfg.ReasoningEffort != "high" {
+		t.Fatalf("subagent run ReasoningEffort = %q, want high", cfg.ReasoningEffort)
+	} else if cfg.DesiredConfigOptions["mode"] != "plan" {
+		t.Fatalf("subagent run DesiredConfigOptions = %+v, want mode=plan", cfg.DesiredConfigOptions)
+	}
+
+	// persistSubagentModelEffort updates model, subagent.model, reasoningEffort, and reasoningEffortByModel.
+	if err := adapter.persistSubagentModelEffort(ctx, scope, assistant.Viewer{System: true}, sess, "claude-opus-4-6", "max"); err != nil {
+		t.Fatalf("persistSubagentModelEffort: %v", err)
+	}
+	updated, err := memStore.GetSession(ctx, scope, assistant.Viewer{System: true}, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Model != "claude-opus-4-6" {
+		t.Fatalf("updated.Model = %q, want claude-opus-4-6", updated.Model)
+	}
+	sub, ok := ParseSubagentSettings(updated.Settings)
+	if !ok || sub.Subagent == nil || sub.Subagent.Model != "claude-opus-4-6" {
+		t.Fatalf("expected updated subagent.model, got %+v", sub)
+	}
+	if got := sessionReasoningEffort(updated.Settings, "claude-opus-4-6"); got != "max" {
+		t.Fatalf("updated effort for switched model = %q, want max", got)
+	}
+
+	// Switching models without an explicit effort clears top-level reasoningEffort so the
+	// previous model's effort does not leak onto the new model.
+	if err := adapter.persistSubagentModelEffort(ctx, scope, assistant.Viewer{System: true}, updated, "claude-sonnet-5-5", ""); err != nil {
+		t.Fatalf("persistSubagentModelEffort switch without effort: %v", err)
+	}
+	switched, err := memStore.GetSession(ctx, scope, assistant.Viewer{System: true}, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if switched.Model != "claude-sonnet-5-5" {
+		t.Fatalf("switched.Model = %q, want claude-sonnet-5-5", switched.Model)
+	}
+	if got := sessionReasoningEffort(switched.Settings, "claude-sonnet-5-5"); got != "" {
+		t.Fatalf("switched model leaked previous reasoningEffort: got %q, want empty", got)
+	}
+	// Previous model retains its per-model effort entry.
+	if got := sessionReasoningEffort(switched.Settings, "claude-opus-4-6"); got != "max" {
+		t.Fatalf("previous model lost per-model effort: got %q, want max", got)
+	}
 }

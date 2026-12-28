@@ -164,7 +164,12 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 			harness.Model = m
 		}
 		if in.ReasoningEffort != nil {
-			harness.ReasoningEffort = *in.ReasoningEffort
+			effort := strings.TrimSpace(*in.ReasoningEffort)
+			if effort != "" && !runs.ValidSessionReasoningEffort(effort) {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "reasoningEffort must be a lowercase identifier (at most 32 chars)")
+				return
+			}
+			harness.ReasoningEffort = effort
 		}
 		if in.Repository != nil && in.SessionID != "" {
 			writeStatus(w, http.StatusBadRequest, "BadRequest", "a repository run gets a session of its own: leave sessionId empty")
@@ -178,6 +183,54 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		in.Repository = repo
 	}
+	var signTuple *engine.SubagentAuthTuple
+	signingKey := []byte(nil)
+	if s.opts.Engine != nil {
+		signingKey = s.opts.Engine.SigningKey()
+	}
+	if session != nil && session.Kind == "subagent" {
+		if s.opts.Store == nil {
+			writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
+			return
+		}
+		parentAgent := session.ParentAgentRef
+		if parentAgent == "" {
+			parentAgent = agent.Name
+		}
+		okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, parentAgent, session.ParentSessionID, session.Owner)
+		if gerr != nil {
+			writeError(w, gerr)
+			return
+		}
+		if !okGrant {
+			writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to create subagent session")
+			return
+		}
+		if len(signingKey) == 0 {
+			writeStatus(w, http.StatusInternalServerError, "InternalError", "subagent signing key unavailable")
+			return
+		}
+		var groupID, contextMode string
+		if session.Subagent != nil {
+			groupID = session.Subagent.GroupID
+			contextMode = session.Subagent.ContextMode
+		}
+		signTuple = &engine.SubagentAuthTuple{
+			Cluster:         c.Cluster,
+			AgentUID:        string(agent.UID),
+			ParentAgent:     parentAgent,
+			ParentSessionID: session.ParentSessionID,
+			Owner:           session.Owner,
+			Visibility:      session.Visibility,
+			GroupID:         groupID,
+			ContextMode:     contextMode,
+			EdgeWorkspace:   session.EdgeWorkspace,
+		}
+	}
+	var subagentGroupID string
+	if session != nil && session.Subagent != nil {
+		subagentGroupID = session.Subagent.GroupID
+	}
 	if in.SessionID != "" && s.opts.Turns != nil {
 		scope := assistant.Scope{Cluster: c.Cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
 		sess, err := s.opts.Turns.GetSession(r.Context(), scope, assistant.Viewer{System: true}, in.SessionID)
@@ -185,9 +238,60 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 			writeError(w, err)
 			return
 		}
-		if err == nil && sess.Visibility != assistant.VisibilityShared {
-			writeStatus(w, http.StatusBadRequest, "BadRequest", "a run cannot continue a private session")
-			return
+		if err == nil {
+			sub, isSub := engine.ParseSubagentSettings(sess.Settings)
+			if isSub && sub.Subagent != nil && sub.Subagent.GroupID != "" {
+				subagentGroupID = sub.Subagent.GroupID
+			}
+			if sess.Visibility != assistant.VisibilityShared && !isSub {
+				writeStatus(w, http.StatusBadRequest, "BadRequest", "a run cannot continue a private session")
+				return
+			}
+			if isSub {
+				parentAgent, owner := sub.GrantSubject(agent.Name, sess.CreatedBy)
+				if sess.Visibility != assistant.VisibilityShared || strings.HasPrefix(c.caller, "system:serviceaccount:") {
+					if s.opts.Store == nil {
+						writeStatus(w, http.StatusForbidden, "Forbidden", "delegation grant store unavailable")
+						return
+					}
+					okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, parentAgent, sub.ParentSessionID, owner)
+					if gerr != nil {
+						writeError(w, gerr)
+						return
+					}
+					if !okGrant {
+						writeStatus(w, http.StatusForbidden, "Forbidden", "missing delegation grant to continue subagent session")
+						return
+					}
+				}
+				if len(signingKey) == 0 {
+					writeStatus(w, http.StatusInternalServerError, "InternalError", "subagent signing key unavailable")
+					return
+				}
+				signTuple = &engine.SubagentAuthTuple{
+					Cluster:         c.Cluster,
+					AgentUID:        string(agent.UID),
+					ParentAgent:     parentAgent,
+					ParentSessionID: sub.ParentSessionID,
+					Owner:           owner,
+					Visibility:      string(sess.Visibility),
+					SessionID:       in.SessionID,
+				}
+			}
+		}
+	}
+	var signAnnotations func(*agentsv1alpha1.Run) map[string]string
+	if signTuple != nil {
+		tuple := *signTuple
+		signAnnotations = func(createdRun *agentsv1alpha1.Run) map[string]string {
+			t := tuple
+			t.RunName = createdRun.Name
+			t.RunUID = string(createdRun.UID)
+			sig := engine.ComputeSubagentAuthSignature(signingKey, t)
+			if sig == "" {
+				return nil
+			}
+			return map[string]string{engine.RunSubagentAuthAnnotation: sig}
 		}
 	}
 	run, created, err := runs.Create(r.Context(), c.client, s.opts.Store, c.Cluster, runs.Request{
@@ -197,6 +301,8 @@ func (s *Server) runAgent(w http.ResponseWriter, r *http.Request, c *call) {
 		Options:         opts,
 		SessionID:       in.SessionID,
 		Session:         session,
+		SubagentGroupID: subagentGroupID,
+		SignAnnotations: signAnnotations,
 		IdempotencyKey:  in.IdempotencyKey,
 		HarnessSettings: harness,
 		Repository:      in.Repository,
@@ -296,6 +402,27 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request, c *call) {
 				sessionVis[req.SessionID] = sess.Visibility
 			case errors.Is(err, assistantstore.ErrNotFound):
 				visOk = false
+				if s.opts.Store != nil && c.caller != "" {
+					sysSess, serr := s.opts.Turns.GetSession(r.Context(), scope, assistant.Viewer{System: true}, req.SessionID)
+					if serr != nil && !errors.Is(serr, assistantstore.ErrNotFound) {
+						writeError(w, serr)
+						return
+					}
+					if serr == nil {
+						if sub, isSub := engine.ParseSubagentSettings(sysSess.Settings); isSub {
+							effectiveParent, owner := sub.GrantSubject(agent.Name, sysSess.CreatedBy)
+							okGrant, gerr := s.opts.Store.HasDelegationGrant(r.Context(), c.Cluster, c.caller, effectiveParent, sub.ParentSessionID, owner)
+							if gerr != nil {
+								writeError(w, gerr)
+								return
+							}
+							if okGrant {
+								visOk = true
+								sessionVis[req.SessionID] = sysSess.Visibility
+							}
+						}
+					}
+				}
 			default:
 				writeError(w, err)
 				return

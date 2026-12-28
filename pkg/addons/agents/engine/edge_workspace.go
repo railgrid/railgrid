@@ -419,6 +419,91 @@ func (a *Adapter) viewerVisibleWorkspaceKeys(ctx context.Context, scope assistan
 	return keys, nil
 }
 
+func (a *Adapter) subagentGroupHasWorkspaceKey(ctx context.Context, cluster string, session assistant.Session, sub *DelegatedSubagentSettings, reuseKey string) (bool, error) {
+	if sub == nil || sub.ParentSessionID == "" || sub.Subagent == nil {
+		return false, nil
+	}
+	owner := strings.TrimSpace(sub.Owner)
+	if owner == "" {
+		owner = strings.TrimSpace(session.CreatedBy)
+	}
+	scopes, err := a.clusterAgentScopes(ctx, cluster, nil)
+	if err != nil {
+		return false, err
+	}
+	matchesKey := func(state json.RawMessage) bool {
+		if ownWorkspaceKey(state) == reuseKey || receiptWorkspaceKey(state) == reuseKey {
+			return true
+		}
+		return false
+	}
+	effectiveParent := strings.TrimSpace(sub.ParentAgentRef)
+	if effectiveParent == "" {
+		effectiveParent = session.Scope.Owner
+	}
+	for _, scope := range scopes {
+		// 1. Check the parent session itself.
+		if scope.Owner == effectiveParent {
+			if pSess, perr := a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, sub.ParentSessionID); perr == nil {
+				allowParent := pSess.Visibility == assistant.VisibilityShared ||
+					(session.Visibility != assistant.VisibilityShared && owner != "" && pSess.CreatedBy == owner)
+				if allowParent && matchesKey(pSess.RuntimeState) {
+					return true, nil
+				}
+			}
+		}
+		// 2. Check sibling subagent sessions in the same (parentSessionId, groupId) and owner.
+		for _, archived := range []bool{false, true} {
+			continueToken := ""
+			for {
+				page, lerr := a.store.ListSessions(ctx, scope, assistant.Viewer{System: true}, assistantstore.ListSessionsOptions{
+					Archived:      archived,
+					IncludeHidden: true,
+					SettingsMatch: map[string]string{
+						"kind":            sessionKindSubagent,
+						"parentSessionId": sub.ParentSessionID,
+					},
+					Limit:    assistantstore.MaxLimit,
+					Continue: continueToken,
+				})
+				if lerr != nil {
+					return false, lerr
+				}
+				for _, sib := range page.Sessions {
+					sibSub, ok := ParseSubagentSettings(sib.Settings)
+					if !ok || sibSub.Subagent == nil || sibSub.Subagent.GroupID != sub.Subagent.GroupID {
+						continue
+					}
+					sibParent := strings.TrimSpace(sibSub.ParentAgentRef)
+					if sibParent == "" {
+						sibParent = scope.Owner
+					}
+					if sibParent != effectiveParent {
+						continue
+					}
+					sibOwner := strings.TrimSpace(sibSub.Owner)
+					if sibOwner == "" {
+						sibOwner = strings.TrimSpace(sib.CreatedBy)
+					}
+					allowSib := sib.Visibility == assistant.VisibilityShared ||
+						(session.Visibility != assistant.VisibilityShared && owner != "" && sibOwner == owner)
+					if !allowSib {
+						continue
+					}
+					if matchesKey(sib.RuntimeState) {
+						return true, nil
+					}
+				}
+				if page.Continue == "" {
+					break
+				}
+				continueToken = page.Continue
+			}
+		}
+	}
+	return false, nil
+}
+
 func (a *Adapter) verifyReuseWorkspaceAccess(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, session assistant.Session, reuseKey string) error {
 	reuseKey = strings.TrimSpace(reuseKey)
 	if reuseKey == "" {
@@ -429,6 +514,21 @@ func (a *Adapter) verifyReuseWorkspaceAccess(ctx context.Context, scope assistan
 	}
 	if own := ownedSessionTaskID(session.RuntimeState); own != "" && own == reuseKey {
 		return nil
+	}
+	if sub, ok := ParseSubagentSettings(session.Settings); ok {
+		owner := strings.TrimSpace(sub.Owner)
+		if owner == "" {
+			owner = strings.TrimSpace(session.CreatedBy)
+		}
+		if viewer.System || session.Visibility == assistant.VisibilityShared || (owner != "" && viewer.User == owner) {
+			allowed, err := a.subagentGroupHasWorkspaceKey(ctx, scope.Cluster, session, &sub, reuseKey)
+			if err != nil {
+				return fmt.Errorf("checking subagent group workspace access: %w", err)
+			}
+			if allowed {
+				return nil
+			}
+		}
 	}
 	visible, err := a.viewerVisibleWorkspaceKeys(ctx, scope, viewer)
 	if err != nil {
@@ -863,14 +963,41 @@ func (a *Adapter) SessionWorkspaceFilesResolve(ctx context.Context, scope assist
 // worktrees owned by other sessions (referenced via reuseWorkspaceKey) are refused.
 func (a *Adapter) DiscardSessionWorkspace(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, cluster string, agent *agentsv1alpha1.Agent, sessionID string) error {
 	session, err := a.store.GetSession(ctx, scope, viewer, sessionID)
-	if err != nil {
+	notFound := errors.Is(err, assistantstore.ErrNotFound)
+	if err != nil && !notFound {
 		return err
 	}
-	// API-triggered runs record Delivery{Kind: "", SourceName: caller} as
-	// CreatedBy: "/<caller>"; accept both forms so the session creator may
-	// discard workspaces created via interactive chat or agents/{name}/run.
-	if !viewer.System && (viewer.User == "" || (viewer.User != session.CreatedBy && "/"+viewer.User != session.CreatedBy)) {
-		return fmt.Errorf("%w: only the session creator may discard its workspace", ErrWorkspaceForbidden)
+	isCreator := err == nil && (viewer.System || (viewer.User != "" && (viewer.User == session.CreatedBy || "/"+viewer.User == session.CreatedBy)))
+	if notFound || !isCreator {
+		sysSess := session
+		if notFound {
+			var serr error
+			sysSess, serr = a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, sessionID)
+			if serr != nil {
+				if errors.Is(serr, assistantstore.ErrNotFound) {
+					return err
+				}
+				return serr
+			}
+		}
+		allowedByGrant := false
+		if !viewer.System && viewer.User != "" && a.hooks != nil && a.hooks.Store != nil {
+			if sub, isSub := ParseSubagentSettings(sysSess.Settings); isSub {
+				effectiveParent, owner := sub.GrantSubject(scope.Owner, sysSess.CreatedBy)
+				granted, gerr := a.hooks.Store.HasDelegationGrant(ctx, cluster, viewer.User, effectiveParent, sub.ParentSessionID, owner)
+				if gerr != nil {
+					return fmt.Errorf("checking delegation grant: %w", gerr)
+				}
+				allowedByGrant = granted
+			}
+		}
+		if !allowedByGrant {
+			if notFound {
+				return err
+			}
+			return fmt.Errorf("%w: only the session creator may discard its workspace", ErrWorkspaceForbidden)
+		}
+		session = sysSess
 	}
 	ew, ok := EdgeWorkspaceFromSettings(session.Settings)
 	if !ok {

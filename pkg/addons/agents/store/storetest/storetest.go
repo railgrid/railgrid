@@ -34,6 +34,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 	t.Run("run inputs", func(t *testing.T) { runInputs(t, newStore(t)) })
 	t.Run("run options", func(t *testing.T) { runOptions(t, newStore(t)) })
 	t.Run("channels", func(t *testing.T) { channels(t, newStore(t)) })
+	t.Run("delegation grants", func(t *testing.T) { delegationGrants(t, newStore(t)) })
 }
 
 func memories(t *testing.T, s store.Store) {
@@ -331,5 +332,62 @@ func channels(t *testing.T, s store.Store) {
 	}
 	if seen, _ := s.CommandHandled(ctx, "c1", "ch-uid", "update-7"); seen {
 		t.Error("a purged channel's mark is still there")
+	}
+}
+
+func delegationGrants(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	if err := s.PutDelegationGrant(ctx, "", "g", "a", "s", "o"); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("empty cluster grant: %v, want ErrInvalid", err)
+	}
+	if err := s.PutDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "coord", "s-1", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	// Idempotent insert.
+	if err := s.PutDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "coord", "s-1", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.HasDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "coord", "s-1", "alice"); err != nil || !ok {
+		t.Fatalf("HasDelegationGrant = %v, %v; want true", ok, err)
+	}
+	if ok, err := s.HasDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "coord", "s-1", "bob"); err != nil || ok {
+		t.Fatalf("wrong owner HasDelegationGrant = %v, %v; want false", ok, err)
+	}
+	if ok, err := s.HasDelegationGrant(ctx, "c2", "system:serviceaccount:ns:sa", "coord", "s-1", "alice"); err != nil || ok {
+		t.Fatalf("wrong cluster HasDelegationGrant = %v, %v; want false", ok, err)
+	}
+	// Keep another agent's grant intact when purging coord.
+	if err := s.PutDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "other", "s-2", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteDelegationGrantsByAgent(ctx, "c1", "coord"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.HasDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "coord", "s-1", "alice"); err != nil || ok {
+		t.Fatalf("purged grant still present: %v, %v", ok, err)
+	}
+	if ok, err := s.HasDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "other", "s-2", "alice"); err != nil || !ok {
+		t.Fatalf("other agent grant lost: %v, %v", ok, err)
+	}
+	// A session's deletion takes its grants, and only its grants.
+	if err := s.PutDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "other", "s-3", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutDelegationGrant(ctx, "c1", "system:serviceaccount:ns:other-sa", "other", "s-2", "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteDelegationGrantsBySession(ctx, "", "other", "s-2"); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("empty cluster session delete: %v, want ErrInvalid", err)
+	}
+	if err := s.DeleteDelegationGrantsBySession(ctx, "c1", "other", "s-2"); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []struct{ grantee, owner string }{{"system:serviceaccount:ns:sa", "alice"}, {"system:serviceaccount:ns:other-sa", "bob"}} {
+		if ok, err := s.HasDelegationGrant(ctx, "c1", g.grantee, "other", "s-2", g.owner); err != nil || ok {
+			t.Fatalf("grant of %s on deleted session s-2 still present: %v, %v", g.grantee, ok, err)
+		}
+	}
+	if ok, err := s.HasDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "other", "s-3", "alice"); err != nil || !ok {
+		t.Fatalf("grant on another session lost: %v, %v", ok, err)
 	}
 }

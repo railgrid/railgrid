@@ -361,23 +361,96 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	case failed != "":
 		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, failed)
 	}
+	if run.Spec.Trigger == agentsv1alpha1.RunTriggerAddonEvent {
+		// A wake turn is started by agents/{name}/wake on a session, never
+		// by a Run: a Run claiming the trigger would run unattended with a
+		// chat turn's tools and without a background turn's gates.
+		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "trigger AddonEvent is a wake turn's (agents/wake), not a Run's")
+	}
+	ns := runs.NormalizeSession(run.Spec.Session)
+	isScheduleDelivery := run.Spec.Delivery != nil && run.Spec.Delivery.Kind == agentsv1alpha1.DeliverySchedule
+	if run.Spec.SessionID != "" && ns != nil {
+		if ns.Kind == "subagent" || ns.Visibility == "private" || !isScheduleDelivery {
+			return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "session settings cannot be combined with sessionId")
+		}
+	}
 	if err := runs.ValidateSession(run.Spec.Session, agent, run.Spec.Repository != nil); err != nil {
 		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, err.Error())
+	}
+	var subagentAuthorized bool
+	var subagentAuthSig string
+	inputStored := run.Annotations[agentsv1alpha1.RunInputAnnotation] == agentsv1alpha1.RunInputStored
+	if ns != nil && (ns.Kind == "subagent" || ns.Visibility == "private") {
+		if !inputStored {
+			return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "delegated subagent runs require stored input")
+		}
+		parentAgent := ns.ParentAgentRef
+		if parentAgent == "" {
+			parentAgent = agent.Name
+		}
+		var groupID, contextMode string
+		if ns.Subagent != nil {
+			groupID = ns.Subagent.GroupID
+			contextMode = ns.Subagent.ContextMode
+		}
+		sig := strings.TrimSpace(run.Annotations[engine.RunSubagentAuthAnnotation])
+		if !engine.VerifySubagentAuthSignature(r.Engine.SigningKey(), engine.SubagentAuthTuple{
+			Cluster:         cluster,
+			AgentUID:        string(agent.UID),
+			RunName:         run.Name,
+			RunUID:          string(run.UID),
+			ParentAgent:     parentAgent,
+			ParentSessionID: ns.ParentSessionID,
+			Owner:           ns.Owner,
+			Visibility:      ns.Visibility,
+			GroupID:         groupID,
+			ContextMode:     contextMode,
+			EdgeWorkspace:   ns.EdgeWorkspace,
+		}, sig) {
+			return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "delegated subagent runs must be created via agents/run with a valid delegation grant")
+		}
+		subagentAuthorized = true
+		subagentAuthSig = sig
+	} else if run.Spec.SessionID != "" {
+		sig := strings.TrimSpace(run.Annotations[engine.RunSubagentAuthAnnotation])
+		if sig != "" && !inputStored {
+			return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "delegated subagent continuation runs require stored input")
+		}
+		subagentAuthSig = sig
 	}
 	actor := "run/" + run.Name
 	if d := run.Spec.Delivery; d != nil && d.SourceName != "" {
 		actor = d.Kind + "/" + d.SourceName
 	}
-	sessionTitle, sessionSettings := runSession(run)
+	sessionTitle, sessionSettings, sessionVis, sessionOwner, sessionModel := runSession(run)
+	var reqModel, reqEffort string
+	if hs := run.Spec.HarnessSettings; hs != nil {
+		reqModel = strings.TrimSpace(hs.Model)
+		reqEffort = strings.TrimSpace(hs.ReasoningEffort)
+	}
+	if reqModel == "" {
+		reqModel = sessionModel
+	}
+	if run.Spec.SessionID != "" {
+		sessionOwner = ""
+	}
 	turn, err := r.Engine.Start(ctx, engine.StartRequest{
-		Scope:           assistant.Scope{Cluster: cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)},
-		SessionID:       session,
-		Title:           sessionTitle,
-		Settings:        sessionSettings,
-		Actor:           actor,
-		Trigger:         run.Spec.Trigger,
-		ClientRequestID: engine.RunAttemptRequestID(run.Name, n),
-		Input:           input,
+		Scope:                 assistant.Scope{Cluster: cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)},
+		SessionID:             session,
+		Title:                 sessionTitle,
+		Settings:              sessionSettings,
+		Model:                 reqModel,
+		ReasoningEffort:       reqEffort,
+		Visibility:            sessionVis,
+		Owner:                 sessionOwner,
+		SubagentAuthorized:    subagentAuthorized,
+		SubagentAuthSignature: subagentAuthSig,
+		RunName:               run.Name,
+		RunUID:                string(run.UID),
+		Actor:                 actor,
+		Trigger:               run.Spec.Trigger,
+		ClientRequestID:       engine.RunAttemptRequestID(run.Name, n),
+		Input:                 input,
 	})
 	if err != nil {
 		if errors.Is(err, assistantengine.ErrInvalid) {
@@ -751,9 +824,12 @@ func runSessionHidden(run *agentsv1alpha1.Run, s *agentsv1alpha1.RunSessionSetti
 	return run.Spec.Trigger == agentsv1alpha1.RunTriggerAPI || run.Spec.Trigger == agentsv1alpha1.RunTriggerDelegation
 }
 
-func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
+func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage, assistant.Visibility, string, string) {
 	sessionTitle := engine.SessionTitle(run.Spec.InputPreview, 120)
 	var settingsMap map[string]any
+	var vis assistant.Visibility
+	var owner string
+	var model string
 	s := runs.NormalizeSession(run.Spec.Session)
 	if s != nil {
 		if explicit := engine.SessionTitle(s.Title, engine.MaxSessionTitleRunes); explicit != "" {
@@ -764,14 +840,61 @@ func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
 		} else if s.Project != "" {
 			settingsMap = map[string]any{"project": s.Project, "projects": []string{s.Project}}
 		}
+		if s.Model != "" {
+			model = s.Model
+		}
+		if s.ReasoningEffort != "" {
+			if settingsMap == nil {
+				settingsMap = map[string]any{}
+			}
+			settingsMap["reasoningEffort"] = s.ReasoningEffort
+			if model != "" {
+				settingsMap["reasoningEffortByModel"] = map[string]string{model: s.ReasoningEffort}
+			}
+		}
+		if len(s.ConfigOptions) > 0 {
+			if settingsMap == nil {
+				settingsMap = map[string]any{}
+			}
+			settingsMap["configOptions"] = s.ConfigOptions
+		}
 		if ew := s.EdgeWorkspace; ew != nil && ew.PrimaryFolderID != "" {
 			if settingsMap == nil {
 				settingsMap = map[string]any{}
 			}
 			settingsMap[engine.EdgeWorkspaceSettingKey] = engine.EdgeWorkspaceSetting{
-				PrimaryFolderID: ew.PrimaryFolderID,
-				Mode:            ew.Mode,
-				BaseRef:         ew.BaseRef,
+				PrimaryFolderID:   ew.PrimaryFolderID,
+				Mode:              ew.Mode,
+				BaseRef:           ew.BaseRef,
+				ReuseWorkspaceKey: ew.ReuseWorkspaceKey,
+			}
+		}
+		if s.Kind == "subagent" && s.Subagent != nil {
+			if settingsMap == nil {
+				settingsMap = map[string]any{}
+			}
+			subCopy := s.Subagent.DeepCopy()
+			if model != "" && subCopy.Model == "" {
+				subCopy.Model = model
+			}
+			settingsMap["kind"] = "subagent"
+			settingsMap["parentSessionId"] = s.ParentSessionID
+			if s.ParentAgentRef != "" {
+				settingsMap["parentAgentRef"] = s.ParentAgentRef
+			}
+			if s.ParentItemSeq > 0 {
+				settingsMap["parentItemSeq"] = s.ParentItemSeq
+			}
+			if s.Owner != "" {
+				settingsMap["owner"] = s.Owner
+				owner = s.Owner
+			}
+			settingsMap["subagent"] = subCopy
+			switch s.Visibility {
+			case "private":
+				vis = assistant.VisibilityPrivate
+			case "shared":
+				vis = assistant.VisibilityShared
 			}
 		}
 	}
@@ -782,11 +905,11 @@ func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
 		settingsMap["hidden"] = true
 	}
 	if len(settingsMap) == 0 {
-		return sessionTitle, nil
+		return sessionTitle, nil, vis, owner, model
 	}
 	raw, err := json.Marshal(settingsMap)
 	if err != nil {
-		return sessionTitle, nil
+		return sessionTitle, nil, vis, owner, model
 	}
-	return sessionTitle, raw
+	return sessionTitle, raw, vis, owner, model
 }

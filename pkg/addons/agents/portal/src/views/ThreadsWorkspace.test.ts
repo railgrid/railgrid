@@ -118,13 +118,14 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
   const takeNewProjectDraftHandoff = vi.fn(() => undefined)
   const hasNewProjectDraftHandoff = vi.fn(() => false)
   const agentReadyToMount = ref(true)
+  const drilledChild = ref<unknown>(null)
   const entryTitle = (entry: { session: { title?: string; id: string } }) => entry.session.title?.trim() || entry.session.id
 
   const state = new Function(
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport', 'mobileViewport',
-    'emit', 'clearHoverCard', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
+    'emit', 'clearHoverCard', 'drilledChild', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft', 'agentReadiness', 'pickHealthyFallbackAgent',
     `${compiled}
     return {
@@ -136,7 +137,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     computed, ref, watch,
     props, agentsList, projectsList, activeEntries, settledEntries, selectedEntry,
     defaultAgentName, composeAgent, userPickedComposeAgent, lastUsedAgentKey, railOpen, narrowViewport, ref(false),
-    emit, clearHoverCard, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takePendingProjectTabHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
+    emit, clearHoverCard, drilledChild, () => '', () => [], (list: string[]) => list, entryTitle, takePendingProjectHandoff, takePendingProjectTabHandoff, takeNewProjectDraftHandoff, hasNewProjectDraftHandoff, agentReadyToMount,
     draftKey, readChatDraft, writeChatDraft, agentReadiness, pickHealthyFallbackAgent,
   )
   state.chatRef.value = chatRefValue
@@ -402,7 +403,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       pendingTitles.value = next
     }
     const hooks = new Function(
-      'emit', 'workbench', 'workspaceOpen', 'activeAgent', 'activeSessionID', 'activeProjectName',
+      'emit', 'workbench', 'workspaceOpen', 'activeAgent', 'displayedChatAgent', 'activeSessionID', 'activeProjectName',
       'activeEntries', 'settledEntries', 'pendingProject', 'pendingFolder', 'agentsList',
       'props', 'userKey', 'loadAllThreads', 'setSessionProjectCache', 'setSessionFolderCache',
       'openAgentWorkbenchTab', 'isProjectWorkbenchTab', 'pathFor',
@@ -410,7 +411,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       `${compiledWorkbench}
       return { handleChatNavigate, openAgentConfigFromWorkbench, currentThreadReturnPath, onSessionChange, onSessionCreated }`,
     )(
-      emit, workbench, workspaceOpen, activeAgent, activeSessionID, activeProjectName,
+      emit, workbench, workspaceOpen, activeAgent, activeAgent, activeSessionID, activeProjectName,
       activeEntries, settledEntries, pendingProject, pendingFolder, agentsList,
       { api: { cluster: 'c-1', ctx: { navigateTo } } }, ref('u-1'), loadAllThreads, setSessionProjectCache, setSessionFolderCache,
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
@@ -1099,7 +1100,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
 
       expect(chatSource).toContain('Ask a side question without interrupting the main conversation')
       expect(chatSource).toContain("id: 'btw'")
-      expect(workspaceSource).toContain(':allow-btw="Boolean(activeSessionID && activeAgent)"')
+      expect(workspaceSource).toContain(':allow-btw="Boolean(activeSessionID && activeAgent && !drilledChild)"')
       expect(workspaceSource).toContain(':can-create-side-question="Boolean(activeSessionID && activeAgent)"')
     } finally {
       scope.stop()
@@ -1461,7 +1462,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
   })
 
   it('wires Generative UI mock tabs, live workbench open, and Build as App seeding', () => {
-    expect(workspaceSource).toContain(':can-open-ui-in-workbench="true"')
+    expect(workspaceSource).toContain(':can-open-ui-in-workbench="!drilledChild"')
     expect(workspaceSource).toContain('@open-ui="openUIMock"')
     expect(workspaceSource).toContain('@ui-artifacts-change="onUIArtifactsChange"')
     expect(workspaceSource).toContain('<GenerativeUIView')
@@ -1560,7 +1561,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     // AgentChat emitSubagents tracks step-level changes and resets on openSession('').
     expect(chatSource).toContain("step.status ?? ''")
     expect(chatSource).toContain("emit('subagents-change', [])")
-    expect(workspaceSource).toContain("if (prevSessionID || !nextSessionID || nextAgent !== prevAgent)")
+    expect(workspaceSource).toContain("if (nextCluster !== prevCluster || prevSessionID || !nextSessionID || nextAgent !== prevAgent)")
 
     // AgentDetail wires subagent workbench clicks, tabs, launcher, and SubagentWorkbenchView.
     expect(agentDetailSource).toContain('isSubagentTab')
@@ -1578,7 +1579,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(chatSource).toContain("emit('pull-requests-change', items)")
 
     expect(workspaceSource).toContain('@pull-requests-change="onPullRequestsChange"')
-    expect(workspaceSource).toContain(':pull-requests="activeThreadPullRequests"')
+    expect(workspaceSource).toContain(':pull-requests="mergedPullRequests"')
     expect(workspaceSource).toContain('<ThreadOverviewPopover')
     expect(workspaceSource).toContain('@open-pull-request="openPullRequestExternal"')
     const onPRsFn = workspaceSource.match(/function onPullRequestsChange\([\s\S]*?\n\}\n/)?.[0] ?? ''
@@ -3152,7 +3153,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
   })
 
   it('opens cited projects in the workbench preview sidepane and anchors workbench across multi-project threads', () => {
-    expect(workspaceSource).toContain(':can-open-project-in-workbench="true"')
+    expect(workspaceSource).toContain(':can-open-project-in-workbench="!drilledChild"')
     expect(workspaceSource).toContain('@open-project="openProjectInWorkbench"')
     expect(workspaceSource).toContain('@session-projects="onSessionProjects"')
     expect(workspaceSource).toContain(':projects="activeThreadProjects"')
@@ -3200,8 +3201,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     )
     expect(workbench.value.activeTabID).toBe('side-question:sq-1')
 
+    const drilledChild = ref<unknown>(null)
     const fn = new Function(
-      'pendingProject', 'anchoredProjectName', 'sessionProjectName', 'sessionProjects', 'activeProjectName',
+      'drilledChild', 'pendingProject', 'anchoredProjectName', 'sessionProjectName', 'sessionProjects', 'activeProjectName',
       'activeSessionID', 'activeEntries', 'projectRefreshTick', 'requestedSkill', 'skillRequestNonce',
       'props', 'workbench', 'workspaceOpen', 'normalizeProjectList',
       'openAgentWorkbenchTab', 'activateAgentWorkbenchTab', 'enrichWorkbenchForProject', 'ensureWorkbenchSurfaceMounted', 'loadAllThreads',
@@ -3209,7 +3211,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       `${compiledAnchor}
       return { onSessionProject, onSessionProjects, onProjectBound, selectWorkbenchProject, openProjectInWorkbench }`,
     )(
-      pendingProject, anchoredProjectName, sessionProjectName, sessionProjects, activeProjectName,
+      drilledChild, pendingProject, anchoredProjectName, sessionProjectName, sessionProjects, activeProjectName,
       activeSessionID, activeEntries, projectRefreshTick, requestedSkill, skillRequestNonce,
       { store }, workbench, workspaceOpen, (list: string[]) => Array.from(new Set(list)),
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
@@ -3393,7 +3395,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(sessions.value[0].title).toBe('Unlinked title')
     expect(chatSource).toContain('const boundProjectForContext = props.activeProject?.trim()')
     expect(workspaceSource).toContain(':active-project="activeProjectName || undefined"')
-    expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"')
+    expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild)"')
 
     // Self-healing project affinity on a hidden run session absent from the rail
     // (fallbackSession deep-link path) must preserve hidden: true so viewing a run
@@ -7039,5 +7041,43 @@ describe('stale thread cache freshness preservation on click', () => {
       if (hadWindow) Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
       else delete (globalThis as { window?: unknown }).window
     }
+  })
+})
+
+describe('round-3 delegated guards in ThreadsWorkspace', () => {
+  it('resets delegated state on cluster change, ignores thread switches in post-turn grace, guards drilledChild actions, and closes compact workbench on drill-in', () => {
+    expect(workspaceSource).toContain('watch([() => props.api.cluster, activeSessionID, activeAgent]')
+    expect(workspaceSource).toContain('delegatedPostTurnUntil = 0')
+    expect(workspaceSource).toContain('delegatedTurnEndedWhileHidden = false')
+    expect(workspaceSource).toContain('const sameThread = cluster === prevCluster && agent === prevAgent && sessionID === prevSessionID')
+    expect(workspaceSource).toContain('else if (sameThread && (prevStatus === \'running\' || prevStatus === \'queued\'))')
+    expect(workspaceSource).toContain('if (drilledChild.value || isHiddenChildSession(updated)) return')
+    expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild)"')
+    expect(workspaceSource).toContain('async function persistParentSessionProjectsDirect(')
+    expect(workspaceSource).toContain('if (drilledChild.value) {\n        await persistParentSessionProjectsDirect(agentName, targetID, remaining)')
+    expect(workspaceSource).toContain('v-if="mergedPullRequests.length"')
+    expect(workspaceSource).toContain(':pull-requests="mergedPullRequests"')
+    expect(workspaceSource).not.toContain(':pull-requests="activeThreadPullRequests"')
+
+    const openChildSlice = workspaceSource.match(
+      /function openDelegatedChild\(child: SubagentChildEntry\): void \{[\s\S]*?\n\}/,
+    )?.[0] ?? ''
+    expect(openChildSlice).toBeTruthy()
+    const compiledOpen = ts.transpileModule(openChildSlice, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+    const drilledChild = ref<unknown>(null)
+    const workbenchMaximized = ref(true)
+    const mobileViewport = ref(false)
+    const workspaceCompact = ref(true)
+    const workspaceOpen = ref(true)
+    const openDelegatedChild = new Function(
+      'drilledChild', 'workbenchMaximized', 'mobileViewport', 'workspaceCompact', 'workspaceOpen',
+      `${compiledOpen}; return openDelegatedChild`,
+    )(drilledChild, workbenchMaximized, mobileViewport, workspaceCompact, workspaceOpen)
+    openDelegatedChild({ sessionId: 'child-1' })
+    expect(drilledChild.value).toEqual({ sessionId: 'child-1' })
+    expect(workbenchMaximized.value).toBe(false)
+    expect(workspaceOpen.value).toBe(false)
   })
 })

@@ -195,8 +195,15 @@ func TestProxyAuthRotationSSEAndRedirect(t *testing.T) {
 		t.Fatalf("upstream paths = %v", gotPaths)
 	}
 
-	// ClearSessionServers keeps the secret valid so stray idle calls get 404.
+	// ClearSessionServers keeps the secret valid so stray idle calls get 404
+	// and flips SawClearedRequest so the pool recycles poisoned harnesses.
+	if proxy.SawClearedRequest("sess-1") {
+		t.Fatal("SawClearedRequest should be false before ClearSessionServers")
+	}
 	proxy.ClearSessionServers("sess-1")
+	if proxy.SawClearedRequest("sess-1") {
+		t.Fatal("SawClearedRequest should be false immediately after ClearSessionServers")
+	}
 	clearedReq, _ := http.NewRequest(http.MethodPost, proxyURL, nil)
 	clearedReq.Header.Set("Authorization", "Bearer "+secret1)
 	clearedResp, err := http.DefaultClient.Do(clearedReq)
@@ -206,6 +213,21 @@ func TestProxyAuthRotationSSEAndRedirect(t *testing.T) {
 	_ = clearedResp.Body.Close()
 	if clearedResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("after ClearSessionServers: got %d, want 404", clearedResp.StatusCode)
+	}
+	if !proxy.SawClearedRequest("sess-1") {
+		t.Fatal("SawClearedRequest should be true after 404 on cleared route")
+	}
+
+	// UpdateSession resets SawClearedRequest once routes are restored.
+	if _, _, err := proxy.UpdateSession("sess-1", []harness.MCPServer{{
+		Name:  "platform",
+		URL:   upstream.URL + "/mcp?target=1",
+		Token: "upstream-tok-3",
+	}}); err != nil {
+		t.Fatalf("UpdateSession reset: %v", err)
+	}
+	if proxy.SawClearedRequest("sess-1") {
+		t.Fatal("SawClearedRequest should reset to false after UpdateSession")
 	}
 
 	// RemoveSession immediately revokes the secret so requests get 401.

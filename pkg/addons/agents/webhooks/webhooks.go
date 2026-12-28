@@ -342,6 +342,10 @@ func (r *Router) route(ctx context.Context, trig *agentsv1alpha1.Trigger, d stor
 		}
 		return route, fmt.Errorf("%w: trigger %s: %v", errTransient, trig.Name, err)
 	}
+	if err := runs.ValidateAutomationSession(trig.Spec.Session, agent); err != nil {
+		route.Outcome, route.Reason = agentsv1alpha1.TriggerDeliveryFailed, err.Error()
+		return route, nil
+	}
 	run, _, err := runs.Create(ctx, r.Client, r.Store, r.Cluster, runs.Request{
 		Agent:          agent,
 		Trigger:        agentsv1alpha1.RunTriggerEvent,

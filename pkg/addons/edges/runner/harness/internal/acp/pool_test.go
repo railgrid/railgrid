@@ -936,3 +936,79 @@ func TestSessionPoolZeroTurnRecycleReservesKey(t *testing.T) {
 		t.Fatalf("concurrent Acquire(ctx, key) err = %v, want ErrSessionBusy", busyErr)
 	}
 }
+
+func TestSessionPoolRecyclesAfterIdleMCPCleared404(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(r.Header.Get("Authorization")))
+	}))
+	defer upstream.Close()
+
+	pool, err := NewSessionPool(PoolConfig{
+		IdleTTL:        10 * time.Minute,
+		MaxSessions:    2,
+		ReapInterval:   time.Hour,
+		EnableMCPProxy: true,
+	})
+	if err != nil {
+		t.Fatalf("NewSessionPool: %v", err)
+	}
+	defer func() { _ = pool.Close() }()
+
+	workdir := t.TempDir()
+	spec1 := fakePoolSpec(workdir, "fp-mcp-recycle", []harness.MCPServer{
+		{Name: "ws", URL: upstream.URL + "/mcp", Token: "tok-turn-1"},
+	})
+	h1, reused, err := pool.Acquire(ctx, "s-mcp-recycle", spec1, nil)
+	if err != nil || reused {
+		t.Fatalf("Acquire 1: reused=%v err=%v", reused, err)
+	}
+	if got := runFakePrompt(t, ctx, h1, "call-mcp"); got != "200:Bearer tok-turn-1" {
+		t.Fatalf("turn 1 MCP result = %q, want 200:Bearer tok-turn-1", got)
+	}
+	pid := h1.PID()
+	sessionID := h1.SessionID
+	proxyKey := h1.ProxyKey
+	proxySecret := h1.ProxySecret
+	pool.Release("s-mcp-recycle", true)
+
+	// Simulate an idle harness calling its cleared MCP proxy route between turns.
+	idleURL := fmt.Sprintf("%s/mcp/%s/ws", pool.mcpProxy.BaseURL(), proxyKey)
+	idleReq, err := http.NewRequestWithContext(ctx, http.MethodPost, idleURL, nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	idleReq.Header.Set("Authorization", "Bearer "+proxySecret)
+	idleResp, err := http.DefaultClient.Do(idleReq)
+	if err != nil {
+		t.Fatalf("idle MCP request: %v", err)
+	}
+	_ = idleResp.Body.Close()
+	if idleResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("idle MCP request status = %d, want 404", idleResp.StatusCode)
+	}
+
+	// Same Fingerprint on Turn 2 must recycle the process and resume SessionID.
+	spec2 := fakePoolSpec(workdir, "fp-mcp-recycle", []harness.MCPServer{
+		{Name: "ws", URL: upstream.URL + "/mcp", Token: "tok-turn-2"},
+	})
+	h2, reused, err := pool.Acquire(ctx, "s-mcp-recycle", spec2, nil)
+	if err != nil {
+		t.Fatalf("Acquire 2: %v", err)
+	}
+	if reused {
+		t.Fatalf("Acquire 2 unexpectedly reused poisoned PID %d after idle 404", pid)
+	}
+	if h2.PID() == pid {
+		t.Fatalf("Acquire 2 kept same PID %d, want recycled process", pid)
+	}
+	if h2.SessionID != sessionID {
+		t.Fatalf("Acquire 2 SessionID = %q, want %q", h2.SessionID, sessionID)
+	}
+	if got := runFakePrompt(t, ctx, h2, "call-mcp"); got != "200:Bearer tok-turn-2" {
+		t.Fatalf("turn 2 MCP result = %q, want 200:Bearer tok-turn-2", got)
+	}
+	pool.Release("s-mcp-recycle", true)
+}

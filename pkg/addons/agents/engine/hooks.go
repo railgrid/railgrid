@@ -178,7 +178,7 @@ func (h *Hooks) agent(ctx context.Context, c client.Reader, scope assistant.Scop
 // Background reports whether nobody watches a turn of trigger: everything
 // but a chat (no trigger) and a channel conversation.
 func Background(trigger string) bool {
-	return trigger != "" && trigger != "chat" && trigger != agentsv1alpha1.RunTriggerChannel
+	return trigger != "" && trigger != "chat" && trigger != agentsv1alpha1.RunTriggerChannel && trigger != agentsv1alpha1.RunTriggerAddonEvent
 }
 
 // Ready refuses a chat turn on an Agent that is not Ready: until its

@@ -28,6 +28,11 @@ const (
 	RunTriggerEvent     = "event"
 	RunTriggerAPI       = "api"
 	RunTriggerChannel   = "channel"
+	// RunTriggerAddonEvent is a turn an add-on woke on a session
+	// (agents/{name}/wake), continuing it for the session's creator. It is a
+	// turn's trigger, not a Run's: the Run reconciler fails a Run that
+	// claims it.
+	RunTriggerAddonEvent = "AddonEvent"
 )
 
 // Run phases. A run is Pending until its turn starts, Running while the turn
@@ -57,6 +62,10 @@ const (
 // RunAgentLabel carries a Run's spec.agentRef, so the runs of one agent are
 // one label selector away.
 const RunAgentLabel = "agents.ai.railgrid.ai/agent"
+
+// RunSubagentGroupLabel labels Runs belonging to a delegated subagent group
+// so watching add-ons receive instant kcp watch notifications.
+const RunSubagentGroupLabel = "agents.ai.railgrid.ai/subagent-group"
 
 // RunFinalizer holds a Run until what it started outside kcp is stopped and
 // forgotten: its turn interrupted, the Runs it handed over deleted, and its
@@ -133,9 +142,9 @@ type RunSpec struct {
 	AgentRef string `json:"agentRef"`
 
 	// Trigger is what started the run: schedule, heartbeat, wakeup, event,
-	// api, channel or delegation.
+	// api, channel, delegation or AddonEvent.
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=schedule;heartbeat;wakeup;event;api;channel;delegation
+	// +kubebuilder:validation:Enum=schedule;heartbeat;wakeup;event;api;channel;delegation;AddonEvent
 	Trigger string `json:"trigger"`
 
 	// SessionID is the assistant session the turn continues. Empty starts a
@@ -210,6 +219,142 @@ type RunEdgeWorkspaceSettings struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=255
 	BaseRef string `json:"baseRef,omitempty"`
+	// ReuseWorkspaceKey reuses an existing authorized worktree workspace key
+	// (for example, the parent session's or a sibling subagent's worktree).
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	ReuseWorkspaceKey string `json:"reuseWorkspaceKey,omitempty"`
+}
+
+// RunResourceRef identifies a workspace resource for console deep-linking.
+type RunResourceRef struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Group string `json:"group"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Version string `json:"version"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Resource string `json:"resource"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+}
+
+// RunVerbTarget identifies a custom verb invoked by the portal as the signed-in user.
+type RunVerbTarget struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Group string `json:"group"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Version string `json:"version"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Resource string `json:"resource"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Verb string `json:"verb"`
+}
+
+// RunSubagentBadge is one generic pill rendered on a delegated subagent group header.
+type RunSubagentBadge struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=80
+	Label string `json:"label"`
+	// +optional
+	// +kubebuilder:validation:Enum="";neutral;info;success;warning;danger
+	Tone string `json:"tone,omitempty"`
+	// +optional
+	ResourceRef *RunResourceRef `json:"resourceRef,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=512
+	Href string `json:"href,omitempty"`
+}
+
+// RunSubagentMetaItem is one key/value item shown in a drilled-in worker header.
+type RunSubagentMetaItem struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=40
+	Label string `json:"label"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=200
+	Value string `json:"value"`
+	// +optional
+	Mono bool `json:"mono,omitempty"`
+}
+
+// RunSubagentGroupStatus is the live group-wide status shown on delegated workers.
+type RunSubagentGroupStatus struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=80
+	Label string `json:"label"`
+	// +optional
+	// +kubebuilder:validation:Enum="";neutral;info;success;warning;danger
+	Tone string `json:"tone,omitempty"`
+	// +optional
+	Actionable bool `json:"actionable,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxItems=8
+	Badges []RunSubagentBadge `json:"badges,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+// RunSubagentGroupActions names user-invoked lifecycle verbs for the Delete modal.
+type RunSubagentGroupActions struct {
+	// +optional
+	Cancel *RunVerbTarget `json:"cancel,omitempty"`
+	// +optional
+	Detach *RunVerbTarget `json:"detach,omitempty"`
+}
+
+// RunSubagentSettings stores domain-agnostic metadata for a kind:"subagent" session.
+type RunSubagentSettings struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	GroupID string `json:"groupId"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=200
+	GroupTitle string `json:"groupTitle,omitempty"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=40
+	KindLabel string `json:"kindLabel"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Addon string `json:"addon"`
+	// +optional
+	GroupResource *RunResourceRef `json:"groupResource,omitempty"`
+	// +optional
+	GroupStatus *RunSubagentGroupStatus `json:"groupStatus,omitempty"`
+	// +optional
+	GroupActions *RunSubagentGroupActions `json:"groupActions,omitempty"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Role string `json:"role"`
+	// +kubebuilder:validation:Enum=worker;reviewer;planner;custom
+	RoleKind string `json:"roleKind"`
+	// +kubebuilder:validation:Enum=parent-snapshot;artifacts-only;none
+	ContextMode string `json:"contextMode"`
+	// +optional
+	// +kubebuilder:validation:Enum="";working;waiting;blocked;done;failed
+	WorkerState string `json:"workerState,omitempty"`
+	// Summary is an optional concise label describing the worker's slice.
+	// +optional
+	// +kubebuilder:validation:MaxLength=120
+	Summary string `json:"summary,omitempty"`
+	// Model records the resolved model ID shown quietly on the worker row.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	Model string `json:"model,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxItems=8
+	Metadata []RunSubagentMetaItem `json:"metadata,omitempty"`
 }
 
 // RunSessionSettings configures the assistant session created for a new run.
@@ -245,6 +390,54 @@ type RunSessionSettings struct {
 	// default to visible (false).
 	// +optional
 	Hidden *bool `json:"hidden,omitempty"`
+
+	// Kind marks a delegated child session ("subagent"). Empty creates a normal top-level session.
+	// +optional
+	// +kubebuilder:validation:Enum="";subagent
+	Kind string `json:"kind,omitempty"`
+
+	// ParentSessionID links a delegated subagent session to its parent session.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	ParentSessionID string `json:"parentSessionId,omitempty"`
+
+	// ParentAgentRef names the parent session's agent (supports cross-agent children).
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	ParentAgentRef string `json:"parentAgentRef,omitempty"`
+
+	// ParentItemSeq pins the parent transcript snapshot cutoff for parent-snapshot / artifacts-only.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	ParentItemSeq int64 `json:"parentItemSeq,omitempty"`
+
+	// Visibility sets a delegated subagent session's visibility ("shared" or "private").
+	// +optional
+	// +kubebuilder:validation:Enum="";shared;private
+	Visibility string `json:"visibility,omitempty"`
+
+	// Owner records the verified owning human user when Visibility is "private".
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Owner string `json:"owner,omitempty"`
+
+	// Subagent holds domain-agnostic delegated subagent metadata.
+	// +optional
+	Subagent *RunSubagentSettings `json:"subagent,omitempty"`
+
+	// Model persists a default harness model ID on the newly created session.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	Model string `json:"model,omitempty"`
+
+	// ReasoningEffort persists a default reasoning/thinking effort on the newly created session.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+
+	// ConfigOptions persists non-model session config options (e.g. mode) on the newly created session.
+	// +optional
+	ConfigOptions map[string]string `json:"configOptions,omitempty"`
 }
 
 // RunRepository is what a repository run runs against: a code.railgrid.ai
@@ -435,6 +628,14 @@ type RunTurnRef struct {
 	// TurnID is the turn.
 	// +kubebuilder:validation:MaxLength=253
 	TurnID string `json:"turnID"`
+	// WorkspaceKey is the runner-allocated folder workspace key for this session, when bound.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	WorkspaceKey string `json:"workspaceKey,omitempty"`
+	// Branch is the checked-out git branch for this session's folder workspace, when bound.
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	Branch string `json:"branch,omitempty"`
 }
 
 // RunUsage is a run's cost.

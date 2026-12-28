@@ -230,47 +230,60 @@ func GenerativeUI(lookup UILookup) Source {
 	}
 
 	if lookup != nil {
-		toolDefs = append(toolDefs, Tool{
-			Name:        ReadUIName,
-			Description: "Inspect the exact HTML and metadata of a UI mock or widget previously rendered in this conversation via render_ui.",
-			Schema: json.RawMessage(`{
-				"type": "object",
-				"required": ["id"],
-				"properties": {
-					"id": {
-						"type": "string",
-						"description": "Identifier of the previously rendered UI widget or mock."
-					}
-				}
-			}`),
-			Effect:   assistant.ToolRead,
-			Approval: ApprovalNever,
-			Exec: func(ctx context.Context, raw json.RawMessage) (string, error) {
-				var args struct {
-					ID string `json:"id"`
-				}
-				if err := json.Unmarshal(raw, &args); err != nil {
-					return "", fmt.Errorf("arguments: %w", err)
-				}
-				id := normalizeUIID(args.ID, "")
-				if strings.TrimSpace(args.ID) == "" {
-					return "", errors.New("id is required")
-				}
-				receipt, err := lookup(ctx, id)
-				if err != nil {
-					return "", err
-				}
-				if receipt == nil {
-					return "", fmt.Errorf("no rendered UI found for id %q in this conversation", id)
-				}
-				encoded, err := json.Marshal(receipt)
-				if err != nil {
-					return "", err
-				}
-				return string(encoded), nil
-			},
-		})
+		toolDefs = append(toolDefs, readUITool(lookup))
 	}
 
 	return Static(toolDefs...)
+}
+
+// ReadUI returns a read-only Source providing only read_ui (for delegated runs
+// that should inspect parent UI mocks without exposing render_ui).
+func ReadUI(lookup UILookup) Source {
+	if lookup == nil {
+		return Static()
+	}
+	return Static(readUITool(lookup))
+}
+
+func readUITool(lookup UILookup) Tool {
+	return Tool{
+		Name:        ReadUIName,
+		Description: "Inspect the exact HTML and metadata of a UI mock or widget previously rendered in this conversation via render_ui.",
+		Schema: json.RawMessage(`{
+			"type": "object",
+			"required": ["id"],
+			"properties": {
+				"id": {
+					"type": "string",
+					"description": "Identifier of the previously rendered UI widget or mock."
+				}
+			}
+		}`),
+		Effect:   assistant.ToolRead,
+		Approval: ApprovalNever,
+		Exec: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var args struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(raw, &args); err != nil {
+				return "", fmt.Errorf("arguments: %w", err)
+			}
+			id := normalizeUIID(args.ID, "")
+			if strings.TrimSpace(args.ID) == "" {
+				return "", errors.New("id is required")
+			}
+			receipt, err := lookup(ctx, id)
+			if err != nil {
+				return "", err
+			}
+			if receipt == nil {
+				return "", fmt.Errorf("no rendered UI found for id %q in this conversation", id)
+			}
+			encoded, err := json.Marshal(receipt)
+			if err != nil {
+				return "", err
+			}
+			return string(encoded), nil
+		},
+	}
 }

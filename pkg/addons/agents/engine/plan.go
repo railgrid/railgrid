@@ -50,20 +50,25 @@ var ErrHarnessUnavailable = errors.New("this add-on cannot run Harness agents: i
 var reasoningEffortPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 func sessionReasoningEffort(raw json.RawMessage, model string) string {
-	if len(raw) == 0 || strings.TrimSpace(model) == "" {
+	if len(raw) == 0 {
 		return ""
 	}
 	var parsed struct {
+		ReasoningEffort        string            `json:"reasoningEffort"`
 		ReasoningEffortByModel map[string]string `json:"reasoningEffortByModel"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.ReasoningEffortByModel) == 0 {
+	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return ""
 	}
-	effort := strings.TrimSpace(parsed.ReasoningEffortByModel[model])
-	if !reasoningEffortPattern.MatchString(effort) {
-		return ""
+	if m := strings.TrimSpace(model); m != "" && len(parsed.ReasoningEffortByModel) > 0 {
+		if effort := strings.TrimSpace(parsed.ReasoningEffortByModel[m]); reasoningEffortPattern.MatchString(effort) {
+			return effort
+		}
 	}
-	return effort
+	if effort := strings.TrimSpace(parsed.ReasoningEffort); reasoningEffortPattern.MatchString(effort) {
+		return effort
+	}
+	return ""
 }
 
 // prepare is the engine's PrepareTurn: the Agent's spec as it is now, made
@@ -121,7 +126,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			}
 			return settings, nil
 		},
-		System:   append(systemPrompt(tp, tc.Turn.Trigger, true), a.sideQuestionSystemPrompts(ctx, tc)...),
+		System:   append(systemPrompt(tp, tc.Turn.Trigger, true), a.parentContextSystemPrompts(ctx, tc)...),
 		Approver: Approver(tp.Autonomy, tp.RequireApproval),
 		Limits:   runtime.Limits{MaxToolRounds: effectiveMaxToolTurns(tp)},
 		Timeout:  tp.Timeout,
@@ -141,6 +146,8 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		add(tools.AskUser())
 		add(a.generativeUITools(tc))
 		add(a.focusTools(tc))
+	} else if subagentAllowsParentUI(tc.Session.Settings) {
+		add(a.readUITools(tc))
 	}
 	if a.hooks.Attachments != nil {
 		// The files of the conversation: read when a model is asked, and
@@ -218,7 +225,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			t, _, err := tp.Token(ctx)
 			return t, err
 		}
-		for _, src := range a.addons.sources(ctx, scope.Cluster, tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone, tp.Background, token) {
+		for _, src := range a.addons.sources(ctx, scope.Cluster, tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone, tp.Background, token, a.signingKey, scope.OwnerUID, tc.Turn.ID) {
 			add(src)
 		}
 	}
@@ -246,7 +253,9 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 
 // chat reports a turn somebody started in a chat and is watching: the one
 // kind of turn that may ask them a question.
-func chat(trigger string) bool { return trigger == "" || trigger == "chat" }
+func chat(trigger string) bool {
+	return trigger == "" || trigger == "chat" || trigger == agentsv1alpha1.RunTriggerAddonEvent
+}
 
 // defaultInteractiveMaxToolTurns is the tool-call round budget for an
 // interactive turn (chat or channel) when the Agent CR leaves

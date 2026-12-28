@@ -153,12 +153,15 @@ func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Sco
 	if chat(turn.Trigger) {
 		tc := assistantengine.TurnContext{Session: session, Turn: turn}
 		sources = append(sources, a.generativeUITools(tc), a.focusTools(tc))
+	} else if subagentAllowsParentUI(session.Settings) {
+		tc := assistantengine.TurnContext{Session: session, Turn: turn}
+		sources = append(sources, a.readUITools(tc))
 	}
 	var skipGroups []string
 	if HasEdgeWorkspace(session) {
 		skipGroups = append(skipGroups, appsv1alpha1.GroupName)
 	}
-	sources = append(sources, a.addons.sources(ctx, scope.Cluster, true, tp.Background, token, skipGroups...)...)
+	sources = append(sources, a.addons.sources(ctx, scope.Cluster, true, tp.Background, token, a.signingKey, scope.OwnerUID, turn.ID, skipGroups...)...)
 
 	info := tools.TurnInfo{Scope: scope, SessionID: turn.SessionID, TurnID: turn.ID, Actor: turn.Actor}
 	claimed := map[string]bool{}

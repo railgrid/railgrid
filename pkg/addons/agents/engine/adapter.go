@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	"k8s.io/klog/v2"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -73,6 +75,8 @@ type Options struct {
 	// TitleModel builds the chat model queried to name an untitled session
 	// after its first turn; nil uses adk.NewChatModel.
 	TitleModel assistanttitle.ModelFunc
+	// SigningKey signs per-turn, per-addon HMAC turnTokens for resolve-turn.
+	SigningKey []byte
 }
 
 // Adapter is the assistant engine with the agents add-on's hooks: what
@@ -89,6 +93,7 @@ type Adapter struct {
 	verbs       http.Handler
 	hubURL      string
 	titleModel  assistanttitle.ModelFunc
+	signingKey  []byte
 
 	titleCtx            context.Context
 	titleCancel         context.CancelFunc
@@ -127,6 +132,7 @@ func New(opts Options) (*Adapter, error) {
 		backends:            opts.Backends,
 		hubURL:              strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/"),
 		titleModel:          opts.TitleModel,
+		signingKey:          append([]byte(nil), opts.SigningKey...),
 		titleCtx:            titleCtx,
 		titleCancel:         titleCancel,
 		titleInFlight:       map[string]struct{}{},
@@ -150,10 +156,11 @@ func New(opts Options) (*Adapter, error) {
 			// No status hooks: a turn's changes reach its Run through the
 			// assistant store's turn feed (store.WatchTurns), which wakes the
 			// Run reconciler on the leader, whichever replica runs the turn.
-			Policy:          a.policy,
-			PrepareTurn:     a.prepare,
-			OnTurnEnd:       a.onTurnEnd,
-			OnSessionEdited: a.onSessionEdited,
+			Policy:           a.policy,
+			PrepareTurn:      a.prepare,
+			OnTurnEnd:        a.onTurnEnd,
+			OnSessionEdited:  a.onSessionEdited,
+			OnSessionDeleted: a.onSessionDeleted,
 		},
 	})
 	if err != nil {
@@ -207,22 +214,97 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 	if id == "" && req.ClientRequestID != "" {
 		id = ownSession(req.ClientRequestID)
 	}
+	_, isSubagent := ParseSubagentSettings(req.Settings)
+	wantPrivateSubagent := isSubagent && req.Visibility == assistant.VisibilityPrivate
+	vis := assistant.VisibilityShared
+	createdBy := actor
+	if wantPrivateSubagent {
+		if !req.SubagentAuthorized {
+			return assistant.Turn{}, fmt.Errorf("%w: private subagent run requires a verified delegation grant", assistantengine.ErrInvalid)
+		}
+		if strings.TrimSpace(req.Owner) == "" {
+			return assistant.Turn{}, fmt.Errorf("%w: private subagent run requires an owner", assistantengine.ErrInvalid)
+		}
+		vis = assistant.VisibilityPrivate
+		createdBy = strings.TrimSpace(req.Owner)
+	}
+	turnOwner := ""
+	if wantPrivateSubagent {
+		turnOwner = createdBy
+	}
+	allowExisting := func(sess assistant.Session) (bool, string) {
+		existingSub, ok := ParseSubagentSettings(sess.Settings)
+		if !ok {
+			return sess.Visibility == assistant.VisibilityShared, ""
+		}
+		owner := strings.TrimSpace(existingSub.Owner)
+		if owner == "" {
+			owner = sess.CreatedBy
+		}
+		pAgent := strings.TrimSpace(existingSub.ParentAgentRef)
+		if pAgent == "" {
+			pAgent = req.Scope.Owner
+		}
+		turnUser := ""
+		if sess.Visibility == assistant.VisibilityPrivate {
+			turnUser = owner
+		}
+		if req.SubagentAuthSignature != "" && VerifySubagentContinuationSignature(a.signingKey, SubagentAuthTuple{
+			Cluster:         req.Scope.Cluster,
+			AgentUID:        req.Scope.OwnerUID,
+			RunName:         req.RunName,
+			RunUID:          req.RunUID,
+			ParentAgent:     pAgent,
+			ParentSessionID: existingSub.ParentSessionID,
+			Owner:           owner,
+			Visibility:      string(sess.Visibility),
+			SessionID:       sess.ID,
+		}, req.SubagentAuthSignature) {
+			if sess.Visibility == assistant.VisibilityPrivate && owner == "" {
+				return false, ""
+			}
+			return true, turnUser
+		}
+		if req.SubagentAuthorized {
+			if sess.Visibility == assistant.VisibilityShared {
+				return true, ""
+			}
+			if owner != "" && owner == strings.TrimSpace(req.Owner) {
+				return true, owner
+			}
+		}
+		return false, ""
+	}
 	switch sess, err := a.engine.Session(ctx, req.Scope, viewer, id); {
 	case id != "" && err == nil:
-		if sess.Visibility != assistant.VisibilityShared {
+		allowed, resolvedOwner := allowExisting(sess)
+		if !allowed {
 			return assistant.Turn{}, fmt.Errorf("%w: runs cannot continue a private session", assistantengine.ErrInvalid)
+		}
+		if resolvedOwner != "" {
+			turnOwner = resolvedOwner
+		}
+		if err := a.persistSubagentModelEffort(ctx, req.Scope, viewer, sess, req.Model, req.ReasoningEffort); err != nil {
+			return assistant.Turn{}, err
 		}
 	case id == "" || errors.Is(err, assistantstore.ErrNotFound):
 		session, err := a.engine.CreateSession(ctx, req.Scope, viewer, assistantengine.SessionSpec{
-			ID: id, Title: SessionTitle(req.Title, MaxSessionTitleRunes), Visibility: assistant.VisibilityShared, Settings: req.Settings, CreatedBy: actor,
+			ID: id, Title: SessionTitle(req.Title, MaxSessionTitleRunes), Visibility: vis, Model: strings.TrimSpace(req.Model), Settings: req.Settings, CreatedBy: createdBy,
 		})
 		if errors.Is(err, assistantstore.ErrExists) {
 			existing, gerr := a.engine.Session(ctx, req.Scope, viewer, id)
 			if gerr != nil {
 				return assistant.Turn{}, fmt.Errorf("reading existing session for run: %w", gerr)
 			}
-			if existing.Visibility != assistant.VisibilityShared {
+			allowed, resolvedOwner := allowExisting(existing)
+			if !allowed {
 				return assistant.Turn{}, fmt.Errorf("%w: runs cannot continue a private session", assistantengine.ErrInvalid)
+			}
+			if resolvedOwner != "" {
+				turnOwner = resolvedOwner
+			}
+			if err := a.persistSubagentModelEffort(ctx, req.Scope, viewer, existing, req.Model, req.ReasoningEffort); err != nil {
+				return assistant.Turn{}, err
 			}
 		} else if err != nil {
 			return assistant.Turn{}, fmt.Errorf("creating the run's session: %w", err)
@@ -233,7 +315,11 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 	default:
 		return assistant.Turn{}, err
 	}
-	turn, err := a.engine.StartTurn(ctx, req.Scope, viewer, id, assistantengine.TurnRequest{
+	turnViewer := viewer
+	if turnOwner != "" {
+		turnViewer = system(turnOwner)
+	}
+	turn, err := a.engine.StartTurn(ctx, req.Scope, turnViewer, id, assistantengine.TurnRequest{
 		Content: req.Input, ClientRequestID: req.ClientRequestID, Trigger: req.Trigger,
 	})
 	if err != nil {
@@ -244,6 +330,74 @@ func (a *Adapter) Start(ctx context.Context, req StartRequest) (assistant.Turn, 
 		turn = now
 	}
 	return turn, nil
+}
+
+// persistSubagentModelEffort updates a delegated subagent session's persisted
+// model and reasoning effort so resumed turns and drilled-in chats keep using
+// the switched ACP configuration.
+func (a *Adapter) persistSubagentModelEffort(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sess assistant.Session, model, effort string) error {
+	model = strings.TrimSpace(model)
+	effort = strings.TrimSpace(effort)
+	if model == "" && effort == "" {
+		return nil
+	}
+	sub, ok := ParseSubagentSettings(sess.Settings)
+	if !ok || sub.Subagent == nil {
+		return nil
+	}
+	var upd assistantstore.SessionUpdate
+	if model != "" {
+		if !agentsv1alpha1.ValidHarnessModelID(model) {
+			return fmt.Errorf("%w: invalid harness model id %q", assistantengine.ErrInvalid, model)
+		}
+		upd.Model = &model
+	}
+	patch := map[string]any{}
+	if model != "" && sub.Subagent.Model != model {
+		nextSub := sub.Subagent.DeepCopy()
+		nextSub.Model = model
+		patch["subagent"] = nextSub
+	}
+	if effort != "" {
+		if !reasoningEffortPattern.MatchString(effort) {
+			return fmt.Errorf("%w: invalid reasoning effort %q", assistantengine.ErrInvalid, effort)
+		}
+		targetModel := model
+		if targetModel == "" {
+			targetModel = strings.TrimSpace(sess.Model)
+		}
+		if targetModel != "" {
+			byModel := map[string]string{}
+			var parsed struct {
+				ReasoningEffortByModel map[string]string `json:"reasoningEffortByModel"`
+			}
+			if len(sess.Settings) > 0 {
+				_ = json.Unmarshal(sess.Settings, &parsed)
+				for k, v := range parsed.ReasoningEffortByModel {
+					byModel[k] = v
+				}
+			}
+			byModel[targetModel] = effort
+			patch["reasoningEffortByModel"] = byModel
+		}
+		patch["reasoningEffort"] = effort
+	} else if model != "" {
+		// Clear top-level reasoningEffort when switching models without an explicit effort
+		// so the previous model's effort does not leak via sessionReasoningEffort fallback.
+		patch["reasoningEffort"] = ""
+	}
+	if len(patch) > 0 {
+		rawPatch, err := json.Marshal(patch)
+		if err != nil {
+			return err
+		}
+		upd.SettingsPatch = rawPatch
+	}
+	if upd.Model == nil && len(upd.SettingsPatch) == 0 {
+		return nil
+	}
+	_, err := a.engine.EditSession(ctx, scope, viewer, sess.ID, upd)
+	return err
 }
 
 // Interrupt stops a turn as the system.
@@ -270,12 +424,26 @@ func (a *Adapter) policy(assistant.Scope) assistantengine.Policy {
 	}
 }
 
+// onSessionDeleted takes a deleted session's delegation grants with it: an
+// add-on granted the session may not wake what is gone, nor hold a grant a
+// session of the same ID made later would answer to.
+func (a *Adapter) onSessionDeleted(ctx context.Context, scope assistant.Scope, id string) {
+	if a.hooks == nil || a.hooks.Store == nil || scope.Owner == "" || id == "" {
+		return
+	}
+	if err := a.hooks.Store.DeleteDelegationGrantsBySession(ctx, scope.Cluster, scope.Owner, id); err != nil {
+		logger := klog.FromContext(ctx)
+		logger.Error(err, "deleting a deleted session's delegation grants", "cluster", scope.Cluster, "agent", scope.Owner, "session", id)
+	}
+}
+
 // onSessionEdited cascades a one-way private -> shared promotion to any
-// private Side Questions attached to the promoted parent session.
+// private Side Questions or delegated subagent sessions attached to the
+// promoted parent session (including cross-agent subagent workers).
 // It also allows the creator (or system) to retry a shared edit-session call to
-// promote any straggling private Side Questions.
+// promote any straggling private child sessions.
 func (a *Adapter) onSessionEdited(ctx context.Context, viewer assistant.Viewer, before, after assistant.Session, update assistantstore.SessionUpdate) error {
-	if _, isSQ := parseSideQuestionSettings(after.Settings); isSQ {
+	if IsHiddenChildSession(after.Settings) {
 		return nil
 	}
 	isPromotion := before.Visibility == assistant.VisibilityPrivate && after.Visibility == assistant.VisibilityShared
@@ -287,44 +455,78 @@ func (a *Adapter) onSessionEdited(ctx context.Context, viewer assistant.Viewer, 
 	if !isPromotion && !isRetry {
 		return nil
 	}
-	var toPromote []string
-	for _, archived := range []bool{false, true} {
-		continueToken := ""
-		for {
-			page, err := a.engine.Sessions(ctx, after.Scope, viewer, assistantstore.ListSessionsOptions{
-				Archived:      archived,
-				Visibility:    assistant.VisibilityPrivate,
-				IncludeHidden: true,
-				SettingsMatch: map[string]string{
-					"kind":            "side-question",
-					"parentSessionId": after.ID,
-				},
-				Limit:    assistantstore.MaxLimit,
-				Continue: continueToken,
-			})
-			if err != nil {
-				return err
-			}
-			for _, sess := range page.Sessions {
-				if sess.ID == after.ID || sess.Visibility != assistant.VisibilityPrivate {
-					continue
+	type promoTarget struct {
+		scope assistant.Scope
+		id    string
+	}
+	var toPromote []promoTarget
+	collectFrom := func(targetScope assistant.Scope, kind string) error {
+		for _, archived := range []bool{false, true} {
+			continueToken := ""
+			for {
+				page, err := a.engine.Sessions(ctx, targetScope, viewer, assistantstore.ListSessionsOptions{
+					Archived:      archived,
+					Visibility:    assistant.VisibilityPrivate,
+					IncludeHidden: true,
+					SettingsMatch: map[string]string{
+						"kind":            kind,
+						"parentSessionId": after.ID,
+					},
+					Limit:    assistantstore.MaxLimit,
+					Continue: continueToken,
+				})
+				if err != nil {
+					return err
 				}
-				sq, ok := parseSideQuestionSettings(sess.Settings)
-				if !ok || strings.TrimSpace(sq.ParentSessionID) != after.ID {
-					continue
+				for _, sess := range page.Sessions {
+					if sess.ID == after.ID || sess.Visibility != assistant.VisibilityPrivate {
+						continue
+					}
+					if kind == "side-question" {
+						sq, ok := parseSideQuestionSettings(sess.Settings)
+						if !ok || strings.TrimSpace(sq.ParentSessionID) != after.ID {
+							continue
+						}
+					} else {
+						sub, ok := ParseSubagentSettings(sess.Settings)
+						if !ok || strings.TrimSpace(sub.ParentSessionID) != after.ID {
+							continue
+						}
+						effectiveParent := strings.TrimSpace(sub.ParentAgentRef)
+						if effectiveParent == "" {
+							effectiveParent = targetScope.Owner
+						}
+						if effectiveParent != after.Scope.Owner {
+							continue
+						}
+					}
+					toPromote = append(toPromote, promoTarget{scope: targetScope, id: sess.ID})
 				}
-				toPromote = append(toPromote, sess.ID)
+				if page.Continue == "" {
+					break
+				}
+				continueToken = page.Continue
 			}
-			if page.Continue == "" {
-				break
-			}
-			continueToken = page.Continue
+		}
+		return nil
+	}
+	if err := collectFrom(after.Scope, "side-question"); err != nil {
+		return err
+	}
+	scopes, err := a.clusterAgentScopes(ctx, after.Scope.Cluster, nil)
+	if err != nil {
+		// Fall back to the parent's own agent scope when cluster listing is unavailable.
+		scopes = []assistant.Scope{after.Scope}
+	}
+	for _, sc := range scopes {
+		if err := collectFrom(sc, sessionKindSubagent); err != nil {
+			return err
 		}
 	}
 	shared := assistant.VisibilityShared
 	var errs []error
-	for _, id := range toPromote {
-		if _, err := a.engine.EditSession(ctx, after.Scope, viewer, id, assistantstore.SessionUpdate{
+	for _, t := range toPromote {
+		if _, err := a.engine.EditSession(ctx, t.scope, viewer, t.id, assistantstore.SessionUpdate{
 			Visibility: &shared,
 		}); err != nil && !errors.Is(err, assistantstore.ErrNotFound) {
 			errs = append(errs, err)
@@ -369,6 +571,9 @@ func (a *Adapter) Purge(ctx context.Context, cluster string, agent *agentsv1alph
 	if a.hooks.Store != nil {
 		if err := a.hooks.Store.DeleteMemories(ctx, cluster, string(agent.UID)); err != nil {
 			return fmt.Errorf("deleting the agent's memory: %w", err)
+		}
+		if err := a.hooks.Store.DeleteDelegationGrantsByAgent(ctx, cluster, agent.Name); err != nil {
+			return fmt.Errorf("deleting the agent's delegation grants: %w", err)
 		}
 	}
 	return nil

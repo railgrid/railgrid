@@ -45,6 +45,15 @@ var (
 	ErrNotFound = errors.New("not found")
 )
 
+// DelegationGrantTTL is how long a delegation grant lasts from its last
+// PutDelegationGrant. An add-on holds it while the parent's turns keep
+// reaching it (each resolve-turn refreshes); one the parent stopped
+// talking to loses it. The grant also goes with its session
+// (DeleteDelegationGrantsBySession) and its Agent (DeleteDelegationGrantsByAgent);
+// what the grantee may call at all is kcp RBAC, which follows the add-on's
+// binding (pkg/hub/kcp addonuses.go).
+const DelegationGrantTTL = 24 * time.Hour
+
 // Store is the add-on's durable state.
 type Store interface {
 	// PutMemory creates a note, or replaces the one with its ID when the
@@ -127,6 +136,22 @@ type Store interface {
 	MarkCommandHandled(ctx context.Context, cluster, channelUID, id string) error
 	// DeleteCommandMarks forgets a channel's marks: its finalizer's purge.
 	DeleteCommandMarks(ctx context.Context, cluster, channelUID string) error
+
+	// PutDelegationGrant records that grantee may act on delegated subagents
+	// and wakes linked to (parentAgent, parentSessionID) on behalf of owner,
+	// for DelegationGrantTTL from now. A grant that exists is refreshed: its
+	// expiry moves to now + DelegationGrantTTL. Expired grants of the cluster
+	// are swept on the way.
+	PutDelegationGrant(ctx context.Context, cluster, grantee, parentAgent, parentSessionID, owner string) error
+	// HasDelegationGrant reports whether an unexpired delegation grant exists
+	// for (cluster, grantee, parentAgent, parentSessionID, owner).
+	HasDelegationGrant(ctx context.Context, cluster, grantee, parentAgent, parentSessionID, owner string) (bool, error)
+	// DeleteDelegationGrantsByAgent removes every delegation grant on the
+	// sessions of parentAgent: the Agent's purge.
+	DeleteDelegationGrantsByAgent(ctx context.Context, cluster, parentAgent string) error
+	// DeleteDelegationGrantsBySession removes every delegation grant on one
+	// session of parentAgent: the session's deletion.
+	DeleteDelegationGrantsBySession(ctx context.Context, cluster, parentAgent, parentSessionID string) error
 
 	// Close releases the store's connections.
 	Close() error

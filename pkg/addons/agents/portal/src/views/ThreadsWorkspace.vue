@@ -99,6 +99,7 @@ import {
   reorderAgentWorkbenchTab,
   selectAgentWorkbenchLauncherExistingTab,
   selectAgentWorkbenchLauncherTab,
+  stripDelegatedWorkbenchTab,
   stripEdgeWorkspaceTabs,
   stripProjectWorkbenchTabs,
   stripSideQuestionTabs,
@@ -129,7 +130,8 @@ import {
   latestThreadForProject,
 } from '../projectAffinity'
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
-import { isHiddenSession, isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
+import { isHiddenChildSession, isHiddenSession, isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
+import { groupSubagentChildren, isTerminalGroupStatus, mergeDelegatedPullRequests, workerStateLabel, workerStateTone } from '../chat/delegatedWorkbench'
 import { pathFor, type Route } from '../routes'
 import type { AppStore, SliceKey } from '../store'
 import {
@@ -203,7 +205,7 @@ import {
   type LocalProjectEntry,
   type WorkspaceLocalProject,
 } from '../agent-config'
-import { isWaitingOnQuestion, sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type RequestKind, type Session, type SubagentCall, type ToolUI, type TrackedPullRequest, type TurnStatus } from '../types'
+import { isWaitingOnQuestion, sessionLabel, type Agent, type CodeFileOpenRequest, type EdgeServer, type EdgeWorkspaceSetting, type RequestKind, type RunVerbTarget, type Session, type SubagentCall, type SubagentChildEntry, type SubagentPendingRequest, type ToolUI, type TrackedPullRequest, type TurnStatus } from '../types'
 import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
 import { applySnapshot, emptyChatState, openPullRequestExternal, pendingRequests } from '../chat/reducer'
 import { compareTimestampsDesc, mergeSessionMonotonic } from '@portal/agentkit/thread/sessionFreshness'
@@ -214,6 +216,7 @@ import { useAgentDOMID, useAgentsRuntime, useStoreRevision } from '../vue/runtim
 import { dockButtons, openDockForPage } from '../dockButtons'
 import AgentChat from './AgentChat.vue'
 import GenerativeUIView from '../components/GenerativeUIView.vue'
+import DelegatedWorkbenchPane from '../components/DelegatedWorkbenchPane.vue'
 import SubagentWorkbenchView from '../components/SubagentWorkbenchView.vue'
 import AgentWorkbench from './AgentWorkbench.vue'
 import AgentWorkbenchHeader from './AgentWorkbenchHeader.vue'
@@ -393,7 +396,7 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
           if (fld) setSessionFolderCache(cluster, name, session.id, fld)
           const entry = overlayLiveTurnStatus({ agentName: name, agentDisplayName: displayName, session }, fetchStartSeq)
           if (isSideQuestionSession(session)) sideItems.push(entry)
-          else activeItems.push(entry)
+          else if (!isHiddenChildSession(session)) activeItems.push(entry)
         }
       } else {
         completeSnapshot = false
@@ -408,7 +411,7 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
           if (fld) setSessionFolderCache(cluster, name, session.id, fld)
           const entry: AggregateThread = { agentName: name, agentDisplayName: displayName, session }
           if (isSideQuestionSession(session)) archivedSideItems.push(entry)
-          else settledItems.push(entry)
+          else if (!isHiddenChildSession(session)) settledItems.push(entry)
         }
       } else {
         completeSnapshot = false
@@ -611,7 +614,7 @@ watch(
           if (res.status !== 'fulfilled') continue
           const { name, displayName, page } = res.value
           for (const session of page?.items ?? []) {
-            if (!session?.id || isSideQuestionSession(session) || isHiddenSession(session)) continue
+            if (!session?.id || isHiddenChildSession(session) || isHiddenSession(session)) continue
             const key = threadKey(name, session.id)
             if (seen.has(key)) continue
             seen.add(key)
@@ -2555,6 +2558,7 @@ const sessionProjects = ref<string[]>([])
 const projectRefreshTick = ref(0)
 const codeFileOpenRequest = ref<CodeFileOpenRequest | null>(null)
 let codeFileOpenNonce = 0
+const codeDiffOpenNonce = ref(0)
 const shareDialogOpen = ref(false)
 const activeProjectName = computed(() => {
   if (anchoredProjectName.value) return anchoredProjectName.value
@@ -2691,6 +2695,7 @@ function selectThread(entry: AggregateThread, projectContext = ''): void {
     emit('navigate', { kind: 'threads', agent: entry.agentName, threadID: entry.session.id })
   } else {
     clearOptimisticSelection()
+    drilledChild.value = null
   }
 }
 
@@ -3012,6 +3017,7 @@ function goBackToMobileInbox(): void {
   }
 }
 function openMobileHeaderRename(): void {
+  if (drilledChild.value) return
   mobileDetailsOpen.value = false
   chatRef.value?.startRename?.()
 }
@@ -3021,6 +3027,7 @@ function onMobileDetailsToggleDraftVisibility(): void {
   mobileDetailsOpen.value = false
 }
 async function onMobileDetailsShareThread(): Promise<void> {
+  if (drilledChild.value) return
   if (!activeChatVisibilityState.value?.canShare || activeChatVisibilityState.value?.busy) return
   mobileDetailsOpen.value = false
   if (selectedEntry.value) {
@@ -3202,6 +3209,274 @@ const openSubagentTabs = computed(() => workbench.value.tabs.filter(isSubagentTa
 const activeThreadUIMocks = ref<ToolUI[]>([])
 const activeThreadSubagents = ref<SubagentCall[]>([])
 const activeThreadPullRequests = ref<TrackedPullRequest[]>([])
+const delegatedChildren = ref<SubagentChildEntry[]>([])
+const delegatedLoading = ref(false)
+const delegatedError = ref('')
+const delegatedBusyRequestIds = ref<Set<string>>(new Set())
+const delegatedInitialLoaded = ref(false)
+const drilledChild = ref<SubagentChildEntry | null>(null)
+const knownDelegatedGroupIDs = ref<Set<string>>(new Set())
+const delegatedGroups = computed(() => groupSubagentChildren(delegatedChildren.value))
+const canShowDelegatedDiff = computed(() => Boolean(activeSessionHasEdgeWorkspace.value && !activeProjectName.value))
+const mergedPullRequests = computed(() => mergeDelegatedPullRequests(activeThreadPullRequests.value, delegatedGroups.value))
+const displayedChatAgent = computed(() => drilledChild.value?.agentRef || activeAgent.value)
+const displayedChatSessionID = computed(() => drilledChild.value?.sessionId || activeSessionID.value)
+const displayedCodeAgent = computed(() => drilledChild.value?.agentRef || selectedEntry.value?.agentName || activeAgent.value)
+const displayedCodeSessionID = computed(() => drilledChild.value?.sessionId || activeSessionID.value)
+const drilledBreadcrumb = computed(() => {
+  const child = drilledChild.value
+  if (!child) return null
+  const live = delegatedChildren.value.find(c => c.sessionId === child.sessionId) ?? child
+  return {
+    parentTitle: selectedEntry.value ? entryTitle(selectedEntry.value) : 'Main thread',
+    role: live.subagent.role,
+    agentRef: live.agentRef,
+    stateLabel: workerStateLabel(live.subagent.workerState, live.activeTurnState),
+    stateTone: workerStateTone(live.subagent.workerState, live.activeTurnState),
+    noParentChat: live.subagent.contextMode === 'artifacts-only' || live.subagent.contextMode === 'none',
+  }
+})
+
+let delegatedPollTimer: ReturnType<typeof setTimeout> | null = null
+let delegatedFetchSeq = 0
+let delegatedFetchInFlight = false
+let delegatedPostTurnUntil = 0
+let delegatedTurnEndedWhileHidden = false
+
+function shouldPollDelegated(): boolean {
+  if (unmounted || !activeAgent.value || !activeSessionID.value) return false
+  if (delegatedGroups.value.some(g => !isTerminalGroupStatus(g.groupStatus))) return true
+  const live = liveActiveTurn.value
+  if (
+    live
+    && live.agent === activeAgent.value
+    && live.id === activeSessionID.value
+    && (live.activeTurnStatus === 'running' || live.activeTurnStatus === 'queued')
+  ) {
+    return true
+  }
+  return Date.now() < delegatedPostTurnUntil
+}
+
+function scheduleDelegatedPoll(): void {
+  stopDelegatedPoll()
+  if (!shouldPollDelegated()) return
+  delegatedPollTimer = setTimeout(async () => {
+    delegatedPollTimer = null
+    if (unmounted) return
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      await refreshDelegatedChildren()
+    }
+    if (!unmounted) scheduleDelegatedPoll()
+  }, 3000)
+}
+
+async function refreshDelegatedChildren(opts: { autoOpenNew?: boolean } = {}): Promise<void> {
+  const cluster = props.api.cluster
+  const agentName = activeAgent.value
+  const parentID = activeSessionID.value
+  if (unmounted || !agentName || !parentID) {
+    delegatedFetchSeq++
+    delegatedFetchInFlight = false
+    delegatedLoading.value = false
+    delegatedInitialLoaded.value = false
+    delegatedChildren.value = []
+    delegatedError.value = ''
+    return
+  }
+  if (opts.autoOpenNew === undefined && delegatedFetchInFlight) return
+  const seq = ++delegatedFetchSeq
+  delegatedFetchInFlight = true
+  if (!delegatedChildren.value.length) delegatedLoading.value = true
+  try {
+    const items = await props.api.listSubagentChildren(agentName, parentID)
+    if (unmounted || props.api.cluster !== cluster || seq !== delegatedFetchSeq || activeSessionID.value !== parentID || activeAgent.value !== agentName) return
+    delegatedChildren.value = items
+    delegatedError.value = ''
+    const visibleGroups = groupSubagentChildren(items)
+    if (drilledChild.value) {
+      const updated = visibleGroups.flatMap(g => g.children).find(c => c.sessionId === drilledChild.value!.sessionId)
+      drilledChild.value = updated ?? null
+    }
+    if (visibleGroups.length === 0 && workbench.value.tabs.some(tab => tab.kind === 'delegated')) {
+      workbench.value = stripDelegatedWorkbenchTab(workbench.value)
+    }
+    const nextGroupIDs = new Set(visibleGroups.map(g => g.groupId).filter(Boolean))
+    let sawNewGroup = false
+    for (const gid of nextGroupIDs) {
+      if (!knownDelegatedGroupIDs.value.has(gid)) {
+        sawNewGroup = true
+        knownDelegatedGroupIDs.value.add(gid)
+      }
+    }
+    const allowAutoOpen = opts.autoOpenNew !== false && delegatedInitialLoaded.value
+    delegatedInitialLoaded.value = true
+    if (sawNewGroup && allowAutoOpen) {
+      workbench.value = openAgentWorkbenchTab(workbench.value, 'delegated')
+      if (!workspaceOpen.value) workspaceOpen.value = true
+    }
+  } catch (e) {
+    if (unmounted || props.api.cluster !== cluster || seq !== delegatedFetchSeq || activeSessionID.value !== parentID || activeAgent.value !== agentName) return
+    delegatedError.value = e instanceof Error ? e.message : 'Failed to load delegated workers.'
+  } finally {
+    if (seq === delegatedFetchSeq) {
+      delegatedFetchInFlight = false
+      delegatedLoading.value = false
+    }
+  }
+}
+
+function openDelegatedChild(child: SubagentChildEntry): void {
+  drilledChild.value = child
+  if (workbenchMaximized.value) workbenchMaximized.value = false
+  if (mobileViewport.value || workspaceCompact.value) workspaceOpen.value = false
+}
+
+function openDelegatedChildDiff(child: SubagentChildEntry): void {
+  drilledChild.value = child
+  if (!canShowDelegatedDiff.value) return
+  codeDiffOpenNonce.value++
+  workbench.value = openAgentWorkbenchTab(workbench.value, 'code')
+  if (!workspaceOpen.value) workspaceOpen.value = true
+}
+
+const delegatedBusyAction = ref(false)
+
+async function invokeDelegatedAction(target: RunVerbTarget): Promise<void> {
+  if (delegatedBusyAction.value) return
+  const cluster = props.api.cluster
+  const agentName = activeAgent.value
+  const parentID = activeSessionID.value
+  delegatedBusyAction.value = true
+  try {
+    await props.api.callVerbTarget(target)
+    if (unmounted || props.api.cluster !== cluster || activeAgent.value !== agentName || activeSessionID.value !== parentID) return
+    delegatedError.value = ''
+    const verb = (target.verb ?? '').toLowerCase()
+    if (verb === 'detach-thread' || verb.includes('detach')) {
+      toast('ok', 'Detached from thread.')
+    } else if (verb === 'cancel') {
+      toast('ok', 'Stopped delegated group.')
+    } else {
+      toast('ok', 'Action completed.')
+    }
+    await refreshDelegatedChildren({ autoOpenNew: false })
+    if (unmounted || props.api.cluster !== cluster || activeAgent.value !== agentName || activeSessionID.value !== parentID) return
+    if (delegatedGroups.value.length === 0) {
+      workbench.value = stripDelegatedWorkbenchTab(workbench.value)
+    }
+    if (drilledChild.value) {
+      const stillVisible = delegatedGroups.value.some(g =>
+        g.children.some(c => c.sessionId === drilledChild.value?.sessionId),
+      )
+      if (!stillVisible) drilledChild.value = null
+    }
+    scheduleDelegatedPoll()
+  } catch (e) {
+    const message = e instanceof Error ? e.message : 'Action failed.'
+    if (!unmounted && props.api.cluster === cluster && activeAgent.value === agentName && activeSessionID.value === parentID) {
+      delegatedError.value = message
+    }
+    toast('error', message)
+  } finally {
+    delegatedBusyAction.value = false
+  }
+}
+
+async function respondDelegatedRequest(detail: { child: SubagentChildEntry; request: SubagentPendingRequest; approved?: boolean; answer?: string }): Promise<void> {
+  const reqId = detail.request.id
+  if (delegatedBusyRequestIds.value.has(reqId)) return
+  const cluster = props.api.cluster
+  const agentName = activeAgent.value
+  const parentID = activeSessionID.value
+  const nextBusy = new Set(delegatedBusyRequestIds.value)
+  nextBusy.add(reqId)
+  delegatedBusyRequestIds.value = nextBusy
+  try {
+    const input = detail.request.kind === 'input'
+      ? { sessionID: detail.child.sessionId, requestID: reqId, answer: detail.answer ?? '' }
+      : { sessionID: detail.child.sessionId, requestID: reqId, approved: Boolean(detail.approved) }
+    await props.api.respond(detail.child.agentRef, input)
+    if (!unmounted && props.api.cluster === cluster && activeAgent.value === agentName && activeSessionID.value === parentID) {
+      await refreshDelegatedChildren({ autoOpenNew: false })
+    }
+  } catch (e) {
+    if (!unmounted && props.api.cluster === cluster && activeAgent.value === agentName && activeSessionID.value === parentID) {
+      delegatedError.value = e instanceof Error ? e.message : 'Failed to submit response.'
+    }
+  } finally {
+    const doneBusy = new Set(delegatedBusyRequestIds.value)
+    doneBusy.delete(reqId)
+    delegatedBusyRequestIds.value = doneBusy
+  }
+}
+
+function stopDelegatedPoll(): void {
+  if (delegatedPollTimer) {
+    clearTimeout(delegatedPollTimer)
+    delegatedPollTimer = null
+  }
+}
+
+function startDelegatedPoll(): void {
+  scheduleDelegatedPoll()
+}
+
+function onDelegatedVisibilityChange(): void {
+  if (unmounted || typeof document === 'undefined' || document.visibilityState !== 'visible') return
+  if (!activeAgent.value || !activeSessionID.value) return
+  if (delegatedTurnEndedWhileHidden || shouldPollDelegated() || delegatedGroups.value.length > 0) {
+    delegatedTurnEndedWhileHidden = false
+    void refreshDelegatedChildren().then(() => {
+      if (!unmounted) scheduleDelegatedPoll()
+    })
+  }
+}
+
+watch(
+  () => {
+    const live = liveActiveTurn.value
+    const status = live && live.agent === activeAgent.value && live.id === activeSessionID.value
+      ? live.activeTurnStatus ?? ''
+      : ''
+    return [props.api.cluster, activeAgent.value, activeSessionID.value, status] as const
+  },
+  ([cluster, agent, sessionID, status], prev) => {
+    const [prevCluster, prevAgent, prevSessionID, prevStatus] = prev ?? ['', '', '', '']
+    const sameThread = cluster === prevCluster && agent === prevAgent && sessionID === prevSessionID
+    if (status === 'running' || status === 'queued') {
+      delegatedTurnEndedWhileHidden = false
+      scheduleDelegatedPoll()
+    } else if (sameThread && (prevStatus === 'running' || prevStatus === 'queued')) {
+      delegatedPostTurnUntil = Date.now() + 12_000
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void refreshDelegatedChildren().then(() => {
+          if (!unmounted) scheduleDelegatedPoll()
+        })
+      } else {
+        delegatedTurnEndedWhileHidden = true
+      }
+    }
+  },
+)
+
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onDelegatedVisibilityChange)
+  }
+  if (activeAgent.value && activeSessionID.value) {
+    void refreshDelegatedChildren({ autoOpenNew: false }).then(() => {
+      if (!unmounted) scheduleDelegatedPoll()
+    })
+  }
+})
+onBeforeUnmount(() => {
+  delegatedFetchSeq++
+  stopDelegatedPoll()
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onDelegatedVisibilityChange)
+  }
+})
 const activeThreadSideQuestions = computed(() => {
   const sid = activeSessionID.value
   const ag = activeAgent.value
@@ -3247,17 +3522,32 @@ function setSideQuestionChatRef(tabID: string, el: unknown): void {
   }
 }
 
-watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionID, prevAgent]) => {
-  if (nextSessionID !== prevSessionID || nextAgent !== prevAgent) {
+watch([() => props.api.cluster, activeSessionID, activeAgent], ([nextCluster, nextSessionID, nextAgent], [prevCluster, prevSessionID, prevAgent]) => {
+  if (nextCluster !== prevCluster || nextSessionID !== prevSessionID || nextAgent !== prevAgent) {
+    delegatedFetchSeq++
     if (!workspaceOpen.value) {
       workbench.value = createDefaultAgentWorkbenchState()
     } else {
       workbench.value = stripSideQuestionTabs(workbench.value, nextSessionID || undefined)
       workbench.value = stripUIMockTabs(workbench.value, nextSessionID || undefined)
       workbench.value = stripSubagentTabs(workbench.value, nextSessionID || undefined)
+      workbench.value = stripDelegatedWorkbenchTab(workbench.value)
     }
+    drilledChild.value = null
+    delegatedChildren.value = []
+    delegatedInitialLoaded.value = false
+    knownDelegatedGroupIDs.value = new Set()
+    delegatedError.value = ''
+    delegatedBusyRequestIds.value = new Set()
+    delegatedFetchInFlight = false
+    delegatedPostTurnUntil = 0
+    delegatedTurnEndedWhileHidden = false
+    stopDelegatedPoll()
+    void refreshDelegatedChildren({ autoOpenNew: false }).then(() => {
+      if (!unmounted) startDelegatedPoll()
+    })
     activeThreadUIMocks.value = []
-    if (prevSessionID || !nextSessionID || nextAgent !== prevAgent) {
+    if (nextCluster !== prevCluster || prevSessionID || !nextSessionID || nextAgent !== prevAgent) {
       activeThreadSubagents.value = []
       activeThreadPullRequests.value = []
     }
@@ -3265,6 +3555,7 @@ watch([activeSessionID, activeAgent], ([nextSessionID, nextAgent], [prevSessionI
 })
 
 function onUIArtifactsChange(items: ToolUI[]): void {
+  if (drilledChild.value) return
   activeThreadUIMocks.value = items
   if (!items.length) return
   const byID = new Map(items.map(item => [item.id, item]))
@@ -3280,6 +3571,7 @@ function onUIArtifactsChange(items: ToolUI[]): void {
 }
 
 function openUIMock(ui: ToolUI): void {
+  if (drilledChild.value) return
   const parentSessionId = activeSessionID.value
   if (!parentSessionId) return
   const existingIndex = activeThreadUIMocks.value.findIndex(item => item.id === ui.id)
@@ -3310,6 +3602,7 @@ function resolveUIMockForTab(tab: { uiMock?: { uiId: string } }): ToolUI | null 
 }
 
 function onSubagentsChange(items: SubagentCall[]): void {
+  if (drilledChild.value) return
   activeThreadSubagents.value = items
   if (!items.length) return
   const byID = new Map(items.map(item => [item.id, item]))
@@ -3325,10 +3618,12 @@ function onSubagentsChange(items: SubagentCall[]): void {
 }
 
 function onPullRequestsChange(items: TrackedPullRequest[]): void {
+  if (drilledChild.value) return
   activeThreadPullRequests.value = items
 }
 
 function openSubagentByID(subagentID: string): void {
+  if (drilledChild.value) return
   const parentSessionId = activeSessionID.value
   if (!parentSessionId) return
   const match = activeThreadSubagents.value.find(item => item.id === subagentID || item.conversationID === subagentID)
@@ -3352,6 +3647,7 @@ function childSubagentsOf(parentSubagentID: string): SubagentCall[] {
 }
 
 function buildMockAsApp(ui: ToolUI): void {
+  drilledChild.value = null
   if (workbenchMaximized.value) workbenchMaximized.value = false
   if (mobileViewport.value || workspaceCompact.value) workspaceOpen.value = false
   void nextTick(() => {
@@ -3366,9 +3662,10 @@ function openNewSideQuestion(initialPrompt = ''): void {
   const parentSessionId = activeSessionID.value
   const agentName = activeAgent.value
   if (!parentSessionId || !agentName) return
-  const parentItemSeq = chatRef.value?.latestItemSeq?.() || selectedEntry.value?.session.itemSeq || 0
-  const initialModel = chatRef.value?.currentModel?.() || selectedEntry.value?.session.model || ''
-  const initialReasoningEffortByModel = chatRef.value?.currentReasoningEffortByModel?.() || {}
+  const parentChat = drilledChild.value ? null : chatRef.value
+  const parentItemSeq = parentChat?.latestItemSeq?.() || selectedEntry.value?.session.itemSeq || 0
+  const initialModel = parentChat?.currentModel?.() || selectedEntry.value?.session.model || ''
+  const initialReasoningEffortByModel = parentChat?.currentReasoningEffortByModel?.() || {}
   const cleanedPrompt = initialPrompt.trim()
   const nextState = openSideQuestionTab(workbench.value, {
     parentSessionId,
@@ -3778,8 +4075,8 @@ function dismissWorkbenchLauncher(): void {
 
 // ---- AgentChat integration --------------------------------------------------
 
-const { readiness, rearm: rearmReadiness } = useAgentReadiness(() => props.store, () => props.api, () => activeAgent.value)
-const chatMountKey = computed(() => `${props.api.cluster}:${activeAgent.value}`)
+const { readiness, rearm: rearmReadiness } = useAgentReadiness(() => props.store, () => props.api, () => displayedChatAgent.value)
+const chatMountKey = computed(() => `${props.api.cluster}:${displayedChatAgent.value}`)
 
 function currentThreadReturnPath(): string {
   if (!activeAgent.value) return ''
@@ -3815,8 +4112,9 @@ function handleChatNavigate(route: Route, mode?: NavMode): void {
     return
   }
   if (route.kind === 'run') {
-    if (activeAgent.value) {
-      navigateWithThreadReturn({ kind: 'agent', name: activeAgent.value, tab: 'runs', runID: route.id }, mode)
+    const targetAgent = displayedChatAgent.value || activeAgent.value
+    if (targetAgent) {
+      navigateWithThreadReturn({ kind: 'agent', name: targetAgent, tab: 'runs', runID: route.id }, mode)
     } else {
       navigateWithThreadReturn(route, mode)
     }
@@ -3861,6 +4159,7 @@ function onSessionChange(info: { id: string; title: string; provisional?: boolea
 }
 
 function onSessionTurnChange(info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus; activeRequestKind?: RequestKind }): void {
+  if (drilledChild.value) return
   if (!info.id || !info.agent) return
   const prevLive = liveActiveTurn.value
   const matchesLive = prevLive?.id === info.id && prevLive?.agent === info.agent
@@ -3950,6 +4249,7 @@ function onSessionCreated(info: { id: string; title: string; agent: string; proj
 function onSessionUpdated(info: { agent: string; session: Session }): void {
   const { agent: agentName, session: updated } = info
   if (!agentName || !updated.id) return
+  if (drilledChild.value || isHiddenChildSession(updated)) return
   if (updated.id === activeSessionID.value && updated.title?.trim()) {
     activeChatTitle.value = updated.title.trim()
   }
@@ -3980,16 +4280,19 @@ watch([() => activeAgent.value, () => activeSessionID.value], ([agent, sessionID
 })
 
 function onSessionProject(projectName: string): void {
+  if (drilledChild.value) return
   sessionProjectName.value = projectName
 }
 
 function onSessionProjects(projects: string[]): void {
+  if (drilledChild.value) return
   const next = normalizeProjectList(projects)
   sessionProjects.value = next
   sessionProjectName.value = next[0] || ''
 }
 
 function onProjectBound(projectName: string): void {
+  if (drilledChild.value) return
   pendingProject.value = ''
   anchoredProjectName.value = projectName
   sessionProjectName.value = projectName
@@ -4021,8 +4324,9 @@ function selectWorkbenchProject(projectName: string): void {
 }
 
 function openSkillsRoute(skillID?: string): void {
-  if (!activeAgent.value) return
-  navigateWithThreadReturn({ kind: 'agent', name: activeAgent.value, tab: 'skills', ...(skillID ? { skillID } : {}) })
+  const targetAgent = displayedChatAgent.value || activeAgent.value
+  if (!targetAgent) return
+  navigateWithThreadReturn({ kind: 'agent', name: targetAgent, tab: 'skills', ...(skillID ? { skillID } : {}) })
 }
 
 function openLocalCodeTab(): void {
@@ -4072,6 +4376,7 @@ watch([activeSessionID, activeProjectName], () => {
 })
 
 function openProjectInWorkbench(projectName: string): void {
+  if (drilledChild.value) return
   const clean = projectName.trim()
   if (!clean) return
   selectWorkbenchProject(clean)
@@ -4080,6 +4385,7 @@ function openProjectInWorkbench(projectName: string): void {
 }
 
 function onImportedProject(projectName: string): void {
+  if (drilledChild.value) return
   const clean = projectName.trim()
   if (!clean) return
   pendingProject.value = clean
@@ -4113,6 +4419,30 @@ function stripProjectFromEntries(targetID: string, agentName: string, projects: 
   patch(settledEntries.value)
 }
 
+async function persistParentSessionProjectsDirect(agentName: string, sessionID: string, projects: readonly string[]): Promise<void> {
+  const cluster = props.api.cluster
+  const entry = activeEntries.value.find(e => e.session.id === sessionID && e.agentName === agentName)
+    ?? settledEntries.value.find(e => e.session.id === sessionID && e.agentName === agentName)
+  const base = entry?.session.settings && typeof entry.session.settings === 'object' && !Array.isArray(entry.session.settings)
+    ? { ...(entry.session.settings as Record<string, unknown>) }
+    : {}
+  if (projects.length) {
+    base.project = projects[0]
+    base.projects = [...projects]
+  } else {
+    delete base.project
+    delete base.projects
+  }
+  setSessionProjectsCache(cluster, agentName, sessionID, projects.length ? [...projects] : null)
+  const updated = await props.api.editSession(agentName, { sessionID, settings: base })
+  if (!projects.length && props.api.cluster === cluster) {
+    settleSessionUnlinkCache(cluster, agentName, sessionID)
+  }
+  if (props.api.cluster === cluster) {
+    replaceEntryRecord(agentName, updated, { replaceActiveTurn: true })
+  }
+}
+
 async function unlinkActiveProject(): Promise<void> {
   const targetID = activeSessionID.value
   const agentName = activeAgent.value
@@ -4130,7 +4460,11 @@ async function unlinkActiveProject(): Promise<void> {
     if (targetID) {
       loadSerial += 1
       stripProjectFromEntries(targetID, agentName, remaining)
-      await chatRef.value?.setSessionProjects(remaining)
+      if (drilledChild.value) {
+        await persistParentSessionProjectsDirect(agentName, targetID, remaining)
+      } else {
+        await chatRef.value?.setSessionProjects(remaining)
+      }
       void loadAllThreads()
     }
     return
@@ -4142,7 +4476,11 @@ async function unlinkActiveProject(): Promise<void> {
   if (targetID) {
     loadSerial += 1
     stripProjectFromEntries(targetID, agentName, [])
-    await chatRef.value?.setSessionProject(null)
+    if (drilledChild.value) {
+      await persistParentSessionProjectsDirect(agentName, targetID, [])
+    } else {
+      await chatRef.value?.setSessionProject(null)
+    }
     void loadAllThreads()
   }
 }
@@ -4283,7 +4621,7 @@ function onAgentTurnStatus(info: { agent: string; sessionId: string; turnId?: st
     trackedInFlightTurns.set(key, { turnId: info.turnId || '', status: info.status })
   } else {
     const hadInFlight = trackedInFlightTurns.delete(key)
-    if (hadInFlight && info.sessionId === activeSessionID.value && activeSessionHasEdgeWorkspace.value) {
+    if (hadInFlight && info.sessionId === displayedCodeSessionID.value && activeSessionHasEdgeWorkspace.value) {
       changesRefreshToken.value++
     }
   }
@@ -4661,9 +4999,10 @@ function isGroupExpanded(key: string): boolean {
           :class="{ 'agents-threads-mobile-inbox-mode': showMobileInbox }"
           :store="store"
           :api="api"
-          :name="activeAgent"
-          :thread-id="activeSessionID || undefined"
-          :selected-session="selectedEntry?.session"
+          :name="displayedChatAgent"
+          :thread-id="displayedChatSessionID || undefined"
+          :selected-session="drilledChild ? undefined : selectedEntry?.session"
+          :drilled-breadcrumb="drilledBreadcrumb"
           :pending-project="pendingProject || undefined"
           :pending-folder="pendingFolder || undefined"
           :pending-edge-workspace-preset="pendingEdgePreset"
@@ -4672,10 +5011,10 @@ function isGroupExpanded(key: string): boolean {
           :readiness="readiness"
           :agent-choices="composerAgentChoices"
           :can-switch-agent="!activeSessionID"
-          :allow-btw="Boolean(activeSessionID && activeAgent)"
+          :allow-btw="Boolean(activeSessionID && activeAgent && !drilledChild)"
           :side-question-count="activeSideQuestionCount"
-          :can-open-ui-in-workbench="true"
-          :can-open-project-in-workbench="true"
+          :can-open-ui-in-workbench="!drilledChild"
+          :can-open-project-in-workbench="!drilledChild"
           :can-open-file-in-workbench="true"
           hide-rail
           hide-desktop-header-actions-on-mobile
@@ -4689,7 +5028,7 @@ function isGroupExpanded(key: string): boolean {
           @session-turn-change="onSessionTurnChange"
           @session-created="onSessionCreated"
           @session-updated="onSessionUpdated"
-          @visibility-state="activeChatVisibilityState = $event"
+          @visibility-state="!drilledChild && (activeChatVisibilityState = $event)"
           @session-project="onSessionProject"
           @session-projects="onSessionProjects"
           @project-bound="onProjectBound"
@@ -4707,6 +5046,7 @@ function isGroupExpanded(key: string): boolean {
           @pull-requests-change="onPullRequestsChange"
           @turn-notification="handleThreadNotification"
           @turn-status="onAgentTurnStatus"
+          @exit-drill="drilledChild = null"
         >
           <template #leading>
             <button
@@ -5216,8 +5556,8 @@ function isGroupExpanded(key: string): boolean {
               :project-name="activeProjectName"
               :project="activeProject"
               :projects="activeThreadProjects"
-              :pull-requests="activeThreadPullRequests"
-              :can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"
+              :pull-requests="mergedPullRequests"
+              :can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild)"
               @open-project="emit('navigate', { kind: 'project', name: activeProjectName })"
               @select-project="selectWorkbenchProject"
               @share="shareDialogOpen = true"
@@ -5231,7 +5571,7 @@ function isGroupExpanded(key: string): boolean {
               :mode="activeLocalProjectOverview.mode"
               :branch="activeLocalProjectOverview.branch"
               :folders="activeLocalProjectOverview.folders"
-              :pull-requests="activeThreadPullRequests"
+              :pull-requests="mergedPullRequests"
               :can-open-code="Boolean(activeSessionID)"
               :allow-new-thread="Boolean(activeLocalProjectOverview.localProject)"
               :can-manage-on-edge="Boolean(activeLocalProjectOverview.edgeName)"
@@ -5240,8 +5580,8 @@ function isGroupExpanded(key: string): boolean {
               @manage-edge="openActiveEdgeDetail"
             />
             <ThreadOverviewPopover
-              v-else-if="activeThreadPullRequests.length && !mobileViewport"
-              :pull-requests="activeThreadPullRequests"
+              v-else-if="mergedPullRequests.length && !mobileViewport"
+              :pull-requests="mergedPullRequests"
               :session-key="activeSessionID"
             />
 
@@ -5460,6 +5800,7 @@ function isGroupExpanded(key: string): boolean {
           :tabs="workbench.tabs"
           :has-project="!!activeProjectName"
           :has-edge-workspace="activeSessionHasEdgeWorkspace"
+          :has-delegated="delegatedGroups.length > 0"
           :side-question-tabs="openSideQuestionTabs"
           :ui-mock-tabs="openUIMockTabs"
           :subagent-tabs="openSubagentTabs"
@@ -5488,15 +5829,31 @@ function isGroupExpanded(key: string): boolean {
               :open-request="codeFileOpenRequest"
             />
             <EdgeWorkspaceCodePane
-              v-else-if="activeSessionHasEdgeWorkspace && activeSessionID"
+              v-else-if="activeSessionHasEdgeWorkspace && displayedCodeSessionID"
               :api="api"
-              :agent="selectedEntry?.agentName || activeAgent"
-              :session-id="activeSessionID"
+              :agent="displayedCodeAgent"
+              :session-id="displayedCodeSessionID"
               :active="workbenchVisible && workbenchTab === 'code'"
               :refresh-token="changesRefreshToken"
               :project-title="activeLocalProjectOverview?.displayName"
               :edge-name="activeLocalProjectOverview?.edgeName"
               :open-request="codeFileOpenRequest"
+              :open-diff-nonce="codeDiffOpenNonce"
+            />
+          </template>
+          <template v-if="delegatedGroups.length > 0" #delegated>
+            <DelegatedWorkbenchPane
+              :groups="delegatedGroups"
+              :active-child-session-id="drilledChild?.sessionId"
+              :loading="delegatedLoading"
+              :error="delegatedError"
+              :busy-request-ids="delegatedBusyRequestIds"
+              :busy-action="delegatedBusyAction"
+              :show-diff-action="canShowDelegatedDiff"
+              @open-child="openDelegatedChild"
+              @open-child-diff="openDelegatedChildDiff"
+              @invoke-action="invokeDelegatedAction"
+              @respond-request="respondDelegatedRequest"
             />
           </template>
           <template v-if="activeProjectName" #publishing>
@@ -5645,7 +6002,8 @@ function isGroupExpanded(key: string): boolean {
                 title: mock.title,
                 summary: mock.summary,
               }))"
-              :pull-requests="activeThreadPullRequests"
+              :pull-requests="mergedPullRequests"
+              :delegated-groups="delegatedGroups"
               :subagents="activeThreadSubagents.map(sub => ({
                 id: sub.id,
                 parentSubagentID: sub.parentSubagentID,
@@ -5662,6 +6020,7 @@ function isGroupExpanded(key: string): boolean {
               @open-ui-mock="openUIMockByID"
               @open-pull-request="openPullRequestExternal"
               @open-subagent="openSubagentByID"
+              @open-delegated="selectWorkbenchLauncherTab('delegated')"
               @configure-agent="openAgentConfigFromWorkbench"
               @close-workbench="closeWorkbench"
               @dismiss="dismissWorkbenchLauncher"
@@ -5822,7 +6181,7 @@ function isGroupExpanded(key: string): boolean {
         <span>Visibility: {{ activeSessionVisibility === 'shared' ? 'Shared' : 'Private' }} (tap to switch)</span>
       </button>
       <button
-        v-else-if="activeSessionVisibility === 'private' && activeChatVisibilityState?.canShare"
+        v-else-if="activeSessionVisibility === 'private' && activeChatVisibilityState?.canShare && !drilledChild"
         type="button"
         class="k-ai-mobile-sheet__action-row"
         :disabled="Boolean(activeChatVisibilityState?.busy)"
@@ -5857,7 +6216,7 @@ function isGroupExpanded(key: string): boolean {
         <span>Shared with everyone in this workspace</span>
       </div>
       <button
-        v-if="activeSessionID"
+        v-if="activeSessionID && !drilledChild"
         type="button"
         class="k-ai-mobile-sheet__action-row"
         @click="openMobileHeaderRename"
@@ -5899,7 +6258,7 @@ function isGroupExpanded(key: string): boolean {
           </button>
         </template>
         <button
-          v-if="activeSessionID && activeLinkedProjects.includes(activeProjectName)"
+          v-if="activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild"
           type="button"
           class="k-ai-mobile-sheet__action-row k-ai-mobile-sheet__action-row--danger"
           @click="mobileDetailsOpen = false; unlinkActiveProject()"
@@ -5948,10 +6307,10 @@ function isGroupExpanded(key: string): boolean {
         </button>
       </template>
 
-      <template v-if="activeThreadPullRequests.length">
+      <template v-if="mergedPullRequests.length">
         <div class="k-ai-mobile-sheet__divider" role="separator" />
         <ThreadPullRequestsSection
-          :pull-requests="activeThreadPullRequests"
+          :pull-requests="mergedPullRequests"
           @select="mobileDetailsOpen = false"
         />
       </template>

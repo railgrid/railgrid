@@ -13,7 +13,7 @@
 //     the session's journal as server-sent events.
 
 import { EDGE_RESOURCES, LINUX_SERVER, MACOS_SERVER, WINDOWS_SERVER, edgeRefOf, isEdgeKind } from './edges'
-import { createKubeClient, isKubeNotFound, kubeResourcePath, type KubeClient, type KubeResourceRef } from '@portal/portalkit/kube'
+import { createKubeClient, isKubeNotFound, kubeResourcePath, kubeVerbPath, type KubeClient, type KubeResourceRef } from '@portal/portalkit/kube'
 import {
   APP_BUILDER_ROLE,
   WORKSPACE_TOOLS_ROLE,
@@ -31,7 +31,7 @@ import { parseSupportedProviderUsage } from '@portal/agentkit/providerUsage'
 import type { AgentTemplate } from './agent-template'
 import type {
   Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, AvailableCommand, Channel, ConfigOption, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
-  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, ToolConnection, Trigger,
+  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, RunVerbTarget, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, SubagentChildEntry, ToolConnection, Trigger,
   TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceFileContent, WorkspaceFileList, WorkspaceFileResolveResponse, WorkspaceGitDiff, RailgridContext,
 } from './types'
 import { readSSE } from './chat/sse'
@@ -960,6 +960,56 @@ export class ApiClient {
     await this.kube.delete(R.clusterrolebindings, name).catch(e => { if (!isKubeNotFound(e)) throw e })
     await this.kube.delete(R.clusterroles, name).catch(e => { if (!isKubeNotFound(e)) throw e })
   }
+
+  // listSubagentChildren lists delegated subagent child sessions linked to a parent session.
+  listSubagentChildren = async (agent: string, parentSessionId: string, groupId?: string): Promise<SubagentChildEntry[]> => {
+    const params = new URLSearchParams({ parentSessionId })
+    if (groupId?.trim()) params.set('groupId', groupId.trim())
+    const path = `${kubeResourcePath(this.cluster, R.agents, { name: agent })}/children?${params.toString()}`
+    const res = await this.ctx.fetch(path, { method: 'GET' })
+    if (!res.ok) throw await failure(res)
+    const body = await res.json() as { items?: SubagentChildEntry[] }
+    return Array.isArray(body.items) ? body.items : []
+  }
+
+  // callVerbTarget invokes a generic RunVerbTarget on any bound add-on.
+  callVerbTarget = async (target: RunVerbTarget): Promise<unknown> => {
+    const path = buildVerbTargetPath(this.cluster, target)
+    const res = await this.ctx.fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+    if (!res.ok) throw await failure(res)
+    const text = await res.text()
+    if (!text) return {}
+    try {
+      return JSON.parse(text)
+    } catch {
+      return { text }
+    }
+  }
+}
+
+const verbTargetGroupRe = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i
+const verbTargetIdentRe = /^[a-z0-9][a-z0-9_-]*$/i
+const verbTargetNameRe = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i
+
+function assertSafeSegment(value: string, label: string, pattern: RegExp): string {
+  const trimmed = value.trim()
+  if (!trimmed || trimmed === '.' || trimmed === '..' || trimmed.includes('..') || /[/\\?#%\s]/.test(trimmed) || !pattern.test(trimmed)) {
+    throw new Error(`Invalid action target ${label}.`)
+  }
+  return trimmed
+}
+
+export function buildVerbTargetPath(cluster: string, target: RunVerbTarget): string {
+  const group = assertSafeSegment(target.group ?? '', 'group', verbTargetGroupRe)
+  const version = assertSafeSegment((target.version ?? '').trim() || 'v1alpha1', 'version', verbTargetIdentRe)
+  const resource = assertSafeSegment(target.resource ?? '', 'resource', verbTargetIdentRe)
+  const name = assertSafeSegment(target.name ?? '', 'name', verbTargetNameRe)
+  const verb = assertSafeSegment(target.verb ?? '', 'verb', verbTargetIdentRe)
+  return kubeVerbPath(cluster, { group, version, resource }, name, verb)
 }
 
 function runTime(run: Run): string {

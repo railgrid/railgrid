@@ -1037,6 +1037,8 @@ watch(
   syncRenderedMarkdownDom,
   { flush: 'post' },
 )
+const addonEventExpanded = ref(false)
+
 onBeforeUnmount(() => {
   mounted = false
   attachmentHydrator.dispose()
@@ -1052,7 +1054,33 @@ onBeforeUnmount(() => {
     :aria-live="announce && !stoppedTurn ? 'polite' : undefined"
     :aria-atomic="announce ? 'false' : undefined"
   >
+    <div
+      v-if="message.role === 'user' && message.addonEvent"
+      class="agents-addon-event"
+      :class="message.addonEvent.tone ? `is-${message.addonEvent.tone}` : 'is-info'"
+      data-testid="addon-event-line"
+    >
+      <button
+        v-if="message.content.trim()"
+        type="button"
+        class="agents-addon-event__toggle"
+        :aria-expanded="addonEventExpanded"
+        @click="addonEventExpanded = !addonEventExpanded"
+      >
+        <ChevronRight class="agents-addon-event__chevron" :class="{ 'is-open': addonEventExpanded }" :size="13" :stroke-width="2" aria-hidden="true" />
+        <span class="agents-addon-event__dot" aria-hidden="true" />
+        <span v-if="message.addonEvent.source" class="agents-addon-event__source">{{ message.addonEvent.source }}</span>
+        <span class="agents-addon-event__summary">{{ message.addonEvent.summary }}</span>
+      </button>
+      <div v-else class="agents-addon-event__toggle">
+        <span class="agents-addon-event__dot" aria-hidden="true" />
+        <span v-if="message.addonEvent.source" class="agents-addon-event__source">{{ message.addonEvent.source }}</span>
+        <span class="agents-addon-event__summary">{{ message.addonEvent.summary }}</span>
+      </div>
+      <pre v-if="addonEventExpanded && message.content.trim()" class="agents-addon-event__body">{{ message.content }}</pre>
+    </div>
     <AIConversationTurn
+      v-else
       class="agents-ai-message"
       :id="message.id"
       :role="message.role"

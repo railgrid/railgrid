@@ -35,6 +35,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -48,6 +49,7 @@ import (
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
+	runnerharness "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 // maxPreview bounds spec.inputPreview.
@@ -62,13 +64,18 @@ type Request struct {
 	Agent *agentsv1alpha1.Agent
 	// Name is the Run's name; empty derives one from IdempotencyKey, else a
 	// random one.
-	Name           string
-	Trigger        string
-	Input          string
-	SessionID      string
-	Session        *agentsv1alpha1.RunSessionSettings
-	Delivery       *agentsv1alpha1.RunDelivery
-	IdempotencyKey string
+	Name            string
+	Trigger         string
+	Input           string
+	SessionID       string
+	Session         *agentsv1alpha1.RunSessionSettings
+	SubagentGroupID string
+	Annotations     map[string]string
+	// SignAnnotations computes additional annotations after c.Create populates
+	// run.Name and run.UID, patched onto the Run alongside RunInputStored.
+	SignAnnotations func(*agentsv1alpha1.Run) map[string]string
+	Delivery        *agentsv1alpha1.RunDelivery
+	IdempotencyKey  string
 	// HarnessSettings and Repository are a harness run's.
 	HarnessSettings *agentsv1alpha1.RunHarnessSettings
 	Repository      *agentsv1alpha1.RunRepository
@@ -145,6 +152,16 @@ func Create(ctx context.Context, c client.Client, s store.Store, cluster string,
 		},
 	}
 	run.Annotations = map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputPending}
+	for k, v := range req.Annotations {
+		if k != "" && k != agentsv1alpha1.RunInputAnnotation && v != "" {
+			run.Annotations[k] = v
+		}
+	}
+	if ns := run.Spec.Session; ns != nil && ns.Subagent != nil && ns.Subagent.GroupID != "" {
+		run.Labels[agentsv1alpha1.RunSubagentGroupLabel] = SubagentGroupLabel(ns.Subagent.GroupID)
+	} else if g := strings.TrimSpace(req.SubagentGroupID); g != "" {
+		run.Labels[agentsv1alpha1.RunSubagentGroupLabel] = SubagentGroupLabel(g)
+	}
 	for k, v := range ParentLabels(req.ParentRunRef) {
 		run.Labels[k] = v
 	}
@@ -210,6 +227,13 @@ func keep(ctx context.Context, c client.Client, s store.Store, cluster string, r
 	if run.Annotations == nil {
 		run.Annotations = map[string]string{}
 	}
+	if req.SignAnnotations != nil {
+		for k, v := range req.SignAnnotations(run) {
+			if k != "" && k != agentsv1alpha1.RunInputAnnotation && v != "" {
+				run.Annotations[k] = v
+			}
+		}
+	}
 	run.Annotations[agentsv1alpha1.RunInputAnnotation] = agentsv1alpha1.RunInputStored
 	if err := c.Patch(ctx, run, patch); err != nil {
 		return fmt.Errorf("marking the run's input stored: %w", err)
@@ -267,6 +291,85 @@ func Label(agent string) string {
 	return agent
 }
 
+// SubagentGroupLabel encodes an arbitrary group ID into a valid Kubernetes
+// label value without truncation collisions.
+func SubagentGroupLabel(groupID string) string {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" {
+		return ""
+	}
+	if len(validation.IsValidLabelValue(groupID)) == 0 {
+		return groupID
+	}
+	sum := sha256.Sum256([]byte(groupID))
+	return "g-" + hex.EncodeToString(sum[:])[:16]
+}
+
+// ValidateSubagentGroupStatus validates groupStatus fields and ensures every
+// badge href uses an http(s) URL or a safe root-relative path.
+func ValidateSubagentGroupStatus(gs *agentsv1alpha1.RunSubagentGroupStatus) error {
+	if gs == nil {
+		return nil
+	}
+	labelLen := utf8.RuneCountInString(strings.TrimSpace(gs.Label))
+	if labelLen == 0 || labelLen > 80 {
+		return errors.New("groupStatus.label must be 1 to 80 characters")
+	}
+	switch strings.TrimSpace(gs.Tone) {
+	case "", "neutral", "info", "success", "warning", "danger":
+	default:
+		return errors.New("groupStatus.tone must be neutral, info, success, warning, or danger")
+	}
+	if len(gs.Badges) > 8 {
+		return errors.New("groupStatus.badges must have at most 8 entries")
+	}
+	if len(strings.TrimSpace(gs.UpdatedAt)) > 64 {
+		return errors.New("groupStatus.updatedAt must be at most 64 characters")
+	}
+	for i, b := range gs.Badges {
+		bLen := utf8.RuneCountInString(strings.TrimSpace(b.Label))
+		if bLen == 0 || bLen > 80 {
+			return fmt.Errorf("groupStatus.badges[%d].label must be 1 to 80 characters", i)
+		}
+		switch strings.TrimSpace(b.Tone) {
+		case "", "neutral", "info", "success", "warning", "danger":
+		default:
+			return fmt.Errorf("groupStatus.badges[%d].tone must be neutral, info, success, warning, or danger", i)
+		}
+		href := strings.TrimSpace(b.Href)
+		if href == "" {
+			continue
+		}
+		if len(href) > 512 {
+			return fmt.Errorf("groupStatus.badges[%d].href must be at most 512 characters", i)
+		}
+		if strings.HasPrefix(href, "/") {
+			if strings.HasPrefix(href, "//") || strings.HasPrefix(href, "/\\") || strings.ContainsAny(href, "\\\r\n") {
+				return fmt.Errorf("groupStatus.badges[%d].href must be an http(s) URL or safe root-relative path", i)
+			}
+			continue
+		}
+		u, err := url.Parse(href)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("groupStatus.badges[%d].href must be an http(s) URL or safe root-relative path", i)
+		}
+	}
+	return nil
+}
+
+// ValidateAutomationSession checks session settings for Schedules and Triggers,
+// forbidding delegated subagent and private sessions.
+func ValidateAutomationSession(s *agentsv1alpha1.RunSessionSettings, agent *agentsv1alpha1.Agent) error {
+	s = NormalizeSession(s)
+	if s == nil {
+		return nil
+	}
+	if s.Kind == "subagent" || s.Visibility == "private" {
+		return errors.New("schedules and triggers cannot create delegated subagent or private sessions")
+	}
+	return ValidateSession(s, agent, false)
+}
+
 // Preview is the opening of an input.
 func Preview(input string) string {
 	input = strings.TrimSpace(input)
@@ -316,12 +419,86 @@ func ValidateSession(s *agentsv1alpha1.RunSessionSettings, agent *agentsv1alpha1
 		if utf8.RuneCountInString(ew.BaseRef) > 255 {
 			return errors.New("session.edgeWorkspace.baseRef must be at most 255 characters")
 		}
+		if ew.ReuseWorkspaceKey != "" && !ValidEdgeIdentifier(ew.ReuseWorkspaceKey) {
+			return errors.New("session.edgeWorkspace.reuseWorkspaceKey must be a valid identifier")
+		}
 		if hasRepository {
 			return errors.New("session.edgeWorkspace and repository are mutually exclusive")
 		}
 		if agent != nil && agent.Spec.Runtime.Harness == nil {
 			return errors.New("session.edgeWorkspace is for a Harness agent")
 		}
+	}
+	if s.Model != "" {
+		if !agentsv1alpha1.ValidHarnessModelID(s.Model) {
+			return errors.New("session.model is not a valid harness model ID")
+		}
+		if agent != nil && agent.Spec.Runtime.Harness == nil {
+			return errors.New("session.model is for a Harness agent")
+		}
+	}
+	if s.ReasoningEffort != "" && !ValidSessionReasoningEffort(s.ReasoningEffort) {
+		return errors.New("session.reasoningEffort must be a lowercase identifier (at most 32 chars)")
+	}
+	if len(s.ConfigOptions) > 16 {
+		return errors.New("session.configOptions must have at most 16 entries")
+	}
+	for k, v := range s.ConfigOptions {
+		if k == "" || len(k) > 128 || v == "" || len(v) > 128 {
+			return errors.New("session.configOptions keys and values must be non-empty and at most 128 chars")
+		}
+		if runnerharness.IsModelOrEffortConfigOption(k, "") {
+			return errors.New("session.configOptions must not set model or effort options; use session.model and session.reasoningEffort")
+		}
+	}
+	if s.Kind != "" && s.Kind != "subagent" {
+		return errors.New("session.kind must be empty or subagent")
+	}
+	if s.Visibility != "" && s.Visibility != "shared" && s.Visibility != "private" {
+		return errors.New("session.visibility must be shared or private")
+	}
+	if s.Kind == "subagent" {
+		if s.ParentSessionID == "" {
+			return errors.New("session.parentSessionId is required when session.kind is subagent")
+		}
+		if s.Subagent == nil {
+			return errors.New("session.subagent is required when session.kind is subagent")
+		}
+		sub := s.Subagent
+		if sub.GroupID == "" || sub.KindLabel == "" || sub.Addon == "" || sub.Role == "" {
+			return errors.New("session.subagent requires groupId, kindLabel, addon, and role")
+		}
+		switch sub.RoleKind {
+		case "worker", "reviewer", "planner", "custom":
+		default:
+			return errors.New("session.subagent.roleKind must be worker, reviewer, planner, or custom")
+		}
+		switch sub.ContextMode {
+		case "parent-snapshot", "artifacts-only", "none":
+		default:
+			return errors.New("session.subagent.contextMode must be parent-snapshot, artifacts-only, or none")
+		}
+		switch sub.WorkerState {
+		case "", "working", "waiting", "blocked", "done", "failed":
+		default:
+			return errors.New("session.subagent.workerState must be working, waiting, blocked, done, or failed")
+		}
+		if utf8.RuneCountInString(sub.Summary) > 120 {
+			return errors.New("session.subagent.summary must be at most 120 characters")
+		}
+		if len(sub.Model) > 128 {
+			return errors.New("session.subagent.model must be at most 128 characters")
+		}
+		// The delegation grant that admits a subagent run names its owner,
+		// shared or private: without one no grant can match.
+		if s.Owner == "" {
+			return errors.New("session.owner is required when session.kind is subagent")
+		}
+		if err := ValidateSubagentGroupStatus(sub.GroupStatus); err != nil {
+			return fmt.Errorf("session.subagent.%w", err)
+		}
+	} else if s.Visibility == "private" {
+		return errors.New("session.visibility private is only allowed for delegated subagent sessions")
 	}
 	return nil
 }
@@ -332,9 +509,30 @@ func NormalizeSession(s *agentsv1alpha1.RunSessionSettings) *agentsv1alpha1.RunS
 		return nil
 	}
 	out := &agentsv1alpha1.RunSessionSettings{
-		Title:   strings.TrimSpace(s.Title),
-		Folder:  strings.TrimSpace(s.Folder),
-		Project: strings.TrimSpace(s.Project),
+		Title:           strings.TrimSpace(s.Title),
+		Folder:          strings.TrimSpace(s.Folder),
+		Project:         strings.TrimSpace(s.Project),
+		Kind:            strings.TrimSpace(s.Kind),
+		ParentSessionID: strings.TrimSpace(s.ParentSessionID),
+		ParentAgentRef:  strings.TrimSpace(s.ParentAgentRef),
+		ParentItemSeq:   s.ParentItemSeq,
+		Visibility:      strings.TrimSpace(s.Visibility),
+		Owner:           strings.TrimSpace(s.Owner),
+		Model:           strings.TrimSpace(s.Model),
+		ReasoningEffort: strings.TrimSpace(s.ReasoningEffort),
+	}
+	if len(s.ConfigOptions) > 0 {
+		opts := make(map[string]string, len(s.ConfigOptions))
+		for k, v := range s.ConfigOptions {
+			key := strings.TrimSpace(k)
+			val := strings.TrimSpace(v)
+			if key != "" && val != "" {
+				opts[key] = val
+			}
+		}
+		if len(opts) > 0 {
+			out.ConfigOptions = opts
+		}
 	}
 	if s.Hidden != nil {
 		v := *s.Hidden
@@ -347,13 +545,38 @@ func NormalizeSession(s *agentsv1alpha1.RunSessionSettings) *agentsv1alpha1.RunS
 			mode = "worktree"
 		}
 		out.EdgeWorkspace = &agentsv1alpha1.RunEdgeWorkspaceSettings{
-			PrimaryFolderID: folderID,
-			Mode:            mode,
-			BaseRef:         strings.TrimSpace(ew.BaseRef),
+			PrimaryFolderID:   folderID,
+			Mode:              mode,
+			BaseRef:           strings.TrimSpace(ew.BaseRef),
+			ReuseWorkspaceKey: strings.TrimSpace(ew.ReuseWorkspaceKey),
 		}
 	}
-	if out.Title == "" && out.Folder == "" && out.Project == "" && out.EdgeWorkspace == nil && out.Hidden == nil {
+	if sub := s.Subagent; sub != nil {
+		copied := sub.DeepCopy()
+		copied.GroupID = strings.TrimSpace(copied.GroupID)
+		copied.GroupTitle = strings.TrimSpace(copied.GroupTitle)
+		copied.KindLabel = strings.TrimSpace(copied.KindLabel)
+		copied.Addon = strings.TrimSpace(copied.Addon)
+		copied.Role = strings.TrimSpace(copied.Role)
+		copied.RoleKind = strings.TrimSpace(copied.RoleKind)
+		copied.ContextMode = strings.TrimSpace(copied.ContextMode)
+		copied.WorkerState = strings.TrimSpace(copied.WorkerState)
+		copied.Summary = strings.TrimSpace(copied.Summary)
+		copied.Model = strings.TrimSpace(copied.Model)
+		out.Subagent = copied
+	}
+	if out.Title == "" && out.Folder == "" && out.Project == "" && out.EdgeWorkspace == nil &&
+		out.Kind == "" && out.ParentSessionID == "" && out.ParentAgentRef == "" &&
+		out.ParentItemSeq == 0 && out.Visibility == "" && out.Owner == "" && out.Subagent == nil &&
+		out.Model == "" && out.ReasoningEffort == "" && len(out.ConfigOptions) == 0 && out.Hidden == nil {
 		return nil
 	}
 	return out
+}
+
+var sessionEffortPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+// ValidSessionReasoningEffort reports whether effort matches the allowed lowercase identifier pattern.
+func ValidSessionReasoningEffort(effort string) bool {
+	return sessionEffortPattern.MatchString(strings.TrimSpace(effort))
 }

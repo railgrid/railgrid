@@ -34,6 +34,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -68,8 +69,10 @@ type upstream struct {
 }
 
 type session struct {
-	secret  string
-	servers map[string]upstream
+	secret     string
+	servers    map[string]upstream
+	cleared    bool
+	sawCleared atomic.Bool
 }
 
 // Proxy is a runner-local loopback HTTP reverse proxy exposing stable local MCP
@@ -196,6 +199,8 @@ func (p *Proxy) UpdateSession(sessionKey string, servers []harness.MCPServer) ([
 		p.sessions[sessionKey] = sess
 	}
 	sess.servers = upstreams
+	sess.cleared = false
+	sess.sawCleared.Store(false)
 
 	proxied := make([]harness.MCPServer, 0, len(servers))
 	escapedKey := url.PathEscape(sessionKey)
@@ -251,8 +256,21 @@ func (p *Proxy) ClearSessionServers(sessionKey string) {
 	p.mu.Lock()
 	if sess := p.sessions[sessionKey]; sess != nil {
 		sess.servers = nil
+		sess.cleared = true
+		sess.sawCleared.Store(false)
 	}
 	p.mu.Unlock()
+}
+
+// SawClearedRequest reports whether sessionKey received a request for a cleared
+// MCP route while idle since its last UpdateSession or ClearSessionServers call.
+// Pooled ACP harnesses that latch an MCP server as failed after seeing 404
+// should be recycled rather than reused.
+func (p *Proxy) SawClearedRequest(sessionKey string) bool {
+	p.mu.RLock()
+	sess := p.sessions[sessionKey]
+	p.mu.RUnlock()
+	return sess != nil && sess.sawCleared.Load()
 }
 
 // RemoveSession drops all upstream MCP routes and revokes the local secret for
@@ -321,24 +339,30 @@ func (p *Proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.RLock()
 	sess := p.sessions[sessionKey]
 	var (
-		secret string
-		up     upstream
-		found  bool
+		secret  string
+		up      upstream
+		found   bool
+		cleared bool
 	)
 	if sess != nil {
 		secret = sess.secret
 		up, found = sess.servers[serverName]
+		cleared = sess.cleared
 	}
-	p.mu.RUnlock()
-
 	if sess == nil || subtle.ConstantTimeCompare([]byte(gotToken), []byte(secret)) != 1 {
+		p.mu.RUnlock()
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	if r.URL.Path != "/mcp/"+sessionKey+"/"+serverName || !found {
+		if cleared && r.URL.Path == "/mcp/"+sessionKey+"/"+serverName {
+			sess.sawCleared.Store(true)
+		}
+		p.mu.RUnlock()
 		http.NotFound(w, r)
 		return
 	}
+	p.mu.RUnlock()
 
 	target := *up.target
 

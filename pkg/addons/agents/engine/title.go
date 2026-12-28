@@ -51,7 +51,7 @@ func (a *Adapter) syncTurnEndSessionSettings(ctx context.Context, session assist
 	if a.store == nil || a.engine == nil {
 		return
 	}
-	if _, isSQ := parseSideQuestionSettings(session.Settings); isSQ {
+	if IsHiddenChildSession(session.Settings) {
 		return
 	}
 	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -62,7 +62,7 @@ func (a *Adapter) syncTurnEndSessionSettings(ctx context.Context, session assist
 	if err != nil || current.ItemSeq <= 0 {
 		return
 	}
-	if _, isSQ := parseSideQuestionSettings(current.Settings); isSQ {
+	if IsHiddenChildSession(current.Settings) {
 		return
 	}
 	items, err := a.turnItems(syncCtx, session.Scope.Cluster, session.ID, turn.ID, current.ItemSeq)
@@ -150,7 +150,7 @@ func flattenReversedItemPages(pages [][]assistant.Item) []assistant.Item {
 // scheduleTitle starts at most one background title job for an untitled
 // interactive session.
 func (a *Adapter) scheduleTitle(session assistant.Session, turn assistant.Turn, allowModel bool) {
-	if Background(turn.Trigger) || strings.TrimSpace(session.Title) != "" {
+	if Background(turn.Trigger) || turn.Trigger == agentsv1alpha1.RunTriggerAddonEvent || strings.TrimSpace(session.Title) != "" {
 		return
 	}
 	key := session.Scope.Cluster + "/" + session.ID

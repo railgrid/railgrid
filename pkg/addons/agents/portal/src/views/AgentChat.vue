@@ -14,7 +14,7 @@
 //
 // Skill commands use AgentRichComposer.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useSlots, watch } from 'vue'
-import { ArrowDown, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, TriangleAlert } from 'lucide-vue-next'
+import { ArrowDown, ArrowLeft, ArrowRight, Check, Circle, Loader2, MessageSquare, MessageSquarePlus, PanelLeft, TriangleAlert } from 'lucide-vue-next'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationHeader from '@portal/agentkit/AIConversationHeader.vue'
 import AIConversationLayout from '@portal/agentkit/AIConversationLayout.vue'
@@ -153,10 +153,10 @@ import { useWorkspaceFileLinks } from '../chat/useWorkspaceFileLinks'
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
-const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; hideDesktopHeaderActionsOnMobile?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean; canOpenFileInWorkbench?: boolean }>(), {
+const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; hideDesktopHeaderActionsOnMobile?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean; canOpenFileInWorkbench?: boolean; drilledBreadcrumb?: { parentTitle: string; role: string; agentRef: string; stateLabel: string; stateTone: 'accent' | 'warning' | 'danger' | 'success' | 'muted'; noParentChat?: boolean } | null }>(), {
   allowHostedProjectSwitch: true,
 })
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus; activeRequestKind?: RequestKind }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-file': [target: FileLinkTarget]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'pull-requests-change': [items: TrackedPullRequest[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus; requestKind?: RequestKind }] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus; activeRequestKind?: RequestKind }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-file': [target: FileLinkTarget]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'pull-requests-change': [items: TrackedPullRequest[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus; requestKind?: RequestKind }]; 'exit-drill': [] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -211,7 +211,7 @@ async function loadSessions(): Promise<void> {
     })
     if (serial !== sessionsSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
     const visibleSessions = page.items.filter(s =>
-      (!isSideQuestionSession(s) && !isHiddenSession(s)) || s.id === props.threadId || s.id === sessionID.value,
+      (!isSideQuestionSession(s) && s.settings?.kind !== 'subagent' && !isHiddenSession(s)) || s.id === props.threadId || s.id === sessionID.value,
     )
     sessions.value = [...visibleSessions].sort((a, b) => compareTimestampsDesc(a.updatedAt, b.updatedAt))
     for (const s of sessions.value) {
@@ -1301,7 +1301,7 @@ function handleRailSearchChange(rawQuery: string): void {
       if (serial !== railSearchSerial || ac.signal.aborted || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
       const projectByName = new Map((props.projects ?? []).map(p => [p.name, p]))
       railRemoteThreads.value = (page?.items ?? [])
-        .filter(s => (!isSideQuestionSession(s) && !isHiddenSession(s)) || s.id === props.threadId || s.id === sessionID.value)
+        .filter(s => (!isSideQuestionSession(s) && s.settings?.kind !== 'subagent' && !isHiddenSession(s)) || s.id === props.threadId || s.id === sessionID.value)
         .map(s => sessionToConversationItem(s, projectByName, page?.matches?.[s.id]?.snippet))
     } catch {
       if (serial !== railSearchSerial || ac.signal.aborted) return
@@ -4183,7 +4183,25 @@ onBeforeUnmount(() => {
         <PanelLeft aria-hidden="true" />
       </button>
       <slot name="leading" />
-      <slot name="heading" :active-session-label="activeSessionLabel" :title-control="titleControl">
+      <div v-if="drilledBreadcrumb" class="agents-drilled-header" data-testid="drilled-worker-header">
+        <button
+          type="button"
+          class="agents-drilled-header__back"
+          :title="`Back to ${drilledBreadcrumb.parentTitle}`"
+          @click="emit('exit-drill')"
+        >
+          <ArrowLeft :size="14" :stroke-width="2" aria-hidden="true" />
+          <span class="agents-drilled-header__parent">{{ drilledBreadcrumb.parentTitle }}</span>
+        </button>
+        <span class="agents-drilled-header__sep" aria-hidden="true">/</span>
+        <span class="agents-drilled-header__role">{{ drilledBreadcrumb.role }}</span>
+        <span class="agents-drilled-header__state" :class="`is-${drilledBreadcrumb.stateTone}`">{{ drilledBreadcrumb.stateLabel }}</span>
+        <span class="agents-drilled-header__meta">
+          <span>{{ drilledBreadcrumb.agentRef }}</span>
+          <span v-if="drilledBreadcrumb.noParentChat" title="Runs independently without the parent conversation history.">· No parent chat</span>
+        </span>
+      </div>
+      <slot v-else name="heading" :active-session-label="activeSessionLabel" :title-control="titleControl">
         <div class="agents-chat-title">
           <strong role="heading" aria-level="2" tabindex="-1">Conversation</strong>
           <ChatTitleControl v-bind="titleControl" />
@@ -4202,7 +4220,7 @@ onBeforeUnmount(() => {
       </span>
       <div v-if="!sideQuestion || $slots.actions" class="agents-chat-actions agents-detail-actions" role="group" aria-label="Agent workspace actions">
         <ThreadVisibilityControl
-          v-if="!sideQuestion && activeSessionKnown"
+          v-if="!sideQuestion && !drilledBreadcrumb && activeSessionKnown"
           :visibility="activeSessionVisibility"
           :persisted="Boolean(sessionID)"
           :session-key="sessionID || 'draft'"
@@ -4216,7 +4234,7 @@ onBeforeUnmount(() => {
           @select-draft="selectDraftVisibility"
           @share="shareActiveSession"
         />
-        <ThreadDockButtons v-if="!sideQuestion && sessionID" :ctx="liveCtx" />
+        <ThreadDockButtons v-if="!sideQuestion && !drilledBreadcrumb && sessionID" :ctx="liveCtx" />
         <slot name="actions" :has-draft="!!draft.trim()" :streaming="composerHasActiveRun" />
       </div>
       <div v-if="sessionID && !messagesHasSnapshot && !loadError" class="agents-chat-head-progress" aria-hidden="true" />

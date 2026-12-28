@@ -75,13 +75,15 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		return assistantengine.Plan{}, fmt.Errorf("runtime.harness.providerRef.name is empty")
 	}
 	chosenModel, effort := strings.TrimSpace(tp.Model), ""
-	if override := strings.TrimSpace(tc.Session.Model); override != "" && chat(tc.Turn.Trigger) && !tp.Background {
+	_, isSubagent := ParseSubagentSettings(tc.Session.Settings)
+	allowSessionConfig := (chat(tc.Turn.Trigger) && !tp.Background) || isSubagent
+	if override := strings.TrimSpace(tc.Session.Model); override != "" && allowSessionConfig {
 		if !agentsv1alpha1.ValidHarnessModelID(override) {
 			return assistantengine.Plan{}, fmt.Errorf("invalid harness model id %q", override)
 		}
 		chosenModel = override
 	}
-	if chat(tc.Turn.Trigger) && chosenModel != "" {
+	if allowSessionConfig {
 		if sessionEffort := sessionReasoningEffort(tc.Session.Settings, chosenModel); sessionEffort != "" {
 			effort = sessionEffort
 		}
@@ -160,7 +162,7 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 	config.MCPServers = append(config.MCPServers, a.harnessSelfMCP(tp, cluster, turn, token)...)
 	// The workspace's add-on tools and its skills reach a harness over MCP
 	// too (harness_workspace.go).
-	system := append(systemPrompt(tp, turn.Trigger, false), a.sideQuestionSystemPrompts(ctx, tc)...)
+	system := append(systemPrompt(tp, turn.Trigger, false), a.parentContextSystemPrompts(ctx, tc)...)
 	if folderWorkspacePrompt != "" {
 		system = append(system, folderWorkspacePrompt)
 	}
@@ -180,6 +182,11 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 		}
 		includeApps := hasApps && !hasLocalWorkspace && tp.Agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessWrite
 		system = append(system, harnessWorkspacePrompt(chat(turn.Trigger), includeApps))
+		if !chat(turn.Trigger) {
+			if subagentAllowsParentUI(tc.Session.Settings) {
+				system = append(system, "The \""+HarnessWorkspaceMCPName+"\" MCP server also provides `read_ui` to inspect HTML and metadata of UI mocks rendered in this or the parent conversation.")
+			}
+		}
 		system = append(system, addonInstructions...)
 	}
 	// Resolve pinned skills and agent-level skillTags into session-invariant
@@ -227,6 +234,8 @@ func (a *Adapter) harnessPlan(ctx context.Context, ws tools.Workspace, tp *TurnP
 			config.OnSessionTitle = func(_ context.Context, title string) {
 				a.scheduleHarnessTitle(scope, sid, title)
 			}
+		}
+		if allowSessionConfig {
 			addr := harness.AddressForEdge(config.Edge)
 			if !hasPromptedHarnessSessionForEdge(tc.Session.RuntimeState, addr) {
 				config.DesiredConfigOptions = clampConfigOptionsForPermissionMode(sessionConfigOptions(tc.Session.Settings), autonomyMode)
