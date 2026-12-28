@@ -677,7 +677,9 @@ func TestRunProcess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := r.run(ctx, nil, "/bin/sh", "-c", "sleep 10"); !errors.Is(err, context.DeadlineExceeded) {
+	// exec: the interrupt is for the tool itself. dash (Debian's sh) forks
+	// sleep and acts on SIGINT only once its child exits.
+	if _, err := r.run(ctx, nil, "/bin/sh", "-c", "exec sleep 10");!errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("cancelled: %v", err)
 	}
 	if time.Since(start) > 5*time.Second {
