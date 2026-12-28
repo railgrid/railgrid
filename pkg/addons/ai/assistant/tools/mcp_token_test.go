@@ -101,6 +101,29 @@ func TestMCPTokenRefreshesAcrossCalls(t *testing.T) {
 	if hits := unauthHits.Load(); hits != 0 {
 		t.Fatalf("expected 0 unauthenticated requests, got %d", hits)
 	}
+
+	// Verify the MCP session remains usable after a transient mint failure.
+	got, err = set.Tools[0].Exec(context.Background(), json.RawMessage(`{}`))
+	if err != nil || got != "pong" {
+		t.Fatalf("post-mint-error Exec: %q, %v", got, err)
+	}
+
+	// An empty/whitespace token fails the call cleanly without sending an unauthenticated request.
+	mintedToken.Store("   ")
+	_, err = set.Tools[0].Exec(context.Background(), json.RawMessage(`{}`))
+	if err == nil || !strings.Contains(err.Error(), "empty token") || !strings.Contains(err.Error(), "MCP server a:") {
+		t.Fatalf("expected prefixed empty token error, got %v", err)
+	}
+	if hits := unauthHits.Load(); hits != 0 {
+		t.Fatalf("expected 0 unauthenticated requests after empty token, got %d", hits)
+	}
+
+	// Verify the MCP session recovers once a valid token is returned again.
+	mintedToken.Store("token-2")
+	got, err = set.Tools[0].Exec(context.Background(), json.RawMessage(`{}`))
+	if err != nil || got != "pong" {
+		t.Fatalf("post-empty-token Exec: %q, %v", got, err)
+	}
 }
 
 func TestHeaderTransportOffOriginSkipsTokenFn(t *testing.T) {

@@ -55,7 +55,7 @@ func ConnectionGitHub(w Workspace, connection string, httpClient *http.Client) S
 		return MCP{
 			Prefix:     connection,
 			Endpoint:   endpoint,
-			Token:      func(context.Context) (string, error) { return resolved.Token, nil },
+			Token:      staticToken(resolved.Token),
 			Headers:    resolved.Headers,
 			OAuth:      resolved.Conn.Spec.IsOAuth(),
 			HTTPClient: client,

@@ -163,6 +163,14 @@ func WorkspaceMCPEndpoint(kcpURL, cluster, group, version string) string {
 	return fmt.Sprintf("%s/clusters/%s/apis/%s/%s/mcp", strings.TrimRight(kcpURL, "/"), cluster, group, version)
 }
 
+func staticToken(token string) func(context.Context) (string, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil
+	}
+	return func(context.Context) (string, error) { return token, nil }
+}
+
 // ConnectionMCP is a Source of the tools of a ToolConnection of type mcp,
 // opened only if the owner's identity may use it.
 func ConnectionMCP(w Workspace, connection string, httpClient *http.Client) Source {
@@ -178,7 +186,7 @@ func ConnectionMCP(w Workspace, connection string, httpClient *http.Client) Sour
 		return MCP{
 			Prefix:     connection,
 			Endpoint:   resolved.Conn.Spec.URL,
-			Token:      func(context.Context) (string, error) { return resolved.Token, nil },
+			Token:      staticToken(resolved.Token),
 			Headers:    resolved.Headers,
 			OAuth:      resolved.Conn.Spec.IsOAuth(),
 			HTTPClient: client,
@@ -205,8 +213,12 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 		endpointScheme, endpointHost = parsed.Scheme, parsed.Host
 	}
 	if m.Token != nil {
-		if _, err := m.Token(ctx); err != nil {
+		tok, err := m.Token(ctx)
+		if err != nil {
 			return Set{}, fmt.Errorf("token for MCP server %s: %w", m.Prefix, err)
+		}
+		if strings.TrimSpace(tok) == "" {
+			return Set{}, fmt.Errorf("token for MCP server %s: empty token", m.Prefix)
 		}
 	}
 	var headers http.Header
@@ -570,6 +582,15 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 				return nil, fmt.Errorf("token for MCP server: %w", err)
 			}
 			token = strings.TrimSpace(token)
+			if token == "" {
+				if r.Body != nil {
+					_ = r.Body.Close()
+				}
+				if h.prefix != "" {
+					return nil, fmt.Errorf("token for MCP server %s: empty token", h.prefix)
+				}
+				return nil, errors.New("token for MCP server: empty token")
+			}
 		}
 		if token != "" {
 			clone.Header.Set("Authorization", "Bearer "+token)
