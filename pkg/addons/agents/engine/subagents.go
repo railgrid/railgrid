@@ -557,7 +557,8 @@ func (a *Adapter) UpdateSubagentGroup(ctx context.Context, req UpdateSubagentGro
 			continueToken := ""
 			for {
 				page, err := a.store.ListSessions(ctx, scope, assistant.Viewer{System: true}, assistantstore.ListSessionsOptions{
-					Archived: archived,
+					Archived:      archived,
+					IncludeHidden: true,
 					SettingsMatch: map[string]string{
 						"kind":            sessionKindSubagent,
 						"parentSessionId": parentSessionID,
@@ -655,6 +656,7 @@ func (a *Adapter) ListSubagentChildren(ctx context.Context, req ListSubagentChil
 		continueToken := ""
 		for {
 			page, err := a.store.ListSessions(ctx, scope, req.Viewer, assistantstore.ListSessionsOptions{
+				IncludeHidden: true,
 				SettingsMatch: map[string]string{
 					"kind":            sessionKindSubagent,
 					"parentSessionId": parentSessionID,

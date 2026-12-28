@@ -457,7 +457,8 @@ func (a *Adapter) subagentGroupHasWorkspaceKey(ctx context.Context, cluster stri
 			continueToken := ""
 			for {
 				page, lerr := a.store.ListSessions(ctx, scope, assistant.Viewer{System: true}, assistantstore.ListSessionsOptions{
-					Archived: archived,
+					Archived:      archived,
+					IncludeHidden: true,
 					SettingsMatch: map[string]string{
 						"kind":            sessionKindSubagent,
 						"parentSessionId": sub.ParentSessionID,

@@ -1461,3 +1461,45 @@ func TestRound4EqualFoldAndContextModeNoneUI(t *testing.T) {
 		t.Fatalf("expected split NUL smuggling stripped, got %s", splitSess.Settings)
 	}
 }
+
+// An unplaced api run's session is stamped hidden (settings.hidden), which
+// keeps it out of Threads; it is still its parent's child.
+func TestSubagentChildrenIncludeHiddenSessions(t *testing.T) {
+	ctx := context.Background()
+	adapter, st, own, coord, _ := testSubagentAdapter(t, []byte("k"))
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	parent, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-main", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Title: "Main",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := own.PutDelegationGrant(ctx, "c1", "sa-orchestrator", coord.Name, parent.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	settings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": parent.ID, "parentAgentRef": coord.Name, "owner": "alice", "hidden": true,
+		"subagent": map[string]any{
+			"groupId": "g-1", "kindLabel": "Orchestrator", "addon": "orchestrator",
+			"role": "Implementer", "roleKind": "worker", "contextMode": "none",
+		},
+	})
+	if _, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-impl", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: settings, Title: "Implementer",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	children, err := adapter.ListSubagentChildren(ctx, ListSubagentChildrenRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, Viewer: assistant.Viewer{User: "alice"},
+	})
+	if err != nil || len(children) != 1 || children[0].SessionID != "s-impl" {
+		t.Fatalf("children: %+v, %v; want the hidden child", children, err)
+	}
+	done := "done"
+	res, err := adapter.UpdateSubagentGroup(ctx, UpdateSubagentGroupRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, GroupID: "g-1", WorkerState: &done, Caller: "sa-orchestrator",
+	})
+	if err != nil || res.UpdatedCount != 1 {
+		t.Fatalf("group update: %+v, %v; want the hidden child updated", res, err)
+	}
+}
