@@ -427,7 +427,7 @@ func (a *Adapter) subagentGroupHasWorkspaceKey(ctx context.Context, cluster stri
 	if owner == "" {
 		owner = strings.TrimSpace(session.CreatedBy)
 	}
-	scopes, err := a.clusterAgentScopes(ctx, cluster)
+	scopes, err := a.clusterAgentScopes(ctx, cluster, nil)
 	if err != nil {
 		return false, err
 	}

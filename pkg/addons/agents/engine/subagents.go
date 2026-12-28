@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,6 +36,28 @@ import (
 
 // ErrSubagentForbidden is returned when a caller fails turnToken or delegation-grant authorization.
 var ErrSubagentForbidden = errors.New("delegated subagent operation forbidden")
+
+// ErrWakeRateLimited is a wake refused because the session has had
+// MaxAddonEventTurnsPerHour wake turns in the last hour: an add-on waking
+// a session, whose turn calls the add-on, which wakes it again, is bounded
+// here, whatever its grant says.
+var ErrWakeRateLimited = errors.New("too many wake turns on the session in the last hour")
+
+// MaxAddonEventTurnsPerHour is how many AddonEvent turns a session admits in
+// a rolling hour. A group of workers each reporting back fits comfortably;
+// a wake loop does not.
+const MaxAddonEventTurnsPerHour = 20
+
+// maxWakeCountItems is how far back WakeSession reads a session's transcript
+// to count its recent wake turns: one input item per turn, so this many
+// turns, of which at most MaxAddonEventTurnsPerHour may be wakes.
+const maxWakeCountItems = 200
+
+// AgentFilter says whether a caller may see one Agent of the workspace, by
+// name: what the virtual workspace asked kcp of the Agent a verb was called
+// on, asked again of every other Agent a cross-agent listing would reach.
+// nil admits every Agent.
+type AgentFilter func(ctx context.Context, agentName string) (bool, error)
 
 // ResolveTurnRequest verifies an MCP turn's HMAC token and mints a delegation grant.
 type ResolveTurnRequest struct {
@@ -105,6 +129,8 @@ type UpdateSubagentGroupRequest struct {
 	Model           *string
 	Caller          string
 	Viewer          assistant.Viewer
+	// AgentAllowed limits the Agents whose sessions are reached (AgentFilter).
+	AgentAllowed AgentFilter
 }
 
 // UpdateSubagentGroupResult reports how many child sessions were updated.
@@ -121,6 +147,8 @@ type ListSubagentChildrenRequest struct {
 	ParentAgentRef  string
 	GroupID         string
 	Viewer          assistant.Viewer
+	// AgentAllowed limits the Agents whose sessions are listed (AgentFilter).
+	AgentAllowed AgentFilter
 }
 
 // SubagentPendingRequest summarizes a pending approval or input request on a
@@ -160,6 +188,14 @@ func (a *Adapter) SigningKey() []byte { return a.signingKey }
 // ResolveTurn verifies the HMAC turnToken for an MCP call, checks that it
 // refers to an interactive chat (or AddonEvent) turn on agent, mints a
 // delegation grant for req.Grantee when set, and returns parent metadata.
+//
+// The grant lasts store.DelegationGrantTTL and is refreshed by every
+// resolve-turn of a later turn of the session, so an add-on the agent keeps
+// calling keeps it, and one it stopped calling loses it. A wake turn
+// (AddonEvent) resolves like a chat turn: the add-on acting for the session's
+// creator is the point of delegation, no person need be present; what bounds
+// an add-on waking a session whose turn wakes it again is WakeSession's rate
+// limit, not this check.
 func (a *Adapter) ResolveTurn(ctx context.Context, req ResolveTurnRequest) (ResolvedParent, error) {
 	if req.Agent == nil {
 		return ResolvedParent{}, fmt.Errorf("%w: agent is required", ErrSubagentForbidden)
@@ -186,9 +222,12 @@ func (a *Adapter) ResolveTurn(ctx context.Context, req ResolveTurnRequest) (Reso
 	if !chat(turn.Trigger) {
 		return ResolvedParent{}, fmt.Errorf("%w: only interactive chat turns may delegate parent threads", ErrSubagentForbidden)
 	}
+	// The grant is on the actor's behalf: the person the turn runs for, or
+	// the one who created the session a wake continued. A turn the system
+	// runs for nobody (a purge's, a sweep's) delegates nothing.
 	actor := strings.TrimSpace(turn.Actor)
 	if actor == "" || actor == "system" || strings.HasPrefix(actor, "system:") {
-		return ResolvedParent{}, fmt.Errorf("%w: turn lacks a verified human actor", ErrSubagentForbidden)
+		return ResolvedParent{}, fmt.Errorf("%w: turn has no actor to delegate for", ErrSubagentForbidden)
 	}
 	scope := assistant.Scope{
 		Cluster:   req.Cluster,
@@ -271,6 +310,9 @@ func (a *Adapter) WakeSession(ctx context.Context, req WakeSessionRequest) (Wake
 	if actor == "" {
 		actor = "system"
 	}
+	if err := a.checkWakeRate(ctx, scope, sess.ID); err != nil {
+		return WakeSessionResult{}, err
+	}
 	eventData := map[string]any{
 		"addonEvent": map[string]any{
 			"source":  strings.TrimSpace(req.Source),
@@ -297,6 +339,49 @@ func (a *Adapter) WakeSession(ctx context.Context, req WakeSessionRequest) (Wake
 		TurnID:    turn.ID,
 		Status:    string(turn.Status),
 	}, nil
+}
+
+// checkWakeRate refuses a wake once the session has had
+// MaxAddonEventTurnsPerHour wake turns in the last hour. A wake turn is
+// known by its input item: StartTurn records TurnRequest.Data on it, and a
+// wake's Data is the addonEvent (WakeSession).
+func (a *Adapter) checkWakeRate(ctx context.Context, scope assistant.Scope, sessionID string) error {
+	if a.engine == nil {
+		return nil
+	}
+	items, err := a.engine.Items(ctx, scope, assistant.Viewer{System: true}, sessionID, assistantstore.ListOptions{
+		Before: math.MaxInt64,
+		Limit:  maxWakeCountItems,
+	})
+	if err != nil {
+		return fmt.Errorf("counting the session's wake turns: %w", err)
+	}
+	since := time.Now().Add(-time.Hour)
+	recent := 0
+	for _, it := range slices.Backward(items) {
+		if it.CreatedAt.Before(since) {
+			break
+		}
+		if it.Type != assistant.ItemUserMessage || !isWakeInput(it.Data) {
+			continue
+		}
+		recent++
+		if recent >= MaxAddonEventTurnsPerHour {
+			return fmt.Errorf("%w: %d in the last hour", ErrWakeRateLimited, recent)
+		}
+	}
+	return nil
+}
+
+// isWakeInput reports whether a turn's input Data is a wake's (WakeSession).
+func isWakeInput(data json.RawMessage) bool {
+	if len(data) == 0 {
+		return false
+	}
+	var d struct {
+		AddonEvent json.RawMessage `json:"addonEvent"`
+	}
+	return json.Unmarshal(data, &d) == nil && len(d.AddonEvent) > 0 && string(d.AddonEvent) != "null"
 }
 
 // SteerSubagent checks whether req.Caller holds a valid delegation grant for a
@@ -390,7 +475,12 @@ func (a *Adapter) buildResolvedParent(ctx context.Context, scope assistant.Scope
 	return out
 }
 
-func (a *Adapter) clusterAgentScopes(ctx context.Context, cluster string) ([]assistant.Scope, error) {
+// clusterAgentScopes is the scope of every Agent of the workspace, read as
+// the add-on. The add-on's own work (a promotion cascading to children, a
+// worktree's owners) passes nil for allowed; a caller's listing passes what
+// kcp lets them see (AgentFilter), so the one Agent kcp authorized the verb
+// on does not open every Agent's sessions to them.
+func (a *Adapter) clusterAgentScopes(ctx context.Context, cluster string, allowed AgentFilter) ([]assistant.Scope, error) {
 	if a.hooks == nil {
 		return nil, errors.New("hooks not configured")
 	}
@@ -405,6 +495,15 @@ func (a *Adapter) clusterAgentScopes(ctx context.Context, cluster string) ([]ass
 	scopes := make([]assistant.Scope, 0, len(list.Items))
 	for i := range list.Items {
 		ag := &list.Items[i]
+		if allowed != nil {
+			ok, err := allowed(ctx, ag.Name)
+			if err != nil {
+				return nil, fmt.Errorf("checking access to agent %q: %w", ag.Name, err)
+			}
+			if !ok {
+				continue
+			}
+		}
 		scopes = append(scopes, assistant.Scope{
 			Cluster:   cluster,
 			OwnerKind: OwnerKind,
@@ -446,7 +545,7 @@ func (a *Adapter) UpdateSubagentGroup(ctx context.Context, req UpdateSubagentGro
 	}
 	parentAgentFilter := strings.TrimSpace(req.ParentAgentRef)
 	roleFilter := strings.TrimSpace(req.Role)
-	scopes, err := a.clusterAgentScopes(ctx, req.Cluster)
+	scopes, err := a.clusterAgentScopes(ctx, req.Cluster, req.AgentAllowed)
 	if err != nil {
 		return UpdateSubagentGroupResult{}, err
 	}
@@ -547,7 +646,7 @@ func (a *Adapter) ListSubagentChildren(ctx context.Context, req ListSubagentChil
 	}
 	parentAgentFilter := strings.TrimSpace(req.ParentAgentRef)
 	groupFilter := strings.TrimSpace(req.GroupID)
-	scopes, err := a.clusterAgentScopes(ctx, req.Cluster)
+	scopes, err := a.clusterAgentScopes(ctx, req.Cluster, req.AgentAllowed)
 	if err != nil {
 		return nil, err
 	}

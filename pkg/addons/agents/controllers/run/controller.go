@@ -361,6 +361,12 @@ func (r *Reconciler) start(ctx context.Context, c client.Client, cluster string,
 	case failed != "":
 		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, failed)
 	}
+	if run.Spec.Trigger == agentsv1alpha1.RunTriggerAddonEvent {
+		// A wake turn is started by agents/{name}/wake on a session, never
+		// by a Run: a Run claiming the trigger would run unattended with a
+		// chat turn's tools and without a background turn's gates.
+		return ctrl.Result{}, r.finish(ctx, c, run, agentsv1alpha1.RunPhaseFailed, agentsv1alpha1.ReasonInvalidSpec, "trigger AddonEvent is a wake turn's (agents/wake), not a Run's")
+	}
 	ns := runs.NormalizeSession(run.Spec.Session)
 	isScheduleDelivery := run.Spec.Delivery != nil && run.Spec.Delivery.Kind == agentsv1alpha1.DeliverySchedule
 	if run.Spec.SessionID != "" && ns != nil {

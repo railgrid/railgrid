@@ -111,5 +111,11 @@ CREATE TABLE IF NOT EXISTS agents_delegation_grants (
     parent_session_id text        NOT NULL,
     owner             text        NOT NULL,
     created_at        timestamptz NOT NULL DEFAULT now(),
+    expires_at        timestamptz NOT NULL DEFAULT now() + interval '24 hours',
     PRIMARY KEY (cluster, grantee, parent_agent, parent_session_id, owner)
 );
+
+ALTER TABLE agents_delegation_grants ADD COLUMN IF NOT EXISTS expires_at timestamptz NOT NULL DEFAULT now() + interval '24 hours';
+
+CREATE INDEX IF NOT EXISTS agents_delegation_grants_session
+    ON agents_delegation_grants (cluster, parent_agent, parent_session_id);

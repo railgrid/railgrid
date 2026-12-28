@@ -27,7 +27,11 @@ const (
 	RunTriggerWakeup    = "wakeup"
 	RunTriggerEvent     = "event"
 	RunTriggerAPI       = "api"
-	RunTriggerChannel    = "channel"
+	RunTriggerChannel = "channel"
+	// RunTriggerAddonEvent is a turn an add-on woke on a session
+	// (agents/{name}/wake), continuing it for the session's creator. It is a
+	// turn's trigger, not a Run's: the Run reconciler fails a Run that
+	// claims it.
 	RunTriggerAddonEvent = "AddonEvent"
 )
 

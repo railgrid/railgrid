@@ -562,11 +562,17 @@ func (s *Store) PutDelegationGrant(ctx context.Context, cluster, grantee, parent
 	if cluster == "" || grantee == "" || parentAgent == "" || parentSessionID == "" || owner == "" {
 		return invalid("cluster, grantee, parent agent, parent session id and owner")
 	}
+	// Sweep what has expired in this cluster on the way: grants are few and
+	// written rarely, so this is cheaper than a sweeper of its own.
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM agents_delegation_grants WHERE cluster = $1 AND expires_at <= now()`, cluster); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO agents_delegation_grants (cluster, grantee, parent_agent, parent_session_id, owner)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT DO NOTHING`,
-		cluster, grantee, parentAgent, parentSessionID, owner)
+		INSERT INTO agents_delegation_grants (cluster, grantee, parent_agent, parent_session_id, owner, expires_at)
+		VALUES ($1, $2, $3, $4, $5, now() + $6::interval)
+		ON CONFLICT (cluster, grantee, parent_agent, parent_session_id, owner)
+		DO UPDATE SET expires_at = EXCLUDED.expires_at`,
+		cluster, grantee, parentAgent, parentSessionID, owner, store.DelegationGrantTTL.String())
 	return err
 }
 
@@ -579,9 +585,18 @@ func (s *Store) HasDelegationGrant(ctx context.Context, cluster, grantee, parent
 		SELECT EXISTS(
 			SELECT 1 FROM agents_delegation_grants
 			WHERE cluster = $1 AND grantee = $2 AND parent_agent = $3 AND parent_session_id = $4 AND owner = $5
+			  AND expires_at > now()
 		)`,
 		cluster, grantee, parentAgent, parentSessionID, owner).Scan(&exists)
 	return exists, err
+}
+
+func (s *Store) DeleteDelegationGrantsBySession(ctx context.Context, cluster, parentAgent, parentSessionID string) error {
+	if cluster == "" || parentAgent == "" || parentSessionID == "" {
+		return invalid("cluster, parent agent and parent session id")
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agents_delegation_grants WHERE cluster = $1 AND parent_agent = $2 AND parent_session_id = $3`, cluster, parentAgent, parentSessionID)
+	return err
 }
 
 func (s *Store) DeleteDelegationGrantsByAgent(ctx context.Context, cluster, parentAgent string) error {
