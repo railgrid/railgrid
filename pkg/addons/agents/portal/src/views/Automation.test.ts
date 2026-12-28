@@ -163,6 +163,22 @@ describe('Automation thread placement and title settings', () => {
 
       state.draft.sessionTitle = ''
       expect(state.specOf('trigger', 'helper').session).toBeUndefined()
+
+      // Editing preserves base.spec.session.hidden for both true and false even when no other session fields are set.
+      expect(state.specOf('trigger', 'helper', {
+        metadata: { name: 't-hidden' },
+        spec: { agentRef: 'helper', webhookRef: 'github', session: { hidden: true } },
+      }).session).toEqual({ hidden: true })
+      expect(state.specOf('trigger', 'helper', {
+        metadata: { name: 't-visible' },
+        spec: { agentRef: 'helper', webhookRef: 'github', session: { hidden: false } },
+      }).session).toEqual({ hidden: false })
+      state.draft.sessionMode = 'folder'
+      state.draft.sessionFolder = 'Ops'
+      expect(state.specOf('schedule', 'helper', {
+        metadata: { name: 's-hidden' },
+        spec: { agentRef: 'helper', type: 'cron', schedule: '0 2 * * *', session: { hidden: true } },
+      }).session).toEqual({ folder: 'Ops', hidden: true })
     } finally {
       dispose()
     }

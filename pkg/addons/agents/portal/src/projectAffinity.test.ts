@@ -167,6 +167,11 @@ describe('projectAffinity', () => {
     expect(latestSessionForProject('c1', 'assistant', 'todo-app', [
       { id: 'sq-only', updatedAt: '2026-12-10T12:00:00Z', settings: { kind: 'side-question', project: 'todo-app', parentSessionId: 's2' } },
     ])).toBeNull()
+
+    expect(latestSessionForProject('c1', 'assistant', 'todo-app', [
+      { id: 's1', updatedAt: '2026-12-09T10:00:00Z', settings: { project: 'todo-app' } },
+      { id: 'hidden-newer', updatedAt: '2026-12-10T12:00:00Z', settings: { project: 'todo-app', hidden: true } },
+    ])).toBe('s1')
   })
 
   it('offers a one-shot primed draft for new projects with trailing space per cluster', () => {
@@ -273,6 +278,7 @@ describe('latestThreadForProject', () => {
     const entries = [
       { agentName: 'a', session: { id: 'old', updatedAt: '2026-12-16T10:00:00Z', settings: { project: 'p' } } },
       { agentName: 'a', session: { id: 'side', updatedAt: '2026-12-16T12:00:00Z', settings: { project: 'p', kind: 'side-question' } } },
+      { agentName: 'a', session: { id: 'hidden', updatedAt: '2026-12-16T12:30:00Z', settings: { project: 'p', hidden: true } } },
       { agentName: 'b', session: { id: 'new', updatedAt: '2026-12-16T11:00:00Z', settings: { project: 'p' } } },
       { agentName: 'a', session: { id: 'other', updatedAt: '2026-12-16T13:00:00Z', settings: { project: 'q' } } },
     ]

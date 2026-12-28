@@ -324,6 +324,10 @@ func scopeArgs(scope assistant.Scope, more ...any) []any {
 // parameters $5 (system) and $6 (user).
 const sVisibleTo = `($5 OR s.visibility = 'shared' OR s.created_by = $6)`
 
+// sVisibleSession filters out hidden sessions on aliased assistant_sessions
+// rows (s) and matches the assistant_sessions_owner_visible partial index.
+const sVisibleSession = `AND COALESCE(s.settings->'hidden', 'false'::jsonb) <> 'true'::jsonb`
+
 func (s *Store) CreateSession(ctx context.Context, session assistant.Session) (assistant.Session, error) {
 	session, err := storeutil.Session(session)
 	if err != nil {
@@ -391,12 +395,17 @@ func (s *Store) ListSessions(ctx context.Context, scope assistant.Scope, viewer 
 	if q := storeutil.NormalizeSearchQuery(opts.Query); q != "" {
 		return s.searchSessions(ctx, scope, viewer, opts, q, settingsFilter, afterTime, afterID, limit)
 	}
+	hiddenPred := ""
+	if !opts.IncludeHidden {
+		hiddenPred = sVisibleSession
+	}
 	sessions, err := queryAll(ctx, s.db, scanSessionWithActiveTurn, `
 		SELECT `+sessionSelectColumns+` FROM assistant_sessions s
 		`+sessionActiveTurnJoin+`
 		WHERE `+sOwnerMatch+` AND `+sVisibleTo+` AND s.archived = $7
 		  AND ($8 = '' OR s.visibility = $8)
 		  AND ($9::jsonb IS NULL OR s.settings @> $9::jsonb)
+		  `+hiddenPred+`
 		  AND ($10::timestamptz IS NULL OR (s.updated_at, s.id) < ($10::timestamptz, $11))
 		ORDER BY s.updated_at DESC, s.id DESC
 		LIMIT $12`,
@@ -515,6 +524,10 @@ func (s *Store) searchSessions(
 		) hit ON true`
 	}
 
+	hiddenPred := ""
+	if !opts.IncludeHidden {
+		hiddenPred = sVisibleSession
+	}
 	query := `
 		WITH matched AS (
 			SELECT ` + sessionSelectColumns + `,
@@ -524,6 +537,7 @@ func (s *Store) searchSessions(
 			WHERE ` + sOwnerMatch + ` AND ` + sVisibleTo + ` AND s.archived = $7
 			  AND ($8 = '' OR s.visibility = $8)
 			  AND ($9::jsonb IS NULL OR s.settings @> $9::jsonb)
+			  ` + hiddenPred + `
 			  AND ($10::timestamptz IS NULL OR (s.updated_at, s.id) < ($10::timestamptz, $11))
 			  AND ` + searchPred + `
 			ORDER BY s.updated_at DESC, s.id DESC

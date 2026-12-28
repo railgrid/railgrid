@@ -236,6 +236,15 @@ type RunSessionSettings struct {
 	// EdgeWorkspace binds the new session to a registered folder on the harness agent's edge.
 	// +optional
 	EdgeWorkspace *RunEdgeWorkspaceSettings `json:"edgeWorkspace,omitempty"`
+
+	// Hidden hides a newly created session from Threads and session lists
+	// (it remains reachable directly by session ID, e.g. from Run detail).
+	// When nil: runs placed in a Folder, Project, or EdgeWorkspace default to
+	// visible (false); unplaced api and delegation runs default to hidden
+	// (true); other triggers (schedule, heartbeat, wakeup, event, channel)
+	// default to visible (false).
+	// +optional
+	Hidden *bool `json:"hidden,omitempty"`
 }
 
 // RunRepository is what a repository run runs against: a code.railgrid.ai

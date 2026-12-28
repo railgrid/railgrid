@@ -655,6 +655,71 @@ func TestSessionsSearchOverTheWire(t *testing.T) {
 	}
 }
 
+func TestSessionsIncludeHiddenOverTheWire(t *testing.T) {
+	var deploys atomic.Int32
+	srv := server(t, &script{}, &deploys)
+
+	var visible, hidden assistant.Session
+	if status, code := invoke(t, srv, "alice", verbs.CreateSession, map[string]any{
+		"title": "Visible run", "visibility": "private",
+	}, &visible); code != "" {
+		t.Fatalf("create visible: %d %s", status, code)
+	}
+	if status, code := invoke(t, srv, "alice", verbs.CreateSession, map[string]any{
+		"title": "Hidden run", "visibility": "private", "settings": map[string]any{"hidden": true},
+	}, &hidden); code != "" {
+		t.Fatalf("create hidden: %d %s", status, code)
+	}
+
+	var defaultPage struct {
+		Items []assistant.Session `json:"items"`
+	}
+	if status, code := invoke(t, srv, "alice", verbs.Sessions, map[string]any{}, &defaultPage); code != "" {
+		t.Fatalf("default sessions: %d %s", status, code)
+	}
+	if len(defaultPage.Items) != 1 || defaultPage.Items[0].ID != visible.ID {
+		t.Fatalf("default sessions = %+v, want [%s]", defaultPage.Items, visible.ID)
+	}
+
+	var falsePage struct {
+		Items []assistant.Session `json:"items"`
+	}
+	if status, code := invoke(t, srv, "alice", verbs.Sessions, map[string]any{"includeHidden": false}, &falsePage); code != "" {
+		t.Fatalf("includeHidden=false sessions: %d %s", status, code)
+	}
+	if len(falsePage.Items) != 1 || falsePage.Items[0].ID != visible.ID {
+		t.Fatalf("includeHidden=false sessions = %+v, want [%s]", falsePage.Items, visible.ID)
+	}
+
+	var includedPage struct {
+		Items []assistant.Session `json:"items"`
+	}
+	if status, code := invoke(t, srv, "alice", verbs.Sessions, map[string]any{"includeHidden": true}, &includedPage); code != "" {
+		t.Fatalf("includeHidden=true sessions: %d %s", status, code)
+	}
+	if len(includedPage.Items) != 2 {
+		t.Fatalf("includeHidden=true sessions = %+v, want 2 items", includedPage.Items)
+	}
+	seen := map[string]bool{}
+	for _, s := range includedPage.Items {
+		seen[s.ID] = true
+	}
+	if !seen[visible.ID] || !seen[hidden.ID] {
+		t.Fatalf("includeHidden=true sessions missing expected IDs: %v", seen)
+	}
+
+	// IncludeHidden never bypasses session privacy for another viewer.
+	var bobPage struct {
+		Items []assistant.Session `json:"items"`
+	}
+	if status, code := invoke(t, srv, "bob", verbs.Sessions, map[string]any{"includeHidden": true}, &bobPage); code != "" {
+		t.Fatalf("bob includeHidden=true sessions: %d %s", status, code)
+	}
+	if len(bobPage.Items) != 0 {
+		t.Fatalf("bob includeHidden=true leaked private sessions: %+v", bobPage.Items)
+	}
+}
+
 func streamStatus(t *testing.T, srv *httptest.Server, who, sessionID string) int {
 	req, _ := http.NewRequest(http.MethodGet, path(srv, verbs.Events)+"?sessionID="+sessionID, nil)
 	req.Header.Set("X-Test-User", who)

@@ -129,7 +129,7 @@ import {
   latestThreadForProject,
 } from '../projectAffinity'
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
-import { isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
+import { isHiddenSession, isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor, type Route } from '../routes'
 import type { AppStore, SliceKey } from '../store'
 import {
@@ -387,6 +387,7 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
         activeSucceeded += 1
         if (activeRes.value.hasMore) completeSnapshot = false
         for (const session of activeRes.value.items) {
+          if (isHiddenSession(session)) continue
           syncSessionProjectFromServer(cluster, name, session)
           const fld = folderFromSession(session)
           if (fld) setSessionFolderCache(cluster, name, session.id, fld)
@@ -401,6 +402,7 @@ async function loadAllThreads(opts?: { silent?: boolean }): Promise<void> {
       if (archivedRes && archivedRes.status === 'fulfilled') {
         if (archivedRes.value.hasMore) completeSnapshot = false
         for (const session of archivedRes.value.items) {
+          if (isHiddenSession(session)) continue
           syncSessionProjectFromServer(cluster, name, session)
           const fld = folderFromSession(session)
           if (fld) setSessionFolderCache(cluster, name, session.id, fld)
@@ -609,7 +611,7 @@ watch(
           if (res.status !== 'fulfilled') continue
           const { name, displayName, page } = res.value
           for (const session of page?.items ?? []) {
-            if (!session?.id || isSideQuestionSession(session)) continue
+            if (!session?.id || isSideQuestionSession(session) || isHiddenSession(session)) continue
             const key = threadKey(name, session.id)
             if (seen.has(key)) continue
             seen.add(key)
@@ -2595,8 +2597,12 @@ async function assignSessionFolder(agentName: string, session: Session, folderNa
     nextSettings.project = resolvedProject
     delete nextSettings.projectUnlinked
   }
-  if (clean) nextSettings.folder = clean
-  else delete nextSettings.folder
+  if (clean) {
+    nextSettings.folder = clean
+    delete nextSettings.hidden
+  } else {
+    delete nextSettings.folder
+  }
   try {
     const updated = await props.api.editSession(agentName, { sessionID: session.id, settings: nextSettings })
     replaceEntryRecord(agentName, updated, { replaceActiveTurn: true })

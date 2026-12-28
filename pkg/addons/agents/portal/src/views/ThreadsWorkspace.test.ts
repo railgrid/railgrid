@@ -3394,6 +3394,30 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(chatSource).toContain('const boundProjectForContext = props.activeProject?.trim()')
     expect(workspaceSource).toContain(':active-project="activeProjectName || undefined"')
     expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"')
+
+    // Self-healing project affinity on a hidden run session absent from the rail
+    // (fallbackSession deep-link path) must preserve hidden: true so viewing a run
+    // or syncing apps__* tool signals never unhides it.
+    sessions.value = []
+    persistedProjectsBySession.clear()
+    seenProjectToolItems.clear()
+    editSession.mockClear()
+    runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-hidden', {
+      session: { id: 'chat-hidden', settings: { project: 'chicago-weather', hidden: true, reasoningEffortByModel: { m1: 'high' } } },
+      items: [{ id: 'tool-1', type: 'tool_call', status: 'completed' }],
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(editSession).toHaveBeenCalledTimes(1)
+    expect(editSession).toHaveBeenCalledWith('workspace-assistant', {
+      sessionID: 'chat-hidden',
+      settings: {
+        project: 'chicago-weather-hub',
+        projects: ['chicago-weather-hub', 'chicago-weather'],
+        hidden: true,
+        reasoningEffortByModel: { m1: 'high' },
+      },
+    })
   })
 
   it('keeps user workbench anchor on read-only live signals and avoids stripping secondary projects on intra-group drop', () => {
@@ -6171,6 +6195,24 @@ describe('ThreadsWorkspace remote content search and snippets', () => {
         createdAt: '2026-11-01T00:00:00Z',
         updatedAt: '2026-11-01T01:00:00Z',
       }
+      const hiddenLoaded = {
+        id: 's-hidden-loaded',
+        title: 'Hidden run loaded',
+        visibility: 'private',
+        createdBy: 'u-1',
+        settings: { hidden: true },
+        createdAt: '2026-12-20T00:00:00Z',
+        updatedAt: '2026-12-20T02:00:00Z',
+      }
+      const hiddenHit = {
+        id: 's-hidden-hit',
+        title: 'Hidden run 1446',
+        visibility: 'private',
+        createdBy: 'u-1',
+        settings: { hidden: true },
+        createdAt: '2026-11-01T00:00:00Z',
+        updatedAt: '2026-11-01T02:00:00Z',
+      }
       const agents = [{ metadata: { name: 'codex' }, spec: { displayName: 'Codex', runtime: { type: 'Model' } } }]
       const fakeStore = reactive({
         agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
@@ -6185,8 +6227,14 @@ describe('ThreadsWorkspace remote content search and snippets', () => {
       const sessionsSpy = vi.fn(async (_agent: string, opts?: { archived?: boolean; query?: string; limit?: number }, _signal?: AbortSignal) => {
         if (opts?.query === '1446') {
           return {
-            items: [olderHit],
+            items: [hiddenHit, olderHit],
             matches: {
+              's-hidden-hit': {
+                matchedIn: 'content',
+                snippet: 'hidden PR #1446',
+                itemSeq: 1,
+                itemType: 'agent_message',
+              },
               's-older': {
                 matchedIn: 'content',
                 snippet: 'updated PR #1446 (commit 3a8cdb01b)',
@@ -6196,7 +6244,7 @@ describe('ThreadsWorkspace remote content search and snippets', () => {
             },
           }
         }
-        return { items: opts?.archived ? [] : [loaded] }
+        return { items: opts?.archived ? [] : [hiddenLoaded, loaded] }
       })
       const fakeApi = {
         cluster: 'c-search',
@@ -6586,13 +6634,15 @@ describe('mobile thread header and details sheet polish', () => {
       await flushAsync()
       expect(setupState.unreadKeys.value).not.toContain('assistant-a:s-bg')
 
-      // 2. assignSessionFolder preserves authoritative activeTurnID/activeTurnStatus returned by editSession.
+      // 2. assignSessionFolder preserves authoritative activeTurnID/activeTurnStatus returned by editSession
+      // and clears hidden: true when explicitly placing a session into a folder.
       const bgEntry = setupState.activeEntries.value.find(e => e.session.id === 's-bg')!
-      await setupState.assignSessionFolder('assistant-a', bgEntry.session, 'Work')
+      await setupState.assignSessionFolder('assistant-a', { ...bgEntry.session, settings: { ...(bgEntry.session.settings as Record<string, unknown> | undefined), hidden: true } }, 'Work')
       const bgAfterFolder = setupState.activeEntries.value.find(e => e.session.id === 's-bg')!
       expect(bgAfterFolder.session.activeTurnID).toBe('t-run-1')
       expect(bgAfterFolder.session.activeTurnStatus).toBe('running')
       expect((bgAfterFolder.session.settings as Record<string, unknown>)?.folder).toBe('Work')
+      expect((bgAfterFolder.session.settings as Record<string, unknown>)?.hidden).toBeUndefined()
       // Still running, so still excluded from unreadKeys even though editSession bumped updatedAt.
       expect(setupState.unreadKeys.value).not.toContain('assistant-a:s-bg')
 

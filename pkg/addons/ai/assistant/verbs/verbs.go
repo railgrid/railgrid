@@ -168,10 +168,11 @@ func (j journal) WatchEphemeral(ctx context.Context, _, sessionID string) (<-cha
 // Inputs and results of the verbs.
 
 type sessionsInput struct {
-	Archived bool   `json:"archived,omitempty"`
-	Query    string `json:"query,omitempty"`
-	Limit    int    `json:"limit,omitempty"`
-	Continue string `json:"continue,omitempty"`
+	Archived      bool   `json:"archived,omitempty"`
+	IncludeHidden bool   `json:"includeHidden,omitempty"`
+	Query         string `json:"query,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
+	Continue      string `json:"continue,omitempty"`
 }
 
 type sessionsResult struct {
@@ -257,7 +258,7 @@ func (h *handler) verb(name string) verbFunc {
 					return nil, err
 				}
 			}
-			page, err := e.Sessions(ctx, c.scope, c.viewer, store.ListSessionsOptions{Archived: in.Archived, Query: in.Query, Limit: in.Limit, Continue: in.Continue})
+			page, err := e.Sessions(ctx, c.scope, c.viewer, store.ListSessionsOptions{Archived: in.Archived, IncludeHidden: in.IncludeHidden, Query: in.Query, Limit: in.Limit, Continue: in.Continue})
 			if err != nil {
 				return nil, err
 			}

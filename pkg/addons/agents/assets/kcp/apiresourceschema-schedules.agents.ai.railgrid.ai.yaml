@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261224-37b8323df.schedules.agents.ai.railgrid.ai
+  name: v261228-a7c7acee12.schedules.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -116,6 +116,15 @@ spec:
                     custom folder (session.settings.folder).
                   maxLength: 128
                   type: string
+                hidden:
+                  description: |-
+                    Hidden hides a newly created session from Threads and session lists
+                    (it remains reachable directly by session ID, e.g. from Run detail).
+                    When nil: runs placed in a Folder, Project, or EdgeWorkspace default to
+                    visible (false); unplaced api and delegation runs default to hidden
+                    (true); other triggers (schedule, heartbeat, wakeup, event, channel)
+                    default to visible (false).
+                  type: boolean
                 project:
                   description: |-
                     Project associates the new session with an Apps Project (session.settings.project / projects).

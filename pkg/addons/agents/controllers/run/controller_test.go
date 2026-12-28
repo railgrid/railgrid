@@ -370,3 +370,123 @@ func TestRunSessionMapsTitleFolderAndProjectToEngine(t *testing.T) {
 		t.Errorf("fallback CJK title bytes = %d, want %d (120 runes)", len(got), len(wantFallback))
 	}
 }
+
+func TestRunSessionHiddenDefaultsAndOverrides(t *testing.T) {
+	ctx := context.Background()
+	boolPtr := func(v bool) *bool { return &v }
+	cases := []struct {
+		name       string
+		trigger    string
+		session    *agentsv1alpha1.RunSessionSettings
+		wantHidden bool
+	}{
+		{
+			name:       "unplaced api run defaults hidden",
+			trigger:    agentsv1alpha1.RunTriggerAPI,
+			wantHidden: true,
+		},
+		{
+			name:       "unplaced delegation run defaults hidden",
+			trigger:    agentsv1alpha1.RunTriggerDelegation,
+			wantHidden: true,
+		},
+		{
+			name:       "api run with folder defaults visible",
+			trigger:    agentsv1alpha1.RunTriggerAPI,
+			session:    &agentsv1alpha1.RunSessionSettings{Folder: "factory"},
+			wantHidden: false,
+		},
+		{
+			name:       "api run with project defaults visible",
+			trigger:    agentsv1alpha1.RunTriggerAPI,
+			session:    &agentsv1alpha1.RunSessionSettings{Project: "todo-app"},
+			wantHidden: false,
+		},
+		{
+			name:       "api run with edgeWorkspace defaults visible",
+			trigger:    agentsv1alpha1.RunTriggerAPI,
+			session:    &agentsv1alpha1.RunSessionSettings{EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{PrimaryFolderID: "railgrid"}},
+			wantHidden: false,
+		},
+		{
+			name:       "unplaced schedule run defaults visible",
+			trigger:    agentsv1alpha1.RunTriggerSchedule,
+			wantHidden: false,
+		},
+		{
+			name:       "unplaced event run defaults visible",
+			trigger:    agentsv1alpha1.RunTriggerEvent,
+			wantHidden: false,
+		},
+		{
+			name:       "explicit hidden=false overrides unplaced api default",
+			trigger:    agentsv1alpha1.RunTriggerAPI,
+			session:    &agentsv1alpha1.RunSessionSettings{Hidden: boolPtr(false)},
+			wantHidden: false,
+		},
+		{
+			name:       "explicit hidden=true overrides schedule default",
+			trigger:    agentsv1alpha1.RunTriggerSchedule,
+			session:    &agentsv1alpha1.RunSessionSettings{Hidden: boolPtr(true)},
+			wantHidden: true,
+		},
+		{
+			name:       "explicit hidden=true overrides folder default",
+			trigger:    agentsv1alpha1.RunTriggerAPI,
+			session:    &agentsv1alpha1.RunSessionSettings{Folder: "factory", Hidden: boolPtr(true)},
+			wantHidden: true,
+		},
+		{
+			name:       "explicit hidden=true overrides edgeWorkspace default",
+			trigger:    agentsv1alpha1.RunTriggerAPI,
+			session:    &agentsv1alpha1.RunSessionSettings{EdgeWorkspace: &agentsv1alpha1.RunEdgeWorkspaceSettings{PrimaryFolderID: "railgrid"}, Hidden: boolPtr(true)},
+			wantHidden: true,
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime := agentsv1alpha1.AgentRuntime{}
+			if tc.session != nil && tc.session.EdgeWorkspace != nil {
+				runtime.Harness = &agentsv1alpha1.AgentHarnessRuntime{}
+			}
+			agent := &agentsv1alpha1.Agent{
+				ObjectMeta: metav1.ObjectMeta{Name: "helper", UID: "agent-uid"},
+				Spec:       agentsv1alpha1.AgentSpec{Runtime: runtime},
+			}
+			c := fakes.Client(agent)
+			s := memory.New()
+			eng := &fakeEngine{turns: assistantmemory.New()}
+			r := &Reconciler{Manager: fakes.Manager{C: c}, Store: s, Engine: eng, Turns: eng.turns, Key: []byte("test-key")}
+			runName := "helper-hidden-" + string(rune('a'+i))
+			if _, _, err := runs.Create(ctx, c, s, fakes.Cluster, runs.Request{
+				Agent:   agent,
+				Name:    runName,
+				Trigger: tc.trigger,
+				Input:   "do something",
+				Session: tc.session,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			reconcileRun(t, r, c, runName)
+			if len(eng.requests) != 1 {
+				t.Fatalf("requests = %d, want 1", len(eng.requests))
+			}
+			var settings map[string]any
+			if len(eng.requests[0].Settings) > 0 {
+				if err := json.Unmarshal(eng.requests[0].Settings, &settings); err != nil {
+					t.Fatalf("unmarshal settings %s: %v", eng.requests[0].Settings, err)
+				}
+			}
+			gotHidden, _ := settings["hidden"].(bool)
+			if gotHidden != tc.wantHidden {
+				t.Errorf("hidden = %v (settings=%s), want %v", gotHidden, eng.requests[0].Settings, tc.wantHidden)
+			}
+			if !tc.wantHidden {
+				if _, exists := settings["hidden"]; exists {
+					t.Errorf("expected hidden key omitted when false, got settings=%s", eng.requests[0].Settings)
+				}
+			}
+		})
+	}
+}

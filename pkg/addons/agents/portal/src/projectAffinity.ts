@@ -5,6 +5,7 @@
 
 import { ref } from 'vue'
 import { compareTimestampsDesc } from '@portal/agentkit/thread/sessionFreshness'
+import { isHiddenSession } from './sessionPagination'
 import type { Item, Session } from './types'
 
 // Reactive tick bumped whenever any in-memory session-project cache changes so
@@ -197,14 +198,14 @@ export function latestSessionForProject(
 ): string | null {
   const ordered = [...sessions].sort((a, b) => compareTimestampsDesc(a.updatedAt, b.updatedAt))
   for (const session of ordered) {
-    if (session.settings?.kind === 'side-question') continue
+    if (session.settings?.kind === 'side-question' || isHiddenSession(session)) continue
     if (resolveSessionProjects(cluster, agentName, session).includes(projectName)) return session.id
   }
   return null
 }
 
 // latestThreadForProject is the most recently updated thread of a project
-// among entries (side questions excluded), or null when it has none.
+// among entries (side questions and hidden sessions excluded), or null when it has none.
 export function latestThreadForProject<T extends { agentName: string; session: Pick<Session, 'id' | 'updatedAt' | 'settings'> }>(
   projectName: string,
   entries: readonly T[],
@@ -212,7 +213,7 @@ export function latestThreadForProject<T extends { agentName: string; session: P
 ): T | null {
   const ordered = [...entries].sort((a, b) => compareTimestampsDesc(a.session.updatedAt, b.session.updatedAt))
   for (const entry of ordered) {
-    if (entry.session.settings?.kind === 'side-question') continue
+    if (entry.session.settings?.kind === 'side-question' || isHiddenSession(entry.session)) continue
     if (projectOf(entry) === projectName) return entry
   }
   return null

@@ -59,7 +59,7 @@ import {
   takeProjectPromptHandoff,
 } from '../projectAffinity'
 import { setSessionFolderCache } from '../threadFolders'
-import { listSessionsWithTargetCount } from '../sessionPagination'
+import { isHiddenSession, isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
 import { readAssistantThreadPins, removeAssistantThreadPin, toggleAssistantThreadPin } from '@portal/agentkit/threadPins'
 import {
   markAssistantThreadRead, markAssistantThreadUnread, reconcileAssistantThreadReadState, removeAssistantThreadReadState,
@@ -211,7 +211,7 @@ async function loadSessions(): Promise<void> {
     })
     if (serial !== sessionsSerial || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
     const visibleSessions = page.items.filter(s =>
-      s.settings?.kind !== 'side-question' || s.id === props.threadId || s.id === sessionID.value,
+      (!isSideQuestionSession(s) && !isHiddenSession(s)) || s.id === props.threadId || s.id === sessionID.value,
     )
     sessions.value = [...visibleSessions].sort((a, b) => compareTimestampsDesc(a.updatedAt, b.updatedAt))
     for (const s of sessions.value) {
@@ -1301,7 +1301,7 @@ function handleRailSearchChange(rawQuery: string): void {
       if (serial !== railSearchSerial || ac.signal.aborted || !authorityIsCurrent(authority, { ignoreRoute: true }) || props.name !== name) return
       const projectByName = new Map((props.projects ?? []).map(p => [p.name, p]))
       railRemoteThreads.value = (page?.items ?? [])
-        .filter(s => s.settings?.kind !== 'side-question' || s.id === props.threadId || s.id === sessionID.value)
+        .filter(s => (!isSideQuestionSession(s) && !isHiddenSession(s)) || s.id === props.threadId || s.id === sessionID.value)
         .map(s => sessionToConversationItem(s, projectByName, page?.matches?.[s.id]?.snippet))
     } catch {
       if (serial !== railSearchSerial || ac.signal.aborted) return

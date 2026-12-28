@@ -180,6 +180,9 @@ func (s *Store) ListSessions(_ context.Context, scope assistant.Scope, viewer as
 		if opts.Visibility != "" && session.Visibility != opts.Visibility {
 			continue
 		}
+		if !opts.IncludeHidden && storeutil.IsHiddenSession(session.Settings) {
+			continue
+		}
 		if !storeutil.SettingsMatch(session.Settings, opts.SettingsMatch) {
 			continue
 		}

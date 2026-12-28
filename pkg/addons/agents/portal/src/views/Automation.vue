@@ -679,15 +679,17 @@ function focusInvalidField(): void {
   })
 }
 
-function draftSession(): RunSessionSettings | undefined {
+function draftSession(base?: Automation): RunSessionSettings | undefined {
   const title = draft.sessionTitle.trim()
   const folder = draft.sessionMode === 'folder' ? draft.sessionFolder.trim() : ''
   const project = draft.sessionMode === 'project' ? draft.sessionProject.trim() : ''
-  if (!title && !folder && !project) return undefined
+  const hidden = base?.spec.session?.hidden
+  if (!title && !folder && !project && hidden === undefined) return undefined
   return {
     ...(title ? { title } : {}),
     ...(folder ? { folder } : {}),
     ...(project ? { project } : {}),
+    ...(hidden !== undefined ? { hidden } : {}),
   }
 }
 
@@ -695,7 +697,7 @@ function draftSession(): RunSessionSettings | undefined {
 // the resourceVersion it was read at, so fields the form does not show are
 // carried over from the object.
 function specOf(kind: AutomationKind, agent: string, base?: Automation): Schedule['spec'] | Trigger['spec'] {
-  const session = draftSession()
+  const session = draftSession(base)
   if (kind === 'schedule') {
     const trimmedZone = draft.timeZone.trim()
     const spec: Schedule['spec'] = {

@@ -78,4 +78,29 @@ describe('threadActions helpers', () => {
       reasoningEffortByModel: { 'gpt-6-luna': 'high' },
     })
   })
+
+  it('clears hidden when explicitly placing a session into a project or folder, while leaving unfiled state intact', () => {
+    const hiddenSession = {
+      settings: {
+        hidden: true,
+        reasoningEffortByModel: { 'gpt-6-luna': 'high' },
+      },
+    }
+
+    expect(buildMoveSessionSettings(hiddenSession, null, { kind: 'project', name: 'todo-app' })).toEqual({
+      project: 'todo-app',
+      projects: ['todo-app'],
+      reasoningEffortByModel: { 'gpt-6-luna': 'high' },
+    })
+
+    expect(buildMoveSessionSettings(hiddenSession, null, { kind: 'folder', name: 'Work' })).toEqual({
+      folder: 'Work',
+      reasoningEffortByModel: { 'gpt-6-luna': 'high' },
+    })
+
+    expect(buildMoveSessionSettings(hiddenSession, null, { kind: 'none' })).toEqual({
+      hidden: true,
+      reasoningEffortByModel: { 'gpt-6-luna': 'high' },
+    })
+  })
 })
