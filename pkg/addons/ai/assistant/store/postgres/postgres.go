@@ -324,6 +324,10 @@ func scopeArgs(scope assistant.Scope, more ...any) []any {
 // parameters $5 (system) and $6 (user).
 const sVisibleTo = `($5 OR s.visibility = 'shared' OR s.created_by = $6)`
 
+// sVisibleSession filters out hidden sessions on aliased assistant_sessions
+// rows (s) and matches the assistant_sessions_owner_visible partial index.
+const sVisibleSession = `AND COALESCE(s.settings->'hidden', 'false'::jsonb) <> 'true'::jsonb`
+
 func (s *Store) CreateSession(ctx context.Context, session assistant.Session) (assistant.Session, error) {
 	session, err := storeutil.Session(session)
 	if err != nil {
@@ -393,7 +397,7 @@ func (s *Store) ListSessions(ctx context.Context, scope assistant.Scope, viewer 
 	}
 	hiddenPred := ""
 	if !opts.IncludeHidden {
-		hiddenPred = `AND COALESCE(s.settings->'hidden', 'false'::jsonb) <> 'true'::jsonb`
+		hiddenPred = sVisibleSession
 	}
 	sessions, err := queryAll(ctx, s.db, scanSessionWithActiveTurn, `
 		SELECT `+sessionSelectColumns+` FROM assistant_sessions s
@@ -522,7 +526,7 @@ func (s *Store) searchSessions(
 
 	hiddenPred := ""
 	if !opts.IncludeHidden {
-		hiddenPred = `AND COALESCE(s.settings->'hidden', 'false'::jsonb) <> 'true'::jsonb`
+		hiddenPred = sVisibleSession
 	}
 	query := `
 		WITH matched AS (
