@@ -890,9 +890,10 @@ func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage, assistant.Vis
 				owner = s.Owner
 			}
 			settingsMap["subagent"] = subCopy
-			if s.Visibility == "private" {
+			switch s.Visibility {
+			case "private":
 				vis = assistant.VisibilityPrivate
-			} else if s.Visibility == "shared" {
+			case "shared":
 				vis = assistant.VisibilityShared
 			}
 		}

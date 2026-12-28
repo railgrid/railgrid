@@ -48,8 +48,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
-	runnerharness "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store"
+	runnerharness "github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
 
 // maxPreview bounds spec.inputPreview.
@@ -64,9 +64,9 @@ type Request struct {
 	Agent *agentsv1alpha1.Agent
 	// Name is the Run's name; empty derives one from IdempotencyKey, else a
 	// random one.
-	Name           string
-	Trigger        string
-	Input          string
+	Name            string
+	Trigger         string
+	Input           string
 	SessionID       string
 	Session         *agentsv1alpha1.RunSessionSettings
 	SubagentGroupID string
@@ -75,7 +75,7 @@ type Request struct {
 	// run.Name and run.UID, patched onto the Run alongside RunInputStored.
 	SignAnnotations func(*agentsv1alpha1.Run) map[string]string
 	Delivery        *agentsv1alpha1.RunDelivery
-	IdempotencyKey string
+	IdempotencyKey  string
 	// HarnessSettings and Repository are a harness run's.
 	HarnessSettings *agentsv1alpha1.RunHarnessSettings
 	Repository      *agentsv1alpha1.RunRepository
