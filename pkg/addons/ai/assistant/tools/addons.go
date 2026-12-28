@@ -105,7 +105,7 @@ func (d *AddonEndpoints) Sources(ctx context.Context, cluster string, token func
 			out = append(out, MCP{
 				Prefix:     b.addon,
 				Endpoint:   WorkspaceMCPEndpoint(d.base.String(), cluster, group, version),
-				Token:      func(context.Context) (string, error) { return bearer, nil },
+				Token:      token,
 				HTTPClient: d.client,
 				// An add-on the owner's identity may not use is not offered,
 				// and that is no failure: its mcp is a person's grant.

@@ -163,6 +163,14 @@ func WorkspaceMCPEndpoint(kcpURL, cluster, group, version string) string {
 	return fmt.Sprintf("%s/clusters/%s/apis/%s/%s/mcp", strings.TrimRight(kcpURL, "/"), cluster, group, version)
 }
 
+func staticToken(token string) func(context.Context) (string, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil
+	}
+	return func(context.Context) (string, error) { return token, nil }
+}
+
 // ConnectionMCP is a Source of the tools of a ToolConnection of type mcp,
 // opened only if the owner's identity may use it.
 func ConnectionMCP(w Workspace, connection string, httpClient *http.Client) Source {
@@ -178,7 +186,7 @@ func ConnectionMCP(w Workspace, connection string, httpClient *http.Client) Sour
 		return MCP{
 			Prefix:     connection,
 			Endpoint:   resolved.Conn.Spec.URL,
-			Token:      func(context.Context) (string, error) { return resolved.Token, nil },
+			Token:      staticToken(resolved.Token),
 			Headers:    resolved.Headers,
 			OAuth:      resolved.Conn.Spec.IsOAuth(),
 			HTTPClient: client,
@@ -204,12 +212,13 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 	if parsed, perr := url.Parse(m.Endpoint); perr == nil {
 		endpointScheme, endpointHost = parsed.Scheme, parsed.Host
 	}
-	var token string
 	if m.Token != nil {
-		var err error
-		token, err = m.Token(ctx)
+		tok, err := m.Token(ctx)
 		if err != nil {
 			return Set{}, fmt.Errorf("token for MCP server %s: %w", m.Prefix, err)
+		}
+		if strings.TrimSpace(tok) == "" {
+			return Set{}, fmt.Errorf("token for MCP server %s: empty token", m.Prefix)
 		}
 	}
 	var headers http.Header
@@ -222,9 +231,21 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 		}
 		headers.Set(turnTokenHeader, m.TurnToken)
 	}
-	if token != "" || len(headers) > 0 {
+	if m.Token != nil {
 		authed := *httpClient
-		authed.Transport = headerTransport{headers: headers, token: token, scheme: endpointScheme, host: endpointHost, base: transport(httpClient)}
+		authed.Transport = &RefreshingBearerTransport{
+			Base:             transport(httpClient),
+			Token:            m.Token,
+			Scheme:           endpointScheme,
+			Host:             endpointHost,
+			PreserveExisting: true,
+			ErrorPrefix:      fmt.Sprintf("token for MCP server %s", m.Prefix),
+		}
+		httpClient = &authed
+	}
+	if len(headers) > 0 {
+		authed := *httpClient
+		authed.Transport = headerTransport{headers: headers, scheme: endpointScheme, host: endpointHost, base: transport(httpClient)}
 		httpClient = &authed
 	}
 	var unauth *statusWatcher
