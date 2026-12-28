@@ -18,10 +18,8 @@ package tenancy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"hash/crc32"
-	"net/http"
 	"sort"
 	"strconv"
 
@@ -307,21 +305,7 @@ func (m *Manager) checkFreeOrgMemberQuota(ctx context.Context, org *tenancyv1alp
 	err = quota.CheckFreeOrgMemberQuota(ctx, org.Name, m.freeOrgMembers, quota.CounterFunc(func(context.Context) (int32, error) {
 		return int32(len(roles)), nil
 	}))
-	var exceeded *quota.QuotaExceededError
-	if errors.As(err, &exceeded) {
-		limitLabel := fmt.Sprintf("%d members", exceeded.Cap)
-		if exceeded.Cap == 1 {
-			limitLabel = "1 member"
-		}
-		return &apierrors.StatusError{ErrStatus: metav1.Status{
-			Status:  metav1.StatusFailure,
-			Code:    http.StatusConflict,
-			Reason:  "QuotaExceeded",
-			Message: fmt.Sprintf("this organization is on the free plan and has reached its limit of %s; remove a member, or upgrade the organization to a larger plan", limitLabel),
-			Details: &metav1.StatusDetails{Kind: "members"},
-		}}
-	}
-	return err
+	return quotaStatusError(err)
 }
 
 func (m *Manager) createMembership(ctx context.Context, req *resource.Request, obj runtime.Object) (runtime.Object, error) {

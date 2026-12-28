@@ -154,7 +154,10 @@ the audit sink. The hub needs nothing: it finds metering through the
 ConfigMap `metering-endpoints` and the Secret `metering-admin` that init
 writes, and `/services/billing` is already among the paths kcp forwards to
 it. `spec.hub.meteringDefaultPlan` defaults to `spec.metering.defaultPlan`,
-and `spec.hub.freeOrgsPerUser` caps the shared organizations on it.
+`spec.hub.freeOrgsPerUser` caps how many shared organizations a user may
+administer on it, and `spec.hub.freeOrgMembers` caps distinct members
+(including pending email invitations) in each shared organization on it
+(3 by default; 0 disables the cap).
 
 ```yaml
 spec:
@@ -200,3 +203,4 @@ cannot change a production Organization.
 | Webhook deliveries are refused by metering | The signing secret is not the destination's. |
 | Webhook deliveries fail with 503 | Metering is unreachable from the hub, or is not serving billing. Stripe retries. |
 | A second free Organization is refused | `--free-orgs-per-user` (1 by default): a user gets that many Organizations on the default plan. Move one to a paid plan, or raise `User.spec.quota.freeOrganizations`. |
+| Adding a 4th member to a free Organization returns 409 | `--free-org-members` / `spec.hub.freeOrgMembers` (3 by default; 0 disables): shared Organizations on the default plan are capped at that many distinct users (including pending email invitations). Remove a member, upgrade the Organization to a paid plan, or raise the flag/field. |

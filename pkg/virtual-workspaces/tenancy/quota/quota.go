@@ -95,7 +95,7 @@ func (f CounterFunc) Count(ctx context.Context) (int32, error) { return f(ctx) }
 // carries structured fields so the REST handler can answer 409 with a
 // machine-readable hint.
 type QuotaExceededError struct {
-	// Kind is KindOrganizations or KindFreeOrganizations.
+	// Kind is KindOrganizations, KindFreeOrganizations, or KindFreeOrgMembers.
 	Kind  string
 	Owner string
 	Count int32

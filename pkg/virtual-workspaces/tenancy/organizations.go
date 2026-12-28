@@ -208,13 +208,7 @@ func (m *Manager) createOrganization(ctx context.Context, req *resource.Request,
 	}
 	if err := m.checkOrganizationQuota(ctx, req.User); err != nil {
 		unlock()
-		var exceeded *quota.QuotaExceededError
-		if errors.As(err, &exceeded) {
-			return nil, &apierrors.StatusError{ErrStatus: metav1.Status{
-				Status: metav1.StatusFailure, Code: http.StatusConflict, Reason: "QuotaExceeded", Message: quotaMessage(exceeded),
-			}}
-		}
-		return nil, err
+		return nil, quotaStatusError(err)
 	}
 	created, err := m.client.Organizations().Create(ctx, &tenancyv1alpha1.Organization{
 		ObjectMeta: metav1.ObjectMeta{
@@ -406,8 +400,32 @@ func (m *Manager) countFreeOrganizations(ctx context.Context, user string, creat
 	return n, nil
 }
 
+func quotaStatusError(err error) error {
+	var exceeded *quota.QuotaExceededError
+	if !errors.As(err, &exceeded) {
+		return err
+	}
+	var details *metav1.StatusDetails
+	if exceeded.Kind == quota.KindFreeOrgMembers {
+		details = &metav1.StatusDetails{Kind: "members"}
+	}
+	return &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status:  metav1.StatusFailure,
+		Code:    http.StatusConflict,
+		Reason:  "QuotaExceeded",
+		Message: quotaMessage(exceeded),
+		Details: details,
+	}}
+}
+
 func quotaMessage(exceeded *quota.QuotaExceededError) string {
 	switch {
+	case exceeded.Kind == quota.KindFreeOrgMembers:
+		limitLabel := fmt.Sprintf("%d members", exceeded.Cap)
+		if exceeded.Cap == 1 {
+			limitLabel = "1 member"
+		}
+		return fmt.Sprintf("this organization is on the free plan and has reached its limit of %s; remove a member, or upgrade the organization to a larger plan", limitLabel)
 	case exceeded.Kind == quota.KindFreeOrganizations && exceeded.Cap == 0:
 		return "your account does not allow organizations on the free plan; ask a platform admin to raise your limit"
 	case exceeded.Kind == quota.KindFreeOrganizations:
