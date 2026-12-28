@@ -598,6 +598,43 @@ describe('AgentChat overlay handoff guards', () => {
     expect(pendingSessionID.value).not.toBe(a)
   })
 
+  it('waits for an in-flight project-thread lookup before appending quote drafts so chips land in the resolved session', async () => {
+    let resolveSessions!: (page: { items: Array<{ id: string; title?: string; settings?: Record<string, unknown> }> }) => void
+    const deferred = new Promise<{ items: Array<{ id: string; title?: string; settings?: Record<string, unknown> }> }>(resolve => {
+      resolveSessions = resolve
+    })
+    const view = mountOverlay('helper', 'pto-tracker')
+    view.props.api.sessions = vi.fn(() => deferred)
+    // Switch agent to restart the project lookup against the deferred sessions call.
+    view.overlayCtrl.agent = 'builder'
+    await nextTick()
+
+    view.overlayCtrl.pendingDraft = {
+      id: 9,
+      text: '',
+      quotes: [{ text: 'Metric rose 12%', label: 'Sheet1!A1:B2', source: 'Revenue' }],
+    }
+    await nextTick()
+    await Promise.resolve()
+
+    // While the project-thread lookup is still pending, appendDraftQuotes must not fire into a blank draft.
+    expect(view.threadID.value).toBeUndefined()
+    expect(view.chatSpies.appendDraftQuotes).not.toHaveBeenCalled()
+
+    resolveSessions({ items: [{ id: 'proj-thread-7', title: 'PTO Tracker Thread', settings: { project: 'pto-tracker' } }] })
+    await deferred
+    await Promise.resolve()
+    await nextTick()
+    await nextTick()
+
+    expect(view.threadID.value).toBe('proj-thread-7')
+    expect(view.chatSpies.appendDraftQuotes).toHaveBeenCalledTimes(1)
+    expect(view.chatSpies.appendDraftQuotes).toHaveBeenCalledWith(
+      [{ text: 'Metric rose 12%', label: 'Sheet1!A1:B2', source: 'Revenue' }],
+      '',
+    )
+  })
+
   it('reloads the chat list whenever the overlay drawer opens and reports unavailable chats', () => {
     expect(chatSource).toContain('watch(() => Boolean(props.compact && props.chatsOpen), open => {')
     expect(chatSource).toContain("if (isNotFound(error) || isForbidden(error)) emit('session-unavailable', id)")

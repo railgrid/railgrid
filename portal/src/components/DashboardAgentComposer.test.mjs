@@ -19,6 +19,13 @@ function splitSFC(url) {
 
 const composerSFC = splitSFC('./DashboardAgentComposer.vue')
 const overviewSFC = splitSFC('../pages/WorkspaceOverviewPage.vue')
+const selectionSource = readFileSync(new URL('../agentkit/agentSelection.ts', import.meta.url), 'utf8')
+const selectionJs = ts.transpileModule(selectionSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText
+const selectionMod = { exports: {} }
+new Function('exports', selectionJs)(selectionMod.exports)
+const { isAgentConditionsReady, pickPreferredAgentName } = selectionMod.exports
 const agentsOverlaySource = readFileSync(new URL('../stores/agentsOverlay.ts', import.meta.url), 'utf8')
 const agentsOverlayJs = ts.transpileModule(agentsOverlaySource.replace(/^import .*$/gm, ''), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -206,10 +213,11 @@ function mountComposer(options = {}) {
   const defineStore = (_id, fn) => { overlayFactory = fn; return fn }
   const overlayMod = { exports: {} }
   new Function(
-    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'authSessionRevision', 'useAddonsStore', 'useAuthStore', 'useTenantStore', 'isSameAgentKitQuote', 'MAX_AGENTKIT_QUOTE_CHIPS', 'sanitizeAgentKitQuotePart',
+    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'authSessionRevision', 'useAddonsStore', 'useAuthStore', 'useTenantStore', 'isAgentConditionsReady', 'pickPreferredAgentName', 'isSameAgentKitQuote', 'MAX_AGENTKIT_QUOTE_CHIPS', 'sanitizeAgentKitQuotePart',
     agentsOverlayJs,
   )(
     overlayMod.exports, defineStore, computed, ref, shallowRef, watch, authFetchMock, () => 0, () => addons, () => auth, () => tenant,
+    isAgentConditionsReady, pickPreferredAgentName,
     () => false, 12, (q) => (q && typeof q === 'object' && typeof q.text === 'string' && q.text.trim() ? { type: 'quote', ...q } : null),
   )
   const rawOverlay = overlayFactory()

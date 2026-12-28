@@ -91,7 +91,7 @@ function setup(overrides = {}) {
     'authFetch', 'notifySessionExpired', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
     'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink', 'addonTrack',
-    'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval', 'onAppendChildArg',
+    'AGENTS_ADDON', 'MAX_ASSISTANT_DRAFT', 'document', 'window', 'customElements', 'setInterval', 'clearInterval', 'onAppendChildArg',
     `${compiled}
     mount.value = { appendChild(el) { onAppendChildArg?.(el) } }
     return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, context, attach, detach, getEpoch: () => epoch }`,
@@ -109,7 +109,7 @@ function setup(overrides = {}) {
     async () => new Response(), () => {}, () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
     {}, {}, {}, () => () => {},
-    'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {}, onAppendChild,
+    'agents', 8000, { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {}, onAppendChild,
   )
   return { ...state, route, overlayStore, mountNode, dispose: () => { active = false; state.detach() } }
 }

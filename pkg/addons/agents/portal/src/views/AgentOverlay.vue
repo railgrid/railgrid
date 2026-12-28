@@ -127,6 +127,7 @@ const chatVisibilityState = ref<{
 let bootstrapSeq = 0
 let unmounted = false
 let projectLookupSeq = 0
+let projectLookupPromise: Promise<void> | null = null
 watch(agent, nextAgent => {
   threadID.value = rememberedThread(nextAgent)
   activeSessionTitle.value = ''
@@ -173,27 +174,36 @@ watch(chatsOpen, () => {
 })
 watch(
   [activeProject, agent],
-  async ([projectName, currentAgent]) => {
+  ([projectName, currentAgent]) => {
     const seq = ++projectLookupSeq
     const cluster = props.api?.cluster
-    if (!projectName || !currentAgent || typeof props.api?.sessions !== 'function') return
-    try {
-      const page = await listSessionsWithTargetCount(props.api, currentAgent, {
-        targetPrimaryCount: 100,
-        pageSize: 100,
-        shouldContinue: () => seq === projectLookupSeq && props.api?.cluster === cluster && activeProject.value === projectName && agent.value === currentAgent,
-      })
-      if (seq !== projectLookupSeq || props.api?.cluster !== cluster || activeProject.value !== projectName || agent.value !== currentAgent) return
-      if (overlay.value?.pendingSend || isFreshTextDraft(overlay.value?.pendingDraft) || threadID.value) return
-      const latestID = latestSessionForProject(cluster, currentAgent, projectName, page.items)
-      if (latestID) {
-        const latest = page.items.find(item => item.id === latestID)
-        threadID.value = latestID
-        activeSessionTitle.value = latest?.title || latestID
-      }
-    } catch {
-      // Best-effort project thread resolution; new chat stays ready.
+    if (!projectName || !currentAgent || typeof props.api?.sessions !== 'function') {
+      projectLookupPromise = null
+      return
     }
+    const run = (async () => {
+      try {
+        const page = await listSessionsWithTargetCount(props.api, currentAgent, {
+          targetPrimaryCount: 100,
+          pageSize: 100,
+          shouldContinue: () => seq === projectLookupSeq && props.api?.cluster === cluster && activeProject.value === projectName && agent.value === currentAgent,
+        })
+        if (seq !== projectLookupSeq || props.api?.cluster !== cluster || activeProject.value !== projectName || agent.value !== currentAgent) return
+        if (overlay.value?.pendingSend || isFreshTextDraft(overlay.value?.pendingDraft) || threadID.value) return
+        const latestID = latestSessionForProject(cluster, currentAgent, projectName, page.items)
+        if (latestID) {
+          const latest = page.items.find(item => item.id === latestID)
+          threadID.value = latestID
+          activeSessionTitle.value = latest?.title || latestID
+        }
+      } catch {
+        // Best-effort project thread resolution; new chat stays ready.
+      } finally {
+        if (seq === projectLookupSeq) projectLookupPromise = null
+      }
+    })()
+    projectLookupPromise = run
+    return run
   },
   { immediate: true },
 )
@@ -528,6 +538,7 @@ watch(
     if (!currentAgent || !chat) return
     if (send && (!send.agent || send.agent === currentAgent)) {
       projectLookupSeq += 1
+      projectLookupPromise = null
       overlay.value?.consumeSend?.(send.id)
       chatsOpen.value = false
       threadID.value = undefined
@@ -538,11 +549,16 @@ watch(
       overlay.value?.consumeDraft?.(draft.id)
       chatsOpen.value = false
       if (draft.quotes?.length) {
+        // Wait for any in-flight project-thread lookup so quotes append into
+        // the resolved project session instead of a blank draft that gets replaced.
+        const pendingLookup = projectLookupPromise
+        if (pendingLookup) await pendingLookup
         await nextTick()
         if (agent.value !== currentAgent) return
         chatRef.value?.appendDraftQuotes(draft.quotes, draft.text)
       } else {
         projectLookupSeq += 1
+        projectLookupPromise = null
         threadID.value = undefined
         await nextTick()
         if (agent.value !== currentAgent) return

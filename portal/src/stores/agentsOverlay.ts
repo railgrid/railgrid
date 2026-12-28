@@ -10,6 +10,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import type { AssistantDraft, AssistantDraftQuote } from '@/addons/addonContext'
 import type { OverlaySessionInfo } from '@/addons/overlayContext'
+import { isAgentConditionsReady, pickPreferredAgentName } from '@/agentkit/agentSelection'
 import { isSameAgentKitQuote, MAX_AGENTKIT_QUOTE_CHIPS, sanitizeAgentKitQuotePart } from '@/agentkit/composer'
 import type { EdgeFolderSetSpec, EdgeFolderSpec, EdgeFolderStatus, HostedProjectOption } from '@/agentkit/edgeWorkspace'
 import { authFetch } from '@/auth/session'
@@ -94,15 +95,11 @@ export interface AgentChoice {
   harnessEdgeRef?: { kind: string; name: string }
 }
 
+/** Maximum character length permitted for a drafted message sent via askAssistant. */
+export const MAX_ASSISTANT_DRAFT = 8000
+
 /** Shared default agent ordering for Home, AppLayout, and Overlay (ready preferred → preferred → first). */
-export function preferredOverlayAgentName(agents: readonly Pick<AgentChoice, 'name' | 'ready'>[]): string {
-  const pick = (list: readonly Pick<AgentChoice, 'name'>[]) =>
-    list.find(a => a.name === 'assistant')?.name
-    || list.find(a => a.name === 'workspace-assistant')?.name
-    || list[0]?.name
-    || ''
-  return pick(agents.filter(a => a.ready === true)) || pick(agents)
-}
+export const preferredOverlayAgentName: (agents: readonly Pick<AgentChoice, 'name' | 'ready'>[]) => string = pickPreferredAgentName
 
 export interface OverlayDraft {
   id: number
@@ -403,12 +400,7 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
               : undefined
             const conditions = item.status?.conditions
             const generation = item.metadata?.generation
-            const isCurrentTrue = (type: string) => {
-              const c = conditions?.find(cond => cond.type === type)
-              if (c?.status !== 'True') return false
-              return !(c.observedGeneration && generation && c.observedGeneration < generation)
-            }
-            const ready = conditions ? (isCurrentTrue('Ready') && isCurrentTrue('PermissionsReady')) : undefined
+            const ready = conditions ? isAgentConditionsReady(conditions, generation) : undefined
             return {
               name: item.metadata?.name ?? '',
               displayName: item.spec?.displayName?.trim() || item.metadata?.name || '',
@@ -561,9 +553,10 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
   function openWithDraft(draft?: string | AssistantDraft): void {
     if (!available.value) return
     if (typeof draft === 'string') {
-      if (draft.trim()) pendingDraft.value = { id: ++promptSeq, text: draft }
+      const bounded = draft.slice(0, MAX_ASSISTANT_DRAFT)
+      if (bounded.trim()) pendingDraft.value = { id: ++promptSeq, text: bounded }
     } else if (draft && typeof draft === 'object') {
-      const text = typeof draft.text === 'string' ? draft.text : ''
+      const text = typeof draft.text === 'string' ? draft.text.slice(0, MAX_ASSISTANT_DRAFT) : ''
       const sanitizedIncoming: AssistantDraftQuote[] = []
       if (Array.isArray(draft.quotes)) {
         for (const raw of draft.quotes) {
@@ -579,14 +572,17 @@ export const useAgentsOverlayStore = defineStore('agentsOverlay', () => {
         }
       }
       if (!text.trim() && sanitizedIncoming.length === 0) return
-      if (sanitizedIncoming.length > 0 && pendingDraft.value?.quotes?.length) {
+      if (sanitizedIncoming.length > 0 && pendingDraft.value) {
         const mergedQuotes: AssistantDraftQuote[] = []
-        for (const existing of [...pendingDraft.value.quotes, ...sanitizedIncoming]) {
+        for (const existing of [...(pendingDraft.value.quotes ?? []), ...sanitizedIncoming]) {
           if (mergedQuotes.some(q => isSameAgentKitQuote(q, existing))) continue
           mergedQuotes.push(existing)
           if (mergedQuotes.length >= MAX_AGENTKIT_QUOTE_CHIPS) break
         }
-        const mergedText = [pendingDraft.value.text, text].filter(s => s.trim()).join('\n')
+        const mergedText = [pendingDraft.value.text, text]
+          .filter(s => s.trim())
+          .join('\n')
+          .slice(0, MAX_ASSISTANT_DRAFT)
         pendingDraft.value = {
           id: ++promptSeq,
           text: mergedText,

@@ -60,7 +60,7 @@ import ResourceBackLink from '@/portalkit/ResourceBackLink.vue'
 import { toast } from '@/portalkit/toast'
 import { useAddonDocksStore } from '@/stores/addonDocks'
 import { useAddonsStore } from '@/stores/addons'
-import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
+import { AGENTS_ADDON, MAX_ASSISTANT_DRAFT, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { missingAddonNotice, PROJECTS_PATH } from '@/addons/missingAddon'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
@@ -69,9 +69,6 @@ import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useThemeStore } from '@/stores/theme'
 
 type AddonElement = HTMLElement & { railgridContext: AddonContext | null }
-
-// MAX_ASSISTANT_DRAFT bounds what a page may draft in the assistant.
-const MAX_ASSISTANT_DRAFT = 8000
 
 const route = useRoute()
 const router = useRouter()

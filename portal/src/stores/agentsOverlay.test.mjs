@@ -6,6 +6,13 @@ import ts from 'typescript'
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 
 const dir = path.dirname(new URL(import.meta.url).pathname)
+const selectionSource = readFileSync(path.join(dir, '../agentkit/agentSelection.ts'), 'utf8')
+const selectionJs = ts.transpileModule(selectionSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText
+const selectionMod = { exports: {} }
+new Function('exports', selectionJs)(selectionMod.exports)
+const { isAgentConditionsReady, pickPreferredAgentName } = selectionMod.exports
 const composerSource = readFileSync(path.join(dir, '../agentkit/composer.ts'), 'utf8')
 const composerJs = ts.transpileModule(composerSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -33,10 +40,10 @@ function setup(fetchImpl = async () => new Response('{"items":[]}')) {
   const defineStore = (_id, fn) => { factory = fn; return fn }
   const mod = { exports: {} }
   new Function(
-    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'authSessionRevision', 'useAddonsStore', 'useAuthStore', 'useTenantStore', 'isSameAgentKitQuote', 'MAX_AGENTKIT_QUOTE_CHIPS', 'sanitizeAgentKitQuotePart',
+    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'authSessionRevision', 'useAddonsStore', 'useAuthStore', 'useTenantStore', 'isAgentConditionsReady', 'pickPreferredAgentName', 'isSameAgentKitQuote', 'MAX_AGENTKIT_QUOTE_CHIPS', 'sanitizeAgentKitQuotePart',
     js,
   )(
-    mod.exports, defineStore, computed, ref, shallowRef, watch, fetchImpl, () => sessionRevision, () => addons, () => auth, () => tenant, isSameAgentKitQuote, MAX_AGENTKIT_QUOTE_CHIPS, sanitizeAgentKitQuotePart,
+    mod.exports, defineStore, computed, ref, shallowRef, watch, fetchImpl, () => sessionRevision, () => addons, () => auth, () => tenant, isAgentConditionsReady, pickPreferredAgentName, isSameAgentKitQuote, MAX_AGENTKIT_QUOTE_CHIPS, sanitizeAgentKitQuotePart,
   )
   return { store: factory(), exports: mod.exports, storage, tenant, addons, auth, bumpSession: () => ++sessionRevision }
 }
@@ -171,6 +178,19 @@ test('agentsOverlay accepts structured quote drafts, merges rapid cold-start quo
     { text: 'A1\tB1\n10\t20', label: 'Revenue!A1:B2', source: 'Model · 2×2 cells' },
     { text: 'Third snippet', source: 'Deck B' },
   ])
+
+  // Pending text-only draft followed by a quote draft retains the earlier text and bounds merged length.
+  store.consumeDraft(store.pendingDraft.value.id)
+  store.openWithDraft('Draft note before quote')
+  store.openWithDraft({ quotes: [{ text: 'Attached passage', source: 'Doc C' }] })
+  assert.equal(store.pendingDraft.value?.text, 'Draft note before quote')
+  assert.deepEqual(store.pendingDraft.value?.quotes, [
+    { text: 'Attached passage', source: 'Doc C' },
+  ])
+
+  const maxLen = store.MAX_ASSISTANT_DRAFT ?? 8000
+  store.openWithDraft({ text: 'x'.repeat(maxLen), quotes: [{ text: 'Second passage', source: 'Doc D' }] })
+  assert.equal(store.pendingDraft.value?.text.length, maxLen)
 })
 
 test('agentsOverlay clears pending drafts, sends, and dashboard origin when workspace scope changes', async () => {

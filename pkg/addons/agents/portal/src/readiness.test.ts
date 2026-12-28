@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { isAgentConditionsReady, pickPreferredAgentName } from '@portal/agentkit/agentSelection'
 import { ApiError } from './api'
 import { agentReadiness, agentSetupSteps, applyRefusal, isNotReadyAnswer, notReadyText, pickHealthyFallbackAgent, preferredAgentName, readinessPollDelay, refusalHolds } from './readiness'
 import type { Agent, Condition } from './types'
@@ -136,5 +137,26 @@ describe('preferredAgentName and pickHealthyFallbackAgent', () => {
     expect(pickHealthyFallbackAgent([broken, a, ws, asst])).toBe('assistant')
     expect(pickHealthyFallbackAgent([brokenAssistant, a, ws])).toBe('workspace-assistant')
     expect(pickHealthyFallbackAgent([broken, a])).toBe('alpha')
+  })
+
+  it('agrees with shared pickPreferredAgentName + isAgentConditionsReady across ready, degraded, and stale lists', () => {
+    const cases: Agent[][] = [
+      [],
+      [named('alpha', allTrue), named('workspace-assistant', allTrue), named('assistant', allTrue)],
+      [named('alpha', allTrue), named('workspace-assistant', allTrue), named('assistant', [F('ModelUsable', 'NotFound')])],
+      [named('alpha', [F('Ready', 'NotReady')]), named('assistant', [T('Ready')])], // missing PermissionsReady
+      [
+        { ...named('assistant', allTrue.map(c => ({ ...c, observedGeneration: 1 }))), metadata: { name: 'assistant', generation: 2, resourceVersion: '7' } },
+        named('alpha', allTrue),
+      ],
+      [named('alpha', [F('Ready', 'NotReady')]), named('assistant', [F('Ready', 'NotReady')])],
+    ]
+    for (const list of cases) {
+      const overlayPick = pickPreferredAgentName(
+        list.map(a => ({ name: a.metadata.name, ready: isAgentConditionsReady(a.status?.conditions, a.metadata.generation) })),
+      )
+      const addonPick = pickHealthyFallbackAgent(list) || preferredAgentName(list)
+      expect(overlayPick).toBe(addonPick)
+    }
   })
 })
