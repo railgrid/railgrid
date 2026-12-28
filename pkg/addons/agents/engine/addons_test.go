@@ -29,9 +29,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/client-go/rest"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	runnerclient "github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
@@ -325,6 +327,105 @@ func TestWorkspaceWithTokenRotatesWithRunnerClient(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Fatalf("rotated concurrent Capabilities: %v", err)
+	}
+}
+
+func TestAddonSourcesRefreshMCPTokenMidTurn(t *testing.T) {
+	const (
+		cluster = "c1"
+		group   = "code.railgrid.ai"
+		version = "v1alpha1"
+	)
+	var requiredToken atomic.Value
+	requiredToken.Store("token-1")
+
+	mcpServer := mcp.NewServer(&mcp.Implementation{Name: "code"}, nil)
+	mcpServer.AddTool(&mcp.Tool{Name: "ping", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "pong"}}}, nil
+		})
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return mcpServer }, nil)
+
+	bindingsPath := "/clusters/" + cluster + "/apis/apis.kcp.io/v1alpha2/apibindings"
+	groupPath := "/clusters/" + cluster + "/apis/" + group
+	mcpPath := "/clusters/" + cluster + "/apis/" + group + "/" + version + "/mcp"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wantAuth := "Bearer " + requiredToken.Load().(string)
+		if r.Header.Get("Authorization") != wantAuth {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case bindingsPath:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []any{
+					map[string]any{
+						"metadata": map[string]any{"name": "code"},
+						"spec":     map[string]any{"reference": map[string]any{"export": map[string]any{"name": "code.providers.railgrid.ai"}}},
+						"status": map[string]any{
+							"phase": "Bound",
+							"boundResources": []any{
+								map[string]any{"group": group, "resource": "mcp"},
+							},
+						},
+					},
+				},
+			})
+		case groupPath:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"preferredVersion": map[string]any{"version": version},
+			})
+		case mcpPath:
+			mcpHandler.ServeHTTP(w, r)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	base, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &addonEndpoints{base: base, client: srv.Client()}
+
+	var mintedToken atomic.Value
+	mintedToken.Store("token-1")
+	var mintCalls atomic.Int32
+	token := func(context.Context) (string, error) {
+		mintCalls.Add(1)
+		return mintedToken.Load().(string), nil
+	}
+
+	sources := d.sources(context.Background(), cluster, true, false, token, nil, "agent-uid", "turn-1")
+	if len(sources) != 1 {
+		t.Fatalf("sources = %d, want 1", len(sources))
+	}
+	set, err := sources[0].Open(context.Background(), tools.TurnInfo{TurnID: "turn-1"})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = set.Close() }()
+
+	got, err := set.Tools[0].Exec(context.Background(), json.RawMessage(`{}`))
+	if err != nil || got != "pong" {
+		t.Fatalf("initial Exec: %q, %v", got, err)
+	}
+
+	// Simulate token expiry and rotation mid-turn.
+	requiredToken.Store("token-2")
+	mintedToken.Store("token-2")
+	before := mintCalls.Load()
+
+	got, err = set.Tools[0].Exec(context.Background(), json.RawMessage(`{}`))
+	if err != nil || got != "pong" {
+		t.Fatalf("rotated Exec: %q, %v", got, err)
+	}
+	if mintCalls.Load() <= before {
+		t.Fatalf("expected token callback to be invoked again after rotation (before=%d, after=%d)", before, mintCalls.Load())
 	}
 }
 

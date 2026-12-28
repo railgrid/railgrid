@@ -215,7 +215,7 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, b
 		var src tools.Source = tools.MCP{
 			Prefix:     b.prefix,
 			Endpoint:   tools.WorkspaceMCPEndpoint(d.base.String(), cluster, b.group, version),
-			Token:      func(context.Context) (string, error) { return bearer, nil },
+			Token:      token,
 			HTTPClient: d.client,
 			// An add-on the agent may not use is not offered, and that is
 			// no failure unless the agent's workspace access says it
