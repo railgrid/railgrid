@@ -433,6 +433,38 @@ func TestRunSessionModelEffortConfigAndReuseWorkspaceKey(t *testing.T) {
 	}
 }
 
+// A wake turn's trigger (AddonEvent) is agents/{name}/wake's to start on a
+// session, never a Run's: a Run claiming it would run unattended with a chat
+// turn's tools and without a background turn's gates.
+func TestRunControllerRejectsAddonEventTrigger(t *testing.T) {
+	ctx := context.Background()
+	eng := &fakeEngine{turns: assistantmemory.New(), key: []byte("run-controller-test-key-32-byte!")}
+	r, c, _ := setup(t, eng)
+
+	run := &agentsv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "r-addon-event",
+			Annotations: map[string]string{agentsv1alpha1.RunInputAnnotation: agentsv1alpha1.RunInputStored},
+		},
+		Spec: agentsv1alpha1.RunSpec{AgentRef: "helper", Trigger: agentsv1alpha1.RunTriggerAddonEvent},
+	}
+	if err := c.Create(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.PutRunInput(ctx, fakes.Cluster, run.Name, "wake yourself"); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconcileRun(t, r, c, run.Name) // first reconcile attaches finalizer + ownerRef
+	got := reconcileRun(t, r, c, run.Name)
+	cond := apimeta.FindStatusCondition(got.Status.Conditions, agentsv1alpha1.ConditionTurnStarted)
+	if got.Status.Phase != agentsv1alpha1.RunPhaseFailed || cond == nil || cond.Reason != agentsv1alpha1.ReasonInvalidSpec {
+		t.Fatalf("expected AddonEvent run Failed/InvalidSpec, got phase %s cond %+v msg %q", got.Status.Phase, cond, got.Status.Message)
+	}
+	if len(eng.requests) != 0 {
+		t.Fatalf("expected engine.Start NOT to be called, got %d requests", len(eng.requests))
+	}
+}
+
 func TestRunControllerRejectsUnauthorizedSubagentAndMixedSession(t *testing.T) {
 	ctx := context.Background()
 	eng := &fakeEngine{turns: assistantmemory.New(), key: []byte("run-controller-test-key-32-byte!")}

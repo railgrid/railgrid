@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -251,6 +252,132 @@ func TestWakeSession(t *testing.T) {
 	}
 	if !foundEvent {
 		t.Fatalf("expected user message item with addonEvent data, got %+v", items)
+	}
+}
+
+// A session admits MaxAddonEventTurnsPerHour wake turns in an hour, however
+// good the caller's grant: what bounds an add-on waking a session whose turn
+// wakes it again. Turns a person started do not count.
+func TestWakeSessionRateLimited(t *testing.T) {
+	ctx := context.Background()
+	adapter, st, own, coord, _ := testSubagentAdapter(t, []byte("k"))
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	wakeData, _ := json.Marshal(map[string]any{"addonEvent": map[string]any{"source": "orchestrator", "summary": "done"}})
+
+	seed := func(id string, wakes, chats int) string {
+		t.Helper()
+		sess, err := st.CreateSession(ctx, assistant.Session{
+			ID: id, Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Title: id,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := own.PutDelegationGrant(ctx, "c1", "sa-orchestrator", coord.Name, sess.ID, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		for i := range wakes {
+			if _, err := st.AppendItem(ctx, assistant.Item{
+				Cluster: "c1", SessionID: sess.ID, ID: fmt.Sprintf("%s-wake-%d", id, i), Type: assistant.ItemUserMessage,
+				Role: "user", Status: assistant.ItemCompleted, Content: "woken", Data: wakeData,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range chats {
+			if _, err := st.AppendItem(ctx, assistant.Item{
+				Cluster: "c1", SessionID: sess.ID, ID: fmt.Sprintf("%s-chat-%d", id, i), Type: assistant.ItemUserMessage,
+				Role: "user", Status: assistant.ItemCompleted, Content: "a person typed",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return sess.ID
+	}
+	wake := func(sessionID string) error {
+		_, err := adapter.WakeSession(ctx, WakeSessionRequest{
+			Cluster: "c1", Agent: coord, SessionID: sessionID, Source: "orchestrator", Summary: "again", Content: "details", Caller: "sa-orchestrator",
+		})
+		return err
+	}
+
+	// One short of the limit: admitted.
+	if err := wake(seed("s-under", MaxAddonEventTurnsPerHour-1, 0)); err != nil {
+		t.Fatalf("wake under the limit: %v", err)
+	}
+	// At the limit: refused, whatever the grant says.
+	if err := wake(seed("s-at", MaxAddonEventTurnsPerHour, 0)); !errors.Is(err, ErrWakeRateLimited) {
+		t.Fatalf("wake at the limit: %v, want ErrWakeRateLimited", err)
+	}
+	// A person's turns are not wakes, however many.
+	if err := wake(seed("s-chatty", 0, MaxAddonEventTurnsPerHour*2)); err != nil {
+		t.Fatalf("wake after a person's turns: %v", err)
+	}
+}
+
+// children and update-subagent-group reach every Agent's sessions linked to
+// a parent; AgentAllowed keeps them to the Agents kcp lets the caller see.
+func TestSubagentChildrenHonourAgentFilter(t *testing.T) {
+	ctx := context.Background()
+	adapter, st, own, coord, rev := testSubagentAdapter(t, []byte("k"))
+	coordScope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	revScope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: rev.Name, OwnerUID: string(rev.UID)}
+	parent, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-main", Scope: coordScope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Title: "Main",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := own.PutDelegationGrant(ctx, "c1", "sa-orchestrator", coord.Name, parent.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	child := func(role string) json.RawMessage {
+		raw, _ := json.Marshal(map[string]any{
+			"kind": "subagent", "parentSessionId": parent.ID, "parentAgentRef": coord.Name, "owner": "alice",
+			"subagent": map[string]any{
+				"groupId": "g-1", "kindLabel": "Orchestrator", "addon": "orchestrator",
+				"role": role, "roleKind": "worker", "contextMode": "none",
+			},
+		})
+		return raw
+	}
+	for _, s := range []assistant.Session{
+		{ID: "s-impl", Scope: coordScope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: child("Implementer"), Title: "Implementer"},
+		{ID: "s-rev", Scope: revScope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Settings: child("Reviewer"), Title: "Reviewer"},
+	} {
+		if _, err := st.CreateSession(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	onlyCoord := func(_ context.Context, agentName string) (bool, error) { return agentName == coord.Name, nil }
+
+	// bob may see every Agent: both children, shared as they are.
+	all, err := adapter.ListSubagentChildren(ctx, ListSubagentChildrenRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, Viewer: assistant.Viewer{User: "bob"},
+	})
+	if err != nil || len(all) != 2 {
+		t.Fatalf("unfiltered children: %d, %v; want 2", len(all), err)
+	}
+	// bob may see coord alone: rev's child stays out of sight.
+	some, err := adapter.ListSubagentChildren(ctx, ListSubagentChildrenRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, Viewer: assistant.Viewer{User: "bob"}, AgentAllowed: onlyCoord,
+	})
+	if err != nil || len(some) != 1 || some[0].AgentRef != coord.Name {
+		t.Fatalf("filtered children: %+v, %v; want coord's alone", some, err)
+	}
+	// The filter failing fails the listing, rather than listing everything.
+	if _, err := adapter.ListSubagentChildren(ctx, ListSubagentChildrenRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, Viewer: assistant.Viewer{User: "bob"},
+		AgentAllowed: func(context.Context, string) (bool, error) { return false, errors.New("kcp away") },
+	}); err == nil {
+		t.Fatal("a failing AgentAllowed listed children")
+	}
+	// The same filter on a group update touches coord's child alone.
+	done := "done"
+	res, err := adapter.UpdateSubagentGroup(ctx, UpdateSubagentGroupRequest{
+		Cluster: "c1", ParentSessionID: parent.ID, GroupID: "g-1", WorkerState: &done, Caller: "sa-orchestrator", AgentAllowed: onlyCoord,
+	})
+	if err != nil || res.UpdatedCount != 1 || res.Sessions[0] != "s-impl" {
+		t.Fatalf("filtered group update: %+v, %v; want s-impl alone", res, err)
 	}
 }
 
@@ -507,7 +634,7 @@ func TestSubagentWorkspaceMetadataModelAndReuseAccess(t *testing.T) {
 	parentState := json.RawMessage(`{"harness":{"taskID":"ws-parent","folderWorkspace":{"workspaceKey":"ws-parent","branch":"feat/parent"}}}`)
 	parent, err := st.CreateSession(ctx, assistant.Session{
 		ID: "s-parent", Scope: coordScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
-		Settings: json.RawMessage(`{"edgeWorkspace":{"primaryFolderId":"repo","mode":"worktree"}}`),
+		Settings:     json.RawMessage(`{"edgeWorkspace":{"primaryFolderId":"repo","mode":"worktree"}}`),
 		RuntimeState: parentState,
 	})
 	if err != nil {

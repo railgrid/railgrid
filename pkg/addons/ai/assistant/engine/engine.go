@@ -96,6 +96,10 @@ type Hooks struct {
 	// already taken effect while post-edit side effects failed; implementations
 	// should be idempotent for retry.
 	OnSessionEdited func(ctx context.Context, viewer assistant.Viewer, before, after assistant.Session, update store.SessionUpdate) error
+	// OnSessionDeleted runs after DiscardSession or PurgeSession deleted a
+	// session from the store: what hung off the session outside the store
+	// goes with it. Its failures are its own; the deletion stands.
+	OnSessionDeleted func(ctx context.Context, scope assistant.Scope, id string)
 }
 
 // Policy is who may do what in a scope's sessions.
@@ -756,7 +760,17 @@ func (e *Engine) DiscardSession(ctx context.Context, scope assistant.Scope, view
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	return e.cfg.Store.DeleteSession(ctx, scope, id)
+	if err := e.cfg.Store.DeleteSession(ctx, scope, id); err != nil {
+		return err
+	}
+	e.sessionDeleted(ctx, scope, id)
+	return nil
+}
+
+func (e *Engine) sessionDeleted(ctx context.Context, scope assistant.Scope, id string) {
+	if e.cfg.Hooks.OnSessionDeleted != nil {
+		e.cfg.Hooks.OnSessionDeleted(ctx, scope, id)
+	}
 }
 
 // ErrTurnStopping is a purge that found a turn still running somewhere: it
@@ -794,6 +808,7 @@ func (e *Engine) PurgeSession(ctx context.Context, scope assistant.Scope, id str
 	if err := e.cfg.Store.DeleteSession(ctx, scope, id); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
+	e.sessionDeleted(ctx, scope, id)
 	return nil
 }
 

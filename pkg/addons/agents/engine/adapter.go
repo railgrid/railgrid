@@ -29,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	"k8s.io/klog/v2"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -155,10 +156,11 @@ func New(opts Options) (*Adapter, error) {
 			// No status hooks: a turn's changes reach its Run through the
 			// assistant store's turn feed (store.WatchTurns), which wakes the
 			// Run reconciler on the leader, whichever replica runs the turn.
-			Policy:          a.policy,
-			PrepareTurn:     a.prepare,
-			OnTurnEnd:       a.onTurnEnd,
-			OnSessionEdited: a.onSessionEdited,
+			Policy:           a.policy,
+			PrepareTurn:      a.prepare,
+			OnTurnEnd:        a.onTurnEnd,
+			OnSessionEdited:  a.onSessionEdited,
+			OnSessionDeleted: a.onSessionDeleted,
 		},
 	})
 	if err != nil {
@@ -422,6 +424,19 @@ func (a *Adapter) policy(assistant.Scope) assistantengine.Policy {
 	}
 }
 
+// onSessionDeleted takes a deleted session's delegation grants with it: an
+// add-on granted the session may not wake what is gone, nor hold a grant a
+// session of the same ID made later would answer to.
+func (a *Adapter) onSessionDeleted(ctx context.Context, scope assistant.Scope, id string) {
+	if a.hooks == nil || a.hooks.Store == nil || scope.Owner == "" || id == "" {
+		return
+	}
+	if err := a.hooks.Store.DeleteDelegationGrantsBySession(ctx, scope.Cluster, scope.Owner, id); err != nil {
+		logger := klog.FromContext(ctx)
+		logger.Error(err, "deleting a deleted session's delegation grants", "cluster", scope.Cluster, "agent", scope.Owner, "session", id)
+	}
+}
+
 // onSessionEdited cascades a one-way private -> shared promotion to any
 // private Side Questions or delegated subagent sessions attached to the
 // promoted parent session (including cross-agent subagent workers).
@@ -497,7 +512,7 @@ func (a *Adapter) onSessionEdited(ctx context.Context, viewer assistant.Viewer, 
 	if err := collectFrom(after.Scope, "side-question"); err != nil {
 		return err
 	}
-	scopes, err := a.clusterAgentScopes(ctx, after.Scope.Cluster)
+	scopes, err := a.clusterAgentScopes(ctx, after.Scope.Cluster, nil)
 	if err != nil {
 		// Fall back to the parent's own agent scope when cluster listing is unavailable.
 		scopes = []assistant.Scope{after.Scope}

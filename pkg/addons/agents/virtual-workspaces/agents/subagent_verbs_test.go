@@ -33,9 +33,9 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
 	"github.com/railgrid/railgrid/pkg/addons/agents/store/memory"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
-	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 

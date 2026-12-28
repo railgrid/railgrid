@@ -369,4 +369,25 @@ func delegationGrants(t *testing.T, s store.Store) {
 	if ok, err := s.HasDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "other", "s-2", "alice"); err != nil || !ok {
 		t.Fatalf("other agent grant lost: %v, %v", ok, err)
 	}
+	// A session's deletion takes its grants, and only its grants.
+	if err := s.PutDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "other", "s-3", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutDelegationGrant(ctx, "c1", "system:serviceaccount:ns:other-sa", "other", "s-2", "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteDelegationGrantsBySession(ctx, "", "other", "s-2"); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("empty cluster session delete: %v, want ErrInvalid", err)
+	}
+	if err := s.DeleteDelegationGrantsBySession(ctx, "c1", "other", "s-2"); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []struct{ grantee, owner string }{{"system:serviceaccount:ns:sa", "alice"}, {"system:serviceaccount:ns:other-sa", "bob"}} {
+		if ok, err := s.HasDelegationGrant(ctx, "c1", g.grantee, "other", "s-2", g.owner); err != nil || ok {
+			t.Fatalf("grant of %s on deleted session s-2 still present: %v, %v", g.grantee, ok, err)
+		}
+	}
+	if ok, err := s.HasDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "other", "s-3", "alice"); err != nil || !ok {
+		t.Fatalf("grant on another session lost: %v, %v", ok, err)
+	}
 }

@@ -32,6 +32,7 @@ import (
 	"net/http"
 	"strings"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
@@ -133,13 +134,13 @@ func (s *Server) wakeAgent(w http.ResponseWriter, r *http.Request, c *call) {
 }
 
 type updateSubagentGroupRequest struct {
-	ParentSessionID string                               `json:"parentSessionId"`
-	ParentAgentRef  string                               `json:"parentAgentRef,omitempty"`
-	GroupID         string                               `json:"groupId"`
-	Role            string                               `json:"role,omitempty"`
+	ParentSessionID string                                 `json:"parentSessionId"`
+	ParentAgentRef  string                                 `json:"parentAgentRef,omitempty"`
+	GroupID         string                                 `json:"groupId"`
+	Role            string                                 `json:"role,omitempty"`
 	GroupStatus     *agentsv1alpha1.RunSubagentGroupStatus `json:"groupStatus,omitempty"`
-	WorkerState     *string                              `json:"workerState,omitempty"`
-	Model           *string                              `json:"model,omitempty"`
+	WorkerState     *string                                `json:"workerState,omitempty"`
+	Model           *string                                `json:"model,omitempty"`
 }
 
 func (s *Server) updateSubagentGroup(w http.ResponseWriter, r *http.Request, c *call) {
@@ -171,6 +172,7 @@ func (s *Server) updateSubagentGroup(w http.ResponseWriter, r *http.Request, c *
 		Model:           in.Model,
 		Caller:          c.caller,
 		Viewer:          callerViewer(r),
+		AgentAllowed:    s.callerAgentFilter(r, c.Cluster),
 	})
 	if err != nil {
 		writeSubagentError(w, err)
@@ -204,6 +206,7 @@ func (s *Server) listChildren(w http.ResponseWriter, r *http.Request, c *call) {
 		ParentAgentRef:  agent.Name,
 		GroupID:         strings.TrimSpace(r.URL.Query().Get("groupId")),
 		Viewer:          callerViewer(r),
+		AgentAllowed:    s.callerAgentFilter(r, c.Cluster),
 	})
 	if err != nil {
 		writeSubagentError(w, err)
@@ -416,8 +419,28 @@ func callerViewer(r *http.Request) assistant.Viewer {
 	return assistant.Viewer{}
 }
 
+// callerAgentFilter is the caller's view of the workspace's Agents: `get` on
+// each, asked of kcp as the virtual workspace asked it of the Agent the verb
+// was called on. children and update-subagent-group reach the sessions of
+// every Agent linked to a parent session; this keeps them to the Agents the
+// caller may see. Without a Reviewer (tests) or a caller, nothing is hidden:
+// the virtual workspace admitted the request.
+func (s *Server) callerAgentFilter(r *http.Request, cluster string) engine.AgentFilter {
+	who, ok := virtualworkspace.CallerFrom(r.Context())
+	if !ok || s.opts.Reviewer == nil {
+		return nil
+	}
+	return func(ctx context.Context, agentName string) (bool, error) {
+		return s.opts.Reviewer.Allowed(ctx, cluster, who, authorizationv1.ResourceAttributes{
+			Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version, Resource: "agents", Name: agentName, Verb: "get",
+		})
+	}
+}
+
 func writeSubagentError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, engine.ErrWakeRateLimited):
+		writeStatus(w, http.StatusTooManyRequests, "TooManyRequests", err.Error())
 	case errors.Is(err, engine.ErrSubagentForbidden), errors.Is(err, assistantengine.ErrForbidden):
 		writeStatus(w, http.StatusForbidden, "Forbidden", err.Error())
 	case errors.Is(err, assistantstore.ErrTurnActive), errors.Is(err, assistantengine.ErrNoActiveTurn):
