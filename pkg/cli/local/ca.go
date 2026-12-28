@@ -28,6 +28,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -136,6 +137,11 @@ func newCA(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		MaxPathLenZero:        true,
+		// Trusted as a root, it could otherwise sign for any name: a
+		// stolen ca.key would then be good for every site. It signs for
+		// the local names only.
+		PermittedDNSDomainsCritical: true,
+		PermittedDNSDomains:         []string{localDomain},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
@@ -166,7 +172,9 @@ func loadCA(dir string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
 	if err != nil || key == nil {
 		return nil, nil, err
 	}
-	if time.Now().AddDate(0, 1, 0).After(cert.NotAfter) || !key.PublicKey.Equal(cert.PublicKey) {
+	// A CA made before the name constraint is replaced too.
+	if time.Now().AddDate(0, 1, 0).After(cert.NotAfter) || !key.PublicKey.Equal(cert.PublicKey) ||
+		!slices.Equal(cert.PermittedDNSDomains, []string{localDomain}) {
 		return nil, nil, nil
 	}
 	return cert, key, nil

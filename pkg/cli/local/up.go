@@ -96,9 +96,18 @@ func (e *environment) up(ctx context.Context) error {
 
 	// The images are pulled while everything else goes on, until the
 	// operator is done with them.
+	// up waits for the pulls to stop before it returns: they write to
+	// up.log, which closes then.
 	pullCtx, stopPulling := context.WithCancel(ctx)
-	defer stopPulling()
-	go e.prepull(pullCtx, e.prepullImages())
+	pulled := make(chan struct{})
+	go func() {
+		defer close(pulled)
+		e.prepull(pullCtx, e.prepullImages())
+	}()
+	defer func() {
+		stopPulling()
+		<-pulled
+	}()
 
 	if err := e.ui.step("Installing the gateway and the Railgrid operator", func() error {
 		if err := e.installGatewayAPI(ctx); err != nil {
@@ -333,9 +342,9 @@ func (e *environment) openLog() func() {
 		return func() {}
 	}
 	_, _ = fmt.Fprintf(f, "railgrid local up, %s, %s\n\n", e.Version, time.Now().Format(time.RFC3339))
-	e.log = f
+	e.setLog(f)
 	return func() {
-		e.log = nil
+		e.setLog(nil)
 		_ = f.Close()
 	}
 }
@@ -349,7 +358,7 @@ func (e *environment) failed(ctx context.Context, err error, again string) error
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		return fmt.Errorf("stopped. Nothing is lost: run `%s` to continue", again)
 	}
-	hint := fmt.Sprintf("%v\n\nRunning `%s` again is safe: it continues where this run stopped.\nTo start over instead: `railgrid local down`.", err, again)
+	hint := fmt.Sprintf("%v\n\nRunning `%s` again is safe: it continues where this run stopped.\nTo start over instead: `railgrid local down%s`.", err, again, nameArg(e.cluster))
 	if _, statErr := os.Stat(filepath.Join(e.state, logFile)); statErr == nil {
 		hint += "\nEverything it ran is in " + filepath.Join(e.state, logFile) + "."
 	}

@@ -173,11 +173,11 @@ func (r *runner) runInteractive(ctx context.Context, c command) error {
 }
 
 func (r *runner) logCommand(c command, took time.Duration, stderr []byte, err error) {
+	r.logMu.Lock()
+	defer r.logMu.Unlock()
 	if r.log == nil {
 		return
 	}
-	r.logMu.Lock()
-	defer r.logMu.Unlock()
 	result := "ok"
 	if err != nil {
 		result = err.Error()
@@ -186,6 +186,14 @@ func (r *runner) logCommand(c command, took time.Duration, stderr []byte, err er
 	if len(stderr) > 0 {
 		_, _ = fmt.Fprintf(r.log, "%s\n", indent(strings.TrimRight(string(stderr), "\n"), "  | "))
 	}
+}
+
+// setLog sets where commands are logged; nil stops logging. Commands that
+// run at the same time (the pre-pulls) log while it is set or cleared.
+func (r *runner) setLog(w io.Writer) {
+	r.logMu.Lock()
+	defer r.logMu.Unlock()
+	r.log = w
 }
 
 // lastLines are the last n lines of s that are not empty.

@@ -28,7 +28,7 @@ import (
 
 const (
 	settingsFile = "settings.json"
-	lockFile     = "lock"
+	lockFileName = "lock"
 	logFile      = "up.log"
 )
 
@@ -54,7 +54,7 @@ func readSettings(state string) (settings, error) {
 func (e *environment) loadSettings() error {
 	s, err := readSettings(e.state)
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("there is no local railgrid called %s: run `railgrid local up` to make one", e.cluster)
+		return fmt.Errorf("there is no local railgrid called %s: run `railgrid local up%s` to make one", e.cluster, nameArg(e.cluster))
 	} else if err != nil {
 		return err
 	}
@@ -63,30 +63,34 @@ func (e *environment) loadSettings() error {
 }
 
 // lock keeps two railgrid local commands from changing the same local
-// railgrid at once. It is a file holding the process id; one whose process
-// is gone (a run that was killed) is taken over.
+// railgrid at once. It is the operating system's lock on a file of the state
+// directory, so it goes with the process that holds it, however that process
+// ends. The file holds the holder's process id, for the message.
 func (e *environment) lock() (unlock func(), err error) {
 	if err := os.MkdirAll(e.state, 0o700); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(e.state, lockFile)
-	for range 2 {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, _ = fmt.Fprint(f, os.Getpid())
-			_ = f.Close()
-			return func() { _ = os.Remove(path) }, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-		data, _ := os.ReadFile(path)
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid != os.Getpid() && processAlive(pid) {
-			return nil, fmt.Errorf("another railgrid local command is working on %s (process %d): wait for it to finish", e.cluster, pid)
-		}
-		_ = os.Remove(path)
+	path := filepath.Join(e.state, lockFileName)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("could not take %s", path)
+	if err := lockFile(f); err != nil {
+		_ = f.Close()
+		holder := ""
+		if data, _ := os.ReadFile(path); len(strings.TrimSpace(string(data))) > 0 {
+			holder = " (process " + strings.TrimSpace(string(data)) + ")"
+		}
+		return nil, fmt.Errorf("another railgrid local command is working on %s%s: wait for it to finish", e.cluster, holder)
+	}
+	if err := f.Truncate(0); err == nil {
+		_, _ = f.WriteAt([]byte(strconv.Itoa(os.Getpid())), 0)
+	}
+	return func() {
+		_ = f.Truncate(0)
+		_ = unlockFile(f)
+		_ = f.Close()
+	}, nil
 }
 
 // writeFileAtomic writes data to path through a file next to it, renamed

@@ -69,6 +69,9 @@ const (
 
 	// The public names. sslip.io answers 127.0.0.1 for each, and for every
 	// name below the apps domain.
+	// localDomain is what every public name is under, and the one domain
+	// the local CA may sign for.
+	localDomain = "127.0.0.1.sslip.io"
 	consoleHost = "railgrid.127.0.0.1.sslip.io"
 	apiHost     = "api.127.0.0.1.sslip.io"
 	appsDomain  = "apps.127.0.0.1.sslip.io"

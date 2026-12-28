@@ -1,3 +1,5 @@
+//go:build !windows
+
 /*
 Copyright 2026 The Railgrid Authors.
 
@@ -16,19 +18,17 @@ limitations under the License.
 
 package local
 
-import "golang.org/x/sys/windows"
+import (
+	"os"
 
-// processAlive says whether the process pid runs.
-func processAlive(pid int) bool {
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid)) //nolint:gosec // a pid fits
-	if err != nil {
-		return false
-	}
-	defer func() { _ = windows.CloseHandle(h) }()
-	var code uint32
-	if err := windows.GetExitCodeProcess(h, &code); err != nil {
-		return false
-	}
-	const stillActive = 259
-	return code == stillActive
+	"golang.org/x/sys/unix"
+)
+
+// lockFile takes f's lock, or fails at once when another process has it.
+func lockFile(f *os.File) error {
+	return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) //nolint:gosec // a file descriptor fits an int
+}
+
+func unlockFile(f *os.File) error {
+	return unix.Flock(int(f.Fd()), unix.LOCK_UN) //nolint:gosec // a file descriptor fits an int
 }

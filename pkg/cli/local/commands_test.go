@@ -19,7 +19,10 @@ package local
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"net"
@@ -506,32 +509,35 @@ func TestCAWithAnotherKey(t *testing.T) {
 	}
 }
 
-// A second command waits for the first; a lock of a process that is gone is
-// taken over.
+// A second command waits for the first. A lock file left by a command that
+// is gone (its process id still in it) is no lock: the operating system
+// released it with the process.
 func TestLock(t *testing.T) {
 	e, _ := testEnvironment(t, &fakeExec{})
-	unlock, err := e.lock()
-	if err != nil {
+	if err := os.MkdirAll(e.state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(e.state, lockFile)
-	// Another process holds it: this test's parent, which runs.
-	if err := os.WriteFile(path, fmt.Appendf(nil, "%d", os.Getppid()), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.lock(); err == nil || !strings.Contains(err.Error(), "another railgrid local command") {
-		t.Errorf("a held lock was taken: %v", err)
-	}
-	// A process that is gone.
+	path := filepath.Join(e.state, lockFileName)
 	if err := os.WriteFile(path, []byte("2147483646"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	unlock, err := e.lock()
+	if err != nil {
+		t.Fatalf("a lock file nobody holds was not taken: %v", err)
+	}
+	// The lock is the file's, not the process's: a second open of it,
+	// as another command would make, is refused, and says who holds it.
+	_, err = e.lock()
+	if err == nil || !strings.Contains(err.Error(), "another railgrid local command") ||
+		!strings.Contains(err.Error(), fmt.Sprintf("process %d", os.Getpid())) {
+		t.Errorf("a held lock: %v", err)
+	}
+	unlock()
 	again, err := e.lock()
 	if err != nil {
-		t.Fatalf("a stale lock was not taken over: %v", err)
+		t.Fatalf("a released lock was not taken: %v", err)
 	}
 	again()
-	unlock()
 }
 
 func TestKubeconfigCommand(t *testing.T) {
@@ -606,6 +612,11 @@ func TestFailed(t *testing.T) {
 	if err := e.failed(ctx, context.Canceled, "railgrid local up"); !strings.Contains(err.Error(), "Nothing is lost") {
 		t.Errorf("a stop says %v", err)
 	}
+	// Another cluster: starting over names it, not the default one.
+	e.cluster = "second"
+	if err := e.failed(context.Background(), errors.New("boom"), "railgrid local up --name second"); !strings.Contains(err.Error(), "`railgrid local down --name second`") {
+		t.Errorf("the hint for another cluster: %v", err)
+	}
 	if e.failed(context.Background(), nil, "x") != nil {
 		t.Error("no failure is one")
 	}
@@ -679,7 +690,7 @@ func TestRunProcess(t *testing.T) {
 	start := time.Now()
 	// exec: the interrupt is for the tool itself. dash (Debian's sh) forks
 	// sleep and acts on SIGINT only once its child exits.
-	if _, err := r.run(ctx, nil, "/bin/sh", "-c", "exec sleep 10");!errors.Is(err, context.DeadlineExceeded) {
+	if _, err := r.run(ctx, nil, "/bin/sh", "-c", "exec sleep 10"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("cancelled: %v", err)
 	}
 	if time.Since(start) > 5*time.Second {
@@ -687,5 +698,49 @@ func TestRunProcess(t *testing.T) {
 	}
 	if _, err := r.run(context.Background(), nil, "railgrid-no-such-tool"); err == nil || !strings.Contains(err.Error(), "is not installed") {
 		t.Errorf("a missing tool: %v", err)
+	}
+}
+
+// The local CA signs for the local names only: trusted as a root, its key
+// is good for nothing else. A CA made before the constraint is replaced.
+func TestCANameConstraint(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := ensureCA(dir); err != nil {
+		t.Fatal(err)
+	}
+	ca, key, err := loadCA(dir)
+	if err != nil || ca == nil {
+		t.Fatalf("loadCA = %v, %v", ca, err)
+	}
+	if !ca.PermittedDNSDomainsCritical || !slices.Equal(ca.PermittedDNSDomains, []string{localDomain}) {
+		t.Errorf("the CA's permitted domains = %v (critical %v)", ca.PermittedDNSDomains, ca.PermittedDNSDomainsCritical)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	for name, ok := range map[string]bool{consoleHost: true, "x." + appsDomain: true, "bank.example.com": false} {
+		leaf := &x509.Certificate{SerialNumber: serial(), DNSNames: []string{name}, NotBefore: time.Now().Add(-time.Hour),
+			NotAfter: time.Now().Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		der, err := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, _ := x509.ParseCertificate(der)
+		if _, err := cert.Verify(x509.VerifyOptions{DNSName: name, Roots: roots}); (err == nil) != ok {
+			t.Errorf("a certificate for %s verifies: %v, want %v", name, err == nil, ok)
+		}
+	}
+
+	// A CA without the constraint, as railgrid local made before.
+	old := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: caCommonName}, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().AddDate(5, 0, 0), KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true}
+	der, err := x509.CreateCertificate(rand.Reader, old, old, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePEM(filepath.Join(dir, caCertFile), "CERTIFICATE", der, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if made, err := ensureCA(dir); err != nil || !made {
+		t.Errorf("a CA without the constraint was kept: %v, %v", made, err)
 	}
 }
