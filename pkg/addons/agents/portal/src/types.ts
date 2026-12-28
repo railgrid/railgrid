@@ -118,6 +118,7 @@ export interface RunSessionSettings {
   title?: string
   folder?: string
   project?: string
+  hidden?: boolean
 }
 
 export interface RunSpec {

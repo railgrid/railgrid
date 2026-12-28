@@ -392,9 +392,10 @@ func (a *Adapter) viewerVisibleWorkspaceKeys(ctx context.Context, scope assistan
 		truncated := false
 		for pages := 0; pages < 20; pages++ {
 			page, err := a.store.ListSessions(ctx, scope, viewer, assistantstore.ListSessionsOptions{
-				Archived: archived,
-				Limit:    100,
-				Continue: cursor,
+				Archived:      archived,
+				IncludeHidden: true,
+				Limit:         100,
+				Continue:      cursor,
 			})
 			if err != nil {
 				return nil, err

@@ -336,6 +336,10 @@ func NormalizeSession(s *agentsv1alpha1.RunSessionSettings) *agentsv1alpha1.RunS
 		Folder:  strings.TrimSpace(s.Folder),
 		Project: strings.TrimSpace(s.Project),
 	}
+	if s.Hidden != nil {
+		v := *s.Hidden
+		out.Hidden = &v
+	}
 	if ew := s.EdgeWorkspace; ew != nil {
 		folderID := strings.TrimSpace(ew.PrimaryFolderID)
 		mode := strings.TrimSpace(ew.Mode)
@@ -348,7 +352,7 @@ func NormalizeSession(s *agentsv1alpha1.RunSessionSettings) *agentsv1alpha1.RunS
 			BaseRef:         strings.TrimSpace(ew.BaseRef),
 		}
 	}
-	if out.Title == "" && out.Folder == "" && out.Project == "" && out.EdgeWorkspace == nil {
+	if out.Title == "" && out.Folder == "" && out.Project == "" && out.EdgeWorkspace == nil && out.Hidden == nil {
 		return nil
 	}
 	return out

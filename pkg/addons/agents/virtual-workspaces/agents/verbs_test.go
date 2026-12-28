@@ -139,6 +139,42 @@ func TestRunRejectsPrivateSessionID(t *testing.T) {
 	}
 }
 
+func TestRunSessionHiddenValidation(t *testing.T) {
+	f := newFixture(agent())
+	ctx := context.Background()
+	scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: "helper", OwnerUID: "agent-uid"}
+	shared, err := f.turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Accepted when starting a new session with session.hidden=false.
+	w := f.call(t, http.MethodPost, "agents", "helper", "run", "", `{"task":"visible run","session":{"hidden":false}}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("run with session.hidden=false: %d %s, want 202", w.Code, w.Body)
+	}
+	var resp runResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	run := &agentsv1alpha1.Run{}
+	if err := f.client.Get(ctx, client.ObjectKey{Name: resp.RunID}, run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Spec.Session == nil || run.Spec.Session.Hidden == nil || *run.Spec.Session.Hidden {
+		t.Fatalf("run.Spec.Session = %+v, want Hidden=false", run.Spec.Session)
+	}
+
+	// Rejected when combining sessionId with session settings.
+	bad := f.call(t, http.MethodPost, "agents", "helper", "run", "", `{"task":"continue","sessionId":"`+shared.ID+`","session":{"hidden":false}}`)
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("run with sessionId + session.hidden=false: %d %s, want 400", bad.Code, bad.Body)
+	}
+	if !strings.Contains(bad.Body.String(), "session settings only apply when starting a new session") {
+		t.Fatalf("unexpected error body: %s", bad.Body)
+	}
+}
+
 func TestInboxListsTheAgentsPendingRequests(t *testing.T) {
 	f := newFixture(agent())
 	ctx := context.Background()

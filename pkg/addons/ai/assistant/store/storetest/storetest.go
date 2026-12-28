@@ -54,6 +54,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"SessionVisibility", testSessionVisibility},
 		{"SessionPaging", testSessionPaging},
 		{"SessionListFilters", testSessionListFilters},
+		{"SessionHidden", testSessionHidden},
 		{"SessionSearch", testSessionSearch},
 		{"SessionDeleteCascades", testSessionDeleteCascades},
 		{"TurnCreateIdempotent", testTurnCreateIdempotent},
@@ -552,6 +553,119 @@ func testSessionListFilters(t *testing.T, s store.Store) {
 	wantErr(t, err, store.ErrInvalid)
 }
 
+func testSessionHidden(t *testing.T, s store.Store) {
+	scope := newScope()
+	create := func(title string, settings json.RawMessage) assistant.Session {
+		t.Helper()
+		sess := must(s.CreateSession(ctx(t), assistant.Session{
+			Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared, Title: title, Settings: settings,
+		}))
+		must(s.AppendItem(ctx(t), assistant.Item{
+			Cluster: scope.Cluster, SessionID: sess.ID, Type: assistant.ItemAgentMessage, Content: "hiddencheckmarker " + title,
+		}))
+		return sess
+	}
+
+	// Non-true "hidden" values (including SQL NULL and non-object JSONB) stay visible by default; only boolean true hides.
+	sSQLNull := create("sql-null", nil)
+	sNonObj := create("non-object", json.RawMessage(`[]`))
+	sNoKey := create("no-key", json.RawMessage(`{"team":"core"}`))
+	sHidden1 := create("hidden-1", json.RawMessage(`{"hidden":true,"team":"core"}`))
+	sFalse := create("hidden-false", json.RawMessage(`{"hidden":false,"team":"core"}`))
+	sHidden2 := create("hidden-2", json.RawMessage(`{"hidden":true,"team":"ops"}`))
+	sString := create("hidden-string", json.RawMessage(`{"hidden":"true","team":"core"}`))
+	sHidden3 := create("hidden-3", json.RawMessage(`{"hidden":true,"team":"core"}`))
+	sNull := create("hidden-null", json.RawMessage(`{"hidden":null,"team":"ops"}`))
+	sHidden4 := create("hidden-4", json.RawMessage(`{"hidden":true,"team":"core"}`))
+	sPrivHidden := must(s.CreateSession(ctx(t), assistant.Session{
+		Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Title: "private-hidden",
+		Settings: json.RawMessage(`{"hidden":true}`),
+	}))
+	must(s.AppendItem(ctx(t), assistant.Item{
+		Cluster: scope.Cluster, SessionID: sPrivHidden.ID, Type: assistant.ItemAgentMessage, Content: "hiddencheckmarker private-hidden",
+	}))
+
+	pageAllAs := func(viewer assistant.Viewer, opts store.ListSessionsOptions) []string {
+		t.Helper()
+		var ids []string
+		for pages := 0; ; pages++ {
+			if pages > 10 {
+				t.Fatalf("pagination did not terminate for opts=%+v", opts)
+			}
+			page := must(s.ListSessions(ctx(t), scope, viewer, opts))
+			for _, sess := range page.Sessions {
+				ids = append(ids, sess.ID)
+			}
+			if page.Continue == "" {
+				break
+			}
+			opts.Continue = page.Continue
+		}
+		sort.Strings(ids)
+		return ids
+	}
+	pageAll := func(opts store.ListSessionsOptions) []string { return pageAllAs(alice, opts) }
+	sorted := func(ids ...string) []string { sort.Strings(ids); return ids }
+
+	wantVisible := sorted(sSQLNull.ID, sNonObj.ID, sNoKey.ID, sFalse.ID, sString.ID, sNull.ID)
+	wantSharedAll := sorted(sSQLNull.ID, sNonObj.ID, sNoKey.ID, sHidden1.ID, sFalse.ID, sHidden2.ID, sString.ID, sHidden3.ID, sNull.ID, sHidden4.ID)
+	wantAll := sorted(append(append([]string(nil), wantSharedAll...), sPrivHidden.ID)...)
+
+	// Cursor pagination across interleaved hidden rows omits hidden rows without gaps/duplicates.
+	if got := pageAll(store.ListSessionsOptions{Limit: 2}); fmt.Sprint(got) != fmt.Sprint(wantVisible) {
+		t.Fatalf("paged default browse = %v, want %v", got, wantVisible)
+	}
+	if got := pageAll(store.ListSessionsOptions{Limit: 2, IncludeHidden: true}); fmt.Sprint(got) != fmt.Sprint(wantAll) {
+		t.Fatalf("paged IncludeHidden browse = %v, want %v", got, wantAll)
+	}
+	if got := pageAll(store.ListSessionsOptions{Query: "hiddencheckmarker", Limit: 2}); fmt.Sprint(got) != fmt.Sprint(wantVisible) {
+		t.Fatalf("paged default search = %v, want %v", got, wantVisible)
+	}
+	if got := pageAll(store.ListSessionsOptions{Query: "hiddencheckmarker", Limit: 2, IncludeHidden: true}); fmt.Sprint(got) != fmt.Sprint(wantAll) {
+		t.Fatalf("paged IncludeHidden search = %v, want %v", got, wantAll)
+	}
+
+	// Cross-viewer privacy: IncludeHidden does not expose another user's private hidden session.
+	if got := pageAllAs(bob, store.ListSessionsOptions{Limit: 2, IncludeHidden: true}); fmt.Sprint(got) != fmt.Sprint(wantSharedAll) {
+		t.Fatalf("bob IncludeHidden browse = %v, want %v", got, wantSharedAll)
+	}
+	if got := pageAllAs(bob, store.ListSessionsOptions{Query: "hiddencheckmarker", Limit: 2, IncludeHidden: true}); fmt.Sprint(got) != fmt.Sprint(wantSharedAll) {
+		t.Fatalf("bob IncludeHidden search = %v, want %v", got, wantSharedAll)
+	}
+
+	// SettingsMatch combined with IncludeHidden: false/true (both browse and search).
+	wantCoreVisible := sorted(sNoKey.ID, sFalse.ID, sString.ID)
+	wantCoreAll := sorted(sNoKey.ID, sHidden1.ID, sFalse.ID, sString.ID, sHidden3.ID, sHidden4.ID)
+	if got := pageAll(store.ListSessionsOptions{
+		SettingsMatch: map[string]string{"team": "core"},
+		Limit:         2,
+	}); fmt.Sprint(got) != fmt.Sprint(wantCoreVisible) {
+		t.Fatalf("SettingsMatch default browse = %v, want %v", got, wantCoreVisible)
+	}
+	if got := pageAll(store.ListSessionsOptions{
+		SettingsMatch: map[string]string{"team": "core"},
+		IncludeHidden: true,
+		Limit:         2,
+	}); fmt.Sprint(got) != fmt.Sprint(wantCoreAll) {
+		t.Fatalf("SettingsMatch IncludeHidden browse = %v, want %v", got, wantCoreAll)
+	}
+	if got := pageAll(store.ListSessionsOptions{
+		Query:         "hiddencheckmarker",
+		SettingsMatch: map[string]string{"team": "core"},
+		Limit:         2,
+	}); fmt.Sprint(got) != fmt.Sprint(wantCoreVisible) {
+		t.Fatalf("SettingsMatch default search = %v, want %v", got, wantCoreVisible)
+	}
+	if got := pageAll(store.ListSessionsOptions{
+		Query:         "hiddencheckmarker",
+		SettingsMatch: map[string]string{"team": "core"},
+		IncludeHidden: true,
+		Limit:         2,
+	}); fmt.Sprint(got) != fmt.Sprint(wantCoreAll) {
+		t.Fatalf("SettingsMatch IncludeHidden search = %v, want %v", got, wantCoreAll)
+	}
+}
+
 func testSessionSearch(t *testing.T, s store.Store) {
 	scope := newScope()
 	otherScope := newScope()
@@ -756,6 +870,41 @@ func testSessionSearch(t *testing.T, s store.Store) {
 	gotWait := waitPage.Sessions[0]
 	if gotWait.ActiveTurnID != tr.ID || gotWait.ActiveTurnStatus != assistant.TurnWaiting || gotWait.ActiveRequestKind != assistant.RequestInput {
 		t.Fatalf("waiting search session = %+v, want turn=%s status=waiting requestKind=input", gotWait, tr.ID)
+	}
+
+	// 11. Hidden sessions are omitted from browse and search unless IncludeHidden is set,
+	// while remaining directly readable by ID.
+	sHidden := create(scope, "alice", assistant.VisibilityShared, "Hidden run", json.RawMessage(`{"hidden":true}`))
+	appendMsg(sHidden, assistant.ItemAgentMessage, "hiddenrunneedle secret")
+	hiddenBrowse := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{}))
+	for _, sess := range hiddenBrowse.Sessions {
+		if sess.ID == sHidden.ID {
+			t.Fatalf("default ListSessions returned hidden session %s", sHidden.ID)
+		}
+	}
+	hiddenSearch := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "hiddenrunneedle"}))
+	if len(hiddenSearch.Sessions) != 0 {
+		t.Fatalf("default search returned hidden session: %+v", hiddenSearch.Sessions)
+	}
+	incBrowse := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{IncludeHidden: true}))
+	foundHidden := false
+	for _, sess := range incBrowse.Sessions {
+		if sess.ID == sHidden.ID {
+			foundHidden = true
+		}
+	}
+	if !foundHidden {
+		t.Fatalf("IncludeHidden browse omitted %s", sHidden.ID)
+	}
+	incSearch := must(s.ListSessions(ctx(t), scope, alice, store.ListSessionsOptions{Query: "hiddenrunneedle", IncludeHidden: true}))
+	if len(incSearch.Sessions) != 1 || incSearch.Sessions[0].ID != sHidden.ID {
+		t.Fatalf("IncludeHidden search = %+v, want [%s]", incSearch.Sessions, sHidden.ID)
+	}
+	if got := must(s.GetSession(ctx(t), scope, alice, sHidden.ID)); got.ID != sHidden.ID {
+		t.Fatalf("GetSession(%s) = %+v", sHidden.ID, got)
+	}
+	if snap := must(s.SessionSnapshot(ctx(t), scope, alice, sHidden.ID, store.ListOptions{})); snap.Session.ID != sHidden.ID {
+		t.Fatalf("SessionSnapshot(%s) = %+v", sHidden.ID, snap.Session)
 	}
 }
 

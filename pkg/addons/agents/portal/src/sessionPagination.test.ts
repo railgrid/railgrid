@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isSideQuestionSession, listSessionsWithTargetCount } from './sessionPagination'
+import { isHiddenSession, isSideQuestionSession, listSessionsWithTargetCount } from './sessionPagination'
 import type { Session } from './types'
 
 function makeSession(id: string, kind?: string): Session {
@@ -16,10 +16,40 @@ function makeSession(id: string, kind?: string): Session {
 }
 
 describe('sessionPagination', () => {
-  it('detects side-question sessions cleanly', () => {
+  it('detects side-question and hidden sessions cleanly', () => {
     expect(isSideQuestionSession(null)).toBe(false)
     expect(isSideQuestionSession(makeSession('m-1'))).toBe(false)
     expect(isSideQuestionSession(makeSession('sq-1', 'side-question'))).toBe(true)
+
+    expect(isHiddenSession(null)).toBe(false)
+    expect(isHiddenSession(makeSession('m-1'))).toBe(false)
+    expect(isHiddenSession({ ...makeSession('h-1'), settings: { hidden: false } })).toBe(false)
+    expect(isHiddenSession({ ...makeSession('h-2'), settings: { hidden: true } })).toBe(true)
+  })
+
+  it('excludes hidden sessions from primaryCount when paginating', async () => {
+    const sessions = vi.fn(async (_agent: string, opts?: { continue?: string }) => {
+      if (!opts?.continue) {
+        return {
+          items: [
+            { ...makeSession('h-1'), settings: { hidden: true } },
+            { ...makeSession('h-2'), settings: { hidden: true } },
+          ],
+          continue: 'cursor-2',
+        }
+      }
+      return {
+        items: [makeSession('m-1')],
+      }
+    })
+    const res = await listSessionsWithTargetCount({ sessions }, 'helper', {
+      targetPrimaryCount: 1,
+      pageSize: 2,
+    })
+    expect(sessions).toHaveBeenCalledTimes(2)
+    expect(res.primaryCount).toBe(1)
+    expect(res.hasMore).toBe(false)
+    expect(res.items.map(s => s.id)).toEqual(['h-1', 'h-2', 'm-1'])
   })
 
   it('stops after a single page when continue cursor is absent', async () => {

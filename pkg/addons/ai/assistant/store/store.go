@@ -244,15 +244,18 @@ type TurnChange struct {
 
 // ListSessionsOptions pages ListSessions. Archived lists the archived
 // sessions instead of the live ones; empty Visibility and SettingsMatch leave
-// those dimensions unfiltered. A non-empty Query filters to sessions whose
-// title or searchable transcript items (user_message, agent_message) match
-// Query and populates SessionPage.Matches.
+// those dimensions unfiltered. IncludeHidden includes sessions marked with
+// settings.hidden == true (omitted by default). A non-empty Query filters to
+// sessions whose title or searchable transcript items (user_message,
+// agent_message) match Query and populates SessionPage.Matches.
 type ListSessionsOptions struct {
 	Archived   bool
 	Visibility assistant.Visibility
 	// SettingsMatch requires every key to exist as a top-level string property
 	// with the given value in the session's Settings JSON object.
 	SettingsMatch map[string]string
+	// IncludeHidden includes sessions whose settings JSON has hidden: true.
+	IncludeHidden bool
 	// Query filters sessions by title and searchable transcript content.
 	Query string
 	Limit int

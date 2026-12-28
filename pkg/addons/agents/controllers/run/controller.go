@@ -741,10 +741,21 @@ func clip(s string, n int) string {
 	return s[:n]
 }
 
+func runSessionHidden(run *agentsv1alpha1.Run, s *agentsv1alpha1.RunSessionSettings) bool {
+	if s != nil && s.Hidden != nil {
+		return *s.Hidden
+	}
+	if s != nil && (s.Folder != "" || s.Project != "" || (s.EdgeWorkspace != nil && s.EdgeWorkspace.PrimaryFolderID != "")) {
+		return false
+	}
+	return run.Spec.Trigger == agentsv1alpha1.RunTriggerAPI || run.Spec.Trigger == agentsv1alpha1.RunTriggerDelegation
+}
+
 func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
 	sessionTitle := engine.SessionTitle(run.Spec.InputPreview, 120)
 	var settingsMap map[string]any
-	if s := runs.NormalizeSession(run.Spec.Session); s != nil {
+	s := runs.NormalizeSession(run.Spec.Session)
+	if s != nil {
 		if explicit := engine.SessionTitle(s.Title, engine.MaxSessionTitleRunes); explicit != "" {
 			sessionTitle = explicit
 		}
@@ -763,6 +774,12 @@ func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage) {
 				BaseRef:         ew.BaseRef,
 			}
 		}
+	}
+	if runSessionHidden(run, s) {
+		if settingsMap == nil {
+			settingsMap = map[string]any{}
+		}
+		settingsMap["hidden"] = true
 	}
 	if len(settingsMap) == 0 {
 		return sessionTitle, nil

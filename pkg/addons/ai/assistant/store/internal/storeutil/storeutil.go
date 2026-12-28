@@ -180,6 +180,20 @@ func SettingsMatch(raw json.RawMessage, match map[string]string) bool {
 	return true
 }
 
+// IsHiddenSession reports whether raw JSON object settings marks the session
+// as hidden (top-level boolean property "hidden": true).
+func IsHiddenSession(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return false
+	}
+	hidden, ok := obj["hidden"].(bool)
+	return ok && hidden
+}
+
 // Search bounds shared by the memory and Postgres stores so both behave
 // identically.
 const (

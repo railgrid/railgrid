@@ -109,10 +109,12 @@ export function buildMoveSessionSettings(
     next.projects = [target.name]
     delete next.projectUnlinked
     delete next.folder
+    delete next.hidden
     return next
   }
   if (target.kind === 'folder') {
     next.folder = target.name
+    delete next.hidden
     if (resolvedProject || next.project || (Array.isArray(next.projects) && next.projects.length)) {
       delete next.project
       delete next.projects

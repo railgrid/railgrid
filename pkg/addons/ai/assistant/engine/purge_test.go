@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -53,6 +54,10 @@ func TestPurgeOwnerDeletesEverySession(t *testing.T) {
 	if _, err := e.EditSession(ctx, statusScope, alice, archived.ID, store.SessionUpdate{Archived: &yes}); err != nil {
 		t.Fatal(err)
 	}
+	hidden, err := e.CreateSession(ctx, statusScope, alice, SessionSpec{Settings: json.RawMessage(`{"hidden":true}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	other := statusScope
 	other.OwnerUID = "uid-2"
 	kept, err := e.CreateSession(ctx, other, alice, SessionSpec{})
@@ -65,7 +70,7 @@ func TestPurgeOwnerDeletesEverySession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{waiting.ID, archived.ID} {
+	for _, id := range []string{waiting.ID, archived.ID, hidden.ID} {
 		if _, err := e.Session(ctx, statusScope, assistant.Viewer{System: true}, id); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("session %s after the purge: %v", id, err)
 		}

@@ -391,12 +391,17 @@ func (s *Store) ListSessions(ctx context.Context, scope assistant.Scope, viewer 
 	if q := storeutil.NormalizeSearchQuery(opts.Query); q != "" {
 		return s.searchSessions(ctx, scope, viewer, opts, q, settingsFilter, afterTime, afterID, limit)
 	}
+	hiddenPred := ""
+	if !opts.IncludeHidden {
+		hiddenPred = `AND COALESCE(s.settings->'hidden', 'false'::jsonb) <> 'true'::jsonb`
+	}
 	sessions, err := queryAll(ctx, s.db, scanSessionWithActiveTurn, `
 		SELECT `+sessionSelectColumns+` FROM assistant_sessions s
 		`+sessionActiveTurnJoin+`
 		WHERE `+sOwnerMatch+` AND `+sVisibleTo+` AND s.archived = $7
 		  AND ($8 = '' OR s.visibility = $8)
 		  AND ($9::jsonb IS NULL OR s.settings @> $9::jsonb)
+		  `+hiddenPred+`
 		  AND ($10::timestamptz IS NULL OR (s.updated_at, s.id) < ($10::timestamptz, $11))
 		ORDER BY s.updated_at DESC, s.id DESC
 		LIMIT $12`,
@@ -515,6 +520,10 @@ func (s *Store) searchSessions(
 		) hit ON true`
 	}
 
+	hiddenPred := ""
+	if !opts.IncludeHidden {
+		hiddenPred = `AND COALESCE(s.settings->'hidden', 'false'::jsonb) <> 'true'::jsonb`
+	}
 	query := `
 		WITH matched AS (
 			SELECT ` + sessionSelectColumns + `,
@@ -524,6 +533,7 @@ func (s *Store) searchSessions(
 			WHERE ` + sOwnerMatch + ` AND ` + sVisibleTo + ` AND s.archived = $7
 			  AND ($8 = '' OR s.visibility = $8)
 			  AND ($9::jsonb IS NULL OR s.settings @> $9::jsonb)
+			  ` + hiddenPred + `
 			  AND ($10::timestamptz IS NULL OR (s.updated_at, s.id) < ($10::timestamptz, $11))
 			  AND ` + searchPred + `
 			ORDER BY s.updated_at DESC, s.id DESC

@@ -5,6 +5,10 @@ export function isSideQuestionSession(session?: Pick<Session, 'settings'> | null
   return session?.settings?.kind === 'side-question'
 }
 
+export function isHiddenSession(session?: Pick<Session, 'settings'> | null): boolean {
+  return session?.settings?.hidden === true
+}
+
 export interface PaginatedSessionsResult {
   items: Session[]
   primaryCount: number
@@ -56,7 +60,7 @@ export async function listSessionsWithTargetCount(
       if (!session?.id || seen.has(session.id)) continue
       seen.add(session.id)
       items.push(session)
-      if (!isSideQuestionSession(session)) primaryCount += 1
+      if (!isSideQuestionSession(session) && !isHiddenSession(session)) primaryCount += 1
     }
     const nextCursor = typeof page?.continue === 'string' ? page.continue.trim() : ''
     if (primaryCount >= targetPrimaryCount) {

@@ -465,7 +465,7 @@ func (e *Engine) PurgeOwner(ctx context.Context, scope assistant.Scope) error {
 	for _, archived := range []bool{false, true} {
 		cont := ""
 		for {
-			page, err := e.cfg.Store.ListSessions(ctx, scope, assistant.Viewer{System: true}, store.ListSessionsOptions{Archived: archived, Limit: store.MaxLimit, Continue: cont})
+			page, err := e.cfg.Store.ListSessions(ctx, scope, assistant.Viewer{System: true}, store.ListSessionsOptions{Archived: archived, IncludeHidden: true, Limit: store.MaxLimit, Continue: cont})
 			if err != nil {
 				return fmt.Errorf("listing the sessions of %s %s: %w", scope.OwnerKind, scope.Owner, err)
 			}
