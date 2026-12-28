@@ -387,6 +387,13 @@ test('AddonPage keeps overlay suppressed across pre-attach, slow-path attach, an
   page.context(page.getEpoch()).askAssistant('hello')
   assert.equal(drafted, '')
 
+  // Structured quote-only drafts pass through when overlay is available.
+  ctxCopilot.setAssistantOverlay('default')
+  await Promise.resolve()
+  const quotePayload = { quotes: [{ text: 'Q1\t10\nQ2\t20', label: 'Revenue!A1:B2', source: 'FY27 Model' }] }
+  page.context(page.getEpoch()).askAssistant(quotePayload)
+  assert.deepEqual(drafted, { text: '', quotes: quotePayload.quotes })
+
   // Unmounting synchronously restores addonOverlayMode to 'default'.
   for (const cb of unmountCallbacks) cb()
   assert.equal(page.overlayStore.addonOverlayMode, 'default')

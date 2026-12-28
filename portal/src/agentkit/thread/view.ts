@@ -5,7 +5,7 @@
 // whether a session has finished loading, who a message is from, the reply
 // sent for a question, and where a draft is kept.
 
-import { isPlanCommandID, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, sanitizeAgentKitCommandPart, type AgentKitAttachmentReceipt, type AgentKitComposerPart } from '../composer'
+import { isPlanCommandID, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, sanitizeAgentKitCommandPart, sanitizeAgentKitQuotePart, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitQuotePart } from '../composer'
 import { formatAIMessageAuthor } from '../conversation'
 import type { ChatMessage, PreviewAnnotation, QuestionReply, Session, Turn } from './types'
 import { isTurnActive, type ChatState } from './reducer'
@@ -163,10 +163,10 @@ function normalizeParts(value: unknown): AgentKitComposerPart[] {
       return [cmd]
     }
     if (candidate.type === 'quote' && typeof candidate.text === 'string') {
-      const text = Array.from(candidate.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
-      if (!text || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) return []
+      const quote = sanitizeAgentKitQuotePart(candidate)
+      if (!quote || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) return []
       quoteCount++
-      return [{ type: 'quote', text }]
+      return [quote]
     }
     return []
   })
@@ -249,8 +249,10 @@ export function sendableContent(text: string, receipts: readonly AgentKitAttachm
 }
 
 function formatQuotedText(text: string, inline: boolean): string {
-  const clean = text.trim()
-  if (!clean) return ''
+  if (!text.trim()) return ''
+  const clean = text.includes('\t')
+    ? text.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, '')
+    : text.trim()
   if (!clean.includes('\n') && inline) {
     return `"${clean}"`
   }
@@ -290,10 +292,10 @@ export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): Agen
       continue
     }
     if (part.type === 'quote' && typeof part.text === 'string') {
-      const text = Array.from(part.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
-      if (!text || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) continue
+      const quote = sanitizeAgentKitQuotePart(part)
+      if (!quote || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) continue
       quoteCount++
-      out.push({ type: 'quote', text })
+      out.push(quote)
     }
   }
   const hasInlineToken = (list: readonly AgentKitComposerPart[]) =>
@@ -311,6 +313,18 @@ export function inlineMessageParts(parts: readonly AgentKitComposerPart[]): Agen
     else out.pop()
   }
   return hasInlineToken(out) ? out : undefined
+}
+
+function formatQuoteForModel(quote: AgentKitQuotePart, inline: boolean): string {
+  if (!quote.text.trim()) return ''
+  const clean = quote.text.includes('\t') ? quote.text : quote.text.trim()
+  if (!quote.label && !quote.source) return formatQuotedText(clean, inline)
+  const header = quote.label
+    ? (quote.source ? `[${quote.label} (${quote.source})]` : `[${quote.label}]`)
+    : `[${quote.source}]`
+  if (quote.label && clean === quote.label) return inline ? `"${header}"` : `> ${header}`
+  const body = formatQuotedText(clean, false)
+  return `> ${header}\n${body}`
 }
 
 // sendableInlineContent builds natural LLM-readable text when inline command,
@@ -335,11 +349,11 @@ export function sendableInlineContent(
   if (!hasProse) {
     if (commandPrefix) {
       if (!quoteParts.length) return commandPrefix
-      const renderedQuotes = quoteParts.map(q => formatQuotedText(q.text, false)).filter(Boolean).join('\n\n')
+      const renderedQuotes = quoteParts.map(q => formatQuoteForModel(q, false)).filter(Boolean).join('\n\n')
       return renderedQuotes ? `${commandPrefix}\n\n${renderedQuotes}` : commandPrefix
     }
     if (!quoteParts.length) return sendableContent('', receipts, skillLabels)
-    const renderedQuotes = quoteParts.map(q => formatQuotedText(q.text, false)).filter(Boolean).join('\n\n')
+    const renderedQuotes = quoteParts.map(q => formatQuoteForModel(q, false)).filter(Boolean).join('\n\n')
     const extra = sendableContent('', receipts, skillLabels)
     return extra ? `${renderedQuotes}\n\n${extra}` : renderedQuotes
   }
@@ -347,7 +361,7 @@ export function sendableInlineContent(
   for (let i = 0; i < bodyParts.length; i++) {
     const part = bodyParts[i]
     if (part.type === 'text') {
-      const chunk = part.text
+      const chunk = out.endsWith('\n\n') ? part.text.replace(/^[ \t]+/, '') : part.text
       if (out && !/\s$/.test(out) && chunk && !/^[\s.,!?;:)\]}]/.test(chunk)) out += ' '
       out += chunk
     } else if (part.type === 'skill') {
@@ -358,8 +372,9 @@ export function sendableInlineContent(
     } else if (part.type === 'quote') {
       const clean = part.text.trim()
       if (!clean) continue
-      if (clean.includes('\n')) {
-        const block = formatQuotedText(clean, false)
+      const isBlock = clean.includes('\n') || Boolean(part.source) || (Boolean(part.label) && clean !== part.label)
+      if (isBlock) {
+        const block = formatQuoteForModel(part, false)
         const trimmedOut = out.replace(/[ \t]+$/, '')
         if (trimmedOut) {
           out = trimmedOut.endsWith('\n\n')
@@ -377,7 +392,7 @@ export function sendableInlineContent(
         )
         if (hasRemainingContent) out += '\n\n'
       } else {
-        const quoted = formatQuotedText(clean, true)
+        const quoted = formatQuoteForModel(part, true)
         if (out && !/\s$/.test(out)) out += ' '
         out += quoted
       }

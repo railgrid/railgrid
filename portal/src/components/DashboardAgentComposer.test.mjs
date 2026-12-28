@@ -206,10 +206,11 @@ function mountComposer(options = {}) {
   const defineStore = (_id, fn) => { overlayFactory = fn; return fn }
   const overlayMod = { exports: {} }
   new Function(
-    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'authSessionRevision', 'useAddonsStore', 'useAuthStore', 'useTenantStore',
+    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'authSessionRevision', 'useAddonsStore', 'useAuthStore', 'useTenantStore', 'isSameAgentKitQuote', 'MAX_AGENTKIT_QUOTE_CHIPS', 'sanitizeAgentKitQuotePart',
     agentsOverlayJs,
   )(
     overlayMod.exports, defineStore, computed, ref, shallowRef, watch, authFetchMock, () => 0, () => addons, () => auth, () => tenant,
+    () => false, 12, (q) => (q && typeof q === 'object' && typeof q.text === 'string' && q.text.trim() ? { type: 'quote', ...q } : null),
   )
   const rawOverlay = overlayFactory()
   rawOverlay.agents.value = [...initialAgents]
@@ -284,7 +285,7 @@ function mountComposer(options = {}) {
     'fetchClusterProviderUsage', 'mayReportProviderUsage',
     'effectiveEffortForModel', 'isUnsupportedReasoningEffort', 'normalizeReasoningEffortMap', 'reasoningEffortLabel', 'reasoningOptionsForModel',
     'authFetch', 'isPlainClick', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
-    'useScopedNavigation', 'AGENTS_ADDON', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
+    'useScopedNavigation', 'AGENTS_ADDON', 'preferredOverlayAgentName', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
     return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, attachmentsSupported, pendingSessionID, attachmentsPending, homeAttachmentOwnerKey, homeAttachmentsAvailable, homeAttachmentsUnavailableLabel, homeAttachmentsUnavailableReason, homeAttachmentTransport, draftAttachments, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, homeActiveProviderName, homeUsageProviderNames, homeProviderUsage, loadHomeProviderUsage, activeEdgeCatalog, workspaceLocalProjects, hasConnectedEdge, connectEdgePath, openConnectEdge, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, handleComposerInvokeCommand, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
   )(
@@ -314,7 +315,7 @@ function mountComposer(options = {}) {
     },
     ensureWorkspaceAgent,
     () => ({ scopePath: p => `/org-1/ws-1${p}` }),
-    'agents', () => overlay, () => addons, () => auth,
+    'agents', overlayMod.exports.preferredOverlayAgentName, () => overlay, () => addons, () => auth,
   )
   return { auth, addons, tenant, overlay, pushed, handoffs, fetchedURLs, selectedAgents, getOverlayOpened: () => overlayOpened, getEnsureCalls: () => ensureCalls, getLoadAgentsCalls: () => loadAgentsCalls, getRetryCalls: () => retryCalls, ...res }
 }

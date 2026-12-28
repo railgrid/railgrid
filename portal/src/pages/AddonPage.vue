@@ -370,10 +370,18 @@ function context(current: number): AddonContext {
       : undefined),
     assistantAvailable: assistantAvailable.value,
     askAssistant: message => {
-      if (current !== epoch || !assistantAvailable.value || typeof message !== 'string') return
-      const draft = message.slice(0, MAX_ASSISTANT_DRAFT)
-      if (!draft.trim()) return
-      overlay.openWithDraft(draft)
+      if (current !== epoch || !assistantAvailable.value) return
+      if (typeof message === 'string') {
+        const draft = message.slice(0, MAX_ASSISTANT_DRAFT)
+        if (!draft.trim()) return
+        overlay.openWithDraft(draft)
+        return
+      }
+      if (!message || typeof message !== 'object') return
+      const text = typeof message.text === 'string' ? message.text.slice(0, MAX_ASSISTANT_DRAFT) : ''
+      const quotes = Array.isArray(message.quotes) ? message.quotes : undefined
+      if (!text.trim() && (!quotes || quotes.length === 0)) return
+      overlay.openWithDraft({ text, ...(quotes ? { quotes } : {}) })
     },
     onAssistantEvent: handler => (current === epoch ? handlers.add(handler) : () => {}),
     publishViewState: state => {

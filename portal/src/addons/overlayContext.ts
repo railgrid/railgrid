@@ -14,6 +14,7 @@
 // every request is the person's own through the context's fetch, and opening
 // the full chat page is navigateTo({ addon: 'agents', path }).
 
+import type { AssistantDraftQuote } from './addonContext'
 import type { PageContext } from './pageContext'
 
 export interface OverlaySessionInfo {
@@ -36,8 +37,10 @@ export interface AddonOverlay {
   // close closes the overlay. The element stays mounted for this workspace.
   close: () => void
   // pendingDraft is a draft offered by an add-on page's askAssistant while the
-  // overlay is mounted; consumeDraft clears it once applied.
-  pendingDraft?: { id: number; text: string } | null
+  // overlay is mounted; consumeDraft clears it once applied. When quotes are
+  // present, the overlay appends them into the active thread instead of
+  // starting a new chat.
+  pendingDraft?: { id: number; text: string; quotes?: AssistantDraftQuote[] } | null
   consumeDraft?: (id: number) => void
   // pendingSend is a prompt submitted from the workspace home composer to
   // start and immediately send a new chat inside the overlay.

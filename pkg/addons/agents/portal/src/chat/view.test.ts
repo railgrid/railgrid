@@ -170,6 +170,36 @@ describe('sendableContent', () => {
     const key = draftKey('ws-1', 'u-1', 'bot-1', '')
     writeChatDraft(key, { content: '', contentParts: [{ type: 'quote', text: '  quoted excerpt  ' }] }, storage)
     expect(readChatDraft(key, storage).contentParts).toEqual([{ type: 'quote', text: 'quoted excerpt' }])
+
+    const labeledQuote = {
+      type: 'quote' as const,
+      text: 'Q1\tQ2\n10\t20',
+      label: 'Revenue!A1:B2',
+      source: 'FY27 Model · 2×2 cells',
+    }
+    expect(inlineMessageParts([labeledQuote])).toEqual([labeledQuote])
+    expect(sendableInlineContent([labeledQuote], '', [], labelOf)).toBe(
+      '> [Revenue!A1:B2 (FY27 Model · 2×2 cells)]\n> Q1\tQ2\n> 10\t20',
+    )
+    expect(
+      sendableInlineContent([labeledQuote, { type: 'text', text: 'check totals' }], 'check totals', [], labelOf),
+    ).toBe('> [Revenue!A1:B2 (FY27 Model · 2×2 cells)]\n> Q1\tQ2\n> 10\t20\n\ncheck totals')
+    writeChatDraft(key, { content: '', contentParts: [labeledQuote] }, storage)
+    expect(readChatDraft(key, storage).contentParts).toEqual([labeledQuote])
+
+    // Leading tab on row 1 (empty top-left corner cell) must survive sanitization and model formatting.
+    const cornerQuote = {
+      type: 'quote' as const,
+      text: '\tQ1\tQ2\nNew ARR\t$1.20M\t$1.45M',
+      label: 'Revenue!A1:C2',
+      source: 'FY27 Model · 2×3 cells',
+    }
+    expect(inlineMessageParts([cornerQuote])).toEqual([cornerQuote])
+    expect(sendableInlineContent([cornerQuote], '', [], labelOf)).toBe(
+      '> [Revenue!A1:C2 (FY27 Model · 2×3 cells)]\n> \tQ1\tQ2\n> New ARR\t$1.20M\t$1.45M',
+    )
+    writeChatDraft(key, { content: '', contentParts: [cornerQuote] }, storage)
+    expect(readChatDraft(key, storage).contentParts).toEqual([cornerQuote])
   })
 
   it('persists inline command chips in drafts while keeping /plan out of message prose', () => {
@@ -247,6 +277,20 @@ describe('sendableContent', () => {
       { type: 'quote' as const, text: 'line one\nline two' },
     ]
     expect(sendableInlineContent(withQuoteOnly, '', [], labelOf)).toBe('/review\n\n> line one\n> line two')
+
+    // Source-only quote (e.g. Documents passage) retains source attribution for the model.
+    const sourceOnlyQuote = [
+      { type: 'quote' as const, text: 'Activation dropped 4%', source: 'Q4 Activation Review' },
+    ]
+    expect(sendableInlineContent(sourceOnlyQuote, '', [], labelOf)).toBe('> [Q4 Activation Review]\n> Activation dropped 4%')
+    const sourceOnlyWithProse = [
+      { type: 'text' as const, text: 'Explain ' },
+      { type: 'quote' as const, text: 'Activation dropped 4%', source: 'Q4 Activation Review' },
+      { type: 'text' as const, text: ' please.' },
+    ]
+    expect(sendableInlineContent(sourceOnlyWithProse, 'Explain  please.', [], labelOf)).toBe(
+      'Explain\n\n> [Q4 Activation Review]\n> Activation dropped 4%\n\nplease.',
+    )
 
     // Command ID sanitization: "/plan" is rejected as a non-plan harness command,
     // "///", whitespace/control-char IDs, and overlong (>64 char) IDs are dropped.

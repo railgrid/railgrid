@@ -19,6 +19,7 @@ import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
 import ThreadsZeroAgentsState from '../components/ThreadsZeroAgentsState.vue'
 import { latestSessionForProject } from '../projectAffinity'
 import { forgetOverlayThread, readOverlayThread, writeOverlayThread } from '../overlayThreadMemory'
+import { pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 import { listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor, type Route } from '../routes'
 import type { AppStore } from '../store'
@@ -40,15 +41,36 @@ const pendingProjectOverride = ref<string | null>(null)
 const effectivePendingProject = computed(() =>
   pendingProjectOverride.value !== null ? pendingProjectOverride.value : activeProject.value,
 )
-// The chosen agent, while it exists; when inspecting a project overlay,
-// default to workspace-assistant (or the first agent) so help works immediately.
+const latchedDefaultAgent = ref('')
+watch(
+  [agents, () => props.api?.cluster ?? '', () => overlay.value?.agent],
+  ([list, cluster, chosen], prev) => {
+    if (prev && cluster !== prev[1]) {
+      latchedDefaultAgent.value = ''
+    }
+    if (chosen && list.some(a => a.metadata.name === chosen)) {
+      latchedDefaultAgent.value = ''
+      return
+    }
+    if (latchedDefaultAgent.value && !list.some(a => a.metadata.name === latchedDefaultAgent.value)) {
+      latchedDefaultAgent.value = ''
+    }
+    if (!latchedDefaultAgent.value && list.length) {
+      latchedDefaultAgent.value = pickHealthyFallbackAgent(list) || preferredAgentName(list)
+    }
+  },
+  { immediate: true },
+)
+// The chosen agent while it exists; otherwise default with the same rule as
+// Threads (ready preferred agent → preferred agent → first agent) and latch it
+// so an agent becoming Ready mid-conversation never unmounts <AgentChat>.
 const agent = computed(() => {
   const chosen = overlay.value?.agent
   if (chosen && agents.value.some(a => a.metadata.name === chosen)) return chosen
-  if (activeProject.value && agents.value.length) {
-    return agents.value.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name ?? agents.value[0].metadata.name
+  if (latchedDefaultAgent.value && agents.value.some(a => a.metadata.name === latchedDefaultAgent.value)) {
+    return latchedDefaultAgent.value
   }
-  return agents.value.length === 1 ? agents.value[0].metadata.name : ''
+  return pickHealthyFallbackAgent(agents.value) || preferredAgentName(agents.value)
 })
 const agentDisplayName = computed(() => {
   if (!agent.value) return 'Agents'
@@ -60,8 +82,9 @@ const { readiness, rearm: rearmReadiness } = useAgentReadiness(() => props.store
 // (overlayThreadMemory.ts): reopening continues it. A project overlay finds
 // its project's chat instead, and a draft or home send starts a new one.
 const memoryUserKey = computed(() => props.ctx?.user?.id || props.ctx?.user?.email || '')
+const isFreshTextDraft = (draft: { quotes?: readonly unknown[] } | null | undefined) => Boolean(draft && !draft.quotes?.length)
 function rememberedThread(name: string): string | undefined {
-  if (!name || activeProject.value || overlay.value?.pendingSend || overlay.value?.pendingDraft) return undefined
+  if (!name || activeProject.value || overlay.value?.pendingSend || isFreshTextDraft(overlay.value?.pendingDraft)) return undefined
   return readOverlayThread(props.api?.cluster ?? '', memoryUserKey.value, name) || undefined
 }
 function rememberThread(name: string, id: string): void {
@@ -140,7 +163,7 @@ watch(
     if (cluster === prevCluster && user === prevUser) return
     if (!cluster && !user) return
     if (threadID.value || chatVisibilityState.value.persisted || chatVisibilityState.value.busy || chatVisibilityState.value.hasAttachments) return
-    if (activeProject.value || overlay.value?.pendingSend || overlay.value?.pendingDraft) return
+    if (activeProject.value || overlay.value?.pendingSend || isFreshTextDraft(overlay.value?.pendingDraft)) return
     const remembered = rememberedThread(agent.value)
     if (remembered) threadID.value = remembered
   },
@@ -161,7 +184,7 @@ watch(
         shouldContinue: () => seq === projectLookupSeq && props.api?.cluster === cluster && activeProject.value === projectName && agent.value === currentAgent,
       })
       if (seq !== projectLookupSeq || props.api?.cluster !== cluster || activeProject.value !== projectName || agent.value !== currentAgent) return
-      if (overlay.value?.pendingSend || overlay.value?.pendingDraft || threadID.value) return
+      if (overlay.value?.pendingSend || isFreshTextDraft(overlay.value?.pendingDraft) || threadID.value) return
       const latestID = latestSessionForProject(cluster, currentAgent, projectName, page.items)
       if (latestID) {
         const latest = page.items.find(item => item.id === latestID)
@@ -512,13 +535,19 @@ watch(
       if (agent.value !== currentAgent) return
       chatRef.value?.sendPrompt(send.text)
     } else if (draft) {
-      projectLookupSeq += 1
       overlay.value?.consumeDraft?.(draft.id)
       chatsOpen.value = false
-      threadID.value = undefined
-      await nextTick()
-      if (agent.value !== currentAgent) return
-      chatRef.value?.applyDraft(draft.text)
+      if (draft.quotes?.length) {
+        await nextTick()
+        if (agent.value !== currentAgent) return
+        chatRef.value?.appendDraftQuotes(draft.quotes, draft.text)
+      } else {
+        projectLookupSeq += 1
+        threadID.value = undefined
+        await nextTick()
+        if (agent.value !== currentAgent) return
+        chatRef.value?.applyDraft(draft.text)
+      }
     }
   },
   { immediate: true, flush: 'post' },
@@ -566,7 +595,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
             @click="toggleAgentMenu"
             @keydown="onAgentTriggerKeydown"
           >
-            <span class="agents-overlay__agent-label">{{ agent ? agentDisplayName : 'Choose an agent' }}</span>
+            <span class="agents-overlay__agent-label">{{ agentDisplayName }}</span>
             <ChevronDown
               :size="13"
               :stroke-width="1.85"
@@ -709,9 +738,6 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       @create-agent="leave({ addon: 'agents', path: 'create/agent' })"
       @open-models="(path, event) => leave({ addon: 'ai', path }, event)"
     />
-    <div v-else-if="!agent" class="agents-overlay__empty">
-      <p class="muted">Choose the agent to talk to. Your choice is kept for this workspace.</p>
-    </div>
     <AgentChat
       v-else
       ref="chatRef"

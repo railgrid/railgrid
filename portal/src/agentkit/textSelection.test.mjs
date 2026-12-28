@@ -235,10 +235,12 @@ test('AITextSelectionMenu and AIConversationComposer wire Quote and Side Questio
   assert.match(selectionMenuSource, /onMounted\(\(\) =>/)
   assert.match(selectionMenuSource, /cancelAnimationFrame/)
 
-  assert.match(composerSource, /function insertQuote\(rawText: string\): boolean/)
+  assert.match(composerSource, /function insertQuote\(rawQuote: string \| AgentKitQuoteInput\): boolean/)
   assert.match(composerSource, /const preservedRange = savedSelection\.value\?\.cloneRange\(\) \?\? null/)
   assert.match(composerSource, /assistant-composer-chip assistant-composer-chip--quote/)
   assert.match(composerSource, /insertQuote,/)
+  assert.match(composerSource, /isSameAgentKitQuote/)
+  assert.match(composerSource, /sanitizeAgentKitQuotePart/)
 
   assert.match(cssSource, /\.assistant-composer-chip--quote\s*\{/)
   assert.match(cssSource, /\.k-ai-selection-menu\s*\{/)

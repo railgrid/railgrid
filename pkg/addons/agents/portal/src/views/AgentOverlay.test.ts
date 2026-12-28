@@ -6,6 +6,7 @@ import chatSource from './AgentChat.vue?raw'
 import { listSessionsWithTargetCount } from '../sessionPagination'
 import { pathFor } from '../routes'
 import { pickFresherSession } from '@portal/agentkit/thread/sessionFreshness'
+import { pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 
 const overlayScript = overlaySource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const templateStart = overlaySource.indexOf('<template>')
@@ -15,14 +16,14 @@ const compiledOverlay = ts.transpileModule(overlayScript.replace(/^import .*$/gm
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText
 
-function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgents = [
+function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgents: Array<{ metadata: { name: string }; spec: { displayName: string }; status?: { conditions?: Array<{ type: string; status: string; reason?: string }> } }> = [
   { metadata: { name: 'helper' }, spec: { displayName: 'Helper' } },
   { metadata: { name: 'builder' }, spec: { displayName: 'Builder' } },
 ], memory = new Map<string, string>(), identity: { user?: { id?: string; email?: string } | null; cluster?: string } = {}) {
   const overlayCtrl = reactive({
     agent: initialAgent,
     project: initialProject || null,
-    pendingDraft: null as { id: number; text: string } | null,
+    pendingDraft: null as { id: number; text: string; quotes?: Array<{ text: string; label?: string; source?: string }> } | null,
     pendingSend: null as { id: number; agent: string; text: string } | null,
     selectAgent: vi.fn((name: string) => { overlayCtrl.agent = name }),
     pageContext: vi.fn<() => { workspace: string; addon: string | null; path: string; view: string | null; resource?: { group: string; version: string; resource: string; name: string } } | null>(() => null),
@@ -59,6 +60,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
   })
   const chatSpies = {
     applyDraft: vi.fn(),
+    appendDraftQuotes: vi.fn(),
     sendPrompt: vi.fn(),
     startNewChat: vi.fn(),
     startRename: vi.fn(),
@@ -94,7 +96,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'watch', 'Element',
     'ArrowLeft', 'Check', 'ChevronDown', 'History', 'Maximize2', 'PanelRightClose', 'Pencil', 'SquarePen',
     'addonTargetHref', 'followAddonTarget', 'formatPageContextLabel', 'pageContextEnvelope',
-    'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'useStoreRevision', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg', 'forgetOverlayThread', 'readOverlayThread', 'writeOverlayThread',
+    'ActionMenu', 'LoadingSkeleton', 'ThreadsZeroAgentsState', 'latestSessionForProject', 'listSessionsWithTargetCount', 'pathFor', 'useAgentReadiness', 'useStoreRevision', 'bootstrapWorkspaceAssistant', 'AgentChat', 'defineProps', 'chatSpiesArg', 'forgetOverlayThread', 'readOverlayThread', 'writeOverlayThread', 'pickHealthyFallbackAgent', 'preferredAgentName',
     `${compiledOverlay}
     chatRef.value = chatSpiesArg
     return { agent, activeProject, threadID, activeSessionTitle, fullTarget, chatsOpen, agentMenuOpen, agentMenuRef, agentTriggerRef, menuItems, selectMenu, selectAgentChoice, onAgentTriggerKeydown, onAgentMenuKeydown, livePageContextLabel, contextBadgeLabel, contextBadgeTitle, showContextStrip, onSessionChange, onSessionUnavailable, startNewChat, onOverlayKeydown, sendFromZeroAgents, bootstrappingAgent, bootstrapError, chatVisibilityState }`,
@@ -112,6 +114,7 @@ function mountOverlay(initialAgent = 'helper', initialProject = '', initialAgent
     () => ref(0),
     bootstrapMock, {}, () => props, chatSpies,
     forgetOverlayThreadMock, readOverlayThreadMock, writeOverlayThreadMock,
+    pickHealthyFallbackAgent, preferredAgentName,
   )
 
   return { ...wrapped, overlayCtrl, chatSpies, FakeElement, bootstrapMock, props, memory }
@@ -141,6 +144,7 @@ function mountChatDraftLogic() {
   const agentReady = ref(true)
   const sessionInputReady = ref(true)
   let firstSelection = true
+  const pendingQuoteDrafts: Array<{ quotes: unknown[]; text?: string }> = []
   const openSession = vi.fn()
   const focusComposer = vi.fn()
   const savedDrafts: Record<string, { content: string; contentParts: Array<{ type: string; text?: string }> }> = {
@@ -154,7 +158,7 @@ function mountChatDraftLogic() {
     'sessionID', 'pendingSessionID', 'user', 'draftKey',
     'sending', 'draft', 'contentParts', 'attachmentsPending',
     'readChatDraft', 'writeChatDraft', 'pendingAutoSend', 'pendingPrimedFocus',
-    'agentReady', 'sessionInputReady', 'firstSelection', 'openSession', 'focusComposer', 'syncThreadCacheUser',
+    'agentReady', 'sessionInputReady', 'firstSelection', 'pendingQuoteDrafts', 'openSession', 'focusComposer', 'syncThreadCacheUser',
     `${compiled}
     return { applyDraft, sendPrompt, sessionID, draft, contentParts, pendingAutoSend, attachmentsPending }`,
   )(
@@ -164,7 +168,7 @@ function mountChatDraftLogic() {
     sending, draft, contentParts, attachmentsPending,
     (k: string) => savedDrafts[k] ?? { content: '', contentParts: [] },
     (k: string, v: { content: string; contentParts: Array<{ type: string; text?: string }> }) => { savedDrafts[k] = v },
-    pendingAutoSend, pendingPrimedFocus, agentReady, sessionInputReady, firstSelection, openSession, focusComposer, () => {},
+    pendingAutoSend, pendingPrimedFocus, agentReady, sessionInputReady, firstSelection, pendingQuoteDrafts, openSession, focusComposer, () => {},
   )
 
   return { ...result, openSession, focusComposer }
@@ -221,6 +225,76 @@ describe('AgentOverlay', () => {
     const view = mountOverlay('', 'pto-tracker')
     expect(view.activeProject.value).toBe('pto-tracker')
     expect(view.agent.value).toBe('helper')
+  })
+
+  it('defaults to a ready preferred agent when no choice is stored and removes the Choose an agent empty state', () => {
+    expect(overlayTemplate).not.toContain('Choose an agent')
+    expect(overlayTemplate).not.toContain('agents-overlay__empty')
+
+    const ready = { conditions: [{ type: 'Ready', status: 'True' }, { type: 'PermissionsReady', status: 'True' }] }
+    const broken = { conditions: [{ type: 'Ready', status: 'False' }, { type: 'ModelUsable', status: 'False', reason: 'NotFound' }] }
+
+    const withReadyWs = mountOverlay('', '', [
+      { metadata: { name: 'alpha' }, spec: { displayName: 'Alpha' }, status: ready },
+      { metadata: { name: 'assistant' }, spec: { displayName: 'Assistant' }, status: broken },
+      { metadata: { name: 'workspace-assistant' }, spec: { displayName: 'Workspace Assistant' }, status: ready },
+    ])
+    expect(withReadyWs.agent.value).toBe('workspace-assistant')
+
+    const noneReady = mountOverlay('', '', [
+      { metadata: { name: 'alpha' }, spec: { displayName: 'Alpha' }, status: broken },
+      { metadata: { name: 'assistant' }, spec: { displayName: 'Assistant' }, status: broken },
+    ])
+    expect(noneReady.agent.value).toBe('assistant')
+  })
+
+  it('latches the auto-defaulted agent so a higher-priority agent becoming Ready does not switch mid-chat', async () => {
+    const ready = { conditions: [{ type: 'Ready', status: 'True' }, { type: 'PermissionsReady', status: 'True' }] }
+    const broken = { conditions: [{ type: 'Ready', status: 'False' }, { type: 'ModelUsable', status: 'False', reason: 'NotFound' }] }
+
+    const view = mountOverlay('', '', [
+      { metadata: { name: 'alpha' }, spec: { displayName: 'Alpha' }, status: ready },
+      { metadata: { name: 'assistant' }, spec: { displayName: 'Assistant' }, status: broken },
+    ])
+    expect(view.agent.value).toBe('alpha')
+
+    // Transitioning assistant to Ready mid-conversation keeps alpha latched.
+    view.props.store.agents.data = [
+      { metadata: { name: 'alpha' }, spec: { displayName: 'Alpha' }, status: ready },
+      { metadata: { name: 'assistant' }, spec: { displayName: 'Assistant' }, status: ready },
+    ]
+    await nextTick()
+    expect(view.agent.value).toBe('alpha')
+
+    // Deleting the latched agent fails over to the next available default.
+    view.props.store.agents.data = [
+      { metadata: { name: 'assistant' }, spec: { displayName: 'Assistant' }, status: ready },
+    ]
+    await nextTick()
+    expect(view.agent.value).toBe('assistant')
+
+    // Explicitly selecting an agent switches immediately.
+    view.props.store.agents.data = [
+      { metadata: { name: 'alpha' }, spec: { displayName: 'Alpha' }, status: ready },
+      { metadata: { name: 'assistant' }, spec: { displayName: 'Assistant' }, status: ready },
+    ]
+    view.selectAgentChoice('alpha')
+    await nextTick()
+    expect(view.agent.value).toBe('alpha')
+
+    // Switching cluster resets the latch so the new cluster re-defaults cleanly.
+    const clusterView = mountOverlay('', '', [
+      { metadata: { name: 'alpha' }, spec: { displayName: 'Alpha' }, status: ready },
+      { metadata: { name: 'assistant' }, spec: { displayName: 'Assistant' }, status: broken },
+    ])
+    expect(clusterView.agent.value).toBe('alpha')
+    clusterView.props.api.cluster = 'c-2'
+    clusterView.props.store.agents.data = [
+      { metadata: { name: 'alpha' }, spec: { displayName: 'Alpha' }, status: ready },
+      { metadata: { name: 'assistant' }, spec: { displayName: 'Assistant' }, status: ready },
+    ]
+    await nextTick()
+    expect(clusterView.agent.value).toBe('assistant')
   })
 
   it('uses distinct icons for opening vs closing the chats drawer', () => {
@@ -323,6 +397,19 @@ describe('AgentOverlay', () => {
     view.overlayCtrl.agent = 'helper'
     await nextTick()
     expect(view.chatSpies.applyDraft).not.toHaveBeenCalled()
+  })
+
+  it('preserves active threadID and appends quote drafts via appendDraftQuotes', async () => {
+    const view = mountOverlay('helper')
+    view.onSessionChange({ id: 'thread-active', title: 'Doc Review' })
+    const quotes = [{ text: 'Quoted paragraph', source: 'Q4 Activation Review' }]
+    view.overlayCtrl.pendingDraft = { id: 5, text: '', quotes }
+    await Promise.resolve()
+    await nextTick()
+    expect(view.overlayCtrl.consumeDraft).toHaveBeenCalledWith(5)
+    expect(view.threadID.value).toBe('thread-active')
+    expect(view.chatSpies.applyDraft).not.toHaveBeenCalled()
+    expect(view.chatSpies.appendDraftQuotes).toHaveBeenCalledWith(quotes, '')
   })
 
   it('closes chatsOpen on Escape inside the overlay without bubbling to panel close, unless from a menu/dialog', () => {

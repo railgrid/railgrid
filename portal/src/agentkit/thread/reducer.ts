@@ -22,7 +22,7 @@ import type {
   AgentQuestion, AvailableCommand, ChatMessage, ChatProgress, ChatTraceBlock, ConfigOption, ConfigOptionValue, ContextUsage, DelegatedCall, Item, PendingApproval, PlanReviewCard, PreviewAnnotation, Request, Session, SessionEvent, SessionSnapshot, SubagentCall, SubagentStatus, SubagentStep, SubagentTurn, ToolCall, ToolDiff, ToolLocation, ToolUI, Turn,
   TurnStatus, Usage,
 } from './types'
-import { MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, sanitizeAgentKitCommandPart, type AgentKitComposerPart } from '../composer'
+import { MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, sanitizeAgentKitCommandPart, sanitizeAgentKitQuotePart, type AgentKitComposerPart } from '../composer'
 import { isAITurnProgressActive, type AIMarkdownPlanView, type AIPlanStepStatus, type AIPlanStepView, type AIPlanView, type AITurnProgressStatus } from '../conversation'
 import { compareTimestamps, isTimestampNewer } from './sessionFreshness'
 
@@ -1168,10 +1168,10 @@ export function contentPartsOf(item: Item): AgentKitComposerPart[] | undefined {
       continue
     }
     if (candidate.type === 'quote' && typeof candidate.text === 'string') {
-      const text = Array.from(candidate.text.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
-      if (!text || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) continue
+      const quote = sanitizeAgentKitQuotePart(candidate)
+      if (!quote || quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS) continue
       quoteCount++
-      out.push({ type: 'quote', text })
+      out.push(quote)
     }
   }
   return out.some(part => part.type === 'skill' || part.type === 'quote' || part.type === 'command') ? out : undefined

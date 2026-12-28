@@ -48,12 +48,25 @@ export interface AgentKitAnnotationPart {
   annotation: unknown
 }
 
+export interface AgentKitQuotePart {
+  type: 'quote'
+  text: string
+  label?: string
+  source?: string
+}
+
+export interface AgentKitQuoteInput {
+  text: string
+  label?: string
+  source?: string
+}
+
 export type AgentKitComposerPart =
   | { type: 'text'; text: string }
   | { type: 'skill'; skillID: string }
   | { type: 'command'; commandID: string; label?: string }
   | { type: 'resource'; resourceIndex: number }
-  | { type: 'quote'; text: string }
+  | AgentKitQuotePart
   | AgentKitAnnotationPart
   | { type: 'attachment'; attachment: AgentKitAttachmentReceipt }
 
@@ -400,6 +413,53 @@ export const MAX_AGENTKIT_COMPOSER_PARTS = 64
 export const MAX_AGENTKIT_COMPOSER_CHIPS = 8
 export const MAX_AGENTKIT_QUOTE_CHARS = 4000
 export const MAX_AGENTKIT_QUOTE_CHIPS = 12
+export const MAX_AGENTKIT_QUOTE_LABEL_CHARS = 120
+export const MAX_AGENTKIT_QUOTE_SOURCE_CHARS = 160
+
+function sanitizeQuoteMeta(raw: unknown, maxChars: number): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const cleaned = raw.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!cleaned) return undefined
+  return Array.from(cleaned).slice(0, maxChars).join('').trim() || undefined
+}
+
+function trimQuoteText(raw: string): string {
+  if (!raw.trim()) return ''
+  // Preserve leading/trailing tabs on TSV rows (e.g. empty top-left corner cell).
+  if (raw.includes('\t')) {
+    return raw.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, '')
+  }
+  return raw.trim()
+}
+
+/** Validate and bound a quote part (accepting a plain string or quote object). */
+export function sanitizeAgentKitQuotePart(raw: unknown): AgentKitQuotePart | null {
+  if (typeof raw === 'string') {
+    const text = trimQuoteText(Array.from(trimQuoteText(raw)).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join(''))
+    return text ? { type: 'quote', text } : null
+  }
+  if (!raw || typeof raw !== 'object') return null
+  const candidate = raw as { text?: unknown; label?: unknown; source?: unknown }
+  if (typeof candidate.text !== 'string') return null
+  const text = trimQuoteText(Array.from(trimQuoteText(candidate.text)).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join(''))
+  if (!text) return null
+  const label = sanitizeQuoteMeta(candidate.label, MAX_AGENTKIT_QUOTE_LABEL_CHARS)
+  const source = sanitizeQuoteMeta(candidate.source, MAX_AGENTKIT_QUOTE_SOURCE_CHARS)
+  return {
+    type: 'quote',
+    text,
+    ...(label ? { label } : {}),
+    ...(source ? { source } : {}),
+  }
+}
+
+/** Return true when two quotes carry the same normalized content, label, and source. */
+export function isSameAgentKitQuote(a: AgentKitQuoteInput, b: AgentKitQuoteInput): boolean {
+  const qa = sanitizeAgentKitQuotePart(a)
+  const qb = sanitizeAgentKitQuotePart(b)
+  if (!qa || !qb) return false
+  return qa.text === qb.text && (qa.label ?? '') === (qb.label ?? '') && (qa.source ?? '') === (qb.source ?? '')
+}
 
 /** Collapse whitespace runs and bound a quote chip label cleanly by code points. */
 export function formatAgentKitQuoteLabel(text: string, maxChars = 72): string {

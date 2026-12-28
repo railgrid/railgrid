@@ -98,7 +98,7 @@ import { chatHandoffKey, offerChatHandoff } from '@/addons/chatHandoff'
 import { ensureWorkspaceAgent } from '@/addons/workspaceAgentBootstrap'
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import RailgridMark from '@/portalkit/RailgridMark.vue'
-import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
+import { AGENTS_ADDON, preferredOverlayAgentName, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useAddonsStore } from '@/stores/addons'
 import { useAuthStore } from '@/stores/auth'
 
@@ -164,11 +164,11 @@ const greeting = computed(() => welcomeGreeting(userName.value))
 
 const agentsReady = computed(() => overlay.agentsScope === overlay.scope && (overlay.agentsLoaded || !overlay.agentsLoading))
 const homeMenuPending = computed(() => overlay.available && (!agentsReady.value || !overlay.homeModelsAttempted))
-// Option 2 routes every Home prompt as a new thread using the remembered or first agent.
+// Option 2 routes every Home prompt as a new thread using the remembered or preferred default agent.
 const agent = computed(() => {
   const chosen = overlay.agent
   if (chosen && overlay.agents.some(a => a.name === chosen)) return chosen
-  return overlay.agents[0]?.name ?? ''
+  return preferredOverlayAgentName(overlay.agents)
 })
 const activeAgentChoice = computed(() => overlay.agents.find(a => a.name === agent.value))
 const agentLabel = computed(() => activeAgentChoice.value?.displayName || agent.value || 'Agents')

@@ -28,7 +28,7 @@ import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITextSelectionMenu from '@portal/agentkit/AITextSelectionMenu.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
-import { assistantComposerPlainContent, isHarnessSlashCommand, isPlanCommandID, MAX_AGENTKIT_COMPOSER_PARTS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, parseAgentKitActionCommand, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
+import { assistantComposerPlainContent, isHarnessSlashCommand, isPlanCommandID, isSameAgentKitQuote, MAX_AGENTKIT_COMPOSER_PARTS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, parseAgentKitActionCommand, sanitizeAgentKitQuotePart, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitQuoteInput, type AgentKitQuotePart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
 import { welcomeFirstName as extractWelcomeFirstName } from '@portal/agentkit/welcome'
 import type { AgentWorkbenchSideQuestion } from '../agent-workbench'
 import { detectAIModelBrand, harnessLabelForName, providerTypeForHarness } from '@portal/agentkit/modelBrand'
@@ -1141,6 +1141,7 @@ watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id 
 // ---- the route ----------------------------------------------------------------
 
 let firstSelection = true
+const pendingQuoteDrafts: Array<{ quotes: AgentKitQuotePart[]; text?: string }> = []
 watch(() => props.threadId, (id, prev) => {
   const next = id || ''
   if (next === sessionID.value && (chat.value || !next)) {
@@ -1167,11 +1168,15 @@ watch(sessionsHasSnapshot, has => {
   if ((props.pendingProject || props.hideRail) && !props.threadId) {
     sessionID.value = ''
     openSession('')
-    return
-  }
-  if (!props.threadId && !sessionID.value && sessions.value.length) {
+  } else if (!props.threadId && !sessionID.value && sessions.value.length) {
     sessionID.value = sessions.value[0].id
     openSession(sessionID.value)
+  }
+  if (pendingQuoteDrafts.length > 0) {
+    const queued = pendingQuoteDrafts.splice(0, pendingQuoteDrafts.length)
+    void nextTick(() => {
+      for (const entry of queued) appendDraftQuotes(entry.quotes, entry.text)
+    })
   }
 })
 
@@ -1179,6 +1184,7 @@ function selectConversation(id: string, mode: 'push' | 'replace' = 'push'): void
   closeMobileRail()
   if (props.compact) emit('update:chatsOpen', false)
   firstSelection = false
+  pendingQuoteDrafts.length = 0
   if (id !== sessionID.value) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat', threadID: id || undefined }, mode)
   focusComposer()
 }
@@ -1187,6 +1193,7 @@ function createConversation(): void {
   closeMobileRail()
   if (props.compact) emit('update:chatsOpen', false)
   firstSelection = false
+  pendingQuoteDrafts.length = 0
   pendingAutoSend.value = false
   pendingAutoSendWaitsSkills.value = false
   pendingHandoff.value = null
@@ -3726,6 +3733,7 @@ watch([() => props.api, () => props.name], () => {
   sessionsHasSnapshot.value = false
   pendingTitles.value = {}
   firstSelection = true
+  pendingQuoteDrafts.length = 0
   if (prefScopeChanged) {
     loadedModelPrefScope = nextPrefScope
     if (!props.sideQuestion && !pendingHandoff.value) loadDraftModelPreference()
@@ -3961,6 +3969,7 @@ watch([sessionID, pendingAutoSend], ([id, armed], [prevID]) => {
 function applyDraft(text: string): void {
   if (props.compact) emit('update:chatsOpen', false)
   firstSelection = false
+  pendingQuoteDrafts.length = 0
   pendingAutoSend.value = false
   attachmentsPending.value = false
   if (props.threadId && !props.sideQuestion) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, 'replace')
@@ -3980,6 +3989,7 @@ function applyDraft(text: string): void {
 function sendPrompt(text: string): void {
   if (props.compact) emit('update:chatsOpen', false)
   firstSelection = false
+  pendingQuoteDrafts.length = 0
   attachmentsPending.value = false
   if (props.threadId && !props.sideQuestion) emit('navigate', { kind: 'agent', name: props.name, tab: 'chat' }, 'replace')
   if (sessionID.value) skipNextDraftKeyLoad = true
@@ -4003,10 +4013,92 @@ function setDraft(text: string): void {
   }
 }
 
+function appendTextPart(parts: AgentKitComposerPart[], chunk: string): boolean {
+  if (!chunk) return false
+  const prev = parts[parts.length - 1]
+  if (prev?.type === 'text') {
+    parts[parts.length - 1] = { type: 'text', text: prev.text + chunk }
+    return true
+  }
+  if (parts.length >= MAX_AGENTKIT_COMPOSER_PARTS) return false
+  parts.push({ type: 'text', text: chunk })
+  return true
+}
+
+function mergeDraftQuotesIntoParts(
+  baseParts: readonly AgentKitComposerPart[],
+  quotes: readonly AgentKitQuotePart[],
+  text?: string,
+): { parts: AgentKitComposerPart[]; changed: boolean } {
+  const nextParts: AgentKitComposerPart[] = [...baseParts]
+  let quoteCount = nextParts.filter(part => part.type === 'quote').length
+  let changed = false
+  for (const quote of quotes) {
+    if (nextParts.some(part => part.type === 'quote' && isSameAgentKitQuote(part, quote))) continue
+    if (quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS || nextParts.length >= MAX_AGENTKIT_COMPOSER_PARTS) break
+    const prev = nextParts[nextParts.length - 1]
+    if (prev && prev.type === 'text' && prev.text.length > 0 && !/\s$/.test(prev.text)) {
+      appendTextPart(nextParts, ' ')
+    }
+    nextParts.push(quote)
+    appendTextPart(nextParts, ' ')
+    quoteCount++
+    changed = true
+  }
+  if (text?.trim()) {
+    const prev = nextParts[nextParts.length - 1]
+    const needsSpace = Boolean(prev && prev.type === 'text' && prev.text.length > 0 && !/\s$/.test(prev.text))
+    if (appendTextPart(nextParts, needsSpace ? ` ${text}` : text)) changed = true
+  }
+  return { parts: nextParts, changed }
+}
+
+function appendDraftQuotes(rawQuotes: readonly AgentKitQuoteInput[], text?: string): void {
+  if (props.compact) emit('update:chatsOpen', false)
+  const sanitized = rawQuotes
+    .map(raw => sanitizeAgentKitQuotePart(raw))
+    .filter((q): q is AgentKitQuotePart => q !== null)
+  if (!sanitized.length && !text?.trim()) return
+
+  // Wait for initial session list resolution before mutating drafts so an
+  // auto-opened latest thread does not overwrite the queued quote chip.
+  if (firstSelection && !sessionsHasSnapshot.value && !props.threadId && !sessionID.value && !(props.pendingProject || props.hideRail)) {
+    pendingQuoteDrafts.push({
+      quotes: sanitized,
+      ...(text?.trim() ? { text } : {}),
+    })
+    pendingPrimedFocus.value = true
+    return
+  }
+
+  const composerReady = Boolean(composer.value && sessionInputReady.value && agentReady.value && !sending.value && !steerUnsupported.value)
+  if (composerReady && composer.value && !text?.trim()) {
+    let insertedAny = false
+    for (const quote of sanitized) {
+      if (composer.value.insertQuote(quote)) insertedAny = true
+    }
+    if (insertedAny) focusComposer(true)
+    return
+  }
+
+  const merged = mergeDraftQuotesIntoParts(contentParts.value, sanitized, text)
+  if (merged.changed) {
+    contentParts.value = merged.parts
+    draft.value = assistantComposerPlainContent(merged.parts)
+  }
+  if (agentReady.value && sessionInputReady.value) {
+    pendingPrimedFocus.value = false
+    focusComposer(true)
+  } else {
+    pendingPrimedFocus.value = true
+  }
+}
+
 defineExpose({
   startNewChat: createConversation,
   startRename: () => startRename(),
   applyDraft,
+  appendDraftQuotes,
   setDraft,
   sendPrompt,
   focusComposer,

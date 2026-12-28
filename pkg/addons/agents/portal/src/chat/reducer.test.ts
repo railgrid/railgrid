@@ -1134,6 +1134,36 @@ describe('reducer', () => {
       { type: 'quote', text: 'Gemini 4 Carbon' },
       { type: 'text', text: '?' },
     ])
+
+    // Labeled quote parts preserve label, source, and leading tabs on TSV corner cells.
+    applySnapshot(state, {
+      items: [
+        item('in-quote-2', 't1', 'user_message', 'completed', {
+          content: 'Check totals',
+          data: {
+            contentParts: [
+              {
+                type: 'quote',
+                text: '\n\tQ1\tQ2\nRev\t10\t20\n',
+                label: '  Revenue!A1:C2  ',
+                source: '  FY27 Model · 2×3 cells  ',
+              },
+            ],
+          },
+        }),
+      ],
+      turns: [turn('t1', 'completed')],
+      requests: [],
+      eventSeq: 2,
+    })
+    expect(contentPartsOf(state.items.get('in-quote-2')!)).toEqual([
+      {
+        type: 'quote',
+        text: '\tQ1\tQ2\nRev\t10\t20',
+        label: 'Revenue!A1:C2',
+        source: 'FY27 Model · 2×3 cells',
+      },
+    ])
   })
 
   it('extracts non-plan inline command contentParts onto projected user messages and parses command inputHint', () => {

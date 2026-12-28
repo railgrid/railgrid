@@ -1,11 +1,16 @@
 import ts from 'typescript'
+import { nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import {
   assistantComposerPlainContent,
+  isSameAgentKitQuote,
   MAX_AGENTKIT_COMPOSER_PARTS,
   MAX_AGENTKIT_QUOTE_CHARS,
   MAX_AGENTKIT_QUOTE_CHIPS,
+  sanitizeAgentKitQuotePart,
   type AgentKitComposerPart,
+  type AgentKitQuoteInput,
+  type AgentKitQuotePart,
 } from '@portal/agentkit/composer'
 import { ApiError } from '../api'
 
@@ -55,8 +60,133 @@ function compileTS<T>(body: string, argNames: string[], ...args: unknown[]): T {
 
 const handleQuoteSource = extractBlock(agentChatSource, 'function handleQuoteSelection(quoteText: string): void {')
 const handleSideQuestionSource = extractBlock(agentChatSource, 'function handleSideQuestionSelection(quoteText: string): void {')
+const appendTextPartSource = extractBlock(agentChatSource, 'function appendTextPart(')
+const mergeDraftQuotesStart = agentChatSource.indexOf('function mergeDraftQuotesIntoParts(')
+const appendDraftQuotesStart = agentChatSource.indexOf('function appendDraftQuotes(')
+if (mergeDraftQuotesStart < 0 || appendDraftQuotesStart <= mergeDraftQuotesStart) {
+  throw new Error('missing mergeDraftQuotesIntoParts/appendDraftQuotes block in AgentChat.vue')
+}
+const mergeDraftQuotesSource = agentChatSource.slice(mergeDraftQuotesStart, appendDraftQuotesStart)
+const appendDraftQuotesSource = extractBlock(agentChatSource, 'function appendDraftQuotes(')
+const watchSessionsSnapshotSource = `${extractBlock(agentChatSource, 'watch(sessionsHasSnapshot, has => {')})`
 const hydrateSideQuestionSource = extractBlock(agentChatSource, 'const initialPrompt = (props.sideQuestion.initialPrompt ?? \'\').trim()')
 const steerSource = extractBlock(agentChatSource, 'async function steer(content: string): Promise<void> {')
+
+function createDraftQuotesHarness(overrides: {
+  sessionsHasSnapshot?: boolean
+  firstSelection?: boolean
+  sessions?: Array<{ id: string }>
+  threadId?: string
+  sessionID?: string
+  pendingProject?: string
+  hideRail?: boolean
+  compact?: boolean
+  sessionInputReady?: boolean
+  agentReady?: boolean
+  sending?: boolean
+  steerUnsupported?: boolean
+  composer?: { insertQuote: (quote: AgentKitQuoteInput) => boolean; focus: (atEnd?: boolean) => void } | null
+  contentParts?: AgentKitComposerPart[]
+  draft?: string
+} = {}) {
+  const props = reactive({
+    threadId: overrides.threadId ?? '',
+    pendingProject: overrides.pendingProject ?? '',
+    hideRail: overrides.hideRail ?? false,
+    compact: overrides.compact ?? true,
+  })
+  const sessionsHasSnapshot = ref(overrides.sessionsHasSnapshot ?? false)
+  const sessions = ref(overrides.sessions ?? [{ id: 'latest-1' }])
+  const sessionID = ref(overrides.sessionID ?? '')
+  const sessionInputReady = ref(overrides.sessionInputReady ?? true)
+  const agentReady = ref(overrides.agentReady ?? true)
+  const sending = ref(overrides.sending ?? false)
+  const steerUnsupported = ref(overrides.steerUnsupported ?? false)
+  const pendingPrimedFocus = ref(false)
+  const composer = ref(overrides.composer === undefined ? null : overrides.composer)
+  const contentParts = ref<AgentKitComposerPart[]>(overrides.contentParts ?? [])
+  const draft = ref(overrides.draft ?? '')
+  const pendingQuoteDrafts: Array<{ quotes: AgentKitQuotePart[]; text?: string }> = []
+  const emit = vi.fn()
+  const openSession = vi.fn()
+  const focusComposer = vi.fn((atEnd = false) => {
+    composer.value?.focus(atEnd)
+  })
+  const firstSelection = overrides.firstSelection ?? true
+
+  const handlers = compileTS<{
+    appendTextPart: (parts: AgentKitComposerPart[], chunk: string) => boolean
+    mergeDraftQuotesIntoParts: (baseParts: readonly AgentKitComposerPart[], quotes: readonly AgentKitQuotePart[], text?: string) => { parts: AgentKitComposerPart[]; changed: boolean }
+    appendDraftQuotes: (rawQuotes: readonly AgentKitQuoteInput[], text?: string) => void
+  }>(
+    `let firstSelection = initialFirstSelection\n${watchSessionsSnapshotSource}\n${appendTextPartSource}\n${mergeDraftQuotesSource}\n${appendDraftQuotesSource}\nreturn { appendTextPart, mergeDraftQuotesIntoParts, appendDraftQuotes }`,
+    [
+      'watch',
+      'nextTick',
+      'props',
+      'sessionsHasSnapshot',
+      'sessions',
+      'sessionID',
+      'sessionInputReady',
+      'agentReady',
+      'sending',
+      'steerUnsupported',
+      'pendingPrimedFocus',
+      'pendingQuoteDrafts',
+      'composer',
+      'contentParts',
+      'draft',
+      'emit',
+      'openSession',
+      'focusComposer',
+      'initialFirstSelection',
+      'MAX_AGENTKIT_COMPOSER_PARTS',
+      'MAX_AGENTKIT_QUOTE_CHIPS',
+      'assistantComposerPlainContent',
+      'isSameAgentKitQuote',
+      'sanitizeAgentKitQuotePart',
+    ],
+    watch,
+    nextTick,
+    props,
+    sessionsHasSnapshot,
+    sessions,
+    sessionID,
+    sessionInputReady,
+    agentReady,
+    sending,
+    steerUnsupported,
+    pendingPrimedFocus,
+    pendingQuoteDrafts,
+    composer,
+    contentParts,
+    draft,
+    emit,
+    openSession,
+    focusComposer,
+    firstSelection,
+    MAX_AGENTKIT_COMPOSER_PARTS,
+    MAX_AGENTKIT_QUOTE_CHIPS,
+    assistantComposerPlainContent,
+    isSameAgentKitQuote,
+    sanitizeAgentKitQuotePart,
+  )
+
+  return {
+    ...handlers,
+    props,
+    sessionsHasSnapshot,
+    sessions,
+    sessionID,
+    pendingPrimedFocus,
+    pendingQuoteDrafts,
+    contentParts,
+    draft,
+    emit,
+    openSession,
+    focusComposer,
+  }
+}
 
 function createSelectionHarness(overrides: {
   sessionInputReady?: boolean
@@ -188,6 +318,71 @@ describe('AgentChat quote selection and side-question behavior', () => {
     const hBlank = createSelectionHarness({ composer: { insertQuote, focus: vi.fn() } })
     hBlank.handleQuoteSelection('   \n\t  ')
     expect(insertQuote).not.toHaveBeenCalled()
+  })
+
+  it('defers appendDraftQuotes until sessionsHasSnapshot resolves and flushes onto the auto-opened session', async () => {
+    const h = createDraftQuotesHarness({
+      sessionsHasSnapshot: false,
+      firstSelection: true,
+      sessions: [{ id: 'latest-1' }],
+    })
+    h.appendDraftQuotes([{ text: '\tAlpha\tBeta', label: 'Sheet1!A1:B1', source: 'Model' }])
+    expect(h.pendingQuoteDrafts).toHaveLength(1)
+    expect(h.contentParts.value).toEqual([])
+    expect(h.pendingPrimedFocus.value).toBe(true)
+
+    h.sessionsHasSnapshot.value = true
+    await nextTick()
+    await nextTick()
+
+    expect(h.openSession).toHaveBeenCalledWith('latest-1')
+    expect(h.pendingQuoteDrafts).toHaveLength(0)
+    expect(h.contentParts.value).toEqual([
+      { type: 'quote', text: '\tAlpha\tBeta', label: 'Sheet1!A1:B1', source: 'Model' },
+      { type: 'text', text: ' ' },
+    ])
+  })
+
+  it('flushes queued quotes even when pendingProject becomes truthy before sessionsHasSnapshot settles', async () => {
+    const h = createDraftQuotesHarness({
+      sessionsHasSnapshot: false,
+      firstSelection: true,
+      pendingProject: '',
+      sessions: [{ id: 'latest-1' }],
+    })
+    h.appendDraftQuotes([{ text: 'Revenue doubled', label: 'Q4 Summary', source: 'Deck' }])
+    expect(h.pendingQuoteDrafts).toHaveLength(1)
+
+    h.props.pendingProject = 'proj-a'
+    h.sessionsHasSnapshot.value = true
+    await nextTick()
+    await nextTick()
+
+    expect(h.openSession).toHaveBeenCalledWith('')
+    expect(h.pendingQuoteDrafts).toHaveLength(0)
+    expect(h.contentParts.value).toEqual([
+      { type: 'quote', text: 'Revenue doubled', label: 'Q4 Summary', source: 'Deck' },
+      { type: 'text', text: ' ' },
+    ])
+  })
+
+  it('deduplicates repeated quotes and merges adjacent text parts without consecutive text entries', () => {
+    const h = createDraftQuotesHarness({
+      sessionsHasSnapshot: true,
+      firstSelection: false,
+      sessionID: 'sess-1',
+    })
+    const quote = { text: 'Key metric rose 12%', label: 'Slide 2', source: 'Board Deck' }
+    h.appendDraftQuotes([quote])
+    h.appendDraftQuotes([quote])
+    expect(h.contentParts.value.filter(part => part.type === 'quote')).toHaveLength(1)
+
+    h.appendDraftQuotes([], 'Explain this trend.')
+    h.appendDraftQuotes([], 'Keep it brief.')
+    expect(h.contentParts.value).toEqual([
+      { type: 'quote', text: 'Key metric rose 12%', label: 'Slide 2', source: 'Board Deck' },
+      { type: 'text', text: ' Explain this trend. Keep it brief.' },
+    ])
   })
 
   it('enforces quote character, chip count, and part count caps in unmounted fallback', () => {
