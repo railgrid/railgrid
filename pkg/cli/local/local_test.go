@@ -48,7 +48,7 @@ func TestReleaseVersion(t *testing.T) {
 func TestGatewayCertificate(t *testing.T) {
 	caDir, dir := t.TempDir(), t.TempDir()
 	names := []string{consoleHost, apiHost, "*." + appsDomain}
-	if err := gatewayCertificate(caDir, dir, names); err != nil {
+	if _, err := gatewayCertificate(caDir, dir, names); err != nil {
 		t.Fatal(err)
 	}
 	if !certificateCovers(caDir, dir, names) {
@@ -58,7 +58,7 @@ func TestGatewayCertificate(t *testing.T) {
 	cert, _ := os.ReadFile(filepath.Join(dir, tlsCertFile))
 
 	// Again: both kept.
-	if err := gatewayCertificate(caDir, dir, names); err != nil {
+	if _, err := gatewayCertificate(caDir, dir, names); err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := os.ReadFile(filepath.Join(dir, tlsCertFile)); !bytes.Equal(again, cert) {
@@ -70,7 +70,7 @@ func TestGatewayCertificate(t *testing.T) {
 	if certificateCovers(caDir, dir, more) {
 		t.Fatal("the certificate covers a name it was not made for")
 	}
-	if err := gatewayCertificate(caDir, dir, more); err != nil {
+	if _, err := gatewayCertificate(caDir, dir, more); err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := os.ReadFile(filepath.Join(caDir, caCertFile)); !bytes.Equal(again, ca) {
@@ -87,7 +87,7 @@ func TestGatewayCertificate(t *testing.T) {
 	if certificateCovers(caDir, dir, more) {
 		t.Fatal("a certificate of a CA that is gone counts as good")
 	}
-	if err := gatewayCertificate(caDir, dir, more); err != nil {
+	if _, err := gatewayCertificate(caDir, dir, more); err != nil {
 		t.Fatal(err)
 	}
 	if !certificateCovers(caDir, dir, more) {
@@ -118,7 +118,7 @@ func TestPlatformManifests(t *testing.T) {
 		host: consoleHost, apiHost: apiHost, appsDomain: appsDomain,
 		settings: settings{Port: 30443, Version: "local", Addons: []string{"edges", "infrastructure", "agents", "worksuite"}},
 	}
-	if err := gatewayCertificate(e.caDir, filepath.Join(e.state, "gateway"), []string{consoleHost}); err != nil {
+	if _, err := gatewayCertificate(e.caDir, filepath.Join(e.state, "gateway"), []string{consoleHost}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := e.platformManifests()
@@ -231,15 +231,25 @@ func TestDefaultAddons(t *testing.T) {
 }
 
 func TestCheckAddons(t *testing.T) {
-	for _, addons := range [][]string{nil, {"edges"}, {"ai", "agents"}, {"worksuite", "ai", "agents"}} {
+	for _, addons := range [][]string{nil, {"edges"}, {"edges", "ai", "agents"}, {"worksuite", "edges", "ai", "agents"}} {
 		if err := checkAddons(addons); err != nil {
 			t.Errorf("checkAddons(%v) = %v", addons, err)
 		}
 	}
-	// Worksuite without the agents it runs.
+	// Worksuite without the agents it runs, and agents without ai: the
+	// catalog's requirements count as much as the custom add-ons'.
 	err := checkAddons([]string{"edges", "worksuite"})
 	if err == nil || !strings.Contains(err.Error(), "worksuite add-on requires agents") {
 		t.Errorf("checkAddons without agents = %v", err)
+	}
+	err = checkAddons([]string{"edges", "agents"})
+	if err == nil || !strings.Contains(err.Error(), "agents add-on requires ai") {
+		t.Errorf("checkAddons without ai = %v", err)
+	}
+	// A typo is refused up front, with the names there are.
+	err = checkAddons([]string{"edgse"})
+	if err == nil || !strings.Contains(err.Error(), `no add-on called "edgse"`) || !strings.Contains(err.Error(), "worksuite") {
+		t.Errorf("checkAddons with a typo = %v", err)
 	}
 }
 
