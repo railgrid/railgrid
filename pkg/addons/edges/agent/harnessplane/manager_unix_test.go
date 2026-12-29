@@ -20,6 +20,7 @@ package harnessplane
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1161,4 +1162,106 @@ func TestManagerCapsFastRetriesForUnresponsiveRunner(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// TestObserveFoldersUpdatesRunnerConfigWithoutRestart verifies that adding,
+// changing, or removing spec.folders updates runner.json on disk without
+// restarting the supervised runner child, while non-folder changes (such as
+// permissionMode) still trigger a restart.
+func TestObserveFoldersUpdatesRunnerConfigWithoutRestart(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs a supervised child as the test's own account")
+	}
+	home := tempHome(t)
+	agyBin := stubHarness(t, home, HarnessAntigravity)
+	folderA := t.TempDir()
+	folderB := t.TempDir()
+	if realA, err := filepath.EvalSymlinks(folderA); err == nil {
+		folderA = realA
+	}
+	if realB, err := filepath.EvalSymlinks(folderB); err == nil {
+		folderB = realB
+	}
+	m := testManagerBlocked(t, home, func() (Detection, Blocked) {
+		return Detection{HarnessAntigravity: agyBin}, nil
+	})
+	defer m.StopAll()
+
+	if err := m.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	initial := running(m)
+	if initial[HarnessAntigravity] == 0 {
+		t.Fatalf("expected running antigravity child, got %+v", initial)
+	}
+	c := m.children[HarnessAntigravity]
+	oldSup := c.sup
+	pid := oldSup.Snapshot().Starts
+	if pid != 1 {
+		t.Fatalf("initial starts = %d, want 1", pid)
+	}
+
+	readFolders := func() []struct {
+		ID string `json:"id"`
+	} {
+		t.Helper()
+		raw, err := os.ReadFile(c.configPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg struct {
+			EnrolledFolders []struct {
+				ID string `json:"id"`
+			} `json:"enrolledFolders"`
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg.EnrolledFolders
+	}
+
+	// Add folderA.
+	m.ObserveFolders(t.Context(), []FolderSpec{{ID: "alpha", Path: folderA, DefaultMode: FolderModeDirect, AllowDirect: true}})
+	if got := readFolders(); len(got) != 1 || got[0].ID != "alpha" {
+		t.Fatalf("runner.json enrolledFolders after add = %+v, want [alpha]", got)
+	}
+	if c.sup != oldSup {
+		t.Fatal("runner supervisor replaced on folder add")
+	}
+	if starts := c.sup.Snapshot().Starts; starts != 1 {
+		t.Fatalf("starts after folder add = %d, want 1", starts)
+	}
+
+	// Replace folderA with folderB.
+	m.ObserveFolders(t.Context(), []FolderSpec{{ID: "beta", Path: folderB, DefaultMode: FolderModeDirect, AllowDirect: true}})
+	if got := readFolders(); len(got) != 1 || got[0].ID != "beta" {
+		t.Fatalf("runner.json enrolledFolders after replace = %+v, want [beta]", got)
+	}
+	if c.sup != oldSup {
+		t.Fatal("runner supervisor replaced on folder replace")
+	}
+	if starts := c.sup.Snapshot().Starts; starts != 1 {
+		t.Fatalf("starts after folder replace = %d, want 1", starts)
+	}
+
+	// Remove all folders.
+	m.ObserveFolders(t.Context(), nil)
+	if got := readFolders(); len(got) != 0 {
+		t.Fatalf("runner.json enrolledFolders after clear = %+v, want empty", got)
+	}
+	if c.sup != oldSup {
+		t.Fatal("runner supervisor replaced on folder clear")
+	}
+	if starts := c.sup.Snapshot().Starts; starts != 1 {
+		t.Fatalf("starts after folder clear = %d, want 1", starts)
+	}
+
+	// Verify non-folder change (permissionMode) still restarts the runner.
+	m.Observe(t.Context(), Setting{Mode: ModeAuto, PermissionMode: PermissionBypass})
+	if c.sup == nil || c.sup == oldSup {
+		t.Fatal("expected new runner supervisor after permissionMode change")
+	}
+	if oldSup.Snapshot().Alive {
+		t.Fatal("expected previous runner supervisor to be stopped after permissionMode change")
+	}
 }

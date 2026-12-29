@@ -739,6 +739,7 @@ func (r *Runner) DeleteFolderWorkspace(ctx context.Context, workspaceKey string)
 	if !identifierPattern.MatchString(workspaceKey) {
 		return protocolError(runner.ErrorInvalidRequest, false, "invalid workspace key", nil)
 	}
+	r.syncEnrolledFolders()
 	r.mu.Lock()
 	if r.isWorkspaceBusyLocked(workspaceKey) {
 		r.mu.Unlock()
@@ -756,7 +757,7 @@ func (r *Runner) DeleteFolderWorkspace(ctx context.Context, workspaceKey string)
 		return protocolError(runner.ErrorBusy, true, fmt.Sprintf("workspace %q is already being deleted", workspaceKey), nil)
 	}
 	r.deletingWorkspaces[workspaceKey] = struct{}{}
-	cfg := r.cfg
+	cfg := r.configWithFoldersLocked()
 	stateDir := cfg.StateDir
 	r.mu.Unlock()
 	defer func() {

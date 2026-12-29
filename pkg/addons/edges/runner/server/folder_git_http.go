@@ -95,9 +95,7 @@ func (r *Runner) serveFolderGit(w http.ResponseWriter, request *http.Request, wo
 }
 
 func (r *Runner) resolveFolderGitDir(ctx context.Context, workspaceKey, folderID, mode string) (targetDir, baseCommit string, external bool, ef EnrolledFolder, err error) {
-	r.mu.Lock()
-	cfg := r.cfg
-	r.mu.Unlock()
+	cfg := r.configWithFolders()
 
 	ef, ok := cfg.findEnrolledFolder(folderID)
 	if !ok {

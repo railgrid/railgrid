@@ -112,6 +112,9 @@ func (r *Runner) OpenSession(ctx context.Context, req runner.OpenSessionRequest)
 	if req.SessionKey != "" && !identifierPattern.MatchString(req.SessionKey) {
 		return runner.SessionInfo{}, protocolError(runner.ErrorInvalidRequest, false, "sessionKey is invalid", nil)
 	}
+	if req.FolderWorkspace != nil {
+		r.syncEnrolledFolders()
+	}
 
 	r.mu.Lock()
 	if r.closed {
@@ -123,7 +126,7 @@ func (r *Runner) OpenSession(ctx context.Context, req runner.OpenSessionRequest)
 		return runner.SessionInfo{}, protocolError(runner.ErrorUnavailable, true, "runner harness is not ready", nil)
 	}
 	r.wg.Add(1)
-	cfgSnap := r.cfg
+	cfgSnap := r.configWithFoldersLocked()
 	var harnessName string
 	if len(r.capabilities.Harnesses) > 0 {
 		harnessName = r.capabilities.Harnesses[0].Name
