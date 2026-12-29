@@ -119,3 +119,28 @@ ALTER TABLE agents_delegation_grants ADD COLUMN IF NOT EXISTS expires_at timesta
 
 CREATE INDEX IF NOT EXISTS agents_delegation_grants_session
     ON agents_delegation_grants (cluster, parent_agent, parent_session_id);
+
+CREATE TABLE IF NOT EXISTS agents_session_pull_requests (
+    cluster        text        NOT NULL,
+    agent_name     text        NOT NULL,
+    session_id     text        NOT NULL,
+    pr_key         text        NOT NULL,
+    url            text        NOT NULL,
+    provider       text        NOT NULL,
+    host           text        NOT NULL,
+    owner          text        NOT NULL,
+    repo           text        NOT NULL,
+    pr_number      integer     NOT NULL,
+    title          text        NOT NULL DEFAULT '',
+    title_priority smallint    NOT NULL DEFAULT 0,
+    state          text        NOT NULL DEFAULT '',
+    source         text        NOT NULL DEFAULT '',
+    last_seen_seq  bigint      NOT NULL DEFAULT 0,
+    dismissed      boolean     NOT NULL DEFAULT false,
+    updated_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (cluster, agent_name, session_id, pr_key)
+);
+
+CREATE INDEX IF NOT EXISTS agents_session_pull_requests_session
+    ON agents_session_pull_requests (cluster, agent_name, session_id, last_seen_seq DESC, updated_at DESC)
+    WHERE NOT dismissed;

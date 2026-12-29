@@ -31,7 +31,7 @@ import { parseSupportedProviderUsage } from '@portal/agentkit/providerUsage'
 import type { AgentTemplate } from './agent-template'
 import type {
   Agent, AgentSkillCatalog, AgentSkillDetail, AttachmentList, AvailableCommand, Channel, ConfigOption, EdgeServer, FolderBranchesResponse, FolderBrowseResponse, FolderWorktreesResponse, InboxItem, Item, LinuxServer, Model, ModelProvider, ProviderUsage,
-  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, RunVerbTarget, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, SubagentChildEntry, ToolConnection, Trigger,
+  Request, Run, RunArtifactData, RunArtifactReceipt, RunRepository, RunTrace, RunVerbResult, RunVerbTarget, Schedule, Session, SessionEvent, SessionSnapshot, SessionWorkspaceGitStatus, Skill, SkillResourceRange, SubagentChildEntry, ToolConnection, TrackedPullRequest, Trigger,
   TriggerFilterVerdict, Turn, Webhook, WebhookDelivery, WebhookDeliveryPage, WebhookRunResult, WorkspaceFileContent, WorkspaceFileList, WorkspaceFileResolveResponse, WorkspaceGitDiff, RailgridContext,
 } from './types'
 import { readSSE } from './chat/sse'
@@ -970,6 +970,26 @@ export class ApiClient {
     if (!res.ok) throw await failure(res)
     const body = await res.json() as { items?: SubagentChildEntry[] }
     return Array.isArray(body.items) ? body.items : []
+  }
+
+  // listSessionPullRequests fetches server-tracked pull requests for a session.
+  listSessionPullRequests = async (agent: string, sessionID: string, signal?: AbortSignal): Promise<TrackedPullRequest[]> => {
+    const path = this.kube.verbPath(R.agents, agent, 'pull-requests', { query: { sessionId: sessionID } })
+    const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' }, signal })
+    if (!response.ok) throw await failure(response)
+    const payload = (await response.json()) as { items?: TrackedPullRequest[]; canDismiss?: boolean }
+    const items = Array.isArray(payload.items) ? payload.items : []
+    if (payload.canDismiss === false) {
+      return items.map(item => ({ ...item, dismissible: false }))
+    }
+    return items
+  }
+
+  // dismissSessionPullRequest records a tombstone hiding a pull request from a session.
+  dismissSessionPullRequest = async (agent: string, sessionID: string, key: string): Promise<void> => {
+    const path = this.kube.verbPath(R.agents, agent, 'pull-requests', { query: { sessionId: sessionID, key } })
+    const response = await this.ctx.fetch(path, { method: 'DELETE', headers: { Accept: 'application/json' } })
+    if (!response.ok) throw await failure(response)
   }
 
   // callVerbTarget invokes a generic RunVerbTarget on any bound add-on.

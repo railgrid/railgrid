@@ -41,18 +41,25 @@ type grantKey struct {
 	owner           string
 }
 
+type prSessionKey struct {
+	cluster   string
+	agentName string
+	sessionID string
+}
+
 // Store keeps everything in maps.
 type Store struct {
-	mu         sync.Mutex
-	now        func() time.Time
-	memories   map[string][]store.Memory          // cluster/agentUID
-	deliveries map[string][]store.WebhookDelivery // cluster/webhookUID, oldest first
-	inputs     map[string]string                  // cluster/run
-	options    map[string]store.RunOptions        // cluster/run
-	sessions   map[string]string                  // cluster/channel/chat
-	commands   map[string]time.Time               // cluster/channelUID/id
-	grants     map[grantKey]time.Time             // expiry
-	notices    feed.Feed[store.WebhookDeliveryNotice]
+	mu           sync.Mutex
+	now          func() time.Time
+	memories     map[string][]store.Memory                            // cluster/agentUID
+	deliveries   map[string][]store.WebhookDelivery                   // cluster/webhookUID, oldest first
+	inputs       map[string]string                                    // cluster/run
+	options      map[string]store.RunOptions                          // cluster/run
+	sessions     map[string]string                                    // cluster/channel/chat
+	commands     map[string]time.Time                                 // cluster/channelUID/id
+	grants       map[grantKey]time.Time                               // expiry
+	pullRequests map[prSessionKey]map[string]store.SessionPullRequest // prKey -> row
+	notices      feed.Feed[store.WebhookDeliveryNotice]
 }
 
 var _ store.Store = &Store{}
@@ -60,15 +67,16 @@ var _ store.Store = &Store{}
 // New returns an empty store.
 func New() *Store {
 	return &Store{
-		now:        time.Now,
-		memories:   map[string][]store.Memory{},
-		deliveries: map[string][]store.WebhookDelivery{},
-		inputs:     map[string]string{},
-		options:    map[string]store.RunOptions{},
-		sessions:   map[string]string{},
-		commands:   map[string]time.Time{},
-		grants:     map[grantKey]time.Time{},
-		notices:    feed.Feed[store.WebhookDeliveryNotice]{Resync: store.WebhookDeliveryNotice{Resync: true}},
+		now:          time.Now,
+		memories:     map[string][]store.Memory{},
+		deliveries:   map[string][]store.WebhookDelivery{},
+		inputs:       map[string]string{},
+		options:      map[string]store.RunOptions{},
+		sessions:     map[string]string{},
+		commands:     map[string]time.Time{},
+		grants:       map[grantKey]time.Time{},
+		pullRequests: map[prSessionKey]map[string]store.SessionPullRequest{},
+		notices:      feed.Feed[store.WebhookDeliveryNotice]{Resync: store.WebhookDeliveryNotice{Resync: true}},
 	}
 }
 
@@ -451,6 +459,261 @@ func (s *Store) DeleteDelegationGrantsByAgent(_ context.Context, cluster, parent
 	for k := range s.grants {
 		if k.cluster == cluster && k.parentAgent == parentAgent {
 			delete(s.grants, k)
+		}
+	}
+	return nil
+}
+
+func prSourceRank(source string) int {
+	switch source {
+	case "code":
+		return 3
+	case "tool":
+		return 2
+	case "message":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func compareSessionPRDesc(a, b store.SessionPullRequest) int {
+	if a.LastSeenSeq != b.LastSeenSeq {
+		if a.LastSeenSeq > b.LastSeenSeq {
+			return -1
+		}
+		return 1
+	}
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		if a.UpdatedAt.After(b.UpdatedAt) {
+			return -1
+		}
+		return 1
+	}
+	if a.Number != b.Number {
+		if a.Number > b.Number {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a.Key, b.Key)
+}
+
+func hasHTTPURLScheme(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://")
+}
+
+func (s *Store) UpsertSessionPullRequests(_ context.Context, cluster, agentName, sessionID string, prs []store.SessionPullRequest) (bool, error) {
+	if err := required(map[string]string{"cluster": cluster, "agent name": agentName, "session id": sessionID}); err != nil {
+		return false, err
+	}
+	if len(prs) == 0 {
+		return false, nil
+	}
+	filtered := make([]store.SessionPullRequest, 0, len(prs))
+	for _, incoming := range prs {
+		key := strings.TrimSpace(incoming.Key)
+		if key == "" || len(key) > store.MaxPullRequestKeyLength || incoming.Number <= 0 || !hasHTTPURLScheme(incoming.URL) {
+			continue
+		}
+		incoming.Key = key
+		incoming.URL = strings.TrimSpace(incoming.URL)
+		filtered = append(filtered, incoming)
+	}
+	if len(filtered) == 0 {
+		return false, nil
+	}
+	slices.SortStableFunc(filtered, func(a, b store.SessionPullRequest) int {
+		return strings.Compare(a.Key, b.Key)
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sk := prSessionKey{cluster: cluster, agentName: agentName, sessionID: sessionID}
+	rows := s.pullRequests[sk]
+	now := s.now().UTC()
+	changed := false
+	for _, incoming := range filtered {
+		if rows == nil {
+			rows = map[string]store.SessionPullRequest{}
+			s.pullRequests[sk] = rows
+		}
+		ts := incoming.UpdatedAt.UTC()
+		if incoming.UpdatedAt.IsZero() {
+			ts = now
+		}
+		existing, found := rows[incoming.Key]
+		if !found {
+			incoming.UpdatedAt = ts
+			incoming.Dismissed = false
+			rows[incoming.Key] = incoming
+			changed = true
+			continue
+		}
+		if existing.Dismissed {
+			continue
+		}
+		next := existing
+		rowChanged := false
+		if incoming.URL != "" && incoming.URL != next.URL {
+			next.URL = incoming.URL
+			rowChanged = true
+		}
+		if incoming.Provider != "" && incoming.Provider != next.Provider {
+			next.Provider = incoming.Provider
+			rowChanged = true
+		}
+		if incoming.Host != "" && incoming.Host != next.Host {
+			next.Host = incoming.Host
+			rowChanged = true
+		}
+		if incoming.Owner != "" && incoming.Owner != next.Owner {
+			next.Owner = incoming.Owner
+			rowChanged = true
+		}
+		if incoming.Repo != "" && incoming.Repo != next.Repo {
+			next.Repo = incoming.Repo
+			rowChanged = true
+		}
+		if incoming.Number > 0 && incoming.Number != next.Number {
+			next.Number = incoming.Number
+			rowChanged = true
+		}
+		if incoming.Title != "" && incoming.TitlePriority >= next.TitlePriority {
+			if incoming.Title != next.Title || incoming.TitlePriority != next.TitlePriority {
+				next.Title = incoming.Title
+				next.TitlePriority = incoming.TitlePriority
+				rowChanged = true
+			}
+		}
+		if incoming.State != "" && incoming.State != next.State {
+			next.State = incoming.State
+			rowChanged = true
+		}
+		if incoming.Source != "" && (next.Source == "" || prSourceRank(incoming.Source) >= prSourceRank(next.Source)) {
+			if incoming.Source != next.Source {
+				next.Source = incoming.Source
+				rowChanged = true
+			}
+		}
+		if incoming.LastSeenSeq > next.LastSeenSeq {
+			next.LastSeenSeq = incoming.LastSeenSeq
+			rowChanged = true
+		}
+		if ts.After(next.UpdatedAt) {
+			next.UpdatedAt = ts
+		}
+		if rowChanged {
+			rows[incoming.Key] = next
+			changed = true
+		}
+	}
+	if len(rows) > store.MaxTrackedPullRequests {
+		active := make([]store.SessionPullRequest, 0, len(rows))
+		for _, pr := range rows {
+			if !pr.Dismissed {
+				active = append(active, pr)
+			}
+		}
+		if len(active) > store.MaxTrackedPullRequests {
+			slices.SortFunc(active, compareSessionPRDesc)
+			for _, pr := range active[store.MaxTrackedPullRequests:] {
+				delete(rows, pr.Key)
+				changed = true
+			}
+		}
+	}
+	return changed, nil
+}
+
+func (s *Store) ListSessionPullRequests(_ context.Context, cluster, agentName, sessionID string, includeDismissed bool) ([]store.SessionPullRequest, error) {
+	if err := required(map[string]string{"cluster": cluster, "agent name": agentName, "session id": sessionID}); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows := s.pullRequests[prSessionKey{cluster: cluster, agentName: agentName, sessionID: sessionID}]
+	out := make([]store.SessionPullRequest, 0, len(rows))
+	for _, pr := range rows {
+		if pr.Dismissed && !includeDismissed {
+			continue
+		}
+		out = append(out, pr)
+	}
+	slices.SortFunc(out, compareSessionPRDesc)
+	return out, nil
+}
+
+func (s *Store) DismissSessionPullRequest(_ context.Context, cluster, agentName, sessionID string, pr store.SessionPullRequest) error {
+	pr.Key = strings.TrimSpace(pr.Key)
+	if err := required(map[string]string{"cluster": cluster, "agent name": agentName, "session id": sessionID, "pr key": pr.Key}); err != nil {
+		return err
+	}
+	if len(pr.Key) > store.MaxPullRequestKeyLength {
+		return fmt.Errorf("%w: pr key exceeds maximum length %d", store.ErrInvalid, store.MaxPullRequestKeyLength)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sk := prSessionKey{cluster: cluster, agentName: agentName, sessionID: sessionID}
+	rows := s.pullRequests[sk]
+	if rows == nil {
+		rows = map[string]store.SessionPullRequest{}
+		s.pullRequests[sk] = rows
+	}
+	now := s.now().UTC()
+	if existing, found := rows[pr.Key]; found {
+		existing.Dismissed = true
+		existing.UpdatedAt = now
+		rows[pr.Key] = existing
+	} else {
+		pr.Dismissed = true
+		pr.UpdatedAt = now
+		rows[pr.Key] = pr
+	}
+	if len(rows) > store.MaxDismissedPullRequests {
+		dismissed := make([]store.SessionPullRequest, 0, len(rows))
+		for _, row := range rows {
+			if row.Dismissed {
+				dismissed = append(dismissed, row)
+			}
+		}
+		if len(dismissed) > store.MaxDismissedPullRequests {
+			slices.SortFunc(dismissed, func(a, b store.SessionPullRequest) int {
+				if !a.UpdatedAt.Equal(b.UpdatedAt) {
+					if a.UpdatedAt.After(b.UpdatedAt) {
+						return -1
+					}
+					return 1
+				}
+				return strings.Compare(a.Key, b.Key)
+			})
+			for _, row := range dismissed[store.MaxDismissedPullRequests:] {
+				delete(rows, row.Key)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) DeleteSessionPullRequestsBySession(_ context.Context, cluster, agentName, sessionID string) error {
+	if err := required(map[string]string{"cluster": cluster, "agent name": agentName, "session id": sessionID}); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.pullRequests, prSessionKey{cluster: cluster, agentName: agentName, sessionID: sessionID})
+	return nil
+}
+
+func (s *Store) DeleteSessionPullRequestsByAgent(_ context.Context, cluster, agentName string) error {
+	if err := required(map[string]string{"cluster": cluster, "agent name": agentName}); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for sk := range s.pullRequests {
+		if sk.cluster == cluster && sk.agentName == agentName {
+			delete(s.pullRequests, sk)
 		}
 	}
 	return nil

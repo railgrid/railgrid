@@ -9,12 +9,13 @@ import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
 import ResourcePage from '@portal/portalkit/ResourcePage.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
+import { toast } from '@portal/portalkit/toast'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
 import ThreadOverviewPopover from '../components/ThreadOverviewPopover.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Bot, PanelRight, Share2, Trash2 } from 'lucide-vue-next'
 import type { ApiClient } from '../api'
 import { mutate } from '../mutate'
@@ -325,7 +326,44 @@ function onSubagentsChange(items: SubagentCall[]): void {
 }
 
 function onPullRequestsChange(items: TrackedPullRequest[]): void {
-  activeThreadPullRequests.value = items
+  const agent = props.name
+  const sid = activeSessionID.value
+  activeThreadPullRequests.value = agent && sid && dismissingPRKeys.size
+    ? items.filter(item => !dismissingPRKeys.has(`${agent}:${sid}:${item.key}`))
+    : items
+}
+
+let unmounted = false
+onBeforeUnmount(() => {
+  unmounted = true
+})
+
+const dismissingPRKeys = new Set<string>()
+
+async function dismissPullRequest(pr: TrackedPullRequest): Promise<void> {
+  const sid = activeSessionID.value
+  if (!sid || pr.dismissible === false) return
+  const agent = props.name
+  const token = `${agent}:${sid}:${pr.key}`
+  if (dismissingPRKeys.has(token)) return
+  dismissingPRKeys.add(token)
+  const idx = activeThreadPullRequests.value.findIndex(item => item.key === pr.key)
+  activeThreadPullRequests.value = activeThreadPullRequests.value.filter(item => item.key !== pr.key)
+  try {
+    await props.api.dismissSessionPullRequest(agent, sid, pr.key)
+  } catch (error) {
+    if (!unmounted) {
+      if (props.name === agent && activeSessionID.value === sid && !activeThreadPullRequests.value.some(item => item.key === pr.key)) {
+        const next = [...activeThreadPullRequests.value]
+        const insertAt = idx >= 0 ? Math.min(idx, next.length) : next.length
+        next.splice(insertAt, 0, pr)
+        activeThreadPullRequests.value = next
+      }
+      toast('error', error instanceof Error ? `Could not remove pull request: ${error.message}` : 'Could not remove pull request.')
+    }
+  } finally {
+    dismissingPRKeys.delete(token)
+  }
 }
 
 function openSubagentByID(subagentID: string): void {
@@ -790,6 +828,7 @@ async function remove(): Promise<void> {
                     :project="activeProject"
                     :projects="activeThreadProjects"
                     :pull-requests="activeThreadPullRequests"
+                    :can-dismiss-pull-requests="Boolean(activeSessionID)"
                     :can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName))"
                     allow-new-thread
                     @open-project="navigate({ kind: 'project', name: activeProjectName })"
@@ -797,11 +836,14 @@ async function remove(): Promise<void> {
                     @share="shareDialogOpen = true"
                     @new-thread="startThreadInProject(activeProjectName)"
                     @unlink="unlinkActiveProject"
+                    @dismiss-pull-request="dismissPullRequest"
                   />
                   <ThreadOverviewPopover
                     v-else-if="activeThreadPullRequests.length"
                     :pull-requests="activeThreadPullRequests"
+                    :can-dismiss-pull-requests="Boolean(activeSessionID)"
                     :session-key="activeSessionID"
+                    @dismiss-pull-request="dismissPullRequest"
                   />
                   <button
                     v-if="activeProjectName"

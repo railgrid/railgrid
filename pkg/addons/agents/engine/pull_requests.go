@@ -17,11 +17,12 @@ limitations under the License.
 package engine
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
-	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -29,24 +30,47 @@ import (
 	"time"
 	"unicode"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+	"k8s.io/klog/v2"
+
+	"github.com/railgrid/railgrid/pkg/addons/agents/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
 )
+
+// EventSessionPullRequests is an ephemeral session event announcing that the
+// server's tracked pull requests for the session changed.
+const EventSessionPullRequests assistant.EventType = "x.agents.pull_requests"
 
 const (
 	sessionPullRequestsSettingKey = "pullRequests"
-	maxTrackedPullRequests        = 50
+	maxTrackedPullRequests        = store.MaxTrackedPullRequests
 	bulkPRListThreshold           = 3
 	maxPRTitleRunes               = 256
 	maxPRJSONDepth                = 6
+	codePREnrichTimeout   = 2 * time.Second
+	codePRListLimit       = 100
+	codePRMaxPages        = 5
+	codePRCacheTTL        = 15 * time.Second
+	codePRCacheMaxEntries = 256
 
 	prTitlePriorityNone       = 0
 	prTitlePriorityLink       = 1
 	prTitlePriorityStructured = 2
 )
 
-// TrackedPullRequest mirrors portal/src/agentkit/thread/pullRequests.ts and is
-// persisted in session.Settings["pullRequests"] so older PRs survive snapshot
-// pagination and reloads.
+var codePullRequestsGVR = schema.GroupVersionResource{
+	Group:    "code.railgrid.ai",
+	Version:  "v1alpha1",
+	Resource: "pullrequests",
+}
+
+// TrackedPullRequest is the wire representation returned by the
+// agents/{name}/pull-requests verb.
 type TrackedPullRequest struct {
 	Key         string `json:"key"`
 	URL         string `json:"url"`
@@ -57,6 +81,7 @@ type TrackedPullRequest struct {
 	Number      int    `json:"number"`
 	Title       string `json:"title,omitempty"`
 	State       string `json:"state,omitempty"`
+	Source      string `json:"source,omitempty"`
 	LastSeenSeq int64  `json:"lastSeenSeq,omitempty"`
 	UpdatedAt   string `json:"updatedAt,omitempty"`
 }
@@ -76,6 +101,7 @@ type pullRequestSignal struct {
 	title         string
 	titlePriority int
 	state         string
+	source        string
 	seq           int64
 	updatedAt     string
 }
@@ -85,18 +111,36 @@ type trackedPREntry struct {
 	titlePriority int
 }
 
+type codePRRecord struct {
+	parsed    parsedPullRequestURL
+	title     string
+	state     string
+	branch    string
+	repoRef   string
+	updatedAt string
+}
+
+type codePRCacheEntry struct {
+	expiresAt time.Time
+	records   []codePRRecord
+}
+
+type sessionWorktreeMeta struct {
+	branch          string
+	isWorktree      bool
+	primaryFolderID string
+}
+
 var (
 	githubPullPathRe      = regexp.MustCompile(`^/([^/]+)/([^/]+)/pull/(\d+)(?:/(?:files|commits|checks|changes|diff|conversation|conflicts)(?:/.*)?)?/?$`)
 	gitlabMRPathRe        = regexp.MustCompile(`^/(.+)/([^/]+)/-/merge_requests/(\d+)(?:/(?:diffs|commits|pipelines|reports|builds|edit)(?:/.*)?)?/?$`)
 	bitbucketPRPathRe     = regexp.MustCompile(`^/([^/]+)/([^/]+)/pull-requests/(\d+)(?:/(?:diff|commits|overview|activity|tasks)(?:/.*)?)?/?$`)
 	markdownPRLinkRe      = regexp.MustCompile(`\[([^\]\n]{1,300})\]\((https?://[^\s)<>"]+)\)`)
-	barePRURLRe           = regexp.MustCompile(`https?://[^\s<>()"'` + "`" + `]+`)
+	barePRURLRe           = regexp.MustCompile(`https?://[^\s<>()"'` + "`" + `\\]+`)
 	jsonFenceRe           = regexp.MustCompile("(?i)```(?:json)?\\s*([\\s\\S]*?)```")
 	ghMutationOutcomeRe   = regexp.MustCompile(`(?im)\b(merged|closed|reopened)\s+pull\s+request\s+(?:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+))?#(\d+)(?:\s+\(([^\r\n]+)\))?[ \t\r]*$`)
 	ghReadyOutcomeRe      = regexp.MustCompile(`(?i)\bmarked\s+pull\s+request\s+(?:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+))?#(\d+)\s+as\s+(?:ready\s+for\s+review|"ready\s+for\s+review")`)
 	ghReadyBangRe         = regexp.MustCompile(`✓\s*Pull\s+request\s+(?:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+))?#(\d+)\s+is\s+marked\s+as\s+"ready\s+for\s+review"`)
-	ghPrCreateCmdRe       = regexp.MustCompile(`(?i)\bgh\s+pr\s+create\b`)
-	ghPrListCmdRe         = regexp.MustCompile(`(?i)\bgh\s+pr\s+list\b`)
 	ghPrMutationCmdRe     = regexp.MustCompile(`(?i)\bgh\s+pr\s+(merge|close|reopen|ready)\b([^;&|\n]*)`)
 	ghMutationAutoMergeRe = regexp.MustCompile(`(?i)\bauto-merge\b|--auto\b`)
 	ghMutationErrorRe     = regexp.MustCompile(`(?i)\b(?:error|failed|aborted|cannot|could not|denied)\b`)
@@ -106,6 +150,18 @@ var (
 	prLabelNumberRe       = regexp.MustCompile(`(?i)^(?:pr|mr|pull request|merge request)\s*[#!]?\d+$`)
 	ownerRepoNumberRe     = regexp.MustCompile(`^[^/\s]+/[^/\s]+[#!]?\d+$`)
 	whitespaceCollapseRe  = regexp.MustCompile(`\s+`)
+	shellEnvAssignRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+	explicitPRToolNameRe = regexp.MustCompile(`(?:pull_?request|merge_?request|watch_pr|(?:^|[_./:\s-])pr(?:$|[_./:\s-]))`)
+
+	ignoredPRToolKinds = map[string]bool{
+		"read":   true,
+		"search": true,
+		"edit":   true,
+		"delete": true,
+		"think":  true,
+		"fetch":  true,
+	}
 
 	genericPRLinkLabels = map[string]bool{
 		"link":               true,
@@ -163,6 +219,23 @@ func validOwnerOrRepoPath(value string) bool {
 	return true
 }
 
+func isIgnoredPRHost(hostname string) bool {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if host == "" {
+		return true
+	}
+	switch host {
+	case "example.com", "example.org", "example.net", "example", "invalid", "test":
+		return true
+	}
+	for _, suffix := range []string{".example.com", ".example.org", ".example.net", ".example", ".invalid", ".test"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 func normalizePRHost(scheme string, u *url.URL) (string, bool) {
 	hostname := strings.ToLower(u.Hostname())
 	if hostname == "" {
@@ -188,17 +261,85 @@ func normalizePRHost(scheme string, u *url.URL) (string, bool) {
 	return net.JoinHostPort(hostname, strconv.Itoa(portNum)), true
 }
 
+func isValidPullRequestKey(key string) bool {
+	if key == "" || len(key) > store.MaxPullRequestKeyLength || key != strings.ToLower(key) || strings.ContainsRune(key, '\\') {
+		return false
+	}
+	for _, r := range key {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	provider, rest, ok := strings.Cut(key, ":")
+	if !ok {
+		return false
+	}
+	switch provider {
+	case "github", "gitlab", "bitbucket":
+	default:
+		return false
+	}
+	hashIdx := strings.LastIndexByte(rest, '#')
+	if hashIdx <= 0 || hashIdx >= len(rest)-1 {
+		return false
+	}
+	pathPart := rest[:hashIdx]
+	numStr := rest[hashIdx+1:]
+	num, err := strconv.Atoi(numStr)
+	if err != nil || num <= 0 || strconv.Itoa(num) != numStr {
+		return false
+	}
+	hostPart, ownerRepo, ok := strings.Cut(pathPart, "/")
+	if !ok || hostPart == "" || strings.HasSuffix(hostPart, ":") {
+		return false
+	}
+	u, err := url.Parse("https://" + hostPart)
+	if err != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Host != hostPart {
+		return false
+	}
+	if rawPort := u.Port(); rawPort != "" {
+		portNum, perr := strconv.Atoi(rawPort)
+		if perr != nil || portNum < 0 || portNum > 65535 {
+			return false
+		}
+	}
+	if isIgnoredPRHost(u.Hostname()) {
+		return false
+	}
+	if !validOwnerOrRepoPath(ownerRepo) {
+		return false
+	}
+	parts := strings.Split(ownerRepo, "/")
+	switch provider {
+	case "github", "bitbucket":
+		return len(parts) == 2
+	case "gitlab":
+		return len(parts) >= 2
+	default:
+		return false
+	}
+}
+
 func parsePullRequestURL(rawURL string) (parsedPullRequestURL, bool) {
+	if strings.ContainsRune(rawURL, '\\') {
+		return parsedPullRequestURL{}, false
+	}
 	cleaned := stripTrailingURLPunctuation(strings.TrimSpace(rawURL))
-	if cleaned == "" || (!strings.HasPrefix(cleaned, "http://") && !strings.HasPrefix(cleaned, "https://")) {
+	if cleaned == "" {
+		return parsedPullRequestURL{}, false
+	}
+	if !strings.HasPrefix(cleaned, "http://") && !strings.HasPrefix(cleaned, "https://") {
 		return parsedPullRequestURL{}, false
 	}
 	u, err := url.Parse(cleaned)
 	if err != nil {
 		return parsedPullRequestURL{}, false
 	}
-	scheme := strings.ToLower(u.Scheme)
+	scheme := u.Scheme
 	if scheme != "http" && scheme != "https" {
+		return parsedPullRequestURL{}, false
+	}
+	if isIgnoredPRHost(u.Hostname()) {
 		return parsedPullRequestURL{}, false
 	}
 	host, ok := normalizePRHost(scheme, u)
@@ -258,6 +399,351 @@ func parsePullRequestURL(rawURL string) (parsedPullRequestURL, bool) {
 	return parsedPullRequestURL{}, false
 }
 
+func isExplicitPRMCPTool(lowerTool string) bool {
+	if lowerTool == "" {
+		return false
+	}
+	return explicitPRToolNameRe.MatchString(lowerTool)
+}
+
+// splitShellSegments splits command on unquoted shell control operators
+// (;, newline, |, ||, &&, &) while tokenizing each segment with quote and
+// backslash-escape awareness so quoted text never starts a fake segment.
+func splitShellSegments(command string) [][]string {
+	var segments [][]string
+	var cur []string
+	var tok strings.Builder
+	var quote byte
+	hasToken := false
+
+	flushToken := func() {
+		if hasToken || tok.Len() > 0 {
+			cur = append(cur, tok.String())
+			tok.Reset()
+			hasToken = false
+		}
+	}
+	flushSegment := func() {
+		flushToken()
+		if len(cur) > 0 {
+			segments = append(segments, cur)
+			cur = nil
+		}
+	}
+
+	for i := 0; i < len(command); i++ {
+		ch := command[i]
+		if quote != 0 {
+			if ch == '\\' && quote == '"' && i+1 < len(command) {
+				tok.WriteByte(command[i+1])
+				i++
+				hasToken = true
+				continue
+			}
+			if ch == quote {
+				quote = 0
+				continue
+			}
+			tok.WriteByte(ch)
+			hasToken = true
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+			hasToken = true
+			continue
+		}
+		if ch == '\\' && i+1 < len(command) {
+			tok.WriteByte(command[i+1])
+			i++
+			hasToken = true
+			continue
+		}
+		switch ch {
+		case ';', '\n':
+			flushSegment()
+			continue
+		case '|':
+			if i+1 < len(command) && command[i+1] == '|' {
+				i++
+			}
+			flushSegment()
+			continue
+		case '&':
+			if i+1 < len(command) && command[i+1] == '&' {
+				i++
+			}
+			flushSegment()
+			continue
+		}
+		if unicode.IsSpace(rune(ch)) {
+			flushToken()
+			continue
+		}
+		tok.WriteByte(ch)
+		hasToken = true
+	}
+	flushSegment()
+	return segments
+}
+
+func skipGitGlobalFlags(tokens []string, start int) int {
+	i := start
+	for i < len(tokens) {
+		tok := tokens[i]
+		if tok == "--" {
+			return i + 1
+		}
+		switch tok {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path":
+			i += 2
+			continue
+		case "-p", "--paginate", "--no-pager", "--bare", "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs":
+			i++
+			continue
+		}
+		if strings.HasPrefix(tok, "--") && strings.ContainsRune(tok, '=') {
+			i++
+			continue
+		}
+		break
+	}
+	return i
+}
+
+func skipLeadingEnv(tokens []string) int {
+	i := 0
+	for i < len(tokens) {
+		if shellEnvAssignRe.MatchString(tokens[i]) {
+			i++
+			continue
+		}
+		base := strings.ToLower(tokens[i])
+		if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
+			base = base[slash+1:]
+		}
+		if base == "env" {
+			i++
+			for i < len(tokens) {
+				t := tokens[i]
+				if t == "--" {
+					i++
+					break
+				}
+				if t == "-u" && i+1 < len(tokens) {
+					i += 2
+					continue
+				}
+				if t == "-i" || shellEnvAssignRe.MatchString(t) {
+					i++
+					continue
+				}
+				break
+			}
+			continue
+		}
+		break
+	}
+	return i
+}
+
+func skipGhGlobalFlags(tokens []string, start int) int {
+	i := start
+	for i < len(tokens) {
+		tok := tokens[i]
+		if (tok == "-R" || tok == "--repo" || tok == "--hostname") && i+1 < len(tokens) {
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(tok, "-R=") || strings.HasPrefix(tok, "--repo=") || strings.HasPrefix(tok, "--hostname=") {
+			i++
+			continue
+		}
+		break
+	}
+	return i
+}
+
+func isAuthoritativePRShellCommand(command string) bool {
+	if strings.TrimSpace(command) == "" {
+		return false
+	}
+	for _, tokens := range splitShellSegments(command) {
+		i := skipLeadingEnv(tokens)
+		if i+1 >= len(tokens) {
+			continue
+		}
+		bin := strings.ToLower(tokens[i])
+		if slash := strings.LastIndexByte(bin, '/'); slash >= 0 {
+			bin = bin[slash+1:]
+		}
+		switch bin {
+		case "gh":
+			subIdx := skipGhGlobalFlags(tokens, i+1)
+			if subIdx >= len(tokens) {
+				continue
+			}
+			sub := strings.ToLower(tokens[subIdx])
+			if sub == "pr" {
+				return true
+			}
+			if sub == "api" {
+				rest := strings.ToLower(strings.Join(tokens[subIdx+1:], " "))
+				if strings.Contains(rest, "/pulls") || strings.Contains(rest, "/merge_requests") {
+					return true
+				}
+			}
+		case "glab":
+			if strings.ToLower(tokens[i+1]) == "mr" {
+				return true
+			}
+		case "git":
+			subIdx := skipGitGlobalFlags(tokens, i+1)
+			if subIdx < len(tokens) && strings.ToLower(tokens[subIdx]) == "push" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isAuthoritativePRToolCall(toolName, toolKind, command string) bool {
+	lowerTool := strings.ToLower(strings.TrimSpace(toolName))
+	lowerKind := strings.ToLower(strings.TrimSpace(toolKind))
+	if isExplicitPRMCPTool(lowerTool) {
+		return true
+	}
+	if ignoredPRToolKinds[lowerKind] {
+		return false
+	}
+	cmd := strings.TrimSpace(command)
+	if cmd == "" && lowerKind == "execute" {
+		cmd = toolName
+	}
+	return isAuthoritativePRShellCommand(cmd)
+}
+
+func parseFenceOpen(line string) (char byte, length int, ok bool) {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i >= len(line) || (line[i] != '`' && line[i] != '~') {
+		return 0, 0, false
+	}
+	ch := line[i]
+	j := i
+	for j < len(line) && line[j] == ch {
+		j++
+	}
+	n := j - i
+	if n < 3 {
+		return 0, 0, false
+	}
+	// Backtick info strings may not contain backticks (CommonMark).
+	if ch == '`' && strings.ContainsRune(line[j:], '`') {
+		return 0, 0, false
+	}
+	return ch, n, true
+}
+
+func isFenceClose(line string, openChar byte, openLen int) bool {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	j := i
+	for j < len(line) && line[j] == openChar {
+		j++
+	}
+	if j-i < openLen {
+		return false
+	}
+	return strings.Trim(line[j:], " \t\r") == ""
+}
+
+func stripFencedCodeBlocks(text string) string {
+	if !strings.Contains(text, "```") && !strings.Contains(text, "~~~") {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	var out strings.Builder
+	out.Grow(len(text))
+	var fenceChar byte
+	fenceLen := 0
+	for _, line := range lines {
+		if fenceLen == 0 {
+			if ch, n, ok := parseFenceOpen(line); ok {
+				fenceChar, fenceLen = ch, n
+				continue
+			}
+			out.WriteString(line)
+			out.WriteByte('\n')
+		} else if isFenceClose(line, fenceChar, fenceLen) {
+			fenceChar, fenceLen = 0, 0
+		}
+	}
+	return out.String()
+}
+
+func stripInlineCodeSpans(text string) string {
+	if !strings.ContainsRune(text, '`') {
+		return text
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	i := 0
+	for i < len(text) {
+		if text[i] != '`' {
+			out.WriteByte(text[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(text) && text[j] == '`' {
+			j++
+		}
+		tickLen := j - i
+		closeIdx := -1
+		for k := j; k < len(text); {
+			if text[k] == '\n' {
+				if k+1 < len(text) && text[k+1] == '\n' {
+					break
+				}
+				if k+2 < len(text) && text[k+1] == '\r' && text[k+2] == '\n' {
+					break
+				}
+			}
+			if text[k] != '`' {
+				k++
+				continue
+			}
+			m := k
+			for m < len(text) && text[m] == '`' {
+				m++
+			}
+			if m-k == tickLen {
+				closeIdx = m
+				break
+			}
+			k = m
+		}
+		if closeIdx >= 0 {
+			inner := strings.ToLower(text[j : closeIdx-tickLen])
+			if strings.Contains(inner, "http://") || strings.Contains(inner, "https://") {
+				out.WriteByte(' ')
+			} else {
+				out.WriteString(text[i:closeIdx])
+			}
+			i = closeIdx
+			continue
+		}
+		out.WriteString(text[i:j])
+		i = j
+	}
+	return out.String()
+}
+
 func normalizePRState(raw any) string {
 	s, ok := raw.(string)
 	if !ok {
@@ -314,6 +800,10 @@ func normalizePersistedPR(raw any) (TrackedPullRequest, bool) {
 		title = cleanSingleLinePR(t, maxPRTitleRunes)
 	}
 	state := normalizePRState(obj["state"])
+	source := ""
+	if s, ok := obj["source"].(string); ok {
+		source = strings.TrimSpace(s)
+	}
 	var lastSeenSeq int64
 	switch v := obj["lastSeenSeq"].(type) {
 	case float64:
@@ -343,15 +833,29 @@ func normalizePersistedPR(raw any) (TrackedPullRequest, bool) {
 		Number:      parsed.number,
 		Title:       title,
 		State:       state,
+		Source:      source,
 		LastSeenSeq: lastSeenSeq,
 		UpdatedAt:   updatedAt,
 	}, true
 }
 
-func applyPRSignal(entries map[string]trackedPREntry, sig pullRequestSignal, onlyExisting bool) {
+func prSourceRank(source string) int {
+	switch source {
+	case "code":
+		return 3
+	case "tool":
+		return 2
+	case "message":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func applyPRSignal(entries map[string]trackedPREntry, sig pullRequestSignal, onlyExisting bool) bool {
 	existing, found := entries[sig.key]
 	if !found && onlyExisting {
-		return
+		return false
 	}
 	if !found {
 		pr := TrackedPullRequest{
@@ -371,6 +875,9 @@ func applyPRSignal(entries map[string]trackedPREntry, sig pullRequestSignal, onl
 		if sig.state != "" {
 			pr.State = sig.state
 		}
+		if sig.source != "" {
+			pr.Source = sig.source
+		}
 		if sig.seq > 0 {
 			pr.LastSeenSeq = sig.seq
 		}
@@ -378,7 +885,7 @@ func applyPRSignal(entries map[string]trackedPREntry, sig pullRequestSignal, onl
 			pr.UpdatedAt = sig.updatedAt
 		}
 		entries[sig.key] = trackedPREntry{pr: pr, titlePriority: prio}
-		return
+		return true
 	}
 
 	next := existing.pr
@@ -393,6 +900,9 @@ func applyPRSignal(entries map[string]trackedPREntry, sig pullRequestSignal, onl
 	if sig.state != "" {
 		next.State = sig.state
 	}
+	if sig.source != "" && (next.Source == "" || prSourceRank(sig.source) >= prSourceRank(next.Source)) {
+		next.Source = sig.source
+	}
 	if sig.seq > next.LastSeenSeq {
 		next.LastSeenSeq = sig.seq
 	}
@@ -400,6 +910,7 @@ func applyPRSignal(entries map[string]trackedPREntry, sig pullRequestSignal, onl
 		next.UpdatedAt = sig.updatedAt
 	}
 	entries[sig.key] = trackedPREntry{pr: next, titlePriority: nextPrio}
+	return true
 }
 
 func sortedCappedPRs(entries map[string]trackedPREntry) []TrackedPullRequest {
@@ -425,7 +936,7 @@ func sortedCappedPRs(entries map[string]trackedPREntry) []TrackedPullRequest {
 	return out
 }
 
-func extractPRTextSignals(text string, seq int64, updatedAt string) []pullRequestSignal {
+func extractPRTextSignals(text string, seq int64, updatedAt, source string) []pullRequestSignal {
 	if text == "" {
 		return nil
 	}
@@ -444,6 +955,7 @@ func extractPRTextSignals(text string, seq int64, updatedAt string) []pullReques
 			parsedPullRequestURL: parsed,
 			title:                title,
 			titlePriority:        prio,
+			source:               source,
 			seq:                  seq,
 			updatedAt:            updatedAt,
 		})
@@ -456,6 +968,7 @@ func extractPRTextSignals(text string, seq int64, updatedAt string) []pullReques
 		out = append(out, pullRequestSignal{
 			parsedPullRequestURL: parsed,
 			titlePriority:        prTitlePriorityNone,
+			source:               source,
 			seq:                  seq,
 			updatedAt:            updatedAt,
 		})
@@ -463,8 +976,16 @@ func extractPRTextSignals(text string, seq int64, updatedAt string) []pullReques
 	return out
 }
 
+func extractPRMessageSignals(text string, seq int64, updatedAt string) []pullRequestSignal {
+	return extractPRTextSignals(stripInlineCodeSpans(stripFencedCodeBlocks(text)), seq, updatedAt, "message")
+}
+
 func extractPRCommandString(args any) string {
 	switch v := args.(type) {
+	case json.RawMessage:
+		return extractPRCommandString(string(v))
+	case []byte:
+		return extractPRCommandString(string(v))
 	case string:
 		trimmed := strings.TrimSpace(v)
 		if trimmed == "" {
@@ -525,90 +1046,82 @@ func prArgsText(args any) string {
 
 func isBulkPRListToolCall(toolName, command string) bool {
 	lowerTool := strings.ToLower(strings.TrimSpace(toolName))
-	if strings.HasSuffix(lowerTool, "list_pull_requests") || strings.HasSuffix(lowerTool, "list_pullrequests") {
+	if strings.HasSuffix(lowerTool, "list_pull_requests") ||
+		strings.HasSuffix(lowerTool, "list_pullrequests") ||
+		strings.HasSuffix(lowerTool, "list_merge_requests") {
 		return true
 	}
-	return ghPrListCmdRe.MatchString(command)
-}
-
-func tokenizeShellWords(command string) []string {
-	var tokens []string
-	i := 0
-	for i < len(command) {
-		for i < len(command) && unicode.IsSpace(rune(command[i])) {
-			i++
+	if strings.TrimSpace(command) == "" {
+		return false
+	}
+	for _, tokens := range splitShellSegments(command) {
+		i := skipLeadingEnv(tokens)
+		if i+2 >= len(tokens) {
+			continue
 		}
-		if i >= len(command) {
-			break
+		bin := strings.ToLower(tokens[i])
+		if slash := strings.LastIndexByte(bin, '/'); slash >= 0 {
+			bin = bin[slash+1:]
 		}
-		var quote byte
-		var tok strings.Builder
-		for i < len(command) {
-			ch := command[i]
-			if quote != 0 {
-				if ch == '\\' && quote == '"' && i+1 < len(command) {
-					tok.WriteByte(command[i+1])
-					i += 2
-					continue
-				}
-				if ch == quote {
-					quote = 0
-					i++
-					continue
-				}
-				tok.WriteByte(ch)
-				i++
-				continue
+		switch bin {
+		case "gh":
+			subIdx := skipGhGlobalFlags(tokens, i+1)
+			if subIdx+1 < len(tokens) && strings.ToLower(tokens[subIdx]) == "pr" && strings.ToLower(tokens[subIdx+1]) == "list" {
+				return true
 			}
-			if ch == '"' || ch == '\'' {
-				quote = ch
-				i++
-				continue
+		case "glab":
+			if strings.ToLower(tokens[i+1]) == "mr" && strings.ToLower(tokens[i+2]) == "list" {
+				return true
 			}
-			if ch == '\\' && i+1 < len(command) {
-				tok.WriteByte(command[i+1])
-				i += 2
-				continue
-			}
-			if unicode.IsSpace(rune(ch)) {
-				break
-			}
-			tok.WriteByte(ch)
-			i++
-		}
-		if tok.Len() > 0 {
-			tokens = append(tokens, tok.String())
 		}
 	}
-	return tokens
+	return false
 }
 
 func parseGhPrCreateArgs(command string) (title string, draft bool, ok bool) {
-	if !ghPrCreateCmdRe.MatchString(command) {
+	if strings.TrimSpace(command) == "" {
 		return "", false, false
 	}
-	tokens := tokenizeShellWords(command)
-	for i := 0; i < len(tokens); i++ {
-		tok := tokens[i]
-		switch {
-		case tok == "--draft" || tok == "-d":
-			draft = true
-		case (tok == "--title" || tok == "-t") && i+1 < len(tokens):
-			if cleaned := cleanSingleLinePR(tokens[i+1], maxPRTitleRunes); cleaned != "" {
-				title = cleaned
-			}
-			i++
-		case strings.HasPrefix(tok, "--title="):
-			if cleaned := cleanSingleLinePR(strings.TrimPrefix(tok, "--title="), maxPRTitleRunes); cleaned != "" {
-				title = cleaned
-			}
-		case strings.HasPrefix(tok, "-t="):
-			if cleaned := cleanSingleLinePR(strings.TrimPrefix(tok, "-t="), maxPRTitleRunes); cleaned != "" {
-				title = cleaned
+	for _, tokens := range splitShellSegments(command) {
+		i := skipLeadingEnv(tokens)
+		if i+2 >= len(tokens) {
+			continue
+		}
+		bin := strings.ToLower(tokens[i])
+		if slash := strings.LastIndexByte(bin, '/'); slash >= 0 {
+			bin = bin[slash+1:]
+		}
+		if bin != "gh" {
+			continue
+		}
+		subIdx := skipGhGlobalFlags(tokens, i+1)
+		if subIdx+1 >= len(tokens) || strings.ToLower(tokens[subIdx]) != "pr" || strings.ToLower(tokens[subIdx+1]) != "create" {
+			continue
+		}
+		ok = true
+		for j := subIdx + 2; j < len(tokens); j++ {
+			tok := tokens[j]
+			switch {
+			case tok == "--draft" || tok == "-d":
+				draft = true
+			case (tok == "--title" || tok == "-t") && j+1 < len(tokens):
+				if cleaned := cleanSingleLinePR(tokens[j+1], maxPRTitleRunes); cleaned != "" {
+					title = cleaned
+				}
+				j++
+			case strings.HasPrefix(tok, "--title="):
+				if cleaned := cleanSingleLinePR(strings.TrimPrefix(tok, "--title="), maxPRTitleRunes); cleaned != "" {
+					title = cleaned
+				}
+			case strings.HasPrefix(tok, "-t="):
+				if cleaned := cleanSingleLinePR(strings.TrimPrefix(tok, "-t="), maxPRTitleRunes); cleaned != "" {
+					title = cleaned
+				}
 			}
 		}
+		return title, draft, true
 	}
-	return title, draft, true
+	return "", false, false
 }
 
 func prStateFromJSONObject(obj map[string]any) string {
@@ -699,6 +1212,7 @@ func collectPRJSONSignals(val any, depth int, seq int64, updatedAt string, out *
 				title:                title,
 				titlePriority:        prio,
 				state:                state,
+				source:               "tool",
 				seq:                  seq,
 				updatedAt:            updatedAt,
 			})
@@ -811,6 +1325,7 @@ func extractGhPrViewPlainText(text string, seq int64, updatedAt string) (pullReq
 		title:                title,
 		titlePriority:        prio,
 		state:                state,
+		source:               "tool",
 		seq:                  seq,
 		updatedAt:            updatedAt,
 	}, true
@@ -893,6 +1408,7 @@ func extractGhMutationSignals(entries map[string]trackedPREntry, command, conten
 			title:                rawTitle,
 			titlePriority:        prio,
 			state:                state,
+			source:               "tool",
 			seq:                  seq,
 			updatedAt:            updatedAt,
 		})
@@ -912,6 +1428,7 @@ func extractGhMutationSignals(entries map[string]trackedPREntry, command, conten
 				parsedPullRequestURL: target,
 				titlePriority:        prTitlePriorityNone,
 				state:                "open",
+				source:               "tool",
 				seq:                  seq,
 				updatedAt:            updatedAt,
 			})
@@ -946,6 +1463,7 @@ func extractGhMutationSignals(entries map[string]trackedPREntry, command, conten
 						parsedPullRequestURL: target,
 						titlePriority:        prTitlePriorityNone,
 						state:                state,
+						source:               "tool",
 						seq:                  seq,
 						updatedAt:            updatedAt,
 					})
@@ -956,8 +1474,11 @@ func extractGhMutationSignals(entries map[string]trackedPREntry, command, conten
 	return out
 }
 
-func processPRToolCall(entries map[string]trackedPREntry, toolName string, args any, rawContent string, completed, failed bool, seq int64, updatedAt string) {
+func processPRToolCall(entries map[string]trackedPREntry, touched map[string]bool, toolName, toolKind string, args any, rawContent string, completed, failed bool, seq int64, updatedAt string) {
 	command := extractPRCommandString(args)
+	if !isAuthoritativePRToolCall(toolName, toolKind, command) {
+		return
+	}
 	content := unwrapPRMCPTextContent(rawContent)
 	var signals []pullRequestSignal
 
@@ -992,6 +1513,7 @@ func processPRToolCall(entries map[string]trackedPREntry, toolName string, args 
 						title:                title,
 						titlePriority:        prio,
 						state:                state,
+						source:               "tool",
 						seq:                  seq,
 						updatedAt:            updatedAt,
 					})
@@ -1001,9 +1523,9 @@ func processPRToolCall(entries map[string]trackedPREntry, toolName string, args 
 		}
 	}
 
-	signals = append(signals, extractPRTextSignals(prArgsText(args), seq, updatedAt)...)
+	signals = append(signals, extractPRTextSignals(prArgsText(args), seq, updatedAt, "tool")...)
 	if !failed {
-		signals = append(signals, extractPRTextSignals(content, seq, updatedAt)...)
+		signals = append(signals, extractPRTextSignals(content, seq, updatedAt, "tool")...)
 	}
 
 	if len(signals) == 0 {
@@ -1015,7 +1537,9 @@ func processPRToolCall(entries map[string]trackedPREntry, toolName string, args 
 	}
 	onlyExisting := isBulkPRListToolCall(toolName, command) && len(distinct) > bulkPRListThreshold
 	for _, sig := range signals {
-		applyPRSignal(entries, sig, onlyExisting)
+		if applyPRSignal(entries, sig, onlyExisting) && touched != nil {
+			touched[sig.key] = true
+		}
 	}
 }
 
@@ -1030,13 +1554,14 @@ func itemUpdatedAtString(item assistant.Item) string {
 	return ts.UTC().Format(time.RFC3339Nano)
 }
 
-func foldPullRequests(entries map[string]trackedPREntry, items []assistant.Item) {
+func foldPullRequests(entries map[string]trackedPREntry, items []assistant.Item) map[string]bool {
 	ordered := make([]assistant.Item, len(items))
 	copy(ordered, items)
 	sort.SliceStable(ordered, func(i, j int) bool {
 		return ordered[i].Seq < ordered[j].Seq
 	})
 
+	touched := map[string]bool{}
 	for _, item := range ordered {
 		seq := item.Seq
 		if seq < 0 {
@@ -1050,19 +1575,24 @@ func foldPullRequests(entries map[string]trackedPREntry, items []assistant.Item)
 
 		switch item.Type {
 		case assistant.ItemUserMessage, assistant.ItemAgentMessage:
-			for _, sig := range extractPRTextSignals(item.Content, seq, updatedAt) {
-				applyPRSignal(entries, sig, false)
+			for _, sig := range extractPRMessageSignals(item.Content, seq, updatedAt) {
+				if applyPRSignal(entries, sig, false) {
+					touched[sig.key] = true
+				}
 			}
 		case assistant.ItemToolCall:
 			errFlag, _ := data["error"].(bool)
 			failed := item.Status == assistant.ItemFailed || errFlag
 			completed := item.Status == assistant.ItemCompleted
 			toolName, _ := data["name"].(string)
-			processPRToolCall(entries, toolName, data["arguments"], item.Content, completed, failed, seq, updatedAt)
+			toolKind, _ := data["kind"].(string)
+			processPRToolCall(entries, touched, toolName, toolKind, data["arguments"], item.Content, completed, failed, seq, updatedAt)
 		case "subagent":
 			if prompt, ok := data["prompt"].(string); ok {
-				for _, sig := range extractPRTextSignals(prompt, seq, updatedAt) {
-					applyPRSignal(entries, sig, false)
+				for _, sig := range extractPRMessageSignals(prompt, seq, updatedAt) {
+					if applyPRSignal(entries, sig, false) {
+						touched[sig.key] = true
+					}
 				}
 			}
 			if steps, ok := data["steps"].([]any); ok {
@@ -1079,14 +1609,16 @@ func foldPullRequests(entries map[string]trackedPREntry, items []assistant.Item)
 						stepResult, _ := step["result"].(string)
 						stepCompleted := stepStatus == "completed" || (!stepFailed && len(stepResult) > 0)
 						stepName, _ := step["name"].(string)
-						processPRToolCall(entries, stepName, step["args"], stepResult, stepCompleted, stepFailed, seq, updatedAt)
+						processPRToolCall(entries, touched, stepName, "", step["args"], stepResult, stepCompleted, stepFailed, seq, updatedAt)
 					} else {
 						text, _ := step["text"].(string)
 						if text == "" {
 							text, _ = step["content"].(string)
 						}
-						for _, sig := range extractPRTextSignals(text, seq, updatedAt) {
-							applyPRSignal(entries, sig, false)
+						for _, sig := range extractPRMessageSignals(text, seq, updatedAt) {
+							if applyPRSignal(entries, sig, false) {
+								touched[sig.key] = true
+							}
 						}
 					}
 				}
@@ -1095,23 +1627,24 @@ func foldPullRequests(entries map[string]trackedPREntry, items []assistant.Item)
 			if finalText == "" {
 				finalText = item.Content
 			}
-			for _, sig := range extractPRTextSignals(finalText, seq, updatedAt) {
-				applyPRSignal(entries, sig, false)
+			for _, sig := range extractPRMessageSignals(finalText, seq, updatedAt) {
+				if applyPRSignal(entries, sig, false) {
+					touched[sig.key] = true
+				}
 			}
 		}
 	}
+	return touched
 }
 
-func existingSessionPullRequests(settings map[string]any) ([]TrackedPullRequest, map[string]trackedPREntry) {
+func existingSessionPullRequests(settings map[string]any) map[string]trackedPREntry {
 	entries := map[string]trackedPREntry{}
-	var prev []TrackedPullRequest
 	if rawList, ok := settings[sessionPullRequestsSettingKey].([]any); ok {
 		for _, raw := range rawList {
 			pr, ok := normalizePersistedPR(raw)
 			if !ok {
 				continue
 			}
-			prev = append(prev, pr)
 			prio := prTitlePriorityNone
 			if pr.Title != "" {
 				prio = prTitlePriorityStructured
@@ -1129,37 +1662,535 @@ func existingSessionPullRequests(settings map[string]any) ([]TrackedPullRequest,
 				title:         pr.Title,
 				titlePriority: prio,
 				state:         pr.State,
+				source:        pr.Source,
 				seq:           pr.LastSeenSeq,
 				updatedAt:     pr.UpdatedAt,
 			}, false)
 		}
 	}
-	return prev, entries
+	return entries
 }
 
-func mergeSessionPullRequestsSettings(raw json.RawMessage, items []assistant.Item) (json.RawMessage, bool) {
-	if len(items) == 0 {
-		return nil, false
+func storedPRToTracked(row store.SessionPullRequest) (TrackedPullRequest, bool) {
+	parsed, ok := parsePullRequestURL(row.URL)
+	if !ok {
+		return TrackedPullRequest{}, false
 	}
-	settings := map[string]any{}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &settings); err != nil || settings == nil {
-			settings = map[string]any{}
+	updatedAt := ""
+	if !row.UpdatedAt.IsZero() {
+		updatedAt = row.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return TrackedPullRequest{
+		Key:         row.Key,
+		URL:         parsed.url,
+		Provider:    row.Provider,
+		Host:        row.Host,
+		Owner:       row.Owner,
+		Repo:        row.Repo,
+		Number:      row.Number,
+		Title:       row.Title,
+		State:       row.State,
+		Source:      row.Source,
+		LastSeenSeq: row.LastSeenSeq,
+		UpdatedAt:   updatedAt,
+	}, true
+}
+
+func entryToStoredPR(entry trackedPREntry) store.SessionPullRequest {
+	var updatedAt time.Time
+	if entry.pr.UpdatedAt != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, entry.pr.UpdatedAt); err == nil {
+			updatedAt = parsed.UTC()
 		}
 	}
-	prev, entries := existingSessionPullRequests(settings)
-	foldPullRequests(entries, items)
-	if len(entries) == 0 {
-		return nil, false
+	return store.SessionPullRequest{
+		Key:           entry.pr.Key,
+		URL:           entry.pr.URL,
+		Provider:      entry.pr.Provider,
+		Host:          entry.pr.Host,
+		Owner:         entry.pr.Owner,
+		Repo:          entry.pr.Repo,
+		Number:        entry.pr.Number,
+		Title:         entry.pr.Title,
+		TitlePriority: entry.titlePriority,
+		State:         entry.pr.State,
+		Source:        entry.pr.Source,
+		LastSeenSeq:   entry.pr.LastSeenSeq,
+		UpdatedAt:     updatedAt,
 	}
-	next := sortedCappedPRs(entries)
-	if reflect.DeepEqual(prev, next) {
-		return nil, false
+}
+
+func legacySettingsMap(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return nil
 	}
-	settings[sessionPullRequestsSettingKey] = next
-	encoded, err := json.Marshal(settings)
+	var settings map[string]any
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		return nil
+	}
+	return settings
+}
+
+func sessionWorktreeInfo(raw json.RawMessage) sessionWorktreeMeta {
+	if len(raw) == 0 {
+		return sessionWorktreeMeta{}
+	}
+	var rt struct {
+		Harness struct {
+			FolderWorkspace struct {
+				Mode            string `json:"mode"`
+				Branch          string `json:"branch"`
+				PrimaryFolderID string `json:"primaryFolderId"`
+			} `json:"folderWorkspace"`
+		} `json:"harness"`
+	}
+	if err := json.Unmarshal(raw, &rt); err != nil {
+		return sessionWorktreeMeta{}
+	}
+	fw := rt.Harness.FolderWorkspace
+	return sessionWorktreeMeta{
+		branch:          strings.TrimSpace(fw.Branch),
+		isWorktree:      strings.EqualFold(strings.TrimSpace(fw.Mode), "worktree"),
+		primaryFolderID: strings.TrimSpace(fw.PrimaryFolderID),
+	}
+}
+
+func isDefaultBranchName(branch string) bool {
+	switch strings.ToLower(strings.TrimSpace(branch)) {
+	case "main", "master", "develop", "dev", "trunk", "staging", "production", "head":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *Adapter) publishPullRequestsUpdated(ctx context.Context, cluster, sessionID string) {
+	if a == nil || a.store == nil || cluster == "" || sessionID == "" {
+		return
+	}
+	pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := a.store.PublishEphemeral(pubCtx, assistant.Event{
+		Cluster:   cluster,
+		SessionID: sessionID,
+		Type:      EventSessionPullRequests,
+		Data:      json.RawMessage(`{}`),
+	}); err != nil {
+		klog.FromContext(pubCtx).V(4).Info("Failed to publish pull requests update event", "cluster", cluster, "sessionID", sessionID, "err", err)
+	}
+}
+
+func (a *Adapter) syncSessionPullRequests(ctx context.Context, session assistant.Session, items []assistant.Item) {
+	if a == nil || a.hooks == nil || a.hooks.Store == nil || len(items) == 0 {
+		return
+	}
+	if IsHiddenChildSession(session.Settings) {
+		return
+	}
+	stored, err := a.hooks.Store.ListSessionPullRequests(ctx, session.Scope.Cluster, session.Scope.Owner, session.ID, true)
+	if err != nil {
+		klog.FromContext(ctx).V(4).Info("Failed to list stored session pull requests", "cluster", session.Scope.Cluster, "agent", session.Scope.Owner, "sessionID", session.ID, "err", err)
+		return
+	}
+	dismissed := map[string]bool{}
+	entries := map[string]trackedPREntry{}
+	for _, row := range stored {
+		if row.Dismissed {
+			dismissed[row.Key] = true
+			continue
+		}
+		tracked, ok := storedPRToTracked(row)
+		if !ok {
+			continue
+		}
+		entries[row.Key] = trackedPREntry{
+			pr:            tracked,
+			titlePriority: row.TitlePriority,
+		}
+	}
+	// Seed non-dismissed legacy settings entries in-memory only so short
+	// commands like `gh pr merge 1412` can resolve PR numbers against them.
+	if settings := legacySettingsMap(session.Settings); settings != nil {
+		for key, legacy := range existingSessionPullRequests(settings) {
+			if dismissed[key] {
+				continue
+			}
+			if _, exists := entries[key]; !exists {
+				entries[key] = legacy
+			}
+		}
+	}
+
+	touched := foldPullRequests(entries, items)
+	if len(touched) == 0 {
+		return
+	}
+	var upserts []store.SessionPullRequest
+	for key := range touched {
+		if dismissed[key] {
+			continue
+		}
+		entry, ok := entries[key]
+		if !ok {
+			continue
+		}
+		upserts = append(upserts, entryToStoredPR(entry))
+	}
+	if len(upserts) == 0 {
+		return
+	}
+	changed, err := a.hooks.Store.UpsertSessionPullRequests(ctx, session.Scope.Cluster, session.Scope.Owner, session.ID, upserts)
+	if err != nil {
+		klog.FromContext(ctx).V(4).Info("Failed to upsert session pull requests", "cluster", session.Scope.Cluster, "agent", session.Scope.Owner, "sessionID", session.ID, "err", err)
+		return
+	}
+	if changed {
+		a.publishPullRequestsUpdated(ctx, session.Scope.Cluster, session.ID)
+	}
+}
+
+// RecordHarnessPRToolCall incrementally persists authoritative PR/MR tool calls
+// executed through the harness MCP gateway and notifies live listeners.
+func (a *Adapter) RecordHarnessPRToolCall(ctx context.Context, scope assistant.Scope, turn assistant.Turn, toolName string, args json.RawMessage, result string) {
+	if a == nil || a.hooks == nil || a.hooks.Store == nil || a.engine == nil {
+		return
+	}
+	if !isAuthoritativePRToolCall(toolName, "", extractPRCommandString(args)) {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	unlock := a.lockSessionProject(scope.Cluster, turn.SessionID)
+	defer unlock()
+	current, err := a.engine.Session(syncCtx, scope, system("system"), turn.SessionID)
+	if err != nil || IsHiddenChildSession(current.Settings) {
+		return
+	}
+	rawArgs := bytes.TrimSpace(args)
+	var encodedArgs any
+	switch {
+	case len(rawArgs) == 0:
+		encodedArgs = json.RawMessage(`{}`)
+	case json.Valid(rawArgs):
+		encodedArgs = json.RawMessage(rawArgs)
+	default:
+		encodedArgs = string(rawArgs)
+	}
+	data, err := json.Marshal(map[string]any{
+		"name":      toolName,
+		"arguments": encodedArgs,
+	})
+	if err != nil {
+		return
+	}
+	item := assistant.Item{
+		Seq:       current.ItemSeq,
+		Type:      assistant.ItemToolCall,
+		Status:    assistant.ItemCompleted,
+		Content:   result,
+		Data:      data,
+		UpdatedAt: time.Now().UTC(),
+	}
+	a.syncSessionPullRequests(syncCtx, current, []assistant.Item{item})
+}
+
+func codePRState(obj map[string]any) string {
+	status, _ := obj["status"].(map[string]any)
+	if status == nil {
+		return ""
+	}
+	if merged, ok := status["merged"].(bool); ok && merged {
+		return "merged"
+	}
+	phase, _ := status["phase"].(string)
+	switch strings.ToLower(strings.TrimSpace(phase)) {
+	case "merged":
+		return "merged"
+	case "closed":
+		return "closed"
+	case "open":
+		if draft, ok := status["draft"].(bool); ok && draft {
+			return "draft"
+		}
+		return "open"
+	default:
+		if state := normalizePRState(status["state"]); state != "" {
+			if state == "open" {
+				if draft, ok := status["draft"].(bool); ok && draft {
+					return "draft"
+				}
+			}
+			return state
+		}
+		return ""
+	}
+}
+
+func (a *Adapter) fetchCodePRs(ctx context.Context, workspaceConfig *rest.Config) ([]codePRRecord, bool) {
+	enrichCtx, cancel := context.WithTimeout(ctx, codePREnrichTimeout)
+	defer cancel()
+	dyn, err := dynamic.NewForConfig(workspaceConfig)
 	if err != nil {
 		return nil, false
 	}
-	return encoded, true
+	var records []codePRRecord
+	cont := ""
+	complete := true
+	for page := 0; page < codePRMaxPages; page++ {
+		list, err := dyn.Resource(codePullRequestsGVR).List(enrichCtx, metav1.ListOptions{
+			Limit:    codePRListLimit,
+			Continue: cont,
+		})
+		if err != nil || list == nil {
+			if page == 0 {
+				return nil, false
+			}
+			complete = false
+			break
+		}
+		for _, item := range list.Items {
+			rawURL, _, _ := unstructured.NestedString(item.Object, "status", "url")
+			parsed, ok := parsePullRequestURL(rawURL)
+			if !ok {
+				continue
+			}
+			title, _, _ := unstructured.NestedString(item.Object, "spec", "title")
+			title = cleanSingleLinePR(title, maxPRTitleRunes)
+			state := codePRState(item.Object)
+			branch, _, _ := unstructured.NestedString(item.Object, "spec", "branch")
+			branch = strings.TrimSpace(branch)
+			repoRef, _, _ := unstructured.NestedString(item.Object, "spec", "repositoryRef")
+			repoRef = strings.TrimSpace(repoRef)
+			updatedAt := ""
+			if ts, _, _ := unstructured.NestedString(item.Object, "status", "lastObserved"); ts != "" {
+				updatedAt = ts
+			} else if ct := item.GetCreationTimestamp(); !ct.IsZero() {
+				updatedAt = ct.UTC().Format(time.RFC3339Nano)
+			}
+			records = append(records, codePRRecord{
+				parsed:    parsed,
+				title:     title,
+				state:     state,
+				branch:    branch,
+				repoRef:   repoRef,
+				updatedAt: updatedAt,
+			})
+		}
+		cont = list.GetContinue()
+		if cont == "" {
+			break
+		}
+	}
+	return records, complete
+}
+
+func (a *Adapter) listCodePRsCached(ctx context.Context, cluster string, workspaceConfig *rest.Config) []codePRRecord {
+	if workspaceConfig == nil {
+		return nil
+	}
+	if a == nil {
+		records, _ := a.fetchCodePRs(ctx, workspaceConfig)
+		return records
+	}
+	cacheKey := cluster + "\x00" + workspaceConfig.Host
+	now := time.Now()
+	a.codePRCacheMu.Lock()
+	if entry, ok := a.codePRCache[cacheKey]; ok && now.Before(entry.expiresAt) {
+		records := entry.records
+		a.codePRCacheMu.Unlock()
+		return records
+	}
+	a.codePRCacheMu.Unlock()
+
+	ch := a.codePRFlight.DoChan(cacheKey, func() (any, error) {
+		fetchNow := time.Now()
+		a.codePRCacheMu.Lock()
+		if entry, ok := a.codePRCache[cacheKey]; ok && fetchNow.Before(entry.expiresAt) {
+			records := entry.records
+			a.codePRCacheMu.Unlock()
+			return records, nil
+		}
+		a.codePRCacheMu.Unlock()
+
+		records, complete := a.fetchCodePRs(context.WithoutCancel(ctx), workspaceConfig)
+		if complete {
+			doneAt := time.Now()
+			a.codePRCacheMu.Lock()
+			if a.codePRCache == nil {
+				a.codePRCache = map[string]codePRCacheEntry{}
+			}
+			if len(a.codePRCache) >= codePRCacheMaxEntries {
+				for k, v := range a.codePRCache {
+					if !doneAt.Before(v.expiresAt) {
+						delete(a.codePRCache, k)
+					}
+				}
+			}
+			if len(a.codePRCache) >= codePRCacheMaxEntries {
+				var oldestKey string
+				var oldestExp time.Time
+				for k, v := range a.codePRCache {
+					if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+						oldestKey = k
+						oldestExp = v.expiresAt
+					}
+				}
+				if oldestKey != "" {
+					delete(a.codePRCache, oldestKey)
+				}
+			}
+			a.codePRCache[cacheKey] = codePRCacheEntry{
+				expiresAt: doneAt.Add(codePRCacheTTL),
+				records:   records,
+			}
+			a.codePRCacheMu.Unlock()
+		}
+		return records, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil
+	case res := <-ch:
+		records, _ := res.Val.([]codePRRecord)
+		return records
+	}
+}
+
+func (a *Adapter) enrichPRsFromCode(ctx context.Context, cluster string, workspaceConfig *rest.Config, entries map[string]trackedPREntry, dismissed map[string]bool, wt sessionWorktreeMeta) {
+	discoverByBranch := wt.isWorktree && wt.branch != "" && !isDefaultBranchName(wt.branch)
+	if workspaceConfig == nil || (len(entries) == 0 && !discoverByBranch) {
+		return
+	}
+	records := a.listCodePRsCached(ctx, cluster, workspaceConfig)
+	if len(records) == 0 {
+		return
+	}
+	trackedRepos := map[string]bool{}
+	for _, entry := range entries {
+		if entry.pr.Owner != "" && entry.pr.Repo != "" {
+			trackedRepos[strings.ToLower(entry.pr.Owner+"/"+entry.pr.Repo)] = true
+		}
+	}
+	applyRecord := func(rec codePRRecord) {
+		prio := prTitlePriorityNone
+		if rec.title != "" {
+			prio = prTitlePriorityStructured
+		}
+		applyPRSignal(entries, pullRequestSignal{
+			parsedPullRequestURL: rec.parsed,
+			title:                rec.title,
+			titlePriority:        prio,
+			state:                rec.state,
+			source:               "code",
+			updatedAt:            rec.updatedAt,
+		}, false)
+	}
+	matchesRepo := func(rec codePRRecord) bool {
+		if trackedRepos[strings.ToLower(rec.parsed.owner+"/"+rec.parsed.repo)] {
+			return true
+		}
+		if wt.primaryFolderID != "" {
+			return strings.EqualFold(rec.parsed.repo, wt.primaryFolderID) || strings.EqualFold(rec.repoRef, wt.primaryFolderID)
+		}
+		return false
+	}
+
+	var candidates []codePRRecord
+	for _, rec := range records {
+		if dismissed[rec.parsed.key] {
+			continue
+		}
+		if _, tracked := entries[rec.parsed.key]; tracked {
+			applyRecord(rec)
+			continue
+		}
+		if discoverByBranch && rec.branch == wt.branch {
+			candidates = append(candidates, rec)
+		}
+	}
+	if len(candidates) == 1 {
+		cand := candidates[0]
+		if strings.HasPrefix(wt.branch, "railgrid/") || matchesRepo(cand) || (wt.primaryFolderID == "" && len(trackedRepos) == 0) {
+			applyRecord(cand)
+		}
+	} else if len(candidates) > 1 {
+		for _, cand := range candidates {
+			if matchesRepo(cand) {
+				applyRecord(cand)
+			}
+		}
+	}
+}
+
+// ListSessionPullRequests returns the authoritative, deduplicated pull requests
+// associated with sessionID, whether the viewer may dismiss items, combining
+// normalized store rows, non-dismissed valid legacy session settings, and
+// best-effort live code.railgrid.ai status.
+func (a *Adapter) ListSessionPullRequests(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, workspaceConfig *rest.Config, sessionID string) ([]TrackedPullRequest, bool, error) {
+	sess, err := a.engine.Session(ctx, scope, viewer, sessionID)
+	if err != nil {
+		return nil, false, err
+	}
+	if IsHiddenChildSession(sess.Settings) {
+		return []TrackedPullRequest{}, false, nil
+	}
+	canDismiss := a.hooks != nil && a.hooks.Store != nil && a.policy(scope).MayAct(viewer, sess)
+	dismissed := map[string]bool{}
+	entries := map[string]trackedPREntry{}
+	if a.hooks != nil && a.hooks.Store != nil {
+		stored, err := a.hooks.Store.ListSessionPullRequests(ctx, scope.Cluster, scope.Owner, sessionID, true)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, row := range stored {
+			if row.Dismissed {
+				dismissed[row.Key] = true
+				continue
+			}
+			tracked, ok := storedPRToTracked(row)
+			if !ok {
+				continue
+			}
+			entries[row.Key] = trackedPREntry{
+				pr:            tracked,
+				titlePriority: row.TitlePriority,
+			}
+		}
+	}
+	if settings := legacySettingsMap(sess.Settings); settings != nil {
+		for key, legacy := range existingSessionPullRequests(settings) {
+			if dismissed[key] {
+				continue
+			}
+			if _, exists := entries[key]; !exists {
+				entries[key] = legacy
+			}
+		}
+	}
+	a.enrichPRsFromCode(ctx, scope.Cluster, workspaceConfig, entries, dismissed, sessionWorktreeInfo(sess.RuntimeState))
+	return sortedCappedPRs(entries), canDismiss, nil
+}
+
+// DismissSessionPullRequest records a tombstone hiding prKey from sessionID so
+// later turns and live code enrichment do not resurrect it.
+func (a *Adapter) DismissSessionPullRequest(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID, prKey string) error {
+	sess, err := a.engine.Session(ctx, scope, viewer, sessionID)
+	if err != nil {
+		return err
+	}
+	if IsHiddenChildSession(sess.Settings) || !a.policy(scope).MayAct(viewer, sess) {
+		return assistantengine.ErrForbidden
+	}
+	prKey = strings.TrimSpace(prKey)
+	if !isValidPullRequestKey(prKey) {
+		return fmt.Errorf("%w: invalid pull request key", assistantengine.ErrInvalid)
+	}
+	if a.hooks == nil || a.hooks.Store == nil {
+		return fmt.Errorf("%w: agents store is not configured", assistantengine.ErrInvalid)
+	}
+	if err := a.hooks.Store.DismissSessionPullRequest(ctx, scope.Cluster, scope.Owner, sessionID, store.SessionPullRequest{Key: prKey}); err != nil {
+		return err
+	}
+	a.publishPullRequestsUpdated(ctx, scope.Cluster, sessionID)
+	return nil
 }

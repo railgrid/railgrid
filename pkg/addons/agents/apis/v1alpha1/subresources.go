@@ -677,6 +677,25 @@ type ChildrenRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// PullRequestsRequest is the payload of the "pull-requests" verb: list or
+// dismiss tracked pull requests associated with a session.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=pull-requests,scope=Cluster
+type PullRequestsRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// Input is the request body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
@@ -715,6 +734,7 @@ func init() {
 			&WakeRequest{},
 			&UpdateSubagentGroupRequest{},
 			&ChildrenRequest{},
+			&PullRequestsRequest{},
 		)
 		return nil
 	})

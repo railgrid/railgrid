@@ -153,8 +153,58 @@ type Store interface {
 	// session of parentAgent: the session's deletion.
 	DeleteDelegationGrantsBySession(ctx context.Context, cluster, parentAgent, parentSessionID string) error
 
+	// UpsertSessionPullRequests atomically merges tracked pull requests for a
+	// session without un-dismissing tombstoned rows, pruning active entries to
+	// MaxTrackedPullRequests. It returns changed=true if any row was inserted,
+	// semantically updated, or pruned.
+	UpsertSessionPullRequests(ctx context.Context, cluster, agentName, sessionID string, prs []SessionPullRequest) (changed bool, err error)
+	// ListSessionPullRequests returns pull requests tracked for a session,
+	// newest first. Dismissed tombstones are included only when
+	// includeDismissed is true.
+	ListSessionPullRequests(ctx context.Context, cluster, agentName, sessionID string, includeDismissed bool) ([]SessionPullRequest, error)
+	// DismissSessionPullRequest records a dismissed tombstone for a pull
+	// request on a session so later turns and live enrichment do not
+	// resurrect it, pruning older tombstones to MaxDismissedPullRequests.
+	DismissSessionPullRequest(ctx context.Context, cluster, agentName, sessionID string, pr SessionPullRequest) error
+	// DeleteSessionPullRequestsBySession removes every pull request record
+	// (including tombstones) for one session.
+	DeleteSessionPullRequestsBySession(ctx context.Context, cluster, agentName, sessionID string) error
+	// DeleteSessionPullRequestsByAgent removes every pull request record
+	// (including tombstones) for all sessions of an agent.
+	DeleteSessionPullRequestsByAgent(ctx context.Context, cluster, agentName string) error
+
 	// Close releases the store's connections.
 	Close() error
+}
+
+const (
+	// MaxTrackedPullRequests caps active (non-dismissed) pull requests stored
+	// per session.
+	MaxTrackedPullRequests = 50
+	// MaxDismissedPullRequests caps dismissed pull request tombstones stored
+	// per session so repeated DELETE calls cannot grow storage unboundedly.
+	MaxDismissedPullRequests = 200
+	// MaxPullRequestKeyLength bounds canonical pull request keys.
+	MaxPullRequestKeyLength = 512
+)
+
+// SessionPullRequest is a pull request or merge request associated with an
+// agent session.
+type SessionPullRequest struct {
+	Key           string    `json:"key"`
+	URL           string    `json:"url"`
+	Provider      string    `json:"provider"`
+	Host          string    `json:"host"`
+	Owner         string    `json:"owner"`
+	Repo          string    `json:"repo"`
+	Number        int       `json:"number"`
+	Title         string    `json:"title,omitempty"`
+	TitlePriority int       `json:"-"`
+	State         string    `json:"state,omitempty"`
+	Source        string    `json:"source,omitempty"`
+	LastSeenSeq   int64     `json:"lastSeenSeq,omitempty"`
+	Dismissed     bool      `json:"-"`
+	UpdatedAt     time.Time `json:"updatedAt,omitempty"`
 }
 
 // CommandRetention is how long a command's mark is kept: longer than any

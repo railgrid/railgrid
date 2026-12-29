@@ -21,6 +21,7 @@ const props = defineProps<{
   branch?: string
   folders: ReadonlyArray<{ id: string; label: string; branch?: string }>
   pullRequests?: readonly TrackedPullRequest[]
+  canDismissPullRequests?: boolean
   canOpenCode?: boolean
   allowNewThread?: boolean
   canManageOnEdge?: boolean
@@ -30,6 +31,7 @@ const emit = defineEmits<{
   'open-code': []
   'new-thread': []
   'manage-edge': [event: MouseEvent]
+  'dismiss-pull-request': [pr: TrackedPullRequest]
 }>()
 
 const open = ref(false)
@@ -219,7 +221,9 @@ onBeforeUnmount(() => {
           <ThreadPullRequestsSection
             v-if="pullRequests?.length"
             :pull-requests="pullRequests"
+            :can-dismiss="canDismissPullRequests"
             @select="close"
+            @dismiss="emit('dismiss-pull-request', $event)"
           />
 
           <div v-if="folders.length > 1" class="agents-overview-panel__section">
