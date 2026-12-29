@@ -115,6 +115,9 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.opts.FreeOrgsPerUser < 0 {
 		return fmt.Errorf("--free-orgs-per-user must be zero or positive, got %d", s.opts.FreeOrgsPerUser)
 	}
+	if s.opts.FreeOrgMembers < 0 {
+		return fmt.Errorf("--free-org-members must be zero or positive, got %d", s.opts.FreeOrgMembers)
+	}
 	if len(s.opts.StaticAuthTokens) == 0 && s.opts.IDPIssuerURL == "" {
 		return fmt.Errorf("the hub needs an authentication method: set --idp-issuer-url or --static-auth-token")
 	}
@@ -428,6 +431,7 @@ func (s *Server) Run(ctx context.Context) error {
 	tenancyManager := tenancy.NewManager(userClient, bootstrapper).
 		WithOrgsPerUser(s.opts.DefaultOrgsPerUser).
 		WithFreeOrganizations(s.opts.FreeOrgsPerUser, s.opts.MeteringDefaultPlan, meteringctrl.NewPlans(meteringClient)).
+		WithFreeOrgMembers(s.opts.FreeOrgMembers).
 		WithBilling(s.billing, s.opts.ExternalURL).
 		WithTelemetry(recorder).
 		WithKubeconfig(kubeconfig.Options{

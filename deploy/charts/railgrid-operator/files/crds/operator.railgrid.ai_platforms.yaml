@@ -292,6 +292,16 @@ spec:
                     maxItems: 64
                     type: array
                     x-kubernetes-list-type: atomic
+                  freeOrgMembers:
+                    description: |-
+                      FreeOrgMembers is how many distinct users (including pending email
+                      invitations) may belong to a shared organization on the default
+                      metering plan. Setting 0 disables the cap. It applies only once the
+                      metering platform service is installed. Unset, the hub's own default
+                      applies.
+                    format: int32
+                    minimum: 0
+                    type: integer
                   freeOrgsPerUser:
                     description: |-
                       FreeOrgsPerUser is how many shared organizations on the default

@@ -280,6 +280,7 @@ export const useTenantStore = defineStore('tenant', () => {
   const deletedWorkspacesByOrg = new Map<string, Set<string>>()
   const loading = ref(false)
   const error = ref<string | null>(null)
+  const lastPlanLimitMeter = ref('')
   let orgRequestEpoch = 0
   let orgPending = 0
   let identityRevision = 0
@@ -430,10 +431,12 @@ export const useTenantStore = defineStore('tenant', () => {
     targetOrgUUID: string,
     message: string,
     selectionRevisionAtStart?: number,
+    planLimitMeterName = '',
   ): void {
     if (targetOrgUUID !== orgUUID.value) return
     if (selectionRevisionAtStart !== undefined && selectionRevisionAtStart !== selectionRevision) return
     error.value = message
+    lastPlanLimitMeter.value = planLimitMeterName
   }
 
   function publishListReadError(
@@ -571,6 +574,7 @@ export const useTenantStore = defineStore('tenant', () => {
 
   function clearError() {
     error.value = null
+    lastPlanLimitMeter.value = ''
   }
 
   function fetchOrgs(): Promise<void> {
@@ -1266,14 +1270,15 @@ export const useTenantStore = defineStore('tenant', () => {
 
   async function addOrgMember(targetOrgUUID: string, user: string, role: 'admin' | 'member'): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
+    if (targetOrgUUID === orgUUID.value) lastPlanLimitMeter.value = ''
     const resp = await authFetch(membershipsURL(targetOrgUUID), addMemberRequest(user, role))
     if (!resp.ok) {
+      const limit = await planLimitMeter(resp)
       const msg = await statusMessage(resp)
-      publishTargetError(
-        targetOrgUUID,
-        msg ? `failed to add member: ${msg}` : `failed to add member: ${resp.status}`,
-        selectionRevisionAtStart,
-      )
+      const message = limit && msg
+        ? msg
+        : (msg ? `failed to add member: ${msg}` : `failed to add member: ${resp.status}`)
+      publishTargetError(targetOrgUUID, message, selectionRevisionAtStart, limit)
       return false
     }
     return true
@@ -1334,14 +1339,15 @@ export const useTenantStore = defineStore('tenant', () => {
     role: 'admin' | 'member',
   ): Promise<boolean> {
     const selectionRevisionAtStart = selectionRevision
+    if (targetOrgUUID === orgUUID.value) lastPlanLimitMeter.value = ''
     const resp = await authFetch(membershipsURL(targetOrgUUID, wsUUID), addMemberRequest(user, role))
     if (!resp.ok) {
+      const limit = await planLimitMeter(resp)
       const msg = await statusMessage(resp)
-      publishTargetError(
-        targetOrgUUID,
-        msg ? `failed to add member: ${msg}` : `failed to add member: ${resp.status}`,
-        selectionRevisionAtStart,
-      )
+      const message = limit && msg
+        ? msg
+        : (msg ? `failed to add member: ${msg}` : `failed to add member: ${resp.status}`)
+      publishTargetError(targetOrgUUID, message, selectionRevisionAtStart, limit)
       return false
     }
     return true
@@ -1391,6 +1397,7 @@ export const useTenantStore = defineStore('tenant', () => {
     workspacePendingByOrg,
     loading,
     error,
+    lastPlanLimitMeter,
     clearError,
     listReadError,
     listReadStatus,

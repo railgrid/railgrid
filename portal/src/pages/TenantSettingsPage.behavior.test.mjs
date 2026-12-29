@@ -606,3 +606,39 @@ for (const success of [true, false]) {
     })
   }
 }
+
+test('personal organizations block opening the add-member dialog and adding members', async () => {
+  const clears = []
+  const adds = []
+  const memberDialog = { value: null }
+  const openMemberDialog = loadFunction('openMemberDialog', {
+    isPersonalOrg: { value: true },
+    anySettingsAccessMutationBusy: { value: false },
+    orgMemberBulkLocked: { value: false },
+    orgBusy: { value: false },
+    tenant: { clearError: () => clears.push(true) },
+    memberDialog,
+  })
+  openMemberDialog('organization')
+  openMemberDialog('workspace')
+  assert.equal(memberDialog.value, null)
+  assert.deepEqual(clears, [])
+
+  const onAddOrgMember = loadFunction('onAddOrgMember', {
+    organizationTargetUUID: { value: 'org-personal' },
+    canAddOrgMembers: { value: false },
+    orgMemberBulkLocked: { value: false },
+    orgBusy: { value: false },
+    tenant: { addOrgMember: async (...args) => { adds.push(['org', ...args]); return true } },
+  })
+  assert.equal(await onAddOrgMember('bob@example.com', 'member'), false)
+
+  const onAddWsMember = loadFunction('onAddWsMember', {
+    anySettingsAccessMutationBusy: { value: false },
+    selectedTarget: () => ({ org: 'org-personal', ws: 'ws-default' }),
+    canAddWsMembers: { value: false },
+    tenant: { addWorkspaceMember: async (...args) => { adds.push(['ws', ...args]); return true } },
+  })
+  assert.equal(await onAddWsMember('bob@example.com', 'member'), false)
+  assert.deepEqual(adds, [])
+})

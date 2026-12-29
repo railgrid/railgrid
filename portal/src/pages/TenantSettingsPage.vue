@@ -49,8 +49,10 @@ import { toast } from '@/portalkit/toast'
 import { authFetch } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
 import { kubeconfigFilename, kubeconfigURL, statusMessage, withKubeconfigToken } from '@/lib/tenancyApi'
+import { scopedBillingSettingsLocation } from '@/lib/billing-flow'
 import Tabs from '@/portalkit/Tabs.vue'
 import {
+  ArrowRightLeft,
   Building2,
   Check,
   Download,
@@ -101,6 +103,8 @@ function navigateSettings(section: string): void {
 // ===== Active organization and workspace selection =========================
 
 const activeOrg = computed(() => tenant.activeOrg)
+const isPersonalOrg = computed(() => !!activeOrg.value?.personal)
+const hasSharedOrgs = computed(() => tenant.orgs.some((org) => !org.personal))
 let creationFeedbackGeneration = 0
 let pageDisposed = false
 
@@ -111,6 +115,7 @@ function isCurrentCreationFeedback(generation: number): boolean {
 const organizationTargetUUID = computed(() => activeOrg.value?.uuid ?? null)
 
 const canManageOrg = computed(() => activeOrg.value?.role === 'admin')
+const reviewPlansLocation = computed(() => scopedBillingSettingsLocation(scopePath, { review: true }))
 
 // ===== Plan & billing panel ================================================
 // The organization section has a second panel when the platform meters
@@ -146,7 +151,7 @@ function navigateOrganizationPanel(panel: string): void {
   else delete query.panel
   void router.replace({ query })
 }
-const canDeleteOrg = computed(() => canManageOrg.value && !activeOrg.value?.personal)
+const canDeleteOrg = computed(() => canManageOrg.value && !isPersonalOrg.value)
 
 // A settings mutation failure is contextual to the route and selected
 // authority that initiated it. Clear the shared fallback on navigation so an
@@ -295,7 +300,7 @@ function currentOrganizationTarget(targetOrgUUID: string, generation = orgMember
 async function reloadOrgMembers(targetOrgUUID = organizationTargetUUID.value): Promise<void> {
   const contextGeneration = orgMemberContextGeneration
   const request = ++orgMembersRequest
-  if (!targetOrgUUID) {
+  if (!targetOrgUUID || isPersonalOrg.value) {
     if (contextGeneration !== orgMemberContextGeneration || request !== orgMembersRequest) return
     orgMembers.value = []
     orgMembersHasSnapshot.value = false
@@ -1124,16 +1129,10 @@ function isCurrentWsMembersContext(context: WorkspaceAccessContext): boolean {
 async function reloadWsMembers() {
   const requestGeneration = ++wsMembersRequestGeneration
   const target = selectedTarget()
-  if (!target) {
+  if (!target || activeSection.value !== 'workspaces' || isPersonalOrg.value) {
     wsMembers.value = []
     wsMembersHasSnapshot.value = false
-    wsMembersLoading.value = false
-    wsMembersError.value = null
-    return
-  }
-  if (activeSection.value !== 'workspaces') {
-    wsMembers.value = []
-    wsMembersHasSnapshot.value = false
+    wsMembersReadDenied.value = false
     wsMembersLoading.value = false
     wsMembersError.value = null
     return
@@ -1720,8 +1719,8 @@ const wsMemberList = ref<InstanceType<typeof MemberList> | null>(null)
 const orgMemberList = ref<InstanceType<typeof MemberList> | null>(null)
 // Transport failures do not revoke creation permission or discard open drafts.
 // A denied read stays denied throughout retries until a successful read restores it.
-const canAddWsMembers = computed(() => canManageWs.value && !wsMembersReadDenied.value)
-const canAddOrgMembers = computed(() => canManageOrg.value && !orgMembersReadDenied.value)
+const canAddWsMembers = computed(() => canManageWs.value && !isPersonalOrg.value && !wsMembersReadDenied.value)
+const canAddOrgMembers = computed(() => canManageOrg.value && !isPersonalOrg.value && !orgMembersReadDenied.value)
 
 // Toast actions outlive individual mutations, but never a route, authority, or
 // page lifetime. Retire them synchronously so leaving and returning cannot
@@ -1739,6 +1738,7 @@ function dismissCreationDialogs() {
 }
 
 function openMemberDialog(scope: 'workspace' | 'organization') {
+  if (isPersonalOrg.value) return
   if (scope === 'workspace' && anySettingsAccessMutationBusy.value) return
   if (scope === 'organization' && (orgMemberBulkLocked.value || orgBusy.value)) return
   tenant.clearError()
@@ -1758,7 +1758,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
     <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ workspaceDeleteAnnouncement }}</div>
     <ResourcePage
       :title="activeSection === 'workspaces' ? 'Workspace settings' : 'Organization settings'"
-      :subtitle="activeSection === 'workspaces' ? 'Manage the workspace you’re currently using.' : 'Manage your organization, its members, and all its workspaces.'"
+      :subtitle="activeSection === 'workspaces' ? 'Manage the workspace you’re currently using.' : (isPersonalOrg ? 'Manage your personal organization and its workspaces.' : 'Manage your organization, its members, and all its workspaces.')"
     >
       <Tabs
         :tabs="visibleSettingsTabs"
@@ -1938,14 +1938,32 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
               id="workspace-members"
               heading-id="workspace-members-title"
               title="Workspace members"
-              :description="`Manage who can open ${selWs.displayName || selWs.uuid}. Only workspace admins can add, remove, or change members.`"
-              :aria-busy="wsMembersLoading"
+              :description="isPersonalOrg ? 'Workspaces in your personal organization are only accessible to you.' : `Manage who can open ${selWs.displayName || selWs.uuid}. Only workspace admins can add, remove, or change members.`"
+              :aria-busy="!isPersonalOrg && wsMembersLoading"
             >
               <template #actions>
                 <button v-if="canAddWsMembers" type="button" class="k-btn k-btn--primary shrink-0" :disabled="anySettingsAccessMutationBusy" @click="openMemberDialog('workspace')">
                   <Plus class="h-4 w-4" aria-hidden="true" /> Add member
                 </button>
               </template>
+              <InlineNotification
+                v-if="isPersonalOrg"
+                tone="info"
+                announce="off"
+                class="k-inline-notification--stack-actions"
+                title="This workspace is private to you"
+                :message="hasSharedOrgs ? 'Create a shared organization, or switch to an existing one, to share workspaces with others.' : 'Create a shared organization to share workspaces with others.'"
+              >
+                <template #actions>
+                  <router-link :to="{ path: '/organizations/new', query: { from: scopePath('/settings/workspaces') } }" class="k-btn k-btn--primary shrink-0">
+                    <Plus class="h-3.5 w-3.5" aria-hidden="true" /> Create organization
+                  </router-link>
+                  <router-link v-if="hasSharedOrgs" :to="{ path: '/organizations', query: { from: scopePath('/settings/workspaces') } }" class="k-btn k-btn--ghost shrink-0">
+                    <ArrowRightLeft class="h-3.5 w-3.5" aria-hidden="true" /> Switch organization
+                  </router-link>
+                </template>
+              </InlineNotification>
+              <template v-else>
               <MemberList
                       :key="`${tenant.orgUUID}/${selectedWorkspaceUUID}`"
                       :members="wsMembers"
@@ -2004,6 +2022,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                         Failed members remain selected so you can retry them.
                       </p>
                     </div>
+              </template>
             </ResourceSectionCard>
 
           </template>
@@ -2273,14 +2292,32 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
             id="organization-members"
             heading-id="organization-members-title"
             title="Organization members"
-            description="Members can use this organization and its workspaces. Only organization admins can add, remove, or change roles."
-            :aria-busy="orgMembersLoading"
+            :description="isPersonalOrg ? 'Personal organizations are just for you.' : 'Members can use this organization and its workspaces. Only organization admins can add, remove, or change roles.'"
+            :aria-busy="!isPersonalOrg && orgMembersLoading"
           >
             <template #actions>
               <button v-if="canAddOrgMembers" type="button" class="k-btn k-btn--primary shrink-0" :disabled="orgMemberBulkBusy || orgBusy" @click="openMemberDialog('organization')">
                 <Plus class="h-4 w-4" aria-hidden="true" /> Add member
               </button>
             </template>
+            <InlineNotification
+              v-if="isPersonalOrg"
+              tone="info"
+              announce="off"
+              class="k-inline-notification--stack-actions"
+              title="Personal organizations are for one person"
+              :message="hasSharedOrgs ? 'Create a shared organization, or switch to an existing one, to invite and collaborate with others.' : 'Create a shared organization to invite and collaborate with others.'"
+            >
+              <template #actions>
+                <router-link :to="{ path: '/organizations/new', query: { from: scopePath('/settings/organizations') } }" class="k-btn k-btn--primary shrink-0">
+                  <Plus class="h-3.5 w-3.5" aria-hidden="true" /> Create organization
+                </router-link>
+                <router-link v-if="hasSharedOrgs" :to="{ path: '/organizations', query: { from: scopePath('/settings/organizations') } }" class="k-btn k-btn--ghost shrink-0">
+                  <ArrowRightLeft class="h-3.5 w-3.5" aria-hidden="true" /> Switch organization
+                </router-link>
+              </template>
+            </InlineNotification>
+            <template v-else>
               <MemberList
                 :key="organizationTargetUUID ?? ''"
                 :members="orgMembers"
@@ -2366,6 +2403,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                   You can retry incomplete removals above.
                 </p>
               </div>
+            </template>
           </ResourceSectionCard>
           </div>
         </div>
@@ -2383,6 +2421,8 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
       :organization-name="activeOrg?.displayName || ''"
       :organization-settings-path="scopePath('/settings/organizations')"
       :can-manage-organization="canManageOrg"
+      :plan-limit-reached="tenant.lastPlanLimitMeter === 'members'"
+      :review-plans-path="reviewPlansLocation"
       :members="wsMembers"
       :add="onAddWsMember"
       :error-message="tenant.error"
@@ -2394,6 +2434,9 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
       scope="organization"
       :scope-name="activeOrg.displayName"
       :organization-name="activeOrg.displayName"
+      :can-manage-organization="canManageOrg"
+      :plan-limit-reached="tenant.lastPlanLimitMeter === 'members'"
+      :review-plans-path="reviewPlansLocation"
       :members="orgMembers"
       :add="onAddOrgMember"
       :error-message="tenant.error"

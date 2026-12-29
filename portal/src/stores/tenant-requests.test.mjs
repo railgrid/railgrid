@@ -189,6 +189,44 @@ test('a refused add shows the hub sentence', async () => {
   )
   assert.equal(result, false)
   assert.equal(store.error, 'failed to add member: No account matches nobody@example.test.')
+  assert.equal(store.lastPlanLimitMeter, '')
+})
+
+test('a member plan limit records lastPlanLimitMeter and resets on clearError or retry', async () => {
+  const message = 'this organization is on the free plan and has reached its limit of 3 members; remove a member, or upgrade the organization to a larger plan'
+  const quotaStatus = () => json(409, {
+    kind: 'Status',
+    status: 'Failure',
+    reason: 'QuotaExceeded',
+    code: 409,
+    message,
+    details: { kind: 'members' },
+  })
+  const orgCall = await record(quotaStatus, (store) => store.addOrgMember('org-a', 'd@e.f', 'member'))
+  assert.equal(orgCall.result, false)
+  assert.equal(orgCall.store.error, message)
+  assert.equal(orgCall.store.lastPlanLimitMeter, 'members')
+  orgCall.store.clearError()
+  assert.equal(orgCall.store.lastPlanLimitMeter, '')
+
+  const wsCall = await record(quotaStatus, (store) => store.addWorkspaceMember('org-a', 'ws-a', 'd@e.f', 'member'))
+  assert.equal(wsCall.result, false)
+  assert.equal(wsCall.store.error, message)
+  assert.equal(wsCall.store.lastPlanLimitMeter, 'members')
+
+  const stale = await record(quotaStatus, async (store) => {
+    store.orgUUID = 'org-b'
+    return store.addOrgMember('org-a', 'd@e.f', 'member')
+  })
+  assert.equal(stale.result, false)
+  assert.equal(stale.store.error, null)
+  assert.equal(stale.store.lastPlanLimitMeter, '')
+
+  const retry = await record(() => json(201, {}), async (store) => {
+    await store.addOrgMember('org-a', 'd@e.f', 'member')
+    return store.lastPlanLimitMeter
+  })
+  assert.equal(retry.result, '')
 })
 
 test('role changes are merge patches of spec.role on the member', async () => {

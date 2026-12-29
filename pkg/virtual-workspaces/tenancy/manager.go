@@ -73,6 +73,10 @@ type Manager struct {
 	plans           Plans
 	freePlan        string
 	freeOrgsPerUser int32
+	// freeOrgMembers caps how many distinct users (including pending email
+	// invitations) may belong to a shared Organization on freePlan; 0 disables
+	// the cap. Without plans there is no free cap.
+	freeOrgMembers int32
 	// billing serves the organizations' billing subresources, and portalURL
 	// is where the payment provider sends the browser back; nil where the
 	// platform has no metering client.
@@ -82,6 +86,10 @@ type Manager struct {
 	// user on this replica, so two concurrent creates at cap-1 cannot both
 	// pass the quota. Across replicas the cap is soft.
 	orgCreate keyedMutex
+	// memberCreate serializes a membership create's count-then-create per
+	// organization on this replica, so concurrent invites at cap-1 cannot
+	// both pass the free-plan member limit. Across replicas the cap is soft.
+	memberCreate keyedMutex
 	// userSearch rate-limits user searches per caller.
 	userSearch *ratelimit.IPRateLimiter
 	// kubeconfig is how this hub's workspaces are reached from outside.
@@ -128,6 +136,14 @@ type Plans interface {
 // User may administer at once, with plans saying which plan each is on.
 func (m *Manager) WithFreeOrganizations(perUser int32, freePlan string, plans Plans) *Manager {
 	m.freeOrgsPerUser, m.freePlan, m.plans = perUser, freePlan, plans
+	return m
+}
+
+// WithFreeOrgMembers installs the cap on distinct users (including pending
+// email invitations) in a shared Organization on the default metering plan.
+// Setting perOrg to 0 disables the cap.
+func (m *Manager) WithFreeOrgMembers(perOrg int32) *Manager {
+	m.freeOrgMembers = perOrg
 	return m
 }
 

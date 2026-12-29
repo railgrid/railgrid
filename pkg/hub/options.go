@@ -135,6 +135,12 @@ type Options struct {
 	// only once the metering platform service is installed.
 	FreeOrgsPerUser int32
 
+	// FreeOrgMembers is how many distinct users (including pending email
+	// invitations) may belong to a shared Organization on MeteringDefaultPlan.
+	// Setting 0 disables the cap. It applies only once the metering platform
+	// service is installed.
+	FreeOrgMembers int32
+
 	// MeteringDefaultPlan is the metering Plan a new Organization starts on
 	// (the Entitlement the hub creates for it names this Plan). It matters
 	// only once the metering platform service is installed; the hub never
@@ -238,6 +244,7 @@ func NewOptions() *Options {
 
 		DefaultOrgsPerUser:  quota.DefaultOrgsPerUser,
 		FreeOrgsPerUser:     quota.DefaultFreeOrgsPerUser,
+		FreeOrgMembers:      quota.DefaultFreeOrgMembers,
 		MeteringDefaultPlan: "free",
 	}
 }

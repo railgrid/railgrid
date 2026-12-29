@@ -226,7 +226,7 @@ func TestSignInGivesAPersonalWorkspace(t *testing.T) {
 	}
 
 	personal := personalOrganization(t, alice)
-	_, cluster := firstWorkspace(t, alice, personal)
+	firstWs, cluster := firstWorkspace(t, alice, personal)
 	if got := organizations(t, alice); !contains(got, "personal=admin") {
 		t.Fatalf("alice's organizations: %v, want her personal one as admin", got)
 	}
@@ -254,6 +254,19 @@ func TestSignInGivesAPersonalWorkspace(t *testing.T) {
 	// A personal organization goes with its account, not on its own.
 	if err := alice.tenancy(t, "").Organizations().Delete(t.Context(), personal, metav1.DeleteOptions{}); !apierrors.IsBadRequest(err) {
 		t.Fatalf("deleting a personal organization: got %v, want BadRequest", err)
+	}
+	// A personal organization is strictly single-user: no adds or invites.
+	if err := addMember(t, alice, personal, bob.name, member); !apierrors.IsBadRequest(err) {
+		t.Fatalf("adding a member to a personal organization: got %v, want BadRequest", err)
+	}
+	if err := addMember(t, alice, personal+":"+firstWs, bob.name, member); !apierrors.IsBadRequest(err) {
+		t.Fatalf("adding a member to a personal workspace: got %v, want BadRequest", err)
+	}
+	if _, err := alice.tenancy(t, personal).Memberships().Create(t.Context(), &tenancyv1alpha1.Membership{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{tenancyv1alpha1.InviteAnnotation: "true"}},
+		Spec:       tenancyv1alpha1.MembershipSpec{User: "invitee@example.com", Role: member},
+	}, metav1.CreateOptions{}); !apierrors.IsBadRequest(err) {
+		t.Fatalf("inviting someone to a personal organization: got %v, want BadRequest", err)
 	}
 }
 
