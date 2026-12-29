@@ -294,6 +294,7 @@ func (v *voucher) vouches(r *http.Request) bool {
 // The headers kcp names the caller in, at their default names.
 var (
 	userHeaders  = []string{"X-Remote-User"}
+	uidHeaders   = []string{"X-Remote-Uid"}
 	groupHeaders = []string{"X-Remote-Group"}
 	extraHeaders = []string{"X-Remote-Extra-"}
 )
@@ -338,10 +339,25 @@ func requestAuthenticator(kcp *voucher) authenticator.Request {
 	})
 }
 
-// claimedCaller is who the X-Remote-* headers name, or nil. It takes them off
-// the request.
+// clearRemoteAuthHeaders strips every X-Remote-* caller identity header from h
+// regardless of whether X-Remote-User was present, so untrusted callers cannot
+// smuggle X-Remote-Extra-*, X-Remote-Group, or X-Remote-Uid headers downstream.
+func clearRemoteAuthHeaders(h http.Header) {
+	headerrequest.ClearAuthenticationHeaders(
+		h,
+		headerrequest.StaticStringSlice(userHeaders),
+		headerrequest.StaticStringSlice(uidHeaders),
+		headerrequest.StaticStringSlice(groupHeaders),
+		headerrequest.StaticStringSlice(extraHeaders),
+	)
+}
+
+// claimedCaller is who the X-Remote-* headers name, or nil. It takes all
+// X-Remote-* headers off the request unconditionally, even when X-Remote-User
+// is absent.
 func claimedCaller(r *http.Request) (user.Info, error) {
-	authn, err := headerrequest.New(userHeaders, nil, groupHeaders, extraHeaders)
+	defer clearRemoteAuthHeaders(r.Header)
+	authn, err := headerrequest.New(userHeaders, uidHeaders, groupHeaders, extraHeaders)
 	if err != nil {
 		return nil, err
 	}

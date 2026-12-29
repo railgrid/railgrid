@@ -148,6 +148,9 @@ type IdentityKeys interface {
 type IdentityAccount struct {
 	// ID is the account's name: stable, never shown to an app.
 	ID string
+	// Email is the person's verified email address, if any (empty for static
+	// token accounts).
+	Email string
 	// DisplayName is the name the person chose, signed into the assertion.
 	DisplayName string
 }

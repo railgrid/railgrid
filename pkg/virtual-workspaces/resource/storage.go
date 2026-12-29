@@ -105,7 +105,7 @@ func (s *Storage) List(ctx context.Context, options *metainternalversion.ListOpt
 	if err != nil {
 		return nil, err
 	}
-	return s.ops.List(ctx, req, options)
+	return s.ops.List(WithRequestCaller(ctx, req), req, options)
 }
 
 func (s *Storage) Get(ctx context.Context, name string, _ *metav1.GetOptions) (runtime.Object, error) {
@@ -116,7 +116,7 @@ func (s *Storage) Get(ctx context.Context, name string, _ *metav1.GetOptions) (r
 	if err != nil {
 		return nil, err
 	}
-	return s.ops.Get(ctx, req, name)
+	return s.ops.Get(WithRequestCaller(ctx, req), req, name)
 }
 
 func (s *Storage) Create(ctx context.Context, obj runtime.Object, createValidation rest.ValidateObjectFunc, _ *metav1.CreateOptions) (runtime.Object, error) {
@@ -127,6 +127,7 @@ func (s *Storage) Create(ctx context.Context, obj runtime.Object, createValidati
 	if err != nil {
 		return nil, err
 	}
+	ctx = WithRequestCaller(ctx, req)
 	if createValidation != nil {
 		if err := createValidation(ctx, obj); err != nil {
 			return nil, err
@@ -143,6 +144,7 @@ func (s *Storage) Update(ctx context.Context, name string, objInfo rest.UpdatedO
 	if err != nil {
 		return nil, false, err
 	}
+	ctx = WithRequestCaller(ctx, req)
 	updated, err := s.ops.Update(ctx, req, name, func(current runtime.Object) (runtime.Object, error) {
 		desired, err := objInfo.UpdatedObject(ctx, current)
 		if err != nil {
@@ -166,7 +168,7 @@ func (s *Storage) Delete(ctx context.Context, name string, _ rest.ValidateObject
 	if err != nil {
 		return nil, false, err
 	}
-	if err := s.ops.Delete(ctx, req, name); err != nil {
+	if err := s.ops.Delete(WithRequestCaller(ctx, req), req, name); err != nil {
 		return nil, false, err
 	}
 	return &metav1.Status{Status: metav1.StatusSuccess}, true, nil

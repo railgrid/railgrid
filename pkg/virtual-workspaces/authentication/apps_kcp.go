@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -75,10 +76,13 @@ func (k *KCPApps) Authenticate(ctx context.Context, cluster, token string) (user
 	}
 	extra := map[string][]string{}
 	for name, values := range review.Status.User.Extra {
-		extra[name] = values
+		extra[name] = slices.Clone(values)
 	}
 	return &user.DefaultInfo{
-		Name: review.Status.User.Username, UID: review.Status.User.UID, Groups: review.Status.User.Groups, Extra: extra,
+		Name:   review.Status.User.Username,
+		UID:    review.Status.User.UID,
+		Groups: slices.Clone(review.Status.User.Groups),
+		Extra:  extra,
 	}, nil
 }
 
@@ -90,11 +94,11 @@ func (k *KCPApps) Allowed(ctx context.Context, cluster string, who user.Info, at
 	}
 	extra := map[string]authorizationv1.ExtraValue{}
 	for name, values := range who.GetExtra() {
-		extra[name] = values
+		extra[name] = slices.Clone(values)
 	}
 	review, err := client.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
 		Spec: authorizationv1.SubjectAccessReviewSpec{
-			User: who.GetName(), UID: who.GetUID(), Groups: who.GetGroups(), Extra: extra, ResourceAttributes: &attrs,
+			User: who.GetName(), UID: who.GetUID(), Groups: slices.Clone(who.GetGroups()), Extra: extra, ResourceAttributes: &attrs,
 		},
 	}, metav1.CreateOptions{})
 	if err != nil {

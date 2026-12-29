@@ -178,6 +178,6 @@ func TenancyIdentityAccounts(users tenancyclient.UsersGetter) IdentityAccounts {
 		if u.DeletionTimestamp != nil {
 			return IdentityAccount{}, false, nil
 		}
-		return IdentityAccount{ID: u.Name, DisplayName: u.Spec.Name}, true, nil
+		return IdentityAccount{ID: u.Name, Email: u.Spec.Email, DisplayName: u.Spec.Name}, true, nil
 	}
 }

@@ -33,6 +33,7 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/util/identity"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
@@ -95,8 +96,18 @@ func ScopeFrom(ctx context.Context) Scope {
 // address, and their memberships.
 type Request struct {
 	// User is the caller's User name.
-	User  string
-	Scope Scope
+	User string
+	// Email, DisplayName and RBACIdentity are taken from the caller's verified
+	// User record.
+	Email        string
+	DisplayName  string
+	RBACIdentity string
+	// Caller is the verified user.Info enriched with canonical Railgrid
+	// identity extras (railgrid.ai/user-id, railgrid.ai/email,
+	// railgrid.ai/display-name, and railgrid.ai/workspace-role when scoped to
+	// a workspace).
+	Caller user.Info
+	Scope  Scope
 	// Rows are the caller's UserMembershipIndex entries.
 	Rows []tenancyv1alpha1.MembershipIndexEntry
 
@@ -123,7 +134,14 @@ func Begin(ctx context.Context, client tenancyclient.TenantsV1alpha1Interface) (
 		return nil, apierrors.NewUnauthorized("sign in first")
 	}
 	at, _ := ctx.Value(addressedKey{}).(addressed)
-	req := &Request{User: found.Name, Scope: at.scope, prefix: at.prefix}
+	req := &Request{
+		User:         found.Name,
+		Email:        found.Spec.Email,
+		DisplayName:  found.Spec.Name,
+		RBACIdentity: found.Spec.RBACIdentity,
+		Scope:        at.scope,
+		prefix:       at.prefix,
+	}
 	index, err := client.UserMembershipIndices().Get(ctx, found.Name, metav1.GetOptions{})
 	switch {
 	case err == nil:
@@ -131,7 +149,26 @@ func Begin(ctx context.Context, client tenancyclient.TenantsV1alpha1Interface) (
 	case !apierrors.IsNotFound(err):
 		return nil, apierrors.NewInternalError(fmt.Errorf("reading memberships: %w", err))
 	}
+	var wsRole string
+	if at.scope.Org != "" && at.scope.Workspace != "" {
+		wsRole = req.WorkspaceRole(at.scope.Org, at.scope.Workspace)
+	}
+	req.Caller = virtualworkspace.WithIdentityExtras(info, virtualworkspace.IdentityExtras{
+		Email:         found.Spec.Email,
+		UserID:        found.Name,
+		DisplayName:   found.Spec.Name,
+		WorkspaceRole: wsRole,
+	})
 	return req, nil
+}
+
+// WithRequestCaller returns ctx carrying req.Caller when present, propagating
+// canonical identity extras to downstream handlers.
+func WithRequestCaller(ctx context.Context, req *Request) context.Context {
+	if req == nil || req.Caller == nil {
+		return ctx
+	}
+	return genericapirequest.WithUser(ctx, req.Caller)
 }
 
 // OrgRole is the caller's organization-scope role in org, or "".

@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/apiserver/pkg/authentication/user"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
@@ -55,6 +56,11 @@ type WorkspaceOps interface {
 	GetWorkspaceToken(ctx context.Context, orgUUID, wsUUID, name string) (*kcp.WorkspaceToken, error)
 	ListWorkspaceTokens(ctx context.Context, orgUUID, wsUUID string) ([]kcp.WorkspaceToken, error)
 	DeleteWorkspaceToken(ctx context.Context, orgUUID, wsUUID, name string) error
+
+	// AuthorizeWorkspaceDirectory reports whether a verified ServiceAccount
+	// caller may read the member directory of the team workspace (orgUUID,
+	// wsUUID) backed by logical cluster clusterName.
+	AuthorizeWorkspaceDirectory(ctx context.Context, orgUUID, wsUUID, clusterName string, caller user.Info) (bool, error)
 }
 
 // Manager holds what every resource needs: the client for the User,

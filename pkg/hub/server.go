@@ -702,7 +702,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// kcp forwards its /services paths to; the public one serves the console.
 	serverErrCh := make(chan error, 2)
 	go func() {
-		if err := s.runRootAPIServer(ctx, bootstrapper.ControllersConfig(), virtualWorkspaces, hosted); err != nil {
+		if err := s.runRootAPIServer(ctx, bootstrapper.ControllersConfig(), userClient, virtualWorkspaces, hosted); err != nil {
 			serverErrCh <- fmt.Errorf("virtual workspace server: %w", err)
 			return
 		}
