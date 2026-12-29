@@ -55,7 +55,7 @@ const overBudget = computed(() => props.attempts >= 15)
 </script>
 
 <template>
-  <div class="contour-grid fixed inset-0 z-(--k-layer-fullscreen) flex items-center justify-center bg-surface" aria-busy="true">
+  <div class="fixed inset-0 z-(--k-layer-fullscreen) flex items-center justify-center bg-surface" aria-busy="true">
     <div class="relative flex w-full max-w-md flex-col items-center px-6">
       <!-- Setup activity mark -->
       <div class="flex h-16 w-16 items-center justify-center rounded-lg border border-accent/25 bg-surface-overlay">

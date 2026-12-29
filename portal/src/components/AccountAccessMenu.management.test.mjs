@@ -46,6 +46,11 @@ function menu({ token, isManager }) {
     '@/stores/theme': { useThemeStore: () => ({ mode: 'light', setMode() {} }) },
     '@/lib/billing-flow': billingFlowExports,
     '@/portalkit/InlineNotification.vue': { default: { render: () => null } },
+    '@/portalkit/focusTrap': {
+      acquireShellMainInert: () => () => {},
+      isEscapeDismissEvent: e => e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229,
+      trapTabInContainer: () => {},
+    },
     '@/portalkit/useClipboardFeedback': { useClipboardFeedback: () => ({
       copiedField: Vue.ref(null), pendingField: Vue.ref(null), errors: Vue.ref({}), copy: async () => true,
     }) },

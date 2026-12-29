@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from './styles'
-import { restoreFocusTarget, trapTabInContainer } from '../portalkit/focusTrap'
+import { restoreFocusTarget, trapTabInContainer, isEscapeDismissEvent } from '../portalkit/focusTrap'
 import ConfigureBranchesModal from './ConfigureBranchesModal.vue'
 import LocalProjectModal, { type RemovedLocalProjectEvent } from './LocalProjectModal.vue'
 import type {
@@ -456,7 +456,7 @@ function onKeydown(e: KeyboardEvent) {
     trapTabInContainer(e, openMenu.value === 'project' ? projectMenuRef.value : worktreeMenuRef.value)
     return
   }
-  if (e.key === 'Escape') {
+  if (isEscapeDismissEvent(e)) {
     e.preventDefault()
     e.stopPropagation()
     closeMenu(true)

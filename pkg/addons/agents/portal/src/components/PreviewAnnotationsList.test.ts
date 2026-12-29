@@ -122,6 +122,11 @@ describe('PreviewAnnotationsList', () => {
         'annotationSelectorLabel',
         'commentCountLabel',
         'groupAnnotationsByProject',
+        'acquireShellMainInert',
+        'focusFirstInContainer',
+        'isEscapeDismissEvent',
+        'restoreFocusTarget',
+        'trapTabInContainer',
         'defineProps',
         'defineEmits',
         `${compiled}
@@ -154,6 +159,11 @@ describe('PreviewAnnotationsList', () => {
         annotationSelectorLabel,
         commentCountLabel,
         groupAnnotationsByProject,
+        () => () => {},
+        () => {},
+        (e: KeyboardEvent) => e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229,
+        (target: HTMLElement | null) => { target?.focus?.() },
+        () => {},
         () => props,
         () => (event: string, ...args: unknown[]) => emitted.push({ event, args }),
       )

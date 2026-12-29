@@ -20,6 +20,7 @@ import { useRoute } from 'vue-router'
 import { ChevronRight, MoreHorizontal, SlidersHorizontal } from 'lucide-vue-next'
 import NavIcon from '@/components/NavIcon.vue'
 import { useMobileViewport } from '@/composables/useSidebarExpansion'
+import { acquireShellMainInert, focusFirstInContainer, isEscapeDismissEvent, trapTabInContainer } from '@/portalkit/focusTrap'
 import type { NavItem } from '@/lib/shellNavigation'
 
 const props = defineProps<{
@@ -144,6 +145,11 @@ function setOpen(next: boolean, restoreFocus = false) {
   if (next) {
     positionReady.value = false
     schedulePosition()
+    if (isMobileSheet.value) {
+      void nextTick(() => {
+        if (isOpen.value && isMobileSheet.value) focusFirstInContainer(panelRef.value)
+      })
+    }
   } else {
     positionReady.value = false
     if (restoreFocus) void nextTick(() => triggerRef.value?.focus())
@@ -217,8 +223,23 @@ function handleDocumentPointerDown(event: PointerEvent) {
   closeMenu()
 }
 
+let releaseSheetInert: (() => void) | null = null
+
+watch([isOpen, isMobileSheet], ([open, mobile]) => {
+  if (open && mobile) {
+    if (!releaseSheetInert) releaseSheetInert = acquireShellMainInert()
+  } else {
+    releaseSheetInert?.()
+    releaseSheetInert = null
+  }
+})
+
 function handleDocumentKeydown(event: KeyboardEvent) {
-  if (isOpen.value && event.key === 'Escape') {
+  if (isOpen.value && isMobileSheet.value && event.key === 'Tab') {
+    trapTabInContainer(event, panelRef.value)
+    return
+  }
+  if (isOpen.value && isEscapeDismissEvent(event)) {
     event.preventDefault()
     event.stopPropagation()
     closeMenu(true)
@@ -267,6 +288,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  releaseSheetInert?.()
+  releaseSheetInert = null
   disposed = true
   clearTimers()
   if (positionFrame !== null && typeof window !== 'undefined') {
@@ -314,7 +337,7 @@ onBeforeUnmount(() => {
       <div
         v-if="isOpen && isMobileSheet"
         ref="backdropRef"
-        class="fixed inset-0 z-[1000] bg-black/45"
+        class="fixed inset-0 z-(--k-layer-menu) bg-black/45"
         aria-hidden="true"
         @pointerdown.stop.prevent="closeMenu(true)"
         @click.stop.prevent
@@ -323,13 +346,15 @@ onBeforeUnmount(() => {
         v-if="isOpen"
         :id="panelId"
         ref="panelRef"
-        role="menu"
+        :role="isMobileSheet ? 'dialog' : 'menu'"
+        :aria-modal="isMobileSheet ? 'true' : undefined"
+        :tabindex="isMobileSheet ? -1 : undefined"
         aria-label="Workspace add-ons"
         :style="isMobileSheet ? undefined : panelStyle"
-        class="fixed overflow-y-auto"
+        class="k-menu fixed overflow-y-auto"
         :class="isMobileSheet
-          ? 'k-mobile-sheet z-[1001] overscroll-contain border border-border-default bg-surface-raised p-1.5 shadow-xl'
-          : 'k-menu workspace-overflow-panel w-60 max-h-[calc(100dvh-24px)]'"
+          ? 'k-mobile-sheet z-[calc(var(--k-layer-menu)+1)] overscroll-contain'
+          : 'workspace-overflow-panel w-60 max-h-[calc(100dvh-24px)]'"
         @mouseenter="clearCloseTimer"
         @mouseleave="onScheduleClose"
       >

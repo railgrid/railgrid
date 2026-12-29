@@ -51,7 +51,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="contour-grid relative flex min-h-screen items-center justify-center bg-surface">
+  <div class="relative flex min-h-screen items-center justify-center bg-surface">
     <div
       v-if="error"
       class="k-card relative mx-4 w-full max-w-md p-6 text-center sm:p-8"

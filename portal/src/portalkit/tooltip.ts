@@ -80,7 +80,9 @@ export function ensureTooltips(): void {
         layer.textContent = active.getAttribute('data-k-tip') || ''
         position()
       })
-      observer.observe(document.body, { childList: true, subtree: true })
+      for (let ancestor: HTMLElement | null = target.parentElement; ancestor; ancestor = ancestor === host ? null : ancestor.parentElement) {
+        observer.observe(ancestor, { childList: true })
+      }
       observer.observe(target, { attributes: true, attributeFilter: ['data-k-tip', 'aria-expanded'] })
     }, 150)
   }

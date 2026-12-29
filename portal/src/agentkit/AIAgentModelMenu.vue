@@ -14,7 +14,7 @@ import {
 import { ensureAgentUIStyles } from './styles'
 import { useReactiveTimestampNow } from '../portalkit/timestampClock'
 import { useAnchoredPopover } from '../portalkit/useAnchoredPopover'
-import { trapTabInContainer } from '../portalkit/focusTrap'
+import { acquireShellMainInert, isEscapeDismissEvent, restoreFocusTarget, trapTabInContainer } from '../portalkit/focusTrap'
 
 export interface AIAgentMenuChoice {
   name: string
@@ -307,6 +307,21 @@ watch(hasUsage, available => {
   }
 })
 
+let releaseSheetInert: (() => void) | null = null
+
+function clearSheetInert(): void {
+  releaseSheetInert?.()
+  releaseSheetInert = null
+}
+
+watch([open, desktopViewport], ([isOpen, desktop]) => {
+  if (isOpen && !desktop) {
+    if (!releaseSheetInert) releaseSheetInert = acquireShellMainInert()
+  } else {
+    clearSheetInert()
+  }
+})
+
 watch(open, isOpen => {
   if (!isOpen) {
     cancelSubmenuClose()
@@ -419,7 +434,7 @@ function handleKeydown(event: KeyboardEvent): void {
     trapTabInContainer(event, panelRef.value)
     return
   }
-  if (event.key === 'Escape') {
+  if (isEscapeDismissEvent(event)) {
     event.preventDefault()
     event.stopPropagation()
     if (inlineUsageOpen.value) inlineUsageOpen.value = false
@@ -430,7 +445,10 @@ function handleKeydown(event: KeyboardEvent): void {
     } else if (hoveredModelID.value && submenuVisible.value) {
       hoveredModelID.value = ''
       submenuVisible.value = false
-    } else close()
+    } else {
+      close()
+      restoreFocusTarget(triggerRef.value)
+    }
   }
 }
 
@@ -445,6 +463,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearSheetInert()
   cancelSubmenuClose()
   viewportQuery?.removeEventListener?.('change', onViewportChange)
   document.removeEventListener('pointerdown', handleGlobalPointerDown, true)
@@ -517,7 +536,7 @@ onBeforeUnmount(() => {
         :class="{ 'k-ai-mobile-sheet k-ai-mobile-sheet--framed': !desktopViewport }"
         :style="desktopViewport ? panelStyle : undefined"
         role="dialog"
-        aria-modal="true"
+        :aria-modal="!desktopViewport ? 'true' : undefined"
         aria-label="Agent, model, and thinking effort"
         data-testid="agent-model-menu-panel"
         @mouseenter="cancelSubmenuClose"

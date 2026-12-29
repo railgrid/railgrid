@@ -5,6 +5,7 @@
 
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
+import { copyTextToClipboard } from '../portalkit/clipboard'
 import {
   renderResourceCitations,
   stripForgedResourceCitationAttributes,
@@ -110,8 +111,8 @@ export function attachCodeCopy(root: ParentNode, selector = '.agents-body pre, .
       button.textContent = 'Copy'
       feedback.textContent = ''
       try {
-        if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
-        await navigator.clipboard.writeText(text)
+        const ok = await copyTextToClipboard(text)
+        if (!ok) throw new Error('Clipboard unavailable')
         if (current !== attempt) return
         button.textContent = 'Copied'
         feedback.textContent = 'Copied'

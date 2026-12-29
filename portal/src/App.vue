@@ -222,7 +222,7 @@ watch(
   </div>
   <InlineNotification
     v-if="tenant.error && showTenantErrorInline"
-    class="pointer-events-auto fixed inset-x-4 top-4 z-[2147483001] mx-auto max-w-[720px] shadow-xl"
+    class="pointer-events-auto fixed inset-x-4 top-4 z-(--k-layer-toast) mx-auto max-w-[720px] shadow-xl"
     tone="error"
     title="Tenant operation failed"
     :message="tenant.error ?? ''"

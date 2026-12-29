@@ -74,6 +74,7 @@ async function loadExecutionDetailsComponent() {
     },
     './styles': { ensureAgentUIStyles() {} },
     './activity': activity,
+    '../portalkit/clipboard': { copyTextToClipboard: async () => true },
   }
   const mod = { exports: {} }
   const require = name => {

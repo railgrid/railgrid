@@ -6,6 +6,7 @@
 -->
 <script setup lang="ts">
 import { Check, Copy, RotateCw } from 'lucide-vue-next'
+import { copyTextToClipboard } from '../portalkit/clipboard'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AGENT_UI_SANDBOX_ATTR,
@@ -113,8 +114,11 @@ function reloadFrame(): void {
 
 async function copyHtml(): Promise<void> {
   try {
-    if (!navigator.clipboard?.writeText) return
-    await navigator.clipboard.writeText(props.ui.html)
+    const ok = await copyTextToClipboard(props.ui.html)
+    if (!ok) {
+      copied.value = false
+      return
+    }
     copied.value = true
     if (copyTimer !== undefined) clearTimeout(copyTimer)
     copyTimer = setTimeout(() => { copied.value = false }, 1800)

@@ -4,6 +4,13 @@ import { CameraOff, Layers, Loader2, MessageSquare, X } from 'lucide-vue-next'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import type { PreviewAnnotation as ThreadPreviewAnnotation } from '@portal/agentkit/thread/types'
 import {
+  acquireShellMainInert,
+  focusFirstInContainer,
+  isEscapeDismissEvent,
+  restoreFocusTarget,
+  trapTabInContainer,
+} from '@portal/portalkit/focusTrap'
+import {
   annotationSelectorLabel,
   commentCountLabel,
   groupAnnotationsByProject,
@@ -85,17 +92,30 @@ function closePopover(): void {
 // Sent-message Comments modal state.
 const modalOpen = ref(false)
 const pillTriggerRef = ref<HTMLButtonElement | null>(null)
+const modalRef = ref<HTMLElement | null>(null)
 const modalCloseRef = ref<HTMLButtonElement | null>(null)
+let releaseModalInert: (() => void) | null = null
+
+function clearModalInert(): void {
+  releaseModalInert?.()
+  releaseModalInert = null
+}
 
 function openModal(): void {
   clearFailedThumbnails()
+  clearModalInert()
   modalOpen.value = true
-  void nextTick(() => modalCloseRef.value?.focus())
+  releaseModalInert = acquireShellMainInert()
+  void nextTick(() => {
+    if (modalCloseRef.value) modalCloseRef.value.focus()
+    else focusFirstInContainer(modalRef.value)
+  })
 }
 
 function closeModal(): void {
   modalOpen.value = false
-  void nextTick(() => pillTriggerRef.value?.focus())
+  clearModalInert()
+  void nextTick(() => restoreFocusTarget(pillTriggerRef.value))
 }
 
 function onDocumentPointerDown(event: PointerEvent): void {
@@ -106,7 +126,11 @@ function onDocumentPointerDown(event: PointerEvent): void {
 }
 
 function onDocumentKeyDown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') return
+  if (modalOpen.value && event.key === 'Tab') {
+    trapTabInContainer(event, modalRef.value)
+    return
+  }
+  if (!isEscapeDismissEvent(event)) return
   if (modalOpen.value) {
     event.stopPropagation()
     closeModal()
@@ -250,6 +274,7 @@ onBeforeUnmount(() => {
     document.removeEventListener('pointerdown', onDocumentPointerDown)
     document.removeEventListener('keydown', onDocumentKeyDown, true)
   }
+  clearModalInert()
   for (const controller of controllers.values()) controller.abort()
   controllers.clear()
   for (const url of Object.values(thumbURLs)) URL.revokeObjectURL(url)
@@ -359,10 +384,12 @@ onBeforeUnmount(() => {
         @click.self="closeModal"
       >
         <div
+          ref="modalRef"
           class="k-modal k-modal--md k-modal--framed agents-comments-modal"
           role="dialog"
           aria-modal="true"
           aria-label="Comments"
+          tabindex="-1"
         >
           <header class="k-modal__head agents-comments-modal__head">
             <div class="k-modal__head-main">

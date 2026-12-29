@@ -21,6 +21,12 @@ import {
   X,
 } from 'lucide-vue-next'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
+import {
+  acquireInertSiblings,
+  isEscapeDismissEvent,
+  restoreFocusTarget,
+  trapTabInContainer,
+} from '@portal/portalkit/focusTrap'
 import { dragCarriesFiles } from '@portal/agentkit/attachmentDrag'
 import {
   chunkProjectUploadFiles,
@@ -85,6 +91,15 @@ const wordWrap = ref(true)
 const menuOpen = ref(false)
 const copiedKind = ref<'' | 'content' | 'path'>('')
 const quickOpen = ref(false)
+const quickBackdropRef = ref<HTMLElement | null>(null)
+const quickDialogRef = ref<HTMLElement | null>(null)
+let previousQuickFocus: HTMLElement | null = null
+let releaseQuickInert: (() => void) | null = null
+
+function clearQuickInert(): void {
+  releaseQuickInert?.()
+  releaseQuickInert = null
+}
 const quickQuery = ref('')
 const quickIndex = ref(0)
 
@@ -372,13 +387,24 @@ async function openQuickPicker(): Promise<void> {
   menuOpen.value = false
   quickQuery.value = ''
   quickIndex.value = 0
+  if (quickOpen.value) return
+  previousQuickFocus = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+    ? document.activeElement
+    : null
   quickOpen.value = true
   await nextTick()
+  if (!quickOpen.value) return
+  clearQuickInert()
+  releaseQuickInert = acquireInertSiblings(quickBackdropRef.value)
   quickInputRef.value?.focus()
 }
 
 function closeQuickPicker(): void {
   quickOpen.value = false
+  clearQuickInert()
+  const target = previousQuickFocus
+  previousQuickFocus = null
+  void nextTick(() => restoreFocusTarget(target))
 }
 
 async function pickQuickFile(path: string): Promise<void> {
@@ -387,8 +413,12 @@ async function pickQuickFile(path: string): Promise<void> {
 }
 
 function handleQuickKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Tab') {
+    trapTabInContainer(event, quickDialogRef.value)
+    return
+  }
   const list = quickResults.value
-  if (event.key === 'Escape') {
+  if (isEscapeDismissEvent(event)) {
     event.preventDefault()
     closeQuickPicker()
     return
@@ -796,6 +826,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearQuickInert()
   clearImagePreview()
   if (copyResetTimer) clearTimeout(copyResetTimer)
   document.removeEventListener('pointerdown', handleDocumentPointerDown, true)
@@ -1032,7 +1063,7 @@ onBeforeUnmount(() => {
             <button type="button" class="k-btn k-btn--primary" :disabled="uploadBusy" @click="triggerUploadFolder">
               Upload folder
             </button>
-            <button type="button" class="k-btn" :disabled="uploadBusy" @click="triggerUploadFiles">
+            <button type="button" class="k-btn k-btn--ghost" :disabled="uploadBusy" @click="triggerUploadFiles">
               Upload files
             </button>
           </div>
@@ -1242,14 +1273,17 @@ onBeforeUnmount(() => {
 
     <div
       v-if="quickOpen"
+      ref="quickBackdropRef"
       class="agents-code-quickopen-backdrop"
       @click.self="closeQuickPicker"
     >
       <div
+        ref="quickDialogRef"
         class="agents-code-quickopen"
         role="dialog"
         aria-modal="true"
         aria-label="Open file"
+        tabindex="-1"
         @keydown="handleQuickKeydown"
       >
         <div class="agents-code-quickopen__search">

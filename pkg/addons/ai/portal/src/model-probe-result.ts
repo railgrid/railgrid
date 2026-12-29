@@ -2,6 +2,7 @@
 // detail, never the headline or toast. The headline says what to check; what
 // the add-on said goes under "Technical details".
 
+import { sanitizeTechnicalDiagnostic as sanitizeSharedDiagnostic } from '@portal/portalkit/diagnostic'
 import type { ProbeResult } from './types'
 
 const MAX_DIAGNOSTIC_LENGTH = 2000
@@ -10,13 +11,7 @@ const MAX_DIAGNOSTIC_LENGTH = 2000
 // is belt and braces against a key a person pasted into the wrong field and
 // an error that echoed the field back.
 export function sanitizeTechnicalDiagnostic(value: string | null | undefined): string {
-  if (!value || !value.trim()) return ''
-  let safe = value
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [redacted]')
-    .replace(/\b(sk|rk|pk|ghp|gho|ghs|github_pat|xox[abpr]|AIza)[-_A-Za-z0-9]{8,}/g, '[redacted]')
-    .trim()
-  if (Array.from(safe).length > MAX_DIAGNOSTIC_LENGTH) safe = `${Array.from(safe).slice(0, MAX_DIAGNOSTIC_LENGTH).join('').trimEnd()}… (truncated)`
-  return safe
+  return sanitizeSharedDiagnostic(value, MAX_DIAGNOSTIC_LENGTH)
 }
 
 export function presentModelProbeResult(result: ProbeResult, operation: 'test' | 'discover' = 'discover'): ProbeResult {

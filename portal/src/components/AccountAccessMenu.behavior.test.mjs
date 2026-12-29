@@ -13,8 +13,14 @@ const code = ts.transpileModule(compiled.content, { compilerOptions: {
 const clipboardHelper = ts.transpileModule(readFileSync(new URL('../portalkit/useClipboardFeedback.ts', import.meta.url), 'utf8'), { compilerOptions: {
   module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
 } }).outputText
+const rawClipboardHelper = ts.transpileModule(readFileSync(new URL('../portalkit/clipboard.ts', import.meta.url), 'utf8'), { compilerOptions: {
+  module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+} }).outputText
+const rawClipboardExports = {}
+new Function('exports', rawClipboardHelper)(rawClipboardExports)
 const clipboardExports = {}
 new Function('require', 'exports', clipboardHelper)(id => {
+  if (id === './clipboard') return rawClipboardExports
   assert.equal(id, 'vue')
   return Vue
 }, clipboardExports)
@@ -60,6 +66,11 @@ function fixture(options = {}) {
     '@/stores/theme': { useThemeStore: () => ({ mode: 'light' }) },
     '@/lib/billing-flow': billingFlowExports,
     '@/portalkit/InlineNotification.vue': { default: {} },
+    '@/portalkit/focusTrap': {
+      acquireShellMainInert: () => () => {},
+      isEscapeDismissEvent: e => e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229,
+      trapTabInContainer: () => {},
+    },
     '@/portalkit/useClipboardFeedback': clipboardExports,
     '@/composables/useScopedNavigation': { useScopedNavigation: () => ({
       scopePath: path => tenant.workspaceUUID ? `/${tenant.orgUUID}/${tenant.workspaceUUID}${path}` : `/${tenant.orgUUID}${path}`,

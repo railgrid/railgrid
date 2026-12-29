@@ -16,17 +16,21 @@ async function loadModule(fileName) {
 }
 
 async function loadUseClipboardFeedback() {
-  const source = await readFile(path.join(here, 'useClipboardFeedback.ts'), 'utf8')
+  const [source, clipboardMod] = await Promise.all([
+    readFile(path.join(here, 'useClipboardFeedback.ts'), 'utf8'),
+    loadModule('clipboard.ts'),
+  ])
   const stripped = source
     .replace(/^import[\s\S]*?from ['"][^'"]+['"];?$/gm, '')
+    .replace(/^export\s+\{[^}]*\};?$/gm, '')
     .replace(/^export\s+/gm, '')
   const { outputText } = ts.transpileModule(stripped, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   })
   return new Function(
-    'onScopeDispose', 'readonly', 'ref', 'watch',
+    'onScopeDispose', 'readonly', 'ref', 'watch', 'copyTextToClipboard',
     `${outputText}; return useClipboardFeedback`,
-  )(onScopeDispose, readonly, ref, watch)
+  )(onScopeDispose, readonly, ref, watch, clipboardMod.copyTextToClipboard)
 }
 
 async function mountShareDialog(initial = {}) {
@@ -310,7 +314,7 @@ test('Precision Flat tokens and core version 77 are defined in stylesheets', asy
   ])
   assert.match(mainCSS, /--color-accent-ink:\s*#c2b2ff/)
   assert.match(mainCSS, /--color-accent-ink:\s*#4d2ec0/)
-  assert.match(uiCSS, /--railgrid-ui-core-version:\s*81;/)
+  assert.match(uiCSS, /--railgrid-ui-core-version:\s*82;/)
   assert.match(uiCSS, /\.k-share-well\s*\{/)
   assert.match(uiCSS, /\.k-share-link__action\s*\{/)
   assert.match(uiCSS, /\.k-share-link__subtext\s*\{/)

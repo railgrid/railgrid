@@ -9,6 +9,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, ChevronRight, Copy, CircleHelp, ExternalLink, Loader2, Maximize2, Minimize2, Terminal, WrapText, X } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from './styles'
+import { copyTextToClipboard } from '../portalkit/clipboard'
 import {
   executionStatusPresentation,
   safeExecutionURL,
@@ -136,7 +137,8 @@ async function copyExecution(): Promise<void> {
   resetCopy()
   const generation = copyGeneration
   try {
-    await navigator.clipboard.writeText([view.value?.command || view.value?.input, fullOutput.value, view.value?.error].filter(Boolean).join('\n\n'))
+    const ok = await copyTextToClipboard([view.value?.command || view.value?.input, fullOutput.value, view.value?.error].filter(Boolean).join('\n\n'))
+    if (!ok) throw new Error('clipboard unavailable')
     if (generation !== copyGeneration) return
     copyState.value = 'Copied'
     copyTimer = setTimeout(() => { copyState.value = '' }, 2000)

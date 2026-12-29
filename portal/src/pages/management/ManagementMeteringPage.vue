@@ -224,14 +224,14 @@ onMounted(refresh)
     />
     <p v-else-if="!store.services.loaded" class="text-[12px] text-text-secondary" role="status">Reading the platform services…</p>
 
-    <div v-else-if="!installed" class="rounded-lg border border-dashed border-border-default px-4 py-10 text-center">
+    <div v-else-if="!installed" class="k-card px-4 py-10 text-center">
       <component :is="managementIcons.metering" class="mx-auto h-6 w-6 text-text-muted" :stroke-width="1.5" aria-hidden="true" />
       <h3 class="mt-3 text-[13px] font-semibold text-text-primary">Metering is not installed</h3>
       <p class="mx-auto mt-1 max-w-md text-[12px] text-text-secondary">
         Nothing is counted or limited on this platform. Metering runs as the platform service
         <span class="k-cell-mono">{{ METERING_SERVICE }}</span>: create it under Services, then install metering into its workspace.
       </p>
-      <RouterLink class="k-btn k-btn--ghost mt-4 text-[12px]" :to="{ path: '/management/services', query: { q: METERING_SERVICE } }">Open Services</RouterLink>
+      <RouterLink class="k-btn k-btn--primary mt-4 text-[12px]" :to="{ path: '/management/services', query: { q: METERING_SERVICE } }">Open Services</RouterLink>
     </div>
 
     <template v-else>

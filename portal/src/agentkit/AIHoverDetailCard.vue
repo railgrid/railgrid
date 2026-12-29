@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ExternalLink } from 'lucide-vue-next'
 import { computeHoverDetailCardStyle, parseHoverDetailTable } from './hoverDetailCard'
 import { ensureAgentUIStyles } from './styles'
+import { isEscapeDismissEvent } from '../portalkit/focusTrap'
 
 ensureAgentUIStyles()
 
@@ -53,7 +54,7 @@ const cardStyle = computed<Record<string, string> | null>(() => {
 })
 
 function onWindowKeydown(event: KeyboardEvent): void {
-  if (!props.open || event.key !== 'Escape') return
+  if (!props.open || !isEscapeDismissEvent(event)) return
   emit('close')
 }
 

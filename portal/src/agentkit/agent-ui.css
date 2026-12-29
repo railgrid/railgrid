@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 103;
+  --railgrid-agent-ui-version: 104;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 720px;
   --k-ai-pane-enter-duration: 280ms;
@@ -3109,12 +3109,12 @@ html.light .k-ai-file-link__icon.is-go { color: #0284c7; }
 html.light .k-ai-file-link__icon.is-js { color: #b45309; }
 html.light .k-ai-file-link__icon.is-ts { color: #2563eb; }
 html.light .k-ai-file-link__icon.is-vue { color: #059669; }
-html.light .k-ai-file-link__icon.is-json { color: #d97706; }
+html.light .k-ai-file-link__icon.is-json { color: #b45309; }
 html.light .k-ai-file-link__icon.is-html { color: #ea580c; }
 html.light .k-ai-file-link__icon.is-css { color: #0284c7; }
 html.light .k-ai-file-link__icon.is-md { color: #4f46e5; }
 html.light .k-ai-file-link__icon.is-docker { color: #0284c7; }
-html.light .k-ai-file-link__icon.is-shell { color: #16a34a; }
+html.light .k-ai-file-link__icon.is-shell { color: #15803d; }
 html.light .k-ai-file-link__icon.is-py { color: #2563eb; }
 
 .k-ai-resource-references__trigger {
@@ -3459,10 +3459,11 @@ html.light .k-ai-file-link__icon.is-py { color: #2563eb; }
   color: var(--color-text-muted, #8587a1);
 }
 .k-ai-provider-brand.is-anthropic { color: #d97757; }
-.k-ai-provider-brand.is-google { color: #4285f4; }
 .k-ai-provider-brand.is-deepseek { color: #4d6bfe; }
 .k-ai-provider-brand.is-mistral { color: #f59e0b; }
 .k-ai-provider-brand.is-meta { color: #0668e1; }
+html.light .k-ai-provider-brand.is-anthropic { color: #b54d2b; }
+html.light .k-ai-provider-brand.is-mistral { color: var(--addon-tint-amber, #b45309); }
 
 .k-ai-model-menu {
   display: inline-flex;
@@ -5811,7 +5812,7 @@ html.light .k-ai-file-link__icon.is-py { color: #2563eb; }
   background: color-mix(in srgb, var(--color-surface, #0a0b12) 60%, transparent);
 }
 html.light .k-ai-mobile-sheet-backdrop {
-  background: color-mix(in srgb, var(--color-text-primary, #14152a) 32%, transparent);
+  background: rgba(10, 11, 18, 0.42);
 }
 
 .k-ai-mobile-sheet {
@@ -5828,7 +5829,7 @@ html.light .k-ai-mobile-sheet-backdrop {
   overflow-x: hidden;
   overscroll-behavior-y: contain;
   border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.14));
-  border-radius: 10px 10px 6px 6px;
+  border-radius: 6px 6px 0 0;
   background: var(--color-surface-raised, #111320);
   color: var(--color-text-primary, #e9e9f2);
   box-shadow: 0 -10px 36px color-mix(in srgb, var(--color-surface, #0a0b12) 55%, transparent);

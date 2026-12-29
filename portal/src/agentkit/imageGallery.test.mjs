@@ -31,6 +31,7 @@ async function loadGalleryModules() {
     "'marked'": "'data:text/javascript,export class Marked { constructor(){} lexer(){return []} walkTokens(){} parser(){return \"\"} }'",
     "'./resourceCitations'": `'${resourceCitationsURL}'`,
     "'./fileLinks'": `'${fileLinksStubURL}'`,
+    "'../portalkit/clipboard'": "'data:text/javascript,export async function copyTextToClipboard(){return true}'",
     "'../portalkit/imageGallery'": `'${imageGalleryURL}'`,
   })
   const transcriptGalleryURL = await transpileDataURL(path.join(here, 'transcriptGallery.ts'), {
@@ -547,8 +548,8 @@ test('whole-thread gallery wires receipts, markdown images, and coalesced AITran
   assert.doesNotMatch(transcriptSrc, /@keydown="onKeydown"/, 'expand button provides native keyboard activation')
   assert.match(transcriptSrc, /<ImageGalleryViewer/)
 
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*103;/)
-  assert.match(stylesTs, /export const AGENT_UI_VERSION = 103\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*104;/)
+  assert.match(stylesTs, /export const AGENT_UI_VERSION = 104\b/)
   assert.match(agentUICss, /\.k-agentkit-attachment-preview--interactive\b/)
   assert.match(agentUICss, /\.k-agentkit-attachment-preview__frame--interactive\b/)
   assert.match(agentUICss, /\.k-ai-attachment-receipt--interactive\b/)

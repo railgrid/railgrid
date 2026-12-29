@@ -10,6 +10,7 @@ import { nextTick, useId, watch } from 'vue'
 import { ArrowUpRight, Link2 } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from '../agentkit/styles'
 import { useAnchoredPopover, usePopupHosting } from '../portalkit/useAnchoredPopover'
+import { isEscapeDismissEvent } from '../portalkit/focusTrap'
 import { citedObjectDisplayName, type CitedResource } from '../agentkit/resourceCitations'
 
 defineProps<{
@@ -44,7 +45,7 @@ async function toggle(): Promise<void> {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && open.value) {
+  if (isEscapeDismissEvent(event) && open.value) {
     event.preventDefault()
     event.stopPropagation()
     close({ restoreFocus: true })

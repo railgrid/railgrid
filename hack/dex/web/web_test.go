@@ -59,8 +59,17 @@ func TestEmbeddedRailgridWebAssetsKeepOIDCFrontendContract(t *testing.T) {
 		!strings.Contains(header, "Sign in to Railgrid securely") ||
 		!strings.Contains(header, `static/railgrid-mark.svg`) ||
 		!strings.Contains(header, `<html lang="en">`) ||
+		!strings.Contains(header, `<main class="dex-container">`) ||
 		!strings.Contains(header, `class="brand-mark"`) {
-		t.Fatalf("header lost Railgrid title, description, or mark: %s", header)
+		t.Fatalf("header lost Railgrid title, description, main landmark, or mark: %s", header)
+	}
+	errorPage := readEmbedded(t, assets, "templates/error.html")
+	if !strings.Contains(errorPage, `class="dex-error-box" role="alert"`) {
+		t.Fatalf("error page lost alert role: %s", errorPage)
+	}
+	deviceSuccess := readEmbedded(t, assets, "templates/device_success.html")
+	if !strings.Contains(deviceSuccess, `type="button"`) {
+		t.Fatalf("device success button missing explicit type=\"button\": %s", deviceSuccess)
 	}
 	mark := readEmbedded(t, assets, "static/railgrid-mark.svg")
 	if !strings.Contains(mark, `viewBox="0 0 24 24"`) ||
@@ -115,13 +124,37 @@ func TestEmbeddedRailgridWebAssetsKeepOIDCFrontendContract(t *testing.T) {
 	for _, want := range []string{
 		"--railgrid-surface: #f1f1f6",
 		"--railgrid-accent: #6b48e8",
+		"--railgrid-text-secondary: #454866",
 		"--railgrid-on-accent: #ffffff",
 		"@media (prefers-color-scheme: dark)",
+		"--railgrid-text-secondary: #a7a9c2",
 		"--railgrid-text-muted: #8587a1",
 		"--railgrid-on-accent: #0a0b12",
 	} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("Dex stylesheet is missing canonical theme token %q", want)
+		}
+	}
+	for _, forbiddenCSS := range []string{
+		"body::before",
+		"#565975",
+		"#8a8ca6",
+		"linear-gradient(90deg",
+		"radial-gradient(",
+	} {
+		if strings.Contains(css, forbiddenCSS) {
+			t.Fatalf("Dex stylesheet contains removed/stale rule %q", forbiddenCSS)
+		}
+	}
+	for _, selector := range []string{".theme-form-label", ".dex-footer-text"} {
+		idx := strings.Index(css, selector+" {")
+		if idx < 0 {
+			t.Fatalf("Dex stylesheet missing selector %q", selector)
+		}
+		blockEnd := strings.Index(css[idx:], "}")
+		block := css[idx : idx+blockEnd]
+		if !strings.Contains(block, "font-family: var(--railgrid-font-sans)") || strings.Contains(block, "font-mono") {
+			t.Fatalf("Dex selector %q must use sans font, got: %s", selector, block)
 		}
 	}
 	for _, forbidden := range []string{

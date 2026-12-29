@@ -17,6 +17,7 @@ limitations under the License.
 <script setup lang="ts">
 import { useScopedNavigation } from '@/composables/useScopedNavigation'
 import { useMobileViewport } from '@/composables/useSidebarExpansion'
+import { acquireShellMainInert, isEscapeDismissEvent, trapTabInContainer } from '@/portalkit/focusTrap'
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type CSSProperties } from 'vue'
 import { useRoute } from 'vue-router'
 import { authSessionRevision } from '@/auth/token'
@@ -321,8 +322,23 @@ function toggleMenu() {
   else openMenu()
 }
 
+let releaseSheetInert: (() => void) | null = null
+
+watch([isOpen, isMobileSheet], ([open, mobile]) => {
+  if (open && mobile) {
+    if (!releaseSheetInert) releaseSheetInert = acquireShellMainInert()
+  } else {
+    releaseSheetInert?.()
+    releaseSheetInert = null
+  }
+})
+
 function onPanelKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
+  if (isMobileSheet.value && event.key === 'Tab') {
+    trapTabInContainer(event, panelRef.value)
+    return
+  }
+  if (!isEscapeDismissEvent(event)) return
   event.preventDefault()
   event.stopPropagation()
   closeMenu(true)
@@ -336,7 +352,7 @@ function onDocumentKeydown(event: KeyboardEvent) {
     closeMenu(true)
     return
   }
-  if (event.key !== 'Tab' || deferredTabClose !== undefined) return
+  if (event.key !== 'Tab' || isMobileSheet.value || deferredTabClose !== undefined) return
   // Let the browser move focus normally. The focusin handler closes as soon
   // as focus leaves the panel; this fallback covers environments where Tab
   // has no focus target and therefore emits no focusin event.
@@ -428,6 +444,8 @@ watch(() => route.fullPath, onRouteNavigation)
 watch(() => props.expanded, positionPopover)
 
 onBeforeUnmount(() => {
+  releaseSheetInert?.()
+  releaseSheetInert = null
   disposed = true
   planRequest?.abort()
   planRequest = undefined
@@ -487,7 +505,7 @@ onBeforeUnmount(() => {
     <div
       v-if="isOpen && isMobileSheet"
       ref="backdropRef"
-      class="fixed inset-0 z-[1000] bg-black/45"
+      class="fixed inset-0 z-(--k-layer-menu) bg-black/45"
       aria-hidden="true"
       @pointerdown.stop.prevent="closeMenu(true)"
       @click.stop.prevent
@@ -497,12 +515,13 @@ onBeforeUnmount(() => {
       :id="panelId"
       ref="panelRef"
       role="dialog"
+      :aria-modal="isMobileSheet ? 'true' : undefined"
       aria-label="Account and access"
       tabindex="-1"
       class="k-menu fixed overflow-y-auto"
       :class="isMobileSheet
-        ? 'k-mobile-sheet z-[1001] overscroll-contain'
-        : 'z-[1000] max-h-[calc(100dvh-24px)] w-[340px] max-w-[calc(100vw-24px)]'"
+        ? 'k-mobile-sheet z-[calc(var(--k-layer-menu)+1)] overscroll-contain'
+        : 'z-(--k-layer-menu) max-h-[calc(100dvh-24px)] w-[340px] max-w-[calc(100vw-24px)]'"
       :style="isMobileSheet ? undefined : popoverStyle"
       @keydown="onPanelKeydown"
     >

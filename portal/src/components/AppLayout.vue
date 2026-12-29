@@ -13,10 +13,10 @@ import { useNavigationDock } from '@/composables/useNavigationDock'
 import { useDockInsets } from '@/composables/useDockInsets'
 import { MOBILE_HEADER_HEIGHT_PX, NAV_DRAWER_MOBILE_PX, NAV_RAIL_COLLAPSED_PX, NAV_RAIL_EXPANDED_PX } from '@/composables/useLayoutInsets'
 import { pageMargins } from '@/lib/dockLayout'
-import { AGENTS_LAUNCHER_RESERVE_PX } from '@/lib/overlayResize'
+import { AGENTS_LAUNCHER_BOTTOM_CLEARANCE_PX } from '@/lib/overlayResize'
 import { useAddonDocksStore } from '@/stores/addonDocks'
 import { normalizeNavFilterQuery, shouldHandleQuickSearchShortcut } from '@/composables/navFilter'
-import { restoreFocusTarget, trapTabInContainer } from '@/portalkit/focusTrap'
+import { restoreFocusTarget, subscribeShellMainInert, trapTabInContainer } from '@/portalkit/focusTrap'
 import AccountAccessMenu from '@/components/AccountAccessMenu.vue'
 import NavigationCustomizer from '@/components/NavigationCustomizer.vue'
 import WorkspaceOverflowMenu from '@/components/WorkspaceOverflowMenu.vue'
@@ -103,7 +103,7 @@ const mainStyle = computed(() => {
   if (gettingStartedFocused.value) return undefined
   const terminalVisible = terminalStore.isVisible && terminalStore.sessions.length > 0 && !terminalStore.panelState.isFullscreen
   const terminalHeight = terminalVisible ? (terminalStore.panelState.isMinimized ? 44 : terminalStore.panelState.height) + 16 : 0
-  const launcherReserve = !narrow.value && !layoutProps.fullBleed && agentsOverlay.chatLauncherVisible ? AGENTS_LAUNCHER_RESERVE_PX : 0
+  const launcherReserve = !narrow.value && !layoutProps.fullBleed && agentsOverlay.chatLauncherVisible ? AGENTS_LAUNCHER_BOTTOM_CLEARANCE_PX : 0
   const paddingBottom = terminalHeight + launcherReserve
   return {
     ...(margins.value.left ? { marginLeft: `${margins.value.left}px` } : {}),
@@ -249,7 +249,17 @@ watch(mobileDrawerOpen, (open, prev) => {
     if (!mobileMenuTriggerRef.value) restoreFocusTarget(target)
   }
 })
+const shellModalInert = ref(false)
+let unsubscribeShellMainInert: (() => void) | null = null
+onMounted(() => {
+  unsubscribeShellMainInert = subscribeShellMainInert((active) => {
+    shellModalInert.value = active
+  })
+})
 onUnmounted(() => {
+  unsubscribeShellMainInert?.()
+  unsubscribeShellMainInert = null
+  shellModalInert.value = false
   window.removeEventListener('keydown', onMobileDrawerKeydown, true)
   if (mobileDrawerOpen.value && !mobileMenuTriggerRef.value) restoreFocusTarget(mobileDrawerPrevFocus)
   mobileDrawerPrevFocus = null
@@ -562,16 +572,16 @@ const contextStatus = computed<ContextStatus>(() => {
     <span :id="dockHintId" class="sr-only">{{ dockHintText }}</span>
     <!-- Edge snap hint overlays -->
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'left'" :style="{ width: railWidth(sidebarExpanded) }" class="absolute inset-y-0 left-0 z-[999] rounded-r-xl bg-accent/10 border-r border-accent/40" />
+      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'left'" :style="{ width: railWidth(sidebarExpanded) }" class="absolute inset-y-0 left-0 z-[calc(var(--k-layer-menu)-1)] rounded-r-xl bg-accent/10 border-r border-accent/40" />
     </Transition>
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'right'" :style="{ width: railWidth(sidebarExpanded) }" class="absolute inset-y-0 right-0 z-[999] rounded-l-xl bg-accent/10 border-l border-accent/40" />
+      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'right'" :style="{ width: railWidth(sidebarExpanded) }" class="absolute inset-y-0 right-0 z-[calc(var(--k-layer-menu)-1)] rounded-l-xl bg-accent/10 border-l border-accent/40" />
     </Transition>
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'top'" class="absolute inset-x-0 top-0 z-[999] h-11 rounded-b-xl bg-accent/10 border-b border-accent/40" />
+      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'top'" class="absolute inset-x-0 top-0 z-[calc(var(--k-layer-menu)-1)] h-11 rounded-b-xl bg-accent/10 border-b border-accent/40" />
     </Transition>
     <Transition name="fade">
-      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'bottom'" class="absolute inset-x-0 bottom-0 z-[999] h-11 rounded-t-xl bg-accent/10 border-t border-accent/40" />
+      <div v-if="!gettingStartedFocused && !narrow && nearEdge === 'bottom'" class="absolute inset-x-0 bottom-0 z-[calc(var(--k-layer-menu)-1)] h-11 rounded-t-xl bg-accent/10 border-t border-accent/40" />
     </Transition>
 
     <!-- Mobile slide-over drawer backdrop scrim -->
@@ -1070,7 +1080,7 @@ const contextStatus = computed<ContextStatus>(() => {
     <!-- Main content -->
     <main
       class="railgrid-shell-main"
-      :inert="!gettingStartedFocused && (agentsOverlay.sidePanelFullscreen || (narrow && sidebarExpanded))"
+      :inert="!gettingStartedFocused && (agentsOverlay.sidePanelFullscreen || (narrow && sidebarExpanded) || shellModalInert)"
       :class="mainClass"
       :style="mainStyle"
     >

@@ -366,6 +366,7 @@ async function loadMarkdownModule(hooks = [], { withDOM = false, useRealMarked =
     marked: useRealMarked
       ? { Marked }
       : { Marked: class { lexer() { return [] } walkTokens() {} parser() { return '' } } },
+    '../portalkit/clipboard': { copyTextToClipboard: async () => true },
     './resourceCitations': {
       renderResourceCitations: html => ({ html, references: [] }),
       stripForgedResourceCitationAttributes: () => {},
