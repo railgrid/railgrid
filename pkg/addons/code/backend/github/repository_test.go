@@ -105,7 +105,7 @@ func TestCreateOnlyCollisionCannotMutateRemote(t *testing.T) {
 			}))
 			defer srv.Close()
 			conn := &code.Connection{Spec: code.ConnectionSpec{Owner: "team", BaseURL: srv.URL}}
-			repo := &code.Repository{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{createOnlyAnnotation: "true"}}, Spec: code.RepositorySpec{Name: "demo"}, Status: code.RepositoryStatus{RepoID: id}}
+			repo := &code.Repository{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{createOnlyAnnotation: "true"}}, Spec: code.RepositorySpec{Name: "demo", DeletionPolicy: code.DeletionPolicyDelete}, Status: code.RepositoryStatus{RepoID: id}}
 			cred := backend.Credential{Token: "test"}
 			err := New().DeleteRepository(context.Background(), conn, cred, repo)
 			if (err != nil) != (id != "") {

@@ -73,8 +73,106 @@ func TestReconcileRequeuesRateLimitedEnsure(t *testing.T) {
 	}
 }
 
+func TestRetainsRemotePolicyTruthTable(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		policy      codev1alpha1.RepositoryDeletionPolicy
+		annotations map[string]string
+		want        bool
+	}{
+		{name: "empty defaults to retain", want: true},
+		{name: "explicit Retain", policy: codev1alpha1.DeletionPolicyRetain, want: true},
+		{name: "explicit Delete", policy: codev1alpha1.DeletionPolicyDelete, want: false},
+		{name: "existing-only forces retain over Delete", policy: codev1alpha1.DeletionPolicyDelete, annotations: map[string]string{codev1alpha1.ExistingOnlyAnnotation: "true"}, want: true},
+		{name: "existing-only false does not override Delete", policy: codev1alpha1.DeletionPolicyDelete, annotations: map[string]string{codev1alpha1.ExistingOnlyAnnotation: "false"}, want: false},
+		{name: "existing-only true with empty policy", annotations: map[string]string{codev1alpha1.ExistingOnlyAnnotation: "true"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &codev1alpha1.Repository{
+				ObjectMeta: metav1.ObjectMeta{Annotations: tc.annotations},
+				Spec:       codev1alpha1.RepositorySpec{DeletionPolicy: tc.policy},
+			}
+			if got := repo.RetainsRemote(); got != tc.want {
+				t.Fatalf("RetainsRemote() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDefaultRepositoryAttachesRetainFinalizerAndSwapsWithPolicy(t *testing.T) {
+	f := newRepositoryFixture(t, false)
+	var repo codev1alpha1.Repository
+	key := f.req.NamespacedName
+	if err := f.c.Get(f.ctx, key, &repo); err != nil {
+		t.Fatal(err)
+	}
+	repo.Finalizers = nil
+	if err := f.c.Update(f.ctx, &repo); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default (empty DeletionPolicy) attaches retain-remote, not the destructive finalizer.
+	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("reconcile = %+v, %v; want requeue after finalizer update", res, err)
+	}
+	if err := f.c.Get(f.ctx, key, &repo); err != nil {
+		t.Fatal(err)
+	}
+	if !controllerutil.ContainsFinalizer(&repo, codev1alpha1.FinalizerRepositoryRetain) || controllerutil.ContainsFinalizer(&repo, codev1alpha1.FinalizerRepository) {
+		t.Fatalf("default repository finalizers = %v, want only %s", repo.Finalizers, codev1alpha1.FinalizerRepositoryRetain)
+	}
+
+	// Switching to Delete swaps to the destructive finalizer.
+	repo.Spec.DeletionPolicy = codev1alpha1.DeletionPolicyDelete
+	if err := f.c.Update(f.ctx, &repo); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("reconcile after Delete policy = %+v, %v; want requeue", res, err)
+	}
+	if err := f.c.Get(f.ctx, key, &repo); err != nil {
+		t.Fatal(err)
+	}
+	if !controllerutil.ContainsFinalizer(&repo, codev1alpha1.FinalizerRepository) || controllerutil.ContainsFinalizer(&repo, codev1alpha1.FinalizerRepositoryRetain) {
+		t.Fatalf("Delete-policy repository finalizers = %v, want only %s", repo.Finalizers, codev1alpha1.FinalizerRepository)
+	}
+
+	// existing-only=true overrides Delete back to retain-remote.
+	repo.Annotations = map[string]string{codev1alpha1.ExistingOnlyAnnotation: "true"}
+	if err := f.c.Update(f.ctx, &repo); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("reconcile with existing-only = %+v, %v; want requeue", res, err)
+	}
+	if err := f.c.Get(f.ctx, key, &repo); err != nil {
+		t.Fatal(err)
+	}
+	if !controllerutil.ContainsFinalizer(&repo, codev1alpha1.FinalizerRepositoryRetain) || controllerutil.ContainsFinalizer(&repo, codev1alpha1.FinalizerRepository) {
+		t.Fatalf("existing-only repository finalizers = %v, want only %s", repo.Finalizers, codev1alpha1.FinalizerRepositoryRetain)
+	}
+
+	// Removing existing-only with Retain policy keeps retain-remote without requeueing.
+	repo.Annotations = nil
+	repo.Spec.DeletionPolicy = codev1alpha1.DeletionPolicyRetain
+	if err := f.c.Update(f.ctx, &repo); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || res.RequeueAfter != 0 {
+		t.Fatalf("reconcile with Retain policy = %+v, %v; want no requeue", res, err)
+	}
+}
+
 func TestReconcileRequeuesRateLimitedDelete(t *testing.T) {
 	f := newRepositoryFixture(t, true)
+	var repo codev1alpha1.Repository
+	if err := f.c.Get(f.ctx, f.req.NamespacedName, &repo); err != nil {
+		t.Fatal(err)
+	}
+	repo.Spec.DeletionPolicy = codev1alpha1.DeletionPolicyDelete
+	if err := f.c.Update(f.ctx, &repo); err != nil {
+		t.Fatal(err)
+	}
 	f.backend.deleteErr = &backend.RateLimitError{RetryAt: time.Now().Add(time.Minute)}
 
 	result, err := f.r.Reconcile(f.ctx, f.req)
@@ -162,7 +260,11 @@ func newRepositoryFixture(t *testing.T, deleting bool) *repositoryFixture {
 	t.Helper()
 	repo := &codev1alpha1.Repository{
 		ObjectMeta: metav1.ObjectMeta{Name: "demo", Finalizers: []string{codev1alpha1.FinalizerRepository}},
-		Spec:       codev1alpha1.RepositorySpec{ConnectionRef: "conn", Name: "demo"},
+		Spec:       codev1alpha1.RepositorySpec{ConnectionRef: "conn", Name: "demo", DeletionPolicy: codev1alpha1.DeletionPolicyDelete},
+	}
+	if !deleting {
+		repo.Finalizers = []string{codev1alpha1.FinalizerRepositoryRetain}
+		repo.Spec.DeletionPolicy = ""
 	}
 	if deleting {
 		now := metav1.Now()

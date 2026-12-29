@@ -156,7 +156,7 @@ func (b *Backend) EnsureRepository(ctx context.Context, conn *codev1alpha1.Conne
 	if repo.Status.RepoID != "" {
 		return backend.RepositoryResult{}, backend.ErrRepositoryIdentityConflict
 	}
-	if repo.RetainsRemote() {
+	if repo.Annotations[codev1alpha1.ExistingOnlyAnnotation] == "true" {
 		return backend.RepositoryResult{}, errors.New("github: registered repository is unavailable; existing-only registration cannot create it")
 	}
 

@@ -88,7 +88,7 @@ const rows = computed<Array<Record<string, unknown>>>(() => repos.value
       ...repository,
       deleting,
       url: repository.htmlURL || '',
-      status: deleting ? 'Deleting' : repositoryStatus(repository),
+      status: deleting ? (deletion.confirmation.danger ? 'Deleting' : 'Detaching') : repositoryStatus(repository),
       deleteLabel: `${deletion.actionLabel} ${repositoryLabel}`,
       deleteBusyLabel: `${deletion.pendingLabel} ${repositoryLabel}…`,
       actions: '',
@@ -330,7 +330,7 @@ async function remove(row: Record<string, unknown>) {
     clearMutationError(`${repository.name}:${repository.uid || ""}`)
     props.deletions.acknowledge(deletionScope, repository.name, repository.uid)
     toast('info', repository.retainsRemote === true
-      ? `Repository registration removal requested for ${repository.name}.`
+      ? `Repository detach requested for ${repository.name}.`
       : `Repository deletion requested for ${repository.name}.`)
     repoRefresh.invalidate()
     repositoryFullRead.clear()
@@ -339,7 +339,7 @@ async function remove(row: Record<string, unknown>) {
   } catch (e) {
     if (mounted && (e as ErrorResponse)?.reason !== 'ContextChanged') mutationErrors.value = { ...mutationErrors.value, [`${repository.name}:${repository.uid || ""}`]: {
       title: repository.retainsRemote
-        ? `Could not remove registration for ${repository.repo || repository.name}`
+        ? `Could not detach repository ${repository.repo || repository.name}`
         : `Could not delete repository ${repository.repo || repository.name}`,
       message: errMessage(e),
     } }

@@ -159,7 +159,7 @@ const actionItems = computed<ActionMenuItem[]>(() => [{
   label: repositoryDeleting.value
     ? `${repositoryDeletionCopy.value?.pendingLabel ?? 'Deleting repository'}…`
     : repositoryDeletionCopy.value?.actionLabel ?? 'Delete repository',
-  tone: 'danger',
+  tone: repositoryDeletionCopy.value?.confirmation.danger ? 'danger' : undefined,
   disabled: !repo.value || repositoryActionBusy.value,
   busy: repositoryDeleting.value,
 }])
@@ -215,7 +215,7 @@ const ownerWillChange = computed(() =>
 )
 
 const repositoryStatus = computed(() => {
-  if (repositoryDeleting.value) return 'Deleting'
+  if (repositoryDeleting.value) return repositoryDeletionCopy.value?.confirmation.danger === false ? 'Detaching' : 'Deleting'
   if (!repo.value) return repoLoading.value ? 'Loading' : 'Unavailable'
   return repo.value.failed ? 'failed' : repo.value.ready ? 'ready' : 'pending'
 })
@@ -386,7 +386,7 @@ function togglePackages() {
 
 const poller = createWatchedRefreshTimer(() => loadAllMode('background'), () => {
   if (!repoLoaded.value || !connectionsLoaded.value || repoError.value || connectionsError.value) return FAST_REFRESH_MS
-  const repositoryPending = repositoryStatus.value === 'pending' || repositoryStatus.value === 'Deleting'
+  const repositoryPending = repositoryStatus.value === 'pending' || repositoryDeleting.value
   const connectionPending = connections.value.some(connection => (
     !!connection.deletionTimestamp || !connection.validated || (
       connection.generation !== undefined &&
@@ -434,7 +434,7 @@ async function deleteRepository() {
     repositoryMutationError.value = null
     props.deletions.acknowledge(repositoryScope, current.name, current.uid)
     toast('info', current.retainsRemote === true
-      ? `Repository registration removal requested for ${current.name}.`
+      ? `Repository detach requested for ${current.name}.`
       : `Repository deletion requested for ${current.name}.`)
     emit('deleted')
   } catch (e) {
@@ -924,7 +924,7 @@ onUnmounted(() => {
         </button>
         <ActionMenu
           label="More repository actions"
-          :busy="repositoryDeleting" :busy-label="repo?.retainsRemote ? 'Removing registration…' : 'Deleting repository…'"
+          :busy="repositoryDeleting" :busy-label="repo?.retainsRemote ? 'Detaching repository…' : 'Deleting repository…'"
           :items="actionItems"
           :disabled="!repo || repositoryActionBusy"
           @select="selectAction"
@@ -937,8 +937,8 @@ onUnmounted(() => {
     </template>
 
     <template #body>
-      <ResourceDeleteFailure v-if="repositoryMutationError" :title="`Could not ${repo?.retainsRemote ? 'remove registration for' : 'delete'} repository ${repo?.repo || name}`" :message="repositoryMutationError" :retry-hint="repo?.retainsRemote ? 'Use Remove registration to try again.' : 'Use Delete to try again.'" @dismiss="dismissRepositoryError" />
-      <InlineNotification v-if="repositoryDeleting" tone="warning" :message="repositoryDeleteInFlight ? 'Requesting repository deletion…' : 'Repository deletion is in progress.'" />
+      <ResourceDeleteFailure v-if="repositoryMutationError" :title="`Could not ${repo?.retainsRemote ? 'detach' : 'delete'} repository ${repo?.repo || name}`" :message="repositoryMutationError" :retry-hint="repo?.retainsRemote ? 'Use Detach repository to try again.' : 'Use Delete repository to try again.'" @dismiss="dismissRepositoryError" />
+      <InlineNotification v-if="repositoryDeleting" tone="warning" :message="repo?.retainsRemote ? (repositoryDeleteInFlight ? 'Requesting repository detach…' : 'Repository detach is in progress.') : (repositoryDeleteInFlight ? 'Requesting repository deletion…' : 'Repository deletion is in progress.')" />
       <div class="repo-detail__sections">
         <ResourceSectionCard
           id="repository-integration"

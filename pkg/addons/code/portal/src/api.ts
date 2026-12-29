@@ -31,6 +31,7 @@ import type {
   Package,
   PackageRow,
   Repository,
+  RepositoryDeletionPolicy,
   RepositoryDetail,
 } from './types'
 
@@ -398,6 +399,7 @@ function validateRepositoryResource(
   validateOptionalString(spec.description, `${label} spec.description`)
   validateOptionalString(spec.defaultBranch, `${label} spec.defaultBranch`)
   validateOptionalBoolean(spec.autoInit, `${label} spec.autoInit`)
+  validateOptionalString(spec.deletionPolicy, `${label} spec.deletionPolicy`)
   const status = resource.status ?? undefined
   if (status) {
     validateOptionalString(status.repoID, `${label} status.repoID`)
@@ -516,7 +518,9 @@ function repoFromCR(cr: RawCR): Repository {
   const status = cr.status ?? {}
   const reconciliation = reconciliationState(cr)
   const annotations = isRecord(cr.metadata.annotations) ? cr.metadata.annotations : undefined
-  const finalizers = cr.metadata.finalizers
+  const existingOnly = annotations?.['code.railgrid.ai/existing-only'] === 'true'
+  const deletionPolicy: RepositoryDeletionPolicy = spec.deletionPolicy === 'Delete' ? 'Delete' : 'Retain'
+  const retainsRemote = existingOnly || deletionPolicy !== 'Delete'
   return {
     name: cr.metadata.name,
     uid: cr.metadata.uid,
@@ -526,9 +530,9 @@ function repoFromCR(cr: RawCR): Repository {
     observedGeneration: reconciliation.observedGeneration,
     connectionRef: String(spec.connectionRef ?? ''),
     repo: String(spec.name ?? ''),
-    existingOnly: annotations?.['code.railgrid.ai/existing-only'] === 'true',
-    retainsRemote: Array.isArray(finalizers) && finalizers.includes('repositories.code.railgrid.ai/retain-remote') &&
-      !finalizers.includes('repositories.code.railgrid.ai/finalizer'),
+    existingOnly,
+    deletionPolicy,
+    retainsRemote,
     owner: spec.owner ? String(spec.owner) : undefined,
     visibility: String(spec.visibility ?? 'private'),
     description: spec.description ? String(spec.description) : undefined,
@@ -992,7 +996,7 @@ export const api = {
   },
 
   async deleteRepository(repository: Pick<Repository, 'name' | 'uid' | 'resourceVersion'>): Promise<void> {
-    // The confirmation describes this exact snapshot, including its finalizers.
+    // The confirmation describes this exact snapshot (spec.deletionPolicy and existing-only annotation, which govern finalize()).
     const { name, uid, resourceVersion } = repository
     if (!uid || !resourceVersion) throw protocolError('The repository version is unavailable. Refresh it before removing it.')
     await deleteCodeResource('Repository', name, { uid, resourceVersion })

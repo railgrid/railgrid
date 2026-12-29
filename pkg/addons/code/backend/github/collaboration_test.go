@@ -653,6 +653,40 @@ func TestExistingOnlyRegistrationNeverCreatesOrDeletesRemote(t *testing.T) {
 	}
 }
 
+func TestDefaultRetainPolicyStillCreatesRepositoryButSkipsDelete(t *testing.T) {
+	var created, deleted bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.WriteHeader(http.StatusNotFound)
+		case http.MethodPost:
+			created = true
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id": 99, "name": "demo", "html_url": "https://github.com/team/demo"}`))
+		case http.MethodDelete:
+			deleted = true
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	conn := &api.Connection{Spec: api.ConnectionSpec{Owner: "team", BaseURL: server.URL}}
+	repo := &api.Repository{Spec: api.RepositorySpec{Name: "demo"}}
+	implementation := New()
+	cred := backend.Credential{Token: "test-token"}
+	if res, err := implementation.EnsureRepository(context.Background(), conn, cred, repo); err != nil || res.RepoID != "99" {
+		t.Fatalf("EnsureRepository = %+v, %v; want created repo 99", res, err)
+	}
+	if !created {
+		t.Fatal("default Retain policy prevented creating a new repository on GitHub")
+	}
+	if err := implementation.DeleteRepository(context.Background(), conn, cred, repo); err != nil {
+		t.Fatalf("DeleteRepository = %v", err)
+	}
+	if deleted {
+		t.Fatal("default Retain policy deleted the remote repository on GitHub")
+	}
+}
+
 func TestFindPullRequestFiltersHistoricalBranchUses(t *testing.T) {
 	for _, scenario := range []string{"historical then current", "current then historical", "historical only", "ambiguous"} {
 		t.Run(scenario, func(t *testing.T) {

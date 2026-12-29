@@ -75,19 +75,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 
 	if repo.RetainsRemote() {
-		// Migrate in one update. A confirmed removal only targets a version
-		// without the destructive finalizer. Kubernetes disallows adding it
-		// once deletion starts, even if the import annotation later changes.
+		// Keep the finalizer aligned with RetainsRemote in one update.
+		// finalize() is governed by spec.deletionPolicy (Retain by default;
+		// Delete unless code.railgrid.ai/existing-only="true"), regardless of
+		// which finalizer is present when deletion starts.
 		added := controllerutil.AddFinalizer(&repo, codev1alpha1.FinalizerRepositoryRetain)
 		removed := controllerutil.RemoveFinalizer(&repo, codev1alpha1.FinalizerRepository)
 		if added || removed {
-			return ctrl.Result{Requeue: true}, c.Update(ctx, &repo)
+			return ctrl.Result{RequeueAfter: time.Millisecond}, c.Update(ctx, &repo)
 		}
-	} else if controllerutil.AddFinalizer(&repo, codev1alpha1.FinalizerRepository) {
-		if err := c.Update(ctx, &repo); err != nil {
-			return ctrl.Result{}, err
+	} else {
+		added := controllerutil.AddFinalizer(&repo, codev1alpha1.FinalizerRepository)
+		removed := controllerutil.RemoveFinalizer(&repo, codev1alpha1.FinalizerRepositoryRetain)
+		if added || removed {
+			return ctrl.Result{RequeueAfter: time.Millisecond}, c.Update(ctx, &repo)
 		}
-		return ctrl.Result{Requeue: true}, nil
 	}
 
 	target, err := shared.ResolveTarget(ctx, c, r.Backends, repo.Name)
@@ -160,8 +162,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 // (the Connection or its credential Secret is not there); any other failure
 // is retried, so a transient error never leaks the remote repository.
 func (r *Reconciler) finalize(ctx context.Context, c client.Client, repo *codev1alpha1.Repository) (ctrl.Result, error) {
-	retain := controllerutil.ContainsFinalizer(repo, codev1alpha1.FinalizerRepositoryRetain)
-	if !retain && !controllerutil.ContainsFinalizer(repo, codev1alpha1.FinalizerRepository) {
+	hasRetain := controllerutil.ContainsFinalizer(repo, codev1alpha1.FinalizerRepositoryRetain)
+	hasDelete := controllerutil.ContainsFinalizer(repo, codev1alpha1.FinalizerRepository)
+	if !hasRetain && !hasDelete {
 		return ctrl.Result{}, nil
 	}
 	remaining, err := r.deleteDependents(ctx, c, repo)
@@ -172,7 +175,7 @@ func (r *Reconciler) finalize(ctx context.Context, c client.Client, repo *codev1
 		msg := fmt.Sprintf("deletion waits for %s: deploy keys are revoked on the git host first (collaborators too, unless the remote is retained); see their Ready condition for what holds them", strings.Join(remaining, ", "))
 		return ctrl.Result{}, setNotReady(ctx, c, repo, "DependentsRemain", msg)
 	}
-	if retain {
+	if repo.RetainsRemote() {
 		controllerutil.RemoveFinalizer(repo, codev1alpha1.FinalizerRepositoryRetain)
 		controllerutil.RemoveFinalizer(repo, codev1alpha1.FinalizerRepository)
 		return ctrl.Result{}, c.Update(ctx, repo)
@@ -196,6 +199,7 @@ func (r *Reconciler) finalize(ctx context.Context, c client.Client, repo *codev1
 	default:
 		return r.fail(ctx, c, repo, "DeleteFailed", err.Error())
 	}
+	controllerutil.RemoveFinalizer(repo, codev1alpha1.FinalizerRepositoryRetain)
 	controllerutil.RemoveFinalizer(repo, codev1alpha1.FinalizerRepository)
 	return ctrl.Result{}, c.Update(ctx, repo)
 }

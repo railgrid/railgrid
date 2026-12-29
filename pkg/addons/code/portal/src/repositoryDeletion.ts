@@ -7,30 +7,29 @@ export interface RepositoryDeletionPresentation {
   pendingLabel: string
 }
 
-type RepositoryDeletionSnapshot = Pick<Repository, 'name' | 'repo' | 'owner' | 'existingOnly' | 'retainsRemote'>
+type RepositoryDeletionSnapshot = Pick<Repository, 'name' | 'repo' | 'owner' | 'existingOnly' | 'deletionPolicy' | 'retainsRemote'>
 
 export function repositoryDeletionPresentation(repository: RepositoryDeletionSnapshot): RepositoryDeletionPresentation {
-  if (repository.retainsRemote === true) {
-    const remoteName = repository.owner ? `${repository.owner}/${repository.repo}` : repository.repo || repository.name
+  const remoteName = repository.owner ? `${repository.owner}/${repository.repo}` : repository.repo || repository.name
+  const retainsRemote = repository.retainsRemote ?? (repository.existingOnly === true || repository.deletionPolicy !== 'Delete')
+  if (retainsRemote) {
     return {
       confirmation: {
-        title: 'Remove repository registration?',
-        message: `This removes the Railgrid registration for ${remoteName}. The GitHub repository is retained.`,
-        confirmLabel: 'Remove registration',
-        danger: true,
+        title: `Detach repository "${remoteName}"?`,
+        message: `This removes the Railgrid registration for ${remoteName} and revokes its deploy keys. The GitHub repository is retained.`,
+        confirmLabel: 'Detach',
+        danger: false,
       },
-      actionLabel: 'Remove registration',
-      pendingLabel: 'Removing registration',
+      actionLabel: 'Detach repository',
+      pendingLabel: 'Detaching repository',
     }
   }
 
   return {
     confirmation: {
-      title: `Delete repository "${repository.repo}"?`,
-      message: repository.existingOnly
-        ? 'Railgrid has not confirmed that the GitHub repository will be retained. This action may delete it permanently.'
-        : 'This removes the repository on the git host. This cannot be undone.',
-      confirmLabel: 'Delete',
+      title: `Delete repository "${remoteName}" on GitHub?`,
+      message: `This permanently deletes ${remoteName} on GitHub and removes it from Railgrid. This cannot be undone.`,
+      confirmLabel: 'Delete on GitHub',
       danger: true,
     },
     actionLabel: 'Delete repository',

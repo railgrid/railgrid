@@ -13,6 +13,7 @@ package collaborator
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -117,34 +118,58 @@ func TestCollaboratorFinalizerReleasesOnlyWhenDependencyIsGone(t *testing.T) {
 }
 
 // A Repository deleted with its remote retained keeps its people: the
-// Collaborator goes without revoking the grant, and says so.
+// Collaborator goes without revoking the grant, and says so. When
+// spec.deletionPolicy is Delete (even while retain-remote is still attached
+// during a teardown race), the grant is revoked.
 func TestRetainedRepositoryKeepsCollaboratorGrants(t *testing.T) {
-	collab := alice()
-	now := metav1.Now()
-	collab.DeletionTimestamp = &now
-	c, r := collaboratorFixture(t, collab)
-	repo := &codev1alpha1.Repository{}
-	if err := c.Get(context.Background(), client.ObjectKey{Name: "demo"}, repo); err != nil {
-		t.Fatal(err)
-	}
-	repo.Finalizers = []string{codev1alpha1.FinalizerRepositoryRetain}
-	if err := c.Update(context.Background(), repo); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Delete(context.Background(), repo); err != nil {
-		t.Fatal(err)
-	}
-	b := &fakeBackend{err: errors.New("the grant must not be revoked")}
-	registry := backend.NewRegistry()
-	if err := registry.Register(b); err != nil {
-		t.Fatal(err)
-	}
-	r.Backends = registry
-	if _, err := r.Reconcile(context.Background(), aliceReq); err != nil {
-		t.Fatal(err)
-	}
-	var got codev1alpha1.Collaborator
-	if err := c.Get(context.Background(), client.ObjectKey{Name: "alice"}, &got); !apierrors.IsNotFound(err) {
-		t.Fatalf("Collaborator kept on a retained Repository: %v", err)
+	for _, tc := range []struct {
+		name       string
+		finalizer  string
+		policy     codev1alpha1.RepositoryDeletionPolicy
+		wantRevoke bool
+	}{
+		{name: "retain finalizer with empty policy keeps grant", finalizer: codev1alpha1.FinalizerRepositoryRetain},
+		{name: "legacy destructive finalizer with empty policy keeps grant", finalizer: codev1alpha1.FinalizerRepository},
+		{name: "retain finalizer with Delete policy revokes grant", finalizer: codev1alpha1.FinalizerRepositoryRetain, policy: codev1alpha1.DeletionPolicyDelete, wantRevoke: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			collab := alice()
+			now := metav1.Now()
+			collab.DeletionTimestamp = &now
+			c, r := collaboratorFixture(t, collab)
+			repo := &codev1alpha1.Repository{}
+			if err := c.Get(context.Background(), client.ObjectKey{Name: "demo"}, repo); err != nil {
+				t.Fatal(err)
+			}
+			repo.Finalizers = []string{tc.finalizer}
+			repo.Spec.DeletionPolicy = tc.policy
+			if err := c.Update(context.Background(), repo); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Delete(context.Background(), repo); err != nil {
+				t.Fatal(err)
+			}
+			revokeSentinel := errors.New("revoke called")
+			b := &fakeBackend{err: revokeSentinel}
+			registry := backend.NewRegistry()
+			if err := registry.Register(b); err != nil {
+				t.Fatal(err)
+			}
+			r.Backends = registry
+			_, err := r.Reconcile(context.Background(), aliceReq)
+			if tc.wantRevoke {
+				if err == nil || !strings.Contains(err.Error(), revokeSentinel.Error()) {
+					t.Fatalf("Reconcile err = %v, want %q", err, revokeSentinel)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got codev1alpha1.Collaborator
+			if err := c.Get(context.Background(), client.ObjectKey{Name: "alice"}, &got); !apierrors.IsNotFound(err) {
+				t.Fatalf("Collaborator kept on a retained Repository: %v", err)
+			}
+		})
 	}
 }

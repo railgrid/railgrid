@@ -291,35 +291,59 @@ describe('getRepository health snapshot', () => {
   })
 })
 
-describe('repository existing-only projection', () => {
+describe('repository deletion policy projection', () => {
   const reads = [
     ['list', async () => (await api.listRepositoriesPage()).items[0]],
     ['detail', () => api.getRepository('orders')],
   ] as const
 
-  it.each(reads)('%s reads map the exact existing-only annotation', async (readKind, readRepository) => {
-    setAPIContext({ tenant: `repository-existing-only-${readKind}`, fetch: hostFetch })
-    const metadata: Record<string, unknown> = { name: 'orders', uid: 'orders-uid' }
-    metadata.annotations = { 'code.railgrid.ai/existing-only': 'true' }
-    stubFetch(() => readKind === 'list'
-      ? kubeList([{ metadata, spec: { connectionRef: 'github', name: 'orders', owner: 'railgrid' } }])
-      : response({ metadata, spec: { connectionRef: 'github', name: 'orders', owner: 'railgrid' } }))
-
-    await expect(readRepository()).resolves.toMatchObject({ existingOnly: true, retainsRemote: false })
-  })
-
-  it.each(reads)('%s recognizes retention only when the destructive finalizer is absent', async (readKind, readRepository) => {
-    setAPIContext({ tenant: `repository-retention-${readKind}`, fetch: hostFetch })
-    const finalizers = ['repositories.code.railgrid.ai/retain-remote']
+  it.each(reads)('%s reads default deletionPolicy to Retain and retain the remote', async (readKind, readRepository) => {
+    setAPIContext({ tenant: `repository-default-retain-${readKind}`, fetch: hostFetch })
     const item = {
-      metadata: { name: 'orders', uid: 'orders-uid', resourceVersion: '7', finalizers },
-      spec: { connectionRef: 'github', name: 'orders' },
+      metadata: { name: 'orders', uid: 'orders-uid', resourceVersion: '7' },
+      spec: { connectionRef: 'github', name: 'orders', owner: 'railgrid' },
     }
     stubFetch(() => readKind === 'list' ? kubeList([item]) : response(item))
-    await expect(readRepository()).resolves.toMatchObject({ retainsRemote: true, resourceVersion: '7' })
 
-    finalizers.push('repositories.code.railgrid.ai/finalizer')
-    await expect(readRepository()).resolves.toMatchObject({ retainsRemote: false })
+    await expect(readRepository()).resolves.toMatchObject({
+      existingOnly: false,
+      deletionPolicy: 'Retain',
+      retainsRemote: true,
+      resourceVersion: '7',
+    })
+  })
+
+  it.each(reads)('%s reads map explicit deletionPolicy Retain and Delete', async (readKind, readRepository) => {
+    setAPIContext({ tenant: `repository-deletion-policy-${readKind}`, fetch: hostFetch })
+    const spec: Record<string, unknown> = { connectionRef: 'github', name: 'orders', deletionPolicy: 'Retain' }
+    const item = {
+      metadata: { name: 'orders', uid: 'orders-uid', resourceVersion: '7' },
+      spec,
+    }
+    stubFetch(() => readKind === 'list' ? kubeList([item]) : response(item))
+    await expect(readRepository()).resolves.toMatchObject({ deletionPolicy: 'Retain', retainsRemote: true })
+
+    spec.deletionPolicy = 'Delete'
+    await expect(readRepository()).resolves.toMatchObject({ deletionPolicy: 'Delete', retainsRemote: false })
+  })
+
+  it.each(reads)('%s reads keep existing-only true forcing retention even when deletionPolicy is Delete', async (readKind, readRepository) => {
+    setAPIContext({ tenant: `repository-existing-only-${readKind}`, fetch: hostFetch })
+    const metadata: Record<string, unknown> = {
+      name: 'orders',
+      uid: 'orders-uid',
+      annotations: { 'code.railgrid.ai/existing-only': 'true' },
+    }
+    const spec = { connectionRef: 'github', name: 'orders', owner: 'railgrid', deletionPolicy: 'Delete' }
+    stubFetch(() => readKind === 'list'
+      ? kubeList([{ metadata, spec }])
+      : response({ metadata, spec }))
+
+    await expect(readRepository()).resolves.toMatchObject({
+      existingOnly: true,
+      deletionPolicy: 'Delete',
+      retainsRemote: true,
+    })
   })
 
   it.each(reads)('%s reads preserve false for a missing existing-only marker', async (readKind, readRepository) => {
@@ -332,7 +356,7 @@ describe('repository existing-only projection', () => {
       return readKind === 'list' ? kubeList([item]) : response(item)
     })
 
-    await expect(readRepository()).resolves.toMatchObject({ existingOnly: false })
+    await expect(readRepository()).resolves.toMatchObject({ existingOnly: false, retainsRemote: true })
   })
 
   it.each(reads)('%s reads do not treat a false annotation value as existing-only', async (readKind, readRepository) => {
@@ -344,12 +368,22 @@ describe('repository existing-only projection', () => {
           uid: 'orders-uid',
           annotations: { 'code.railgrid.ai/existing-only': 'false' },
         },
-        spec: { connectionRef: 'github', name: 'orders', owner: 'railgrid' },
+        spec: { connectionRef: 'github', name: 'orders', owner: 'railgrid', deletionPolicy: 'Delete' },
       }
       return readKind === 'list' ? kubeList([item]) : response(item)
     })
 
-    await expect(readRepository()).resolves.toMatchObject({ existingOnly: false })
+    await expect(readRepository()).resolves.toMatchObject({ existingOnly: false, retainsRemote: false })
+  })
+
+  it.each(reads)('%s reads reject a non-string deletionPolicy', async (readKind, readRepository) => {
+    setAPIContext({ tenant: `repository-invalid-policy-${readKind}`, fetch: hostFetch })
+    const item = {
+      metadata: { name: 'orders', uid: 'orders-uid' },
+      spec: { connectionRef: 'github', name: 'orders', deletionPolicy: true },
+    }
+    stubFetch(() => readKind === 'list' ? kubeList([item]) : response(item))
+    await expect(readRepository()).rejects.toMatchObject({ reason: 'ProtocolError' })
   })
 })
 
