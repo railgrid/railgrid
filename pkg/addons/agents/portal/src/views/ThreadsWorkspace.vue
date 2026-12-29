@@ -35,6 +35,9 @@ import { followAddonTarget } from '@portal/addons/addonLinks'
 import { type AIAgentMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIMobileSheet from '@portal/agentkit/AIMobileSheet.vue'
+import AITextAttachmentReader from '@portal/agentkit/AITextAttachmentReader.vue'
+import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
+import { attachmentDisplayLabel } from '@portal/agentkit/textAttachment'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
 import { detectAIModelBrand, harnessLabelForName, providerTypeForHarness } from '@portal/agentkit/modelBrand'
 import {
@@ -94,18 +97,21 @@ import {
   enrichWorkbenchForEdgeWorkspace,
   enrichWorkbenchForProject,
   formatSideQuestionHeading,
+  isAttachmentTab,
   isProjectWorkbenchTab,
   isSideQuestionTab,
   isSubagentTab,
   isUIMockTab,
   openAgentWorkbenchLauncher,
   openAgentWorkbenchTab,
+  openAttachmentTab,
   openSideQuestionTab,
   openSubagentTab,
   openUIMockTab,
   reorderAgentWorkbenchTab,
   selectAgentWorkbenchLauncherExistingTab,
   selectAgentWorkbenchLauncherTab,
+  stripAttachmentTabs,
   stripDelegatedWorkbenchTab,
   stripEdgeWorkspaceTabs,
   stripProjectWorkbenchTabs,
@@ -3265,8 +3271,19 @@ const workbenchTab = computed(() => workbench.value.activeTabID)
 const openSideQuestionTabs = computed(() => workbench.value.tabs.filter(isSideQuestionTab))
 const openUIMockTabs = computed(() => workbench.value.tabs.filter(isUIMockTab))
 const openSubagentTabs = computed(() => workbench.value.tabs.filter(isSubagentTab))
+const openAttachmentTabs = computed(() => workbench.value.tabs.filter(isAttachmentTab))
 const activeThreadUIMocks = ref<ToolUI[]>([])
 const activeThreadSubagents = ref<SubagentCall[]>([])
+interface ThreadAttachmentEntry {
+  receipt: AgentKitAttachmentReceipt
+  sessionID: string
+  agent: string
+  loadAttachment: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal) => Promise<Blob>
+}
+const activeThreadAttachments = ref<ThreadAttachmentEntry[]>([])
+const activeThreadAttachmentsById = computed(() =>
+  new Map(activeThreadAttachments.value.map(entry => [entry.receipt.id, entry])),
+)
 const activeThreadPullRequests = ref<TrackedPullRequest[]>([])
 const delegatedChildren = ref<SubagentChildEntry[]>([])
 const delegatedLoading = ref(false)
@@ -3590,6 +3607,7 @@ watch([() => props.api.cluster, activeSessionID, activeAgent], ([nextCluster, ne
       workbench.value = stripSideQuestionTabs(workbench.value, nextSessionID || undefined)
       workbench.value = stripUIMockTabs(workbench.value, nextSessionID || undefined)
       workbench.value = stripSubagentTabs(workbench.value, nextSessionID || undefined)
+      workbench.value = stripAttachmentTabs(workbench.value, nextSessionID || undefined)
       workbench.value = stripDelegatedWorkbenchTab(workbench.value)
     }
     drilledChild.value = null
@@ -3606,6 +3624,9 @@ watch([() => props.api.cluster, activeSessionID, activeAgent], ([nextCluster, ne
       if (!unmounted) startDelegatedPoll()
     })
     activeThreadUIMocks.value = []
+    activeThreadAttachments.value = nextCluster === prevCluster && nextSessionID
+      ? activeThreadAttachments.value.filter(entry => entry.sessionID === nextSessionID && entry.agent === nextAgent)
+      : []
     if (nextCluster !== prevCluster || prevSessionID || !nextSessionID || nextAgent !== prevAgent) {
       activeThreadSubagents.value = []
       activeThreadPullRequests.value = []
@@ -3699,6 +3720,42 @@ function resolveSubagentForTab(tab: { subagent?: { subagentId: string } }): Suba
   const id = tab.subagent?.subagentId
   if (!id) return null
   return activeThreadSubagents.value.find(item => item.id === id) ?? null
+}
+
+function openAttachmentInWorkbench(payload: { receipt: AgentKitAttachmentReceipt; sessionID: string; agent: string }): void {
+  if (drilledChild.value) return
+  const parentSessionId = activeSessionID.value || payload.sessionID
+  if (!parentSessionId) return
+  const entry: ThreadAttachmentEntry = {
+    ...payload,
+    loadAttachment: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal): Promise<Blob> =>
+      props.api.attachmentBytes(payload.agent, payload.sessionID, receipt.id, signal),
+  }
+  const existingIdx = activeThreadAttachments.value.findIndex(item => item.receipt.id === payload.receipt.id)
+  if (existingIdx < 0) {
+    activeThreadAttachments.value = [entry, ...activeThreadAttachments.value]
+  } else {
+    const existing = activeThreadAttachments.value[existingIdx]
+    const reused = existing.agent === payload.agent && existing.sessionID === payload.sessionID
+      ? { ...payload, loadAttachment: existing.loadAttachment }
+      : entry
+    const next = [...activeThreadAttachments.value]
+    next[existingIdx] = reused
+    activeThreadAttachments.value = next
+  }
+  workbench.value = openAttachmentTab(workbench.value, {
+    parentSessionId,
+    attachmentId: payload.receipt.id,
+    title: attachmentDisplayLabel(payload.receipt),
+    filename: payload.receipt.filename,
+  })
+  workspaceOpen.value = true
+}
+
+function resolveAttachmentForTab(tab: { attachment?: { attachmentId: string } }): ThreadAttachmentEntry | null {
+  const id = tab.attachment?.attachmentId
+  if (!id) return null
+  return activeThreadAttachmentsById.value.get(id) ?? null
 }
 
 function childSubagentsOf(parentSubagentID: string): SubagentCall[] {
@@ -5074,6 +5131,7 @@ function isGroupExpanded(key: string): boolean {
           :side-question-count="activeSideQuestionCount"
           :can-open-ui-in-workbench="!drilledChild"
           :can-open-project-in-workbench="!drilledChild"
+          :can-open-attachment-in-workbench="!drilledChild && !mobileViewport && !workspaceCompact"
           :can-open-file-in-workbench="true"
           hide-rail
           hide-desktop-header-actions-on-mobile
@@ -5098,6 +5156,7 @@ function isGroupExpanded(key: string): boolean {
           @side-question-quote="openSideQuestionWithQuote"
           @open-ui="openUIMock"
           @open-project="openProjectInWorkbench"
+          @open-attachment="openAttachmentInWorkbench"
           @open-file="openFileInWorkbench"
           @ui-artifacts-change="onUIArtifactsChange"
           @open-subagent="openSubagentByID"
@@ -5865,6 +5924,7 @@ function isGroupExpanded(key: string): boolean {
           :side-question-tabs="openSideQuestionTabs"
           :ui-mock-tabs="openUIMockTabs"
           :subagent-tabs="openSubagentTabs"
+          :attachment-tabs="openAttachmentTabs"
         >
           <template v-if="activeProjectName" #preview>
             <ProjectPreviewPane
@@ -6043,6 +6103,15 @@ function isGroupExpanded(key: string): boolean {
               @open-subagent="openSubagentByID"
             />
             <div v-else class="agents-genui-empty">Loading subagent…</div>
+          </template>
+          <template #attachment="{ tab }">
+            <AITextAttachmentReader
+              v-if="resolveAttachmentForTab(tab)"
+              :receipt="resolveAttachmentForTab(tab)!.receipt"
+              :load-attachment="resolveAttachmentForTab(tab)!.loadAttachment"
+              variant="workbench"
+            />
+            <div v-else class="agents-genui-empty">Loading attachment…</div>
           </template>
           <template #launcher>
             <AgentWorkbenchLauncher

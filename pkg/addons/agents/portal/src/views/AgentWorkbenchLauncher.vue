@@ -473,7 +473,7 @@ const suggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => {
     const listedSQIDs = new Set((props.sideQuestions ?? []).map(sq => sq.id))
     const listedSubagentIDs = new Set((props.subagents ?? []).map(sub => sub.id))
     for (const tab of props.tabs) {
-      if (tab.kind !== 'side-question' && tab.kind !== 'ui-mock' && tab.kind !== 'subagent') continue
+      if (tab.kind !== 'side-question' && tab.kind !== 'ui-mock' && tab.kind !== 'subagent' && tab.kind !== 'attachment') continue
       if (tab.kind === 'ui-mock' && tab.uiMock?.uiId && listedMockIDs.has(tab.uiMock.uiId)) continue
       if (tab.kind === 'side-question' && tab.sideQuestion?.sessionId && listedSQIDs.has(tab.sideQuestion.sessionId)) continue
       if (tab.kind === 'subagent' && tab.subagent?.subagentId && listedSubagentIDs.has(tab.subagent.subagentId)) continue
@@ -484,7 +484,13 @@ const suggestedItems = computed<AIWorkbenchLauncherItemView[]>(() => {
         badge: 'Open',
         badgeTone: 'muted',
         badgeSrPrefix: 'Currently',
-        group: tab.kind === 'ui-mock' ? 'Artifacts' : tab.kind === 'side-question' ? 'Side Questions' : 'Subagents',
+        group: tab.kind === 'ui-mock'
+          ? 'Artifacts'
+          : tab.kind === 'side-question'
+            ? 'Side Questions'
+            : tab.kind === 'attachment'
+              ? 'Attachments'
+              : 'Subagents',
         icon: tab.kind === 'side-question' ? MessageSquare : agentWorkbenchIcons[tab.kind],
       })
     }

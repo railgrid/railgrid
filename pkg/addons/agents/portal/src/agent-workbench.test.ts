@@ -6,13 +6,16 @@ import {
   dismissAgentWorkbenchLauncher,
   enrichWorkbenchForProject,
   formatSideQuestionHeading,
+  isAttachmentTab,
   openAgentWorkbenchLauncher,
   openAgentWorkbenchTab,
+  openAttachmentTab,
   openSideQuestionTab,
   openSubagentTab,
   openUIMockTab,
   reorderAgentWorkbenchTab,
   selectAgentWorkbenchLauncherExistingTab,
+  stripAttachmentTabs,
   stripProjectWorkbenchTabs,
   stripSideQuestionTabs,
   stripSubagentTabs,
@@ -194,6 +197,35 @@ describe('agent workbench ui-mock tabs', () => {
     expect(enriched.tabs.some(t => t.id === 'subagent:sub-1')).toBe(true)
 
     const stripped = stripSubagentTabs(state, 'main-2')
+    expect(stripped.tabs.map(t => t.id)).toEqual(['launcher'])
+  })
+
+  it('opens, updates, enriches, and strips closeable Attachment workbench tabs', () => {
+    let state = createDefaultAgentWorkbenchState()
+    state = openAttachmentTab(state, {
+      parentSessionId: 'main-1',
+      attachmentId: 'att-1',
+      title: 'Pasted text',
+      filename: 'pasted-text.txt',
+    })
+    expect(state.activeTabID).toBe('attachment:att-1')
+    expect(state.tabs.map(t => t.id)).toEqual(['attachment:att-1'])
+    expect(isAttachmentTab(state.tabs[0]!)).toBe(true)
+    expect(state.tabs[0]?.closeable).toBe(true)
+
+    state = openAttachmentTab(state, {
+      parentSessionId: 'main-1',
+      attachmentId: 'att-1',
+      title: 'Updated Notes',
+      filename: 'pasted-text.txt',
+    })
+    expect(state.tabs).toHaveLength(1)
+    expect(state.tabs[0]?.title).toBe('Updated Notes')
+
+    const enriched = enrichWorkbenchForProject(state, 'preview')
+    expect(enriched.tabs.some(t => t.id === 'attachment:att-1')).toBe(true)
+
+    const stripped = stripAttachmentTabs(state, 'main-2')
     expect(stripped.tabs.map(t => t.id)).toEqual(['launcher'])
   })
 })

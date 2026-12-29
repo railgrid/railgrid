@@ -16,6 +16,7 @@ const props = defineProps<{
   sideQuestionTabs?: readonly AgentWorkbenchTabDescriptor[]
   uiMockTabs?: readonly AgentWorkbenchTabDescriptor[]
   subagentTabs?: readonly AgentWorkbenchTabDescriptor[]
+  attachmentTabs?: readonly AgentWorkbenchTabDescriptor[]
 }>()
 
 const mountedTabIDs = computed(() => (props.tabs ? new Set(props.tabs.map(tab => tab.id)) : null))
@@ -257,6 +258,21 @@ watch(() => props.active, nextActive => {
       v-show="isActive(tab.id)"
     >
       <slot name="subagent" :tab="tab" :active="isActive(tab.id)" />
+    </section>
+    <section
+      v-for="tab in attachmentTabs ?? []"
+      :key="tab.id"
+      :id="domID(`agents-workbench-panel-${tab.id}`)"
+      class="agents-workbench-panel agents-workbench-panel--attachment"
+      role="tabpanel"
+      :aria-labelledby="panelLabelledBy(tab.id)"
+      :aria-label="panelLabel(tab.id, tab.title)"
+      :class="{ 'is-active': isActive(tab.id) }"
+      :aria-hidden="!isActive(tab.id) ? 'true' : undefined"
+      :inert="!isActive(tab.id)"
+      v-show="isActive(tab.id)"
+    >
+      <slot name="attachment" :tab="tab" :active="isActive(tab.id)" />
     </section>
     <section
       :id="domID('agents-workbench-panel-launcher')"

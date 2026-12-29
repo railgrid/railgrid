@@ -274,9 +274,12 @@ describe('AgentChat /skill command palette integration', () => {
     expect(chatMessageSource).toContain('data-testid="message-usage-popover"')
     expect(chatMessageSource).toContain('<Info')
     expect(chatMessageSource).toContain('<Teleport to="body">')
-    expect(chatMessageSource).toContain('downloadableFileReceipts')
-    expect(chatMessageSource).toMatch(/assistantAttachmentContentTypeKind\(receipt\.contentType,\s*receipt\.sizeBytes\)\s*!==\s*'image'/)
-    expect(chatMessageSource).toContain('v-if="downloadableFileReceipts.length && loadAttachment"')
+    expect(chatMessageSource).toContain('<AIAttachmentReceipts')
+    expect(chatMessageSource).toContain('@open-text="openTextAttachment"')
+    expect(chatMessageSource).toContain('<AITextAttachmentReader')
+    expect(chatMessageSource).toContain('<ModalDialog')
+    expect(chatMessageSource).not.toContain('downloadableFileReceipts')
+    expect(chatMessageSource).not.toContain('agents-message-attachment-download')
   })
 
   it('projects inline skill tokens inside sent user bubbles and falls back cleanly for legacy skill arrays', () => {
