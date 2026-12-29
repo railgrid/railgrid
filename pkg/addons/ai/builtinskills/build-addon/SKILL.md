@@ -51,7 +51,8 @@ for another flavour, start a new project.
     still compact; otherwise pause cleanly so Phase 2 starts in a fresh turn).
   - **Phase 2 — Portal UI:** read `ui-guide.md` (`apps__read_guide`
     `"build-addon/ui-guide.md"`) and only your own files under `portal/src/`
-    (such as `portal/src/api.ts`, `portal/src/pages/`, `portal/src/index.ts`).
+    (such as `portal/src/addon.ts`, `portal/src/api.ts`, `portal/src/routes.ts`,
+    `portal/src/App.vue`, and `portal/src/views/`).
     Rename/build the console pages, verify `make portal` and `make portal-test`
     pass, check every item in `ui-guide.md`'s **UI & Visual Quality Review
     Checklist**, confirm no scaffold example names remain, and verify the
