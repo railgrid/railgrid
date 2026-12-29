@@ -612,3 +612,22 @@ func TestCompactionSteeringPreservesLargeLatestUserMessage(t *testing.T) {
 		t.Fatalf("outcome %+v", out)
 	}
 }
+
+func TestReadCallSignaturePreservesLargeIntegers(t *testing.T) {
+	sigA := readCallSignature("read", `{"id":9007199254740992}`)
+	sigB := readCallSignature("read", `{"id":9007199254740993}`)
+	if sigA == sigB {
+		t.Fatalf("expected distinct signatures for large integers beyond float64 precision, both got %q", sigA)
+	}
+	if readCallSignature("read", `{"a":1,"b":2}`) != readCallSignature("read", `{ "b" : 2 , "a" : 1 }`) {
+		t.Fatal("expected canonical key-order and whitespace equivalence")
+	}
+	if readCallSignature("read", "") != readCallSignature("read", "{}") {
+		t.Fatal("expected empty args to match empty object")
+	}
+	bad1 := readCallSignature("read", "{not-json")
+	bad2 := readCallSignature("read", "{not-json")
+	if !strings.HasPrefix(bad1, "raw:") || bad1 != bad2 || strings.Contains(bad1, "not-json") {
+		t.Fatalf("unexpected non-JSON fallback signature: %q", bad1)
+	}
+}

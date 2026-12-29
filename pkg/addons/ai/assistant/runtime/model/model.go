@@ -532,18 +532,11 @@ func (l *loop) hasWriteTools() bool {
 
 func readCallSignature(name, rawArgs string) string {
 	trimmed := strings.TrimSpace(rawArgs)
-	if trimmed == "" {
-		trimmed = "{}"
+	if _, digest, err := assistant.ArgsDigest(name, json.RawMessage(trimmed)); err == nil {
+		return digest
 	}
-	canonical := trimmed
-	var decoded any
-	if err := json.Unmarshal([]byte(trimmed), &decoded); err == nil {
-		if b, err := json.Marshal(decoded); err == nil {
-			canonical = string(b)
-		}
-	}
-	sum := sha256.Sum256([]byte(name + "\x00" + canonical))
-	return hex.EncodeToString(sum[:16])
+	sum := sha256.Sum256([]byte(name + "\x00" + trimmed))
+	return "raw:" + hex.EncodeToString(sum[:])
 }
 
 func (l *loop) stopCompactionLoop(ctx context.Context) (runtime.Outcome, error) {
