@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261227-bc2fc7a5b.schedules.agents.ai.railgrid.ai
+  name: v261229-6ccf27fb4.schedules.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -16,6 +16,9 @@ spec:
   - additionalPrinterColumns:
     - jsonPath: .spec.agentRef
       name: Agent
+      type: string
+    - jsonPath: .spec.addonVerb.verb
+      name: Verb
       type: string
     - jsonPath: .spec.type
       name: Type
@@ -32,10 +35,11 @@ spec:
     name: v1alpha1
     schema:
       description: |-
-        Schedule runs an agent on its own clock: a recurring cron task, a one-shot
-        wakeup, or a periodic heartbeat. Its fire times are on its status, so a
-        restart or a new leader derives the same answer from the same state, and
-        every fire is a Run.
+        Schedule runs an agent or invokes an add-on verb on its own clock: a
+        recurring cron task, a one-shot wakeup, or (for agents) a periodic heartbeat.
+        Its fire times are on its status, so a restart or a new leader derives the
+        same answer from the same state; every agent fire is a Run, and every
+        addonVerb fire carries its fire ID as an Idempotency-Key.
       properties:
         apiVersion:
           description: |-
@@ -57,10 +61,66 @@ spec:
         spec:
           description: ScheduleSpec is the user-authored schedule configuration.
           properties:
+            addonVerb:
+              description: |-
+                AddonVerb configures a workspace add-on custom verb invoked directly on
+                each fire without creating an Agent Run. Mutually exclusive with AgentRef;
+                only supported for cron and wakeup schedules.
+              properties:
+                group:
+                  description: Group is the API group of the target add-on resource
+                    (e.g. "crm.acme.io").
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+                input:
+                  description: |-
+                    Input is an optional JSON payload sent inside {"input": <input>}. When
+                    omitted, {"input": {}} is sent.
+                  x-kubernetes-preserve-unknown-fields: true
+                name:
+                  description: Name is the cluster-scoped object name to invoke the
+                    verb on.
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+                resource:
+                  description: Resource is the plural resource name of the target
+                    kind (e.g. "syncjobs").
+                  maxLength: 63
+                  minLength: 1
+                  type: string
+                serviceAccountRef:
+                  description: |-
+                    ServiceAccountRef optionally names a workspace ServiceAccount (in the
+                    default namespace) whose RBAC governs the verb call via a short-lived
+                    TokenRequest. When omitted, the controller creates and uses a dedicated
+                    per-schedule ServiceAccount recorded in status.serviceAccount. Verb calls
+                    never run as cluster-admin.
+                  maxLength: 253
+                  type: string
+                verb:
+                  description: Verb is the custom subresource verb name (e.g. "sync").
+                  maxLength: 63
+                  minLength: 1
+                  type: string
+                version:
+                  description: |-
+                    Version is the API version of the target add-on resource. Defaults to
+                    "v1alpha1" when omitted.
+                  maxLength: 63
+                  type: string
+              required:
+              - group
+              - name
+              - resource
+              - verb
+              type: object
             agentRef:
-              description: AgentRef names the Agent this schedule runs.
+              description: |-
+                AgentRef names the Agent this schedule runs. Mutually exclusive with
+                AddonVerb.
               maxLength: 253
-              minLength: 1
               type: string
             channelRef:
               description: |-
@@ -474,14 +534,14 @@ spec:
               - heartbeat
               type: string
           required:
-          - agentRef
           - type
           type: object
         status:
           description: ScheduleStatus is the observed schedule state.
           properties:
             conditions:
-              description: 'Conditions: Validated (see conditions.go).'
+              description: 'Conditions: Validated, RunCreated (agentRef), VerbInvoked
+                (addonVerb).'
               items:
                 description: Condition contains details for one aspect of the current
                   state of this API Resource.
@@ -550,9 +610,55 @@ spec:
               format: date-time
               type: string
             lastRunName:
-              description: LastRunName is the Run the most recent fire created.
+              description: |-
+                LastRunName is the Run the most recent fire created, or the fire ID
+                (Idempotency-Key) for addonVerb schedules.
               maxLength: 253
               type: string
+            lastVerbStatus:
+              description: |-
+                LastVerbStatus records the outcome of the most recent addonVerb fire.
+                Unset for agentRef schedules.
+              properties:
+                attempts:
+                  description: Attempts is the number of invocation attempts made
+                    for FireID.
+                  format: int32
+                  type: integer
+                errorCode:
+                  description: |-
+                    ErrorCode is the structured error code when the verb returned an error
+                    envelope or Kubernetes Status reason.
+                  maxLength: 128
+                  type: string
+                fireID:
+                  description: |-
+                    FireID is the fire identifier sent as Idempotency-Key (matches
+                    status.lastRunName).
+                  maxLength: 253
+                  type: string
+                lastAttemptAt:
+                  description: LastAttemptAt is when the most recent invocation attempt
+                    finished.
+                  format: date-time
+                  type: string
+                message:
+                  description: Message is a bounded summary of the invocation outcome.
+                  maxLength: 1024
+                  type: string
+                outcome:
+                  description: Outcome is Succeeded, Retrying, or Failed.
+                  enum:
+                  - Succeeded
+                  - Retrying
+                  - Failed
+                  type: string
+                statusCode:
+                  description: |-
+                    StatusCode is the HTTP status returned by the verb endpoint (0 on
+                    transport error).
+                  type: integer
+              type: object
             nextRun:
               description: NextRun is the next planned fire.
               format: date-time
@@ -563,6 +669,19 @@ spec:
                 edited schedule derives it again.
               format: int64
               type: integer
+            serviceAccount:
+              description: |-
+                ServiceAccount is the workspace ServiceAccount used to mint short-lived
+                tokens for addonVerb fires. Unset for agentRef schedules.
+              properties:
+                name:
+                  type: string
+                namespace:
+                  type: string
+              required:
+              - name
+              - namespace
+              type: object
           type: object
       type: object
     served: true

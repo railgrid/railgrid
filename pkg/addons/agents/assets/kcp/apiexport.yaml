@@ -296,7 +296,7 @@ spec:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: schedules
-    schema: v261227-bc2fc7a5b.schedules.agents.ai.railgrid.ai
+    schema: v261229-6ccf27fb4.schedules.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai

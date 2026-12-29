@@ -161,6 +161,20 @@ refuses a claim on a group nothing required serves, and says what to add.
   kind of yours with `RequeueAfter` (a minute), keep the latest sample in its
   `status`, store the history in the database flavour's table, and record a
   502 (no agent connected) in a condition.
+- Recurring background jobs: do not run ticker goroutines in your add-on.
+  Declare a workspace `Schedule` (`agents.ai.railgrid.ai/v1alpha1`) with
+  `spec.type: cron` (or `wakeup`) and `spec.addonVerb` (`group`, optional
+  `version` defaulting to `v1alpha1`, `resource`, `name`, `verb`, optional
+  `input` JSON payload, optional `serviceAccountRef`), mutually exclusive with
+  `spec.agentRef` (`heartbeat` is not supported for `addonVerb`). On each fire,
+  the agents controller mints a short-lived token for the schedule's scoped
+  ServiceAccount (`spec.addonVerb.serviceAccountRef` or the dedicated account
+  in `status.serviceAccount`, never cluster-admin) and sends
+  `POST /clusters/<cluster>/apis/<group>/<version>/<resource>/<name>/<verb>`
+  with `{"input": ...}` and `Idempotency-Key: <fireID>` (reused on transient
+  5xx/network retries; 403/4xx denials do not retry). Grant that ServiceAccount
+  least-privilege RBAC (`create` on `<resource>/<verb>` in `<group>`) and make
+  the verb idempotent on `Idempotency-Key`.
 
 ## 2b. Skills your add-on ships
 

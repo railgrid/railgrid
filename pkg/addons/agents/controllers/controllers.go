@@ -101,6 +101,9 @@ type Options struct {
 	// Projects, when non-nil, registers the folded Project and Studio
 	// reconcilers on the same controller manager.
 	Projects *agentprojects.ControllerOptions
+	// VerbInvoker executes addonVerb Schedule fires against kcp using short-lived
+	// scoped ServiceAccount tokens. run builds a default KCPVerbInvoker when nil.
+	VerbInvoker schedule.VerbInvoker
 }
 
 // Start runs the reconcilers under leader election, until ctx ends. The
@@ -148,6 +151,13 @@ func run(ctx context.Context, config *rest.Config, opts Options) error {
 		return fmt.Errorf("creating the controller manager: %w", err)
 	}
 	opts.Lister = provider.Lister()
+	if opts.VerbInvoker == nil {
+		invoker, err := schedule.NewKCPVerbInvoker(mgr, config)
+		if err != nil {
+			return fmt.Errorf("creating schedule verb invoker: %w", err)
+		}
+		opts.VerbInvoker = invoker
+	}
 	if err := Setup(mgr, opts); err != nil {
 		return err
 	}
@@ -185,7 +195,7 @@ func Setup(mgr mcmanager.Manager, opts Options) error {
 	}
 	for name, setup := range map[string]func(mcmanager.Manager) error{
 		"agent":    (&agent.Reconciler{Permissions: workloadidentity.NewIdentities(mgr, IdentityPrefix), Purger: opts.Purger}).SetupWithManager,
-		"schedule": (&schedule.Reconciler{Store: opts.Store}).SetupWithManager,
+		"schedule": (&schedule.Reconciler{Store: opts.Store, VerbInvoker: opts.VerbInvoker}).SetupWithManager,
 		"webhook": (&webhook.Reconciler{Store: opts.Store, PublicURL: opts.PublicURL, Key: opts.Key,
 			Resync: resync(opts.Lister, &agentsv1alpha1.WebhookList{}, func(client.Object) bool { return true })}).SetupWithManager,
 		"trigger": (&trigger.Reconciler{Store: opts.Store,
