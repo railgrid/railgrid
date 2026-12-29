@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -41,6 +42,7 @@ import (
 	genericapiserver "k8s.io/apiserver/pkg/server"
 
 	"github.com/railgrid/railgrid/pkg/internal/uiassets"
+	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 )
 
 // WorkspacesOptions configures the Workspaces virtual workspace.
@@ -95,12 +97,32 @@ const (
 	// UIResource is the workspace resource an add-on's micro-frontend is
 	// served as: each object one file, named by the file's name.
 	UIResource = "ui"
+	// PublicRouteHeader is stamped by the hub's /public/ ingress proxy to mark
+	// requests that may ONLY invoke declared dynamic UI routes and must never
+	// fall back to serving static UI.Files.
+	PublicRouteHeader = "X-Railgrid-Public-Route"
+	// ClientIPHeader carries the hub-resolved end-user client IP over
+	// kcp-vouched mTLS requests for per-route UIRoute rate limiting.
+	ClientIPHeader = "X-Railgrid-Client-IP"
 	// DefaultUIRouteMaxBodyBytes is the default POST body ceiling (1 MiB)
 	// enforced on UIRoutes that accept POST when MaxBodyBytes is unset.
 	DefaultUIRouteMaxBodyBytes int64 = 1 << 20
 	// MaxUIRouteBodyBytes is the hard ceiling (4 MiB) enforced on UIRoutes
 	// that accept POST.
 	MaxUIRouteBodyBytes int64 = 4 << 20
+
+	// RateLimitClassDefault, RateLimitClassStrict, and RateLimitClassWebhook
+	// select per-route token-bucket profiles enforced on UIRoutes.
+	RateLimitClassDefault = "default"
+	RateLimitClassStrict  = "strict"
+	RateLimitClassWebhook = "webhook"
+
+	strictRouteInterval  = time.Second
+	strictRouteBurst     = 5
+	defaultRouteInterval = 200 * time.Millisecond
+	defaultRouteBurst    = 30
+	webhookRouteInterval = 50 * time.Millisecond
+	webhookRouteBurst    = 100
 )
 
 // UIRoute configures a named dynamic object of UIResource served by a handler.
@@ -150,13 +172,13 @@ func Workspaces(name string, h http.Handler, opts WorkspacesOptions) rootapiserv
 		uiRoutes[routeName] = compileUIRoute(UIRoute{
 			Handler: handlerFn,
 			Methods: []string{http.MethodGet, http.MethodHead},
-		})
+		}, false)
 	}
 	for routeName, route := range opts.UIRoutes {
 		if route.Handler == nil {
 			continue
 		}
-		uiRoutes[routeName] = compileUIRoute(route)
+		uiRoutes[routeName] = compileUIRoute(route, true)
 	}
 	w := &workspaces{group: opts.Group, resources: resources, endpoints: endpoints, ui: opts.UI, uiRoutes: uiRoutes, reviewer: opts.Reviewer, prefix: opts.PathPrefix}
 	ready := opts.Ready
@@ -196,12 +218,46 @@ type compiledUIRoute struct {
 	allowHeader    string
 	maxBodyBytes   int64
 	rateLimitClass string
+	limiter        *ratelimit.IPRateLimiter
 }
 
-func compileUIRoute(route UIRoute) compiledUIRoute {
+func rateLimitProfile(class string) (time.Duration, int) {
+	switch class {
+	case "", RateLimitClassDefault:
+		return defaultRouteInterval, defaultRouteBurst
+	case RateLimitClassStrict:
+		return strictRouteInterval, strictRouteBurst
+	case RateLimitClassWebhook:
+		return webhookRouteInterval, webhookRouteBurst
+	default:
+		// Unknown class fails safe to the strictest profile.
+		return strictRouteInterval, strictRouteBurst
+	}
+}
+
+func uiRouteClientKey(r *http.Request) string {
+	// Only trust X-Railgrid-Client-IP on kcp-vouched mTLS requests (which
+	// carry a verified peer certificate and no bearer token; server.go rejects
+	// unvouched requests without a bearer). Direct bearer callers cannot spoof
+	// buckets via headers and are keyed on their peer address.
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 && BearerFrom(r.Context()) == "" {
+		if raw := strings.TrimSpace(r.Header.Get(ClientIPHeader)); raw != "" {
+			if addr, err := netip.ParseAddr(raw); err == nil {
+				return addr.Unmap().String()
+			}
+		}
+	}
+	return ratelimit.ClientIP(r, nil)
+}
+
+func compileUIRoute(route UIRoute, enforceRateLimit bool) compiledUIRoute {
 	compiled := compiledUIRoute{
 		handler:        route.Handler,
 		rateLimitClass: route.RateLimitClass,
+	}
+	if enforceRateLimit {
+		interval, burst := rateLimitProfile(route.RateLimitClass)
+		compiled.limiter = ratelimit.NewIPRateLimiter(interval, burst)
 	}
 	if len(route.Methods) == 0 {
 		compiled.allowGet = true
@@ -495,6 +551,13 @@ func (w *workspaces) serve(h http.Handler) http.Handler {
 					http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
 					return
 				}
+				if route.limiter != nil && !route.limiter.Allow(uiRouteClientKey(r)) {
+					rw.Header().Set("Cache-Control", "no-store")
+					rw.Header().Set("X-Robots-Tag", "noindex, nofollow")
+					rw.Header().Set("Retry-After", "1")
+					http.Error(rw, "too many requests", http.StatusTooManyRequests)
+					return
+				}
 				reqWithCtx := r.WithContext(WithRequest(r.Context(), req))
 				if r.Method == http.MethodPost {
 					if r.ContentLength > route.maxBodyBytes {
@@ -506,6 +569,12 @@ func (w *workspaces) serve(h http.Handler) http.Handler {
 					}
 				}
 				route.handler.ServeHTTP(rw, reqWithCtx)
+				return
+			}
+			// Requests originating from /public/ must ONLY invoke declared
+			// dynamic routes and never fall back to static UI.Files.
+			if strings.EqualFold(strings.TrimSpace(r.Header.Get(PublicRouteHeader)), "true") {
+				http.NotFound(rw, r)
 				return
 			}
 			if w.ui == nil {

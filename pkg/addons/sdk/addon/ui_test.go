@@ -580,4 +580,10 @@ func TestUIPublicRoutesAreValidatedAndServed(t *testing.T) {
 	if rec := send(http.MethodPost, "addon-own", "submit", strings.NewReader(`{}`), 2, "bob"); rec.Code != http.StatusForbidden {
 		t.Fatalf("POST submit as bob: %d, want 403", rec.Code)
 	}
+
+	// Strict RateLimitClass (burst 5) rejects the 6th request with 429 + Retry-After + no-store.
+	if rec := send(http.MethodGet, "addon-own", "submit", nil, 0, "alice"); rec.Code != http.StatusTooManyRequests ||
+		rec.Header().Get("Retry-After") != "1" || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+		t.Fatalf("6th request to strict route: code=%d headers=%v, want 429 with Retry-After/no-store/noindex", rec.Code, rec.Header())
+	}
 }

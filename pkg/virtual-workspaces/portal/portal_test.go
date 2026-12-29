@@ -599,14 +599,20 @@ func TestPublicHandlersIngress(t *testing.T) {
 	}
 	assertPublicHardening(t, redirRec)
 
-	// 6. main.js and JS assets are ALWAYS refused on /public/ without invoking resolver.
+	// 6. main.js and all static asset extensions are ALWAYS refused on /public/ without invoking resolver.
 	hitsBefore := resolveHits.Load()
 	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
 		for _, scriptPath := range []string{
 			PublicHandlersPrefix + "org1/addon-intake/main.js",
 			PublicHandlersPrefix + "org1/addon-intake/MAIN.JS",
+			PublicHandlersPrefix + "org1/addon-intake/main.js.map",
 			PublicHandlersPrefix + "org1/addon-intake/chunk.js",
 			PublicHandlersPrefix + "org1/addon-intake/mod.mjs",
+			PublicHandlersPrefix + "org1/addon-intake/index.html",
+			PublicHandlersPrefix + "org1/addon-intake/styles.css",
+			PublicHandlersPrefix + "org1/addon-intake/runtime.wasm",
+			PublicHandlersPrefix + "org1/addon-intake/manifest.json",
+			PublicHandlersPrefix + "org1/addon-intake/robots.txt",
 			PublicHandlersPrefix + "org1/addon-intake/../main.js",
 			PublicHandlersPrefix + "org1/addon-intake/a/b",
 			PublicHandlersPrefix + "Org1/addon-intake/share",
@@ -888,7 +894,15 @@ func TestPublicHandlersEndToEndWithWorkspaces(t *testing.T) {
 			virtualworkspace.Workspaces("intake", http.NotFoundHandler(), virtualworkspace.WorkspacesOptions{
 				Group:    "intake.example.com",
 				Reviewer: virtualworkspace.NewReviewer(hubOnlyReviews{}),
-				UI:       fstest.MapFS{"main.js": {Data: []byte("console.log('secret')")}},
+				UI: fstest.MapFS{
+					"main.js":       {Data: []byte("console.log('secret')")},
+					"main.js.map":   {Data: []byte(`{"version":3}`)},
+					"index.html":    {Data: []byte("<html>secret</html>")},
+					"styles.css":    {Data: []byte("body{}")},
+					"module.wasm":   {Data: []byte("wasm-bytes")},
+					"manifest.json": {Data: []byte(`{"secret":true}`)},
+					"LICENSE":       {Data: []byte("extensionless-static-file")},
+				},
 				UIHandlers: map[string]http.Handler{
 					"get-only": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 						_, _ = w.Write([]byte("hello"))
@@ -896,8 +910,9 @@ func TestPublicHandlersEndToEndWithWorkspaces(t *testing.T) {
 				},
 				UIRoutes: map[string]virtualworkspace.UIRoute{
 					"submit": {
-						Methods:      []string{http.MethodPost},
-						MaxBodyBytes: 64,
+						Methods:        []string{http.MethodPost},
+						MaxBodyBytes:   64,
+						RateLimitClass: virtualworkspace.RateLimitClassStrict,
 						Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							body, err := io.ReadAll(r.Body)
 							if err != nil {
@@ -984,11 +999,33 @@ func TestPublicHandlersEndToEndWithWorkspaces(t *testing.T) {
 		t.Fatalf("POST unknown route: %d %q, want sanitized 404", rec.Code, rec.Body.String())
 	}
 
-	// main.js is never served on /public/.
-	rec = httptest.NewRecorder()
-	portalHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://console/public/org1/addon-intake/main.js", nil))
-	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "secret") {
-		t.Fatalf("GET main.js on /public: %d %q, want 404", rec.Code, rec.Body.String())
+	// main.js, static assets (.map/.html/.css/.wasm/.json), and even extensionless static UI.Files (LICENSE) are NEVER served on /public/.
+	for _, staticFile := range []string{"main.js", "main.js.map", "index.html", "styles.css", "module.wasm", "manifest.json", "LICENSE"} {
+		rec = httptest.NewRecorder()
+		portalHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://console/public/org1/addon-intake/"+staticFile, nil))
+		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "secret") || strings.Contains(rec.Body.String(), "extensionless") {
+			t.Fatalf("GET %s on /public: %d %q, want 404", staticFile, rec.Code, rec.Body.String())
+		}
+	}
+
+	// End-to-end strict RateLimitClass enforcement propagates 429 through portal.
+	// (2 prior POSTs hit submit above: 201 and 413; 3 more succeed and the 6th hits 429.)
+	saw429 := false
+	for i := 0; i < 6; i++ {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "http://console/public/org1/addon-intake/submit", strings.NewReader(`{"i":1}`))
+		req.Header.Set("Content-Type", "application/json")
+		portalHandler.ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests {
+			saw429 = true
+			if rec.Header().Get("Retry-After") != "1" || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+				t.Fatalf("propagated 429 headers: %v", rec.Header())
+			}
+			break
+		}
+	}
+	if !saw429 {
+		t.Fatal("expected strict RateLimitClass to trigger 429 end-to-end through portal")
 	}
 }
 
@@ -1158,5 +1195,149 @@ func TestCompressedKubeStatusJSONSanitized(t *testing.T) {
 				t.Fatalf("addon gzipped 422 body = %q, want {\"error\":\"invalid field\"}", string(body))
 			}
 		})
+	}
+}
+
+// TestPublicWebhookHeadersForwardedAndSensitiveHeadersStripped verifies that
+// webhook signature and delivery headers pass through /public/ and POST /addons/
+// while sensitive credential, proxy-spoofing, hop-by-hop, and internal signal
+// headers are strictly stripped, and that uncompressed 4xx bodies > 64 KiB fail
+// closed cleanly.
+func TestPublicWebhookHeadersForwardedAndSensitiveHeadersStripped(t *testing.T) {
+	t.Parallel()
+	var (
+		mu      sync.Mutex
+		lastHdr http.Header
+	)
+	bigStatusBody := `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"` + strings.Repeat("secret-", 12000) + `"}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		lastHdr = r.Header.Clone()
+		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/big-403") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(bigStatusBody))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"verified":true}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	base, err := url.Parse(upstream.URL + "/clusters/root:org1:addon-1/apis/hooks.example.com/v1/ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(Options{
+		DevURL: "http://127.0.0.1:1",
+		AddonUI: func(_ context.Context, name string) (*AddonUIFiles, error) {
+			if name == "worksuite" {
+				return &AddonUIFiles{URL: base, Transport: http.DefaultTransport}, nil
+			}
+			return nil, nil
+		},
+		PublicHandlerUI: func(_ context.Context, org, name string) (*AddonUIFiles, error) {
+			if org == "org1" && name == "addon-1" {
+				return &AddonUIFiles{URL: base, Transport: http.DefaultTransport}, nil
+			}
+			return nil, nil
+		},
+		ClientIP: func(*http.Request) string { return "198.51.100.77" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, target := range []string{
+		"http://console" + PublicHandlersPrefix + "org1/addon-1/webhook",
+		"http://console" + AddonsPrefix + "worksuite/webhook",
+	} {
+		req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"event":"invoice.paid"}`))
+		// Legitimate webhook / delivery / capability headers that MUST be forwarded:
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Stripe-Signature", "t=1700000000,v1=deadbeef")
+		req.Header.Set("X-Hub-Signature-256", "sha256=abcdef123456")
+		req.Header.Set("X-GitHub-Event", "push")
+		req.Header.Set("X-Slack-Signature", "v0=slackhash")
+		req.Header.Set("X-Slack-Request-Timestamp", "1700000000")
+		req.Header.Set("Svix-Id", "msg_123")
+		req.Header.Set("Svix-Timestamp", "1700000000")
+		req.Header.Set("Svix-Signature", "v1,sig")
+		req.Header.Set("Idempotency-Key", "idem-42")
+		req.Header.Set(ShareTokenHeader, "share-cap-1")
+		// Sensitive / spoofable / hop-by-hop headers that MUST be stripped:
+		req.Header.Set("Cookie", "session=secret-cookie")
+		req.Header.Set("Authorization", "Bearer secret-jwt")
+		req.Header.Set("Proxy-Authorization", "Basic secret")
+		req.Header.Set("X-Remote-User", "system:admin")
+		req.Header.Set("X-Remote-Group", "system:masters")
+		req.Header.Set("X-Remote-Extra-Email", "forged@example.com")
+		req.Header.Set("Impersonate-User", "root")
+		req.Header.Set("X-Forwarded-For", "1.2.3.4")
+		req.Header.Set("X-Forwarded-Host", "evil.example.com")
+		req.Header.Set("X-Real-IP", "1.2.3.4")
+		req.Header.Set("Forwarded", "for=1.2.3.4")
+		req.Header.Set("Connection", "X-Custom-Hop")
+		req.Header.Set("X-Custom-Hop", "drop-me")
+		req.Header.Set("X-Railgrid-Client-IP", "9.9.9.9")
+		req.Header.Set("X-Railgrid-Public-Route", "false")
+		req.Header.Set("X-Railgrid-Turn-Token", "turn-secret")
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s: %d %q, want 200", target, rec.Code, rec.Body.String())
+		}
+		mu.Lock()
+		got := lastHdr
+		mu.Unlock()
+
+		for k, want := range map[string]string{
+			"Content-Type":              "application/json",
+			"Stripe-Signature":          "t=1700000000,v1=deadbeef",
+			"X-Hub-Signature-256":       "sha256=abcdef123456",
+			"X-GitHub-Event":            "push",
+			"X-Slack-Signature":         "v0=slackhash",
+			"X-Slack-Request-Timestamp": "1700000000",
+			"Svix-Id":                   "msg_123",
+			"Svix-Timestamp":            "1700000000",
+			"Svix-Signature":            "v1,sig",
+			"Idempotency-Key":           "idem-42",
+			ShareTokenHeader:            "share-cap-1",
+		} {
+			if got.Get(k) != want {
+				t.Errorf("%s: header %s = %q, want %q", target, k, got.Get(k), want)
+			}
+		}
+		for _, stripped := range []string{
+			"Cookie", "Authorization", "Proxy-Authorization",
+			"X-Remote-User", "X-Remote-Group", "X-Remote-Extra-Email",
+			"Impersonate-User", "X-Forwarded-For", "X-Forwarded-Host",
+			"X-Real-IP", "Forwarded", "X-Custom-Hop", "X-Railgrid-Turn-Token",
+		} {
+			if v := got.Get(stripped); v != "" {
+				t.Errorf("%s: sensitive header %s leaked upstream as %q", target, stripped, v)
+			}
+		}
+		// Hub overwrites X-Railgrid-Client-IP with the resolved IP (never the spoofed 9.9.9.9).
+		if got.Get(clientIPHeader) != "198.51.100.77" {
+			t.Errorf("%s: %s = %q, want 198.51.100.77", target, clientIPHeader, got.Get(clientIPHeader))
+		}
+		wantPublicHeader := ""
+		if strings.Contains(target, PublicHandlersPrefix) {
+			wantPublicHeader = "true"
+		}
+		if got.Get(publicRouteHeader) != wantPublicHeader {
+			t.Errorf("%s: %s = %q, want %q", target, publicRouteHeader, got.Get(publicRouteHeader), wantPublicHeader)
+		}
+	}
+
+	// Uncompressed 4xx body > 64 KiB fails closed to sanitized 404 (matching gzip path).
+	bigRec := httptest.NewRecorder()
+	handler.ServeHTTP(bigRec, httptest.NewRequest(http.MethodPost, "http://console"+PublicHandlersPrefix+"org1/addon-1/big-403", strings.NewReader(`{}`)))
+	if bigRec.Code != http.StatusNotFound || strings.Contains(bigRec.Body.String(), "secret") || strings.Contains(bigRec.Body.String(), "Status") {
+		t.Fatalf("oversized uncompressed 403: code=%d len=%d, want sanitized 404", bigRec.Code, bigRec.Body.Len())
 	}
 }

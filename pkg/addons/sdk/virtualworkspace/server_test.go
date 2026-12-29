@@ -671,3 +671,142 @@ func TestUIRoutesPostAuthorizationAndMaxBody(t *testing.T) {
 		t.Fatalf("POST clamped-limit 4MiB+1: %d, want 413", rec.Code)
 	}
 }
+
+// TestUIRoutesRateLimitClassesAndPublicStaticBlock verifies that:
+//  1. UIRoute RateLimitClass enforces strict (5) < default (30) < webhook (100),
+//     and direct bearer callers cannot spoof X-Railgrid-Client-IP to bypass
+//     limits while kcp-vouched mTLS requests isolate buckets by X-Railgrid-Client-IP.
+//  2. Requests carrying X-Railgrid-Public-Route: true never fall back to static
+//     UI.Files (even extensionless static files).
+func TestUIRoutesRateLimitClassesAndPublicStaticBlock(t *testing.T) {
+	reviews := &fakeReviews{}
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	server, err := New(Options{
+		Name:         "ui-ratelimit",
+		ClientCAFile: kcp().CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			Workspaces("things", http.NotFoundHandler(), WorkspacesOptions{
+				Group:    testGroup,
+				Reviewer: NewReviewer(reviews),
+				UI: fstest.MapFS{
+					"main.js":     {Data: []byte("bundle")},
+					"main.js.map": {Data: []byte("sourcemap")},
+					"LICENSE":     {Data: []byte("apache-2")},
+				},
+				UIRoutes: map[string]UIRoute{
+					"strict-ep":  {Handler: okHandler, Methods: []string{http.MethodGet}, RateLimitClass: RateLimitClassStrict},
+					"default-ep": {Handler: okHandler, Methods: []string{http.MethodGet}, RateLimitClass: RateLimitClassDefault},
+					"webhook-ep": {Handler: okHandler, Methods: []string{http.MethodPost}, RateLimitClass: RateLimitClassWebhook},
+				},
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := server.Handler()
+	ui := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/ui/"
+
+	// 1. X-Railgrid-Public-Route: true refuses static files (including extensionless LICENSE) with 404.
+	for _, staticFile := range []string{"main.js", "main.js.map", "LICENSE"} {
+		req := httptest.NewRequest(http.MethodGet, ui+staticFile, nil)
+		req.Header.Set("Authorization", "Bearer alice")
+		req.Header.Set(PublicRouteHeader, "true")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s with %s=true: %d, want 404", staticFile, PublicRouteHeader, rec.Code)
+		}
+	}
+	// Without PublicRouteHeader, static files remain accessible as usual.
+	normalReq := httptest.NewRequest(http.MethodGet, ui+"main.js", nil)
+	normalReq.Header.Set("Authorization", "Bearer alice")
+	normalRec := httptest.NewRecorder()
+	h.ServeHTTP(normalRec, normalReq)
+	if normalRec.Code != http.StatusOK || normalRec.Body.String() != "bundle" {
+		t.Fatalf("GET main.js without PublicRouteHeader: %d %q", normalRec.Code, normalRec.Body.String())
+	}
+
+	// 2. Per-route RateLimitClass budgets satisfy strict < default < webhook
+	// (both in configured profile parameters and observed live throttling).
+	strictInt, strictBurst := rateLimitProfile(RateLimitClassStrict)
+	defaultInt, defaultBurst := rateLimitProfile(RateLimitClassDefault)
+	webhookInt, webhookBurst := rateLimitProfile(RateLimitClassWebhook)
+	if strictBurst >= defaultBurst || defaultBurst >= webhookBurst ||
+		strictInt <= defaultInt || defaultInt <= webhookInt {
+		t.Fatalf("unexpected rateLimitProfile ordering: strict=(%v,%d) default=(%v,%d) webhook=(%v,%d)",
+			strictInt, strictBurst, defaultInt, defaultBurst, webhookInt, webhookBurst)
+	}
+
+	countUntil429 := func(method, route string, maxAttempts int) int {
+		t.Helper()
+		allowed := 0
+		for i := 0; i < maxAttempts; i++ {
+			req := httptest.NewRequest(method, ui+route, nil)
+			req.RemoteAddr = "198.51.100.10:12345"
+			req.Header.Set("Authorization", "Bearer alice")
+			// Attempt to spoof a different client IP on each direct bearer request;
+			// must be ignored because the connection is not kcp-vouched mTLS.
+			req.Header.Set(ClientIPHeader, "203.0.113."+string(rune('1'+i%9)))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code == http.StatusOK {
+				allowed++
+				continue
+			}
+			if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "1" ||
+				rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+				t.Fatalf("%s %s attempt %d: code=%d headers=%v, want 429", method, route, i+1, rec.Code, rec.Header())
+			}
+			return allowed
+		}
+		t.Fatalf("%s %s did not hit 429 within %d attempts", method, route, maxAttempts)
+		return allowed
+	}
+
+	strictCount := countUntil429(http.MethodGet, "strict-ep", 20)
+	defaultCount := countUntil429(http.MethodGet, "default-ep", 60)
+	webhookCount := countUntil429(http.MethodPost, "webhook-ep", 200)
+	if strictCount < strictBurst || defaultCount < defaultBurst || webhookCount < webhookBurst {
+		t.Fatalf("burst counts below floor: (strict=%d, default=%d, webhook=%d), floors=(%d, %d, %d)",
+			strictCount, defaultCount, webhookCount, strictBurst, defaultBurst, webhookBurst)
+	}
+	if strictCount >= defaultCount || defaultCount >= webhookCount {
+		t.Fatalf("expected strict (%d) < default (%d) < webhook (%d)", strictCount, defaultCount, webhookCount)
+	}
+
+	// 3. kcp-vouched mTLS requests isolate buckets by X-Railgrid-Client-IP.
+	saw429 := false
+	for i := 0; i < strictBurst+5; i++ {
+		req := httptest.NewRequest(http.MethodGet, ui+"strict-ep", nil)
+		req.RemoteAddr = "10.0.0.1:4444"
+		kcp().Vouch(req)
+		req.Header.Set("X-Remote-User", "alice")
+		req.Header.Set(ClientIPHeader, "203.0.113.55")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests {
+			saw429 = true
+			break
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("kcp IP1 attempt %d: code=%d, want 200 or 429", i+1, rec.Code)
+		}
+	}
+	if !saw429 {
+		t.Fatal("expected kcp IP1 to hit 429 on strict route")
+	}
+	// A distinct end-user IP over kcp mTLS gets its own fresh bucket.
+	reqOtherIP := httptest.NewRequest(http.MethodGet, ui+"strict-ep", nil)
+	reqOtherIP.RemoteAddr = "10.0.0.1:4444"
+	kcp().Vouch(reqOtherIP)
+	reqOtherIP.Header.Set("X-Remote-User", "alice")
+	reqOtherIP.Header.Set(ClientIPHeader, "203.0.113.56")
+	recOtherIP := httptest.NewRecorder()
+	h.ServeHTTP(recOtherIP, reqOtherIP)
+	if recOtherIP.Code != http.StatusOK {
+		t.Fatalf("kcp IP2 fresh bucket: code=%d, want 200", recOtherIP.Code)
+	}
+}

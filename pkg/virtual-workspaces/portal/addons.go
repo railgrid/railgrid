@@ -26,6 +26,7 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"path"
 	"strings"
@@ -63,6 +64,13 @@ const PublicHandlersPrefix = "/public/"
 const ShareTokenHeader = "X-Railgrid-Share-Token"
 
 const (
+	// publicRouteHeader is stamped exclusively by portal on /public/ upstream
+	// requests (and stripped from inbound browser headers) so virtualworkspace
+	// refuses static UI.Files fallback even for extensionless files.
+	publicRouteHeader = "X-Railgrid-Public-Route"
+	// clientIPHeader carries the hub-resolved end-user IP to the add-on's
+	// per-route rate limiter over kcp mTLS (stripped from inbound headers).
+	clientIPHeader = "X-Railgrid-Client-IP"
 	// maxPublicBodyBytes caps POST request bodies proxied through /public/ and
 	// /addons/ to an add-on's ui handler (4 MiB).
 	maxPublicBodyBytes int64 = 4 << 20
@@ -91,6 +99,7 @@ type uiProxyPolicy struct {
 	publicRoute   bool
 	isPost        bool
 	hasShareToken bool
+	clientIP      string
 }
 
 type trackingBody struct {
@@ -144,11 +153,57 @@ func isStaticAssetName(name string) bool {
 	}
 	switch strings.ToLower(path.Ext(name)) {
 	case ".css", ".map", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp",
-		".ico", ".woff", ".woff2", ".ttf", ".otf", ".wasm", ".html", ".htm":
+		".ico", ".woff", ".woff2", ".ttf", ".otf", ".wasm", ".html", ".htm",
+		".json", ".txt", ".xml":
 		return true
 	default:
 		return false
 	}
+}
+
+// isDeniedPublicForwardHeader reports whether an incoming header must NEVER be
+// forwarded from the browser/caller to an add-on on /public/ or POST /addons/.
+// All other headers (including webhook signature and delivery headers such as
+// Stripe-Signature, X-Hub-Signature-256, X-Slack-Signature, Svix-*,
+// X-GitHub-Event, Idempotency-Key, Content-Type, and X-Railgrid-Share-Token)
+// are forwarded cleanly.
+func isDeniedPublicForwardHeader(name string, connectionTokens map[string]bool) bool {
+	canonical := http.CanonicalHeaderKey(name)
+	if connectionTokens[strings.ToLower(name)] {
+		return true
+	}
+	if strings.HasPrefix(canonical, "X-Remote-") ||
+		strings.HasPrefix(canonical, "Impersonate-") ||
+		strings.HasPrefix(canonical, "X-Forwarded-") {
+		return true
+	}
+	switch canonical {
+	case "Cookie", "Authorization", "Proxy-Authorization", "Www-Authenticate", "Proxy-Authenticate",
+		"Host", "Content-Length", "Transfer-Encoding", "Connection", "Keep-Alive",
+		"Proxy-Connection", "Te", "Trailer", "Upgrade", "Expect",
+		"Forwarded", "X-Real-Ip", "True-Client-Ip", "Cf-Connecting-Ip", "X-Client-Ip",
+		"Accept-Encoding", "If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range", "Range",
+		"X-Railgrid-Public-Route", "X-Railgrid-Client-Ip", "X-Railgrid-Turn-Token":
+		return true
+	default:
+		return false
+	}
+}
+
+func connectionHeaderTokens(h http.Header) map[string]bool {
+	values := h.Values("Connection")
+	if len(values) == 0 {
+		return nil
+	}
+	tokens := make(map[string]bool)
+	for _, raw := range values {
+		for _, tok := range strings.Split(raw, ",") {
+			if trimmed := strings.ToLower(strings.TrimSpace(tok)); trimmed != "" {
+				tokens[trimmed] = true
+			}
+		}
+	}
+	return tokens
 }
 
 func hasJavaScriptContentType(h http.Header) bool {
@@ -233,7 +288,10 @@ func isKubeStatusResponse(resp *http.Response, limit int64) (bool, error) {
 	}
 	switch {
 	case encoding == "" || strings.EqualFold(encoding, "identity"):
-		return complete && isKubeStatusJSON(prefix), nil
+		if !complete {
+			return true, nil
+		}
+		return isKubeStatusJSON(prefix), nil
 	case strings.EqualFold(encoding, "gzip"):
 		if !complete {
 			return true, nil
@@ -319,19 +377,20 @@ func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) boo
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		resolvedIP := resolveClientIP(r, clientIP)
 		if isPost {
 			limiter := publicLimiter
 			if limiter == nil {
 				limiter = shareLimiter
 			}
-			if limiter != nil && !limiter(resolveClientIP(r, clientIP)) {
+			if limiter != nil && !limiter(resolvedIP) {
 				stampPublicResponseHeaders(w.Header())
 				w.Header().Set("Retry-After", "1")
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
 				return
 			}
 		} else if shareLimiter != nil && hasShareToken {
-			if !shareLimiter(resolveClientIP(r, clientIP)) {
+			if !shareLimiter(resolvedIP) {
 				stampPublicResponseHeaders(w.Header())
 				w.Header().Set("Retry-After", "1")
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
@@ -362,6 +421,7 @@ func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) boo
 		serveUIProxy(w, r, upstream, file, name, uiProxyPolicy{
 			isPost:        isPost,
 			hasShareToken: hasShareToken,
+			clientIP:      resolvedIP,
 		})
 	})
 }
@@ -409,12 +469,13 @@ func publicHandlersHandler(resolve OrganizationAddonUI, limiter func(string) boo
 		}
 		org, addonName, handlerName := parts[0], parts[1], parts[2]
 		if len(validation.IsDNS1123Label(org)) > 0 || len(validation.IsDNS1123Label(addonName)) > 0 ||
-			!validSingleSegment(handlerName) || isScriptFileName(handlerName) {
+			!validSingleSegment(handlerName) || isStaticAssetName(handlerName) {
 			stampPublicResponseHeaders(w.Header())
 			http.NotFound(w, r)
 			return
 		}
-		if limiter != nil && !limiter(resolveClientIP(r, clientIP)) {
+		resolvedIP := resolveClientIP(r, clientIP)
+		if limiter != nil && !limiter(resolvedIP) {
 			stampPublicResponseHeaders(w.Header())
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
@@ -442,6 +503,7 @@ func publicHandlersHandler(resolve OrganizationAddonUI, limiter func(string) boo
 			publicRoute:   true,
 			isPost:        isPost,
 			hasShareToken: r.Header.Get(ShareTokenHeader) != "",
+			clientIP:      resolvedIP,
 		})
 	})
 }
@@ -466,18 +528,41 @@ func serveUIProxy(w http.ResponseWriter, r *http.Request, upstream *AddonUIFiles
 				p.Out.Body = http.NoBody
 				p.Out.ContentLength = 0
 			}
-			// Never forward browser Cookie or Authorization headers.
-			// For /public/ and POST requests, omit Accept-Encoding (and
-			// cache/range validators) so http.Transport handles transparent
-			// decompression before ModifyResponse inspects error bodies.
+			// Header forwarding contract:
+			// - For /public/ and POST /addons/ dynamic routes, forward all
+			//   non-sensitive request headers (preserving webhook signature,
+			//   delivery, and idempotency headers such as Stripe-Signature,
+			//   X-Hub-Signature-256, X-Slack-Signature, Svix-*, X-GitHub-Event,
+			//   Idempotency-Key, Content-Type, and X-Railgrid-Share-Token)
+			//   while strictly denying Cookie, Authorization, Proxy-Authorization,
+			//   X-Remote-*, Impersonate-*, X-Forwarded-*, X-Real-IP, Forwarded,
+			//   Host, hop-by-hop headers, Accept-Encoding, cache/range
+			//   validators, and Railgrid internal signal headers.
+			// - For GET/HEAD /addons/ static assets and legacy handlers, keep
+			//   the strict allowlist (including Accept-Encoding and cache/range
+			//   validators for main.js).
 			p.Out.Header = http.Header{}
-			allowedHeaders := []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range", "Content-Type", ShareTokenHeader}
 			if forceNoStore {
-				allowedHeaders = []string{"Accept", "Content-Type", ShareTokenHeader}
-			}
-			for _, header := range allowedHeaders {
-				if value := p.In.Header.Get(header); value != "" {
-					p.Out.Header.Set(header, value)
+				connTokens := connectionHeaderTokens(p.In.Header)
+				for name, values := range p.In.Header {
+					if isDeniedPublicForwardHeader(name, connTokens) {
+						continue
+					}
+					for _, value := range values {
+						p.Out.Header.Add(name, value)
+					}
+				}
+				if policy.publicRoute {
+					p.Out.Header.Set(publicRouteHeader, "true")
+				}
+				if addr, err := netip.ParseAddr(strings.TrimSpace(policy.clientIP)); err == nil {
+					p.Out.Header.Set(clientIPHeader, addr.Unmap().String())
+				}
+			} else {
+				for _, header := range []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range", "Content-Type", ShareTokenHeader} {
+					if value := p.In.Header.Get(header); value != "" {
+						p.Out.Header.Set(header, value)
+					}
 				}
 			}
 		},

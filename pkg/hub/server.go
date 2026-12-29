@@ -491,16 +491,20 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	virtualWorkspaces = append(virtualWorkspaces, hosted.virtualWorkspaces...)
 	// The web console, at the root of the hub's public address.
+	// Outer per-IP publicLimiter sits above the webhook route class ceiling
+	// (20 req/s, burst 100) so per-route RateLimitClass enforcement in the
+	// add-on's virtual workspace governs strict/default/webhook budgets while
+	// the hub still enforces an outer DoS floor before touching kcp.
 	var web http.Handler
 	shareLimiter := ratelimit.NewIPRateLimiter(time.Second/2, 30)
-	publicLimiter := ratelimit.NewIPRateLimiter(time.Second/2, 30)
+	publicLimiter := ratelimit.NewIPRateLimiter(time.Second/20, 120)
 	if console, err := portal.New(portal.Options{
 		DevURL:               s.opts.PortalDevURL,
 		APIURL:               s.opts.APIURL,
 		FrameSources:         s.opts.PortalFrameSources,
 		AddonUI:              bootstrapper.CoreAddonUI,
 		OrganizationAddons:   organizationAddons,
-		PublicHandlerUI:      bootstrapper.OrganizationAddonUI,
+		PublicHandlerUI:      organizationPublicHandlerUI(bootstrapper.OrganizationAddonUI, bootstrapper.IsDevelopmentAddon),
 		ShareTokenLimiter:    shareLimiter.Allow,
 		PublicHandlerLimiter: publicLimiter.Allow,
 		ClientIP:             s.clientIP,
@@ -789,4 +793,23 @@ func servingCA(config *rest.Config) ([]byte, error) {
 		return nil, nil
 	}
 	return os.ReadFile(config.CAFile)
+}
+
+// organizationPublicHandlerUI resolves an organization add-on's UI endpoint
+// for /public/<org>/<addon>/<handler>, refusing development sandbox add-ons so
+// unreviewed dev builds are never exposed on the public internet.
+func organizationPublicHandlerUI(
+	resolve portal.OrganizationAddonUI,
+	isDev func(ctx context.Context, orgUUID, name string) (bool, error),
+) portal.OrganizationAddonUI {
+	return func(ctx context.Context, orgUUID, name string) (*portal.AddonUIFiles, error) {
+		dev, err := isDev(ctx, orgUUID, name)
+		if err != nil {
+			return nil, err
+		}
+		if dev {
+			return nil, nil
+		}
+		return resolve(ctx, orgUUID, name)
+	}
 }
