@@ -45,6 +45,10 @@ const policyName = "railgrid_workspace"
 // author writes workspace_id instead of workspace.
 const workspaceIDColumn = "workspace_id"
 
+// railgridDirective matches any line comment starting with "railgrid:" so
+// malformed or misspelled directives fail loudly instead of being ignored.
+var railgridDirective = regexp.MustCompile(`(?i)^[ \t]*railgrid:`)
+
 // unscopedDirective is the SQL line comment prefix that opts a table out of
 // requiring a workspace column.
 var unscopedDirective = regexp.MustCompile(`(?i)^[ \t]*railgrid:unscoped(?:[ \t]+(.*)|[ \t]*)$`)
@@ -195,12 +199,6 @@ type parsedMigrationSQL struct {
 	unscoped []tableRef
 }
 
-type createdTable struct {
-	ref            tableRef
-	hasWorkspace   bool
-	hasWorkspaceID bool
-}
-
 func scanMigrationSQL(fileName, src string) (parsedMigrationSQL, error) {
 	var out parsedMigrationSQL
 	n := len(src)
@@ -230,6 +228,8 @@ func scanMigrationSQL(fileName, src string) (parsedMigrationSQL, error) {
 					return out, fmt.Errorf("migration %s: invalid railgrid:unscoped directive %q: %w", fileName, arg, err)
 				}
 				out.unscoped = append(out.unscoped, ref)
+			} else if railgridDirective.MatchString(body) {
+				return out, fmt.Errorf("migration %s: unknown or malformed railgrid directive %q (expected %q)", fileName, strings.TrimSpace(body), "-- railgrid:unscoped <table_name>")
 			}
 			i = end
 			continue
@@ -431,87 +431,247 @@ var tableConstraintKeywords = map[string]bool{
 	"exclude":    true,
 }
 
-func findCreatedTables(tokens []sqlToken) []createdTable {
-	var out []createdTable
+type tableLintState struct {
+	ref            tableRef
+	origin         string
+	hasWorkspace   bool
+	hasWorkspaceID bool
+	skippedStatic  bool
+}
+
+func tableKey(ref tableRef) string {
+	schema := ref.schema
+	if schema == "" {
+		schema = "public"
+	}
+	return schema + "\x00" + ref.name
+}
+
+func applyTableStatements(state map[string]*tableLintState, origin string, tokens []sqlToken) {
 	for i := 0; i < len(tokens); i++ {
-		if !isWord(tokens[i], "create") {
-			continue
-		}
-		j := i + 1
-		if j < len(tokens) && (isWord(tokens[j], "global") || isWord(tokens[j], "local")) {
-			j++
-		}
-		temp := false
-		if j < len(tokens) && (isWord(tokens[j], "temp") || isWord(tokens[j], "temporary")) {
-			temp = true
-			j++
-		} else if j < len(tokens) && isWord(tokens[j], "unlogged") {
-			j++
-		}
-		if j >= len(tokens) || !isWord(tokens[j], "table") {
-			continue
-		}
-		j++
-		if j+2 < len(tokens) && isWord(tokens[j], "if") && isWord(tokens[j+1], "not") && isWord(tokens[j+2], "exists") {
-			j += 3
-		}
-		ref, next, ok := parseTableRef(tokens, j)
-		if !ok {
-			continue
-		}
-		if temp {
-			i = next - 1
-			continue
-		}
-		if next >= len(tokens) {
-			break
-		}
-		if (next+1 < len(tokens) && isWord(tokens[next], "partition") && isWord(tokens[next+1], "of")) ||
-			isWord(tokens[next], "of") ||
-			isWord(tokens[next], "as") {
-			i = next
-			continue
-		}
-		if !isPunct(tokens[next], "(") {
-			i = next - 1
-			continue
-		}
-		end, items := splitTopLevelParen(tokens, next)
-		if end+1 < len(tokens) && isWord(tokens[end+1], "inherits") {
-			i = end
-			continue
-		}
-		var ct createdTable
-		ct.ref = ref
-		hasLike := false
-		for _, item := range items {
-			if len(item) == 0 {
+		switch {
+		case isWord(tokens[i], "create"):
+			j := i + 1
+			if j < len(tokens) && (isWord(tokens[j], "global") || isWord(tokens[j], "local")) {
+				j++
+			}
+			temp := false
+			if j < len(tokens) && (isWord(tokens[j], "temp") || isWord(tokens[j], "temporary")) {
+				temp = true
+				j++
+			} else if j < len(tokens) && isWord(tokens[j], "unlogged") {
+				j++
+			}
+			if j >= len(tokens) || !isWord(tokens[j], "table") {
 				continue
 			}
-			first := item[0]
-			if isWord(first, "like") {
-				hasLike = true
+			j++
+			if j+2 < len(tokens) && isWord(tokens[j], "if") && isWord(tokens[j+1], "not") && isWord(tokens[j+2], "exists") {
+				j += 3
+			}
+			ref, next, ok := parseTableRef(tokens, j)
+			if !ok {
+				continue
+			}
+			if temp {
+				i = next - 1
+				continue
+			}
+			if next >= len(tokens) {
+				return
+			}
+			key := tableKey(ref)
+			if (next+1 < len(tokens) && isWord(tokens[next], "partition") && isWord(tokens[next+1], "of")) ||
+				isWord(tokens[next], "of") ||
+				isWord(tokens[next], "as") {
+				state[key] = &tableLintState{ref: ref, origin: origin, skippedStatic: true}
+				i = next
+				continue
+			}
+			if !isPunct(tokens[next], "(") {
+				i = next - 1
+				continue
+			}
+			end, items := splitTopLevelParen(tokens, next)
+			if end+1 < len(tokens) && isWord(tokens[end+1], "inherits") {
+				state[key] = &tableLintState{ref: ref, origin: origin, skippedStatic: true}
+				i = end
+				continue
+			}
+			st := &tableLintState{ref: ref, origin: origin}
+			for _, item := range items {
+				if len(item) == 0 {
+					continue
+				}
+				first := item[0]
+				if isWord(first, "like") {
+					st.skippedStatic = true
+					break
+				}
+				if first.kind == tokWord && tableConstraintKeywords[first.norm] {
+					continue
+				}
+				if first.kind != tokWord && first.kind != tokQuotedIdent {
+					continue
+				}
+				switch first.norm {
+				case WorkspaceColumn:
+					st.hasWorkspace = true
+				case workspaceIDColumn:
+					st.hasWorkspaceID = true
+				}
+			}
+			state[key] = st
+			i = end
+
+		case isWord(tokens[i], "alter") && i+1 < len(tokens) && isWord(tokens[i+1], "table"):
+			j := i + 2
+			if j+1 < len(tokens) && isWord(tokens[j], "if") && isWord(tokens[j+1], "exists") {
+				j += 2
+			}
+			if j < len(tokens) && isWord(tokens[j], "only") {
+				j++
+			}
+			ref, next, ok := parseTableRef(tokens, j)
+			if !ok {
+				continue
+			}
+			stmtEnd := next
+			for stmtEnd < len(tokens) && !isPunct(tokens[stmtEnd], ";") {
+				stmtEnd++
+			}
+			applyAlterTable(state, ref, tokens[next:stmtEnd])
+			i = stmtEnd
+
+		case isWord(tokens[i], "drop") && i+1 < len(tokens) && isWord(tokens[i+1], "table"):
+			j := i + 2
+			if j+1 < len(tokens) && isWord(tokens[j], "if") && isWord(tokens[j+1], "exists") {
+				j += 2
+			}
+			for j < len(tokens) && !isPunct(tokens[j], ";") {
+				ref, next, ok := parseTableRef(tokens, j)
+				if !ok {
+					break
+				}
+				delete(state, tableKey(ref))
+				j = next
+				if j < len(tokens) && isPunct(tokens[j], ",") {
+					j++
+					continue
+				}
 				break
 			}
-			if first.kind == tokWord && tableConstraintKeywords[first.norm] {
-				continue
-			}
-			if first.kind != tokWord && first.kind != tokQuotedIdent {
-				continue
-			}
-			switch first.norm {
-			case WorkspaceColumn:
-				ct.hasWorkspace = true
-			case workspaceIDColumn:
-				ct.hasWorkspaceID = true
-			}
+			i = j
 		}
-		if hasLike {
-			i = end
+	}
+}
+
+func applyAlterTable(state map[string]*tableLintState, ref tableRef, body []sqlToken) {
+	key := tableKey(ref)
+	actions := splitTopLevelCommas(body)
+	for _, act := range actions {
+		if len(act) == 0 {
 			continue
 		}
-		out = append(out, ct)
-		i = end
+		switch {
+		case isWord(act[0], "add"):
+			j := 1
+			if j < len(act) && isWord(act[j], "column") {
+				j++
+			}
+			if j+2 < len(act) && isWord(act[j], "if") && isWord(act[j+1], "not") && isWord(act[j+2], "exists") {
+				j += 3
+			}
+			if j < len(act) && (act[j].kind == tokWord || act[j].kind == tokQuotedIdent) && !tableConstraintKeywords[act[j].norm] {
+				if st := state[key]; st != nil && act[j].norm == WorkspaceColumn {
+					st.hasWorkspace = true
+				}
+			}
+
+		case isWord(act[0], "drop"):
+			j := 1
+			if j < len(act) && isWord(act[j], "column") {
+				j++
+			} else {
+				continue
+			}
+			if j+1 < len(act) && isWord(act[j], "if") && isWord(act[j+1], "exists") {
+				j += 2
+			}
+			if j < len(act) && (act[j].kind == tokWord || act[j].kind == tokQuotedIdent) {
+				if st := state[key]; st != nil {
+					switch act[j].norm {
+					case WorkspaceColumn:
+						st.hasWorkspace = false
+					case workspaceIDColumn:
+						st.hasWorkspaceID = false
+					}
+				}
+			}
+
+		case isWord(act[0], "rename"):
+			j := 1
+			if j < len(act) && isWord(act[j], "to") {
+				if j+1 < len(act) && (act[j+1].kind == tokWord || act[j+1].kind == tokQuotedIdent) && act[j+1].norm != "" {
+					if st := state[key]; st != nil {
+						delete(state, key)
+						st.ref.name = act[j+1].norm
+						key = tableKey(st.ref)
+						state[key] = st
+					}
+				}
+				continue
+			}
+			if j < len(act) && isWord(act[j], "column") {
+				j++
+			}
+			if j+2 < len(act) && isWord(act[j+1], "to") &&
+				(act[j].kind == tokWord || act[j].kind == tokQuotedIdent) &&
+				(act[j+2].kind == tokWord || act[j+2].kind == tokQuotedIdent) {
+				if st := state[key]; st != nil {
+					oldName, newName := act[j].norm, act[j+2].norm
+					switch oldName {
+					case WorkspaceColumn:
+						st.hasWorkspace = false
+					case workspaceIDColumn:
+						st.hasWorkspaceID = false
+					}
+					switch newName {
+					case WorkspaceColumn:
+						st.hasWorkspace = true
+					case workspaceIDColumn:
+						st.hasWorkspaceID = true
+					}
+				}
+			}
+		}
+	}
+}
+
+func splitTopLevelCommas(tokens []sqlToken) [][]sqlToken {
+	var out [][]sqlToken
+	depth := 0
+	start := 0
+	for i, t := range tokens {
+		if isPunct(t, "(") {
+			depth++
+			continue
+		}
+		if isPunct(t, ")") {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth == 0 && isPunct(t, ",") {
+			if start < i {
+				out = append(out, tokens[start:i])
+			}
+			start = i + 1
+		}
+	}
+	if start < len(tokens) {
+		out = append(out, tokens[start:])
 	}
 	return out
 }
@@ -550,67 +710,14 @@ func splitTopLevelParen(tokens []sqlToken, openIdx int) (int, [][]sqlToken) {
 }
 
 func parseUnscopedTableName(raw string) (tableRef, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return tableRef{}, fmt.Errorf("invalid unscoped table name %q", raw)
+	if strings.Contains(raw, "--") || strings.Contains(raw, "/*") || strings.ContainsAny(raw, "\r\n") {
+		return tableRef{}, fmt.Errorf("invalid unscoped table name %q: comments and newlines are not allowed", raw)
 	}
-	first, i, err := readStrictIdent(s, 0)
+	ref, err := parseTableRefArg(raw)
 	if err != nil {
 		return tableRef{}, fmt.Errorf("invalid unscoped table name %q: %w", raw, err)
 	}
-	i = skipSQLWhitespace(s, i)
-	if i == len(s) {
-		return tableRef{name: first}, nil
-	}
-	if s[i] != '.' {
-		return tableRef{}, fmt.Errorf("invalid unscoped table name %q", raw)
-	}
-	i = skipSQLWhitespace(s, i+1)
-	second, i, err := readStrictIdent(s, i)
-	if err != nil {
-		return tableRef{}, fmt.Errorf("invalid unscoped table name %q: %w", raw, err)
-	}
-	i = skipSQLWhitespace(s, i)
-	if i != len(s) {
-		return tableRef{}, fmt.Errorf("invalid unscoped table name %q", raw)
-	}
-	return tableRef{schema: first, name: second}, nil
-}
-
-func skipSQLWhitespace(s string, i int) int {
-	for i < len(s) {
-		c := s[i]
-		if c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\f' && c != '\v' {
-			break
-		}
-		i++
-	}
-	return i
-}
-
-func readStrictIdent(s string, i int) (string, int, error) {
-	if i >= len(s) {
-		return "", i, fmt.Errorf("expected identifier")
-	}
-	if s[i] == '"' {
-		val, next, closed := readDoubleQuoted(s, i+1)
-		if !closed {
-			return "", next, fmt.Errorf("unterminated double-quoted identifier")
-		}
-		if val == "" {
-			return "", next, fmt.Errorf("empty quoted identifier")
-		}
-		return val, next, nil
-	}
-	if !isIdentStart(s[i]) {
-		return "", i, fmt.Errorf("unexpected character %q", s[i])
-	}
-	start := i
-	i++
-	for i < len(s) && isIdentPart(s[i]) {
-		i++
-	}
-	return strings.ToLower(s[start:i]), i, nil
+	return ref, nil
 }
 
 func collectUnscoped(migrations []migration, extra []string) (unscopedSet, error) {
@@ -635,22 +742,30 @@ func lintMigrations(migrations []migration, extraUnscoped []string) error {
 	if err != nil {
 		return err
 	}
+	state := map[string]*tableLintState{}
 	for _, m := range migrations {
 		parsed, err := scanMigrationSQL(m.name+".sql", m.sql)
 		if err != nil {
 			return err
 		}
-		for _, tbl := range findCreatedTables(parsed.tokens) {
-			if tbl.hasWorkspace || unscoped.matches(tbl.ref) {
-				continue
-			}
-			if tbl.hasWorkspaceID {
-				return fmt.Errorf("migration %s: table %q uses column %q instead of %q; rename %q to %q so row-level security scopes it, or opt out with %q",
-					m.name, tbl.ref.String(), workspaceIDColumn, WorkspaceColumn, workspaceIDColumn, WorkspaceColumn, "-- railgrid:unscoped "+tbl.ref.String())
-			}
-			return fmt.Errorf("migration %s: table %q is missing a %q column required for row-level security; add %q, or opt out with %q",
-				m.name, tbl.ref.String(), WorkspaceColumn, WorkspaceColumn+" text NOT NULL", "-- railgrid:unscoped "+tbl.ref.String())
+		applyTableStatements(state, m.name, parsed.tokens)
+	}
+	keys := make([]string, 0, len(state))
+	for k := range state {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		tbl := state[k]
+		if tbl.skippedStatic || tbl.hasWorkspace || unscoped.matches(tbl.ref) {
+			continue
 		}
+		if tbl.hasWorkspaceID {
+			return fmt.Errorf("migration %s: table %q uses column %q instead of %q; rename %q to %q so row-level security scopes it, or opt out with %q",
+				tbl.origin, tbl.ref.String(), workspaceIDColumn, WorkspaceColumn, workspaceIDColumn, WorkspaceColumn, "-- railgrid:unscoped "+tbl.ref.String())
+		}
+		return fmt.Errorf("migration %s: table %q is missing a %q column required for row-level security; add %q, or opt out with %q",
+			tbl.origin, tbl.ref.String(), WorkspaceColumn, WorkspaceColumn+" text NOT NULL", "-- railgrid:unscoped "+tbl.ref.String())
 	}
 	return nil
 }

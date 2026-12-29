@@ -120,6 +120,23 @@ func TestCheckMigrations(t *testing.T) {
 			"0001_ok.sql": {Data: []byte("-- railgrid:unscoped share_index\nSELECT 1;")},
 			"0002_ok.sql": {Data: []byte("CREATE TABLE share_index (token_hash text PRIMARY KEY);")},
 		},
+		"CREATE workspace_id then ALTER RENAME TO workspace": {
+			"0001_create.sql": {Data: []byte("CREATE TABLE items (workspace_id text NOT NULL, id int);")},
+			"0002_rename.sql": {Data: []byte("ALTER TABLE items RENAME COLUMN workspace_id TO workspace;")},
+		},
+		"CREATE missing workspace then ALTER ADD COLUMN workspace": {
+			"0001_create.sql": {Data: []byte("CREATE TABLE items (id int);")},
+			"0002_add.sql":    {Data: []byte("ALTER TABLE items ADD COLUMN workspace text NOT NULL;")},
+		},
+		"CREATE missing workspace then DROP TABLE": {
+			"0001_create.sql": {Data: []byte("CREATE TABLE temp_legacy (id int);")},
+			"0002_drop.sql":   {Data: []byte("DROP TABLE IF EXISTS temp_legacy;")},
+		},
+		"CREATE missing workspace then RENAME TABLE and ADD workspace": {
+			"0001_create.sql": {Data: []byte("CREATE TABLE old_items (id int);")},
+			"0002_rename.sql": {Data: []byte("ALTER TABLE old_items RENAME TO items;")},
+			"0003_add.sql":    {Data: []byte("ALTER TABLE public.items ADD workspace text NOT NULL;")},
+		},
 	} {
 		if err := database.CheckMigrations(files); err != nil {
 			t.Errorf("valid case %s: unexpected error: %v", name, err)
@@ -257,6 +274,31 @@ func TestCheckMigrations(t *testing.T) {
 			name: "directive with empty quoted table name",
 			sql:  "-- railgrid:unscoped \"\"\nCREATE TABLE entries (workspace text NOT NULL, id int);",
 			want: []string{"invalid railgrid:unscoped"},
+		},
+		{
+			name: "typo directive missing space",
+			sql:  "--railgrid:unscopedlookup\nCREATE TABLE lookup (id int);",
+			want: []string{"unknown or malformed railgrid directive"},
+		},
+		{
+			name: "typo directive colon separator",
+			sql:  "-- railgrid:unscoped:lookup\nCREATE TABLE lookup (id int);",
+			want: []string{"unknown or malformed railgrid directive"},
+		},
+		{
+			name: "unknown railgrid directive",
+			sql:  "-- railgrid:ignore lookup\nCREATE TABLE lookup (id int);",
+			want: []string{"unknown or malformed railgrid directive"},
+		},
+		{
+			name: "CREATE workspace then ALTER DROP COLUMN workspace",
+			sql:  "CREATE TABLE entries (workspace text NOT NULL, id int); ALTER TABLE entries DROP COLUMN workspace;",
+			want: []string{"entries", "workspace"},
+		},
+		{
+			name: "CREATE workspace then ALTER RENAME TO workspace_id",
+			sql:  "CREATE TABLE entries (workspace text NOT NULL, id int); ALTER TABLE entries RENAME COLUMN workspace TO workspace_id;",
+			want: []string{"entries", "workspace_id", "workspace"},
 		},
 		{
 			name: "directive with empty quoted table in qualified name",
