@@ -47,6 +47,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -351,6 +352,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			}
 			obj, err := ensureInstance(ctx, c, &p, effective, bindings.IsDevelopment(env.spec.Name, binding))
 			switch {
+			case isMeteringDenial(err):
+				statuses = append(statuses, quotaExceededStatus(binding, err))
+				continue
 			case kindUnavailable(err):
 				statuses = append(statuses, bindings.InvalidStatus(binding, fmt.Errorf("infrastructure add-on is not enabled in this workspace")))
 				continue
@@ -442,10 +446,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	// be had is a condition, and the Repository changing wakes the project.
 	claimed, err := ensureRepository(ctx, c, &p)
 	if err != nil {
-		if !kindUnavailable(err) {
+		switch {
+		case isMeteringDenial(err):
+			claimed = unclaimed(reasonQuotaExceeded, err.Error())
+		case kindUnavailable(err):
+			claimed = unclaimed("CodeUnavailable", "The code add-on is not enabled in this workspace")
+		default:
 			return ctrl.Result{}, fmt.Errorf("repository: %w", err)
 		}
-		claimed = unclaimed("CodeUnavailable", "The code add-on is not enabled in this workspace")
 	}
 	repo, err := projectRepository(ctx, c, &p)
 	if err != nil {
@@ -513,11 +521,52 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
+const (
+	// meteringWebhookName is kcp's validating admission webhook that enforces
+	// plan limits. Mirrors pkg/operator/platform/kcp (add-ons do not import
+	// platform or hub packages).
+	meteringWebhookName = "enforce.metering.railgrid.ai"
+	reasonQuotaExceeded = "QuotaExceeded"
+)
+
+// meteringDenial matches the refusal sentence emitted when metering blocks a
+// create over a plan limit. Mirrors pkg/hub/kcp.PlanLimitDenial.
+var meteringDenial = regexp.MustCompile(`metering: [a-z][a-z0-9_]* limit exceeded`)
+
+// isMeteringDenial reports whether err is a 403 Forbidden from the metering
+// admission webhook refusing a create over a plan limit, rather than an RBAC
+// denial for an unbound add-on kind.
+func isMeteringDenial(err error) bool {
+	if !apierrors.IsForbidden(err) {
+		return false
+	}
+	return meteringDenial.MatchString(err.Error())
+}
+
+// quotaExceededStatus records a binding blocked by a metering plan limit so
+// callers see QuotaExceeded and the real limit message without retrying.
+func quotaExceededStatus(binding appsv1alpha1.ProjectProviderBindingSpec, err error) appsv1alpha1.ProjectProviderBindingStatus {
+	return appsv1alpha1.ProjectProviderBindingStatus{
+		Name:     binding.Name,
+		Provider: binding.Provider,
+		Phase:    reasonQuotaExceeded,
+		Outputs:  map[string]string{"error": err.Error()},
+	}
+}
+
 // kindUnavailable reports whether an error indicates an optional add-on's kind
 // is not served or accessible in the workspace (e.g. infrastructure or code
-// is not bound there).
+// is not bound there). Metering admission denials are 403s on bound kinds, so
+// they are never treated as unavailable.
 func kindUnavailable(err error) bool {
-	return apimeta.IsNoMatchError(err) || apierrors.IsForbidden(err)
+	if apierrors.IsForbidden(err) {
+		msg := err.Error()
+		if strings.Contains(msg, meteringWebhookName) || meteringDenial.MatchString(msg) {
+			return false
+		}
+		return true
+	}
+	return apimeta.IsNoMatchError(err)
 }
 
 // projectRepository is the project's Repository, or nil when it names none
