@@ -66,7 +66,7 @@ The session is kept in your kubeconfig, as the context "railgrid".`,
 		SilenceErrors: true,
 	}
 	root.PersistentFlags().StringVar(&session.Kubeconfig, "kubeconfig", "", "kubeconfig file to use (default: $KUBECONFIG, else ~/.kube/config)")
-	root.AddCommand(newLoginCommand(session), newUseCommand(session, opts), newGetTokenCommand())
+	root.AddCommand(newLoginCommand(session), newUseCommand(session, opts), newGetTokenCommand(), newSkillsCommand())
 	for _, command := range opts.Commands {
 		root.AddCommand(command(session))
 	}

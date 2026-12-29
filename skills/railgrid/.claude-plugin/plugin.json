@@ -1,0 +1,14 @@
+{
+  "name": "railgrid",
+  "displayName": "railgrid",
+  "version": "0.4.0",
+  "description": "Drive a railgrid platform as a user: the CLI, workspaces, MCP, web app projects, infrastructure, hosted agents and edges.",
+  "author": {
+    "name": "railgrid",
+    "url": "https://github.com/railgrid"
+  },
+  "homepage": "https://github.com/railgrid/railgrid/tree/main/skills/railgrid",
+  "repository": "https://github.com/railgrid/railgrid",
+  "license": "Apache-2.0",
+  "keywords": ["railgrid", "kcp", "mcp", "kubernetes"]
+}

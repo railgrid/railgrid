@@ -168,6 +168,12 @@ To self-host on Kubernetes 1.29 or newer with `railgrid-operator`:
 
    `railgrid --help` lists the flags and subcommands.
 
+5. Optionally, teach your coding agent to use Railgrid. This installs the [`railgrid` skill](skills/railgrid/SKILL.md) for Claude Code and Codex:
+
+   ```bash
+   railgrid skills install
+   ```
+
 ## How it fits together
 
 <p align="center">
@@ -245,6 +251,7 @@ Prow CI gates pull requests; [hack/ci/prow/README.md](hack/ci/prow/README.md) li
 | `pkg/operator/` | `railgrid-operator` controllers (`Platform`, `PlatformAddon`, `RuntimeCluster`, `PlatformService`) |
 | `pkg/virtual-workspaces/` | Virtual workspaces (`authentication`, `tenancy`, `extensions`, `management`, `mcp`) and the console handler |
 | `portal/` | The Vue.js console and the shared `portalkit` and `agentkit` modules |
+| `skills/` | Agent skills `railgrid skills install` puts into Claude Code and Codex |
 | `test/e2e/` | End-to-end suite against embedded kcp |
 
 ## License
