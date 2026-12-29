@@ -18,6 +18,7 @@ package portal
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -988,5 +989,174 @@ func TestPublicHandlersEndToEndWithWorkspaces(t *testing.T) {
 	portalHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://console/public/org1/addon-intake/main.js", nil))
 	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "secret") {
 		t.Fatalf("GET main.js on /public: %d %q, want 404", rec.Code, rec.Body.String())
+	}
+}
+
+func gzipString(t *testing.T, s string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write([]byte(s)); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// TestCompressedKubeStatusJSONSanitized verifies that browser Accept-Encoding: gzip
+// cannot bypass Kubernetes/kcp Status JSON sanitization on /public/ or POST /addons/,
+// both via transparent http.Transport decompression and via defense-in-depth gzip/unknown
+// Content-Encoding inspection inside ModifyResponse.
+func TestCompressedKubeStatusJSONSanitized(t *testing.T) {
+	t.Parallel()
+	const kcpStatus = `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"secret kcp internal detail","reason":"Forbidden","code":403}`
+	gzipStatus := gzipString(t, kcpStatus)
+	gzipAddonErr := gzipString(t, `{"error":"invalid field"}`)
+
+	var (
+		mu              sync.Mutex
+		sawIfNoneMatch  string
+		sawRange        string
+		sawAcceptEncVal string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		sawIfNoneMatch = r.Header.Get("If-None-Match")
+		sawRange = r.Header.Get("Range")
+		sawAcceptEncVal = r.Header.Get("Accept-Encoding")
+		mu.Unlock()
+
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/kcp-gzip"):
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write(gzipStatus)
+		case strings.HasSuffix(r.URL.Path, "/kcp-br"):
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "br")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("raw-brotli-secret"))
+		case strings.HasSuffix(r.URL.Path, "/addon-gzip-422"):
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write(gzipAddonErr)
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	base, err := url.Parse(upstream.URL + "/clusters/root:org1:addon-1/apis/intake.example.com/v1/ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Transport with DisableCompression forces raw Content-Encoding: gzip into ModifyResponse
+	// to also test the defense-in-depth gzip inspector directly.
+	rawTransport := http.DefaultTransport.(*http.Transport).Clone()
+	rawTransport.DisableCompression = true
+	t.Cleanup(rawTransport.CloseIdleConnections)
+
+	for _, tc := range []struct {
+		name      string
+		transport http.RoundTripper
+	}{
+		{name: "default-transport", transport: http.DefaultTransport},
+		{name: "raw-compressed-response", transport: rawTransport},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, err := New(Options{
+				DevURL: "http://127.0.0.1:1",
+				AddonUI: func(_ context.Context, name string) (*AddonUIFiles, error) {
+					if name != "worksuite" {
+						return nil, nil
+					}
+					return &AddonUIFiles{URL: base, Transport: tc.transport}, nil
+				},
+				PublicHandlerUI: func(_ context.Context, org, name string) (*AddonUIFiles, error) {
+					if org != "org1" || name != "addon-1" {
+						return nil, nil
+					}
+					return &AddonUIFiles{URL: base, Transport: tc.transport}, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, reqCase := range []struct {
+				method, target string
+			}{
+				{http.MethodGet, "http://console" + PublicHandlersPrefix + "org1/addon-1/kcp-gzip"},
+				{http.MethodPost, "http://console" + PublicHandlersPrefix + "org1/addon-1/kcp-gzip"},
+				{http.MethodPost, "http://console" + AddonsPrefix + "worksuite/kcp-gzip"},
+			} {
+				req := httptest.NewRequest(reqCase.method, reqCase.target, strings.NewReader(`{}`))
+				req.Header.Set("Accept-Encoding", "gzip")
+				req.Header.Set("If-None-Match", `W/"123"`)
+				req.Header.Set("Range", "bytes=0-10")
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+
+				if rec.Code != http.StatusNotFound {
+					t.Errorf("%s %s: status = %d, want 404 (body=%q)", reqCase.method, reqCase.target, rec.Code, rec.Body.String())
+				}
+				if rec.Header().Get("Content-Encoding") != "" {
+					t.Errorf("%s %s: Content-Encoding = %q, want empty", reqCase.method, reqCase.target, rec.Header().Get("Content-Encoding"))
+				}
+				if strings.Contains(rec.Body.String(), "Status") || strings.Contains(rec.Body.String(), "secret") {
+					t.Errorf("%s %s: leaked kcp Status body %q", reqCase.method, reqCase.target, rec.Body.String())
+				}
+				if rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+					t.Errorf("%s %s: missing public hardening headers: %v", reqCase.method, reqCase.target, rec.Header())
+				}
+				mu.Lock()
+				inm, rng, ae := sawIfNoneMatch, sawRange, sawAcceptEncVal
+				mu.Unlock()
+				if inm != "" || rng != "" {
+					t.Errorf("%s %s: validator headers leaked upstream: If-None-Match=%q Range=%q", reqCase.method, reqCase.target, inm, rng)
+				}
+				if tc.name == "raw-compressed-response" && ae != "" {
+					t.Errorf("%s %s: browser Accept-Encoding forwarded upstream as %q, want omitted", reqCase.method, reqCase.target, ae)
+				}
+			}
+
+			// Unknown Content-Encoding (br) on 403 fails closed to sanitized 404.
+			brReq := httptest.NewRequest(http.MethodPost, "http://console"+PublicHandlersPrefix+"org1/addon-1/kcp-br", strings.NewReader(`{}`))
+			brReq.Header.Set("Accept-Encoding", "br")
+			brRec := httptest.NewRecorder()
+			handler.ServeHTTP(brRec, brReq)
+			if brRec.Code != http.StatusNotFound || strings.Contains(brRec.Body.String(), "secret") || brRec.Header().Get("Content-Encoding") != "" {
+				t.Errorf("unknown encoding 403: code=%d ce=%q body=%q, want sanitized 404", brRec.Code, brRec.Header().Get("Content-Encoding"), brRec.Body.String())
+			}
+
+			// Genuine gzipped add-on 422 JSON error is preserved cleanly.
+			errReq := httptest.NewRequest(http.MethodPost, "http://console"+PublicHandlersPrefix+"org1/addon-1/addon-gzip-422", strings.NewReader(`{}`))
+			errReq.Header.Set("Accept-Encoding", "gzip")
+			errRec := httptest.NewRecorder()
+			handler.ServeHTTP(errRec, errReq)
+			if errRec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("addon gzipped 422: code=%d, want 422", errRec.Code)
+			}
+			body := errRec.Body.Bytes()
+			if errRec.Header().Get("Content-Encoding") == "gzip" {
+				zr, err := gzip.NewReader(bytes.NewReader(body))
+				if err != nil {
+					t.Fatalf("gunzip preserved 422: %v", err)
+				}
+				body, err = io.ReadAll(zr)
+				_ = zr.Close()
+				if err != nil {
+					t.Fatalf("read gunzipped 422: %v", err)
+				}
+			}
+			if string(body) != `{"error":"invalid field"}` {
+				t.Fatalf("addon gzipped 422 body = %q, want {\"error\":\"invalid field\"}", string(body))
+			}
+		})
 	}
 }

@@ -18,6 +18,7 @@ package portal
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -204,6 +205,52 @@ func isKubeStatusJSON(body []byte) bool {
 		return false
 	}
 	return probe.Kind == "Status"
+}
+
+// isKubeStatusResponse inspects a bounded prefix of resp.Body to detect
+// Kubernetes/kcp Status JSON payloads. It handles gzip-encoded responses up to
+// limit bytes and fails closed on unreadable, oversized-when-decompressed, or
+// unsupported Content-Encoding values so compressed Status JSON can never
+// bypass sanitization.
+func isKubeStatusResponse(resp *http.Response, limit int64) (bool, error) {
+	prefix, complete, err := inspectResponsePrefix(resp, limit)
+	if err != nil {
+		return false, err
+	}
+	var encoding string
+	for _, raw := range resp.Header.Values("Content-Encoding") {
+		for _, part := range strings.Split(raw, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if encoding != "" {
+				// Multiple or stacked encodings: fail closed.
+				return true, nil
+			}
+			encoding = part
+		}
+	}
+	switch {
+	case encoding == "" || strings.EqualFold(encoding, "identity"):
+		return complete && isKubeStatusJSON(prefix), nil
+	case strings.EqualFold(encoding, "gzip"):
+		if !complete {
+			return true, nil
+		}
+		zr, err := gzip.NewReader(bytes.NewReader(prefix))
+		if err != nil {
+			return true, nil
+		}
+		defer func() { _ = zr.Close() }()
+		decoded, err := io.ReadAll(io.LimitReader(zr, limit+1))
+		if err != nil || int64(len(decoded)) > limit {
+			return true, nil
+		}
+		return isKubeStatusJSON(decoded), nil
+	default:
+		return true, nil
+	}
 }
 
 func inspectResponsePrefix(resp *http.Response, limit int64) ([]byte, bool, error) {
@@ -420,8 +467,15 @@ func serveUIProxy(w http.ResponseWriter, r *http.Request, upstream *AddonUIFiles
 				p.Out.ContentLength = 0
 			}
 			// Never forward browser Cookie or Authorization headers.
+			// For /public/ and POST requests, omit Accept-Encoding (and
+			// cache/range validators) so http.Transport handles transparent
+			// decompression before ModifyResponse inspects error bodies.
 			p.Out.Header = http.Header{}
-			for _, header := range []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range", "Content-Type", ShareTokenHeader} {
+			allowedHeaders := []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range", "Content-Type", ShareTokenHeader}
+			if forceNoStore {
+				allowedHeaders = []string{"Accept", "Content-Type", ShareTokenHeader}
+			}
+			for _, header := range allowedHeaders {
 				if value := p.In.Header.Get(header); value != "" {
 					p.Out.Header.Set(header, value)
 				}
@@ -463,11 +517,11 @@ func serveUIProxy(w http.ResponseWriter, r *http.Request, upstream *AddonUIFiles
 			// handlers (and 405 on GET to POST-only handlers) without leaking
 			// raw Kubernetes/kcp Status JSON.
 			if isPreservedAddonErrorStatus(resp.StatusCode) && (policy.publicRoute || policy.isPost || resp.StatusCode == http.StatusMethodNotAllowed) {
-				prefix, complete, err := inspectResponsePrefix(resp, maxErrorInspectBytes)
+				isStatus, err := isKubeStatusResponse(resp, maxErrorInspectBytes)
 				if err != nil {
 					return err
 				}
-				if !complete || !isKubeStatusJSON(prefix) {
+				if !isStatus {
 					if forceNoStore {
 						stampPublicResponseHeaders(resp.Header)
 					} else {
