@@ -35,6 +35,7 @@ func TestRetainedRepositoryWaitsForDependents(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo.Finalizers = []string{codev1alpha1.FinalizerRepositoryRetain}
+	repo.Spec.DeletionPolicy = codev1alpha1.DeletionPolicyRetain
 	if err := f.c.Update(f.ctx, &repo); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +78,60 @@ func TestRetainedRepositoryWaitsForDependents(t *testing.T) {
 	}
 	if err := f.c.Get(f.ctx, f.req.NamespacedName, &repo); !apierrors.IsNotFound(err) {
 		t.Fatalf("Repository kept after its dependents went: %v", err)
+	}
+}
+
+// A Repository whose remote is deleted by explicit policy still waits for its
+// DeployKeys and Collaborators, and a legacy destructive finalizer without
+// DeletionPolicy=Delete retains the remote instead of deleting it.
+func TestLegacyDestructiveFinalizerRetainsWithoutDeletePolicy(t *testing.T) {
+	f := newRepositoryFixture(t, true)
+	var repo codev1alpha1.Repository
+	if err := f.c.Get(f.ctx, f.req.NamespacedName, &repo); err != nil {
+		t.Fatal(err)
+	}
+	repo.Spec.DeletionPolicy = ""
+	if err := f.c.Update(f.ctx, &repo); err != nil {
+		t.Fatal(err)
+	}
+	f.backend.deleteErr = errors.New("a retained remote must not be deleted")
+
+	if _, err := f.r.Reconcile(f.ctx, f.req); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Get(f.ctx, f.req.NamespacedName, &repo); !apierrors.IsNotFound(err) {
+		t.Fatalf("Repository kept after retain deletion: %v", err)
+	}
+}
+
+// Setting DeletionPolicy=Delete before the controller swaps finalizers still
+// deletes the remote (closing the teardown race).
+func TestDeletePolicyDeletesEvenWhileRetainFinalizerIsPresent(t *testing.T) {
+	f := newRepositoryFixture(t, true)
+	var repo codev1alpha1.Repository
+	if err := f.c.Get(f.ctx, f.req.NamespacedName, &repo); err != nil {
+		t.Fatal(err)
+	}
+	repo.Finalizers = []string{codev1alpha1.FinalizerRepositoryRetain}
+	repo.Spec.DeletionPolicy = codev1alpha1.DeletionPolicyDelete
+	if err := f.c.Update(f.ctx, &repo); err != nil {
+		t.Fatal(err)
+	}
+	deleteCalled := false
+	f.backend.deleteErr = errors.New("sentinel delete called")
+	_, err := f.r.Reconcile(f.ctx, f.req)
+	if err != nil {
+		deleteCalled = true
+	}
+	if !deleteCalled {
+		t.Fatal("expected DeleteRepository to be called when DeletionPolicy=Delete")
+	}
+	f.backend.deleteErr = nil
+	if _, err := f.r.Reconcile(f.ctx, f.req); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Get(f.ctx, f.req.NamespacedName, &repo); !apierrors.IsNotFound(err) {
+		t.Fatalf("Repository kept after DeleteRepository succeeded: %v", err)
 	}
 }
 

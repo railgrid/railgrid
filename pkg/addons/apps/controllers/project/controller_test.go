@@ -37,6 +37,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
@@ -542,8 +543,25 @@ func TestFinalize(t *testing.T) {
 			// is found by its label and owner.
 			p.Spec.Template = nil
 			w := newWorkspace(t, p, repo, inst)
+			var deletedPolicy string
+			var deleteObserved bool
+			if tc.askDelete && !tc.adopted {
+				base := w.client.(client.WithWatch)
+				w.client = interceptor.NewClient(base, interceptor.Funcs{
+					Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+						if u, ok := obj.(*unstructured.Unstructured); ok && u.GroupVersionKind() == bindings.RepositoryGVK {
+							deleteObserved = true
+							deletedPolicy, _, _ = unstructured.NestedString(u.Object, "spec", "deletionPolicy")
+						}
+						return c.Delete(ctx, obj, opts...)
+					},
+				})
+			}
 			if err := w.reconcile(t, "shop"); err != nil {
 				t.Fatal(err)
+			}
+			if tc.askDelete && !tc.adopted && (!deleteObserved || deletedPolicy != "Delete") {
+				t.Errorf("Delete saw observed=%v deletionPolicy=%q, want true/Delete", deleteObserved, deletedPolicy)
 			}
 			if _, err := w.get(t, InstanceGVK, "shop-dev"); !apierrors.IsNotFound(err) {
 				t.Errorf("the Instance after the teardown: %v", err)

@@ -17,8 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"slices"
-
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -68,6 +66,21 @@ const (
 	VisibilityInternal RepositoryVisibility = "internal"
 )
 
+// RepositoryDeletionPolicy controls what happens to the remote git repository
+// when the Repository CR is deleted.
+//
+// +kubebuilder:validation:Enum=Retain;Delete
+type RepositoryDeletionPolicy string
+
+const (
+	// DeletionPolicyRetain removes the Railgrid CR and revokes deploy keys
+	// while keeping the repository on the git host.
+	DeletionPolicyRetain RepositoryDeletionPolicy = "Retain"
+	// DeletionPolicyDelete deletes the repository on the git host before
+	// releasing the CR finalizer.
+	DeletionPolicyDelete RepositoryDeletionPolicy = "Delete"
+)
+
 // RepositorySpec is the desired state.
 type RepositorySpec struct {
 	// ConnectionRef names the Connection (same workspace) whose credential
@@ -113,6 +126,16 @@ type RepositorySpec struct {
 	// succeed right after creation.
 	// +optional
 	AutoInit bool `json:"autoInit,omitempty"`
+
+	// DeletionPolicy controls whether deleting this Repository removes the
+	// remote repository on the git host. Defaults to Retain so deleting a CR
+	// never destroys git history unless explicitly opted in.
+	//
+	// The legacy code.railgrid.ai/existing-only="true" annotation still
+	// forces retention regardless of this field.
+	// +optional
+	// +kubebuilder:default=Retain
+	DeletionPolicy RepositoryDeletionPolicy `json:"deletionPolicy,omitempty"`
 }
 
 // RepositoryStatus is the observed state.
@@ -148,14 +171,24 @@ type RepositoryStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
+// ExistingOnlyAnnotation marks a Repository that only registers an existing
+// remote repository (it must neither create a missing remote nor delete it).
+const ExistingOnlyAnnotation = "code.railgrid.ai/existing-only"
+
 // FinalizerRepository is added by the RepositoryController so the host-side
-// repository is deleted before the CR disappears.
+// repository is deleted before the CR disappears when spec.deletionPolicy is Delete.
 const FinalizerRepository = "repositories.code.railgrid.ai/finalizer"
 
 // FinalizerRepositoryRetain releases a registration without deleting the remote repository.
 const FinalizerRepositoryRetain = "repositories.code.railgrid.ai/retain-remote"
 
-// RetainsRemote reports whether this Repository only registers an existing remote.
+// RetainsRemote reports whether deleting this Repository leaves the remote
+// repository intact on the git host. It returns true unless
+// spec.deletionPolicy is explicitly Delete (and the legacy existing-only
+// annotation is not set to "true").
 func (r *Repository) RetainsRemote() bool {
-	return r.Annotations["code.railgrid.ai/existing-only"] == "true" || slices.Contains(r.Finalizers, FinalizerRepositoryRetain)
+	if r.Annotations[ExistingOnlyAnnotation] == "true" {
+		return true
+	}
+	return r.Spec.DeletionPolicy != DeletionPolicyDelete
 }

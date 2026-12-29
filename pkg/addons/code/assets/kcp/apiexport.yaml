@@ -52,7 +52,7 @@ spec:
       crd: {}
   - group: code.railgrid.ai
     name: repositories
-    schema: v261204-673e3c621.repositories.code.railgrid.ai
+    schema: v261229-6ccf27fb4.repositories.code.railgrid.ai
     storage:
       crd: {}
   - group: code.railgrid.ai

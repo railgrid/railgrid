@@ -73,13 +73,17 @@ export interface ConnectionDetail extends Connection {
   conditions: ConditionInfo[]
 }
 
+export type RepositoryDeletionPolicy = 'Retain' | 'Delete'
+
 export interface Repository {
   name: string
   uid?: string
   resourceVersion?: string
   /** Import intent from the registration metadata. */
   existingOnly?: boolean
-  /** The controller has installed a finalizer that retains the remote. */
+  /** Policy controlling whether deleting this Repository deletes the remote repository. */
+  deletionPolicy?: RepositoryDeletionPolicy
+  /** Whether deleting this Repository leaves the remote repository intact. */
   retainsRemote?: boolean
   deletionTimestamp?: string
   generation?: number

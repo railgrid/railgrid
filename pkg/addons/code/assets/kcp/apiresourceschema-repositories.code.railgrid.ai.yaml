@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-673e3c621.repositories.code.railgrid.ai
+  name: v261229-6ccf27fb4.repositories.code.railgrid.ai
 spec:
   group: code.railgrid.ai
   names:
@@ -79,6 +79,19 @@ spec:
                 DefaultBranch names the initial default branch. Empty uses the host
                 default (e.g. "main").
               maxLength: 255
+              type: string
+            deletionPolicy:
+              default: Retain
+              description: |-
+                DeletionPolicy controls whether deleting this Repository removes the
+                remote repository on the git host. Defaults to Retain so deleting a CR
+                never destroys git history unless explicitly opted in.
+
+                The legacy code.railgrid.ai/existing-only="true" annotation still
+                forces retention regardless of this field.
+              enum:
+              - Retain
+              - Delete
               type: string
             description:
               description: Description is set as the repository description on the

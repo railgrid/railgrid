@@ -113,6 +113,18 @@ func settleRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 		return nil
 	}
 	if deleteRepositoryRequested(p) && !strings.EqualFold(repo.GetAnnotations()[bindings.RepositoryAdoptedAnnotation], "true") {
+		// Opt into remote deletion explicitly: Repository defaults to Retain.
+		if policy, _, _ := unstructured.NestedString(repo.Object, "spec", "deletionPolicy"); policy != "Delete" {
+			if err := unstructured.SetNestedField(repo.Object, "Delete", "spec", "deletionPolicy"); err != nil {
+				return fmt.Errorf("setting deletionPolicy on Repository %q: %w", ref, err)
+			}
+			if err := c.Update(ctx, repo); err != nil {
+				if apierrors.IsNotFound(err) {
+					return nil
+				}
+				return fmt.Errorf("setting deletionPolicy on Repository %q: %w", ref, err)
+			}
+		}
 		if err := c.Delete(ctx, repo); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("deleting Repository %q: %w", ref, err)
 		}
