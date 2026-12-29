@@ -67,13 +67,34 @@ func (b *Backend) blobClient(ctx context.Context, cred backend.Credential, baseU
 }
 
 func (b *Backend) clientWithTimeout(ctx context.Context, cred backend.Credential, baseURL string, timeout time.Duration) (*gogithub.Client, error) {
+	return b.newClient(ctx, cred, baseURL, timeout, nil, func(auth http.RoundTripper, credHash [32]byte) http.RoundTripper {
+		return &sharedTransport{base: auth, cache: b.requestCache(), credential: credHash}
+	})
+}
+
+func (b *Backend) newClient(
+	ctx context.Context,
+	cred backend.Credential,
+	baseURL string,
+	timeout time.Duration,
+	baseTransport http.RoundTripper,
+	wrap func(auth http.RoundTripper, credHash [32]byte) http.RoundTripper,
+) (*gogithub.Client, error) {
 	if cred.Token == "" {
 		return nil, errors.New("github: empty credential token")
 	}
 	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: cred.Token})
-	httpClient := oauth2.NewClient(ctx, ts)
+	credHash := credentialHash(cred.Token)
+	var httpClient *http.Client
+	if baseTransport == nil {
+		httpClient = oauth2.NewClient(ctx, ts)
+		httpClient.Transport = wrap(httpClient.Transport, credHash)
+	} else {
+		httpClient = &http.Client{
+			Transport: wrap(&oauth2.Transport{Source: ts, Base: baseTransport}, credHash),
+		}
+	}
 	httpClient.Timeout = timeout
-	httpClient.Transport = &sharedTransport{base: httpClient.Transport, cache: b.requestCache(), credential: credentialHash(cred.Token)}
 	if baseURL == "" {
 		return gogithub.NewClient(httpClient), nil
 	}
