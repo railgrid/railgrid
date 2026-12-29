@@ -71,6 +71,7 @@ const (
 	maxDirectoryFilterLen  = 254
 	defaultClusterCacheTTL = 10 * time.Second
 	defaultUserCacheTTL    = 10 * time.Second
+	defaultCacheRPCTimeout = 15 * time.Second
 )
 
 // DirectoryMember is the read-only projection of one workspace member.
@@ -297,17 +298,21 @@ func (f directoryFilter) matches(m DirectoryMember) bool {
 
 // invalidateClusterIndex clears the cached clusterName -> Workspace snapshot
 // so workspace lifecycle changes on this replica are visible immediately.
+// Never blocks on an in-flight Workspaces().List RPC.
 func (m *Manager) invalidateClusterIndex() {
 	m.clusterIndexMu.Lock()
+	m.clusterIndexGen++
 	m.clusterIndexExpiry = time.Time{}
+	m.clusterIndex = nil
 	m.clusterIndexMu.Unlock()
 }
 
 // workspaceByCluster returns the live Ready Workspace backed by clusterName, or
 // nil when none exists. It serves lookups from a short-TTL snapshot of live
-// Ready workspaces so repeated requests — including sprays of distinct bogus
-// cluster IDs — trigger at most one Workspaces().List per TTL window and
-// allocate zero memory per unknown cluster ID.
+// Ready workspaces using singleflight (never holding the mutex across RPCs) so
+// repeated requests — including sprays of distinct bogus cluster IDs — trigger
+// at most one Workspaces().List per TTL window and allocate zero memory per
+// unknown cluster ID.
 func (m *Manager) workspaceByCluster(ctx context.Context, clusterName string) (*tenancyv1alpha1.Workspace, error) {
 	nowFn := m.now
 	if nowFn == nil {
@@ -315,37 +320,82 @@ func (m *Manager) workspaceByCluster(ctx context.Context, clusterName string) (*
 	}
 	ttl := m.clusterCacheTTL
 
-	m.clusterIndexMu.Lock()
-	defer m.clusterIndexMu.Unlock()
-
-	now := nowFn()
-	if ttl > 0 && now.Before(m.clusterIndexExpiry) {
-		if ws := m.clusterIndex[clusterName]; ws != nil {
-			return ws.DeepCopy(), nil
+	if ttl <= 0 {
+		list, err := m.client.Workspaces().List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		for i := range list.Items {
+			ws := &list.Items[i]
+			if ws.DeletionTimestamp != nil || ws.Status.Phase != tenancyv1alpha1.WorkspacePhaseReady || ws.Status.ClusterName == "" {
+				continue
+			}
+			if ws.Status.ClusterName == clusterName {
+				return ws.DeepCopy(), nil
+			}
 		}
 		return nil, nil
 	}
 
-	list, err := m.client.Workspaces().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	index := make(map[string]*tenancyv1alpha1.Workspace, len(list.Items))
-	for i := range list.Items {
-		ws := &list.Items[i]
-		if ws.DeletionTimestamp != nil || ws.Status.Phase != tenancyv1alpha1.WorkspacePhaseReady || ws.Status.ClusterName == "" {
-			continue
+	m.clusterIndexMu.Lock()
+	now := nowFn()
+	if now.Before(m.clusterIndexExpiry) && m.clusterIndex != nil {
+		ws := m.clusterIndex[clusterName]
+		m.clusterIndexMu.Unlock()
+		if ws != nil {
+			return ws.DeepCopy(), nil
 		}
-		index[ws.Status.ClusterName] = ws.DeepCopy()
+		return nil, nil
 	}
-	if ttl > 0 {
-		m.clusterIndex = index
-		m.clusterIndexExpiry = now.Add(ttl)
+	m.clusterIndexMu.Unlock()
+
+	ch := m.clusterIndexSF.DoChan("workspaces", func() (any, error) {
+		m.clusterIndexMu.Lock()
+		reqNow := nowFn()
+		if reqNow.Before(m.clusterIndexExpiry) && m.clusterIndex != nil {
+			snap := m.clusterIndex
+			m.clusterIndexMu.Unlock()
+			return snap, nil
+		}
+		gen := m.clusterIndexGen
+		m.clusterIndexMu.Unlock()
+
+		listCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultCacheRPCTimeout)
+		defer cancel()
+		list, err := m.client.Workspaces().List(listCtx, metav1.ListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		index := make(map[string]*tenancyv1alpha1.Workspace, len(list.Items))
+		for i := range list.Items {
+			ws := &list.Items[i]
+			if ws.DeletionTimestamp != nil || ws.Status.Phase != tenancyv1alpha1.WorkspacePhaseReady || ws.Status.ClusterName == "" {
+				continue
+			}
+			index[ws.Status.ClusterName] = ws.DeepCopy()
+		}
+		m.clusterIndexMu.Lock()
+		if m.clusterIndexGen == gen {
+			m.clusterIndex = index
+			m.clusterIndexExpiry = reqNow.Add(ttl)
+		}
+		m.clusterIndexMu.Unlock()
+		return index, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		index := res.Val.(map[string]*tenancyv1alpha1.Workspace)
+		if ws := index[clusterName]; ws != nil {
+			return ws.DeepCopy(), nil
+		}
+		return nil, nil
 	}
-	if ws := index[clusterName]; ws != nil {
-		return ws.DeepCopy(), nil
-	}
-	return nil, nil
 }
 
 // ifNoneMatchMatches reports whether any If-None-Match header value matches
@@ -374,35 +424,137 @@ func ifNoneMatchMatches(values []string, current string) bool {
 }
 
 // invalidateUserIndex clears the cached User metadata snapshot so user
-// deletions on this replica are visible immediately.
+// deletions on this replica are visible immediately. Never blocks on an
+// in-flight Users().List RPC.
 func (m *Manager) invalidateUserIndex() {
 	m.userIndexMu.Lock()
-	m.userIndexExpiry = time.Time{}
+	m.userIndexGen++
+	m.userSnapshot = nil
 	m.userIndexMu.Unlock()
 }
 
-// cachedUserMetaSnapshot returns immutable snapshots of active User metadata
-// and deleting User names. Repeated directory reads trigger at most one
-// Users().List per userCacheTTL window.
-func (m *Manager) cachedUserMetaSnapshot(ctx context.Context) (map[string]userMeta, map[string]bool, error) {
+// resolveCachedUser resolves name against the snapshot's immutable maps, its
+// lazy miss overlay, and finally a live Users().Get on miss so newly created
+// users appear immediately while genuine orphans are negative-cached for the
+// snapshot's TTL window.
+func (s *userMetaSnapshot) resolveCachedUser(ctx context.Context, getUser func(context.Context, string) (*tenancyv1alpha1.User, error), name string) (userMeta, bool, error) {
+	if meta, ok := s.active[name]; ok {
+		return meta, true, nil
+	}
+	if s.deleting[name] {
+		return userMeta{}, false, nil
+	}
+
+	s.extraMu.RLock()
+	if meta, ok := s.extraActive[name]; ok {
+		s.extraMu.RUnlock()
+		return meta, true, nil
+	}
+	if s.extraDeleting[name] || s.extraMissing[name] {
+		s.extraMu.RUnlock()
+		return userMeta{}, false, nil
+	}
+	s.extraMu.RUnlock()
+
+	u, err := getUser(ctx, name)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			s.extraMu.Lock()
+			if s.extraMissing == nil {
+				s.extraMissing = map[string]bool{}
+			}
+			s.extraMissing[name] = true
+			s.extraMu.Unlock()
+			return userMeta{}, false, nil
+		}
+		return userMeta{}, false, err
+	}
+	if u.DeletionTimestamp != nil {
+		s.extraMu.Lock()
+		if s.extraDeleting == nil {
+			s.extraDeleting = map[string]bool{}
+		}
+		s.extraDeleting[name] = true
+		s.extraMu.Unlock()
+		return userMeta{}, false, nil
+	}
+	meta := metaOf(u)
+	s.extraMu.Lock()
+	if s.extraActive == nil {
+		s.extraActive = map[string]userMeta{}
+	}
+	s.extraActive[name] = meta
+	s.extraMu.Unlock()
+	return meta, true, nil
+}
+
+// cachedUserMetaSnapshot returns a short-TTL snapshot of active User metadata
+// and deleting User names using singleflight (never holding the mutex across
+// RPCs). Repeated directory reads trigger at most one Users().List per
+// userCacheTTL window, while individual misses fall back to Users().Get via
+// resolveCachedUser.
+func (m *Manager) cachedUserMetaSnapshot(ctx context.Context) (*userMetaSnapshot, error) {
 	nowFn := m.now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
 	ttl := m.userCacheTTL
 
+	if ttl <= 0 {
+		usersList, err := m.client.Users().List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		return newUserMetaSnapshot(usersList, time.Time{}), nil
+	}
+
 	m.userIndexMu.Lock()
-	defer m.userIndexMu.Unlock()
-
 	now := nowFn()
-	if ttl > 0 && now.Before(m.userIndexExpiry) {
-		return m.userIndex, m.userDeleting, nil
+	if m.userSnapshot != nil && now.Before(m.userSnapshot.expiry) {
+		snap := m.userSnapshot
+		m.userIndexMu.Unlock()
+		return snap, nil
 	}
+	m.userIndexMu.Unlock()
 
-	usersList, err := m.client.Users().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, nil, err
+	ch := m.userIndexSF.DoChan("users", func() (any, error) {
+		m.userIndexMu.Lock()
+		reqNow := nowFn()
+		if m.userSnapshot != nil && reqNow.Before(m.userSnapshot.expiry) {
+			snap := m.userSnapshot
+			m.userIndexMu.Unlock()
+			return snap, nil
+		}
+		gen := m.userIndexGen
+		m.userIndexMu.Unlock()
+
+		listCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultCacheRPCTimeout)
+		defer cancel()
+		usersList, err := m.client.Users().List(listCtx, metav1.ListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		snap := newUserMetaSnapshot(usersList, reqNow.Add(ttl))
+		m.userIndexMu.Lock()
+		if m.userIndexGen == gen {
+			m.userSnapshot = snap
+		}
+		m.userIndexMu.Unlock()
+		return snap, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*userMetaSnapshot), nil
 	}
+}
+
+func newUserMetaSnapshot(usersList *tenancyv1alpha1.UserList, expiry time.Time) *userMetaSnapshot {
 	active := make(map[string]userMeta, len(usersList.Items))
 	deleting := make(map[string]bool)
 	for i := range usersList.Items {
@@ -413,12 +565,11 @@ func (m *Manager) cachedUserMetaSnapshot(ctx context.Context) (map[string]userMe
 		}
 		active[u.Name] = metaOf(u)
 	}
-	if ttl > 0 {
-		m.userIndex = active
-		m.userDeleting = deleting
-		m.userIndexExpiry = now.Add(ttl)
+	return &userMetaSnapshot{
+		active:   active,
+		deleting: deleting,
+		expiry:   expiry,
 	}
-	return active, deleting, nil
 }
 
 type memberEntryOptions struct {
@@ -433,14 +584,21 @@ type memberEntryOptions struct {
 // truth while preserving each endpoint's filtering and error semantics.
 func (m *Manager) buildMemberEntries(ctx context.Context, roles, invites map[string]string, opts memberEntryOptions) ([]DirectoryMember, error) {
 	var (
+		snap          *userMetaSnapshot
 		activeUsers   map[string]userMeta
 		deletingUsers map[string]bool
 	)
 	if opts.useCache {
 		var err error
-		activeUsers, deletingUsers, err = m.cachedUserMetaSnapshot(ctx)
-		if err != nil && opts.requireUsers {
-			return nil, err
+		snap, err = m.cachedUserMetaSnapshot(ctx)
+		if err != nil {
+			if opts.requireUsers {
+				return nil, err
+			}
+			activeUsers = map[string]userMeta{}
+		} else {
+			activeUsers = snap.active
+			deletingUsers = snap.deleting
 		}
 	} else {
 		usersList, err := m.client.Users().List(ctx, metav1.ListOptions{})
@@ -479,6 +637,23 @@ func (m *Manager) buildMemberEntries(ctx context.Context, roles, invites map[str
 			inviteEmail := invites[name]
 			if inviteEmail != "" {
 				meta = userMeta{Email: inviteEmail, RBACIdentity: "railgrid:" + inviteEmail}
+			} else if opts.useCache && snap != nil {
+				resolved, active, getErr := snap.resolveCachedUser(ctx, func(ctx context.Context, userName string) (*tenancyv1alpha1.User, error) {
+					return m.client.Users().Get(ctx, userName, metav1.GetOptions{})
+				}, name)
+				if getErr != nil {
+					if opts.requireUsers {
+						return nil, getErr
+					}
+					if opts.omitOrphans {
+						continue
+					}
+				} else if active {
+					meta = resolved
+				} else if opts.omitOrphans {
+					// Confirmed missing (orphan) or deleting User CR: omit.
+					continue
+				}
 			} else if opts.omitOrphans {
 				// Orphan membership whose User CR is already gone (and not a
 				// pending email invitation): omit ghost entries.

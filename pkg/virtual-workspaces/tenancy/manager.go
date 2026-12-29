@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -101,19 +102,25 @@ type Manager struct {
 	// clusterIndex caches Ready Workspace lookups by kcp logical cluster name
 	// for a short TTL so cluster-addressed directory calls (including bogus
 	// cluster IDs) never trigger unbounded full-platform Workspaces().List calls.
+	// The mutex is never held across kcp RPCs; clusterIndexGen guards against
+	// an in-flight list racing with invalidateClusterIndex.
 	clusterIndexMu     sync.Mutex
+	clusterIndexGen    uint64
 	clusterIndex       map[string]*tenancyv1alpha1.Workspace
 	clusterIndexExpiry time.Time
+	clusterIndexSF     singleflight.Group
 	clusterCacheTTL    time.Duration
-	// userIndex caches User CR metadata snapshots for a short TTL so repeated
-	// directory reads never trigger unbounded full-platform Users().List calls.
-	// Maps stored here are immutable once published.
-	userIndexMu     sync.Mutex
-	userIndex       map[string]userMeta
-	userDeleting    map[string]bool
-	userIndexExpiry time.Time
-	userCacheTTL    time.Duration
-	now             func() time.Time
+	// userSnapshot caches User CR metadata snapshots for a short TTL so
+	// repeated directory reads never trigger unbounded full-platform
+	// Users().List calls. The mutex is never held across kcp RPCs;
+	// userIndexGen guards against an in-flight list racing with
+	// invalidateUserIndex.
+	userIndexMu  sync.Mutex
+	userIndexGen uint64
+	userSnapshot *userMetaSnapshot
+	userIndexSF  singleflight.Group
+	userCacheTTL time.Duration
+	now          func() time.Time
 	// kubeconfig is how this hub's workspaces are reached from outside.
 	kubeconfig kubeconfig.Options
 	// awaitBudget is how long a call waits for the controllers to make what
@@ -330,6 +337,20 @@ func (m *Manager) resolveUser(ctx context.Context, identifier string) (*tenancyv
 // userMeta is the human-facing slice of a User CR that membership views
 // carry alongside the CR name: the kcp RBAC subject, plus email and display
 // name so member lists can label `static-user-47b9dce0…` as an actual person.
+// userMetaSnapshot holds immutable maps from a Users().List call alongside a
+// lock-protected lazy overlay for single-user misses (newly created users or
+// genuine orphans) so new members appear immediately without full relists.
+type userMetaSnapshot struct {
+	active   map[string]userMeta
+	deleting map[string]bool
+	expiry   time.Time
+
+	extraMu       sync.RWMutex
+	extraActive   map[string]userMeta
+	extraDeleting map[string]bool
+	extraMissing  map[string]bool
+}
+
 type userMeta struct {
 	RBACIdentity string
 	Email        string

@@ -12,7 +12,8 @@ const mod = { exports: {} }
 // The API origin the console learned from the hub: the one place this module imports.
 const apiOrigin = 'https://api.example'
 const require = name => {
-  if (name.endsWith('/lib/apiOrigin')) return { apiOrigin: () => apiOrigin }
+  const clean = name.replace(/\.ts$/, '')
+  if (clean.endsWith('/lib/apiOrigin')) return { apiOrigin: () => apiOrigin }
   throw new Error(`unexpected import ${name}`)
 }
 new Function('module', 'exports', 'require', outputText)(mod, mod.exports, require)

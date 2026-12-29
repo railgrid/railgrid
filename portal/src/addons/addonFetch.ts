@@ -35,7 +35,7 @@
 // A relative import: this file is built into the add-ons' micro-frontends
 // too, through their @portal alias, where the console's @ alias does not
 // exist.
-import { apiOrigin } from '../lib/apiOrigin'
+import { apiOrigin } from '../lib/apiOrigin.ts'
 
 // Where the hub serves the bundles' files on the console's origin: the same
 // as addonScript.ts CORE_ADDONS_UI and ORGANIZATION_ADDONS_UI (repeated so

@@ -3,7 +3,7 @@
 // bundles it cleanly into standalone add-on scaffolds.
 
 import { computed, getCurrentScope, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
-import { workspaceDirectoryPath, type AddonFetch } from '../addons/addonFetch.ts'
+import { workspaceDirectoryPath } from '../addons/addonFetch.ts'
 import type { DockMember } from '../addons/dockContext.ts'
 
 export const DEFAULT_DIRECTORY_TTL_MS = 30_000
@@ -28,10 +28,12 @@ export interface WorkspaceDirectoryResult {
   available: boolean
 }
 
+export type WorkspaceDirectoryFetch = (input: string, init?: RequestInit) => Promise<Response>
+
 export interface WorkspaceDirectoryContext {
   cluster?: string
   publicShare?: unknown
-  fetch?: AddonFetch
+  fetch?: WorkspaceDirectoryFetch
   members?: () => Promise<DockMember[]>
 }
 
@@ -45,20 +47,43 @@ interface CacheEntry {
   members: WorkspaceDirectoryMember[]
   available: boolean
   at: number
+  generation: number
 }
 
-const directoryCache = new Map<string, CacheEntry>()
-const inflightRequests = new Map<string, Promise<WorkspaceDirectoryResult>>()
+interface TransportBucket {
+  cache: Map<string, CacheEntry>
+  inflight: Map<string, Promise<WorkspaceDirectoryResult>>
+}
+
+const transportBuckets = new WeakMap<object, TransportBucket>()
+let clearEpoch = 0
+let globalClearEpoch = 0
+const clusterClearEpoch = new Map<string, number>()
+
+function currentGeneration(cluster: string): number {
+  return Math.max(globalClearEpoch, clusterClearEpoch.get(cluster) ?? 0)
+}
+
+function getTransportBucket(transport: object): TransportBucket {
+  let bucket = transportBuckets.get(transport)
+  if (!bucket) {
+    bucket = { cache: new Map(), inflight: new Map() }
+    transportBuckets.set(transport, bucket)
+  }
+  return bucket
+}
 
 /** Clears cached workspace directory entries (all clusters when omitted). */
 export function clearWorkspaceDirectoryCache(cluster?: string): void {
   if (cluster) {
-    directoryCache.delete(cluster)
-    inflightRequests.delete(cluster)
+    const key = cluster.trim()
+    if (key) {
+      clusterClearEpoch.set(key, ++clearEpoch)
+    }
     return
   }
-  directoryCache.clear()
-  inflightRequests.clear()
+  globalClearEpoch = ++clearEpoch
+  clusterClearEpoch.clear()
 }
 
 // Cross-bundle-safe check: micro-frontends and the Console host are separate
@@ -133,22 +158,27 @@ function cloneMembers(members: readonly WorkspaceDirectoryMember[]): WorkspaceDi
   return members.map(member => ({ ...member }))
 }
 
-async function fallbackToLegacyMembers(ctx: WorkspaceDirectoryContext): Promise<WorkspaceDirectoryResult> {
+interface LoadedDirectoryResult extends WorkspaceDirectoryResult {
+  cacheable: boolean
+}
+
+async function fallbackToLegacyMembers(ctx: WorkspaceDirectoryContext): Promise<LoadedDirectoryResult> {
   if (typeof ctx.members !== 'function') {
-    return { members: [], available: false }
+    return { members: [], available: false, cacheable: true }
   }
   try {
     const raw = await ctx.members()
     const members = Array.isArray(raw)
       ? raw.map(normalizeDockMember).filter((m): m is WorkspaceDirectoryMember => m !== null)
       : []
-    return { members, available: true }
+    return { members, available: true, cacheable: true }
   } catch {
-    return { members: [], available: false }
+    // Transient legacy members() errors must not be negatively cached for TTL.
+    return { members: [], available: false, cacheable: false }
   }
 }
 
-async function loadDirectory(ctx: WorkspaceDirectoryContext, cluster: string): Promise<WorkspaceDirectoryResult> {
+async function loadDirectory(ctx: WorkspaceDirectoryContext, cluster: string): Promise<LoadedDirectoryResult> {
   if (typeof ctx.fetch === 'function') {
     try {
       const response = await ctx.fetch(workspaceDirectoryPath(cluster))
@@ -157,7 +187,7 @@ async function loadDirectory(ctx: WorkspaceDirectoryContext, cluster: string): P
         const members = Array.isArray(body?.members)
           ? body.members.map(normalizeDirectoryMember).filter((m): m is WorkspaceDirectoryMember => m !== null)
           : []
-        return { members, available: true }
+        return { members, available: true, cacheable: true }
       }
       if (response.status === 404 || response.status === 405) {
         return fallbackToLegacyMembers(ctx)
@@ -177,12 +207,15 @@ async function loadDirectory(ctx: WorkspaceDirectoryContext, cluster: string): P
  * Fetches the effective read-only member directory for `ctx.cluster`.
  *
  * - Immediately returns `{ members: [], available: false }` when `ctx.cluster`
- *   is empty or `ctx.publicShare` is set (zero network calls).
- * - Deduplicates concurrent in-flight requests per cluster and caches results
- *   for `ttlMs` (default 30s).
+ *   is empty, `ctx.publicShare` is set, or no transport (`ctx.fetch` /
+ *   `ctx.members`) is bound yet (zero network calls, not cached).
+ * - Deduplicates concurrent in-flight requests and caches results per
+ *   `(transport, cluster)` for `ttlMs` (default 30s) so session/context swaps
+ *   never leak a prior user's cached directory.
  * - On older Console hosts where `/directory` is denied (`ADDON_FETCH_DENIED`)
  *   or returns `404`/`405`, degrades gracefully to `ctx.members()` if present
- *   or `{ members: [], available: false }` without throwing.
+ *   or `{ members: [], available: false }` without throwing. Transient
+ *   `ctx.members()` failures are not negatively cached.
  */
 export async function fetchWorkspaceDirectory(
   ctx: WorkspaceDirectoryContext | null | undefined,
@@ -198,15 +231,24 @@ export async function fetchWorkspaceDirectory(
   if (!cluster) {
     return { members: [], available: false }
   }
+  const transport = typeof ctx.fetch === 'function'
+    ? ctx.fetch
+    : (typeof ctx.members === 'function' ? ctx.members : null)
+  if (!transport) {
+    return { members: [], available: false }
+  }
+
+  const bucket = getTransportBucket(transport)
+  const generation = currentGeneration(cluster)
   const ttlMs = options.ttlMs ?? DEFAULT_DIRECTORY_TTL_MS
   if (!options.forceRefresh && ttlMs > 0) {
-    const cached = directoryCache.get(cluster)
-    if (cached && Date.now() - cached.at < ttlMs) {
+    const cached = bucket.cache.get(cluster)
+    if (cached && cached.generation === generation && Date.now() - cached.at < ttlMs) {
       return { members: cloneMembers(cached.members), available: cached.available }
     }
   }
   if (!options.forceRefresh) {
-    const pending = inflightRequests.get(cluster)
+    const pending = bucket.inflight.get(cluster)
     if (pending) {
       const result = await raceWithSignal(pending, options.signal)
       return { members: cloneMembers(result.members), available: result.available }
@@ -215,26 +257,27 @@ export async function fetchWorkspaceDirectory(
 
   const tracked = loadDirectory(ctx, cluster).then(
     resolved => {
-      if (inflightRequests.get(cluster) === tracked) {
-        inflightRequests.delete(cluster)
+      if (bucket.inflight.get(cluster) === tracked) {
+        bucket.inflight.delete(cluster)
       }
-      if (ttlMs > 0) {
-        directoryCache.set(cluster, {
+      if (ttlMs > 0 && resolved.cacheable && currentGeneration(cluster) === generation) {
+        bucket.cache.set(cluster, {
           members: cloneMembers(resolved.members),
           available: resolved.available,
           at: Date.now(),
+          generation,
         })
       }
-      return resolved
+      return { members: resolved.members, available: resolved.available }
     },
     err => {
-      if (inflightRequests.get(cluster) === tracked) {
-        inflightRequests.delete(cluster)
+      if (bucket.inflight.get(cluster) === tracked) {
+        bucket.inflight.delete(cluster)
       }
       throw err
     },
   )
-  inflightRequests.set(cluster, tracked)
+  bucket.inflight.set(cluster, tracked)
   const result = await raceWithSignal(tracked, options.signal)
   return { members: cloneMembers(result.members), available: result.available }
 }
@@ -389,7 +432,10 @@ export function useWorkspaceDirectory(
   watch(
     () => {
       const ctx = getContext()
-      return !ctx || ctx.publicShare ? '' : (ctx.cluster?.trim() ?? '')
+      const key = !ctx || ctx.publicShare ? '' : (ctx.cluster?.trim() ?? '')
+      const fetchFn = typeof ctx?.fetch === 'function' ? ctx.fetch : null
+      const membersFn = typeof ctx?.members === 'function' ? ctx.members : null
+      return [key, fetchFn, membersFn] as const
     },
     () => {
       void runFetch(false)

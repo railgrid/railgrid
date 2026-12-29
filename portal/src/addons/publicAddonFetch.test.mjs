@@ -13,8 +13,9 @@ function loadTS(filename, requireMap) {
     })
     const mod = { exports: {} }
     new Function('module', 'exports', 'require', outputText)(mod, mod.exports, (name) => {
+      const clean = name.replace(/\.ts$/, '')
       for (const [suffix, value] of Object.entries(requireMap)) {
-        if (name.endsWith(suffix)) return value
+        if (clean.endsWith(suffix)) return value
       }
       throw new Error(`unexpected import ${name}`)
     })

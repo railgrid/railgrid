@@ -36,7 +36,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -373,46 +372,18 @@ func (c *Client) Lookup(ctx context.Context, identifier string) (*Member, error)
 }
 
 func (c *Client) fetch(ctx context.Context, query url.Values) (*WorkspaceDirectory, error) {
-	reqCtx := ctx
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		reqCtx, cancel = context.WithTimeout(ctx, DefaultTimeout)
-		defer cancel()
-	}
 	target := c.endpoint
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
+	dir, _, statusCode, err := fetchConditional(ctx, c.httpClient, target, "")
 	if err != nil {
-		return nil, fmt.Errorf("directory: creating request: %w", err)
+		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("directory: %w", err)
+	if statusCode == http.StatusNotModified {
+		return nil, errors.New("directory: unexpected 304 without conditional header")
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("directory: reading response: %w", err)
-	}
-	if len(payload) > MaxResponseBytes {
-		return nil, fmt.Errorf("directory: response exceeds %d bytes", MaxResponseBytes)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, mapStatusError(resp.StatusCode, payload)
-	}
-	var out WorkspaceDirectory
-	if err := json.Unmarshal(payload, &out); err != nil {
-		return nil, fmt.Errorf("directory: decoding response: %w", err)
-	}
-	if out.Members == nil {
-		out.Members = []Member{}
-	}
-	return &out, nil
+	return dir, nil
 }
 
 func mapStatusError(code int, payload []byte) error {

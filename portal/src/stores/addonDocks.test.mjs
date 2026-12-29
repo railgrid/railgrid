@@ -181,14 +181,16 @@ test('members are the workspace directory entries as docks see them, read once f
   }
 })
 
-test('members fall back to membershipsURL when an older hub returns 404 for the directory', async () => {
-  const { store, calls } = setup(async url => (String(url).startsWith('/directory/') ? new Response('{}', { status: 404 }) : new Response(JSON.stringify(memberships))))
-  const listed = await store.listMembers()
-  assert.deepEqual(listed, [
-    { user: 'ada', rbacIdentity: 'railgrid:ada', email: 'ada@example.com', displayName: 'Ada Lovelace' },
-    { user: 'bob' },
-  ])
-  assert.deepEqual(calls, ['/directory/c-1', '/memberships/org-1:ws-1'])
+test('members fall back to membershipsURL when an older hub returns 404 or 405 for the directory', async () => {
+  for (const status of [404, 405]) {
+    const { store, calls } = setup(async url => (String(url).startsWith('/directory/') ? new Response('{}', { status }) : new Response(JSON.stringify(memberships))))
+    const listed = await store.listMembers()
+    assert.deepEqual(listed, [
+      { user: 'ada', rbacIdentity: 'railgrid:ada', email: 'ada@example.com', displayName: 'Ada Lovelace' },
+      { user: 'bob' },
+    ])
+    assert.deepEqual(calls, ['/directory/c-1', '/memberships/org-1:ws-1'])
+  }
 })
 
 test('a failed member list rejects and is not kept', async () => {

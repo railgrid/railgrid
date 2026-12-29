@@ -61,8 +61,8 @@ func (b *Bootstrapper) AuthorizeWorkspaceDirectory(ctx context.Context, orgUUID,
 	if err != nil {
 		return false, fmt.Errorf("getting shared kcp transport: %w", err)
 	}
-	httpClient := &http.Client{Transport: transport}
 	wsCfg := b.ChildWorkspaceConfig(orgUUID, wsUUID)
+	httpClient := &http.Client{Transport: transport, Timeout: wsCfg.Timeout}
 	if saCluster == clusterName {
 		kube, err := kubernetes.NewForConfigAndClient(wsCfg, httpClient)
 		if err != nil {

@@ -180,5 +180,84 @@ test('useWorkspaceDirectory resets and refetches on cluster changes and skips pu
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(calls.length, 2)
   assert.equal(calls[1], '/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/workspaces/c-2/directory')
+
+  // Replacing ctx.fetch (e.g. session swap) refetches even on the same cluster.
+  const calls2 = []
+  ctxRef.value = {
+    cluster: 'c-2',
+    fetch: async url => {
+      calls2.push(url)
+      return new Response(JSON.stringify({ members: [{ userId: 'u-bob', displayName: 'Bob New', role: 'member' }] }), { status: 200 })
+    },
+  }
+  await nextTick()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls2.length, 1)
+  assert.equal(dirState.displayNameFor('u-bob'), 'Bob New')
+
+  // Late-attached ctx.fetch triggers a fetch when previously absent.
+  const calls3 = []
+  ctxRef.value = { cluster: 'c-3' }
+  await nextTick()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(dirState.available.value, false)
+  ctxRef.value = {
+    cluster: 'c-3',
+    fetch: async url => {
+      calls3.push(url)
+      return new Response(JSON.stringify({ members: sampleMembers }), { status: 200 })
+    },
+  }
+  await nextTick()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls3.length, 1)
+  assert.equal(dirState.available.value, true)
   scope.stop()
+})
+
+test('fetchWorkspaceDirectory isolates caches per transport and does not negatively cache transient ctx.members errors', async () => {
+  clearWorkspaceDirectoryCache()
+  let hitsA = 0
+  let hitsB = 0
+  const fetchA = async () => {
+    hitsA += 1
+    return new Response(JSON.stringify({ members: [{ userId: 'u-a', displayName: 'User A', role: 'admin' }] }), { status: 200 })
+  }
+  const fetchB = async () => {
+    hitsB += 1
+    return new Response(JSON.stringify({ members: [{ userId: 'u-b', displayName: 'User B', role: 'member' }] }), { status: 200 })
+  }
+  const rA = await fetchWorkspaceDirectory({ cluster: 'shared-cluster', fetch: fetchA })
+  const rB = await fetchWorkspaceDirectory({ cluster: 'shared-cluster', fetch: fetchB })
+  assert.equal(hitsA, 1)
+  assert.equal(hitsB, 1)
+  assert.equal(rA.members[0].userId, 'u-a')
+  assert.equal(rB.members[0].userId, 'u-b')
+
+  // Transient ctx.members() error must not be cached for 30s.
+  let shouldFail = true
+  let memberCalls = 0
+  const ctx = {
+    cluster: 'legacy-cluster',
+    fetch: async () => new Response('{}', { status: 404 }),
+    members: async () => {
+      memberCalls += 1
+      if (shouldFail) throw new Error('temporary network hiccup')
+      return [{ user: 'ada', displayName: 'Ada' }]
+    },
+  }
+  const first = await fetchWorkspaceDirectory(ctx)
+  assert.deepEqual(first, { members: [], available: false })
+  shouldFail = false
+  const second = await fetchWorkspaceDirectory(ctx)
+  assert.equal(memberCalls, 2)
+  assert.equal(second.available, true)
+  assert.equal(second.members[0].userId, 'ada')
+
+  // clearWorkspaceDirectoryCache(cluster) invalidates even within the same transport bucket.
+  await fetchWorkspaceDirectory({ cluster: 'shared-cluster', fetch: fetchA })
+  assert.equal(hitsA, 1)
+  clearWorkspaceDirectoryCache('shared-cluster')
+  await fetchWorkspaceDirectory({ cluster: 'shared-cluster', fetch: fetchA })
+  assert.equal(hitsA, 2)
 })

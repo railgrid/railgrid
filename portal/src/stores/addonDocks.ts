@@ -178,7 +178,7 @@ export const useAddonDocksStore = defineStore('addonDocks', () => {
             const payload = await dirResp.json() as { members?: Array<{ userId?: string; rbacIdentity?: string; email?: string; displayName?: string }> }
             return (payload.members ?? []).map(directoryDockMember).filter((m): m is DockMember => m !== null)
           }
-          if (dirResp.status !== 404) {
+          if (dirResp.status !== 404 && dirResp.status !== 405) {
             throw new Error((await statusMessage(dirResp)) || `Could not list the workspace's members (HTTP ${dirResp.status}).`)
           }
         }

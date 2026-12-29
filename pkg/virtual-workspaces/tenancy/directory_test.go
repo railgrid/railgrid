@@ -23,14 +23,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/client-go/rest"
+	ktesting "k8s.io/client-go/testing"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/directory"
@@ -297,6 +301,145 @@ func TestWorkspaceDirectoryCachesUserMetadataSnapshot(t *testing.T) {
 	call()
 	if got := countUserLists(); got != 3 {
 		t.Fatalf("after TTL expiry, Users().List count = %d, want 3", got)
+	}
+}
+
+func TestWorkspaceDirectoryWarmCacheResolvesNewUsersAndNegativeCachesOrphans(t *testing.T) {
+	e := newEnv(t)
+	now := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	e.mgr.now = func() time.Time { return now }
+	e.mgr.userCacheTTL = 10 * time.Second
+
+	e.user("alice", func(u *tenancyv1alpha1.User) { u.Spec.Name = "Alice" })
+	e.user("bob", func(u *tenancyv1alpha1.User) { u.Spec.Name = "Bob" })
+	e.org("o1")
+	e.workspace("o1", "w1")
+	e.join("alice", "o1", "", admin)
+	e.join("bob", "o1", "w1", member)
+
+	sub := &workspaceDirectory{mgr: e.mgr}
+	h, err := sub.Connect(as("bob"), "cluster-w1", nil, nil)
+	wantCode(t, err, 0)
+	e.client.ClearActions()
+
+	fetch := func() WorkspaceDirectory {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var out WorkspaceDirectory
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	countActions := func(verb, resource string) int {
+		n := 0
+		for _, a := range e.client.Actions() {
+			if a.GetVerb() == verb && a.GetResource().Resource == resource {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Warm the snapshot.
+	if got := len(fetch().Members); got != 2 {
+		t.Fatalf("initial members = %d, want 2", got)
+	}
+	if got := countActions("list", "users"); got != 1 {
+		t.Fatalf("initial Users().List count = %d, want 1", got)
+	}
+
+	// Create a brand-new user + membership without InviteEmailAnnotation while cache is warm.
+	e.user("carol", func(u *tenancyv1alpha1.User) { u.Spec.Name = "Carol New" })
+	e.join("carol", "o1", "w1", member)
+	// Also create a genuine orphan membership with no User CR.
+	e.join("ghost", "o1", "w1", member)
+
+	got1 := fetch()
+	names := make([]string, 0, len(got1.Members))
+	for _, m := range got1.Members {
+		names = append(names, m.UserID)
+	}
+	if strings.Join(names, ",") != "alice,bob,carol" {
+		t.Fatalf("warm cache members = %v, want [alice bob carol]", names)
+	}
+	if listCount, getCount := countActions("list", "users"), countActions("get", "users"); listCount != 1 || getCount != 2 {
+		t.Fatalf("after miss resolution: list=%d get=%d, want 1/2", listCount, getCount)
+	}
+
+	// Repeated read within TTL reuses both the positive overlay (carol) and negative cache (ghost).
+	got2 := fetch()
+	if len(got2.Members) != 3 {
+		t.Fatalf("second warm read members = %d, want 3", len(got2.Members))
+	}
+	if listCount, getCount := countActions("list", "users"), countActions("get", "users"); listCount != 1 || getCount != 2 {
+		t.Fatalf("repeated warm read triggered RPCs: list=%d get=%d, want 1/2", listCount, getCount)
+	}
+}
+
+func TestWorkspaceDirectorySingleflightAndCancelIsolation(t *testing.T) {
+	e := newEnv(t)
+	now := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	e.mgr.now = func() time.Time { return now }
+	e.mgr.userCacheTTL = 10 * time.Second
+
+	e.user("alice", func(u *tenancyv1alpha1.User) { u.Spec.Name = "Alice" })
+	e.org("o1")
+	e.workspace("o1", "w1")
+	e.join("alice", "o1", "", admin)
+
+	var lists atomic.Int32
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	e.client.PrependReactor("list", "users", func(ktesting.Action) (bool, runtime.Object, error) {
+		lists.Add(1)
+		enteredOnce.Do(func() { close(entered) })
+		<-release
+		return false, nil, nil
+	})
+
+	const callers = 8
+	var wg sync.WaitGroup
+	errCh := make(chan error, callers)
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	for i := range callers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			ctx := context.Background()
+			if idx == 0 {
+				ctx = cancelCtx
+			}
+			_, callErr := e.mgr.cachedUserMetaSnapshot(ctx)
+			errCh <- callErr
+		}(i)
+	}
+	<-entered
+	cancel()
+	time.Sleep(15 * time.Millisecond)
+	releaseOnce.Do(func() { close(release) })
+	wg.Wait()
+	close(errCh)
+
+	var canceled, succeeded int
+	for callErr := range errCh {
+		switch {
+		case callErr == nil:
+			succeeded++
+		case errors.Is(callErr, context.Canceled):
+			canceled++
+		default:
+			t.Fatalf("unexpected error: %v", callErr)
+		}
+	}
+	if lists.Load() != 1 || succeeded != callers-1 || canceled != 1 {
+		t.Fatalf("singleflight: lists=%d succeeded=%d canceled=%d, want 1/%d/1", lists.Load(), succeeded, canceled, callers-1)
 	}
 }
 
