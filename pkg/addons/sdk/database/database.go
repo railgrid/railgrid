@@ -108,6 +108,28 @@ type Options struct {
 	// refusing it (EnvDisposable). Unset, EnvDisposable is read when the
 	// add-on starts.
 	Disposable bool
+	// UnscopedTables lists tables that intentionally omit the workspace
+	// column (such as opaque-token lookup tables used with ResolveWorkspace).
+	// A table may also be opted out inside a migration SQL file with a
+	// "-- railgrid:unscoped <table_name>" comment directive.
+	UnscopedTables []string
+}
+
+// Option configures a DB created by New or Open.
+type Option func(*Options)
+
+// WithUnscopedTables explicitly opts tables out of the requirement that every
+// user table in the schema carry a workspace column for row-level security
+// (for example, an opaque-token lookup index used with ResolveWorkspace).
+//
+// Tables may also be opted out inside a migration SQL file using the comment
+// directive:
+//
+//	-- railgrid:unscoped <table_name>
+func WithUnscopedTables(tables ...string) Option {
+	return func(o *Options) {
+		o.UnscopedTables = append(o.UnscopedTables, tables...)
+	}
 }
 
 // DB is an add-on's database. New makes one that is not connected yet: the
@@ -126,15 +148,24 @@ type DB struct {
 
 // New is the database of opts, not connected. Its migrations are read now;
 // a migration of a name Migrate cannot order is the reason it is not ready.
-func New(opts Options) *DB {
+func New(opts Options, extra ...Option) *DB {
+	opts.UnscopedTables = append([]string(nil), opts.UnscopedTables...)
+	for _, opt := range extra {
+		if opt != nil {
+			opt(&opts)
+		}
+	}
 	d := &DB{opts: opts, reason: errors.New("not started")}
 	d.migrations, d.invalid = readMigrations(opts.Migrations)
+	if d.invalid == nil {
+		_, d.invalid = collectUnscoped(d.migrations, d.opts.UnscopedTables)
+	}
 	return d
 }
 
 // Open connects to the database of opts and migrates it, or fails.
-func Open(ctx context.Context, opts Options) (*DB, error) {
-	d := New(opts)
+func Open(ctx context.Context, opts Options, extra ...Option) (*DB, error) {
+	d := New(opts, extra...)
 	if d.invalid != nil {
 		return nil, d.invalid
 	}
@@ -232,14 +263,17 @@ var sqlIdentPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 // opaque key (such as a SHA-256 public-share token hash) in a dedicated
 // lookup index table that holds no tenant content.
 //
-// Because migrate enforces FORCE ROW LEVEL SECURITY on every table that has a
-// column named WorkspaceColumn ("workspace"), the lookup table MUST NOT use
-// WorkspaceColumn as its workspace column; passing workspaceColumn ==
-// WorkspaceColumn is rejected. Furthermore, Workspace.Forget only deletes rows
-// from tables that have a WorkspaceColumn column, so the add-on is responsible
-// for deleting index rows when a workspace is forgotten (for example, via an
-// AFTER INSERT OR UPDATE OR DELETE trigger or ON DELETE CASCADE from a
-// workspace-scoped table, or explicit deletion in its forget path).
+// Because migrate requires every user table to carry WorkspaceColumn
+// ("workspace") unless explicitly opted out, and enforces FORCE ROW LEVEL
+// SECURITY on every table that has that column, the lookup table MUST NOT use
+// WorkspaceColumn as its workspace column and MUST be opted out via
+// WithUnscopedTables or "-- railgrid:unscoped <table>"; passing
+// workspaceColumn == WorkspaceColumn is rejected. Furthermore, Workspace.Forget
+// only deletes rows from tables that have a WorkspaceColumn column, so the
+// add-on is responsible for deleting index rows when a workspace is forgotten
+// (for example, via an AFTER INSERT OR UPDATE OR DELETE trigger or ON DELETE
+// CASCADE from a workspace-scoped table, or explicit deletion in its forget
+// path).
 //
 // All subsequent reads must open db.Workspace(cluster) so tenant data remains
 // governed by row-level security. Returns sql.ErrNoRows when the key is not
@@ -319,7 +353,7 @@ func (d *DB) connect(ctx context.Context, url string) (*sql.DB, error) {
 	conn.SetMaxOpenConns(maxConns)
 	conn.SetMaxIdleConns(maxConns)
 	conn.SetConnMaxLifetime(30 * time.Minute)
-	if err := migrate(ctx, conn, d.migrations, d.disposable()); err != nil {
+	if err := migrate(ctx, conn, d.migrations, d.disposable(), d.opts.UnscopedTables); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
