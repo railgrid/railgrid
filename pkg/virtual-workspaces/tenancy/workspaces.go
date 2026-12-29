@@ -366,6 +366,7 @@ func (m *Manager) createWorkspace(ctx context.Context, req *resource.Request, ob
 	if created && m.telemetry != nil {
 		m.telemetry.Record(ctx, "workspace_created", nil)
 	}
+	m.invalidateClusterIndex()
 	return servedWorkspace(ws, tenancyv1alpha1.MembershipRoleAdmin), nil
 }
 
@@ -543,5 +544,6 @@ func (m *Manager) deleteWorkspace(ctx context.Context, req *resource.Request, na
 	if err := m.client.Workspaces().Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
+	m.invalidateClusterIndex()
 	return nil
 }

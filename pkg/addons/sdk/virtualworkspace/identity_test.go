@@ -164,6 +164,29 @@ func TestWithIdentityExtrasPreservesUnrelatedAndDoesNotMutateInput(t *testing.T)
 	if !reflect.DeepEqual(extra["authentication.kcp.io/scopes"], []string{"cluster:team"}) {
 		t.Fatalf("unrelated extra lost: %+v", extra)
 	}
+
+	// Clearing WorkspaceRole (or any canonical identity field) removes stale
+	// values including case-variant keys so roles never leak across workspaces.
+	withCaseVariant := CloneUserInfo(enriched)
+	withCaseVariant.Extra["Railgrid.AI/Workspace-Role"] = []string{"admin"}
+	cleared := WithIdentityExtras(withCaseVariant, IdentityExtras{
+		UserID:        "user-alice",
+		DisplayName:   "Alice",
+		Email:         "",
+		WorkspaceRole: "",
+	})
+	if ExtraValue(cleared, ExtraWorkspaceRole) != "" {
+		t.Fatalf("stale workspace role leaked: %+v", cleared.GetExtra())
+	}
+	if ExtraValue(cleared, ExtraEmail) != "" {
+		t.Fatalf("stale email leaked: %+v", cleared.GetExtra())
+	}
+	if ExtraValue(cleared, ExtraUserID) != "user-alice" || ExtraValue(cleared, ExtraDisplayName) != "Alice" {
+		t.Fatalf("retained fields corrupted: %+v", cleared.GetExtra())
+	}
+	if !reflect.DeepEqual(cleared.GetExtra()["authentication.kcp.io/scopes"], []string{"cluster:team"}) {
+		t.Fatalf("unrelated extra lost after clearing canonical fields: %+v", cleared.GetExtra())
+	}
 }
 
 func TestServiceAccountCluster(t *testing.T) {

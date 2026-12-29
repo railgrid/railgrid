@@ -140,7 +140,7 @@ func authorizeBoundAddonServiceAccount(ctx context.Context, client dynamic.Inter
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &binding); err != nil {
 			continue
 		}
-		if !isAddonBinding(&binding) || binding.Status.APIExportClusterName == "" {
+		if !isAddonBinding(&binding) || binding.Status.Phase != apisv1alpha2.APIBindingPhaseBound || binding.Status.APIExportClusterName == "" {
 			continue
 		}
 		if addonServer(binding.Name, binding.Status.APIExportClusterName) == callerIdentity {

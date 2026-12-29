@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -372,5 +373,128 @@ func TestDirectorySDKClientWithTenancyHandler(t *testing.T) {
 	anonClient, _ := directory.New(&rest.Config{Host: srv.URL}, "cluster-w1")
 	if _, err := anonClient.List(context.Background()); !errors.Is(err, directory.ErrUnauthorized) {
 		t.Fatalf("anon err = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestWorkspaceDirectorySkipsOrphansAndRejectsAddonOrUnreadyWorkspaces(t *testing.T) {
+	e := newEnv(t)
+	e.user("alice", func(u *tenancyv1alpha1.User) { u.Spec.Name = "Alice" })
+	e.org("o1")
+	e.workspace("o1", "w1")
+	e.workspace("o1", "addon-dev")
+	e.workspace("o1", "w-prov", func(ws *tenancyv1alpha1.Workspace) {
+		ws.Status = tenancyv1alpha1.WorkspaceStatus{Phase: tenancyv1alpha1.WorkspacePhaseProvisioning}
+	})
+	e.join("alice", "o1", "", admin)
+	// Orphan membership whose User CR no longer exists (and has no InviteEmailAnnotation).
+	e.join("ghost-deleted-user", "o1", "w1", member)
+	// Pending email invitation without a User CR yet (MUST still appear).
+	inviteUser := tenancyv1alpha1.InvitedUserName("invitee@example.com")
+	if _, err := e.client.TenantsV1alpha1().Memberships().Create(context.Background(), &tenancyv1alpha1.Membership{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        tenancyv1alpha1.MembershipName("o1", "w1", inviteUser),
+			Labels:      tenancyv1alpha1.MembershipLabels("o1", "w1", inviteUser),
+			Annotations: map[string]string{tenancyv1alpha1.InviteEmailAnnotation: "invitee@example.com"},
+		},
+		Spec: tenancyv1alpha1.MembershipSpec{
+			User:         inviteUser,
+			Organization: "o1",
+			Workspace:    "w1",
+			Scope:        tenancyv1alpha1.MembershipScopeWorkspace,
+			Role:         member,
+		},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	sub := &workspaceDirectory{mgr: e.mgr}
+
+	// Orphan ghost membership is omitted; real member + pending invitation remain.
+	h, err := sub.Connect(as("alice"), "cluster-w1", nil, nil)
+	wantCode(t, err, 0)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	var out WorkspaceDirectory
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Members) != 2 {
+		t.Fatalf("expected 2 members (alice + pending invitee, no ghost), got %+v", out.Members)
+	}
+	for _, m := range out.Members {
+		if m.UserID == "ghost-deleted-user" {
+			t.Fatalf("orphan membership leaked as ghost entry: %+v", m)
+		}
+	}
+
+	// Human member (org admin) rejected consistently on add-on and non-Ready workspaces.
+	_, err = sub.Connect(as("alice", "o1"), "addon-dev", nil, nil)
+	wantCode(t, err, http.StatusBadRequest)
+	_, err = sub.Connect(as("alice"), "cluster-addon-dev", nil, nil)
+	wantCode(t, err, http.StatusBadRequest)
+	_, err = sub.Connect(as("alice", "o1"), "w-prov", nil, nil)
+	wantCode(t, err, http.StatusConflict)
+
+	// Non-member still receives 403 Forbidden (cannot probe add-on or provisioning state).
+	e.user("outsider")
+	_, err = sub.Connect(as("outsider", "o1"), "addon-dev", nil, nil)
+	wantCode(t, err, http.StatusForbidden)
+	_, err = sub.Connect(as("outsider", "o1"), "w-prov", nil, nil)
+	wantCode(t, err, http.StatusForbidden)
+}
+
+func TestWorkspaceByClusterCachesPositiveAndNegativeLookups(t *testing.T) {
+	e := newEnv(t)
+	now := time.Date(2026, 12, 29, 14, 0, 0, 0, time.UTC)
+	e.mgr.now = func() time.Time { return now }
+	e.mgr.clusterCacheTTL = 10 * time.Second
+
+	e.user("alice")
+	e.org("o1")
+	e.workspace("o1", "w1")
+	e.workspace("o1", "w2")
+	e.join("alice", "o1", "", admin)
+
+	sub := &workspaceDirectory{mgr: e.mgr}
+	e.client.ClearActions()
+
+	countWorkspaceLists := func() int {
+		n := 0
+		for _, a := range e.client.Actions() {
+			if a.GetVerb() == "list" && a.GetResource().Resource == "workspaces" {
+				n++
+			}
+		}
+		return n
+	}
+
+	// First lookup lists workspaces once and populates the snapshot.
+	if _, err := sub.Connect(as("alice"), "cluster-w1", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := countWorkspaceLists(); got != 1 {
+		t.Fatalf("after first lookup, Workspaces().List count = %d, want 1", got)
+	}
+
+	// Subsequent lookups for another valid cluster AND distinct bogus cluster IDs hit cache (0 new lists).
+	if _, err := sub.Connect(as("alice"), "cluster-w2", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, bogus := range []string{"bogus-1", "bogus-2", "bogus-3", "bogus-4", "bogus-5"} {
+		_, err := sub.Connect(as("alice"), bogus, nil, nil)
+		wantCode(t, err, http.StatusForbidden)
+	}
+	if got := countWorkspaceLists(); got != 1 {
+		t.Fatalf("after cached valid + bogus cluster spray, Workspaces().List count = %d, want 1", got)
+	}
+
+	// Add a new workspace and advance clock past TTL: snapshot refreshes and sees cluster-w3.
+	e.workspace("o1", "w3")
+	now = now.Add(11 * time.Second)
+	if _, err := sub.Connect(as("alice"), "cluster-w3", nil, nil); err != nil {
+		t.Fatalf("post-TTL lookup of cluster-w3 failed: %v", err)
+	}
+	if got := countWorkspaceLists(); got != 2 {
+		t.Fatalf("after TTL refresh, Workspaces().List count = %d, want 2", got)
 	}
 }

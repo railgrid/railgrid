@@ -22,7 +22,9 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	openapinamer "k8s.io/apiserver/pkg/endpoints/openapi"
@@ -33,10 +35,12 @@ import (
 
 	frameworkoptions "github.com/kcp-dev/virtual-workspace-framework/pkg/options"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/apis/apiserver"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
@@ -318,19 +322,74 @@ func requestAuthenticator(kcpConfig *rest.Config, users tenancyclient.TenantsV1a
 	}), nil
 }
 
+// userEnrichCacheTTL matches delegatingauthenticator's CacheTTL so canonical
+// identity enrichment adds no per-request kcp API amplification on warm tokens.
+const (
+	userEnrichCacheTTL  = 10 * time.Second
+	userEnrichCacheSize = 4096
+)
+
 // enrichAuthenticatedUser wraps a verified authenticator (TokenReview) and
 // attaches canonical Railgrid identity extras (railgrid.ai/user-id,
 // railgrid.ai/email, railgrid.ai/display-name, and railgrid.ai/workspace-role
 // when a workspace scope is resolved on the request) from the authoritative
-// User and UserMembershipIndex records.
+// User and UserMembershipIndex records, cached for userEnrichCacheTTL in a
+// bounded LRU cache. It wraps the result in *resource.AuthenticatedUser so
+// resource.Begin reuses the resolved identity without repeating live kcp RPCs.
 //
 // It never reads or trusts client HTTP headers, never fabricates extras for
 // anonymous callers or ServiceAccounts, and fails safely (leaving the verified
 // TokenReview user intact) if an account lookup misses or errors.
 func enrichAuthenticatedUser(base authenticator.Request, users tenancyclient.TenantsV1alpha1Interface) authenticator.Request {
+	return enrichAuthenticatedUserWithTTL(base, users, userEnrichCacheTTL)
+}
+
+func enrichAuthenticatedUserWithTTL(base authenticator.Request, users tenancyclient.TenantsV1alpha1Interface, ttl time.Duration) authenticator.Request {
 	if users == nil {
 		return base
 	}
+	userCache := utilcache.NewLRUExpireCache(userEnrichCacheSize)
+	indexCache := utilcache.NewLRUExpireCache(userEnrichCacheSize)
+
+	lookupUser := func(ctx context.Context, rbacIdentity string) (*tenancyv1alpha1.User, bool) {
+		key := strings.ToLower(rbacIdentity)
+		if ttl > 0 {
+			if cached, ok := userCache.Get(key); ok {
+				return cached.(*tenancyv1alpha1.User).DeepCopy(), true
+			}
+		}
+		found, err := identity.FindUserByRBACIdentity(ctx, users, rbacIdentity)
+		if err != nil || found == nil || found.DeletionTimestamp != nil {
+			return nil, false
+		}
+		if ttl > 0 {
+			userCache.Add(key, found.DeepCopy(), ttl)
+		}
+		return found, true
+	}
+
+	lookupIndex := func(ctx context.Context, userName string) ([]tenancyv1alpha1.MembershipIndexEntry, bool) {
+		if ttl > 0 {
+			if cached, ok := indexCache.Get(userName); ok {
+				return slices.Clone(cached.([]tenancyv1alpha1.MembershipIndexEntry)), true
+			}
+		}
+		idx, err := users.UserMembershipIndices().Get(ctx, userName, metav1.GetOptions{})
+		var entries []tenancyv1alpha1.MembershipIndexEntry
+		switch {
+		case err == nil:
+			entries = slices.Clone(idx.Spec.Entries)
+		case apierrors.IsNotFound(err):
+			entries = nil
+		default:
+			return nil, false
+		}
+		if ttl > 0 {
+			indexCache.Add(userName, slices.Clone(entries), ttl)
+		}
+		return entries, true
+	}
+
 	return authenticator.RequestFunc(func(r *http.Request) (*authenticator.Response, bool, error) {
 		resp, ok, err := base.AuthenticateRequest(r)
 		if err != nil || !ok || resp == nil || resp.User == nil {
@@ -341,18 +400,29 @@ func enrichAuthenticatedUser(base authenticator.Request, users tenancyclient.Ten
 			return resp, true, nil
 		}
 		ctx := r.Context()
-		found, lookupErr := identity.FindUserByRBACIdentity(ctx, users, who.GetName())
-		if lookupErr != nil || found == nil || found.DeletionTimestamp != nil {
+		found, ok := lookupUser(ctx, who.GetName())
+		if !ok {
 			return resp, true, nil
 		}
-		var wsRole string
+		var (
+			wsRole  string
+			rows    []tenancyv1alpha1.MembershipIndexEntry
+			hasRows bool
+		)
 		if scope := resource.ScopeFrom(ctx); scope.Org != "" && scope.Workspace != "" {
-			if idx, idxErr := users.UserMembershipIndices().Get(ctx, found.Name, metav1.GetOptions{}); idxErr == nil {
-				wsRole = (&resource.Request{Rows: idx.Spec.Entries}).WorkspaceRole(scope.Org, scope.Workspace)
+			if entries, ok := lookupIndex(ctx, found.Name); ok {
+				rows = entries
+				hasRows = true
+				wsRole = (&resource.Request{Rows: entries}).WorkspaceRole(scope.Org, scope.Workspace)
 			}
 		}
 		out := *resp
-		out.User = authentication.EnrichUserInfo(who, found, wsRole)
+		enriched := authentication.EnrichUserInfo(who, found, wsRole)
+		if wrapped := resource.NewAuthenticatedUser(enriched, found, rows, hasRows); wrapped != nil {
+			out.User = wrapped
+		} else {
+			out.User = enriched
+		}
 		return &out, true, nil
 	})
 }
