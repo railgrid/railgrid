@@ -158,7 +158,7 @@ export function acquireShellMainInert(): () => void {
  */
 export function acquireInertSiblings(
   container: HTMLElement | null,
-  options: { stopAt?: HTMLElement | null } = {},
+  options: { stopAt?: HTMLElement | null; exclude?: (el: HTMLElement) => boolean } = {},
 ): () => void {
   if (typeof document === 'undefined' || !container) return () => {}
   const boundary = options.stopAt ?? container.closest<HTMLElement>('.railgrid-shell-main') ?? document.body
@@ -168,6 +168,7 @@ export function acquireInertSiblings(
     const parent: HTMLElement = node.parentElement
     for (const child of Array.from(parent.children)) {
       if (!(child instanceof HTMLElement) || child === node) continue
+      if (options.exclude?.(child)) continue
       const wasInert = child.hasAttribute('inert')
       if (!wasInert) child.setAttribute('inert', '')
       saved.push({ el: child, wasInert })

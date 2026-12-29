@@ -44,6 +44,7 @@ import {
 } from '@portal/agentkit/modelReasoning'
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
 import {
+  acquireInertSiblings,
   focusFirstInContainer,
   isEscapeDismissEvent,
   restoreFocusTarget,
@@ -3105,26 +3106,19 @@ onBeforeUnmount(() => {
 const mobileRailRef = ref<HTMLElement | null>(null)
 const mobileRailModalOpen = computed(() => mobileViewport.value && railOpen.value && !showMobileInbox.value)
 let previousMobileRailFocus: HTMLElement | null = null
-let savedMobileRailSiblings: Array<{ el: HTMLElement; wasInert: boolean }> = []
+let releaseMobileRailInert: (() => void) | null = null
 
 function clearMobileRailInert() {
-  for (const { el, wasInert } of savedMobileRailSiblings) {
-    if (!wasInert && el.isConnected) el.removeAttribute('inert')
-  }
-  savedMobileRailSiblings = []
+  releaseMobileRailInert?.()
+  releaseMobileRailInert = null
 }
 
 function setMobileRailSiblingsInert(rail: HTMLElement | null) {
   clearMobileRailInert()
-  const parent = rail?.parentElement
-  if (!parent) return
-  for (const child of Array.from(parent.children)) {
-    if (!(child instanceof HTMLElement)) continue
-    if (child === rail || child.classList.contains('agents-mobile-rail-backdrop')) continue
-    const wasInert = child.hasAttribute('inert')
-    if (!wasInert) child.setAttribute('inert', '')
-    savedMobileRailSiblings.push({ el: child, wasInert })
-  }
+  releaseMobileRailInert = acquireInertSiblings(rail, {
+    stopAt: rail?.parentElement ?? null,
+    exclude: el => el.classList.contains('agents-mobile-rail-backdrop'),
+  })
 }
 
 function onMobileRailKeydown(event: KeyboardEvent) {

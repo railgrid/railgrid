@@ -212,6 +212,21 @@ test('acquireInertSiblings marks siblings along ancestor chain without inerting 
     assert.equal(topBar.hasAttribute('inert'), false)
     // Pre-existing inert attribute must be preserved on release.
     assert.equal(editor.hasAttribute('inert'), true)
+
+    // stopAt + exclude keeps excluded siblings (e.g. backdrops) and outer siblings interactive.
+    const railBackdrop = new FakeHTMLElement()
+    pane.children = [editor, railBackdrop, backdrop]
+    railBackdrop.parentElement = pane
+    const releaseScoped = acquireInertSiblings(backdrop, {
+      stopAt: pane,
+      exclude: (el) => el === railBackdrop,
+    })
+    assert.equal(topBar.hasAttribute('inert'), false)
+    assert.equal(railBackdrop.hasAttribute('inert'), false)
+    assert.equal(backdrop.hasAttribute('inert'), false)
+    assert.equal(editor.hasAttribute('inert'), true)
+    releaseScoped()
+    assert.equal(editor.hasAttribute('inert'), true)
   } finally {
     globalThis.document = prevDoc
     globalThis.HTMLElement = prevHTMLElement

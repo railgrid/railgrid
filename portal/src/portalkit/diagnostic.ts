@@ -10,10 +10,10 @@ export function redactTechnicalSecrets(value: string): string {
     .replace(/(["']?(?:api[_-]?key|token|access[_-]?token|refresh[_-]?token|password|passwd|secret|client[_-]?secret|credential)["']?\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|[^\s,;&}]+)/gi, '$1[redacted]')
     .replace(/(^|\s)(--(?:api[_-]?key|(?:access[_-]?|refresh[_-]?)?token|password|passwd|secret|client[_-]?secret|credential)[ \t]+)(?:"(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|[^\s;&|]+)/gi, '$1$2[redacted]')
     .replace(/(https?:\/\/)[^/\s:@]+:[^@\s/]+@/gi, '$1[redacted]@')
-    .replace(/\b(?:sk-(?:proj|live|test|ant-[a-z0-9]+)-|sk-)[A-Za-z0-9_-]{16,}\b/gi, '[redacted key]')
-    .replace(/\b(?:rk|pk)-[A-Za-z0-9_-]{12,}\b/gi, '[redacted key]')
-    .replace(/\b(?:gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{16,}\b/gi, '[redacted token]')
-    .replace(/\bAIza[A-Za-z0-9_-]{16,}\b/g, '[redacted key]')
+    .replace(/\b(?:sk-(?:proj|live|test|ant-[a-z0-9]+)-|sk[-_](?:live_|test_)?)[A-Za-z0-9_-]{8,}\b/gi, '[redacted key]')
+    .replace(/\b(?:rk|pk)[-_][A-Za-z0-9_-]{8,}\b/gi, '[redacted key]')
+    .replace(/\b(?:gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{8,}\b/gi, '[redacted token]')
+    .replace(/\bAIza[A-Za-z0-9_-]{8,}\b/g, '[redacted key]')
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted token]')
 }
 

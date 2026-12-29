@@ -12,13 +12,20 @@ test('redactTechnicalSecrets covers agent and provider token formats', () => {
     ['curl --token very-secret-cli-token https://example.com', 'very-secret-cli-token'],
     ['https://alice:hunter2@api.example.com/v1', 'hunter2'],
     ['sk-ant-api03-1234567890abcdefghijklmnop', '1234567890abcdefghijklmnop'],
+    ['sk_live_1234567890abcdef', '1234567890abcdef'],
+    ['sk_test_12345678', '12345678'],
     ['rk-live1234567890abcdef', 'live1234567890abcdef'],
+    ['rk_live_1234567890abcdef', '1234567890abcdef'],
     ['pk-test1234567890abcdef', 'test1234567890abcdef'],
+    ['pk_test_1234567890abcdef', '1234567890abcdef'],
+    ['ghp_12345678', '12345678'],
     ['ghp_1234567890abcdefghijklmnop', '1234567890abcdefghijklmnop'],
     ['ghu_1234567890abcdefghijklmnop', '1234567890abcdefghijklmnop'],
     ['ghr_1234567890abcdefghijklmnop', '1234567890abcdefghijklmnop'],
     ['github_pat_1234567890abcdefghijklmnop', '1234567890abcdefghijklmnop'],
+    ['xoxb-12345678', '12345678'],
     ['xoxs-1234567890-abcdef123456', '1234567890-abcdef123456'],
+    ['AIza12345678', '12345678'],
     ['AIzaSyDummyKey1234567890abcdef', 'DummyKey1234567890abcdef'],
     ['eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123', 'eyJhbGciOiJIUzI1NiJ9'],
   ]
@@ -27,6 +34,10 @@ test('redactTechnicalSecrets covers agent and provider token formats', () => {
     const out = redactTechnicalSecrets(input)
     assert.ok(!out.includes(secret), `expected "${secret}" to be redacted in "${out}"`)
     assert.match(out, /\[redacted/, `expected redaction marker in "${out}"`)
+  }
+
+  for (const safe of ['skill_name', 'package_json', 'dark-mode-toggle', 'disk-usage']) {
+    assert.equal(redactTechnicalSecrets(safe), safe, `expected "${safe}" not to be redacted`)
   }
 })
 
