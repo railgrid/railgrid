@@ -12,6 +12,7 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,7 +97,9 @@ func TestInstanceCarriesReportedStatus(t *testing.T) {
 	}
 }
 
-func TestTemplateInputsNameRailgridModeOnlyWithADevelopmentMode(t *testing.T) {
+// The railgridMode shown is the one an Instance is validated against:
+// development only for a template that has it.
+func TestTemplateInputsNameRailgridMode(t *testing.T) {
 	template := func(development bool) *unstructured.Unstructured {
 		spec := map[string]any{"schema": map[string]any{
 			"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}},
@@ -109,8 +112,10 @@ func TestTemplateInputsNameRailgridModeOnlyWithADevelopmentMode(t *testing.T) {
 	for _, development := range []bool{true, false} {
 		u := template(development)
 		properties := templateFromUnstructured(u).InputsSchema["properties"].(map[string]any)
-		if _, got := properties["railgridMode"]; got != development {
-			t.Errorf("development=%v: railgridMode in inputs = %v", development, got)
+		mode, _ := properties["railgridMode"].(map[string]any)
+		modes, _ := mode["enum"].([]any)
+		if slices.Contains(modes, any("development")) != development || !slices.Contains(modes, any("production")) || mode["default"] != "production" {
+			t.Errorf("development=%v: railgridMode = %+v", development, mode)
 		}
 		if _, ok := properties["name"]; !ok {
 			t.Errorf("development=%v: the template's own inputs are gone", development)

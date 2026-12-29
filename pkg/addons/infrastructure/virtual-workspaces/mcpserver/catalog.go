@@ -19,6 +19,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/instancespec"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/kro"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
@@ -94,9 +96,8 @@ func templateFromUnstructured(u *unstructured.Unstructured) kro.Template {
 	sample, _, _ := unstructured.NestedMap(u.Object, "spec", "sampleValues")
 	agent := templateAgentFromSpec(u)
 	development := templateDevelopmentFromSpec(u)
-	if development != nil {
-		inputs = withRailgridMode(inputs)
-	}
+	_, developable, _ := unstructured.NestedMap(u.Object, "spec", "development")
+	inputs = withRailgridMode(inputs, developable)
 
 	if displayName == "" {
 		displayName = name
@@ -134,11 +135,20 @@ func templateFromUnstructured(u *unstructured.Unstructured) kro.Template {
 	}
 }
 
-// withRailgridMode adds the platform's railgridMode input to the schema of a
-// template with a development mode. The platform injects it when it validates
-// an Instance (utils/instancespec), so the Template's own schema lacks it and
-// a caller reading only that would not learn the input exists.
-func withRailgridMode(inputs map[string]any) map[string]any {
+// withRailgridMode adds the platform's railgridMode input to a template's
+// schema, as the platform does when it validates an Instance: the Template's
+// own schema lacks it, and a caller reading only that would not learn it
+// exists. The other injected inputs are the platform's to fill in, so they are
+// not shown.
+func withRailgridMode(inputs map[string]any, development bool) map[string]any {
+	raw, err := json.Marshal(instancespec.ModeProperty(development))
+	if err != nil {
+		return inputs
+	}
+	var property map[string]any
+	if err := json.Unmarshal(raw, &property); err != nil {
+		return inputs
+	}
 	if inputs == nil {
 		inputs = map[string]any{"type": "object"}
 	}
@@ -147,12 +157,7 @@ func withRailgridMode(inputs map[string]any) map[string]any {
 		properties = map[string]any{}
 		inputs["properties"] = properties
 	}
-	properties[infrav1alpha1.RailgridModeField] = map[string]any{
-		"type":        "string",
-		"enum":        []any{infrav1alpha1.RailgridModeProduction, infrav1alpha1.RailgridModeDevelopment},
-		"default":     infrav1alpha1.RailgridModeProduction,
-		"description": "development runs a live sandbox that takes source with dev_sync, with no image to build. It cannot be changed on an existing instance.",
-	}
+	properties[infrav1alpha1.RailgridModeField] = property
 	return inputs
 }
 
