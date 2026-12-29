@@ -203,7 +203,7 @@ workspace while kubectl's current context points into an edge.
 | MCP answers 401 | the token is expired, revoked or missing |
 | MCP answers 403 `you have no access to this workspace` | just that, or the wrong `<cluster>` in the URL |
 | `503: the add-on runs without a runtime cluster` | the platform has nowhere to run workloads; tell the user, do not retry |
-| `HTTP 502` from every project tool | the server behind the projects API is not reachable. Try once more, then tell the user. In a workspace from before `agents` took over projects, an old `apps` binding next to `agents` causes it: `kubectl --context railgrid get apibindings.apis.kcp.io agents -o yaml` then says `bound by other APIBindings`. Unbinding `apps` cuts off the Projects made under it, so list them and ask first |
+| `HTTP 502` from every project tool | the server behind the projects API is not reachable. Try once more, then tell the user |
 | `internal_error` or `service_unavailable` from a tool | usually a short outage behind the add-on. Send the same call again with the **same** `requestID`: it finishes what was started, where a new one can leave a duplicate |
 | `runtime status: … connection refused` from `dev_sync` | the sandbox is still starting; wait a few seconds and send it again |
 | curl: `SSL certificate problem` | a local installation with its own CA; see [references/access.md](references/access.md) |

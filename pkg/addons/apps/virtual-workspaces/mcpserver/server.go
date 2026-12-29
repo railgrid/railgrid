@@ -945,7 +945,7 @@ func (e *verbHTTPError) Error() string {
 	switch e.status {
 	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return fmt.Sprintf("HTTP %d: the platform could not reach the server behind the projects API. It may be restarting, so try once more; "+
-			"if it keeps failing, a platform or workspace admin has to look: a leftover binding of the retired \"apps\" add-on in this workspace causes this too", e.status)
+			"if it keeps failing, a platform admin has to look", e.status)
 	}
 	return fmt.Sprintf("HTTP %d", e.status)
 }
