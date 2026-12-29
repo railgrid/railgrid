@@ -13,6 +13,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -117,14 +118,11 @@ func TestDeletePolicyDeletesEvenWhileRetainFinalizerIsPresent(t *testing.T) {
 	if err := f.c.Update(f.ctx, &repo); err != nil {
 		t.Fatal(err)
 	}
-	deleteCalled := false
-	f.backend.deleteErr = errors.New("sentinel delete called")
+	sentinel := errors.New("sentinel delete called")
+	f.backend.deleteErr = sentinel
 	_, err := f.r.Reconcile(f.ctx, f.req)
-	if err != nil {
-		deleteCalled = true
-	}
-	if !deleteCalled {
-		t.Fatal("expected DeleteRepository to be called when DeletionPolicy=Delete")
+	if err == nil || !strings.Contains(err.Error(), sentinel.Error()) {
+		t.Fatalf("Reconcile err = %v, want DeleteRepository to be called (%v)", err, sentinel)
 	}
 	f.backend.deleteErr = nil
 	if _, err := f.r.Reconcile(f.ctx, f.req); err != nil {

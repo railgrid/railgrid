@@ -65,9 +65,17 @@ describe('repository deletion presentation', () => {
     })
   })
 
-  it('does not promise retention when retainsRemote is explicitly false on an existing-only repository', () => {
-    expect(repositoryDeletionPresentation({ ...importedRepository, retainsRemote: false }).confirmation.message)
-      .toContain('may delete it permanently')
+  it('uses Delete on GitHub copy when retainsRemote is explicitly false', () => {
+    expect(repositoryDeletionPresentation({ ...importedRepository, retainsRemote: false })).toEqual({
+      confirmation: {
+        title: 'Delete repository "railgrid/orders" on GitHub?',
+        message: 'This permanently deletes railgrid/orders on GitHub and removes it from Railgrid. This cannot be undone.',
+        confirmLabel: 'Delete on GitHub',
+        danger: true,
+      },
+      actionLabel: 'Delete repository',
+      pendingLabel: 'Deleting repository',
+    })
   })
 
   it.each([false, undefined])('preserves the irreversible GitHub deletion warning when existing-only is %s', existingOnly => {

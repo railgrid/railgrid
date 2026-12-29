@@ -28,9 +28,7 @@ export function repositoryDeletionPresentation(repository: RepositoryDeletionSna
   return {
     confirmation: {
       title: `Delete repository "${remoteName}" on GitHub?`,
-      message: repository.existingOnly
-        ? 'Railgrid has not confirmed that the GitHub repository will be retained. This action may delete it permanently.'
-        : `This permanently deletes ${remoteName} on GitHub and removes it from Railgrid. This cannot be undone.`,
+      message: `This permanently deletes ${remoteName} on GitHub and removes it from Railgrid. This cannot be undone.`,
       confirmLabel: 'Delete on GitHub',
       danger: true,
     },
