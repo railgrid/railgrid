@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -92,13 +94,13 @@ func buildTestTarGz(t *testing.T, entries []tarTestEntry) []byte {
 		if tf == tar.TypeDir {
 			hdr.Mode = 0o755
 		}
-		if tf == tar.TypeReg || tf == tar.TypeRegA {
+		if tf == tar.TypeReg {
 			hdr.Size = int64(len(e.body))
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			t.Fatalf("write tar header %s: %v", e.name, err)
 		}
-		if (tf == tar.TypeReg || tf == tar.TypeRegA) && len(e.body) > 0 {
+		if tf == tar.TypeReg && len(e.body) > 0 {
 			if _, err := tw.Write(e.body); err != nil {
 				t.Fatalf("write tar body %s: %v", e.name, err)
 			}
@@ -662,18 +664,81 @@ func TestCheckoutFilesTarballStreamLimitFallback(t *testing.T) {
 	opts := checkoutOptions{
 		maxFiles: 10, maxFileBytes: 1024, maxBinaryFileBytes: 1024, maxTotalBytes: 4096, maxAnyFileBytes: 1024,
 	}
-	if _, err := readTarballArchive(bytes.NewReader(tarball), "main", "commit-sha", nil, opts, 100); err == nil {
+	if _, err := readTarballArchive(bytes.NewReader(tarball), "main", "commit-sha", nil, opts, 100, 1<<20); err == nil {
 		t.Fatal("expected error when decompressed archive exceeds maxArchiveBytes")
+	}
+	// Buffered-payload cap fails even when decompressed bytes fit maxArchiveBytes.
+	if _, err := readTarballArchive(bytes.NewReader(tarball), "main", "commit-sha", nil, opts, 1<<20, 300); err == nil || !strings.Contains(err.Error(), "buffered payloads") {
+		t.Fatalf("expected buffered-payload cap error, got %v", err)
 	}
 	// Oversized individual entry is skipped without failing.
 	opts.maxFileBytes = 100
 	opts.maxAnyFileBytes = 100
-	got, err := readTarballArchive(bytes.NewReader(tarball), "main", "commit-sha", nil, opts, 1<<20)
+	got, err := readTarballArchive(bytes.NewReader(tarball), "main", "commit-sha", nil, opts, 1<<20, 1<<20)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(got.Files) != 0 || len(got.Skipped) != 2 {
 		t.Fatalf("expected 0 files and 2 skipped, got files=%+v skipped=%+v", got.Files, got.Skipped)
+	}
+}
+
+func TestArchiveLimitsOverflowAndBounds(t *testing.T) {
+	maxArc, maxBuf := archiveLimits(defaultCheckoutMaxTotalBytes)
+	if maxArc != minMaxArchiveStreamBytes || maxBuf != minMaxArchiveBufferBytes {
+		t.Fatalf("default text limits = (%d, %d), want (%d, %d)", maxArc, maxBuf, minMaxArchiveStreamBytes, minMaxArchiveBufferBytes)
+	}
+	maxArc, maxBuf = archiveLimits(defaultCheckoutMaxTotalBytesWithBinary)
+	if maxArc != defaultCheckoutMaxTotalBytesWithBinary*8 || maxBuf != defaultCheckoutMaxTotalBytesWithBinary*2 {
+		t.Fatalf("default binary limits = (%d, %d), want (%d, %d)", maxArc, maxBuf, defaultCheckoutMaxTotalBytesWithBinary*8, defaultCheckoutMaxTotalBytesWithBinary*2)
+	}
+	maxArc, maxBuf = archiveLimits(math.MaxInt64)
+	if maxArc != maxMaxArchiveStreamBytes || maxBuf != maxMaxArchiveStreamBytes {
+		t.Fatalf("MaxInt64 limits = (%d, %d), want (%d, %d)", maxArc, maxBuf, maxMaxArchiveStreamBytes, maxMaxArchiveStreamBytes)
+	}
+}
+
+func TestCheckoutFilesTarballDuplicatePathFallback(t *testing.T) {
+	tarball := buildTestTarGz(t, []tarTestEntry{
+		{name: "acme-widgets-commit-sha/a.txt", body: []byte("first")},
+		{name: "acme-widgets-commit-sha/./a.txt", body: []byte("second")},
+	})
+	opts := checkoutOptions{
+		maxFiles: 10, maxFileBytes: 1024, maxBinaryFileBytes: 1024, maxTotalBytes: 4096, maxAnyFileBytes: 1024,
+	}
+	if _, err := readTarballArchive(bytes.NewReader(tarball), "main", "commit-sha", nil, opts, 1<<20, 1<<20); err == nil || !strings.Contains(err.Error(), "duplicate path") {
+		t.Fatalf("expected duplicate path error, got %v", err)
+	}
+
+	// End-to-end CheckoutFiles falls back to GetTree + GetBlobRaw on duplicate paths.
+	var treeCalled atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/repos/acme/widgets/commits/main":
+			_, _ = w.Write([]byte("commit-sha"))
+		case "/api/v3/repos/acme/widgets/tarball/commit-sha":
+			w.Header().Set("Location", "http://"+r.Host+"/dup.tar.gz")
+			w.WriteHeader(http.StatusFound)
+		case "/dup.tar.gz":
+			_, _ = w.Write(tarball)
+		case "/api/v3/repos/acme/widgets/git/trees/commit-sha":
+			treeCalled.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"sha":"commit-sha","tree":[{"path":"a.txt","type":"blob","sha":"blob-a","size":5}]}`))
+		case "/api/v3/repos/acme/widgets/git/blobs/blob-a":
+			_, _ = w.Write([]byte("clean"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	got := runTestCheckout(t, srv, backend.RepositoryCheckoutInput{})
+	if !treeCalled.Load() {
+		t.Fatal("expected fallback to GetTree on duplicate tarball path")
+	}
+	if len(got.Files) != 1 || got.Files[0].Path != "a.txt" || got.Files[0].Content != "clean" {
+		t.Fatalf("unexpected fallback files: %+v", got.Files)
 	}
 }
 
@@ -887,13 +952,13 @@ func TestCheckoutFiles250FilesLatency(t *testing.T) {
 	t.Run("tarball single archive download", func(t *testing.T) {
 		var blobHits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			case r.URL.Path == "/api/v3/repos/acme/widgets/commits/main":
+			switch r.URL.Path {
+			case "/api/v3/repos/acme/widgets/commits/main":
 				_, _ = w.Write([]byte("commit-sha"))
-			case r.URL.Path == "/api/v3/repos/acme/widgets/tarball/commit-sha":
+			case "/api/v3/repos/acme/widgets/tarball/commit-sha":
 				w.Header().Set("Location", "http://"+r.Host+"/archive.tar.gz")
 				w.WriteHeader(http.StatusFound)
-			case r.URL.Path == "/archive.tar.gz":
+			case "/archive.tar.gz":
 				time.Sleep(blobLatency)
 				_, _ = w.Write(tarball)
 			default:
@@ -961,5 +1026,307 @@ func TestCheckoutFiles250FilesLatency(t *testing.T) {
 			t.Fatalf("concurrent fallback of %d files took %s (serial >= %s)", fileCount, elapsed, serialFloor)
 		}
 		t.Logf("concurrent fallback 250-file checkout took %s (maxInFlight=%d, serial floor=%s)", elapsed, maxInFlight.Load(), serialFloor)
+	})
+}
+
+func TestCheckoutFilesArchiveSecondaryRateLimit403(t *testing.T) {
+	t.Run("same-origin 403 secondary rate limit does not fallback and records in requestCache", func(t *testing.T) {
+		var archiveHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v3/repos/acme/widgets/commits/main":
+				_, _ = w.Write([]byte("commit-sha"))
+			case "/api/v3/repos/acme/widgets/tarball/commit-sha":
+				w.Header().Set("Location", "http://"+r.Host+"/limited.tar.gz")
+				w.WriteHeader(http.StatusFound)
+			case "/limited.tar.gz":
+				archiveHits.Add(1)
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`))
+			default:
+				t.Errorf("unexpected request %s %s after secondary rate limit", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		b := New()
+		conn := &codev1alpha1.Connection{Spec: codev1alpha1.ConnectionSpec{Owner: "acme", BaseURL: srv.URL}}
+		cred := backend.Credential{Token: "token"}
+		repo := &codev1alpha1.Repository{Spec: codev1alpha1.RepositorySpec{Name: "widgets", DefaultBranch: "main"}}
+
+		_, err := b.CheckoutFiles(context.Background(), conn, cred, repo, backend.RepositoryCheckoutInput{})
+		var rateLimited *backend.RateLimitError
+		if !errors.As(err, &rateLimited) {
+			t.Fatalf("first call expected *backend.RateLimitError, got %T: %v", err, err)
+		}
+		if archiveHits.Load() != 1 {
+			t.Fatalf("archiveHits = %d, want 1", archiveHits.Load())
+		}
+
+		// Subsequent API call on the same Backend/host/token is throttled via shared requestCache without hitting the server.
+		_, err = b.CheckoutFiles(context.Background(), conn, cred, repo, backend.RepositoryCheckoutInput{})
+		if !errors.As(err, &rateLimited) {
+			t.Fatalf("second call expected cached *backend.RateLimitError, got %T: %v", err, err)
+		}
+		if archiveHits.Load() != 1 {
+			t.Fatalf("second call should be blocked before reaching archive, archiveHits = %d", archiveHits.Load())
+		}
+	})
+
+	t.Run("cross-origin 403 secondary rate limit returns RateLimitError without fallback", func(t *testing.T) {
+		cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"documentation_url":"https://docs.github.com/rest/overview/resources-in-the-rest-api#secondary-rate-limits"}`))
+		}))
+		t.Cleanup(cdnSrv.Close)
+
+		apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v3/repos/acme/widgets/commits/main":
+				_, _ = w.Write([]byte("commit-sha"))
+			case "/api/v3/repos/acme/widgets/tarball/commit-sha":
+				w.Header().Set("Location", cdnSrv.URL+"/archive.tar.gz")
+				w.WriteHeader(http.StatusFound)
+			default:
+				t.Errorf("unexpected fallback request %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(apiSrv.Close)
+
+		_, err := New().CheckoutFiles(context.Background(),
+			&codev1alpha1.Connection{Spec: codev1alpha1.ConnectionSpec{Owner: "acme", BaseURL: apiSrv.URL}},
+			backend.Credential{Token: "token"},
+			&codev1alpha1.Repository{Spec: codev1alpha1.RepositorySpec{Name: "widgets", DefaultBranch: "main"}},
+			backend.RepositoryCheckoutInput{},
+		)
+		var rateLimited *backend.RateLimitError
+		if !errors.As(err, &rateLimited) {
+			t.Fatalf("expected *backend.RateLimitError, got %T: %v", err, err)
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type trackingCloser struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (tc *trackingCloser) Close() error {
+	tc.closed.Store(true)
+	return nil
+}
+
+func TestConcurrentThrottleTransportRateLimits(t *testing.T) {
+	t.Run("concurrent 429 burst does not amplify backoff and 2xx resets it", func(t *testing.T) {
+		var mu sync.Mutex
+		now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+		cache := &requestCache{
+			now:    func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
+			states: make(map[requestIdentity]*requestState),
+		}
+		cred := credentialHash("tok")
+		const workers = 8
+		var arrived atomic.Int32
+		release := make(chan struct{})
+		var status atomic.Int32
+		status.Store(http.StatusTooManyRequests)
+
+		tr := &concurrentThrottleTransport{
+			cache:      cache,
+			credential: cred,
+			base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if status.Load() == http.StatusTooManyRequests {
+					if arrived.Add(1) == workers {
+						close(release)
+					}
+					<-release
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Header:     http.Header{},
+						Body:       io.NopCloser(strings.NewReader("slow down")),
+						Request:    r,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{},
+					Body:       io.NopCloser(strings.NewReader("ok")),
+					Request:    r,
+				}, nil
+			}),
+		}
+
+		var wg sync.WaitGroup
+		errs := make([]error, workers)
+		for i := range workers {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.example.test/blob", nil)
+				resp, err := tr.RoundTrip(req)
+				if resp != nil {
+					_ = resp.Body.Close()
+				}
+				errs[idx] = err
+			}(i)
+		}
+		wg.Wait()
+
+		for i, err := range errs {
+			var rl *backend.RateLimitError
+			if !errors.As(err, &rl) {
+				t.Fatalf("worker %d err = %v, want *backend.RateLimitError", i, err)
+			}
+		}
+
+		id := requestIdentity{credential: cred, host: "https://api.example.test"}
+		s, err := cache.acquire(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotBackoff, gotUntil := s.backoff, s.until
+		cache.release(s)
+		if gotBackoff != time.Minute {
+			t.Fatalf("backoff after single concurrent wave = %s, want 1m (must not amplify)", gotBackoff)
+		}
+		if !gotUntil.Equal(now.Add(time.Minute)) {
+			t.Fatalf("until = %s, want %s", gotUntil, now.Add(time.Minute))
+		}
+
+		// Advance past throttle window; a 200 OK must reset backoff to 0.
+		mu.Lock()
+		now = now.Add(2 * time.Minute)
+		mu.Unlock()
+		status.Store(http.StatusOK)
+
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.example.test/blob", nil)
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("recovery 200 OK failed: %v", err)
+		}
+		_ = resp.Body.Close()
+
+		s, err = cache.acquire(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotBackoff = s.backoff
+		cache.release(s)
+		if gotBackoff != 0 {
+			t.Fatalf("backoff after 200 OK = %s, want 0", gotBackoff)
+		}
+	})
+
+	t.Run("canceled context on 429 still records throttle and returns RateLimitError", func(t *testing.T) {
+		now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+		cache := &requestCache{
+			now:    func() time.Time { return now },
+			states: make(map[requestIdentity]*requestState),
+		}
+		cred := credentialHash("tok")
+		ctx, cancel := context.WithCancel(context.Background())
+		body := &trackingCloser{Reader: strings.NewReader("rate limited")}
+
+		tr := &concurrentThrottleTransport{
+			cache:      cache,
+			credential: cred,
+			base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				// Simulate errgroup canceling sibling context right as 429 arrives.
+				cancel()
+				h := http.Header{}
+				h.Set("Retry-After", "90")
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     h,
+					Body:       body,
+					Request:    r,
+				}, nil
+			}),
+		}
+
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.example.test/blob", nil)
+		resp, err := tr.RoundTrip(req)
+		if resp != nil {
+			t.Fatalf("expected nil response on 429, got %+v", resp)
+		}
+		if !body.closed.Load() {
+			t.Fatal("expected 429 response body to be closed")
+		}
+		var rl *backend.RateLimitError
+		if !errors.As(err, &rl) {
+			t.Fatalf("err = %T (%v), want *backend.RateLimitError", err, err)
+		}
+		wantUntil := now.Add(90 * time.Second)
+		if !rl.RetryAt.Equal(wantUntil) {
+			t.Fatalf("RetryAt = %s, want %s", rl.RetryAt, wantUntil)
+		}
+
+		id := requestIdentity{credential: cred, host: "https://api.example.test"}
+		s, acqErr := cache.acquire(context.Background(), id)
+		if acqErr != nil {
+			t.Fatal(acqErr)
+		}
+		recordedUntil := s.until
+		cache.release(s)
+		if !recordedUntil.Equal(wantUntil) {
+			t.Fatalf("recorded cache until = %s, want %s", recordedUntil, wantUntil)
+		}
+	})
+
+	t.Run("acquire failure on 429 still closes body and returns RateLimitError", func(t *testing.T) {
+		now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+		cache := &requestCache{
+			now:    func() time.Time { return now },
+			states: make(map[requestIdentity]*requestState),
+		}
+		cred := credentialHash("tok")
+		body := &trackingCloser{Reader: strings.NewReader("rate limited")}
+
+		tr := &concurrentThrottleTransport{
+			cache:      cache,
+			credential: cred,
+			base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				// Evict the idle entry and saturate cache capacity so post-flight acquire fails.
+				cache.mu.Lock()
+				clear(cache.states)
+				for i := range maxRequestStates {
+					st := &requestState{gate: make(chan struct{}, 1), users: 1, lastUsed: now}
+					st.gate <- struct{}{}
+					cache.states[requestIdentity{host: fmt.Sprintf("https://busy-%d.test", i)}] = st
+				}
+				cache.mu.Unlock()
+				h := http.Header{}
+				h.Set("Retry-After", "45")
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     h,
+					Body:       body,
+					Request:    r,
+				}, nil
+			}),
+		}
+
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.example.test/blob", nil)
+		resp, err := tr.RoundTrip(req)
+		if resp != nil {
+			t.Fatalf("expected nil response on 429, got %+v", resp)
+		}
+		if !body.closed.Load() {
+			t.Fatal("expected 429 response body to be closed even when cache acquire fails")
+		}
+		var rl *backend.RateLimitError
+		if !errors.As(err, &rl) {
+			t.Fatalf("err = %T (%v), want *backend.RateLimitError", err, err)
+		}
+		wantUntil := now.Add(45 * time.Second)
+		if !rl.RetryAt.Equal(wantUntil) {
+			t.Fatalf("RetryAt = %s, want %s", rl.RetryAt, wantUntil)
+		}
 	})
 }

@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
@@ -59,14 +60,15 @@ type requestIdentity struct {
 	host       string
 }
 type requestState struct {
-	gate      chan struct{}
-	lastUsed  time.Time // protected by requestCache.mu
-	users     int       // holders and waiters; protected by requestCache.mu
-	until     time.Time // protected by gate
-	backoff   time.Duration
-	listings  map[[32]byte]*listingFlight // protected by gate; pins state during refresh
-	responses map[[32]byte]cachedResponse
-	bytes     int
+	gate       chan struct{}
+	lastUsed   time.Time // protected by requestCache.mu
+	users      int       // holders and waiters; protected by requestCache.mu
+	until      time.Time // protected by gate
+	backoff    time.Duration
+	hasBackoff atomic.Bool
+	listings   map[[32]byte]*listingFlight // protected by gate; pins state during refresh
+	responses  map[[32]byte]cachedResponse
+	bytes      int
 }
 type cachedResponse struct {
 	status  int
@@ -215,6 +217,52 @@ func (v cachedResponse) response(req *http.Request) *http.Response {
 	return &http.Response{StatusCode: v.status, Header: h, Body: io.NopCloser(bytes.NewReader(v.body)), Request: req}
 }
 
+func isRateLimitResponse(resp *http.Response, body []byte) bool {
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	if resp.Header.Get("Retry-After") != "" || resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		return true
+	}
+	if len(body) == 0 {
+		return false
+	}
+	s := string(body)
+	return strings.Contains(strings.ToLower(s), "rate limit") ||
+		strings.Contains(s, "secondary-rate-limits") ||
+		strings.Contains(s, "#abuse-rate-limits")
+}
+
+func rateLimitRetryAt(resp *http.Response, now time.Time, fallbackBackoff time.Duration) time.Time {
+	if fallbackBackoff <= 0 {
+		fallbackBackoff = defaultRateLimitRetryAfter
+	}
+	var until time.Time
+	if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+			until = time.Unix(reset, 0).Add(time.Second)
+		}
+	}
+	retry := now.Add(fallbackBackoff)
+	if raw := resp.Header.Get("Retry-After"); raw != "" {
+		if seconds, err := strconv.ParseInt(raw, 10, 32); err == nil && seconds >= 0 {
+			retry = now.Add(time.Duration(seconds) * time.Second)
+		} else if date, err := http.ParseTime(raw); err == nil {
+			retry = date
+		}
+	}
+	if !retry.After(now) {
+		retry = now.Add(time.Second)
+	}
+	if retry.After(until) {
+		until = retry
+	}
+	return until
+}
+
 func (s *requestState) observe(resp *http.Response, body []byte, now time.Time) bool {
 	until := time.Time{}
 	if resp.Header.Get("X-RateLimit-Remaining") == "0" {
@@ -222,29 +270,25 @@ func (s *requestState) observe(resp *http.Response, body []byte, now time.Time) 
 			until = time.Unix(reset, 0).Add(time.Second)
 		}
 	}
-	throttled := resp.StatusCode == 429 || (resp.StatusCode == 403 && (resp.Header.Get("Retry-After") != "" || resp.Header.Get("X-RateLimit-Remaining") == "0" || strings.Contains(strings.ToLower(string(body)), "rate limit") || strings.Contains(string(body), "secondary-rate-limits") || strings.Contains(string(body), "#abuse-rate-limits")))
+	throttled := isRateLimitResponse(resp, body)
 	if throttled {
-		if s.backoff == 0 {
-			s.backoff = time.Minute
-		} else {
-			s.backoff = min(s.backoff*2, 15*time.Minute)
-		}
-		retry := now.Add(s.backoff)
-		if raw := resp.Header.Get("Retry-After"); raw != "" {
-			if seconds, err := strconv.ParseInt(raw, 10, 32); err == nil && seconds >= 0 {
-				retry = now.Add(time.Duration(seconds) * time.Second)
-			} else if date, err := http.ParseTime(raw); err == nil {
-				retry = date
+		if !now.Before(s.until) {
+			if s.backoff == 0 {
+				s.backoff = time.Minute
+			} else {
+				s.backoff = min(s.backoff*2, 15*time.Minute)
 			}
+		} else if s.backoff == 0 {
+			s.backoff = time.Minute
 		}
-		if !retry.After(now) {
-			retry = now.Add(time.Second)
-		}
+		s.hasBackoff.Store(s.backoff > 0)
+		retry := rateLimitRetryAt(resp, now, s.backoff)
 		if retry.After(until) {
 			until = retry
 		}
-	} else if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	} else if resp.StatusCode >= 200 && resp.StatusCode < 300 && !now.Before(s.until) {
 		s.backoff = 0
+		s.hasBackoff.Store(false)
 	}
 	if until.After(s.until) {
 		s.until = until

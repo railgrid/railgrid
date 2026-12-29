@@ -23,7 +23,6 @@ import (
 	"net/url"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -54,11 +53,38 @@ const (
 	// fallback / small-path checkout path.
 	checkoutBlobConcurrency = 16
 
-	// minMaxArchiveStreamBytes caps the decompressed tarball stream to avoid
-	// decompressing giant repositories or zip bombs before falling back to
-	// GetTree+GetBlobRaw (which skips oversized files without downloading).
+	// minMaxArchiveStreamBytes / maxMaxArchiveStreamBytes cap the decompressed
+	// tarball stream to avoid decompressing giant repositories or zip bombs
+	// before falling back to GetTree+GetBlobRaw.
 	minMaxArchiveStreamBytes = 256 << 20 // 256 MiB
+	maxMaxArchiveStreamBytes = 512 << 20 // 512 MiB
+
+	// minMaxArchiveBufferBytes is the floor for the cumulative in-memory
+	// payload cap across tar candidates before failing over to GetTree+GetBlobRaw.
+	minMaxArchiveBufferBytes = 32 << 20 // 32 MiB
+
+	// rateLimitObserveTimeout bounds how long rate-limit observation waits for
+	// the requestCache gate when recording responses independently of req.Context().
+	rateLimitObserveTimeout = 2 * time.Second
 )
+
+func archiveLimits(maxTotalBytes int64) (maxArchiveBytes, maxBufferBytes int64) {
+	maxArchiveBytes = minMaxArchiveStreamBytes
+	if maxTotalBytes >= maxMaxArchiveStreamBytes/8 {
+		maxArchiveBytes = maxMaxArchiveStreamBytes
+	} else if scaled := maxTotalBytes * 8; scaled > maxArchiveBytes {
+		maxArchiveBytes = scaled
+	}
+
+	maxBufferBytes = minMaxArchiveBufferBytes
+	if maxTotalBytes >= maxArchiveBytes/2 {
+		maxBufferBytes = maxArchiveBytes
+	} else if scaled := maxTotalBytes * 2; scaled > maxBufferBytes {
+		maxBufferBytes = scaled
+	}
+	maxBufferBytes = min(maxArchiveBytes, maxBufferBytes)
+	return maxArchiveBytes, maxBufferBytes
+}
 
 type checkoutOptions struct {
 	maxFiles           int
@@ -218,15 +244,41 @@ func (b *Backend) checkoutFromTarball(
 	defer func() { _ = httpResp.Body.Close() }()
 
 	if httpResp.StatusCode != http.StatusOK {
-		if httpResp.StatusCode == http.StatusTooManyRequests ||
-			(httpResp.StatusCode == http.StatusForbidden && (httpResp.Header.Get("Retry-After") != "" || httpResp.Header.Get("X-RateLimit-Remaining") == "0")) {
-			return backend.RepositoryCheckoutResult{}, archiveRateLimitError(httpResp, time.Now())
+		observedAt := b.requestCache().now()
+		var errBody []byte
+		if httpResp.StatusCode == http.StatusForbidden {
+			const maxArchiveErrorBytes = 64 << 10
+			errBody, _ = io.ReadAll(io.LimitReader(httpResp.Body, maxArchiveErrorBytes))
+		}
+		if isRateLimitResponse(httpResp, errBody) {
+			retryAt := time.Time{}
+			if token != "" && httpResp.Request != nil && sameOrigin(c.BaseURL, httpResp.Request.URL) {
+				cache := b.requestCache()
+				identity := requestIdentity{
+					credential: credentialHash(token),
+					host:       httpResp.Request.URL.Scheme + "://" + httpResp.Request.URL.Host,
+				}
+				obsCtx, cancel := context.WithTimeout(context.Background(), rateLimitObserveTimeout)
+				if s, acqErr := cache.acquire(obsCtx, identity); acqErr == nil {
+					s.observe(httpResp, errBody, observedAt)
+					retryAt = s.until
+					cache.release(s)
+				}
+				cancel()
+			}
+			if !retryAt.After(observedAt) {
+				retryAt = rateLimitRetryAt(httpResp, observedAt, defaultRateLimitRetryAfter)
+			}
+			return backend.RepositoryCheckoutResult{}, &backend.RateLimitError{
+				RetryAt: retryAt,
+				Err:     fmt.Errorf("github: download archive: HTTP %d", httpResp.StatusCode),
+			}
 		}
 		return backend.RepositoryCheckoutResult{}, fmt.Errorf("github: download archive: HTTP %d", httpResp.StatusCode)
 	}
 
-	maxArchiveBytes := max(int64(minMaxArchiveStreamBytes), opts.maxTotalBytes*8)
-	result, err := readTarballArchive(httpResp.Body, ref, sha, wantPaths, opts, maxArchiveBytes)
+	maxArchiveBytes, maxBufferBytes := archiveLimits(opts.maxTotalBytes)
+	result, err := readTarballArchive(httpResp.Body, ref, sha, wantPaths, opts, maxArchiveBytes, maxBufferBytes)
 	if err != nil {
 		return backend.RepositoryCheckoutResult{}, err
 	}
@@ -259,6 +311,7 @@ func readTarballArchive(
 	wantPaths map[string]bool,
 	opts checkoutOptions,
 	maxArchiveBytes int64,
+	maxBufferBytes int64,
 ) (backend.RepositoryCheckoutResult, error) {
 	gzr, err := gzip.NewReader(body)
 	if err != nil {
@@ -270,6 +323,8 @@ func readTarballArchive(
 	tr := tar.NewReader(cr)
 
 	var candidates []tarCandidate
+	var bufferedBytes int64
+	seen := make(map[string]struct{})
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -281,13 +336,17 @@ func readTarballArchive(
 		if cr.n > maxArchiveBytes {
 			return backend.RepositoryCheckoutResult{}, fmt.Errorf("tar archive exceeded %d decompressed bytes", maxArchiveBytes)
 		}
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		rel, ok := stripTarTopLevel(hdr.Name)
 		if !ok {
 			continue
 		}
+		if _, dup := seen[rel]; dup {
+			return backend.RepositoryCheckoutResult{}, fmt.Errorf("tar archive contains duplicate path %q", rel)
+		}
+		seen[rel] = struct{}{}
 		if wantPaths != nil && !wantPaths[rel] {
 			continue
 		}
@@ -327,6 +386,10 @@ func readTarballArchive(
 		case (binary && size > opts.maxBinaryFileBytes) || (!binary && size > opts.maxFileBytes):
 			cand.tooLarge = true
 		default:
+			bufferedBytes += size
+			if maxBufferBytes > 0 && bufferedBytes > maxBufferBytes {
+				return backend.RepositoryCheckoutResult{}, fmt.Errorf("tar archive buffered payloads exceeded %d bytes", maxBufferBytes)
+			}
 			cand.data = raw
 		}
 		candidates = append(candidates, cand)
@@ -339,7 +402,10 @@ func readTarballArchive(
 
 	result := backend.RepositoryCheckoutResult{Ref: ref, CommitSHA: sha}
 	var total int64
-	for _, cand := range candidates {
+	for i := range candidates {
+		cand := &candidates[i]
+		data := cand.data
+		cand.data = nil
 		switch {
 		case len(result.Files) >= opts.maxFiles:
 			result.Skipped = appendSkip(result.Skipped, cand.path+" (file-count cap)")
@@ -358,10 +424,12 @@ func readTarballArchive(
 			continue
 		}
 		total += cand.size
-		file := backend.RepositoryCommitFile{Path: cand.path, Content: string(cand.data)}
+		file := backend.RepositoryCommitFile{Path: cand.path}
 		if cand.binary {
-			file.Content = base64.StdEncoding.EncodeToString(cand.data)
+			file.Content = base64.StdEncoding.EncodeToString(data)
 			file.Encoding = backend.EncodingBase64
+		} else {
+			file.Content = string(data)
 		}
 		result.Files = append(result.Files, file)
 	}
@@ -594,23 +662,54 @@ func (t *concurrentThrottleTransport) RoundTrip(req *http.Request) (*http.Respon
 			body, err = io.ReadAll(io.LimitReader(resp.Body, maxCachedBytes+1))
 			if err != nil {
 				_ = resp.Body.Close()
-				if s, acqErr := t.cache.acquire(req.Context(), identity); acqErr == nil {
-					s.observe(resp, nil, observedAt)
-					err = s.retryError(err, t.cache.now())
-					t.cache.release(s)
+				headerLimited := isRateLimitResponse(resp, nil)
+				obsCtx, cancel := context.WithTimeout(context.Background(), rateLimitObserveTimeout)
+				defer cancel()
+				if s2, acqErr := t.cache.acquire(obsCtx, identity); acqErr == nil {
+					if s2.observe(resp, nil, observedAt) {
+						headerLimited = true
+					}
+					until := s2.until
+					t.cache.release(s2)
+					if headerLimited || observedAt.Before(until) {
+						return nil, &backend.RateLimitError{RetryAt: until, Err: err}
+					}
+				} else if headerLimited {
+					return nil, &backend.RateLimitError{RetryAt: rateLimitRetryAt(resp, observedAt, defaultRateLimitRetryAfter), Err: err}
 				}
 				return nil, err
 			}
 			resp.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(body), resp.Body), Closer: resp.Body}
 		}
-		if s, acqErr := t.cache.acquire(req.Context(), identity); acqErr == nil {
-			limited := s.observe(resp, body, observedAt)
-			until := s.until
-			t.cache.release(s)
-			if limited {
-				_ = resp.Body.Close()
-				return nil, &backend.RateLimitError{RetryAt: until, Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		limited := isRateLimitResponse(resp, body)
+		var until time.Time
+		obsCtx, cancel := context.WithTimeout(context.Background(), rateLimitObserveTimeout)
+		defer cancel()
+		if s2, acqErr := t.cache.acquire(obsCtx, identity); acqErr == nil {
+			if s2.observe(resp, body, observedAt) {
+				limited = true
 			}
+			until = s2.until
+			t.cache.release(s2)
+		} else if limited {
+			until = rateLimitRetryAt(resp, observedAt, defaultRateLimitRetryAfter)
+		}
+		if limited {
+			_ = resp.Body.Close()
+			if !until.After(observedAt) {
+				until = rateLimitRetryAt(resp, observedAt, defaultRateLimitRetryAfter)
+			}
+			return nil, &backend.RateLimitError{RetryAt: until, Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		}
+		return resp, nil
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && s.hasBackoff.Load() {
+		observedAt := t.cache.now()
+		obsCtx, cancel := context.WithTimeout(context.Background(), rateLimitObserveTimeout)
+		defer cancel()
+		if s2, acqErr := t.cache.acquire(obsCtx, identity); acqErr == nil {
+			s2.observe(resp, nil, observedAt)
+			t.cache.release(s2)
 		}
 	}
 	return resp, nil
@@ -637,25 +736,6 @@ func stripTarTopLevel(name string) (string, bool) {
 		return "", false
 	}
 	return rel, true
-}
-
-func archiveRateLimitError(resp *http.Response, now time.Time) error {
-	retryAt := now.Add(defaultRateLimitRetryAfter)
-	if raw := resp.Header.Get("Retry-After"); raw != "" {
-		if seconds, err := strconv.ParseInt(raw, 10, 32); err == nil && seconds >= 0 {
-			retryAt = now.Add(time.Duration(seconds) * time.Second)
-		} else if date, err := http.ParseTime(raw); err == nil {
-			retryAt = date
-		}
-	} else if resp.Header.Get("X-RateLimit-Remaining") == "0" {
-		if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-			retryAt = time.Unix(reset, 0).Add(time.Second)
-		}
-	}
-	if !retryAt.After(now) {
-		retryAt = now.Add(time.Second)
-	}
-	return &backend.RateLimitError{RetryAt: retryAt, Err: fmt.Errorf("github: download archive: HTTP %d", resp.StatusCode)}
 }
 
 // isBinaryContent applies the standard text heuristic: a NUL byte or invalid
