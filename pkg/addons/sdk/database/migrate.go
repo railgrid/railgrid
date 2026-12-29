@@ -89,10 +89,11 @@ func (s unscopedSet) matches(ref tableRef) bool {
 	if s.names[ref.name] {
 		return true
 	}
-	if ref.schema != "" {
-		return s.qualified[ref.schema+"\x00"+ref.name]
+	schema := ref.schema
+	if schema == "" {
+		schema = "public"
 	}
-	return false
+	return s.qualified[schema+"\x00"+ref.name]
 }
 
 type migration struct {
@@ -106,14 +107,21 @@ type migration struct {
 // CheckMigrations reports what is wrong with migrations, as the add-on
 // would when it starts: a file of another name, two of one version, one that
 // is empty, or a CREATE TABLE missing the workspace column (unless opted out
-// with "-- railgrid:unscoped <table_name>"). An add-on's tests call it, so
-// that a mistake fails `go test` rather than the running add-on.
-func CheckMigrations(migrations fs.FS) error {
+// with "-- railgrid:unscoped <table_name>" or WithUnscopedTables). An add-on's
+// tests call it, so that a mistake fails `go test` rather than the running
+// add-on.
+func CheckMigrations(migrations fs.FS, extra ...Option) error {
+	var opts Options
+	for _, opt := range extra {
+		if opt != nil {
+			opt(&opts)
+		}
+	}
 	ms, err := readMigrations(migrations)
 	if err != nil {
 		return err
 	}
-	return lintMigrations(ms)
+	return lintMigrations(ms, opts.UnscopedTables)
 }
 
 func readMigrations(files fs.FS) ([]migration, error) {
@@ -253,7 +261,10 @@ func scanMigrationSQL(fileName, src string) (parsedMigrationSQL, error) {
 		}
 		// Double-quoted identifier.
 		if c == '"' {
-			val, next := readDoubleQuoted(src, i+1)
+			val, next, closed := readDoubleQuoted(src, i+1)
+			if !closed {
+				return out, fmt.Errorf("migration %s: unterminated double-quoted identifier", fileName)
+			}
 			i = next
 			out.tokens = append(out.tokens, sqlToken{kind: tokQuotedIdent, val: val, norm: val})
 			continue
@@ -322,7 +333,7 @@ func skipSingleQuoted(src string, i int, escapeBackslash bool) int {
 	return n
 }
 
-func readDoubleQuoted(src string, i int) (string, int) {
+func readDoubleQuoted(src string, i int) (string, int, bool) {
 	n := len(src)
 	var b strings.Builder
 	for i < n {
@@ -332,12 +343,12 @@ func readDoubleQuoted(src string, i int) (string, int) {
 				i += 2
 				continue
 			}
-			return b.String(), i + 1
+			return b.String(), i + 1, true
 		}
 		b.WriteByte(src[i])
 		i++
 	}
-	return b.String(), n
+	return b.String(), n, false
 }
 
 func matchDollarTag(src string, i int) (string, bool) {
@@ -418,7 +429,6 @@ var tableConstraintKeywords = map[string]bool{
 	"check":      true,
 	"foreign":    true,
 	"exclude":    true,
-	"like":       true,
 }
 
 func findCreatedTables(tokens []sqlToken) []createdTable {
@@ -467,24 +477,38 @@ func findCreatedTables(tokens []sqlToken) []createdTable {
 			continue
 		}
 		end, items := splitTopLevelParen(tokens, next)
+		if end+1 < len(tokens) && isWord(tokens[end+1], "inherits") {
+			i = end
+			continue
+		}
 		var ct createdTable
 		ct.ref = ref
+		hasLike := false
 		for _, item := range items {
 			if len(item) == 0 {
 				continue
 			}
 			first := item[0]
+			if isWord(first, "like") {
+				hasLike = true
+				break
+			}
 			if first.kind == tokWord && tableConstraintKeywords[first.norm] {
 				continue
 			}
 			if first.kind != tokWord && first.kind != tokQuotedIdent {
 				continue
 			}
-			if first.norm == WorkspaceColumn {
+			switch first.norm {
+			case WorkspaceColumn:
 				ct.hasWorkspace = true
-			} else if first.norm == workspaceIDColumn {
+			case workspaceIDColumn:
 				ct.hasWorkspaceID = true
 			}
+		}
+		if hasLike {
+			i = end
+			continue
 		}
 		out = append(out, ct)
 		i = end
@@ -525,6 +549,70 @@ func splitTopLevelParen(tokens []sqlToken, openIdx int) (int, [][]sqlToken) {
 	return len(tokens) - 1, items
 }
 
+func parseUnscopedTableName(raw string) (tableRef, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return tableRef{}, fmt.Errorf("invalid unscoped table name %q", raw)
+	}
+	first, i, err := readStrictIdent(s, 0)
+	if err != nil {
+		return tableRef{}, fmt.Errorf("invalid unscoped table name %q: %w", raw, err)
+	}
+	i = skipSQLWhitespace(s, i)
+	if i == len(s) {
+		return tableRef{name: first}, nil
+	}
+	if s[i] != '.' {
+		return tableRef{}, fmt.Errorf("invalid unscoped table name %q", raw)
+	}
+	i = skipSQLWhitespace(s, i+1)
+	second, i, err := readStrictIdent(s, i)
+	if err != nil {
+		return tableRef{}, fmt.Errorf("invalid unscoped table name %q: %w", raw, err)
+	}
+	i = skipSQLWhitespace(s, i)
+	if i != len(s) {
+		return tableRef{}, fmt.Errorf("invalid unscoped table name %q", raw)
+	}
+	return tableRef{schema: first, name: second}, nil
+}
+
+func skipSQLWhitespace(s string, i int) int {
+	for i < len(s) {
+		c := s[i]
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\f' && c != '\v' {
+			break
+		}
+		i++
+	}
+	return i
+}
+
+func readStrictIdent(s string, i int) (string, int, error) {
+	if i >= len(s) {
+		return "", i, fmt.Errorf("expected identifier")
+	}
+	if s[i] == '"' {
+		val, next, closed := readDoubleQuoted(s, i+1)
+		if !closed {
+			return "", next, fmt.Errorf("unterminated double-quoted identifier")
+		}
+		if val == "" {
+			return "", next, fmt.Errorf("empty quoted identifier")
+		}
+		return val, next, nil
+	}
+	if !isIdentStart(s[i]) {
+		return "", i, fmt.Errorf("unexpected character %q", s[i])
+	}
+	start := i
+	i++
+	for i < len(s) && isIdentPart(s[i]) {
+		i++
+	}
+	return strings.ToLower(s[start:i]), i, nil
+}
+
 func collectUnscoped(migrations []migration, extra []string) (unscopedSet, error) {
 	set := newUnscopedSet()
 	for _, m := range migrations {
@@ -533,25 +621,17 @@ func collectUnscoped(migrations []migration, extra []string) (unscopedSet, error
 		}
 	}
 	for _, raw := range extra {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		parsed, err := scanMigrationSQL("WithUnscopedTables", raw)
+		ref, err := parseUnscopedTableName(raw)
 		if err != nil {
 			return set, err
-		}
-		ref, next, ok := parseTableRef(parsed.tokens, 0)
-		if !ok || next != len(parsed.tokens) {
-			return set, fmt.Errorf("invalid unscoped table name %q", raw)
 		}
 		set.add(ref)
 	}
 	return set, nil
 }
 
-func lintMigrations(migrations []migration) error {
-	unscoped, err := collectUnscoped(migrations, nil)
+func lintMigrations(migrations []migration, extraUnscoped []string) error {
+	unscoped, err := collectUnscoped(migrations, extraUnscoped)
 	if err != nil {
 		return err
 	}

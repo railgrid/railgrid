@@ -115,7 +115,8 @@ type Options struct {
 	UnscopedTables []string
 }
 
-// Option configures a DB created by New or Open.
+// Option configures a DB created by New or Open, or migration checks via
+// CheckMigrations.
 type Option func(*Options)
 
 // WithUnscopedTables explicitly opts tables out of the requirement that every
