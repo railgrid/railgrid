@@ -2,8 +2,8 @@
   Canonical: portal/src/agentkit (the console). Add-on bundles import it from source as @portal/agentkit/...
 
   AIWelcomeCanvas renders the centered AIWelcomeHero and bottom-docked
-  composer/setup shell (and centered setup mode with subtle wavy contour grid
-  when AI setup is needed) shared by Workspace Home and zero-agent empty states.
+  composer/setup shell (and centered setup mode when AI setup is needed)
+  shared by Workspace Home and zero-agent empty states.
 -->
 <script setup lang="ts">
 import AIWelcomeHero from './AIWelcomeHero.vue'
@@ -41,7 +41,6 @@ ensureAgentUIStyles()
     :aria-labelledby="headingId || undefined"
     :aria-label="!headingId ? (ariaLabel || heading) : undefined"
   >
-    <div v-if="setupMode" class="contour-grid k-ai-welcome-canvas__contour" aria-hidden="true" />
     <div class="k-ai-welcome-canvas__hero">
       <AIWelcomeHero
         :heading="heading"

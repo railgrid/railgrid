@@ -22,6 +22,10 @@ export const MIN_PAGE_WIDTH_PX = 360
 // 16px margin at the right edge of the viewport.
 export const AGENTS_LAUNCHER_RESERVE_PX = 64
 
+// AGENTS_LAUNCHER_BOTTOM_CLEARANCE_PX adds 16px scroll breathing room above
+// the floating launcher without shifting horizontal bottom-right dock insets.
+export const AGENTS_LAUNCHER_BOTTOM_CLEARANCE_PX = AGENTS_LAUNCHER_RESERVE_PX + 16
+
 // A right-docked panel has one moving edge. Keep at least MIN_PAGE_WIDTH_PX
 // for the workspace on desktop after navigation; narrow viewports fill the
 // remaining width.

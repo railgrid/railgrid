@@ -16,7 +16,7 @@ limitations under the License.
 
 <script setup lang="ts">
 import StatusBadge from '@/portalkit/StatusBadge.vue'
-import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   AlertCircle,
@@ -31,6 +31,7 @@ import {
 } from 'lucide-vue-next'
 import { useAnchoredPopover } from '@/composables/useAnchoredPopover'
 import { useMobileViewport } from '@/composables/useSidebarExpansion'
+import { acquireShellMainInert, isEscapeDismissEvent, trapTabInContainer } from '@/portalkit/focusTrap'
 import { isWorkspaceUsable, useTenantStore, type WorkspaceRow } from '@/stores/tenant'
 import CreateWorkspaceDialog from './CreateWorkspaceDialog.vue'
 
@@ -334,8 +335,28 @@ function focusInitialPanelControl() {
   if (!panel.contains(document.activeElement)) panel.focus()
 }
 
+let releaseSheetInert: (() => void) | null = null
+
+watch([open, isMobileSheet], ([isOpen, mobile]) => {
+  if (isOpen && mobile) {
+    if (!releaseSheetInert) releaseSheetInert = acquireShellMainInert()
+  } else {
+    releaseSheetInert?.()
+    releaseSheetInert = null
+  }
+})
+
+onBeforeUnmount(() => {
+  releaseSheetInert?.()
+  releaseSheetInert = null
+})
+
 function onPanelKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
+  if (isMobileSheet.value && event.key === 'Tab') {
+    trapTabInContainer(event, panelRef.value)
+    return
+  }
+  if (isEscapeDismissEvent(event)) {
     event.preventDefault()
     event.stopPropagation()
     close({ restoreFocus: true })
@@ -480,7 +501,7 @@ onMounted(() => { void ensureContextLoaded() })
       <div
         v-if="open && isMobileSheet"
         ref="backdropRef"
-        class="fixed inset-0 z-[1000] bg-black/45"
+        class="fixed inset-0 z-(--k-layer-menu) bg-black/45"
         aria-hidden="true"
         @pointerdown.stop.prevent="close({ restoreFocus: true })"
         @click.stop.prevent
@@ -490,12 +511,13 @@ onMounted(() => { void ensureContextLoaded() })
         :id="panelId"
         ref="panelRef"
         role="dialog"
+        :aria-modal="isMobileSheet ? 'true' : undefined"
         aria-label="Switch workspace"
         tabindex="-1"
         class="k-menu fixed flex min-h-0 flex-col overflow-hidden"
         :class="isMobileSheet
-          ? 'k-mobile-sheet z-[1001] overscroll-contain'
-          : 'z-[1000] max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)]'"
+          ? 'k-mobile-sheet z-[calc(var(--k-layer-menu)+1)] overscroll-contain'
+          : 'z-(--k-layer-menu) max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)]'"
         :style="isMobileSheet ? undefined : panelStyle"
         @keydown="onPanelKeydown"
       >
@@ -554,7 +576,7 @@ onMounted(() => { void ensureContextLoaded() })
               </span>
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-[11px] text-text-primary">{{ workspaceName(workspace) }}</span>
-                <span v-if="workspaceIdentifier(workspace)" class="mt-0.5 block truncate text-[9px] text-text-secondary">{{ workspaceIdentifier(workspace) }}</span>
+                <span v-if="workspaceIdentifier(workspace)" class="mt-0.5 block truncate text-[10px] text-text-secondary">{{ workspaceIdentifier(workspace) }}</span>
               </span>
               <span v-if="workspace.type === 'Addon'" class="k-badge k-badge--muted k-badge--label shrink-0">add-on</span>
               <StatusBadge

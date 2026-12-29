@@ -1,5 +1,4 @@
 /*
-   Railgrid auth pages are intentionally dark-only. Keep Dex's light theme hook
-   present so the frontend can resolve its stylesheet path, while the local
-   Violet Circuit surface remains the single visual source of truth.
+   Dex light theme hook. The shared static/main.css stylesheet owns both the
+   light default and prefers-color-scheme dark Violet Circuit tokens.
 */

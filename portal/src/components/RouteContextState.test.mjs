@@ -27,7 +27,7 @@ test('RouteContextState omits ambient violet haze and mark glow', () => {
 })
 
 test('RouteContextState renders flat surface with animated hexagon trace and shimmering label', () => {
-  assert.match(routeContextSource, /class="route-context-screen fixed inset-0 z-\[2147483000\] bg-surface text-text-primary"/)
+  assert.match(routeContextSource, /class="route-context-screen fixed inset-0 z-\(--k-layer-modal\) bg-surface text-text-primary"/)
   assert.match(routeContextSource, /class="route-context-screen__mark"/)
   assert.match(routeContextSource, /class="route-context-screen__track"/)
   assert.match(routeContextSource, /class="route-context-screen__trace"/)

@@ -22,7 +22,7 @@ styles track both Light (default) and Dark Console themes seamlessly:
 | Subtle border | `--color-border-subtle` | `#e7e6f1` | `rgba(255,255,255,0.07)` | Cards, dividers, table rules (**never `--color-border`**) |
 | Control border | `--color-border-default` | `#dfdeeb` | `rgba(255,255,255,0.11)` | Inputs, selects, ghost buttons, chips |
 | Primary text | `--color-text-primary` | `#14152a` | `#e9e9f2` | Headings, body copy |
-| Secondary text | `--color-text-secondary` | `#565975` | `#8a8ca6` | Labels, subtitles, descriptions |
+| Secondary text | `--color-text-secondary` | `#454866` | `#a7a9c2` | Labels, subtitles, descriptions |
 | Muted text | `--color-text-muted` | `#60637b` | `#8587a1` | Timestamps, metadata captions |
 | Accent | `--color-accent` | `#6b48e8` | `#8b6bff` | Primary CTA, selected filter/chip |
 | Accent subtle fill | `--color-accent-subtle` | `rgba(107,72,232,0.1)` | `rgba(139,107,255,0.14)` | Tinted active state |

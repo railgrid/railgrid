@@ -8,6 +8,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ensureAgentUIStyles } from './styles'
+import { isEscapeDismissEvent } from '../portalkit/focusTrap'
 import {
   computeSelectionMenuPosition,
   extractSelectedQuoteText,
@@ -204,6 +205,12 @@ function triggerSideQuestion(): void {
 }
 
 function onDocKeydown(event: KeyboardEvent): void {
+  if (active.value && isEscapeDismissEvent(event)) {
+    event.preventDefault()
+    event.stopPropagation()
+    clearMenu()
+    return
+  }
   const action = selectionMenuShortcutAction(event, {
     active: Boolean(active.value),
     canQuote: props.canQuote,

@@ -341,7 +341,7 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
                 <button type="button" class="k-btn k-btn--ghost" :disabled="isBusy" @click="cancelResetLink">
                   Cancel
                 </button>
-                <button type="button" class="k-btn k-share-confirm__btn" :disabled="isBusy" @click="confirmResetLink(link)">
+                <button type="button" class="k-btn k-btn--warning k-share-confirm__btn" :disabled="isBusy" @click="confirmResetLink(link)">
                   <Loader2 v-if="resetBusy" class="k-spin" :size="14" :stroke-width="2" aria-hidden="true" />
                   <span>{{ resetBusy ? 'Resetting…' : (link.resetConfirmLabel || 'Reset link') }}</span>
                 </button>
@@ -404,7 +404,7 @@ function onRadioKeydown(event: KeyboardEvent, index: number): void {
             <button type="button" class="k-btn k-btn--ghost" :disabled="isBusy" @click="cancelPending">
               {{ pendingOption()?.confirm?.cancelLabel || 'Cancel' }}
             </button>
-            <button type="button" class="k-btn k-share-confirm__btn" :disabled="isBusy" @click="confirmPending">
+            <button type="button" class="k-btn k-btn--warning k-share-confirm__btn" :disabled="isBusy" @click="confirmPending">
               <Loader2 v-if="accessBusy" class="k-spin" :size="14" :stroke-width="2" aria-hidden="true" />
               <span>{{ accessBusy ? 'Updating…' : pendingOption()?.confirm?.confirmLabel }}</span>
             </button>

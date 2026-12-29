@@ -42,6 +42,7 @@ async function loadModules() {
         }
       },
     },
+    '../portalkit/clipboard': { copyTextToClipboard: async () => true },
     './resourceCitations': {
       renderResourceCitations: (html) => ({ html, references: [] }),
       stripForgedResourceCitationAttributes: () => {},

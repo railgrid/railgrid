@@ -123,7 +123,7 @@ function mountMenu(overrides = {}, env = {}) {
     'computed', 'nextTick', 'onBeforeUnmount', 'onMounted', 'ref', 'useId', 'watch',
     'ensureAgentUIStyles', 'useReactiveTimestampNow', 'useAnchoredPopover',
     'presentProviderUsageGroups', 'summarizeUsageIndicator', 'worstUsageTone',
-    'reasoningEffortLabel', 'props', 'emit',
+    'reasoningEffortLabel', 'acquireShellMainInert', 'isEscapeDismissEvent', 'restoreFocusTarget', 'props', 'emit',
     `${compiled}
     return {
       open, canOpen, agentsLocked, modelsLocked, flyoutModel, inlineEffortModel,
@@ -137,7 +137,11 @@ function mountMenu(overrides = {}, env = {}) {
     computed, nextTick, () => {}, () => {}, ref, () => 'test', watch,
     () => {}, () => clock, () => ({ open, triggerRef, panelRef, panelStyle, close, toggle }),
     providerUsage.presentProviderUsageGroups, providerUsage.summarizeUsageIndicator, providerUsage.worstUsageTone,
-    modelReasoning.reasoningEffortLabel, props, emit,
+    modelReasoning.reasoningEffortLabel,
+    () => () => {},
+    e => e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229,
+    () => {},
+    props, emit,
   )
 
   state.desktopViewport.value = (env.innerWidth ?? 1280) >= 768

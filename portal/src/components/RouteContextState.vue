@@ -30,7 +30,7 @@ function switchAccount() {
 <template>
   <main
     v-if="busy"
-    class="route-context-screen fixed inset-0 z-[2147483000] bg-surface text-text-primary"
+    class="route-context-screen fixed inset-0 z-(--k-layer-modal) bg-surface text-text-primary"
     aria-busy="true"
   >
     <div class="route-context-screen__backdrop flex h-full w-full flex-col items-center justify-center px-6">
@@ -69,7 +69,7 @@ function switchAccount() {
 
   <main
     v-else
-    class="fixed inset-0 z-[2147483000] flex items-center justify-center bg-surface px-6 text-text-primary"
+    class="fixed inset-0 z-(--k-layer-modal) flex items-center justify-center bg-surface px-6 text-text-primary"
   >
     <section class="w-full max-w-md" aria-live="polite">
       <h1 class="text-xl font-semibold">{{ title }}</h1>
@@ -87,7 +87,7 @@ function switchAccount() {
 .route-context-screen {
   position: fixed;
   inset: 0;
-  z-index: 2147483000;
+  z-index: var(--k-layer-modal);
 }
 .route-context-screen__content {
   display: flex;

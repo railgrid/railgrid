@@ -1,4 +1,7 @@
 import { onScopeDispose, readonly, ref, watch, type WatchSource } from 'vue'
+import { copyTextToClipboard } from './clipboard'
+
+export { copyTextToClipboard }
 
 /** Copy feedback belongs to the displayed value/context, never a later view. */
 export function useClipboardFeedback(scope: WatchSource<unknown>) {
@@ -32,8 +35,8 @@ export function useClipboardFeedback(scope: WatchSource<unknown>) {
     copiedField.value = null
     pendingField.value = field
     try {
-      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
-      await navigator.clipboard.writeText(text)
+      const ok = await copyTextToClipboard(text)
+      if (!ok) throw new Error('clipboard unavailable')
       if (disposed || request !== generation) return false
       const nextErrors = { ...errors.value }
       delete nextErrors[field]

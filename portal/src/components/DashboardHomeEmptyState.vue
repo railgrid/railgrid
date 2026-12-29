@@ -184,8 +184,6 @@ function starterCardDescription(addon: AddonRow): string {
 
 <template>
   <section class="home-empty ambient-haze" aria-labelledby="dashboard-agent-heading">
-    <div class="contour-grid contour-grid-fade home-empty__contour" aria-hidden="true" />
-
     <div class="home-empty__stack">
       <div class="home-empty__hero">
         <AIWelcomeHero :heading="heading" heading-id="dashboard-agent-heading" :mark-stroke-width="2.25">
@@ -430,13 +428,6 @@ function starterCardDescription(addon: AddonRow): string {
   --rg-haze-y: 26%;
   --rg-haze-core-y: 24%;
   --rg-haze-secondary-y: 33%;
-}
-.home-empty__contour {
-  position: absolute;
-  inset-inline: 0;
-  inset-block-start: 0;
-  block-size: 18rem;
-  pointer-events: none;
 }
 .home-empty__stack {
   position: relative;

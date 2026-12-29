@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, readonly, ref, type Ref } from 'vue'
+import { onBeforeUnmount, onMounted, readonly, ref, watch, type Ref } from 'vue'
 
 const CLOCK_INTERVAL_MS = 1_000
 const now = ref(Date.now())
@@ -26,23 +26,24 @@ function stop(): void {
  * Return the shared wall clock used by mounted timestamp components. Importing
  * or rendering during SSR starts no timer; Vue mount hooks own its lifecycle.
  */
-export function useReactiveTimestampNow(): Readonly<Ref<number>> {
+export function useReactiveTimestampNow(enabled: () => boolean = () => true): Readonly<Ref<number>> {
   let subscribed = false
 
-  onMounted(() => {
-    if (subscribed) return
-    subscribed = true
-    subscribers += 1
-    refresh()
-    if (subscribers === 1) start()
-  })
+  function setSubscribed(active: boolean): void {
+    if (subscribed === active) return
+    subscribed = active
+    if (active) {
+      subscribers += 1
+      refresh()
+      if (subscribers === 1) start()
+    } else {
+      subscribers -= 1
+      if (subscribers === 0) stop()
+    }
+  }
 
-  onBeforeUnmount(() => {
-    if (!subscribed) return
-    subscribed = false
-    subscribers -= 1
-    if (subscribers === 0) stop()
-  })
+  onMounted(() => { watch(enabled, setSubscribed, { immediate: true }) })
+  onBeforeUnmount(() => setSubscribed(false))
 
   return readonlyNow
 }

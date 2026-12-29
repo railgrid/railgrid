@@ -2,7 +2,13 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, X } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from './styles'
-import { focusFirstInContainer, restoreFocusTarget, trapTabInContainer } from '../portalkit/focusTrap'
+import {
+  acquireShellMainInert,
+  focusFirstInContainer,
+  isEscapeDismissEvent,
+  restoreFocusTarget,
+  trapTabInContainer,
+} from '../portalkit/focusTrap'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -32,6 +38,12 @@ ensureAgentUIStyles()
 
 const sheetRef = ref<HTMLElement | null>(null)
 let previousFocus: HTMLElement | null = null
+let releaseInert: (() => void) | null = null
+
+function clearInert() {
+  releaseInert?.()
+  releaseInert = null
+}
 
 function restoreFocus() {
   const target = previousFocus
@@ -41,7 +53,7 @@ function restoreFocus() {
 
 function onKeydown(event: KeyboardEvent) {
   if (!props.open) return
-  if (event.key === 'Escape') {
+  if (isEscapeDismissEvent(event)) {
     event.preventDefault()
     event.stopPropagation()
     emit('close')
@@ -58,6 +70,8 @@ watch(
     if (typeof document === 'undefined' || typeof window === 'undefined') return
     if (open && !prev) {
       previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      clearInert()
+      releaseInert = acquireShellMainInert()
       window.addEventListener('keydown', onKeydown, true)
       await nextTick()
       if (props.open && sheetRef.value) {
@@ -65,6 +79,7 @@ watch(
       }
     } else if (!open && prev) {
       window.removeEventListener('keydown', onKeydown, true)
+      clearInert()
       restoreFocus()
     }
   },
@@ -73,6 +88,7 @@ watch(
 
 onBeforeUnmount(() => {
   if (typeof window !== 'undefined') window.removeEventListener('keydown', onKeydown, true)
+  clearInert()
   if (props.open) restoreFocus()
 })
 </script>

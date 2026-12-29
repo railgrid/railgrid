@@ -90,6 +90,11 @@
   --addon-tint-amber-bg: rgba(240, 166, 58, 0.14);
   --addon-tint-rose: #f472b6;
   --addon-tint-rose-bg: rgba(244, 114, 182, 0.15);
+
+  /* Elevation shadows (dark base) */
+  --k-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --k-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.55);
+  --k-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.65);
 }
 
 /* ── Light override (sharpened light — same shapes, glow becomes shadow) ── */
@@ -134,6 +139,11 @@ html.light {
   --addon-tint-amber-bg: rgba(180, 83, 9, 0.11);
   --addon-tint-rose: #db2777;
   --addon-tint-rose-bg: rgba(219, 39, 119, 0.11);
+
+  /* Elevation shadows (light override) */
+  --k-shadow-sm: 0 2px 8px rgba(20, 21, 42, 0.08);
+  --k-shadow-md: 0 8px 24px rgba(20, 21, 42, 0.12);
+  --k-shadow-lg: 0 12px 32px rgba(20, 21, 42, 0.16);
 }
 
 body {
@@ -168,25 +178,6 @@ body {
   font-family: var(--font-display);
   font-stretch: 125%;
   letter-spacing: -0.01em;
-}
-
-/* ──────────────────────────────────────────────────────────────────────────
- * Signature background — fine wavy contour lines. Used sparingly: login,
- * auth callback, empty states, page hero areas. Two data-URIs because a data
- * URI can't read a CSS var; the tile is seamless on both axes (wave period
- * 120px over the 240px tile; lines spaced 48px).
- * ────────────────────────────────────────────────────────────────────────── */
-.contour-grid {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' viewBox='0 0 240 240'%3E%3Cg fill='none' stroke='%238b6bff' stroke-opacity='0.05' stroke-width='1'%3E%3Cpath d='M0 24 Q30 12 60 24 T120 24 T180 24 T240 24'/%3E%3Cpath d='M0 72 Q30 84 60 72 T120 72 T180 72 T240 72'/%3E%3Cpath d='M0 120 Q30 108 60 120 T120 120 T180 120 T240 120'/%3E%3Cpath d='M0 168 Q30 180 60 168 T120 168 T180 168 T240 168'/%3E%3Cpath d='M0 216 Q30 204 60 216 T120 216 T180 216 T240 216'/%3E%3C/g%3E%3C/svg%3E");
-  background-size: 240px 240px;
-}
-html.light .contour-grid {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' viewBox='0 0 240 240'%3E%3Cg fill='none' stroke='%236b48e8' stroke-opacity='0.06' stroke-width='1'%3E%3Cpath d='M0 24 Q30 12 60 24 T120 24 T180 24 T240 24'/%3E%3Cpath d='M0 72 Q30 84 60 72 T120 72 T180 72 T240 72'/%3E%3Cpath d='M0 120 Q30 108 60 120 T120 120 T180 120 T240 120'/%3E%3Cpath d='M0 168 Q30 180 60 168 T120 168 T180 168 T240 168'/%3E%3Cpath d='M0 216 Q30 204 60 216 T120 216 T180 216 T240 216'/%3E%3C/g%3E%3C/svg%3E");
-}
-/* Fade the pattern out toward the bottom for hero tops. */
-.contour-grid-fade {
-  -webkit-mask-image: linear-gradient(to bottom, black, transparent 70%);
-  mask-image: linear-gradient(to bottom, black, transparent 70%);
 }
 
 /* ──────────────────────────────────────────────────────────────────────────

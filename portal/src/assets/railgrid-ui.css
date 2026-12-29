@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 81;
+  --railgrid-ui-core-version: 82;
   --k-toast-top-offset: 16px;
   --k-toast-right-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
@@ -78,7 +78,7 @@
   box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface, #0a0b12) 40%, transparent);
 }
 html.light .k-card {
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary, #e9e9f2) 4%, transparent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary, #14152a) 4%, transparent);
 }
 .k-card--flat {
   box-shadow: none;
@@ -527,7 +527,7 @@ html.light .k-card {
   box-shadow: 0 1px 2px color-mix(in srgb, var(--color-surface, #0a0b12) 40%, transparent);
 }
 html.light .k-create-surface {
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary, #e9e9f2) 4%, transparent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary, #14152a) 4%, transparent);
 }
 .k-create-surface--wide { max-width: none; }
 .k-create-body {
@@ -1385,7 +1385,7 @@ railgrid-form-select {
   font-variant-numeric: tabular-nums;
 }
 html.light .k-form-select__panel.k-form-select__portal {
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--color-text-primary, #e9e9f2) 12%, transparent);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--color-text-primary, #14152a) 12%, transparent);
 }
 .k-form-select__portal .k-form-select__option {
   justify-content: space-between;
@@ -1529,7 +1529,7 @@ html.light .k-layout-selector__item.is-selected {
   transition-delay: 0s;
 }
 html.light [data-k-tip]::after {
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--color-text-primary, #e9e9f2) 10%, transparent);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--color-text-primary, #14152a) 10%, transparent);
 }
 [data-k-tip]:hover::after,
 [data-k-tip]:focus-visible::after {
@@ -4598,11 +4598,13 @@ html.light .k-table__primary-tooltip {
   justify-content: flex-end;
   gap: 8px;
 }
+.k-btn--warning,
 .k-share-confirm__btn {
   background: var(--color-warning, #f0a63a);
-  color: var(--color-surface-raised, #111320);
+  color: var(--color-on-accent, #0a0b12);
   border-color: transparent;
 }
+.k-btn--warning:hover:not(:disabled):not([aria-disabled="true"]),
 .k-share-confirm__btn:hover:not(:disabled) {
   filter: brightness(1.06);
 }

@@ -9,6 +9,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, Copy } from 'lucide-vue-next'
 import { ensureAgentUIStyles } from '../agentkit/styles'
+import { copyTextToClipboard } from '../portalkit/clipboard'
 import type { AIMessageRole } from './ai'
 
 const props = withDefaults(defineProps<{
@@ -44,7 +45,8 @@ async function copyMessage(): Promise<void> {
   resetCopy()
   const attempt = copyAttempt
   try {
-    await navigator.clipboard.writeText(props.copyText)
+    const ok = await copyTextToClipboard(props.copyText)
+    if (!ok) throw new Error('clipboard unavailable')
     if (attempt !== copyAttempt) return
     copyStatus.value = 'Copied'
     resetCopyStatus = setTimeout(() => { copyStatus.value = '' }, 2000)

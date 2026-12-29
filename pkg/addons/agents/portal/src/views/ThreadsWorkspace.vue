@@ -43,6 +43,12 @@ import {
   reasoningEffortLabel,
 } from '@portal/agentkit/modelReasoning'
 import { ensureAgentUIStyles } from '@portal/agentkit/styles'
+import {
+  focusFirstInContainer,
+  isEscapeDismissEvent,
+  restoreFocusTarget,
+  trapTabInContainer,
+} from '@portal/portalkit/focusTrap'
 import { useShowThinking } from '@portal/agentkit/thinkingPreference'
 import {
   assistantThreadPinStorageKey,
@@ -3096,6 +3102,65 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', unlockNotificationAudioOnGesture)
   stopBackgroundTurnPoll()
 })
+const mobileRailRef = ref<HTMLElement | null>(null)
+const mobileRailModalOpen = computed(() => mobileViewport.value && railOpen.value && !showMobileInbox.value)
+let previousMobileRailFocus: HTMLElement | null = null
+let savedMobileRailSiblings: Array<{ el: HTMLElement; wasInert: boolean }> = []
+
+function clearMobileRailInert() {
+  for (const { el, wasInert } of savedMobileRailSiblings) {
+    if (!wasInert && el.isConnected) el.removeAttribute('inert')
+  }
+  savedMobileRailSiblings = []
+}
+
+function setMobileRailSiblingsInert(rail: HTMLElement | null) {
+  clearMobileRailInert()
+  const parent = rail?.parentElement
+  if (!parent) return
+  for (const child of Array.from(parent.children)) {
+    if (!(child instanceof HTMLElement)) continue
+    if (child === rail || child.classList.contains('agents-mobile-rail-backdrop')) continue
+    const wasInert = child.hasAttribute('inert')
+    if (!wasInert) child.setAttribute('inert', '')
+    savedMobileRailSiblings.push({ el: child, wasInert })
+  }
+}
+
+function onMobileRailKeydown(event: KeyboardEvent) {
+  if (!mobileRailModalOpen.value) return
+  if (event.key === 'Tab') {
+    trapTabInContainer(event, mobileRailRef.value)
+    return
+  }
+  if (isEscapeDismissEvent(event)) {
+    event.preventDefault()
+    event.stopPropagation()
+    railOpen.value = false
+  }
+}
+
+watch(mobileRailModalOpen, async (open, prev) => {
+  if (typeof document === 'undefined') return
+  if (open && !prev) {
+    previousMobileRailFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    await nextTick()
+    if (mobileRailModalOpen.value) {
+      setMobileRailSiblingsInert(mobileRailRef.value)
+      focusFirstInContainer(mobileRailRef.value)
+    }
+  } else if (!open && prev) {
+    clearMobileRailInert()
+    const target = previousMobileRailFocus
+    previousMobileRailFocus = null
+    restoreFocusTarget(target)
+  }
+})
+
+onBeforeUnmount(() => {
+  clearMobileRailInert()
+})
+
 watch(railOpen, open => {
   if (!open) {
     filterMenuOpen.value = false
@@ -5093,18 +5158,20 @@ function isGroupExpanded(key: string): boolean {
               @click="railOpen = false"
             />
             <aside
+              ref="mobileRailRef"
               class="agents-threads-rail"
               :class="{
                 'is-open': railOpen || showMobileInbox,
-                'agents-threads-rail--mobile-open': mobileViewport && railOpen && !showMobileInbox,
+                'agents-threads-rail--mobile-open': mobileRailModalOpen,
                 'agents-threads-rail--mobile-inbox': showMobileInbox,
               }"
-              :role="mobileViewport && railOpen && !showMobileInbox ? 'dialog' : undefined"
-              :aria-modal="mobileViewport && railOpen && !showMobileInbox ? 'true' : undefined"
+              :role="mobileRailModalOpen ? 'dialog' : undefined"
+              :aria-modal="mobileRailModalOpen ? 'true' : undefined"
               :aria-hidden="!railOpen && !showMobileInbox ? 'true' : undefined"
               :inert="!railOpen && !showMobileInbox"
               aria-label="Workspace threads"
-              @keydown.esc.stop="mobileViewport && railOpen && !showMobileInbox && (railOpen = false)"
+              tabindex="-1"
+              @keydown="onMobileRailKeydown"
             >
               <div class="agents-threads-rail__inner">
               <div class="agents-threads-top">

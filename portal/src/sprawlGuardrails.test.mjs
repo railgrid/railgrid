@@ -69,7 +69,7 @@ test('portalkit and agentkit contain zero Tailwind utility classes and zero <sty
         violations.push(`${rel(file)}: contains <style> block`)
       }
       if (file.endsWith('.vue')) {
-        const template = content.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
+        const template = content.match(/<template(?:\s[^>]*)?>([\s\S]*)<\/template>/)?.[1] ?? ''
         for (const match of template.matchAll(/(?:^|[\s<]):?class=(?:"([^"]+)"|'([^']+)')/g)) {
           const raw = match[1] ?? match[2] ?? ''
           for (const segment of raw.matchAll(/'([^']+)'|"([^"]+)"/g)) {
@@ -102,6 +102,8 @@ test('portalkit contains zero @/ alias imports', () => {
   assert.deepEqual(violations, [])
 })
 
+const START_TAG_RE = /<[a-zA-Z][\w-]*(?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/g
+
 test('frontend sources contain zero .k-btn--secondary or bare k-btn classes', () => {
   const violations = []
   for (const root of allFrontendRoots()) {
@@ -112,16 +114,16 @@ test('frontend sources contain zero .k-btn--secondary or bare k-btn classes', ()
         violations.push(`${rel(file)}: references k-btn--secondary`)
       }
       if (!file.endsWith('.vue')) continue
-      const template = content.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? ''
+      const template = content.match(/<template(?:\s[^>]*)?>([\s\S]*)<\/template>/)?.[1] ?? ''
       const aiScoped = file.includes(`${path.sep}pkg${path.sep}addons${path.sep}ai${path.sep}`)
-      for (const tag of template.matchAll(/<[a-zA-Z][\w-]*(?:\s+(?:"[^"]*"|'[^']*'|[^>"']))*>/g)) {
+      for (const tag of template.matchAll(START_TAG_RE)) {
         const classMatch = tag[0].match(/(?:^|\s)class=(?:"([^"]*)"|'([^']*)')/)
         if (!classMatch) continue
         const classValue = classMatch[1] ?? classMatch[2] ?? ''
         const tokens = classValue.trim().split(/\s+/)
         if (!tokens.includes('k-btn')) continue
         const hasStaticVariant = tokens.some(t =>
-          /^k-btn--(?:primary|ghost|danger|danger-solid|text)$/.test(t) || (aiScoped && t === 'k-btn--quiet'),
+          /^k-btn--(?:primary|ghost|warning|danger|danger-solid|text)$/.test(t) || (aiScoped && t === 'k-btn--quiet'),
         )
         const hasDynamicClass = /\s:class=/.test(tag[0])
         if (!hasStaticVariant && !hasDynamicClass) {
@@ -239,4 +241,68 @@ test('every core add-on App.vue mounts ToastHost fallback and wires provideAgent
     assert.match(content, /<ToastHost\b[^>]*\bowner="fallback"/, `${rel(appPath)} missing <ToastHost owner="fallback" />`)
     assert.match(content, /\bprovideAgentThreadReturn\(/, `${rel(appPath)} missing provideAgentThreadReturn(...)`)
   }
+})
+
+test('frontend sources do not use Tailwind arbitrary micro-fonts below 10px', () => {
+  const microRe = /\btext-\[(?:[0-9](?:\.[0-9]+)?px|0?\.(?:[0-5]\d*|6(?:0\d*|1\d*|2[0-4]\d*))rem)\]/g
+  const violations = []
+  for (const root of allFrontendRoots()) {
+    for (const file of walkFiles(root)) {
+      if (isTestFile(file) || !file.endsWith('.vue')) continue
+      const template = fs.readFileSync(file, 'utf8').match(/<template(?:\s[^>]*)?>([\s\S]*)<\/template>/)?.[1] ?? ''
+      for (const match of template.matchAll(microRe)) {
+        violations.push(`${rel(file)}: ${match[0]}`)
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('frontend sources do not use Tailwind dark: variants', () => {
+  const darkVariantRe = /(?:^|[\s"'`])dark:[a-zA-Z0-9_[\]-]+/g
+  const violations = []
+  for (const root of allFrontendRoots()) {
+    for (const file of walkFiles(root)) {
+      if (isTestFile(file) || !file.endsWith('.vue')) continue
+      const template = fs.readFileSync(file, 'utf8').match(/<template(?:\s[^>]*)?>([\s\S]*)<\/template>/)?.[1] ?? ''
+      for (const tag of template.matchAll(START_TAG_RE)) {
+        for (const attr of tag[0].matchAll(/(?:^|\s):?class=(?:"([^"]*)"|'([^']*)')/g)) {
+          const value = attr[1] ?? attr[2] ?? ''
+          for (const match of value.matchAll(darkVariantRe)) {
+            violations.push(`${rel(file)}: ${match[0].trim()}`)
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('frontend sources do not use removed .contour-grid classes', () => {
+  const violations = []
+  for (const root of allFrontendRoots()) {
+    for (const file of walkFiles(root)) {
+      if (isTestFile(file) || !/\.(?:vue|css|ts|js|mjs)$/.test(file)) continue
+      const content = fs.readFileSync(file, 'utf8')
+      if (/\bcontour-grid(?:-fade)?\b|__contour\b/.test(content)) {
+        violations.push(rel(file))
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('generativeUIHost.ts and ui-guide.md stay free of stale secondary text hexes', () => {
+  const files = [
+    path.join(portalSrc, 'agentkit/generativeUIHost.ts'),
+    path.join(addonsRoot, 'ai/builtinskills/build-addon/ui-guide.md'),
+  ]
+  const violations = []
+  for (const file of files) {
+    const content = fs.readFileSync(file, 'utf8')
+    if (/#565975\b|#8a8ca6\b/i.test(content)) {
+      violations.push(rel(file))
+    }
+  }
+  assert.deepEqual(violations, [])
 })
