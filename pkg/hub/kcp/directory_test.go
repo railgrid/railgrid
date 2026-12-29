@@ -97,13 +97,19 @@ func TestAuthorizeWorkspaceLocalServiceAccount(t *testing.T) {
 func TestAuthorizeBoundAddonServiceAccount(t *testing.T) {
 	now := metav1.Now()
 	coreBinding := usesBinding("agents", "agentscluster", map[string]string{"agents.railgrid.ai": "agents-id"})
+	coreBinding.Status.Phase = apisv1alpha2.APIBindingPhaseBound
 	orgBinding := usesBinding("addon-stats", "statscluster", map[string]string{"stats.example.dev": "stats-id"})
+	orgBinding.Status.Phase = apisv1alpha2.APIBindingPhaseBound
 	deletingBinding := usesBinding("edges", "edgescluster", map[string]string{"edges.railgrid.ai": "edges-id"})
+	deletingBinding.Status.Phase = apisv1alpha2.APIBindingPhaseBound
 	deletingBinding.DeletionTimestamp = &now
+	bindingPhase := usesBinding("pending-binding", "bindingcluster", map[string]string{"pending.railgrid.ai": "pending-id"})
+	bindingPhase.Status.Phase = apisv1alpha2.APIBindingPhaseBinding
+	emptyPhaseBinding := usesBinding("pending-empty", "emptycluster", map[string]string{"empty.railgrid.ai": "empty-id"})
 
 	scheme := runtime.NewScheme()
-	objs := make([]runtime.Object, 0, 3)
-	for _, b := range []apisv1alpha2.APIBinding{coreBinding, orgBinding, deletingBinding} {
+	objs := make([]runtime.Object, 0, 5)
+	for _, b := range []apisv1alpha2.APIBinding{coreBinding, orgBinding, deletingBinding, bindingPhase, emptyPhaseBinding} {
 		b.APIVersion = apisv1alpha2.SchemeGroupVersion.String()
 		b.Kind = "APIBinding"
 		u, err := toUnstructured(&b)
@@ -128,6 +134,8 @@ func TestAuthorizeBoundAddonServiceAccount(t *testing.T) {
 		{"wrong sa in bound core addon workspace", "agentscluster", "default", "default", false},
 		{"wrong namespace in bound addon workspace", "agentscluster", "kube-system", "agents", false},
 		{"deleting addon binding denied", "edgescluster", "default", "edges", false},
+		{"binding (unbound) phase denied", "bindingcluster", "default", "pending-binding", false},
+		{"empty phase denied", "emptycluster", "default", "pending-empty", false},
 		{"unbound addon denied", "othercluster", "default", "other", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -19,10 +19,12 @@ package tenancy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -64,7 +66,8 @@ import (
 const (
 	DirectorySubresource = "directory"
 
-	maxDirectoryFilterLen = 254
+	maxDirectoryFilterLen  = 254
+	defaultClusterCacheTTL = 10 * time.Second
 )
 
 // DirectoryMember is the read-only projection of one workspace member.
@@ -148,6 +151,12 @@ func (d *workspaceDirectory) Connect(ctx context.Context, name string, _ runtime
 			if err != nil {
 				return nil, err
 			}
+		}
+		if kcp.IsAddonWorkspace(ws.Name) {
+			return nil, apierrors.NewBadRequest("workspace directory belongs to a team workspace, not to an add-on's own workspace")
+		}
+		if ws.Status.Phase != tenancyv1alpha1.WorkspacePhaseReady || ws.Status.ClusterName == "" {
+			return nil, apierrors.NewConflict(workspacesResource, ws.Name, errors.New("the workspace is still being prepared; try again shortly"))
 		}
 		resolvedReq = req
 	} else {
@@ -269,21 +278,55 @@ func (f directoryFilter) matches(m DirectoryMember) bool {
 	return true
 }
 
+// invalidateClusterIndex clears the cached clusterName -> Workspace snapshot
+// so workspace lifecycle changes on this replica are visible immediately.
+func (m *Manager) invalidateClusterIndex() {
+	m.clusterIndexMu.Lock()
+	m.clusterIndexExpiry = time.Time{}
+	m.clusterIndexMu.Unlock()
+}
+
 // workspaceByCluster returns the live Ready Workspace backed by clusterName, or
-// nil when none exists.
+// nil when none exists. It serves lookups from a short-TTL snapshot of live
+// Ready workspaces so repeated requests — including sprays of distinct bogus
+// cluster IDs — trigger at most one Workspaces().List per TTL window and
+// allocate zero memory per unknown cluster ID.
 func (m *Manager) workspaceByCluster(ctx context.Context, clusterName string) (*tenancyv1alpha1.Workspace, error) {
+	nowFn := m.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	ttl := m.clusterCacheTTL
+
+	m.clusterIndexMu.Lock()
+	defer m.clusterIndexMu.Unlock()
+
+	now := nowFn()
+	if ttl > 0 && now.Before(m.clusterIndexExpiry) {
+		if ws := m.clusterIndex[clusterName]; ws != nil {
+			return ws.DeepCopy(), nil
+		}
+		return nil, nil
+	}
+
 	list, err := m.client.Workspaces().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
+	index := make(map[string]*tenancyv1alpha1.Workspace, len(list.Items))
 	for i := range list.Items {
 		ws := &list.Items[i]
-		if ws.DeletionTimestamp != nil || ws.Status.Phase != tenancyv1alpha1.WorkspacePhaseReady {
+		if ws.DeletionTimestamp != nil || ws.Status.Phase != tenancyv1alpha1.WorkspacePhaseReady || ws.Status.ClusterName == "" {
 			continue
 		}
-		if ws.Status.ClusterName == clusterName {
-			return ws, nil
-		}
+		index[ws.Status.ClusterName] = ws.DeepCopy()
+	}
+	if ttl > 0 {
+		m.clusterIndex = index
+		m.clusterIndexExpiry = now.Add(ttl)
+	}
+	if ws := index[clusterName]; ws != nil {
+		return ws.DeepCopy(), nil
 	}
 	return nil, nil
 }
@@ -348,9 +391,13 @@ func (m *Manager) workspaceDirectoryMembers(ctx context.Context, org, ws string,
 	for _, name := range names {
 		meta, ok := activeUsers[name]
 		if !ok {
-			if inviteEmail := invites[name]; inviteEmail != "" {
-				meta = userMeta{Email: inviteEmail, RBACIdentity: "railgrid:" + inviteEmail}
+			inviteEmail := invites[name]
+			if inviteEmail == "" {
+				// Orphan membership whose User CR is already gone (and not a
+				// pending email invitation): omit ghost entries.
+				continue
 			}
+			meta = userMeta{Email: inviteEmail, RBACIdentity: "railgrid:" + inviteEmail}
 		}
 		entry := DirectoryMember{
 			UserID:       name,

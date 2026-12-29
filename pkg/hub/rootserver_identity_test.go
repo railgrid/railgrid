@@ -21,11 +21,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
@@ -139,4 +141,84 @@ func TestEnrichAuthenticatedUser(t *testing.T) {
 			t.Fatalf("cluster extra lost: %+v", who.GetExtra())
 		}
 	})
+}
+
+func TestEnrichAuthenticatedUserCachesLookupsAndAvoidsDuplicateBeginRPCs(t *testing.T) {
+	oidcUser := &tenancyv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-alice"},
+		Spec: tenancyv1alpha1.UserSpec{
+			Email:        "alice@example.com",
+			Name:         "Alice Example",
+			RBACIdentity: "railgrid:alice@example.com",
+		},
+	}
+	identity.SetRBACIdentityLabel(oidcUser)
+	aliceIdx := &tenancyv1alpha1.UserMembershipIndex{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-alice"},
+		Spec: tenancyv1alpha1.UserMembershipIndexSpec{
+			Entries: []tenancyv1alpha1.MembershipIndexEntry{
+				{OrgUUID: "o1", Role: tenancyv1alpha1.MembershipRoleAdmin},
+				{OrgUUID: "o1", WorkspaceUUID: "w1", Role: tenancyv1alpha1.MembershipRoleMember},
+			},
+		},
+	}
+
+	cs := tenancyfake.NewSimpleClientset(oidcUser)
+	if _, err := cs.TenantsV1alpha1().UserMembershipIndices().Create(context.Background(), aliceIdx, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cs.ClearActions()
+
+	base := authenticator.RequestFunc(func(*http.Request) (*authenticator.Response, bool, error) {
+		return &authenticator.Response{User: &user.DefaultInfo{Name: "railgrid:alice@example.com"}}, true, nil
+	})
+	authn := enrichAuthenticatedUserWithTTL(base, cs.TenantsV1alpha1(), 50*time.Millisecond)
+
+	call := func(path string) (*authenticator.Response, context.Context) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		_, _, ctx := resource.Resolver("/services/tenancy")(context.Background(), framework.NewPathMatch(path, "", nil))
+		resp, ok, err := authn.AuthenticateRequest(r.WithContext(ctx))
+		if err != nil || !ok || resp == nil {
+			t.Fatalf("AuthenticateRequest(%s) = (%v, %v, %v)", path, resp, ok, err)
+		}
+		return resp, genericapirequest.WithUser(ctx, resp.User)
+	}
+
+	// First workspace-scoped call populates both User and UserMembershipIndex caches (2 RPCs).
+	resp1, ctx1 := call("/services/tenancy/clusters/o1:w1/apis/tenants.railgrid.ai/v1alpha1/memberships")
+	if got := len(cs.Actions()); got != 2 {
+		t.Fatalf("first call actions = %d, want 2 (Users list + index get): %+v", got, cs.Actions())
+	}
+	if virtualworkspace.ExtraValue(resp1.User, virtualworkspace.ExtraWorkspaceRole) != "member" {
+		t.Fatalf("first call role = %q, want member", virtualworkspace.ExtraValue(resp1.User, virtualworkspace.ExtraWorkspaceRole))
+	}
+
+	// Passing the hub-authenticated user directly into resource.Begin performs 0 extra RPCs.
+	req, err := resource.Begin(ctx1, cs.TenantsV1alpha1())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.User != "user-alice" || req.WorkspaceRole("o1", "w1") != "member" {
+		t.Fatalf("Begin returned unexpected req: %+v", req)
+	}
+	if got := len(cs.Actions()); got != 2 {
+		t.Fatalf("Begin issued duplicate RPCs (total actions = %d, want 2): %+v", got, cs.Actions())
+	}
+
+	// Subsequent calls within TTL (including another workspace) hit cache (0 additional RPCs).
+	resp2, _ := call("/services/tenancy/clusters/o1:w2/apis/tenants.railgrid.ai/v1alpha1/memberships")
+	if virtualworkspace.ExtraValue(resp2.User, virtualworkspace.ExtraWorkspaceRole) != "admin" {
+		t.Fatalf("o1:w2 role = %q, want admin", virtualworkspace.ExtraValue(resp2.User, virtualworkspace.ExtraWorkspaceRole))
+	}
+	if got := len(cs.Actions()); got != 2 {
+		t.Fatalf("cached second call issued RPCs (total actions = %d, want 2): %+v", got, cs.Actions())
+	}
+
+	// After TTL expires, cache refreshes.
+	time.Sleep(70 * time.Millisecond)
+	_, _ = call("/services/tenancy/clusters/o1:w1/apis/tenants.railgrid.ai/v1alpha1/memberships")
+	if got := len(cs.Actions()); got != 4 {
+		t.Fatalf("post-TTL call actions = %d, want 4", got)
+	}
 }

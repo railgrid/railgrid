@@ -98,6 +98,14 @@ type Manager struct {
 	memberCreate keyedMutex
 	// userSearch rate-limits user searches per caller.
 	userSearch *ratelimit.IPRateLimiter
+	// clusterIndex caches Ready Workspace lookups by kcp logical cluster name
+	// for a short TTL so cluster-addressed directory calls (including bogus
+	// cluster IDs) never trigger unbounded full-platform Workspaces().List calls.
+	clusterIndexMu     sync.Mutex
+	clusterIndex       map[string]*tenancyv1alpha1.Workspace
+	clusterIndexExpiry time.Time
+	clusterCacheTTL    time.Duration
+	now                func() time.Time
 	// kubeconfig is how this hub's workspaces are reached from outside.
 	kubeconfig kubeconfig.Options
 	// awaitBudget is how long a call waits for the controllers to make what
@@ -110,7 +118,14 @@ type Manager struct {
 // NewManager builds a Manager. client must target the workspace holding the
 // User, Organization and UserMembershipIndex objects.
 func NewManager(client tenancyclient.TenantsV1alpha1Interface, bootstrapper WorkspaceOps) *Manager {
-	return &Manager{client: client, bootstrapper: bootstrapper, userSearch: newUserSearchLimiter(), awaitBudget: AwaitBudget}
+	return &Manager{
+		client:          client,
+		bootstrapper:    bootstrapper,
+		userSearch:      newUserSearchLimiter(),
+		clusterCacheTTL: defaultClusterCacheTTL,
+		now:             time.Now,
+		awaitBudget:     AwaitBudget,
+	}
 }
 
 // begin resolves the caller of a request.

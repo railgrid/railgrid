@@ -182,33 +182,36 @@ func CloneUserInfo(who user.Info) *user.DefaultInfo {
 	}
 }
 
-// WithIdentityExtras returns a cloned user.Info with non-empty canonical
-// Railgrid identity extras set. Existing unrelated extras are preserved
-// faithfully and the input who is never mutated.
+// WithIdentityExtras returns a cloned user.Info with canonical Railgrid
+// identity extras updated from extras. Non-empty fields set their canonical
+// extra key (removing any case-variant duplicate); empty fields clear any
+// prior value for that canonical extra key so stale attributes (such as a
+// previous workspace's railgrid.ai/workspace-role) never leak across scopes.
+// Existing unrelated extras are preserved faithfully and who is never mutated.
 func WithIdentityExtras(who user.Info, extras IdentityExtras) user.Info {
 	if who == nil {
 		return nil
 	}
 	cloned := CloneUserInfo(who)
-	setExtra := func(key, value string) {
+	setOrClear := func(key, value string) {
 		value = strings.TrimSpace(value)
+		for existing := range cloned.Extra {
+			if strings.EqualFold(existing, key) {
+				delete(cloned.Extra, existing)
+			}
+		}
 		if value == "" {
 			return
 		}
 		if cloned.Extra == nil {
 			cloned.Extra = map[string][]string{}
 		}
-		for existing := range cloned.Extra {
-			if strings.EqualFold(existing, key) && existing != key {
-				delete(cloned.Extra, existing)
-			}
-		}
 		cloned.Extra[key] = []string{value}
 	}
-	setExtra(ExtraEmail, extras.Email)
-	setExtra(ExtraUserID, extras.UserID)
-	setExtra(ExtraDisplayName, extras.DisplayName)
-	setExtra(ExtraWorkspaceRole, extras.WorkspaceRole)
+	setOrClear(ExtraEmail, extras.Email)
+	setOrClear(ExtraUserID, extras.UserID)
+	setOrClear(ExtraDisplayName, extras.DisplayName)
+	setOrClear(ExtraWorkspaceRole, extras.WorkspaceRole)
 	return cloned
 }
 

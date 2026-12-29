@@ -19,7 +19,6 @@ package tenancy
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apiserver/pkg/authentication/user"
@@ -53,15 +52,7 @@ func callerWithWorkspaceRole(req *resource.Request, org, ws string) user.Info {
 	if org != "" && ws != "" {
 		role = req.WorkspaceRole(org, ws)
 	}
-	base := virtualworkspace.CloneUserInfo(req.Caller)
-	if role == "" && base.Extra != nil {
-		for k := range base.Extra {
-			if strings.EqualFold(k, virtualworkspace.ExtraWorkspaceRole) {
-				delete(base.Extra, k)
-			}
-		}
-	}
-	return virtualworkspace.WithIdentityExtras(base, virtualworkspace.IdentityExtras{
+	return virtualworkspace.WithIdentityExtras(req.Caller, virtualworkspace.IdentityExtras{
 		Email:         req.Email,
 		UserID:        req.User,
 		DisplayName:   req.DisplayName,
