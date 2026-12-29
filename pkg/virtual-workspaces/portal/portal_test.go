@@ -1284,6 +1284,10 @@ func TestPublicWebhookHeadersForwardedAndSensitiveHeadersStripped(t *testing.T) 
 		req.Header.Set("X-Railgrid-Client-IP", "9.9.9.9")
 		req.Header.Set("X-Railgrid-Public-Route", "false")
 		req.Header.Set("X-Railgrid-Turn-Token", "turn-secret")
+		req.Header.Set("X-Railgrid-App-Identity", "forged-app")
+		req.Header.Set("X-Railgrid-Workspace", "forged-ws")
+		req.Header.Set("X-Kcp-Virtual-Resource-Hops", "99")
+		req.Header.Set("X-Kubernetes-Sharded-Request", "true")
 
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -1315,7 +1319,9 @@ func TestPublicWebhookHeadersForwardedAndSensitiveHeadersStripped(t *testing.T) 
 			"Cookie", "Authorization", "Proxy-Authorization",
 			"X-Remote-User", "X-Remote-Group", "X-Remote-Extra-Email",
 			"Impersonate-User", "X-Forwarded-For", "X-Forwarded-Host",
-			"X-Real-IP", "Forwarded", "X-Custom-Hop", "X-Railgrid-Turn-Token",
+			"X-Real-IP", "Forwarded", "X-Custom-Hop",
+			"X-Railgrid-Turn-Token", "X-Railgrid-App-Identity", "X-Railgrid-Workspace",
+			"X-Kcp-Virtual-Resource-Hops", "X-Kubernetes-Sharded-Request",
 		} {
 			if v := got.Get(stripped); v != "" {
 				t.Errorf("%s: sensitive header %s leaked upstream as %q", target, stripped, v)
@@ -1339,5 +1345,126 @@ func TestPublicWebhookHeadersForwardedAndSensitiveHeadersStripped(t *testing.T) 
 	handler.ServeHTTP(bigRec, httptest.NewRequest(http.MethodPost, "http://console"+PublicHandlersPrefix+"org1/addon-1/big-403", strings.NewReader(`{}`)))
 	if bigRec.Code != http.StatusNotFound || strings.Contains(bigRec.Body.String(), "secret") || strings.Contains(bigRec.Body.String(), "Status") {
 		t.Fatalf("oversized uncompressed 403: code=%d len=%d, want sanitized 404", bigRec.Code, bigRec.Body.Len())
+	}
+}
+
+// TestAddonUIGetPublicRouteClientIPAnd429Propagation verifies that GET /addons/<core-addon>/<route>
+// stamps hub-resolved X-Railgrid-Client-IP (isolating per-IP strict rate-limit buckets over kcp
+// mTLS) and preserves upstream 429 Too Many Requests + Retry-After + Cache-Control: no-store +
+// X-Robots-Tag: noindex, nofollow rather than rewriting 429 to 404.
+func TestAddonUIGetPublicRouteClientIPAnd429Propagation(t *testing.T) {
+	t.Parallel()
+	certs, err := vwtest.Generate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	vwServer, err := virtualworkspace.New(virtualworkspace.Options{
+		Name:         "worksuite",
+		ClientCAFile: certs.CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			virtualworkspace.Workspaces("worksuite", http.NotFoundHandler(), virtualworkspace.WorkspacesOptions{
+				Group:    "worksuite.railgrid.ai",
+				Reviewer: virtualworkspace.NewReviewer(hubOnlyReviews{}),
+				UI:       fstest.MapFS{"main.js": {Data: []byte("bundle")}},
+				UIRoutes: map[string]virtualworkspace.UIRoute{
+					"strict-share": {
+						Methods:        []string{http.MethodGet, http.MethodHead},
+						RateLimitClass: virtualworkspace.RateLimitClassStrict,
+						Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+							w.Header().Set("Content-Type", "application/json")
+							_, _ = w.Write([]byte(`{"ok":true}`))
+						}),
+					},
+				},
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate kcp forwarding to vwServer over kcp-vouched mTLS (setting X-Remote-User)
+	// while recording the X-Railgrid-Client-IP forwarded by portal on GET /addons/.
+	var (
+		mu            sync.Mutex
+		seenClientIPs []string
+		vwHandler     = vwServer.Handler()
+		currentClient = "203.0.113.10"
+	)
+	kcpBridge := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		seenClientIPs = append(seenClientIPs, r.Header.Get(clientIPHeader))
+		mu.Unlock()
+		req := r.Clone(r.Context())
+		req.RemoteAddr = "10.0.0.2:4444"
+		certs.Vouch(req)
+		req.Header.Set("X-Remote-User", "system:hub")
+		rec := httptest.NewRecorder()
+		vwHandler.ServeHTTP(rec, req)
+		return rec.Result(), nil
+	})
+
+	base, err := url.Parse("https://kcp.internal/clusters/addonowncluster/apis/worksuite.railgrid.ai/v1alpha1/ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	portalHandler, err := New(Options{
+		DevURL: "http://127.0.0.1:1",
+		AddonUI: func(_ context.Context, name string) (*AddonUIFiles, error) {
+			if name == "worksuite" {
+				return &AddonUIFiles{URL: base, Transport: kcpBridge}, nil
+			}
+			return nil, nil
+		},
+		ClientIP: func(*http.Request) string {
+			mu.Lock()
+			defer mu.Unlock()
+			return currentClient
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Client 1 exhausts strict burst (5) on GET /addons/worksuite/strict-share and receives 429 + Retry-After: 1.
+	saw429 := false
+	for i := 0; i < 10; i++ {
+		req := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/strict-share", nil)
+		// Spoofed X-Railgrid-Client-IP on GET /addons/ must be ignored/overwritten by hub.
+		req.Header.Set(clientIPHeader, "9.9.9.9")
+		rec := httptest.NewRecorder()
+		portalHandler.ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests {
+			saw429 = true
+			if rec.Header().Get("Retry-After") != "1" ||
+				rec.Header().Get("Cache-Control") != "no-store" ||
+				rec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+				t.Fatalf("GET /addons 429 headers = %v, want Retry-After=1, no-store, noindex", rec.Header())
+			}
+			break
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /addons/worksuite/strict-share attempt %d: code=%d %q, want 200 or 429", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	if !saw429 {
+		t.Fatal("expected GET /addons/worksuite/strict-share to propagate 429 after exhausting strict burst")
+	}
+
+	// Client 2 gets its own isolated bucket via hub-stamped X-Railgrid-Client-IP and succeeds with 200.
+	mu.Lock()
+	currentClient = "203.0.113.11"
+	mu.Unlock()
+	rec2 := httptest.NewRecorder()
+	portalHandler.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/strict-share", nil))
+	if rec2.Code != http.StatusOK || rec2.Body.String() != `{"ok":true}` {
+		t.Fatalf("client 2 GET /addons/worksuite/strict-share: code=%d %q, want 200 (isolated bucket)", rec2.Code, rec2.Body.String())
+	}
+
+	mu.Lock()
+	ips := append([]string(nil), seenClientIPs...)
+	mu.Unlock()
+	if len(ips) < 2 || ips[0] != "203.0.113.10" || ips[len(ips)-1] != "203.0.113.11" {
+		t.Fatalf("seenClientIPs = %v, want hub-resolved IPs 203.0.113.10 then 203.0.113.11", ips)
 	}
 }

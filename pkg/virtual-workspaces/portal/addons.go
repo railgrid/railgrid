@@ -172,9 +172,15 @@ func isDeniedPublicForwardHeader(name string, connectionTokens map[string]bool) 
 	if connectionTokens[strings.ToLower(name)] {
 		return true
 	}
+	if canonical == http.CanonicalHeaderKey(ShareTokenHeader) {
+		return false
+	}
 	if strings.HasPrefix(canonical, "X-Remote-") ||
 		strings.HasPrefix(canonical, "Impersonate-") ||
-		strings.HasPrefix(canonical, "X-Forwarded-") {
+		strings.HasPrefix(canonical, "X-Forwarded-") ||
+		strings.HasPrefix(canonical, "X-Kcp-") ||
+		strings.HasPrefix(canonical, "X-Kubernetes-") ||
+		strings.HasPrefix(canonical, "X-Railgrid-") {
 		return true
 	}
 	switch canonical {
@@ -182,8 +188,7 @@ func isDeniedPublicForwardHeader(name string, connectionTokens map[string]bool) 
 		"Host", "Content-Length", "Transfer-Encoding", "Connection", "Keep-Alive",
 		"Proxy-Connection", "Te", "Trailer", "Upgrade", "Expect",
 		"Forwarded", "X-Real-Ip", "True-Client-Ip", "Cf-Connecting-Ip", "X-Client-Ip",
-		"Accept-Encoding", "If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range", "Range",
-		"X-Railgrid-Public-Route", "X-Railgrid-Client-Ip", "X-Railgrid-Turn-Token":
+		"Accept-Encoding", "If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range", "Range":
 		return true
 	default:
 		return false
@@ -535,12 +540,16 @@ func serveUIProxy(w http.ResponseWriter, r *http.Request, upstream *AddonUIFiles
 			//   X-Hub-Signature-256, X-Slack-Signature, Svix-*, X-GitHub-Event,
 			//   Idempotency-Key, Content-Type, and X-Railgrid-Share-Token)
 			//   while strictly denying Cookie, Authorization, Proxy-Authorization,
-			//   X-Remote-*, Impersonate-*, X-Forwarded-*, X-Real-IP, Forwarded,
-			//   Host, hop-by-hop headers, Accept-Encoding, cache/range
-			//   validators, and Railgrid internal signal headers.
+			//   X-Remote-*, Impersonate-*, X-Forwarded-*, X-Kcp-*, X-Kubernetes-*,
+			//   all X-Railgrid-* except X-Railgrid-Share-Token, X-Real-IP,
+			//   Forwarded, Host, hop-by-hop headers, Accept-Encoding, and
+			//   cache/range validators.
 			// - For GET/HEAD /addons/ static assets and legacy handlers, keep
 			//   the strict allowlist (including Accept-Encoding and cache/range
 			//   validators for main.js).
+			// - Always stamp hub-resolved X-Railgrid-Client-IP (when valid) so
+			//   core add-on GET/HEAD PublicRoutes also get per-IP rate-limit
+			//   isolation over kcp mTLS.
 			p.Out.Header = http.Header{}
 			if forceNoStore {
 				connTokens := connectionHeaderTokens(p.In.Header)
@@ -555,15 +564,15 @@ func serveUIProxy(w http.ResponseWriter, r *http.Request, upstream *AddonUIFiles
 				if policy.publicRoute {
 					p.Out.Header.Set(publicRouteHeader, "true")
 				}
-				if addr, err := netip.ParseAddr(strings.TrimSpace(policy.clientIP)); err == nil {
-					p.Out.Header.Set(clientIPHeader, addr.Unmap().String())
-				}
 			} else {
 				for _, header := range []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range", "Content-Type", ShareTokenHeader} {
 					if value := p.In.Header.Get(header); value != "" {
 						p.Out.Header.Set(header, value)
 					}
 				}
+			}
+			if addr, err := netip.ParseAddr(strings.TrimSpace(policy.clientIP)); err == nil {
+				p.Out.Header.Set(clientIPHeader, addr.Unmap().String())
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
@@ -599,9 +608,12 @@ func serveUIProxy(w http.ResponseWriter, r *http.Request, upstream *AddonUIFiles
 			}
 
 			// Preserve genuine add-on error status codes for POST and /public/
-			// handlers (and 405 on GET to POST-only handlers) without leaking
-			// raw Kubernetes/kcp Status JSON.
-			if isPreservedAddonErrorStatus(resp.StatusCode) && (policy.publicRoute || policy.isPost || resp.StatusCode == http.StatusMethodNotAllowed) {
+			// handlers (plus 405 on GET to POST-only handlers and 429 on
+			// rate-limited GET PublicRoutes) without leaking raw Kubernetes/kcp
+			// Status JSON.
+			if isPreservedAddonErrorStatus(resp.StatusCode) && (policy.publicRoute || policy.isPost ||
+				resp.StatusCode == http.StatusMethodNotAllowed ||
+				resp.StatusCode == http.StatusTooManyRequests) {
 				isStatus, err := isKubeStatusResponse(resp, maxErrorInspectBytes)
 				if err != nil {
 					return err
@@ -629,6 +641,8 @@ func serveUIProxy(w http.ResponseWriter, r *http.Request, upstream *AddonUIFiles
 				status = http.StatusMethodNotAllowed
 			case resp.StatusCode == http.StatusRequestEntityTooLarge:
 				status = http.StatusRequestEntityTooLarge
+			case resp.StatusCode == http.StatusTooManyRequests:
+				status = http.StatusTooManyRequests
 			case resp.StatusCode == http.StatusServiceUnavailable:
 				status = http.StatusServiceUnavailable
 			case resp.StatusCode >= http.StatusInternalServerError:
@@ -694,7 +708,7 @@ func rewriteSanitizedError(resp *http.Response, status int, policy uiProxyPolicy
 			resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
 		}
 	}
-	if status == http.StatusServiceUnavailable && prevRetryAfter != "" {
+	if (status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests) && prevRetryAfter != "" {
 		resp.Header.Set("Retry-After", prevRetryAfter)
 	}
 	if status == http.StatusMethodNotAllowed && prevAllow != "" {
