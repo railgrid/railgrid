@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 
@@ -145,9 +146,11 @@ func TestCallCallerIdentityFlowsThroughAddonVerbHandler(t *testing.T) {
 	}
 }
 
-func TestCallDirectoryUsesBaseConfigWhenSetAndFallsBackToConfig(t *testing.T) {
+func TestCallDirectoryUsesBaseConfigCacheAndRejectsAPIExportFallback(t *testing.T) {
+	var hits atomic.Int32
 	var gotPath, gotAuth string
 	kcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
@@ -162,8 +165,8 @@ func TestCallDirectoryUsesBaseConfigWhenSetAndFallsBackToConfig(t *testing.T) {
 	}))
 	defer kcpSrv.Close()
 
-	// When served with a front-door baseConfig, Call.Directory uses it rather
-	// than the shard-local Config.
+	// When served with a front-door baseConfig, handlerWithBase creates one
+	// shared directory.Cache reused across calls (Call.Directory + Call.ResolveCaller).
 	a := Addon{
 		Name: "widgets", Group: "example.dev", Version: "v1",
 		CRDs: fstest.MapFS{"example.dev_widgets.yaml": {Data: []byte(widgetCRD)}},
@@ -171,6 +174,11 @@ func TestCallDirectoryUsesBaseConfigWhenSetAndFallsBackToConfig(t *testing.T) {
 			Resource: "widgets",
 			Name:     "members",
 			Handle: func(w http.ResponseWriter, r *http.Request, call Call) {
+				id, err := call.ResolveCaller(r.Context())
+				if err != nil {
+					Fail(w, http.StatusInternalServerError, "DirectoryError", err.Error())
+					return
+				}
 				dir, err := call.Directory()
 				if err != nil {
 					Fail(w, http.StatusInternalServerError, "DirectoryError", err.Error())
@@ -181,29 +189,46 @@ func TestCallDirectoryUsesBaseConfigWhenSetAndFallsBackToConfig(t *testing.T) {
 					Fail(w, http.StatusForbidden, "Forbidden", err.Error())
 					return
 				}
-				Result(w, members)
+				Result(w, map[string]any{"caller": id, "members": members})
 			},
 		}},
 	}
 	baseCfg := &rest.Config{Host: kcpSrv.URL + "/clusters/root:railgrid:system:addons:widgets", BearerToken: "addon-front-door"}
 	h := a.handlerWithBase(workspaces.NewDynamic(engaged{}), virtualworkspace.NewReviewer(&reviews{}), baseCfg)
 	req := virtualworkspace.Request{Cluster: "team1", Group: "example.dev", Version: "v1", Resource: "widgets", Name: "w1", Verb: "members", KubeVerb: "create"}
-	httpReq := httptest.NewRequest(http.MethodPost, "/", nil)
-	httpReq = httpReq.WithContext(virtualworkspace.WithCaller(virtualworkspace.WithRequest(httpReq.Context(), req), &user.DefaultInfo{Name: "railgrid:alice@example.com"}))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httpReq)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	for range 2 {
+		httpReq := httptest.NewRequest(http.MethodPost, "/", nil)
+		httpReq = httpReq.WithContext(virtualworkspace.WithCaller(virtualworkspace.WithRequest(httpReq.Context(), req), &user.DefaultInfo{Name: "railgrid:alice@example.com"}))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httpReq)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if !json.Valid(rec.Body.Bytes()) {
+			t.Fatalf("invalid json: %s", rec.Body.String())
+		}
 	}
 	wantPath := "/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/workspaces/team1/directory"
 	if gotPath != wantPath || gotAuth != "Bearer addon-front-door" {
 		t.Fatalf("path=%q auth=%q, want %q Bearer addon-front-door", gotPath, gotAuth, wantPath)
 	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected shared directory cache to hit upstream once across 2 requests, got %d", hits.Load())
+	}
 
-	// Fallback to Call.Config when baseConfig is nil (e.g. direct Call construction in unit tests).
+	// APIExport shard URLs must NOT be used as a silent fallback when baseConfig is nil.
+	shardCall := Call{
+		Request: virtualworkspace.Request{Cluster: "team1"},
+		Config:  &rest.Config{Host: kcpSrv.URL + "/services/apiexport/root:x/widgets/clusters/team1", BearerToken: "shard-token"},
+	}
+	if _, err := shardCall.Directory(); err == nil {
+		t.Fatal("expected Directory() to reject apiexport shard Config when baseConfig is nil")
+	}
+
+	// Front-door Call.Config still works when baseConfig is nil (e.g. direct Call construction in unit tests).
 	direct := Call{
 		Request: virtualworkspace.Request{Cluster: "team1"},
-		Config:  &rest.Config{Host: kcpSrv.URL + "/services/apiexport/root:x/widgets/clusters/team1", BearerToken: "fallback-token"},
+		Config:  &rest.Config{Host: kcpSrv.URL, BearerToken: "front-door-fallback"},
 	}
 	dirClient, err := direct.Directory()
 	if err != nil {
@@ -213,7 +238,7 @@ func TestCallDirectoryUsesBaseConfigWhenSetAndFallsBackToConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(members) != 1 || members[0].UserID != "user-alice" || gotAuth != "Bearer fallback-token" {
+	if len(members) != 1 || members[0].UserID != "user-alice" || gotAuth != "Bearer front-door-fallback" {
 		t.Fatalf("fallback members=%+v auth=%q", members, gotAuth)
 	}
 }

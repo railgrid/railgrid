@@ -105,7 +105,15 @@ type Manager struct {
 	clusterIndex       map[string]*tenancyv1alpha1.Workspace
 	clusterIndexExpiry time.Time
 	clusterCacheTTL    time.Duration
-	now                func() time.Time
+	// userIndex caches User CR metadata snapshots for a short TTL so repeated
+	// directory reads never trigger unbounded full-platform Users().List calls.
+	// Maps stored here are immutable once published.
+	userIndexMu     sync.Mutex
+	userIndex       map[string]userMeta
+	userDeleting    map[string]bool
+	userIndexExpiry time.Time
+	userCacheTTL    time.Duration
+	now             func() time.Time
 	// kubeconfig is how this hub's workspaces are reached from outside.
 	kubeconfig kubeconfig.Options
 	// awaitBudget is how long a call waits for the controllers to make what
@@ -123,6 +131,7 @@ func NewManager(client tenancyclient.TenantsV1alpha1Interface, bootstrapper Work
 		bootstrapper:    bootstrapper,
 		userSearch:      newUserSearchLimiter(),
 		clusterCacheTTL: defaultClusterCacheTTL,
+		userCacheTTL:    defaultUserCacheTTL,
 		now:             time.Now,
 		awaitBudget:     AwaitBudget,
 	}
@@ -325,26 +334,6 @@ type userMeta struct {
 	RBACIdentity string
 	Email        string
 	DisplayName  string
-}
-
-// userMetaByName maps User CR names to their projection metadata in one
-// list call. Best-effort: an empty map on error just omits the optional
-// fields from the views.
-func (m *Manager) userMetaByName(ctx context.Context) map[string]userMeta {
-	out := map[string]userMeta{}
-	list, err := m.client.Users().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return out
-	}
-	for i := range list.Items {
-		user := &list.Items[i]
-		out[user.Name] = userMeta{
-			RBACIdentity: user.Spec.RBACIdentity,
-			Email:        user.Spec.Email,
-			DisplayName:  user.Spec.Name,
-		}
-	}
-	return out
 }
 
 // inviteEmailRE is deliberately conservative: one "@", no whitespace, a dot

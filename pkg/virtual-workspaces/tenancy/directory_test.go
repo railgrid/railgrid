@@ -184,12 +184,119 @@ func TestWorkspaceDirectoryReadOnlyAndEffectiveMembers(t *testing.T) {
 
 	handler, err := sub.Connect(as("bob"), "cluster-w1", nil, nil)
 	wantCode(t, err, 0)
-	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(method, "/", nil))
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("%s: status = %d, want 405", method, rec.Code)
 		}
+	}
+
+	// Weak ETag & conditional If-None-Match (304 Not Modified) behavior.
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first GET status = %d, want 200", rec1.Code)
+	}
+	etag := rec1.Header().Get("ETag")
+	if !strings.HasPrefix(etag, `W/"`) || !strings.HasSuffix(etag, `"`) {
+		t.Fatalf("ETag = %q, want weak ETag W/\"...\"", etag)
+	}
+	if rec1.Header().Get("Cache-Control") != "no-store" || rec1.Header().Get("Vary") != "Authorization" {
+		t.Fatalf("headers = Cache-Control:%q Vary:%q", rec1.Header().Get("Cache-Control"), rec1.Header().Get("Vary"))
+	}
+	for name, inm := range map[string]string{
+		"exact weak":    etag,
+		"strong form":   strings.TrimPrefix(etag, "W/"),
+		"list with hit": `"other", ` + etag,
+		"wildcard star": "*",
+	} {
+		rec304 := httptest.NewRecorder()
+		req304 := httptest.NewRequest(http.MethodGet, "/", nil)
+		req304.Header.Set("If-None-Match", inm)
+		handler.ServeHTTP(rec304, req304)
+		if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
+			t.Errorf("If-None-Match (%s): status=%d bodyLen=%d, want 304 empty", name, rec304.Code, rec304.Body.Len())
+		}
+		if rec304.Header().Get("ETag") != etag || rec304.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("If-None-Match (%s): missing ETag/Cache-Control headers: %+v", name, rec304.Header())
+		}
+	}
+	recMiss := httptest.NewRecorder()
+	reqMiss := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqMiss.Header.Set("If-None-Match", `W/"deadbeef"`)
+	handler.ServeHTTP(recMiss, reqMiss)
+	if recMiss.Code != http.StatusOK || recMiss.Body.Len() == 0 {
+		t.Fatalf("mismatched If-None-Match: status=%d bodyLen=%d, want 200 non-empty", recMiss.Code, recMiss.Body.Len())
+	}
+
+	// Changing workspace membership changes the ETag.
+	e.join("carol", "o1", "w1", member)
+	recChanged := httptest.NewRecorder()
+	reqChanged := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqChanged.Header.Set("If-None-Match", etag)
+	handler.ServeHTTP(recChanged, reqChanged)
+	if recChanged.Code != http.StatusOK || recChanged.Header().Get("ETag") == etag {
+		t.Fatalf("changed directory: status=%d newETag=%q oldETag=%q", recChanged.Code, recChanged.Header().Get("ETag"), etag)
+	}
+}
+
+func TestWorkspaceDirectoryCachesUserMetadataSnapshot(t *testing.T) {
+	e := newEnv(t)
+	now := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	e.mgr.now = func() time.Time { return now }
+	e.mgr.userCacheTTL = 10 * time.Second
+
+	e.user("alice", func(u *tenancyv1alpha1.User) { u.Spec.Name = "Alice" })
+	e.user("bob", func(u *tenancyv1alpha1.User) { u.Spec.Name = "Bob" })
+	e.org("o1")
+	e.workspace("o1", "w1")
+	e.join("alice", "o1", "", admin)
+	e.join("bob", "o1", "w1", member)
+
+	sub := &workspaceDirectory{mgr: e.mgr}
+	h, err := sub.Connect(as("bob"), "cluster-w1", nil, nil)
+	wantCode(t, err, 0)
+	e.client.ClearActions()
+
+	countUserLists := func() int {
+		n := 0
+		for _, a := range e.client.Actions() {
+			if a.GetVerb() == "list" && a.GetResource().Resource == "users" {
+				n++
+			}
+		}
+		return n
+	}
+
+	call := func() {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d", rec.Code)
+		}
+	}
+
+	call()
+	call()
+	call()
+	if got := countUserLists(); got != 1 {
+		t.Fatalf("repeated calls within TTL issued %d Users().List calls, want 1", got)
+	}
+
+	// Explicit invalidation refreshes immediately.
+	e.mgr.invalidateUserIndex()
+	call()
+	if got := countUserLists(); got != 2 {
+		t.Fatalf("after invalidateUserIndex, Users().List count = %d, want 2", got)
+	}
+
+	// Advancing past TTL refreshes again.
+	now = now.Add(11 * time.Second)
+	call()
+	if got := countUserLists(); got != 3 {
+		t.Fatalf("after TTL expiry, Users().List count = %d, want 3", got)
 	}
 }
 

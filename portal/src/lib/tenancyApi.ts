@@ -104,6 +104,12 @@ export function membershipsURL(orgUUID: string, workspaceUUID?: string, user?: s
   return named(collection('memberships', cluster), user)
 }
 
+// workspaceDirectoryURL is the read-only effective member directory for one
+// workspace addressed by its kcp logical cluster ID.
+export function workspaceDirectoryURL(cluster: string): string {
+  return `${collection('workspaces')}/${encodeURIComponent(cluster)}/directory`
+}
+
 // The organizations subresources that serve billing. They answer in JSON, not
 // with a Kubernetes object: billing reads the plan, limits and usage; checkout
 // and billingportal answer {url}, the address of a page the payment provider

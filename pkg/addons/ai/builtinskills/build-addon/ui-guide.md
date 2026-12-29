@@ -118,6 +118,8 @@ Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Mar
   - `<AgentMarkdown>` (hardened `marked` + `DOMPurify` + citation clicks + code copy), `<AgentRequestCard>` (Approval / Ask-User UI), and `<AgentGenerativeUIView>` (sandboxed iframe host) can also be composed directly inside custom layouts.
   - `@portal/agentkit/agentClient` (`createAgentChatClient`, `projectAgentTurns`, `formatStructuredValue`) and `@portal/agentkit/markdown` (`renderAssistantReply`, `sanitizedMarkdown`) remain available when you need lower-level control.
 
+- **Workspace member directory (`@portal/portalkit/workspaceDirectory`):** For `@mentions`, owner pickers, comment author names, or presence labels, use `useWorkspaceDirectory(() => props.ctx)` or `fetchWorkspaceDirectory(ctx)` instead of calling `memberships` directly. It fetches the read-only effective workspace directory (`GET .../workspaces/<cluster>/directory`, including implied org admins and personal workspaces), caches per cluster with in-flight deduplication, short-circuits automatically on `ctx.publicShare` routes, and degrades gracefully on older Console hosts (falling back to `ctx.members()` if present).
+
 ---
 
 ## 4. UI & Visual Quality Review Checklist

@@ -191,7 +191,10 @@ export interface AddonContext {
   // button for each without knowing any add-on by name. displayName is the
   // add-on's name in the catalog.
   docks?: () => Array<{ addon: string; displayName: string }>
-  // members lists the workspace's members (for @mentions, pickers). May reject.
+  // members lists the workspace's effective members (for @mentions, pickers)
+  // via the Console host's compatibility cache backed by the workspace
+  // directory. New add-ons should prefer @portal/portalkit/workspaceDirectory
+  // (useWorkspaceDirectory / fetchWorkspaceDirectory). May reject.
   members?: () => Promise<DockMember[]>
 }
 

@@ -120,15 +120,23 @@ Keep it minimal: one kind is usually enough to start. Then build it all
    may call it, but an MCP tool only that the caller may reach the endpoint:
    call `call.Allowed(...)` for what the tool is about to do, and refuse
    otherwise.
-6. **No routes, no manifests.** The SDK serves only the declared verbs,
+6. **Caller identity & workspace directory.** Read verified caller metadata via
+   `call.CallerIdentity()`. On kcp-forwarded OIDC calls, custom `railgrid.ai/*`
+   extras (`UserID`, `DisplayName`, `WorkspaceRole`) may be empty — call
+   `call.ResolveCaller(ctx)` to fill them transparently from the SDK's
+   server-scoped cached workspace directory (ServiceAccounts and complete extras
+   return immediately with zero lookups). For member lists or batch enrichment
+   (comments, feeds), use `call.Directory()` (`List`, `IndexByRBACIdentity`,
+   `IndexByUserID`), which reuses one shared cache and HTTP client per server.
+7. **No routes, no manifests.** The SDK serves only the declared verbs,
    endpoints, tools and pages, all through kcp; the binary installs the API
    from `crds/`.
-7. **Rows belong to a workspace and to an object** (database flavours).
+8. **Rows belong to a workspace and to an object** (database flavours).
    Every table has a `workspace` column; every statement goes through
    `db.Workspace(call.Cluster)` (or `req.ClusterName`) with `$1` the
    workspace. Rows are keyed by their object's uid and deleted by its
    reconciler before its finalizer goes.
-8. **Never edit a migration production applied.** Until the first
+9. **Never edit a migration production applied.** Until the first
    promotion, write the schema freely: replace the scaffold's `0001` with
    your own, edit or renumber files. The development database is
    disposable: when the migrations diverge from what it applied, the add-on

@@ -117,10 +117,10 @@ type Request struct {
 }
 
 // AuthenticatedUser wraps a hub-verified user.Info alongside the resolved
-// User metadata and optional membership index snapshot captured during hub
-// authentication. Because only in-process hub authentication code can
-// construct an AuthenticatedUser, Begin can reuse its resolved User (and
-// membership index rows when already fetched) without issuing duplicate live
+// User metadata and an optional per-request live membership index snapshot
+// captured during hub authentication (never cached across requests). Because
+// only in-process hub authentication code can construct an AuthenticatedUser,
+// Begin can reuse that request's resolved identity without repeating the same
 // kcp RPCs, while untrusted headers or arbitrary user.Info values can never
 // forge it.
 type AuthenticatedUser struct {
@@ -134,7 +134,7 @@ type AuthenticatedUser struct {
 }
 
 // NewAuthenticatedUser wraps verified with the hub-resolved User record and
-// optional membership index snapshot.
+// optional per-request live membership index snapshot.
 func NewAuthenticatedUser(verified user.Info, u *tenancyv1alpha1.User, rows []tenancyv1alpha1.MembershipIndexEntry, hasRows bool) *AuthenticatedUser {
 	if verified == nil || u == nil || u.DeletionTimestamp != nil {
 		return nil
@@ -153,9 +153,9 @@ func NewAuthenticatedUser(verified user.Info, u *tenancyv1alpha1.User, rows []te
 // Begin resolves the caller. kcp authenticated the request; the identity it
 // was authenticated as is mapped to the platform User, and nothing the
 // request itself says about who is calling is consulted. When the hub
-// authentication layer already resolved and cached the caller into an
-// *AuthenticatedUser on the same request, Begin reuses that verified snapshot
-// to avoid duplicate live kcp RPCs.
+// authentication layer already resolved the caller into an
+// *AuthenticatedUser on the same request (with cached User metadata and live
+// per-request membership rows), Begin reuses it to avoid duplicate kcp RPCs.
 func Begin(ctx context.Context, client tenancyclient.TenantsV1alpha1Interface) (*Request, error) {
 	info, ok := genericapirequest.UserFrom(ctx)
 	if !ok || info.GetName() == "" || info.GetName() == user.Anonymous {

@@ -19,6 +19,7 @@ package kcp
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -56,9 +57,14 @@ func (b *Bootstrapper) AuthorizeWorkspaceDirectory(ctx context.Context, orgUUID,
 	if !ok {
 		return false, nil
 	}
+	transport, err := b.kcpTransport()
+	if err != nil {
+		return false, fmt.Errorf("getting shared kcp transport: %w", err)
+	}
+	httpClient := &http.Client{Transport: transport}
 	wsCfg := b.ChildWorkspaceConfig(orgUUID, wsUUID)
 	if saCluster == clusterName {
-		kube, err := kubernetes.NewForConfig(wsCfg)
+		kube, err := kubernetes.NewForConfigAndClient(wsCfg, httpClient)
 		if err != nil {
 			return false, fmt.Errorf("creating workspace client for %s/%s: %w", orgUUID, wsUUID, err)
 		}
@@ -67,7 +73,7 @@ func (b *Bootstrapper) AuthorizeWorkspaceDirectory(ctx context.Context, orgUUID,
 	if saNamespace != metav1.NamespaceDefault {
 		return false, nil
 	}
-	dyn, err := dynamic.NewForConfig(wsCfg)
+	dyn, err := dynamic.NewForConfigAndClient(wsCfg, httpClient)
 	if err != nil {
 		return false, fmt.Errorf("creating workspace dynamic client for %s/%s: %w", orgUUID, wsUUID, err)
 	}

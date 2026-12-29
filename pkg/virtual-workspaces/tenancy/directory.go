@@ -18,8 +18,10 @@ package tenancy
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -68,6 +70,7 @@ const (
 
 	maxDirectoryFilterLen  = 254
 	defaultClusterCacheTTL = 10 * time.Second
+	defaultUserCacheTTL    = 10 * time.Second
 )
 
 // DirectoryMember is the read-only projection of one workspace member.
@@ -224,14 +227,28 @@ func (d *workspaceDirectory) Connect(ctx context.Context, name string, _ runtime
 			writeErr(apierrors.NewInternalError(listErr))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(WorkspaceDirectory{
+		body, marshalErr := json.Marshal(WorkspaceDirectory{
 			Workspace:    targetWS,
 			Organization: targetOrg,
 			Cluster:      targetCluster,
 			Members:      members,
 		})
+		if marshalErr != nil {
+			writeErr(apierrors.NewInternalError(marshalErr))
+			return
+		}
+		sum := sha256.Sum256(body)
+		etag := fmt.Sprintf("W/\"%x\"", sum[:16])
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Vary", "Authorization")
+		if ifNoneMatchMatches(r.Header.Values("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
 	}), nil
 }
 
@@ -331,6 +348,154 @@ func (m *Manager) workspaceByCluster(ctx context.Context, clusterName string) (*
 	return nil, nil
 }
 
+// ifNoneMatchMatches reports whether any If-None-Match header value matches
+// current using RFC 9110 weak comparison (supporting "*", weak prefixes, and
+// comma-separated lists).
+func ifNoneMatchMatches(values []string, current string) bool {
+	if current == "" {
+		return false
+	}
+	wantTag := strings.TrimPrefix(strings.TrimSpace(current), "W/")
+	for _, raw := range values {
+		for _, part := range strings.Split(raw, ",") {
+			candidate := strings.TrimSpace(part)
+			if candidate == "" {
+				continue
+			}
+			if candidate == "*" {
+				return true
+			}
+			if strings.TrimPrefix(candidate, "W/") == wantTag {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// invalidateUserIndex clears the cached User metadata snapshot so user
+// deletions on this replica are visible immediately.
+func (m *Manager) invalidateUserIndex() {
+	m.userIndexMu.Lock()
+	m.userIndexExpiry = time.Time{}
+	m.userIndexMu.Unlock()
+}
+
+// cachedUserMetaSnapshot returns immutable snapshots of active User metadata
+// and deleting User names. Repeated directory reads trigger at most one
+// Users().List per userCacheTTL window.
+func (m *Manager) cachedUserMetaSnapshot(ctx context.Context) (map[string]userMeta, map[string]bool, error) {
+	nowFn := m.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	ttl := m.userCacheTTL
+
+	m.userIndexMu.Lock()
+	defer m.userIndexMu.Unlock()
+
+	now := nowFn()
+	if ttl > 0 && now.Before(m.userIndexExpiry) {
+		return m.userIndex, m.userDeleting, nil
+	}
+
+	usersList, err := m.client.Users().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, nil, err
+	}
+	active := make(map[string]userMeta, len(usersList.Items))
+	deleting := make(map[string]bool)
+	for i := range usersList.Items {
+		u := &usersList.Items[i]
+		if u.DeletionTimestamp != nil {
+			deleting[u.Name] = true
+			continue
+		}
+		active[u.Name] = metaOf(u)
+	}
+	if ttl > 0 {
+		m.userIndex = active
+		m.userDeleting = deleting
+		m.userIndexExpiry = now.Add(ttl)
+	}
+	return active, deleting, nil
+}
+
+type memberEntryOptions struct {
+	omitOrphans  bool
+	useCache     bool
+	requireUsers bool
+}
+
+// buildMemberEntries enriches sorted role/invite maps with User metadata and
+// pending email invitation fallbacks. Both memberships.go and directory.go
+// share this helper so user enrichment and invite fallback have one source of
+// truth while preserving each endpoint's filtering and error semantics.
+func (m *Manager) buildMemberEntries(ctx context.Context, roles, invites map[string]string, opts memberEntryOptions) ([]DirectoryMember, error) {
+	var (
+		activeUsers   map[string]userMeta
+		deletingUsers map[string]bool
+	)
+	if opts.useCache {
+		var err error
+		activeUsers, deletingUsers, err = m.cachedUserMetaSnapshot(ctx)
+		if err != nil && opts.requireUsers {
+			return nil, err
+		}
+	} else {
+		usersList, err := m.client.Users().List(ctx, metav1.ListOptions{})
+		if err != nil {
+			if opts.requireUsers {
+				return nil, err
+			}
+			activeUsers = map[string]userMeta{}
+		} else {
+			activeUsers = make(map[string]userMeta, len(usersList.Items))
+			deletingUsers = make(map[string]bool)
+			for i := range usersList.Items {
+				u := &usersList.Items[i]
+				if opts.omitOrphans && u.DeletionTimestamp != nil {
+					deletingUsers[u.Name] = true
+					continue
+				}
+				activeUsers[u.Name] = metaOf(u)
+			}
+		}
+	}
+
+	names := make([]string, 0, len(roles))
+	for name := range roles {
+		if opts.omitOrphans && deletingUsers[name] {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	members := make([]DirectoryMember, 0, len(names))
+	for _, name := range names {
+		meta, ok := activeUsers[name]
+		if !ok {
+			inviteEmail := invites[name]
+			if inviteEmail != "" {
+				meta = userMeta{Email: inviteEmail, RBACIdentity: "railgrid:" + inviteEmail}
+			} else if opts.omitOrphans {
+				// Orphan membership whose User CR is already gone (and not a
+				// pending email invitation): omit ghost entries.
+				continue
+			}
+		}
+		members = append(members, DirectoryMember{
+			UserID:       name,
+			Email:        meta.Email,
+			DisplayName:  meta.DisplayName,
+			Role:         roles[name],
+			RBACIdentity: meta.RBACIdentity,
+		})
+	}
+	return members, nil
+}
+
 // workspaceDirectoryMembers computes the effective read-only member directory
 // of workspace (org, ws): every explicit workspace member plus every
 // organization admin (with an explicit workspace membership role taking
@@ -363,49 +528,16 @@ func (m *Manager) workspaceDirectoryMembers(ctx context.Context, org, ws string,
 		}
 	}
 
-	usersList, err := m.client.Users().List(ctx, metav1.ListOptions{})
+	entries, err := m.buildMemberEntries(ctx, roles, invites, memberEntryOptions{
+		omitOrphans:  true,
+		useCache:     true,
+		requireUsers: true,
+	})
 	if err != nil {
 		return nil, err
 	}
-	activeUsers := make(map[string]userMeta, len(usersList.Items))
-	deletingUsers := make(map[string]bool)
-	for i := range usersList.Items {
-		u := &usersList.Items[i]
-		if u.DeletionTimestamp != nil {
-			deletingUsers[u.Name] = true
-			continue
-		}
-		activeUsers[u.Name] = metaOf(u)
-	}
-
-	names := make([]string, 0, len(roles))
-	for name := range roles {
-		if deletingUsers[name] {
-			continue
-		}
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	members := make([]DirectoryMember, 0, len(names))
-	for _, name := range names {
-		meta, ok := activeUsers[name]
-		if !ok {
-			inviteEmail := invites[name]
-			if inviteEmail == "" {
-				// Orphan membership whose User CR is already gone (and not a
-				// pending email invitation): omit ghost entries.
-				continue
-			}
-			meta = userMeta{Email: inviteEmail, RBACIdentity: "railgrid:" + inviteEmail}
-		}
-		entry := DirectoryMember{
-			UserID:       name,
-			Email:        meta.Email,
-			DisplayName:  meta.DisplayName,
-			Role:         roles[name],
-			RBACIdentity: meta.RBACIdentity,
-		}
+	members := make([]DirectoryMember, 0, len(entries))
+	for _, entry := range entries {
 		if filter.matches(entry) {
 			members = append(members, entry)
 		}

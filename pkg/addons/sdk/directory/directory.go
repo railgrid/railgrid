@@ -43,6 +43,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/rest"
 
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
@@ -94,10 +95,13 @@ type WorkspaceDirectory struct {
 }
 
 // Client reads the member directory of a single Railgrid workspace.
-// It exposes only read operations (List, Directory, Get, Lookup*).
+// It exposes only read operations (List, Directory, Get, Lookup*, Index*,
+// ResolveCaller).
 type Client struct {
 	httpClient *http.Client
 	endpoint   string
+	cache      *Cache
+	cluster    string
 }
 
 // New returns a read-only workspace directory Client scoped to the kcp logical
@@ -156,18 +160,95 @@ func (c *Client) Endpoint() string {
 }
 
 // Directory fetches the full read-only WorkspaceDirectory for the scoped
-// workspace.
+// workspace. When constructed through a Cache, it returns a cloned cached
+// snapshot (revalidating with If-None-Match on TTL expiry).
 func (c *Client) Directory(ctx context.Context) (*WorkspaceDirectory, error) {
+	if c.cache != nil {
+		return c.cache.get(ctx, c.cluster, c.endpoint)
+	}
 	return c.fetch(ctx, nil)
 }
 
 // List returns all effective members of the scoped workspace, sorted by UserID.
 func (c *Client) List(ctx context.Context) ([]Member, error) {
-	dir, err := c.fetch(ctx, nil)
+	dir, err := c.Directory(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return dir.Members, nil
+}
+
+// IndexByRBACIdentity returns a map of lowercased RBACIdentity -> Member for
+// O(1) batch enrichment of lists (such as comments or activity feeds) using a
+// single cached directory fetch. Members without an RBACIdentity are omitted.
+func (c *Client) IndexByRBACIdentity(ctx context.Context) (map[string]Member, error) {
+	members, err := c.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	index := make(map[string]Member, len(members))
+	for _, m := range members {
+		if key := strings.ToLower(strings.TrimSpace(m.RBACIdentity)); key != "" {
+			index[key] = m
+		}
+	}
+	return index, nil
+}
+
+// IndexByUserID returns a map of UserID -> Member for O(1) batch enrichment
+// using a single cached directory fetch. Members without a UserID are omitted.
+func (c *Client) IndexByUserID(ctx context.Context) (map[string]Member, error) {
+	members, err := c.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	index := make(map[string]Member, len(members))
+	for _, m := range members {
+		if key := strings.TrimSpace(m.UserID); key != "" {
+			index[key] = m
+		}
+	}
+	return index, nil
+}
+
+// ResolveCaller returns a verified CallerIdentity for caller, enriching
+// missing UserID, Email, DisplayName, or WorkspaceRole fields from the
+// workspace directory when needed (such as kcp-forwarded OIDC calls that strip
+// custom railgrid.ai/* extras). ServiceAccounts and callers that already carry
+// full extras return immediately with zero directory lookups. Even when a
+// directory error occurs, the base CallerIdentityFrom(caller) is returned so
+// callers can log and degrade gracefully.
+func (c *Client) ResolveCaller(ctx context.Context, caller user.Info) (virtualworkspace.CallerIdentity, error) {
+	id := virtualworkspace.CallerIdentityFrom(caller)
+	if caller == nil || id.Username == "" || id.IsServiceAccount {
+		return id, nil
+	}
+	if id.UserID != "" && id.DisplayName != "" && id.WorkspaceRole != "" {
+		return id, nil
+	}
+	member, err := c.LookupByRBACIdentity(ctx, id.Username)
+	if errors.Is(err, ErrNotFound) && id.Email != "" {
+		member, err = c.LookupByEmail(ctx, id.Email)
+	}
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return id, nil
+		}
+		return id, err
+	}
+	if id.UserID == "" {
+		id.UserID = member.UserID
+	}
+	if id.Email == "" {
+		id.Email = member.Email
+	}
+	if id.DisplayName == "" {
+		id.DisplayName = member.DisplayName
+	}
+	if id.WorkspaceRole == "" {
+		id.WorkspaceRole = member.Role
+	}
+	return id, nil
 }
 
 // Get looks up one workspace member by platform UserID. Returns ErrNotFound if
@@ -177,13 +258,25 @@ func (c *Client) Get(ctx context.Context, userID string) (*Member, error) {
 	if userID == "" {
 		return nil, fmt.Errorf("%w: userID is required", ErrNotFound)
 	}
-	dir, err := c.fetch(ctx, url.Values{"userId": {userID}})
+	var (
+		members []Member
+		err     error
+	)
+	if c.cache != nil {
+		members, err = c.List(ctx)
+	} else {
+		var dir *WorkspaceDirectory
+		dir, err = c.fetch(ctx, url.Values{"userId": {userID}})
+		if dir != nil {
+			members = dir.Members
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	for i := range dir.Members {
-		if dir.Members[i].UserID == userID {
-			m := dir.Members[i]
+	for i := range members {
+		if members[i].UserID == userID {
+			m := members[i]
 			return &m, nil
 		}
 	}
@@ -198,13 +291,25 @@ func (c *Client) LookupByEmail(ctx context.Context, email string) (*Member, erro
 	if email == "" {
 		return nil, fmt.Errorf("%w: email is required", ErrNotFound)
 	}
-	dir, err := c.fetch(ctx, url.Values{"email": {email}})
+	var (
+		members []Member
+		err     error
+	)
+	if c.cache != nil {
+		members, err = c.List(ctx)
+	} else {
+		var dir *WorkspaceDirectory
+		dir, err = c.fetch(ctx, url.Values{"email": {email}})
+		if dir != nil {
+			members = dir.Members
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	for i := range dir.Members {
-		if strings.EqualFold(dir.Members[i].Email, email) {
-			m := dir.Members[i]
+	for i := range members {
+		if strings.EqualFold(members[i].Email, email) {
+			m := members[i]
 			return &m, nil
 		}
 	}
@@ -219,13 +324,25 @@ func (c *Client) LookupByRBACIdentity(ctx context.Context, rbacIdentity string) 
 	if rbacIdentity == "" {
 		return nil, fmt.Errorf("%w: rbacIdentity is required", ErrNotFound)
 	}
-	dir, err := c.fetch(ctx, url.Values{"rbacIdentity": {rbacIdentity}})
+	var (
+		members []Member
+		err     error
+	)
+	if c.cache != nil {
+		members, err = c.List(ctx)
+	} else {
+		var dir *WorkspaceDirectory
+		dir, err = c.fetch(ctx, url.Values{"rbacIdentity": {rbacIdentity}})
+		if dir != nil {
+			members = dir.Members
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	for i := range dir.Members {
-		if strings.EqualFold(dir.Members[i].RBACIdentity, rbacIdentity) {
-			m := dir.Members[i]
+	for i := range members {
+		if strings.EqualFold(members[i].RBACIdentity, rbacIdentity) {
+			m := members[i]
 			return &m, nil
 		}
 	}

@@ -185,7 +185,7 @@ func TestEnrichAuthenticatedUserCachesLookupsAndAvoidsDuplicateBeginRPCs(t *test
 		return resp, genericapirequest.WithUser(ctx, resp.User)
 	}
 
-	// First workspace-scoped call populates both User and UserMembershipIndex caches (2 RPCs).
+	// First workspace-scoped call populates User cache and fetches live UserMembershipIndex (2 RPCs).
 	resp1, ctx1 := call("/services/tenancy/clusters/o1:w1/apis/tenants.railgrid.ai/v1alpha1/memberships")
 	if got := len(cs.Actions()); got != 2 {
 		t.Fatalf("first call actions = %d, want 2 (Users list + index get): %+v", got, cs.Actions())
@@ -206,19 +206,49 @@ func TestEnrichAuthenticatedUserCachesLookupsAndAvoidsDuplicateBeginRPCs(t *test
 		t.Fatalf("Begin issued duplicate RPCs (total actions = %d, want 2): %+v", got, cs.Actions())
 	}
 
-	// Subsequent calls within TTL (including another workspace) hit cache (0 additional RPCs).
+	// Subsequent calls within TTL reuse cached User metadata, while reading
+	// UserMembershipIndex live (1 additional RPC per workspace-scoped call).
 	resp2, _ := call("/services/tenancy/clusters/o1:w2/apis/tenants.railgrid.ai/v1alpha1/memberships")
 	if virtualworkspace.ExtraValue(resp2.User, virtualworkspace.ExtraWorkspaceRole) != "admin" {
 		t.Fatalf("o1:w2 role = %q, want admin", virtualworkspace.ExtraValue(resp2.User, virtualworkspace.ExtraWorkspaceRole))
 	}
-	if got := len(cs.Actions()); got != 2 {
-		t.Fatalf("cached second call issued RPCs (total actions = %d, want 2): %+v", got, cs.Actions())
+	if got := len(cs.Actions()); got != 3 {
+		t.Fatalf("warm second call actions = %d, want 3 (cached User + live index get): %+v", got, cs.Actions())
 	}
 
-	// After TTL expires, cache refreshes.
+	// Membership grants and revocations take effect immediately even while User cache is warm.
+	updatedIdx := aliceIdx.DeepCopy()
+	updatedIdx.Spec.Entries = []tenancyv1alpha1.MembershipIndexEntry{
+		{OrgUUID: "o1", WorkspaceUUID: "w1", Role: tenancyv1alpha1.MembershipRoleAdmin},
+	}
+	if _, err := cs.TenantsV1alpha1().UserMembershipIndices().Update(context.Background(), updatedIdx, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cs.ClearActions()
+	resp3, ctx3 := call("/services/tenancy/clusters/o1:w1/apis/tenants.railgrid.ai/v1alpha1/memberships")
+	if virtualworkspace.ExtraValue(resp3.User, virtualworkspace.ExtraWorkspaceRole) != "admin" {
+		t.Fatalf("promoted o1:w1 role = %q, want admin immediately", virtualworkspace.ExtraValue(resp3.User, virtualworkspace.ExtraWorkspaceRole))
+	}
+	req3, err := resource.Begin(ctx3, cs.TenantsV1alpha1())
+	if err != nil || req3.WorkspaceRole("o1", "w1") != "admin" {
+		t.Fatalf("Begin promoted role = (%+v, %v), want admin", req3, err)
+	}
+	resp4, ctx4 := call("/services/tenancy/clusters/o1:w2/apis/tenants.railgrid.ai/v1alpha1/memberships")
+	if virtualworkspace.ExtraValue(resp4.User, virtualworkspace.ExtraWorkspaceRole) != "" {
+		t.Fatalf("revoked o1:w2 role = %q, want empty immediately", virtualworkspace.ExtraValue(resp4.User, virtualworkspace.ExtraWorkspaceRole))
+	}
+	req4, err := resource.Begin(ctx4, cs.TenantsV1alpha1())
+	if err != nil || req4.WorkspaceRole("o1", "w2") != "" {
+		t.Fatalf("Begin revoked role = (%+v, %v), want empty", req4, err)
+	}
+	if got := len(cs.Actions()); got != 2 {
+		t.Fatalf("warm membership mutation calls actions = %d, want 2 (live index gets only): %+v", got, cs.Actions())
+	}
+
+	// After TTL expires, User cache refreshes as well.
 	time.Sleep(70 * time.Millisecond)
 	_, _ = call("/services/tenancy/clusters/o1:w1/apis/tenants.railgrid.ai/v1alpha1/memberships")
 	if got := len(cs.Actions()); got != 4 {
-		t.Fatalf("post-TTL call actions = %d, want 4", got)
+		t.Fatalf("post-TTL call actions = %d, want 4 (Users list + live index get): %+v", got, cs.Actions())
 	}
 }

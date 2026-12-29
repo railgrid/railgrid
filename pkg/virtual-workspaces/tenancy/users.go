@@ -228,6 +228,7 @@ func (m *Manager) deleteUser(ctx context.Context, req *resource.Request, name st
 	if err := m.client.Users().Delete(ctx, user.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
+	m.invalidateUserIndex()
 	err = wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, m.awaitBudget, true, func(ctx context.Context) (bool, error) {
 		current, err := m.client.Users().Get(ctx, user.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {

@@ -23,10 +23,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/rest"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 func TestNewValidatesConfigAndCluster(t *testing.T) {
@@ -235,5 +241,259 @@ func TestClientReadOperationsAndErrors(t *testing.T) {
 	hugeClient, _ := New(&rest.Config{Host: srv.URL, BearerToken: "huge"}, "team1")
 	if _, err := hugeClient.List(ctx); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("huge response err = %v, want size limit error", err)
+	}
+}
+
+func TestCacheDeduplicatesRevalidatesAndEvictsOnAuthError(t *testing.T) {
+	var hits atomic.Int32
+	var etag atomic.Value
+	etag.Store(`W/"v1"`)
+	var status atomic.Int32
+	status.Store(http.StatusOK)
+	var membersMu sync.Mutex
+	currentMembers := []Member{
+		{UserID: "user-alice", Email: "alice@example.com", DisplayName: "Alice", Role: "admin", RBACIdentity: "railgrid:alice@example.com"},
+		{UserID: "user-bob", Email: "bob@example.com", DisplayName: "Bob", Role: "member", RBACIdentity: "railgrid:bob@example.com"},
+	}
+	var lastINM atomic.Value
+	lastINM.Store("")
+	gate := make(chan struct{})
+	var gateOnce sync.Once
+	var blockFirst atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		inm := r.Header.Get("If-None-Match")
+		lastINM.Store(inm)
+		if blockFirst.Load() && n == 1 {
+			<-gate
+		}
+		if code := int(status.Load()); code != http.StatusOK {
+			w.WriteHeader(code)
+			_ = json.NewEncoder(w).Encode(metav1.Status{Code: int32(code), Message: "denied"})
+			return
+		}
+		curETag := etag.Load().(string)
+		if inm != "" && inm == curETag {
+			w.Header().Set("ETag", curETag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		membersMu.Lock()
+		snap := append([]Member(nil), currentMembers...)
+		membersMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", curETag)
+		_ = json.NewEncoder(w).Encode(WorkspaceDirectory{Cluster: "team1", Members: snap})
+	}))
+	defer srv.Close()
+
+	// Reject apiexport shard URLs in NewCache.
+	if _, err := NewCache(&rest.Config{Host: srv.URL + "/services/apiexport/root:x/foo/clusters/team1"}); err == nil {
+		t.Fatal("expected NewCache to reject apiexport shard URL")
+	}
+
+	var nowMu sync.Mutex
+	now := time.Date(2026, 12, 29, 16, 0, 0, 0, time.UTC)
+	cache, err := NewCache(
+		&rest.Config{Host: srv.URL, BearerToken: "addon-tok"},
+		WithCacheTTL(15*time.Second),
+		WithClock(func() time.Time {
+			nowMu.Lock()
+			defer nowMu.Unlock()
+			return now
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := cache.ForCluster("team1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Singleflight coalescing: 20 concurrent calls -> 1 HTTP request; cancelling one waiter does not cancel peers.
+	blockFirst.Store(true)
+	var wg sync.WaitGroup
+	errCh := make(chan error, 20)
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	for i := range 20 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			ctx := context.Background()
+			if idx == 0 {
+				ctx = cancelCtx
+			}
+			_, callErr := client.List(ctx)
+			errCh <- callErr
+		}(i)
+	}
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+	time.Sleep(15 * time.Millisecond)
+	gateOnce.Do(func() { close(gate) })
+	wg.Wait()
+	close(errCh)
+	blockFirst.Store(false)
+
+	var canceled, succeeded int
+	for callErr := range errCh {
+		if callErr == nil {
+			succeeded++
+		} else if errors.Is(callErr, context.Canceled) {
+			canceled++
+		} else {
+			t.Fatalf("unexpected concurrent error: %v", callErr)
+		}
+	}
+	if succeeded != 19 || canceled != 1 || hits.Load() != 1 {
+		t.Fatalf("singleflight: succeeded=%d canceled=%d hits=%d, want 19/1/1", succeeded, canceled, hits.Load())
+	}
+
+	// Cached Get, Lookup*, and Index* all hit the snapshot (0 additional HTTP requests).
+	ctx := context.Background()
+	if m, err := client.Get(ctx, "user-alice"); err != nil || m.DisplayName != "Alice" {
+		t.Fatalf("Get = (%+v, %v)", m, err)
+	}
+	if m, err := client.LookupByEmail(ctx, "bob@example.com"); err != nil || m.UserID != "user-bob" {
+		t.Fatalf("LookupByEmail = (%+v, %v)", m, err)
+	}
+	if m, err := client.LookupByRBACIdentity(ctx, "RAILGRID:ALICE@EXAMPLE.COM"); err != nil || m.UserID != "user-alice" {
+		t.Fatalf("LookupByRBACIdentity = (%+v, %v)", m, err)
+	}
+	byRBAC, err := client.IndexByRBACIdentity(ctx)
+	if err != nil || len(byRBAC) != 2 || byRBAC["railgrid:bob@example.com"].DisplayName != "Bob" {
+		t.Fatalf("IndexByRBACIdentity = (%+v, %v)", byRBAC, err)
+	}
+	byUID, err := client.IndexByUserID(ctx)
+	if err != nil || len(byUID) != 2 || byUID["user-alice"].Role != "admin" {
+		t.Fatalf("IndexByUserID = (%+v, %v)", byUID, err)
+	}
+	// Mutating returned slice/map never corrupts cached entry.
+	byRBAC["railgrid:alice@example.com"] = Member{UserID: "mutated"}
+	if got, err := client.Get(ctx, "user-alice"); err != nil || got.UserID != "user-alice" {
+		t.Fatalf("cache mutated: %+v %v", got, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 total hit while cache warm, got %d", hits.Load())
+	}
+
+	// Advance past TTL: sends If-None-Match and handles 304 Not Modified.
+	nowMu.Lock()
+	now = now.Add(16 * time.Second)
+	nowMu.Unlock()
+	if list, err := client.List(ctx); err != nil || len(list) != 2 {
+		t.Fatalf("304 refresh List = (%+v, %v)", list, err)
+	}
+	if hits.Load() != 2 || lastINM.Load().(string) != `W/"v1"` {
+		t.Fatalf("304 refresh hits=%d lastINM=%q", hits.Load(), lastINM.Load().(string))
+	}
+
+	// Advance past TTL again with new ETag and updated member list -> 200 OK.
+	membersMu.Lock()
+	currentMembers = append(currentMembers, Member{UserID: "user-carol", Email: "carol@example.com", DisplayName: "Carol", Role: "member", RBACIdentity: "railgrid:carol@example.com"})
+	membersMu.Unlock()
+	etag.Store(`W/"v2"`)
+	nowMu.Lock()
+	now = now.Add(16 * time.Second)
+	nowMu.Unlock()
+	if list, err := client.List(ctx); err != nil || len(list) != 3 {
+		t.Fatalf("200 refresh List = (%+v, %v)", list, err)
+	}
+	if hits.Load() != 3 {
+		t.Fatalf("expected 3 hits after 200 refresh, got %d", hits.Load())
+	}
+
+	// 403 evicts cached entry so subsequent calls cannot read stale members.
+	status.Store(http.StatusForbidden)
+	nowMu.Lock()
+	now = now.Add(16 * time.Second)
+	nowMu.Unlock()
+	if _, err := client.List(ctx); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("403 err = %v, want ErrForbidden", err)
+	}
+	if cache.peek("team1") != nil {
+		t.Fatal("expected 403 to evict cached directory entry")
+	}
+}
+
+func TestResolveCallerBehavior(t *testing.T) {
+	var hits atomic.Int32
+	var failMode atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if failMode.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(WorkspaceDirectory{
+			Cluster: "team1",
+			Members: []Member{
+				{UserID: "user-alice", Email: "alice@example.com", DisplayName: "Alice Example", Role: "admin", RBACIdentity: "railgrid:alice@example.com"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	cache, err := NewCache(&rest.Config{Host: srv.URL, BearerToken: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := cache.ForCluster("team1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// ServiceAccount short-circuits without hitting directory.
+	sa := &user.DefaultInfo{Name: "system:serviceaccount:default:bot"}
+	id, err := client.ResolveCaller(ctx, sa)
+	if err != nil || !id.IsServiceAccount || hits.Load() != 0 {
+		t.Fatalf("SA ResolveCaller = (%+v, %v) hits=%d", id, err, hits.Load())
+	}
+
+	// Complete canonical extras short-circuit without hitting directory.
+	full := &user.DefaultInfo{
+		Name: "railgrid:alice@example.com",
+		Extra: map[string][]string{
+			virtualworkspace.ExtraUserID:        {"user-alice"},
+			virtualworkspace.ExtraDisplayName:   {"Alice Extra"},
+			virtualworkspace.ExtraWorkspaceRole: {"admin"},
+		},
+	}
+	id, err = client.ResolveCaller(ctx, full)
+	if err != nil || id.DisplayName != "Alice Extra" || hits.Load() != 0 {
+		t.Fatalf("full ResolveCaller = (%+v, %v) hits=%d", id, err, hits.Load())
+	}
+
+	// kcp-forwarded OIDC caller (no custom railgrid.ai/* extras) is enriched from cache.
+	forwarded := &user.DefaultInfo{Name: "railgrid:alice@example.com"}
+	id, err = client.ResolveCaller(ctx, forwarded)
+	if err != nil || id.UserID != "user-alice" || id.DisplayName != "Alice Example" || id.Email != "alice@example.com" || id.WorkspaceRole != "admin" {
+		t.Fatalf("forwarded ResolveCaller = (%+v, %v)", id, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 directory fetch, got %d", hits.Load())
+	}
+
+	// Unknown user degrades cleanly with nil error.
+	unknown := &user.DefaultInfo{Name: "railgrid:ghost@example.com"}
+	id, err = client.ResolveCaller(ctx, unknown)
+	if err != nil || id.Email != "ghost@example.com" || id.DisplayName != "" {
+		t.Fatalf("unknown ResolveCaller = (%+v, %v)", id, err)
+	}
+
+	// Directory failure returns fallback CallerIdentity alongside the error.
+	freshCache, err := NewCache(&rest.Config{Host: srv.URL, BearerToken: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshClient, _ := freshCache.ForCluster("team1")
+	failMode.Store(true)
+	id, err = freshClient.ResolveCaller(ctx, forwarded)
+	if err == nil || id.Email != "alice@example.com" {
+		t.Fatalf("failed ResolveCaller = (%+v, %v), want fallback email + error", id, err)
 	}
 }

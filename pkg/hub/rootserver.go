@@ -333,9 +333,12 @@ const (
 // attaches canonical Railgrid identity extras (railgrid.ai/user-id,
 // railgrid.ai/email, railgrid.ai/display-name, and railgrid.ai/workspace-role
 // when a workspace scope is resolved on the request) from the authoritative
-// User and UserMembershipIndex records, cached for userEnrichCacheTTL in a
-// bounded LRU cache. It wraps the result in *resource.AuthenticatedUser so
-// resource.Begin reuses the resolved identity without repeating live kcp RPCs.
+// User and UserMembershipIndex records. Slow-changing User metadata is cached
+// for userEnrichCacheTTL in a bounded LRU cache, while UserMembershipIndex is
+// always read live per workspace-scoped request so membership grants and
+// revocations take effect immediately. It wraps the result in
+// *resource.AuthenticatedUser so resource.Begin reuses this request's live
+// resolved identity without repeating the same kcp RPCs.
 //
 // It never reads or trusts client HTTP headers, never fabricates extras for
 // anonymous callers or ServiceAccounts, and fails safely (leaving the verified
@@ -349,7 +352,6 @@ func enrichAuthenticatedUserWithTTL(base authenticator.Request, users tenancycli
 		return base
 	}
 	userCache := utilcache.NewLRUExpireCache(userEnrichCacheSize)
-	indexCache := utilcache.NewLRUExpireCache(userEnrichCacheSize)
 
 	lookupUser := func(ctx context.Context, rbacIdentity string) (*tenancyv1alpha1.User, bool) {
 		key := strings.ToLower(rbacIdentity)
@@ -368,26 +370,18 @@ func enrichAuthenticatedUserWithTTL(base authenticator.Request, users tenancycli
 		return found, true
 	}
 
-	lookupIndex := func(ctx context.Context, userName string) ([]tenancyv1alpha1.MembershipIndexEntry, bool) {
-		if ttl > 0 {
-			if cached, ok := indexCache.Get(userName); ok {
-				return slices.Clone(cached.([]tenancyv1alpha1.MembershipIndexEntry)), true
-			}
-		}
+	// Never cache UserMembershipIndex across requests: authorization decisions
+	// must reflect membership grants and revocations immediately.
+	lookupIndexLive := func(ctx context.Context, userName string) ([]tenancyv1alpha1.MembershipIndexEntry, bool) {
 		idx, err := users.UserMembershipIndices().Get(ctx, userName, metav1.GetOptions{})
-		var entries []tenancyv1alpha1.MembershipIndexEntry
 		switch {
 		case err == nil:
-			entries = slices.Clone(idx.Spec.Entries)
+			return slices.Clone(idx.Spec.Entries), true
 		case apierrors.IsNotFound(err):
-			entries = nil
+			return nil, true
 		default:
 			return nil, false
 		}
-		if ttl > 0 {
-			indexCache.Add(userName, slices.Clone(entries), ttl)
-		}
-		return entries, true
 	}
 
 	return authenticator.RequestFunc(func(r *http.Request) (*authenticator.Response, bool, error) {
@@ -410,7 +404,7 @@ func enrichAuthenticatedUserWithTTL(base authenticator.Request, users tenancycli
 			hasRows bool
 		)
 		if scope := resource.ScopeFrom(ctx); scope.Org != "" && scope.Workspace != "" {
-			if entries, ok := lookupIndex(ctx, found.Name); ok {
+			if entries, ok := lookupIndexLive(ctx, found.Name); ok {
 				rows = entries
 				hasRows = true
 				wsRole = (&resource.Request{Rows: entries}).WorkspaceRole(scope.Org, scope.Workspace)

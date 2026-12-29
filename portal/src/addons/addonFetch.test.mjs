@@ -16,7 +16,7 @@ const require = name => {
   throw new Error(`unexpected import ${name}`)
 }
 new Function('module', 'exports', 'require', outputText)(mod, mod.exports, require)
-const { createAddonFetch, isAddonFetchAllowed, AddonFetchDeniedError, addonFetchPrefixes, skillCatalogPath } = mod.exports
+const { createAddonFetch, isAddonFetchAllowed, AddonFetchDeniedError, addonFetchPrefixes, skillCatalogPath, workspaceDirectoryPath } = mod.exports
 
 const origin = 'https://portal.example'
 const allowed = (url, addon = 'edges', cluster = 'c1') => isAddonFetchAllowed(new URL(url, origin), origin, addon, cluster)
@@ -54,6 +54,44 @@ test('an add-on reads its workspace\'s skill catalog on the API origin, and noth
   ]) {
     assert.equal(allowed(url), false, url)
   }
+})
+
+test('an add-on reads its workspace\'s member directory strictly with GET on the API origin', async () => {
+  const dirPath = workspaceDirectoryPath('c1')
+  assert.equal(dirPath, '/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/workspaces/c1/directory')
+  const origins = { api: apiOrigin, console: origin }
+  assert.equal(isAddonFetchAllowed(new URL(`${apiOrigin}${dirPath}`), origins, 'worksuite', 'c1', '', 'GET'), true)
+  assert.equal(isAddonFetchAllowed(new URL(`${apiOrigin}${dirPath}`), origins, 'worksuite', 'c1', '', 'get'), true)
+  assert.equal(isAddonFetchAllowed(new URL(`${origin}${dirPath}`), origins, 'worksuite', 'c1', '', 'GET'), false)
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']) {
+    assert.equal(isAddonFetchAllowed(new URL(`${apiOrigin}${dirPath}`), origins, 'worksuite', 'c1', '', method), false, method)
+  }
+  for (const url of [
+    '/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/workspaces/c2/directory',
+    '/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/workspaces/c1/directory/',
+    '/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/workspaces/c1/directory/extra',
+    '/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/workspaces/c1/../c2/directory',
+    '/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/workspaces/c1%2Fx/directory',
+    '/services/tenancy/clusters/o/apis/tenants.railgrid.ai/v1alpha1/memberships',
+  ]) {
+    assert.equal(allowed(url), false, url)
+  }
+
+  const sent = []
+  const fetchImpl = async (url, init) => {
+    sent.push({ url, method: init?.method })
+    return new Response('{"members":[]}', { headers: { 'Content-Type': 'application/json' } })
+  }
+  const fetch = createAddonFetch({ addon: 'worksuite', cluster: 'c1', origins, fetchImpl, getToken: async () => 'tok' })
+  await fetch(dirPath)
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].url, `${apiOrigin}${dirPath}`)
+
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']) {
+    await assert.rejects(() => fetch(dirPath, { method }), AddonFetchDeniedError)
+    await assert.rejects(() => fetch(new Request(`${apiOrigin}${dirPath}`, { method })), AddonFetchDeniedError)
+  }
+  assert.equal(sent.length, 1, 'denied directory mutations and HEAD must never be sent')
 })
 
 test('and nothing else', () => {

@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"hash/crc32"
-	"sort"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -186,19 +185,18 @@ func (m *Manager) listMemberships(ctx context.Context, req *resource.Request, _ 
 	if err != nil {
 		return nil, err
 	}
-	metaByUser := m.userMetaByName(ctx)
-	names := make([]string, 0, len(roles))
-	for name := range roles {
-		names = append(names, name)
+	entries, err := m.buildMemberEntries(ctx, roles, invites, memberEntryOptions{
+		omitOrphans:  false,
+		useCache:     false,
+		requireUsers: false,
+	})
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(names)
-	out := &tenancyv1alpha1.MembershipList{Items: make([]tenancyv1alpha1.Membership, 0, len(names))}
-	for _, name := range names {
-		meta, ok := metaByUser[name]
-		if !ok && invites[name] != "" {
-			meta = userMeta{Email: invites[name], RBACIdentity: "railgrid:" + invites[name]}
-		}
-		out.Items = append(out.Items, *servedMembership(req.Scope, name, roles[name], meta))
+	out := &tenancyv1alpha1.MembershipList{Items: make([]tenancyv1alpha1.Membership, 0, len(entries))}
+	for _, entry := range entries {
+		meta := userMeta{Email: entry.Email, DisplayName: entry.DisplayName, RBACIdentity: entry.RBACIdentity}
+		out.Items = append(out.Items, *servedMembership(req.Scope, entry.UserID, entry.Role, meta))
 	}
 	return out, nil
 }
