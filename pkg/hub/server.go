@@ -493,13 +493,16 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	virtualWorkspaces = append(virtualWorkspaces, hosted.virtualWorkspaces...)
 	// The web console, at the root of the hub's public address.
-	// Outer publicLimiter is keyed by (clientIP, org/addon) and sits above the
-	// webhook route class ceiling (20 req/s, burst 100) so one busy tenant on a
-	// shared webhook IP cannot exhaust another tenant's budget while per-route
-	// RateLimitClass enforcement in the add-on's virtual workspace governs
-	// strict/default/webhook limits.
+	// publicLookupLimiter enforces a pure per-IP DoS floor on uncached/unknown
+	// target lookups before touching kcp or PublicHandlerLimiter. Once a target
+	// resolves, publicLimiter is keyed by (clientIP, org/addon) and sits above
+	// the webhook route class ceiling (20 req/s, burst 100) so one busy tenant
+	// on a shared webhook IP cannot exhaust another tenant's budget while
+	// per-route RateLimitClass enforcement in the add-on's virtual workspace
+	// governs strict/default/webhook limits.
 	var web http.Handler
 	shareLimiter := ratelimit.NewIPRateLimiter(time.Second/2, 30)
+	publicLookupLimiter := ratelimit.NewIPRateLimiter(time.Second/10, 60)
 	publicLimiter := ratelimit.NewIPRateLimiter(time.Second/20, 120)
 	if console, err := portal.New(portal.Options{
 		DevURL:               s.opts.PortalDevURL,
@@ -509,6 +512,7 @@ func (s *Server) Run(ctx context.Context) error {
 		OrganizationAddons:   organizationAddons,
 		PublicHandlerUI:      publicHandlerUI,
 		ShareTokenLimiter:    shareLimiter.Allow,
+		PublicLookupLimiter:  publicLookupLimiter.Allow,
 		PublicHandlerLimiter: publicLimiter.Allow,
 		ClientIP:             s.clientIP,
 	}); err != nil {

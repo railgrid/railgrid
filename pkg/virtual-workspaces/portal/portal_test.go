@@ -1517,3 +1517,138 @@ func TestPublicHandlerLimiterTenantIsolation(t *testing.T) {
 		t.Fatalf("org2 request from same shared IP: got %d, want 200 (tenant-isolated bucket)", recOrg2.Code)
 	}
 }
+
+func TestPublicHandlerUnknownTargetFloodBounded(t *testing.T) {
+	t.Parallel()
+	base, err := url.Parse("https://kcp.internal/clusters/root:org:addon/apis/intake.example.com/v1/ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asHub := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+		}, nil
+	})
+
+	t.Run("public unknown org rotation", func(t *testing.T) {
+		t.Parallel()
+		var (
+			resolveCalls atomic.Int32
+			limiterMu    sync.Mutex
+			limiterKeys  []string
+		)
+		lookupLimiter := ratelimit.NewIPRateLimiter(time.Minute, 3)
+		handler, err := New(Options{
+			DevURL: "http://127.0.0.1:1",
+			PublicHandlerUI: func(_ context.Context, org, addonName string) (*AddonUIFiles, error) {
+				if org == "org1" && addonName == "addon-intake" {
+					return &AddonUIFiles{URL: base, Transport: asHub}, nil
+				}
+				resolveCalls.Add(1)
+				return nil, nil
+			},
+			PublicLookupLimiter: lookupLimiter.Allow,
+			PublicHandlerLimiter: func(key string) bool {
+				limiterMu.Lock()
+				limiterKeys = append(limiterKeys, key)
+				limiterMu.Unlock()
+				return true
+			},
+			ClientIP: func(*http.Request) string { return "198.51.100.50" },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Warm cache for the legitimate tenant using one lookup token.
+		warmRec := httptest.NewRecorder()
+		handler.ServeHTTP(warmRec, httptest.NewRequest(http.MethodPost, "http://console"+PublicHandlersPrefix+"org1/addon-intake/hook", strings.NewReader(`{}`)))
+		if warmRec.Code != http.StatusOK {
+			t.Fatalf("warm valid org1: got %d, want 200", warmRec.Code)
+		}
+		limiterMu.Lock()
+		limiterKeys = nil
+		limiterMu.Unlock()
+
+		saw429 := 0
+		for i := 0; i < 25; i++ {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://console"+PublicHandlersPrefix+"o"+strconv.Itoa(i)+"/addon-x/hook", strings.NewReader(`{}`)))
+			if rec.Code == http.StatusTooManyRequests {
+				saw429++
+				if rec.Header().Get("Retry-After") != "1" ||
+					rec.Header().Get("Cache-Control") != "no-store" ||
+					rec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+					t.Fatalf("429 headers = %v", rec.Header())
+				}
+			} else if rec.Code != http.StatusNotFound {
+				t.Fatalf("unknown org %d: got %d, want 404 or 429", i, rec.Code)
+			}
+		}
+		if got := resolveCalls.Load(); got > 2 {
+			t.Fatalf("unknown org resolve calls = %d, want <= 2 (remaining burst after warming org1)", got)
+		}
+		if saw429 == 0 {
+			t.Fatal("expected 429s under unknown org rotation flood")
+		}
+		limiterMu.Lock()
+		unknownLimiterCalls := len(limiterKeys)
+		limiterMu.Unlock()
+		if unknownLimiterCalls != 0 {
+			t.Fatalf("PublicHandlerLimiter called %d times for unknown orgs, want 0", unknownLimiterCalls)
+		}
+
+		// Cached valid org still succeeds via its isolated bucket even after unknown-lookup burst is exhausted.
+		validRec := httptest.NewRecorder()
+		handler.ServeHTTP(validRec, httptest.NewRequest(http.MethodPost, "http://console"+PublicHandlersPrefix+"org1/addon-intake/hook", strings.NewReader(`{}`)))
+		if validRec.Code != http.StatusOK {
+			t.Fatalf("cached valid org1 after flood: got %d, want 200", validRec.Code)
+		}
+	})
+
+	t.Run("core addons POST unknown rotation", func(t *testing.T) {
+		t.Parallel()
+		var (
+			resolveCalls atomic.Int32
+			limiterCalls atomic.Int32
+		)
+		lookupLimiter := ratelimit.NewIPRateLimiter(time.Minute, 3)
+		handler, err := New(Options{
+			DevURL: "http://127.0.0.1:1",
+			AddonUI: func(_ context.Context, _ string) (*AddonUIFiles, error) {
+				resolveCalls.Add(1)
+				return nil, nil
+			},
+			PublicLookupLimiter: lookupLimiter.Allow,
+			PublicHandlerLimiter: func(_ string) bool {
+				limiterCalls.Add(1)
+				return true
+			},
+			ClientIP: func(*http.Request) string { return "198.51.100.51" },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		saw429 := 0
+		for i := 0; i < 25; i++ {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://console"+AddonsPrefix+"unknown"+strconv.Itoa(i)+"/hook", strings.NewReader(`{}`)))
+			if rec.Code == http.StatusTooManyRequests {
+				saw429++
+			} else if rec.Code != http.StatusNotFound {
+				t.Fatalf("unknown core addon %d: got %d, want 404 or 429", i, rec.Code)
+			}
+		}
+		if got := resolveCalls.Load(); got > 3 {
+			t.Fatalf("unknown core addon resolve calls = %d, want <= 3", got)
+		}
+		if saw429 == 0 {
+			t.Fatal("expected 429s under unknown core addon POST flood")
+		}
+		if got := limiterCalls.Load(); got != 0 {
+			t.Fatalf("PublicHandlerLimiter called %d times for unknown core addons, want 0", got)
+		}
+	})
+}

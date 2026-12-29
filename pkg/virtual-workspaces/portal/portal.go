@@ -28,6 +28,9 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"time"
+
+	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 )
 
 // Options configures the console.
@@ -57,9 +60,16 @@ type Options struct {
 	// limiter for PublicHandlerLimiter when unset.
 	ShareTokenLimiter func(ip string) bool
 	// PublicHandlerLimiter, when set, rate-limits requests to /public/* and
-	// POST requests to /addons/* by a key scoped to (clientIP, org/addon).
-	// Falls back to ShareTokenLimiter when unset.
+	// POST requests to /addons/* by a key scoped to (clientIP, org/addon) once
+	// the target has been resolved. Falls back to ShareTokenLimiter when unset.
 	PublicHandlerLimiter func(key string) bool
+	// PublicLookupLimiter, when set, rate-limits uncached/unknown target
+	// lookups on /public/* and POST /addons/* strictly by client IP before
+	// invoking resolvers, preventing random org/add-on name rotation from
+	// flooding kcp or churning PublicHandlerLimiter. When unset and
+	// PublicHandlerLimiter (or fallback) is active, defaults to 10 req/s
+	// (burst 60) per IP.
+	PublicLookupLimiter func(ip string) bool
 	// ClientIP resolves the caller's IP for rate limiters.
 	ClientIP func(*http.Request) string
 }
@@ -78,6 +88,10 @@ func New(opts Options) (http.Handler, error) {
 	publicLimiter := opts.PublicHandlerLimiter
 	if publicLimiter == nil {
 		publicLimiter = opts.ShareTokenLimiter
+	}
+	publicLookupLimiter := opts.PublicLookupLimiter
+	if publicLookupLimiter == nil && publicLimiter != nil {
+		publicLookupLimiter = ratelimit.NewIPRateLimiter(time.Second/10, 60).Allow
 	}
 
 	var handler http.Handler
@@ -118,7 +132,7 @@ func New(opts Options) (http.Handler, error) {
 		}
 	}
 	if opts.AddonUI != nil {
-		next, addons := handler, addonsHandler(opts.AddonUI, opts.ShareTokenLimiter, publicLimiter, opts.ClientIP)
+		next, addons := handler, addonsHandler(opts.AddonUI, opts.ShareTokenLimiter, publicLookupLimiter, publicLimiter, opts.ClientIP)
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, AddonsPrefix) {
 				addons.ServeHTTP(w, r)
@@ -134,7 +148,7 @@ func New(opts Options) (http.Handler, error) {
 		http.NotFound(w, r)
 	}))
 	if publicUI != nil {
-		publicHandlers = publicHandlersHandler(publicUI, publicLimiter, opts.ClientIP)
+		publicHandlers = publicHandlersHandler(publicUI, publicLookupLimiter, publicLimiter, opts.ClientIP)
 	}
 	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, PublicHandlersPrefix) {

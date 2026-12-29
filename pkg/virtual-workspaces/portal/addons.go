@@ -329,7 +329,7 @@ func inspectResponsePrefix(resp *http.Response, limit int64) ([]byte, bool, erro
 // micro-frontend and dynamic UI handlers, read from kcp. The files are public,
 // like the console's own, so browser credentials never go upstream: requests
 // are made as the hub.
-func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) bool, clientIP func(*http.Request) string) http.Handler {
+func addonsHandler(resolve AddonUI, shareLimiter, lookupLimiter, publicLimiter func(string) bool, clientIP func(*http.Request) string) http.Handler {
 	type target struct {
 		files *AddonUIFiles
 	}
@@ -372,6 +372,46 @@ func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) boo
 		}
 		resolvedIP := resolveClientIP(r, clientIP)
 		if isPost {
+			if r.ContentLength > virtualworkspace.MaxUIRouteBodyBytes {
+				stampPublicResponseHeaders(w.Header())
+				http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
+				return
+			}
+			var upstream *AddonUIFiles
+			if cached, ok := known.Get(name); ok {
+				upstream = cached.(target).files
+				if upstream == nil {
+					stampPublicResponseHeaders(w.Header())
+					if lookupLimiter != nil && !lookupLimiter(resolvedIP) {
+						w.Header().Set("Retry-After", "1")
+						http.Error(w, "too many requests", http.StatusTooManyRequests)
+						return
+					}
+					http.NotFound(w, r)
+					return
+				}
+			} else {
+				if lookupLimiter != nil && !lookupLimiter(resolvedIP) {
+					stampPublicResponseHeaders(w.Header())
+					w.Header().Set("Retry-After", "1")
+					http.Error(w, "too many requests", http.StatusTooManyRequests)
+					return
+				}
+				var err error
+				upstream, err = resolve(r.Context(), name)
+				if err != nil {
+					stampPublicResponseHeaders(w.Header())
+					klog.FromContext(r.Context()).Error(err, "Resolving an add-on's UI", "addon", name)
+					http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
+					return
+				}
+				known.Add(name, target{files: upstream}, addonUITTL)
+				if upstream == nil {
+					stampPublicResponseHeaders(w.Header())
+					http.NotFound(w, r)
+					return
+				}
+			}
 			limiter := publicLimiter
 			if limiter == nil {
 				limiter = shareLimiter
@@ -382,7 +422,14 @@ func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) boo
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
 				return
 			}
-		} else if shareLimiter != nil && hasShareToken {
+			serveUIProxy(w, r, upstream, file, name, uiProxyPolicy{
+				isPost:        true,
+				hasShareToken: hasShareToken,
+				clientIP:      resolvedIP,
+			})
+			return
+		}
+		if shareLimiter != nil && hasShareToken {
 			if !shareLimiter(resolvedIP) {
 				stampPublicResponseHeaders(w.Header())
 				w.Header().Set("Retry-After", "1")
@@ -390,14 +437,9 @@ func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) boo
 				return
 			}
 		}
-		if isPost && r.ContentLength > virtualworkspace.MaxUIRouteBodyBytes {
-			stampPublicResponseHeaders(w.Header())
-			http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
-			return
-		}
 		upstream, err := lookup(r.Context(), name)
 		if err != nil {
-			if isPost || hasShareToken {
+			if hasShareToken {
 				stampPublicResponseHeaders(w.Header())
 			}
 			klog.FromContext(r.Context()).Error(err, "Resolving an add-on's UI", "addon", name)
@@ -405,14 +447,14 @@ func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) boo
 			return
 		}
 		if upstream == nil {
-			if isPost || hasShareToken {
+			if hasShareToken {
 				stampPublicResponseHeaders(w.Header())
 			}
 			http.NotFound(w, r)
 			return
 		}
 		serveUIProxy(w, r, upstream, file, name, uiProxyPolicy{
-			isPost:        isPost,
+			isPost:        false,
 			hasShareToken: hasShareToken,
 			clientIP:      resolvedIP,
 		})
@@ -424,23 +466,11 @@ func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) boo
 // It allows GET, HEAD, and POST for org-scoped capability handlers while
 // refusing main.js and JavaScript assets so organization script approval
 // (OrganizationAddonsPrefix) can never be bypassed.
-func publicHandlersHandler(resolve OrganizationAddonUI, limiter func(string) bool, clientIP func(*http.Request) string) http.Handler {
+func publicHandlersHandler(resolve OrganizationAddonUI, lookupLimiter, limiter func(string) bool, clientIP func(*http.Request) string) http.Handler {
 	type target struct {
 		files *AddonUIFiles
 	}
 	known := utilcache.NewLRUExpireCache(256)
-	lookup := func(ctx context.Context, org, addonName string) (*AddonUIFiles, error) {
-		key := org + "/" + addonName
-		if cached, ok := known.Get(key); ok {
-			return cached.(target).files, nil
-		}
-		files, err := resolve(ctx, org, addonName)
-		if err != nil {
-			return nil, err
-		}
-		known.Add(key, target{files: files}, addonUITTL)
-		return files, nil
-	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost {
@@ -467,32 +497,56 @@ func publicHandlersHandler(resolve OrganizationAddonUI, limiter func(string) boo
 			http.NotFound(w, r)
 			return
 		}
-		resolvedIP := resolveClientIP(r, clientIP)
-		if limiter != nil && !limiter(publicRateLimitKey(resolvedIP, "public/"+org+"/"+addonName)) {
-			stampPublicResponseHeaders(w.Header())
-			w.Header().Set("Retry-After", "1")
-			http.Error(w, "too many requests", http.StatusTooManyRequests)
-			return
-		}
 		isPost := r.Method == http.MethodPost
 		if isPost && r.ContentLength > virtualworkspace.MaxUIRouteBodyBytes {
 			stampPublicResponseHeaders(w.Header())
 			http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
 			return
 		}
-		upstream, err := lookup(r.Context(), org, addonName)
-		if err != nil {
+		resolvedIP := resolveClientIP(r, clientIP)
+		cacheKey := org + "/" + addonName
+		var upstream *AddonUIFiles
+		if cached, ok := known.Get(cacheKey); ok {
+			upstream = cached.(target).files
+			if upstream == nil {
+				stampPublicResponseHeaders(w.Header())
+				if lookupLimiter != nil && !lookupLimiter(resolvedIP) {
+					w.Header().Set("Retry-After", "1")
+					http.Error(w, "too many requests", http.StatusTooManyRequests)
+					return
+				}
+				http.NotFound(w, r)
+				return
+			}
+		} else {
+			if lookupLimiter != nil && !lookupLimiter(resolvedIP) {
+				stampPublicResponseHeaders(w.Header())
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				return
+			}
+			var err error
+			upstream, err = resolve(r.Context(), org, addonName)
+			if err != nil {
+				stampPublicResponseHeaders(w.Header())
+				klog.FromContext(r.Context()).Error(err, "Resolving an organization add-on's public handler", "organization", org, "addon", addonName)
+				http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
+				return
+			}
+			known.Add(cacheKey, target{files: upstream}, addonUITTL)
+			if upstream == nil {
+				stampPublicResponseHeaders(w.Header())
+				http.NotFound(w, r)
+				return
+			}
+		}
+		if limiter != nil && !limiter(publicRateLimitKey(resolvedIP, "public/"+org+"/"+addonName)) {
 			stampPublicResponseHeaders(w.Header())
-			klog.FromContext(r.Context()).Error(err, "Resolving an organization add-on's public handler", "organization", org, "addon", addonName)
-			http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
 			return
 		}
-		if upstream == nil {
-			stampPublicResponseHeaders(w.Header())
-			http.NotFound(w, r)
-			return
-		}
-		serveUIProxy(w, r, upstream, handlerName, org+"/"+addonName, uiProxyPolicy{
+		serveUIProxy(w, r, upstream, handlerName, cacheKey, uiProxyPolicy{
 			publicRoute:   true,
 			isPost:        isPost,
 			hasShareToken: r.Header.Get(ShareTokenHeader) != "",
