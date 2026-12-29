@@ -197,6 +197,25 @@ func TestWithSecurityHeadersHardensPublicSharePaths(t *testing.T) {
 		t.Fatalf("token-bearing Referrer-Policy = %q, want no-referrer", got)
 	}
 
+	for _, tc := range []struct {
+		method, path string
+	}{
+		{http.MethodGet, "/public/org1/addon1/share"},
+		{http.MethodPost, "/public/org1/addon1/submit"},
+		{http.MethodGet, "/PUBLIC/org1/addon1/share"},
+		{http.MethodGet, "//public/org1/addon1/share"},
+		{http.MethodPost, "/addons/worksuite/submit"},
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if got := rec.Result().Header.Get("Content-Security-Policy"); got != "default-src 'none'; frame-ancestors 'none'" {
+			t.Fatalf("%s %s CSP = %q, want %q", tc.method, tc.path, got, "default-src 'none'; frame-ancestors 'none'")
+		}
+		if got := rec.Result().Header.Get("Referrer-Policy"); got != "no-referrer" {
+			t.Fatalf("%s %s Referrer-Policy = %q, want no-referrer", tc.method, tc.path, got)
+		}
+	}
+
 	normal := httptest.NewRecorder()
 	handler.ServeHTTP(normal, httptest.NewRequest(http.MethodGet, "/settings", nil))
 	if got := normal.Result().Header.Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {

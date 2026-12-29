@@ -17,13 +17,18 @@ limitations under the License.
 package portal
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"path"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	utilcache "k8s.io/apimachinery/pkg/util/cache"
@@ -41,10 +46,29 @@ import (
 // no other address ever has to be allowed to run script there.
 const AddonsPrefix = "/addons/"
 
+// PublicHandlersPrefix is where organization add-ons serve public capability
+// handlers (such as share-token APIs, intake form submissions, and webhooks):
+//
+//	PublicHandlersPrefix + "<organization>/<add-on>/<handler>"
+//
+// main.js and JavaScript assets are never served here: organization add-on
+// scripts are served exclusively through OrganizationAddonsPrefix with
+// signed SRI/digest grants.
+const PublicHandlersPrefix = "/public/"
+
 // ShareTokenHeader carries an opaque public-share capability token from a
 // public viewer page to an add-on's ui handler without exposing the token in
 // request URLs or reverse-proxy access logs.
 const ShareTokenHeader = "X-Railgrid-Share-Token"
+
+const (
+	// maxPublicBodyBytes caps POST request bodies proxied through /public/ and
+	// /addons/ to an add-on's ui handler (4 MiB).
+	maxPublicBodyBytes int64 = 4 << 20
+	// maxErrorInspectBytes bounds how much of an upstream 4xx response body is
+	// inspected to detect raw Kubernetes/kcp Status JSON.
+	maxErrorInspectBytes int64 = 64 << 10
+)
 
 // AddonUIFiles is where an add-on's micro-frontend is read from: each file
 // is URL joined with its name, read with Transport. For an add-on it is the
@@ -62,10 +86,152 @@ type AddonUI func(ctx context.Context, name string) (*AddonUIFiles, error)
 // file of a bundle is a request, and each would otherwise be a read in kcp.
 const addonUITTL = 30 * time.Second
 
+type uiProxyPolicy struct {
+	publicRoute   bool
+	isPost        bool
+	hasShareToken bool
+}
+
+type trackingBody struct {
+	io.ReadCloser
+	exceeded atomic.Bool
+}
+
+func (b *trackingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		b.exceeded.Store(true)
+	}
+	return n, err
+}
+
+func resolveClientIP(r *http.Request, clientIP func(*http.Request) string) string {
+	if clientIP != nil {
+		return clientIP(r)
+	}
+	return ratelimit.ClientIP(r, nil)
+}
+
+func stampPublicResponseHeaders(h http.Header) {
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Robots-Tag", "noindex, nofollow")
+}
+
+func validSingleSegment(s string) bool {
+	return s != "" && len(s) <= 253 && s != "." && s != ".." &&
+		!strings.Contains(s, "/") &&
+		path.Clean("/"+s) == "/"+s &&
+		url.PathEscape(s) == s
+}
+
+func isScriptFileName(name string) bool {
+	if strings.EqualFold(name, addonScript) {
+		return true
+	}
+	switch strings.ToLower(path.Ext(name)) {
+	case ".js", ".mjs", ".cjs":
+		return true
+	default:
+		return false
+	}
+}
+
+func isStaticAssetName(name string) bool {
+	if isScriptFileName(name) {
+		return true
+	}
+	switch strings.ToLower(path.Ext(name)) {
+	case ".css", ".map", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+		".ico", ".woff", ".woff2", ".ttf", ".otf", ".wasm", ".html", ".htm":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasJavaScriptContentType(h http.Header) bool {
+	for _, ct := range h.Values("Content-Type") {
+		if isJavaScriptContentType(ct) {
+			return true
+		}
+	}
+	return false
+}
+
+func isJavaScriptContentType(ct string) bool {
+	if ct == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		mediaType = strings.TrimSpace(strings.SplitN(ct, ";", 2)[0])
+	}
+	switch strings.ToLower(mediaType) {
+	case "text/javascript", "application/javascript", "application/x-javascript",
+		"text/ecmascript", "application/ecmascript", "text/jscript":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPreservedAddonErrorStatus(code int) bool {
+	switch code {
+	case http.StatusBadRequest,
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusNotFound,
+		http.StatusMethodNotAllowed,
+		http.StatusRequestEntityTooLarge,
+		http.StatusUnprocessableEntity,
+		http.StatusTooManyRequests:
+		return true
+	default:
+		return false
+	}
+}
+
+func isKubeStatusJSON(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	var probe struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(trimmed, &probe); err != nil {
+		return false
+	}
+	return probe.Kind == "Status"
+}
+
+func inspectResponsePrefix(resp *http.Response, limit int64) ([]byte, bool, error) {
+	prefix, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(prefix)) <= limit {
+		_ = resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(prefix))
+		return prefix, true, nil
+	}
+	orig := resp.Body
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{
+		Reader: io.MultiReader(bytes.NewReader(prefix), orig),
+		Closer: orig,
+	}
+	return prefix, false, nil
+}
+
 // addonsHandler serves AddonsPrefix: the static files of each add-on's
-// micro-frontend, read from kcp. The files are public, like the console's
-// own, so nothing about the caller goes upstream: they are read as the hub.
-func addonsHandler(resolve AddonUI, shareLimiter func(string) bool, clientIP func(*http.Request) string) http.Handler {
+// micro-frontend and dynamic UI handlers, read from kcp. The files are public,
+// like the console's own, so browser credentials never go upstream: requests
+// are made as the hub.
+func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) bool, clientIP func(*http.Request) string) http.Handler {
 	type target struct {
 		files *AddonUIFiles
 	}
@@ -83,138 +249,320 @@ func addonsHandler(resolve AddonUI, shareLimiter func(string) bool, clientIP fun
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost {
+			w.Header().Set("Allow", "GET, HEAD, POST")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		isPost := r.Method == http.MethodPost
+		hasShareToken := r.Header.Get(ShareTokenHeader) != ""
 		name, file, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, AddonsPrefix), "/")
 		// The file is one object of the add-on's ui resource, named by one
 		// path segment, and nothing else the add-on serves.
-		if len(validation.IsDNS1123Label(name)) > 0 || file == "" || strings.Contains(file, "/") || path.Clean("/"+file) != "/"+file {
+		if r.URL.RawPath != "" || len(validation.IsDNS1123Label(name)) > 0 || !validSingleSegment(file) {
+			if isPost || hasShareToken {
+				stampPublicResponseHeaders(w.Header())
+			}
 			http.NotFound(w, r)
 			return
 		}
-		hasShareToken := r.Header.Get(ShareTokenHeader) != ""
-		if shareLimiter != nil && hasShareToken {
-			ip := ""
-			if clientIP != nil {
-				ip = clientIP(r)
-			} else {
-				ip = ratelimit.ClientIP(r, nil)
+		if isPost && isStaticAssetName(file) {
+			w.Header().Set("Allow", "GET, HEAD")
+			stampPublicResponseHeaders(w.Header())
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if isPost {
+			limiter := publicLimiter
+			if limiter == nil {
+				limiter = shareLimiter
 			}
-			if !shareLimiter(ip) {
-				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			if limiter != nil && !limiter(resolveClientIP(r, clientIP)) {
+				stampPublicResponseHeaders(w.Header())
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				return
+			}
+		} else if shareLimiter != nil && hasShareToken {
+			if !shareLimiter(resolveClientIP(r, clientIP)) {
+				stampPublicResponseHeaders(w.Header())
 				w.Header().Set("Retry-After", "1")
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
 				return
 			}
 		}
+		if isPost && r.ContentLength > maxPublicBodyBytes {
+			stampPublicResponseHeaders(w.Header())
+			http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
+			return
+		}
 		upstream, err := lookup(r.Context(), name)
 		if err != nil {
-			if hasShareToken {
-				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			if isPost || hasShareToken {
+				stampPublicResponseHeaders(w.Header())
 			}
 			klog.FromContext(r.Context()).Error(err, "Resolving an add-on's UI", "addon", name)
 			http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
 			return
 		}
 		if upstream == nil {
-			if hasShareToken {
-				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			if isPost || hasShareToken {
+				stampPublicResponseHeaders(w.Header())
 			}
 			http.NotFound(w, r)
 			return
 		}
-		proxy := &httputil.ReverseProxy{
-			Transport: upstream.Transport,
-			Rewrite: func(p *httputil.ProxyRequest) {
-				p.Out.URL = upstream.URL.JoinPath(file)
-				// An object that is not a file reads its query (the GitHub
-				// sign-in's state and code).
-				p.Out.URL.RawQuery = p.In.URL.RawQuery
-				p.Out.Host = upstream.URL.Host
-				if p.In.ContentLength == 0 {
-					p.Out.Body = http.NoBody
-				}
-				p.Out.Header = http.Header{}
-				for _, header := range []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range", ShareTokenHeader} {
-					if value := p.In.Header.Get(header); value != "" {
-						p.Out.Header.Set(header, value)
-					}
-				}
-			},
-			ModifyResponse: func(resp *http.Response) error {
-				resp.Header.Del("Set-Cookie")
-				// A redirect the add-on answers (the GitHub sign-in's start)
-				// goes to the browser as it is.
-				if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther {
-					return nil
-				}
-				// What kcp says about anything but a file (a Status) is not
-				// the browser's to read.
-				if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotModified && resp.StatusCode != http.StatusPartialContent {
-					status := http.StatusNotFound
-					if resp.StatusCode == http.StatusServiceUnavailable {
-						status = http.StatusServiceUnavailable
-					} else if resp.StatusCode >= http.StatusInternalServerError {
-						status = http.StatusBadGateway
-					}
-					prevCache := resp.Header.Values("Cache-Control")
-					prevRobots := resp.Header.Get("X-Robots-Tag")
-					prevRetryAfter := resp.Header.Get("Retry-After")
-					_ = resp.Body.Close()
-					resp.StatusCode = status
-					resp.Status = http.StatusText(status)
-					resp.Header = http.Header{"Content-Type": {"text/plain; charset=utf-8"}}
-					if hasShareToken || hasCacheDirective(prevCache, "no-store") {
-						resp.Header.Set("Cache-Control", "no-store")
-					}
-					if prevRobots != "" {
-						resp.Header.Set("X-Robots-Tag", prevRobots)
-					} else if hasShareToken {
-						resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
-					}
-					if status == http.StatusServiceUnavailable && prevRetryAfter != "" {
-						resp.Header.Set("Retry-After", prevRetryAfter)
-					}
-					resp.Body = io.NopCloser(strings.NewReader(http.StatusText(status) + "\n"))
-					resp.ContentLength = -1
-					return nil
-				}
-				// Let WithSecurityHeaders own these headers so ReverseProxy does
-				// not duplicate upstream values onto the response.
-				resp.Header.Del("X-Content-Type-Options")
-				resp.Header.Del("Content-Security-Policy")
-				resp.Header.Del("Referrer-Policy")
-				// A rebuilt bundle keeps its name; the browser asks each time.
-				// An answer the add-on says not to store (the sign-in's
-				// result) is not stored.
-				if hasShareToken {
-					if !hasCacheDirective(resp.Header.Values("Cache-Control"), "no-store") {
-						resp.Header.Set("Cache-Control", "no-store")
-					}
-					if resp.Header.Get("X-Robots-Tag") == "" {
-						resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
-					}
-				} else if !hasCacheDirective(resp.Header.Values("Cache-Control"), "no-store") {
-					resp.Header.Set("Cache-Control", "no-cache")
-				}
-				return nil
-			},
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				if hasShareToken {
-					w.Header().Set("Cache-Control", "no-store")
-					w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-				}
-				klog.FromContext(r.Context()).Error(err, "Fetching an add-on's UI", "addon", name)
-				http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
-			},
-		}
-		proxy.ServeHTTP(w, r)
+		serveUIProxy(w, r, upstream, file, name, uiProxyPolicy{
+			isPost:        isPost,
+			hasShareToken: hasShareToken,
+		})
 	})
+}
+
+// publicHandlersHandler serves PublicHandlersPrefix:
+// /public/<organization>/<add-on>/<handler>.
+// It allows GET, HEAD, and POST for org-scoped capability handlers while
+// refusing main.js and JavaScript assets so organization script approval
+// (OrganizationAddonsPrefix) can never be bypassed.
+func publicHandlersHandler(resolve OrganizationAddonUI, limiter func(string) bool, clientIP func(*http.Request) string) http.Handler {
+	type target struct {
+		files *AddonUIFiles
+	}
+	known := utilcache.NewLRUExpireCache(256)
+	lookup := func(ctx context.Context, org, addonName string) (*AddonUIFiles, error) {
+		key := org + "/" + addonName
+		if cached, ok := known.Get(key); ok {
+			return cached.(target).files, nil
+		}
+		files, err := resolve(ctx, org, addonName)
+		if err != nil {
+			return nil, err
+		}
+		known.Add(key, target{files: files}, addonUITTL)
+		return files, nil
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost {
+			w.Header().Set("Allow", "GET, HEAD, POST")
+			stampPublicResponseHeaders(w.Header())
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.RawPath != "" {
+			stampPublicResponseHeaders(w.Header())
+			http.NotFound(w, r)
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, PublicHandlersPrefix), "/")
+		if len(parts) != 3 {
+			stampPublicResponseHeaders(w.Header())
+			http.NotFound(w, r)
+			return
+		}
+		org, addonName, handlerName := parts[0], parts[1], parts[2]
+		if len(validation.IsDNS1123Label(org)) > 0 || len(validation.IsDNS1123Label(addonName)) > 0 ||
+			!validSingleSegment(handlerName) || isScriptFileName(handlerName) {
+			stampPublicResponseHeaders(w.Header())
+			http.NotFound(w, r)
+			return
+		}
+		if limiter != nil && !limiter(resolveClientIP(r, clientIP)) {
+			stampPublicResponseHeaders(w.Header())
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		isPost := r.Method == http.MethodPost
+		if isPost && r.ContentLength > maxPublicBodyBytes {
+			stampPublicResponseHeaders(w.Header())
+			http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
+			return
+		}
+		upstream, err := lookup(r.Context(), org, addonName)
+		if err != nil {
+			stampPublicResponseHeaders(w.Header())
+			klog.FromContext(r.Context()).Error(err, "Resolving an organization add-on's public handler", "organization", org, "addon", addonName)
+			http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
+			return
+		}
+		if upstream == nil {
+			stampPublicResponseHeaders(w.Header())
+			http.NotFound(w, r)
+			return
+		}
+		serveUIProxy(w, r, upstream, handlerName, org+"/"+addonName, uiProxyPolicy{
+			publicRoute:   true,
+			isPost:        isPost,
+			hasShareToken: r.Header.Get(ShareTokenHeader) != "",
+		})
+	})
+}
+
+func serveUIProxy(w http.ResponseWriter, r *http.Request, upstream *AddonUIFiles, objectName, targetLabel string, policy uiProxyPolicy) {
+	forceNoStore := policy.publicRoute || policy.isPost
+	var bodyTracker *trackingBody
+	if policy.isPost && r.Body != nil && r.ContentLength != 0 {
+		bodyTracker = &trackingBody{ReadCloser: http.MaxBytesReader(w, r.Body, maxPublicBodyBytes)}
+		r = r.Clone(r.Context())
+		r.Body = bodyTracker
+	}
+
+	proxy := &httputil.ReverseProxy{
+		Transport: upstream.Transport,
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.Out.URL = upstream.URL.JoinPath(objectName)
+			// Dynamic handlers read their query string (e.g. OAuth state/code).
+			p.Out.URL.RawQuery = p.In.URL.RawQuery
+			p.Out.Host = upstream.URL.Host
+			if p.In.Method == http.MethodGet || p.In.Method == http.MethodHead || p.In.ContentLength == 0 {
+				p.Out.Body = http.NoBody
+				p.Out.ContentLength = 0
+			}
+			// Never forward browser Cookie or Authorization headers.
+			p.Out.Header = http.Header{}
+			for _, header := range []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range", "Content-Type", ShareTokenHeader} {
+				if value := p.In.Header.Get(header); value != "" {
+					p.Out.Header.Set(header, value)
+				}
+			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Header.Del("Set-Cookie")
+			// Let WithSecurityHeaders own these headers so ReverseProxy does
+			// not duplicate upstream values onto the response.
+			resp.Header.Del("X-Content-Type-Options")
+			resp.Header.Del("Content-Security-Policy")
+			resp.Header.Del("Referrer-Policy")
+
+			// Never serve JavaScript responses from /public/.
+			if policy.publicRoute && hasJavaScriptContentType(resp.Header) {
+				rewriteSanitizedError(resp, http.StatusNotFound, policy, true)
+				return nil
+			}
+
+			// A redirect the add-on answers (such as an OAuth start) goes to
+			// the browser as it is, with public cache/robots hardening applied.
+			if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther {
+				applySuccessCacheHeaders(resp, policy, false)
+				return nil
+			}
+
+			isSuccess := resp.StatusCode == http.StatusOK ||
+				resp.StatusCode == http.StatusNotModified ||
+				resp.StatusCode == http.StatusPartialContent ||
+				((policy.publicRoute || policy.isPost) && (resp.StatusCode == http.StatusCreated ||
+					resp.StatusCode == http.StatusAccepted ||
+					resp.StatusCode == http.StatusNoContent))
+			if isSuccess {
+				applySuccessCacheHeaders(resp, policy, true)
+				return nil
+			}
+
+			// Preserve genuine add-on error status codes for POST and /public/
+			// handlers (and 405 on GET to POST-only handlers) without leaking
+			// raw Kubernetes/kcp Status JSON.
+			if isPreservedAddonErrorStatus(resp.StatusCode) && (policy.publicRoute || policy.isPost || resp.StatusCode == http.StatusMethodNotAllowed) {
+				prefix, complete, err := inspectResponsePrefix(resp, maxErrorInspectBytes)
+				if err != nil {
+					return err
+				}
+				if !complete || !isKubeStatusJSON(prefix) {
+					if forceNoStore {
+						stampPublicResponseHeaders(resp.Header)
+					} else {
+						if !hasCacheDirective(resp.Header.Values("Cache-Control"), "no-store") {
+							resp.Header.Set("Cache-Control", "no-store")
+						}
+						if resp.Header.Get("X-Robots-Tag") == "" {
+							resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
+						}
+					}
+					return nil
+				}
+			}
+
+			// What kcp says about anything else (a Status JSON, 5xx, or
+			// non-allowlisted 4xx) is never exposed to the browser.
+			status := http.StatusNotFound
+			switch {
+			case resp.StatusCode == http.StatusMethodNotAllowed:
+				status = http.StatusMethodNotAllowed
+			case resp.StatusCode == http.StatusRequestEntityTooLarge:
+				status = http.StatusRequestEntityTooLarge
+			case resp.StatusCode == http.StatusServiceUnavailable:
+				status = http.StatusServiceUnavailable
+			case resp.StatusCode >= http.StatusInternalServerError:
+				status = http.StatusBadGateway
+			}
+			rewriteSanitizedError(resp, status, policy, forceNoStore)
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			var maxErr *http.MaxBytesError
+			if (bodyTracker != nil && bodyTracker.exceeded.Load()) || errors.As(err, &maxErr) {
+				stampPublicResponseHeaders(w.Header())
+				http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
+				return
+			}
+			if forceNoStore || policy.hasShareToken {
+				stampPublicResponseHeaders(w.Header())
+			}
+			klog.FromContext(r.Context()).Error(err, "Fetching an add-on's UI", "addon", targetLabel)
+			http.Error(w, "the add-on's UI is unavailable", http.StatusBadGateway)
+		},
+	}
+	proxy.ServeHTTP(w, r)
+}
+
+func applySuccessCacheHeaders(resp *http.Response, policy uiProxyPolicy, defaultNoCache bool) {
+	if policy.publicRoute || policy.isPost {
+		stampPublicResponseHeaders(resp.Header)
+		return
+	}
+	if policy.hasShareToken {
+		if !hasCacheDirective(resp.Header.Values("Cache-Control"), "no-store") {
+			resp.Header.Set("Cache-Control", "no-store")
+		}
+		if resp.Header.Get("X-Robots-Tag") == "" {
+			resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
+		}
+		return
+	}
+	if defaultNoCache && !hasCacheDirective(resp.Header.Values("Cache-Control"), "no-store") {
+		resp.Header.Set("Cache-Control", "no-cache")
+	}
+}
+
+func rewriteSanitizedError(resp *http.Response, status int, policy uiProxyPolicy, forceNoStore bool) {
+	prevCache := resp.Header.Values("Cache-Control")
+	prevRobots := resp.Header.Get("X-Robots-Tag")
+	prevRetryAfter := resp.Header.Get("Retry-After")
+	prevAllow := resp.Header.Get("Allow")
+	_ = resp.Body.Close()
+	resp.StatusCode = status
+	resp.Status = http.StatusText(status)
+	resp.Header = http.Header{"Content-Type": {"text/plain; charset=utf-8"}}
+	if forceNoStore {
+		stampPublicResponseHeaders(resp.Header)
+	} else {
+		if policy.hasShareToken || hasCacheDirective(prevCache, "no-store") {
+			resp.Header.Set("Cache-Control", "no-store")
+		}
+		if prevRobots != "" {
+			resp.Header.Set("X-Robots-Tag", prevRobots)
+		} else if policy.hasShareToken {
+			resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
+		}
+	}
+	if status == http.StatusServiceUnavailable && prevRetryAfter != "" {
+		resp.Header.Set("Retry-After", prevRetryAfter)
+	}
+	if status == http.StatusMethodNotAllowed && prevAllow != "" {
+		resp.Header.Set("Allow", prevAllow)
+	}
+	resp.Body = io.NopCloser(strings.NewReader(http.StatusText(status) + "\n"))
+	resp.ContentLength = -1
 }
 
 func hasCacheDirective(values []string, directive string) bool {

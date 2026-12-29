@@ -493,14 +493,17 @@ func (s *Server) Run(ctx context.Context) error {
 	// The web console, at the root of the hub's public address.
 	var web http.Handler
 	shareLimiter := ratelimit.NewIPRateLimiter(time.Second/2, 30)
+	publicLimiter := ratelimit.NewIPRateLimiter(time.Second/2, 30)
 	if console, err := portal.New(portal.Options{
-		DevURL:             s.opts.PortalDevURL,
-		APIURL:             s.opts.APIURL,
-		FrameSources:       s.opts.PortalFrameSources,
-		AddonUI:            bootstrapper.CoreAddonUI,
-		OrganizationAddons: organizationAddons,
-		ShareTokenLimiter:  shareLimiter.Allow,
-		ClientIP:           s.clientIP,
+		DevURL:               s.opts.PortalDevURL,
+		APIURL:               s.opts.APIURL,
+		FrameSources:         s.opts.PortalFrameSources,
+		AddonUI:              bootstrapper.CoreAddonUI,
+		OrganizationAddons:   organizationAddons,
+		PublicHandlerUI:      bootstrapper.OrganizationAddonUI,
+		ShareTokenLimiter:    shareLimiter.Allow,
+		PublicHandlerLimiter: publicLimiter.Allow,
+		ClientIP:             s.clientIP,
 	}); err != nil {
 		logger.Info("Portal not available", "reason", err.Error())
 	} else {

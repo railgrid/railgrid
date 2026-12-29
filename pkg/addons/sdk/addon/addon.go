@@ -589,7 +589,7 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 		log.Info("Serving the micro-frontend from disk, read again on every request", "dir", dir)
 	}
 	var ownCluster string
-	if a.UI != nil && len(a.UI.Handlers) > 0 {
+	if a.UI != nil && a.UI.hasDynamicRoutes() {
 		var err error
 		ownCluster, err = virtualworkspace.OwnCluster(ctx, config)
 		if err != nil {
@@ -632,32 +632,58 @@ func (a Addon) workspacesOptions(clients *workspaces.Dynamic, reviewer *virtualw
 		Endpoints:  endpoints,
 		UI:         a.uiFiles(),
 		UIHandlers: a.uiHandlers(clients, ownCluster),
+		UIRoutes:   a.uiPublicRoutes(clients, ownCluster),
 		Reviewer:   reviewer,
 		Ready:      ready,
 	}
 }
 
-func (a Addon) uiHandlers(clients *workspaces.Dynamic, ownCluster string) map[string]http.Handler {
-	if a.UI == nil || len(a.UI.Handlers) == 0 {
-		return nil
-	}
+func (a Addon) uiHandlerWrapper(clients *workspaces.Dynamic, ownCluster string, fn UIHandler) http.Handler {
 	workspaceFor := func(ctx context.Context, cluster string) (dynamic.Interface, error) {
 		if clients == nil {
 			return nil, fmt.Errorf("add-on %s: workspace client is not configured", a.Name)
 		}
 		return clients.For(ctx, cluster)
 	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, ok := virtualworkspace.RequestFrom(r.Context())
+		if !ok || ownCluster == "" || req.Cluster != ownCluster {
+			http.NotFound(w, r)
+			return
+		}
+		fn(w, r, PublicCall{WorkspaceFor: workspaceFor})
+	})
+}
+
+func (a Addon) uiHandlers(clients *workspaces.Dynamic, ownCluster string) map[string]http.Handler {
+	if a.UI == nil || len(a.UI.Handlers) == 0 {
+		return nil
+	}
 	out := make(map[string]http.Handler, len(a.UI.Handlers))
 	for name, fn := range a.UI.Handlers {
-		handler := fn
-		out[name] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			req, ok := virtualworkspace.RequestFrom(r.Context())
-			if !ok || ownCluster == "" || req.Cluster != ownCluster {
-				http.NotFound(w, r)
-				return
-			}
-			handler(w, r, PublicCall{WorkspaceFor: workspaceFor})
-		})
+		if fn == nil {
+			continue
+		}
+		out[name] = a.uiHandlerWrapper(clients, ownCluster, fn)
+	}
+	return out
+}
+
+func (a Addon) uiPublicRoutes(clients *workspaces.Dynamic, ownCluster string) map[string]virtualworkspace.UIRoute {
+	if a.UI == nil || len(a.UI.PublicRoutes) == 0 {
+		return nil
+	}
+	out := make(map[string]virtualworkspace.UIRoute, len(a.UI.PublicRoutes))
+	for name, route := range a.UI.PublicRoutes {
+		if route.Handler == nil {
+			continue
+		}
+		out[name] = virtualworkspace.UIRoute{
+			Handler:        a.uiHandlerWrapper(clients, ownCluster, route.Handler),
+			Methods:        route.effectiveMethods(),
+			MaxBodyBytes:   route.effectiveMaxBodyBytes(),
+			RateLimitClass: route.RateLimitClass,
+		}
 	}
 	return out
 }

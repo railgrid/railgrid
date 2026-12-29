@@ -67,13 +67,18 @@ type WorkspacesOptions struct {
 	// The hub reads them that way from the add-on's own workspace, which
 	// binds the export for it (install.Bootstrap).
 	UI fs.FS
-	// UIHandlers serve objects of UIResource that are not files: a GET of
-	// ui/<name> goes to UIHandlers[name], query and all. They are as public
+	// UIHandlers serve objects of UIResource that are not files: a GET or HEAD
+	// of ui/<name> goes to UIHandlers[name], query and all. They are as public
 	// as the files: the console reaches them on its own origin, through the
 	// hub, which reads them as itself (the GitHub sign-in's start and
 	// callback, which a browser navigates to with no credential). A name here
 	// shadows a file of the same name.
 	UIHandlers map[string]http.Handler
+	// UIRoutes serve named dynamic objects of UIResource with explicit HTTP
+	// method allowlists (subset of GET, HEAD, POST) and request body limits for
+	// POST requests. A name here shadows a file of the same name and takes
+	// precedence over UIHandlers if both name the same route.
+	UIRoutes map[string]UIRoute
 	// Reviewer asks kcp who a caller is and what they may do.
 	Reviewer *Reviewer
 	// Ready reports whether the add-on can serve; nil is always ready.
@@ -86,9 +91,32 @@ type WorkspacesOptions struct {
 	PathPrefix string
 }
 
-// UIResource is the workspace resource an add-on's micro-frontend is
-// served as: each object one file, named by the file's name.
-const UIResource = "ui"
+const (
+	// UIResource is the workspace resource an add-on's micro-frontend is
+	// served as: each object one file, named by the file's name.
+	UIResource = "ui"
+	// DefaultUIRouteMaxBodyBytes is the default POST body ceiling (1 MiB)
+	// enforced on UIRoutes that accept POST when MaxBodyBytes is unset.
+	DefaultUIRouteMaxBodyBytes int64 = 1 << 20
+	// MaxUIRouteBodyBytes is the hard ceiling (4 MiB) enforced on UIRoutes
+	// that accept POST.
+	MaxUIRouteBodyBytes int64 = 4 << 20
+)
+
+// UIRoute configures a named dynamic object of UIResource served by a handler.
+type UIRoute struct {
+	// Handler serves requests to ui/<name>.
+	Handler http.Handler
+	// Methods lists the permitted HTTP methods (subset of GET, HEAD, POST).
+	// Empty defaults to GET and HEAD.
+	Methods []string
+	// MaxBodyBytes caps the request body size via http.MaxBytesReader when
+	// POST is permitted. Non-positive defaults to DefaultUIRouteMaxBodyBytes
+	// (1 MiB); values above MaxUIRouteBodyBytes (4 MiB) are clamped.
+	MaxBodyBytes int64
+	// RateLimitClass records the route's rate-limit profile metadata.
+	RateLimitClass string
+}
 
 // Workspaces is the virtual workspace kcp forwards an add-on's verbs and
 // workspace resources to, at
@@ -114,7 +142,23 @@ func Workspaces(name string, h http.Handler, opts WorkspacesOptions) rootapiserv
 	for _, e := range opts.Endpoints {
 		endpoints[e] = true
 	}
-	w := &workspaces{group: opts.Group, resources: resources, endpoints: endpoints, ui: opts.UI, uiHandlers: opts.UIHandlers, reviewer: opts.Reviewer, prefix: opts.PathPrefix}
+	uiRoutes := make(map[string]compiledUIRoute, len(opts.UIHandlers)+len(opts.UIRoutes))
+	for routeName, handlerFn := range opts.UIHandlers {
+		if handlerFn == nil {
+			continue
+		}
+		uiRoutes[routeName] = compileUIRoute(UIRoute{
+			Handler: handlerFn,
+			Methods: []string{http.MethodGet, http.MethodHead},
+		})
+	}
+	for routeName, route := range opts.UIRoutes {
+		if route.Handler == nil {
+			continue
+		}
+		uiRoutes[routeName] = compileUIRoute(route)
+	}
+	w := &workspaces{group: opts.Group, resources: resources, endpoints: endpoints, ui: opts.UI, uiRoutes: uiRoutes, reviewer: opts.Reviewer, prefix: opts.PathPrefix}
 	ready := opts.Ready
 	if ready == nil {
 		ready = func() error { return nil }
@@ -134,14 +178,79 @@ func Workspaces(name string, h http.Handler, opts WorkspacesOptions) rootapiserv
 }
 
 type workspaces struct {
-	group      string
-	resources  map[string]bool
-	endpoints  map[string]bool
-	ui         fs.FS
-	uiHandlers map[string]http.Handler
-	uiCache    sync.Map
-	reviewer   *Reviewer
-	prefix     string
+	group     string
+	resources map[string]bool
+	endpoints map[string]bool
+	ui        fs.FS
+	uiRoutes  map[string]compiledUIRoute
+	uiCache   sync.Map
+	reviewer  *Reviewer
+	prefix    string
+}
+
+type compiledUIRoute struct {
+	handler        http.Handler
+	allowGet       bool
+	allowHead      bool
+	allowPost      bool
+	allowHeader    string
+	maxBodyBytes   int64
+	rateLimitClass string
+}
+
+func compileUIRoute(route UIRoute) compiledUIRoute {
+	compiled := compiledUIRoute{
+		handler:        route.Handler,
+		rateLimitClass: route.RateLimitClass,
+	}
+	if len(route.Methods) == 0 {
+		compiled.allowGet = true
+		compiled.allowHead = true
+	} else {
+		for _, method := range route.Methods {
+			switch method {
+			case http.MethodGet:
+				compiled.allowGet = true
+			case http.MethodHead:
+				compiled.allowHead = true
+			case http.MethodPost:
+				compiled.allowPost = true
+			}
+		}
+	}
+	allowed := make([]string, 0, 3)
+	if compiled.allowGet {
+		allowed = append(allowed, http.MethodGet)
+	}
+	if compiled.allowHead {
+		allowed = append(allowed, http.MethodHead)
+	}
+	if compiled.allowPost {
+		allowed = append(allowed, http.MethodPost)
+		maxBody := route.MaxBodyBytes
+		if maxBody <= 0 {
+			maxBody = DefaultUIRouteMaxBodyBytes
+		}
+		if maxBody > MaxUIRouteBodyBytes {
+			maxBody = MaxUIRouteBodyBytes
+		}
+		compiled.maxBodyBytes = maxBody
+	}
+	compiled.allowHeader = strings.Join(allowed, ", ")
+	return compiled
+}
+
+func (r compiledUIRoute) allowsMethod(method string) bool {
+	switch method {
+	case http.MethodGet:
+		return r.allowGet
+	case http.MethodHead:
+		return r.allowHead
+	case http.MethodPost:
+		return r.allowPost
+	default:
+		return false
+	}
 }
 
 type cachedUIFile struct {
@@ -153,7 +262,7 @@ type cachedUIFile struct {
 }
 
 // servesUI reports whether the add-on has a micro-frontend to serve.
-func (w *workspaces) servesUI() bool { return w.ui != nil || len(w.uiHandlers) > 0 }
+func (w *workspaces) servesUI() bool { return w.ui != nil || len(w.uiRoutes) > 0 }
 
 // reviewerKey marks a request as one for Workspaces, and holds the Reviewer
 // that authenticates it.
@@ -222,7 +331,7 @@ func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (au
 	}
 	var checks []authorizationv1.ResourceAttributes
 	switch {
-	case a.GetName() != "" && a.GetSubresource() != "" && !w.endpoints[a.GetResource()]:
+	case a.GetName() != "" && a.GetSubresource() != "" && !w.endpoints[a.GetResource()] && a.GetResource() != UIResource:
 		checks = []authorizationv1.ResourceAttributes{
 			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Subresource: a.GetSubresource(), Name: a.GetName(), Verb: a.GetVerb()},
 			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Name: a.GetName(), Verb: "get"},
@@ -235,9 +344,21 @@ func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (au
 		checks = []authorizationv1.ResourceAttributes{
 			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Name: a.GetName(), Verb: a.GetVerb()},
 		}
-	case w.servesUI() && a.GetResource() == UIResource && a.GetName() != "" && a.GetSubresource() == "" && a.GetVerb() == "get":
-		checks = []authorizationv1.ResourceAttributes{
-			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: UIResource, Name: a.GetName(), Verb: "get"},
+	case w.servesUI() && a.GetResource() == UIResource && a.GetName() != "" && a.GetSubresource() == "":
+		switch a.GetVerb() {
+		case "get":
+			checks = []authorizationv1.ResourceAttributes{
+				{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: UIResource, Name: a.GetName(), Verb: "get"},
+			}
+		case "create":
+			if _, ok := w.uiRoutes[a.GetName()]; !ok {
+				return authorizer.DecisionDeny, "not served by this add-on", nil
+			}
+			checks = []authorizationv1.ResourceAttributes{
+				{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: UIResource, Name: a.GetName(), Verb: "create"},
+			}
+		default:
+			return authorizer.DecisionDeny, "not served by this add-on", nil
 		}
 	default:
 		return authorizer.DecisionDeny, "not served by this add-on", nil
@@ -366,8 +487,25 @@ func (w *workspaces) serve(h http.Handler) http.Handler {
 			req.Tail = strings.Join(info.Parts[3:], "/")
 		}
 		if w.servesUI() && info.Namespace == "" && req.Group == w.group && req.Resource == UIResource && req.Name != "" && req.Verb == "" {
-			if h, ok := w.uiHandlers[req.Name]; ok {
-				h.ServeHTTP(rw, r.WithContext(WithRequest(r.Context(), req)))
+			if route, ok := w.uiRoutes[req.Name]; ok {
+				if !route.allowsMethod(r.Method) {
+					if route.allowHeader != "" {
+						rw.Header().Set("Allow", route.allowHeader)
+					}
+					http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+					return
+				}
+				reqWithCtx := r.WithContext(WithRequest(r.Context(), req))
+				if r.Method == http.MethodPost {
+					if r.ContentLength > route.maxBodyBytes {
+						http.Error(rw, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
+						return
+					}
+					if reqWithCtx.Body != nil {
+						reqWithCtx.Body = http.MaxBytesReader(rw, reqWithCtx.Body, route.maxBodyBytes)
+					}
+				}
+				route.handler.ServeHTTP(rw, reqWithCtx)
 				return
 			}
 			if w.ui == nil {

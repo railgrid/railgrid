@@ -21,12 +21,14 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -515,5 +517,157 @@ func TestUICacheInvalidationAndIdentityFallback(t *testing.T) {
 	code304, _, _ := readGzip(etag2)
 	if code304 != http.StatusNotModified {
 		t.Fatalf("v2 If-None-Match: code=%d, want 304", code304)
+	}
+}
+
+func TestUIRoutesPostAuthorizationAndMaxBody(t *testing.T) {
+	reviews := &fakeReviews{}
+	var getOnlyHits, postOnlyHits atomic.Int32
+	server, err := New(Options{
+		Name:         "ui-routes",
+		ClientCAFile: kcp().CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			Workspaces("things", http.NotFoundHandler(), WorkspacesOptions{
+				Group:    testGroup,
+				Reviewer: NewReviewer(reviews),
+				UI:       fstest.MapFS{"main.js": {Data: []byte("bundle")}},
+				UIHandlers: map[string]http.Handler{
+					"get-only": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						getOnlyHits.Add(1)
+						_, _ = w.Write([]byte("get-only-ok"))
+					}),
+				},
+				UIRoutes: map[string]UIRoute{
+					"post-only": {
+						Methods:      []string{http.MethodPost},
+						MaxBodyBytes: 32,
+						Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							postOnlyHits.Add(1)
+							body, err := io.ReadAll(r.Body)
+							if err != nil {
+								var maxErr *http.MaxBytesError
+								if errors.As(err, &maxErr) {
+									http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+									return
+								}
+								http.Error(w, err.Error(), http.StatusBadRequest)
+								return
+							}
+							w.WriteHeader(http.StatusCreated)
+							_, _ = w.Write(body)
+						}),
+					},
+					"default-limit": {
+						Methods: []string{http.MethodGet, http.MethodPost},
+						Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							_, _ = io.Copy(io.Discard, r.Body)
+							w.WriteHeader(http.StatusOK)
+						}),
+					},
+					"clamped-limit": {
+						Methods:      []string{http.MethodPost},
+						MaxBodyBytes: 10 << 20, // clamped to MaxUIRouteBodyBytes (4 MiB)
+						Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							_, _ = io.Copy(io.Discard, r.Body)
+							w.WriteHeader(http.StatusOK)
+						}),
+					},
+				},
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := server.Handler()
+	ui := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/ui/"
+
+	call := func(method, path, token string, body io.Reader, contentLength int64) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, body)
+		if contentLength >= -1 {
+			req.ContentLength = contentLength
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// POST to registered POST route succeeds and checks create SAR on ui/<name>.
+	reviews.asked = nil
+	rec := call(http.MethodPost, ui+"post-only", "alice", strings.NewReader(`{"a":1}`), 7)
+	if rec.Code != http.StatusCreated || rec.Body.String() != `{"a":1}` {
+		t.Fatalf("POST post-only: %d %q", rec.Code, rec.Body.String())
+	}
+	reviews.mu.Lock()
+	if len(reviews.asked) != 1 || reviews.asked[0].Resource != UIResource || reviews.asked[0].Name != "post-only" || reviews.asked[0].Verb != "create" {
+		t.Fatalf("POST SAR attributes = %+v, want create on ui/post-only", reviews.asked)
+	}
+	reviews.mu.Unlock()
+
+	// POST over MaxBodyBytes fails with 413 for both known ContentLength and chunked body.
+	beforePost := postOnlyHits.Load()
+	big := bytes.Repeat([]byte("z"), 33)
+	if rec := call(http.MethodPost, ui+"post-only", "alice", bytes.NewReader(big), int64(len(big))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST over limit (known len): %d, want 413", rec.Code)
+	}
+	if postOnlyHits.Load() != beforePost {
+		t.Fatal("oversized known-length POST should not invoke handler")
+	}
+	if rec := call(http.MethodPost, ui+"post-only", "alice", io.NopCloser(bytes.NewReader(big)), -1); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST over limit (chunked): %d, want 413", rec.Code)
+	}
+
+	// GET on POST-only route returns 405 with Allow: POST; handler not invoked.
+	beforePost = postOnlyHits.Load()
+	if rec := call(http.MethodGet, ui+"post-only", "alice", nil, 0); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "POST" {
+		t.Fatalf("GET post-only: %d Allow=%q, want 405 Allow=POST", rec.Code, rec.Header().Get("Allow"))
+	}
+	if postOnlyHits.Load() != beforePost {
+		t.Fatal("GET on POST-only route invoked handler")
+	}
+
+	// POST on GET-only handler returns 405 with Allow: GET, HEAD for authorized caller, 403 for unauthorized caller.
+	beforeGet := getOnlyHits.Load()
+	if rec := call(http.MethodPost, ui+"get-only", "alice", strings.NewReader("x"), 1); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("POST get-only as alice: %d Allow=%q, want 405 Allow=GET, HEAD", rec.Code, rec.Header().Get("Allow"))
+	}
+	if getOnlyHits.Load() != beforeGet {
+		t.Fatal("POST on GET-only handler invoked handler")
+	}
+	if rec := call(http.MethodPost, ui+"get-only", "bob", strings.NewReader("x"), 1); rec.Code != http.StatusForbidden {
+		t.Fatalf("POST get-only as bob: %d, want 403", rec.Code)
+	}
+
+	// Static files, unknown routes, unsupported HTTP methods, subresources, and unauthorized callers are denied.
+	for _, tc := range []struct {
+		method, path, token string
+		want                int
+	}{
+		{http.MethodPost, ui + "main.js", "alice", http.StatusForbidden},
+		{http.MethodPost, ui + "unknown", "alice", http.StatusForbidden},
+		{http.MethodPost, ui + "post-only", "bob", http.StatusForbidden},
+		{http.MethodPost, ui + "post-only", "", http.StatusUnauthorized},
+		{http.MethodPut, ui + "post-only", "alice", http.StatusForbidden},
+		{http.MethodDelete, ui + "post-only", "alice", http.StatusForbidden},
+		{http.MethodPatch, ui + "post-only", "alice", http.StatusForbidden},
+		{http.MethodPost, ui + "post-only/extra", "alice", http.StatusForbidden},
+	} {
+		if rec := call(tc.method, tc.path, tc.token, nil, 0); rec.Code != tc.want {
+			t.Errorf("%s %s as %q: %d, want %d", tc.method, tc.path, tc.token, rec.Code, tc.want)
+		}
+	}
+
+	// Default 1 MiB ceiling and 4 MiB clamp.
+	over1MiB := bytes.Repeat([]byte("a"), int(DefaultUIRouteMaxBodyBytes)+1)
+	if rec := call(http.MethodPost, ui+"default-limit", "alice", bytes.NewReader(over1MiB), int64(len(over1MiB))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST default-limit 1MiB+1: %d, want 413", rec.Code)
+	}
+	over4MiB := bytes.Repeat([]byte("a"), int(MaxUIRouteBodyBytes)+1)
+	if rec := call(http.MethodPost, ui+"clamped-limit", "alice", bytes.NewReader(over4MiB), int64(len(over4MiB))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST clamped-limit 4MiB+1: %d, want 413", rec.Code)
 	}
 }
