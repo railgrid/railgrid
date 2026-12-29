@@ -94,9 +94,12 @@ type state struct {
 	Messages []runtime.Message  `json:"messages"`
 	Pending  []runtime.ToolCall `json:"pending,omitempty"`
 	// Parked is the call the turn waits on, the first of Pending.
-	Parked *parked         `json:"parked,omitempty"`
-	Rounds int             `json:"rounds"`
-	Usage  assistant.Usage `json:"usage"`
+	Parked *parked `json:"parked,omitempty"`
+	Rounds int     `json:"rounds"`
+	// NoProgressCompactions counts consecutive compactions in this turn
+	// without a succeeding mutating/write tool call.
+	NoProgressCompactions int             `json:"noProgressCompactions,omitempty"`
+	Usage                 assistant.Usage `json:"usage"`
 }
 
 type parked struct {
@@ -195,13 +198,16 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				return failed, err
 			}
 			l.st.Messages = append(l.st.Messages, steering...)
-			if l.estimate() > l.budget() {
+			if l.st.NoProgressCompactions < compactionStopThreshold && l.estimate() > l.budget() {
 				if err := l.compact(ctx); err != nil {
 					return failed, err
 				}
 			}
 			if err := l.checkpoint(ctx); err != nil {
 				return failed, err
+			}
+			if l.st.NoProgressCompactions >= compactionStopThreshold {
+				return l.stopCompactionLoop(ctx)
 			}
 			if l.st.Rounds >= l.maxRounds {
 				if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
@@ -212,6 +218,9 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				return runtime.Outcome{Status: runtime.StatusCompleted, Final: toolLimitNotice}, nil
 			}
 			resp, err := l.ask(ctx)
+			if errors.Is(err, errCompactionLoop) {
+				return l.stopCompactionLoop(ctx)
+			}
 			if err != nil {
 				return failed, err
 			}
@@ -304,6 +313,9 @@ func (l *loop) ask(ctx context.Context) (llm.Response, error) {
 			}
 			if err := l.checkpoint(ctx); err != nil {
 				return llm.Response{}, err
+			}
+			if l.st.NoProgressCompactions >= compactionStopThreshold {
+				return llm.Response{}, errCompactionLoop
 			}
 			continue
 		}
@@ -495,6 +507,20 @@ func (l *loop) isRead(call runtime.ToolCall) bool {
 	return ok && t.Effect == assistant.ToolRead
 }
 
+func (l *loop) isWrite(call runtime.ToolCall) bool {
+	t, ok := l.tools[call.Name]
+	return ok && t.Effect == assistant.ToolWrite
+}
+
+func (l *loop) stopCompactionLoop(ctx context.Context) (runtime.Outcome, error) {
+	if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
+		Content: compactionLoopNotice, Phase: assistant.PhaseFinal, StopReason: runtime.StopReasonCompactionLoop,
+	}); err != nil {
+		return runtime.Outcome{Status: runtime.StatusFailed}, err
+	}
+	return runtime.Outcome{Status: runtime.StatusCompleted, Final: compactionLoopNotice}, nil
+}
+
 type callResult struct {
 	text     string
 	err      error
@@ -544,6 +570,9 @@ func (l *loop) runBatch(ctx context.Context, batch []runtime.ToolCall) (*runtime
 		}
 		if err := l.sink.ToolEnd(ctx, runtime.ToolResult{Call: call, Result: text, Error: failed, Duration: res.duration}); err != nil {
 			return nil, err
+		}
+		if !failed && l.isWrite(call) {
+			l.st.NoProgressCompactions = 0
 		}
 		l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: text, Images: res.images})
 		l.st.Pending = l.st.Pending[1:]

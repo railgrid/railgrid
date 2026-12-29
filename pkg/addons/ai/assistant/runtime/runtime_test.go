@@ -18,6 +18,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -35,5 +36,19 @@ func TestMessageWire(t *testing.T) {
 	var back Message
 	if err := json.Unmarshal(data, &back); err != nil || back.ToolCalls[0] != m.ToolCalls[0] {
 		t.Fatalf("round trip %+v: %v", back, err)
+	}
+}
+
+func TestCompactionPromptPreservesFileAndActionGuidance(t *testing.T) {
+	lower := strings.ToLower(CompactionPrompt)
+	for _, want := range []string{
+		"files already read",
+		"re-read",
+		"files created, modified",
+		"immediate next write, edit",
+	} {
+		if !strings.Contains(lower, want) {
+			t.Errorf("CompactionPrompt missing %q", want)
+		}
 	}
 }

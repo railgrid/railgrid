@@ -81,6 +81,7 @@ type sink struct {
 	ended       []runtime.ToolResult
 	checkpoints []json.RawMessage
 	compacted   []string
+	retained    [][]string
 	notices     []string
 	steering    []runtime.Message
 	failToolEnd string
@@ -100,8 +101,11 @@ func (s *sink) AssistantMessage(_ context.Context, m runtime.AssistantMessage) e
 	s.messages = append(s.messages, m)
 	return nil
 }
-func (s *sink) Compacted(_ context.Context, summary string, _ []string) error {
+func (s *sink) Compacted(_ context.Context, summary string, retained []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.compacted = append(s.compacted, summary)
+	s.retained = append(s.retained, append([]string(nil), retained...))
 	return nil
 }
 func (s *sink) Notice(_ context.Context, text string) error {

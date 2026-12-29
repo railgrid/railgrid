@@ -37,11 +37,31 @@ for another flavour, start a new project.
 
 ## 0. How to work
 
-- **Do the whole conversion in one turn.** Rename, types, registration,
-  generation, reconciler, `main.go`, tools, checks: all of it, then report
-  once. Do not stop between steps to ask whether to continue. Ask only for
-  what the person must decide (API group, what a kind means), and ask it
-  before you start.
+- **Work in two focused phases** instead of trying to inspect and convert the
+  entire Go backend and Portal UI in one turn (reading both halves at once
+  bloats context and triggers compaction loops). Ask only for what the person
+  must decide (API group, what a kind means) before starting, then execute:
+  - **Phase 1 — Go backend:** complete the full Go conversion without pausing
+    between files—rename, API types, registration, `make generated`
+    (`apis/*/zz_generated.deepcopy.go` and `crds/*.yaml`), migrations/endpoints
+    (when applicable), reconciler, verbs, MCP tools, `main.go`, and Go tests.
+    Verify `make generated` prints only `=== END` and `go build ./...`,
+    `go vet ./...`, and `go test ./...` pass through `apps__exec_development`.
+    Report Phase 1 complete (or proceed directly to Phase 2 only if context is
+    still compact; otherwise pause cleanly so Phase 2 starts in a fresh turn).
+  - **Phase 2 — Portal UI:** read `ui-guide.md` (`apps__read_guide`
+    `"build-addon/ui-guide.md"`) and only your own files under `portal/src/`
+    (such as `portal/src/api.ts`, `portal/src/pages/`, `portal/src/index.ts`).
+    Rename/build the console pages, verify `make portal` and `make portal-test`
+    pass, check every item in `ui-guide.md`'s **UI & Visual Quality Review
+    Checklist**, confirm no scaffold example names remain, and verify the
+    development add-on serves both the API and pages (section 3).
+- **Skip vendored portal directories:** do NOT list, search inside, or read
+  `portal/src/portalkit`, `portal/src/agentkit`, `portal/src/addons`, or
+  `portal/src/lib` (nor `portal/dist` or `portal/node_modules`) unless you are
+  explicitly debugging an import or type error. They are large vendored
+  framework files; reading them exhausts the context window without helping
+  you write your add-on's own code.
 - **Done means:** none of the example's names left (AGENTS.md, contract 2,
   lists them: `Greeting`, `Guestbook` or `Rota`, and the rest) outside
   `AGENTS.md` and the vendored `portal/src/portalkit`, `portal/src/agentkit`,
@@ -76,7 +96,8 @@ for another flavour, start a new project.
 
 - **Pages:** every request through `ctx.fetch` (`portal/src/api.ts`), only
   the console's components (`@portal/portalkit/...`, `@portal/agentkit/...` when
-  wrapping `agents`, and `k-*` classes), never edit the vendored directories
+  wrapping `agents`, and `k-*` classes), never edit (and skip reading unless
+  debugging an import error) the vendored directories
   (`portal/src/portalkit`, `portal/src/agentkit`, `portal/src/addons`,
   `portal/src/lib`), never write `portal/dist` or `portal/node_modules` (build
   output; the sandbox's watcher rebuilds the pages on every sync). Before
@@ -100,8 +121,8 @@ Agree with the person, in a few lines, on:
 - the pages: a list and a detail page per kind (as the example's pages do),
   which verbs get a button, what "Ask the assistant" asks.
 
-Keep it minimal: one kind is usually enough to start. Then build it all
-(section 0).
+Keep it minimal: one kind is usually enough to start. Then build Phase 1
+(Go backend) followed by Phase 2 (Portal UI) as laid out in section 0.
 
 ## 2. Rules that are not negotiable
 
