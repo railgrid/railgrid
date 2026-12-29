@@ -1024,7 +1024,9 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 	}
 	if restartNeeded && len(ruleCommands) > 0 {
 		resp.ReloadRuns = ruleCommands
-		reloadErr := s.runtime.Reload(r.Context(), ruleCommands)
+		reloadCtx, cancelReload := detachedRuntimeContext(r.Context())
+		reloadErr := s.runtime.Reload(reloadCtx, ruleCommands)
+		cancelReload()
 		if authoritative {
 			// Reload hooks are allowed to install dependencies, but they must not
 			// become a second source of truth for managed files. A hook can mutate
@@ -1095,10 +1097,12 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if restartNeeded {
+		restartCtx, cancelRestart := detachedRuntimeContext(r.Context())
+		defer cancelRestart()
 		if s.config.ReloadStrategy == "container" {
 			// The runtime supervisor lives in the app container. Ask that narrow
 			// internal authority to exit; the coordinator must remain available.
-			if err := s.runtime.ExitContainer(r.Context()); err != nil {
+			if err := s.runtime.ExitContainer(restartCtx); err != nil {
 				status := http.StatusBadGateway
 				if isRuntimeUnavailable(err) {
 					status = http.StatusServiceUnavailable
@@ -1114,7 +1118,7 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, resp)
 			return
 		}
-		if err := s.runtime.Restart(r.Context()); err != nil {
+		if err := s.runtime.Restart(restartCtx); err != nil {
 			status := http.StatusInternalServerError
 			if isRuntimeUnavailable(err) {
 				status = http.StatusServiceUnavailable
@@ -2058,7 +2062,13 @@ func newRuntimeSupervisorServer(supervisor *supervisor, logs *ringLog, exit func
 				return
 			}
 		}
-		if err := supervisor.runReloadCommands(r.Context(), req.Commands); err != nil {
+		baseCtx := supervisor.ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		reloadCtx, cancel := context.WithTimeout(baseCtx, runtimeOperationTimeout)
+		defer cancel()
+		if err := supervisor.runReloadCommands(reloadCtx, req.Commands); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -2188,9 +2198,13 @@ func cleanWorkspacePath(raw string) (string, error) {
 }
 
 type supervisor struct {
-	config         *agentConfig
-	logs           *ringLog
-	ctx            context.Context
+	config *agentConfig
+	logs   *ringLog
+	ctx    context.Context
+	// opMu serializes lifecycle operations (start, restart, stop, and reload
+	// commands) without blocking status/isRunning/setEnv reads on mu. Always
+	// acquire opMu before mu.
+	opMu           sync.Mutex
 	mu             sync.Mutex
 	cmd            *exec.Cmd
 	done           chan struct{}
@@ -2199,6 +2213,16 @@ type supervisor struct {
 	// customEnv holds non-secret environment variables set at runtime via
 	// /env, merged over the process environment on the next (re)start.
 	customEnv map[string]string
+}
+
+// detachedRuntimeContext derives a bounded context that is unaffected by an
+// inbound HTTP disconnect (for example, a kcp/gateway 504 on /sync) so an
+// in-flight reload or restart completes cleanly and retry calls converge.
+func detachedRuntimeContext(base context.Context) (context.Context, context.CancelFunc) {
+	if base == nil {
+		base = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(base), runtimeOperationTimeout)
 }
 
 const maxRuntimeEnvKeys = 32
@@ -2280,6 +2304,8 @@ func newSupervisor(ctx context.Context, cfg *agentConfig, logs *ringLog) *superv
 }
 
 func (s *supervisor) start(ctx context.Context) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.config.StartCommand == "" {
@@ -2289,6 +2315,8 @@ func (s *supervisor) start(ctx context.Context) error {
 }
 
 func (s *supervisor) restart(_ context.Context) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.stopLocked(); err != nil {
@@ -2304,18 +2332,31 @@ func (s *supervisor) restart(_ context.Context) error {
 // logging their output into the same ring buffer as the dev process so the
 // caller sees "npm install" progress in /logs. Fails on the first error.
 func (s *supervisor) runReloadCommands(ctx context.Context, commands []string) error {
-	// Serialize reload work with start/restart. A successful restart begins a
-	// new log epoch; allowing an older reload command to keep writing after
-	// that boundary would reintroduce stale failures into the current attempt.
+	// Serialize reload work with start/restart via opMu so a restart begins a
+	// new log epoch after reload exits, while keeping mu free for /status.
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	childEnv := make(map[string]string, len(s.customEnv))
 	maps.Copy(childEnv, s.customEnv)
+	s.mu.Unlock()
 	for _, command := range commands {
 		s.logs.append("[railgrid reload] " + command)
 		cmd := shellCommand(ctx, command)
 		cmd.Dir = s.config.WorkDir
 		cmd.Env = mergeChildEnv(os.Environ(), childEnv, s.config.Port)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return nil
+			}
+			err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			if errors.Is(err, syscall.ESRCH) {
+				return os.ErrProcessDone
+			}
+			return err
+		}
+		cmd.WaitDelay = time.Second
 		out, err := cmd.CombinedOutput()
 		for line := range strings.SplitSeq(strings.TrimRight(string(out), "\n"), "\n") {
 			if line != "" {
@@ -2371,6 +2412,8 @@ func processRunning(done chan struct{}, cmd *exec.Cmd) bool {
 }
 
 func (s *supervisor) stop() error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.stopLocked()

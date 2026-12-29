@@ -254,7 +254,7 @@ spec:
         startCommand: |-
           export RAILGRID_ADDON_UI_DIR="$PWD/portal/dist"
           if [ -f portal/package.json ]; then
-            (cd portal && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npx vite build --logLevel warn && { npx vite build --watch --logLevel warn & }) || echo 'The pages did not build (above); the add-on serves without them until they do.'
+            (cd portal && { [ -d node_modules ] || npm ci --prefer-offline --no-audit --no-fund; } && npx vite build --logLevel warn && { npx vite build --watch --logLevel warn & }) || echo 'The pages did not build (above); the add-on serves without them until they do.'
           fi
           if [ -s "$RAILGRID_ADDON_KUBECONFIG" ]; then exec go run . run; fi
           echo 'No add-on kubeconfig yet: click Request / Retry development add-on on the Add-on card to serve it. Building and testing work without one.'
@@ -269,7 +269,7 @@ spec:
             - paths: ["*.go", "crds/*.yaml"]
               command: "true"
             - paths: ["portal/package.json", "portal/package-lock.json"]
-              command: "cd portal && npm ci --no-audit --no-fund"
+              command: "cd portal && npm ci --prefer-offline --no-audit --no-fund"
 
   verbs:
     runtimeNamespacePath: status.runtimeNamespace
