@@ -92,6 +92,109 @@ test('splitLineByMatches and findTextMatches match case-insensitively with cap e
   assert.deepEqual(found.matches[0], { lineIndex: 0, start: 0, end: 1 })
 })
 
+test('saveBlobAsDownload forces opaque MIME type, rel=noopener, fallback filename, and try/finally cleanup', () => {
+  const prevURL = globalThis.URL
+  const prevDocument = globalThis.document
+  const prevWindow = globalThis.window
+  const createdBlobs = []
+  const revokedUrls = []
+  const scheduled = []
+  const appended = []
+  const anchors = []
+
+  try {
+    let nextId = 0
+    globalThis.URL = {
+      createObjectURL(blob) {
+        createdBlobs.push(blob)
+        nextId += 1
+        return `blob:opaque-${nextId}`
+      },
+      revokeObjectURL(url) {
+        revokedUrls.push(url)
+      },
+    }
+    globalThis.window = {
+      setTimeout(fn, delay) {
+        scheduled.push({ fn, delay })
+        return scheduled.length
+      },
+    }
+    globalThis.document = {
+      body: {
+        append(node) {
+          appended.push(node)
+        },
+      },
+      createElement(tag) {
+        assert.equal(tag, 'a')
+        const anchor = {
+          href: '',
+          download: '',
+          rel: '',
+          clicked: 0,
+          removed: 0,
+          click() {
+            this.clicked += 1
+          },
+          remove() {
+            this.removed += 1
+          },
+        }
+        anchors.push(anchor)
+        return anchor
+      },
+    }
+
+    textAttachment.saveBlobAsDownload(new Blob(['<script>alert(1)</script>'], { type: 'text/html' }), 'report.html')
+    assert.equal(createdBlobs.length, 1)
+    assert.equal(createdBlobs[0].type, 'application/octet-stream')
+    assert.equal(anchors[0].href, 'blob:opaque-1')
+    assert.equal(anchors[0].download, 'report.html')
+    assert.equal(anchors[0].rel, 'noopener')
+    assert.equal(anchors[0].clicked, 1)
+    assert.equal(anchors[0].removed, 1)
+    assert.equal(appended.length, 1)
+    assert.equal(scheduled.length, 1)
+    assert.equal(scheduled[0].delay, 30_000)
+
+    // Empty filename falls back to 'attachment' and cleanup still runs when click() throws.
+    globalThis.document.createElement = () => {
+      const anchor = {
+        href: '',
+        download: '',
+        rel: '',
+        removed: 0,
+        click() {
+          throw new Error('blocked by browser')
+        },
+        remove() {
+          this.removed += 1
+        },
+      }
+      anchors.push(anchor)
+      return anchor
+    }
+
+    assert.throws(
+      () => textAttachment.saveBlobAsDownload(new Blob(['hello'], { type: 'text/plain' }), ''),
+      /blocked by browser/,
+    )
+    assert.equal(anchors[1].download, 'attachment')
+    assert.equal(anchors[1].rel, 'noopener')
+    assert.equal(anchors[1].removed, 1)
+    assert.equal(scheduled.length, 2)
+    assert.equal(scheduled[1].delay, 30_000)
+
+    for (const item of scheduled) item.fn()
+    assert.deepEqual(revokedUrls, ['blob:opaque-1', 'blob:opaque-2'])
+  } finally {
+    globalThis.URL = prevURL
+    globalThis.document = prevDocument
+    globalThis.window = prevWindow
+  }
+})
+
 test('AIAttachmentReceipts, AITextAttachmentReader, and AIHoverDetailCard preserve safety, layout, and review fixes', async () => {
   const receiptsSrc = await readFile(path.join(here, 'AIAttachmentReceipts.vue'), 'utf8')
   const readerSrc = await readFile(path.join(here, 'AITextAttachmentReader.vue'), 'utf8')
@@ -114,9 +217,8 @@ test('AIAttachmentReceipts, AITextAttachmentReader, and AIHoverDetailCard preser
   assert.match(receiptsSrc, /k-ai-attachment-receipt-file--has-actions/)
   assert.match(receiptsSrc, /if \(actionError\.value && !allIDs\.has\(actionError\.value\.receipt\.id\)\)/)
   assert.match(receiptsSrc, /if \(hover\.state\.value && !allIDs\.has\(hover\.state\.value\.payload\.id\)\)/)
-  assert.match(receiptsSrc, /anchor\.remove\?\.\(\)/)
-  assert.match(receiptsSrc, /application\/octet-stream/)
-  assert.match(receiptsSrc, /anchor\.rel = 'noopener'/)
+  assert.match(receiptsSrc, /receipt\.sizeBytes > MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES/)
+  assert.match(receiptsSrc, /saveBlobAsDownload\(blob, receipt\.filename\)/)
 
   assert.match(readerSrc, /splitTextAttachmentLines/)
   assert.match(readerSrc, /MAX_TEXT_ATTACHMENT_READER_BYTES/)
@@ -128,8 +230,7 @@ test('AIAttachmentReceipts, AITextAttachmentReader, and AIHoverDetailCard preser
   assert.match(readerSrc, /downloadController\?\.abort\(\)/)
   assert.match(readerSrc, /tabindex="0"/)
   assert.match(readerSrc, /copyTextToClipboard/)
-  assert.match(readerSrc, /application\/octet-stream/)
-  assert.match(readerSrc, /anchor\.rel = 'noopener'/)
+  assert.match(readerSrc, /saveBlobAsDownload\(blob, props\.receipt\.filename\)/)
   assert.match(readerSrc, /aria-pressed="showLines"/)
   assert.match(readerSrc, /aria-pressed="softWrap"/)
 

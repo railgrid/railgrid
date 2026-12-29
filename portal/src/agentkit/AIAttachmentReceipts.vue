@@ -35,6 +35,7 @@ import {
   isPastedTextAttachment,
   MAX_TEXT_ATTACHMENT_HOVER_BYTES,
   MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES,
+  saveBlobAsDownload,
   summarizeTextAttachment,
 } from './textAttachment'
 
@@ -68,6 +69,7 @@ const previews = ref<Record<string, ImagePreview>>({})
 const hoverPreviews = ref<Record<string, HoverTextPreview>>({})
 const controllers = new Map<string, AbortController>()
 const hoverControllers = new Map<string, AbortController>()
+const hoverBlobs = new Map<string, { digest: string; blob: Blob }>()
 const copyingId = ref('')
 const copiedId = ref('')
 const downloadingId = ref('')
@@ -113,6 +115,7 @@ function release(id: string) {
 function releaseHover(id: string) {
   hoverControllers.get(id)?.abort()
   hoverControllers.delete(id)
+  hoverBlobs.delete(id)
   if (hoverPreviews.value[id]) {
     const next = { ...hoverPreviews.value }
     delete next[id]
@@ -154,6 +157,7 @@ async function load(receipt: AgentKitAttachmentReceipt) {
 
 async function ensureHoverPreview(receipt: AgentKitAttachmentReceipt) {
   if (!isTextReceipt(receipt) || !props.loadAttachment) return
+  if (receipt.sizeBytes > MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES) return
   const existing = hoverPreviews.value[receipt.id]
   if (existing && existing.digest === receipt.sha256 && (existing.status === 'ready' || existing.status === 'loading')) return
   if (hoverControllers.has(receipt.id)) return
@@ -164,6 +168,9 @@ async function ensureHoverPreview(receipt: AgentKitAttachmentReceipt) {
     const blob = await props.loadAttachment(receipt, controller.signal)
     if (unmounted || hoverControllers.get(receipt.id) !== controller || controller.signal.aborted) return
     const canCountLines = blob.size <= MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES
+    if (canCountLines) {
+      hoverBlobs.set(receipt.id, { digest: receipt.sha256, blob })
+    }
     const text = canCountLines
       ? await blob.text()
       : await blob.slice(0, MAX_TEXT_ATTACHMENT_HOVER_BYTES).text()
@@ -209,7 +216,10 @@ async function copyReceipt(receipt: AgentKitAttachmentReceipt) {
   copyingId.value = receipt.id
   actionError.value = null
   try {
-    const blob = await props.loadAttachment(receipt, controller.signal)
+    const cached = hoverBlobs.get(receipt.id)
+    const blob = cached && cached.digest === receipt.sha256
+      ? cached.blob
+      : await props.loadAttachment(receipt, controller.signal)
     if (unmounted || controller.signal.aborted || copyController !== controller) return
     const text = await blob.text()
     if (unmounted || controller.signal.aborted || copyController !== controller) return
@@ -245,20 +255,12 @@ async function downloadReceipt(receipt: AgentKitAttachmentReceipt) {
   downloadingId.value = receipt.id
   actionError.value = null
   try {
-    const blob = await props.loadAttachment(receipt, controller.signal)
+    const cached = hoverBlobs.get(receipt.id)
+    const blob = cached && cached.digest === receipt.sha256
+      ? cached.blob
+      : await props.loadAttachment(receipt, controller.signal)
     if (unmounted || controller.signal.aborted || downloadController !== controller) return
-    const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }))
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = receipt.filename || 'attachment'
-    anchor.rel = 'noopener'
-    try {
-      document.body.append(anchor)
-      anchor.click()
-    } finally {
-      anchor.remove?.()
-      window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
-    }
+    saveBlobAsDownload(blob, receipt.filename)
     if (unmounted || controller.signal.aborted || downloadController !== controller) return
     downloadedId.value = receipt.id
     if (downloadResetTimer) clearTimeout(downloadResetTimer)
@@ -304,25 +306,28 @@ const hoveredFileCard = computed(() => {
       actionLabel: undefined as string | undefined,
     }
   }
+  const tooLargeForHover = receipt.sizeBytes > MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES
   const preview = hoverPreviews.value[receipt.id]
-  const linePart = preview?.status === 'ready' && typeof preview.lineCount === 'number'
+  const linePart = !tooLargeForHover && preview?.status === 'ready' && typeof preview.lineCount === 'number'
     ? ` · ${formatLineCountLabel(preview.lineCount)}`
     : ''
   const description = !props.loadAttachment
     ? 'Preview unavailable'
-    : !preview || preview.status === 'loading'
-      ? 'Reading preview…'
-      : preview.status === 'error'
-        ? 'Preview unavailable — download to inspect the file.'
-        : preview.excerpt
+    : tooLargeForHover
+      ? 'Large text file — open in reader or download to inspect.'
+      : !preview || preview.status === 'loading'
+        ? 'Reading preview…'
+        : preview.status === 'error'
+          ? 'Preview unavailable — download to inspect the file.'
+          : preview.excerpt
   const isTsv = /\.tsv$/iu.test(receipt.filename) || receipt.contentType.trim().toLowerCase() === 'text/tab-separated-values'
   return {
     rect: current.rect,
     title,
     subtitle: `${baseMeta}${linePart}`,
     description,
-    tabular: isTsv,
-    mono: !isTsv && isMonospaceTextAttachment(receipt.filename, receipt.contentType),
+    tabular: !tooLargeForHover && isTsv,
+    mono: !tooLargeForHover && !isTsv && isMonospaceTextAttachment(receipt.filename, receipt.contentType),
     actionLabel: canOpenReceipt(receipt) ? 'Open attachment' : undefined,
   }
 })
@@ -336,10 +341,15 @@ function sync() {
     if (!previews.value[receipt.id] && !controllers.has(receipt.id)) void load(receipt)
   }
   const allIDs = new Set(props.attachments.map((attachment) => attachment.id))
-  for (const id of Object.keys(hoverPreviews.value)) if (!allIDs.has(id)) releaseHover(id)
+  for (const id of new Set([...Object.keys(hoverPreviews.value), ...hoverBlobs.keys()])) {
+    if (!allIDs.has(id)) releaseHover(id)
+  }
   for (const receipt of props.attachments) {
     const existing = hoverPreviews.value[receipt.id]
-    if (existing && existing.digest !== receipt.sha256) releaseHover(receipt.id)
+    const cachedBlob = hoverBlobs.get(receipt.id)
+    if ((existing && existing.digest !== receipt.sha256) || (cachedBlob && cachedBlob.digest !== receipt.sha256)) {
+      releaseHover(receipt.id)
+    }
   }
   if (actionError.value && !allIDs.has(actionError.value.receipt.id)) {
     actionError.value = null
@@ -370,7 +380,8 @@ onBeforeUnmount(() => {
   if (copyResetTimer) clearTimeout(copyResetTimer)
   if (downloadResetTimer) clearTimeout(downloadResetTimer)
   for (const id of new Set([...controllers.keys(), ...Object.keys(previews.value)])) release(id)
-  for (const id of new Set([...hoverControllers.keys(), ...Object.keys(hoverPreviews.value)])) releaseHover(id)
+  for (const id of new Set([...hoverControllers.keys(), ...Object.keys(hoverPreviews.value), ...hoverBlobs.keys()])) releaseHover(id)
+  hoverBlobs.clear()
 })
 </script>
 

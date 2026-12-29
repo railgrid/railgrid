@@ -18,6 +18,7 @@ import {
   MAX_TEXT_ATTACHMENT_HOVER_BYTES,
   MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES,
   MAX_TEXT_ATTACHMENT_READER_BYTES,
+  saveBlobAsDownload,
   splitLineByMatches,
   splitTextAttachmentLines,
   summarizeTextAttachment,
@@ -81,7 +82,7 @@ function createReceiptsHarness(opts: {
       'AIHoverDetailCard', 'useHoverDetailCard', 'ensureAgentUIStyles', 'copyTextToClipboard',
       'assistantAttachmentContentTypeKind', 'assistantAttachmentMetaLabel', 'assistantAttachmentSizeLabel', 'assistantAttachmentTypeLabel',
       'attachmentDisplayLabel', 'formatLineCountLabel', 'isMonospaceTextAttachment', 'isPastedTextAttachment',
-      'MAX_TEXT_ATTACHMENT_HOVER_BYTES', 'MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES', 'summarizeTextAttachment',
+      'MAX_TEXT_ATTACHMENT_HOVER_BYTES', 'MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES', 'saveBlobAsDownload', 'summarizeTextAttachment',
       `${outputText}\nreturn { ensureHoverPreview, hover, hoverPreviews, hoveredFileCard, copyReceipt, downloadReceipt, actionError, copiedId, downloadedId }`,
     )
     return fn(
@@ -90,13 +91,13 @@ function createReceiptsHarness(opts: {
       {}, useHoverDetailCard, () => {}, opts.copyTextToClipboard ?? (async () => true),
       assistantAttachmentContentTypeKind, assistantAttachmentMetaLabel, assistantAttachmentSizeLabel, assistantAttachmentTypeLabel,
       attachmentDisplayLabel, formatLineCountLabel, isMonospaceTextAttachment, isPastedTextAttachment,
-      MAX_TEXT_ATTACHMENT_HOVER_BYTES, MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES, summarizeTextAttachment,
+      MAX_TEXT_ATTACHMENT_HOVER_BYTES, MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES, saveBlobAsDownload, summarizeTextAttachment,
     )
   }) as {
     ensureHoverPreview: (r: AgentKitAttachmentReceipt) => Promise<void>
     hover: { openNow: (payload: AgentKitAttachmentReceipt, el: unknown) => void }
     hoverPreviews: { value: Record<string, { status: string; excerpt?: string }> }
-    hoveredFileCard: { value: { description: string; tabular: boolean; mono: boolean } | null }
+    hoveredFileCard: { value: { description: string; tabular: boolean; mono: boolean; actionLabel?: string } | null }
     copyReceipt: (r: AgentKitAttachmentReceipt) => Promise<void>
     downloadReceipt: (r: AgentKitAttachmentReceipt) => Promise<void>
     actionError: { value: { message: string } | null }
@@ -137,7 +138,7 @@ function createReaderHarness(opts: {
       'AlertCircle', 'Check', 'ChevronDown', 'ChevronUp', 'ClipboardType', 'Copy', 'Download', 'FileCode2', 'FileText', 'Hash', 'Loader2', 'RotateCcw', 'Search', 'WrapText', 'X',
       'assistantAttachmentSizeLabel', 'ensureAgentUIStyles', 'copyTextToClipboard',
       'attachmentDisplayLabel', 'findTextMatches', 'formatAttachmentReaderStats', 'isMonospaceTextAttachment', 'isPastedTextAttachment',
-      'MAX_TEXT_ATTACHMENT_HIGHLIGHT_MATCHES', 'MAX_TEXT_ATTACHMENT_READER_BYTES', 'splitLineByMatches', 'splitTextAttachmentLines', 'summarizeTextAttachment',
+      'MAX_TEXT_ATTACHMENT_HIGHLIGHT_MATCHES', 'MAX_TEXT_ATTACHMENT_READER_BYTES', 'saveBlobAsDownload', 'splitLineByMatches', 'splitTextAttachmentLines', 'summarizeTextAttachment',
       `${outputText}\nreturn { loading, textContent, loadedBlob, truncatedToLimit, copied, actionError, query, effectiveQuery, copying, downloading, copyAll, downloadFile, lines, statsLabel }`,
     )
     return fn(
@@ -145,7 +146,7 @@ function createReaderHarness(opts: {
       {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
       assistantAttachmentSizeLabel, () => {}, opts.copyTextToClipboard,
       attachmentDisplayLabel, findTextMatches, formatAttachmentReaderStats, isMonospaceTextAttachment, isPastedTextAttachment,
-      MAX_TEXT_ATTACHMENT_HIGHLIGHT_MATCHES, MAX_TEXT_ATTACHMENT_READER_BYTES, splitLineByMatches, splitTextAttachmentLines, summarizeTextAttachment,
+      MAX_TEXT_ATTACHMENT_HIGHLIGHT_MATCHES, MAX_TEXT_ATTACHMENT_READER_BYTES, saveBlobAsDownload, splitLineByMatches, splitTextAttachmentLines, summarizeTextAttachment,
     )
   }) as {
     loading: { value: boolean }
@@ -342,5 +343,72 @@ describe('ChatMessage attachment review fixes', () => {
     expect(r.state.actionError.value).toBeNull()
     expect(r.state.hoveredFileCard.value).toBeNull()
     r.unmount()
+  })
+
+  it('skips hover fetch for large text attachments and reuses cached small blobs across copy and download', async () => {
+    vi.useFakeTimers()
+    const fakeAnchor = {
+      isConnected: true,
+      getBoundingClientRect: () => ({ top: 100, bottom: 120, left: 40, right: 180 }),
+    }
+
+    // (a) Large text receipt (> 256 KiB): 0 loadAttachment calls on hover, shows large-file message.
+    const largeReceipt: AgentKitAttachmentReceipt = {
+      ...sampleReceipt,
+      id: 'att-large',
+      filename: 'huge-dump.log',
+      sizeBytes: MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES + 1,
+    }
+    const largeLoader = vi.fn(async () => new Blob(['should not fetch']))
+    const hLarge = createReceiptsHarness({
+      attachments: [largeReceipt],
+      loadAttachment: largeLoader,
+    })
+    hLarge.state.hover.openNow(largeReceipt, fakeAnchor)
+    await hLarge.state.ensureHoverPreview(largeReceipt)
+    expect(largeLoader).not.toHaveBeenCalled()
+    expect(hLarge.state.hoveredFileCard.value?.description).toBe('Large text file — open in reader or download to inspect.')
+    expect(hLarge.state.hoveredFileCard.value?.actionLabel).toBe('Open attachment')
+    expect(hLarge.state.hoveredFileCard.value?.mono).toBe(false)
+    expect(hLarge.state.hoveredFileCard.value?.tabular).toBe(false)
+    hLarge.unmount()
+
+    // (b) Small text receipt (<= 256 KiB): hover fetches once; copyReceipt and downloadReceipt reuse cached blob.
+    const copiedTexts: string[] = []
+    const click = vi.fn()
+    const remove = vi.fn()
+    const revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', { createObjectURL: () => 'blob:cached', revokeObjectURL })
+    vi.stubGlobal('document', {
+      createElement: () => ({ click, remove, href: '', download: '', rel: '' }),
+      body: { append: vi.fn() },
+    })
+    vi.stubGlobal('window', { setTimeout: globalThis.setTimeout })
+
+    const smallLoader = vi.fn(async () => new Blob(['cached body\n'], { type: 'text/plain' }))
+    const hSmall = createReceiptsHarness({
+      attachments: [sampleReceipt],
+      loadAttachment: smallLoader,
+      copyTextToClipboard: async (text) => {
+        copiedTexts.push(text)
+        return true
+      },
+    })
+    hSmall.state.hover.openNow(sampleReceipt, fakeAnchor)
+    await hSmall.state.ensureHoverPreview(sampleReceipt)
+    expect(smallLoader).toHaveBeenCalledTimes(1)
+
+    await hSmall.state.copyReceipt(sampleReceipt)
+    expect(copiedTexts).toEqual(['cached body\n'])
+    expect(smallLoader).toHaveBeenCalledTimes(1)
+
+    await hSmall.state.downloadReceipt(sampleReceipt)
+    expect(click).toHaveBeenCalledTimes(1)
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(smallLoader).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(30_000)
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:cached')
+    hSmall.unmount()
   })
 })

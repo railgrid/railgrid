@@ -31,6 +31,7 @@ import {
   isPastedTextAttachment,
   MAX_TEXT_ATTACHMENT_HIGHLIGHT_MATCHES,
   MAX_TEXT_ATTACHMENT_READER_BYTES,
+  saveBlobAsDownload,
   splitLineByMatches,
   splitTextAttachmentLines,
   summarizeTextAttachment,
@@ -271,18 +272,7 @@ async function downloadFile(): Promise<void> {
   try {
     const blob = loadedBlob.value ?? await props.loadAttachment(props.receipt, controller.signal)
     if (unmounted || controller.signal.aborted || downloadController !== controller) return
-    const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }))
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = props.receipt.filename || 'attachment'
-    anchor.rel = 'noopener'
-    try {
-      document.body.append(anchor)
-      anchor.click()
-    } finally {
-      anchor.remove?.()
-      window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
-    }
+    saveBlobAsDownload(blob, props.receipt.filename)
     if (unmounted || controller.signal.aborted || downloadController !== controller) return
     downloaded.value = true
     if (downloadResetTimer) clearTimeout(downloadResetTimer)

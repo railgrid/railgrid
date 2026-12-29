@@ -1478,14 +1478,14 @@ onBeforeUnmount(() => {
       </button>
     </AIMobileSheet>
     <ModalDialog
+      v-if="modalAttachment && loadAttachment"
       :open="Boolean(modalAttachment)"
       size="lg"
       panel-class="agents-attachment-modal"
-      :aria-label="modalAttachment ? attachmentDisplayLabel(modalAttachment) : 'Attachment preview'"
+      :aria-label="attachmentDisplayLabel(modalAttachment)"
       @close="modalAttachment = null"
     >
       <AITextAttachmentReader
-        v-if="modalAttachment && loadAttachment"
         :receipt="modalAttachment"
         :load-attachment="loadAttachment"
         variant="modal"

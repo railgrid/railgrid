@@ -184,3 +184,18 @@ export function findTextMatches(
   }
   return { matches, capped }
 }
+
+export function saveBlobAsDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }))
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename || 'attachment'
+  anchor.rel = 'noopener'
+  try {
+    document.body.append(anchor)
+    anchor.click()
+  } finally {
+    anchor.remove?.()
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+  }
+}
