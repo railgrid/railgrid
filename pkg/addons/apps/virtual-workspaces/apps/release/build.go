@@ -32,28 +32,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 )
 
 // buildComponent is one component a release builds an image of.
-type buildComponent struct {
-	Name       string
-	ImageInput string
-}
+type buildComponent = bindings.PublishedComponent
 
 // buildComponents is the Template's components with an imageInput, sorted.
 func buildComponents(info templateinfo.Info) []buildComponent {
-	out := make([]buildComponent, 0, len(info.Components))
-	for name, comp := range info.Components {
-		if comp.ImageInput == "" {
-			continue
-		}
-		out = append(out, buildComponent{Name: name, ImageInput: comp.ImageInput})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+	return info.ImageComponents()
 }
 
 // BuildComponent is one component's build for a commit.
@@ -135,14 +125,14 @@ func listPackages(ctx context.Context, reader client.Reader, repository string) 
 }
 
 // imagesFromPackages maps each component to its image tagged for commit.
-func imagesFromPackages(items []unstructured.Unstructured, repository string, components []buildComponent, commit string) map[string]imageRef {
-	repository, commit = strings.TrimSpace(repository), strings.TrimSpace(commit)
+func imagesFromPackages(items []unstructured.Unstructured, repository, subPath string, components []buildComponent, commit string) map[string]imageRef {
+	repository, subPath, commit = strings.TrimSpace(repository), strings.TrimSpace(subPath), strings.TrimSpace(commit)
 	out := make(map[string]imageRef, len(components))
 	if repository == "" || commit == "" {
 		return out
 	}
 	for _, comp := range components {
-		pkg := packageForComponent(items, comp.Name, repository)
+		pkg := packageForComponent(items, comp.Name, repository, subPath)
 		if pkg == nil {
 			continue
 		}
@@ -174,19 +164,49 @@ func validDigest(value string) bool {
 }
 
 // packageForComponent is the repository's Package the build published the
-// component as: "<repo>/<component>", or the component's name.
-func packageForComponent(items []unstructured.Unstructured, component, repository string) *unstructured.Unstructured {
+// component as: "<repo>/<component>", or the component's name. When subPath
+// is set (a monorepo subdirectory), only "<repo>/<subPath>/<component>" (exact
+// depth) or "<subPath>/<component>" matches so sibling, deeper, or root-level
+// packages are never mistaken for an unbuilt subPath project. When subPath is
+// empty, root-level matches are preferred before any deeper suffix match so a
+// subdirectory package never steals a root project's image.
+func packageForComponent(items []unstructured.Unstructured, component, repository, subPath string) *unstructured.Unstructured {
 	suffix := "/" + component
+	isRootMatch := func(name string) bool {
+		return name == component || (strings.Count(name, "/") == 1 && strings.HasSuffix(name, suffix))
+	}
+	if subPath != "" {
+		subExact := strings.ToLower(subPath + "/" + component)
+		subSuffix := "/" + subExact
+		wantRepoSlashes := strings.Count(subExact, "/") + 1
+		for i := range items {
+			if !buildrun.BelongsToRepository(&items[i], repository) {
+				continue
+			}
+			name, _, _ := unstructured.NestedString(items[i].Object, "status", "packageName")
+			name = strings.TrimSpace(name)
+			lower := strings.ToLower(name)
+			if lower == subExact || (strings.HasSuffix(lower, subSuffix) && strings.Count(lower, "/") == wantRepoSlashes) {
+				return &items[i]
+			}
+		}
+		return nil
+	}
+	var deepFallback *unstructured.Unstructured
 	for i := range items {
 		if !buildrun.BelongsToRepository(&items[i], repository) {
 			continue
 		}
 		name, _, _ := unstructured.NestedString(items[i].Object, "status", "packageName")
-		if name = strings.TrimSpace(name); name == component || strings.HasSuffix(name, suffix) {
+		name = strings.TrimSpace(name)
+		if isRootMatch(name) {
 			return &items[i]
 		}
+		if deepFallback == nil && strings.HasSuffix(name, suffix) {
+			deepFallback = &items[i]
+		}
 	}
-	return nil
+	return deepFallback
 }
 
 // versionForCommit is the digest tagged exactly sha-<commit>. Every version
@@ -213,11 +233,19 @@ func versionForCommit(pkg *unstructured.Unstructured, commit string) (digest, ta
 	return "", ""
 }
 
-// CheckBuild is the build of the project's current commit: what promotion
-// is gated on.
+// CheckBuild is the build of the project's current commit (or, for a
+// published-image project, its declared container images): what promotion is
+// gated on.
 func CheckBuild(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (BuildCheck, error) {
+	if bindings.IsPublished(p) {
+		return checkPublishedBuild(ctx, reader, p)
+	}
 	if p == nil || p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
 		return BuildCheck{Status: "unsupported", Note: unsupportedNote}, nil
+	}
+	subPath, err := bindings.RepositorySubPath(p)
+	if err != nil {
+		return BuildCheck{}, &validationError{err.Error()}
 	}
 	info, err := templateinfo.Read(ctx, reader, p.Spec.Template.Name)
 	if err != nil {
@@ -231,13 +259,83 @@ func CheckBuild(ctx context.Context, reader client.Reader, p *appsv1alpha1.Proje
 	if err != nil {
 		return BuildCheck{}, err
 	}
-	return checkBuildForCommit(ctx, reader, p, components, commit)
+	return checkBuildForCommit(ctx, reader, p, subPath, components, commit)
+}
+
+// checkPublishedBuild resolves the container image(s) configured on a
+// published-image Project against its Template's image inputs without reading
+// any code Repository, RepositoryCommit, or Package objects.
+func checkPublishedBuild(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (BuildCheck, error) {
+	if p.Spec.Template != nil || p.Spec.Repository != nil {
+		return BuildCheck{}, &validationError{"spec.published cannot be combined with spec.template or spec.repository"}
+	}
+	pub := p.Spec.Published
+	templateName := strings.TrimSpace(pub.Template)
+	if templateName == "" {
+		return BuildCheck{}, &validationError{"spec.published.template is required"}
+	}
+	info, err := templateinfo.Read(ctx, reader, templateName)
+	if err != nil {
+		return BuildCheck{}, err
+	}
+	components := publishedComponents(info, pub)
+	if len(components) == 0 {
+		return BuildCheck{Status: "unsupported", Note: "the project's published template declares no image inputs"}, nil
+	}
+	images := make(map[string]imageRef, len(components))
+	var invalid []string
+	for _, comp := range components {
+		raw := publishedImageFor(pub, comp, len(components) == 1)
+		if raw == "" {
+			continue
+		}
+		img, digest, tag, ok := bindings.ParsePublishedImageRef(raw)
+		if !ok {
+			invalid = append(invalid, fmt.Sprintf("%s (%q)", comp.Name, raw))
+			continue
+		}
+		images[comp.Name] = imageRef{Image: img, Digest: digest, Tag: tag}
+	}
+	result := BuildCheck{}
+	result.Components, result.Missing = releaseComponents(components, images)
+	built := len(components) - len(result.Missing)
+	switch {
+	case len(invalid) > 0:
+		if built > 0 {
+			result.Status = "incomplete"
+		} else {
+			result.Status = "none"
+		}
+		result.Note = fmt.Sprintf("invalid published container image reference for %s; specify an image with a tag or digest", strings.Join(invalid, ", "))
+	case built == len(components):
+		result.Status = "built"
+		result.Note = fmt.Sprintf("all %d published component image(s) are configured; the project can be promoted to production", built)
+	case built > 0:
+		result.Status = "incomplete"
+		result.Note = fmt.Sprintf("%d of %d published component images are configured (missing: %s)", built, len(components), strings.Join(result.Missing, ", "))
+	default:
+		result.Status = "none"
+		result.Note = "no published container image is configured for this project's template components"
+	}
+	return result, nil
+}
+
+func publishedComponents(info templateinfo.Info, pub *appsv1alpha1.ProjectPublishedSpec) []buildComponent {
+	return templateinfo.PublishedComponents(info, pub)
+}
+
+func publishedImageFor(pub *appsv1alpha1.ProjectPublishedSpec, comp buildComponent, single bool) string {
+	return bindings.PublishedImageFor(pub, comp, single)
 }
 
 // checkBuildAtCommit is the build of one commit the caller chose.
 func checkBuildAtCommit(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project, commit string) (BuildCheck, error) {
 	if p == nil || p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
 		return BuildCheck{Status: "unsupported", Note: unsupportedNote}, nil
+	}
+	subPath, err := bindings.RepositorySubPath(p)
+	if err != nil {
+		return BuildCheck{}, &validationError{err.Error()}
 	}
 	info, err := templateinfo.Read(ctx, reader, p.Spec.Template.Name)
 	if err != nil {
@@ -247,10 +345,10 @@ func checkBuildAtCommit(ctx context.Context, reader client.Reader, p *appsv1alph
 	if len(components) == 0 {
 		return BuildCheck{Status: "unsupported", Note: "the project's template declares no launchable build components"}, nil
 	}
-	return checkBuildForCommit(ctx, reader, p, components, commit)
+	return checkBuildForCommit(ctx, reader, p, subPath, components, commit)
 }
 
-func checkBuildForCommit(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project, components []buildComponent, commit string) (BuildCheck, error) {
+func checkBuildForCommit(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project, subPath string, components []buildComponent, commit string) (BuildCheck, error) {
 	commit = strings.TrimSpace(commit)
 	images := map[string]imageRef{}
 	if repository := repositoryRef(p); repository != "" && commit != "" {
@@ -258,7 +356,7 @@ func checkBuildForCommit(ctx context.Context, reader client.Reader, p *appsv1alp
 		if err != nil {
 			return BuildCheck{}, err
 		}
-		images = imagesFromPackages(packages, repository, components, commit)
+		images = imagesFromPackages(packages, repository, subPath, components, commit)
 	}
 	result := BuildCheck{CommitSHA: commit}
 	result.Components, result.Missing = releaseComponents(components, images)

@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261218-d406626cc.projects.apps.ai.railgrid.ai
+  name: v261229-3d5e03bb5.projects.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -333,6 +333,13 @@ spec:
                             resource:
                               type: string
                           type: object
+                        template:
+                          description: |-
+                            Template optionally names the infrastructure Template for this binding's
+                            Instance independently of spec.template (for example, a production
+                            Instance on a published-image Project with no development sandbox).
+                          maxLength: 253
+                          type: string
                         values:
                           description: Values are the object's inputs, opaque to this
                             add-on.
@@ -385,6 +392,63 @@ spec:
                 Ready one (status.model).
               maxLength: 253
               type: string
+            published:
+              description: |-
+                Published configures a lightweight, image-backed production deployment
+                decoupled from a development sandbox (spec.template) and code
+                repository (spec.repository). When set, production runs the declared
+                container image(s) directly on the named infrastructure Template
+                without provisioning a development Instance or code Repository.
+              properties:
+                addonRequest:
+                  description: |-
+                    AddonRequest optionally names the production AddonRequest in this
+                    workspace to wire into the production Instance's server kubeconfig.
+                    Promotion (projects/promote, gated to workspace admins) creates or
+                    adopts this request and records approval in status.productionAddon; the
+                    reconciler only wires the kubeconfig once status.productionAddon names
+                    the same request.
+                  maxLength: 63
+                  type: string
+                connectionRef:
+                  description: |-
+                    ConnectionRef optionally names a validated code Connection used only to
+                    mint a registry pull credential for private images during promotion,
+                    without creating or claiming a code Repository.
+                  maxLength: 253
+                  type: string
+                image:
+                  description: |-
+                    Image is the container image reference (digest or tag, for example
+                    "ghcr.io/org/my-addon/addon@sha256:..." or
+                    "ghcr.io/org/my-addon/addon:v1.0.0") for single-image templates.
+                  maxLength: 1024
+                  type: string
+                images:
+                  additionalProperties:
+                    type: string
+                  description: |-
+                    Images maps a Template's image input name (for example "image",
+                    "apiImage", or "webImage") to its container image reference. When both
+                    Image and Images are set, Images takes precedence for any key it names.
+                  maxProperties: 16
+                  type: object
+                template:
+                  description: |-
+                    Template names the infrastructure Template whose production Instance
+                    runs the published image(s) (for example, "addon", "addon-database", or
+                    "addon-backend").
+                  maxLength: 253
+                  minLength: 1
+                  type: string
+              required:
+              - template
+              type: object
+              x-kubernetes-validations:
+              - message: at least one of spec.published.image or spec.published.images
+                  is required
+                rule: (has(self.image) && size(self.image) > 0) || (has(self.images)
+                  && size(self.images) > 0)
             repository:
               description: Repository is the code Repository the project's source
                 is in.
@@ -409,6 +473,20 @@ spec:
                   maxLength: 253
                   minLength: 1
                   type: string
+                subPath:
+                  description: |-
+                    SubPath optionally scopes the project to a subdirectory inside a
+                    monorepo (for example, "addons/billing" or "apps/web"). Must be a
+                    clean, relative slash-separated path without leading/trailing slashes,
+                    backslashes, or "."/".." segments. Empty targets the repository root.
+                  maxLength: 512
+                  type: string
+                  x-kubernetes-validations:
+                  - message: subPath must be a clean relative path without leading/trailing
+                      slashes, backslashes, or '.'/'..' segments
+                    rule: self == '' || (!self.startsWith('/') && !self.endsWith('/')
+                      && !self.contains('\\') && !self.contains('//') && !self.split('/').exists(s,
+                      s == '' || s == '.' || s == '..'))
               required:
               - repositoryRef
               type: object
@@ -460,6 +538,9 @@ spec:
           required:
           - displayName
           type: object
+          x-kubernetes-validations:
+          - message: spec.published cannot be combined with spec.template or spec.repository
+            rule: '!has(self.published) || (!has(self.template) && !has(self.repository))'
         status:
           description: ProjectStatus is what the add-on observed.
           properties:
@@ -840,6 +921,17 @@ spec:
                     or Failed.'
                   maxLength: 32
                   type: string
+                promotedImages:
+                  additionalProperties:
+                    type: string
+                  description: |-
+                    PromotedImages records the container image reference(s) approved by
+                    the last workspace-admin promotion (projects/promote) for a
+                    published-image add-on Project, keyed by Template image input name.
+                    The reconciler refuses to roll out a published add-on production
+                    Instance whose desired images differ from PromotedImages.
+                  maxProperties: 16
+                  type: object
                 request:
                   description: Request is the AddonRequest in this workspace.
                   maxLength: 63

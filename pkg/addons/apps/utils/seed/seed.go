@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/railgrid/railgrid/pkg/addons/apps/scaffold"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -246,6 +247,65 @@ type Imported struct {
 	SourceRevision uint64
 	// Skipped are the repository's paths that did not land.
 	Skipped []string
+}
+
+// CheckoutTruncated reports whether out.Skipped indicates that the repository
+// checkout was globally truncated by the git host or checkout bounds (tree
+// truncation, file-count cap, total-size cap, or an overflowed skip list), as
+// opposed to individual binary or oversized files. When scoping a monorepo to
+// a subPath, global truncation means files inside subPath may have been
+// omitted and callers must fail closed instead of importing a partial tree.
+func CheckoutTruncated(out codecommit.Checkout) (string, bool) {
+	for _, entry := range out.Skipped {
+		trimmed := strings.TrimSpace(entry)
+		switch {
+		case strings.HasPrefix(trimmed, "("):
+			return trimmed, true
+		case strings.HasSuffix(trimmed, " (file-count cap)"):
+			return "file-count cap exceeded", true
+		case strings.HasSuffix(trimmed, " (total-size cap)"):
+			return "total-size cap exceeded", true
+		}
+	}
+	return "", false
+}
+
+// ScopeCheckout restricts a repository checkout to files strictly beneath a
+// validated monorepo subPath, stripping the subPath prefix so the resulting
+// paths are rooted at the project's working copy. When subPath is empty, out
+// is returned unchanged.
+func ScopeCheckout(out codecommit.Checkout, subPath string) (codecommit.Checkout, error) {
+	clean, err := bindings.ValidateSubPath(subPath)
+	if err != nil {
+		return codecommit.Checkout{}, err
+	}
+	if clean == "" {
+		return out, nil
+	}
+	scoped := codecommit.Checkout{
+		Ref:       out.Ref,
+		CommitSHA: out.CommitSHA,
+		Files:     make([]codecommit.CheckoutFile, 0, len(out.Files)),
+	}
+	for _, f := range out.Files {
+		rel, ok := bindings.StripSubPath(clean, f.Path)
+		if !ok {
+			continue
+		}
+		f.Path = rel
+		scoped.Files = append(scoped.Files, f)
+	}
+	for _, entry := range out.Skipped {
+		if strings.HasPrefix(entry, "(") {
+			// Global repository notices (for example tree truncation) still apply.
+			scoped.Skipped = append(scoped.Skipped, entry)
+			continue
+		}
+		if rel, ok := bindings.StripSubPath(clean, entry); ok {
+			scoped.Skipped = append(scoped.Skipped, rel)
+		}
+	}
+	return scoped, nil
 }
 
 // Import loads a checked-out tree into the working copy, fenced on

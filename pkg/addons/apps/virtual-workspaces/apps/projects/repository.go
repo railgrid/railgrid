@@ -344,6 +344,7 @@ type repositoryView struct {
 	Ref              string                 `json:"ref"`
 	Name             string                 `json:"name,omitempty"`
 	ConnectionRef    string                 `json:"connectionRef,omitempty"`
+	SubPath          string                 `json:"subPath,omitempty"`
 	HTMLURL          string                 `json:"htmlURL,omitempty"`
 	Status           string                 `json:"status,omitempty"`
 	Message          string                 `json:"message,omitempty"`
@@ -376,6 +377,7 @@ func projectRepository(ctx context.Context, c client.Reader, p *appsv1alpha1.Pro
 		Ref:           ref,
 		Name:          strings.TrimSpace(binding.Name),
 		ConnectionRef: strings.TrimSpace(binding.ConnectionRef),
+		SubPath:       strings.TrimSpace(binding.SubPath),
 		Status:        repositoryProvisioning,
 	}
 	repo, err := getObject(ctx, c, bindings.RepositoryGVK, ref)

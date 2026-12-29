@@ -69,7 +69,39 @@ type productionAddon struct {
 // observeProductionAddon reads the project's production AddonRequest and
 // says what it is: the hub's progress, and whether the production Instance
 // can be given its kubeconfig.
+//
+// Only status.productionAddon (written by projects/promote after passing the
+// workspace-admin MayRequest gate) authorizes binding an AddonRequest. When a
+// published-image Project declares spec.published.addonRequest without a
+// matching admin-approved status.productionAddon.request, this fails closed
+// with Reason=ApprovalRequired and returns an empty kubeconfig so no
+// production Instance is created or given server credentials without admin
+// promotion.
 func observeProductionAddon(ctx context.Context, c client.Client, p *appsv1alpha1.Project) productionAddon {
+	if p.Spec.Published != nil {
+		if req := strings.TrimSpace(p.Spec.Published.AddonRequest); req != "" {
+			if p.Status.ProductionAddon == nil || strings.TrimSpace(p.Status.ProductionAddon.Request) != req {
+				status := &appsv1alpha1.ProjectProductionAddonStatus{}
+				if p.Status.ProductionAddon != nil {
+					status = p.Status.ProductionAddon.DeepCopy()
+				}
+				status.KubeconfigSecret = ""
+				setCondition(status, metav1.Condition{
+					Type:    appsv1alpha1.ProductionAddonRequested,
+					Status:  metav1.ConditionFalse,
+					Reason:  "ApprovalRequired",
+					Message: fmt.Sprintf("Binding AddonRequest %s requires workspace-admin promotion (projects/promote) to authorize the production add-on.", req),
+				})
+				setCondition(status, metav1.Condition{
+					Type:    appsv1alpha1.ProductionAddonKubeconfigReady,
+					Status:  metav1.ConditionFalse,
+					Reason:  "WaitingForRequest",
+					Message: "The kubeconfig is written once a workspace admin promotes this project.",
+				})
+				return productionAddon{status: status}
+			}
+		}
+	}
 	if p.Status.ProductionAddon == nil || strings.TrimSpace(p.Status.ProductionAddon.Request) == "" {
 		return productionAddon{}
 	}
@@ -149,11 +181,30 @@ func (a productionAddon) configured(instance string, ok bool) {
 	}
 	c := metav1.Condition{Type: appsv1alpha1.ProductionAddonInstanceConfigured, Status: metav1.ConditionFalse, Reason: "WaitingForKubeconfig",
 		Message: fmt.Sprintf("The production Instance %s is made, or rolled, once the add-on server's kubeconfig is written.", instance)}
+	if !ok {
+		if req := apimeta.FindStatusCondition(a.status.Conditions, appsv1alpha1.ProductionAddonRequested); req != nil && req.Reason == "ApprovalRequired" {
+			c.Reason = "ApprovalRequired"
+			c.Message = fmt.Sprintf("The production Instance %s is not created or updated until a workspace admin promotes this project.", instance)
+		}
+	}
 	if ok {
 		c.Status, c.Reason = metav1.ConditionTrue, "Configured"
 		c.Message = fmt.Sprintf("The production Instance %s runs the promoted image with the kubeconfig in %s; its server installs and publishes the add-on when it starts.", instance, a.kubeconfig)
 	}
 	setCondition(a.status, c)
+}
+
+// configuredProblem records why the production Instance was not configured.
+func (a productionAddon) configuredProblem(reason, message string) {
+	if a.status == nil {
+		return
+	}
+	setCondition(a.status, metav1.Condition{
+		Type:    appsv1alpha1.ProductionAddonInstanceConfigured,
+		Status:  metav1.ConditionFalse,
+		Reason:  reason,
+		Message: message,
+	})
 }
 
 // withKubeconfig is the production binding with the add-on server's

@@ -60,6 +60,9 @@ func ensureRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 	if b == nil || strings.TrimSpace(b.RepositoryRef) == "" {
 		return claimResult{}, nil
 	}
+	if _, err := bindings.ValidateSubPath(b.SubPath); err != nil {
+		return unclaimed("InvalidSubPath", err.Error()), nil
+	}
 	got := &unstructured.Unstructured{}
 	got.SetGroupVersionKind(bindings.RepositoryGVK)
 	err := c.Get(ctx, types.NamespacedName{Name: b.RepositoryRef}, got)

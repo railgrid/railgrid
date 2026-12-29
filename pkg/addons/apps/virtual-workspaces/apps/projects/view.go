@@ -49,22 +49,23 @@ type projectView struct {
 	UID string `json:"uid"`
 	// Deleting is set from the deletion timestamp, not a phase the
 	// reconciler writes later.
-	Deleting              bool                            `json:"deleting"`
-	DisplayName           string                          `json:"displayName"`
-	Description           string                          `json:"description,omitempty"`
-	Phase                 string                          `json:"phase,omitempty"`
-	Template              string                          `json:"template,omitempty"`
-	Repository            *repositoryView                 `json:"repository,omitempty"`
-	Memory                appsv1alpha1.ProjectMemory      `json:"memory,omitempty"`
-	Sharing               appsv1alpha1.ProjectSharingSpec `json:"sharing,omitempty"`
-	Environments          []environmentView               `json:"environments,omitempty"`
-	CreatedAt             time.Time                       `json:"createdAt"`
-	UpdatedAt             *time.Time                      `json:"updatedAt,omitempty"`
-	LastSourceChange      *workspace.SourceChange         `json:"lastSourceChange,omitempty"`
-	LastPreviewCheckpoint *workspace.SourceChange         `json:"lastPreviewCheckpoint,omitempty"`
-	SourceRevision        uint64                          `json:"sourceRevision,omitempty"`
-	Thumbnail             *thumbnail.View                 `json:"thumbnail,omitempty"`
-	DevelopmentAddon      *developmentAddonView           `json:"developmentAddon,omitempty"`
+	Deleting              bool                               `json:"deleting"`
+	DisplayName           string                             `json:"displayName"`
+	Description           string                             `json:"description,omitempty"`
+	Phase                 string                             `json:"phase,omitempty"`
+	Template              string                             `json:"template,omitempty"`
+	Published             *appsv1alpha1.ProjectPublishedSpec `json:"published,omitempty"`
+	Repository            *repositoryView                    `json:"repository,omitempty"`
+	Memory                appsv1alpha1.ProjectMemory         `json:"memory,omitempty"`
+	Sharing               appsv1alpha1.ProjectSharingSpec    `json:"sharing,omitempty"`
+	Environments          []environmentView                  `json:"environments,omitempty"`
+	CreatedAt             time.Time                          `json:"createdAt"`
+	UpdatedAt             *time.Time                         `json:"updatedAt,omitempty"`
+	LastSourceChange      *workspace.SourceChange            `json:"lastSourceChange,omitempty"`
+	LastPreviewCheckpoint *workspace.SourceChange            `json:"lastPreviewCheckpoint,omitempty"`
+	SourceRevision        uint64                             `json:"sourceRevision,omitempty"`
+	Thumbnail             *thumbnail.View                    `json:"thumbnail,omitempty"`
+	DevelopmentAddon      *developmentAddonView              `json:"developmentAddon,omitempty"`
 	// Setup is where the project's source and sandbox stand, from its
 	// conditions: ok, waiting (a step under way) or failed (one a person has
 	// to look at), with a line that says which.
@@ -103,7 +104,11 @@ var setupPending = map[string]bool{seedPendingReason: true, "WaitingForSandbox":
 
 // setupOf is the setup of p (the portal's projectSetup reads the same
 // conditions): the first failed step, else the first one under way.
+// Published-image projects have no source tree or development sandbox to set up.
 func setupOf(p *appsv1alpha1.Project) setupView {
+	if bindings.IsPublished(p) {
+		return setupView{State: setupOK}
+	}
 	steps := []string{appsv1alpha1.ProjectConditionRepositoryClaimed, appsv1alpha1.ProjectConditionSourceSeeded, appsv1alpha1.ProjectConditionDevelopmentSynced}
 	var waiting *setupView
 	for _, t := range steps {
@@ -178,8 +183,9 @@ func (s *Server) projectView(ctx context.Context, call verbs.Call, p *appsv1alph
 	if ws := p.Status.Workspace; ws != nil && ws.PendingCommit != nil && ws.PendingCommit.BlockedReason != "" {
 		view.CommitBlock = &workspace.CommitBlock{RequestID: ws.PendingCommit.RequestID, Reason: ws.PendingCommit.BlockedReason, Message: ws.PendingCommit.BlockedMessage}
 	}
-	if p.Spec.Template != nil {
-		view.Template = strings.TrimSpace(p.Spec.Template.Name)
+	view.Template = bindings.EffectiveTemplateName(p)
+	if p.Spec.Published != nil {
+		view.Published = p.Spec.Published.DeepCopy()
 	}
 	if p.Status.UpdatedAt != nil {
 		t := p.Status.UpdatedAt.Time

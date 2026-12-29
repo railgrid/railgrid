@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 )
@@ -248,6 +249,60 @@ func (i Info) SortedComponents() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// ImageComponents returns the Template's declared development components that
+// have a non-empty imageInput, sorted by component name.
+func (i Info) ImageComponents() []bindings.PublishedComponent {
+	var comps []bindings.PublishedComponent
+	for _, name := range i.SortedComponents() {
+		input := strings.TrimSpace(i.Components[name].ImageInput)
+		if input == "" {
+			continue
+		}
+		comps = append(comps, bindings.PublishedComponent{Name: name, ImageInput: input})
+	}
+	return comps
+}
+
+// PublishedComponents returns the image inputs a published-image project feeds:
+// the Template's declared development components with an imageInput (sorted by
+// component name), or, for a production-only Template without development
+// components, matching image inputs from its production schema.
+func PublishedComponents(info Info, pub *appsv1alpha1.ProjectPublishedSpec) []bindings.PublishedComponent {
+	if comps := info.ImageComponents(); len(comps) > 0 {
+		return comps
+	}
+	props, _ := info.ProductionSchema["properties"].(map[string]any)
+	seen := map[string]struct{}{}
+	var keys []string
+	if pub != nil {
+		for k := range pub.Images {
+			if k = strings.TrimSpace(k); k != "" {
+				if _, ok := seen[k]; !ok {
+					seen[k] = struct{}{}
+					keys = append(keys, k)
+				}
+			}
+		}
+		if strings.TrimSpace(pub.Image) != "" {
+			if _, ok := seen[bindings.DefaultPublishedImageInput]; !ok {
+				seen[bindings.DefaultPublishedImageInput] = struct{}{}
+				keys = append(keys, bindings.DefaultPublishedImageInput)
+			}
+		}
+	}
+	sort.Strings(keys)
+	var comps []bindings.PublishedComponent
+	for _, k := range keys {
+		if len(props) > 0 {
+			if _, ok := props[k]; !ok {
+				continue
+			}
+		}
+		comps = append(comps, bindings.PublishedComponent{Name: k, ImageInput: k})
+	}
+	return comps
 }
 
 // devImageTokenPrefix is the infrastructure add-on's token for a

@@ -67,9 +67,6 @@ const (
 	// maxReleases is the most releases listed: the code add-on mirrors at most
 	// 100 versions of a package, and an older commit's images fall out of it.
 	maxReleases = 100
-	// instanceNameMaxBase bounds the project's part of an Instance name, which
-	// the Template's child resources suffix further.
-	instanceNameMaxBase = 30
 )
 
 // validationError is a request that cannot be served as it is (400).
@@ -115,15 +112,7 @@ func releaseError(err error) *verbs.Error {
 // productionInstanceName is "<project>-prod", the project's part shortened
 // with a hash when it is long.
 func productionInstanceName(p *appsv1alpha1.Project) string {
-	if p == nil || strings.TrimSpace(p.Name) == "" {
-		return ""
-	}
-	base := strings.TrimSpace(p.Name)
-	if len(base) > instanceNameMaxBase {
-		sum := sha256.Sum256([]byte(base))
-		base = strings.TrimRight(base[:instanceNameMaxBase-9], "-") + "-" + hex.EncodeToString(sum[:4])
-	}
-	return base + "-prod"
+	return bindings.ProductionInstanceName(p)
 }
 
 // productionBinding is the project's production binding, or nil when it was
@@ -283,23 +272,37 @@ func (s *server) promote(w http.ResponseWriter, r *http.Request, call verbs.Call
 }
 
 // promoteProject writes the production binding of the release the request
-// names, or of the current commit, once every component of it is built.
+// names, or of the current commit (or, for a published-image project, its
+// declared container images), once every component of it is built.
 //
 // The Project is written under the version read: two promotions at once
 // cannot both land.
 func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, req PromoteRequest) (PromoteResponse, error) {
 	c := call.Workspace.Client
 	commitSelected, releaseIDGiven := req.CommitSHA != nil, req.ReleaseID != nil
-	if commitSelected && !releaseIDGiven {
-		return PromoteResponse{}, &validationError{"releaseID is required when selecting a commit; refresh release history and retry"}
+	published := bindings.IsPublished(p)
+	var templateName string
+	if published {
+		if err := bindings.ValidatePublished(p); err != nil {
+			return PromoteResponse{}, &validationError{err.Error()}
+		}
+		if commitSelected || releaseIDGiven {
+			return PromoteResponse{}, &validationError{"published-image projects promote their configured image(s) directly and do not select repository commits"}
+		}
+		templateName = strings.TrimSpace(p.Spec.Published.Template)
+	} else {
+		if commitSelected && !releaseIDGiven {
+			return PromoteResponse{}, &validationError{"releaseID is required when selecting a commit; refresh release history and retry"}
+		}
+		if releaseIDGiven && !commitSelected {
+			return PromoteResponse{}, &validationError{"releaseID requires commitSHA"}
+		}
+		if p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
+			return PromoteResponse{}, &validationError{"project has no template to promote; select a template and build first"}
+		}
+		templateName = strings.TrimSpace(p.Spec.Template.Name)
 	}
-	if releaseIDGiven && !commitSelected {
-		return PromoteResponse{}, &validationError{"releaseID requires commitSHA"}
-	}
-	if p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
-		return PromoteResponse{}, &validationError{"project has no template to promote; select a template and build first"}
-	}
-	info, err := templateinfo.Read(ctx, c, p.Spec.Template.Name)
+	info, err := templateinfo.Read(ctx, c, templateName)
 	if err != nil {
 		return PromoteResponse{}, err
 	}
@@ -314,7 +317,7 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	}
 	// The images were built from git: promoting over uncommitted changes
 	// would run production on code nobody is looking at any more.
-	if !commitSelected && p.Status.Workspace != nil && len(p.Status.Workspace.UncommittedPaths) > 0 {
+	if !published && !commitSelected && p.Status.Workspace != nil && len(p.Status.Workspace.UncommittedPaths) > 0 {
 		return PromoteResponse{}, &validationError{fmt.Sprintf(
 			"the workspace has %d uncommitted file(s); commit them (or wait for the automatic sync) and rebuild before promoting", len(p.Status.Workspace.UncommittedPaths))}
 	}
@@ -344,12 +347,15 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	if len(images) == 0 {
 		return PromoteResponse{}, &validationError{"no built component images recorded for this project"}
 	}
-	releaseID := ReleaseID(repositoryRef(p), check.CommitSHA, check.Components)
-	if releaseIDGiven && (releaseID == "" || strings.TrimSpace(*req.ReleaseID) != releaseID) {
-		return PromoteResponse{}, &validationError{"release evidence is stale or does not match the current immutable package digests; refresh release history and retry"}
+	releaseID := ""
+	if !published {
+		releaseID = ReleaseID(repositoryRef(p), check.CommitSHA, check.Components)
+		if releaseIDGiven && (releaseID == "" || strings.TrimSpace(*req.ReleaseID) != releaseID) {
+			return PromoteResponse{}, &validationError{"release evidence is stale or does not match the current immutable package digests; refresh release history and retry"}
+		}
 	}
 
-	if info.Addon && commitSelected && !req.AcknowledgeRollback {
+	if !published && info.Addon && commitSelected && !req.AcknowledgeRollback {
 		rollback, err := isRollback(ctx, c, p, check.CommitSHA)
 		if err != nil {
 			return PromoteResponse{}, err
@@ -364,14 +370,20 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	if err != nil {
 		return PromoteResponse{}, err
 	}
-	embedSpec, err := s.resolveEmbedSpec(ctx, call, p, check.CommitSHA, commitSelected)
-	if err != nil {
-		return PromoteResponse{}, err
+	if published {
+		binding.Template = info.Name
+	}
+	var embedSpec *appsv1alpha1.ProjectEmbedSpec
+	if !published || s.opts.ReadManifest != nil {
+		embedSpec, err = s.resolveEmbedSpec(ctx, call, p, check.CommitSHA, commitSelected)
+		if err != nil {
+			return PromoteResponse{}, err
+		}
 	}
 	// The production add-on, asked for as the caller and recorded on the
 	// project, before the binding that waits for it is written.
 	if info.Addon {
-		if err := ensureProductionAddon(ctx, call, callers, p); err != nil {
+		if err := ensureProductionAddon(ctx, call, callers, p, images); err != nil {
 			return PromoteResponse{}, err
 		}
 	}
@@ -383,7 +395,7 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	pullSecret, err := ensurePullSecret(ctx, call, p)
 	if err != nil {
 		return PromoteResponse{}, fmt.Errorf("could not set up the registry pull credential for this project's images from connection %q, so production could not pull them; check that the connection is healthy, then promote again: %w",
-			strings.TrimSpace(p.Spec.Repository.ConnectionRef), err)
+			bindings.PullConnectionRef(p), err)
 	}
 	if pullSecret != "" {
 		binding.ImagePullSecretRef = &appsv1alpha1.LocalSecretReference{Name: pullSecret}
@@ -416,11 +428,11 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 // images are public. A Secret of that name this Project incarnation does not
 // own is never written.
 func ensurePullSecret(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (string, error) {
-	if p.Spec.Repository == nil || strings.TrimSpace(p.Spec.Repository.ConnectionRef) == "" {
+	connectionRef := bindings.PullConnectionRef(p)
+	if connectionRef == "" {
 		return "", nil
 	}
 	c := call.Workspace.Client
-	connectionRef := strings.TrimSpace(p.Spec.Repository.ConnectionRef)
 	connection := &unstructured.Unstructured{}
 	connection.SetAPIVersion(codev1alpha1.SchemeGroupVersion.String())
 	connection.SetKind("Connection")
@@ -494,10 +506,7 @@ func (s *server) promotion(w http.ResponseWriter, r *http.Request, call verbs.Ca
 		verbs.WriteError(w, r, call, releaseError(err))
 		return
 	}
-	template := ""
-	if p.Spec.Template != nil {
-		template = strings.TrimSpace(p.Spec.Template.Name)
-	}
+	template := bindings.EffectiveTemplateName(p)
 	resp := PromotionResponse{Template: template, Instance: productionInstanceName(p), Promotable: check.Status == "built", Build: check}
 	if template != "" {
 		info, err := templateinfo.Read(ctx, c, template)
@@ -636,6 +645,10 @@ func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.
 	if repository == "" {
 		return resp, nil
 	}
+	subPath, err := bindings.RepositorySubPath(p)
+	if err != nil {
+		return ReleasesResponse{}, &validationError{err.Error()}
+	}
 	all, err := buildrun.ListCommits(ctx, reader, repository)
 	if err != nil {
 		return ReleasesResponse{}, err
@@ -668,7 +681,7 @@ func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.
 	for i := range commits {
 		release := releaseOf(&commits[i], components)
 		if len(components) > 0 {
-			images := imagesFromPackages(packages, repository, components, release.CommitSHA)
+			images := imagesFromPackages(packages, repository, subPath, components, release.CommitSHA)
 			release.Components, release.Missing = releaseComponents(components, images)
 			release.Deployable = len(release.Missing) == 0
 			if release.Deployable {
@@ -881,19 +894,24 @@ func checkoutManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Proj
 	if repoUID == "" {
 		return manifestReadResult{}, nil
 	}
+	subPath, err := bindings.RepositorySubPath(p)
+	if err != nil {
+		return manifestReadResult{}, &validationError{err.Error()}
+	}
+	manifestPath := bindings.RepoPath(subPath, embedmanifest.FileName)
 	out, err := call.CheckoutRepository(ctx, codecommit.CheckoutRequest{
 		Cluster:       call.Cluster,
 		RepositoryRef: repoRef,
 		RepositoryUID: repoUID,
 		Ref:           commitSHA,
-		Paths:         []string{embedmanifest.FileName},
+		Paths:         []string{manifestPath},
 	})
 	if err != nil {
 		logger.Error(err, "failed to checkout embed manifest; preserving existing Spec.Embed")
 		return manifestReadResult{preserveExisting: true}, nil
 	}
 	for _, f := range out.Files {
-		if f.Path != embedmanifest.FileName {
+		if f.Path != manifestPath {
 			continue
 		}
 		data, err := codecommit.DecodeContent(f.Content, f.Encoding)
@@ -906,7 +924,7 @@ func checkoutManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Proj
 		return manifestReadResult{raw: data, found: true}, nil
 	}
 	for _, entry := range out.Skipped {
-		if strings.HasPrefix(entry, embedmanifest.FileName+" ") {
+		if strings.HasPrefix(entry, manifestPath+" ") {
 			if strings.Contains(entry, "(file too large)") {
 				return manifestReadResult{}, &validationError{fmt.Sprintf("invalid %s: manifest exceeds %d bytes", embedmanifest.FileName, embedmanifest.MaxBytes)}
 			}

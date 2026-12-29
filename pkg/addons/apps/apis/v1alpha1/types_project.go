@@ -112,6 +112,8 @@ func (p *Project) SetServiceAccount(namespace, name string) {
 }
 
 // ProjectSpec is what the project's people ask for.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.published) || (!has(self.template) && !has(self.repository))",message="spec.published cannot be combined with spec.template or spec.repository"
 type ProjectSpec struct {
 	// DisplayName is the human-readable project title.
 	// +kubebuilder:validation:Required
@@ -142,6 +144,14 @@ type ProjectSpec struct {
 	// or logs work.
 	// +optional
 	Template *ProjectTemplateSpec `json:"template,omitempty"`
+
+	// Published configures a lightweight, image-backed production deployment
+	// decoupled from a development sandbox (spec.template) and code
+	// repository (spec.repository). When set, production runs the declared
+	// container image(s) directly on the named infrastructure Template
+	// without provisioning a development Instance or code Repository.
+	// +optional
+	Published *ProjectPublishedSpec `json:"published,omitempty"`
 
 	// Memory is durable context the assistant considers for this project.
 	// +optional
@@ -332,6 +342,53 @@ type ProjectTemplateSpec struct {
 	Name string `json:"name"`
 }
 
+// ProjectPublishedSpec describes a pre-built container-image deployment that
+// runs directly in production without a development sandbox or code
+// repository (for example, installing an organization add-on published to
+// GHCR without consuming development instance or repository quota).
+//
+// +kubebuilder:validation:XValidation:rule="(has(self.image) && size(self.image) > 0) || (has(self.images) && size(self.images) > 0)",message="at least one of spec.published.image or spec.published.images is required"
+type ProjectPublishedSpec struct {
+	// Template names the infrastructure Template whose production Instance
+	// runs the published image(s) (for example, "addon", "addon-database", or
+	// "addon-backend").
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Template string `json:"template"`
+
+	// Image is the container image reference (digest or tag, for example
+	// "ghcr.io/org/my-addon/addon@sha256:..." or
+	// "ghcr.io/org/my-addon/addon:v1.0.0") for single-image templates.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	Image string `json:"image,omitempty"`
+
+	// Images maps a Template's image input name (for example "image",
+	// "apiImage", or "webImage") to its container image reference. When both
+	// Image and Images are set, Images takes precedence for any key it names.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=16
+	Images map[string]string `json:"images,omitempty"`
+
+	// ConnectionRef optionally names a validated code Connection used only to
+	// mint a registry pull credential for private images during promotion,
+	// without creating or claiming a code Repository.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	ConnectionRef string `json:"connectionRef,omitempty"`
+
+	// AddonRequest optionally names the production AddonRequest in this
+	// workspace to wire into the production Instance's server kubeconfig.
+	// Promotion (projects/promote, gated to workspace admins) creates or
+	// adopts this request and records approval in status.productionAddon; the
+	// reconciler only wires the kubeconfig once status.productionAddon names
+	// the same request.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	AddonRequest string `json:"addonRequest,omitempty"`
+}
+
 // ProjectRepositoryBinding names the code Repository behind a Project.
 type ProjectRepositoryBinding struct {
 	// RepositoryRef names the Repository in the same workspace.
@@ -355,6 +412,15 @@ type ProjectRepositoryBinding struct {
 	// binding that is not adopted, and never deletes an adopted one.
 	// +optional
 	Adopted bool `json:"adopted,omitempty"`
+
+	// SubPath optionally scopes the project to a subdirectory inside a
+	// monorepo (for example, "addons/billing" or "apps/web"). Must be a
+	// clean, relative slash-separated path without leading/trailing slashes,
+	// backslashes, or "."/".." segments. Empty targets the repository root.
+	// +optional
+	// +kubebuilder:validation:MaxLength=512
+	// +kubebuilder:validation:XValidation:rule="self == '' || (!self.startsWith('/') && !self.endsWith('/') && !self.contains('\\\\') && !self.contains('//') && !self.split('/').exists(s, s == '' || s == '.' || s == '..'))",message="subPath must be a clean relative path without leading/trailing slashes, backslashes, or '.'/'..' segments"
+	SubPath string `json:"subPath,omitempty"`
 }
 
 // ProjectMemory is the project's memory document.
@@ -491,6 +557,13 @@ type ProjectProviderBindingSpec struct {
 	// is written, so the reconciler needs nothing else to address it.
 	// +optional
 	ResourceRef *ProjectProviderResourceReference `json:"resourceRef,omitempty"`
+
+	// Template optionally names the infrastructure Template for this binding's
+	// Instance independently of spec.template (for example, a production
+	// Instance on a published-image Project with no development sandbox).
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Template string `json:"template,omitempty"`
 
 	// Values are the object's inputs, opaque to this add-on.
 	// +optional
@@ -675,6 +748,15 @@ type ProjectProductionAddonStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	KubeconfigSecret string `json:"kubeconfigSecret,omitempty"`
+
+	// PromotedImages records the container image reference(s) approved by
+	// the last workspace-admin promotion (projects/promote) for a
+	// published-image add-on Project, keyed by Template image input name.
+	// The reconciler refuses to roll out a published add-on production
+	// Instance whose desired images differ from PromotedImages.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=16
+	PromotedImages map[string]string `json:"promotedImages,omitempty"`
 
 	// Conditions are Requested, KubeconfigReady and InstanceConfigured.
 	// +optional

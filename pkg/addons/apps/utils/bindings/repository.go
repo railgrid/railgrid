@@ -17,7 +17,13 @@ limitations under the License.
 package bindings
 
 import (
+	"fmt"
+	"path"
+	"strings"
+
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 )
 
 // RepositoryGVK is the code add-on's Repository.
@@ -58,3 +64,100 @@ const (
 
 // MaxRepositoryNameAttempts bounds the automatic renames.
 const MaxRepositoryNameAttempts = 5
+
+const maxSubPathLength = 512
+
+// ValidateSubPath validates an optional monorepo subdirectory path on a
+// ProjectRepositoryBinding. Empty targets the repository root. Non-empty paths
+// must be clean, relative, slash-separated paths without leading or trailing
+// slashes, duplicate slashes, backslashes, NUL/control characters, surrounding
+// whitespace, or "." / ".." segments.
+func ValidateSubPath(subPath string) (string, error) {
+	if subPath == "" {
+		return "", nil
+	}
+	if strings.TrimSpace(subPath) != subPath {
+		return "", fmt.Errorf("invalid subPath %q: must not have leading or trailing whitespace", subPath)
+	}
+	if len(subPath) > maxSubPathLength {
+		return "", fmt.Errorf("invalid subPath %q: exceeds %d characters", subPath, maxSubPathLength)
+	}
+	if strings.ContainsAny(subPath, "\\\x00\r\n") {
+		return "", fmt.Errorf("invalid subPath %q: must be a clean slash-separated relative path", subPath)
+	}
+	if strings.HasPrefix(subPath, "/") || strings.HasSuffix(subPath, "/") {
+		return "", fmt.Errorf("invalid subPath %q: must be a relative path without leading or trailing slashes", subPath)
+	}
+	if strings.Contains(subPath, "//") {
+		return "", fmt.Errorf("invalid subPath %q: must not contain empty path segments", subPath)
+	}
+	for _, seg := range strings.Split(subPath, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("invalid subPath %q: must not contain '.' or '..' segments", subPath)
+		}
+	}
+	clean := path.Clean(subPath)
+	if clean != subPath || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("invalid subPath %q: must be a clean relative path", subPath)
+	}
+	return clean, nil
+}
+
+// RepositorySubPath returns and validates the project's configured repository
+// subPath, or "" when the project has no repository or targets the root.
+func RepositorySubPath(p *appsv1alpha1.Project) (string, error) {
+	if p == nil || p.Spec.Repository == nil {
+		return "", nil
+	}
+	return ValidateSubPath(p.Spec.Repository.SubPath)
+}
+
+// RepoPath translates a working-copy relative path into a repository-relative
+// path under subPath. When subPath is empty, relPath is returned unchanged.
+func RepoPath(subPath, relPath string) string {
+	if subPath == "" {
+		return relPath
+	}
+	if relPath == "" {
+		return subPath
+	}
+	return subPath + "/" + relPath
+}
+
+// StripSubPath strips a validated subPath prefix from a repository-relative
+// path, returning the working-copy path and true when repoPath lies strictly
+// beneath subPath. When subPath is empty, repoPath is returned unchanged.
+func StripSubPath(subPath, repoPath string) (string, bool) {
+	if subPath == "" {
+		return repoPath, true
+	}
+	prefix := subPath + "/"
+	if !strings.HasPrefix(repoPath, prefix) {
+		return "", false
+	}
+	trimmed := strings.TrimPrefix(repoPath, prefix)
+	if trimmed == "" {
+		return "", false
+	}
+	return trimmed, true
+}
+
+// SubPathSlug turns a validated subPath (for example "addons/billing") into a
+// workflow-filename slug ("addons-billing").
+func SubPathSlug(subPath string) string {
+	if subPath == "" {
+		return ""
+	}
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(subPath) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevDash = false
+		} else if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	return strings.TrimRight(b.String(), "-")
+}

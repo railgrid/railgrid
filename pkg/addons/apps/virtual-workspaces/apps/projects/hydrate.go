@@ -91,6 +91,10 @@ func (s *Server) hydrate(ctx context.Context, call verbs.Call, p *appsv1alpha1.P
 	if repositoryRef == "" {
 		return hydrateResponse{}, verbs.BadRequest("project has no Code repository to hydrate from")
 	}
+	subPath, err := bindings.RepositorySubPath(p)
+	if err != nil {
+		return hydrateResponse{}, verbs.BadRequest("%v", err)
+	}
 	scope := scopeOf(call, p)
 	// The checkout may take long enough for someone to write the working
 	// copy: the replacement is fenced on the revision read now.
@@ -101,6 +105,15 @@ func (s *Server) hydrate(ctx context.Context, call verbs.Call, p *appsv1alpha1.P
 	out, err := s.checkoutRepository(ctx, call, repositoryRef, strings.TrimSpace(ref))
 	if err != nil {
 		return hydrateResponse{}, err
+	}
+	if subPath != "" {
+		if reason, truncated := seed.CheckoutTruncated(out); truncated {
+			return hydrateResponse{}, fmt.Errorf("repository %q checkout was truncated (%s); cannot safely hydrate monorepo subPath %q", repositoryRef, reason, subPath)
+		}
+	}
+	out, err = seed.ScopeCheckout(out, subPath)
+	if err != nil {
+		return hydrateResponse{}, verbs.BadRequest("%v", err)
 	}
 	imported, err := seed.Import(ctx, files, scope, expected, out)
 	if err != nil {
@@ -211,6 +224,11 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 		verbs.WriteError(w, r, call, err)
 		return
 	}
+	subPath, err := bindings.RepositorySubPath(p)
+	if err != nil {
+		verbs.WriteError(w, r, call, verbs.BadRequest("%v", err))
+		return
+	}
 	scope := scopeOf(call, p)
 	current, err := files.SourceRevision(ctx, scope)
 	if err != nil {
@@ -225,6 +243,17 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 	out, err := s.checkoutRepository(ctx, call, repositoryRef, req.CommitSHA)
 	if err != nil {
 		verbs.WriteError(w, r, call, loadError(fmt.Errorf("checkout repository at commit %s: %w", req.CommitSHA, err), ""))
+		return
+	}
+	if subPath != "" {
+		if reason, truncated := seed.CheckoutTruncated(out); truncated {
+			verbs.WriteError(w, r, call, badGateway("repository %q checkout at commit %s was truncated (%s); cannot safely restore monorepo subPath %q", repositoryRef, req.CommitSHA, reason, subPath))
+			return
+		}
+	}
+	out, err = seed.ScopeCheckout(out, subPath)
+	if err != nil {
+		verbs.WriteError(w, r, call, verbs.BadRequest("%v", err))
 		return
 	}
 	tree, err := exactRestoreFiles(req.CommitSHA, out)

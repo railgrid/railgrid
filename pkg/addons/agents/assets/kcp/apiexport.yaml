@@ -719,7 +719,7 @@ spec:
   # projects & studios, workspace mcp endpoint, and non-assistant project verbs.
   - group: apps.ai.railgrid.ai
     name: projects
-    schema: v261218-d406626cc.projects.apps.ai.railgrid.ai
+    schema: v261229-3d5e03bb5.projects.apps.ai.railgrid.ai
     storage:
       crd: {}
   - group: apps.ai.railgrid.ai

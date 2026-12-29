@@ -45,8 +45,10 @@ package project
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +58,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
@@ -78,6 +81,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/util/metering"
@@ -294,8 +298,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if !p.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.finalize(ctx, c, scope, &p)
 	}
-	if err := r.blockPendingRepositoryBindingChange(ctx, scope, &p); err != nil {
-		return ctrl.Result{}, fmt.Errorf("check pending commit repository binding: %w", err)
+	published := bindings.IsPublished(&p)
+	if !published {
+		if err := r.blockPendingRepositoryBindingChange(ctx, scope, &p); err != nil {
+			return ctrl.Result{}, fmt.Errorf("check pending commit repository binding: %w", err)
+		}
 	}
 
 	// The finalizer comes before anything is created, so there is never an
@@ -326,7 +333,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	for _, env := range bound {
 		statuses := make([]appsv1alpha1.ProjectProviderBindingStatus, 0, len(env.bindings))
 		for _, binding := range env.bindings {
-			effective, err := effectiveBinding(&p, env.spec.Name, binding)
+			var publishedComps []bindings.PublishedComponent
+			var templateLoaded bool
+			if published && bindings.IsProduction(env.spec.Name, binding) {
+				var tmplErr error
+				publishedComps, templateLoaded, tmplErr = publishedTemplateComponents(ctx, c, &p, binding)
+				if tmplErr != nil {
+					if bindings.IsInvalid(tmplErr) {
+						statuses = append(statuses, bindings.InvalidStatus(binding, tmplErr))
+						continue
+					}
+					log.Info("Template for published binding could not be read; retrying", "binding", binding.Name, "err", tmplErr.Error())
+					retry = true
+					statuses = append(statuses, bindings.StatusOf(binding, nil))
+					continue
+				}
+			}
+			effective, err := effectiveBinding(&p, env.spec.Name, binding, publishedComps...)
 			if err == nil {
 				effective, err = bindings.WithActions(&p, env.spec.Name, effective, actions)
 			}
@@ -348,6 +371,34 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 				}
 				if effective, err = withKubeconfig(effective, addon.kubeconfig); err != nil {
 					statuses = append(statuses, bindings.InvalidStatus(binding, err))
+					continue
+				}
+				if published {
+					var promoted map[string]string
+					if p.Status.ProductionAddon != nil {
+						promoted = p.Status.ProductionAddon.PromotedImages
+					}
+					desiredImages, imgErr := publishedBindingImages(&p, effective, publishedComps, templateLoaded, promoted)
+					if imgErr != nil || len(promoted) == 0 || !maps.Equal(desiredImages, promoted) {
+						err := fmt.Errorf("published image(s) for production Instance %s require workspace-admin promotion (projects/promote) before rolling out", name)
+						addon.configuredProblem("ApprovalRequired", err.Error())
+						statuses = append(statuses, bindings.InvalidStatus(binding, err))
+						continue
+					}
+				}
+			}
+			// Pull credentials are minted only during promotion, where kcp
+			// authorizes the caller against the Connection (pullcredential.go).
+			// Fail closed rather than creating a production Instance without
+			// its pull secret and letting it hit ImagePullBackOff.
+			if published && bindings.IsProduction(env.spec.Name, binding) {
+				if connRef := strings.TrimSpace(p.Spec.Published.ConnectionRef); connRef != "" &&
+					(binding.ImagePullSecretRef == nil || strings.TrimSpace(binding.ImagePullSecretRef.Name) == "") {
+					err := fmt.Errorf("spec.published.connectionRef %q requires promotion (projects/promote) to mint an authorized registry pull credential", connRef)
+					addon.configuredProblem("PullCredentialRequired", err.Error())
+					st := bindings.InvalidStatus(binding, err)
+					st.Outputs[pullCredentialOutput] = err.Error()
+					statuses = append(statuses, st)
 					continue
 				}
 			}
@@ -442,6 +493,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		if err := c.Status().Update(ctx, &p); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+
+	// Lightweight published-image projects have neither a code Repository nor
+	// a working copy / development sandbox: skip repository provisioning,
+	// scaffold/repo seeding, CI build polling, and git commits altogether so
+	// they consume zero repository quota and require no code add-on.
+	if published {
+		if retry {
+			return ctrl.Result{}, errRetry
+		}
+		if quotaBlocked && (refreshIn == 0 || quotaRetryInterval < refreshIn) {
+			refreshIn = quotaRetryInterval
+		}
+		return ctrl.Result{RequeueAfter: refreshIn}, nil
 	}
 
 	// The Repository: created, or (an import) claimed. A claim that cannot
@@ -591,8 +656,11 @@ var errRetry = errors.New("some of the project's objects did not converge; retry
 // sandbox's carries the preview policy, production's the publishing policy
 // once one is set, and the add-on's own bindings carry the project's sign-in
 // settings. A Template without the access input drops it (ensureInstance).
-func effectiveBinding(p *appsv1alpha1.Project, environment string, binding appsv1alpha1.ProjectProviderBindingSpec) (appsv1alpha1.ProjectProviderBindingSpec, error) {
+func effectiveBinding(p *appsv1alpha1.Project, environment string, binding appsv1alpha1.ProjectProviderBindingSpec, components ...bindings.PublishedComponent) (appsv1alpha1.ProjectProviderBindingSpec, error) {
 	var err error
+	if binding, err = bindings.WithPublishedImages(p, environment, binding, components...); err != nil {
+		return binding, err
+	}
 	if bindings.IsDevelopment(environment, binding) {
 		if binding, err = bindings.WithAccess(binding, bindings.PreviewAccess(p)); err != nil {
 			return binding, err
@@ -604,6 +672,74 @@ func effectiveBinding(p *appsv1alpha1.Project, environment string, binding appsv
 		}
 	}
 	return bindings.WithAuthentication(p, environment, binding)
+}
+
+func publishedBindingImages(p *appsv1alpha1.Project, effective appsv1alpha1.ProjectProviderBindingSpec, components []bindings.PublishedComponent, templateLoaded bool, promoted map[string]string) (map[string]string, error) {
+	vals, err := bindings.Values(effective)
+	if err != nil {
+		return nil, err
+	}
+	keys := make(map[string]struct{})
+	if templateLoaded {
+		for _, comp := range components {
+			if k := strings.TrimSpace(comp.ImageInput); k != "" {
+				keys[k] = struct{}{}
+			}
+		}
+	} else if p.Spec.Published != nil {
+		for k := range p.Spec.Published.Images {
+			if k = strings.TrimSpace(k); k != "" {
+				keys[k] = struct{}{}
+			}
+		}
+		if strings.TrimSpace(p.Spec.Published.Image) != "" {
+			keys[bindings.DefaultPublishedImageInput] = struct{}{}
+		}
+	}
+	for k := range promoted {
+		if k = strings.TrimSpace(k); k != "" {
+			keys[k] = struct{}{}
+		}
+	}
+	out := make(map[string]string, len(keys))
+	for k := range keys {
+		if v, _ := vals[k].(string); strings.TrimSpace(v) != "" {
+			out[k] = strings.TrimSpace(v)
+		}
+	}
+	return out, nil
+}
+
+// publishedTemplateComponents resolves the image components declared by the
+// Template backing a published production binding using the same helper as
+// promote (templateinfo.PublishedComponents). When the Template is absent or
+// the infrastructure kind is unavailable, it returns templateLoaded=false so
+// WithPublishedImages and publishedBindingImages fall back safely.
+func publishedTemplateComponents(ctx context.Context, c client.Client, p *appsv1alpha1.Project, binding appsv1alpha1.ProjectProviderBindingSpec) ([]bindings.PublishedComponent, bool, error) {
+	templateName := strings.TrimSpace(binding.Template)
+	if templateName == "" {
+		templateName = bindings.EffectiveTemplateName(p)
+	}
+	if templateName == "" {
+		return nil, false, nil
+	}
+	info, err := templateinfo.Read(ctx, c, templateName)
+	if err != nil {
+		if apierrors.IsNotFound(err) || kindUnavailable(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	comps := templateinfo.PublishedComponents(info, p.Spec.Published)
+	if len(comps) > 0 {
+		return comps, true, nil
+	}
+	props, _ := info.ProductionSchema["properties"].(map[string]any)
+	if len(props) > 0 && p.Spec.Published != nil && strings.TrimSpace(p.Spec.Published.Image) != "" {
+		return nil, true, &bindings.InvalidError{Err: fmt.Errorf("template %q has no %q input in its schema; configure image input(s) in spec.published.images",
+			templateName, bindings.DefaultPublishedImageInput)}
+	}
+	return nil, true, nil
 }
 
 // ensureInstance creates a binding's Instance, or brings the one there to
@@ -706,18 +842,76 @@ type boundEnv struct {
 // environment: development and production alike. Promotion appends the
 // production binding to the spec, and converging it here is what provisions
 // production.
+//
+// In published-image mode (spec.published), development sandbox bindings are
+// skipped so no dev Instance is provisioned; when spec.published.addonRequest
+// is declared and no production binding is present in spec.environments, a
+// production binding is synthesized so approved published add-on installs
+// converge once status.productionAddon authorizes the request.
 func providerBindings(p *appsv1alpha1.Project) []boundEnv {
+	published := bindings.IsPublished(p)
 	var out []boundEnv
+	hasProduction := false
 	for _, env := range p.Spec.Environments {
 		var owned []appsv1alpha1.ProjectProviderBindingSpec
 		for _, binding := range env.Bindings {
-			if binding.Kind == appsv1alpha1.ProjectBindingKindProviderResource && binding.ResourceRef != nil {
-				owned = append(owned, binding)
+			if binding.Kind != appsv1alpha1.ProjectBindingKindProviderResource || binding.ResourceRef == nil {
+				continue
 			}
+			if published && bindings.IsDevelopment(env.Name, binding) {
+				continue
+			}
+			if bindings.IsProduction(env.Name, binding) {
+				hasProduction = true
+			}
+			owned = append(owned, binding)
 		}
 		if len(owned) > 0 {
 			out = append(out, boundEnv{spec: env, bindings: owned})
 		}
 	}
+	if published && !hasProduction && strings.TrimSpace(p.Spec.Published.AddonRequest) != "" {
+		if binding, ok := synthesizedProductionBinding(p); ok {
+			out = append(out, boundEnv{
+				spec: appsv1alpha1.ProjectEnvironmentSpec{
+					Name:      bindings.ProductionEnvironment,
+					Mode:      appsv1alpha1.ProjectEnvironmentModeArtifact,
+					Promotion: appsv1alpha1.ProjectPromotionManual,
+					Bindings:  []appsv1alpha1.ProjectProviderBindingSpec{binding},
+				},
+				bindings: []appsv1alpha1.ProjectProviderBindingSpec{binding},
+			})
+		}
+	}
 	return out
+}
+
+func synthesizedProductionBinding(p *appsv1alpha1.Project) (appsv1alpha1.ProjectProviderBindingSpec, bool) {
+	if p == nil || p.Spec.Published == nil {
+		return appsv1alpha1.ProjectProviderBindingSpec{}, false
+	}
+	name := bindings.ProductionInstanceName(p)
+	if name == "" {
+		return appsv1alpha1.ProjectProviderBindingSpec{}, false
+	}
+	raw, err := json.Marshal(map[string]any{
+		"name":         name,
+		"railgridMode": "production",
+	})
+	if err != nil {
+		return appsv1alpha1.ProjectProviderBindingSpec{}, false
+	}
+	return appsv1alpha1.ProjectProviderBindingSpec{
+		Name:     bindings.ProductionBinding,
+		Provider: bindings.DevelopmentProvider,
+		Kind:     appsv1alpha1.ProjectBindingKindProviderResource,
+		Template: strings.TrimSpace(p.Spec.Published.Template),
+		ResourceRef: &appsv1alpha1.ProjectProviderResourceReference{
+			Name:       name,
+			APIVersion: templateinfo.InstanceAPIVersion,
+			Kind:       templateinfo.InstanceKind,
+			Resource:   templateinfo.InstanceResource,
+		},
+		Values: runtime.RawExtension{Raw: raw},
+	}, true
 }

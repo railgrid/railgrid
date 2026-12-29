@@ -6,16 +6,24 @@ name: Build
 # whose first stage builds the pages. Pushes happen on main (latest +
 # sha-<commit>) and on v* tags (<tag> + latest); PRs run the checks only.
 #
-# The image is ghcr.io/<owner>/<repo>/addon. Railgrid finds a commit's build
-# as the repository's package "<repo>/<component>" with a version tagged
-# sha-<full commit sha>; keep that shape. workflow_dispatch lets it re-run a
-# build without a code change.
+# The image is ghcr.io/<owner>/<repo>/addon (or
+# ghcr.io/<owner>/<repo>/<subpath>/addon when ADDON_SUBPATH is set for a
+# monorepo subdirectory matching Project.spec.repository.subPath). Railgrid
+# finds a commit's build as the repository's package "<repo>/<component>" (or
+# "<repo>/<subpath>/<component>") with a version tagged sha-<full commit sha>;
+# keep that shape. workflow_dispatch lets it re-run a build without a code
+# change.
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+env:
+  # Optional relative subdirectory when this add-on lives inside a monorepo
+  # (for example "addons/billing"). Leave empty when at the repository root.
+  ADDON_SUBPATH: ""
 
 permissions:
   contents: read
@@ -46,27 +54,53 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Compute paths
+        id: paths
+        shell: bash
+        run: |
+          subpath="$ADDON_SUBPATH"
+          while [[ "$subpath" == /* ]]; do subpath="${subpath#/}"; done
+          while [[ "$subpath" == */ ]]; do subpath="${subpath%/}"; done
+          if [[ -n "$subpath" ]]; then
+            echo "dir=${subpath}" >> "$GITHUB_OUTPUT"
+            echo "go_mod=${subpath}/go.mod" >> "$GITHUB_OUTPUT"
+            echo "go_sum=${subpath}/go.sum" >> "$GITHUB_OUTPUT"
+            echo "bin=${subpath}/bin" >> "$GITHUB_OUTPUT"
+            echo "makefile=${subpath}/Makefile" >> "$GITHUB_OUTPUT"
+          else
+            echo "dir=." >> "$GITHUB_OUTPUT"
+            echo "go_mod=go.mod" >> "$GITHUB_OUTPUT"
+            echo "go_sum=go.sum" >> "$GITHUB_OUTPUT"
+            echo "bin=bin" >> "$GITHUB_OUTPUT"
+            echo "makefile=Makefile" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ steps.paths.outputs.go_mod }}
+          cache-dependency-path: ${{ steps.paths.outputs.go_sum }}
 
       - name: Cache bin/
         uses: actions/cache@v4
         with:
-          path: bin
-          key: ${{ runner.os }}-${{ runner.arch }}-bin-${{ hashFiles('Makefile') }}
+          path: ${{ steps.paths.outputs.bin }}
+          key: ${{ runner.os }}-${{ runner.arch }}-bin-${{ hashFiles(steps.paths.outputs.makefile) }}
 
       - name: Generated code is up to date
+        working-directory: ${{ steps.paths.outputs.dir }}
         run: make verify-generate
 
       - name: Vet
+        working-directory: ${{ steps.paths.outputs.dir }}
         run: make vet
 
       - name: Test
+        working-directory: ${{ steps.paths.outputs.dir }}
         run: go test ./...
 
       - name: Build
+        working-directory: ${{ steps.paths.outputs.dir }}
         run: CGO_ENABLED=0 go build -trimpath ./...
 
   check-portal:
@@ -76,6 +110,21 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Compute paths
+        id: paths
+        shell: bash
+        run: |
+          subpath="$ADDON_SUBPATH"
+          while [[ "$subpath" == /* ]]; do subpath="${subpath#/}"; done
+          while [[ "$subpath" == */ ]]; do subpath="${subpath%/}"; done
+          if [[ -n "$subpath" ]]; then
+            echo "dir=${subpath}" >> "$GITHUB_OUTPUT"
+            echo "lockfile=${subpath}/portal/package-lock.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "dir=." >> "$GITHUB_OUTPUT"
+            echo "lockfile=portal/package-lock.json" >> "$GITHUB_OUTPUT"
+          fi
+
       # The pages (portal/): npm's download cache is kept between runs, keyed
       # by the lockfile; node_modules itself is installed fresh (npm ci).
       - name: Set up Node
@@ -83,12 +132,14 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: portal/package-lock.json
+          cache-dependency-path: ${{ steps.paths.outputs.lockfile }}
 
       - name: Test
+        working-directory: ${{ steps.paths.outputs.dir }}
         run: make portal-test
 
       - name: Typecheck and build
+        working-directory: ${{ steps.paths.outputs.dir }}
         run: make portal
 
   build:
@@ -105,7 +156,17 @@ jobs:
         shell: bash
         run: |
           repo="${GITHUB_REPOSITORY,,}"
-          echo "name=ghcr.io/${repo}/addon" >> "$GITHUB_OUTPUT"
+          subpath="$ADDON_SUBPATH"
+          while [[ "$subpath" == /* ]]; do subpath="${subpath#/}"; done
+          while [[ "$subpath" == */ ]]; do subpath="${subpath%/}"; done
+          if [[ -n "$subpath" ]]; then
+            subpath_lower="${subpath,,}"
+            echo "name=ghcr.io/${repo}/${subpath_lower}/addon" >> "$GITHUB_OUTPUT"
+            echo "context=${subpath}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=ghcr.io/${repo}/addon" >> "$GITHUB_OUTPUT"
+            echo "context=." >> "$GITHUB_OUTPUT"
+          fi
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
@@ -125,7 +186,7 @@ jobs:
       - name: Build and push image
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ steps.image.outputs.context }}
           # Multi-arch so the image also runs on arm64 clusters. Both build
           # stages run on $BUILDPLATFORM (cross-compiling Go), and the final
           # distroless stage has no RUN steps, so QEMU is not needed.

@@ -46,6 +46,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
 	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -91,6 +92,10 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 	if r.Files == nil {
 		return seedResult{}, nil
 	}
+	subPath, err := bindings.RepositorySubPath(p)
+	if err != nil {
+		return seedResult{condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Invalid repository subPath: "+err.Error())}, nil
+	}
 	recorded := appsv1alpha1.ProjectSeedStatus{}
 	if p.Status.Seed != nil {
 		recorded = *p.Status.Seed
@@ -125,7 +130,7 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 				if !repositoryReady(repo) {
 					return seedResult{condition: seedCondition(metav1.ConditionFalse, SeedPendingReason, "Waiting for the repository to be ready")}, nil
 				}
-				imported, err := r.importRepository(ctx, c, cluster, scope, p, repo)
+				imported, err := r.importRepository(ctx, c, cluster, scope, p, repo, subPath)
 				if err != nil {
 					return seedResult{condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Repository import incomplete: "+err.Error())}, err
 				}
@@ -146,12 +151,16 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 		if adopted {
 			// An imported tree rarely has the Template's build workflow, and
 			// without it nothing builds an image: that one file is added.
-			workflow, err := seed.BuildWorkflow(ctx, r.Files, scope, t, r.Fetch)
-			if err != nil {
-				return seedResult{seed: &next, condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Build workflow not added: "+err.Error())}, err
-			}
-			if workflow != "" {
-				messages = append(messages, "Added the template's build workflow "+workflow)
+			// Monorepo subPath projects skip this because GitHub Actions
+			// workflows live at the repository root outside subPath.
+			if subPath == "" {
+				workflow, err := seed.BuildWorkflow(ctx, r.Files, scope, t, r.Fetch)
+				if err != nil {
+					return seedResult{seed: &next, condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Build workflow not added: "+err.Error())}, err
+				}
+				if workflow != "" {
+					messages = append(messages, "Added the template's build workflow "+workflow)
+				}
 			}
 		} else {
 			seeded, err := seed.Scaffold(ctx, r.Files, scope, t, r.Fetch)
@@ -183,7 +192,7 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 // status.seed.importing before the tree is written, so a pass that dies
 // after the write knows what landed. ctx carries the working copy's ledger
 // (Reconcile).
-func (r *Reconciler) importRepository(ctx context.Context, c client.Client, cluster string, scope appsworkspace.Scope, p *appsv1alpha1.Project, repo *unstructured.Unstructured) (seed.Imported, error) {
+func (r *Reconciler) importRepository(ctx context.Context, c client.Client, cluster string, scope appsworkspace.Scope, p *appsv1alpha1.Project, repo *unstructured.Unstructured, subPath string) (seed.Imported, error) {
 	expected, err := r.Files.SourceRevision(ctx, scope)
 	if err != nil {
 		return seed.Imported{}, fmt.Errorf("reading the working copy's revision: %w", err)
@@ -195,6 +204,15 @@ func (r *Reconciler) importRepository(ctx context.Context, c client.Client, clus
 	out, err := checkout(ctx, codecommit.CheckoutRequest{Cluster: cluster, RepositoryRef: repo.GetName(), RepositoryUID: string(repo.GetUID())})
 	if err != nil {
 		return seed.Imported{}, fmt.Errorf("checking out repository %q: %w", repo.GetName(), err)
+	}
+	if subPath != "" {
+		if reason, truncated := seed.CheckoutTruncated(out); truncated {
+			return seed.Imported{}, fmt.Errorf("repository %q checkout was truncated (%s); cannot safely import monorepo subPath %q", repo.GetName(), reason, subPath)
+		}
+	}
+	out, err = seed.ScopeCheckout(out, subPath)
+	if err != nil {
+		return seed.Imported{}, fmt.Errorf("scoping repository %q to subPath %q: %w", repo.GetName(), subPath, err)
 	}
 	intent := &appsv1alpha1.ProjectSeedImport{RepositoryUID: string(repo.GetUID()), CommitSHA: out.CommitSHA}
 	if err := r.updateStatus(ctx, c, p, func(status *appsv1alpha1.ProjectStatus) {

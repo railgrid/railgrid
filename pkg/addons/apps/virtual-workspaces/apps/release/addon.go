@@ -38,6 +38,7 @@ package release
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -182,10 +183,15 @@ func (s *server) mayPromoteAddon(ctx context.Context, call verbs.Call) (dynamic.
 // as the caller, and records it in the Project's status. A request the hub
 // refused stops the promotion: its message says why, and it is never tried
 // again.
-func ensureProductionAddon(ctx context.Context, call verbs.Call, callers dynamic.Interface, p *appsv1alpha1.Project) error {
+func ensureProductionAddon(ctx context.Context, call verbs.Call, callers dynamic.Interface, p *appsv1alpha1.Project, images map[string]string) error {
 	recorded := ""
 	if p.Status.ProductionAddon != nil {
-		recorded = p.Status.ProductionAddon.Request
+		recorded = strings.TrimSpace(p.Status.ProductionAddon.Request)
+	}
+	if p.Spec.Published != nil {
+		if requested := strings.TrimSpace(p.Spec.Published.AddonRequest); requested != "" {
+			recorded = requested
+		}
 	}
 	ar, err := addonrequests.EnsureProduction(ctx, callers, call.Caller.GetName(), p, recorded)
 	if err != nil {
@@ -194,12 +200,22 @@ func ensureProductionAddon(ctx context.Context, call verbs.Call, callers dynamic
 	if ar.Status.Phase == extensionsv1alpha1.AddonRequestPhaseFailed {
 		return &validationError{fmt.Sprintf("the hub refused the production add-on %s: %s Delete the AddonRequest %s and promote again.", ar.Name, ar.Status.Message, ar.Name)}
 	}
+	var approvedImages map[string]string
+	if bindings.IsPublished(p) {
+		approvedImages = maps.Clone(images)
+	}
 	if p.Status.ProductionAddon != nil && p.Status.ProductionAddon.Request == ar.Name && p.Status.ProductionAddon.RequestUID == string(ar.UID) {
-		return nil
+		if !bindings.IsPublished(p) || maps.Equal(p.Status.ProductionAddon.PromotedImages, approvedImages) {
+			return nil
+		}
+		record := *p.Status.ProductionAddon.DeepCopy()
+		record.PromotedImages = approvedImages
+		return recordProductionAddon(ctx, call.Workspace.Client, p, record)
 	}
 	author := ar.Annotations[extensionsv1alpha1.AddonRequestAuthorAnnotation]
 	return recordProductionAddon(ctx, call.Workspace.Client, p, appsv1alpha1.ProjectProductionAddonStatus{
 		Request: ar.Name, RequestUID: string(ar.UID), DisplayName: ar.Spec.DisplayName, Author: author,
+		PromotedImages: approvedImages,
 	})
 }
 

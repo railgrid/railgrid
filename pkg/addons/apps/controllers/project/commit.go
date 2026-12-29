@@ -231,6 +231,11 @@ func (r *Reconciler) commitWorkspace(ctx context.Context, c client.Client, scope
 	if b == nil || strings.TrimSpace(b.RepositoryRef) == "" {
 		return commitOutcome{}, nil
 	}
+	subPath, err := bindings.RepositorySubPath(p)
+	if err != nil {
+		klog.FromContext(ctx).Info("Skipping working-copy commit due to invalid repository subPath", "project", p.Name, "err", err.Error())
+		return commitOutcome{dirty: true}, nil
+	}
 
 	sourceRevision, err := r.Files.SourceRevision(ctx, scope)
 	if err != nil {
@@ -270,7 +275,11 @@ func (r *Reconciler) commitWorkspace(ctx context.Context, c client.Client, scope
 
 	writtenPaths := make([]string, 0, len(bundle.files))
 	for _, f := range bundle.files {
-		writtenPaths = append(writtenPaths, f.Path)
+		writtenPaths = append(writtenPaths, bindings.RepoPath(subPath, f.Path))
+	}
+	deletedRepoPaths := make([]string, 0, len(bundle.deletePaths))
+	for _, dp := range bundle.deletePaths {
+		deletedRepoPaths = append(deletedRepoPaths, bindings.RepoPath(subPath, dp))
 	}
 	digest, err := r.Files.WorkspaceDigest(ctx, scope, bundle.committed)
 	if err != nil {
@@ -283,7 +292,7 @@ func (r *Reconciler) commitWorkspace(ctx context.Context, c client.Client, scope
 	if err := r.Files.VerifySourceRevision(ctx, scope, sourceRevision); err != nil {
 		return commitOutcome{dirty: true, retry: true}, nil
 	}
-	message := commitMessage(writtenPaths, bundle.deletePaths)
+	message := commitMessage(writtenPaths, deletedRepoPaths)
 	requestID := uuid.NewString()
 	code := r.code()
 	staged, err := code.StageBundle(ctx, codecommit.Request{
@@ -291,7 +300,7 @@ func (r *Reconciler) commitWorkspace(ctx context.Context, c client.Client, scope
 		RepositoryRef: b.RepositoryRef,
 		RepositoryUID: string(repo.GetUID()),
 		Message:       message,
-		Files:         bundle.wireFiles(),
+		Files:         bundle.wireFiles(subPath),
 	})
 	if err != nil {
 		return commitOutcome{dirty: true, retry: true}, fmt.Errorf("stage workspace commit: %w", err)
@@ -364,12 +373,16 @@ type commitBundle struct {
 }
 
 // wireFiles is the bundle as the commit verb's files: the writes, and the
-// deletions as {path, delete}.
-func (b commitBundle) wireFiles() []codecommit.File {
+// deletions as {path, delete}, translated under subPath when targeting a
+// monorepo subdirectory.
+func (b commitBundle) wireFiles(subPath string) []codecommit.File {
 	out := make([]codecommit.File, 0, len(b.files)+len(b.deletePaths))
-	out = append(out, b.files...)
-	for _, path := range b.deletePaths {
-		out = append(out, codecommit.File{Path: path, Delete: true})
+	for _, f := range b.files {
+		f.Path = bindings.RepoPath(subPath, f.Path)
+		out = append(out, f)
+	}
+	for _, p := range b.deletePaths {
+		out = append(out, codecommit.File{Path: bindings.RepoPath(subPath, p), Delete: true})
 	}
 	return out
 }
@@ -768,6 +781,12 @@ func validatePendingCommitBinding(p *appsv1alpha1.Project, repo *unstructured.Un
 		return &pendingCommitBindingError{
 			reason:  "RepositoryBindingChanged",
 			message: "The Project repository binding changed after this commit was saved. Restore the original binding or review the saved request before retrying.",
+		}
+	}
+	if _, err := bindings.ValidateSubPath(p.Spec.Repository.SubPath); err != nil {
+		return &pendingCommitBindingError{
+			reason:  "InvalidRepositorySubPath",
+			message: err.Error(),
 		}
 	}
 	if repo == nil || strings.TrimSpace(string(repo.GetUID())) == "" || string(repo.GetUID()) != pending.RepositoryUID {

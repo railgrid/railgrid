@@ -93,6 +93,9 @@ func (r *Reconciler) reconcileBuild(ctx context.Context, c client.Client, p *app
 	if repository == "" || p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
 		return buildResult{set: true}, pruneBuildRequests(ctx, c, p, "")
 	}
+	if _, err := bindings.RepositorySubPath(p); err != nil {
+		return buildResult{set: true}, pruneBuildRequests(ctx, c, p, "")
+	}
 	commit, err := buildrun.CurrentCommitSHA(ctx, c, repository)
 	if err != nil {
 		return buildResult{}, err

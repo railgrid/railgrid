@@ -378,9 +378,12 @@ func Desired(p *appsv1alpha1.Project, binding appsv1alpha1.ProjectProviderBindin
 	if name == "" {
 		return nil, gvr, &InvalidError{Err: fmt.Errorf("binding %q has no object name", binding.Name)}
 	}
-	template := ""
-	if p != nil && p.Spec.Template != nil {
+	template := strings.TrimSpace(binding.Template)
+	if template == "" && p != nil && p.Spec.Template != nil {
 		template = strings.TrimSpace(p.Spec.Template.Name)
+	}
+	if template == "" && p != nil && p.Spec.Published != nil {
+		template = strings.TrimSpace(p.Spec.Published.Template)
 	}
 	if template == "" {
 		return nil, gvr, &InvalidError{Err: fmt.Errorf("binding %q: the project names no template, and an Instance needs one", binding.Name)}

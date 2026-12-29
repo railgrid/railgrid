@@ -127,18 +127,50 @@ func CurrentCommitSHA(ctx context.Context, reader client.Reader, repository stri
 }
 
 // WorkflowCandidates is the workflow the project's Template declares, or the
-// two the projects of a Template that declares none used.
+// two the projects of a Template that declares none used. When the project
+// targets a monorepo subPath, per-subPath workflow names (for example
+// "build-addons-billing.yaml") are tried before the shared root workflow name.
 func WorkflowCandidates(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) ([]string, error) {
+	subPath, err := bindings.RepositorySubPath(p)
+	if err != nil {
+		return nil, err
+	}
+	base := []string{DefaultWorkflow, LegacyWorkflow}
 	if p != nil && p.Spec.Template != nil && strings.TrimSpace(p.Spec.Template.Name) != "" {
 		info, err := templateinfo.Read(ctx, reader, p.Spec.Template.Name)
 		if err != nil {
 			return nil, err
 		}
 		if info.BuildWorkflowPath != "" {
-			return []string{path.Base(info.BuildWorkflowPath)}, nil
+			base = []string{path.Base(info.BuildWorkflowPath)}
 		}
 	}
-	return []string{DefaultWorkflow, LegacyWorkflow}, nil
+	if subPath == "" {
+		return base, nil
+	}
+	slug := bindings.SubPathSlug(subPath)
+	if slug == "" {
+		return base, nil
+	}
+	out := make([]string, 0, len(base)*2)
+	seen := make(map[string]struct{}, len(base)*2)
+	add := func(name string) {
+		if _, dup := seen[name]; !dup {
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+	}
+	for _, wf := range base {
+		ext := path.Ext(wf)
+		stem := strings.TrimSuffix(wf, ext)
+		if stem != "" {
+			add(stem + "-" + slug + ext)
+		}
+	}
+	for _, wf := range base {
+		add(wf)
+	}
+	return out, nil
 }
 
 // RequestName is the RepositoryBuildStatus of p's run of workflow at commit:
