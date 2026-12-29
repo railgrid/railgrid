@@ -21,9 +21,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/apiserver/pkg/authentication/user"
@@ -143,7 +143,7 @@ func TestEnrichAuthenticatedUser(t *testing.T) {
 	})
 }
 
-func TestEnrichAuthenticatedUserCachesLookupsAndAvoidsDuplicateBeginRPCs(t *testing.T) {
+func TestEnrichAuthenticatedUserLiveLookupsAndAvoidsDuplicateBeginRPCs(t *testing.T) {
 	oidcUser := &tenancyv1alpha1.User{
 		ObjectMeta: metav1.ObjectMeta{Name: "user-alice"},
 		Spec: tenancyv1alpha1.UserSpec{
@@ -172,7 +172,7 @@ func TestEnrichAuthenticatedUserCachesLookupsAndAvoidsDuplicateBeginRPCs(t *test
 	base := authenticator.RequestFunc(func(*http.Request) (*authenticator.Response, bool, error) {
 		return &authenticator.Response{User: &user.DefaultInfo{Name: "railgrid:alice@example.com"}}, true, nil
 	})
-	authn := enrichAuthenticatedUserWithTTL(base, cs.TenantsV1alpha1(), 50*time.Millisecond)
+	authn := enrichAuthenticatedUser(base, cs.TenantsV1alpha1())
 
 	call := func(path string) (*authenticator.Response, context.Context) {
 		t.Helper()
@@ -185,16 +185,15 @@ func TestEnrichAuthenticatedUserCachesLookupsAndAvoidsDuplicateBeginRPCs(t *test
 		return resp, genericapirequest.WithUser(ctx, resp.User)
 	}
 
-	// First workspace-scoped call populates User cache and fetches live UserMembershipIndex (2 RPCs).
+	// Workspace-scoped call reads User and UserMembershipIndex live (2 RPCs);
+	// passing the wrapped user into resource.Begin performs 0 extra RPCs.
 	resp1, ctx1 := call("/services/tenancy/clusters/o1:w1/apis/tenants.railgrid.ai/v1alpha1/memberships")
 	if got := len(cs.Actions()); got != 2 {
-		t.Fatalf("first call actions = %d, want 2 (Users list + index get): %+v", got, cs.Actions())
+		t.Fatalf("workspace-scoped call actions = %d, want 2 (Users list + index get): %+v", got, cs.Actions())
 	}
 	if virtualworkspace.ExtraValue(resp1.User, virtualworkspace.ExtraWorkspaceRole) != "member" {
 		t.Fatalf("first call role = %q, want member", virtualworkspace.ExtraValue(resp1.User, virtualworkspace.ExtraWorkspaceRole))
 	}
-
-	// Passing the hub-authenticated user directly into resource.Begin performs 0 extra RPCs.
 	req, err := resource.Begin(ctx1, cs.TenantsV1alpha1())
 	if err != nil {
 		t.Fatal(err)
@@ -206,17 +205,27 @@ func TestEnrichAuthenticatedUserCachesLookupsAndAvoidsDuplicateBeginRPCs(t *test
 		t.Fatalf("Begin issued duplicate RPCs (total actions = %d, want 2): %+v", got, cs.Actions())
 	}
 
-	// Subsequent calls within TTL reuse cached User metadata, while reading
-	// UserMembershipIndex live (1 additional RPC per workspace-scoped call).
-	resp2, _ := call("/services/tenancy/clusters/o1:w2/apis/tenants.railgrid.ai/v1alpha1/memberships")
-	if virtualworkspace.ExtraValue(resp2.User, virtualworkspace.ExtraWorkspaceRole) != "admin" {
-		t.Fatalf("o1:w2 role = %q, want admin", virtualworkspace.ExtraValue(resp2.User, virtualworkspace.ExtraWorkspaceRole))
+	// Non-workspace-scoped call reads User live in auth and index once in Begin (2 RPCs total).
+	cs.ClearActions()
+	respOrg, ctxOrg := call("/services/tenancy/clusters/o1/apis/tenants.railgrid.ai/v1alpha1/workspaces")
+	if got := len(cs.Actions()); got != 1 || cs.Actions()[0].GetResource().Resource != "users" {
+		t.Fatalf("non-workspace auth actions = %+v, want single users list", cs.Actions())
 	}
-	if got := len(cs.Actions()); got != 3 {
-		t.Fatalf("warm second call actions = %d, want 3 (cached User + live index get): %+v", got, cs.Actions())
+	if virtualworkspace.ExtraValue(respOrg.User, virtualworkspace.ExtraUserID) != "user-alice" {
+		t.Fatalf("non-workspace call userId = %q, want user-alice", virtualworkspace.ExtraValue(respOrg.User, virtualworkspace.ExtraUserID))
+	}
+	reqOrg, err := resource.Begin(ctxOrg, cs.TenantsV1alpha1())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reqOrg.User != "user-alice" || reqOrg.OrgRole("o1") != tenancyv1alpha1.MembershipRoleAdmin {
+		t.Fatalf("Begin org request = %+v, want user-alice admin in o1", reqOrg)
+	}
+	if got := len(cs.Actions()); got != 2 || cs.Actions()[1].GetResource().Resource != "usermembershipindices" {
+		t.Fatalf("non-workspace auth+Begin actions = %+v, want users list + single index get", cs.Actions())
 	}
 
-	// Membership grants and revocations take effect immediately even while User cache is warm.
+	// Membership grants and revocations take effect immediately.
 	updatedIdx := aliceIdx.DeepCopy()
 	updatedIdx.Spec.Entries = []tenancyv1alpha1.MembershipIndexEntry{
 		{OrgUUID: "o1", WorkspaceUUID: "w1", Role: tenancyv1alpha1.MembershipRoleAdmin},
@@ -224,7 +233,6 @@ func TestEnrichAuthenticatedUserCachesLookupsAndAvoidsDuplicateBeginRPCs(t *test
 	if _, err := cs.TenantsV1alpha1().UserMembershipIndices().Update(context.Background(), updatedIdx, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	cs.ClearActions()
 	resp3, ctx3 := call("/services/tenancy/clusters/o1:w1/apis/tenants.railgrid.ai/v1alpha1/memberships")
 	if virtualworkspace.ExtraValue(resp3.User, virtualworkspace.ExtraWorkspaceRole) != "admin" {
 		t.Fatalf("promoted o1:w1 role = %q, want admin immediately", virtualworkspace.ExtraValue(resp3.User, virtualworkspace.ExtraWorkspaceRole))
@@ -241,14 +249,58 @@ func TestEnrichAuthenticatedUserCachesLookupsAndAvoidsDuplicateBeginRPCs(t *test
 	if err != nil || req4.WorkspaceRole("o1", "w2") != "" {
 		t.Fatalf("Begin revoked role = (%+v, %v), want empty", req4, err)
 	}
-	if got := len(cs.Actions()); got != 2 {
-		t.Fatalf("warm membership mutation calls actions = %d, want 2 (live index gets only): %+v", got, cs.Actions())
+
+	// Setting DeletionTimestamp immediately stops enrichment and causes Begin to return 401.
+	now := metav1.Now()
+	deleting := oidcUser.DeepCopy()
+	deleting.DeletionTimestamp = &now
+	if _, err := cs.TenantsV1alpha1().Users().Update(context.Background(), deleting, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	respDel, ctxDel := call("/services/tenancy/clusters/o1:w1/apis/tenants.railgrid.ai/v1alpha1/memberships")
+	if got := virtualworkspace.ExtraValue(respDel.User, virtualworkspace.ExtraUserID); got != "" {
+		t.Fatalf("deleting user should not receive UserID extra, got %q", got)
+	}
+	if _, err := resource.Begin(ctxDel, cs.TenantsV1alpha1()); !apierrors.IsUnauthorized(err) {
+		t.Fatalf("Begin for deleting user err = %v, want Unauthorized", err)
 	}
 
-	// After TTL expires, User cache refreshes as well.
-	time.Sleep(70 * time.Millisecond)
-	_, _ = call("/services/tenancy/clusters/o1:w1/apis/tenants.railgrid.ai/v1alpha1/memberships")
-	if got := len(cs.Actions()); got != 4 {
-		t.Fatalf("post-TTL call actions = %d, want 4 (Users list + live index get): %+v", got, cs.Actions())
+	// Re-creating a new User for the same RBAC identity resolves immediately to the new account.
+	if err := cs.TenantsV1alpha1().Users().Delete(context.Background(), "user-alice", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	newUser := &tenancyv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-alice-2"},
+		Spec: tenancyv1alpha1.UserSpec{
+			Email:        "alice@example.com",
+			Name:         "Alice Rejoined",
+			RBACIdentity: "railgrid:alice@example.com",
+		},
+	}
+	identity.SetRBACIdentityLabel(newUser)
+	if _, err := cs.TenantsV1alpha1().Users().Create(context.Background(), newUser, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	newIdx := &tenancyv1alpha1.UserMembershipIndex{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-alice-2"},
+		Spec: tenancyv1alpha1.UserMembershipIndexSpec{
+			Entries: []tenancyv1alpha1.MembershipIndexEntry{
+				{OrgUUID: "o1", WorkspaceUUID: "w1", Role: tenancyv1alpha1.MembershipRoleAdmin},
+			},
+		},
+	}
+	if _, err := cs.TenantsV1alpha1().UserMembershipIndices().Create(context.Background(), newIdx, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	respNew, ctxNew := call("/services/tenancy/clusters/o1:w1/apis/tenants.railgrid.ai/v1alpha1/memberships")
+	if got := virtualworkspace.ExtraValue(respNew.User, virtualworkspace.ExtraUserID); got != "user-alice-2" {
+		t.Fatalf("recreated user UserID = %q, want user-alice-2", got)
+	}
+	if got := virtualworkspace.ExtraValue(respNew.User, virtualworkspace.ExtraWorkspaceRole); got != "admin" {
+		t.Fatalf("recreated user WorkspaceRole = %q, want admin", got)
+	}
+	reqNew, err := resource.Begin(ctxNew, cs.TenantsV1alpha1())
+	if err != nil || reqNew.User != "user-alice-2" || reqNew.WorkspaceRole("o1", "w1") != "admin" {
+		t.Fatalf("Begin for recreated user = (%+v, %v), want user-alice-2 admin in o1:w1", reqNew, err)
 	}
 }

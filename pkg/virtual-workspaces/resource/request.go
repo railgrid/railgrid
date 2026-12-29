@@ -116,13 +116,13 @@ type Request struct {
 	prefix string
 }
 
-// AuthenticatedUser wraps a hub-verified user.Info alongside the resolved
+// AuthenticatedUser wraps a hub-verified user.Info alongside the live
 // User metadata and an optional per-request live membership index snapshot
 // captured during hub authentication (never cached across requests). Because
 // only in-process hub authentication code can construct an AuthenticatedUser,
-// Begin can reuse that request's resolved identity without repeating the same
-// kcp RPCs, while untrusted headers or arbitrary user.Info values can never
-// forge it.
+// Begin can safely reuse that same request's live resolved identity without
+// repeating the same kcp RPCs, while untrusted headers or arbitrary user.Info
+// values can never forge it.
 type AuthenticatedUser struct {
 	*user.DefaultInfo
 	userName     string
@@ -153,9 +153,9 @@ func NewAuthenticatedUser(verified user.Info, u *tenancyv1alpha1.User, rows []te
 // Begin resolves the caller. kcp authenticated the request; the identity it
 // was authenticated as is mapped to the platform User, and nothing the
 // request itself says about who is calling is consulted. When the hub
-// authentication layer already resolved the caller into an
-// *AuthenticatedUser on the same request (with cached User metadata and live
-// per-request membership rows), Begin reuses it to avoid duplicate kcp RPCs.
+// authentication layer already resolved the caller live into an
+// *AuthenticatedUser on the same request (never cached across requests),
+// Begin reuses it to avoid duplicate kcp RPCs.
 func Begin(ctx context.Context, client tenancyclient.TenantsV1alpha1Interface) (*Request, error) {
 	info, ok := genericapirequest.UserFrom(ctx)
 	if !ok || info.GetName() == "" || info.GetName() == user.Anonymous {

@@ -24,7 +24,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	openapinamer "k8s.io/apiserver/pkg/endpoints/openapi"
@@ -40,7 +39,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
-	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/apis/apiserver"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
@@ -322,56 +320,29 @@ func requestAuthenticator(kcpConfig *rest.Config, users tenancyclient.TenantsV1a
 	}), nil
 }
 
-// userEnrichCacheTTL matches delegatingauthenticator's CacheTTL so canonical
-// identity enrichment adds no per-request kcp API amplification on warm tokens.
-const (
-	userEnrichCacheTTL  = 10 * time.Second
-	userEnrichCacheSize = 4096
-)
-
 // enrichAuthenticatedUser wraps a verified authenticator (TokenReview) and
 // attaches canonical Railgrid identity extras (railgrid.ai/user-id,
 // railgrid.ai/email, railgrid.ai/display-name, and railgrid.ai/workspace-role
 // when a workspace scope is resolved on the request) from the authoritative
-// User and UserMembershipIndex records. Slow-changing User metadata is cached
-// for userEnrichCacheTTL in a bounded LRU cache, while UserMembershipIndex is
-// always read live per workspace-scoped request so membership grants and
-// revocations take effect immediately. It wraps the result in
-// *resource.AuthenticatedUser so resource.Begin reuses this request's live
-// resolved identity without repeating the same kcp RPCs.
+// User and UserMembershipIndex records. Both User and (on workspace-scoped
+// requests) UserMembershipIndex are always read live per request so account
+// deletions, re-signups, and membership grants/revocations take effect
+// immediately. It wraps the live result in *resource.AuthenticatedUser so
+// resource.Begin reuses this request's resolved identity without repeating
+// the same kcp RPCs.
 //
 // It never reads or trusts client HTTP headers, never fabricates extras for
 // anonymous callers or ServiceAccounts, and fails safely (leaving the verified
-// TokenReview user intact) if an account lookup misses or errors.
+// TokenReview user intact without wrapping it in *resource.AuthenticatedUser)
+// if an account lookup misses, is being deleted, or errors.
 func enrichAuthenticatedUser(base authenticator.Request, users tenancyclient.TenantsV1alpha1Interface) authenticator.Request {
-	return enrichAuthenticatedUserWithTTL(base, users, userEnrichCacheTTL)
-}
-
-func enrichAuthenticatedUserWithTTL(base authenticator.Request, users tenancyclient.TenantsV1alpha1Interface, ttl time.Duration) authenticator.Request {
 	if users == nil {
 		return base
 	}
-	userCache := utilcache.NewLRUExpireCache(userEnrichCacheSize)
 
-	lookupUser := func(ctx context.Context, rbacIdentity string) (*tenancyv1alpha1.User, bool) {
-		key := strings.ToLower(rbacIdentity)
-		if ttl > 0 {
-			if cached, ok := userCache.Get(key); ok {
-				return cached.(*tenancyv1alpha1.User).DeepCopy(), true
-			}
-		}
-		found, err := identity.FindUserByRBACIdentity(ctx, users, rbacIdentity)
-		if err != nil || found == nil || found.DeletionTimestamp != nil {
-			return nil, false
-		}
-		if ttl > 0 {
-			userCache.Add(key, found.DeepCopy(), ttl)
-		}
-		return found, true
-	}
-
-	// Never cache UserMembershipIndex across requests: authorization decisions
-	// must reflect membership grants and revocations immediately.
+	// Never cache User or UserMembershipIndex across requests: authorization
+	// decisions must reflect account deletions, re-signups, and membership
+	// grants/revocations immediately.
 	lookupIndexLive := func(ctx context.Context, userName string) ([]tenancyv1alpha1.MembershipIndexEntry, bool) {
 		idx, err := users.UserMembershipIndices().Get(ctx, userName, metav1.GetOptions{})
 		switch {
@@ -394,8 +365,8 @@ func enrichAuthenticatedUserWithTTL(base authenticator.Request, users tenancycli
 			return resp, true, nil
 		}
 		ctx := r.Context()
-		found, ok := lookupUser(ctx, who.GetName())
-		if !ok {
+		found, err := identity.FindUserByRBACIdentity(ctx, users, who.GetName())
+		if err != nil || found == nil || found.DeletionTimestamp != nil {
 			return resp, true, nil
 		}
 		var (
