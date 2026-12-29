@@ -52,11 +52,14 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/metering"
 	"github.com/railgrid/railgrid/pkg/hub/telemetry"
+	"github.com/railgrid/railgrid/pkg/util/identity"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/mcp"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
 
 // requestTimeout bounds one request. It is above the Kubernetes default of a
@@ -69,7 +72,7 @@ const requestTimeout = 2 * time.Minute
 // ask kcp who a caller is. kcp forwards every /services path here; the
 // console is not one of them, it is the hub's own public listener
 // (webserver.go).
-func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, virtualWorkspaces []rootapiserver.NamedVirtualWorkspace, hosted hostedAddons) error {
+func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, userClient tenancyclient.TenantsV1alpha1Interface, virtualWorkspaces []rootapiserver.NamedVirtualWorkspace, hosted hostedAddons) error {
 	scheme := runtime.NewScheme()
 	metav1.AddToGroupVersion(scheme, schema.GroupVersion{Group: "", Version: "v1"})
 	recommended := genericapiserver.NewRecommendedConfig(serializer.NewCodecFactory(scheme))
@@ -119,7 +122,7 @@ func (s *Server) runRootAPIServer(ctx context.Context, kcpConfig *rest.Config, v
 		recommended.SecureServing.ClientCA = clientCA
 	}
 
-	own, err := requestAuthenticator(kcpConfig)
+	own, err := requestAuthenticator(kcpConfig, userClient)
 	if err != nil {
 		return err
 	}
@@ -290,7 +293,7 @@ func withoutAnonymousHTTP2Close(next http.Handler) http.Handler {
 // bearer to kcp on every request and acts on kcp's answer, so a token sent to
 // it is not checked here either: kcp checks it, in the workspace it is for,
 // which is also what lets a workspace ServiceAccount's token work there.
-func requestAuthenticator(kcpConfig *rest.Config) (authenticator.Request, error) {
+func requestAuthenticator(kcpConfig *rest.Config, users tenancyclient.TenantsV1alpha1Interface) (authenticator.Request, error) {
 	client, err := kubernetes.NewForConfig(kcpConfig)
 	if err != nil {
 		return nil, fmt.Errorf("creating the kcp token review client: %w", err)
@@ -305,11 +308,51 @@ func requestAuthenticator(kcpConfig *rest.Config) (authenticator.Request, error)
 	if err != nil {
 		return nil, fmt.Errorf("creating the request authenticator: %w", err)
 	}
+	enriched := enrichAuthenticatedUser(delegating, users)
 	anonymous := &authenticator.Response{User: &user.DefaultInfo{Name: user.Anonymous, Groups: []string{user.AllUnauthenticated}}}
 	return authenticator.RequestFunc(func(r *http.Request) (*authenticator.Response, bool, error) {
 		if isAnonymousVirtualWorkspacePath(r.URL.Path) {
 			return anonymous, true, nil
 		}
-		return delegating.AuthenticateRequest(r)
+		return enriched.AuthenticateRequest(r)
 	}), nil
+}
+
+// enrichAuthenticatedUser wraps a verified authenticator (TokenReview) and
+// attaches canonical Railgrid identity extras (railgrid.ai/user-id,
+// railgrid.ai/email, railgrid.ai/display-name, and railgrid.ai/workspace-role
+// when a workspace scope is resolved on the request) from the authoritative
+// User and UserMembershipIndex records.
+//
+// It never reads or trusts client HTTP headers, never fabricates extras for
+// anonymous callers or ServiceAccounts, and fails safely (leaving the verified
+// TokenReview user intact) if an account lookup misses or errors.
+func enrichAuthenticatedUser(base authenticator.Request, users tenancyclient.TenantsV1alpha1Interface) authenticator.Request {
+	if users == nil {
+		return base
+	}
+	return authenticator.RequestFunc(func(r *http.Request) (*authenticator.Response, bool, error) {
+		resp, ok, err := base.AuthenticateRequest(r)
+		if err != nil || !ok || resp == nil || resp.User == nil {
+			return resp, ok, err
+		}
+		who := resp.User
+		if who.GetName() == "" || who.GetName() == user.Anonymous || virtualworkspace.IsServiceAccount(who) {
+			return resp, true, nil
+		}
+		ctx := r.Context()
+		found, lookupErr := identity.FindUserByRBACIdentity(ctx, users, who.GetName())
+		if lookupErr != nil || found == nil || found.DeletionTimestamp != nil {
+			return resp, true, nil
+		}
+		var wsRole string
+		if scope := resource.ScopeFrom(ctx); scope.Org != "" && scope.Workspace != "" {
+			if idx, idxErr := users.UserMembershipIndices().Get(ctx, found.Name, metav1.GetOptions{}); idxErr == nil {
+				wsRole = (&resource.Request{Rows: idx.Spec.Entries}).WorkspaceRole(scope.Org, scope.Workspace)
+			}
+		}
+		out := *resp
+		out.User = authentication.EnrichUserInfo(who, found, wsRole)
+		return &out, true, nil
+	})
 }

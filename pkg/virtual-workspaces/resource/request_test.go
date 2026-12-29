@@ -21,8 +21,14 @@ import (
 	"testing"
 
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+	tenancyfake "github.com/railgrid/railgrid/pkg/client/clientset/versioned/fake"
+	"github.com/railgrid/railgrid/pkg/util/identity"
 )
 
 const (
@@ -84,5 +90,69 @@ func TestRoles(t *testing.T) {
 	}
 	if !r.InOrg("o3") || r.InOrg("o4") {
 		t.Errorf("inOrg: o3=%v o4=%v, want true false", r.InOrg("o3"), r.InOrg("o4"))
+	}
+}
+
+func TestBeginPropagatesCanonicalIdentityExtras(t *testing.T) {
+	u := &tenancyv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-alice"},
+		Spec: tenancyv1alpha1.UserSpec{
+			Email:        "alice@example.com",
+			Name:         "Alice",
+			RBACIdentity: "railgrid:alice@example.com",
+		},
+	}
+	identity.SetRBACIdentityLabel(u)
+	idx := &tenancyv1alpha1.UserMembershipIndex{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-alice"},
+		Spec: tenancyv1alpha1.UserMembershipIndexSpec{
+			Entries: []tenancyv1alpha1.MembershipIndexEntry{
+				{OrgUUID: "o1", Role: admin},
+				{OrgUUID: "o1", WorkspaceUUID: "w1", Role: member},
+			},
+		},
+	}
+	client := tenancyfake.NewSimpleClientset(u).TenantsV1alpha1()
+	if _, err := client.UserMembershipIndices().Create(context.Background(), idx, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := &user.DefaultInfo{Name: "railgrid:alice@example.com", UID: "uid-1", Groups: []string{"system:authenticated"}}
+	_, _, ctx := Resolver("/services/tenancy")(
+		genericapirequest.WithUser(context.Background(), orig),
+		framework.NewPathMatch("/services/tenancy/clusters/o1:w1/apis/tenants.railgrid.ai/v1alpha1/memberships", "", nil),
+	)
+	req, err := Begin(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.User != "user-alice" || req.Email != "alice@example.com" || req.DisplayName != "Alice" {
+		t.Fatalf("unexpected request fields: %+v", req)
+	}
+	id := virtualworkspace.CallerIdentityFrom(req.Caller)
+	if id.UserID != "user-alice" || id.Email != "alice@example.com" || id.DisplayName != "Alice" || id.WorkspaceRole != member {
+		t.Fatalf("req.Caller identity = %+v, want member in o1:w1", id)
+	}
+	// Original user.Info must not be mutated.
+	if orig.Extra != nil {
+		t.Fatalf("original user.Info mutated: %+v", orig.Extra)
+	}
+	// WithRequestCaller places enriched user.Info into context.
+	ctxUser, ok := genericapirequest.UserFrom(WithRequestCaller(ctx, req))
+	if !ok || virtualworkspace.ExtraValue(ctxUser, virtualworkspace.ExtraWorkspaceRole) != member {
+		t.Fatalf("WithRequestCaller user = %v, ok=%v", ctxUser, ok)
+	}
+
+	// Org admin gets implied admin role in workspace without explicit row.
+	_, _, w2Ctx := Resolver("/services/tenancy")(
+		genericapirequest.WithUser(context.Background(), orig),
+		framework.NewPathMatch("/services/tenancy/clusters/o1:w2/apis/tenants.railgrid.ai/v1alpha1/memberships", "", nil),
+	)
+	req2, err := Begin(w2Ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := virtualworkspace.ExtraValue(req2.Caller, virtualworkspace.ExtraWorkspaceRole); got != admin {
+		t.Fatalf("o1:w2 workspace role = %q, want admin", got)
 	}
 }

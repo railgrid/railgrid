@@ -26,7 +26,9 @@ limitations under the License.
 //	/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/organizations
 //	/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/organizations/<org>/billing
 //	/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/users
+//	/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/workspaces/<cluster>/directory
 //	/services/tenancy/clusters/<org>/apis/tenants.railgrid.ai/v1alpha1/workspaces
+//	/services/tenancy/clusters/<org>/apis/tenants.railgrid.ai/v1alpha1/workspaces/<ws>/directory
 //	/services/tenancy/clusters/<org>/apis/tenants.railgrid.ai/v1alpha1/memberships
 //	/services/tenancy/clusters/<org>:<ws>/apis/tenants.railgrid.ai/v1alpha1/memberships
 //	/services/tenancy/clusters/<org>:<ws>/apis/tenants.railgrid.ai/v1alpha1/tokens
@@ -73,6 +75,7 @@ func NamedVirtualWorkspace(mgr *Manager) rootapiserver.NamedVirtualWorkspace {
 		organizationsResource.Resource + "/" + BillingPortalSubresource: &organizationBilling{mgr: mgr, subresource: BillingPortalSubresource},
 		workspacesResource.Resource:                                     mgr.workspaces(),
 		workspacesResource.Resource + "/" + KubeconfigSubresource:       &workspaceKubeconfig{mgr: mgr},
+		workspacesResource.Resource + "/" + DirectorySubresource:        &workspaceDirectory{mgr: mgr},
 		membershipsResource.Resource:                                    mgr.memberships(),
 		usersResource.Resource:                                          mgr.users(),
 		tokensResource.Resource:                                         mgr.tokens(),

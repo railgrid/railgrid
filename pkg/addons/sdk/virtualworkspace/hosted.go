@@ -42,6 +42,7 @@ func HostedAuthentication(own authenticator.Request, clientCAFile string, client
 		if IsWorkspacesRequest(r.Context()) {
 			return addons.AuthenticateRequest(r)
 		}
+		clearRemoteAuthHeaders(r.Header)
 		return own.AuthenticateRequest(r)
 	}), nil
 }

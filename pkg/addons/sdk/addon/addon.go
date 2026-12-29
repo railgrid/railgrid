@@ -221,6 +221,10 @@ type Call struct {
 	Config *rest.Config
 	// reviewer asks kcp about the caller (Allowed).
 	reviewer *virtualworkspace.Reviewer
+	// baseConfig is the add-on's own kcp front-door client configuration, used
+	// to reach hub virtual workspaces (such as the workspace directory) on
+	// kcp's public/front-proxy address.
+	baseConfig *rest.Config
 	// turnID and turnToken are extracted from ?turn=&turnToken= on MCP requests.
 	turnID    string
 	turnToken string
@@ -602,7 +606,7 @@ func (a Addon) Serve(ctx context.Context, config *rest.Config) error {
 		Name: a.Name,
 		Addr: ":" + port,
 		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
-			virtualworkspace.Workspaces(a.Name, a.handler(clients, reviewer), a.workspacesOptions(clients, reviewer, ready.Check, ownCluster)),
+			virtualworkspace.Workspaces(a.Name, a.handlerWithBase(clients, reviewer, config), a.workspacesOptions(clients, reviewer, ready.Check, ownCluster)),
 		},
 		CertFile:     certFile,
 		KeyFile:      keyFile,
@@ -665,6 +669,10 @@ func (a Addon) uiHandlers(clients *workspaces.Dynamic, ownCluster string) map[st
 // handler hands a call to its verb, its endpoint, or to the MCP endpoint.
 // One the add-on does not serve is a 404, whoever asks.
 func (a Addon) handler(clients *workspaces.Dynamic, reviewer *virtualworkspace.Reviewer) http.Handler {
+	return a.handlerWithBase(clients, reviewer, nil)
+}
+
+func (a Addon) handlerWithBase(clients *workspaces.Dynamic, reviewer *virtualworkspace.Reviewer, baseConfig *rest.Config) http.Handler {
 	verbs := map[string]Verb{}
 	for _, verb := range a.Verbs {
 		verbs[verb.Resource+"/"+verb.Name] = verb
@@ -718,13 +726,14 @@ func (a Addon) handler(clients *workspaces.Dynamic, reviewer *virtualworkspace.R
 		}
 		turnID, turnToken := extractTurnContext(r)
 		serve(Call{
-			Request:   req,
-			Caller:    caller,
-			Workspace: client,
-			Config:    config,
-			reviewer:  reviewer,
-			turnID:    turnID,
-			turnToken: turnToken,
+			Request:    req,
+			Caller:     caller,
+			Workspace:  client,
+			Config:     config,
+			reviewer:   reviewer,
+			baseConfig: baseConfig,
+			turnID:     turnID,
+			turnToken:  turnToken,
 		})
 	})
 }
