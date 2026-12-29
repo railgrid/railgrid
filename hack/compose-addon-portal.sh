@@ -57,8 +57,9 @@ usage() {
 FLAVOUR="$1"
 OUT="$2"
 case "${FLAVOUR}" in
-    base) SOURCE="" ;;
-    database|backend) SOURCE="${REPO_ROOT}/pkg/addons/quickstart-${FLAVOUR}/portal" ;;
+    base) SOURCE=""; PACKAGE_NAME="railgrid-addon-quickstart-portal" ;;
+    database) SOURCE="${REPO_ROOT}/pkg/addons/quickstart-database/portal"; PACKAGE_NAME="railgrid-addon-guestbook-portal" ;;
+    backend) SOURCE="${REPO_ROOT}/pkg/addons/quickstart-backend/portal"; PACKAGE_NAME="railgrid-addon-oncall-portal" ;;
     *) usage ;;
 esac
 
@@ -77,6 +78,75 @@ else
     # the scaffold's is the frame's.
     tar -C "${SOURCE}" --exclude='./node_modules' --exclude='./dist' --exclude='./.gitignore' -cf - . | tar -C "${OUT}" -xf -
 fi
+
+# Ensure package.json and package-lock.json agree on "name" and that non-base
+# flavours never retain the quickstart portal's name. Edit surgically so the
+# rest of package-lock.json keeps its exact formatting and checksums.
+perl -MJSON::PP=decode_json -e '
+    use strict;
+    use warnings;
+
+    my ($pkg_path, $lock_path, $flavour, $default_name) = @ARGV;
+    sub slurp {
+        open(my $fh, "<", $_[0]) or die "compose: $_[0]: $!\n";
+        local $/;
+        my $s = <$fh>;
+        close($fh);
+        return $s;
+    }
+    sub spit {
+        open(my $fh, ">", $_[0]) or die "compose: $_[0]: $!\n";
+        print $fh $_[1];
+        close($fh);
+    }
+
+    my $pkg_raw = slurp($pkg_path);
+    my $pkg = decode_json($pkg_raw);
+    my $name = $pkg->{name} // "";
+    if ($flavour ne "base" && ($name eq "" || $name eq "railgrid-addon-quickstart-portal")) {
+        $name = $default_name;
+        $pkg_raw =~ s/(\A\s*\{\s*\n\s*"name"\s*:\s*)"[^"]*"/$1"$name"/s
+            or die "compose: failed to update name in $pkg_path\n";
+        spit($pkg_path, $pkg_raw);
+    }
+    die "compose: $pkg_path has empty name\n" if $name eq "";
+
+    my $lock_raw = slurp($lock_path);
+    my $lock = decode_json($lock_raw);
+    my $lock_name = $lock->{name} // "";
+    my $has_root_pkg = ref $lock->{packages} eq "HASH" && ref $lock->{packages}{""} eq "HASH";
+    my $has_root_name = $has_root_pkg && exists $lock->{packages}{""}{name};
+    my $root_name = $has_root_name ? ($lock->{packages}{""}{name} // "") : $name;
+
+    if ($lock_name ne $name || $root_name ne $name) {
+        if ($lock_name ne $name) {
+            $lock_raw =~ s/(\A\s*\{\s*\n\s*"name"\s*:\s*)"[^"]*"/$1"$name"/s
+                or die "compose: failed to update top-level name in $lock_path\n";
+        }
+        if ($has_root_name && $root_name ne $name) {
+            $lock_raw =~ s/("packages"\s*:\s*\{\s*""\s*:\s*\{\s*\n\s*"name"\s*:\s*)"[^"]*"/$1"$name"/s
+                or die "compose: failed to update packages[\"\"].name in $lock_path\n";
+        }
+        spit($lock_path, $lock_raw);
+        $lock = decode_json($lock_raw);
+    }
+
+    my $final_pkg = decode_json(slurp($pkg_path));
+    my $want = $final_pkg->{name} // "";
+    die "compose: $lock_path name does not match $pkg_path ($want)\n"
+        if ($lock->{name} // "") ne $want;
+    if ($has_root_name) {
+        die "compose: $lock_path packages[\"\"].name does not match $pkg_path ($want)\n"
+            if ($lock->{packages}{""}{name} // "") ne $want;
+    }
+    if ($flavour ne "base") {
+        die "compose: $flavour flavour must not retain railgrid-addon-quickstart-portal\n"
+            if $want eq "railgrid-addon-quickstart-portal"
+                || ($lock->{name} // "") eq "railgrid-addon-quickstart-portal"
+                || ($has_root_name && ($lock->{packages}{""}{name} // "") eq "railgrid-addon-quickstart-portal");
+    }
+' "${OUT}/package.json" "${OUT}/package-lock.json" "${FLAVOUR}" "${PACKAGE_NAME}"
+
 mkdir -p "${OUT}/dist"
 : >"${OUT}/dist/.gitkeep"
 

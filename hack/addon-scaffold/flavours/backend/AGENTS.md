@@ -124,7 +124,8 @@ Use the user's names.
 9. **Pages** (see "Pages"): `addon.ts` (`GROUP`, `VERSION`, `rotas`,
    `shiftsEndpoint`, `onCallEndpoint`, the types, `BUILD_NAME`), `api.ts`
    (`oncallAPI`), `routes.ts`, `App.vue`, the views, `package.json`'s
-   `name`.
+   `name`, and `package-lock.json`'s `name` (both top-level and
+   `packages[""].name`).
 10. **Search** for `oncall`, `Rota`, `rota`, `shift`, `on-call`,
     `quickstart`: no hit may remain outside `AGENTS.md` and the vendored
     `portal/src/portalkit`, `portal/src/addons`, `portal/src/lib`.
@@ -254,8 +255,9 @@ never from configuration. Reconcilers run on one replica at a time.
 5. **The database is not a second source of truth.** Derived rows follow
    their object; an endpoint answers from them, never decides what an
    object's status says.
-6. Keep `make verify-generate vet test build` passing; CI runs exactly these,
-   with a Postgres.
+6. Keep `make verify-generate vet test build` passing; CI runs the Go checks
+   (`verify-generate`, `vet`, `go test ./...`, with Postgres) and portal
+   checks (`portal-test`, `portal`) in parallel before building the image.
 
 ## Trying it in Railgrid
 
