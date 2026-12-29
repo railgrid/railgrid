@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/agents/internal/redact"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/schedulepolicy"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/verbcall"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
@@ -106,10 +107,13 @@ func NewKCPVerbInvoker(clusters virtualworkspace.Clusters, config *rest.Config) 
 	if base.Scheme == "" || base.Host == "" {
 		return nil, fmt.Errorf("kcp host %q must include scheme and host", anonymous.Host)
 	}
-	// The add-on's kubeconfig addresses its own workspace; a scheduled fire
-	// addresses the Schedule's workspace.
-	if i := strings.Index(base.Path, "/clusters/"); i >= 0 {
-		base.Path = base.Path[:i]
+	// The add-on's kubeconfig may address its own workspace (/clusters/...) or a
+	// virtual workspace (/services/...); a scheduled fire addresses kcp's front
+	// door at /clusters/<cluster>/apis/...
+	for _, marker := range []string{"/services/", "/clusters/"} {
+		if i := strings.Index(base.Path, marker); i >= 0 {
+			base.Path = base.Path[:i]
+		}
 	}
 	base.Path = strings.TrimSuffix(base.Path, "/")
 	return &KCPVerbInvoker{
@@ -225,12 +229,18 @@ func (inv *KCPVerbInvoker) Invoke(ctx context.Context, req VerbInvokeRequest) (V
 
 	resp, err := inv.client.Do(httpReq)
 	if err != nil {
-		msg := fmt.Sprintf("POST %s/%s/%s/%s: %v", req.Target.Group, req.Target.Resource, req.Target.Name, req.Target.Verb, err)
+		safeErr := redact.Transport(err)
+		cause := safeErr
+		var ue *url.Error
+		if errors.As(err, &ue) && ue.Err != nil {
+			cause = ue.Err
+		}
+		msg := fmt.Sprintf("POST %s/%s/%s/%s: %v", req.Target.Group, req.Target.Resource, req.Target.Name, req.Target.Verb, cause)
 		return VerbInvokeResult{
 			StatusCode: 0,
 			Message:    msg,
 			Retryable:  true,
-		}, errors.New(msg)
+		}, fmt.Errorf("POST %s/%s/%s/%s: %w", req.Target.Group, req.Target.Resource, req.Target.Name, req.Target.Verb, safeErr)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -292,7 +302,7 @@ func (inv *KCPVerbInvoker) mintToken(ctx context.Context, clusterName, namespace
 	}
 	issued, err := typed.CoreV1().ServiceAccounts(namespace).CreateToken(ctx, name, tokenReq, metav1.CreateOptions{})
 	if err != nil {
-		return "", fmt.Errorf("minting token for ServiceAccount %s/%s in %s: %w", namespace, name, clusterName, err)
+		return "", fmt.Errorf("minting token for ServiceAccount %s/%s in %s: %w", namespace, name, clusterName, redact.Transport(err))
 	}
 	if issued.Status.Token == "" {
 		return "", fmt.Errorf("minting token for ServiceAccount %s/%s in %s: kcp issued an empty token", namespace, name, clusterName)

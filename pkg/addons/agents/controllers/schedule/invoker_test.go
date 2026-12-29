@@ -52,7 +52,7 @@ type testCluster struct {
 	hc  *http.Client
 }
 
-func (c testCluster) GetConfig() *rest.Config   { return c.cfg }
+func (c testCluster) GetConfig() *rest.Config     { return c.cfg }
 func (c testCluster) GetHTTPClient() *http.Client { return c.hc }
 
 func TestKCPVerbInvokerMintsScopedTokenAndCallsWorkspaceVerb(t *testing.T) {
@@ -343,5 +343,80 @@ func TestKCPVerbInvokerMissingServiceAccountTokenRequestIsPermanent(t *testing.T
 	})
 	if err == nil || res.Retryable || res.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing SA TokenRequest should fail non-retryably with 404: res=%+v err=%v", res, err)
+	}
+}
+
+func TestKCPVerbInvokerStripsServicesPathAndRedactsTransportURL(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// Kubeconfig pointing at a kcp /services/... virtual workspace URL must be
+	// stripped down to the front-door origin before appending /clusters/<ws>/apis/...
+	inv, err := NewKCPVerbInvoker(nil, &rest.Config{
+		Host: srv.URL + "/services/apiexport/root:addons/agents/clusters/addon-ws",
+	})
+	if err != nil {
+		t.Fatalf("NewKCPVerbInvoker: %v", err)
+	}
+	inv.MintToken = func(context.Context, string, string, string) (string, error) {
+		return "sa-token", nil
+	}
+
+	res, err := inv.Invoke(context.Background(), VerbInvokeRequest{
+		Cluster:        "ws-team",
+		FireID:         "fire-services",
+		ServiceAccount: agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "worker"},
+		Target: agentsv1alpha1.ScheduleAddonVerbTarget{
+			Group: "crm.acme.io", Resource: "syncjobs", Name: "nightly", Verb: "sync",
+		},
+	})
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("Invoke failed: res=%+v err=%v", res, err)
+	}
+	wantPath := "/clusters/ws-team/apis/crm.acme.io/v1alpha1/syncjobs/nightly/sync"
+	if gotPath != wantPath {
+		t.Errorf("verb path = %q, want %q", gotPath, wantPath)
+	}
+
+	// Transport errors must redact full URLs and internal kcp host from res.Message.
+	release := make(chan struct{})
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer func() {
+		close(release)
+		slowSrv.Close()
+	}()
+	slowInv, err := NewKCPVerbInvoker(nil, &rest.Config{Host: slowSrv.URL + "/clusters/internal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slowInv.Timeout = 20 * time.Millisecond
+	slowInv.MintToken = func(context.Context, string, string, string) (string, error) {
+		return "sa-token", nil
+	}
+	res, err = slowInv.Invoke(context.Background(), VerbInvokeRequest{
+		Cluster:        "ws-team",
+		FireID:         "fire-redact",
+		ServiceAccount: agentsv1alpha1.ServiceAccountReference{Namespace: "default", Name: "worker"},
+		Target: agentsv1alpha1.ScheduleAddonVerbTarget{
+			Group: "crm.acme.io", Resource: "syncjobs", Name: "nightly", Verb: "sync",
+		},
+	})
+	if err == nil || !res.Retryable {
+		t.Fatalf("timeout should be retryable error: res=%+v err=%v", res, err)
+	}
+	if strings.Contains(res.Message, slowSrv.URL) || strings.Contains(res.Message, "/clusters/") {
+		t.Errorf("res.Message leaked internal kcp URL: %q", res.Message)
+	}
+	if strings.Contains(err.Error(), "/clusters/") {
+		t.Errorf("returned error leaked full URL path: %q", err.Error())
 	}
 }

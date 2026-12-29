@@ -173,8 +173,11 @@ refuses a claim on a group nothing required serves, and says what to add.
   `POST /clusters/<cluster>/apis/<group>/<version>/<resource>/<name>/<verb>`
   with `{"input": ...}` and `Idempotency-Key: <fireID>` (reused on transient
   5xx/network retries; 403/4xx denials do not retry). Grant that ServiceAccount
-  least-privilege RBAC (`create` on `<resource>/<verb>` in `<group>`) and make
-  the verb idempotent on `Idempotency-Key`.
+  least-privilege RBAC with all three required rules:
+  `{nonResourceURLs: ["/"], verbs: ["access"]}` (kcp workspace entry), `get` on
+  `<resource>` in `<group>`, and `create` on `<resource>/<verb>` in `<group>`
+  (scoped to `resourceNames: [<name>]` where appropriate), and make the verb
+  idempotent on `Idempotency-Key`.
 
 ## 2b. Skills your add-on ships
 

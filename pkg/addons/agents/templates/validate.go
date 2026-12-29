@@ -225,6 +225,9 @@ func Validate(t Template) error {
 		if s.Spec.AgentRef != "" {
 			fail("%s.spec.agentRef must be empty: it is the created agent", at)
 		}
+		if s.Spec.AddonVerb != nil {
+			fail("%s.spec.addonVerb is not supported on an agent template schedule", at)
+		}
 		if s.Spec.Type != agentsv1alpha1.ScheduleTypeCron {
 			fail("%s.spec.type must be cron", at)
 		}

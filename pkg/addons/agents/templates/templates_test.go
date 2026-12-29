@@ -279,6 +279,11 @@ func TestValidateRejects(t *testing.T) {
 		}, "declares 2 channel slots"},
 		{"wakeup schedule", func(t *Template) { t.Spec.Schedules[0].Spec.Type = "wakeup" }, "must be cron"},
 		{"schedule agentRef set", func(t *Template) { t.Spec.Schedules[0].Spec.AgentRef = "x" }, "agentRef must be empty"},
+		{"schedule addonVerb set", func(t *Template) {
+			t.Spec.Schedules[0].Spec.AddonVerb = &agentsv1alpha1.ScheduleAddonVerbTarget{
+				Group: "crm.acme.io", Resource: "syncjobs", Name: "nightly", Verb: "sync",
+			}
+		}, "addonVerb is not supported"},
 		{"schedule to an unknown role", func(t *Template) { t.Spec.Schedules[0].Spec.ChannelRef = "news" }, `channelRef "news"`},
 		{"schedule without task", func(t *Template) { t.Spec.Schedules[0].Spec.Task = "" }, "task is required"},
 		{"bad category", func(t *Template) { t.Spec.Category = "misc" }, "spec.category"},

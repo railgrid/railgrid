@@ -237,6 +237,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{RequeueAfter: requeueIn(sched.Status.NextRun.Time, now)}, nil
+	} else if expireVerbRetry(&sched, now) {
+		statusChanged = true
 	}
 
 	// An edited schedule's nextRun was derived from the old spec: derive it
@@ -324,6 +326,16 @@ func missed(sched *agentsv1alpha1.Schedule, now time.Time) bool {
 	if sched.Status.LastRunName == "" || sched.Status.LastRun == nil || now.Sub(sched.Status.LastRun.Time) > fireRetryWindow {
 		return false
 	}
+	if sched.Generation != sched.Status.ObservedGeneration {
+		return false
+	}
+	if st := sched.Status.LastVerbStatus; st != nil && st.FireID == sched.Status.LastRunName {
+		return false
+	}
+	if verbCond := apimeta.FindStatusCondition(sched.Status.Conditions, ConditionVerbInvoked); verbCond != nil &&
+		strings.HasPrefix(verbCond.Message, sched.Status.LastRunName+":") {
+		return false
+	}
 	c := apimeta.FindStatusCondition(sched.Status.Conditions, ConditionRunCreated)
 	return c == nil || c.Status != metav1.ConditionTrue || c.Message != sched.Status.LastRunName
 }
@@ -350,6 +362,61 @@ func missedVerb(sched *agentsv1alpha1.Schedule, now time.Time) bool {
 			return true
 		}
 	}
+	return true
+}
+
+// expireVerbRetry transitions an unsettled addonVerb fire whose retry window
+// has elapsed from Retrying (or claimed-without-status) to Failed /
+// ReasonInvocationFailed so status does not stay permanently stuck in Retrying.
+func expireVerbRetry(sched *agentsv1alpha1.Schedule, now time.Time) bool {
+	if sched.Status.LastRunName == "" || sched.Status.LastRun == nil || now.Sub(sched.Status.LastRun.Time) <= fireRetryWindow {
+		return false
+	}
+	fireID := sched.Status.LastRunName
+	if st := sched.Status.LastVerbStatus; st != nil && st.FireID == fireID {
+		if st.Outcome != agentsv1alpha1.ScheduleVerbOutcomeRetrying {
+			return false
+		}
+		prev := strings.TrimSpace(st.Message)
+		msg := "retry window expired"
+		if prev != "" {
+			msg = clipMessage("retry window expired: "+prev, 1024)
+		}
+		st.Outcome = agentsv1alpha1.ScheduleVerbOutcomeFailed
+		st.Message = msg
+		if st.ErrorCode == "" {
+			st.ErrorCode = agentsv1alpha1.ReasonInvocationFailed
+		}
+		apimeta.SetStatusCondition(&sched.Status.Conditions, metav1.Condition{
+			Type:               ConditionVerbInvoked,
+			Status:             metav1.ConditionFalse,
+			Reason:             agentsv1alpha1.ReasonInvocationFailed,
+			Message:            clipMessage(fireID+": "+msg, 1024),
+			ObservedGeneration: sched.Generation,
+		})
+		return true
+	}
+	if sched.Generation != sched.Status.ObservedGeneration {
+		return false
+	}
+	if runCond := apimeta.FindStatusCondition(sched.Status.Conditions, ConditionRunCreated); runCond != nil &&
+		runCond.Status == metav1.ConditionTrue && runCond.Message == fireID {
+		return false
+	}
+	msg := "retry window expired"
+	sched.Status.LastVerbStatus = &agentsv1alpha1.ScheduleVerbStatus{
+		FireID:    fireID,
+		Outcome:   agentsv1alpha1.ScheduleVerbOutcomeFailed,
+		ErrorCode: agentsv1alpha1.ReasonInvocationFailed,
+		Message:   msg,
+	}
+	apimeta.SetStatusCondition(&sched.Status.Conditions, metav1.Condition{
+		Type:               ConditionVerbInvoked,
+		Status:             metav1.ConditionFalse,
+		Reason:             agentsv1alpha1.ReasonInvocationFailed,
+		Message:            clipMessage(fireID+": "+msg, 1024),
+		ObservedGeneration: sched.Generation,
+	})
 	return true
 }
 
@@ -690,6 +757,10 @@ func (r *Reconciler) validate(ctx context.Context, c client.Client, sched *agent
 			case apierrors.IsNotFound(err):
 				return resolvedTarget{}, shared.Fail(agentsv1alpha1.ReasonNotFound,
 					fmt.Sprintf("spec.addonVerb.serviceAccountRef names ServiceAccount %s/%s, which is not there (or missing label %s=%s)",
+						workloadidentity.Namespace, saRef, workloadidentity.OwnerLabel, agentsv1alpha1.Owner)), nil
+			case apierrors.IsForbidden(err):
+				return resolvedTarget{}, shared.Fail(agentsv1alpha1.ReasonForbidden,
+					fmt.Sprintf("spec.addonVerb.serviceAccountRef names ServiceAccount %s/%s, which is forbidden (must carry label %s=%s)",
 						workloadidentity.Namespace, saRef, workloadidentity.OwnerLabel, agentsv1alpha1.Owner)), nil
 			case err != nil:
 				return resolvedTarget{}, shared.Verdict{}, err

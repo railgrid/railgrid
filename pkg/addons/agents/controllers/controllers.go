@@ -193,9 +193,17 @@ func Setup(mgr mcmanager.Manager, opts Options) error {
 	}); err != nil {
 		return fmt.Errorf("workload identity: %w", err)
 	}
+	verbInvoker := opts.VerbInvoker
+	if verbInvoker == nil && mgr != nil && mgr.GetLocalManager() != nil && mgr.GetLocalManager().GetConfig() != nil {
+		invoker, err := schedule.NewKCPVerbInvoker(mgr, mgr.GetLocalManager().GetConfig())
+		if err != nil {
+			return fmt.Errorf("creating schedule verb invoker: %w", err)
+		}
+		verbInvoker = invoker
+	}
 	for name, setup := range map[string]func(mcmanager.Manager) error{
 		"agent":    (&agent.Reconciler{Permissions: workloadidentity.NewIdentities(mgr, IdentityPrefix), Purger: opts.Purger}).SetupWithManager,
-		"schedule": (&schedule.Reconciler{Store: opts.Store, VerbInvoker: opts.VerbInvoker}).SetupWithManager,
+		"schedule": (&schedule.Reconciler{Store: opts.Store, VerbInvoker: verbInvoker}).SetupWithManager,
 		"webhook": (&webhook.Reconciler{Store: opts.Store, PublicURL: opts.PublicURL, Key: opts.Key,
 			Resync: resync(opts.Lister, &agentsv1alpha1.WebhookList{}, func(client.Object) bool { return true })}).SetupWithManager,
 		"trigger": (&trigger.Reconciler{Store: opts.Store,

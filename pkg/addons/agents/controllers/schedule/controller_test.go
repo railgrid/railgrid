@@ -712,7 +712,8 @@ func TestAddonVerbRetryWindowExpiryMovesOn(t *testing.T) {
 		t.Fatal("expected retryable error on 502")
 	}
 
-	// Past fireRetryWindow (11:05:00), before NextRun (12:00:00): stops retrying old fire and waits for NextRun.
+	// Past fireRetryWindow (11:05:00), before NextRun (12:00:00): stops retrying old fire,
+	// transitions Retrying -> Failed (ReasonInvocationFailed), and waits for NextRun.
 	clock = clock.Add(fireRetryWindow + 5*time.Minute)
 	res, err := r.Reconcile(ctx, req)
 	if err != nil {
@@ -723,6 +724,63 @@ func TestAddonVerbRetryWindowExpiryMovesOn(t *testing.T) {
 	}
 	if len(invoker.Calls()) != 1 {
 		t.Fatalf("stale fire past fireRetryWindow should not retry: got %d calls, want 1", len(invoker.Calls()))
+	}
+	got := &agentsv1alpha1.Schedule{}
+	_ = c.Get(ctx, client.ObjectKey{Name: "expire-sync"}, got)
+	if got.Status.LastVerbStatus == nil || got.Status.LastVerbStatus.Outcome != agentsv1alpha1.ScheduleVerbOutcomeFailed ||
+		!strings.Contains(got.Status.LastVerbStatus.Message, "retry window expired") {
+		t.Fatalf("expired lastVerbStatus = %+v, want Failed with retry window expired", got.Status.LastVerbStatus)
+	}
+	cond := apimeta.FindStatusCondition(got.Status.Conditions, ConditionVerbInvoked)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != agentsv1alpha1.ReasonInvocationFailed ||
+		!strings.Contains(cond.Message, "retry window expired") {
+		t.Fatalf("expired VerbInvoked = %+v, want False InvocationFailed (retry window expired)", cond)
+	}
+}
+
+func TestAddonVerbWakeupRetryWindowExpiryTransitionsToFailed(t *testing.T) {
+	ctx := context.Background()
+	at := metav1.NewTime(now.Add(-time.Second))
+	sched := &agentsv1alpha1.Schedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "expire-wakeup", UID: "expire-wakeup-uid", Generation: 1},
+		Spec: agentsv1alpha1.ScheduleSpec{
+			AddonVerb: addonVerbTarget(),
+			Type:      agentsv1alpha1.ScheduleTypeWakeup,
+			RunAt:     &at,
+		},
+	}
+	c := fakes.Client(sched)
+	invoker := &recordedVerbInvoker{
+		handler: func(VerbInvokeRequest) (VerbInvokeResult, error) {
+			return VerbInvokeResult{StatusCode: http.StatusServiceUnavailable, Message: "sync: HTTP 503", Retryable: true}, errors.New("unavailable")
+		},
+	}
+	clock := now
+	r := &Reconciler{Manager: fakes.Manager{C: c}, VerbInvoker: invoker, Now: func() time.Time { return clock }}
+	req := mcreconcile.Request{ClusterName: fakes.Cluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "expire-wakeup"}}}
+
+	if _, err := r.Reconcile(ctx, req); err == nil {
+		t.Fatal("expected retryable error on 503")
+	}
+
+	// Past fireRetryWindow: wakeup must transition Retrying -> Failed instead of staying stuck.
+	clock = clock.Add(fireRetryWindow + time.Minute)
+	res, err := r.Reconcile(ctx, req)
+	if err != nil || res.RequeueAfter != 0 {
+		t.Fatalf("after wakeup expiry: res=%+v err=%v, want zero requeue and nil err", res, err)
+	}
+	if len(invoker.Calls()) != 1 {
+		t.Fatalf("expected 1 call, got %d", len(invoker.Calls()))
+	}
+	got := &agentsv1alpha1.Schedule{}
+	_ = c.Get(ctx, client.ObjectKey{Name: "expire-wakeup"}, got)
+	if got.Status.LastVerbStatus == nil || got.Status.LastVerbStatus.Outcome != agentsv1alpha1.ScheduleVerbOutcomeFailed ||
+		!strings.Contains(got.Status.LastVerbStatus.Message, "retry window expired") {
+		t.Fatalf("expired wakeup lastVerbStatus = %+v, want Failed with retry window expired", got.Status.LastVerbStatus)
+	}
+	cond := apimeta.FindStatusCondition(got.Status.Conditions, ConditionVerbInvoked)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != agentsv1alpha1.ReasonInvocationFailed {
+		t.Fatalf("expired wakeup VerbInvoked = %+v, want False InvocationFailed", cond)
 	}
 }
 
@@ -1072,6 +1130,115 @@ func TestAddonVerbServiceAccountRefRejectsHijackingAndUnlabelled(t *testing.T) {
 				if len(invoker.Calls()) != 0 {
 					t.Fatalf("rejected SA must never invoke verb, got %d calls", len(invoker.Calls()))
 				}
+			}
+		})
+	}
+}
+
+func TestAddonVerbServiceAccountRefForbiddenSetsValidatedFalse(t *testing.T) {
+	ctx := context.Background()
+	target := addonVerbTarget()
+	target.ServiceAccountRef = "restricted-sa"
+	sched := &agentsv1alpha1.Schedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "forbid-sa", UID: "forbid-sa-uid", Generation: 1},
+		Spec: agentsv1alpha1.ScheduleSpec{
+			AddonVerb: target,
+			Type:      agentsv1alpha1.ScheduleTypeCron,
+			Schedule:  "0 * * * *",
+		},
+	}
+	base := fakes.Client(sched)
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ServiceAccount); ok && key.Name == "restricted-sa" {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "serviceaccounts"}, key.Name, errors.New("selector does not match"))
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	})
+	invoker := &recordedVerbInvoker{}
+	r := &Reconciler{Manager: fakes.Manager{C: c}, VerbInvoker: invoker, Now: func() time.Time { return now }}
+
+	// Must settle Validated=False (Forbidden) with nil reconcile error (no endless requeue).
+	res := reconcileOnce(t, r, "forbid-sa")
+	if res.RequeueAfter != 0 {
+		t.Errorf("forbidden SA requeued after %v, want 0", res.RequeueAfter)
+	}
+	got := &agentsv1alpha1.Schedule{}
+	_ = base.Get(ctx, client.ObjectKey{Name: "forbid-sa"}, got)
+	v := apimeta.FindStatusCondition(got.Status.Conditions, agentsv1alpha1.ConditionValidated)
+	if v == nil || v.Status != metav1.ConditionFalse || v.Reason != agentsv1alpha1.ReasonForbidden {
+		t.Fatalf("Validated = %+v, want False Forbidden", v)
+	}
+	if len(invoker.Calls()) != 0 {
+		t.Fatalf("forbidden SA invoked verb %d times, want 0", len(invoker.Calls()))
+	}
+}
+
+func TestSwitchingAddonVerbToAgentRefDoesNotSpuriouslyFireRun(t *testing.T) {
+	for _, bumpGeneration := range []bool{true, false} {
+		name := "same-generation"
+		if bumpGeneration {
+			name = "bumped-generation"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			sched := &agentsv1alpha1.Schedule{
+				ObjectMeta: metav1.ObjectMeta{Name: "switched", UID: "switch-uid", Generation: 1},
+				Spec: agentsv1alpha1.ScheduleSpec{
+					AddonVerb: addonVerbTarget(),
+					Type:      agentsv1alpha1.ScheduleTypeCron,
+					Schedule:  "* * * * *",
+				},
+			}
+			c := fakes.Client(agent(), sched)
+			invoker := &recordedVerbInvoker{}
+			clock := now
+			r := &Reconciler{Manager: fakes.Manager{C: c}, Store: memory.New(), VerbInvoker: invoker, Now: func() time.Time { return clock }}
+
+			// Arm and fire addonVerb once at 09:01:00.
+			reconcileOnce(t, r, "switched")
+			clock = now.Add(time.Minute)
+			reconcileOnce(t, r, "switched")
+			if len(invoker.Calls()) != 1 {
+				t.Fatalf("expected 1 verb call, got %d", len(invoker.Calls()))
+			}
+
+			// Edit the schedule 5 minutes later (within fireRetryWindow) from addonVerb to
+			// agentRef with a future schedule ("0 12 * * *"). Must NOT fire a spurious Run.
+			got := &agentsv1alpha1.Schedule{}
+			if err := c.Get(ctx, client.ObjectKey{Name: "switched"}, got); err != nil {
+				t.Fatal(err)
+			}
+			if bumpGeneration {
+				got.Generation++
+			}
+			got.Spec.AddonVerb = nil
+			got.Spec.AgentRef = "helper"
+			got.Spec.Schedule = "0 12 * * *"
+			got.Spec.Task = "noon summary"
+			if err := c.Update(ctx, got); err != nil {
+				t.Fatal(err)
+			}
+
+			if bumpGeneration {
+				// Past old NextRun (09:02:00) within fireRetryWindow: generation bump
+				// guards missed() and re-arms NextRun to 12:00:00 without firing.
+				clock = clock.Add(5 * time.Minute)
+			} else {
+				// Before NextRun (09:02:00) within fireRetryWindow: even with same
+				// generation, LastVerbStatus/ConditionVerbInvoked guards missed()
+				// from treating the prior addonVerb LastRunName as a missed Run.
+				clock = clock.Add(10 * time.Second)
+			}
+			reconcileOnce(t, r, "switched")
+
+			var runs agentsv1alpha1.RunList
+			if err := c.List(ctx, &runs); err != nil {
+				t.Fatal(err)
+			}
+			if len(runs.Items) != 0 {
+				t.Fatalf("switching addonVerb -> agentRef spuriously created %d Runs: %+v", len(runs.Items), runs.Items)
 			}
 		})
 	}
