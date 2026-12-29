@@ -1575,6 +1575,20 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(agentDetailSource).toContain('<SubagentWorkbenchView')
     expect(agentDetailSource).toContain(':subagents="activeThreadSubagents.map(')
     expect(chatMessageSource).toContain('agents-subagent-list')
+
+    // ThreadsWorkspace and AgentDetail wire text attachment workbench tabs with desktop gating.
+    expect(workspaceSource).toContain('isAttachmentTab')
+    expect(workspaceSource).toContain(':attachment-tabs="openAttachmentTabs"')
+    expect(workspaceSource).toContain('@open-attachment="openAttachmentInWorkbench"')
+    expect(workspaceSource).toContain('stripAttachmentTabs')
+    expect(workspaceSource).toContain('<AITextAttachmentReader')
+    expect(workspaceSource).toContain(':can-open-attachment-in-workbench="!drilledChild && !mobileViewport && !workspaceCompact"')
+    expect(agentDetailSource).toContain('isAttachmentTab')
+    expect(agentDetailSource).toContain(':attachment-tabs="openAttachmentTabs"')
+    expect(agentDetailSource).toContain('@open-attachment="openAttachmentInWorkbench"')
+    expect(agentDetailSource).toContain('stripAttachmentTabs')
+    expect(agentDetailSource).toContain('<AITextAttachmentReader')
+    expect(agentDetailSource).toContain(':can-open-attachment-in-workbench="!workspaceCompact"')
   })
 
   it('wires tracked Pull Requests in AgentChat, Overview popovers, ThreadsWorkspace, and AgentDetail without auto-opening the workbench', () => {

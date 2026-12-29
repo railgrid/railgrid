@@ -14,6 +14,7 @@ const props = withDefaults(defineProps<{
   subtitle?: string
   description?: string
   tabular?: boolean
+  mono?: boolean
   actionLabel?: string
   testId?: string
   preferredPlacement?: 'top' | 'bottom'
@@ -22,6 +23,7 @@ const props = withDefaults(defineProps<{
   subtitle: '',
   description: '',
   tabular: false,
+  mono: false,
   actionLabel: '',
   testId: 'ai-hover-detail-card',
   preferredPlacement: 'top',
@@ -137,7 +139,11 @@ onBeforeUnmount(() => {
           </tbody>
         </table>
       </div>
-      <p v-else-if="description" class="k-ai-hover-detail-card__desc">{{ description }}</p>
+      <p
+        v-else-if="description"
+        class="k-ai-hover-detail-card__desc"
+        :class="{ 'k-ai-hover-detail-card__desc--mono': mono }"
+      >{{ description }}</p>
     </aside>
   </Teleport>
 </template>

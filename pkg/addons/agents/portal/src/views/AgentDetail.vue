@@ -10,6 +10,9 @@ import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
 import ResourcePage from '@portal/portalkit/ResourcePage.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
+import AITextAttachmentReader from '@portal/agentkit/AITextAttachmentReader.vue'
+import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
+import { attachmentDisplayLabel } from '@portal/agentkit/textAttachment'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
 import ChatTitleControl from '../components/ChatTitleControl.vue'
 import ProjectOverviewPopover from '../components/ProjectOverviewPopover.vue'
@@ -27,14 +30,17 @@ import {
   createDefaultAgentWorkbenchState,
   dismissAgentWorkbenchLauncher,
   enrichWorkbenchForProject,
+  isAttachmentTab,
   isProjectWorkbenchTab,
   isSubagentTab,
   openAgentWorkbenchLauncher,
   openAgentWorkbenchTab,
+  openAttachmentTab,
   openSubagentTab,
   reorderAgentWorkbenchTab,
   selectAgentWorkbenchLauncherExistingTab,
   selectAgentWorkbenchLauncherTab,
+  stripAttachmentTabs,
   stripProjectWorkbenchTabs,
   stripSubagentTabs,
   type AgentWorkbenchBuiltInTab,
@@ -101,6 +107,16 @@ const chatView = ref<{
 const projectsList = computed(() => { revision.value; return props.store.projects.data })
 const activeSessionID = ref(props.threadId || '')
 const activeThreadSubagents = ref<SubagentCall[]>([])
+interface ThreadAttachmentEntry {
+  receipt: AgentKitAttachmentReceipt
+  sessionID: string
+  agent: string
+  loadAttachment: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal) => Promise<Blob>
+}
+const activeThreadAttachments = ref<ThreadAttachmentEntry[]>([])
+const activeThreadAttachmentsById = computed(() =>
+  new Map(activeThreadAttachments.value.map(entry => [entry.receipt.id, entry])),
+)
 const activeThreadPullRequests = ref<TrackedPullRequest[]>([])
 const pendingProject = ref(props.newInProject || props.initialProject || '')
 const anchoredProjectName = ref('')
@@ -211,6 +227,7 @@ const runsMounted = ref(initialTab === 'runs')
 const skillsMounted = ref(false)
 const workbenchTab = computed(() => workbench.value.activeTabID)
 const openSubagentTabs = computed(() => workbench.value.tabs.filter(isSubagentTab))
+const openAttachmentTabs = computed(() => workbench.value.tabs.filter(isAttachmentTab))
 
 async function resolveProjectEntryThread(): Promise<void> {
   if (props.newInProject) {
@@ -293,6 +310,10 @@ function onSessionChange(info: { id: string; title: string }): void {
   activeSessionID.value = info.id
   if (info.id !== prevSessionID) {
     workbench.value = stripSubagentTabs(workbench.value, info.id || undefined)
+    workbench.value = stripAttachmentTabs(workbench.value, info.id || undefined)
+    activeThreadAttachments.value = info.id
+      ? activeThreadAttachments.value.filter(entry => entry.sessionID === info.id)
+      : []
     if (prevSessionID || !info.id) {
       activeThreadSubagents.value = []
       activeThreadPullRequests.value = []
@@ -347,6 +368,43 @@ function resolveSubagentForTab(tab: { subagent?: { subagentId: string } }): Suba
   const id = tab.subagent?.subagentId
   if (!id) return null
   return activeThreadSubagents.value.find(item => item.id === id) ?? null
+}
+
+function openAttachmentInWorkbench(payload: { receipt: AgentKitAttachmentReceipt; sessionID: string; agent: string }): void {
+  const parentSessionId = activeSessionID.value || payload.sessionID
+  if (!parentSessionId) return
+  const entry: ThreadAttachmentEntry = {
+    ...payload,
+    loadAttachment: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal): Promise<Blob> =>
+      props.api.attachmentBytes(payload.agent, payload.sessionID, receipt.id, signal),
+  }
+  const existingIdx = activeThreadAttachments.value.findIndex(item => item.receipt.id === payload.receipt.id)
+  if (existingIdx < 0) {
+    activeThreadAttachments.value = [entry, ...activeThreadAttachments.value]
+  } else {
+    const existing = activeThreadAttachments.value[existingIdx]
+    const reused = existing.agent === payload.agent && existing.sessionID === payload.sessionID
+      ? { ...payload, loadAttachment: existing.loadAttachment }
+      : entry
+    const next = [...activeThreadAttachments.value]
+    next[existingIdx] = reused
+    activeThreadAttachments.value = next
+  }
+  workbenchExplicitlyOpened.value = true
+  workbench.value = openAttachmentTab(workbench.value, {
+    parentSessionId,
+    attachmentId: payload.receipt.id,
+    title: attachmentDisplayLabel(payload.receipt),
+    filename: payload.receipt.filename,
+  })
+  workspace.value?.open()
+  workspaceOpen.value = true
+}
+
+function resolveAttachmentForTab(tab: { attachment?: { attachmentId: string } }): ThreadAttachmentEntry | null {
+  const id = tab.attachment?.attachmentId
+  if (!id) return null
+  return activeThreadAttachmentsById.value.get(id) ?? null
 }
 
 function childSubagentsOf(parentSubagentID: string): SubagentCall[] {
@@ -601,7 +659,7 @@ function selectWorkbenchLauncherExistingTab(tab: WorkbenchTab): void {
   workbench.value = selectAgentWorkbenchLauncherExistingTab(workbench.value, tab)
   workspaceOpen.value = true
   const targetTab = workbench.value.tabs.find(item => item.id === tab)
-  if (targetTab && !isSubagentTab(targetTab)) {
+  if (targetTab && !isSubagentTab(targetTab) && !isAttachmentTab(targetTab)) {
     ensureWorkbenchSurfaceMounted(tab)
     navigateToTab(tab)
   }
@@ -613,7 +671,7 @@ function dismissWorkbenchLauncher(): void {
   if (next === workbench.value || next.activeTabID === 'launcher') return
   workbench.value = next
   const nextTab = next.tabs.find(tab => tab.id === next.activeTabID)
-  if (nextTab && !isSubagentTab(nextTab)) {
+  if (nextTab && !isSubagentTab(nextTab) && !isAttachmentTab(nextTab)) {
     ensureWorkbenchSurfaceMounted(nextTab.id)
     navigateToTab(nextTab.id)
   }
@@ -741,6 +799,7 @@ async function remove(): Promise<void> {
                 :readiness="readiness"
                 :conversation-hidden="workspaceOpen && workspaceCompact"
                 :can-open-project-in-workbench="true"
+                :can-open-attachment-in-workbench="!workspaceCompact"
                 :can-open-file-in-workbench="true"
                 @not-ready="rearmReadiness"
                 @select-pending-project="pendingProject = $event"
@@ -756,6 +815,7 @@ async function remove(): Promise<void> {
                 @subagents-change="onSubagentsChange"
                 @pull-requests-change="onPullRequestsChange"
                 @open-project="openProjectInWorkbench"
+                @open-attachment="openAttachmentInWorkbench"
                 @open-file="openFileInWorkbench"
               >
                 <template #leading>
@@ -855,7 +915,7 @@ async function remove(): Promise<void> {
               />
             </template>
             <template #workbench>
-              <AgentWorkbench :active="workbenchTab" :tabs="workbench.tabs" :has-project="!!activeProjectName" include-agent-tabs :subagent-tabs="openSubagentTabs">
+              <AgentWorkbench :active="workbenchTab" :tabs="workbench.tabs" :has-project="!!activeProjectName" include-agent-tabs :subagent-tabs="openSubagentTabs" :attachment-tabs="openAttachmentTabs">
                 <template v-if="activeProjectName" #preview>
                   <ProjectPreviewPane
                     :api="api"
@@ -937,6 +997,15 @@ async function remove(): Promise<void> {
                     @open-subagent="openSubagentByID"
                   />
                   <div v-else class="agents-genui-empty">Loading subagent…</div>
+                </template>
+                <template #attachment="{ tab }">
+                  <AITextAttachmentReader
+                    v-if="resolveAttachmentForTab(tab)"
+                    :receipt="resolveAttachmentForTab(tab)!.receipt"
+                    :load-attachment="resolveAttachmentForTab(tab)!.loadAttachment"
+                    variant="workbench"
+                  />
+                  <div v-else class="agents-genui-empty">Loading attachment…</div>
                 </template>
                 <template #launcher>
                   <AgentWorkbenchLauncher

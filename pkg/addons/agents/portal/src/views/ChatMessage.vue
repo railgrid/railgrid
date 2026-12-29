@@ -9,8 +9,11 @@
 // references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronRight, Download, FileText, Info, MapPin, Terminal } from 'lucide-vue-next'
+import { ChevronRight, FileText, Info, Lock, MapPin, Terminal } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
+import AITextAttachmentReader from '@portal/agentkit/AITextAttachmentReader.vue'
+import { attachmentDisplayLabel } from '@portal/agentkit/textAttachment'
+import ModalDialog from '@portal/portalkit/ModalDialog.vue'
 import AIConversationTurn from '@portal/agentkit/AIConversationTurn.vue'
 import AIHoverDetailCard from '@portal/agentkit/AIHoverDetailCard.vue'
 import AIMobileSheet from '@portal/agentkit/AIMobileSheet.vue'
@@ -18,7 +21,6 @@ import { useHoverDetailCard } from '@portal/agentkit/useHoverDetailCard'
 import AISkillIcon from '@portal/agentkit/AISkillIcon.vue'
 import { resolveSkillVisual } from '@portal/agentkit/skillIcons'
 import { formatAgentKitQuoteLabel, isPlanCommandID, normalizeAgentKitCommandID, sanitizeAgentKitQuotePart, type AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
-import { assistantAttachmentContentTypeKind } from '@portal/agentkit/composerAttachments'
 import AITimestamp from '@portal/agentkit/AITimestamp.vue'
 import AITranscriptActivity from '@portal/agentkit/AITranscriptActivity.vue'
 import AITurnProgress from '@portal/agentkit/AITurnProgress.vue'
@@ -92,6 +94,8 @@ const props = withDefaults(defineProps<{
   canOpenUiInWorkbench?: boolean
   /** Enables opening cited App Studio projects in the workbench sidepane. */
   canOpenProjectInWorkbench?: boolean
+  /** Enables opening text attachments in the workbench sidepane. */
+  canOpenAttachmentInWorkbench?: boolean
   /** Enables opening a hovered inline skill in the Skills workbench. */
   canOpenSkill?: boolean
   /** Known subagents in the active session for conversation:// link resolution. */
@@ -113,13 +117,14 @@ const props = withDefaults(defineProps<{
   reconnecting?: boolean
   /** What a waiting turn is paused on (approval vs user question). */
   waitingOn?: 'approval' | 'question'
-}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, loadAttachmentByID: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined, fileLinks: undefined, canOpenFile: false, planReviewActive: false, planReviewBusy: false, planReviewDisabled: false, planReviewShortcutEnabled: false, stopping: false, reconnecting: false, waitingOn: undefined })
+}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, loadAttachmentByID: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenAttachmentInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined, fileLinks: undefined, canOpenFile: false, planReviewActive: false, planReviewBusy: false, planReviewDisabled: false, planReviewShortcutEnabled: false, stopping: false, reconnecting: false, waitingOn: undefined })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply; optionID?: string }]
   'view-run': [runID: string]
   recovery: [target: FailureRecoveryTarget]
   'open-ui': [ui: ToolUI]
   'open-project': [projectName: string]
+  'open-attachment': [receipt: AgentKitAttachmentReceipt]
   'open-skill': [skillID: string]
   'open-subagent': [subagentID: string]
   'open-file': [target: FileLinkTarget]
@@ -129,28 +134,13 @@ const emit = defineEmits<{
 
 const messageAuthor = computed(() => props.authorLabel || 'You')
 
-// download saves one attachment's bytes. They are handed to the browser as an
-// opaque download, never opened in a tab of this origin.
-const downloading = ref('')
-async function download(receipt: AgentKitAttachmentReceipt): Promise<void> {
-  if (!props.loadAttachment || downloading.value) return
-  downloading.value = receipt.id
-  try {
-    const blob = await props.loadAttachment(receipt, new AbortController().signal)
-    const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }))
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = receipt.filename || 'attachment'
-    anchor.rel = 'noopener'
-    document.body.append(anchor)
-    anchor.click()
-    anchor.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
-  } catch (error) {
-    downloadError.value = `Could not download ${receipt.filename}: ${(error as Error).message}`
-  } finally {
-    downloading.value = ''
+const modalAttachment = ref<AgentKitAttachmentReceipt | null>(null)
+function openTextAttachment(receipt: AgentKitAttachmentReceipt): void {
+  if (props.canOpenAttachmentInWorkbench) {
+    emit('open-attachment', receipt)
+    return
   }
+  modalAttachment.value = receipt
 }
 const annotationAttachmentIDs = computed(() =>
   new Set(
@@ -161,12 +151,6 @@ const annotationAttachmentIDs = computed(() =>
 )
 const visibleAttachmentReceipts = computed(() =>
   props.attachmentReceipts.filter(receipt => !annotationAttachmentIDs.value.has(receipt.id)),
-)
-const downloadError = ref('')
-const downloadableFileReceipts = computed(() =>
-  visibleAttachmentReceipts.value.filter(
-    receipt => assistantAttachmentContentTypeKind(receipt.contentType, receipt.sizeBytes) !== 'image',
-  ),
 )
 
 // A reply to several questions at once is sent as JSON keyed by question id.
@@ -1092,22 +1076,23 @@ onBeforeUnmount(() => {
     >
       <template v-if="message.role === 'user' && (visibleAttachmentReceipts.length || foreignAttachments || message.annotations?.length)" #before>
         <div v-if="visibleAttachmentReceipts.length || foreignAttachments" class="agents-message-attachments">
-          <AIAttachmentReceipts :attachments="visibleAttachmentReceipts" :load-attachment="loadAttachment" />
-          <div v-if="downloadableFileReceipts.length && loadAttachment" class="agents-message-attachment-actions" role="group" aria-label="Download attachments">
-            <button
-              v-for="receipt in downloadableFileReceipts"
-              :key="receipt.id"
-              type="button"
-              class="k-ai-message-metadata__button agents-message-attachment-download"
-              :disabled="!!downloading"
-              :aria-busy="downloading === receipt.id || undefined"
-              :aria-label="`Download ${receipt.filename}`"
-              :title="`Download ${receipt.filename}`"
-              @click="download(receipt)"
-            ><Download :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ receipt.filename }}</button>
+          <AIAttachmentReceipts
+            :attachments="visibleAttachmentReceipts"
+            :load-attachment="loadAttachment"
+            @open-text="openTextAttachment"
+          />
+          <div
+            v-if="foreignAttachments"
+            class="k-ai-attachment-receipt-file k-ai-attachment-receipt-file--private"
+            role="note"
+          >
+            <div class="k-ai-attachment-receipt-file__main">
+              <Lock class="k-ai-attachment-receipt-file__icon" :stroke-width="1.75" aria-hidden="true" />
+              <span class="k-ai-attachment-receipt-file__name">{{ foreignAttachments === 1 ? 'Private attachment' : `${foreignAttachments} private attachments` }}</span>
+              <span class="k-ai-attachment-receipt-file__sep" aria-hidden="true">·</span>
+              <span class="k-ai-attachment-receipt-file__size">Only the uploader can open {{ foreignAttachments === 1 ? 'it' : 'them' }}</span>
+            </div>
           </div>
-          <p v-if="foreignAttachments" class="k-ai-message-metadata agents-message-attachment-note">{{ foreignAttachments === 1 ? 'A file was attached' : `${foreignAttachments} files were attached` }}; only the person who attached {{ foreignAttachments === 1 ? 'it' : 'them' }} can open {{ foreignAttachments === 1 ? 'it' : 'them' }}.</p>
-          <p v-if="downloadError" class="k-ai-message-metadata agents-message-attachment-note" role="alert">{{ downloadError }}</p>
         </div>
         <PreviewAnnotationsList
           v-if="message.annotations?.length"
@@ -1492,5 +1477,20 @@ onBeforeUnmount(() => {
         Open skill
       </button>
     </AIMobileSheet>
+    <ModalDialog
+      v-if="modalAttachment && loadAttachment"
+      :open="Boolean(modalAttachment)"
+      size="lg"
+      panel-class="agents-attachment-modal"
+      :aria-label="attachmentDisplayLabel(modalAttachment)"
+      @close="modalAttachment = null"
+    >
+      <AITextAttachmentReader
+        :receipt="modalAttachment"
+        :load-attachment="loadAttachment"
+        variant="modal"
+        @close="modalAttachment = null"
+      />
+    </ModalDialog>
   </div>
 </template>

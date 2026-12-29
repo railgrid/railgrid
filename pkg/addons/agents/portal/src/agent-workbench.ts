@@ -5,6 +5,7 @@ import {
   CalendarClock,
   Code2,
   FileCode2,
+  FileText,
   Gauge,
   History,
   Layers,
@@ -26,7 +27,7 @@ export type AgentBuiltInTab = 'config' | 'tools' | 'automation' | 'runs' | 'skil
 export type ProjectBuiltInTab = 'preview' | 'code' | 'publishing' | 'history' | 'integrations' | 'project-settings'
 export type EdgeWorkspaceBuiltInTab = 'code'
 export type AgentWorkbenchBuiltInTab = AgentBuiltInTab | ProjectBuiltInTab | EdgeWorkspaceBuiltInTab | 'delegated'
-export type AgentWorkbenchTabKind = AgentWorkbenchBuiltInTab | 'side-question' | 'ui-mock' | 'subagent' | 'launcher'
+export type AgentWorkbenchTabKind = AgentWorkbenchBuiltInTab | 'side-question' | 'ui-mock' | 'subagent' | 'attachment' | 'launcher'
 export type AgentWorkbenchTabID = string
 
 export const agentWorkbenchIcons: Record<AgentWorkbenchTabKind, typeof AppWindow> = {
@@ -44,6 +45,7 @@ export const agentWorkbenchIcons: Record<AgentWorkbenchTabKind, typeof AppWindow
   'side-question': MessageSquarePlus,
   'ui-mock': Code2,
   subagent: Bot,
+  attachment: FileText,
   delegated: Layers,
   launcher: Plus,
 }
@@ -71,6 +73,13 @@ export interface AgentWorkbenchSubagent {
   title: string
 }
 
+export interface AgentWorkbenchAttachment {
+  parentSessionId: string
+  attachmentId: string
+  title: string
+  filename: string
+}
+
 export interface AgentWorkbenchTabDescriptor {
   id: AgentWorkbenchTabID
   kind: AgentWorkbenchTabKind
@@ -81,6 +90,7 @@ export interface AgentWorkbenchTabDescriptor {
   sideQuestion?: AgentWorkbenchSideQuestion
   uiMock?: AgentWorkbenchUIMock
   subagent?: AgentWorkbenchSubagent
+  attachment?: AgentWorkbenchAttachment
 }
 
 export interface AgentWorkbenchState {
@@ -194,11 +204,11 @@ export function enrichWorkbenchForEdgeWorkspace(
     tabs.push(cloneTab(builtInTabs[activeTab]))
   }
   for (const existingTab of retainedTabs) {
-    if (!tabs.some(tab => tab.id === existingTab.id) && (existingTab.kind === 'automation' || existingTab.kind === 'side-question' || existingTab.kind === 'ui-mock' || existingTab.kind === 'subagent' || existingTab.kind === 'delegated')) {
+    if (!tabs.some(tab => tab.id === existingTab.id) && (existingTab.kind === 'automation' || existingTab.kind === 'side-question' || existingTab.kind === 'ui-mock' || existingTab.kind === 'subagent' || existingTab.kind === 'attachment' || existingTab.kind === 'delegated')) {
       tabs.push(cloneTab(existingTab))
     }
   }
-  const nextActive = tabs.some(tab => tab.id === state.activeTabID && (tab.kind === 'side-question' || tab.kind === 'ui-mock' || tab.kind === 'subagent' || tab.kind === 'delegated'))
+  const nextActive = tabs.some(tab => tab.id === state.activeTabID && (tab.kind === 'side-question' || tab.kind === 'ui-mock' || tab.kind === 'subagent' || tab.kind === 'attachment' || tab.kind === 'delegated'))
     ? state.activeTabID
     : activeTab
   return normalizeAgentWorkbenchState({ tabs, activeTabID: nextActive })
@@ -251,6 +261,14 @@ export function subagentTabID(subagentId: string): string {
   return `subagent:${subagentId}`
 }
 
+export function isAttachmentTab(tab: AgentWorkbenchTabDescriptor): boolean {
+  return tab.kind === 'attachment'
+}
+
+export function attachmentTabID(attachmentId: string): string {
+  return `attachment:${attachmentId}`
+}
+
 export function createDefaultAgentWorkbenchState(): AgentWorkbenchState {
   return createDefaultAgentWorkbenchStateForLauncher()
 }
@@ -268,11 +286,11 @@ export function enrichWorkbenchForProject(
     tabs.push(cloneTab(builtInTabs[activeTab]))
   }
   for (const agentTab of retainedAgentTabs) {
-    if (!tabs.some(tab => tab.id === agentTab.id) && (agentTab.kind === 'automation' || agentTab.kind === 'side-question' || agentTab.kind === 'ui-mock' || agentTab.kind === 'subagent' || agentTab.kind === 'delegated')) {
+    if (!tabs.some(tab => tab.id === agentTab.id) && (agentTab.kind === 'automation' || agentTab.kind === 'side-question' || agentTab.kind === 'ui-mock' || agentTab.kind === 'subagent' || agentTab.kind === 'attachment' || agentTab.kind === 'delegated')) {
       tabs.push(cloneTab(agentTab))
     }
   }
-  const nextActive = tabs.some(tab => tab.id === state.activeTabID && (tab.kind === 'side-question' || tab.kind === 'ui-mock' || tab.kind === 'subagent' || tab.kind === 'delegated'))
+  const nextActive = tabs.some(tab => tab.id === state.activeTabID && (tab.kind === 'side-question' || tab.kind === 'ui-mock' || tab.kind === 'subagent' || tab.kind === 'attachment' || tab.kind === 'delegated'))
     ? state.activeTabID
     : activeTab
   return normalizeAgentWorkbenchState({ tabs, activeTabID: nextActive })
@@ -631,6 +649,71 @@ export function stripSubagentTabs(
   })
 }
 
+export function openAttachmentTab(
+  state: AgentWorkbenchState,
+  opts: { parentSessionId: string; attachmentId: string; title: string; filename: string },
+): AgentWorkbenchState {
+  const cleanID = opts.attachmentId.trim()
+  if (!cleanID) return state
+  const tabID = attachmentTabID(cleanID)
+  const title = opts.title.trim() || opts.filename.trim() || 'Attachment'
+  const filename = opts.filename.trim() || title
+  const existing = state.tabs.find(tab => tab.id === tabID && tab.kind === 'attachment')
+  if (existing) {
+    const tabs = state.tabs
+      .filter(tab => !(state.activeTabID === 'launcher' && tab.id === 'launcher'))
+      .map(tab => (tab.id === tabID
+        ? {
+            ...tab,
+            title,
+            attachment: { parentSessionId: opts.parentSessionId, attachmentId: cleanID, title, filename },
+          }
+        : tab))
+    return normalizeAgentWorkbenchState({ tabs, activeTabID: tabID })
+  }
+  const tab: AgentWorkbenchTabDescriptor = {
+    id: tabID,
+    kind: 'attachment',
+    title,
+    subtitle: filename,
+    closeable: true,
+    attachment: {
+      parentSessionId: opts.parentSessionId,
+      attachmentId: cleanID,
+      title,
+      filename,
+    },
+  }
+  const launcherIndex = state.tabs.findIndex(item => item.id === 'launcher')
+  if (launcherIndex >= 0 && state.activeTabID === 'launcher') {
+    const tabs = [...state.tabs]
+    tabs.splice(launcherIndex, 1, tab)
+    return normalizeAgentWorkbenchState({ tabs, activeTabID: tab.id })
+  }
+  const tabs = [
+    ...state.tabs.filter(item => item.kind !== 'launcher'),
+    tab,
+    ...state.tabs.filter(item => item.kind === 'launcher'),
+  ]
+  return normalizeAgentWorkbenchState({ tabs, activeTabID: tab.id })
+}
+
+export function stripAttachmentTabs(
+  state: AgentWorkbenchState,
+  keepParentSessionId?: string,
+): AgentWorkbenchState {
+  const tabs = state.tabs.filter(tab =>
+    tab.kind !== 'attachment'
+    || (Boolean(keepParentSessionId) && tab.attachment?.parentSessionId === keepParentSessionId),
+  )
+  if (tabs.length === state.tabs.length) return state
+  if (tabs.length === 0) return createDefaultAgentWorkbenchState()
+  return normalizeAgentWorkbenchState({
+    tabs,
+    activeTabID: tabs.some(tab => tab.id === state.activeTabID) ? state.activeTabID : tabs[0].id,
+  })
+}
+
 export function activateAgentWorkbenchTab(
   state: AgentWorkbenchState,
   tabID: AgentWorkbenchTabID,
@@ -713,5 +796,6 @@ function cloneTab(tab: AgentWorkbenchTabDescriptor): AgentWorkbenchTabDescriptor
       : {}),
     ...(tab.uiMock ? { uiMock: { ...tab.uiMock } } : {}),
     ...(tab.subagent ? { subagent: { ...tab.subagent } } : {}),
+    ...(tab.attachment ? { attachment: { ...tab.attachment } } : {}),
   }
 }

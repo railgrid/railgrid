@@ -157,6 +157,7 @@ railgrid-addon-agents .agents-workbench {
 railgrid-addon-agents .agents-workbench-panel { display: flex; min-width: 0; min-height: 0; flex: 1 1 auto; flex-direction: column; overflow: auto; }
 railgrid-addon-agents .agents-workbench-panel--side-question { overflow: hidden; }
 railgrid-addon-agents .agents-workbench-panel--ui-mock { overflow: hidden; }
+railgrid-addon-agents .agents-workbench-panel--attachment { overflow: hidden; }
 railgrid-addon-agents .agents-genui-card {
   display: block;
   width: 100%;
@@ -1484,9 +1485,13 @@ railgrid-addon-agents .agents-inline-quote__label {
 }
 railgrid-addon-agents .agents-message-attachments { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 100%; }
 railgrid-addon-agents .agents-assistant-images { margin-top: 10px; max-width: 100%; }
-railgrid-addon-agents .agents-message-attachment-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-railgrid-addon-agents .agents-message-attachment-download { display: inline-flex; align-items: center; gap: 4px; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 railgrid-addon-agents .agents-message-attachment-note { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.k-modal.agents-attachment-modal > .k-modal__body {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
 
 /* --- connection picker + type-driven form --- */
 railgrid-addon-agents .agents-conn-picker { display: flex; flex-direction: column; gap: 12px; }
