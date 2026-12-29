@@ -488,12 +488,74 @@ func TestCheckoutFilesTarballPathFilterLargeSet(t *testing.T) {
 	}
 }
 
+func TestStripTarTopLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		want   string
+		wantOK bool
+	}{
+		{"acme-widgets-sha/README.md", "README.md", true},
+		{"acme-widgets-sha/src/main.go", "src/main.go", true},
+		{"./acme-widgets-sha/a/b.txt", "a/b.txt", true},
+		{"acme-widgets-sha/", "", false},
+		{"stray-root-file", "", false},
+		{"/etc/passwd", "", false},
+		{"../etc/passwd", "", false},
+		{"././README.md", "", false},
+		{"./../etc/passwd", "", false},
+		{"acme-widgets-sha/../../etc/passwd", "", false},
+	} {
+		got, ok := stripTarTopLevel(tc.name)
+		if got != tc.want || ok != tc.wantOK {
+			t.Errorf("stripTarTopLevel(%q) = (%q, %v), want (%q, %v)", tc.name, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func TestCheckoutFilesTreeSkipReasonFileCountPrecedence(t *testing.T) {
+	// Wave fills MaxFiles=1 with a.txt while b.txt exceeds MaxFileBytes; once
+	// the wave settles, b.txt must report "(file-count cap)", matching serial
+	// and tarball behavior.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/repos/acme/widgets/commits/main":
+			_, _ = w.Write([]byte("commit-sha"))
+		case "/api/v3/repos/acme/widgets/tarball/commit-sha":
+			http.NotFound(w, r)
+		case "/api/v3/repos/acme/widgets/git/trees/commit-sha":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"sha":"commit-sha","tree":[
+				{"path":"a.txt","type":"blob","sha":"blob-a","size":5},
+				{"path":"b.bin","type":"blob","sha":"blob-b","size":20},
+				{"path":"c.txt","type":"blob","sha":"blob-c","size":5}
+			]}`))
+		case "/api/v3/repos/acme/widgets/git/blobs/blob-a":
+			_, _ = w.Write([]byte("hello"))
+		default:
+			t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	got := runTestCheckout(t, srv, backend.RepositoryCheckoutInput{
+		MaxFiles: 1, MaxFileBytes: 8, MaxTotalBytes: 40,
+	})
+	if len(got.Files) != 1 || got.Files[0].Path != "a.txt" {
+		t.Fatalf("files = %#v, want only a.txt", got.Files)
+	}
+	wantSkipped := []string{"b.bin (file-count cap)", "c.txt (file-count cap)"}
+	if strings.Join(got.Skipped, "|") != strings.Join(wantSkipped, "|") {
+		t.Fatalf("skipped = %q, want %q", got.Skipped, wantSkipped)
+	}
+}
+
 func TestCheckoutFilesTarballCrossHostRedirectStripsAuth(t *testing.T) {
 	tarball := buildTestTarGz(t, []tarTestEntry{
 		{name: "acme-widgets-commit-sha/README.md", body: []byte("ok")},
 	})
 
-	var apiAuthOnSameHost, bounceBackAuth, cdnAuth atomic.Value
+	var apiAuthOnSameHost, bounceBackAuth, doubleBounceAuth, cdnAuth atomic.Value
 	var apiSrvURL string
 
 	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -501,6 +563,9 @@ func TestCheckoutFilesTarballCrossHostRedirectStripsAuth(t *testing.T) {
 		switch r.URL.Path {
 		case "/redirect-back":
 			w.Header().Set("Location", apiSrvURL+"/final-archive")
+			w.WriteHeader(http.StatusFound)
+		case "/redirect-back-twice":
+			w.Header().Set("Location", apiSrvURL+"/bounce-hop")
 			w.WriteHeader(http.StatusFound)
 		default:
 			_, _ = w.Write(tarball)
@@ -522,14 +587,25 @@ func TestCheckoutFilesTarballCrossHostRedirectStripsAuth(t *testing.T) {
 			w.WriteHeader(http.StatusFound)
 		case "/hop-same":
 			apiAuthOnSameHost.Store(r.Header.Get("Authorization"))
-			if mode == "bounce-back" {
+			switch mode {
+			case "bounce-back":
 				w.Header().Set("Location", cdnSrv.URL+"/redirect-back")
-			} else {
+			case "double-bounce":
+				w.Header().Set("Location", cdnSrv.URL+"/redirect-back-twice")
+			default:
 				w.Header().Set("Location", cdnSrv.URL+"/after-hop")
 			}
 			w.WriteHeader(http.StatusFound)
-		case "/final-archive":
+		case "/bounce-hop":
 			bounceBackAuth.Store(r.Header.Get("Authorization"))
+			w.Header().Set("Location", apiSrvURL+"/final-archive")
+			w.WriteHeader(http.StatusFound)
+		case "/final-archive":
+			if mode == "double-bounce" {
+				doubleBounceAuth.Store(r.Header.Get("Authorization"))
+			} else {
+				bounceBackAuth.Store(r.Header.Get("Authorization"))
+			}
 			_, _ = w.Write(tarball)
 		default:
 			http.NotFound(w, r)
@@ -539,21 +615,24 @@ func TestCheckoutFilesTarballCrossHostRedirectStripsAuth(t *testing.T) {
 	apiSrvURL = apiSrv.URL
 
 	for _, tc := range []struct {
-		name           string
-		mode           string
-		wantSameHost   string
-		wantCDN        string
-		wantBounceBack string
+		name             string
+		mode             string
+		wantSameHost     string
+		wantCDN          string
+		wantBounceBack   string
+		wantDoubleBounce string
 	}{
-		{"direct cross-host redirect", "direct-cross", "", "", ""},
-		{"same-host then cross-host redirect", "same-to-cross", "Bearer token", "", ""},
-		{"cross-host bounce back does not restore auth", "bounce-back", "Bearer token", "", ""},
+		{"direct cross-host redirect", "direct-cross", "", "", "", ""},
+		{"same-host then cross-host redirect", "same-to-cross", "Bearer token", "", "", ""},
+		{"cross-host bounce back does not restore auth", "bounce-back", "Bearer token", "", "", ""},
+		{"cross-host double bounce back does not restore auth", "double-bounce", "Bearer token", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mode = tc.mode
 			apiAuthOnSameHost.Store("")
 			cdnAuth.Store("")
 			bounceBackAuth.Store("")
+			doubleBounceAuth.Store("")
 
 			got := runTestCheckout(t, apiSrv, backend.RepositoryCheckoutInput{})
 			if len(got.Files) != 1 || got.Files[0].Content != "ok" {
@@ -567,6 +646,9 @@ func TestCheckoutFilesTarballCrossHostRedirectStripsAuth(t *testing.T) {
 			}
 			if got := bounceBackAuth.Load().(string); got != tc.wantBounceBack {
 				t.Fatalf("bounce-back Authorization = %q, want %q", got, tc.wantBounceBack)
+			}
+			if got := doubleBounceAuth.Load().(string); got != tc.wantDoubleBounce {
+				t.Fatalf("double-bounce Authorization = %q, want %q", got, tc.wantDoubleBounce)
 			}
 		})
 	}

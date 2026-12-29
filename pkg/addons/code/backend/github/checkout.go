@@ -185,14 +185,18 @@ func (b *Backend) checkoutFromTarball(
 	}
 
 	// Plain HTTP client (no oauth2.Transport) so Authorization is sent only to
-	// the API origin and stripped across any cross-origin redirect.
+	// the API origin and stripped unconditionally once any hop leaves it.
+	leftOrigin := !sameOrigin(c.BaseURL, archiveURL)
 	archiveClient := &http.Client{
 		Timeout: githubBlobRequestTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
 			}
-			if !sameOrigin(c.BaseURL, req.URL) || !sameOrigin(via[len(via)-1].URL, req.URL) {
+			if !sameOrigin(c.BaseURL, req.URL) {
+				leftOrigin = true
+			}
+			if leftOrigin {
 				req.Header.Del("Authorization")
 			}
 			return nil
@@ -492,7 +496,11 @@ func (b *Backend) checkoutFromTree(
 		for _, item := range wave {
 			p := item.entry.GetPath()
 			if item.fetchIndex < 0 {
-				result.Skipped = appendSkip(result.Skipped, p+" ("+item.skipReason+")")
+				reason := item.skipReason
+				if len(result.Files) >= opts.maxFiles {
+					reason = "file-count cap"
+				}
+				result.Skipped = appendSkip(result.Skipped, p+" ("+reason+")")
 				continue
 			}
 			raw := fetched[item.fetchIndex]
@@ -617,7 +625,11 @@ func sameOrigin(a, b *url.URL) bool {
 func stripTarTopLevel(name string) (string, bool) {
 	name = strings.TrimPrefix(name, "./")
 	slash := strings.IndexByte(name, '/')
-	if slash < 0 || slash == len(name)-1 {
+	if slash <= 0 || slash == len(name)-1 {
+		return "", false
+	}
+	top := name[:slash]
+	if top == "." || top == ".." {
 		return "", false
 	}
 	rel := path.Clean(name[slash+1:])
