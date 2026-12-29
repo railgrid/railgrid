@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: bin
-          key: ${{ runner.os }}-bin-${{ hashFiles('Makefile') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-bin-${{ hashFiles('Makefile') }}
 
       - name: Generated code is up to date
         run: make verify-generate
@@ -65,6 +65,9 @@ jobs:
 
       - name: Test
         run: go test ./...
+
+      - name: Build
+        run: CGO_ENABLED=0 go build -trimpath ./...
 
   check-portal:
     name: Check portal
