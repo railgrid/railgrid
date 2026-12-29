@@ -112,7 +112,7 @@ func TestDefaultRepositoryAttachesRetainFinalizerAndSwapsWithPolicy(t *testing.T
 	}
 
 	// Default (empty DeletionPolicy) attaches retain-remote, not the destructive finalizer.
-	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || !res.Requeue {
+	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || res.RequeueAfter == 0 {
 		t.Fatalf("reconcile = %+v, %v; want requeue after finalizer update", res, err)
 	}
 	if err := f.c.Get(f.ctx, key, &repo); err != nil {
@@ -127,7 +127,7 @@ func TestDefaultRepositoryAttachesRetainFinalizerAndSwapsWithPolicy(t *testing.T
 	if err := f.c.Update(f.ctx, &repo); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || !res.Requeue {
+	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || res.RequeueAfter == 0 {
 		t.Fatalf("reconcile after Delete policy = %+v, %v; want requeue", res, err)
 	}
 	if err := f.c.Get(f.ctx, key, &repo); err != nil {
@@ -142,7 +142,7 @@ func TestDefaultRepositoryAttachesRetainFinalizerAndSwapsWithPolicy(t *testing.T
 	if err := f.c.Update(f.ctx, &repo); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || !res.Requeue {
+	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || res.RequeueAfter == 0 {
 		t.Fatalf("reconcile with existing-only = %+v, %v; want requeue", res, err)
 	}
 	if err := f.c.Get(f.ctx, key, &repo); err != nil {
@@ -152,13 +152,13 @@ func TestDefaultRepositoryAttachesRetainFinalizerAndSwapsWithPolicy(t *testing.T
 		t.Fatalf("existing-only repository finalizers = %v, want only %s", repo.Finalizers, codev1alpha1.FinalizerRepositoryRetain)
 	}
 
-	// Removing existing-only with Delete policy swaps to destructive; switching back to Retain swaps back.
+	// Removing existing-only with Retain policy keeps retain-remote without requeueing.
 	repo.Annotations = nil
 	repo.Spec.DeletionPolicy = codev1alpha1.DeletionPolicyRetain
 	if err := f.c.Update(f.ctx, &repo); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || res.Requeue {
+	if res, err := f.r.Reconcile(f.ctx, f.req); err != nil || res.RequeueAfter != 0 {
 		t.Fatalf("reconcile with Retain policy = %+v, %v; want no requeue", res, err)
 	}
 }

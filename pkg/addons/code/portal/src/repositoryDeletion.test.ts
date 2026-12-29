@@ -87,4 +87,11 @@ describe('repository deletion presentation', () => {
     expect(collectionSource).toMatch(/const ok = await confirmDialog\(repositoryDeletionPresentation\(repository\)\.confirmation\)[\s\S]*?if \(!ok \|\| !mounted\) return[\s\S]*?await api\.deleteRepository\(repository\)/)
     expect(detailSource).toMatch(/const ok = await confirmDialog\(repositoryDeletionPresentation\(current\)\.confirmation\)[\s\S]*?if \(!ok \|\| !mounted \|\| repo\.value\?\.name !== current\.name \|\| repo\.value\?\.uid !== current\.uid [^\n]*\) return[\s\S]*?await api\.deleteRepository\(current\)/)
   })
+
+  it('uses non-danger action tone and Detaching status when remote is retained', () => {
+    expect(detailSource).not.toMatch(/tone:\s*'danger'/)
+    expect(detailSource).toMatch(/tone:\s*repositoryDeletionCopy\.value\?\.confirmation\.danger \? 'danger' : undefined/)
+    expect(collectionSource).toMatch(/deletion\.confirmation\.danger \? 'Deleting' : 'Detaching'/)
+    expect(detailSource).toMatch(/confirmation\.danger === false \? 'Detaching' : 'Deleting'/)
+  })
 })

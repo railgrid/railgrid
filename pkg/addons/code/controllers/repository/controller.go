@@ -75,19 +75,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 
 	if repo.RetainsRemote() {
-		// Migrate in one update. A confirmed removal only targets a version
-		// without the destructive finalizer. Kubernetes disallows adding it
-		// once deletion starts, even if the policy or import annotation changes.
+		// Keep the finalizer aligned with RetainsRemote in one update.
+		// finalize() is governed by spec.deletionPolicy (Retain by default;
+		// Delete unless code.railgrid.ai/existing-only="true"), regardless of
+		// which finalizer is present when deletion starts.
 		added := controllerutil.AddFinalizer(&repo, codev1alpha1.FinalizerRepositoryRetain)
 		removed := controllerutil.RemoveFinalizer(&repo, codev1alpha1.FinalizerRepository)
 		if added || removed {
-			return ctrl.Result{Requeue: true}, c.Update(ctx, &repo)
+			return ctrl.Result{RequeueAfter: time.Millisecond}, c.Update(ctx, &repo)
 		}
 	} else {
 		added := controllerutil.AddFinalizer(&repo, codev1alpha1.FinalizerRepository)
 		removed := controllerutil.RemoveFinalizer(&repo, codev1alpha1.FinalizerRepositoryRetain)
 		if added || removed {
-			return ctrl.Result{Requeue: true}, c.Update(ctx, &repo)
+			return ctrl.Result{RequeueAfter: time.Millisecond}, c.Update(ctx, &repo)
 		}
 	}
 

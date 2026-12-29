@@ -996,7 +996,7 @@ export const api = {
   },
 
   async deleteRepository(repository: Pick<Repository, 'name' | 'uid' | 'resourceVersion'>): Promise<void> {
-    // The confirmation describes this exact snapshot, including its finalizers.
+    // The confirmation describes this exact snapshot (spec.deletionPolicy and existing-only annotation, which govern finalize()).
     const { name, uid, resourceVersion } = repository
     if (!uid || !resourceVersion) throw protocolError('The repository version is unavailable. Refresh it before removing it.')
     await deleteCodeResource('Repository', name, { uid, resourceVersion })

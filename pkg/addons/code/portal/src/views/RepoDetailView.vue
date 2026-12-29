@@ -159,7 +159,7 @@ const actionItems = computed<ActionMenuItem[]>(() => [{
   label: repositoryDeleting.value
     ? `${repositoryDeletionCopy.value?.pendingLabel ?? 'Deleting repository'}…`
     : repositoryDeletionCopy.value?.actionLabel ?? 'Delete repository',
-  tone: 'danger',
+  tone: repositoryDeletionCopy.value?.confirmation.danger ? 'danger' : undefined,
   disabled: !repo.value || repositoryActionBusy.value,
   busy: repositoryDeleting.value,
 }])
@@ -215,7 +215,7 @@ const ownerWillChange = computed(() =>
 )
 
 const repositoryStatus = computed(() => {
-  if (repositoryDeleting.value) return 'Deleting'
+  if (repositoryDeleting.value) return repositoryDeletionCopy.value?.confirmation.danger === false ? 'Detaching' : 'Deleting'
   if (!repo.value) return repoLoading.value ? 'Loading' : 'Unavailable'
   return repo.value.failed ? 'failed' : repo.value.ready ? 'ready' : 'pending'
 })
@@ -386,7 +386,7 @@ function togglePackages() {
 
 const poller = createWatchedRefreshTimer(() => loadAllMode('background'), () => {
   if (!repoLoaded.value || !connectionsLoaded.value || repoError.value || connectionsError.value) return FAST_REFRESH_MS
-  const repositoryPending = repositoryStatus.value === 'pending' || repositoryStatus.value === 'Deleting'
+  const repositoryPending = repositoryStatus.value === 'pending' || repositoryDeleting.value
   const connectionPending = connections.value.some(connection => (
     !!connection.deletionTimestamp || !connection.validated || (
       connection.generation !== undefined &&

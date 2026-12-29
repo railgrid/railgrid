@@ -88,7 +88,7 @@ const rows = computed<Array<Record<string, unknown>>>(() => repos.value
       ...repository,
       deleting,
       url: repository.htmlURL || '',
-      status: deleting ? 'Deleting' : repositoryStatus(repository),
+      status: deleting ? (deletion.confirmation.danger ? 'Deleting' : 'Detaching') : repositoryStatus(repository),
       deleteLabel: `${deletion.actionLabel} ${repositoryLabel}`,
       deleteBusyLabel: `${deletion.pendingLabel} ${repositoryLabel}…`,
       actions: '',
