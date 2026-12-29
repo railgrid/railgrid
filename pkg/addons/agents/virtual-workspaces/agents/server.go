@@ -124,6 +124,7 @@ var verbs = map[string]map[string]verb{
 	},
 	"channels": {
 		"test":           {methods: methodPost, handler: (*Server).testChannel},
+		"send":           {methods: methodPost, handler: (*Server).sendChannel},
 		"enable-inbound": {methods: methodPost, handler: (*Server).enableInbound},
 		"authorize":      {methods: methodPost, handler: (*Server).authorizeChannel},
 	},
@@ -206,11 +207,16 @@ type Server struct {
 	opts Options
 	// chat serves the engine's verbs.
 	chat http.Handler
+	// sendDedup deduplicates recent channels/{name}/send retries.
+	sendDedup *sendIdempotencyCache
 }
 
 // New builds the server.
 func New(opts Options) *Server {
-	s := &Server{opts: opts}
+	s := &Server{
+		opts:      opts,
+		sendDedup: newSendIdempotencyCache(defaultSendIdempotencyTTL, defaultSendIdempotencyMaxEntries),
+	}
 	if opts.Engine != nil {
 		s.chat = opts.Engine.Verbs()
 	}

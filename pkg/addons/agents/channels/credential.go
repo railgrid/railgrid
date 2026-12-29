@@ -34,6 +34,10 @@ import (
 // the add-on: it reads only Secrets labelled railgrid.ai/owner: ai.
 var ErrNoCredential = errors.New("the channel's secret is not there")
 
+// ErrCredentialRead marks an unexpected error reading a Channel's Secret so
+// callers can avoid exposing raw Secret API errors.
+var ErrCredentialRead = errors.New("reading the channel's secret failed")
+
 // Credential is what a Channel's Secret holds.
 type Credential struct {
 	// Token is the bot token or SMTP password.
@@ -54,7 +58,7 @@ func ReadCredential(ctx context.Context, c client.Reader, ch *agentsv1alpha1.Cha
 		return Credential{}, fmt.Errorf("%w: secret %q (it needs the label %s=%s)", ErrNoCredential, ch.Spec.SecretRef.Name, agentsv1alpha1.OwnerLabel, agentsv1alpha1.SecretOwner)
 	}
 	if err != nil {
-		return Credential{}, err
+		return Credential{}, fmt.Errorf("%w: %w", ErrCredentialRead, err)
 	}
 	return Credential{
 		Token:         strings.TrimSpace(string(secret.Data[agentsv1alpha1.SecretKeyToken])),
@@ -62,15 +66,41 @@ func ReadCredential(ctx context.Context, c client.Reader, ch *agentsv1alpha1.Cha
 	}, nil
 }
 
+// SendOption customizes an outbound message sent by SendTo without mutating
+// the Channel spec.
+type SendOption func(*Message)
+
+// WithSubject overrides the SMTP Subject header for this message without
+// mutating ch.Spec.Config.
+func WithSubject(subject string) SendOption {
+	return func(m *Message) {
+		m.Subject = strings.TrimSpace(subject)
+	}
+}
+
 // SendTo posts text on the Channel, to target when given (the chat a message
-// came from), else to its spec.target.
-func SendTo(ctx context.Context, c client.Reader, ch *agentsv1alpha1.Channel, target, text string) error {
+// came from), else to its spec.target. Optional SendOptions customize the
+// outbound message (such as WithSubject for SMTP) without mutating ch.
+func SendTo(ctx context.Context, c client.Reader, ch *agentsv1alpha1.Channel, target, text string, opts ...SendOption) error {
 	cred, err := ReadCredential(ctx, c, ch)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(target) == "" {
-		target = ch.Spec.Target
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = strings.TrimSpace(ch.Spec.Target)
 	}
-	return Send(ctx, Message{Type: ch.Spec.Type, Token: cred.Token, Target: target, Config: ch.Spec.Config, Text: text})
+	msg := Message{
+		Type:   ch.Spec.Type,
+		Token:  cred.Token,
+		Target: target,
+		Config: ch.Spec.Config,
+		Text:   text,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&msg)
+		}
+	}
+	return Send(ctx, msg)
 }

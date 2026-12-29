@@ -286,7 +286,7 @@ spec:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: channels
-    schema: v261206-fa6ee3204a.channels.agents.ai.railgrid.ai
+    schema: v261229-6ccf27fb4.channels.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai
@@ -639,10 +639,19 @@ spec:
           apiGroup: agents.ai.railgrid.ai
           kind: EndpointSlice
           name: agents
-  # Send a test message; point the chat service at the inbound URL.
+  # Send a test message; send an outbound notification; point the chat service at the inbound URL.
   - group: agents.ai.railgrid.ai
     name: channels/test
     schema: v261205-7f985ee35.test.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: channels/send
+    schema: v261229-6ccf27fb4.send.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:

@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261206-fa6ee3204a.channels.agents.ai.railgrid.ai
+  name: v261229-6ccf27fb4.channels.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -53,6 +53,27 @@ spec:
         spec:
           description: ChannelSpec is the user-authored channel configuration.
           properties:
+            allowedDomains:
+              description: |-
+                AllowedDomains lists email domains (matched case-insensitively) that
+                callers of channels/{name}/send may target on an smtp channel instead of
+                spec.target. Ignored for non-smtp channel types.
+              items:
+                maxLength: 253
+                type: string
+              maxItems: 64
+              type: array
+            allowedRecipients:
+              description: |-
+                AllowedRecipients lists explicit recipients that callers of
+                channels/{name}/send may target instead of spec.target. Leaving this
+                empty (and AllowedDomains empty for smtp) restricts outbound delivery
+                to spec.target, preventing open-relay abuse.
+              items:
+                maxLength: 2048
+                type: string
+              maxItems: 64
+              type: array
             config:
               additionalProperties:
                 type: string

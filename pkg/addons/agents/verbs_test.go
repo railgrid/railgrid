@@ -81,6 +81,9 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 	if !slices.Equal(exported, served) {
 		t.Errorf("the APIExport forwards %v\nthe server serves  %v", exported, served)
 	}
+	if !slices.Contains(exported, agentsv1alpha1.GroupName+"/channels/send") {
+		t.Errorf("the APIExport does not export %s/channels/send", agentsv1alpha1.GroupName)
+	}
 	slices.Sort(exportedResources)
 	wantResources := []string{
 		agentsv1alpha1.GroupName + "/" + agentsvw.ResourceAgentTemplates,

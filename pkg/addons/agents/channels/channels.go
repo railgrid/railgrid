@@ -24,8 +24,11 @@ package channels
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/smtp"
 	"net/url"
@@ -48,11 +51,17 @@ type Message struct {
 	Target string
 	// Config carries type-specific non-secret settings (e.g. smtp host/port/from).
 	Config map[string]string
+	// Subject optionally overrides the SMTP Subject header (config["subject"])
+	// for this message without mutating Config.
+	Subject string
 	// Text is the message body.
 	Text string
 }
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
+
+// SMTPSendMail sends an SMTP message; tests may override it.
+var SMTPSendMail = smtp.SendMail
 
 // Send delivers m to its channel. Returns an error describing any delivery
 // failure (surfaced to the user on a "test" send).
@@ -156,12 +165,12 @@ func sendDiscord(ctx context.Context, m Message) error {
 		}
 	}
 	if err != nil {
-		return redact.Transport(err)
+		return scrubSecrets(redact.Transport(err), m.Token, webhookSecret(m.Target))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return redact.Transport(err)
+		return scrubSecrets(redact.Transport(err), m.Token, webhookSecret(m.Target))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
@@ -178,12 +187,12 @@ func sendTelegram(ctx context.Context, m Message) error {
 	body, _ := json.Marshal(map[string]any{"chat_id": m.Target, "text": m.Text})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api, bytes.NewReader(body))
 	if err != nil {
-		return redact.Transport(err)
+		return scrubSecrets(redact.Transport(err), m.Token)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return redact.Transport(err)
+		return scrubSecrets(redact.Transport(err), m.Token)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
@@ -199,12 +208,12 @@ func sendSlack(ctx context.Context, m Message) error {
 		body, _ := json.Marshal(map[string]string{"text": m.Text})
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.Target, bytes.NewReader(body))
 		if err != nil {
-			return redact.Transport(err)
+			return scrubSecrets(redact.Transport(err), m.Target)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			return redact.Transport(err)
+			return scrubSecrets(redact.Transport(err), m.Target)
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode/100 != 2 {
@@ -216,32 +225,46 @@ func sendSlack(ctx context.Context, m Message) error {
 		return fmt.Errorf("slack needs a bot token (secret) + channel id, or an incoming-webhook URL as the channel")
 	}
 	form := url.Values{"channel": {m.Target}, "text": {m.Text}}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://slack.com/api/chat.postMessage", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://slack.com/api/chat.postMessage", strings.NewReader(form.Encode()))
+	if err != nil {
+		return scrubSecrets(redact.Transport(err), m.Token)
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Authorization", "Bearer "+m.Token)
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return redact.Transport(err)
+		return scrubSecrets(redact.Transport(err), m.Token)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var out struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&out)
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&out)
 	if !out.OK {
-		return fmt.Errorf("slack chat.postMessage: %s", out.Error)
+		if out.Error == "" && resp.StatusCode/100 != 2 {
+			return fmt.Errorf("slack chat.postMessage: HTTP %d", resp.StatusCode)
+		}
+		return scrubSecrets(fmt.Errorf("slack chat.postMessage: %s", out.Error), m.Token)
 	}
 	return nil
 }
 
 func sendSMTP(m Message) error {
-	host := m.Config["host"]
-	port := m.Config["port"]
-	from := m.Config["from"]
-	user := m.Config["username"]
-	if host == "" || from == "" || m.Target == "" {
+	host := strings.TrimSpace(m.Config["host"])
+	port := strings.TrimSpace(m.Config["port"])
+	from := strings.TrimSpace(m.Config["from"])
+	user := strings.TrimSpace(m.Config["username"])
+	target := strings.TrimSpace(m.Target)
+	if host == "" || from == "" || target == "" {
 		return fmt.Errorf("smtp needs config host, from, and a recipient (channel)")
+	}
+	if hasHeaderControlChars(from) || hasHeaderControlChars(target) {
+		return fmt.Errorf("smtp address must not contain control characters")
+	}
+	subject := strings.TrimSpace(firstNonEmpty(m.Subject, firstNonEmpty(m.Config["subject"], "Message from your agent")))
+	if hasHeaderControlChars(subject) {
+		return fmt.Errorf("smtp subject must not contain control characters")
 	}
 	if port == "" {
 		port = "587"
@@ -250,9 +273,49 @@ func sendSMTP(m Message) error {
 		user = from
 	}
 	addr := host + ":" + port
-	msg := "From: " + from + "\r\nTo: " + m.Target + "\r\nSubject: " + firstNonEmpty(m.Config["subject"], "Message from your agent") + "\r\n\r\n" + m.Text
+	msg := "From: " + from + "\r\nTo: " + target + "\r\nSubject: " + subject + "\r\n\r\n" + m.Text
 	auth := smtp.PlainAuth("", user, m.Token, host)
-	return smtp.SendMail(addr, auth, from, []string{m.Target}, []byte(msg))
+	if err := SMTPSendMail(addr, auth, from, []string{target}, []byte(msg)); err != nil {
+		var secrets []string
+		if m.Token != "" {
+			secrets = append(secrets,
+				m.Token,
+				base64.StdEncoding.EncodeToString([]byte(m.Token)),
+				base64.StdEncoding.EncodeToString([]byte("\x00"+user+"\x00"+m.Token)),
+			)
+		}
+		return scrubSecrets(redact.Transport(err), secrets...)
+	}
+	return nil
+}
+
+func hasHeaderControlChars(s string) bool {
+	return strings.ContainsAny(s, "\r\n\x00")
+}
+
+func webhookSecret(target string) string {
+	if strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
+		return target
+	}
+	return ""
+}
+
+func scrubSecrets(err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	redacted := msg
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		redacted = strings.ReplaceAll(redacted, secret, "[redacted]")
+	}
+	if redacted == msg {
+		return err
+	}
+	return errors.New(redacted)
 }
 
 func firstNonEmpty(a, b string) string {

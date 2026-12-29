@@ -215,6 +215,25 @@ type TestRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// SendRequest is the payload of the "send" verb: send an outbound notification on a channel.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=send,scope=Cluster
+type SendRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 // EnableInboundRequest is the payload of the "enable-inbound" verb: point a channel's chat service at its inbound URL.
 //
 // +kubebuilder:object:root=true
@@ -690,6 +709,7 @@ func init() {
 			&EvaluateRequest{},
 			&DeliveriesRequest{},
 			&TestRequest{},
+			&SendRequest{},
 			&EnableInboundRequest{},
 			&AttachmentsRequest{},
 			&AnnotationCaptureRequest{},
