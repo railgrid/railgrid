@@ -53,21 +53,47 @@ func (a *workdirTrackingAdapter) ProbeSessionMeta(_ context.Context, _ string) (
 	return harness.SessionMeta{}, nil
 }
 
-func writeTestRunnerConfigJSON(t *testing.T, path string, folders []EnrolledFolder) {
-	t.Helper()
+func writeRunnerConfigJSONAtomic(path string, folders []EnrolledFolder) error {
 	body, err := json.MarshalIndent(map[string]any{
 		"protocolVersion": runner.ProtocolVersion,
 		"runnerID":        "reload-test",
 		"enrolledFolders": folders,
 	}, "", "  ")
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, body, 0o600); err != nil {
-		t.Fatal(err)
+	tmp, err := os.CreateTemp(filepath.Dir(path), "runner-*.json.tmp")
+	if err != nil {
+		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(body); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func writeTestRunnerConfigJSON(t *testing.T, path string, folders []EnrolledFolder) {
+	t.Helper()
+	if err := writeRunnerConfigJSONAtomic(path, folders); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -163,17 +189,21 @@ func TestRunnerHotReloadsEnrolledFoldersFromConfigPath(t *testing.T) {
 		t.Fatalf("adapter allowed workdirs after clear = %v, want empty", got)
 	}
 
-	// Concurrent reload + read stress under -race.
+	// Concurrent reload + read stress under -race using unique temp files and
+	// reporting any writer error back to the main test goroutine.
+	errCh := make(chan error, 4*25)
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 25; j++ {
+				folders := initial
 				if j%2 == 0 {
-					writeTestRunnerConfigJSON(t, cfgPath, updated)
-				} else {
-					writeTestRunnerConfigJSON(t, cfgPath, initial)
+					folders = updated
+				}
+				if wErr := writeRunnerConfigJSONAtomic(cfgPath, folders); wErr != nil {
+					errCh <- wErr
 				}
 			}
 		}()
@@ -185,4 +215,55 @@ func TestRunnerHotReloadsEnrolledFoldersFromConfigPath(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	close(errCh)
+	for wErr := range errCh {
+		t.Errorf("concurrent writeRunnerConfigJSONAtomic failed: %v", wErr)
+	}
+}
+
+func TestRunnerHotReloadsFolderWrittenDuringStartup(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	cfgPath := filepath.Join(dir, "runner.json")
+	repoA := filepath.Join(dir, "repo-a")
+	repoB := filepath.Join(dir, "repo-b")
+	initTestRepoWithBranch(t, repoA, "main")
+	initTestRepoWithBranch(t, repoB, "main")
+	var err error
+	repoA, err = filepath.EvalSymlinks(repoA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoB, err = filepath.EvalSymlinks(repoB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	initial := []EnrolledFolder{{ID: "repo-a", Path: repoA, DefaultMode: "worktree", IsGitRepo: true}}
+	updated := []EnrolledFolder{
+		{ID: "repo-a", Path: repoA, DefaultMode: "worktree", IsGitRepo: true},
+		{ID: "repo-b", Path: repoB, DefaultMode: "worktree", IsGitRepo: true},
+	}
+	// Simulate runner.json being rewritten between LoadConfig and server.New.
+	writeTestRunnerConfigJSON(t, cfgPath, updated)
+
+	adapter := &workdirTrackingAdapter{fakeAdapter: fakeAdapter{name: "antigravity"}}
+	r, err := New(Config{
+		RunnerID:        "reload-startup-test",
+		StateDir:        stateDir,
+		Token:           "test-token",
+		ConfigPath:      cfgPath,
+		EnrolledFolders: initial,
+	}, adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+
+	if _, err := r.SessionMeta(t.Context(), "repo-b"); err != nil {
+		t.Fatalf("expected repo-b visible on first sync after startup race: %v", err)
+	}
+	if got := adapter.getAllowed(); !slices.Equal(got, []string{repoA, repoB}) {
+		t.Fatalf("adapter allowed workdirs = %v, want [%s %s]", got, repoA, repoB)
+	}
 }

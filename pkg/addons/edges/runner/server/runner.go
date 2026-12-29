@@ -273,12 +273,10 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		}
 		ownsProxy = true
 	}
+	// Leave lastConfigRaw nil so the first syncEnrolledFolders always parses
+	// runner.json on disk and never drops an update written between LoadConfig
+	// and server.New finishing adapter.Probe().
 	var initialConfigRaw []byte
-	if strings.TrimSpace(cfg.ConfigPath) != "" {
-		if raw, readErr := os.ReadFile(cfg.ConfigPath); readErr == nil {
-			initialConfigRaw = raw
-		}
-	}
 	r := &Runner{
 		cleanupSlots:     make(chan struct{}, 2),
 		environmentStop:  make(chan struct{}),

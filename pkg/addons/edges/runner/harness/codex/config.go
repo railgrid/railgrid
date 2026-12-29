@@ -116,7 +116,7 @@ func splitPath(path string) []string {
 }
 
 func (a *Adapter) validateWorkdir(workdir string) error {
-	allowed := a.effectiveAllowedWorkdirs()
+	allowed := a.EffectiveAllowedWorkdirs(a.cfg.AllowedWorkdirs)
 	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" && len(allowed) == 0 {
 		return nil
 	}

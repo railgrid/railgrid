@@ -140,34 +140,10 @@ type Adapter struct {
 	hostAuthCacheModels    []harness.Model
 	hostAuthCacheModelsSig string
 	hostAuthCacheModelsAt  time.Time
-	allowedWorkdirsMu      sync.RWMutex
-	allowedWorkdirsSet     bool
-	allowedWorkdirs        []string
+	acp.AllowedWorkdirs
 }
 
-// SetAllowedWorkdirs updates the host-validated enrolled folder workdirs
-// accepted by validateWorkdir without restarting the runner process.
-func (a *Adapter) SetAllowedWorkdirs(dirs []string) {
-	copied := make([]string, 0, len(dirs))
-	for _, dir := range dirs {
-		if trimmed := strings.TrimSpace(dir); trimmed != "" {
-			copied = append(copied, trimmed)
-		}
-	}
-	a.allowedWorkdirsMu.Lock()
-	a.allowedWorkdirs = copied
-	a.allowedWorkdirsSet = true
-	a.allowedWorkdirsMu.Unlock()
-}
-
-func (a *Adapter) effectiveAllowedWorkdirs() []string {
-	a.allowedWorkdirsMu.RLock()
-	defer a.allowedWorkdirsMu.RUnlock()
-	if a.allowedWorkdirsSet {
-		return a.allowedWorkdirs
-	}
-	return a.cfg.AllowedWorkdirs
-}
+var _ harness.AllowedWorkdirsUpdater = (*Adapter)(nil)
 
 func (a *Adapter) ensurePool() (*acp.SessionPool, error) {
 	a.poolMu.Lock()
@@ -1252,7 +1228,7 @@ func (a *Adapter) hostConfigDir() (configDir, userHome string) {
 }
 
 func (a *Adapter) validateWorkdir(workdir string) error {
-	allowed := a.effectiveAllowedWorkdirs()
+	allowed := a.EffectiveAllowedWorkdirs(a.cfg.AllowedWorkdirs)
 	if strings.TrimSpace(a.cfg.WorktreeRoot) == "" && len(allowed) == 0 {
 		return nil
 	}
