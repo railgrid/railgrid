@@ -80,6 +80,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
 	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+	"github.com/railgrid/railgrid/pkg/util/metering"
 )
 
 // InstanceGVK is the infrastructure add-on's Instance: what a binding's
@@ -314,6 +315,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	// converge now is reported Pending and retried; it does not hold up the
 	// others, or the repository.
 	retry := false
+	quotaBlocked := false
 	var refreshIn time.Duration
 	live := make([]appsv1alpha1.ProjectEnvironmentStatus, 0, len(bound))
 	actions := r.actionsOverlay(string(req.ClusterName), &p)
@@ -351,6 +353,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			}
 			obj, err := ensureInstance(ctx, c, &p, effective, bindings.IsDevelopment(env.spec.Name, binding))
 			switch {
+			case isMeteringDenial(err):
+				quotaBlocked = true
+				statuses = append(statuses, bindings.ErrorStatus(binding, reasonQuotaExceeded, err))
+				continue
 			case kindUnavailable(err):
 				statuses = append(statuses, bindings.InvalidStatus(binding, fmt.Errorf("infrastructure add-on is not enabled in this workspace")))
 				continue
@@ -442,10 +448,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	// be had is a condition, and the Repository changing wakes the project.
 	claimed, err := ensureRepository(ctx, c, &p)
 	if err != nil {
-		if !kindUnavailable(err) {
+		switch {
+		case isMeteringDenial(err):
+			quotaBlocked = true
+			claimed = unclaimed(reasonQuotaExceeded, err.Error())
+		case kindUnavailable(err):
+			claimed = unclaimed("CodeUnavailable", "The code add-on is not enabled in this workspace")
+		default:
 			return ctrl.Result{}, fmt.Errorf("repository: %w", err)
 		}
-		claimed = unclaimed("CodeUnavailable", "The code add-on is not enabled in this workspace")
 	}
 	repo, err := projectRepository(ctx, c, &p)
 	if err != nil {
@@ -504,6 +515,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if retry || commit.retry {
 		return ctrl.Result{}, errRetry
 	}
+	if quotaBlocked && (refreshIn == 0 || quotaRetryInterval < refreshIn) {
+		refreshIn = quotaRetryInterval
+	}
 	requeueAfter := commit.retryAfter
 	for _, after := range []time.Duration{refreshIn, build.pollIn} {
 		if after > 0 && (requeueAfter == 0 || after < requeueAfter) {
@@ -513,11 +527,37 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
+const (
+	reasonQuotaExceeded = "QuotaExceeded"
+	// quotaRetryInterval slowly re-checks a Project blocked by a metering
+	// plan limit so it recovers automatically once quota frees up or the plan
+	// upgrades, without hammering kcp.
+	quotaRetryInterval = 2 * time.Minute
+)
+
+// isMeteringDenial reports whether err is a 403 Forbidden from the metering
+// admission webhook refusing a create over a plan limit, rather than an RBAC
+// denial for an unbound add-on kind.
+func isMeteringDenial(err error) bool {
+	if !apierrors.IsForbidden(err) {
+		return false
+	}
+	return metering.IsQuotaDenial(err.Error())
+}
+
 // kindUnavailable reports whether an error indicates an optional add-on's kind
 // is not served or accessible in the workspace (e.g. infrastructure or code
-// is not bound there).
+// is not bound there). Metering admission denials are 403s on bound kinds, so
+// they are never treated as unavailable.
 func kindUnavailable(err error) bool {
-	return apimeta.IsNoMatchError(err) || apierrors.IsForbidden(err)
+	if apierrors.IsForbidden(err) {
+		msg := err.Error()
+		if strings.Contains(msg, metering.WebhookName) || metering.IsQuotaDenial(msg) {
+			return false
+		}
+		return true
+	}
+	return apimeta.IsNoMatchError(err)
 }
 
 // projectRepository is the project's Repository, or nil when it names none

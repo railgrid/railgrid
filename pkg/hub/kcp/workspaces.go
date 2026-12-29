@@ -19,16 +19,16 @@ package kcp
 import (
 	"context"
 	"fmt"
-	"regexp"
-
-	"k8s.io/apimachinery/pkg/types"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
+
+	"github.com/railgrid/railgrid/pkg/util/metering"
 )
 
 // EnsureOrgWorkspace creates the kcp Workspace at
@@ -357,20 +357,10 @@ func deleteWorkspace(ctx context.Context, client dynamic.Interface, name string)
 	return false, nil
 }
 
-// meteringDenial is how metering refuses a create that would take an
-// organization past a limit of its plan. kcp wraps it in its own admission
-// sentence and the hub in the step that failed.
-var meteringDenial = regexp.MustCompile(`metering: ([a-z][a-z0-9_]*) limit exceeded for account \S+ \(limit (\d+(?:\.\d+)?)\)`)
-
-// PlanLimitDenial reports whether err, or a message recorded from one, is
-// metering refusing a create over a limit of the organization's plan, and
-// which meter and limit.
+// PlanLimitDenial reports whether message is metering refusing a create over a
+// limit of the organization's plan, and which meter and limit.
 func PlanLimitDenial(message string) (meter, limit string, ok bool) {
-	match := meteringDenial.FindStringSubmatch(message)
-	if match == nil {
-		return "", "", false
-	}
-	return match[1], match[2], true
+	return metering.PlanLimitDenial(message)
 }
 
 // ListChildWorkspaces returns the names of every workspace of organization

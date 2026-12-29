@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -37,6 +38,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
@@ -716,5 +718,175 @@ func TestEffectiveBindingCarriesThePolicies(t *testing.T) {
 	values, _ := bindings.Values(on)
 	if values[bindings.AuthEnabledField] != true || values[bindings.AuthAppIDField] != "uid/production" || values[bindings.AuthEnvironmentField] != "production" {
 		t.Errorf("Railgrid Auth on production: %v", values)
+	}
+}
+
+func TestReconcileKindErrorsForInstancesAndRepositories(t *testing.T) {
+	infraGR := schema.GroupResource{Group: InstanceGVK.Group, Resource: "instances"}
+	repoGR := schema.GroupResource{Group: bindings.RepositoryGVK.Group, Resource: "repositories"}
+	const (
+		infraQuotaMsg = `admission webhook "enforce.metering.railgrid.ai" denied the request: metering: instances limit exceeded for account o1 (limit 2)`
+		repoQuotaMsg  = `admission webhook "enforce.metering.railgrid.ai" denied the request: metering: repositories limit exceeded for account o1 (limit 3)`
+	)
+
+	cases := []struct {
+		name           string
+		targetGVK      schema.GroupVersionKind
+		getErr         error
+		createErr      error
+		wantInstPhase  string
+		wantInstSubstr string
+		wantInstNot    string
+		wantRepoStatus metav1.ConditionStatus
+		wantRepoReason string
+		wantRepoSubstr string
+		wantRepoNot    string
+		wantReconcile  string
+		wantRequeue    time.Duration
+	}{
+		{
+			name:           "instance NoMatchError",
+			targetGVK:      InstanceGVK,
+			getErr:         &meta.NoResourceMatchError{PartialResource: infraGR.WithVersion(InstanceGVK.Version)},
+			wantInstPhase:  "Invalid",
+			wantInstSubstr: "infrastructure add-on is not enabled in this workspace",
+		},
+		{
+			name:           "instance RBAC Forbidden",
+			targetGVK:      InstanceGVK,
+			getErr:         apierrors.NewForbidden(infraGR, "shop-dev", fmt.Errorf("cannot get resource \"instances\"")),
+			wantInstPhase:  "Invalid",
+			wantInstSubstr: "infrastructure add-on is not enabled in this workspace",
+		},
+		{
+			name:           "instance metering webhook Forbidden",
+			targetGVK:      InstanceGVK,
+			createErr:      apierrors.NewForbidden(infraGR, "shop-dev", fmt.Errorf("%s", infraQuotaMsg)),
+			wantInstPhase:  "QuotaExceeded",
+			wantInstSubstr: "metering: instances limit exceeded for account o1 (limit 2)",
+			wantInstNot:    "not enabled",
+			wantRequeue:    quotaRetryInterval,
+		},
+		{
+			name:           "repository NoMatchError",
+			targetGVK:      bindings.RepositoryGVK,
+			getErr:         &meta.NoResourceMatchError{PartialResource: repoGR.WithVersion(bindings.RepositoryGVK.Version)},
+			wantRepoStatus: metav1.ConditionFalse,
+			wantRepoReason: "CodeUnavailable",
+			wantRepoSubstr: "The code add-on is not enabled in this workspace",
+		},
+		{
+			name:           "repository RBAC Forbidden",
+			targetGVK:      bindings.RepositoryGVK,
+			getErr:         apierrors.NewForbidden(repoGR, "shop", fmt.Errorf("cannot get resource \"repositories\"")),
+			wantRepoStatus: metav1.ConditionFalse,
+			wantRepoReason: "CodeUnavailable",
+			wantRepoSubstr: "The code add-on is not enabled in this workspace",
+		},
+		{
+			name:           "repository metering webhook Forbidden",
+			targetGVK:      bindings.RepositoryGVK,
+			createErr:      apierrors.NewForbidden(repoGR, "shop", fmt.Errorf("%s", repoQuotaMsg)),
+			wantRepoStatus: metav1.ConditionFalse,
+			wantRepoReason: "QuotaExceeded",
+			wantRepoSubstr: "metering: repositories limit exceeded for account o1 (limit 3)",
+			wantRepoNot:    "not enabled",
+			wantRequeue:    quotaRetryInterval,
+		},
+		{
+			name:          "instance metering webhook non-quota Forbidden retries",
+			targetGVK:     InstanceGVK,
+			createErr:     apierrors.NewForbidden(infraGR, "shop-dev", fmt.Errorf(`admission webhook "enforce.metering.railgrid.ai" denied the request: temporary failure`)),
+			wantInstPhase: "Pending",
+			wantReconcile: errRetry.Error(),
+		},
+		{
+			name:          "repository metering webhook non-quota Forbidden returns error",
+			targetGVK:     bindings.RepositoryGVK,
+			createErr:     apierrors.NewForbidden(repoGR, "shop", fmt.Errorf(`admission webhook "enforce.metering.railgrid.ai" denied the request: temporary failure`)),
+			wantReconcile: "enforce.metering.railgrid.ai",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newProject(t)
+			p.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
+			mapper := meta.NewDefaultRESTMapper(nil)
+			for _, gvk := range []schema.GroupVersionKind{InstanceGVK, bindings.RepositoryGVK, connectionGVK, addonRequestGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project")} {
+				mapper.Add(gvk, meta.RESTScopeRoot)
+			}
+			mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
+
+			c := fake.NewClientBuilder().
+				WithScheme(appsscheme.NewScheme()).
+				WithRESTMapper(mapper).
+				WithObjects(p).
+				WithStatusSubresource(&appsv1alpha1.Project{}).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if tc.getErr != nil && obj.GetObjectKind().GroupVersionKind() == tc.targetGVK {
+							return tc.getErr
+						}
+						return cl.Get(ctx, key, obj, opts...)
+					},
+					Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+						if tc.createErr != nil && obj.GetObjectKind().GroupVersionKind() == tc.targetGVK {
+							return tc.createErr
+						}
+						return cl.Create(ctx, obj, opts...)
+					},
+				}).
+				Build()
+			w := &workspace{client: c, config: &rest.Config{Host: "http://127.0.0.1:1"}}
+
+			r := &Reconciler{clusters: w}
+			res, err := r.Reconcile(t.Context(), mcreconcile.Request{ClusterName: testCluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "shop"}}})
+			if tc.wantReconcile != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantReconcile) {
+					t.Fatalf("reconcile err = %v, want substring %q", err, tc.wantReconcile)
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected reconcile err (want non-retrying): %v", err)
+			}
+			if res.RequeueAfter != tc.wantRequeue {
+				t.Errorf("reconcile RequeueAfter = %v, want %v", res.RequeueAfter, tc.wantRequeue)
+			}
+
+			got := w.project(t, "shop")
+			if tc.wantInstPhase != "" {
+				if len(got.Status.Environments) == 0 || len(got.Status.Environments[0].Bindings) == 0 {
+					t.Fatalf("missing binding status: %+v", got.Status.Environments)
+				}
+				bs := got.Status.Environments[0].Bindings[0]
+				if bs.Phase != tc.wantInstPhase {
+					t.Errorf("binding phase = %q, want %q (outputs=%v)", bs.Phase, tc.wantInstPhase, bs.Outputs)
+				}
+				if tc.wantInstSubstr != "" && !strings.Contains(bs.Outputs["error"], tc.wantInstSubstr) {
+					t.Errorf("binding error = %q, want substring %q", bs.Outputs["error"], tc.wantInstSubstr)
+				}
+				if tc.wantInstNot != "" && strings.Contains(bs.Outputs["error"], tc.wantInstNot) {
+					t.Errorf("binding error = %q, must not contain %q", bs.Outputs["error"], tc.wantInstNot)
+				}
+				if got.Status.Environments[0].Phase != tc.wantInstPhase {
+					t.Errorf("environment phase = %q, want %q", got.Status.Environments[0].Phase, tc.wantInstPhase)
+				}
+			}
+			if tc.wantRepoReason != "" {
+				cond := meta.FindStatusCondition(got.Status.Conditions, appsv1alpha1.ProjectConditionRepositoryClaimed)
+				if cond == nil {
+					t.Fatalf("missing RepositoryClaimed condition: %+v", got.Status.Conditions)
+				}
+				if cond.Status != tc.wantRepoStatus || cond.Reason != tc.wantRepoReason {
+					t.Errorf("RepositoryClaimed = %+v, want status=%s reason=%s", cond, tc.wantRepoStatus, tc.wantRepoReason)
+				}
+				if tc.wantRepoSubstr != "" && !strings.Contains(cond.Message, tc.wantRepoSubstr) {
+					t.Errorf("RepositoryClaimed message = %q, want substring %q", cond.Message, tc.wantRepoSubstr)
+				}
+				if tc.wantRepoNot != "" && strings.Contains(cond.Message, tc.wantRepoNot) {
+					t.Errorf("RepositoryClaimed message = %q, must not contain %q", cond.Message, tc.wantRepoNot)
+				}
+			}
+		})
 	}
 }

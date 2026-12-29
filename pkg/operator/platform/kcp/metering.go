@@ -37,6 +37,7 @@ import (
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
+	"github.com/railgrid/railgrid/pkg/util/metering"
 )
 
 // meteredGroups are the add-on API groups whose creates and deletes
@@ -108,7 +109,7 @@ const meteringHashAnnotation = operatorv1alpha1.GroupName + "/metering-shard-con
 // reads. They are not objects of any cluster; kcp logs them.
 const (
 	meteringWebhookConfigName = "railgrid-metering"
-	meteringWebhookName       = "enforce.metering.railgrid.ai"
+	meteringWebhookName       = metering.WebhookName
 	meteringAuditClusterName  = "metering-audit"
 )
 
