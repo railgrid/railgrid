@@ -23,6 +23,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -328,7 +329,7 @@ func TestCheckoutFilesTarballStreaming(t *testing.T) {
 		{name: "acme-widgets-commit-sha/", typeflag: tar.TypeDir},
 		{name: "acme-widgets-commit-sha/zz/late.bin", body: make([]byte, 14)},
 		{name: "acme-widgets-commit-sha/docs/", typeflag: tar.TypeDir},
-		{name: "acme-widgets-commit-sha/docs/link", typeflag: tar.TypeSymlink, linkname: "../README.md"},
+		{name: "acme-widgets-commit-sha/docs/link", typeflag: tar.TypeSymlink, linkname: "README"},
 		{name: "acme-widgets-commit-sha/docs/hard", typeflag: tar.TypeLink, linkname: "acme-widgets-commit-sha/README.md"},
 		{name: "acme-widgets-commit-sha/docs/fifo", typeflag: tar.TypeFifo},
 		{name: "acme-widgets-commit-sha/docs/long.txt", body: []byte("0123456789ab"), pax: map[string]string{"comment": "pax-metadata"}},
@@ -368,18 +369,25 @@ func TestCheckoutFilesTarballStreaming(t *testing.T) {
 
 	t.Run("include binary base64 and deterministic order", func(t *testing.T) {
 		got := runTestCheckout(t, apiSrv, backend.RepositoryCheckoutInput{
-			MaxFiles: 10, MaxFileBytes: 8, IncludeBinary: true, MaxBinaryFileBytes: 16, MaxTotalBytes: 40,
+			MaxFiles: 10, MaxFileBytes: 8, IncludeBinary: true, MaxBinaryFileBytes: 16, MaxTotalBytes: 46,
 		})
 		want := []backend.RepositoryCommitFile{
 			{Path: "README.md", Content: "hello"},
 			{Path: "assets/logo.png", Content: base64.StdEncoding.EncodeToString(checkoutTestLogo), Encoding: backend.EncodingBase64},
 			{Path: "assets/wide.bin", Content: base64.StdEncoding.EncodeToString(wideBin), Encoding: backend.EncodingBase64},
+			{Path: "docs/link", Content: "README"},
 			{Path: "empty.txt", Content: ""},
 		}
 		if fmt.Sprint(got.Files) != fmt.Sprint(want) {
 			t.Fatalf("files = %#v\nwant %#v", got.Files, want)
 		}
-		wantSkipped := []string{"dist/huge.bin (file too large)", "docs/long.txt (file too large)", "zz/late.bin (total-size cap)"}
+		wantSkipped := []string{
+			"dist/huge.bin (file too large)",
+			"docs/fifo (non-regular)",
+			"docs/hard (non-regular)",
+			"docs/long.txt (file too large)",
+			"zz/late.bin (total-size cap)",
+		}
 		if strings.Join(got.Skipped, "|") != strings.Join(wantSkipped, "|") {
 			t.Fatalf("skipped = %q, want %q", got.Skipped, wantSkipped)
 		}
@@ -391,6 +399,7 @@ func TestCheckoutFilesTarballStreaming(t *testing.T) {
 		})
 		want := []backend.RepositoryCommitFile{
 			{Path: "README.md", Content: "hello"},
+			{Path: "docs/link", Content: "README"},
 			{Path: "empty.txt", Content: ""},
 		}
 		if fmt.Sprint(got.Files) != fmt.Sprint(want) {
@@ -400,6 +409,8 @@ func TestCheckoutFilesTarballStreaming(t *testing.T) {
 			"assets/logo.png (binary)",
 			"assets/wide.bin (file too large)",
 			"dist/huge.bin (file too large)",
+			"docs/fifo (non-regular)",
+			"docs/hard (non-regular)",
 			"docs/long.txt (file too large)",
 			"zz/late.bin (file too large)",
 		}
@@ -422,6 +433,9 @@ func TestCheckoutFilesTarballStreaming(t *testing.T) {
 		wantSkipped := []string{
 			"assets/wide.bin (file-count cap)",
 			"dist/huge.bin (file-count cap)",
+			"docs/fifo (non-regular)",
+			"docs/hard (non-regular)",
+			"docs/link (file-count cap)",
 			"docs/long.txt (file-count cap)",
 			"empty.txt (file-count cap)",
 			"zz/late.bin (file-count cap)",
@@ -433,6 +447,27 @@ func TestCheckoutFilesTarballStreaming(t *testing.T) {
 
 	if archiveHits.Load() != 3 {
 		t.Fatalf("archive server hits = %d, want 3", archiveHits.Load())
+	}
+}
+
+func TestSanitizeArchiveErrorStripsQueryAndUserinfo(t *testing.T) {
+	uerr := &url.Error{
+		Op:  "Get",
+		URL: "https://user:pass@codeload.github.com/acme/widgets/legacy.tar.gz/sha?token=secret123#frag",
+		Err: errors.New("connection reset"),
+	}
+	got := sanitizeArchiveError(fmt.Errorf("wrapped: %w", uerr))
+	for _, forbidden := range []string{"token=secret123", "user:pass", "#frag"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("sanitizeArchiveError leaked %q in %q", forbidden, got)
+		}
+	}
+	if !strings.Contains(got, "https://codeload.github.com/acme/widgets/legacy.tar.gz/sha") {
+		t.Fatalf("sanitizeArchiveError dropped base URL: %q", got)
+	}
+	plain := sanitizeArchiveError(errors.New("plain error"))
+	if plain != "plain error" {
+		t.Fatalf("plain error = %q, want %q", plain, "plain error")
 	}
 }
 

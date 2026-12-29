@@ -28,8 +28,8 @@ import (
 	"unicode/utf8"
 
 	gogithub "github.com/google/go-github/v66/github"
-	"golang.org/x/oauth2"
 	"golang.org/x/sync/errgroup"
+	"k8s.io/klog/v2"
 
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/code/backend"
@@ -97,9 +97,13 @@ type checkoutOptions struct {
 
 // CheckoutFiles reads the repository's tree at input.Ref without a local
 // clone. Full-tree checkouts and larger explicit path filters (>8 paths)
-// stream a single repository tarball archive first and fall back to GetTree +
-// bounded-concurrency GetBlobRaw if archive retrieval fails. Small explicit
-// path filters (1..8 paths) go directly to GetTree + concurrent GetBlobRaw.
+// stream a single repository tarball archive first (which applies
+// .gitattributes export-ignore/export-subst per GitHub archive semantics) and
+// fall back to GetTree + bounded-concurrency GetBlobRaw if archive retrieval
+// fails. Symlinks are returned with their link target as content, matching the
+// Git tree API (mode 120000); other non-regular archive entries (FIFOs, hard
+// links, devices) are reported in Skipped. Small explicit path filters
+// (1..8 paths) go directly to GetTree + concurrent GetBlobRaw.
 //
 // Text blobs are returned verbatim. Binary blobs (NUL byte / invalid UTF-8)
 // are returned as base64 under their own per-file cap when input.IncludeBinary
@@ -184,6 +188,8 @@ func (b *Backend) CheckoutFiles(ctx context.Context, conn *codev1alpha1.Connecti
 		if errors.As(tarErr, &rateLimited) {
 			return backend.RepositoryCheckoutResult{}, tarErr
 		}
+		klog.FromContext(ctx).Info("github: tarball checkout failed, falling back to tree API",
+			"owner", org, "repository", repo.Spec.Name, "ref", ref, "sha", sha, "err", sanitizeArchiveError(tarErr))
 	}
 
 	return b.checkoutFromTree(ctx, c, conn, cred, org, repo.Spec.Name, ref, sha, recursive, wantPaths, opts)
@@ -285,9 +291,25 @@ func (b *Backend) checkoutFromTarball(
 	return result, nil
 }
 
+func sanitizeArchiveError(err error) string {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		cloned := *uerr
+		if parsed, parseErr := url.Parse(uerr.URL); parseErr == nil {
+			parsed.User = nil
+			parsed.RawQuery = ""
+			parsed.Fragment = ""
+			cloned.URL = parsed.String()
+		}
+		return cloned.Error()
+	}
+	return err.Error()
+}
+
 type tarCandidate struct {
 	path       string
 	size       int64
+	nonRegular bool
 	exceedsAny bool
 	tooLarge   bool
 	binary     bool
@@ -336,7 +358,7 @@ func readTarballArchive(
 		if cr.n > maxArchiveBytes {
 			return backend.RepositoryCheckoutResult{}, fmt.Errorf("tar archive exceeded %d decompressed bytes", maxArchiveBytes)
 		}
-		if hdr.Typeflag != tar.TypeReg {
+		if hdr.Typeflag == tar.TypeDir || hdr.Typeflag == tar.TypeXGlobalHeader {
 			continue
 		}
 		rel, ok := stripTarTopLevel(hdr.Name)
@@ -350,20 +372,32 @@ func readTarballArchive(
 		if wantPaths != nil && !wantPaths[rel] {
 			continue
 		}
-		if hdr.Size > opts.maxAnyFileBytes {
+		var raw []byte
+		switch hdr.Typeflag {
+		case tar.TypeReg:
+			if hdr.Size > opts.maxAnyFileBytes {
+				candidates = append(candidates, tarCandidate{
+					path:       rel,
+					size:       hdr.Size,
+					exceedsAny: true,
+				})
+				continue
+			}
+			raw, err = io.ReadAll(io.LimitReader(tr, opts.maxAnyFileBytes+1))
+			if err != nil {
+				return backend.RepositoryCheckoutResult{}, fmt.Errorf("read tar entry %s: %w", rel, err)
+			}
+			if cr.n > maxArchiveBytes {
+				return backend.RepositoryCheckoutResult{}, fmt.Errorf("tar archive exceeded %d decompressed bytes", maxArchiveBytes)
+			}
+		case tar.TypeSymlink:
+			raw = []byte(hdr.Linkname)
+		default:
 			candidates = append(candidates, tarCandidate{
 				path:       rel,
-				size:       hdr.Size,
-				exceedsAny: true,
+				nonRegular: true,
 			})
 			continue
-		}
-		raw, err := io.ReadAll(io.LimitReader(tr, opts.maxAnyFileBytes+1))
-		if err != nil {
-			return backend.RepositoryCheckoutResult{}, fmt.Errorf("read tar entry %s: %w", rel, err)
-		}
-		if cr.n > maxArchiveBytes {
-			return backend.RepositoryCheckoutResult{}, fmt.Errorf("tar archive exceeded %d decompressed bytes", maxArchiveBytes)
 		}
 		size := int64(len(raw))
 		if size > opts.maxAnyFileBytes {
@@ -407,6 +441,9 @@ func readTarballArchive(
 		data := cand.data
 		cand.data = nil
 		switch {
+		case cand.nonRegular:
+			result.Skipped = appendSkip(result.Skipped, cand.path+" (non-regular)")
+			continue
 		case len(result.Files) >= opts.maxFiles:
 			result.Skipped = appendSkip(result.Skipped, cand.path+" (file-count cap)")
 			continue
@@ -601,30 +638,19 @@ func (b *Backend) checkoutFromTree(
 }
 
 func (b *Backend) concurrentClient(cred backend.Credential, baseURL string, timeout time.Duration) (*gogithub.Client, func(), error) {
-	if cred.Token == "" {
-		return nil, nil, errors.New("github: empty credential token")
-	}
 	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
 	baseTransport.MaxIdleConnsPerHost = checkoutBlobConcurrency
-	httpClient := &http.Client{
-		Timeout: timeout,
-		Transport: &concurrentThrottleTransport{
-			base: &oauth2.Transport{
-				Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: cred.Token}),
-				Base:   baseTransport,
-			},
-			cache:      b.requestCache(),
-			credential: credentialHash(cred.Token),
-		},
-	}
 	cleanup := baseTransport.CloseIdleConnections
-	if baseURL == "" {
-		return gogithub.NewClient(httpClient), cleanup, nil
-	}
-	c, err := gogithub.NewClient(httpClient).WithEnterpriseURLs(baseURL, baseURL)
+	c, err := b.newClient(context.Background(), cred, baseURL, timeout, baseTransport, func(auth http.RoundTripper, credHash [32]byte) http.RoundTripper {
+		return &concurrentThrottleTransport{
+			base:       auth,
+			cache:      b.requestCache(),
+			credential: credHash,
+		}
+	})
 	if err != nil {
 		cleanup()
-		return nil, nil, fmt.Errorf("github: invalid baseURL %q: %w", baseURL, err)
+		return nil, nil, err
 	}
 	return c, cleanup, nil
 }
