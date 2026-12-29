@@ -57,9 +57,9 @@ type Options struct {
 	// limiter for PublicHandlerLimiter when unset.
 	ShareTokenLimiter func(ip string) bool
 	// PublicHandlerLimiter, when set, rate-limits requests to /public/* and
-	// POST requests to /addons/* by client IP. Falls back to ShareTokenLimiter
-	// when unset.
-	PublicHandlerLimiter func(ip string) bool
+	// POST requests to /addons/* by a key scoped to (clientIP, org/addon).
+	// Falls back to ShareTokenLimiter when unset.
+	PublicHandlerLimiter func(key string) bool
 	// ClientIP resolves the caller's IP for rate limiters.
 	ClientIP func(*http.Request) string
 }

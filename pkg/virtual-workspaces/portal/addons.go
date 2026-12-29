@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 )
 
@@ -64,20 +65,14 @@ const PublicHandlersPrefix = "/public/"
 const ShareTokenHeader = "X-Railgrid-Share-Token"
 
 const (
-	// publicRouteHeader is stamped exclusively by portal on /public/ upstream
-	// requests (and stripped from inbound browser headers) so virtualworkspace
-	// refuses static UI.Files fallback even for extensionless files.
-	publicRouteHeader = "X-Railgrid-Public-Route"
-	// clientIPHeader carries the hub-resolved end-user IP to the add-on's
-	// per-route rate limiter over kcp mTLS (stripped from inbound headers).
-	clientIPHeader = "X-Railgrid-Client-IP"
-	// maxPublicBodyBytes caps POST request bodies proxied through /public/ and
-	// /addons/ to an add-on's ui handler (4 MiB).
-	maxPublicBodyBytes int64 = 4 << 20
 	// maxErrorInspectBytes bounds how much of an upstream 4xx response body is
 	// inspected to detect raw Kubernetes/kcp Status JSON.
 	maxErrorInspectBytes int64 = 64 << 10
 )
+
+func publicRateLimitKey(ip, scope string) string {
+	return ip + "|" + scope
+}
 
 // AddonUIFiles is where an add-on's micro-frontend is read from: each file
 // is URL joined with its name, read with Transport. For an add-on it is the
@@ -126,13 +121,6 @@ func resolveClientIP(r *http.Request, clientIP func(*http.Request) string) strin
 func stampPublicResponseHeaders(h http.Header) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Robots-Tag", "noindex, nofollow")
-}
-
-func validSingleSegment(s string) bool {
-	return s != "" && len(s) <= 253 && s != "." && s != ".." &&
-		!strings.Contains(s, "/") &&
-		path.Clean("/"+s) == "/"+s &&
-		url.PathEscape(s) == s
 }
 
 func isScriptFileName(name string) bool {
@@ -369,7 +357,7 @@ func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) boo
 		name, file, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, AddonsPrefix), "/")
 		// The file is one object of the add-on's ui resource, named by one
 		// path segment, and nothing else the add-on serves.
-		if r.URL.RawPath != "" || len(validation.IsDNS1123Label(name)) > 0 || !validSingleSegment(file) {
+		if r.URL.RawPath != "" || len(validation.IsDNS1123Label(name)) > 0 || !virtualworkspace.ValidPathSegment(file) {
 			if isPost || hasShareToken {
 				stampPublicResponseHeaders(w.Header())
 			}
@@ -388,7 +376,7 @@ func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) boo
 			if limiter == nil {
 				limiter = shareLimiter
 			}
-			if limiter != nil && !limiter(resolvedIP) {
+			if limiter != nil && !limiter(publicRateLimitKey(resolvedIP, "addon/"+name)) {
 				stampPublicResponseHeaders(w.Header())
 				w.Header().Set("Retry-After", "1")
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
@@ -402,7 +390,7 @@ func addonsHandler(resolve AddonUI, shareLimiter, publicLimiter func(string) boo
 				return
 			}
 		}
-		if isPost && r.ContentLength > maxPublicBodyBytes {
+		if isPost && r.ContentLength > virtualworkspace.MaxUIRouteBodyBytes {
 			stampPublicResponseHeaders(w.Header())
 			http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
 			return
@@ -474,20 +462,20 @@ func publicHandlersHandler(resolve OrganizationAddonUI, limiter func(string) boo
 		}
 		org, addonName, handlerName := parts[0], parts[1], parts[2]
 		if len(validation.IsDNS1123Label(org)) > 0 || len(validation.IsDNS1123Label(addonName)) > 0 ||
-			!validSingleSegment(handlerName) || isStaticAssetName(handlerName) {
+			!virtualworkspace.ValidPathSegment(handlerName) || isStaticAssetName(handlerName) {
 			stampPublicResponseHeaders(w.Header())
 			http.NotFound(w, r)
 			return
 		}
 		resolvedIP := resolveClientIP(r, clientIP)
-		if limiter != nil && !limiter(resolvedIP) {
+		if limiter != nil && !limiter(publicRateLimitKey(resolvedIP, "public/"+org+"/"+addonName)) {
 			stampPublicResponseHeaders(w.Header())
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
 			return
 		}
 		isPost := r.Method == http.MethodPost
-		if isPost && r.ContentLength > maxPublicBodyBytes {
+		if isPost && r.ContentLength > virtualworkspace.MaxUIRouteBodyBytes {
 			stampPublicResponseHeaders(w.Header())
 			http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
 			return
@@ -517,7 +505,7 @@ func serveUIProxy(w http.ResponseWriter, r *http.Request, upstream *AddonUIFiles
 	forceNoStore := policy.publicRoute || policy.isPost
 	var bodyTracker *trackingBody
 	if policy.isPost && r.Body != nil && r.ContentLength != 0 {
-		bodyTracker = &trackingBody{ReadCloser: http.MaxBytesReader(w, r.Body, maxPublicBodyBytes)}
+		bodyTracker = &trackingBody{ReadCloser: http.MaxBytesReader(w, r.Body, virtualworkspace.MaxUIRouteBodyBytes)}
 		r = r.Clone(r.Context())
 		r.Body = bodyTracker
 	}
@@ -562,7 +550,7 @@ func serveUIProxy(w http.ResponseWriter, r *http.Request, upstream *AddonUIFiles
 					}
 				}
 				if policy.publicRoute {
-					p.Out.Header.Set(publicRouteHeader, "true")
+					p.Out.Header.Set(virtualworkspace.PublicRouteHeader, "true")
 				}
 			} else {
 				for _, header := range []string{"Accept", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Range", "Content-Type", ShareTokenHeader} {
@@ -572,7 +560,7 @@ func serveUIProxy(w http.ResponseWriter, r *http.Request, upstream *AddonUIFiles
 				}
 			}
 			if addr, err := netip.ParseAddr(strings.TrimSpace(policy.clientIP)); err == nil {
-				p.Out.Header.Set(clientIPHeader, addr.Unmap().String())
+				p.Out.Header.Set(virtualworkspace.ClientIPHeader, addr.Unmap().String())
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {

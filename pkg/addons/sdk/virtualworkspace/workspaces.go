@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -124,6 +125,15 @@ const (
 	webhookRouteInterval = 50 * time.Millisecond
 	webhookRouteBurst    = 100
 )
+
+// ValidPathSegment reports whether s is a single clean, non-traversal URL path
+// segment suitable for naming a dynamic UI route or handler.
+func ValidPathSegment(s string) bool {
+	return s != "" && len(s) <= 253 && s != "." && s != ".." &&
+		!strings.Contains(s, "/") &&
+		path.Clean("/"+s) == "/"+s &&
+		url.PathEscape(s) == s
+}
 
 // UIRoute configures a named dynamic object of UIResource served by a handler.
 type UIRoute struct {

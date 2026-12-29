@@ -22,14 +22,13 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
-	"path"
 	"strings"
 
 	"k8s.io/client-go/dynamic"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 const (
@@ -43,16 +42,16 @@ const (
 
 	// DefaultPublicRouteMaxBodyBytes is the default request body limit (1 MiB)
 	// enforced on a PublicRoute when POST is enabled and MaxBodyBytes is unset.
-	DefaultPublicRouteMaxBodyBytes int64 = 1 << 20
+	DefaultPublicRouteMaxBodyBytes int64 = virtualworkspace.DefaultUIRouteMaxBodyBytes
 	// MaxPublicRouteBodyBytes is the hard ceiling (4 MiB) on MaxBodyBytes for
 	// any PublicRoute.
-	MaxPublicRouteBodyBytes int64 = 4 << 20
+	MaxPublicRouteBodyBytes int64 = virtualworkspace.MaxUIRouteBodyBytes
 
 	// PublicRateLimitDefault, PublicRateLimitStrict, and PublicRateLimitWebhook
 	// are the supported non-empty RateLimitClass values for a PublicRoute.
-	PublicRateLimitDefault = "default"
-	PublicRateLimitStrict  = "strict"
-	PublicRateLimitWebhook = "webhook"
+	PublicRateLimitDefault = virtualworkspace.RateLimitClassDefault
+	PublicRateLimitStrict  = virtualworkspace.RateLimitClassStrict
+	PublicRateLimitWebhook = virtualworkspace.RateLimitClassWebhook
 )
 
 // PublicCall carries add-on runtime helpers for a UI.Handlers or
@@ -137,7 +136,7 @@ func (u *UI) hasDynamicRoutes() bool {
 }
 
 func validateUIHandlerName(name string) error {
-	if name == "" || len(name) > 253 || name == "." || name == ".." || strings.Contains(name, "/") || path.Clean("/"+name) != "/"+name || url.PathEscape(name) != name {
+	if !virtualworkspace.ValidPathSegment(name) {
 		return errors.New("must be a single valid path segment")
 	}
 	if strings.EqualFold(name, UIScript) {
@@ -169,56 +168,6 @@ func (r PublicRoute) validate() error {
 		return fmt.Errorf("unsupported RateLimitClass %q (allowed: \"\", %q, %q, %q)", r.RateLimitClass, PublicRateLimitDefault, PublicRateLimitStrict, PublicRateLimitWebhook)
 	}
 	return nil
-}
-
-func (r PublicRoute) effectiveMethods() []string {
-	if len(r.Methods) == 0 {
-		return []string{http.MethodGet, http.MethodHead}
-	}
-	var allowGet, allowHead, allowPost bool
-	for _, method := range r.Methods {
-		switch method {
-		case http.MethodGet:
-			allowGet = true
-		case http.MethodHead:
-			allowHead = true
-		case http.MethodPost:
-			allowPost = true
-		}
-	}
-	methods := make([]string, 0, 3)
-	if allowGet {
-		methods = append(methods, http.MethodGet)
-	}
-	if allowHead {
-		methods = append(methods, http.MethodHead)
-	}
-	if allowPost {
-		methods = append(methods, http.MethodPost)
-	}
-	return methods
-}
-
-func (r PublicRoute) allowsPost() bool {
-	for _, method := range r.Methods {
-		if method == http.MethodPost {
-			return true
-		}
-	}
-	return false
-}
-
-func (r PublicRoute) effectiveMaxBodyBytes() int64 {
-	if !r.allowsPost() {
-		return 0
-	}
-	if r.MaxBodyBytes <= 0 {
-		return DefaultPublicRouteMaxBodyBytes
-	}
-	if r.MaxBodyBytes > MaxPublicRouteBodyBytes {
-		return MaxPublicRouteBodyBytes
-	}
-	return r.MaxBodyBytes
 }
 
 func (u *UI) validate() error {

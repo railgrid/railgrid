@@ -680,8 +680,8 @@ func (a Addon) uiPublicRoutes(clients *workspaces.Dynamic, ownCluster string) ma
 		}
 		out[name] = virtualworkspace.UIRoute{
 			Handler:        a.uiHandlerWrapper(clients, ownCluster, route.Handler),
-			Methods:        route.effectiveMethods(),
-			MaxBodyBytes:   route.effectiveMaxBodyBytes(),
+			Methods:        route.Methods,
+			MaxBodyBytes:   route.MaxBodyBytes,
 			RateLimitClass: route.RateLimitClass,
 		}
 	}

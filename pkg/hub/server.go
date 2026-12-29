@@ -449,8 +449,10 @@ func (s *Server) Run(ctx context.Context) error {
 	// extensions virtual workspace decides who runs one and hands out the
 	// address, the portal virtual workspace serves it.
 	var organizationAddons *portal.OrganizationAddons
+	var publicHandlerUI portal.OrganizationAddonUI
 	if s.opts.OrganizationAddonUI {
 		organizationAddons = portal.NewOrganizationAddons(bootstrapper.OrganizationAddonUI, bootstrapper.AddonUIKey)
+		publicHandlerUI = organizationPublicHandlerUI(bootstrapper.OrganizationAddonUI, bootstrapper.IsDevelopmentAddon)
 		extensionsManager.WithAddonUI(organizationAddons)
 	}
 
@@ -491,10 +493,11 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	virtualWorkspaces = append(virtualWorkspaces, hosted.virtualWorkspaces...)
 	// The web console, at the root of the hub's public address.
-	// Outer per-IP publicLimiter sits above the webhook route class ceiling
-	// (20 req/s, burst 100) so per-route RateLimitClass enforcement in the
-	// add-on's virtual workspace governs strict/default/webhook budgets while
-	// the hub still enforces an outer DoS floor before touching kcp.
+	// Outer publicLimiter is keyed by (clientIP, org/addon) and sits above the
+	// webhook route class ceiling (20 req/s, burst 100) so one busy tenant on a
+	// shared webhook IP cannot exhaust another tenant's budget while per-route
+	// RateLimitClass enforcement in the add-on's virtual workspace governs
+	// strict/default/webhook limits.
 	var web http.Handler
 	shareLimiter := ratelimit.NewIPRateLimiter(time.Second/2, 30)
 	publicLimiter := ratelimit.NewIPRateLimiter(time.Second/20, 120)
@@ -504,7 +507,7 @@ func (s *Server) Run(ctx context.Context) error {
 		FrameSources:         s.opts.PortalFrameSources,
 		AddonUI:              bootstrapper.CoreAddonUI,
 		OrganizationAddons:   organizationAddons,
-		PublicHandlerUI:      organizationPublicHandlerUI(bootstrapper.OrganizationAddonUI, bootstrapper.IsDevelopmentAddon),
+		PublicHandlerUI:      publicHandlerUI,
 		ShareTokenLimiter:    shareLimiter.Allow,
 		PublicHandlerLimiter: publicLimiter.Allow,
 		ClientIP:             s.clientIP,

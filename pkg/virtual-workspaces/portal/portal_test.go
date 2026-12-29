@@ -31,6 +31,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -38,6 +39,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace/vwtest"
+	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 )
 
 func TestSPAHandler(t *testing.T) {
@@ -550,8 +552,8 @@ func TestPublicHandlersIngress(t *testing.T) {
 	if gotHeaders.Get("Cookie") != "" || gotHeaders.Get("Authorization") != "Bearer hub-service-token" {
 		t.Fatalf("browser credentials leaked upstream: cookie=%q auth=%q", gotHeaders.Get("Cookie"), gotHeaders.Get("Authorization"))
 	}
-	if limitedIP != "198.51.100.42" {
-		t.Fatalf("limiter IP = %q, want 198.51.100.42", limitedIP)
+	if limitedIP != "198.51.100.42|public/org1/addon-intake" {
+		t.Fatalf("limiter key = %q, want 198.51.100.42|public/org1/addon-intake", limitedIP)
 	}
 	assertPublicHardening(t, rec)
 
@@ -678,7 +680,7 @@ func TestPublicHandlersIngress(t *testing.T) {
 	assertPublicHardening(t, internalRec)
 
 	// 10. Body > 4 MiB returns 413 for both known Content-Length and chunked transfer.
-	tooBig := bytes.Repeat([]byte("a"), int(maxPublicBodyBytes)+1)
+	tooBig := bytes.Repeat([]byte("a"), int(virtualworkspace.MaxUIRouteBodyBytes)+1)
 	bigRec := httptest.NewRecorder()
 	handler.ServeHTTP(bigRec, httptest.NewRequest(http.MethodPost, "http://console"+PublicHandlersPrefix+"org1/addon-intake/submit", bytes.NewReader(tooBig)))
 	if bigRec.Code != http.StatusRequestEntityTooLarge {
@@ -843,7 +845,7 @@ func TestAddonUIPostRoutes(t *testing.T) {
 	}
 
 	// Body > 4 MiB returns 413.
-	tooBig := bytes.Repeat([]byte("a"), int(maxPublicBodyBytes)+1)
+	tooBig := bytes.Repeat([]byte("a"), int(virtualworkspace.MaxUIRouteBodyBytes)+1)
 	bigRec := httptest.NewRecorder()
 	handler.ServeHTTP(bigRec, httptest.NewRequest(http.MethodPost, "http://console"+AddonsPrefix+"worksuite/submit", bytes.NewReader(tooBig)))
 	if bigRec.Code != http.StatusRequestEntityTooLarge {
@@ -1328,15 +1330,15 @@ func TestPublicWebhookHeadersForwardedAndSensitiveHeadersStripped(t *testing.T) 
 			}
 		}
 		// Hub overwrites X-Railgrid-Client-IP with the resolved IP (never the spoofed 9.9.9.9).
-		if got.Get(clientIPHeader) != "198.51.100.77" {
-			t.Errorf("%s: %s = %q, want 198.51.100.77", target, clientIPHeader, got.Get(clientIPHeader))
+		if got.Get(virtualworkspace.ClientIPHeader) != "198.51.100.77" {
+			t.Errorf("%s: %s = %q, want 198.51.100.77", target, virtualworkspace.ClientIPHeader, got.Get(virtualworkspace.ClientIPHeader))
 		}
 		wantPublicHeader := ""
 		if strings.Contains(target, PublicHandlersPrefix) {
 			wantPublicHeader = "true"
 		}
-		if got.Get(publicRouteHeader) != wantPublicHeader {
-			t.Errorf("%s: %s = %q, want %q", target, publicRouteHeader, got.Get(publicRouteHeader), wantPublicHeader)
+		if got.Get(virtualworkspace.PublicRouteHeader) != wantPublicHeader {
+			t.Errorf("%s: %s = %q, want %q", target, virtualworkspace.PublicRouteHeader, got.Get(virtualworkspace.PublicRouteHeader), wantPublicHeader)
 		}
 	}
 
@@ -1393,7 +1395,7 @@ func TestAddonUIGetPublicRouteClientIPAnd429Propagation(t *testing.T) {
 	)
 	kcpBridge := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		mu.Lock()
-		seenClientIPs = append(seenClientIPs, r.Header.Get(clientIPHeader))
+		seenClientIPs = append(seenClientIPs, r.Header.Get(virtualworkspace.ClientIPHeader))
 		mu.Unlock()
 		req := r.Clone(r.Context())
 		req.RemoteAddr = "10.0.0.2:4444"
@@ -1431,7 +1433,7 @@ func TestAddonUIGetPublicRouteClientIPAnd429Propagation(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		req := httptest.NewRequest(http.MethodGet, "http://console"+AddonsPrefix+"worksuite/strict-share", nil)
 		// Spoofed X-Railgrid-Client-IP on GET /addons/ must be ignored/overwritten by hub.
-		req.Header.Set(clientIPHeader, "9.9.9.9")
+		req.Header.Set(virtualworkspace.ClientIPHeader, "9.9.9.9")
 		rec := httptest.NewRecorder()
 		portalHandler.ServeHTTP(rec, req)
 		if rec.Code == http.StatusTooManyRequests {
@@ -1466,5 +1468,52 @@ func TestAddonUIGetPublicRouteClientIPAnd429Propagation(t *testing.T) {
 	mu.Unlock()
 	if len(ips) < 2 || ips[0] != "203.0.113.10" || ips[len(ips)-1] != "203.0.113.11" {
 		t.Fatalf("seenClientIPs = %v, want hub-resolved IPs 203.0.113.10 then 203.0.113.11", ips)
+	}
+}
+
+func TestPublicHandlerLimiterTenantIsolation(t *testing.T) {
+	t.Parallel()
+	base, err := url.Parse("https://kcp.internal/clusters/root:org:addon/apis/intake.example.com/v1/ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asHub := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+		}, nil
+	})
+	limiter := ratelimit.NewIPRateLimiter(time.Minute, 2)
+	handler, err := New(Options{
+		DevURL: "http://127.0.0.1:1",
+		PublicHandlerUI: func(_ context.Context, org, addonName string) (*AddonUIFiles, error) {
+			if (org == "org1" || org == "org2") && addonName == "addon-intake" {
+				return &AddonUIFiles{URL: base, Transport: asHub}, nil
+			}
+			return nil, nil
+		},
+		PublicHandlerLimiter: limiter.Allow,
+		ClientIP:             func(*http.Request) string { return "198.51.100.42" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://console"+PublicHandlersPrefix+"org1/addon-intake/hook", strings.NewReader(`{}`)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("org1 request %d: got %d, want 200", i+1, rec.Code)
+		}
+	}
+	rec429 := httptest.NewRecorder()
+	handler.ServeHTTP(rec429, httptest.NewRequest(http.MethodPost, "http://console"+PublicHandlersPrefix+"org1/addon-intake/hook", strings.NewReader(`{}`)))
+	if rec429.Code != http.StatusTooManyRequests {
+		t.Fatalf("org1 request 3: got %d, want 429", rec429.Code)
+	}
+	recOrg2 := httptest.NewRecorder()
+	handler.ServeHTTP(recOrg2, httptest.NewRequest(http.MethodPost, "http://console"+PublicHandlersPrefix+"org2/addon-intake/hook", strings.NewReader(`{}`)))
+	if recOrg2.Code != http.StatusOK {
+		t.Fatalf("org2 request from same shared IP: got %d, want 200 (tenant-isolated bucket)", recOrg2.Code)
 	}
 }
