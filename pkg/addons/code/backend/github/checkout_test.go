@@ -189,3 +189,65 @@ func TestBlobClientUsesLongerTimeout(t *testing.T) {
 		t.Fatalf("blob client timeout = %s, want %s", got, githubBlobRequestTimeout)
 	}
 }
+
+func TestCheckoutFilesPathFilterUsesMinimalTreeAndBlobs(t *testing.T) {
+	var recursiveQueries []string
+	downloaded := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v3/repos/acme/widgets/commits/main":
+			_, _ = w.Write([]byte("commit-sha"))
+		case r.URL.Path == "/api/v3/repos/acme/widgets/git/trees/commit-sha":
+			recursiveQueries = append(recursiveQueries, r.URL.Query().Get("recursive"))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"sha":"commit-sha","truncated":true,"tree":[
+				{"path":"README.md","type":"blob","sha":"blob-readme","size":5},
+				{"path":"railgrid-embed.json","type":"blob","sha":"blob-embed","size":14},
+				{"path":"sub/a.txt","type":"blob","sha":"blob-sub","size":4}
+			]}`))
+		case strings.HasPrefix(r.URL.Path, "/api/v3/repos/acme/widgets/git/blobs/"):
+			sha := strings.TrimPrefix(r.URL.Path, "/api/v3/repos/acme/widgets/git/blobs/")
+			downloaded[sha] = true
+			if sha == "blob-embed" {
+				_, _ = w.Write([]byte(`{"version":1}`))
+				return
+			}
+			_, _ = w.Write([]byte("other"))
+		default:
+			t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	// Root-only path uses non-recursive tree fetch and downloads only that blob.
+	got := runTestCheckout(t, srv, backend.RepositoryCheckoutInput{
+		MaxFiles: 500, MaxFileBytes: 2 << 20, MaxTotalBytes: 16 << 20,
+		Paths: []string{"railgrid-embed.json"},
+	})
+	if len(got.Files) != 1 || got.Files[0].Path != "railgrid-embed.json" {
+		t.Fatalf("unexpected files: %+v", got.Files)
+	}
+	if len(got.Skipped) != 0 {
+		t.Fatalf("expected no skipped entries when requested path was found, got %+v", got.Skipped)
+	}
+	if recursiveQueries[0] != "" {
+		t.Fatalf("expected non-recursive tree query for root path, got recursive=%q", recursiveQueries[0])
+	}
+	if len(downloaded) != 1 || !downloaded["blob-embed"] {
+		t.Fatalf("expected only blob-embed downloaded, got %v", downloaded)
+	}
+
+	// Absent root-only path downloads 0 blobs.
+	clear(downloaded)
+	missing := runTestCheckout(t, srv, backend.RepositoryCheckoutInput{
+		MaxFiles: 500, MaxFileBytes: 2 << 20, MaxTotalBytes: 16 << 20,
+		Paths: []string{"does-not-exist.json"},
+	})
+	if len(missing.Files) != 0 || len(downloaded) != 0 {
+		t.Fatalf("expected 0 files and 0 blobs downloaded, got files=%+v downloaded=%v", missing.Files, downloaded)
+	}
+	if len(missing.Skipped) != 1 || !strings.HasPrefix(missing.Skipped[0], "(tree truncated") {
+		t.Fatalf("expected truncated marker when requested path not found in truncated tree, got %+v", missing.Skipped)
+	}
+}

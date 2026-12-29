@@ -169,6 +169,7 @@ func TestCheckoutVerbRefusals(t *testing.T) {
 		{name: "wrong repository uid", input: map[string]any{"repositoryUID": "other"}, code: "action_forbidden", want: http.StatusForbidden},
 		{name: "unknown binary encoding", input: map[string]any{"repositoryUID": "repo-uid", "binaryEncoding": "hex"}, code: "invalid_action_input", want: http.StatusBadRequest},
 		{name: "unknown input member", input: map[string]any{"repositoryUID": "repo-uid", "repository": "product"}, code: "invalid_action_input", want: http.StatusBadRequest},
+		{name: "traversal path filter", input: map[string]any{"repositoryUID": "repo-uid", "paths": []string{"../secret"}}, code: "invalid_action_input", want: http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCheckoutFixture(t)

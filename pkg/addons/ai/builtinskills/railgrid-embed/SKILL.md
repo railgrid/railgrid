@@ -1,6 +1,7 @@
 ---
 name: railgrid-embed
 description: Make a Railgrid Project embeddable as widgets or routes inside Documents and Slides with railgrid-embed.json and @railgrid/embed.
+tags: [apps, ui, slides]
 ---
 
 Use this guide whenever building or updating an App Studio Project that will be embedded inside Railgrid Documents or Slides.

@@ -16,6 +16,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"sort"
+	"strings"
 	"unicode/utf8"
 
 	gogithub "github.com/google/go-github/v66/github"
@@ -91,24 +92,42 @@ func (b *Backend) CheckoutFiles(ctx context.Context, conn *codev1alpha1.Connecti
 		return backend.RepositoryCheckoutResult{}, classify(resp, fmt.Errorf("resolve ref %q: %w", ref, err))
 	}
 
-	tree, resp, err := c.Git.GetTree(ctx, org, repo.Spec.Name, sha, true)
+	var wantPaths map[string]bool
+	recursive := true
+	if len(input.Paths) > 0 {
+		wantPaths = make(map[string]bool, len(input.Paths))
+		recursive = false
+		for _, p := range input.Paths {
+			wantPaths[p] = true
+			if strings.Contains(p, "/") {
+				recursive = true
+			}
+		}
+	}
+
+	tree, resp, err := c.Git.GetTree(ctx, org, repo.Spec.Name, sha, recursive)
 	if err != nil {
 		return backend.RepositoryCheckoutResult{}, classify(resp, fmt.Errorf("read tree at %s: %w", sha, err))
 	}
 
 	result := backend.RepositoryCheckoutResult{Ref: ref, CommitSHA: sha}
-	if tree.GetTruncated() {
-		result.Skipped = append(result.Skipped, "(tree truncated by the host: repository has more entries than the tree API returns)")
-	}
 
 	// Deterministic order — the tree API's order is unspecified across pages.
 	entries := make([]*gogithub.TreeEntry, 0, len(tree.Entries))
 	for _, e := range tree.Entries {
-		if e.GetType() == "blob" {
-			entries = append(entries, e)
+		if e.GetType() != "blob" {
+			continue
 		}
+		if wantPaths != nil && !wantPaths[e.GetPath()] {
+			continue
+		}
+		entries = append(entries, e)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].GetPath() < entries[j].GetPath() })
+
+	if tree.GetTruncated() && (wantPaths == nil || len(entries) < len(wantPaths)) {
+		result.Skipped = append(result.Skipped, "(tree truncated by the host: repository has more entries than the tree API returns)")
+	}
 
 	var total int64
 	var largeClient *gogithub.Client // long-timeout client, built on first large blob

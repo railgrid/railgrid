@@ -78,6 +78,12 @@ type RepositoryCheckoutSpec struct {
 // older controllers ignore it and stay text-only.
 const AnnotationCheckoutBinaryEncoding = "code.railgrid.ai/binary-encoding"
 
+// AnnotationCheckoutPaths optionally restricts a RepositoryCheckout to a
+// JSON-encoded list of clean relative repository paths. Absent, the checkout
+// reads the whole tree. It is an annotation rather than a spec field so no
+// CRD/schema change is required.
+const AnnotationCheckoutPaths = "code.railgrid.ai/checkout-paths"
+
 // RepositoryCheckoutPhase is the high-level lifecycle of a checkout request.
 //
 // +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed

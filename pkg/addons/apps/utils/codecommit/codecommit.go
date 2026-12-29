@@ -258,6 +258,10 @@ type CheckoutRequest struct {
 
 	// Ref is a branch, tag or commit SHA; empty reads the default branch.
 	Ref string
+
+	// Paths optionally restricts the checkout to specific clean relative
+	// repository paths. Empty reads the whole tree.
+	Paths []string
 }
 
 // CheckoutFile is one checked-out file. Encoding is omitted for UTF-8 text
@@ -342,6 +346,9 @@ func (c *Client) Checkout(ctx context.Context, req CheckoutRequest) (Checkout, e
 	}
 	if ref := strings.TrimSpace(req.Ref); ref != "" {
 		input["ref"] = ref
+	}
+	if len(req.Paths) > 0 {
+		input["paths"] = req.Paths
 	}
 	encoded, err := json.Marshal(map[string]any{"input": input})
 	if err != nil {

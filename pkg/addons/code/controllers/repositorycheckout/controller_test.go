@@ -12,6 +12,7 @@ package repositorycheckout
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -77,7 +78,7 @@ func TestCheckoutInputOptsIntoBinariesByAnnotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := backend.RepositoryCheckoutInput{Ref: "main", MaxFiles: 500, MaxFileBytes: 2 << 20, MaxTotalBytes: 16 << 20}
-	if legacy != want {
+	if !reflect.DeepEqual(legacy, want) {
 		t.Fatalf("unannotated input = %+v, want the text-only bounds %+v", legacy, want)
 	}
 
@@ -87,12 +88,40 @@ func TestCheckoutInputOptsIntoBinariesByAnnotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	want = backend.RepositoryCheckoutInput{Ref: "main", MaxFiles: 500, MaxFileBytes: 2 << 20, IncludeBinary: true, MaxBinaryFileBytes: 25 << 20, MaxTotalBytes: 48 << 20}
-	if binary != want {
+	if !reflect.DeepEqual(binary, want) {
 		t.Fatalf("annotated input = %+v, want %+v", binary, want)
 	}
 
 	checkout.Annotations[codev1alpha1.AnnotationCheckoutBinaryEncoding] = "hex"
 	if _, err := checkoutInput(checkout); err == nil {
 		t.Fatal("checkoutInput accepted an unsupported binary encoding")
+	}
+}
+
+func TestCheckoutInputPathsAnnotation(t *testing.T) {
+	checkout := &codev1alpha1.RepositoryCheckout{
+		ObjectMeta: metav1.ObjectMeta{
+			Annotations: map[string]string{
+				codev1alpha1.AnnotationCheckoutPaths: `["railgrid-embed.json","railgrid-embed.json","docs/spec.json"]`,
+			},
+		},
+		Spec: codev1alpha1.RepositoryCheckoutSpec{RepositoryRef: "demo", Ref: "main"},
+	}
+	got, err := checkoutInput(checkout)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got.Paths) != 2 || got.Paths[0] != "railgrid-embed.json" || got.Paths[1] != "docs/spec.json" {
+		t.Fatalf("unexpected paths: %+v", got.Paths)
+	}
+
+	checkout.Annotations[codev1alpha1.AnnotationCheckoutPaths] = `["../secret"]`
+	if _, err := checkoutInput(checkout); err == nil {
+		t.Fatal("expected traversal path in annotation to be rejected")
+	}
+
+	checkout.Annotations[codev1alpha1.AnnotationCheckoutPaths] = `not-json`
+	if _, err := checkoutInput(checkout); err == nil {
+		t.Fatal("expected invalid JSON in paths annotation to be rejected")
 	}
 }

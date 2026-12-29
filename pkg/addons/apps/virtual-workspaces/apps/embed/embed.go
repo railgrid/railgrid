@@ -28,19 +28,20 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apiserver/pkg/authentication/user"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	"k8s.io/klog/v2"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/embedmanifest"
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/sharing"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 )
 
 const (
-	instanceGroup     = "infrastructure.railgrid.ai"
-	accessSubresource = "access"
+	instanceGroup         = "infrastructure.railgrid.ai"
+	accessSubresource     = "access"
+	maxEmbeddableProjects = 200
 )
 
 // Reviewer asks kcp what a caller may do in a workspace (virtualworkspace.Reviewer).
@@ -145,8 +146,23 @@ func (s *Server) listEmbeddableProjects(w http.ResponseWriter, r *http.Request, 
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	items := make([]EmbeddableProjectItem, 0, len(list.Items))
+	// Sort before enforcing the evaluation cap so results are deterministic.
+	sort.Slice(list.Items, func(i, j int) bool {
+		di := strings.ToLower(projectDisplayName(&list.Items[i]))
+		dj := strings.ToLower(projectDisplayName(&list.Items[j]))
+		if di != dj {
+			return di < dj
+		}
+		return list.Items[i].Name < list.Items[j].Name
+	})
+	logger := klog.FromContext(ctx).WithValues("cluster", call.Cluster)
+	items := make([]EmbeddableProjectItem, 0, min(len(list.Items), maxEmbeddableProjects))
+	evaluated := 0
 	for i := range list.Items {
+		if evaluated >= maxEmbeddableProjects || len(items) >= maxEmbeddableProjects {
+			break
+		}
+		evaluated++
 		p := &list.Items[i]
 		allowed, err := s.opts.Reviewer.Allowed(ctx, call.Cluster, call.Caller, authorizationv1.ResourceAttributes{
 			Group:    appsv1alpha1.GroupName,
@@ -163,8 +179,12 @@ func (s *Server) listEmbeddableProjects(w http.ResponseWriter, r *http.Request, 
 		}
 		resolved, err := s.resolveProjectEmbed(ctx, call, p)
 		if err != nil {
-			verbs.WriteError(w, r, call, err)
-			return
+			if ctx.Err() != nil {
+				verbs.WriteError(w, r, call, err)
+				return
+			}
+			logger.Error(err, "skipping project in embeddable-projects list", "project", p.Name)
+			continue
 		}
 		items = append(items, EmbeddableProjectItem{
 			ProjectName:     resolved.ProjectName,
@@ -182,28 +202,23 @@ func (s *Server) listEmbeddableProjects(w http.ResponseWriter, r *http.Request, 
 			Widgets:         resolved.Widgets,
 		})
 	}
-	sort.Slice(items, func(i, j int) bool {
-		di := strings.ToLower(items[i].DisplayName)
-		dj := strings.ToLower(items[j].DisplayName)
-		if di != dj {
-			return di < dj
-		}
-		return items[i].ProjectName < items[j].ProjectName
-	})
 	verbs.WriteResult(w, r, call, EmbeddableProjectsResponse{Items: items})
 }
 
-func (s *Server) resolveProjectEmbed(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (ProjectEmbedResponse, error) {
-	displayName := strings.TrimSpace(p.Spec.DisplayName)
-	if displayName == "" {
-		displayName = p.Name
+func projectDisplayName(p *appsv1alpha1.Project) string {
+	if displayName := strings.TrimSpace(p.Spec.DisplayName); displayName != "" {
+		return displayName
 	}
+	return p.Name
+}
+
+func (s *Server) resolveProjectEmbed(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) (ProjectEmbedResponse, error) {
 	resp := ProjectEmbedResponse{
 		ProjectName: p.Name,
 		ProjectUID:  string(p.UID),
-		DisplayName: displayName,
+		DisplayName: projectDisplayName(p),
 	}
-	prod := findProductionBinding(p)
+	prod := bindings.FindProductionBinding(p)
 	if prod == nil {
 		resp.AccessReason = "not_promoted"
 		return resp, nil
@@ -219,7 +234,7 @@ func (s *Server) resolveProjectEmbed(ctx context.Context, call verbs.Call, p *ap
 	}
 	resp.Promoted = true
 
-	desiredAccess := productionDesiredAccess(p, values)
+	desiredAccess := bindings.ProductionDesiredAccess(p, prod)
 	allowed, reason := s.checkInstanceAccess(ctx, call, instanceName, desiredAccess)
 	if !allowed {
 		resp.AccessAllowed = false
@@ -228,24 +243,18 @@ func (s *Server) resolveProjectEmbed(ctx context.Context, call verbs.Call, p *ap
 		return resp, nil
 	}
 
-	instance := &unstructured.Unstructured{}
-	instance.SetAPIVersion(prod.ResourceRef.APIVersion)
-	instance.SetKind(prod.ResourceRef.Kind)
-	err = call.Workspace.Client.Get(ctx, client.ObjectKey{Name: instanceName}, instance)
+	instance, err := sharing.FetchInstance(ctx, call.Workspace.Client, prod.ResourceRef, instanceName)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return ProjectEmbedResponse{}, err
 	}
 
 	resp.AccessAllowed = true
-	resp.PublishingMode = publishingModeLabel(p, desiredAccess)
+	_, resp.PublishingMode = bindings.PublishingMode(p, desiredAccess, false)
 	if err == nil {
-		rawURL, _, _ := unstructured.NestedString(instance.Object, "status", "url")
-		rawURL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
-		observedAccess, found, _ := unstructured.NestedString(instance.Object, "spec", "values", bindings.AccessField)
-		if !found || observedAccess == "" {
-			observedAccess = bindings.AccessPublic
-		}
-		if rawURL != "" && observedAccess == desiredAccess && instanceReady(instance) && !accessUnavailable(instance) {
+		rawURL := strings.TrimRight(bindings.InstanceURL(instance), "/")
+		observedAccess := bindings.ObservedAccess(instance)
+		_, unavailable := bindings.AccessUnavailable(instance)
+		if rawURL != "" && observedAccess == desiredAccess && bindings.InstanceReady(instance) && !unavailable {
 			if origin := originOf(rawURL); origin != "" {
 				resp.Ready = true
 				resp.URL = rawURL
@@ -286,68 +295,6 @@ func (s *Server) checkInstanceAccess(ctx context.Context, call verbs.Call, insta
 		return false, "forbidden"
 	}
 	return true, ""
-}
-
-func findProductionBinding(p *appsv1alpha1.Project) *appsv1alpha1.ProjectProviderBindingSpec {
-	for i := range p.Spec.Environments {
-		env := &p.Spec.Environments[i]
-		if strings.TrimSpace(env.Name) != bindings.ProductionEnvironment {
-			continue
-		}
-		for j := range env.Bindings {
-			b := &env.Bindings[j]
-			if strings.TrimSpace(b.Name) == bindings.ProductionBinding && b.Kind == appsv1alpha1.ProjectBindingKindProviderResource && b.ResourceRef != nil {
-				return b
-			}
-		}
-	}
-	return nil
-}
-
-func productionDesiredAccess(p *appsv1alpha1.Project, values map[string]any) string {
-	if access, ok := bindings.PublishingAccess(p); ok {
-		return access
-	}
-	if access, _ := values[bindings.AccessField].(string); access == bindings.AccessPrivate {
-		return bindings.AccessPrivate
-	}
-	return bindings.AccessPublic
-}
-
-func publishingModeLabel(p *appsv1alpha1.Project, desiredAccess string) string {
-	if desiredAccess == bindings.AccessPublic {
-		return "public"
-	}
-	switch p.Spec.Sharing.Publishing.Mode {
-	case appsv1alpha1.ProjectSharingModeShared, appsv1alpha1.ProjectSharingModePublic:
-		return "restricted"
-	default:
-		return "private"
-	}
-}
-
-func instanceReady(instance *unstructured.Unstructured) bool {
-	if instance == nil {
-		return false
-	}
-	if status, ok := bindings.ConditionStatus(instance, "Ready"); ok {
-		return strings.EqualFold(status, "True")
-	}
-	return strings.EqualFold(bindings.Phase(instance), "Ready")
-}
-
-func accessUnavailable(instance *unstructured.Unstructured) bool {
-	conditions, _, _ := unstructured.NestedSlice(instance.Object, "status", "conditions")
-	for _, raw := range conditions {
-		cond, ok := raw.(map[string]any)
-		if !ok || cond["type"] != "AccessReady" {
-			continue
-		}
-		if cond["status"] == "False" {
-			return true
-		}
-	}
-	return false
 }
 
 func originOf(rawURL string) string {

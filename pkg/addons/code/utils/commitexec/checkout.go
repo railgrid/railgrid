@@ -18,8 +18,10 @@ package commitexec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -54,6 +56,10 @@ var RepositoryCheckoutsGVR = codev1alpha1.SchemeGroupVersion.WithResource("repos
 // CheckoutTimeout bounds how long a checkout waits for the controller.
 const CheckoutTimeout = 75 * time.Second
 
+// CheckoutMaxPaths bounds the number of explicit paths a single checkout
+// request may filter to.
+const CheckoutMaxPaths = 64
+
 // CheckoutRequest is one read of a repository's tree.
 type CheckoutRequest struct {
 	// RepositoryRef names the managed Repository to read.
@@ -63,6 +69,9 @@ type CheckoutRequest struct {
 	// BinaryEncoding is "" to skip binary files (they are listed in Skipped)
 	// or commitbundle.EncodingBase64 to receive them base64-encoded.
 	BinaryEncoding string
+	// Paths optionally restricts the checkout to specific clean relative
+	// repository paths. Empty reads the whole tree.
+	Paths []string
 }
 
 // CheckoutFile is one checked-out file. Encoding is omitted for UTF-8 text
@@ -94,6 +103,38 @@ var ErrCheckoutTimeout = errors.New("did not complete in time")
 // Failed; the error message ends with the Ready condition's message.
 var ErrCheckoutFailed = errors.New("failed")
 
+// ValidateCheckoutPaths validates and deduplicates an explicit checkout path
+// filter while preserving order.
+func ValidateCheckoutPaths(paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	if len(paths) > CheckoutMaxPaths {
+		return nil, fmt.Errorf("too many checkout paths: max %d", CheckoutMaxPaths)
+	}
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return nil, fmt.Errorf("checkout path must not be empty")
+		}
+		if strings.Contains(p, "\\") || strings.HasPrefix(p, "/") {
+			return nil, fmt.Errorf("invalid checkout path %q: must be a relative slash-separated path", raw)
+		}
+		clean := path.Clean(p)
+		if clean != p || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+			return nil, fmt.Errorf("invalid checkout path %q: must be clean and stay within the repository", raw)
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out, nil
+}
+
 // Validate reports whether the request can be executed.
 func (req *CheckoutRequest) Validate() error {
 	if strings.TrimSpace(req.RepositoryRef) == "" {
@@ -101,10 +142,17 @@ func (req *CheckoutRequest) Validate() error {
 	}
 	switch req.BinaryEncoding {
 	case "", commitbundle.EncodingBase64:
-		return nil
 	default:
 		return fmt.Errorf("unsupported binaryEncoding %q: use %q or omit it", req.BinaryEncoding, commitbundle.EncodingBase64)
 	}
+	if len(req.Paths) > 0 {
+		normalized, err := ValidateCheckoutPaths(req.Paths)
+		if err != nil {
+			return err
+		}
+		req.Paths = normalized
+	}
+	return nil
 }
 
 // Checkout reads the repository's tree as dyn, in dyn's cluster. The
@@ -135,8 +183,19 @@ func Checkout(ctx context.Context, dyn dynamic.Interface, bundles commitbundle.S
 		"labels":          map[string]any{codev1alpha1.LabelRepository: req.RepositoryRef},
 		"ownerReferences": OwnerReferences(repo),
 	}
+	annotations := map[string]any{}
 	if includeBinary {
-		metadata["annotations"] = map[string]any{codev1alpha1.AnnotationCheckoutBinaryEncoding: commitbundle.EncodingBase64}
+		annotations[codev1alpha1.AnnotationCheckoutBinaryEncoding] = commitbundle.EncodingBase64
+	}
+	if len(req.Paths) > 0 {
+		rawPaths, err := json.Marshal(req.Paths)
+		if err != nil {
+			return CheckoutResult{}, fmt.Errorf("encode checkout paths: %w", err)
+		}
+		annotations[codev1alpha1.AnnotationCheckoutPaths] = string(rawPaths)
+	}
+	if len(annotations) > 0 {
+		metadata["annotations"] = annotations
 	}
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": codev1alpha1.SchemeGroupVersion.String(),

@@ -23,6 +23,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"time"
@@ -41,6 +42,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/code/backend"
 	"github.com/railgrid/railgrid/pkg/addons/code/controllers/shared"
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/commitbundle"
+	"github.com/railgrid/railgrid/pkg/addons/code/utils/commitexec"
 )
 
 // Reconciler reads RepositoryCheckout requests from the git host into bundles.
@@ -95,6 +97,17 @@ func checkoutInput(checkout *codev1alpha1.RepositoryCheckout) (backend.Repositor
 		input.MaxTotalBytes = checkoutMaxTotalBytesWithBinary
 	default:
 		return backend.RepositoryCheckoutInput{}, fmt.Errorf("unsupported %s %q: only %q is supported", codev1alpha1.AnnotationCheckoutBinaryEncoding, encoding, backend.EncodingBase64)
+	}
+	if rawPaths, hasPaths := checkout.Annotations[codev1alpha1.AnnotationCheckoutPaths]; hasPaths {
+		var paths []string
+		if err := json.Unmarshal([]byte(rawPaths), &paths); err != nil {
+			return backend.RepositoryCheckoutInput{}, fmt.Errorf("invalid %s: %w", codev1alpha1.AnnotationCheckoutPaths, err)
+		}
+		normalized, err := commitexec.ValidateCheckoutPaths(paths)
+		if err != nil {
+			return backend.RepositoryCheckoutInput{}, fmt.Errorf("invalid %s: %w", codev1alpha1.AnnotationCheckoutPaths, err)
+		}
+		input.Paths = normalized
 	}
 	return input, nil
 }

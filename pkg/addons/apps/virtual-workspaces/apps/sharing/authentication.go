@@ -225,7 +225,7 @@ func authenticationEnvironment(ctx context.Context, reader client.Reader, p *app
 	uid, _, _ := unstructured.NestedString(instance.Object, "spec", "values", authInstanceUIDField)
 	enabled := p.Spec.Authentication.Enabled
 	entry.Configured = on == enabled && (!enabled || (appID == string(p.UID)+"/"+environment && observed == environment && uid == string(instance.GetUID())))
-	if message, unavailable := accessUnavailable(instance); unavailable {
+	if message, unavailable := bindings.AccessUnavailable(instance); unavailable {
 		entry.Message = message
 	}
 	entry.RuntimeReady = entry.Configured && entry.Message == "" && strings.EqualFold(bindings.Phase(instance), "Ready")

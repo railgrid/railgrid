@@ -5,16 +5,20 @@ import test from 'node:test'
 import ts from 'typescript'
 
 const here = path.resolve(new URL('.', import.meta.url).pathname)
-async function loadModule() {
-  const source = await readFile(path.join(here, 'projectEmbed.ts'), 'utf8')
+async function load(file, modules = {}) {
+  const source = await readFile(path.join(here, file), 'utf8')
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   })
   const mod = { exports: {} }
-  new Function('module', 'exports', outputText)(mod, mod.exports)
+  new Function('module', 'exports', 'require', outputText)(mod, mod.exports, name => {
+    if (!(name in modules)) throw new Error(`unexpected import ${name}`)
+    return modules[name]
+  })
   return mod.exports
 }
 
+const kube = await load('kube.ts')
 const {
   EMBED_PROTOCOL,
   MAX_EMBED_HEIGHT,
@@ -27,7 +31,7 @@ const {
   parseIncomingEmbedMessage,
   resolveEmbedIframeURL,
   validateRelativeRoute,
-} = await loadModule()
+} = await load('projectEmbed.ts', { './kube': kube })
 
 test('resolveEmbedIframeURL handles widgets, custom routes, and fail-closed states', () => {
   const base = {
@@ -125,17 +129,29 @@ test('parseIncomingEmbedMessage enforces origin/source, height clamp, and payloa
 })
 
 test('fetchProjectEmbed and fetchEmbeddableProjects unwrap verb envelopes', async () => {
+  const requestedURLs = []
   const ctx = {
     cluster: 'ws-1',
     fetch: async (url) => {
-      if (url.includes('/projects/pricing/embed')) {
+      requestedURLs.push(url)
+      if (url === '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/projects/pricing/embed?expectedUID=u1') {
         return new Response(JSON.stringify({
           result: { projectName: 'pricing', projectUID: 'u1', displayName: 'Pricing', promoted: true, ready: true, accessAllowed: true },
         }), { status: 200 })
       }
-      if (url.includes('/studios/default/embeddable-projects')) {
+      if (url === '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/projects/pricing/embed') {
+        return new Response(JSON.stringify({
+          result: { projectName: 'pricing', projectUID: 'u1', displayName: 'Pricing', promoted: true, ready: true, accessAllowed: true },
+        }), { status: 200 })
+      }
+      if (url === '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/embeddable-projects') {
         return new Response(JSON.stringify({
           result: { items: [{ projectName: 'pricing', projectUID: 'u1', displayName: 'Pricing', promoted: true, ready: true, accessAllowed: true, widgetCount: 0 }] },
+        }), { status: 200 })
+      }
+      if (url === '/clusters/ws%2F1/apis/apps.ai.railgrid.ai/v1alpha1/projects/my%20app/embed') {
+        return new Response(JSON.stringify({
+          result: { projectName: 'my app', projectUID: 'u2', displayName: 'My App', promoted: true, ready: true, accessAllowed: true },
         }), { status: 200 })
       }
       return new Response(JSON.stringify({ error: { code: 'uid_mismatch', message: 'stale uid' } }), { status: 409 })
@@ -145,10 +161,23 @@ test('fetchProjectEmbed and fetchEmbeddableProjects unwrap verb envelopes', asyn
   const embed = await fetchProjectEmbed(ctx, 'pricing', 'u1')
   assert.equal(embed.projectName, 'pricing')
 
+  const embedNoUID = await fetchProjectEmbed(ctx, 'pricing')
+  assert.equal(embedNoUID.projectName, 'pricing')
+
   const list = await fetchEmbeddableProjects(ctx)
   assert.equal(list.length, 1)
 
+  const encoded = await fetchProjectEmbed({ ...ctx, cluster: 'ws/1' }, 'my app')
+  assert.equal(encoded.projectName, 'my app')
+
   await assert.rejects(() => fetchProjectEmbed(ctx, 'other', 'bad'), /stale uid/)
+  assert.deepEqual(requestedURLs, [
+    '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/projects/pricing/embed?expectedUID=u1',
+    '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/projects/pricing/embed',
+    '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/embeddable-projects',
+    '/clusters/ws%2F1/apis/apps.ai.railgrid.ai/v1alpha1/projects/my%20app/embed',
+    '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/projects/other/embed?expectedUID=bad',
+  ])
 })
 
 test('validateRelativeRoute rejects encoded traversal and malformed percent escapes', () => {

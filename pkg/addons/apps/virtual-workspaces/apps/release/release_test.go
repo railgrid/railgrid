@@ -487,6 +487,7 @@ func TestPromoteReadsManifestFromCommitBeforeWorkspaceFiles(t *testing.T) {
 		WithStatusSubresource(&appsv1alpha1.Project{}).Build()
 
 	var checkoutRef string
+	var checkoutPaths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/connections/acme/mint-registry-token") {
 			_, _ = w.Write([]byte(`{"result":{"registry":"ghcr.io","username":"x","token":"t","scoped":true}}`))
@@ -495,11 +496,13 @@ func TestPromoteReadsManifestFromCommitBeforeWorkspaceFiles(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/repositories/shop/checkout") {
 			var body struct {
 				Input struct {
-					Ref string `json:"ref"`
+					Ref   string   `json:"ref"`
+					Paths []string `json:"paths"`
 				} `json:"input"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			checkoutRef = body.Input.Ref
+			checkoutPaths = body.Input.Paths
 			_, _ = w.Write([]byte(`{"result":{"files":[{"path":"railgrid-embed.json","encoding":"utf-8","content":"{\"version\":1,\"widgets\":[{\"id\":\"committed\",\"title\":\"Committed\",\"route\":\"/committed\"}]}"}]}}`))
 			return
 		}
@@ -519,6 +522,9 @@ func TestPromoteReadsManifestFromCommitBeforeWorkspaceFiles(t *testing.T) {
 	if checkoutRef != shaNew {
 		t.Fatalf("expected checkout of shaNew %q, got %q", shaNew, checkoutRef)
 	}
+	if len(checkoutPaths) != 1 || checkoutPaths[0] != "railgrid-embed.json" {
+		t.Fatalf("expected checkout paths [railgrid-embed.json], got %+v", checkoutPaths)
+	}
 	stored := &appsv1alpha1.Project{}
 	if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, stored); err != nil {
 		t.Fatal(err)
@@ -526,4 +532,94 @@ func TestPromoteReadsManifestFromCommitBeforeWorkspaceFiles(t *testing.T) {
 	if stored.Spec.Embed == nil || len(stored.Spec.Embed.Widgets) != 1 || stored.Spec.Embed.Widgets[0].ID != "committed" {
 		t.Fatalf("expected committed manifest widget 'committed', got %+v", stored.Spec.Embed)
 	}
+}
+
+func TestPromoteEmbedManifestResilience(t *testing.T) {
+	newPromoteEnv := func(t *testing.T, existing *appsv1alpha1.ProjectEmbedSpec, checkoutHandler http.HandlerFunc) *env {
+		t.Helper()
+		p := project("acme")
+		p.Spec.Embed = existing
+		repo := &unstructured.Unstructured{}
+		repo.SetGroupVersionKind(codeGV.WithKind("Repository"))
+		repo.SetName("shop")
+		repo.SetUID("repo-uid-1")
+		mapper := meta.NewDefaultRESTMapper(nil)
+		for _, gvk := range []schema.GroupVersionKind{
+			templateGVK, instanceGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project"),
+			codeGV.WithKind("Repository"), codeGV.WithKind("RepositoryCommit"), codeGV.WithKind("Package"), codeGV.WithKind("Connection"), codeGV.WithKind("RepositoryBuildStatus"),
+		} {
+			mapper.Add(gvk, meta.RESTScopeRoot)
+		}
+		mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
+		c := fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithRESTMapper(mapper).WithObjects(
+			p, template(), commit("c-new", shaNew, "Succeeded", time.Now()), pkg("api", shaNew), pkg("web", shaNew), connection(), repo,
+		).WithStatusSubresource(&appsv1alpha1.Project{}).Build()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/connections/acme/mint-registry-token") {
+				_, _ = w.Write([]byte(`{"result":{"registry":"ghcr.io","username":"x","token":"t","scoped":true}}`))
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/repositories/shop/checkout") {
+				checkoutHandler(w, r)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		t.Cleanup(server.Close)
+		return &env{
+			t:      t,
+			client: c,
+			table:  Table(Options{}),
+			ws:     fakeWorkspaces{ws: verbs.Workspace{Client: c, Config: &rest.Config{Host: server.URL}}},
+		}
+	}
+	prev := &appsv1alpha1.ProjectEmbedSpec{
+		Version:        1,
+		ManifestDigest: "sha256:prev",
+		Widgets:        []appsv1alpha1.ProjectEmbedWidgetSpec{{ID: "kept", Title: "Kept", Route: "/kept"}},
+	}
+
+	t.Run("checkout outage preserves existing embed and does not block promote", func(t *testing.T) {
+		e := newPromoteEnv(t, prev, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"checkout_unavailable","message":"down","retryable":true}}`))
+		})
+		var got PromoteResponse
+		e.result("promote", PromoteRequest{}, &got)
+		stored := &appsv1alpha1.Project{}
+		if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored.Spec.Embed == nil || len(stored.Spec.Embed.Widgets) != 1 || stored.Spec.Embed.Widgets[0].ID != "kept" {
+			t.Fatalf("expected existing Spec.Embed preserved on checkout outage, got %+v", stored.Spec.Embed)
+		}
+	})
+
+	t.Run("truncated or capped checkout preserves existing embed", func(t *testing.T) {
+		for _, skipped := range []string{"railgrid-embed.json (file-count cap)", "(tree truncated by the host: repository has more entries than the tree API returns)"} {
+			e := newPromoteEnv(t, prev, func(w http.ResponseWriter, _ *http.Request) {
+				raw, _ := json.Marshal(map[string]any{"result": map[string]any{"files": []any{}, "skipped": []string{skipped}}})
+				_, _ = w.Write(raw)
+			})
+			var got PromoteResponse
+			e.result("promote", PromoteRequest{}, &got)
+			stored := &appsv1alpha1.Project{}
+			if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored.Spec.Embed == nil || len(stored.Spec.Embed.Widgets) != 1 || stored.Spec.Embed.Widgets[0].ID != "kept" {
+				t.Fatalf("skipped=%q: expected existing Spec.Embed preserved, got %+v", skipped, stored.Spec.Embed)
+			}
+		}
+	})
+
+	t.Run("oversized manifest in skipped returns 400 validation error", func(t *testing.T) {
+		e := newPromoteEnv(t, prev, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"result":{"files":[],"skipped":["railgrid-embed.json (file too large)"]}}`))
+		})
+		status, envResp := e.do(http.MethodPost, "promote", PromoteRequest{})
+		if status != http.StatusBadRequest || envResp.Error == nil || !strings.Contains(envResp.Error.Message, "railgrid-embed.json") {
+			t.Fatalf("expected 400 for oversized skipped manifest, got %d %+v", status, envResp.Error)
+		}
+	})
 }

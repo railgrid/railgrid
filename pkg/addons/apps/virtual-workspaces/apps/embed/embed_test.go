@@ -237,7 +237,7 @@ func TestListEmbeddableProjectsFiltersAndZeroLeakage(t *testing.T) {
 		return false, nil
 	}}}).Table()
 
-	status, env := callVerb(t, tbl, c, verbs.StudiosResource, "default", "embeddable-projects", "")
+	status, env := callVerb(t, tbl, c, verbs.StudiosResource, appsv1alpha1.StudioName, "embeddable-projects", "")
 	if status != http.StatusOK || env.Error != nil {
 		t.Fatalf("unexpected status %d %+v", status, env.Error)
 	}
@@ -291,8 +291,55 @@ func TestListEmbeddableProjectsPropagatesReviewerError(t *testing.T) {
 		return false, errors.New("sar unavailable")
 	}}}).Table()
 
-	status, env := callVerb(t, tbl, c, verbs.StudiosResource, "default", "embeddable-projects", "")
+	status, env := callVerb(t, tbl, c, verbs.StudiosResource, appsv1alpha1.StudioName, "embeddable-projects", "")
 	if status == http.StatusOK || env.Error == nil {
 		t.Fatalf("expected error response when reviewer fails, got %d %+v", status, env)
+	}
+}
+
+type failingInstanceGetClient struct {
+	client.Client
+	failName string
+	err      error
+}
+
+func (f failingInstanceGetClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key.Name == f.failName {
+		return f.err
+	}
+	return f.Client.Get(ctx, key, obj, opts...)
+}
+
+func TestListEmbeddableProjectsSkipsBrokenProjects(t *testing.T) {
+	pHealthy, instHealthy := promotedProject("healthy", "uid-h", "public", "public", true)
+	pBadJSON, _ := promotedProject("bad-json", "uid-j", "public", "public", false)
+	pBadJSON.Spec.Environments[0].Bindings[0].Values = runtime.RawExtension{Raw: []byte(`"not-an-object"`)}
+	pBadGVK, _ := promotedProject("bad-gvk", "uid-g", "public", "public", false)
+	pBadGVK.Spec.Environments[0].Bindings[0].ResourceRef = &appsv1alpha1.ProjectProviderResourceReference{
+		APIVersion: "unknown.railgrid.ai/v1",
+		Kind:       "MissingKind",
+		Resource:   "missingkinds",
+		Name:       "bad-gvk-prod",
+	}
+
+	c := failingInstanceGetClient{
+		Client:   newFakeClient(pHealthy, instHealthy, pBadJSON, pBadGVK),
+		failName: "bad-gvk-prod",
+		err:      errors.New("no matches for kind MissingKind"),
+	}
+	tbl := New(Options{Reviewer: fakeReviewer{fn: func(authorizationv1.ResourceAttributes) (bool, error) {
+		return true, nil
+	}}}).Table()
+
+	status, env := callVerb(t, tbl, c, verbs.StudiosResource, appsv1alpha1.StudioName, "embeddable-projects", "")
+	if status != http.StatusOK || env.Error != nil {
+		t.Fatalf("expected 200 skipping broken projects, got %d %+v", status, env.Error)
+	}
+	var resp EmbeddableProjectsResponse
+	if err := json.Unmarshal(env.Result, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Items) != 1 || resp.Items[0].ProjectName != "healthy" {
+		t.Fatalf("expected only healthy project returned, got %+v", resp.Items)
 	}
 }

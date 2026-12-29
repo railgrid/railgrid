@@ -176,13 +176,10 @@ func (s *Server) requireFiles() (*workspace.FileStore, *verbs.Error) {
 	return s.opts.Files, nil
 }
 
-// configs addresses one call's workspace for utils/codecommit.
-type configs struct{ call verbs.Call }
-
 // checkout reads a tree through the code add-on's checkout verb, as the
 // add-on, on the call's workspace.
 func checkout(ctx context.Context, call verbs.Call, req codecommit.CheckoutRequest) (codecommit.Checkout, error) {
-	return (&codecommit.Client{Configs: configs{call: call}}).Checkout(ctx, req)
+	return call.CheckoutRepository(ctx, req)
 }
 
 // The errors the verbs answer with, by App Studio's reasons.

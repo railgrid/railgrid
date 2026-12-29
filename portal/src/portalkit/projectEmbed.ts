@@ -14,7 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import { kubeVerbPath } from './kube'
+
 export const EMBED_PROTOCOL = 'railgrid.embed.v1' as const
+const APPS_PROJECTS_REF = { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'projects' } as const
+const APPS_STUDIOS_REF = { group: 'apps.ai.railgrid.ai', version: 'v1alpha1', resource: 'studios' } as const
+const STUDIO_NAME = 'studio'
 export const MIN_EMBED_HEIGHT = 120
 export const MAX_EMBED_HEIGHT = 1400
 export const DEFAULT_EMBED_HEIGHT = 360
@@ -308,8 +313,9 @@ export async function fetchProjectEmbed(
   projectName: string,
   expectedUID?: string,
 ): Promise<ProjectEmbedInfo> {
-  const query = expectedUID ? `?expectedUID=${encodeURIComponent(expectedUID)}` : ''
-  const url = `/clusters/${encodeURIComponent(ctx.cluster)}/apis/apps.ai.railgrid.ai/v1alpha1/projects/${encodeURIComponent(projectName)}/embed${query}`
+  const url = kubeVerbPath(ctx.cluster, APPS_PROJECTS_REF, projectName, 'embed', {
+    query: expectedUID ? { expectedUID } : undefined,
+  })
   const resp = await ctx.fetch(url, { method: 'GET' })
   return decodeVerbResponse<ProjectEmbedInfo>(resp)
 }
@@ -317,7 +323,7 @@ export async function fetchProjectEmbed(
 export async function fetchEmbeddableProjects(
   ctx: Pick<ProjectEmbedContext, 'cluster' | 'fetch'>,
 ): Promise<EmbeddableProjectItem[]> {
-  const url = `/clusters/${encodeURIComponent(ctx.cluster)}/apis/apps.ai.railgrid.ai/v1alpha1/studios/default/embeddable-projects`
+  const url = kubeVerbPath(ctx.cluster, APPS_STUDIOS_REF, STUDIO_NAME, 'embeddable-projects')
   const resp = await ctx.fetch(url, { method: 'GET' })
   const data = await decodeVerbResponse<{ items?: EmbeddableProjectItem[] }>(resp)
   return Array.isArray(data.items) ? data.items : []
