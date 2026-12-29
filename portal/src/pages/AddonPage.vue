@@ -60,7 +60,7 @@ import ResourceBackLink from '@/portalkit/ResourceBackLink.vue'
 import { toast } from '@/portalkit/toast'
 import { useAddonDocksStore } from '@/stores/addonDocks'
 import { useAddonsStore } from '@/stores/addons'
-import { AGENTS_ADDON, useAgentsOverlayStore } from '@/stores/agentsOverlay'
+import { AGENTS_ADDON, MAX_ASSISTANT_DRAFT, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { missingAddonNotice, PROJECTS_PATH } from '@/addons/missingAddon'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
@@ -69,9 +69,6 @@ import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useThemeStore } from '@/stores/theme'
 
 type AddonElement = HTMLElement & { railgridContext: AddonContext | null }
-
-// MAX_ASSISTANT_DRAFT bounds what a page may draft in the assistant.
-const MAX_ASSISTANT_DRAFT = 8000
 
 const route = useRoute()
 const router = useRouter()
@@ -370,10 +367,18 @@ function context(current: number): AddonContext {
       : undefined),
     assistantAvailable: assistantAvailable.value,
     askAssistant: message => {
-      if (current !== epoch || !assistantAvailable.value || typeof message !== 'string') return
-      const draft = message.slice(0, MAX_ASSISTANT_DRAFT)
-      if (!draft.trim()) return
-      overlay.openWithDraft(draft)
+      if (current !== epoch || !assistantAvailable.value) return
+      if (typeof message === 'string') {
+        const draft = message.slice(0, MAX_ASSISTANT_DRAFT)
+        if (!draft.trim()) return
+        overlay.openWithDraft(draft)
+        return
+      }
+      if (!message || typeof message !== 'object') return
+      const text = typeof message.text === 'string' ? message.text.slice(0, MAX_ASSISTANT_DRAFT) : ''
+      const quotes = Array.isArray(message.quotes) ? message.quotes : undefined
+      if (!text.trim() && (!quotes || quotes.length === 0)) return
+      overlay.openWithDraft({ text, ...(quotes ? { quotes } : {}) })
     },
     onAssistantEvent: handler => (current === epoch ? handlers.add(handler) : () => {}),
     publishViewState: state => {

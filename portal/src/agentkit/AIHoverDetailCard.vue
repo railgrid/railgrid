@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ExternalLink } from 'lucide-vue-next'
-import { computeHoverDetailCardStyle } from './hoverDetailCard'
+import { computeHoverDetailCardStyle, parseHoverDetailTable } from './hoverDetailCard'
 import { ensureAgentUIStyles } from './styles'
 
 ensureAgentUIStyles()
@@ -12,6 +12,7 @@ const props = withDefaults(defineProps<{
   title: string
   subtitle?: string
   description?: string
+  tabular?: boolean
   actionLabel?: string
   testId?: string
   preferredPlacement?: 'top' | 'bottom'
@@ -19,11 +20,14 @@ const props = withDefaults(defineProps<{
 }>(), {
   subtitle: '',
   description: '',
+  tabular: false,
   actionLabel: '',
   testId: 'ai-hover-detail-card',
   preferredPlacement: 'top',
   width: 340,
 })
+
+const tableRows = computed(() => (props.tabular && props.description ? parseHoverDetailTable(props.description) : null))
 
 const emit = defineEmits<{
   action: []
@@ -123,7 +127,16 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div v-if="subtitle" class="k-ai-hover-detail-card__meta">{{ subtitle }}</div>
-      <p v-if="description" class="k-ai-hover-detail-card__desc">{{ description }}</p>
+      <div v-if="tableRows" class="k-ai-hover-detail-card__table-wrap" data-testid="hover-detail-table">
+        <table class="k-ai-hover-detail-card__table">
+          <tbody>
+            <tr v-for="(row, rIdx) in tableRows" :key="rIdx">
+              <td v-for="(cell, cIdx) in row" :key="cIdx">{{ cell }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else-if="description" class="k-ai-hover-detail-card__desc">{{ description }}</p>
     </aside>
   </Teleport>
 </template>

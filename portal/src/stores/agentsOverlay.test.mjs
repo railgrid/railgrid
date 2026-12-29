@@ -6,6 +6,20 @@ import ts from 'typescript'
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 
 const dir = path.dirname(new URL(import.meta.url).pathname)
+const selectionSource = readFileSync(path.join(dir, '../agentkit/agentSelection.ts'), 'utf8')
+const selectionJs = ts.transpileModule(selectionSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText
+const selectionMod = { exports: {} }
+new Function('exports', selectionJs)(selectionMod.exports)
+const { isAgentConditionsReady, pickPreferredAgentName } = selectionMod.exports
+const composerSource = readFileSync(path.join(dir, '../agentkit/composer.ts'), 'utf8')
+const composerJs = ts.transpileModule(composerSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText
+const composerMod = { exports: {} }
+new Function('exports', composerJs)(composerMod.exports)
+const { isSameAgentKitQuote, MAX_AGENTKIT_QUOTE_CHIPS, sanitizeAgentKitQuotePart } = composerMod.exports
 const source = readFileSync(path.join(dir, 'agentsOverlay.ts'), 'utf8')
 const js = ts.transpileModule(source.replace(/^import .*$/gm, ''), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -26,13 +40,69 @@ function setup(fetchImpl = async () => new Response('{"items":[]}')) {
   const defineStore = (_id, fn) => { factory = fn; return fn }
   const mod = { exports: {} }
   new Function(
-    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'authSessionRevision', 'useAddonsStore', 'useAuthStore', 'useTenantStore',
+    'exports', 'defineStore', 'computed', 'ref', 'shallowRef', 'watch', 'authFetch', 'authSessionRevision', 'useAddonsStore', 'useAuthStore', 'useTenantStore', 'isAgentConditionsReady', 'pickPreferredAgentName', 'isSameAgentKitQuote', 'MAX_AGENTKIT_QUOTE_CHIPS', 'sanitizeAgentKitQuotePart',
     js,
   )(
-    mod.exports, defineStore, computed, ref, shallowRef, watch, fetchImpl, () => sessionRevision, () => addons, () => auth, () => tenant,
+    mod.exports, defineStore, computed, ref, shallowRef, watch, fetchImpl, () => sessionRevision, () => addons, () => auth, () => tenant, isAgentConditionsReady, pickPreferredAgentName, isSameAgentKitQuote, MAX_AGENTKIT_QUOTE_CHIPS, sanitizeAgentKitQuotePart,
   )
-  return { store: factory(), storage, tenant, addons, auth, bumpSession: () => ++sessionRevision }
+  return { store: factory(), exports: mod.exports, storage, tenant, addons, auth, bumpSession: () => ++sessionRevision }
 }
+
+test('preferredOverlayAgentName prioritizes ready preferred agents, then preferred, then first agent', async () => {
+  const { exports: mod } = setup()
+  const pick = mod.preferredOverlayAgentName
+  assert.equal(pick([]), '')
+  assert.equal(pick([{ name: 'alpha' }, { name: 'workspace-assistant' }, { name: 'assistant' }]), 'assistant')
+  assert.equal(pick([{ name: 'alpha' }, { name: 'workspace-assistant' }]), 'workspace-assistant')
+  assert.equal(pick([{ name: 'alpha' }, { name: 'beta' }]), 'alpha')
+
+  // Ready agents take precedence over unhealthy preferred agents.
+  assert.equal(
+    pick([
+      { name: 'alpha', ready: true },
+      { name: 'assistant', ready: false },
+      { name: 'workspace-assistant', ready: true },
+    ]),
+    'workspace-assistant',
+  )
+  assert.equal(
+    pick([
+      { name: 'alpha', ready: false },
+      { name: 'assistant', ready: false },
+    ]),
+    'assistant',
+  )
+
+  // loadAgents derives ready from current Ready + PermissionsReady conditions (ignoring stale observedGeneration).
+  const { store } = setup(async () => new Response(JSON.stringify({
+    items: [
+      {
+        metadata: { name: 'assistant', generation: 2 },
+        spec: { displayName: 'Assistant' },
+        status: {
+          conditions: [
+            { type: 'Ready', status: 'True', observedGeneration: 1 },
+            { type: 'PermissionsReady', status: 'True', observedGeneration: 2 },
+          ],
+        },
+      },
+      {
+        metadata: { name: 'workspace-assistant', generation: 2 },
+        spec: { displayName: 'Workspace Assistant' },
+        status: {
+          conditions: [
+            { type: 'Ready', status: 'True', observedGeneration: 2 },
+            { type: 'PermissionsReady', status: 'True', observedGeneration: 2 },
+          ],
+        },
+      },
+    ],
+  })))
+  await store.loadAgents()
+  assert.equal(store.agents.value.find(a => a.name === 'assistant')?.ready, false)
+  assert.equal(store.agents.value.find(a => a.name === 'workspace-assistant')?.ready, true)
+  assert.equal(pick(store.agents.value), 'workspace-assistant')
+})
 
 test('agentsOverlay coordinates sidePanel width persistence, drafts, and dashboard sends', () => {
   const { store, storage } = setup()
@@ -71,6 +141,56 @@ test('agentsOverlay coordinates sidePanel width persistence, drafts, and dashboa
 
   store.overlayFailed.value = true
   assert.equal(store.sendFromDashboard('helper', 'Retry', origin), false)
+})
+
+test('agentsOverlay accepts structured quote drafts, merges rapid cold-start quotes, and ignores blank quote objects', () => {
+  const { store } = setup()
+  store.openWithDraft({ quotes: [{ text: '   ' }] })
+  assert.equal(store.open.value, false)
+  assert.equal(store.pendingDraft.value, null)
+
+  store.openWithDraft({
+    quotes: [
+      { text: '  First passage  ', source: 'Doc A' },
+      { text: 'First passage', source: 'Doc A' },
+      { text: 'A1\tB1\n10\t20', label: 'Revenue!A1:B2', source: 'Model · 2×2 cells' },
+      { text: '   ' },
+    ],
+  })
+  assert.equal(store.open.value, true)
+  assert.equal(store.pendingDraft.value?.text, '')
+  assert.deepEqual(store.pendingDraft.value?.quotes, [
+    { text: 'First passage', source: 'Doc A' },
+    { text: 'A1\tB1\n10\t20', label: 'Revenue!A1:B2', source: 'Model · 2×2 cells' },
+  ])
+
+  // A second Ask Agent click before consumeDraft merges and deduplicates instead of overwriting.
+  store.openWithDraft({
+    text: 'Compare these',
+    quotes: [
+      { text: 'First passage', source: 'Doc A' },
+      { text: 'Third snippet', source: 'Deck B' },
+    ],
+  })
+  assert.equal(store.pendingDraft.value?.text, 'Compare these')
+  assert.deepEqual(store.pendingDraft.value?.quotes, [
+    { text: 'First passage', source: 'Doc A' },
+    { text: 'A1\tB1\n10\t20', label: 'Revenue!A1:B2', source: 'Model · 2×2 cells' },
+    { text: 'Third snippet', source: 'Deck B' },
+  ])
+
+  // Pending text-only draft followed by a quote draft retains the earlier text and bounds merged length.
+  store.consumeDraft(store.pendingDraft.value.id)
+  store.openWithDraft('Draft note before quote')
+  store.openWithDraft({ quotes: [{ text: 'Attached passage', source: 'Doc C' }] })
+  assert.equal(store.pendingDraft.value?.text, 'Draft note before quote')
+  assert.deepEqual(store.pendingDraft.value?.quotes, [
+    { text: 'Attached passage', source: 'Doc C' },
+  ])
+
+  const maxLen = store.MAX_ASSISTANT_DRAFT ?? 8000
+  store.openWithDraft({ text: 'x'.repeat(maxLen), quotes: [{ text: 'Second passage', source: 'Doc D' }] })
+  assert.equal(store.pendingDraft.value?.text.length, maxLen)
 })
 
 test('agentsOverlay clears pending drafts, sends, and dashboard origin when workspace scope changes', async () => {

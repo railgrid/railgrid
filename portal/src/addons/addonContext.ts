@@ -42,6 +42,17 @@ export interface PublicShareContext {
   viewer?: PublicShareViewerAuth
 }
 
+export interface AssistantDraftQuote {
+  text: string
+  label?: string
+  source?: string
+}
+
+export interface AssistantDraft {
+  text?: string
+  quotes?: readonly AssistantDraftQuote[]
+}
+
 export interface AddonContext {
   // addon is the add-on's name, as the workspace bound it.
   addon: string
@@ -122,11 +133,12 @@ export interface AddonContext {
   // workspace has bound the agents add-on, and this is not its own page.
   // The host sets a new context when it changes.
   assistantAvailable?: boolean
-  // askAssistant opens the Agents overlay over this page with message
-  // drafted in its composer, for the person to read and send (it is never
-  // sent for them). The message is held in memory, for 30 seconds, and
-  // taken once. A no-op when assistantAvailable is false.
-  askAssistant?: (message: string) => void
+  // askAssistant opens the Agents overlay over this page with draft text
+  // and/or inline quote chips in its composer, for the person to read and
+  // send (it is never sent for them). When quotes are provided, the chips
+  // append into the active overlay thread instead of starting a new one.
+  // A no-op when assistantAvailable is false.
+  askAssistant?: (draft: string | AssistantDraft) => void
   // onAssistantEvent registers a handler for what the assistant does to
   // this page: { type: 'resource', resource, name, path } when the person
   // opens, from the Agents overlay, an object of this add-on (by its

@@ -4190,6 +4190,39 @@ html.light .k-ai-file-link__icon.is-py { color: #2563eb; }
   overflow-wrap: anywhere;
   overflow-y: auto;
 }
+.k-ai-hover-detail-card__table-wrap {
+  margin-top: 4px;
+  max-height: 210px;
+  overflow: auto;
+  border: 1px solid var(--color-border-subtle, var(--color-border-default, rgba(255, 255, 255, .14)));
+  border-radius: 4px;
+  background: var(--color-surface, transparent);
+}
+.k-ai-hover-detail-card__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary, #c2c4d6);
+}
+.k-ai-hover-detail-card__table tr:first-child:not(:only-child) {
+  font-weight: 600;
+  color: var(--color-text-primary, #e9e9f2);
+  background: color-mix(in srgb, var(--color-text-primary, #e9e9f2) 5%, transparent);
+}
+.k-ai-hover-detail-card__table td {
+  padding: 4px 8px;
+  border-right: 1px solid var(--color-border-subtle, var(--color-border-default, rgba(255, 255, 255, .12)));
+  border-bottom: 1px solid var(--color-border-subtle, var(--color-border-default, rgba(255, 255, 255, .12)));
+  white-space: nowrap;
+}
+.k-ai-hover-detail-card__table tr:last-child td {
+  border-bottom: 0;
+}
+.k-ai-hover-detail-card__table td:last-child {
+  border-right: 0;
+}
 .k-ai-overflow-title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .k-ai-overflow-title__text { white-space: nowrap; }
 .k-ai-overflow-title.is-active .k-ai-overflow-title__text { display: inline-block; }

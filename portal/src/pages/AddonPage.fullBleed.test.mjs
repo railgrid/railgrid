@@ -91,7 +91,7 @@ function setup(overrides = {}) {
     'authFetch', 'notifySessionExpired', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
     'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink', 'addonTrack',
-    'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval', 'onAppendChildArg',
+    'AGENTS_ADDON', 'MAX_ASSISTANT_DRAFT', 'document', 'window', 'customElements', 'setInterval', 'clearInterval', 'onAppendChildArg',
     `${compiled}
     mount.value = { appendChild(el) { onAppendChildArg?.(el) } }
     return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, context, attach, detach, getEpoch: () => epoch }`,
@@ -109,7 +109,7 @@ function setup(overrides = {}) {
     async () => new Response(), () => {}, () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
     {}, {}, {}, () => () => {},
-    'agents', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {}, onAppendChild,
+    'agents', 8000, { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {}, onAppendChild,
   )
   return { ...state, route, overlayStore, mountNode, dispose: () => { active = false; state.detach() } }
 }
@@ -386,6 +386,13 @@ test('AddonPage keeps overlay suppressed across pre-attach, slow-path attach, an
   assert.equal(page.assistantAvailable.value, false)
   page.context(page.getEpoch()).askAssistant('hello')
   assert.equal(drafted, '')
+
+  // Structured quote-only drafts pass through when overlay is available.
+  ctxCopilot.setAssistantOverlay('default')
+  await Promise.resolve()
+  const quotePayload = { quotes: [{ text: 'Q1\t10\nQ2\t20', label: 'Revenue!A1:B2', source: 'FY27 Model' }] }
+  page.context(page.getEpoch()).askAssistant(quotePayload)
+  assert.deepEqual(drafted, { text: '', quotes: quotePayload.quotes })
 
   // Unmounting synchronously restores addonOverlayMode to 'default'.
   for (const cb of unmountCallbacks) cb()

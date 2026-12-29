@@ -16,6 +16,7 @@
 //     steps once they are reported; and with every step True but Ready not,
 //     "Finishing setup…".
 
+import { isAgentConditionsReady, preferredAgentNameByRule } from '@portal/agentkit/agentSelection'
 import type { Agent, Condition } from './types'
 
 export type ReadinessFix = 'config' | 'models'
@@ -79,9 +80,7 @@ function fixFor(type: string, reason: string, isHarness = false): { fix: Readine
 
 export function agentReadiness(agent: Agent | null | undefined): AgentReadiness {
   if (!agent) return { ready: false, state: 'loading', line: 'Loading the agent…' }
-  const ready = find(agent, 'Ready')
-  const permissions = find(agent, 'PermissionsReady')
-  if (ready?.status === 'True' && permissions?.status === 'True' && !stale(agent, ready) && !stale(agent, permissions)) {
+  if (isAgentConditionsReady(agent.status?.conditions, agent.metadata.generation)) {
     return { ready: true, state: 'ready', line: '' }
   }
   for (const step of AGENT_STEPS) {
@@ -184,10 +183,7 @@ export function readinessPollDelay(attempt: number): number {
 }
 
 export function preferredAgentName(agents: readonly Agent[]): string {
-  return agents.find(a => a.metadata.name === 'assistant')?.metadata.name
-    || agents.find(a => a.metadata.name === 'workspace-assistant')?.metadata.name
-    || agents[0]?.metadata.name
-    || ''
+  return preferredAgentNameByRule(agents.map(a => ({ name: a.metadata.name })))
 }
 
 export function pickHealthyFallbackAgent(agents: readonly Agent[]): string {

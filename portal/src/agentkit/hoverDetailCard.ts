@@ -68,3 +68,33 @@ export function computeHoverDetailCardStyle(
     maxHeight: `${boundedMaxHeight}px`,
   }
 }
+
+const MAX_HOVER_TABLE_ROWS = 25
+const MAX_HOVER_TABLE_COLS = 12
+
+/**
+ * Parse tab-separated preview text (such as spreadsheet range selections)
+ * into a bounded rectangular matrix of cells for display in AIHoverDetailCard.
+ * Returns null for ordinary prose, indented code, or single-column text.
+ */
+export function parseHoverDetailTable(text: string): string[][] | null {
+  if (!text || !text.includes('\t')) return null
+  const lines = text.split(/\r?\n/).filter((line) => line.length > 0)
+  if (!lines.length) return null
+  const isTabularLine = (line: string) => line.includes('\t') && !/^\t+[^\t]*$/.test(line)
+  if (lines.length === 1) {
+    if (!isTabularLine(lines[0])) return null
+  } else if (lines.filter(isTabularLine).length < Math.ceil(lines.length / 2)) {
+    return null
+  }
+  const parsed = lines.slice(0, MAX_HOVER_TABLE_ROWS).map((line) => line.split('\t').slice(0, MAX_HOVER_TABLE_COLS))
+  let maxCols = 0
+  for (const row of parsed) {
+    if (row.length > maxCols) maxCols = row.length
+  }
+  if (maxCols < 2) return null
+  return parsed.map((row) => {
+    if (row.length >= maxCols) return row
+    return [...row, ...Array<string>(maxCols - row.length).fill('')]
+  })
+}

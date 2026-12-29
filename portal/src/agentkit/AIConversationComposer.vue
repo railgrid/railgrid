@@ -9,17 +9,19 @@ import {
   agentKitResourceSelectionKey,
   formatAgentKitQuoteLabel,
   isPlanCommandID,
+  isSameAgentKitQuote,
   normalizeAgentKitCommandID,
   parseAgentKitActionCommand,
   planLeadingHarnessCommandInsert,
+  sanitizeAgentKitQuotePart,
   MAX_AGENTKIT_COMPOSER_PARTS,
   MAX_AGENTKIT_COMPOSER_CHIPS,
-  MAX_AGENTKIT_QUOTE_CHARS,
   MAX_AGENTKIT_QUOTE_CHIPS,
   type AgentKitAttachmentReceipt,
   type AgentKitComposerPart,
   type AgentKitComposerState,
   type AgentKitContextResource,
+  type AgentKitQuoteInput,
   type AgentKitResourceDiscoveryResult,
   type AgentKitResourceProvider,
   type AgentKitSkill,
@@ -419,7 +421,7 @@ function chipLabel(part: AgentKitComposerPart): string {
     return label.startsWith('/') ? label : `/${label}`
   }
   if (part.type === 'resource') return localResources.value[part.resourceIndex]?.resourceRef.name || `resource ${part.resourceIndex + 1}`
-  if (part.type === 'quote') return formatAgentKitQuoteLabel(part.text, 72)
+  if (part.type === 'quote') return formatAgentKitQuoteLabel(part.label || part.text, 72)
   return ''
 }
 
@@ -495,7 +497,11 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
     if (part.label) chip.dataset.commandLabel = part.label
   }
   if (part.type === 'resource') chip.dataset.resourceIndex = String(part.resourceIndex)
-  if (part.type === 'quote') chip.dataset.quoteText = part.text
+  if (part.type === 'quote') {
+    chip.dataset.quoteText = part.text
+    if (part.label) chip.dataset.quoteLabel = part.label
+    if (part.source) chip.dataset.quoteSource = part.source
+  }
   chip.contentEditable = 'false'
   chip.setAttribute('role', 'button')
   chip.setAttribute('tabindex', '0')
@@ -504,7 +510,7 @@ function createChip(part: Exclude<AgentKitComposerPart, { type: 'text' | 'annota
   } else if (part.type === 'command') {
     chip.setAttribute('aria-label', `Remove command ${chipLabel(part)}`)
   } else if (part.type === 'quote') {
-    chip.setAttribute('aria-label', `Remove quote: ${formatAgentKitQuoteLabel(part.text, 60)}`)
+    chip.setAttribute('aria-label', `Remove quote: ${formatAgentKitQuoteLabel(part.label || part.text, 60)}`)
   } else {
     chip.title = `Remove ${chipKind(part)} ${chipLabel(part)}`
     chip.setAttribute('aria-label', chip.title)
@@ -671,7 +677,12 @@ function partsFromDOM(): AgentKitComposerPart[] {
         if (Number.isSafeInteger(resourceIndex) && resourceIndex >= 0) append({ type: 'resource', resourceIndex })
       }
       if (kind === 'quote' && segment.node.dataset.quoteText) {
-        append({ type: 'quote', text: segment.node.dataset.quoteText })
+        const quote = sanitizeAgentKitQuotePart({
+          text: segment.node.dataset.quoteText,
+          label: segment.node.dataset.quoteLabel,
+          source: segment.node.dataset.quoteSource,
+        })
+        if (quote) append(quote)
       }
     }
   }
@@ -1705,10 +1716,16 @@ function handleClick(event: MouseEvent) {
   removeChip(target, true)
 }
 
-function insertQuote(rawText: string): boolean {
-  const text = Array.from(rawText.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
-  if (!text || props.disabled || props.submitting) return false
+function insertQuote(rawQuote: string | AgentKitQuoteInput): boolean {
+  const quote = sanitizeAgentKitQuotePart(rawQuote)
+  if (!quote || props.disabled || props.submitting) return false
   const currentParts = partsFromDOM()
+  if (currentParts.some((part) => part.type === 'quote' && isSameAgentKitQuote(part, quote))) {
+    closePalette(false)
+    closeAttachmentMenu()
+    focusEditor(true)
+    return true
+  }
   const quoteCount = currentParts.filter((part) => part.type === 'quote').length
   if (quoteCount >= MAX_AGENTKIT_QUOTE_CHIPS || currentParts.length >= MAX_AGENTKIT_COMPOSER_PARTS) return false
 
@@ -1731,7 +1748,7 @@ function insertQuote(rawText: string): boolean {
   if (!range) return false
   range.deleteContents()
 
-  const chip = createChip({ type: 'quote', text })
+  const chip = createChip(quote)
   const chipLen = segmentText(chip).length
   const fragment = document.createDocumentFragment()
   if (needsLeadingSpace) fragment.append(document.createTextNode(' '))
@@ -1748,7 +1765,7 @@ function insertQuote(rawText: string): boolean {
 
 type HoveredChipPayload =
   | { kind: 'skill'; skillID: string }
-  | { kind: 'quote'; text: string }
+  | { kind: 'quote'; text: string; label?: string; source?: string }
   | { kind: 'attachment'; clientID: string }
 
 const skillHover = useHoverDetailCard<HoveredChipPayload>({
@@ -1764,7 +1781,15 @@ function findComposerHoverChip(target: EventTarget | null): { chip: HTMLElement;
     return { chip, payload: { kind: 'skill', skillID: chip.dataset.skillID } }
   }
   if (chip.dataset.assistantChip === 'quote' && chip.dataset.quoteText) {
-    return { chip, payload: { kind: 'quote', text: chip.dataset.quoteText } }
+    return {
+      chip,
+      payload: {
+        kind: 'quote',
+        text: chip.dataset.quoteText,
+        ...(chip.dataset.quoteLabel ? { label: chip.dataset.quoteLabel } : {}),
+        ...(chip.dataset.quoteSource ? { source: chip.dataset.quoteSource } : {}),
+      },
+    }
   }
   return null
 }
@@ -1864,9 +1889,10 @@ const hoveredChipCard = computed(() => {
   if (current.payload.kind === 'quote') {
     return {
       rect: current.rect,
-      title: 'Quoted text',
-      subtitle: 'Click chip to remove',
+      title: current.payload.label || 'Quoted text',
+      subtitle: current.payload.source ? `${current.payload.source} · Click chip to remove` : 'Click chip to remove',
       description: current.payload.text,
+      tabular: true,
       actionLabel: undefined as string | undefined,
     }
   }
@@ -2243,6 +2269,7 @@ defineExpose({
       :title="hoveredChipCard?.title ?? ''"
       :subtitle="hoveredChipCard?.subtitle"
       :description="hoveredChipCard?.description"
+      :tabular="Boolean(hoveredChipCard?.tabular)"
       :action-label="hoveredChipCard?.actionLabel"
       test-id="composer-skill-hover-card"
       @mouseenter="skillHover.cancelClose"

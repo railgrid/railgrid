@@ -21,7 +21,7 @@ async function loadTS(file) {
   return mod.exports
 }
 
-const { computeHoverDetailCardStyle } = await loadTS('hoverDetailCard.ts')
+const { computeHoverDetailCardStyle, parseHoverDetailTable } = await loadTS('hoverDetailCard.ts')
 const { useHoverDetailCard } = await loadTS('useHoverDetailCard.ts')
 const cardSource = await readFile(path.join(here, 'AIHoverDetailCard.vue'), 'utf8')
 const composerSource = await readFile(path.join(here, 'AIConversationComposer.vue'), 'utf8')
@@ -134,4 +134,43 @@ test('AIHoverDetailCard and AIConversationComposer wire hover detail card for sk
   assert.match(composerSource, /test-id="composer-skill-hover-card"/)
   assert.match(composerSource, /@mouseover="handleEditorMouseOver"/)
   assert.match(composerSource, /openSkill: \[skillID: string\]/)
+})
+
+test('parseHoverDetailTable parses bounded TSV matrices and rejects prose, indented code, or single-column text', () => {
+  assert.equal(parseHoverDetailTable(''), null)
+  assert.equal(parseHoverDetailTable('Plain quoted paragraph\nSecond line'), null)
+  assert.equal(parseHoverDetailTable('Single\nColumn'), null)
+  assert.equal(parseHoverDetailTable('\tconst x = 1'), null)
+  assert.equal(parseHoverDetailTable('\tconst x = 1\n\treturn x'), null)
+  assert.equal(parseHoverDetailTable('Line one\nLine two\nLine\twith stray tab\nLine four'), null)
+
+  assert.deepEqual(
+    parseHoverDetailTable('Q1\tQ2\tQ3\n$10\t$20\n\n$30\t$40\t$50'),
+    [
+      ['Q1', 'Q2', 'Q3'],
+      ['$10', '$20', ''],
+      ['$30', '$40', '$50'],
+    ],
+  )
+
+  // Empty top-left corner cell stays aligned.
+  assert.deepEqual(
+    parseHoverDetailTable('\tQ1\tQ2\nNew ARR\t$10\t$20'),
+    [
+      ['', 'Q1', 'Q2'],
+      ['New ARR', '$10', '$20'],
+    ],
+  )
+
+  // Single-row TSV selection parses cleanly.
+  assert.deepEqual(parseHoverDetailTable('108%\t112%\t116%'), [['108%', '112%', '116%']])
+
+  const huge = Array.from({ length: 30 }, (_, r) =>
+    Array.from({ length: 15 }, (_, c) => `R${r}C${c}`).join('\t'),
+  ).join('\n')
+  const parsedHuge = parseHoverDetailTable(huge)
+  assert.equal(parsedHuge.length, 25)
+  assert.equal(parsedHuge[0].length, 12)
+  assert.match(cardSource, /data-testid="hover-detail-table"/)
+  assert.match(cardSource, /parseHoverDetailTable/)
 })

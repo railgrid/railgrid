@@ -9,7 +9,7 @@
 // commands; the chat shows the agent's skills beside it instead.
 import { computed, ref } from 'vue'
 import AIConversationComposer, { type AgentKitAttachmentTransport } from '@portal/agentkit/AIConversationComposer.vue'
-import type { AgentKitComposerPart, AgentKitComposerState, AgentKitSkill, AgentKitSlashCommand } from '@portal/agentkit/composer'
+import type { AgentKitComposerPart, AgentKitComposerState, AgentKitQuoteInput, AgentKitSkill, AgentKitSlashCommand } from '@portal/agentkit/composer'
 import { ApiError, type ApiClient } from '../api'
 
 const props = withDefaults(defineProps<{
@@ -100,7 +100,7 @@ function forwardState(value: AgentKitComposerState) { emit('state', value) }
 function forwardSubmit(value: AgentKitComposerState) { emit('submit', value) }
 
 function focus(atEnd = false) { inner.value?.focus(atEnd) }
-function insertQuote(text: string): boolean { return inner.value?.insertQuote(text) ?? false }
+function insertQuote(quote: string | AgentKitQuoteInput): boolean { return inner.value?.insertQuote(quote) ?? false }
 function commitAttachments(ids: readonly string[], scope: string, owner: string) { inner.value?.commitAttachments(ids, scope, owner) }
 function adoptAttachmentDraftScope(previous: string, next: string, owner: string, ids: readonly string[]) {
   inner.value?.adoptAttachmentDraftScope(previous, next, owner, ids)

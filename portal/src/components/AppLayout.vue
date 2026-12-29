@@ -6,7 +6,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import { useAddonsStore } from '@/stores/addons'
-import { useAgentsOverlayStore } from '@/stores/agentsOverlay'
+import { preferredOverlayAgentName, useAgentsOverlayStore } from '@/stores/agentsOverlay'
 import { useTerminalSessionsStore } from '@/stores/terminalSessions'
 import { useSidebarExpansion, useSidebarHoverOverlay, useMobileDrawer, useShellNavigationOpenRequest } from '@/composables/useSidebarExpansion'
 import { useNavigationDock } from '@/composables/useNavigationDock'
@@ -387,7 +387,9 @@ const mobilePageTitle = computed(() => {
   return tenantStore.activeWorkspace?.displayName?.trim() || 'Railgrid'
 })
 const mobileAskAgentLabel = computed(() => {
-  const name = agentsOverlay.agent || (agentsOverlay.agents.length === 1 ? agentsOverlay.agents[0].name : null)
+  const name = (agentsOverlay.agent && agentsOverlay.agents.some(a => a.name === agentsOverlay.agent)
+    ? agentsOverlay.agent
+    : preferredOverlayAgentName(agentsOverlay.agents)) || null
   const label = name ? (agentsOverlay.agents.find(a => a.name === name)?.displayName || name) : ''
   return label ? `Open ${label} chat` : 'Ask an agent'
 })
