@@ -233,8 +233,13 @@ func decideGate(traits templateTraits, exposeEnabled bool, mode string) (gateDec
 	d := gateDecision{stamp: true, withCredentials: traits.hasCredentials}
 	switch mode {
 	case modeNone:
-		d.cond = oidcCondition(metav1.ConditionTrue, "GateDisabled",
-			"oidc.mode=none — no auth gate (demo/dev only); anyone with the URL can reach the app")
+		message := "oidc.mode=none — no auth gate (demo/dev only); anyone with the URL can reach the app"
+		if traits.hasAccess {
+			// The platform's access gate stands in front of the URL, so the
+			// missing OIDC gate says nothing about who reaches the app.
+			message = "oidc.mode=none — the app has no OIDC gate of its own; values.access decides who reaches its URL (see " + infrav1alpha1.ConditionInstanceAccessReady + ")"
+		}
+		d.cond = oidcCondition(metav1.ConditionTrue, "GateDisabled", message)
 	case modeBYO:
 		d.cond = oidcCondition(metav1.ConditionTrue, "Configured",
 			"BYO OIDC client secret bridged from the tenant's cloud-credentials Secret")

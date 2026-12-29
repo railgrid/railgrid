@@ -32,6 +32,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -403,7 +404,7 @@ func pushDevSync(ctx context.Context, verbs VerbCaller, ident identity, target d
 		if err != nil {
 			return nil, fmt.Errorf("encode %s sync payload: %w", component, err)
 		}
-		body, status, err := callVerb(ctx, verbs, ident, http.MethodPost, target.resource, instance, component, "sync", payload, nil)
+		body, status, err := callSync(ctx, verbs, ident, target.resource, instance, component, payload)
 		if err != nil {
 			return nil, fmt.Errorf("component %s: %w", component, err)
 		}
@@ -413,6 +414,31 @@ func pushDevSync(ctx context.Context, verbs VerbCaller, ident identity, target d
 		out[component] = devSyncComponentResult{Files: len(files), Response: devAgentResponse(body)}
 	}
 	return out, nil
+}
+
+// An Instance can be Ready a moment before the app container's supervisor
+// listens. The dev agent then refuses a sync with a 503 "runtime status: …"
+// and expects the same request again, so dev_sync waits that moment out.
+const devSyncAttempts = 6
+
+// devSyncRetryDelay is a variable for the tests.
+var devSyncRetryDelay = 2 * time.Second
+
+// callSync sends one component's files, again while its supervisor is still
+// starting. Any other answer is the caller's at once.
+func callSync(ctx context.Context, verbs VerbCaller, ident identity, resource, instance, component string, payload []byte) ([]byte, int, error) {
+	for attempt := 1; ; attempt++ {
+		body, status, err := callVerb(ctx, verbs, ident, http.MethodPost, resource, instance, component, "sync", payload, nil)
+		starting := err == nil && status == http.StatusServiceUnavailable && strings.HasPrefix(string(body), "runtime status:")
+		if !starting || attempt == devSyncAttempts {
+			return body, status, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		case <-time.After(devSyncRetryDelay):
+		}
+	}
 }
 
 // devAgentResponse decodes a dev agent's answer for structured tool output:

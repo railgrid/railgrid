@@ -1084,6 +1084,10 @@ agents-dev-init: build-agents ## Dev loop: install the agents core add-on as kcp
 	$(MAKE) agents-init ADDON_KUBECONFIG=$(KCP_DATA_DIR)/agents-admin.kubeconfig
 	DEV_URL=$(DEV_URL) hack/dev/addon.sh bind agents
 
+.PHONY: retire-apps-dev
+retire-apps-dev: ## Dev loop: unbind the old standalone apps add-on from the dev user's workspaces that have no Projects (needs the hub with Dex)
+	DEV_URL=$(DEV_URL) hack/dev/addon.sh retire-apps
+
 run-agents: build-agents certs ## Run the agents add-on server with the kubeconfig agents-init wrote, on the dev Postgres
 	$(call ADDON_SERVING,AGENTS) RAILGRID_PROVIDER_KUBECONFIG=$(AGENTS_KUBECONFIG) AGENTS_DATABASE_URL='$(POSTGRES_URL)' \
 		AGENTS_PUBLIC_ADDR=$(AGENTS_PUBLIC_BIND):$(AGENTS_PUBLIC_PORT) AGENTS_PUBLIC_URL=$(AGENTS_PUBLIC_URL) \

@@ -941,6 +941,12 @@ func (e *verbHTTPError) Error() string {
 	if e.message != "" {
 		return fmt.Sprintf("HTTP %d: %s", e.status, e.message)
 	}
+	// kcp answers a verb it could not deliver with a bare status.
+	switch e.status {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return fmt.Sprintf("HTTP %d: the platform could not reach the server behind the projects API. It may be restarting, so try once more; "+
+			"if it keeps failing, a platform or workspace admin has to look: a leftover binding of the retired \"apps\" add-on in this workspace causes this too", e.status)
+	}
 	return fmt.Sprintf("HTTP %d", e.status)
 }
 

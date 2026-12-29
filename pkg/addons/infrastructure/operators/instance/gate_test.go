@@ -11,6 +11,7 @@ package instance
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -254,5 +255,19 @@ func TestAccessCondition(t *testing.T) {
 	}
 	if cond := accessCondition(templateTraits{}, instance("private"), false); cond != nil {
 		t.Errorf("a Template without the access input reported %+v", cond)
+	}
+}
+
+// A Template with the access input may be private without an OIDC gate: the
+// condition must not claim that anyone reaches it.
+func TestGateDisabledDefersToAccess(t *testing.T) {
+	for _, hasAccess := range []bool{true, false} {
+		d, err := decideGate(templateTraits{publishable: true, hasOIDC: true, hasAccess: hasAccess}, false, modeNone)
+		if err != nil || d.cond == nil {
+			t.Fatalf("decideGate: %+v, %v", d, err)
+		}
+		if open := strings.Contains(d.cond.message, "anyone with the URL"); open == hasAccess {
+			t.Errorf("hasAccess=%v: message %q", hasAccess, d.cond.message)
+		}
 	}
 }

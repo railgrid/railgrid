@@ -93,6 +93,10 @@ func templateFromUnstructured(u *unstructured.Unstructured) kro.Template {
 	inputs, _, _ := unstructured.NestedMap(u.Object, "spec", "schema")
 	sample, _, _ := unstructured.NestedMap(u.Object, "spec", "sampleValues")
 	agent := templateAgentFromSpec(u)
+	development := templateDevelopmentFromSpec(u)
+	if development != nil {
+		inputs = withRailgridMode(inputs)
+	}
 
 	if displayName == "" {
 		displayName = name
@@ -125,9 +129,31 @@ func templateFromUnstructured(u *unstructured.Unstructured) kro.Template {
 		InputsSchema:    inputs,
 		SampleValues:    sample,
 		Agent:           agent,
-		Development:     templateDevelopmentFromSpec(u),
+		Development:     development,
 		ImmutableInputs: immutableInputsFromAnnotation(u),
 	}
+}
+
+// withRailgridMode adds the platform's railgridMode input to the schema of a
+// template with a development mode. The platform injects it when it validates
+// an Instance (utils/instancespec), so the Template's own schema lacks it and
+// a caller reading only that would not learn the input exists.
+func withRailgridMode(inputs map[string]any) map[string]any {
+	if inputs == nil {
+		inputs = map[string]any{"type": "object"}
+	}
+	properties, _ := inputs["properties"].(map[string]any)
+	if properties == nil {
+		properties = map[string]any{}
+		inputs["properties"] = properties
+	}
+	properties[infrav1alpha1.RailgridModeField] = map[string]any{
+		"type":        "string",
+		"enum":        []any{infrav1alpha1.RailgridModeProduction, infrav1alpha1.RailgridModeDevelopment},
+		"default":     infrav1alpha1.RailgridModeProduction,
+		"description": "development runs a live sandbox that takes source with dev_sync, with no image to build. It cannot be changed on an existing instance.",
+	}
+	return inputs
 }
 
 // immutableInputsAnnotation lets a Template declare value dot-paths that
@@ -279,6 +305,12 @@ func instanceFromUnstructured(u *unstructured.Unstructured) *kro.Instance {
 	values, _, _ := unstructured.NestedMap(u.Object, "spec", "values")
 	templateName, _, _ := unstructured.NestedString(u.Object, "spec", "template")
 	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	// What the template's backend reports (url, host, …), without what has a
+	// field of its own below.
+	status, _, _ := unstructured.NestedMap(u.Object, "status")
+	for _, promoted := range []string{"phase", "message", "conditions", "children"} {
+		delete(status, promoted)
+	}
 
 	if templateName == "" {
 		templateName = u.GetLabels()[templateLabel]
@@ -291,6 +323,7 @@ func instanceFromUnstructured(u *unstructured.Unstructured) *kro.Instance {
 		Phase:     phase,
 		Message:   message,
 		Values:    values,
+		Status:    status,
 		CreatedAt: u.GetCreationTimestamp().Time,
 	}
 	for _, c := range conds {

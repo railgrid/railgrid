@@ -6,6 +6,8 @@ tags: [apps, code, ui]
 
 Use this guide whenever building, modifying, debugging, or publishing a web application in Railgrid (`apps__*` MCP tools). Note: if the user explicitly asks to build a Railgrid **add-on** (custom KRM kinds, reconcilers, and console pages in Go + Vue), load `system:build-addon` instead.
 
+> **Tool names.** This guide writes project tools as `apps__*`, the name hosted Railgrid agents see. Through a workspace's own MCP endpoint (Claude Code, Codex, Cursor) the same tools are `agents__*`, for example `agents__create_project`. Use whichever prefix your tool list shows.
+
 ## 1. Clarify only when the request has no goal
 
 - Never ask the user for a workspace ID, cluster ID, database choice, networking layout, or infrastructure template name unless two fundamentally incompatible goals require their decision. Translate technical choices into product outcomes.
