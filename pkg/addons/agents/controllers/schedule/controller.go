@@ -596,6 +596,12 @@ func ensureScheduleServiceAccount(ctx context.Context, c client.Client, sched *a
 		return "", fmt.Errorf("reading ServiceAccount %s/%s: %w", workloadidentity.Namespace, name, err)
 	}
 
+	for _, ref := range account.OwnerReferences {
+		if ref.Kind != "Schedule" || ref.APIVersion != agentsv1alpha1.SchemeGroupVersion.String() || sched.UID == "" || ref.UID != sched.UID {
+			return "", fmt.Errorf("ServiceAccount %s/%s is owned by %s %q, not Schedule %q",
+				workloadidentity.Namespace, name, ref.Kind, ref.Name, sched.Name)
+		}
+	}
 	ownerMatch := len(owned) == 0 || equality.Semantic.DeepEqual(account.OwnerReferences, owned)
 	if account.Labels[workloadidentity.OwnerLabel] == agentsv1alpha1.Owner && ownerMatch {
 		return name, nil
@@ -688,6 +694,16 @@ func (r *Reconciler) validate(ctx context.Context, c client.Client, sched *agent
 			case err != nil:
 				return resolvedTarget{}, shared.Verdict{}, err
 			}
+			if sa.Labels[workloadidentity.OwnerLabel] != agentsv1alpha1.Owner {
+				return resolvedTarget{}, shared.Fail(agentsv1alpha1.ReasonInvalidSpec,
+					fmt.Sprintf("spec.addonVerb.serviceAccountRef names ServiceAccount %s/%s without required label %s=%s",
+						workloadidentity.Namespace, saRef, workloadidentity.OwnerLabel, agentsv1alpha1.Owner)), nil
+			}
+			if ref := foreignOwner(&sa, sched); ref != nil {
+				return resolvedTarget{}, shared.Fail(agentsv1alpha1.ReasonInvalidSpec,
+					fmt.Sprintf("spec.addonVerb.serviceAccountRef %q is owned by %s %q and cannot be used by another schedule",
+						saRef, ref.Kind, ref.Name)), nil
+			}
 			return resolvedTarget{
 				ready: true,
 				serviceAccount: &agentsv1alpha1.ServiceAccountReference{
@@ -730,6 +746,16 @@ func (r *Reconciler) validate(ctx context.Context, c client.Client, sched *agent
 			fmt.Sprintf("spec.channelRef %q is not a channel of agent %q; output goes to its primary channel", role, agentRef)), nil
 	}
 	return resolvedTarget{ready: true, agent: &agent}, shared.OK("the schedule is usable"), nil
+}
+
+func foreignOwner(sa *corev1.ServiceAccount, sched *agentsv1alpha1.Schedule) *metav1.OwnerReference {
+	for i := range sa.OwnerReferences {
+		ref := &sa.OwnerReferences[i]
+		if ref.Kind != "Schedule" || ref.APIVersion != agentsv1alpha1.SchemeGroupVersion.String() || sched.UID == "" || ref.UID != sched.UID {
+			return ref
+		}
+	}
+	return nil
 }
 
 func hasRole(spec *agentsv1alpha1.AgentSpec, role string) bool {

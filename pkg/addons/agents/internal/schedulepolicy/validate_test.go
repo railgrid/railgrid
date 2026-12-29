@@ -176,6 +176,33 @@ func TestValidateSpec(t *testing.T) {
 			},
 			want: "must be cron, wakeup or heartbeat",
 		},
+		"addonVerb bad cron": {
+			spec: &agentsv1alpha1.ScheduleSpec{
+				AddonVerb: validVerbTarget(),
+				Type:      agentsv1alpha1.ScheduleTypeCron,
+				Schedule:  "every day",
+			},
+			want: "invalid cron",
+		},
+		"addonVerb bad timeZone": {
+			spec: &agentsv1alpha1.ScheduleSpec{
+				AddonVerb: validVerbTarget(),
+				Type:      agentsv1alpha1.ScheduleTypeCron,
+				Schedule:  "0 * * * *",
+				TimeZone:  "Mars/Olympus",
+			},
+			want: "invalid timeZone",
+		},
+		"agentRef bad timeZone": {
+			spec: &agentsv1alpha1.ScheduleSpec{
+				AgentRef: "helper",
+				Type:     agentsv1alpha1.ScheduleTypeCron,
+				Schedule: "0 * * * *",
+				TimeZone: "Invalid/Zone",
+				Task:     "hello",
+			},
+			want: "invalid timeZone",
+		},
 	}
 
 	for name, tc := range invalidCases {

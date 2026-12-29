@@ -33,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -857,6 +858,23 @@ func TestInvalidAddonVerbSpecsRejected(t *testing.T) {
 			},
 			wantReason: agentsv1alpha1.ReasonNotFound,
 		},
+		"addonVerb bad cron": {
+			spec: agentsv1alpha1.ScheduleSpec{
+				AddonVerb: addonVerbTarget(),
+				Type:      "cron",
+				Schedule:  "every day",
+			},
+			wantReason: agentsv1alpha1.ReasonInvalidSpec,
+		},
+		"addonVerb bad timeZone": {
+			spec: agentsv1alpha1.ScheduleSpec{
+				AddonVerb: addonVerbTarget(),
+				Type:      "cron",
+				Schedule:  "0 * * * *",
+				TimeZone:  "Mars/Olympus",
+			},
+			wantReason: agentsv1alpha1.ReasonInvalidSpec,
+		},
 	}
 
 	for name, tc := range cases {
@@ -920,5 +938,141 @@ func TestAgentRefScheduleKeepsVerbStatusUnset(t *testing.T) {
 	_ = json.Unmarshal(b, &raw)
 	if _, ok := raw["lastVerbStatus"]; ok {
 		t.Errorf("lastVerbStatus should be omitted in JSON for agentRef schedule")
+	}
+}
+
+func TestAddonVerbServiceAccountRefRejectsHijackingAndUnlabelled(t *testing.T) {
+	ctx := context.Background()
+	at := metav1.NewTime(now.Add(-time.Second))
+
+	cases := map[string]struct {
+		sa        *corev1.ServiceAccount
+		wantValid bool
+	}{
+		"standalone labelled SA allowed": {
+			sa: &corev1.ServiceAccount{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: workloadidentity.Namespace,
+					Name:      "crm-worker",
+					Labels:    map[string]string{workloadidentity.OwnerLabel: agentsv1alpha1.Owner},
+				},
+			},
+			wantValid: true,
+		},
+		"own Schedule SA allowed": {
+			sa: &corev1.ServiceAccount{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: workloadidentity.Namespace,
+					Name:      "schedule-own-sa",
+					Labels:    map[string]string{workloadidentity.OwnerLabel: agentsv1alpha1.Owner},
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
+						Kind:       "Schedule",
+						Name:       "sa-check",
+						UID:        "this-sched-uid",
+						Controller: ptr.To(true),
+					}},
+				},
+			},
+			wantValid: true,
+		},
+		"Agent-owned SA rejected": {
+			sa: &corev1.ServiceAccount{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: workloadidentity.Namespace,
+					Name:      "agent-helper-abc123",
+					Labels:    map[string]string{workloadidentity.OwnerLabel: agentsv1alpha1.Owner},
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
+						Kind:       "Agent",
+						Name:       "helper",
+						UID:        "agent-uid",
+						Controller: ptr.To(true),
+					}},
+				},
+			},
+			wantValid: false,
+		},
+		"Project-owned SA rejected": {
+			sa: &corev1.ServiceAccount{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: workloadidentity.Namespace,
+					Name:      "project-portal-def456",
+					Labels:    map[string]string{workloadidentity.OwnerLabel: agentsv1alpha1.Owner},
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: "apps.ai.railgrid.ai/v1alpha1",
+						Kind:       "Project",
+						Name:       "portal",
+						UID:        "project-uid",
+						Controller: ptr.To(true),
+					}},
+				},
+			},
+			wantValid: false,
+		},
+		"other Schedule-owned SA rejected": {
+			sa: &corev1.ServiceAccount{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: workloadidentity.Namespace,
+					Name:      "schedule-other-789abc",
+					Labels:    map[string]string{workloadidentity.OwnerLabel: agentsv1alpha1.Owner},
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: agentsv1alpha1.SchemeGroupVersion.String(),
+						Kind:       "Schedule",
+						Name:       "other-sched",
+						UID:        "other-sched-uid",
+						Controller: ptr.To(true),
+					}},
+				},
+			},
+			wantValid: false,
+		},
+		"unlabelled SA rejected": {
+			sa: &corev1.ServiceAccount{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: workloadidentity.Namespace,
+					Name:      "unlabelled-sa",
+				},
+			},
+			wantValid: false,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			target := addonVerbTarget()
+			target.ServiceAccountRef = tc.sa.Name
+			sched := &agentsv1alpha1.Schedule{
+				ObjectMeta: metav1.ObjectMeta{Name: "sa-check", UID: "this-sched-uid", Generation: 1},
+				Spec: agentsv1alpha1.ScheduleSpec{
+					AddonVerb: target,
+					Type:      agentsv1alpha1.ScheduleTypeWakeup,
+					RunAt:     &at,
+				},
+			}
+			c := fakes.Client(tc.sa, sched)
+			invoker := &recordedVerbInvoker{}
+			r := &Reconciler{Manager: fakes.Manager{C: c}, VerbInvoker: invoker, Now: func() time.Time { return now }}
+
+			reconcileOnce(t, r, "sa-check")
+			got := &agentsv1alpha1.Schedule{}
+			_ = c.Get(ctx, client.ObjectKey{Name: "sa-check"}, got)
+			v := apimeta.FindStatusCondition(got.Status.Conditions, agentsv1alpha1.ConditionValidated)
+			if tc.wantValid {
+				if v == nil || v.Status != metav1.ConditionTrue {
+					t.Fatalf("Validated = %+v, want True", v)
+				}
+				if len(invoker.Calls()) != 1 {
+					t.Fatalf("expected 1 verb call, got %d", len(invoker.Calls()))
+				}
+			} else {
+				if v == nil || v.Status != metav1.ConditionFalse || v.Reason != agentsv1alpha1.ReasonInvalidSpec {
+					t.Fatalf("Validated = %+v, want False InvalidSpec", v)
+				}
+				if len(invoker.Calls()) != 0 {
+					t.Fatalf("rejected SA must never invoke verb, got %d calls", len(invoker.Calls()))
+				}
+			}
+		})
 	}
 }

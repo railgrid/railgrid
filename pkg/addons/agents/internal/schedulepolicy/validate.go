@@ -22,8 +22,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 
+	"github.com/robfig/cron/v3"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
@@ -64,8 +66,8 @@ func ValidateSpec(spec *agentsv1alpha1.ScheduleSpec) error {
 
 	switch spec.Type {
 	case agentsv1alpha1.ScheduleTypeCron:
-		if strings.TrimSpace(spec.Schedule) == "" {
-			return errors.New("spec.schedule (a cron expression) is required for cron schedules")
+		if err := validateCronAndTimeZone(spec.Schedule, spec.TimeZone, "cron"); err != nil {
+			return err
 		}
 	case agentsv1alpha1.ScheduleTypeWakeup:
 		if spec.RunAt == nil {
@@ -75,8 +77,8 @@ func ValidateSpec(spec *agentsv1alpha1.ScheduleSpec) error {
 		if hasVerb {
 			return errors.New(`spec.type "heartbeat" is not supported for addonVerb schedules; use cron or wakeup`)
 		}
-		if strings.TrimSpace(spec.Schedule) == "" {
-			return errors.New("spec.schedule (a cron expression) is required for heartbeat schedules")
+		if err := validateCronAndTimeZone(spec.Schedule, spec.TimeZone, "heartbeat"); err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("spec.type %q must be cron, wakeup or heartbeat", spec.Type)
@@ -156,6 +158,21 @@ func ValidateClusterName(cluster string) error {
 		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f || r == '?' || r == '#' || r == '%' {
 			return fmt.Errorf("cluster name %q contains disallowed characters", cluster)
 		}
+	}
+	return nil
+}
+
+func validateCronAndTimeZone(scheduleExpr, tz, scheduleType string) error {
+	if strings.TrimSpace(scheduleExpr) == "" {
+		return fmt.Errorf("spec.schedule (a cron expression) is required for %s schedules", scheduleType)
+	}
+	if tz = strings.TrimSpace(tz); tz != "" {
+		if _, err := time.LoadLocation(tz); err != nil {
+			return fmt.Errorf("invalid timeZone %q: %v", tz, err)
+		}
+	}
+	if _, err := cron.ParseStandard(scheduleExpr); err != nil {
+		return fmt.Errorf("invalid cron %q: %v", scheduleExpr, err)
 	}
 	return nil
 }

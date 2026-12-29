@@ -72,6 +72,14 @@ func (s *Server) runSchedule(w http.ResponseWriter, r *http.Request, c *call) {
 	if !read(r.Context(), w, c, &sched) {
 		return
 	}
+	if sched.Spec.AddonVerb != nil {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", "schedules targeting spec.addonVerb cannot be triggered via schedules/run; invoke the target add-on verb directly")
+		return
+	}
+	if strings.TrimSpace(sched.Spec.AgentRef) == "" {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", "the schedule has no agentRef")
+		return
+	}
 	trigger, task, what := agentsv1alpha1.RunTriggerSchedule, sched.Spec.Task, sched.Spec.Task
 	if sched.Spec.Type == agentsv1alpha1.ScheduleTypeHeartbeat {
 		trigger, task, what = agentsv1alpha1.RunTriggerHeartbeat, schedulepolicy.HeartbeatPrompt(sched.Spec.Checklist), sched.Spec.Checklist
