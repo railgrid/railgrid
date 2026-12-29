@@ -776,8 +776,9 @@ func (a Addon) startControllers(ctx context.Context, config *rest.Config, shards
 }
 
 // Input decodes the input of a call into in: the "input" member of the
-// request's body, the wire every add-on's verbs speak. An empty body is no
-// input.
+// request's body, the wire every add-on's verbs speak. An empty body, {},
+// or {"input": null} is no input; any other JSON body must be an object
+// containing only the "input" envelope key.
 func Input(r *http.Request, in any) error {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
@@ -786,16 +787,31 @@ func Input(r *http.Request, in any) error {
 	if len(strings.TrimSpace(string(body))) == 0 {
 		return nil
 	}
-	var envelope struct {
-		Input json.RawMessage `json:"input"`
-	}
+	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return fmt.Errorf("the body is not {\"input\": ...}: %w", err)
+		return fmt.Errorf("the body must be a JSON object {\"input\": ...}: %w", err)
 	}
-	if len(envelope.Input) == 0 {
+	if envelope == nil {
+		return fmt.Errorf("the body must be a JSON object {\"input\": ...}, not null")
+	}
+	if len(envelope) == 0 {
 		return nil
 	}
-	return json.Unmarshal(envelope.Input, in)
+	raw, hasInput := envelope["input"]
+	var extra []string
+	for k := range envelope {
+		if k != "input" {
+			extra = append(extra, k)
+		}
+	}
+	slices.Sort(extra)
+	if !hasInput {
+		return fmt.Errorf("the body must wrap arguments in {\"input\": ...}; unexpected key(s): %s", strings.Join(extra, ", "))
+	}
+	if len(extra) > 0 {
+		return fmt.Errorf("the body must contain only the {\"input\": ...} envelope; unexpected sibling key(s): %s", strings.Join(extra, ", "))
+	}
+	return json.Unmarshal(raw, in)
 }
 
 // Result answers a call with result.
