@@ -61,6 +61,7 @@ import (
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	corev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -141,10 +142,11 @@ type Addon struct {
 	// its own kinds. Binding the add-on accepts them. What it uses of
 	// another add-on goes in Uses instead.
 	Claims []install.Claim
-	// Uses is what the add-on uses of other add-ons: each one is required
-	// (spec.requires), and what is used of it claimed. A workspace binds the
-	// add-on only next to them, and binding it there lets its server read
-	// those kinds and call those verbs in that workspace, as itself.
+	// Uses is what the add-on uses of other add-ons: each one is added to
+	// spec.requires (optional when Use.Optional is true), and what is used of
+	// it is claimed. A workspace binds the add-on only next to required ones,
+	// and binding both lets this add-on's server read those kinds and call
+	// those verbs in that workspace, as itself.
 	Uses []Use
 	// Verbs are served on the objects of the add-on's cluster-scoped kinds.
 	Verbs []Verb
@@ -209,20 +211,36 @@ type TurnContext struct {
 	TurnToken string
 }
 
-// Call is one call of a verb or a tool.
+// Call is one call of a verb, an endpoint, or a tool.
 type Call struct {
 	virtualworkspace.Request
 	// Caller is who called, as kcp named them.
 	Caller user.Info
-	// Workspace is the caller's workspace, as the add-on: its own kinds
-	// there and what it claims, and nothing else. The caller has no
-	// credential here; what is done through Workspace, the add-on does.
+	// Workspace is a dynamic client for the caller's workspace authenticated as
+	// the add-on's service identity (not Caller): it can reach the add-on's own
+	// kinds and every resource claimed via Claims or Uses, regardless of what
+	// Caller is permitted to do.
+	//
+	// WARNING (confused-deputy risk): kcp only authorized Caller to invoke this
+	// handler's verb, endpoint, or MCP tool. Before reading, mutating, or
+	// otherwise acting on resources through Workspace — especially external
+	// add-on GVRs declared in Addon.Uses — handlers MUST verify Caller's
+	// permissions first using Call.Allowed, Call.AllowedResource, or
+	// Call.RequireAllowed.
 	Workspace dynamic.Interface
-	// Config is Workspace's client configuration: the add-on's export
-	// virtual workspace, addressed at the caller's workspace, as the add-on.
-	// A verb of an add-on it uses is called with it (verbcall).
+	// Config is Workspace's REST client configuration: the add-on's export
+	// virtual workspace, addressed at the caller's workspace, authenticated as
+	// the add-on's service identity (not Caller). Cross-addon verbs are invoked
+	// with it (pkg/addons/sdk/verbcall).
+	//
+	// WARNING (confused-deputy risk): requests made with Config carry the
+	// add-on's own service identity and claimed permissions, NOT Caller's. Any
+	// endpoint, verb, or tool that reads or invokes external add-ons through
+	// Config MUST check Call.Allowed, Call.AllowedResource, or
+	// Call.RequireAllowed for those external GVRs (and any target subresource
+	// or parent object) before issuing the call.
 	Config *rest.Config
-	// reviewer asks kcp about the caller (Allowed).
+	// reviewer asks kcp about the caller (Allowed, AllowedResource, RequireAllowed).
 	reviewer *virtualworkspace.Reviewer
 	// baseConfig is the add-on's own kcp front-door client configuration, used
 	// to reach hub virtual workspaces (such as the workspace directory) on
@@ -234,6 +252,61 @@ type Call struct {
 	// turnID and turnToken are extracted from ?turn=&turnToken= on MCP requests.
 	turnID    string
 	turnToken string
+}
+
+// ErrForbidden is wrapped by errors returned from Call.RequireAllowed when kcp
+// denies the caller the requested action in the call's workspace.
+var ErrForbidden = errors.New("forbidden")
+
+// AllowedResource asks kcp whether the caller may perform verb on gvr (and
+// optional object name and subresource) in the call's workspace.
+//
+// It is a caller-scoped convenience wrapper around Call.Allowed for handlers
+// checking access before reading, mutating, or invoking verbs through
+// Call.Workspace or Call.Config — especially on external add-on GVRs declared
+// in Addon.Uses, where Call.Workspace and Call.Config authenticate as the
+// add-on's service identity rather than Caller. When invoking an external
+// add-on's verb subresource, also check "get" on the parent object if the
+// serving add-on gates on reading it.
+func (c Call) AllowedResource(ctx context.Context, gvr schema.GroupVersionResource, name, subresource, verb string) (bool, error) {
+	if gvr.Resource == "" || verb == "" {
+		return false, fmt.Errorf("access review requires non-empty resource and verb (got resource %q, verb %q)", gvr.Resource, verb)
+	}
+	return c.Allowed(ctx, authorizationv1.ResourceAttributes{
+		Group:       gvr.Group,
+		Version:     gvr.Version,
+		Resource:    gvr.Resource,
+		Subresource: subresource,
+		Name:        name,
+		Verb:        verb,
+	})
+}
+
+// RequireAllowed checks AllowedResource for Caller and returns nil only when
+// kcp explicitly allows the action in the call's workspace.
+//
+// When kcp denies Caller, the returned error wraps ErrForbidden so HTTP
+// handlers can return 403 Forbidden while distinguishing access-review
+// failures (such as ErrNoReviewer or transient kcp errors).
+func (c Call) RequireAllowed(ctx context.Context, gvr schema.GroupVersionResource, name, subresource, verb string) error {
+	allowed, err := c.AllowedResource(ctx, gvr, name, subresource, verb)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		what := gvr.Resource
+		if subresource != "" {
+			what += "/" + subresource
+		}
+		if gvr.Group != "" {
+			what += " of " + gvr.Group
+		}
+		if name != "" {
+			return fmt.Errorf("%w: you may not %s %s %q in this workspace", ErrForbidden, verb, what, name)
+		}
+		return fmt.Errorf("%w: you may not %s %s in this workspace", ErrForbidden, verb, what)
+	}
+	return nil
 }
 
 // TurnContext returns the turn context attached to an MCP tool call, if any.

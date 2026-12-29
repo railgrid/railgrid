@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -844,6 +846,233 @@ func TestBindRequirementsWaitsForClaimedResources(t *testing.T) {
 		want := "claims nonexistent of ai.railgrid.ai, which the required add-on ai does not serve"
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("got %v, want error containing %q", err, want)
+		}
+	})
+}
+
+func TestBindRequirementsResolvesOptionalInParallel(t *testing.T) {
+	ctx := context.Background()
+	origOptional := OptionalRequirementTimeout
+	OptionalRequirementTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { OptionalRequirementTimeout = origOptional })
+	origReq := RequirementTimeout
+	RequirementTimeout = 5 * time.Second
+	t.Cleanup(func() { RequirementTimeout = origReq })
+
+	boundEdges := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apis.kcp.io/v1alpha2",
+		"kind":       "APIBinding",
+		"metadata":   map[string]any{"name": "edges", "labels": map[string]any{extensionsv1alpha1.RequiredAddonLabel: "edges"}},
+		"status": map[string]any{"boundResources": []any{
+			map[string]any{"group": "edges.railgrid.ai", "resource": "linuxservers", "schema": map[string]any{"identityHash": "edges-hash"}},
+		}},
+	}}
+	cl := workspaceClient(t, boundEdges, object(addonGVR, "Addon", "code"))
+
+	var mu sync.Mutex
+	firstSeen := map[string]time.Time{}
+	cl.PrependReactor("get", "apibindings", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if getAction, ok := action.(k8stesting.GetAction); ok {
+			mu.Lock()
+			if _, exists := firstSeen[getAction.GetName()]; !exists {
+				firstSeen[getAction.GetName()] = time.Now()
+			}
+			mu.Unlock()
+		}
+		return false, nil, nil
+	})
+
+	exportYAML := strings.Replace(testExportYAML,
+		"  permissionClaims:\n",
+		"  permissionClaims:\n"+
+			"  - group: edges.railgrid.ai\n    resource: linuxservers\n    verbs: [get]\n"+
+			"  - group: worksuite.railgrid.ai\n    resource: documentlibraries\n    verbs: [get]\n"+
+			"  - group: factory.railgrid.ai\n    resource: workitems\n    verbs: [get]\n"+
+			"  - group: kuery.railgrid.ai\n    resource: queries\n    verbs: [get]\n", 1)
+	export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, exportYAML, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqs := []extensionsv1alpha1.AddonRequirement{
+		{Name: "worksuite", Optional: true},
+		{Name: "edges", Optional: false},
+		{Name: "factory", Optional: true},
+		{Name: "kuery", Optional: true},
+	}
+
+	start := time.Now()
+	if err := BindRequirements(ctx, cl, export, reqs); err != nil {
+		t.Fatalf("BindRequirements: %v", err)
+	}
+	elapsed := time.Since(start)
+
+	// 3 absent optional requirements must overlap and finish in ~1x OptionalRequirementTimeout (well under 2x).
+	if elapsed < OptionalRequirementTimeout {
+		t.Fatalf("elapsed = %v, expected at least OptionalRequirementTimeout (%v)", elapsed, OptionalRequirementTimeout)
+	}
+	if maxElapsed := 2 * OptionalRequirementTimeout; elapsed >= maxElapsed {
+		t.Fatalf("elapsed = %v, want < %v (3 absent optional requirements appear to have resolved sequentially)", elapsed, maxElapsed)
+	}
+
+	mu.Lock()
+	for _, name := range []string{"worksuite", "edges", "factory", "kuery"} {
+		seenAt, ok := firstSeen[name]
+		if !ok {
+			t.Errorf("requirement %q was never polled", name)
+			continue
+		}
+		if seenAt.Sub(start) >= OptionalRequirementTimeout {
+			t.Errorf("requirement %q started polling after %v (>= OptionalRequirementTimeout %v), indicating non-parallel start", name, seenAt.Sub(start), OptionalRequirementTimeout)
+		}
+	}
+	mu.Unlock()
+
+	claims, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
+	if len(claims) != 2 {
+		t.Fatalf("expected 2 claims (edges + secrets), got %v", claims)
+	}
+	if claims[0].(map[string]any)["group"] != "edges.railgrid.ai" || claims[0].(map[string]any)["identityHash"] != "edges-hash" {
+		t.Fatalf("unexpected resolved claim[0]: %v", claims[0])
+	}
+	if claims[1].(map[string]any)["resource"] != "secrets" {
+		t.Fatalf("unexpected resolved claim[1]: %v", claims[1])
+	}
+}
+
+type getHookClient struct {
+	dynamic.Interface
+	onGet func(gvr schema.GroupVersionResource, name string)
+}
+
+func (c getHookClient) Resource(resource schema.GroupVersionResource) dynamic.NamespaceableResourceInterface {
+	return getHookResource{
+		NamespaceableResourceInterface: c.Interface.Resource(resource),
+		gvr:                            resource,
+		onGet:                          c.onGet,
+	}
+}
+
+type getHookResource struct {
+	dynamic.NamespaceableResourceInterface
+	gvr   schema.GroupVersionResource
+	onGet func(gvr schema.GroupVersionResource, name string)
+}
+
+func (r getHookResource) Get(ctx context.Context, name string, opts metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+	if r.onGet != nil {
+		r.onGet(r.gvr, name)
+	}
+	return r.NamespaceableResourceInterface.Get(ctx, name, opts, subresources...)
+}
+
+func TestBindRequirementsParallelDeterminismAndFastFail(t *testing.T) {
+	t.Run("duplicate group conflict follows requires slice order regardless of completion order", func(t *testing.T) {
+		ctx := context.Background()
+		alpha := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apis.kcp.io/v1alpha2",
+			"kind":       "APIBinding",
+			"metadata":   map[string]any{"name": "alpha", "labels": map[string]any{extensionsv1alpha1.RequiredAddonLabel: "alpha"}},
+			"status": map[string]any{"boundResources": []any{
+				map[string]any{"group": "shared.railgrid.ai", "resource": "items", "schema": map[string]any{"identityHash": "hash-a"}},
+			}},
+		}}
+		beta := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apis.kcp.io/v1alpha2",
+			"kind":       "APIBinding",
+			"metadata":   map[string]any{"name": "beta", "labels": map[string]any{extensionsv1alpha1.RequiredAddonLabel: "beta"}},
+			"status": map[string]any{"boundResources": []any{
+				map[string]any{"group": "shared.railgrid.ai", "resource": "items", "schema": map[string]any{"identityHash": "hash-b"}},
+			}},
+		}}
+		base := workspaceClient(t, alpha, beta, object(addonGVR, "Addon", "code"))
+		// Delay alpha outside FakeDynamicClient's lock so beta finishes first;
+		// merge must still report "alpha and beta".
+		cl := getHookClient{
+			Interface: base,
+			onGet: func(gvr schema.GroupVersionResource, name string) {
+				if gvr == apiBindingGVR && name == "alpha" {
+					time.Sleep(50 * time.Millisecond)
+				}
+			},
+		}
+		export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, testExportYAML, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = BindRequirements(ctx, cl, export, []extensionsv1alpha1.AddonRequirement{{Name: "alpha"}, {Name: "beta"}})
+		want := "required add-ons alpha and beta both serve shared.railgrid.ai"
+		if err == nil || err.Error() != want {
+			t.Fatalf("got %v, want %q", err, want)
+		}
+	})
+
+	t.Run("fatal error cancels slow optional sibling and reports real cause", func(t *testing.T) {
+		ctx := context.Background()
+		origOptional := OptionalRequirementTimeout
+		OptionalRequirementTimeout = 2 * time.Second
+		t.Cleanup(func() { OptionalRequirementTimeout = origOptional })
+		origReq := RequirementTimeout
+		RequirementTimeout = 5 * time.Second
+		t.Cleanup(func() { RequirementTimeout = origReq })
+
+		// slow-optional is absent (would otherwise wait 2s); bad-addon has a non-hub APIBinding and fails immediately.
+		cl := workspaceClient(t, object(apiBindingGVR, "APIBinding", "bad-addon"), object(addonGVR, "Addon", "code"))
+		export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, testExportYAML, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reqs := []extensionsv1alpha1.AddonRequirement{
+			{Name: "slow-optional", Optional: true},
+			{Name: "bad-addon", Optional: false},
+		}
+		start := time.Now()
+		err = BindRequirements(ctx, cl, export, reqs)
+		elapsed := time.Since(start)
+		if err == nil || !strings.Contains(err.Error(), "required add-on bad-addon") || !strings.Contains(err.Error(), "not the binding of a required add-on") {
+			t.Fatalf("got %v, want fatal error for bad-addon (not sibling cancellation)", err)
+		}
+		if elapsed >= time.Second {
+			t.Fatalf("elapsed = %v, expected fast cancellation well below OptionalRequirementTimeout (%v)", elapsed, OptionalRequirementTimeout)
+		}
+	})
+
+	t.Run("concurrent fatal errors deterministically report first requirement in slice order", func(t *testing.T) {
+		ctx := context.Background()
+		base := workspaceClient(t,
+			object(apiBindingGVR, "APIBinding", "first-bad"),
+			object(apiBindingGVR, "APIBinding", "second-bad"),
+			object(addonGVR, "Addon", "code"),
+		)
+		// Synchronize both gets outside FakeDynamicClient's lock so both hit
+		// their foreign APIBinding error concurrently, with second-bad finishing first.
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var firstOnce, secondOnce sync.Once
+		cl := getHookClient{
+			Interface: base,
+			onGet: func(gvr schema.GroupVersionResource, name string) {
+				if gvr != apiBindingGVR {
+					return
+				}
+				switch name {
+				case "first-bad":
+					firstOnce.Do(wg.Done)
+					wg.Wait()
+					time.Sleep(25 * time.Millisecond)
+				case "second-bad":
+					secondOnce.Do(wg.Done)
+					wg.Wait()
+				}
+			},
+		}
+		export, err := LoadAPIExport(os.DirFS(writeKCPDir(t, testExportYAML, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reqs := []extensionsv1alpha1.AddonRequirement{{Name: "first-bad"}, {Name: "second-bad"}}
+		err = BindRequirements(ctx, cl, export, reqs)
+		if err == nil || !strings.Contains(err.Error(), "required add-on first-bad:") {
+			t.Fatalf("got %v, want deterministic error for first-bad", err)
 		}
 	})
 }
