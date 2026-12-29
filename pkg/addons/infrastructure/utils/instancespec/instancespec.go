@@ -104,28 +104,36 @@ func injectRailgridNetworkPhase(spec *apiextensionsv1.JSONSchemaProps, enabled b
 	return nil
 }
 
-// injectRailgridMode adds the platform-reserved railgridMode property. The enum
-// only admits "development" when the Template declares a development block,
-// so an invalid mode fails values validation rather than controller logic.
-func injectRailgridMode(spec *apiextensionsv1.JSONSchemaProps, tmpl *infrav1alpha1.Template) error {
-	if _, exists := spec.Properties[infrav1alpha1.RailgridModeField]; exists {
-		return fmt.Errorf("spec.schema declares reserved property %q; the platform injects it", infrav1alpha1.RailgridModeField)
-	}
+// ModeProperty is the schema of the platform-reserved railgridMode input. The
+// enum only admits "development" when the Template declares a development
+// block, so an invalid mode fails values validation rather than controller
+// logic. Whoever shows a Template's inputs adds this one, which the Template's
+// own schema may not declare.
+func ModeProperty(development bool) apiextensionsv1.JSONSchemaProps {
 	modes := []apiextensionsv1.JSON{{Raw: []byte(`"` + infrav1alpha1.RailgridModeProduction + `"`)}}
 	description := "Platform-reserved provisioning mode. This template is production-only."
-	if tmpl.Spec.Development != nil {
+	if development {
 		modes = append(modes, apiextensionsv1.JSON{Raw: []byte(`"` + infrav1alpha1.RailgridModeDevelopment + `"`)})
 		description = "Platform-reserved provisioning mode. In development mode the declared development components run platform-managed dev images with the hot-reload agent; everything else runs as declared."
 	}
-	if spec.Properties == nil {
-		spec.Properties = map[string]apiextensionsv1.JSONSchemaProps{}
-	}
-	spec.Properties[infrav1alpha1.RailgridModeField] = apiextensionsv1.JSONSchemaProps{
+	return apiextensionsv1.JSONSchemaProps{
 		Type:        "string",
 		Description: description,
 		Enum:        modes,
 		Default:     &apiextensionsv1.JSON{Raw: []byte(`"` + infrav1alpha1.RailgridModeProduction + `"`)},
 	}
+}
+
+// injectRailgridMode adds the platform-reserved railgridMode property
+// (ModeProperty).
+func injectRailgridMode(spec *apiextensionsv1.JSONSchemaProps, tmpl *infrav1alpha1.Template) error {
+	if _, exists := spec.Properties[infrav1alpha1.RailgridModeField]; exists {
+		return fmt.Errorf("spec.schema declares reserved property %q; the platform injects it", infrav1alpha1.RailgridModeField)
+	}
+	if spec.Properties == nil {
+		spec.Properties = map[string]apiextensionsv1.JSONSchemaProps{}
+	}
+	spec.Properties[infrav1alpha1.RailgridModeField] = ModeProperty(tmpl.Spec.Development != nil)
 	return nil
 }
 

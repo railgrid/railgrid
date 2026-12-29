@@ -12,6 +12,7 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,5 +74,54 @@ func TestInstanceSourceAttachAndFromMeta(t *testing.T) {
 	if srcs[0].Object.Group != instancesGVR.Group || srcs[0].Object.Resource != instancesGVR.Resource ||
 		srcs[0].Object.Name != "checkout" || srcs[0].Object.UID != inst.UID {
 		t.Fatalf("source object = %+v", srcs[0].Object)
+	}
+}
+
+// get_instance must hand out what the template reports, the app's URL above
+// all: its host alone lacks the port.
+func TestInstanceCarriesReportedStatus(t *testing.T) {
+	inst := instanceFromUnstructured(&unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "shop"},
+		"spec":     map[string]any{"template": "simple-webapp"},
+		"status": map[string]any{
+			"phase": "Ready", "message": "ok",
+			"url":        "https://shop.example.com:10443",
+			"conditions": []any{map[string]any{"type": "Ready", "status": "True"}},
+		},
+	}})
+	if inst.Status["url"] != "https://shop.example.com:10443" {
+		t.Fatalf("status = %+v, want the url", inst.Status)
+	}
+	if len(inst.Status) != 1 || inst.Phase != "Ready" || inst.Message != "ok" || len(inst.Conditions) != 1 {
+		t.Fatalf("promoted fields repeated or lost: %+v", inst)
+	}
+}
+
+// The railgridMode shown is the one an Instance is validated against:
+// development only for a template that has it.
+func TestTemplateInputsNameRailgridMode(t *testing.T) {
+	template := func(development bool) *unstructured.Unstructured {
+		spec := map[string]any{"schema": map[string]any{
+			"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}},
+		}}
+		if development {
+			spec["development"] = map[string]any{"components": map[string]any{"app": map[string]any{"workspacePath": "."}}}
+		}
+		return &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "t"}, "spec": spec}}
+	}
+	for _, development := range []bool{true, false} {
+		u := template(development)
+		properties := templateFromUnstructured(u).InputsSchema["properties"].(map[string]any)
+		mode, _ := properties["railgridMode"].(map[string]any)
+		modes, _ := mode["enum"].([]any)
+		if slices.Contains(modes, any("development")) != development || !slices.Contains(modes, any("production")) || mode["default"] != "production" {
+			t.Errorf("development=%v: railgridMode = %+v", development, mode)
+		}
+		if _, ok := properties["name"]; !ok {
+			t.Errorf("development=%v: the template's own inputs are gone", development)
+		}
+		if _, leaked, _ := unstructured.NestedMap(u.Object, "spec", "schema", "properties", "railgridMode"); leaked {
+			t.Error("the Template read from kcp was modified")
+		}
 	}
 }

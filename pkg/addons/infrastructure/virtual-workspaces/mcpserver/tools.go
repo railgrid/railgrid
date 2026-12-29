@@ -241,7 +241,7 @@ func registerTools(srv *mcp.Server, deps Deps, ident identity) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_instance",
 		Title:       "Get one instance's full status",
-		Description: "Return phase, conditions, and child resource status for an instance the caller previously provisioned.",
+		Description: "Return phase, conditions, values and status for an instance the caller previously provisioned. status holds what the template reports; status.url is the app's address, port included, for an instance that has one.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in instanceNameInput) (*mcp.CallToolResult, kro.Instance, error) {
 		dyn, err := tenantClient(deps, ident)

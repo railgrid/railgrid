@@ -440,12 +440,13 @@ func (h *Handler) federation(ctx context.Context, c *caller) (*federation, error
 // group on the way in and the endpoint path on the way out.
 func (h *Handler) discover(ctx context.Context, c *caller, a *addon) error {
 	ctx, hit := withBodyLimitTracker(ctx)
-	version, err := c.version(ctx, a.Endpoint)
+	group := a.Endpoint
+	version, err := c.version(ctx, group)
 	if err != nil {
 		a.Endpoint = ""
-		return fmt.Errorf("the version of %s: %w", a.Endpoint, c.callerLimitErr(hit, err))
+		return fmt.Errorf("the version of %s: %w", group, c.callerLimitErr(hit, err))
 	}
-	a.Endpoint = c.endpoint(a.Endpoint, version)
+	a.Endpoint = c.endpoint(group, version)
 	session, err := c.session(ctx, a.Endpoint)
 	if err != nil {
 		return fmt.Errorf("connecting: %w", c.callerLimitErr(hit, err))

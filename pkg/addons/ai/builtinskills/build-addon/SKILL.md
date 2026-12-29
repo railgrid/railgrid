@@ -14,6 +14,8 @@ steps for that flavour. If the project has no `main.go` with an
 `addon.Addon` value, it is not an add-on project: tell the person to create
 a new project from an add-on Template instead of converting this one.
 
+> **Tool names.** This guide writes project tools as `apps__*`, the name hosted Railgrid agents see. Through a workspace's own MCP endpoint (Claude Code, Codex, Cursor) the same tools are `agents__*`, for example `agents__create_project`. Use whichever prefix your tool list shows.
+
 ## Which Template
 
 Each starts from a working add-on with pages in the console; choose by what

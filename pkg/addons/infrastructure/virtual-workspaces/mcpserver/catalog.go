@@ -19,6 +19,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/instancespec"
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/kro"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 )
@@ -93,6 +95,9 @@ func templateFromUnstructured(u *unstructured.Unstructured) kro.Template {
 	inputs, _, _ := unstructured.NestedMap(u.Object, "spec", "schema")
 	sample, _, _ := unstructured.NestedMap(u.Object, "spec", "sampleValues")
 	agent := templateAgentFromSpec(u)
+	development := templateDevelopmentFromSpec(u)
+	_, developable, _ := unstructured.NestedMap(u.Object, "spec", "development")
+	inputs = withRailgridMode(inputs, developable)
 
 	if displayName == "" {
 		displayName = name
@@ -125,9 +130,35 @@ func templateFromUnstructured(u *unstructured.Unstructured) kro.Template {
 		InputsSchema:    inputs,
 		SampleValues:    sample,
 		Agent:           agent,
-		Development:     templateDevelopmentFromSpec(u),
+		Development:     development,
 		ImmutableInputs: immutableInputsFromAnnotation(u),
 	}
+}
+
+// withRailgridMode adds the platform's railgridMode input to a template's
+// schema, as the platform does when it validates an Instance: the Template's
+// own schema lacks it, and a caller reading only that would not learn it
+// exists. The other injected inputs are the platform's to fill in, so they are
+// not shown.
+func withRailgridMode(inputs map[string]any, development bool) map[string]any {
+	raw, err := json.Marshal(instancespec.ModeProperty(development))
+	if err != nil {
+		return inputs
+	}
+	var property map[string]any
+	if err := json.Unmarshal(raw, &property); err != nil {
+		return inputs
+	}
+	if inputs == nil {
+		inputs = map[string]any{"type": "object"}
+	}
+	properties, _ := inputs["properties"].(map[string]any)
+	if properties == nil {
+		properties = map[string]any{}
+		inputs["properties"] = properties
+	}
+	properties[infrav1alpha1.RailgridModeField] = property
+	return inputs
 }
 
 // immutableInputsAnnotation lets a Template declare value dot-paths that
@@ -279,6 +310,12 @@ func instanceFromUnstructured(u *unstructured.Unstructured) *kro.Instance {
 	values, _, _ := unstructured.NestedMap(u.Object, "spec", "values")
 	templateName, _, _ := unstructured.NestedString(u.Object, "spec", "template")
 	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	// What the template's backend reports (url, host, …), without what has a
+	// field of its own below.
+	status, _, _ := unstructured.NestedMap(u.Object, "status")
+	for _, promoted := range []string{"phase", "message", "conditions", "children"} {
+		delete(status, promoted)
+	}
 
 	if templateName == "" {
 		templateName = u.GetLabels()[templateLabel]
@@ -291,6 +328,7 @@ func instanceFromUnstructured(u *unstructured.Unstructured) *kro.Instance {
 		Phase:     phase,
 		Message:   message,
 		Values:    values,
+		Status:    status,
 		CreatedAt: u.GetCreationTimestamp().Time,
 	}
 	for _, c := range conds {

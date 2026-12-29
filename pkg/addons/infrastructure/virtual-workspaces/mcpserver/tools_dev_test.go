@@ -896,3 +896,52 @@ func TestDevSyncBinaryFilesAreGatedOnAgentSyncEncodings(t *testing.T) {
 		}
 	})
 }
+
+// startingVerbs refuses the first syncs as a dev agent whose supervisor is not
+// listening yet does, then answers them.
+type startingVerbs struct {
+	scriptedVerbs
+	refusals int
+	refusal  string
+}
+
+func (s *startingVerbs) DoVerb(ctx context.Context, caller user.Info, method, path string, body io.Reader, headers http.Header) (*http.Response, error) {
+	s.status, s.body = http.StatusOK, `{"phase":"Synced"}`
+	if len(s.reqs) < s.refusals {
+		s.status, s.body = http.StatusServiceUnavailable, s.refusal
+	}
+	return s.scriptedVerbs.DoVerb(ctx, caller, method, path, body, headers)
+}
+
+func TestPushDevSyncWaitsForAStartingSupervisor(t *testing.T) {
+	delay := devSyncRetryDelay
+	devSyncRetryDelay = 0
+	t.Cleanup(func() { devSyncRetryDelay = delay })
+	const starting = "runtime status: dial tcp 127.0.0.1:1: connect: connection refused"
+	for _, tc := range []struct {
+		name     string
+		refusals int
+		refusal  string
+		calls    int
+		ok       bool
+	}{
+		{"starting, then up", 2, starting, 3, true},
+		{"never up", 100, starting, devSyncAttempts, false},
+		{"no runtime cluster is not retried", 100, "the add-on runs without a runtime cluster", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verbs := &startingVerbs{refusals: tc.refusals, refusal: tc.refusal}
+			target := devTarget{resource: "instances", components: devComponentPaths(map[string]string{"app": "."})}
+			routed := routeDevSyncFiles([]devSyncFile{{Path: "a.js", Content: "x"}}, target.components)
+			_, err := pushDevSync(context.Background(), verbs, identity{clusterID: "abc", caller: &user.DefaultInfo{Name: "tok"}}, target, "my-app", routed, "auto")
+			if (err == nil) != tc.ok || len(verbs.reqs) != tc.calls {
+				t.Fatalf("err=%v after %d calls, want ok=%v after %d", err, len(verbs.reqs), tc.ok, tc.calls)
+			}
+			for _, body := range verbs.bodies {
+				if body != verbs.bodies[0] {
+					t.Fatalf("a retry sent %q, want the same files %q", body, verbs.bodies[0])
+				}
+			}
+		})
+	}
+}

@@ -519,3 +519,17 @@ func TestExecDevelopmentTool(t *testing.T) {
 		t.Fatalf("unexpected tool output: %s", resJSON)
 	}
 }
+
+// kcp answers a verb it cannot deliver with a bare 502; a tool must say more
+// than the number, and leave an error that has a message alone.
+func TestVerbHTTPErrorExplainsABareGatewayError(t *testing.T) {
+	if got := (&verbHTTPError{status: http.StatusBadGateway}).Error(); !strings.Contains(got, "HTTP 502") || !strings.Contains(got, "could not reach") {
+		t.Errorf("bare 502 = %q", got)
+	}
+	if got := (&verbHTTPError{status: http.StatusBadGateway, message: "sandbox is down"}).Error(); got != "HTTP 502: sandbox is down" {
+		t.Errorf("502 with a message = %q", got)
+	}
+	if got := (&verbHTTPError{status: http.StatusTeapot}).Error(); got != "HTTP 418" {
+		t.Errorf("bare 418 = %q", got)
+	}
+}
