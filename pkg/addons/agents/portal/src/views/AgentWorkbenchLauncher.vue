@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { AlertCircle, ArrowUpRight, Ban, CheckCircle2, ChevronDown, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Loader2, MessageSquare } from 'lucide-vue-next'
+import { AlertCircle, ArrowUpRight, Ban, CheckCircle2, ChevronDown, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Loader2, MessageSquare, Settings } from 'lucide-vue-next'
 import AIWorkbenchLauncher from '@portal/agentkit/AIWorkbenchLauncher.vue'
 import type { AIWorkbenchLauncherItemView } from '@portal/agentkit/ai'
 import { formatPullRequestNumber, pullRequestStateLabel } from '../chat/reducer'
@@ -603,8 +603,9 @@ function select(id: string): void {
         :aria-label="`${configureAgentLabel} (opens agent page)`"
         @click="emit('configure-agent', 'config')"
       >
-        <span>{{ configureAgentLabel }}</span>
-        <ArrowUpRight :size="13" :stroke-width="1.75" aria-hidden="true" />
+        <Settings class="k-ai-launcher__configure-icon" :size="15" :stroke-width="1.75" aria-hidden="true" />
+        <span class="k-ai-launcher__configure-label">{{ configureAgentLabel }}</span>
+        <ArrowUpRight class="k-ai-launcher__configure-arrow" :size="13" :stroke-width="1.75" aria-hidden="true" />
       </button>
     </template>
     <template v-if="!query" #empty-actions>

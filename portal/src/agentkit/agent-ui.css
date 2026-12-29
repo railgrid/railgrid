@@ -2329,6 +2329,7 @@ img[data-railgrid-attachment-state="error"] {
 .k-ai-launcher__search-row {
   display: flex;
   min-width: 0;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
 }
@@ -2597,6 +2598,7 @@ img[data-railgrid-attachment-state="error"] {
   inset-inline-end: 4px;
 }
 .k-ai-launcher__configure-btn {
+  box-sizing: border-box;
   height: 36px;
   gap: 5px;
   padding-inline: 10px;
@@ -2607,6 +2609,21 @@ img[data-railgrid-attachment-state="error"] {
 }
 .k-ai-launcher__configure-btn:hover {
   color: var(--color-text-primary);
+}
+.k-ai-launcher__configure-icon {
+  display: none;
+  flex: none;
+}
+.k-ai-launcher__configure-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-ai-launcher__configure-arrow {
+  flex: none;
+}
+.k-ai-launcher__search-actions .k-ai-launcher__configure-btn {
+  max-width: 240px;
 }
 .k-ai-launcher__back {
   display: inline-flex;
@@ -2834,13 +2851,18 @@ img[data-railgrid-attachment-state="error"] {
     max-width: 100%;
   }
 }
-@container ai-workbench-pane (max-width: 452px) {
-  .k-ai-launcher--palette .k-ai-launcher__search-row {
-    flex-wrap: wrap;
+@container ai-workbench-pane (max-width: 520px) {
+  .k-ai-launcher--palette .k-ai-launcher__search-actions .k-ai-launcher__configure-btn {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
   }
-  .k-ai-launcher--palette .k-ai-launcher__search-actions {
-    width: 100%;
-    justify-content: flex-end;
+  .k-ai-launcher--palette .k-ai-launcher__search-actions .k-ai-launcher__configure-icon {
+    display: block;
+  }
+  .k-ai-launcher--palette .k-ai-launcher__search-actions .k-ai-launcher__configure-label,
+  .k-ai-launcher--palette .k-ai-launcher__search-actions .k-ai-launcher__configure-arrow {
+    display: none;
   }
 }
 .k-ai-launcher__footer {
@@ -2884,6 +2906,12 @@ img[data-railgrid-attachment-state="error"] {
   .k-ai-launcher--palette .k-ai-launcher__card { min-height: 44px; }
   .k-ai-launcher__back { min-height: 44px; }
   .k-ai-launcher__configure-btn { min-height: 44px; height: 44px; }
+  @container ai-workbench-pane (max-width: 520px) {
+    .k-ai-launcher--palette .k-ai-launcher__search-actions .k-ai-launcher__configure-btn {
+      width: 44px;
+      min-width: 44px;
+    }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -6178,17 +6206,6 @@ html.light .k-ai-mobile-sheet {
   .ew-bmodal__search input,
   .lp-name-input {
     font-size: 16px;
-  }
-}
-
-/* Wrap launcher search row cleanly on small phones */
-@media (max-width: 479px) {
-  .k-ai-launcher__search-row {
-    flex-wrap: wrap;
-  }
-  .k-ai-launcher__search-actions {
-    width: 100%;
-    justify-content: flex-end;
   }
 }
 
