@@ -47,7 +47,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +80,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
 	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+	"github.com/railgrid/railgrid/pkg/util/metering"
 )
 
 // InstanceGVK is the infrastructure add-on's Instance: what a binding's
@@ -315,6 +315,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	// converge now is reported Pending and retried; it does not hold up the
 	// others, or the repository.
 	retry := false
+	quotaBlocked := false
 	var refreshIn time.Duration
 	live := make([]appsv1alpha1.ProjectEnvironmentStatus, 0, len(bound))
 	actions := r.actionsOverlay(string(req.ClusterName), &p)
@@ -353,7 +354,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			obj, err := ensureInstance(ctx, c, &p, effective, bindings.IsDevelopment(env.spec.Name, binding))
 			switch {
 			case isMeteringDenial(err):
-				statuses = append(statuses, quotaExceededStatus(binding, err))
+				quotaBlocked = true
+				statuses = append(statuses, bindings.ErrorStatus(binding, reasonQuotaExceeded, err))
 				continue
 			case kindUnavailable(err):
 				statuses = append(statuses, bindings.InvalidStatus(binding, fmt.Errorf("infrastructure add-on is not enabled in this workspace")))
@@ -448,6 +450,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if err != nil {
 		switch {
 		case isMeteringDenial(err):
+			quotaBlocked = true
 			claimed = unclaimed(reasonQuotaExceeded, err.Error())
 		case kindUnavailable(err):
 			claimed = unclaimed("CodeUnavailable", "The code add-on is not enabled in this workspace")
@@ -512,6 +515,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if retry || commit.retry {
 		return ctrl.Result{}, errRetry
 	}
+	if quotaBlocked && (refreshIn == 0 || quotaRetryInterval < refreshIn) {
+		refreshIn = quotaRetryInterval
+	}
 	requeueAfter := commit.retryAfter
 	for _, after := range []time.Duration{refreshIn, build.pollIn} {
 		if after > 0 && (requeueAfter == 0 || after < requeueAfter) {
@@ -522,16 +528,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 }
 
 const (
-	// meteringWebhookName is kcp's validating admission webhook that enforces
-	// plan limits. Mirrors pkg/operator/platform/kcp (add-ons do not import
-	// platform or hub packages).
-	meteringWebhookName = "enforce.metering.railgrid.ai"
 	reasonQuotaExceeded = "QuotaExceeded"
+	// quotaRetryInterval slowly re-checks a Project blocked by a metering
+	// plan limit so it recovers automatically once quota frees up or the plan
+	// upgrades, without hammering kcp.
+	quotaRetryInterval = 2 * time.Minute
 )
-
-// meteringDenial matches the refusal sentence emitted when metering blocks a
-// create over a plan limit. Mirrors pkg/hub/kcp.PlanLimitDenial.
-var meteringDenial = regexp.MustCompile(`metering: [a-z][a-z0-9_]* limit exceeded`)
 
 // isMeteringDenial reports whether err is a 403 Forbidden from the metering
 // admission webhook refusing a create over a plan limit, rather than an RBAC
@@ -540,18 +542,7 @@ func isMeteringDenial(err error) bool {
 	if !apierrors.IsForbidden(err) {
 		return false
 	}
-	return meteringDenial.MatchString(err.Error())
-}
-
-// quotaExceededStatus records a binding blocked by a metering plan limit so
-// callers see QuotaExceeded and the real limit message without retrying.
-func quotaExceededStatus(binding appsv1alpha1.ProjectProviderBindingSpec, err error) appsv1alpha1.ProjectProviderBindingStatus {
-	return appsv1alpha1.ProjectProviderBindingStatus{
-		Name:     binding.Name,
-		Provider: binding.Provider,
-		Phase:    reasonQuotaExceeded,
-		Outputs:  map[string]string{"error": err.Error()},
-	}
+	return metering.IsQuotaDenial(err.Error())
 }
 
 // kindUnavailable reports whether an error indicates an optional add-on's kind
@@ -561,7 +552,7 @@ func quotaExceededStatus(binding appsv1alpha1.ProjectProviderBindingSpec, err er
 func kindUnavailable(err error) bool {
 	if apierrors.IsForbidden(err) {
 		msg := err.Error()
-		if strings.Contains(msg, meteringWebhookName) || meteringDenial.MatchString(msg) {
+		if strings.Contains(msg, metering.WebhookName) || metering.IsQuotaDenial(msg) {
 			return false
 		}
 		return true

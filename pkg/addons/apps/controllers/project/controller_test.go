@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -741,6 +742,7 @@ func TestReconcileKindErrorsForInstancesAndRepositories(t *testing.T) {
 		wantRepoSubstr string
 		wantRepoNot    string
 		wantReconcile  string
+		wantRequeue    time.Duration
 	}{
 		{
 			name:           "instance NoMatchError",
@@ -763,6 +765,7 @@ func TestReconcileKindErrorsForInstancesAndRepositories(t *testing.T) {
 			wantInstPhase:  "QuotaExceeded",
 			wantInstSubstr: "metering: instances limit exceeded for account o1 (limit 2)",
 			wantInstNot:    "not enabled",
+			wantRequeue:    quotaRetryInterval,
 		},
 		{
 			name:           "repository NoMatchError",
@@ -788,6 +791,7 @@ func TestReconcileKindErrorsForInstancesAndRepositories(t *testing.T) {
 			wantRepoReason: "QuotaExceeded",
 			wantRepoSubstr: "metering: repositories limit exceeded for account o1 (limit 3)",
 			wantRepoNot:    "not enabled",
+			wantRequeue:    quotaRetryInterval,
 		},
 		{
 			name:          "instance metering webhook non-quota Forbidden retries",
@@ -836,13 +840,17 @@ func TestReconcileKindErrorsForInstancesAndRepositories(t *testing.T) {
 				Build()
 			w := &workspace{client: c, config: &rest.Config{Host: "http://127.0.0.1:1"}}
 
-			err := w.reconcile(t, "shop")
+			r := &Reconciler{clusters: w}
+			res, err := r.Reconcile(t.Context(), mcreconcile.Request{ClusterName: testCluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "shop"}}})
 			if tc.wantReconcile != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantReconcile) {
 					t.Fatalf("reconcile err = %v, want substring %q", err, tc.wantReconcile)
 				}
 			} else if err != nil {
 				t.Fatalf("unexpected reconcile err (want non-retrying): %v", err)
+			}
+			if res.RequeueAfter != tc.wantRequeue {
+				t.Errorf("reconcile RequeueAfter = %v, want %v", res.RequeueAfter, tc.wantRequeue)
 			}
 
 			got := w.project(t, "shop")

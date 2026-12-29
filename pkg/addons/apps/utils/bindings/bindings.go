@@ -458,10 +458,15 @@ func StatusOf(binding appsv1alpha1.ProjectProviderBindingSpec, obj *unstructured
 // InvalidStatus is the status of a binding whose object cannot be described,
 // with why.
 func InvalidStatus(binding appsv1alpha1.ProjectProviderBindingSpec, err error) appsv1alpha1.ProjectProviderBindingStatus {
+	return ErrorStatus(binding, "Invalid", err)
+}
+
+// ErrorStatus is the status of a binding that failed with phase and why.
+func ErrorStatus(binding appsv1alpha1.ProjectProviderBindingSpec, phase string, err error) appsv1alpha1.ProjectProviderBindingStatus {
 	return appsv1alpha1.ProjectProviderBindingStatus{
 		Name:     binding.Name,
 		Provider: binding.Provider,
-		Phase:    "Invalid",
+		Phase:    phase,
 		Outputs:  map[string]string{"error": err.Error()},
 	}
 }
