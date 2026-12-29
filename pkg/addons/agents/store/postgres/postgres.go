@@ -28,7 +28,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -608,43 +607,12 @@ func (s *Store) DeleteDelegationGrantsByAgent(ctx context.Context, cluster, pare
 	return err
 }
 
-func hasHTTPURLScheme(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	return strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://")
-}
+var upsertSessionPullRequestSQL = buildUpsertSessionPullRequestSQL()
 
-func (s *Store) UpsertSessionPullRequests(ctx context.Context, cluster, agentName, sessionID string, prs []store.SessionPullRequest) (bool, error) {
-	if cluster == "" || agentName == "" || sessionID == "" {
-		return false, invalid("cluster, agent name and session id")
-	}
-	if len(prs) == 0 {
-		return false, nil
-	}
-	filtered := make([]store.SessionPullRequest, 0, len(prs))
-	for _, pr := range prs {
-		key := strings.TrimSpace(pr.Key)
-		if key == "" || len(key) > store.MaxPullRequestKeyLength || pr.Number <= 0 || !hasHTTPURLScheme(pr.URL) {
-			continue
-		}
-		pr.Key = key
-		pr.URL = strings.TrimSpace(pr.URL)
-		filtered = append(filtered, pr)
-	}
-	if len(filtered) == 0 {
-		return false, nil
-	}
-	// Sort by primary key before locking rows to prevent Postgres 40P01
-	// deadlocks when concurrent upserts overlap on the same session.
-	slices.SortStableFunc(filtered, func(a, b store.SessionPullRequest) int {
-		return strings.Compare(a.Key, b.Key)
-	})
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	const upsertSQL = `
+func buildUpsertSessionPullRequestSQL() string {
+	excludedRank := store.PullRequestSourceRankSQL("EXCLUDED.source")
+	existingRank := store.PullRequestSourceRankSQL("agents_session_pull_requests.source")
+	return fmt.Sprintf(`
 		INSERT INTO agents_session_pull_requests (
 			cluster, agent_name, session_id, pr_key, url, provider, host, owner, repo,
 			pr_number, title, title_priority, state, source, last_seen_seq, dismissed, updated_at
@@ -673,8 +641,7 @@ func (s *Store) UpsertSessionPullRequests(ctx context.Context, cluster, agentNam
 			source = CASE
 				WHEN EXCLUDED.source = '' THEN agents_session_pull_requests.source
 				WHEN agents_session_pull_requests.source = '' THEN EXCLUDED.source
-				WHEN (CASE EXCLUDED.source WHEN 'code' THEN 3 WHEN 'tool' THEN 2 WHEN 'message' THEN 1 ELSE 0 END)
-				  >= (CASE agents_session_pull_requests.source WHEN 'code' THEN 3 WHEN 'tool' THEN 2 WHEN 'message' THEN 1 ELSE 0 END)
+				WHEN %s >= %s
 				THEN EXCLUDED.source
 				ELSE agents_session_pull_requests.source
 			END,
@@ -690,10 +657,27 @@ func (s *Store) UpsertSessionPullRequests(ctx context.Context, cluster, agentNam
 			OR (EXCLUDED.pr_number > 0 AND EXCLUDED.pr_number IS DISTINCT FROM agents_session_pull_requests.pr_number)
 			OR (EXCLUDED.title <> '' AND EXCLUDED.title_priority >= agents_session_pull_requests.title_priority AND (EXCLUDED.title IS DISTINCT FROM agents_session_pull_requests.title OR EXCLUDED.title_priority IS DISTINCT FROM agents_session_pull_requests.title_priority))
 			OR (EXCLUDED.state <> '' AND EXCLUDED.state IS DISTINCT FROM agents_session_pull_requests.state)
-			OR (EXCLUDED.source <> '' AND (agents_session_pull_requests.source = '' OR (CASE EXCLUDED.source WHEN 'code' THEN 3 WHEN 'tool' THEN 2 WHEN 'message' THEN 1 ELSE 0 END) >= (CASE agents_session_pull_requests.source WHEN 'code' THEN 3 WHEN 'tool' THEN 2 WHEN 'message' THEN 1 ELSE 0 END)) AND EXCLUDED.source IS DISTINCT FROM agents_session_pull_requests.source)
+			OR (EXCLUDED.source <> '' AND (agents_session_pull_requests.source = '' OR %s >= %s) AND EXCLUDED.source IS DISTINCT FROM agents_session_pull_requests.source)
 			OR EXCLUDED.last_seen_seq > agents_session_pull_requests.last_seen_seq
 		  )
-		RETURNING 1`
+		RETURNING 1`, excludedRank, existingRank, excludedRank, existingRank)
+}
+
+func (s *Store) UpsertSessionPullRequests(ctx context.Context, cluster, agentName, sessionID string, prs []store.SessionPullRequest) (bool, error) {
+	if cluster == "" || agentName == "" || sessionID == "" {
+		return false, invalid("cluster, agent name and session id")
+	}
+	// PrepareSessionPullRequestUpserts validates rows and sorts by primary key
+	// before locking rows to prevent Postgres 40P01 deadlocks on concurrent upserts.
+	filtered := store.PrepareSessionPullRequestUpserts(prs)
+	if len(filtered) == 0 {
+		return false, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
 
 	changed := false
 	for _, pr := range filtered {
@@ -702,7 +686,7 @@ func (s *Store) UpsertSessionPullRequests(ctx context.Context, cluster, agentNam
 			updatedAt = pr.UpdatedAt.UTC()
 		}
 		var one int
-		err := tx.QueryRowContext(ctx, upsertSQL,
+		err := tx.QueryRowContext(ctx, upsertSessionPullRequestSQL,
 			cluster, agentName, sessionID, pr.Key, pr.URL, pr.Provider, pr.Host, pr.Owner, pr.Repo,
 			pr.Number, pr.Title, pr.TitlePriority, pr.State, pr.Source, pr.LastSeenSeq, updatedAt,
 		).Scan(&one)

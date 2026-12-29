@@ -464,19 +464,6 @@ func (s *Store) DeleteDelegationGrantsByAgent(_ context.Context, cluster, parent
 	return nil
 }
 
-func prSourceRank(source string) int {
-	switch source {
-	case "code":
-		return 3
-	case "tool":
-		return 2
-	case "message":
-		return 1
-	default:
-		return 0
-	}
-}
-
 func compareSessionPRDesc(a, b store.SessionPullRequest) int {
 	if a.LastSeenSeq != b.LastSeenSeq {
 		if a.LastSeenSeq > b.LastSeenSeq {
@@ -499,34 +486,14 @@ func compareSessionPRDesc(a, b store.SessionPullRequest) int {
 	return strings.Compare(a.Key, b.Key)
 }
 
-func hasHTTPURLScheme(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	return strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://")
-}
-
 func (s *Store) UpsertSessionPullRequests(_ context.Context, cluster, agentName, sessionID string, prs []store.SessionPullRequest) (bool, error) {
 	if err := required(map[string]string{"cluster": cluster, "agent name": agentName, "session id": sessionID}); err != nil {
 		return false, err
 	}
-	if len(prs) == 0 {
-		return false, nil
-	}
-	filtered := make([]store.SessionPullRequest, 0, len(prs))
-	for _, incoming := range prs {
-		key := strings.TrimSpace(incoming.Key)
-		if key == "" || len(key) > store.MaxPullRequestKeyLength || incoming.Number <= 0 || !hasHTTPURLScheme(incoming.URL) {
-			continue
-		}
-		incoming.Key = key
-		incoming.URL = strings.TrimSpace(incoming.URL)
-		filtered = append(filtered, incoming)
-	}
+	filtered := store.PrepareSessionPullRequestUpserts(prs)
 	if len(filtered) == 0 {
 		return false, nil
 	}
-	slices.SortStableFunc(filtered, func(a, b store.SessionPullRequest) int {
-		return strings.Compare(a.Key, b.Key)
-	})
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sk := prSessionKey{cluster: cluster, agentName: agentName, sessionID: sessionID}
@@ -590,7 +557,7 @@ func (s *Store) UpsertSessionPullRequests(_ context.Context, cluster, agentName,
 			next.State = incoming.State
 			rowChanged = true
 		}
-		if incoming.Source != "" && (next.Source == "" || prSourceRank(incoming.Source) >= prSourceRank(next.Source)) {
+		if incoming.Source != "" && (next.Source == "" || store.PullRequestSourceRank(incoming.Source) >= store.PullRequestSourceRank(next.Source)) {
 			if incoming.Source != next.Source {
 				next.Source = incoming.Source
 				rowChanged = true

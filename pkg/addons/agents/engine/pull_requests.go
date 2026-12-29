@@ -839,19 +839,6 @@ func normalizePersistedPR(raw any) (TrackedPullRequest, bool) {
 	}, true
 }
 
-func prSourceRank(source string) int {
-	switch source {
-	case "code":
-		return 3
-	case "tool":
-		return 2
-	case "message":
-		return 1
-	default:
-		return 0
-	}
-}
-
 func applyPRSignal(entries map[string]trackedPREntry, sig pullRequestSignal, onlyExisting bool) bool {
 	existing, found := entries[sig.key]
 	if !found && onlyExisting {
@@ -900,7 +887,7 @@ func applyPRSignal(entries map[string]trackedPREntry, sig pullRequestSignal, onl
 	if sig.state != "" {
 		next.State = sig.state
 	}
-	if sig.source != "" && (next.Source == "" || prSourceRank(sig.source) >= prSourceRank(next.Source)) {
+	if sig.source != "" && (next.Source == "" || store.PullRequestSourceRank(sig.source) >= store.PullRequestSourceRank(next.Source)) {
 		next.Source = sig.source
 	}
 	if sig.seq > next.LastSeenSeq {
