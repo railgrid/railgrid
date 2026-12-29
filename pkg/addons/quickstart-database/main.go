@@ -41,6 +41,7 @@ package main
 
 import (
 	"embed"
+	"errors"
 	"io/fs"
 	"net/http"
 	"strconv"
@@ -115,6 +116,10 @@ func sign(db *database.DB) func(http.ResponseWriter, *http.Request, addon.Call) 
 			Message string `json:"message"`
 		}
 		if err := addon.Input(r, &in); err != nil {
+			if errors.Is(err, addon.ErrInputTooLarge) {
+				addon.Fail(w, http.StatusRequestEntityTooLarge, "PayloadTooLarge", err.Error())
+				return
+			}
 			addon.Fail(w, http.StatusBadRequest, "BadInput", err.Error())
 			return
 		}

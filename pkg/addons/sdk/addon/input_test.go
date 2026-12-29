@@ -17,6 +17,7 @@ limitations under the License.
 package addon
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -254,8 +255,12 @@ func TestInputRejectsInvalidBodies(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Input(>1MiB) succeeded, want body-too-large error")
 		}
-		if !strings.Contains(err.Error(), "exceeds") {
-			t.Fatalf("Input(>1MiB) error = %q, want substring %q", err.Error(), "exceeds")
+		if !errors.Is(err, ErrInputTooLarge) {
+			t.Fatalf("Input(>1MiB) error = %v, want errors.Is(ErrInputTooLarge)", err)
+		}
+		var maxBytesErr *http.MaxBytesError
+		if !errors.As(err, &maxBytesErr) || maxBytesErr.Limit != maxInputBytes {
+			t.Fatalf("Input(>1MiB) error = %v, want *http.MaxBytesError{Limit: %d}", err, maxInputBytes)
 		}
 	})
 }

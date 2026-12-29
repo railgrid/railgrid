@@ -44,6 +44,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -776,12 +777,17 @@ func (a Addon) startControllers(ctx context.Context, config *rest.Config, shards
 	}()
 }
 
+// ErrInputTooLarge is returned by Input (wrapping *http.MaxBytesError) when a
+// request body exceeds maxInputBytes.
+var ErrInputTooLarge = errors.New("request body exceeds maximum input size")
+
 const maxInputBytes = 1 << 20
 
 // Input decodes the input of a call into in: the "input" member of the
 // request's body, the wire every add-on's verbs speak. An empty body, {},
 // or {"input": null} is no input; any other JSON body must be an object
-// containing only the "input" envelope key.
+// containing only the "input" envelope key. Bodies larger than maxInputBytes
+// return an error matching both ErrInputTooLarge and *http.MaxBytesError.
 func Input(r *http.Request, in any) error {
 	if r == nil || r.Body == nil {
 		return nil
@@ -791,7 +797,7 @@ func Input(r *http.Request, in any) error {
 		return err
 	}
 	if len(body) > maxInputBytes {
-		return fmt.Errorf("the input exceeds %d bytes", maxInputBytes)
+		return fmt.Errorf("%w: %w", ErrInputTooLarge, &http.MaxBytesError{Limit: maxInputBytes})
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
