@@ -74,6 +74,10 @@ type projectToolRecorder interface {
 	RecordHarnessProjectToolCall(ctx context.Context, scope assistant.Scope, turn assistant.Turn, toolName string, args json.RawMessage, result string)
 }
 
+type prToolRecorder interface {
+	RecordHarnessPRToolCall(ctx context.Context, scope assistant.Scope, turn assistant.Turn, toolName string, args json.RawMessage, result string)
+}
+
 const (
 	// gatewayTTL is how long what a turn reaches is served before it is
 	// opened again. The add-ons are called with a token of the Agent minted
@@ -370,6 +374,10 @@ func (g *gateway) call(ctx context.Context, tool tools.Tool, args json.RawMessag
 	if recorder, ok := g.opts.Workspace.(projectToolRecorder); ok {
 		scope := assistant.Scope{Cluster: g.cluster, OwnerKind: engine.OwnerKind, Owner: g.agent.Name, OwnerUID: string(g.agent.UID)}
 		recorder.RecordHarnessProjectToolCall(ctx, scope, g.turn, tool.Name, args, out)
+	}
+	if recorder, ok := g.opts.Workspace.(prToolRecorder); ok {
+		scope := assistant.Scope{Cluster: g.cluster, OwnerKind: engine.OwnerKind, Owner: g.agent.Name, OwnerUID: string(g.agent.UID)}
+		recorder.RecordHarnessPRToolCall(ctx, scope, g.turn, tool.Name, args, out)
 	}
 	return textResult(out, false)
 }

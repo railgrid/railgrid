@@ -5,16 +5,20 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  X,
 } from 'lucide-vue-next'
 import { formatPullRequestNumber, pullRequestStateLabel } from '../chat/reducer'
+import { safeExternalHref } from '../chat/delegatedWorkbench'
 import type { TrackedPullRequest } from '../types'
 
 defineProps<{
   pullRequests: readonly TrackedPullRequest[]
+  canDismiss?: boolean
 }>()
 
 const emit = defineEmits<{
   select: [pr: TrackedPullRequest]
+  dismiss: [pr: TrackedPullRequest]
 }>()
 
 function prIcon(state: TrackedPullRequest['state']) {
@@ -58,28 +62,43 @@ function prTooltip(pr: TrackedPullRequest): string {
       <span>Pull Requests</span>
       <span class="agents-overview-panel__count">{{ pullRequests.length }}</span>
     </div>
-    <a
+    <div
       v-for="pr in pullRequests"
       :key="pr.key"
-      class="agents-overview-panel__row agents-pr-row"
-      :href="pr.url"
-      target="_blank"
-      rel="noopener noreferrer"
-      :title="prTooltip(pr)"
-      :data-pr-key="pr.key"
-      @click="emit('select', pr)"
+      class="agents-pr-row-item"
     >
-      <component
-        :is="prIcon(pr.state)"
-        :size="14"
-        :stroke-width="1.75"
-        class="agents-pr-row__icon"
-        :class="prIconClass(pr.state)"
-        aria-hidden="true"
-      />
-      <span class="agents-pr-row__num">{{ formatPullRequestNumber(pr) }}</span>
-      <span class="agents-pr-row__title" :class="{ 'is-fallback': !pr.title }">{{ prDisplayTitle(pr) }}</span>
-      <ArrowUpRight :size="13" :stroke-width="1.75" class="agents-overview-panel__row-trail agents-pr-row__ext" aria-hidden="true" />
-    </a>
+      <a
+        class="agents-overview-panel__row agents-pr-row"
+        :href="safeExternalHref(pr.url) ?? undefined"
+        target="_blank"
+        rel="noopener noreferrer"
+        :title="prTooltip(pr)"
+        :data-pr-key="pr.key"
+        @click="emit('select', pr)"
+      >
+        <component
+          :is="prIcon(pr.state)"
+          :size="14"
+          :stroke-width="1.75"
+          class="agents-pr-row__icon"
+          :class="prIconClass(pr.state)"
+          aria-hidden="true"
+        />
+        <span class="agents-pr-row__num">{{ formatPullRequestNumber(pr) }}</span>
+        <span class="agents-pr-row__title" :class="{ 'is-fallback': !pr.title }">{{ prDisplayTitle(pr) }}</span>
+        <ArrowUpRight :size="13" :stroke-width="1.75" class="agents-overview-panel__row-trail agents-pr-row__ext" aria-hidden="true" />
+      </a>
+      <button
+        v-if="canDismiss && pr.dismissible !== false"
+        type="button"
+        class="agents-pr-row__dismiss"
+        :aria-label="`Remove ${formatPullRequestNumber(pr)} from thread`"
+        title="Remove from thread"
+        :data-pr-dismiss-key="pr.key"
+        @click.stop.prevent="emit('dismiss', pr)"
+      >
+        <X :size="12" :stroke-width="2" aria-hidden="true" />
+      </button>
+    </div>
   </div>
 </template>

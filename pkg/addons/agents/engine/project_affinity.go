@@ -116,8 +116,12 @@ func (a *Adapter) RecordHarnessProjectToolCall(ctx context.Context, scope assist
 	if !changed {
 		return
 	}
+	patch, ok := buildProjectAffinityPatch(current.Settings, nextRaw)
+	if !ok {
+		return
+	}
 	if _, err := a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
-		Settings: nextRaw,
+		SettingsPatch: patch,
 	}); err != nil {
 		klog.FromContext(syncCtx).V(4).Info("Failed to record harness project tool call", "cluster", current.Scope.Cluster, "sessionID", current.ID, "tool", toolName, "err", err)
 	}
@@ -319,6 +323,34 @@ func mergeSessionProjectSettings(raw json.RawMessage, signals []toolProjectSigna
 	settings["projects"] = merged
 
 	encoded, err := json.Marshal(settings)
+	if err != nil {
+		return nil, false
+	}
+	return encoded, true
+}
+
+// buildProjectAffinityPatch builds a SettingsPatch carrying project and
+// projects, only writing projectUnlinked: false when clearing an existing
+// projectUnlinked: true flag so sessions that were never unlinked do not gain
+// a stray null key.
+func buildProjectAffinityPatch(currentRaw, mergedRaw json.RawMessage) (json.RawMessage, bool) {
+	var mergedObj map[string]any
+	if err := json.Unmarshal(mergedRaw, &mergedObj); err != nil || mergedObj == nil {
+		return nil, false
+	}
+	patchObj := map[string]any{
+		"project":  mergedObj["project"],
+		"projects": mergedObj["projects"],
+	}
+	if len(currentRaw) > 0 {
+		var currentObj map[string]any
+		if json.Unmarshal(currentRaw, &currentObj) == nil {
+			if unlinked, _ := currentObj["projectUnlinked"].(bool); unlinked {
+				patchObj["projectUnlinked"] = false
+			}
+		}
+	}
+	encoded, err := json.Marshal(patchObj)
 	if err != nil {
 		return nil, false
 	}

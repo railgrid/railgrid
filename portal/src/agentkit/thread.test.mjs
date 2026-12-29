@@ -41,7 +41,7 @@ const threadView = await load('thread/view.ts', {
   './reducer': { isTurnActive: () => false },
 })
 const sessionFreshness = await load('thread/sessionFreshness.ts')
-const pullRequests = await load('thread/pullRequests.ts', { './sessionFreshness': sessionFreshness })
+const pullRequests = await load('thread/pullRequests.ts')
 const threadQuestion = await load('thread/question.ts')
 const genUIHost = await load('generativeUIHost.ts')
 
@@ -1625,4 +1625,18 @@ test('AIConversationStatus is retired and all active lifecycle states fold into 
     turnProgressSrc,
     /<span v-if="statusAnnouncement" class="k-ai-sr-only" role="status" aria-live="polite" aria-atomic="true">\{\{ statusAnnouncement \}\}<\/span>\s*<span v-else-if="announce" class="k-ai-sr-only" role="status">\{\{ progressLabel \}\}<\/span>/,
   )
+})
+
+test('x.agents.pull_requests increments pullRequestsVersion while item.delta does not', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests, './sessionFreshness': sessionFreshness })
+  const state = reducer.emptyChatState('s-pr-ver')
+  assert.equal(state.pullRequestsVersion ?? 0, 0)
+  reducer.applyEvent(state, { sessionID: 's-pr-ver', seq: 0, turnID: 't1', type: 'item.delta', data: { delta: 'hello' }, createdAt: '2026-12-29T12:00:00Z' })
+  assert.equal(state.pullRequestsVersion ?? 0, 0)
+  reducer.applyEvent(state, { sessionID: 's-pr-ver', seq: 0, turnID: '', type: 'x.agents.pull_requests', data: {}, createdAt: '2026-12-29T12:00:01Z' })
+  assert.equal(state.pullRequestsVersion, 1)
+  assert.equal(pullRequests.parsePullRequestURL('https://gitlab.example.com/org/sub/api/-/merge_requests/99'), null)
+  assert.equal(pullRequests.parsePullRequestURL('https://gitlab.acme.internal/org/sub/api/-/merge_requests/99\\foo'), null)
+  assert.equal(pullRequests.parsePullRequestURL('https://gitlab.acme.internal/org/sub/api/-/merge_requests/99\\'), null)
+  assert.equal(pullRequests.parsePullRequestURL('https://gitlab.acme.internal/org/sub/api/-/merge_requests/99')?.key, 'gitlab:gitlab.acme.internal/org/sub/api#99')
 })

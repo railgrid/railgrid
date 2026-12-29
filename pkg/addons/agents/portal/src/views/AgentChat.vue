@@ -89,7 +89,7 @@ import {
 } from '../chat/threadCache'
 import {
   activeTurn, applyHistoryPage, applyItems, applyRequests, applySnapshot, applyTurn, availableCommandsOf, configOptionsOf, emptyChatState, oldestItemSeq,
-  pendingRequests, project, pullRequestsFromSession, pullRequestsOf, subagentsOf, uiArtifactsOf, type ChatState,
+  pendingRequests, project, subagentsOf, uiArtifactsOf, type ChatState,
 } from '../chat/reducer'
 import { compareTimestampsDesc, mergeSessionMonotonic, pickFresherSession } from '@portal/agentkit/thread/sessionFreshness'
 import {
@@ -313,6 +313,8 @@ function closeFollow(): void {
   follow = null
   earlierController?.abort()
   earlierController = null
+  pullRequestsController?.abort()
+  pullRequestsController = null
   loadingEarlier.value = false
 }
 
@@ -422,8 +424,11 @@ let lastEmittedProjectSessionID = ''
 let lastEmittedProjectsSig = ''
 let lastEmittedUISig = ''
 let lastEmittedSubagentsSig = ''
-let lastEmittedPullRequestsSig = ''
+let lastEmittedPullRequestsSig: string | null = null
+let lastEmittedPullRequestsCount = 0
 let lastEmittedTurnSig = ''
+let pullRequestsFetchSeq = 0
+let pullRequestsController: AbortController | null = null
 
 function emitSessionProjects(targetSessionID: string, projects: readonly string[]): void {
   const list = normalizeProjectList(projects)
@@ -472,11 +477,35 @@ function emitSubagents(items: SubagentCall[]): void {
 
 function emitPullRequests(items: TrackedPullRequest[]): void {
   const sig = items.map(item =>
-    `${item.key}|${item.url}|${item.title ?? ''}|${item.state ?? ''}|${item.lastSeenSeq ?? 0}`,
+    `${item.key}|${item.url}|${item.title ?? ''}|${item.state ?? ''}|${item.source ?? ''}|${item.dismissible === false ? '0' : '1'}|${item.lastSeenSeq ?? 0}`,
   ).join('\0')
+  lastEmittedPullRequestsCount = items.length
   if (sig === lastEmittedPullRequestsSig) return
   lastEmittedPullRequestsSig = sig
   emit('pull-requests-change', items)
+}
+
+async function refreshPullRequests(targetSessionID: string): Promise<void> {
+  if (!targetSessionID || props.sideQuestion) return
+  const api = props.api
+  const agentName = props.name
+  if (!agentName) return
+  pullRequestsController?.abort()
+  const controller = new AbortController()
+  pullRequestsController = controller
+  const seq = ++pullRequestsFetchSeq
+  try {
+    const items = await api.listSessionPullRequests(agentName, targetSessionID, controller.signal)
+    if (seq !== pullRequestsFetchSeq || controller.signal.aborted || sessionID.value !== targetSessionID || props.name !== agentName) return
+    emitPullRequests(items)
+  } catch (error) {
+    if (seq !== pullRequestsFetchSeq || controller.signal.aborted || (error as { name?: string })?.name === 'AbortError') return
+    if (isNotFound(error) || (error instanceof ApiError && error.status === 501)) return
+  } finally {
+    if (pullRequestsController === controller) {
+      pullRequestsController = null
+    }
+  }
 }
 
 const currentSubagents = computed(() => {
@@ -498,14 +527,19 @@ function clearTransientState(): void {
   lastEmittedProjectsSig = ''
   lastEmittedUISig = ''
   lastEmittedSubagentsSig = ''
-  lastEmittedPullRequestsSig = ''
+  lastEmittedPullRequestsSig = null
+  lastEmittedPullRequestsCount = 0
   lastEmittedTurnSig = ''
+  pullRequestsFetchSeq++
+  pullRequestsController?.abort()
+  pullRequestsController = null
   hasEarlierMessages.value = false
   loadingEarlier.value = false
   earlierError.value = ''
 }
 
 function startFollow(api: ApiClient, name: string, id: string, state: ChatState, controller: AbortController): void {
+  let sawReconnect = false
   void followSession({
     state,
     open: (after, signal, onOpen) => api.events(name, id, after, signal, onOpen),
@@ -516,13 +550,21 @@ function startFollow(api: ApiClient, name: string, id: string, state: ChatState,
     onStatus: (status, error) => {
       if (follow !== controller) return
       followStatus.value = status
-      if (status === 'live') loadError.value = ''
-      else if (status === 'closed' && error) {
+      if (status === 'live') {
+        loadError.value = ''
+        if (sawReconnect) {
+          sawReconnect = false
+          void refreshPullRequests(id)
+        }
+      } else if (status === 'reconnecting') {
+        sawReconnect = true
+        if (error && !messagesHasSnapshot.value) loadError.value = (error as Error).message
+      } else if (status === 'closed' && error) {
         if (isNotFound(error) || isForbidden(error)) {
           invalidateCachedThread(api.cluster, name, id)
         }
         loadError.value = (error as Error).message
-      } else if (status === 'reconnecting' && error && !messagesHasSnapshot.value) loadError.value = (error as Error).message
+      }
     },
     fatal: isFatalStreamError,
   }, controller.signal)
@@ -571,7 +613,6 @@ async function loadEarlierMessages(): Promise<void> {
     }
     const nextOldest = oldestItemSeq(state)
     hasEarlierMessages.value = page.items.length >= SNAPSHOT_LIMIT && nextOldest > 1 && nextOldest < before
-    emitPullRequests(pullRequestsOf(state))
     chatVersion.value++
     await nextTick()
     if (el && log.value === el && chat.value === state) {
@@ -605,7 +646,8 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     emitSessionProjects('', [])
     lastEmittedUISig = ''
     lastEmittedSubagentsSig = ''
-    lastEmittedPullRequestsSig = ''
+    lastEmittedPullRequestsSig = null
+    lastEmittedPullRequestsCount = 0
     lastEmittedTurnSig = ''
     emit('ui-artifacts-change', [])
     emit('subagents-change', [])
@@ -622,10 +664,8 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     ?? (chat.value?.session?.id === id ? chat.value.session : { id })
   const knownProjects = resolveSessionProjects(api.cluster, name, existingSession)
   if (knownProjects.length) persistedProjectsBySession.set(id, knownProjects)
-  const knownPullRequests = existingSession && 'settings' in existingSession ? pullRequestsFromSession(existingSession) : []
   if (!cached) {
     emitSessionProjects(id, knownProjects)
-    if (knownPullRequests.length) emitPullRequests(knownPullRequests)
   }
   const controller = new AbortController()
   follow = controller
@@ -655,7 +695,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     }
     emitUIArtifacts(uiArtifactsOf(cached.state))
     emitSubagents(subagentsOf(cached.state))
-    emitPullRequests(pullRequestsOf(cached.state))
+    void refreshPullRequests(id)
     hasEarlierMessages.value = cached.hasEarlierMessages
     runIDs.value = new Map(cached.runIDs)
     chat.value = cached.state
@@ -751,7 +791,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
       seedSeenSetsFromState(state, opts)
       emitUIArtifacts(uiArtifactsOf(state))
       emitSubagents(subagentsOf(state))
-      emitPullRequests(pullRequestsOf(state))
+      void refreshPullRequests(id)
       const oldest = oldestItemSeq(state)
       hasEarlierMessages.value = snapshot.items.length >= SNAPSHOT_LIMIT && oldest > 1
       const boundProjects = hydrateSnapshotMetadata(api, name, id, snapshot)
@@ -972,7 +1012,6 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
   const currentUI = uiArtifactsOf(state)
   emitUIArtifacts(currentUI)
   emitSubagents(subagentsOf(state))
-  emitPullRequests(pullRequestsOf(state))
   const uiByItemID = new Map(currentUI.map(ui => [ui.itemID, ui]))
   for (const item of state.items.values()) {
     if (item.type !== 'tool_call' || item.status !== 'completed') continue
@@ -1137,6 +1176,29 @@ watch([() => chat.value?.sessionID ?? '', sessionHydrated, () => turn.value?.id 
   if (current.activeTurnID === nextID && current.activeTurnStatus === nextStatus && current.activeRequestKind === nextRequestKind) return
   sessions.value.splice(index, 1, { ...current, activeTurnID: nextID, activeTurnStatus: nextStatus, activeRequestKind: nextRequestKind })
 }, { immediate: true })
+
+watch(
+  () => {
+    chatVersion.value
+    const id = sessionID.value
+    const state = chat.value
+    if (!id || !state || state.sessionID !== id) return [id, 0, ''] as const
+    return [id, state.pullRequestsVersion ?? 0, activeTurn(state)?.status ?? ''] as const
+  },
+  ([id, prVer, turnStatus], prev) => {
+    if (!id || !sessionHydrated.value) return
+    const [prevID, prevPRVer, prevTurnStatus] = prev ?? ['', 0, '']
+    if (id !== prevID) return
+    const prChanged = prVer > prevPRVer
+    const state = chat.value
+    const hasWorktreeWorkspace = edgeWorkspaceFromSession(state?.session)?.mode === 'worktree'
+      || Boolean((state?.session?.runtimeState as { harness?: { folderWorkspace?: { branch?: string } } } | undefined)?.harness?.folderWorkspace?.branch)
+    const turnSettled = (prevTurnStatus === 'running' || prevTurnStatus === 'queued') && turnStatus !== 'running' && turnStatus !== 'queued'
+    if (prChanged || (turnSettled && (lastEmittedPullRequestsCount > 0 || hasWorktreeWorkspace))) {
+      void refreshPullRequests(id)
+    }
+  },
+)
 
 // ---- the route ----------------------------------------------------------------
 

@@ -37,6 +37,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
@@ -76,6 +77,8 @@ type verb struct {
 var (
 	methodGet  = []string{http.MethodGet}
 	methodPost = []string{http.MethodPost}
+	// methodGetDelete allows reading or dismissing a resource on the verb.
+	methodGetDelete = []string{http.MethodGet, http.MethodDelete}
 	// methodAny leaves the method to the handler, which says what it takes.
 	methodAny = []string{http.MethodGet, http.MethodPost, http.MethodDelete}
 )
@@ -100,6 +103,8 @@ var verbs = map[string]map[string]verb{
 		"wake":                  {methods: methodPost, handler: (*Server).wakeAgent},
 		"update-subagent-group": {methods: methodPost, handler: (*Server).updateSubagentGroup},
 		"children":              {methods: methodGet, handler: (*Server).listChildren},
+		// Server-tracked pull requests per session (pull_request_verbs.go).
+		"pull-requests": {methods: methodGetDelete, handler: (*Server).sessionPullRequests},
 	},
 	"runs": {
 		"cancel": {methods: methodPost, handler: (*Server).cancelRun},
@@ -186,6 +191,8 @@ type Options struct {
 	EdgeWorkspaces EdgeWorkspaces
 	// Subagents serves resolve-turn, wake, update-subagent-group, children, and granted steer.
 	Subagents Subagents
+	// PullRequests serves GET/DELETE agents/{name}/pull-requests.
+	PullRequests SessionPullRequests
 	// MCPAppDigests are the app HTML digests the operator reviewed, by
 	// ToolConnection; empty shows no app.
 	MCPAppDigests mcpapps.Approved
@@ -294,8 +301,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !slices.Contains(v.methods, r.Method) {
-		w.Header().Set("Allow", v.methods[0])
-		writeStatus(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "this verb answers "+v.methods[0])
+		allowed := strings.Join(v.methods, ", ")
+		w.Header().Set("Allow", allowed)
+		writeStatus(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "this verb answers "+allowed)
 		return
 	}
 	ws, err := s.opts.Clusters.GetCluster(r.Context(), multicluster.ClusterName(req.Cluster))

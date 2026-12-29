@@ -229,6 +229,7 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 				Turns:              turns,
 				Engine:             eng,
 				Subagents:          eng,
+				PullRequests:       eng,
 				PublicURL:          publicURL,
 				Key:                key,
 				Attachments:        files,

@@ -180,6 +180,8 @@ export function mergeDelegatedPullRequests(
         title: badge.label,
         url: parsed.url,
         state,
+        source: 'delegated',
+        dismissible: false,
       })
     }
   }

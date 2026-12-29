@@ -4034,11 +4034,57 @@ railgrid-addon-agents .agents-overview-toggle:focus-visible {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.agents-pr-row-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.agents-pr-row-item .agents-pr-row {
+  flex: 1 1 auto;
+}
 .agents-pr-row {
   box-sizing: border-box;
   min-width: 0;
   gap: 7px;
   text-decoration: none;
+}
+.agents-pr-row__dismiss {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.1s, color 0.1s, background-color 0.1s;
+}
+.agents-pr-row-item:hover .agents-pr-row__dismiss,
+.agents-pr-row-item:focus-within .agents-pr-row__dismiss,
+.agents-pr-row__dismiss:focus-visible {
+  opacity: 1;
+}
+.agents-pr-row__dismiss:hover,
+.agents-pr-row__dismiss:focus-visible {
+  color: var(--color-danger, #f25f5c);
+  background: var(--color-surface-hover);
+}
+@media (hover: none), (any-pointer: coarse) {
+  .agents-pr-row__dismiss {
+    opacity: 0.75;
+    width: 36px;
+    height: 36px;
+  }
+  .k-ai-mobile-sheet .agents-pr-row__dismiss {
+    width: 44px;
+    height: 44px;
+  }
 }
 .agents-overview-panel__row.agents-pr-row .agents-pr-row__icon.is-merged,
 .agents-overview-panel__row.agents-pr-row:hover .agents-pr-row__icon.is-merged {

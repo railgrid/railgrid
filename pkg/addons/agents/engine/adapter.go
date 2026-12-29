@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
@@ -108,6 +109,9 @@ type Adapter struct {
 	projectLocks         map[string]*sessionProjectLock
 	ensureSessionMu      sync.Mutex
 	ensureSessionLocks   map[string]*sessionProjectLock
+	codePRCacheMu        sync.Mutex
+	codePRCache          map[string]codePRCacheEntry
+	codePRFlight         singleflight.Group
 	sessionFilesResolver func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (folderFilesResolver, error)
 }
 
@@ -196,6 +200,9 @@ func (a *Adapter) Close() {
 	a.titleCancel()
 	a.engine.Close()
 	a.titleWG.Wait()
+	a.codePRCacheMu.Lock()
+	a.codePRCache = nil
+	a.codePRCacheMu.Unlock()
 }
 
 // system is the viewer the add-on acts as: a Run's start, a cancel.
@@ -424,16 +431,19 @@ func (a *Adapter) policy(assistant.Scope) assistantengine.Policy {
 	}
 }
 
-// onSessionDeleted takes a deleted session's delegation grants with it: an
-// add-on granted the session may not wake what is gone, nor hold a grant a
-// session of the same ID made later would answer to.
+// onSessionDeleted takes a deleted session's delegation grants and tracked pull
+// requests with it: an add-on granted the session may not wake what is gone,
+// nor hold a grant a session of the same ID made later would answer to.
 func (a *Adapter) onSessionDeleted(ctx context.Context, scope assistant.Scope, id string) {
 	if a.hooks == nil || a.hooks.Store == nil || scope.Owner == "" || id == "" {
 		return
 	}
+	logger := klog.FromContext(ctx)
 	if err := a.hooks.Store.DeleteDelegationGrantsBySession(ctx, scope.Cluster, scope.Owner, id); err != nil {
-		logger := klog.FromContext(ctx)
 		logger.Error(err, "deleting a deleted session's delegation grants", "cluster", scope.Cluster, "agent", scope.Owner, "session", id)
+	}
+	if err := a.hooks.Store.DeleteSessionPullRequestsBySession(ctx, scope.Cluster, scope.Owner, id); err != nil {
+		logger.Error(err, "deleting a deleted session's pull requests", "cluster", scope.Cluster, "agent", scope.Owner, "session", id)
 	}
 }
 
@@ -574,6 +584,9 @@ func (a *Adapter) Purge(ctx context.Context, cluster string, agent *agentsv1alph
 		}
 		if err := a.hooks.Store.DeleteDelegationGrantsByAgent(ctx, cluster, agent.Name); err != nil {
 			return fmt.Errorf("deleting the agent's delegation grants: %w", err)
+		}
+		if err := a.hooks.Store.DeleteSessionPullRequestsByAgent(ctx, cluster, agent.Name); err != nil {
+			return fmt.Errorf("deleting the agent's pull requests: %w", err)
 		}
 	}
 	return nil

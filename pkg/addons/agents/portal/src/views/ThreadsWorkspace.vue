@@ -3699,7 +3699,39 @@ function onSubagentsChange(items: SubagentCall[]): void {
 
 function onPullRequestsChange(items: TrackedPullRequest[]): void {
   if (drilledChild.value) return
-  activeThreadPullRequests.value = items
+  const agent = activeAgent.value
+  const sid = activeSessionID.value
+  activeThreadPullRequests.value = agent && sid && dismissingPRKeys.size
+    ? items.filter(item => !dismissingPRKeys.has(`${agent}:${sid}:${item.key}`))
+    : items
+}
+
+const dismissingPRKeys = new Set<string>()
+
+async function dismissPullRequest(pr: TrackedPullRequest): Promise<void> {
+  const agent = activeAgent.value
+  const sid = activeSessionID.value
+  if (!agent || !sid || drilledChild.value || pr.dismissible === false) return
+  const token = `${agent}:${sid}:${pr.key}`
+  if (dismissingPRKeys.has(token)) return
+  dismissingPRKeys.add(token)
+  const idx = activeThreadPullRequests.value.findIndex(item => item.key === pr.key)
+  activeThreadPullRequests.value = activeThreadPullRequests.value.filter(item => item.key !== pr.key)
+  try {
+    await props.api.dismissSessionPullRequest(agent, sid, pr.key)
+  } catch (error) {
+    if (activeAgent.value === agent && activeSessionID.value === sid && !activeThreadPullRequests.value.some(item => item.key === pr.key)) {
+      const next = [...activeThreadPullRequests.value]
+      const insertAt = idx >= 0 ? Math.min(idx, next.length) : next.length
+      next.splice(insertAt, 0, pr)
+      activeThreadPullRequests.value = next
+    }
+    if (!unmounted) {
+      toast('error', error instanceof Error ? `Could not remove pull request: ${error.message}` : 'Could not remove pull request.')
+    }
+  } finally {
+    dismissingPRKeys.delete(token)
+  }
 }
 
 function openSubagentByID(subagentID: string): void {
@@ -5677,11 +5709,13 @@ function isGroupExpanded(key: string): boolean {
               :project="activeProject"
               :projects="activeThreadProjects"
               :pull-requests="mergedPullRequests"
+              :can-dismiss-pull-requests="Boolean(activeSessionID && !drilledChild)"
               :can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild)"
               @open-project="emit('navigate', { kind: 'project', name: activeProjectName })"
               @select-project="selectWorkbenchProject"
               @share="shareDialogOpen = true"
               @unlink="unlinkActiveProject"
+              @dismiss-pull-request="dismissPullRequest"
             />
             <LocalProjectOverviewPopover
               v-else-if="activeLocalProjectOverview && !mobileViewport"
@@ -5692,17 +5726,21 @@ function isGroupExpanded(key: string): boolean {
               :branch="activeLocalProjectOverview.branch"
               :folders="activeLocalProjectOverview.folders"
               :pull-requests="mergedPullRequests"
+              :can-dismiss-pull-requests="Boolean(activeSessionID && !drilledChild)"
               :can-open-code="Boolean(activeSessionID)"
               :allow-new-thread="Boolean(activeLocalProjectOverview.localProject)"
               :can-manage-on-edge="Boolean(activeLocalProjectOverview.edgeName)"
               @open-code="openLocalCodeTab"
               @new-thread="startThreadInActiveLocalProject"
               @manage-edge="openActiveEdgeDetail"
+              @dismiss-pull-request="dismissPullRequest"
             />
             <ThreadOverviewPopover
               v-else-if="mergedPullRequests.length && !mobileViewport"
               :pull-requests="mergedPullRequests"
+              :can-dismiss-pull-requests="Boolean(activeSessionID && !drilledChild)"
               :session-key="activeSessionID"
+              @dismiss-pull-request="dismissPullRequest"
             />
 
             <button
@@ -6441,7 +6479,9 @@ function isGroupExpanded(key: string): boolean {
         <div class="k-ai-mobile-sheet__divider" role="separator" />
         <ThreadPullRequestsSection
           :pull-requests="mergedPullRequests"
+          :can-dismiss="Boolean(activeSessionID && !drilledChild)"
           @select="mobileDetailsOpen = false"
+          @dismiss="dismissPullRequest"
         />
       </template>
 

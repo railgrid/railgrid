@@ -606,3 +606,210 @@ func (s *Store) DeleteDelegationGrantsByAgent(ctx context.Context, cluster, pare
 	_, err := s.db.ExecContext(ctx, `DELETE FROM agents_delegation_grants WHERE cluster = $1 AND parent_agent = $2`, cluster, parentAgent)
 	return err
 }
+
+var upsertSessionPullRequestSQL = buildUpsertSessionPullRequestSQL()
+
+func buildUpsertSessionPullRequestSQL() string {
+	excludedRank := store.PullRequestSourceRankSQL("EXCLUDED.source")
+	existingRank := store.PullRequestSourceRankSQL("agents_session_pull_requests.source")
+	return fmt.Sprintf(`
+		INSERT INTO agents_session_pull_requests (
+			cluster, agent_name, session_id, pr_key, url, provider, host, owner, repo,
+			pr_number, title, title_priority, state, source, last_seen_seq, dismissed, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9,
+			$10, $11, $12, $13, $14, $15, false, COALESCE($16::timestamptz, now())
+		)
+		ON CONFLICT (cluster, agent_name, session_id, pr_key) DO UPDATE SET
+			url = CASE WHEN EXCLUDED.url <> '' THEN EXCLUDED.url ELSE agents_session_pull_requests.url END,
+			provider = CASE WHEN EXCLUDED.provider <> '' THEN EXCLUDED.provider ELSE agents_session_pull_requests.provider END,
+			host = CASE WHEN EXCLUDED.host <> '' THEN EXCLUDED.host ELSE agents_session_pull_requests.host END,
+			owner = CASE WHEN EXCLUDED.owner <> '' THEN EXCLUDED.owner ELSE agents_session_pull_requests.owner END,
+			repo = CASE WHEN EXCLUDED.repo <> '' THEN EXCLUDED.repo ELSE agents_session_pull_requests.repo END,
+			pr_number = CASE WHEN EXCLUDED.pr_number > 0 THEN EXCLUDED.pr_number ELSE agents_session_pull_requests.pr_number END,
+			title = CASE
+				WHEN EXCLUDED.title <> '' AND EXCLUDED.title_priority >= agents_session_pull_requests.title_priority
+				THEN EXCLUDED.title
+				ELSE agents_session_pull_requests.title
+			END,
+			title_priority = CASE
+				WHEN EXCLUDED.title <> '' AND EXCLUDED.title_priority >= agents_session_pull_requests.title_priority
+				THEN EXCLUDED.title_priority
+				ELSE agents_session_pull_requests.title_priority
+			END,
+			state = CASE WHEN EXCLUDED.state <> '' THEN EXCLUDED.state ELSE agents_session_pull_requests.state END,
+			source = CASE
+				WHEN EXCLUDED.source = '' THEN agents_session_pull_requests.source
+				WHEN agents_session_pull_requests.source = '' THEN EXCLUDED.source
+				WHEN %s >= %s
+				THEN EXCLUDED.source
+				ELSE agents_session_pull_requests.source
+			END,
+			last_seen_seq = GREATEST(agents_session_pull_requests.last_seen_seq, EXCLUDED.last_seen_seq),
+			updated_at = GREATEST(agents_session_pull_requests.updated_at, EXCLUDED.updated_at)
+		WHERE NOT agents_session_pull_requests.dismissed
+		  AND (
+			(EXCLUDED.url <> '' AND EXCLUDED.url IS DISTINCT FROM agents_session_pull_requests.url)
+			OR (EXCLUDED.provider <> '' AND EXCLUDED.provider IS DISTINCT FROM agents_session_pull_requests.provider)
+			OR (EXCLUDED.host <> '' AND EXCLUDED.host IS DISTINCT FROM agents_session_pull_requests.host)
+			OR (EXCLUDED.owner <> '' AND EXCLUDED.owner IS DISTINCT FROM agents_session_pull_requests.owner)
+			OR (EXCLUDED.repo <> '' AND EXCLUDED.repo IS DISTINCT FROM agents_session_pull_requests.repo)
+			OR (EXCLUDED.pr_number > 0 AND EXCLUDED.pr_number IS DISTINCT FROM agents_session_pull_requests.pr_number)
+			OR (EXCLUDED.title <> '' AND EXCLUDED.title_priority >= agents_session_pull_requests.title_priority AND (EXCLUDED.title IS DISTINCT FROM agents_session_pull_requests.title OR EXCLUDED.title_priority IS DISTINCT FROM agents_session_pull_requests.title_priority))
+			OR (EXCLUDED.state <> '' AND EXCLUDED.state IS DISTINCT FROM agents_session_pull_requests.state)
+			OR (EXCLUDED.source <> '' AND (agents_session_pull_requests.source = '' OR %s >= %s) AND EXCLUDED.source IS DISTINCT FROM agents_session_pull_requests.source)
+			OR EXCLUDED.last_seen_seq > agents_session_pull_requests.last_seen_seq
+		  )
+		RETURNING 1`, excludedRank, existingRank, excludedRank, existingRank)
+}
+
+func (s *Store) UpsertSessionPullRequests(ctx context.Context, cluster, agentName, sessionID string, prs []store.SessionPullRequest) (bool, error) {
+	if cluster == "" || agentName == "" || sessionID == "" {
+		return false, invalid("cluster, agent name and session id")
+	}
+	// PrepareSessionPullRequestUpserts validates rows and sorts by primary key
+	// before locking rows to prevent Postgres 40P01 deadlocks on concurrent upserts.
+	filtered := store.PrepareSessionPullRequestUpserts(prs)
+	if len(filtered) == 0 {
+		return false, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	changed := false
+	for _, pr := range filtered {
+		var updatedAt any
+		if !pr.UpdatedAt.IsZero() {
+			updatedAt = pr.UpdatedAt.UTC()
+		}
+		var one int
+		err := tx.QueryRowContext(ctx, upsertSessionPullRequestSQL,
+			cluster, agentName, sessionID, pr.Key, pr.URL, pr.Provider, pr.Host, pr.Owner, pr.Repo,
+			pr.Number, pr.Title, pr.TitlePriority, pr.State, pr.Source, pr.LastSeenSeq, updatedAt,
+		).Scan(&one)
+		if err == nil {
+			changed = true
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("upsert session pull request: %w", err)
+		}
+	}
+
+	res, err := tx.ExecContext(ctx, `
+		DELETE FROM agents_session_pull_requests
+		WHERE cluster = $1 AND agent_name = $2 AND session_id = $3 AND NOT dismissed
+		  AND pr_key IN (
+			SELECT pr_key FROM agents_session_pull_requests
+			WHERE cluster = $1 AND agent_name = $2 AND session_id = $3 AND NOT dismissed
+			ORDER BY last_seen_seq DESC, updated_at DESC, pr_number DESC, pr_key ASC
+			OFFSET $4
+		  )`,
+		cluster, agentName, sessionID, store.MaxTrackedPullRequests,
+	)
+	if err != nil {
+		return false, fmt.Errorf("prune session pull requests: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		changed = true
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return changed, nil
+}
+
+func (s *Store) ListSessionPullRequests(ctx context.Context, cluster, agentName, sessionID string, includeDismissed bool) ([]store.SessionPullRequest, error) {
+	if cluster == "" || agentName == "" || sessionID == "" {
+		return nil, invalid("cluster, agent name and session id")
+	}
+	query := `
+		SELECT pr_key, url, provider, host, owner, repo, pr_number, title, title_priority, state, source, last_seen_seq, dismissed, updated_at
+		FROM agents_session_pull_requests
+		WHERE cluster = $1 AND agent_name = $2 AND session_id = $3`
+	if !includeDismissed {
+		query += ` AND NOT dismissed`
+	}
+	query += ` ORDER BY last_seen_seq DESC, updated_at DESC, pr_number DESC, pr_key ASC`
+	rows, err := s.db.QueryContext(ctx, query, cluster, agentName, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []store.SessionPullRequest{}
+	for rows.Next() {
+		var pr store.SessionPullRequest
+		if err := rows.Scan(
+			&pr.Key, &pr.URL, &pr.Provider, &pr.Host, &pr.Owner, &pr.Repo,
+			&pr.Number, &pr.Title, &pr.TitlePriority, &pr.State, &pr.Source, &pr.LastSeenSeq, &pr.Dismissed, &pr.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, pr)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DismissSessionPullRequest(ctx context.Context, cluster, agentName, sessionID string, pr store.SessionPullRequest) error {
+	pr.Key = strings.TrimSpace(pr.Key)
+	if cluster == "" || agentName == "" || sessionID == "" || pr.Key == "" {
+		return invalid("cluster, agent name, session id and pr key")
+	}
+	if len(pr.Key) > store.MaxPullRequestKeyLength {
+		return invalid("pr key length")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO agents_session_pull_requests (
+			cluster, agent_name, session_id, pr_key, url, provider, host, owner, repo,
+			pr_number, title, title_priority, state, source, last_seen_seq, dismissed, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9,
+			$10, $11, $12, $13, $14, $15, true, now()
+		)
+		ON CONFLICT (cluster, agent_name, session_id, pr_key) DO UPDATE SET
+			dismissed = true,
+			updated_at = now()`,
+		cluster, agentName, sessionID, pr.Key, pr.URL, pr.Provider, pr.Host, pr.Owner, pr.Repo,
+		pr.Number, pr.Title, pr.TitlePriority, pr.State, pr.Source, pr.LastSeenSeq,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM agents_session_pull_requests
+		WHERE cluster = $1 AND agent_name = $2 AND session_id = $3 AND dismissed
+		  AND pr_key IN (
+			SELECT pr_key FROM agents_session_pull_requests
+			WHERE cluster = $1 AND agent_name = $2 AND session_id = $3 AND dismissed
+			ORDER BY updated_at DESC, pr_key ASC
+			OFFSET $4
+		  )`,
+		cluster, agentName, sessionID, store.MaxDismissedPullRequests,
+	); err != nil {
+		return fmt.Errorf("prune dismissed pull requests: %w", err)
+	}
+	return tx.Commit()
+}
+
+func (s *Store) DeleteSessionPullRequestsBySession(ctx context.Context, cluster, agentName, sessionID string) error {
+	if cluster == "" || agentName == "" || sessionID == "" {
+		return invalid("cluster, agent name and session id")
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agents_session_pull_requests WHERE cluster = $1 AND agent_name = $2 AND session_id = $3`, cluster, agentName, sessionID)
+	return err
+}
+
+func (s *Store) DeleteSessionPullRequestsByAgent(ctx context.Context, cluster, agentName string) error {
+	if cluster == "" || agentName == "" {
+		return invalid("cluster and agent name")
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agents_session_pull_requests WHERE cluster = $1 AND agent_name = $2`, cluster, agentName)
+	return err
+}

@@ -236,6 +236,12 @@ spec:
     - list
     - watch
   - group: code.railgrid.ai
+    resource: pullrequests
+    verbs:
+    - get
+    - list
+    - watch
+  - group: code.railgrid.ai
     resource: packages
     verbs:
     - get
@@ -417,6 +423,15 @@ spec:
   - group: agents.ai.railgrid.ai
     name: agents/children
     schema: v261226-f9c813a59.children.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/pull-requests
+    schema: v261229-6b1babcfe.pull-requests.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:

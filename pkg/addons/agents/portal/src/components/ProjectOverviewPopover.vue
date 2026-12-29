@@ -20,6 +20,7 @@ const props = defineProps<{
   project?: ProjectSummary
   projects?: ReadonlyArray<{ name: string; project?: ProjectSummary }>
   pullRequests?: readonly TrackedPullRequest[]
+  canDismissPullRequests?: boolean
   allowNewThread?: boolean
   canUnlink?: boolean
 }>()
@@ -30,6 +31,7 @@ const emit = defineEmits<{
   share: []
   unlink: []
   'new-thread': []
+  'dismiss-pull-request': [pr: TrackedPullRequest]
 }>()
 
 const open = ref(false)
@@ -225,7 +227,9 @@ onBeforeUnmount(() => {
           <ThreadPullRequestsSection
             v-if="pullRequests?.length"
             :pull-requests="pullRequests"
+            :can-dismiss="canDismissPullRequests"
             @select="close"
+            @dismiss="emit('dismiss-pull-request', $event)"
           />
 
           <div v-if="hasMultipleProjects" class="agents-overview-panel__section">

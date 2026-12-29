@@ -72,6 +72,8 @@ describe('delegatedWorkbench', () => {
     expect(prs).toHaveLength(1)
     expect(prs[0].number).toBe(5)
     expect(prs[0].state).toBe('open')
+    expect(prs[0].source).toBe('delegated')
+    expect(prs[0].dismissible).toBe(false)
 
     const terminalPrs = mergeDelegatedPullRequests([], [
       { ...groups[0], groupStatus: { label: 'Merged', tone: 'success', badges: [{ label: 'PR #6', href: 'https://github.com/org/repo/pull/6' }] } },

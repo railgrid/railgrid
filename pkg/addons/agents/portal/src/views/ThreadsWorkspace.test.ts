@@ -1591,12 +1591,15 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(agentDetailSource).toContain(':can-open-attachment-in-workbench="!workspaceCompact"')
   })
 
-  it('wires tracked Pull Requests in AgentChat, Overview popovers, ThreadsWorkspace, and AgentDetail without auto-opening the workbench', () => {
-    expect(chatSource).toContain('pullRequestsOf')
+  it('wires server-tracked Pull Requests in AgentChat, Overview popovers, ThreadsWorkspace, and AgentDetail without auto-opening the workbench', () => {
+    expect(chatSource).toContain('listSessionPullRequests')
+    expect(chatSource).not.toContain('pullRequestsOf')
+    expect(chatSource).not.toContain('extractPullRequestsFromItems')
     expect(chatSource).toContain("emit('pull-requests-change', [])")
     expect(chatSource).toContain("emit('pull-requests-change', items)")
 
     expect(workspaceSource).toContain('@pull-requests-change="onPullRequestsChange"')
+    expect(workspaceSource).toContain('dismissSessionPullRequest')
     expect(workspaceSource).toContain(':pull-requests="mergedPullRequests"')
     expect(workspaceSource).toContain('<ThreadOverviewPopover')
     expect(workspaceSource).toContain('@open-pull-request="openPullRequestExternal"')
@@ -1605,9 +1608,14 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(onPRsFn).not.toContain('workspaceOpen.value = true')
 
     expect(agentDetailSource).toContain('@pull-requests-change="onPullRequestsChange"')
+    expect(agentDetailSource).toContain('dismissSessionPullRequest')
     expect(agentDetailSource).toContain(':pull-requests="activeThreadPullRequests"')
     expect(agentDetailSource).toContain('<ThreadOverviewPopover')
     expect(agentDetailSource).toContain('@open-pull-request="openPullRequestExternal"')
+
+    const prSectionSource = readFileSync(new URL('../components/ThreadPullRequestsSection.vue', import.meta.url), 'utf8')
+    expect(prSectionSource).toContain(':href="safeExternalHref(pr.url) ?? undefined"')
+    expect(prSectionSource).toContain(':aria-label="`Remove ${formatPullRequestNumber(pr)} from thread`"')
   })
 
   it('defers session title persistence to the server while keeping a first-line preview locally', () => {
@@ -6843,8 +6851,8 @@ describe('stale thread cache freshness preservation on click', () => {
         'SNAPSHOT_LIMIT', 'COLD_SKELETON_DELAY_MS', 'persistCurrentThreadToCache', 'closeFollow',
         'clearTransientState', 'clearColdSkeletonTimer', 'seedSeenSetsFromState', 'hydrateSnapshotMetadata',
         'resolveSessionProjects', 'projectsFromSession', 'setSessionProjectsCache', 'emitSessionProjects',
-        'pullRequestsFromSession', 'emitUIArtifacts', 'emitSubagents', 'emitPullRequests', 'uiArtifactsOf',
-        'subagentsOf', 'pullRequestsOf', 'startFollow', 'hasTriggeredTurns', 'loadRunLinks', 'emptyChatState',
+        'emitUIArtifacts', 'emitSubagents', 'emitPullRequests', 'refreshPullRequests', 'uiArtifactsOf',
+        'subagentsOf', 'startFollow', 'hasTriggeredTurns', 'loadRunLinks', 'emptyChatState',
         'loadWithRetry', 'applySnapshot', 'oldestItemSeq', 'isFatalStreamError', 'isNotFound', 'isForbidden',
         'clearPendingTitle',
         `let follow = null; let coldSkeletonTimer = null; let lastEmittedUISig = ''; let lastEmittedSubagentsSig = ''; let lastEmittedPullRequestsSig = ''; let lastEmittedTurnSig = '';
@@ -6858,8 +6866,8 @@ describe('stale thread cache freshness preservation on click', () => {
         1000, 120, () => {}, () => {},
         () => {}, () => {}, () => {}, () => [],
         () => [], () => [], () => {}, () => {},
-        () => [], () => {}, () => {}, () => {}, () => [],
-        () => [], () => [], startFollowSpy, () => false, () => {}, emptyChatState,
+        () => {}, () => {}, () => {}, () => {}, () => [],
+        () => [], startFollowSpy, () => false, () => {}, emptyChatState,
         loadWithRetrySpy, () => {}, () => 1, () => false, () => false, () => false,
         () => {},
       )) as { openSession: (id: string) => void }

@@ -20,6 +20,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 	t.Run("run options", func(t *testing.T) { runOptions(t, newStore(t)) })
 	t.Run("channels", func(t *testing.T) { channels(t, newStore(t)) })
 	t.Run("delegation grants", func(t *testing.T) { delegationGrants(t, newStore(t)) })
+	t.Run("session pull requests", func(t *testing.T) { sessionPullRequests(t, newStore(t)) })
 }
 
 func memories(t *testing.T, s store.Store) {
@@ -389,5 +391,188 @@ func delegationGrants(t *testing.T, s store.Store) {
 	}
 	if ok, err := s.HasDelegationGrant(ctx, "c1", "system:serviceaccount:ns:sa", "other", "s-3", "alice"); err != nil || !ok {
 		t.Fatalf("grant on another session lost: %v, %v", ok, err)
+	}
+}
+
+func sessionPullRequests(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+	if _, err := s.UpsertSessionPullRequests(ctx, "", "a", "s", nil); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("empty cluster upsert: %v, want ErrInvalid", err)
+	}
+	if _, err := s.ListSessionPullRequests(ctx, "c1", "", "s", false); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("empty agent list: %v, want ErrInvalid", err)
+	}
+	if err := s.DismissSessionPullRequest(ctx, "c1", "a", "s", store.SessionPullRequest{}); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("empty pr key dismiss: %v, want ErrInvalid", err)
+	}
+	if err := s.DismissSessionPullRequest(ctx, "c1", "a", "s", store.SessionPullRequest{Key: strings.Repeat("k", store.MaxPullRequestKeyLength+1)}); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("oversized pr key dismiss: %v, want ErrInvalid", err)
+	}
+
+	// Non-http(s) URLs and oversized keys are rejected on upsert.
+	if changed, err := s.UpsertSessionPullRequests(ctx, "c1", "bad-agent", "s-bad", []store.SessionPullRequest{
+		{Key: "github:github.com/acme/app#1", URL: "javascript:alert(1)", Provider: "github", Host: "github.com", Owner: "acme", Repo: "app", Number: 1},
+		{Key: strings.Repeat("x", store.MaxPullRequestKeyLength+1), URL: "https://github.com/acme/app/pull/2", Provider: "github", Host: "github.com", Owner: "acme", Repo: "app", Number: 2},
+	}); err != nil || changed {
+		t.Fatalf("invalid upsert = %v, %v; want false, nil", changed, err)
+	}
+	if got, err := s.ListSessionPullRequests(ctx, "c1", "bad-agent", "s-bad", true); err != nil || len(got) != 0 {
+		t.Fatalf("expected invalid upserts dropped, got %+v err=%v", got, err)
+	}
+
+	prKey := "github:github.com/acme/app#42"
+	pr1 := store.SessionPullRequest{
+		Key:           prKey,
+		URL:           "https://github.com/acme/app/pull/42",
+		Provider:      "github",
+		Host:          "github.com",
+		Owner:         "acme",
+		Repo:          "app",
+		Number:        42,
+		Title:         "Link title",
+		TitlePriority: 1,
+		State:         "open",
+		Source:        "message",
+		LastSeenSeq:   10,
+		UpdatedAt:     t0,
+	}
+	changed, err := s.UpsertSessionPullRequests(ctx, "c1", "coder", "s-1", []store.SessionPullRequest{pr1})
+	if err != nil || !changed {
+		t.Fatalf("first upsert = %v, %v; want true, nil", changed, err)
+	}
+	// Identical repeat is idempotent.
+	changed, err = s.UpsertSessionPullRequests(ctx, "c1", "coder", "s-1", []store.SessionPullRequest{pr1})
+	if err != nil || changed {
+		t.Fatalf("idempotent upsert = %v, %v; want false, nil", changed, err)
+	}
+	// Zero UpdatedAt repeat with identical semantic fields is still idempotent.
+	noTime := pr1
+	noTime.UpdatedAt = time.Time{}
+	changed, err = s.UpsertSessionPullRequests(ctx, "c1", "coder", "s-1", []store.SessionPullRequest{noTime})
+	if err != nil || changed {
+		t.Fatalf("zero-time idempotent upsert = %v, %v; want false, nil", changed, err)
+	}
+	// Structured title and tool source overwrite link/message; state progresses.
+	pr2 := pr1
+	pr2.Title = "Structured title"
+	pr2.TitlePriority = 2
+	pr2.State = "merged"
+	pr2.Source = "tool"
+	pr2.LastSeenSeq = 12
+	pr2.UpdatedAt = t0.Add(time.Second)
+	changed, err = s.UpsertSessionPullRequests(ctx, "c1", "coder", "s-1", []store.SessionPullRequest{pr2})
+	if err != nil || !changed {
+		t.Fatalf("upgrade upsert = %v, %v; want true, nil", changed, err)
+	}
+	// Lower priority title and lower-rank source must NOT regress.
+	pr3 := pr1
+	pr3.Title = "Should not replace"
+	pr3.TitlePriority = 1
+	pr3.State = ""
+	pr3.Source = "message"
+	pr3.LastSeenSeq = 11
+	pr3.UpdatedAt = t0.Add(2 * time.Second)
+	changed, err = s.UpsertSessionPullRequests(ctx, "c1", "coder", "s-1", []store.SessionPullRequest{pr3})
+	if err != nil || changed {
+		t.Fatalf("lower-priority upsert = %v, %v; want false, nil", changed, err)
+	}
+	listed, err := s.ListSessionPullRequests(ctx, "c1", "coder", "s-1", false)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("list = %+v, %v", listed, err)
+	}
+	if listed[0].Title != "Structured title" || listed[0].State != "merged" || listed[0].Source != "tool" || listed[0].LastSeenSeq != 12 {
+		t.Fatalf("unexpected row: %+v", listed[0])
+	}
+
+	// Additional session/cluster isolation.
+	other := pr1
+	other.UpdatedAt = t0.Add(5 * time.Second)
+	if _, err := s.UpsertSessionPullRequests(ctx, "c1", "reviewer", "s-2", []store.SessionPullRequest{other}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertSessionPullRequests(ctx, "c2", "reviewer", "s-3", []store.SessionPullRequest{other}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dismiss prevents resurrection.
+	if err := s.DismissSessionPullRequest(ctx, "c1", "coder", "s-1", store.SessionPullRequest{Key: prKey}); err != nil {
+		t.Fatal(err)
+	}
+	changed, err = s.UpsertSessionPullRequests(ctx, "c1", "coder", "s-1", []store.SessionPullRequest{{
+		Key: prKey, URL: pr1.URL, Provider: "github", Host: "github.com", Owner: "acme", Repo: "app", Number: 42,
+		Title: "Resurrect?", TitlePriority: 2, State: "open", Source: "code", LastSeenSeq: 99, UpdatedAt: t0.Add(time.Minute),
+	}})
+	if err != nil || changed {
+		t.Fatalf("upsert after dismiss = %v, %v; want false, nil", changed, err)
+	}
+	if active, _ := s.ListSessionPullRequests(ctx, "c1", "coder", "s-1", false); len(active) != 0 {
+		t.Fatalf("dismissed PR returned as active: %+v", active)
+	}
+	if all, _ := s.ListSessionPullRequests(ctx, "c1", "coder", "s-1", true); len(all) != 1 || !all[0].Dismissed {
+		t.Fatalf("expected dismissed tombstone, got %+v", all)
+	}
+	// Dismissing a previously unseen PR creates a tombstone.
+	unseenKey := "github:github.com/acme/app#77"
+	if err := s.DismissSessionPullRequest(ctx, "c1", "coder", "s-1", store.SessionPullRequest{Key: unseenKey}); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := s.ListSessionPullRequests(ctx, "c1", "coder", "s-1", true); len(all) != 2 {
+		t.Fatalf("expected 2 tombstones, got %+v", all)
+	}
+
+	// Cap dismissed tombstones per session at MaxDismissedPullRequests.
+	for i := 1; i <= store.MaxDismissedPullRequests+5; i++ {
+		if err := s.DismissSessionPullRequest(ctx, "c1", "tomb-agent", "s-tomb", store.SessionPullRequest{
+			Key: fmt.Sprintf("github:github.com/acme/tomb#%d", i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tombs, err := s.ListSessionPullRequests(ctx, "c1", "tomb-agent", "s-tomb", true)
+	if err != nil || len(tombs) != store.MaxDismissedPullRequests {
+		t.Fatalf("dismissed tombstones len = %d, err = %v; want %d", len(tombs), err, store.MaxDismissedPullRequests)
+	}
+
+	// Cap active PRs at MaxTrackedPullRequests (50) newest.
+	var batch []store.SessionPullRequest
+	for i := 1; i <= store.MaxTrackedPullRequests+5; i++ {
+		batch = append(batch, store.SessionPullRequest{
+			Key:         fmt.Sprintf("github:github.com/acme/cap#%d", i),
+			URL:         fmt.Sprintf("https://github.com/acme/cap/pull/%d", i),
+			Provider:    "github",
+			Host:        "github.com",
+			Owner:       "acme",
+			Repo:        "cap",
+			Number:      i,
+			Source:      "tool",
+			LastSeenSeq: int64(i),
+			UpdatedAt:   t0.Add(time.Duration(i) * time.Second),
+		})
+	}
+	if changed, err := s.UpsertSessionPullRequests(ctx, "c1", "cap-agent", "s-cap", batch); err != nil || !changed {
+		t.Fatalf("cap upsert = %v, %v", changed, err)
+	}
+	capped, err := s.ListSessionPullRequests(ctx, "c1", "cap-agent", "s-cap", false)
+	if err != nil || len(capped) != store.MaxTrackedPullRequests {
+		t.Fatalf("capped len = %d, err = %v; want %d", len(capped), err, store.MaxTrackedPullRequests)
+	}
+	if capped[0].Number != store.MaxTrackedPullRequests+5 || capped[len(capped)-1].Number != 6 {
+		t.Fatalf("unexpected cap ordering: first=%d last=%d", capped[0].Number, capped[len(capped)-1].Number)
+	}
+
+	// Delete by session and by agent.
+	if err := s.DeleteSessionPullRequestsBySession(ctx, "c1", "cap-agent", "s-cap"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.ListSessionPullRequests(ctx, "c1", "cap-agent", "s-cap", true); len(got) != 0 {
+		t.Fatalf("deleted session PRs remain: %+v", got)
+	}
+	if err := s.DeleteSessionPullRequestsByAgent(ctx, "c1", "reviewer"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.ListSessionPullRequests(ctx, "c1", "reviewer", "s-2", true); len(got) != 0 {
+		t.Fatalf("deleted agent PRs remain: %+v", got)
 	}
 }

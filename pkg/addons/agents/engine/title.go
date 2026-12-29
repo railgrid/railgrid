@@ -70,29 +70,21 @@ func (a *Adapter) syncTurnEndSessionSettings(ctx context.Context, session assist
 		return
 	}
 
-	nextRaw := current.Settings
-	changed := false
 	if !Background(turn.Trigger) && !HasEdgeWorkspace(current) {
 		signals := extractProjectSignals(items)
 		if len(signals) > 0 {
-			if merged, ok := mergeSessionProjectSettings(nextRaw, signals); ok {
-				nextRaw = merged
-				changed = true
+			if merged, ok := mergeSessionProjectSettings(current.Settings, signals); ok {
+				if patch, ok := buildProjectAffinityPatch(current.Settings, merged); ok {
+					if _, err := a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
+						SettingsPatch: patch,
+					}); err != nil {
+						klog.FromContext(syncCtx).V(4).Info("Failed to sync turn-end session project settings", "cluster", current.Scope.Cluster, "sessionID", current.ID, "err", err)
+					}
+				}
 			}
 		}
 	}
-	if merged, ok := mergeSessionPullRequestsSettings(nextRaw, items); ok {
-		nextRaw = merged
-		changed = true
-	}
-	if !changed {
-		return
-	}
-	if _, err := a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
-		Settings: nextRaw,
-	}); err != nil {
-		klog.FromContext(syncCtx).V(4).Info("Failed to sync turn-end session settings", "cluster", current.Scope.Cluster, "sessionID", current.ID, "err", err)
-	}
+	a.syncSessionPullRequests(syncCtx, current, items)
 }
 
 func (a *Adapter) turnItems(ctx context.Context, cluster, sessionID, turnID string, itemSeq int64) ([]assistant.Item, error) {

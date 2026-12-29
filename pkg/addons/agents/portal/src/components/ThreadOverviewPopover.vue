@@ -6,8 +6,13 @@ import ThreadPullRequestsSection from './ThreadPullRequestsSection.vue'
 
 const props = defineProps<{
   pullRequests: readonly TrackedPullRequest[]
+  canDismissPullRequests?: boolean
   threadTitle?: string
   sessionKey?: string
+}>()
+
+const emit = defineEmits<{
+  'dismiss-pull-request': [pr: TrackedPullRequest]
 }>()
 
 const open = ref(false)
@@ -129,7 +134,9 @@ onBeforeUnmount(() => {
           <ThreadPullRequestsSection
             v-if="pullRequests.length"
             :pull-requests="pullRequests"
+            :can-dismiss="canDismissPullRequests"
             @select="close"
+            @dismiss="emit('dismiss-pull-request', $event)"
           />
         </div>
       </Transition>

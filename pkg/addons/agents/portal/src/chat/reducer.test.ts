@@ -1764,6 +1764,13 @@ describe('reducer', () => {
     expect(msg.progress?.focus).toBe('Inspecting ACP stream')
     expect(msg.tools).toHaveLength(0)
 
+    // x.agents.pull_requests increments pullRequestsVersion while item.delta does not.
+    expect(state.pullRequestsVersion ?? 0).toBe(0)
+    applyEvent(state, { sessionID: S, seq: 0, turnID: 't1', type: 'item.delta', data: { delta: 'hi' }, createdAt: at(7) })
+    expect(state.pullRequestsVersion ?? 0).toBe(0)
+    applyEvent(state, { sessionID: S, seq: 0, turnID: '', type: 'x.agents.pull_requests', data: {}, createdAt: at(8) })
+    expect(state.pullRequestsVersion).toBe(1)
+
     // Older history pages do not hydrate settled-turn focus or overwrite live metadata.
     applyHistoryPage(state, {
       turns: [turn('t0', 'completed')],

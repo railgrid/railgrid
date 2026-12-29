@@ -36,6 +36,9 @@ export interface ChatState {
   // events so consumers can distinguish server session replacements from
   // monotonic updatedAt/eventSeq advancement on non-session events.
   sessionMetadataVersion?: number
+  // pullRequestsVersion increments on x.agents.pull_requests ephemeral events
+  // so the UI re-fetches server-tracked PRs without scanning items locally.
+  pullRequestsVersion?: number
   items: Map<string, Item>
   turns: Map<string, Turn>
   requests: Map<string, Request>
@@ -58,11 +61,8 @@ export interface ChatState {
 }
 
 export {
-  extractPullRequestsFromItems,
   formatPullRequestNumber,
   openPullRequestExternal,
-  pullRequestsFromSession,
-  pullRequestsOf,
   pullRequestStateLabel,
 } from './pullRequests'
 
@@ -558,6 +558,9 @@ export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
     case 'x.agents.commands':
     case 'x.agents.context_usage':
       applyTurnMetaEvent(state, event)
+      break
+    case 'x.agents.pull_requests':
+      state.pullRequestsVersion = (state.pullRequestsVersion ?? 0) + 1
       break
     default:
       break
