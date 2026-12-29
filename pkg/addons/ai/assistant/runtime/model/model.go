@@ -28,6 +28,8 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,9 +99,16 @@ type state struct {
 	Parked *parked `json:"parked,omitempty"`
 	Rounds int     `json:"rounds"`
 	// NoProgressCompactions counts consecutive compactions in this turn
-	// without a succeeding mutating/write tool call.
-	NoProgressCompactions int             `json:"noProgressCompactions,omitempty"`
-	Usage                 assistant.Usage `json:"usage"`
+	// without forward progress (a succeeding write or novel read tool call).
+	NoProgressCompactions int `json:"noProgressCompactions,omitempty"`
+	// ProgressSinceCompact reports whether a succeeding write or novel read
+	// tool call occurred since the previous compaction.
+	ProgressSinceCompact bool `json:"progressSinceCompact,omitempty"`
+	// SeenReads records hashed signatures of succeeding read tool calls since
+	// turn start or the last write so repeated reads across compactions do not
+	// count as forward progress.
+	SeenReads map[string]bool `json:"seenReads,omitempty"`
+	Usage     assistant.Usage `json:"usage"`
 }
 
 type parked struct {
@@ -512,6 +521,31 @@ func (l *loop) isWrite(call runtime.ToolCall) bool {
 	return ok && t.Effect == assistant.ToolWrite
 }
 
+func (l *loop) hasWriteTools() bool {
+	for name, t := range l.tools {
+		if !l.disabled[name] && t.Effect == assistant.ToolWrite {
+			return true
+		}
+	}
+	return false
+}
+
+func readCallSignature(name, rawArgs string) string {
+	trimmed := strings.TrimSpace(rawArgs)
+	if trimmed == "" {
+		trimmed = "{}"
+	}
+	canonical := trimmed
+	var decoded any
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err == nil {
+		if b, err := json.Marshal(decoded); err == nil {
+			canonical = string(b)
+		}
+	}
+	sum := sha256.Sum256([]byte(name + "\x00" + canonical))
+	return hex.EncodeToString(sum[:16])
+}
+
 func (l *loop) stopCompactionLoop(ctx context.Context) (runtime.Outcome, error) {
 	if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
 		Content: compactionLoopNotice, Phase: assistant.PhaseFinal, StopReason: runtime.StopReasonCompactionLoop,
@@ -571,8 +605,23 @@ func (l *loop) runBatch(ctx context.Context, batch []runtime.ToolCall) (*runtime
 		if err := l.sink.ToolEnd(ctx, runtime.ToolResult{Call: call, Result: text, Error: failed, Duration: res.duration}); err != nil {
 			return nil, err
 		}
-		if !failed && l.isWrite(call) {
-			l.st.NoProgressCompactions = 0
+		if !failed {
+			switch {
+			case l.isWrite(call):
+				l.st.NoProgressCompactions = 0
+				l.st.ProgressSinceCompact = true
+				l.st.SeenReads = nil
+			case l.isRead(call):
+				sig := readCallSignature(call.Name, call.Arguments)
+				if !l.st.SeenReads[sig] {
+					if l.st.SeenReads == nil {
+						l.st.SeenReads = map[string]bool{}
+					}
+					l.st.SeenReads[sig] = true
+					l.st.ProgressSinceCompact = true
+					l.st.NoProgressCompactions = 0
+				}
+			}
 		}
 		l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: text, Images: res.images})
 		l.st.Pending = l.st.Pending[1:]

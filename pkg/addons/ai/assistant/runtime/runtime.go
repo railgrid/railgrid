@@ -260,8 +260,7 @@ type Outcome struct {
 const StopReasonToolLimit = "tool_limit"
 
 // StopReasonCompactionLoop is AssistantMessage.StopReason when a turn stopped
-// because repeated context compactions occurred without any mutating tool call
-// making progress.
+// because repeated context compactions occurred without forward progress.
 const StopReasonCompactionLoop = "compaction_loop"
 
 // AssistantMessage is one complete model response, reported before its

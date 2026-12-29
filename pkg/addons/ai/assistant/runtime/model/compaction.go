@@ -38,23 +38,28 @@ const compactionAttempts = 3
 
 const (
 	// compactionSteerThreshold is the number of consecutive compactions
-	// without a succeeding mutating/write tool call after which the runtime
-	// injects a steering reminder to stop re-reading and start writing.
+	// without forward progress (a succeeding write or novel read tool call)
+	// after which the runtime injects a steering reminder.
 	compactionSteerThreshold = 2
 
 	// compactionStopThreshold is the number of consecutive compactions without
-	// a succeeding mutating/write tool call after which the runtime exits
-	// cleanly to break a compaction thrash loop.
+	// forward progress after which the runtime exits cleanly to break a
+	// compaction thrash loop.
 	compactionStopThreshold = 4
 )
 
 // compactionSteeringNotice is injected as a synthetic user message after
-// compactionSteerThreshold consecutive no-progress compactions.
+// compactionSteerThreshold consecutive no-progress compactions when the turn
+// has write tools available.
 const compactionSteeringNotice = "System reminder: Context has been compacted multiple times without any mutating tool calls or file edits. Stop re-reading files you already inspected—use the summary above to write or edit changes now, or split the remaining work into a smaller phase and report progress."
+
+// compactionReadOnlySteeringNotice is injected instead of
+// compactionSteeringNotice when the turn has no write tools available.
+const compactionReadOnlySteeringNotice = "System reminder: Context has been compacted multiple times while repeating previously executed read calls. Stop re-reading the same inputs—synthesize what you already gathered from the summary above and answer now."
 
 // compactionLoopNotice is the answer of a turn stopped after reaching
 // compactionStopThreshold consecutive no-progress compactions.
-const compactionLoopNotice = "Stopped after 4 consecutive context compactions without any mutating progress. Split the remaining work into a smaller phase and send a message to continue."
+var compactionLoopNotice = fmt.Sprintf("Stopped after %d consecutive context compactions without new progress. Split the remaining work into a smaller phase and send a message to continue.", compactionStopThreshold)
 
 // errCompactionLoop signals loop.run that a compaction inside loop.ask hit
 // compactionStopThreshold and the turn should exit cleanly.
@@ -130,11 +135,18 @@ func (l *loop) compact(ctx context.Context) error {
 	}
 
 	nextNoProgress := l.st.NoProgressCompactions + 1
+	if l.st.ProgressSinceCompact {
+		nextNoProgress = 0
+	}
+	steeringNotice := compactionReadOnlySteeringNotice
+	if l.hasWriteTools() {
+		steeringNotice = compactionSteeringNotice
+	}
 	steer := nextNoProgress >= compactionSteerThreshold && nextNoProgress < compactionStopThreshold
 	baseRoom := l.budget() - l.estimateFixed() - tokens(runtime.SummaryPrefix) - tokens(summary)
 	room := baseRoom
 	if steer {
-		room -= tokens(compactionSteeringNotice) + 8
+		room -= tokens(steeringNotice) + 8
 	}
 	retained := recentUserMessages(l.st.Messages, room)
 	latest := latestUser(l.st.Messages)
@@ -152,10 +164,11 @@ func (l *loop) compact(ctx context.Context) error {
 		return err
 	}
 	if steer {
-		replacement = append(replacement, runtime.Message{Role: runtime.RoleUser, Content: compactionSteeringNotice})
+		replacement = append(replacement, runtime.Message{Role: runtime.RoleUser, Content: steeringNotice})
 	}
 	l.st.Messages = replacement
 	l.st.NoProgressCompactions = nextNoProgress
+	l.st.ProgressSinceCompact = false
 	return nil
 }
 
@@ -170,7 +183,7 @@ func (l *loop) estimateFixed() int {
 // isCompactionSteering reports a synthetic steering reminder injected by the
 // compaction thrash guard. Compaction never retains it as user history.
 func isCompactionSteering(m runtime.Message) bool {
-	return m.Role == runtime.RoleUser && m.Content == compactionSteeringNotice
+	return m.Role == runtime.RoleUser && (m.Content == compactionSteeringNotice || m.Content == compactionReadOnlySteeringNotice)
 }
 
 // recentUserMessages keeps the newest user messages that fit in room,
