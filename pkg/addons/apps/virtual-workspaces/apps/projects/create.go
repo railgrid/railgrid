@@ -50,6 +50,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 // createProjectRequest is create-project's and create-project-stream's
@@ -423,7 +424,7 @@ func (s *Server) requestDevelopmentAddon(ctx context.Context, call verbs.Call, p
 	requester := call.Caller
 	var ar *extensionsv1alpha1.AddonRequest
 	var failed error
-	if isServiceAccount(requester) {
+	if virtualworkspace.IsServiceAccount(requester) {
 		person, err := s.personOf(ctx, call, turn)
 		if err != nil {
 			klog.FromContext(ctx).Info("Not asking for a development add-on on an agent's behalf", "project", p.Name, "agent", requester.GetName(), "turn", turn, "reason", err.Error())
@@ -445,12 +446,6 @@ func (s *Server) requestDevelopmentAddon(ctx context.Context, call verbs.Call, p
 	return status.emit("The development add-on " + addonrequests.DevelopmentName(p.Name) + " is asked for; the sandbox serves it once the hub has made it")
 }
 
-// isServiceAccount says whether u is a ServiceAccount, the identity an
-// agent (and any other workload) calls with.
-func isServiceAccount(u user.Info) bool {
-	return u != nil && strings.HasPrefix(u.GetName(), "system:serviceaccount:")
-}
-
 // personOf is the person an agent caller acts for in turn, as OnBehalf
 // checks it. Any failure is addonrequests.ErrNeedsPerson: its detail goes
 // to the log, never to the project.
@@ -465,7 +460,7 @@ func (s *Server) personOf(ctx context.Context, call verbs.Call, turn string) (us
 	if err != nil {
 		return nil, fmt.Errorf("%w (%v)", addonrequests.ErrNeedsPerson, err)
 	}
-	if person == nil || person.GetName() == "" || isServiceAccount(person) {
+	if person == nil || person.GetName() == "" || virtualworkspace.IsServiceAccount(person) {
 		return nil, fmt.Errorf("%w (the turn names no person)", addonrequests.ErrNeedsPerson)
 	}
 	return person, nil

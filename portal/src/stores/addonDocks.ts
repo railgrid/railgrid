@@ -13,7 +13,7 @@ import type { DockMember, DockOpenRequest } from '@/addons/dockContext'
 import { isOrganizationAddon } from '@/addons/addonScript'
 import { sanitizeEdges, sumEdges, type DockEdges } from '@/lib/dockLayout'
 import { authFetch } from '@/auth/session'
-import { listRows, memberRow, membershipsURL, statusMessage } from '@/lib/tenancyApi'
+import { listRows, memberRow, membershipsURL, statusMessage, workspaceDirectoryURL } from '@/lib/tenancyApi'
 import type { MemberRow } from '@/stores/tenant'
 import { useAddonsStore } from './addons'
 import { useAuthStore } from './auth'
@@ -31,6 +31,23 @@ export function dockMember(row: MemberRow): DockMember {
     ...(row.rbacIdentity ? { rbacIdentity: row.rbacIdentity } : {}),
     ...(row.email ? { email: row.email } : {}),
     ...(row.userDisplayName ? { displayName: row.userDisplayName } : {}),
+  }
+}
+
+// directoryDockMember maps one workspace directory entry to DockMember.
+export function directoryDockMember(entry: {
+  userId?: string
+  rbacIdentity?: string
+  email?: string
+  displayName?: string
+}): DockMember | null {
+  const user = entry.userId?.trim() ?? ''
+  if (!user) return null
+  return {
+    user,
+    ...(entry.rbacIdentity ? { rbacIdentity: entry.rbacIdentity } : {}),
+    ...(entry.email ? { email: entry.email } : {}),
+    ...(entry.displayName ? { displayName: entry.displayName } : {}),
   }
 }
 
@@ -138,20 +155,34 @@ export const useAddonDocksStore = defineStore('addonDocks', () => {
     pending.value = next
   }
 
-  // listMembers reads the workspace's members as the signed-in person, and
-  // reuses the answer for a short while. It rejects with what went wrong; a
-  // rejection is not kept. It reads the tenancy API directly rather than the
-  // tenant store, whose failures become the console's error banner.
+  // listMembers reads the workspace's effective member directory as the
+  // signed-in person (falling back to membershipsURL on older hubs returning
+  // 404 or 405), and reuses the answer for a short while. It rejects with what
+  // went wrong; a rejection is not kept. It reads the tenancy API directly
+  // rather than the tenant store, whose failures become the console's error
+  // banner.
   function listMembers(): Promise<DockMember[]> {
     const key = scope.value
+    const targetCluster = cluster.value
+    const cacheKey = `${key}:${targetCluster}`
     const org = tenant.orgUUID ?? ''
     const workspace = tenant.activeWorkspace?.uuid ?? ''
     if (!key || !org || !workspace) return Promise.reject(new Error('No workspace is open.'))
-    if (members && members.scope === key && Date.now() - members.at < MEMBERS_TTL_MS) return members.promise
+    if (members && members.scope === cacheKey && Date.now() - members.at < MEMBERS_TTL_MS) return members.promise
     const entry = {
-      scope: key,
+      scope: cacheKey,
       at: Date.now(),
       promise: (async () => {
+        if (targetCluster) {
+          const dirResp = await authFetch(workspaceDirectoryURL(targetCluster))
+          if (dirResp.ok) {
+            const payload = await dirResp.json() as { members?: Array<{ userId?: string; rbacIdentity?: string; email?: string; displayName?: string }> }
+            return (payload.members ?? []).map(directoryDockMember).filter((m): m is DockMember => m !== null)
+          }
+          if (dirResp.status !== 404 && dirResp.status !== 405) {
+            throw new Error((await statusMessage(dirResp)) || `Could not list the workspace's members (HTTP ${dirResp.status}).`)
+          }
+        }
         const response = await authFetch(membershipsURL(org, workspace))
         if (!response.ok) {
           throw new Error((await statusMessage(response)) || `Could not list the workspace's members (HTTP ${response.status}).`)

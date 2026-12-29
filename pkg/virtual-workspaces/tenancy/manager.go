@@ -23,11 +23,13 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/apiserver/pkg/authentication/user"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
@@ -55,6 +57,11 @@ type WorkspaceOps interface {
 	GetWorkspaceToken(ctx context.Context, orgUUID, wsUUID, name string) (*kcp.WorkspaceToken, error)
 	ListWorkspaceTokens(ctx context.Context, orgUUID, wsUUID string) ([]kcp.WorkspaceToken, error)
 	DeleteWorkspaceToken(ctx context.Context, orgUUID, wsUUID, name string) error
+
+	// AuthorizeWorkspaceDirectory reports whether a verified ServiceAccount
+	// caller may read the member directory of the team workspace (orgUUID,
+	// wsUUID) backed by logical cluster clusterName.
+	AuthorizeWorkspaceDirectory(ctx context.Context, orgUUID, wsUUID, clusterName string, caller user.Info) (bool, error)
 }
 
 // Manager holds what every resource needs: the client for the User,
@@ -92,6 +99,28 @@ type Manager struct {
 	memberCreate keyedMutex
 	// userSearch rate-limits user searches per caller.
 	userSearch *ratelimit.IPRateLimiter
+	// clusterIndex caches Ready Workspace lookups by kcp logical cluster name
+	// for a short TTL so cluster-addressed directory calls (including bogus
+	// cluster IDs) never trigger unbounded full-platform Workspaces().List calls.
+	// The mutex is never held across kcp RPCs; clusterIndexGen guards against
+	// an in-flight list racing with invalidateClusterIndex.
+	clusterIndexMu     sync.Mutex
+	clusterIndexGen    uint64
+	clusterIndex       map[string]*tenancyv1alpha1.Workspace
+	clusterIndexExpiry time.Time
+	clusterIndexSF     singleflight.Group
+	clusterCacheTTL    time.Duration
+	// userSnapshot caches User CR metadata snapshots for a short TTL so
+	// repeated directory reads never trigger unbounded full-platform
+	// Users().List calls. The mutex is never held across kcp RPCs;
+	// userIndexGen guards against an in-flight list racing with
+	// invalidateUserIndex.
+	userIndexMu  sync.Mutex
+	userIndexGen uint64
+	userSnapshot *userMetaSnapshot
+	userIndexSF  singleflight.Group
+	userCacheTTL time.Duration
+	now          func() time.Time
 	// kubeconfig is how this hub's workspaces are reached from outside.
 	kubeconfig kubeconfig.Options
 	// awaitBudget is how long a call waits for the controllers to make what
@@ -104,7 +133,15 @@ type Manager struct {
 // NewManager builds a Manager. client must target the workspace holding the
 // User, Organization and UserMembershipIndex objects.
 func NewManager(client tenancyclient.TenantsV1alpha1Interface, bootstrapper WorkspaceOps) *Manager {
-	return &Manager{client: client, bootstrapper: bootstrapper, userSearch: newUserSearchLimiter(), awaitBudget: AwaitBudget}
+	return &Manager{
+		client:          client,
+		bootstrapper:    bootstrapper,
+		userSearch:      newUserSearchLimiter(),
+		clusterCacheTTL: defaultClusterCacheTTL,
+		userCacheTTL:    defaultUserCacheTTL,
+		now:             time.Now,
+		awaitBudget:     AwaitBudget,
+	}
 }
 
 // begin resolves the caller of a request.
@@ -300,30 +337,26 @@ func (m *Manager) resolveUser(ctx context.Context, identifier string) (*tenancyv
 // userMeta is the human-facing slice of a User CR that membership views
 // carry alongside the CR name: the kcp RBAC subject, plus email and display
 // name so member lists can label `static-user-47b9dce0…` as an actual person.
+// userMetaSnapshot holds immutable maps from a Users().List call alongside a
+// lock-protected lazy overlay for single-user misses (newly created users or
+// genuine orphans) so new members appear immediately without full relists.
+type userMetaSnapshot struct {
+	fromCache bool
+	active    map[string]userMeta
+	deleting  map[string]bool
+	expiry    time.Time
+
+	extraMu       sync.RWMutex
+	extraActive   map[string]userMeta
+	extraDeleting map[string]bool
+	extraMissing  map[string]bool
+	extraSF       singleflight.Group
+}
+
 type userMeta struct {
 	RBACIdentity string
 	Email        string
 	DisplayName  string
-}
-
-// userMetaByName maps User CR names to their projection metadata in one
-// list call. Best-effort: an empty map on error just omits the optional
-// fields from the views.
-func (m *Manager) userMetaByName(ctx context.Context) map[string]userMeta {
-	out := map[string]userMeta{}
-	list, err := m.client.Users().List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return out
-	}
-	for i := range list.Items {
-		user := &list.Items[i]
-		out[user.Name] = userMeta{
-			RBACIdentity: user.Spec.RBACIdentity,
-			Email:        user.Spec.Email,
-			DisplayName:  user.Spec.Name,
-		}
-	}
-	return out
 }
 
 // inviteEmailRE is deliberately conservative: one "@", no whitespace, a dot

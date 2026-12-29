@@ -341,6 +341,12 @@ func CallerFrom(ctx context.Context) (user.Info, bool) {
 	return genericapirequest.UserFrom(ctx)
 }
 
+// WithCaller puts a verified caller user.Info into ctx, for tests of a handler
+// of Workspaces.
+func WithCaller(ctx context.Context, who user.Info) context.Context {
+	return genericapirequest.WithUser(ctx, who)
+}
+
 // serve turns the chain's view of the request into a Request for h. The path
 // is the one the caller sent: a segment that is empty, "." or "..", or that
 // arrived percent-encoded, is refused rather than reinterpreted.

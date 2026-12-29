@@ -25,6 +25,8 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
 
 // The caller is whoever kcp authenticated, mapped to an account. No account,
@@ -51,5 +53,27 @@ func TestCallerIsTheAccountBehindTheKCPIdentity(t *testing.T) {
 	} {
 		_, err := users.Get(ctx, SelfName, nil)
 		t.Run(name, func(t *testing.T) { wantCode(t, err, http.StatusUnauthorized) })
+	}
+}
+
+func TestWithWorkspaceCallerPropagatesIdentityExtras(t *testing.T) {
+	e := newEnv(t)
+	e.user("alice", func(u *tenancyv1alpha1.User) { u.Spec.Name = "Alice Admin" })
+	e.org("o1")
+	e.workspace("o1", "w1")
+	e.join("alice", "o1", "", admin)
+
+	req, err := resource.Begin(as("alice"), e.client.TenantsV1alpha1())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := withWorkspaceCaller(context.Background(), req, "o1", "w1")
+	who, ok := genericapirequest.UserFrom(ctx)
+	if !ok {
+		t.Fatal("expected user in context")
+	}
+	id := virtualworkspace.CallerIdentityFrom(who)
+	if id.UserID != "alice" || id.Email != "alice@example.com" || id.DisplayName != "Alice Admin" || id.WorkspaceRole != admin {
+		t.Fatalf("unexpected workspace caller identity: %+v", id)
 	}
 }

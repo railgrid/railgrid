@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -101,7 +102,7 @@ func (r *Reviewer) Authenticate(ctx context.Context, cluster, token string) (use
 	sum := sha256.Sum256([]byte(cluster + "\x00" + token))
 	key := hex.EncodeToString(sum[:])
 	if cached, ok := r.tokens.Get(key); ok {
-		return cached.(user.Info), nil
+		return CloneUserInfo(cached.(user.Info)), nil
 	}
 	review := &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token}}
 	if err := r.reviews.TokenReview(ctx, cluster, review); err != nil {
@@ -112,13 +113,16 @@ func (r *Reviewer) Authenticate(ctx context.Context, cluster, token string) (use
 	}
 	extra := map[string][]string{}
 	for name, values := range review.Status.User.Extra {
-		extra[name] = values
+		extra[name] = slices.Clone(values)
 	}
 	who := &user.DefaultInfo{
-		Name: review.Status.User.Username, UID: review.Status.User.UID, Groups: review.Status.User.Groups, Extra: extra,
+		Name:   review.Status.User.Username,
+		UID:    review.Status.User.UID,
+		Groups: slices.Clone(review.Status.User.Groups),
+		Extra:  extra,
 	}
 	r.tokens.Add(key, user.Info(who), reviewTTL)
-	return who, nil
+	return CloneUserInfo(who), nil
 }
 
 // WarrantExtra is the extra attribute in which kcp attaches a warrant to an
@@ -140,10 +144,10 @@ func (r *Reviewer) Allowed(ctx context.Context, cluster string, who user.Info, a
 		if strings.EqualFold(name, WarrantExtra) {
 			continue
 		}
-		extra[name] = values
+		extra[name] = slices.Clone(values)
 	}
 	spec := authorizationv1.SubjectAccessReviewSpec{
-		User: who.GetName(), UID: who.GetUID(), Groups: who.GetGroups(), Extra: extra, ResourceAttributes: &attrs,
+		User: who.GetName(), UID: who.GetUID(), Groups: slices.Clone(who.GetGroups()), Extra: extra, ResourceAttributes: &attrs,
 	}
 	sum := sha256.Sum256([]byte(cluster + "\x00" + spec.String()))
 	key := hex.EncodeToString(sum[:])

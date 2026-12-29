@@ -23,6 +23,7 @@ package resource
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/kcp-dev/virtual-workspace-framework/framework"
@@ -33,6 +34,7 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/util/identity"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
@@ -95,8 +97,18 @@ func ScopeFrom(ctx context.Context) Scope {
 // address, and their memberships.
 type Request struct {
 	// User is the caller's User name.
-	User  string
-	Scope Scope
+	User string
+	// Email, DisplayName and RBACIdentity are taken from the caller's verified
+	// User record.
+	Email        string
+	DisplayName  string
+	RBACIdentity string
+	// Caller is the verified user.Info enriched with canonical Railgrid
+	// identity extras (railgrid.ai/user-id, railgrid.ai/email,
+	// railgrid.ai/display-name, and railgrid.ai/workspace-role when scoped to
+	// a workspace).
+	Caller user.Info
+	Scope  Scope
 	// Rows are the caller's UserMembershipIndex entries.
 	Rows []tenancyv1alpha1.MembershipIndexEntry
 
@@ -104,34 +116,120 @@ type Request struct {
 	prefix string
 }
 
+// AuthenticatedUser wraps a hub-verified user.Info alongside the live
+// User metadata and an optional per-request live membership index snapshot
+// captured during hub authentication (never cached across requests). Because
+// only in-process hub authentication code can construct an AuthenticatedUser,
+// Begin can safely reuse that same request's live resolved identity without
+// repeating the same kcp RPCs, while untrusted headers or arbitrary user.Info
+// values can never forge it.
+type AuthenticatedUser struct {
+	*user.DefaultInfo
+	userName     string
+	email        string
+	displayName  string
+	rbacIdentity string
+	rows         []tenancyv1alpha1.MembershipIndexEntry
+	hasRows      bool
+}
+
+// NewAuthenticatedUser wraps verified with the hub-resolved User record and
+// optional per-request live membership index snapshot.
+func NewAuthenticatedUser(verified user.Info, u *tenancyv1alpha1.User, rows []tenancyv1alpha1.MembershipIndexEntry, hasRows bool) *AuthenticatedUser {
+	if verified == nil || u == nil || u.DeletionTimestamp != nil {
+		return nil
+	}
+	return &AuthenticatedUser{
+		DefaultInfo:  virtualworkspace.CloneUserInfo(verified),
+		userName:     u.Name,
+		email:        u.Spec.Email,
+		displayName:  u.Spec.Name,
+		rbacIdentity: u.Spec.RBACIdentity,
+		rows:         slices.Clone(rows),
+		hasRows:      hasRows,
+	}
+}
+
 // Begin resolves the caller. kcp authenticated the request; the identity it
 // was authenticated as is mapped to the platform User, and nothing the
-// request itself says about who is calling is consulted.
+// request itself says about who is calling is consulted. When the hub
+// authentication layer already resolved the caller live into an
+// *AuthenticatedUser on the same request (never cached across requests),
+// Begin reuses it to avoid duplicate kcp RPCs.
 func Begin(ctx context.Context, client tenancyclient.TenantsV1alpha1Interface) (*Request, error) {
 	info, ok := genericapirequest.UserFrom(ctx)
 	if !ok || info.GetName() == "" || info.GetName() == user.Anonymous {
 		return nil, apierrors.NewUnauthorized("sign in first")
 	}
-	found, err := identity.FindUserByRBACIdentity(ctx, client, info.GetName())
-	if err != nil {
-		return nil, apierrors.NewInternalError(err)
-	}
-	if found == nil || found.DeletionTimestamp != nil {
-		// kcp knows this identity but there is no account behind it: Users
-		// are created by signing in, not on first use. An account being
-		// deleted is already gone for its owner.
-		return nil, apierrors.NewUnauthorized("sign in first")
-	}
 	at, _ := ctx.Value(addressedKey{}).(addressed)
-	req := &Request{User: found.Name, Scope: at.scope, prefix: at.prefix}
-	index, err := client.UserMembershipIndices().Get(ctx, found.Name, metav1.GetOptions{})
-	switch {
-	case err == nil:
-		req.Rows = index.Spec.Entries
-	case !apierrors.IsNotFound(err):
-		return nil, apierrors.NewInternalError(fmt.Errorf("reading memberships: %w", err))
+	var req *Request
+	if hubUser, ok := info.(*AuthenticatedUser); ok && hubUser.userName != "" {
+		req = &Request{
+			User:         hubUser.userName,
+			Email:        hubUser.email,
+			DisplayName:  hubUser.displayName,
+			RBACIdentity: hubUser.rbacIdentity,
+			Scope:        at.scope,
+			prefix:       at.prefix,
+		}
+		if hubUser.hasRows {
+			req.Rows = slices.Clone(hubUser.rows)
+		} else {
+			index, err := client.UserMembershipIndices().Get(ctx, hubUser.userName, metav1.GetOptions{})
+			switch {
+			case err == nil:
+				req.Rows = index.Spec.Entries
+			case !apierrors.IsNotFound(err):
+				return nil, apierrors.NewInternalError(fmt.Errorf("reading memberships: %w", err))
+			}
+		}
+	} else {
+		found, err := identity.FindUserByRBACIdentity(ctx, client, info.GetName())
+		if err != nil {
+			return nil, apierrors.NewInternalError(err)
+		}
+		if found == nil || found.DeletionTimestamp != nil {
+			// kcp knows this identity but there is no account behind it: Users
+			// are created by signing in, not on first use. An account being
+			// deleted is already gone for its owner.
+			return nil, apierrors.NewUnauthorized("sign in first")
+		}
+		req = &Request{
+			User:         found.Name,
+			Email:        found.Spec.Email,
+			DisplayName:  found.Spec.Name,
+			RBACIdentity: found.Spec.RBACIdentity,
+			Scope:        at.scope,
+			prefix:       at.prefix,
+		}
+		index, err := client.UserMembershipIndices().Get(ctx, found.Name, metav1.GetOptions{})
+		switch {
+		case err == nil:
+			req.Rows = index.Spec.Entries
+		case !apierrors.IsNotFound(err):
+			return nil, apierrors.NewInternalError(fmt.Errorf("reading memberships: %w", err))
+		}
 	}
+	var wsRole string
+	if at.scope.Org != "" && at.scope.Workspace != "" {
+		wsRole = req.WorkspaceRole(at.scope.Org, at.scope.Workspace)
+	}
+	req.Caller = virtualworkspace.WithIdentityExtras(info, virtualworkspace.IdentityExtras{
+		Email:         req.Email,
+		UserID:        req.User,
+		DisplayName:   req.DisplayName,
+		WorkspaceRole: wsRole,
+	})
 	return req, nil
+}
+
+// WithRequestCaller returns ctx carrying req.Caller when present, propagating
+// canonical identity extras to downstream handlers.
+func WithRequestCaller(ctx context.Context, req *Request) context.Context {
+	if req == nil || req.Caller == nil {
+		return ctx
+	}
+	return genericapirequest.WithUser(ctx, req.Caller)
 }
 
 // OrgRole is the caller's organization-scope role in org, or "".

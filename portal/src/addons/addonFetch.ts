@@ -15,6 +15,10 @@
 //                                        the hub's MCP service answers it in
 //                                        JSON: one path, read as the user.
 //                                        On the API origin.
+//   /services/tenancy/apis/tenants.railgrid.ai/v1alpha1/workspaces/<cluster>/directory
+//                                        that workspace's read-only member
+//                                        directory (GET only). On the API
+//                                        origin.
 //   /addons/<add-on>/                    the bundle's own files: a core
 //                                        add-on's. On the console's origin,
 //                                        where the hub serves them.
@@ -31,7 +35,7 @@
 // A relative import: this file is built into the add-ons' micro-frontends
 // too, through their @portal alias, where the console's @ alias does not
 // exist.
-import { apiOrigin } from '../lib/apiOrigin'
+import { apiOrigin } from '../lib/apiOrigin.ts'
 
 // Where the hub serves the bundles' files on the console's origin: the same
 // as addonScript.ts CORE_ADDONS_UI and ORGANIZATION_ADDONS_UI (repeated so
@@ -102,6 +106,13 @@ export function skillCatalogPath(cluster: string): string {
   return `/services/mcp/clusters/${encodeURIComponent(cluster)}/skills`
 }
 
+// workspaceDirectoryPath is the workspace's read-only effective member
+// directory on the tenancy service (lib/tenancyApi.ts, repeated so this module
+// stands alone). Strictly GET-only.
+export function workspaceDirectoryPath(cluster: string): string {
+  return `/services/tenancy/apis/tenants.railgrid.ai/v1alpha1/workspaces/${encodeURIComponent(cluster)}/directory`
+}
+
 function filesPrefix(addon: string, organization: string): string {
   return organization
     ? `${ORGANIZATION_ADDONS_UI}/${encodeURIComponent(organization)}/${encodeURIComponent(addon)}/`
@@ -126,16 +137,20 @@ function plainPathname(url: URL): string | null {
   return pathname
 }
 
-// isAddonFetchAllowed says whether url is one of the places: the workspace
-// or its skill catalog on the API origin, or the bundle's files on the
-// console's. origins
+// isAddonFetchAllowed says whether url is one of the places: the workspace,
+// its skill catalog, or its read-only member directory (GET only) on the API
+// origin, or the bundle's files on the console's. origins
 // may be one origin, which is then both (the standalone dev server).
-export function isAddonFetchAllowed(url: URL, origins: string | AddonFetchOrigins, addon: string, cluster: string, organization = ''): boolean {
+export function isAddonFetchAllowed(url: URL, origins: string | AddonFetchOrigins, addon: string, cluster: string, organization = '', method = 'GET'): boolean {
   if (!addon || !cluster) return false
   const { api, console } = typeof origins === 'string' ? { api: origins, console: origins } : origins
   const pathname = plainPathname(url)
   if (pathname === null) return false
-  if (url.origin === api && (pathname.startsWith(workspacePrefix(cluster)) || pathname === skillCatalogPath(cluster))) return true
+  const verb = (method || 'GET').toUpperCase()
+  if (url.origin === api) {
+    if (pathname.startsWith(workspacePrefix(cluster)) || pathname === skillCatalogPath(cluster)) return true
+    if (pathname === workspaceDirectoryPath(cluster) && verb === 'GET') return true
+  }
   return url.origin === console && pathname.startsWith(filesPrefix(addon, organization))
 }
 
@@ -181,15 +196,16 @@ export function createAddonFetch(options: AddonFetchOptions): AddonFetch {
   }
   return async (input, init) => {
     assertCurrent()
+    const isRequest = typeof Request !== 'undefined' && input instanceof Request
+    const method = (init?.method ?? (isRequest ? (input as Request).method : 'GET')).toUpperCase()
     const url = requestURL(input, origins)
-    if (!isAddonFetchAllowed(url, origins, options.addon, options.cluster, options.organization)) {
+    if (!isAddonFetchAllowed(url, origins, options.addon, options.cluster, options.organization, method)) {
       throw new AddonFetchDeniedError(options.addon, url.toString())
     }
     // A refresh is a round trip; the workspace may have changed under it.
     const token = await options.getToken()
     assertCurrent()
 
-    const isRequest = typeof Request !== 'undefined' && input instanceof Request
     const headers = new Headers(init?.headers ?? (isRequest ? (input as Request).headers : undefined))
     if (token) headers.set('Authorization', `Bearer ${token}`)
     else headers.delete('Authorization')

@@ -54,6 +54,8 @@ type fakeOps struct {
 	mu sync.Mutex
 	// tokens are the workspaces' Tokens, by org/workspace then name.
 	tokens map[string]map[string]kcp.WorkspaceToken
+	// directoryAuth optionally overrides AuthorizeWorkspaceDirectory in tests.
+	directoryAuth func(ctx context.Context, orgUUID, wsUUID, clusterName string, caller user.Info) (bool, error)
 }
 
 func newFakeOps() *fakeOps { return &fakeOps{} }
@@ -105,6 +107,13 @@ func (f *fakeOps) DeleteWorkspaceToken(_ context.Context, org, ws, name string) 
 	defer f.mu.Unlock()
 	delete(f.tokens[f.tokenKey(org, ws)], name)
 	return nil
+}
+
+func (f *fakeOps) AuthorizeWorkspaceDirectory(ctx context.Context, orgUUID, wsUUID, clusterName string, caller user.Info) (bool, error) {
+	if f.directoryAuth != nil {
+		return f.directoryAuth(ctx, orgUUID, wsUUID, clusterName, caller)
+	}
+	return false, nil
 }
 
 // env is a tenancy virtual workspace over fakes.

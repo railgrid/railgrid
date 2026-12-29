@@ -17,11 +17,16 @@ limitations under the License.
 package tenancy
 
 import (
+	"context"
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apiserver/pkg/authentication/user"
+	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
 
 func validRole(role string) error {
@@ -33,4 +38,34 @@ func validRole(role string) error {
 
 func errUnsupportedField(label string) error {
 	return fmt.Errorf("field label %q is not supported", label)
+}
+
+// callerWithWorkspaceRole returns a verified user.Info enriched with canonical
+// Railgrid identity extras from req and the caller's effective role in
+// (org, ws). It never consults untrusted request headers and clears any prior
+// workspace-role extra when the caller holds no role in (org, ws).
+func callerWithWorkspaceRole(req *resource.Request, org, ws string) user.Info {
+	if req == nil || req.Caller == nil {
+		return nil
+	}
+	var role string
+	if org != "" && ws != "" {
+		role = req.WorkspaceRole(org, ws)
+	}
+	return virtualworkspace.WithIdentityExtras(req.Caller, virtualworkspace.IdentityExtras{
+		Email:         req.Email,
+		UserID:        req.User,
+		DisplayName:   req.DisplayName,
+		WorkspaceRole: role,
+	})
+}
+
+// withWorkspaceCaller attaches the canonical caller identity extras for
+// (org, ws) to ctx.
+func withWorkspaceCaller(ctx context.Context, req *resource.Request, org, ws string) context.Context {
+	who := callerWithWorkspaceRole(req, org, ws)
+	if who == nil {
+		return ctx
+	}
+	return genericapirequest.WithUser(ctx, who)
 }

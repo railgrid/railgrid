@@ -44,10 +44,11 @@ async function load(file) {
   })
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', outputText)(mod, mod.exports, name => {
+    const clean = name.replace(/\.ts$/, '')
     // The API origin the console learned from the hub; in these tests the console's own.
-    if (name.endsWith('/lib/apiOrigin')) return { apiOrigin: () => 'https://console.example' }
-    if (name.endsWith('/agentkit/edgeWorkspace')) return edgeWorkspaceMod.exports
-    if (name.endsWith('/agentkit/composer')) return composerMod.exports
+    if (clean.endsWith('/lib/apiOrigin')) return { apiOrigin: () => 'https://console.example' }
+    if (clean.endsWith('/agentkit/edgeWorkspace')) return edgeWorkspaceMod.exports
+    if (clean.endsWith('/agentkit/composer')) return composerMod.exports
     throw new Error(`unexpected import ${name}`)
   })
   return mod.exports

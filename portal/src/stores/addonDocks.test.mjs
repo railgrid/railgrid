@@ -23,7 +23,17 @@ function load(file, modules = {}) {
 const dockLayout = load('../lib/dockLayout.ts', { './overlayResize': load('../lib/overlayResize.ts') })
 
 const chat = { name: 'chat', bound: true, hasUI: true, dock: true }
-const members = {
+const directory = {
+  workspace: 'ws-1',
+  organization: 'org-1',
+  cluster: 'c-1',
+  members: [
+    { userId: 'ada', email: 'ada@example.com', displayName: 'Ada Lovelace', role: 'admin', rbacIdentity: 'railgrid:ada' },
+    { userId: 'bob', role: 'member' },
+    { userId: '', role: 'member' },
+  ],
+}
+const memberships = {
   items: [
     { metadata: { name: 'ada' }, spec: { role: 'admin' }, status: { email: 'ada@example.com', displayName: 'Ada Lovelace', rbacIdentity: 'railgrid:ada' } },
     { metadata: { name: 'bob' }, spec: { role: 'member' }, status: {} },
@@ -31,7 +41,7 @@ const members = {
   ],
 }
 
-function setup(fetchImpl = async () => new Response(JSON.stringify(members))) {
+function setup(fetchImpl = async url => (String(url).startsWith('/directory/') ? new Response(JSON.stringify(directory)) : new Response(JSON.stringify(memberships)))) {
   const tenant = reactive({ orgUUID: 'org-1', activeWorkspace: { uuid: 'ws-1', clusterName: 'c-1' } })
   const addons = reactive({ loaded: true, scope: 'org-1:ws-1', withDocks: [chat, { name: 'addon-abc', bound: true, hasUI: true, dock: true }] })
   const auth = reactive({ user: { userId: 'u-1', email: 'u1@example.com' } })
@@ -41,7 +51,7 @@ function setup(fetchImpl = async () => new Response(JSON.stringify(members))) {
   const mod = { exports: {} }
   new Function(
     'exports', 'defineStore', 'computed', 'ref', 'watch', 'isOrganizationAddon', 'sanitizeEdges', 'sumEdges', 'authFetch',
-    'listRows', 'memberRow', 'membershipsURL', 'statusMessage', 'useAddonsStore', 'useAuthStore', 'useTenantStore',
+    'listRows', 'memberRow', 'membershipsURL', 'statusMessage', 'workspaceDirectoryURL', 'useAddonsStore', 'useAuthStore', 'useTenantStore',
     js,
   )(
     mod.exports, defineStore, computed, ref, watch,
@@ -58,6 +68,7 @@ function setup(fetchImpl = async () => new Response(JSON.stringify(members))) {
     }),
     (org, ws) => `/memberships/${org}:${ws}`,
     async () => '',
+    cluster => `/directory/${cluster}`,
     () => addons, () => auth, () => tenant,
   )
   return { store: factory(), mod: mod.exports, tenant, addons, auth, calls }
@@ -145,7 +156,7 @@ test('a new workspace, cluster or person drops requests and mounted docks', () =
   }
 })
 
-test('members are the workspace members as docks see them, read once for a while per workspace', async () => {
+test('members are the workspace directory entries as docks see them, read once for a while per workspace and cluster', async () => {
   const { store, tenant, calls } = setup()
   const listed = await store.listMembers()
   assert.deepEqual(listed, [
@@ -153,11 +164,11 @@ test('members are the workspace members as docks see them, read once for a while
     { user: 'bob' },
   ])
   await store.listMembers()
-  assert.deepEqual(calls, ['/memberships/org-1:ws-1'])
+  assert.deepEqual(calls, ['/directory/c-1'])
 
   tenant.activeWorkspace = { uuid: 'ws-2', clusterName: 'c-2' }
   await store.listMembers()
-  assert.deepEqual(calls, ['/memberships/org-1:ws-1', '/memberships/org-1:ws-2'])
+  assert.deepEqual(calls, ['/directory/c-1', '/directory/c-2'])
 
   const realNow = Date.now
   try {
@@ -170,9 +181,21 @@ test('members are the workspace members as docks see them, read once for a while
   }
 })
 
+test('members fall back to membershipsURL when an older hub returns 404 or 405 for the directory', async () => {
+  for (const status of [404, 405]) {
+    const { store, calls } = setup(async url => (String(url).startsWith('/directory/') ? new Response('{}', { status }) : new Response(JSON.stringify(memberships))))
+    const listed = await store.listMembers()
+    assert.deepEqual(listed, [
+      { user: 'ada', rbacIdentity: 'railgrid:ada', email: 'ada@example.com', displayName: 'Ada Lovelace' },
+      { user: 'bob' },
+    ])
+    assert.deepEqual(calls, ['/directory/c-1', '/memberships/org-1:ws-1'])
+  }
+})
+
 test('a failed member list rejects and is not kept', async () => {
   let fail = true
-  const { store, calls } = setup(async () => (fail ? new Response('{}', { status: 403 }) : new Response(JSON.stringify(members))))
+  const { store, calls } = setup(async () => (fail ? new Response('{}', { status: 403 }) : new Response(JSON.stringify(directory))))
   await assert.rejects(store.listMembers(), /HTTP 403/)
   fail = false
   assert.equal((await store.listMembers()).length, 2)

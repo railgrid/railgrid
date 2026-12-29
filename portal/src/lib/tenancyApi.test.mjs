@@ -27,6 +27,8 @@ test('scope is part of the path: none, organization, and organization:workspace'
   assert.equal(api.membershipsURL('org-a', undefined, 'user-abc'), `/services/tenancy/clusters/org-a/${G}/memberships/user-abc`)
   assert.equal(api.membershipsURL('org-a', 'ws-a'), `/services/tenancy/clusters/org-a:ws-a/${G}/memberships`)
   assert.equal(api.membershipsURL('org-a', 'ws-a', 'user-abc'), `/services/tenancy/clusters/org-a:ws-a/${G}/memberships/user-abc`)
+  assert.equal(api.workspaceDirectoryURL('cluster-1'), `/services/tenancy/${G}/workspaces/cluster-1/directory`)
+  assert.equal(api.workspaceDirectoryURL('a/b?c'), `/services/tenancy/${G}/workspaces/a%2Fb%3Fc/directory`)
   assert.equal(api.selfURL(), `/services/tenancy/${G}/users/me`)
 })
 

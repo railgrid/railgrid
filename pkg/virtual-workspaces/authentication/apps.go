@@ -75,6 +75,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/addons/sdk/statuspage"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/authentication/appauth"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/builder"
 )
@@ -682,11 +683,27 @@ func (a *AppAccess) openSession(ctx context.Context, value string) (appHandoff, 
 }
 
 // authenticate is who token is; nil without one, or one kcp does not know.
+// When IdentityAccounts is configured and the verified caller is a platform
+// user (not a ServiceAccount), canonical Railgrid identity extras are attached
+// from the authoritative User account record.
 func (a *AppAccess) authenticate(ctx context.Context, cluster, token string) (user.Info, error) {
 	if token == "" {
 		return nil, nil
 	}
-	return a.opts.KCP.Authenticate(ctx, cluster, token)
+	who, err := a.opts.KCP.Authenticate(ctx, cluster, token)
+	if err != nil || who == nil {
+		return who, err
+	}
+	if a.opts.IdentityAccounts != nil && !virtualworkspace.IsServiceAccount(who) {
+		if account, found, lookupErr := a.opts.IdentityAccounts(ctx, who.GetName()); lookupErr == nil && found {
+			who = virtualworkspace.WithIdentityExtras(who, virtualworkspace.IdentityExtras{
+				UserID:      account.ID,
+				Email:       account.Email,
+				DisplayName: account.DisplayName,
+			})
+		}
+	}
+	return who, nil
 }
 
 // issuer is the logical cluster of HandoffIssuer, asked once.
