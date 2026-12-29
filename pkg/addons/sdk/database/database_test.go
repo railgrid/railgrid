@@ -67,6 +67,283 @@ func TestCheckMigrations(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+
+	// Static lint accepts valid scoped tables, temp tables, partitions,
+	// block-commented DDL, and explicitly opted-out tables.
+	for name, files := range map[string]fstest.MapFS{
+		"quoted workspace column": {
+			"0001_ok.sql": {Data: []byte(`CREATE TABLE items ("workspace" text NOT NULL, id int);`)},
+		},
+		"workspace and workspace_id": {
+			"0001_ok.sql": {Data: []byte(`CREATE TABLE slack_events (workspace text NOT NULL, workspace_id text NOT NULL, id int);`)},
+		},
+		"temp table": {
+			"0001_ok.sql": {Data: []byte(`CREATE TEMP TABLE scratch (id int); CREATE TEMPORARY TABLE scratch2 (id int);`)},
+		},
+		"partition child": {
+			"0001_ok.sql": {Data: []byte(`CREATE TABLE events (workspace text NOT NULL, ts date NOT NULL) PARTITION BY RANGE (ts); CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');`)},
+		},
+		"block comment ignored": {
+			"0001_ok.sql": {Data: []byte(`/* CREATE TABLE ghost (id int); /* nested CREATE TABLE ghost2 (id int); */ */ SELECT 1;`)},
+		},
+		"directive opt-out": {
+			"0001_ok.sql": {Data: []byte("-- railgrid:unscoped share_index -- opaque token lookup\nCREATE TABLE share_index (token_hash text PRIMARY KEY, target_workspace text NOT NULL);")},
+		},
+		"directive opt-out schema qualified": {
+			"0001_ok.sql": {Data: []byte("-- railgrid:unscoped public.share_index\nCREATE TABLE public.share_index (token_hash text PRIMARY KEY);")},
+		},
+		"directive opt-out public schema matches unqualified table": {
+			"0001_ok.sql": {Data: []byte("-- railgrid:unscoped public.share_index\nCREATE TABLE share_index (token_hash text PRIMARY KEY);")},
+		},
+		"directive opt-out unqualified matches qualified": {
+			"0001_ok.sql": {Data: []byte("-- railgrid:unscoped share_index\nCREATE TABLE public.share_index (token_hash text PRIMARY KEY);")},
+		},
+		"table using LIKE clause deferred to runtime": {
+			"0001_ok.sql": {Data: []byte(`CREATE TABLE parent (workspace text NOT NULL, id int); CREATE TABLE copy (LIKE parent INCLUDING ALL);`)},
+		},
+		"table using LIKE clause with extra columns deferred to runtime": {
+			"0001_ok.sql": {Data: []byte(`CREATE TABLE parent (workspace text NOT NULL, id int); CREATE TABLE copy (extra text, LIKE parent);`)},
+		},
+		"table using INHERITS deferred to runtime": {
+			"0001_ok.sql": {Data: []byte(`CREATE TABLE parent (workspace text NOT NULL, id int); CREATE TABLE child () INHERITS (parent);`)},
+		},
+		"table using INHERITS with extra columns deferred to runtime": {
+			"0001_ok.sql": {Data: []byte(`CREATE TABLE parent (workspace text NOT NULL, id int); CREATE TABLE child (extra text) INHERITS (parent);`)},
+		},
+		"directive opt-out quoted mixed case": {
+			"0001_ok.sql": {Data: []byte("-- railgrid:unscoped \"ShareIndex\"\nCREATE TABLE \"ShareIndex\" (token_hash text PRIMARY KEY);")},
+		},
+		"directive opt-out with workspace_id": {
+			"0001_ok.sql": {Data: []byte("-- railgrid:unscoped legacy\nCREATE TABLE legacy (workspace_id text NOT NULL);")},
+		},
+		"directive opt-out in separate migration": {
+			"0001_ok.sql": {Data: []byte("-- railgrid:unscoped share_index\nSELECT 1;")},
+			"0002_ok.sql": {Data: []byte("CREATE TABLE share_index (token_hash text PRIMARY KEY);")},
+		},
+		"CREATE workspace_id then ALTER RENAME TO workspace": {
+			"0001_create.sql": {Data: []byte("CREATE TABLE items (workspace_id text NOT NULL, id int);")},
+			"0002_rename.sql": {Data: []byte("ALTER TABLE items RENAME COLUMN workspace_id TO workspace;")},
+		},
+		"CREATE missing workspace then ALTER ADD COLUMN workspace": {
+			"0001_create.sql": {Data: []byte("CREATE TABLE items (id int);")},
+			"0002_add.sql":    {Data: []byte("ALTER TABLE items ADD COLUMN workspace text NOT NULL;")},
+		},
+		"CREATE missing workspace then DROP TABLE": {
+			"0001_create.sql": {Data: []byte("CREATE TABLE temp_legacy (id int);")},
+			"0002_drop.sql":   {Data: []byte("DROP TABLE IF EXISTS temp_legacy;")},
+		},
+		"CREATE missing workspace then RENAME TABLE and ADD workspace": {
+			"0001_create.sql": {Data: []byte("CREATE TABLE old_items (id int);")},
+			"0002_rename.sql": {Data: []byte("ALTER TABLE old_items RENAME TO items;")},
+			"0003_add.sql":    {Data: []byte("ALTER TABLE public.items ADD workspace text NOT NULL;")},
+		},
+	} {
+		if err := database.CheckMigrations(files); err != nil {
+			t.Errorf("valid case %s: unexpected error: %v", name, err)
+		}
+	}
+
+	// Static lint rejects tables missing workspace (or using workspace_id
+	// instead), including tricky SQL forms.
+	for _, tc := range []struct {
+		name string
+		sql  string
+		want []string
+	}{
+		{
+			name: "missing workspace",
+			sql:  `CREATE TABLE entries (id int, body text);`,
+			want: []string{"entries", "workspace", "railgrid:unscoped entries"},
+		},
+		{
+			name: "if not exists missing workspace",
+			sql:  `CREATE TABLE IF NOT EXISTS entries (id int);`,
+			want: []string{"entries", "workspace"},
+		},
+		{
+			name: "unlogged missing workspace",
+			sql:  `CREATE UNLOGGED TABLE cache (k text PRIMARY KEY, v text);`,
+			want: []string{"cache", "workspace"},
+		},
+		{
+			name: "workspace_id hint",
+			sql:  `CREATE TABLE entries (workspace_id text NOT NULL, id int);`,
+			want: []string{"entries", "workspace_id", "workspace"},
+		},
+		{
+			name: "quoted workspace_id hint",
+			sql:  `CREATE TABLE entries ("workspace_id" text NOT NULL, id int);`,
+			want: []string{"entries", "workspace_id", "workspace"},
+		},
+		{
+			name: "target_workspace is not workspace",
+			sql:  `CREATE TABLE share_index (token_hash text PRIMARY KEY, target_workspace text NOT NULL);`,
+			want: []string{"share_index", "workspace", "railgrid:unscoped share_index"},
+		},
+		{
+			name: "workspace only in constraint",
+			sql:  `CREATE TABLE bad (id int, CONSTRAINT workspace CHECK (id > 0), PRIMARY KEY (id));`,
+			want: []string{"bad", "workspace"},
+		},
+		{
+			name: "workspace only in check literal",
+			sql:  `CREATE TABLE bad (id int, kind text CHECK (kind <> 'workspace'));`,
+			want: []string{"bad", "workspace"},
+		},
+		{
+			name: "second table in same file missing workspace",
+			sql:  `CREATE TABLE good (workspace text NOT NULL, id int); CREATE TABLE bad (id int);`,
+			want: []string{"bad", "workspace"},
+		},
+		{
+			name: "directive names wrong table",
+			sql:  "-- railgrid:unscoped other\nCREATE TABLE entries (id int);",
+			want: []string{"entries", "workspace"},
+		},
+		{
+			name: "directive wrong schema",
+			sql:  "-- railgrid:unscoped other.entries\nCREATE TABLE public.entries (id int);",
+			want: []string{"public.entries", "workspace"},
+		},
+		{
+			name: "directive non-public schema does not match unqualified table",
+			sql:  "-- railgrid:unscoped other.entries\nCREATE TABLE entries (id int);",
+			want: []string{"entries", "workspace"},
+		},
+		{
+			name: "quoted column named like is not a LIKE clause",
+			sql:  `CREATE TABLE entries ("like" text);`,
+			want: []string{"entries", "workspace"},
+		},
+		{
+			name: "bad table after LIKE table is still rejected",
+			sql:  `CREATE TABLE parent (workspace text NOT NULL, id int); CREATE TABLE copy (LIKE parent); CREATE TABLE bad (id int);`,
+			want: []string{"bad", "workspace"},
+		},
+		{
+			name: "bad table after INHERITS table is still rejected",
+			sql:  `CREATE TABLE parent (workspace text NOT NULL, id int); CREATE TABLE child () INHERITS (parent); CREATE TABLE bad (id int);`,
+			want: []string{"bad", "workspace"},
+		},
+		{
+			name: "unterminated double-quoted identifier in directive",
+			sql:  "-- railgrid:unscoped \"share_index\nCREATE TABLE share_index (id int);",
+			want: []string{"invalid railgrid:unscoped", "unterminated double-quoted identifier"},
+		},
+		{
+			name: "unterminated double-quoted identifier in SQL",
+			sql:  `CREATE TABLE "entries (workspace text NOT NULL, id int);`,
+			want: []string{"unterminated double-quoted identifier"},
+		},
+		{
+			name: "directive wrong case for quoted table",
+			sql:  "-- railgrid:unscoped shareindex\nCREATE TABLE \"ShareIndex\" (id int);",
+			want: []string{"ShareIndex", "workspace"},
+		},
+		{
+			name: "directive inside string literal ignored",
+			sql:  `SELECT '-- railgrid:unscoped entries'; CREATE TABLE entries (id int);`,
+			want: []string{"entries", "workspace"},
+		},
+		{
+			name: "directive inside dollar quote ignored",
+			sql:  "SELECT $$\n-- railgrid:unscoped entries\n$$; CREATE TABLE entries (id int);",
+			want: []string{"entries", "workspace"},
+		},
+		{
+			name: "directive inside escape string ignored",
+			sql:  `SELECT E'it\'s\n-- railgrid:unscoped entries'; CREATE TABLE entries (id int);`,
+			want: []string{"entries", "workspace"},
+		},
+		{
+			name: "empty directive",
+			sql:  "-- railgrid:unscoped\nCREATE TABLE entries (workspace text NOT NULL, id int);",
+			want: []string{"railgrid:unscoped", "table name"},
+		},
+		{
+			name: "directive with trailing punctuation",
+			sql:  "-- railgrid:unscoped entries, other\nCREATE TABLE entries (workspace text NOT NULL, id int);",
+			want: []string{"invalid railgrid:unscoped"},
+		},
+		{
+			name: "directive with space-separated extra token",
+			sql:  "-- railgrid:unscoped entries other\nCREATE TABLE entries (workspace text NOT NULL, id int);",
+			want: []string{"invalid railgrid:unscoped", "other"},
+		},
+		{
+			name: "directive with empty quoted table name",
+			sql:  "-- railgrid:unscoped \"\"\nCREATE TABLE entries (workspace text NOT NULL, id int);",
+			want: []string{"invalid railgrid:unscoped"},
+		},
+		{
+			name: "typo directive missing space",
+			sql:  "--railgrid:unscopedlookup\nCREATE TABLE lookup (id int);",
+			want: []string{"unknown or malformed railgrid directive"},
+		},
+		{
+			name: "typo directive colon separator",
+			sql:  "-- railgrid:unscoped:lookup\nCREATE TABLE lookup (id int);",
+			want: []string{"unknown or malformed railgrid directive"},
+		},
+		{
+			name: "unknown railgrid directive",
+			sql:  "-- railgrid:ignore lookup\nCREATE TABLE lookup (id int);",
+			want: []string{"unknown or malformed railgrid directive"},
+		},
+		{
+			name: "CREATE workspace then ALTER DROP COLUMN workspace",
+			sql:  "CREATE TABLE entries (workspace text NOT NULL, id int); ALTER TABLE entries DROP COLUMN workspace;",
+			want: []string{"entries", "workspace"},
+		},
+		{
+			name: "CREATE workspace then ALTER RENAME TO workspace_id",
+			sql:  "CREATE TABLE entries (workspace text NOT NULL, id int); ALTER TABLE entries RENAME COLUMN workspace TO workspace_id;",
+			want: []string{"entries", "workspace_id", "workspace"},
+		},
+		{
+			name: "directive with empty quoted table in qualified name",
+			sql:  "-- railgrid:unscoped public.\"\"\nCREATE TABLE entries (workspace text NOT NULL, id int);",
+			want: []string{"invalid railgrid:unscoped"},
+		},
+		{
+			name: "directive with empty quoted schema in qualified name",
+			sql:  "-- railgrid:unscoped \"\".entries\nCREATE TABLE entries (workspace text NOT NULL, id int);",
+			want: []string{"invalid railgrid:unscoped"},
+		},
+	} {
+		err := database.CheckMigrations(fstest.MapFS{"0001_test.sql": {Data: []byte(tc.sql)}})
+		if err == nil {
+			t.Errorf("%s: accepted", tc.name)
+			continue
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: err = %q, want it to contain %q", tc.name, err.Error(), w)
+			}
+		}
+	}
+
+	// CheckMigrations accepts WithUnscopedTables options and validates them.
+	unscopedFS := fstest.MapFS{
+		"0001_share.sql": {Data: []byte(`CREATE TABLE share_index (token_hash text PRIMARY KEY, target_workspace text NOT NULL);`)},
+	}
+	if err := database.CheckMigrations(unscopedFS); err == nil {
+		t.Errorf("CheckMigrations without WithUnscopedTables accepted unscoped table")
+	}
+	if err := database.CheckMigrations(unscopedFS, database.WithUnscopedTables("share_index")); err != nil {
+		t.Errorf("CheckMigrations with WithUnscopedTables(share_index): %v", err)
+	}
+	if err := database.CheckMigrations(unscopedFS, database.WithUnscopedTables("public.share_index")); err != nil {
+		t.Errorf("CheckMigrations with WithUnscopedTables(public.share_index): %v", err)
+	}
+	if err := database.CheckMigrations(unscopedFS, database.WithUnscopedTables("other.share_index")); err == nil {
+		t.Errorf("CheckMigrations with WithUnscopedTables(other.share_index) accepted unqualified table")
+	}
+	for _, badOpt := range []string{"", "   ", "\t\n", "share_index -- comment", "share_index /* comment */", "/* comment */ share_index", `"share_index`, `""`, `public.""`} {
+		if err := database.CheckMigrations(notes, database.WithUnscopedTables(badOpt)); err == nil || !strings.Contains(err.Error(), "invalid unscoped table name") {
+			t.Errorf("CheckMigrations with invalid WithUnscopedTables(%q): err = %v, want invalid unscoped table name", badOpt, err)
+		}
+	}
 }
 
 // Without a database the add-on is not ready, and says what to set.
@@ -110,7 +387,7 @@ func TestStart(t *testing.T) {
 // serializes them, and the later ones find it applied.
 func TestMigrationsApplyOnceUnderALock(t *testing.T) {
 	url := databasetest.URL(t)
-	counted := withMigration("0002_count.sql", `CREATE TABLE IF NOT EXISTS applied (n int); INSERT INTO applied VALUES (1);`)
+	counted := withMigration("0002_count.sql", "-- railgrid:unscoped applied\nCREATE TABLE IF NOT EXISTS applied (n int); INSERT INTO applied VALUES (1);")
 	var wg sync.WaitGroup
 	errs := make(chan error, 5)
 	for range 5 {
@@ -446,6 +723,7 @@ CREATE TABLE shares (
 	PRIMARY KEY (workspace, token_hash)
 );
 
+-- railgrid:unscoped share_index
 CREATE TABLE share_index (
 	token_hash text PRIMARY KEY,
 	target_workspace text NOT NULL
@@ -471,6 +749,10 @@ CREATE TRIGGER trg_share_index
 	AFTER INSERT OR UPDATE OR DELETE ON shares
 	FOR EACH ROW EXECUTE FUNCTION sync_share_index();
 `)},
+	}
+
+	if err := database.CheckMigrations(migrations); err != nil {
+		t.Fatalf("CheckMigrations: %v", err)
 	}
 
 	url := databasetest.URLAs(t, "addon")
@@ -510,6 +792,149 @@ CREATE TRIGGER trg_share_index
 	if got, err := db.ResolveWorkspace(ctx, "share_index", "token_hash", "target_workspace", "hash-b"); err != nil || got != "team-b" {
 		t.Fatalf("ResolveWorkspace(hash-b) after team-a Forget = %q, %v; want team-b, nil", got, err)
 	}
+}
+
+func TestMigrationEnforcesWorkspaceColumnAndOptOuts(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("rejects table without workspace and rolls back", func(t *testing.T) {
+		url := databasetest.URLAs(t, "addon")
+		bad := withMigration("0002_orphan.sql", `CREATE TABLE orphan (id int PRIMARY KEY);`)
+		_, err := database.Open(ctx, database.Options{URL: url, Migrations: bad})
+		if err == nil {
+			t.Fatal("expected migration creating table without workspace column to fail")
+		}
+		for _, want := range []string{"orphan", "workspace", "railgrid:unscoped orphan", "WithUnscopedTables"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %q, want it to contain %q", err.Error(), want)
+			}
+		}
+		var exists sql.NullString
+		if qerr := rawDB(t, url).QueryRow(`SELECT to_regclass('orphan')::text`).Scan(&exists); qerr != nil || exists.Valid {
+			t.Fatalf("orphan table after failed migration: exists=%v err=%v", exists, qerr)
+		}
+	})
+
+	t.Run("hints workspace_id rename at runtime", func(t *testing.T) {
+		url := databasetest.URLAs(t, "addon")
+		bad := withMigration("0002_bad_col.sql", `CREATE TABLE bad_col (workspace_id text NOT NULL, id int);`)
+		_, err := database.Open(ctx, database.Options{URL: url, Migrations: bad})
+		if err == nil || !strings.Contains(err.Error(), "workspace_id") || !strings.Contains(err.Error(), "workspace") {
+			t.Fatalf("err = %v, want workspace_id -> workspace hint", err)
+		}
+	})
+
+	t.Run("catches CTAS table without workspace at runtime", func(t *testing.T) {
+		url := databasetest.URLAs(t, "addon")
+		bad := withMigration("0002_ctas.sql", `CREATE TABLE derived AS SELECT 1 AS id;`)
+		_, err := database.Open(ctx, database.Options{URL: url, Migrations: bad})
+		if err == nil || !strings.Contains(err.Error(), "derived") || !strings.Contains(err.Error(), "workspace") {
+			t.Fatalf("err = %v, want derived missing workspace error", err)
+		}
+	})
+
+	t.Run("opt-out via SQL directive persists across restart", func(t *testing.T) {
+		url := databasetest.URLAs(t, "addon")
+		files := withMigration("0002_lookup.sql", "-- railgrid:unscoped lookup_index\nCREATE TABLE lookup_index (token_hash text PRIMARY KEY, target_workspace text NOT NULL);")
+		if err := database.CheckMigrations(files); err != nil {
+			t.Fatalf("CheckMigrations: %v", err)
+		}
+		db, err := database.Open(ctx, database.Options{URL: url, Migrations: files})
+		if err != nil {
+			t.Fatalf("first Open: %v", err)
+		}
+		_ = db.Close()
+		// Reopen with no pending migrations: directive from 0002 still applies.
+		db, err = database.Open(ctx, database.Options{URL: url, Migrations: files})
+		if err != nil {
+			t.Fatalf("second Open: %v", err)
+		}
+		_ = db.Close()
+	})
+
+	t.Run("opt-out via WithUnscopedTables option", func(t *testing.T) {
+		url := databasetest.URLAs(t, "addon")
+		files := withMigration("0002_lookup.sql", `CREATE TABLE lookup_index (token_hash text PRIMARY KEY, target_workspace text NOT NULL);`)
+		// Opting out a different table does not bypass the guard.
+		if _, err := database.Open(ctx, database.Options{URL: url, Migrations: files}, database.WithUnscopedTables("other_table")); err == nil || !strings.Contains(err.Error(), "lookup_index") {
+			t.Fatalf("wrong opt-out: %v", err)
+		}
+		// Opting out lookup_index succeeds.
+		db, err := database.Open(ctx, database.Options{URL: url, Migrations: files}, database.WithUnscopedTables("lookup_index"))
+		if err != nil {
+			t.Fatalf("Open with WithUnscopedTables: %v", err)
+		}
+		_ = db.Close()
+		// Reopening without the opt-out fails.
+		if _, err := database.Open(ctx, database.Options{URL: url, Migrations: files}); err == nil || !strings.Contains(err.Error(), "lookup_index") {
+			t.Fatalf("reopen without WithUnscopedTables: %v", err)
+		}
+		// Reopening with Options.UnscopedTables also succeeds.
+		db, err = database.Open(ctx, database.Options{URL: url, Migrations: files, UnscopedTables: []string{"lookup_index"}})
+		if err != nil {
+			t.Fatalf("Open with Options.UnscopedTables: %v", err)
+		}
+		_ = db.Close()
+	})
+
+	t.Run("invalid WithUnscopedTables name is rejected", func(t *testing.T) {
+		for _, badName := range []string{"", "   ", "\t\n", "bad;drop", `""`, `public.""`, `"".entries`, `"share_index`, "foo -- bar", "foo /* bar */", "/* bar */ foo"} {
+			db := database.New(database.Options{Migrations: notes}, database.WithUnscopedTables(badName))
+			if err := db.Check(); err == nil {
+				t.Fatalf("%q: expected db not ready", badName)
+			}
+			db.Start(ctx)
+			if err := db.Check(); err == nil || !strings.Contains(err.Error(), "invalid unscoped table name") {
+				t.Fatalf("%q: Check = %v, want invalid unscoped table name", badName, err)
+			}
+		}
+	})
+
+	t.Run("LIKE and INHERITS tables are enforced at runtime via pg_attribute", func(t *testing.T) {
+		url := databasetest.URLAs(t, "addon")
+		good := withMigration("0002_inherit.sql", `
+			CREATE TABLE notes_copy (LIKE notes INCLUDING ALL);
+			CREATE TABLE notes_child (extra text) INHERITS (notes);
+		`)
+		if err := database.CheckMigrations(good); err != nil {
+			t.Fatalf("CheckMigrations(good LIKE/INHERITS): %v", err)
+		}
+		db, err := database.Open(ctx, database.Options{URL: url, Migrations: good})
+		if err != nil {
+			t.Fatalf("Open(good LIKE/INHERITS): %v", err)
+		}
+		_ = db.Close()
+
+		badURL := databasetest.URLAs(t, "addon")
+		bad := withMigration("0002_bad_like.sql", `
+			-- railgrid:unscoped orphan_parent
+			CREATE TABLE orphan_parent (id int PRIMARY KEY);
+			CREATE TABLE orphan_copy (LIKE orphan_parent INCLUDING ALL);
+		`)
+		if err := database.CheckMigrations(bad); err != nil {
+			t.Fatalf("CheckMigrations(bad LIKE deferred to runtime): %v", err)
+		}
+		if _, err := database.Open(ctx, database.Options{URL: badURL, Migrations: bad}); err == nil || !strings.Contains(err.Error(), "orphan_copy") {
+			t.Fatalf("Open(bad LIKE): err = %v, want orphan_copy missing workspace error", err)
+		}
+	})
+
+	t.Run("WithUnscopedTables does not disable RLS on table with workspace column", func(t *testing.T) {
+		url := databasetest.URLAs(t, "addon")
+		db, err := database.Open(ctx, database.Options{URL: url, Migrations: notes}, database.WithUnscopedTables("notes"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		for _, ws := range []string{"team-a", "team-b"} {
+			if _, err := db.Workspace(ws).Exec(ctx, `INSERT INTO notes (workspace, body) VALUES ($1, $2)`, "of "+ws); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := scan(t, db.Workspace("team-a"), `SELECT body FROM notes WHERE $1::text IS NOT NULL ORDER BY body`); strings.Join(got, ",") != "of team-a" {
+			t.Fatalf("team-a reads %v, want only its own row (RLS must remain forced)", got)
+		}
+	})
 }
 
 func rawDB(t *testing.T, url string) *sql.DB {
