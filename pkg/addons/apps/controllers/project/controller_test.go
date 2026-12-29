@@ -551,7 +551,12 @@ func TestFinalize(t *testing.T) {
 					Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 						if u, ok := obj.(*unstructured.Unstructured); ok && u.GroupVersionKind() == bindings.RepositoryGVK {
 							deleteObserved = true
-							deletedPolicy, _, _ = unstructured.NestedString(u.Object, "spec", "deletionPolicy")
+							stored := &unstructured.Unstructured{}
+							stored.SetGroupVersionKind(bindings.RepositoryGVK)
+							if err := c.Get(ctx, types.NamespacedName{Name: u.GetName()}, stored); err != nil {
+								return err
+							}
+							deletedPolicy, _, _ = unstructured.NestedString(stored.Object, "spec", "deletionPolicy")
 						}
 						return c.Delete(ctx, obj, opts...)
 					},

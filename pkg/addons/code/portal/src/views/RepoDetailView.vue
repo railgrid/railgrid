@@ -938,7 +938,7 @@ onUnmounted(() => {
 
     <template #body>
       <ResourceDeleteFailure v-if="repositoryMutationError" :title="`Could not ${repo?.retainsRemote ? 'detach' : 'delete'} repository ${repo?.repo || name}`" :message="repositoryMutationError" :retry-hint="repo?.retainsRemote ? 'Use Detach repository to try again.' : 'Use Delete repository to try again.'" @dismiss="dismissRepositoryError" />
-      <InlineNotification v-if="repositoryDeleting" tone="warning" :message="repositoryDeleteInFlight ? 'Requesting repository deletion…' : 'Repository deletion is in progress.'" />
+      <InlineNotification v-if="repositoryDeleting" tone="warning" :message="repo?.retainsRemote ? (repositoryDeleteInFlight ? 'Requesting repository detach…' : 'Repository detach is in progress.') : (repositoryDeleteInFlight ? 'Requesting repository deletion…' : 'Repository deletion is in progress.')" />
       <div class="repo-detail__sections">
         <ResourceSectionCard
           id="repository-integration"

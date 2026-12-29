@@ -155,7 +155,7 @@ const ReasonGrantRetained = "GrantRetained"
 // retainedOnDelete reports whether repo is being deleted with its remote
 // retained.
 func retainedOnDelete(repo *codev1alpha1.Repository) bool {
-	return !repo.DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(repo, codev1alpha1.FinalizerRepositoryRetain)
+	return !repo.DeletionTimestamp.IsZero() && repo.RetainsRemote()
 }
 
 // finalize revokes the grant on the host, then releases the finalizer. The
