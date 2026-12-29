@@ -166,6 +166,10 @@ Keep it minimal: one kind is usually enough to start. Then build Phase 1
    lost, and its log says so). Once a migration reached production, a schema
    change is a new file in `migrations/` with the next number: production
    refuses to start when an applied one changed.
+9. **No float fields in CRD schemas.** `controller-gen` rejects `float64` /
+   `float32` by default; use scaled integers (e.g. `int64`) or
+   `resource.Quantity`, or pass `crd:allowDangerousTypes=true` to
+   `controller-gen crd` in the `Makefile` if a float is required.
 
 ## 2a. Building on another add-on
 

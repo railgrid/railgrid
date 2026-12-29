@@ -66,6 +66,31 @@ verify() {
         echo "the export's portal/dist holds more than .gitkeep: $(ls -A portal/dist)" >&2
         exit 1
     fi
+    perl -MJSON::PP=decode_json -e '
+        use strict;
+        use warnings;
+        my ($flavour) = @ARGV;
+        sub read_json {
+            open(my $fh, "<", $_[0]) or die "$_[0]: $!\n";
+            local $/;
+            my $data = decode_json(<$fh>);
+            close($fh);
+            return $data;
+        }
+        my $pkg = read_json("portal/package.json");
+        my $lock = read_json("portal/package-lock.json");
+        my $want = $pkg->{name} // "";
+        die "portal/package.json has empty name\n" if $want eq "";
+        die "portal/package-lock.json name (" . ($lock->{name} // "") . ") != portal/package.json name ($want)\n"
+            if ($lock->{name} // "") ne $want;
+        if (ref $lock->{packages} eq "HASH" && ref $lock->{packages}{""} eq "HASH" && exists $lock->{packages}{""}{name}) {
+            die "portal/package-lock.json packages[\"\"].name (" . ($lock->{packages}{""}{name} // "") . ") != portal/package.json name ($want)\n"
+                if ($lock->{packages}{""}{name} // "") ne $want;
+        }
+        if ($flavour ne "base" && $want eq "railgrid-addon-quickstart-portal") {
+            die "$flavour flavour portal retained railgrid-addon-quickstart-portal\n";
+        }
+    ' "${flavour}"
     local agents
     agents=$(wc -c <AGENTS.md)
     if (( agents > AGENTS_MAX_BYTES )); then

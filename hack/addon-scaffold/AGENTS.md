@@ -112,8 +112,9 @@ add-on name `widgets`. Use the user's names.
    rename inside them, in `App.vue`, `api.ts` (`greetingsAPI`, the `greet`
    verb) and `routes.ts` (the paths `greetings`, `greetings/<name>`). In
    `main.go`, `UI.Pages` and `UI.ResourceRoutes` must name the same paths
-   and the plural `routes.ts` serves. `portal/package.json`: `name`. Then
-   `make portal`.
+   and the plural `routes.ts` serves. `portal/package.json` and
+   `portal/package-lock.json`: `name` (both top-level `"name"` and
+   `packages[""].name` in `package-lock.json`). Then `make portal`.
 10. **Search** for `quickstart`, `Greeting`, `greeting`, `greet` (unless you
    kept that verb on purpose): no hit may remain outside `AGENTS.md` and the
    vendored `portal/src/portalkit`, `portal/src/addons`, `portal/src/lib`.
@@ -173,7 +174,9 @@ time (leader election, handled by the SDK).
 4. **Serve verbs, nothing else.** The SDK serves only the declared verbs; do
    not add HTTP routes or a REST API. Lists, creates and updates are the
    kinds themselves, through kcp.
-5. Keep `make verify-generate vet test build` passing; CI runs exactly these.
+5. Keep `make verify-generate vet test build` passing; CI runs the Go checks
+   (`verify-generate`, `vet`, `go test ./...`) and portal checks
+   (`portal-test`, `portal`) in parallel before building the image.
 
 ## Trying it in Railgrid
 

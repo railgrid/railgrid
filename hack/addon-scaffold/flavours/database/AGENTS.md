@@ -126,7 +126,8 @@ names.
     the `Guestbook` and `Entry` types and helpers, `BUILD_NAME`), the views
     `Guestbook*.vue`, `App.vue`, `api.ts` (`guestbooksAPI`, `sign`,
     `entries`), `routes.ts`, `UI.Pages` and `UI.ResourceRoutes` in
-    `main.go`, `package.json`'s `name`.
+    `main.go`, `package.json`'s `name`, and `package-lock.json`'s `name`
+    (both top-level and `packages[""].name`).
 11. **Search** for `guestbook`, `Guestbook`, `entries`, `entry`, `sign`,
     `quickstart`: no hit may remain outside `AGENTS.md` and the vendored
     `portal/src/portalkit`, `portal/src/addons`, `portal/src/lib`.
@@ -251,8 +252,9 @@ configuration. Reconcilers run on one replica at a time.
    what a kind's status says without the reconciler reading it; write rows
    before the status that says they exist, idempotently, so a reconcile run
    again writes the same.
-6. Keep `make verify-generate vet test build` passing; CI runs exactly these,
-   with a Postgres.
+6. Keep `make verify-generate vet test build` passing; CI runs the Go checks
+   (`verify-generate`, `vet`, `go test ./...`, with Postgres) and portal
+   checks (`portal-test`, `portal`) in parallel before building the image.
 
 ## Trying it in Railgrid
 

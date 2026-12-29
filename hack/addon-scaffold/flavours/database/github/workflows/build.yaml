@@ -22,8 +22,8 @@ permissions:
   packages: write
 
 jobs:
-  check:
-    name: Check
+  check-go:
+    name: Check Go
     runs-on: ubuntu-latest
     # The tests of what the add-on does with its database run against this
     # one: each makes a schema of its own and drops it.
@@ -51,6 +51,31 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Cache bin/
+        uses: actions/cache@v4
+        with:
+          path: bin
+          key: ${{ runner.os }}-${{ runner.arch }}-bin-${{ hashFiles('Makefile') }}
+
+      - name: Generated code is up to date
+        run: make verify-generate
+
+      - name: Vet
+        run: make vet
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build
+        run: CGO_ENABLED=0 go build -trimpath ./...
+
+  check-portal:
+    name: Check portal
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
       # The pages (portal/): npm's download cache is kept between runs, keyed
       # by the lockfile; node_modules itself is installed fresh (npm ci).
       - name: Set up Node
@@ -60,21 +85,15 @@ jobs:
           cache: npm
           cache-dependency-path: portal/package-lock.json
 
-      - name: Generated code is up to date
-        run: make verify-generate
-
-      - name: Vet
-        run: make vet
-
       - name: Test
-        run: make test
+        run: make portal-test
 
-      - name: Build
-        run: make build
+      - name: Typecheck and build
+        run: make portal
 
   build:
     name: Build addon image
-    needs: check
+    needs: [check-go, check-portal]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -100,9 +119,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -110,9 +126,9 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          # Multi-arch so the image also runs on arm64 clusters. The Go build
-          # cross-compiles on the runner's platform; only the copy into the
-          # final image runs per architecture.
+          # Multi-arch so the image also runs on arm64 clusters. Both build
+          # stages run on $BUILDPLATFORM (cross-compiling Go), and the final
+          # distroless stage has no RUN steps, so QEMU is not needed.
           platforms: linux/amd64,linux/arm64
           push: true
           # The cache holds both stages: the pages' npm ci and the Go build.
