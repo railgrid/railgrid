@@ -41,8 +41,10 @@ limitations under the License.
 package addon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -798,27 +800,59 @@ func (a Addon) startControllers(ctx context.Context, config *rest.Config, shards
 	}()
 }
 
+// ErrInputTooLarge is returned by Input (wrapping *http.MaxBytesError) when a
+// request body exceeds maxInputBytes.
+var ErrInputTooLarge = errors.New("request body exceeds maximum input size")
+
+const maxInputBytes = 1 << 20
+
 // Input decodes the input of a call into in: the "input" member of the
-// request's body, the wire every add-on's verbs speak. An empty body is no
-// input.
+// request's body, the wire every add-on's verbs speak. An empty body, {},
+// or {"input": null} is no input; any other JSON body must be an object
+// containing only the "input" envelope key. Bodies larger than maxInputBytes
+// return an error matching both ErrInputTooLarge and *http.MaxBytesError.
 func Input(r *http.Request, in any) error {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if r == nil || r.Body == nil {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxInputBytes+1))
 	if err != nil {
 		return err
 	}
-	if len(strings.TrimSpace(string(body))) == 0 {
+	if len(body) > maxInputBytes {
+		return fmt.Errorf("%w: %w", ErrInputTooLarge, &http.MaxBytesError{Limit: maxInputBytes})
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
 	}
-	var envelope struct {
-		Input json.RawMessage `json:"input"`
-	}
+	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return fmt.Errorf("the body is not {\"input\": ...}: %w", err)
+		return fmt.Errorf("the body must be a JSON object {\"input\": ...}: %w", err)
 	}
-	if len(envelope.Input) == 0 {
+	if envelope == nil {
+		return fmt.Errorf("the body must be a JSON object {\"input\": ...}, not null")
+	}
+	if len(envelope) == 0 {
 		return nil
 	}
-	return json.Unmarshal(envelope.Input, in)
+	raw, hasInput := envelope["input"]
+	var extra []string
+	for k := range envelope {
+		if k != "input" {
+			extra = append(extra, k)
+		}
+	}
+	slices.Sort(extra)
+	if !hasInput {
+		return fmt.Errorf("the body must wrap arguments in {\"input\": ...}; unexpected key(s): %s", strings.Join(extra, ", "))
+	}
+	if len(extra) > 0 {
+		return fmt.Errorf("the body must contain only the {\"input\": ...} envelope; unexpected sibling key(s): %s", strings.Join(extra, ", "))
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil
+	}
+	return json.Unmarshal(raw, in)
 }
 
 // Result answers a call with result.
