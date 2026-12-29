@@ -52,11 +52,11 @@ const (
 	bulkPRListThreshold           = 3
 	maxPRTitleRunes               = 256
 	maxPRJSONDepth                = 6
-	codePREnrichTimeout   = 2 * time.Second
-	codePRListLimit       = 100
-	codePRMaxPages        = 5
-	codePRCacheTTL        = 15 * time.Second
-	codePRCacheMaxEntries = 256
+	codePREnrichTimeout           = 2 * time.Second
+	codePRListLimit               = 100
+	codePRMaxPages                = 5
+	codePRCacheTTL                = 15 * time.Second
+	codePRCacheMaxEntries         = 256
 
 	prTitlePriorityNone       = 0
 	prTitlePriorityLink       = 1
@@ -1085,7 +1085,6 @@ func parseGhPrCreateArgs(command string) (title string, draft bool, ok bool) {
 		if subIdx+1 >= len(tokens) || strings.ToLower(tokens[subIdx]) != "pr" || strings.ToLower(tokens[subIdx+1]) != "create" {
 			continue
 		}
-		ok = true
 		for j := subIdx + 2; j < len(tokens); j++ {
 			tok := tokens[j]
 			switch {
