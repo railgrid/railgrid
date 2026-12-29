@@ -82,10 +82,6 @@ const (
 	// accountPrefix is how kcp names a person who signs in with an email:
 	// the platform's OIDC username prefix.
 	accountPrefix = "railgrid:"
-
-	// conditionAccessReady is infrastructure's: whether the gate can serve
-	// the access asked for.
-	conditionAccessReady = "AccessReady"
 )
 
 // Options configures the sharing verbs.
@@ -161,19 +157,7 @@ var errNoRuntime = errors.New("the app is not deployed")
 
 // binding is the channel's binding, or nil.
 func (c channel) find(p *appsv1alpha1.Project) *appsv1alpha1.ProjectProviderBindingSpec {
-	for i := range p.Spec.Environments {
-		env := &p.Spec.Environments[i]
-		if strings.TrimSpace(env.Name) != c.environment {
-			continue
-		}
-		for j := range env.Bindings {
-			b := &env.Bindings[j]
-			if strings.TrimSpace(b.Name) == c.bindingName && b.Kind == appsv1alpha1.ProjectBindingKindProviderResource && b.ResourceRef != nil {
-				return b
-			}
-		}
-	}
-	return nil
+	return bindings.FindBinding(p, c.environment, c.bindingName)
 }
 
 // desiredAccess is the access the channel's Instance is asked for, as the
@@ -182,14 +166,18 @@ func (c channel) desiredAccess(p *appsv1alpha1.Project, b *appsv1alpha1.ProjectP
 	if c == preview {
 		return bindings.PreviewAccess(p)
 	}
-	if access, ok := bindings.PublishingAccess(p); ok {
-		return access
+	return bindings.ProductionDesiredAccess(p, b)
+}
+
+// FetchInstance reads the provider-resource Instance referenced by ref and name.
+func FetchInstance(ctx context.Context, reader client.Reader, ref *appsv1alpha1.ProjectProviderResourceReference, name string) (*unstructured.Unstructured, error) {
+	instance := &unstructured.Unstructured{}
+	instance.SetAPIVersion(ref.APIVersion)
+	instance.SetKind(ref.Kind)
+	if err := reader.Get(ctx, client.ObjectKey{Name: name}, instance); err != nil {
+		return nil, err
 	}
-	values, _ := bindings.Values(*b)
-	if access, _ := values[bindings.AccessField].(string); access == bindings.AccessPrivate {
-		return access
-	}
-	return bindings.AccessPublic
+	return instance, nil
 }
 
 // runtime reads the channel's Instance; errNoRuntime when it has none.
@@ -206,10 +194,8 @@ func (c channel) runtime(ctx context.Context, reader client.Reader, p *appsv1alp
 	if name == "" {
 		return runtime{}, errNoRuntime
 	}
-	instance := &unstructured.Unstructured{}
-	instance.SetAPIVersion(b.ResourceRef.APIVersion)
-	instance.SetKind(b.ResourceRef.Kind)
-	if err := reader.Get(ctx, client.ObjectKey{Name: name}, instance); err != nil {
+	instance, err := FetchInstance(ctx, reader, b.ResourceRef, name)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return runtime{}, errNoRuntime
 		}
@@ -458,24 +444,6 @@ func writePlan(w http.ResponseWriter, r *http.Request, call verbs.Call, p *appsv
 		}
 	}
 	verbs.WriteResult(w, r, call, plan)
-}
-
-// instanceReady reads the gate's condition: false with its message when the
-// access asked for cannot be served.
-func accessUnavailable(instance *unstructured.Unstructured) (string, bool) {
-	conditions, _, _ := unstructured.NestedSlice(instance.Object, "status", "conditions")
-	for _, raw := range conditions {
-		cond, ok := raw.(map[string]any)
-		if !ok || cond["type"] != conditionAccessReady || cond["status"] != "False" {
-			continue
-		}
-		message, _ := cond["message"].(string)
-		if message = strings.TrimSpace(message); message == "" {
-			message, _ = cond["reason"].(string)
-		}
-		return message, true
-	}
-	return "", false
 }
 
 // templateOf reads the project's Template, nil when it names none.

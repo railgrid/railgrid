@@ -169,35 +169,21 @@ func publishingResponse(ctx context.Context, reader client.Reader, p *appsv1alph
 // project asked for that or someone holds a grant, and unpublished (open to
 // the members alone) when neither.
 func publishingState(p *appsv1alpha1.Project, rt runtime, items []GrantView) (bool, string) {
-	if rt.desiredAccess == bindings.AccessPublic {
-		return true, "public"
-	}
-	switch p.Spec.Sharing.Publishing.Mode {
-	case appsv1alpha1.ProjectSharingModeShared, appsv1alpha1.ProjectSharingModePublic:
-		return true, "restricted"
-	}
-	if len(items) > 0 {
-		return true, "restricted"
-	}
-	return false, "private"
+	return bindings.PublishingMode(p, rt.desiredAccess, len(items) > 0)
 }
 
 // publicationView is the production Instance as served: ready once it
 // serves the access asked for on a URL.
 func publicationView(rt runtime) PublicationView {
-	observed, found, _ := unstructured.NestedString(rt.instance.Object, "spec", "values", bindings.AccessField)
-	if !found || observed == "" {
-		observed = bindings.AccessPublic
-	}
+	observed := bindings.ObservedAccess(rt.instance)
 	host, _, _ := unstructured.NestedString(rt.instance.Object, "spec", "values", "expose", "fqdn")
-	url, _, _ := unstructured.NestedString(rt.instance.Object, "status", "url")
 	view := PublicationView{
-		Name: rt.target.Name, UID: rt.target.UID, Mode: "restricted", Host: host, URL: strings.TrimSpace(url), Target: rt.target,
+		Name: rt.target.Name, UID: rt.target.UID, Mode: "restricted", Host: host, URL: bindings.InstanceURL(rt.instance), Target: rt.target,
 	}
 	if rt.desiredAccess == bindings.AccessPublic {
 		view.Mode = "public"
 	}
-	if message, unavailable := accessUnavailable(rt.instance); unavailable {
+	if message, unavailable := bindings.AccessUnavailable(rt.instance); unavailable {
 		view.Error = message
 	}
 	view.Ready = observed == rt.desiredAccess && view.URL != "" && view.Error == ""

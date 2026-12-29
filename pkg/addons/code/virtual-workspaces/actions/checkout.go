@@ -58,6 +58,9 @@ type checkoutInput struct {
 	// BinaryEncoding is omitted to skip binary files (they are listed in
 	// skipped) or "base64" to receive them encoded.
 	BinaryEncoding string `json:"binaryEncoding,omitempty"`
+	// Paths optionally restricts the checkout to specific clean relative
+	// repository paths. Empty reads the whole tree.
+	Paths []string `json:"paths,omitempty"`
 }
 
 // checkout runs the checkout verb. The gate has already passed; visible is
@@ -79,6 +82,7 @@ func (s *Server) checkout(ctx context.Context, provider dynamic.Interface, req v
 		RepositoryRef:  req.Name,
 		Ref:            strings.TrimSpace(in.Ref),
 		BinaryEncoding: strings.TrimSpace(in.BinaryEncoding),
+		Paths:          in.Paths,
 	}
 	if err := request.Validate(); err != nil {
 		return nil, wireError("invalid_action_input")

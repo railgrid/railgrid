@@ -250,6 +250,9 @@ type RepositoryCheckoutInput struct {
 	// MaxTotalBytes caps the checkout's total content size; files beyond it
 	// are skipped.
 	MaxTotalBytes int64
+	// Paths optionally restricts the checkout to specific clean relative
+	// repository paths. Empty reads the whole tree.
+	Paths []string
 }
 
 // RepositoryCheckoutResult is the tree a backend read: UTF-8 text files

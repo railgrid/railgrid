@@ -31,7 +31,6 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -41,14 +40,6 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
-
-// Config implements codecommit.Configs: the call's workspace, and no other.
-func (c configs) Config(_ context.Context, cluster string) (*rest.Config, error) {
-	if cluster != c.call.Cluster || c.call.Workspace.Config == nil {
-		return nil, fmt.Errorf("workspace %s is not the one the verb is for", cluster)
-	}
-	return c.call.Workspace.Config, nil
-}
 
 type hydrateRequest struct {
 	// Ref is the branch, tag or commit to load; empty is the default branch.

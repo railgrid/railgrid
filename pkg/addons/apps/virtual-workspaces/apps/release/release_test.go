@@ -45,6 +45,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/pullcredential"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -78,7 +79,7 @@ func newEnv(t *testing.T, opts Options, objects ...client.Object) *env {
 	mapper := meta.NewDefaultRESTMapper(nil)
 	for _, gvk := range []schema.GroupVersionKind{
 		templateGVK, instanceGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project"),
-		codeGV.WithKind("RepositoryCommit"), codeGV.WithKind("Package"), codeGV.WithKind("Connection"), codeGV.WithKind("RepositoryBuildStatus"),
+		codeGV.WithKind("Repository"), codeGV.WithKind("RepositoryCommit"), codeGV.WithKind("Package"), codeGV.WithKind("Connection"), codeGV.WithKind("RepositoryBuildStatus"),
 	} {
 		mapper.Add(gvk, meta.RESTScopeRoot)
 	}
@@ -402,4 +403,223 @@ func TestPromoteRefusesAForeignPullSecret(t *testing.T) {
 	if e.mints.Load() != 0 {
 		t.Errorf("minted %d times for a Secret it may not write", e.mints.Load())
 	}
+}
+
+func TestPromoteValidatesAndPersistsEmbedManifest(t *testing.T) {
+	var manifestBytes []byte
+	var manifestFound bool
+	e := newEnv(t, Options{
+		ReadManifest: func(context.Context, verbs.Call, *appsv1alpha1.Project, string, bool) ([]byte, bool, error) {
+			return manifestBytes, manifestFound, nil
+		},
+	}, objects(project("acme"), connection())...)
+
+	var releases ReleasesResponse
+	e.result("releases", nil, &releases)
+	old, id := shaOld, releases.Items[1].ReleaseID
+
+	// Invalid manifest must be rejected with 400 before writing the Project.
+	manifestBytes = []byte(`{"version":1,"widgets":[{"id":"bad","title":"Bad","route":"//evil"}]}`)
+	manifestFound = true
+	status, envelope := e.do(http.MethodPost, "promote", PromoteRequest{CommitSHA: &old, ReleaseID: &id})
+	if status != http.StatusBadRequest || envelope.Error == nil || !strings.Contains(envelope.Error.Message, "railgrid-embed.json") {
+		t.Fatalf("expected 400 for invalid manifest, got %d %+v", status, envelope.Error)
+	}
+
+	// Valid manifest persists Spec.Embed on promote.
+	manifestBytes = []byte(`{"version":1,"widgets":[{"id":"margin","title":"Margin Model","route":"/margin","defaultHeight":420}]}`)
+	var got PromoteResponse
+	e.result("promote", PromoteRequest{CommitSHA: &old, ReleaseID: &id}, &got)
+
+	stored := &appsv1alpha1.Project{}
+	if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Spec.Embed == nil || len(stored.Spec.Embed.Widgets) != 1 || stored.Spec.Embed.Widgets[0].ID != "margin" {
+		t.Fatalf("expected Spec.Embed persisted, got %+v", stored.Spec.Embed)
+	}
+
+	// Re-promoting after removing railgrid-embed.json clears Spec.Embed.
+	manifestBytes = nil
+	manifestFound = false
+	e.result("promote", PromoteRequest{CommitSHA: &old, ReleaseID: &id}, &got)
+	if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Spec.Embed != nil {
+		t.Fatalf("expected Spec.Embed cleared when manifest removed, got %+v", stored.Spec.Embed)
+	}
+}
+
+func TestPromoteReadsManifestFromCommitBeforeWorkspaceFiles(t *testing.T) {
+	store := workspace.NewFileStore(t.TempDir())
+	scope := workspace.Scope{Cluster: "ws1", ProjectName: "shop", ProjectUID: "uid-1"}
+	if _, err := store.WriteFile(t.Context(), scope, workspace.WriteOptions{
+		Path:    "railgrid-embed.json",
+		Content: `{"version":1,"widgets":[{"id":"uncommitted","title":"Uncommitted","route":"/uncommitted"}]}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := &unstructured.Unstructured{}
+	repo.SetGroupVersionKind(codeGV.WithKind("Repository"))
+	repo.SetName("shop")
+	repo.SetUID("repo-uid-1")
+
+	mapper := meta.NewDefaultRESTMapper(nil)
+	for _, gvk := range []schema.GroupVersionKind{
+		templateGVK, instanceGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project"),
+		codeGV.WithKind("Repository"), codeGV.WithKind("RepositoryCommit"), codeGV.WithKind("Package"), codeGV.WithKind("Connection"), codeGV.WithKind("RepositoryBuildStatus"),
+	} {
+		mapper.Add(gvk, meta.RESTScopeRoot)
+	}
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
+	objs := []client.Object{
+		project("acme"),
+		template(),
+		commit("c-new", shaNew, "Succeeded", time.Now()),
+		pkg("api", shaNew),
+		pkg("web", shaNew),
+		connection(),
+		repo,
+	}
+	c := fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithRESTMapper(mapper).WithObjects(objs...).
+		WithStatusSubresource(&appsv1alpha1.Project{}).Build()
+
+	var checkoutRef string
+	var checkoutPaths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/connections/acme/mint-registry-token") {
+			_, _ = w.Write([]byte(`{"result":{"registry":"ghcr.io","username":"x","token":"t","scoped":true}}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/repositories/shop/checkout") {
+			var body struct {
+				Input struct {
+					Ref   string   `json:"ref"`
+					Paths []string `json:"paths"`
+				} `json:"input"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			checkoutRef = body.Input.Ref
+			checkoutPaths = body.Input.Paths
+			_, _ = w.Write([]byte(`{"result":{"files":[{"path":"railgrid-embed.json","encoding":"utf-8","content":"{\"version\":1,\"widgets\":[{\"id\":\"committed\",\"title\":\"Committed\",\"route\":\"/committed\"}]}"}]}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	e := &env{
+		t:      t,
+		client: c,
+		table:  Table(Options{Files: store}),
+		ws:     fakeWorkspaces{ws: verbs.Workspace{Client: c, Config: &rest.Config{Host: server.URL}}},
+	}
+	var got PromoteResponse
+	// Promote without commitSHA (default/latest) still must read committed manifest at check.CommitSHA, not uncommitted Files.
+	e.result("promote", PromoteRequest{}, &got)
+	if checkoutRef != shaNew {
+		t.Fatalf("expected checkout of shaNew %q, got %q", shaNew, checkoutRef)
+	}
+	if len(checkoutPaths) != 1 || checkoutPaths[0] != "railgrid-embed.json" {
+		t.Fatalf("expected checkout paths [railgrid-embed.json], got %+v", checkoutPaths)
+	}
+	stored := &appsv1alpha1.Project{}
+	if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Spec.Embed == nil || len(stored.Spec.Embed.Widgets) != 1 || stored.Spec.Embed.Widgets[0].ID != "committed" {
+		t.Fatalf("expected committed manifest widget 'committed', got %+v", stored.Spec.Embed)
+	}
+}
+
+func TestPromoteEmbedManifestResilience(t *testing.T) {
+	newPromoteEnv := func(t *testing.T, existing *appsv1alpha1.ProjectEmbedSpec, checkoutHandler http.HandlerFunc) *env {
+		t.Helper()
+		p := project("acme")
+		p.Spec.Embed = existing
+		repo := &unstructured.Unstructured{}
+		repo.SetGroupVersionKind(codeGV.WithKind("Repository"))
+		repo.SetName("shop")
+		repo.SetUID("repo-uid-1")
+		mapper := meta.NewDefaultRESTMapper(nil)
+		for _, gvk := range []schema.GroupVersionKind{
+			templateGVK, instanceGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project"),
+			codeGV.WithKind("Repository"), codeGV.WithKind("RepositoryCommit"), codeGV.WithKind("Package"), codeGV.WithKind("Connection"), codeGV.WithKind("RepositoryBuildStatus"),
+		} {
+			mapper.Add(gvk, meta.RESTScopeRoot)
+		}
+		mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
+		c := fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithRESTMapper(mapper).WithObjects(
+			p, template(), commit("c-new", shaNew, "Succeeded", time.Now()), pkg("api", shaNew), pkg("web", shaNew), connection(), repo,
+		).WithStatusSubresource(&appsv1alpha1.Project{}).Build()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/connections/acme/mint-registry-token") {
+				_, _ = w.Write([]byte(`{"result":{"registry":"ghcr.io","username":"x","token":"t","scoped":true}}`))
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/repositories/shop/checkout") {
+				checkoutHandler(w, r)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		t.Cleanup(server.Close)
+		return &env{
+			t:      t,
+			client: c,
+			table:  Table(Options{}),
+			ws:     fakeWorkspaces{ws: verbs.Workspace{Client: c, Config: &rest.Config{Host: server.URL}}},
+		}
+	}
+	prev := &appsv1alpha1.ProjectEmbedSpec{
+		Version:        1,
+		ManifestDigest: "sha256:prev",
+		Widgets:        []appsv1alpha1.ProjectEmbedWidgetSpec{{ID: "kept", Title: "Kept", Route: "/kept"}},
+	}
+
+	t.Run("checkout outage preserves existing embed and does not block promote", func(t *testing.T) {
+		e := newPromoteEnv(t, prev, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"checkout_unavailable","message":"down","retryable":true}}`))
+		})
+		var got PromoteResponse
+		e.result("promote", PromoteRequest{}, &got)
+		stored := &appsv1alpha1.Project{}
+		if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored.Spec.Embed == nil || len(stored.Spec.Embed.Widgets) != 1 || stored.Spec.Embed.Widgets[0].ID != "kept" {
+			t.Fatalf("expected existing Spec.Embed preserved on checkout outage, got %+v", stored.Spec.Embed)
+		}
+	})
+
+	t.Run("truncated or capped checkout preserves existing embed", func(t *testing.T) {
+		for _, skipped := range []string{"railgrid-embed.json (file-count cap)", "(tree truncated by the host: repository has more entries than the tree API returns)"} {
+			e := newPromoteEnv(t, prev, func(w http.ResponseWriter, _ *http.Request) {
+				raw, _ := json.Marshal(map[string]any{"result": map[string]any{"files": []any{}, "skipped": []string{skipped}}})
+				_, _ = w.Write(raw)
+			})
+			var got PromoteResponse
+			e.result("promote", PromoteRequest{}, &got)
+			stored := &appsv1alpha1.Project{}
+			if err := e.client.Get(t.Context(), client.ObjectKey{Name: "shop"}, stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored.Spec.Embed == nil || len(stored.Spec.Embed.Widgets) != 1 || stored.Spec.Embed.Widgets[0].ID != "kept" {
+				t.Fatalf("skipped=%q: expected existing Spec.Embed preserved, got %+v", skipped, stored.Spec.Embed)
+			}
+		}
+	})
+
+	t.Run("oversized manifest in skipped returns 400 validation error", func(t *testing.T) {
+		e := newPromoteEnv(t, prev, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"result":{"files":[],"skipped":["railgrid-embed.json (file too large)"]}}`))
+		})
+		status, envResp := e.do(http.MethodPost, "promote", PromoteRequest{})
+		if status != http.StatusBadRequest || envResp.Error == nil || !strings.Contains(envResp.Error.Message, "railgrid-embed.json") {
+			t.Fatalf("expected 400 for oversized skipped manifest, got %d %+v", status, envResp.Error)
+		}
+	})
 }

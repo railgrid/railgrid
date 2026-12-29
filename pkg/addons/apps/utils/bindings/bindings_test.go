@@ -103,3 +103,71 @@ func TestWithAuthentication(t *testing.T) {
 		t.Errorf("sign-in on: %v", values)
 	}
 }
+
+func TestSharedProductionRuntimeHelpers(t *testing.T) {
+	rawPrivate, _ := runtime.RawExtension{Raw: []byte(`{"access":"private"}`)}, error(nil)
+	p := &appsv1alpha1.Project{
+		Spec: appsv1alpha1.ProjectSpec{
+			Environments: []appsv1alpha1.ProjectEnvironmentSpec{{
+				Name: ProductionEnvironment,
+				Bindings: []appsv1alpha1.ProjectProviderBindingSpec{{
+					Name:     ProductionBinding,
+					Provider: DevelopmentProvider,
+					Kind:     appsv1alpha1.ProjectBindingKindProviderResource,
+					ResourceRef: &appsv1alpha1.ProjectProviderResourceReference{
+						APIVersion: "infrastructure.railgrid.ai/v1alpha1",
+						Kind:       "Instance",
+						Resource:   "instances",
+						Name:       "shop-prod",
+					},
+					Values: rawPrivate,
+				}},
+			}},
+		},
+	}
+
+	b := FindProductionBinding(p)
+	if b == nil || b.Name != ProductionBinding {
+		t.Fatalf("expected production binding, got %+v", b)
+	}
+	if got := ProductionDesiredAccess(p, b); got != AccessPrivate {
+		t.Fatalf("expected desired access private from binding values, got %q", got)
+	}
+	p.Spec.Sharing.Publishing.Mode = appsv1alpha1.ProjectSharingModePublic
+	if got := ProductionDesiredAccess(p, b); got != AccessPublic {
+		t.Fatalf("expected desired access public from publishing policy, got %q", got)
+	}
+	if pub, mode := PublishingMode(p, AccessPublic, false); !pub || mode != "public" {
+		t.Fatalf("unexpected public PublishingMode: %v %q", pub, mode)
+	}
+	p.Spec.Sharing.Publishing.Mode = appsv1alpha1.ProjectSharingModePrivate
+	if pub, mode := PublishingMode(p, AccessPrivate, false); pub || mode != "private" {
+		t.Fatalf("unexpected private PublishingMode: %v %q", pub, mode)
+	}
+	if pub, mode := PublishingMode(p, AccessPrivate, true); !pub || mode != "restricted" {
+		t.Fatalf("unexpected granted PublishingMode: %v %q", pub, mode)
+	}
+
+	inst := &unstructured.Unstructured{Object: map[string]any{
+		"status": map[string]any{
+			"phase": "Pending",
+			"url":   "  https://shop.example.com  ",
+			"conditions": []any{
+				map[string]any{"type": "Ready", "status": "True"},
+				map[string]any{"type": ConditionAccessReady, "status": "False", "reason": "GateDown"},
+			},
+		},
+	}}
+	if got := ObservedAccess(inst); got != AccessPublic {
+		t.Fatalf("expected default observed access public, got %q", got)
+	}
+	if got := InstanceURL(inst); got != "https://shop.example.com" {
+		t.Fatalf("unexpected InstanceURL %q", got)
+	}
+	if !InstanceReady(inst) {
+		t.Fatal("expected InstanceReady true when Ready condition is True")
+	}
+	if msg, unavailable := AccessUnavailable(inst); !unavailable || msg != "GateDown" {
+		t.Fatalf("expected AccessUnavailable (GateDown, true), got (%q, %v)", msg, unavailable)
+	}
+}
