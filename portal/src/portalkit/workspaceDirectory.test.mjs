@@ -195,12 +195,13 @@ test('useWorkspaceDirectory resets and refetches on cluster changes and skips pu
   assert.equal(calls2.length, 1)
   assert.equal(dirState.displayNameFor('u-bob'), 'Bob New')
 
-  // Late-attached ctx.fetch triggers a fetch when previously absent.
+  // Late-attached ctx.fetch triggers a fetch when previously absent without flickering loading.
   const calls3 = []
   ctxRef.value = { cluster: 'c-3' }
   await nextTick()
-  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(dirState.loading.value, false)
   assert.equal(dirState.available.value, false)
+  assert.equal(dirState.isFormerMember('railgrid:ghost@example.com'), false)
   ctxRef.value = {
     cluster: 'c-3',
     fetch: async url => {
@@ -212,6 +213,18 @@ test('useWorkspaceDirectory resets and refetches on cluster changes and skips pu
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(calls3.length, 1)
   assert.equal(dirState.available.value, true)
+  assert.equal(dirState.lookupMember('user-alice')?.displayName, 'Alice Admin')
+  assert.equal(dirState.lookupDisplayName('railgrid:alice@example.com'), 'Alice Admin')
+  assert.equal(dirState.lookupDisplayName('railgrid:ghost@example.com'), undefined)
+  assert.equal(dirState.isFormerMember('railgrid:alice@example.com'), false)
+  assert.equal(dirState.isFormerMember('system:serviceaccount:default:bot'), false)
+  assert.equal(dirState.isFormerMember(''), false)
+  assert.equal(dirState.isFormerMember('railgrid:ghost@example.com'), true)
+
+  // publicShare mode never classifies anyone as a former member.
+  ctxRef.value = { cluster: 'c-3', publicShare: { token: 'pub' }, fetch: ctxRef.value.fetch }
+  await nextTick()
+  assert.equal(dirState.isFormerMember('railgrid:ghost@example.com'), false)
   scope.stop()
 })
 

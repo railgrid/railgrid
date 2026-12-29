@@ -157,9 +157,10 @@ export const useAddonDocksStore = defineStore('addonDocks', () => {
 
   // listMembers reads the workspace's effective member directory as the
   // signed-in person (falling back to membershipsURL on older hubs returning
-  // 404), and reuses the answer for a short while. It rejects with what went
-  // wrong; a rejection is not kept. It reads the tenancy API directly rather
-  // than the tenant store, whose failures become the console's error banner.
+  // 404 or 405), and reuses the answer for a short while. It rejects with what
+  // went wrong; a rejection is not kept. It reads the tenancy API directly
+  // rather than the tenant store, whose failures become the console's error
+  // banner.
   function listMembers(): Promise<DockMember[]> {
     const key = scope.value
     const targetCluster = cluster.value

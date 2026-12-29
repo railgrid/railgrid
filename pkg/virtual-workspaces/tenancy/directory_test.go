@@ -39,6 +39,7 @@ import (
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/directory"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
+	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
 )
 
@@ -441,6 +442,144 @@ func TestWorkspaceDirectorySingleflightAndCancelIsolation(t *testing.T) {
 	if lists.Load() != 1 || succeeded != callers-1 || canceled != 1 {
 		t.Fatalf("singleflight: lists=%d succeeded=%d canceled=%d, want 1/%d/1", lists.Load(), succeeded, canceled, callers-1)
 	}
+}
+
+func TestWorkspaceDirectoryTTLZeroSkipsRedundantOrphanGetAndSingleflightHardening(t *testing.T) {
+	// 1. userCacheTTL == 0 skips redundant Users().Get for orphans after a live Users().List.
+	e0 := newEnv(t)
+	e0.mgr.userCacheTTL = 0
+	e0.user("alice", func(u *tenancyv1alpha1.User) { u.Spec.Name = "Alice" })
+	e0.org("o1")
+	e0.workspace("o1", "w1")
+	e0.join("alice", "o1", "", admin)
+	e0.join("ghost", "o1", "w1", member)
+	sub0 := &workspaceDirectory{mgr: e0.mgr}
+	h0, err := sub0.Connect(as("alice"), "cluster-w1", nil, nil)
+	wantCode(t, err, 0)
+	e0.client.ClearActions()
+
+	rec := httptest.NewRecorder()
+	h0.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var lists, gets int
+	for _, a := range e0.client.Actions() {
+		if a.GetResource().Resource == "users" {
+			switch a.GetVerb() {
+			case "list":
+				lists++
+			case "get":
+				gets++
+			}
+		}
+	}
+	if lists != 1 || gets != 0 {
+		t.Fatalf("TTL=0 orphan read: list=%d get=%d, want 1/0", lists, gets)
+	}
+
+	// 2. Concurrent misses for the same new user coalesce into a single Users().Get.
+	snap := newUserMetaSnapshot(&tenancyv1alpha1.UserList{}, time.Now().Add(time.Minute), true)
+	var missGets atomic.Int32
+	missEntered := make(chan struct{})
+	var missOnce sync.Once
+	missRelease := make(chan struct{})
+	var wg sync.WaitGroup
+	const missCallers = 6
+	for range missCallers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			meta, active, callErr := snap.resolveCachedUser(context.Background(), func(context.Context, string) (*tenancyv1alpha1.User, error) {
+				missGets.Add(1)
+				missOnce.Do(func() { close(missEntered) })
+				<-missRelease
+				return &tenancyv1alpha1.User{Spec: tenancyv1alpha1.UserSpec{Name: "Carol"}}, nil
+			}, "carol")
+			if callErr != nil || !active || meta.DisplayName != "Carol" {
+				t.Errorf("resolveCachedUser = (%+v, %v, %v)", meta, active, callErr)
+			}
+		}()
+	}
+	<-missEntered
+	time.Sleep(15 * time.Millisecond)
+	close(missRelease)
+	wg.Wait()
+	if got := missGets.Load(); got != 1 {
+		t.Fatalf("concurrent miss gets = %d, want 1", got)
+	}
+
+	// 3. invalidateUserIndex() during an in-flight Users().List starts a new generation flight.
+	// Use a thin client wrapper instead of PrependReactor because client-go's
+	// fake.Fake holds a mutex across reactor callbacks.
+	e := newEnv(t)
+	e.mgr.userCacheTTL = 10 * time.Second
+
+	var flight atomic.Int32
+	firstEntered := make(chan struct{})
+	firstRelease := make(chan struct{})
+	e.mgr.client = interceptListUsersClient{
+		TenantsV1alpha1Interface: e.client.TenantsV1alpha1(),
+		list: func(context.Context, metav1.ListOptions) (*tenancyv1alpha1.UserList, error) {
+			n := flight.Add(1)
+			if n == 1 {
+				close(firstEntered)
+				<-firstRelease
+				return &tenancyv1alpha1.UserList{
+					Items: []tenancyv1alpha1.User{
+						{ObjectMeta: metav1.ObjectMeta{Name: "alice"}, Spec: tenancyv1alpha1.UserSpec{Name: "Alice"}},
+					},
+				}, nil
+			}
+			return &tenancyv1alpha1.UserList{
+				Items: []tenancyv1alpha1.User{
+					{ObjectMeta: metav1.ObjectMeta{Name: "alice"}, Spec: tenancyv1alpha1.UserSpec{Name: "Alice"}},
+					{ObjectMeta: metav1.ObjectMeta{Name: "bob"}, Spec: tenancyv1alpha1.UserSpec{Name: "Bob"}},
+				},
+			}, nil
+		},
+	}
+
+	done1 := make(chan error, 1)
+	go func() {
+		_, callErr := e.mgr.cachedUserMetaSnapshot(context.Background())
+		done1 <- callErr
+	}()
+	<-firstEntered
+	e.mgr.invalidateUserIndex()
+
+	snap2, err2 := e.mgr.cachedUserMetaSnapshot(context.Background())
+	close(firstRelease)
+	if err1 := <-done1; err1 != nil {
+		t.Fatalf("first flight err = %v", err1)
+	}
+	if err2 != nil {
+		t.Fatalf("second flight err = %v", err2)
+	}
+	if flight.Load() != 2 {
+		t.Fatalf("expected post-invalidation caller to trigger 2nd Users().List, got %d", flight.Load())
+	}
+	if _, ok := snap2.active["bob"]; !ok {
+		t.Fatalf("expected fresh generation snapshot to contain bob, got %+v", snap2.active)
+	}
+}
+
+type interceptListUsersClient struct {
+	tenancyclient.TenantsV1alpha1Interface
+	list func(context.Context, metav1.ListOptions) (*tenancyv1alpha1.UserList, error)
+}
+
+func (c interceptListUsersClient) Users() tenancyclient.UserInterface {
+	return interceptUsersInterface{UserInterface: c.TenantsV1alpha1Interface.Users(), list: c.list}
+}
+
+type interceptUsersInterface struct {
+	tenancyclient.UserInterface
+	list func(context.Context, metav1.ListOptions) (*tenancyv1alpha1.UserList, error)
+}
+
+func (u interceptUsersInterface) List(ctx context.Context, opts metav1.ListOptions) (*tenancyv1alpha1.UserList, error) {
+	return u.list(ctx, opts)
 }
 
 func TestWorkspaceDirectoryStrictScopingAndRBAC(t *testing.T) {

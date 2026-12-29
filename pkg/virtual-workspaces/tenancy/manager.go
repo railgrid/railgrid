@@ -341,14 +341,16 @@ func (m *Manager) resolveUser(ctx context.Context, identifier string) (*tenancyv
 // lock-protected lazy overlay for single-user misses (newly created users or
 // genuine orphans) so new members appear immediately without full relists.
 type userMetaSnapshot struct {
-	active   map[string]userMeta
-	deleting map[string]bool
-	expiry   time.Time
+	fromCache bool
+	active    map[string]userMeta
+	deleting  map[string]bool
+	expiry    time.Time
 
 	extraMu       sync.RWMutex
 	extraActive   map[string]userMeta
 	extraDeleting map[string]bool
 	extraMissing  map[string]bool
+	extraSF       singleflight.Group
 }
 
 type userMeta struct {

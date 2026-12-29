@@ -331,6 +331,9 @@ export interface UseWorkspaceDirectoryReturn {
   byUserID: ComputedRef<Map<string, WorkspaceDirectoryMember>>
   byEmail: ComputedRef<Map<string, WorkspaceDirectoryMember>>
   byRBACIdentity: ComputedRef<Map<string, WorkspaceDirectoryMember>>
+  lookupMember: (actorId: string | null | undefined) => WorkspaceDirectoryMember | undefined
+  lookupDisplayName: (actorId: string | null | undefined) => string | undefined
+  isFormerMember: (actorId: string | null | undefined) => boolean
   displayNameFor: (actorId: string | null | undefined, fallback?: string) => string
   refresh: () => Promise<void>
 }
@@ -378,6 +381,22 @@ export function useWorkspaceDirectory(
     return map
   })
 
+  function lookupMember(actorId: string | null | undefined): WorkspaceDirectoryMember | undefined {
+    return resolveWorkspaceMember(members.value, actorId)
+  }
+
+  function lookupDisplayName(actorId: string | null | undefined): string | undefined {
+    const matched = resolveWorkspaceMember(members.value, actorId)
+    return matched ? displayNameForMember(matched) : undefined
+  }
+
+  function isFormerMember(actorId: string | null | undefined): boolean {
+    if (!loaded.value || !available.value || members.value.length === 0) return false
+    const raw = (actorId ?? '').trim()
+    if (!raw || raw.toLowerCase().startsWith('system:')) return false
+    return resolveWorkspaceMember(members.value, raw) === undefined
+  }
+
   function displayNameFor(actorId: string | null | undefined, fallback?: string): string {
     const matched = resolveWorkspaceMember(members.value, actorId)
     if (matched) return displayNameForMember(matched)
@@ -397,10 +416,11 @@ export function useWorkspaceDirectory(
   async function runFetch(forceRefresh: boolean): Promise<void> {
     const ctx = getContext()
     const key = !ctx || ctx.publicShare ? '' : (ctx.cluster?.trim() ?? '')
+    const hasTransport = Boolean(ctx && (typeof ctx.fetch === 'function' || typeof ctx.members === 'function'))
     controller?.abort()
     controller = null
     const token = ++generation
-    if (!key) {
+    if (!key || !hasTransport) {
       reset()
       return
     }
@@ -460,6 +480,9 @@ export function useWorkspaceDirectory(
     byUserID,
     byEmail,
     byRBACIdentity,
+    lookupMember,
+    lookupDisplayName,
+    isFormerMember,
     displayNameFor,
     refresh: () => runFetch(true),
   }
