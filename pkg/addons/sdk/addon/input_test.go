@@ -56,14 +56,76 @@ func TestInputValid(t *testing.T) {
 		})
 	}
 
-	t.Run("nil body", func(t *testing.T) {
+	t.Run("http.NoBody", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/verb", nil)
 		var got payload
 		if err := Input(req, &got); err != nil {
-			t.Fatalf("Input(nil body) unexpected error: %v", err)
+			t.Fatalf("Input(http.NoBody) unexpected error: %v", err)
 		}
 		if got != (payload{}) {
-			t.Fatalf("Input(nil body) = %+v, want zero value", got)
+			t.Fatalf("Input(http.NoBody) = %+v, want zero value", got)
+		}
+	})
+
+	t.Run("nil r.Body directly", func(t *testing.T) {
+		req := &http.Request{}
+		var got payload
+		if err := Input(req, &got); err != nil {
+			t.Fatalf("Input(&http.Request{}) unexpected error: %v", err)
+		}
+		if got != (payload{}) {
+			t.Fatalf("Input(&http.Request{}) = %+v, want zero value", got)
+		}
+	})
+
+	t.Run("nil request", func(t *testing.T) {
+		var got payload
+		if err := Input(nil, &got); err != nil {
+			t.Fatalf("Input(nil, &got) unexpected error: %v", err)
+		}
+	})
+
+	t.Run("null input with nil destination", func(t *testing.T) {
+		for _, body := range []string{"", "{}", `{"input": null}`, `{"input":   null  }`} {
+			req := httptest.NewRequest(http.MethodPost, "/verb", strings.NewReader(body))
+			if err := Input(req, nil); err != nil {
+				t.Fatalf("Input(%q, nil) unexpected error: %v", body, err)
+			}
+		}
+	})
+
+	t.Run("null input preserves pre-populated defaults", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/verb", strings.NewReader(`{"input": null}`))
+		got := map[string]string{"default": "kept"}
+		if err := Input(req, &got); err != nil {
+			t.Fatalf("Input(null, &map) unexpected error: %v", err)
+		}
+		if got == nil || got["default"] != "kept" {
+			t.Fatalf("Input(null, &map) clobbered default: %#v", got)
+		}
+
+		req2 := httptest.NewRequest(http.MethodPost, "/verb", strings.NewReader(`{"input": null}`))
+		sliceDefault := []string{"a", "b"}
+		if err := Input(req2, &sliceDefault); err != nil {
+			t.Fatalf("Input(null, &slice) unexpected error: %v", err)
+		}
+		if len(sliceDefault) != 2 || sliceDefault[0] != "a" || sliceDefault[1] != "b" {
+			t.Fatalf("Input(null, &slice) clobbered default: %#v", sliceDefault)
+		}
+	})
+
+	t.Run("exact maxInputBytes body succeeds", func(t *testing.T) {
+		prefix := `{"input":{"message":"`
+		suffix := `"}}`
+		padLen := maxInputBytes - len(prefix) - len(suffix)
+		body := prefix + strings.Repeat("a", padLen) + suffix
+		req := httptest.NewRequest(http.MethodPost, "/verb", strings.NewReader(body))
+		var got payload
+		if err := Input(req, &got); err != nil {
+			t.Fatalf("Input(exact 1MiB) unexpected error: %v", err)
+		}
+		if len(got.Message) != padLen {
+			t.Fatalf("len(got.Message) = %d, want %d", len(got.Message), padLen)
 		}
 	})
 
@@ -180,4 +242,20 @@ func TestInputRejectsInvalidBodies(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("body exceeds maxInputBytes", func(t *testing.T) {
+		prefix := `{"input":{"message":"`
+		suffix := `"}}`
+		padLen := maxInputBytes + 1 - len(prefix) - len(suffix)
+		body := prefix + strings.Repeat("a", padLen) + suffix
+		req := httptest.NewRequest(http.MethodPost, "/verb", strings.NewReader(body))
+		var got payload
+		err := Input(req, &got)
+		if err == nil {
+			t.Fatalf("Input(>1MiB) succeeded, want body-too-large error")
+		}
+		if !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("Input(>1MiB) error = %q, want substring %q", err.Error(), "exceeds")
+		}
+	})
 }
