@@ -378,13 +378,8 @@ func parseTableRefArg(raw string) (tableRef, error) {
 	if !ok {
 		return tableRef{}, fmt.Errorf("expected table name")
 	}
-	// Reject punctuation immediately attached (e.g. "foo;drop") while
-	// allowing trailing prose after whitespace? Wait: if someone writes
-	// "foo;drop" next token is ';', so reject trailing ';' or '.'.
 	if next < len(parsed.tokens) {
-		if parsed.tokens[next].kind == tokPunct || parsed.tokens[next].kind == tokOther {
-			return tableRef{}, fmt.Errorf("unexpected token %q after table name", parsed.tokens[next].val)
-		}
+		return tableRef{}, fmt.Errorf("unexpected token %q after table name", parsed.tokens[next].val)
 	}
 	return ref, nil
 }
@@ -394,13 +389,13 @@ func parseTableRef(tokens []sqlToken, idx int) (tableRef, int, bool) {
 		return tableRef{}, idx, false
 	}
 	t := tokens[idx]
-	if t.kind != tokWord && t.kind != tokQuotedIdent {
+	if (t.kind != tokWord && t.kind != tokQuotedIdent) || t.norm == "" {
 		return tableRef{}, idx, false
 	}
 	first := t.norm
 	if idx+2 < len(tokens) && isPunct(tokens[idx+1], ".") {
 		t2 := tokens[idx+2]
-		if t2.kind == tokWord || t2.kind == tokQuotedIdent {
+		if (t2.kind == tokWord || t2.kind == tokQuotedIdent) && t2.norm != "" {
 			return tableRef{schema: first, name: t2.norm}, idx + 3, true
 		}
 		return tableRef{}, idx, false

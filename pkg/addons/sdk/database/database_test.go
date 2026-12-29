@@ -203,6 +203,26 @@ func TestCheckMigrations(t *testing.T) {
 			sql:  "-- railgrid:unscoped entries, other\nCREATE TABLE entries (workspace text NOT NULL, id int);",
 			want: []string{"invalid railgrid:unscoped"},
 		},
+		{
+			name: "directive with space-separated extra token",
+			sql:  "-- railgrid:unscoped entries other\nCREATE TABLE entries (workspace text NOT NULL, id int);",
+			want: []string{"invalid railgrid:unscoped", "other"},
+		},
+		{
+			name: "directive with empty quoted table name",
+			sql:  "-- railgrid:unscoped \"\"\nCREATE TABLE entries (workspace text NOT NULL, id int);",
+			want: []string{"invalid railgrid:unscoped"},
+		},
+		{
+			name: "directive with empty quoted table in qualified name",
+			sql:  "-- railgrid:unscoped public.\"\"\nCREATE TABLE entries (workspace text NOT NULL, id int);",
+			want: []string{"invalid railgrid:unscoped"},
+		},
+		{
+			name: "directive with empty quoted schema in qualified name",
+			sql:  "-- railgrid:unscoped \"\".entries\nCREATE TABLE entries (workspace text NOT NULL, id int);",
+			want: []string{"invalid railgrid:unscoped"},
+		},
 	} {
 		err := database.CheckMigrations(fstest.MapFS{"0001_test.sql": {Data: []byte(tc.sql)}})
 		if err == nil {
@@ -749,13 +769,15 @@ func TestMigrationEnforcesWorkspaceColumnAndOptOuts(t *testing.T) {
 	})
 
 	t.Run("invalid WithUnscopedTables name is rejected", func(t *testing.T) {
-		db := database.New(database.Options{Migrations: notes}, database.WithUnscopedTables("bad;drop"))
-		if err := db.Check(); err == nil {
-			t.Fatal("expected db not ready")
-		}
-		db.Start(ctx)
-		if err := db.Check(); err == nil || !strings.Contains(err.Error(), "invalid unscoped table name") {
-			t.Fatalf("Check = %v, want invalid unscoped table name", err)
+		for _, badName := range []string{"bad;drop", `""`, `public.""`, `"".entries`} {
+			db := database.New(database.Options{Migrations: notes}, database.WithUnscopedTables(badName))
+			if err := db.Check(); err == nil {
+				t.Fatalf("%q: expected db not ready", badName)
+			}
+			db.Start(ctx)
+			if err := db.Check(); err == nil || !strings.Contains(err.Error(), "invalid unscoped table name") {
+				t.Fatalf("%q: Check = %v, want invalid unscoped table name", badName, err)
+			}
 		}
 	})
 
