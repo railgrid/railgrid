@@ -252,5 +252,14 @@ spec:
                     envFrom:
                       - configMapRef:
                           name: ${workerEnv.metadata.name}
+        # Ready only when the current rollout is fully available: kro otherwise
+        # reports a resource ready as soon as it exists, and the instance would
+        # read Ready while its image cannot be pulled.
+        readyWhen:
+          - >-
+            ${workerDeployment.status.observedGeneration == workerDeployment.metadata.generation &&
+            workerDeployment.status.updatedReplicas == workerDeployment.spec.replicas &&
+            workerDeployment.status.readyReplicas == workerDeployment.spec.replicas &&
+            workerDeployment.status.availableReplicas >= workerDeployment.spec.replicas}
     status:
       ready: ${workerDeployment.status.readyReplicas}

@@ -356,6 +356,15 @@ spec:
                   - name: settings
                     configMap:
                       name: ${settings.metadata.name}
+        # Ready only when the current rollout is fully available: kro otherwise
+        # reports a resource ready as soon as it exists, and the instance would
+        # read Ready while its image cannot be pulled.
+        readyWhen:
+          - >-
+            ${deployment.status.observedGeneration == deployment.metadata.generation &&
+            deployment.status.updatedReplicas == deployment.spec.replicas &&
+            deployment.status.readyReplicas == deployment.spec.replicas &&
+            deployment.status.availableReplicas >= deployment.spec.replicas}
 
       # The port is NAMED because the data-plane contract addresses it by name
       # (services/proxy takes <service>:<port-name>), not by number.
