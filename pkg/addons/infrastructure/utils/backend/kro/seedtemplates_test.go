@@ -117,6 +117,59 @@ func TestUniversalCodingSandboxPreservesLegacyExposureHostnameInRGDSchema(t *tes
 	}
 }
 
+// TestSeedTemplatesWaitForTheirWorkloads: kro reports a resource without a
+// readyWhen ready as soon as it exists, so a template that leaves it out has
+// its instances read Ready while their pods cannot start.
+func TestSeedTemplatesWaitForTheirWorkloads(t *testing.T) {
+	// Not held to it yet. The add-on servers and the coding sandbox are
+	// bootstrapped by controllers that act on the instance's readiness, and
+	// the oauth2 proxies run only where a hostname is asked for.
+	exempt := map[string]bool{
+		"addon.yaml/addonDeployment":                        true,
+		"addon-database.yaml/addonDeployment":               true,
+		"addon-backend.yaml/addonDeployment":                true,
+		"universal-coding-sandbox.yaml/workspaceDeployment": true,
+		"application.yaml/oauthDeployment":                  true,
+		"searxng.yaml/oauthDeployment":                      true,
+		"browser.yaml/oauthDeployment":                      true,
+	}
+	dir := filepath.Join("..", "..", "..", "assets", "templates")
+	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("list templates: %v, %v", files, err)
+	}
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := decodeTemplate(t, raw)
+		var backend map[string]any
+		if err := json.Unmarshal(tmpl.Spec.BackendConfig.Raw, &backend); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		resources, _, _ := unstructured.NestedSlice(backend, "resources")
+		for _, r := range resources {
+			resource, _ := r.(map[string]any)
+			kind, _, _ := unstructured.NestedString(resource, "template", "kind")
+			if kind != "Deployment" && kind != "StatefulSet" {
+				continue
+			}
+			id, _ := resource["id"].(string)
+			name := filepath.Base(file) + "/" + id
+			when, _, _ := unstructured.NestedStringSlice(resource, "readyWhen")
+			waits := false
+			for _, expression := range when {
+				waits = waits || strings.Contains(expression, id+".status.observedGeneration == "+id+".metadata.generation") &&
+					strings.Contains(expression, id+".status.readyReplicas ==")
+			}
+			if waits == exempt[name] {
+				t.Errorf("%s: waits for its pods = %v, exempt = %v; readyWhen %q", name, waits, exempt[name], when)
+			}
+		}
+	}
+}
+
 const seedHTTPRouteReadyWhen = `${httpRoute.status.parents.exists(p, p.parentRef.group == "gateway.networking.k8s.io" && p.parentRef.kind == "Gateway" && p.parentRef.name == "${railgrid.gatewayName}" && p.parentRef.namespace == "${railgrid.gatewayNamespace}" && p.conditions.exists(c, c.type == "Accepted" && c.status == "True" && c.observedGeneration == httpRoute.metadata.generation) && p.conditions.exists(c, c.type == "ResolvedRefs" && c.status == "True" && c.observedGeneration == httpRoute.metadata.generation))}`
 
 // TestSeedTemplatesHTTPRoutesRequireCurrentGatewayStatus ensures every route

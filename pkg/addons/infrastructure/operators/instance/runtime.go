@@ -427,8 +427,12 @@ func (c *Controller) mirrorStatus(ctx context.Context, tenantClient client.Clien
 	if valid != nil && valid.status == metav1.ConditionFalse {
 		phase = "Failed"
 		next["message"] = valid.message
-	} else if phase == "" || secretsBlocked {
-		phase = derivePhase(conds)
+	} else if secretsBlocked {
+		// Not a wait: the Secret has to be fixed, whatever the runtime's state.
+		phase = derivePhase(conds, "")
+	} else if phase == "" {
+		state, _ := next["state"].(string)
+		phase = derivePhase(conds, state)
 	}
 	next["phase"] = phase
 
@@ -635,9 +639,14 @@ func conditionTrue(conds []any, condType string) bool {
 	return false
 }
 
-// derivePhase summarizes conditions into one word, mirroring the platform
-// convention (Ready=True → Ready, Ready=False → Failed, else Pending).
-func derivePhase(conds []any) string {
+// derivePhase summarizes the conditions and the runtime's status.state into
+// one word: Ready=True is Ready, and Ready=False is Failed only when the
+// runtime says so (ERROR) or has no state to say otherwise. Any other state is
+// Pending: IN_PROGRESS while an object has yet to become ready, and ACTIVE for
+// the moment before kro updates the condition. The state decides and not the
+// condition's message: kro words a wait and a failure alike ("apply results
+// contain errors").
+func derivePhase(conds []any, state string) string {
 	for _, raw := range conds {
 		m, ok := raw.(map[string]any)
 		if !ok || m["type"] != "Ready" {
@@ -647,7 +656,11 @@ func derivePhase(conds []any) string {
 		case "True":
 			return "Ready"
 		case "False":
-			return "Failed"
+			switch strings.ToUpper(strings.TrimSpace(state)) {
+			case "", "ERROR", "FAILED":
+				return "Failed"
+			}
+			return "Pending"
 		}
 	}
 	return "Pending"

@@ -180,6 +180,13 @@ spec:
                         memory: '${schema.spec.size == "small" ? "64Mi" : (schema.spec.size == "medium" ? "256Mi" : "1Gi")}'
                       limits:
                         memory: '${schema.spec.size == "small" ? "64Mi" : (schema.spec.size == "medium" ? "256Mi" : "1Gi")}'
+        # Ready only when the current generation runs: kro otherwise reports a
+        # resource ready as soon as it exists, and the instance would read Ready
+        # before Redis ran.
+        readyWhen:
+          - >-
+            ${statefulset.status.observedGeneration == statefulset.metadata.generation &&
+            statefulset.status.readyReplicas == statefulset.spec.replicas}
       - id: service
         template:
           apiVersion: v1

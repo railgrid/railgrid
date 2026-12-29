@@ -366,6 +366,15 @@ spec:
                           name: ${appEnv.metadata.name}
                     ports:
                       - containerPort: ${schema.spec.port}
+        # Ready only when the current rollout is fully available: kro otherwise
+        # reports a resource ready as soon as it exists, and the instance would
+        # read Ready while its image cannot be pulled.
+        readyWhen:
+          - >-
+            ${appDeployment.status.observedGeneration == appDeployment.metadata.generation &&
+            appDeployment.status.updatedReplicas == appDeployment.spec.replicas &&
+            appDeployment.status.readyReplicas == appDeployment.spec.replicas &&
+            appDeployment.status.availableReplicas >= appDeployment.spec.replicas}
       - id: appService
         template:
           apiVersion: v1
@@ -471,6 +480,13 @@ spec:
                       readOnlyRootFilesystem: true
                       capabilities:
                         drop: ["ALL"]
+        # Every request enters through the gate, so the URL works only once it runs.
+        readyWhen:
+          - >-
+            ${gateDeployment.status.observedGeneration == gateDeployment.metadata.generation &&
+            gateDeployment.status.updatedReplicas == gateDeployment.spec.replicas &&
+            gateDeployment.status.readyReplicas == gateDeployment.spec.replicas &&
+            gateDeployment.status.availableReplicas >= gateDeployment.spec.replicas}
       - id: gateService
         template:
           apiVersion: v1
