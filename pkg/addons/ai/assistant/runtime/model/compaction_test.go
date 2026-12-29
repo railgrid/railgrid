@@ -1,0 +1,633 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	llm "github.com/railgrid/railgrid/pkg/addons/ai/assistant/model"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+)
+
+func compactStep(summary string) func(llm.Request) (llm.Response, error) {
+	return func(req llm.Request) (llm.Response, error) {
+		if len(req.Tools) != 0 || len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Content != runtime.CompactionPrompt {
+			return llm.Response{}, fmt.Errorf("expected compaction request, got tools=%d last=%+v", len(req.Tools), req.Messages)
+		}
+		return llm.Response{Content: summary}, nil
+	}
+}
+
+func countSteeringMessages(messages []runtime.Message) int {
+	n := 0
+	for _, m := range messages {
+		if isCompactionSteering(m) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestCompactionSteeringAfterTwoNoProgressCompactions(t *testing.T) {
+	var readRuns atomic.Int32
+	largeRead := strings.Repeat("data ", 350)
+	ts := ledgered(t, tool("read", assistant.ToolRead, tools.ApprovalNever, &readRuns, func(json.RawMessage) (string, error) {
+		return largeRead, nil
+	}))
+
+	model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+		// Round 1: first read("{}") is novel -> compaction #1 resets counter to 0.
+		calls(runtime.ToolCall{ID: "r1", Name: "read", Arguments: "{}"}),
+		compactStep("summary 1"),
+		// After compaction #1 (count=0): no steering yet; repeat same read.
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 0 {
+				return llm.Response{}, fmt.Errorf("after 1st compaction: got %d steering messages, want 0", got)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r2", Name: "read", Arguments: "{}"}}}, nil
+		},
+		compactStep("summary 2"),
+		// After compaction #2 (count=1): still no steering yet; repeat same read.
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 0 {
+				return llm.Response{}, fmt.Errorf("after 2nd compaction: got %d steering messages, want 0", got)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r3", Name: "read", Arguments: "{}"}}}, nil
+		},
+		compactStep("summary 3"),
+		// After compaction #3 (count=2): read-only steering injected once after summary.
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 1 {
+				return llm.Response{}, fmt.Errorf("after 3rd compaction: got %d steering messages, want 1", got)
+			}
+			last := req.Messages[len(req.Messages)-1]
+			if last.Content != compactionReadOnlySteeringNotice {
+				return llm.Response{}, fmt.Errorf("after 3rd compaction: expected read-only steering last, got %+v", last)
+			}
+			if !runtime.IsSummary(req.Messages[len(req.Messages)-2]) {
+				return llm.Response{}, fmt.Errorf("after 3rd compaction: expected summary before steering, got %+v", req.Messages)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r4", Name: "read", Arguments: "{}"}}}, nil
+		},
+		compactStep("summary 4"),
+		// After compaction #4 (count=3): steering re-injected once (not duplicated), user message preserved.
+		func(req llm.Request) (llm.Response, error) {
+			if err := runtime.ValidatePairing(req.Messages); err != nil {
+				return llm.Response{}, err
+			}
+			if got := countSteeringMessages(req.Messages); got != 1 {
+				return llm.Response{}, fmt.Errorf("after 4th compaction: got %d steering messages, want 1", got)
+			}
+			if req.Messages[0].Role != runtime.RoleUser || req.Messages[0].Content != "do it" {
+				return llm.Response{}, fmt.Errorf("after 4th compaction: lost user message: %+v", req.Messages)
+			}
+			return llm.Response{Content: "done after steering"}, nil
+		},
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Final != "done after steering" {
+		t.Fatalf("outcome %+v", out)
+	}
+	if len(s.compacted) != 4 {
+		t.Fatalf("expected 4 compactions, got %d", len(s.compacted))
+	}
+	for i, retained := range s.retained {
+		if slices.Contains(retained, compactionSteeringNotice) || slices.Contains(retained, compactionReadOnlySteeringNotice) {
+			t.Errorf("compaction %d leaked synthetic steering reminder into retained user messages: %q", i+1, retained)
+		}
+		if !slices.Contains(retained, "do it") {
+			t.Errorf("compaction %d dropped user message: %q", i+1, retained)
+		}
+	}
+}
+
+func TestCompactionCounterResetsOnSucceedingWriteTool(t *testing.T) {
+	var readRuns, writeRuns atomic.Int32
+	largeOutput := strings.Repeat("data ", 350)
+	ts := ledgered(t,
+		tool("read", assistant.ToolRead, tools.ApprovalNever, &readRuns, func(json.RawMessage) (string, error) {
+			return largeOutput, nil
+		}),
+		tool("write", assistant.ToolWrite, tools.ApprovalNever, &writeRuns, func(json.RawMessage) (string, error) {
+			return largeOutput, nil
+		}),
+	)
+
+	model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+		// Compaction 1: first read("{}") is novel (count=0).
+		calls(runtime.ToolCall{ID: "r1", Name: "read", Arguments: "{}"}),
+		compactStep("s1"),
+		// Compaction 2: repeated read("{}") (count=1, no steer).
+		calls(runtime.ToolCall{ID: "r2", Name: "read", Arguments: "{}"}),
+		compactStep("s2"),
+		// Compaction 3: repeated read("{}") (count=2, steered).
+		calls(runtime.ToolCall{ID: "r3", Name: "read", Arguments: "{}"}),
+		compactStep("s3"),
+		// Model heeds steering and executes a succeeding write tool -> counter resets to 0 and SeenReads clears.
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 1 || req.Messages[len(req.Messages)-1].Content != compactionSteeringNotice {
+				return llm.Response{}, fmt.Errorf("expected write-capable steering after 2nd no-progress compaction, got %+v", req.Messages[len(req.Messages)-1])
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "w1", Name: "write", Arguments: "{}"}}}, nil
+		},
+		// Write's large output triggers compaction 4 -> counter is 0.
+		compactStep("s4"),
+		// Re-reading "{}" after the write is novel again because SeenReads was cleared -> compaction 5 stays at 0.
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 0 {
+				return llm.Response{}, fmt.Errorf("after write reset: got %d steering messages, want 0", got)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r4", Name: "read", Arguments: "{}"}}}, nil
+		},
+		compactStep("s5"),
+		// Repeating "{}" without another write increments counter to 1 (no steering yet).
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 0 {
+				return llm.Response{}, fmt.Errorf("after post-write novel read: got %d steering messages, want 0", got)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r5", Name: "read", Arguments: "{}"}}}, nil
+		},
+		compactStep("s6"),
+		// Repeating "{}" again increments counter to 2 (steered, does NOT stop).
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 0 {
+				return llm.Response{}, fmt.Errorf("at count=1: got %d steering messages, want 0", got)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r6", Name: "read", Arguments: "{}"}}}, nil
+		},
+		compactStep("s7"),
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 1 {
+				return llm.Response{}, fmt.Errorf("at count=2: got %d steering messages, want 1", got)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "w2", Name: "write", Arguments: "{}"}}}, nil
+		},
+		// Compaction 8 total, reset again by w2 -> no steering, completes cleanly.
+		compactStep("s8"),
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 0 {
+				return llm.Response{}, fmt.Errorf("after 2nd reset: got %d steering messages, want 0", got)
+			}
+			return llm.Response{Content: "completed across 8 compactions"}, nil
+		},
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Final != "completed across 8 compactions" {
+		t.Fatalf("outcome %+v", out)
+	}
+	if len(s.compacted) != 8 || writeRuns.Load() != 2 {
+		t.Fatalf("compacted=%d writeRuns=%d", len(s.compacted), writeRuns.Load())
+	}
+	if last := s.messages[len(s.messages)-1]; last.StopReason != "" {
+		t.Fatalf("unexpected stopReason %q on normal completion", last.StopReason)
+	}
+}
+
+func TestFailedWriteToolDoesNotResetCompactionCounter(t *testing.T) {
+	var readRuns, writeRuns atomic.Int32
+	largeOutput := strings.Repeat("data ", 350)
+	ts := ledgered(t,
+		tool("read", assistant.ToolRead, tools.ApprovalNever, &readRuns, func(json.RawMessage) (string, error) {
+			return largeOutput, nil
+		}),
+		tool("write", assistant.ToolWrite, tools.ApprovalNever, &writeRuns, func(json.RawMessage) (string, error) {
+			return "", errors.New("edit rejected: target not found")
+		}),
+	)
+
+	model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+		// Compaction 1: first read is novel (count=0).
+		calls(runtime.ToolCall{ID: "r1", Name: "read", Arguments: "{}"}),
+		compactStep("s1"),
+		// Compaction 2: repeat read (count=1).
+		calls(runtime.ToolCall{ID: "r2", Name: "read", Arguments: "{}"}),
+		compactStep("s2"),
+		// Compaction 3: repeat read (count=2, steered).
+		calls(runtime.ToolCall{ID: "r3", Name: "read", Arguments: "{}"}),
+		compactStep("s3"),
+		// Write fails + repeat read fills context -> counter advances to 3 (still steered).
+		calls(
+			runtime.ToolCall{ID: "w1", Name: "write", Arguments: "{}"},
+			runtime.ToolCall{ID: "r4", Name: "read", Arguments: "{}"},
+		),
+		compactStep("s4"),
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 1 {
+				return llm.Response{}, fmt.Errorf("after failed write + 3rd no-progress compaction: got %d steering messages, want 1", got)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r5", Name: "read", Arguments: "{}"}}}, nil
+		},
+		// 4th consecutive no-progress compaction trips the circuit breaker.
+		compactStep("s5"),
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Final != compactionLoopNotice {
+		t.Fatalf("outcome %+v, want compactionLoopNotice", out)
+	}
+	if writeRuns.Load() != 1 || len(s.compacted) != 5 {
+		t.Fatalf("writeRuns=%d compacted=%d", writeRuns.Load(), len(s.compacted))
+	}
+	last := s.messages[len(s.messages)-1]
+	if last.Phase != assistant.PhaseFinal || last.StopReason != runtime.StopReasonCompactionLoop || last.Content != compactionLoopNotice {
+		t.Fatalf("final assistant message %+v", last)
+	}
+}
+
+func TestDeniedWriteApprovalPreservesCompactionCounterAcrossResume(t *testing.T) {
+	var readRuns, writeRuns atomic.Int32
+	largeOutput := strings.Repeat("data ", 350)
+	ts := ledgered(t,
+		tool("read", assistant.ToolRead, tools.ApprovalNever, &readRuns, func(json.RawMessage) (string, error) {
+			return largeOutput, nil
+		}),
+		tool("write", assistant.ToolWrite, tools.ApprovalOnRequest, &writeRuns, nil),
+	)
+
+	model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+		// Compaction 1: first read is novel (count=0).
+		calls(runtime.ToolCall{ID: "r1", Name: "read", Arguments: "{}"}),
+		compactStep("s1"),
+		// Compaction 2: repeat read (count=1).
+		calls(runtime.ToolCall{ID: "r2", Name: "read", Arguments: "{}"}),
+		compactStep("s2"),
+		// Compaction 3: repeat read (count=2, steered).
+		calls(runtime.ToolCall{ID: "r3", Name: "read", Arguments: "{}"}),
+		compactStep("s3"),
+		calls(runtime.ToolCall{ID: "w1", Name: "write", Arguments: "{}"}),
+		// After user denies w1, model repeats read -> compaction #4 (count=3, steered).
+		calls(runtime.ToolCall{ID: "r4", Name: "read", Arguments: "{}"}),
+		compactStep("s4"),
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 1 {
+				return llm.Response{}, fmt.Errorf("after resume + 3rd no-progress compaction: got %d steering, want 1", got)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r5", Name: "read", Arguments: "{}"}}}, nil
+		},
+		compactStep("s5"),
+	}}
+
+	rt := newRuntime(model)
+	s := &sink{}
+	out, err := rt.Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Status != runtime.StatusParked || out.Parked.CallID != "w1" {
+		t.Fatalf("start outcome %+v err=%v", out, err)
+	}
+	out, err = rt.Resume(context.Background(), turn, runtime.Resumption{
+		State:    out.Parked.State,
+		Decision: &runtime.Decision{Kind: assistant.RequestApproval, CallID: "w1", Approved: false, Note: "skip"},
+		Input:    runtime.Input{System: []string{"you help"}, Tools: ts},
+	}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Final != compactionLoopNotice {
+		t.Fatalf("resumed outcome %+v", out)
+	}
+	if writeRuns.Load() != 0 || len(s.compacted) != 5 {
+		t.Fatalf("writeRuns=%d compacted=%d", writeRuns.Load(), len(s.compacted))
+	}
+	last := s.messages[len(s.messages)-1]
+	if last.StopReason != runtime.StopReasonCompactionLoop {
+		t.Fatalf("expected StopReasonCompactionLoop, got %+v", last)
+	}
+}
+
+func TestCompactionLoopCircuitBreakerExitsCleanlyAfterFourCompactions(t *testing.T) {
+	var readRuns, writeRuns atomic.Int32
+	largeRead := strings.Repeat("data ", 350)
+	ts := ledgered(t,
+		tool("read", assistant.ToolRead, tools.ApprovalNever, &readRuns, func(json.RawMessage) (string, error) {
+			return largeRead, nil
+		}),
+		tool("write", assistant.ToolWrite, tools.ApprovalNever, &writeRuns, nil),
+	)
+
+	model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+		// Compaction 1: first read("{}") is novel (count=0).
+		calls(runtime.ToolCall{ID: "r1", Name: "read", Arguments: "{}"}),
+		compactStep("s1"),
+		// Compaction 2: repeat read("{}") (count=1).
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 0 {
+				return llm.Response{}, errors.New("unexpected steering after novel read compaction")
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r2", Name: "read", Arguments: "{}"}}}, nil
+		},
+		compactStep("s2"),
+		// Compaction 3: repeat read("{}") (count=2, steered).
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 0 {
+				return llm.Response{}, errors.New("unexpected steering at count=1")
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r3", Name: "read", Arguments: "{}"}}}, nil
+		},
+		compactStep("s3"),
+		// Compaction 4: repeat read("{}") (count=3, steered).
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 1 {
+				return llm.Response{}, errors.New("expected steering at count=2")
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r4", Name: "read", Arguments: "{}"}}}, nil
+		},
+		compactStep("s4"),
+		// Compaction 5: repeat read("{}") (count=4) -> stop without issuing step 11.
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 1 {
+				return llm.Response{}, errors.New("expected steering at count=3")
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r5", Name: "read", Arguments: "{}"}}}, nil
+		},
+		compactStep("s5"),
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Final != compactionLoopNotice {
+		t.Fatalf("outcome %+v, want StatusCompleted with compactionLoopNotice", out)
+	}
+	if len(s.compacted) != 5 {
+		t.Fatalf("expected 5 compactions, got %d", len(s.compacted))
+	}
+	if len(model.reqs) != 10 {
+		t.Fatalf("expected 10 model requests (5 work + 5 compactions), got %d", len(model.reqs))
+	}
+	last := s.messages[len(s.messages)-1]
+	if last.Content != compactionLoopNotice || last.Phase != assistant.PhaseFinal || last.StopReason != runtime.StopReasonCompactionLoop {
+		t.Fatalf("final message %+v", last)
+	}
+	var st state
+	if err := json.Unmarshal(s.lastCheckpoint(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.NoProgressCompactions != compactionStopThreshold {
+		t.Fatalf("checkpointed NoProgressCompactions=%d, want %d", st.NoProgressCompactions, compactionStopThreshold)
+	}
+}
+
+func TestReadOnlyAgentNovelReadsCompactBeyondThreshold(t *testing.T) {
+	var readRuns atomic.Int32
+	largeRead := strings.Repeat("page-content ", 140)
+	ts := ledgered(t, tool("read", assistant.ToolRead, tools.ApprovalNever, &readRuns, func(json.RawMessage) (string, error) {
+		return largeRead, nil
+	}))
+
+	steps := make([]func(llm.Request) (llm.Response, error), 0, 14)
+	for page := 1; page <= 6; page++ {
+		p := page
+		steps = append(steps,
+			func(req llm.Request) (llm.Response, error) {
+				if got := countSteeringMessages(req.Messages); got != 0 {
+					return llm.Response{}, fmt.Errorf("page %d: unexpected steering message on novel read progress", p)
+				}
+				return llm.Response{ToolCalls: []runtime.ToolCall{{
+					ID:        fmt.Sprintf("r%d", p),
+					Name:      "read",
+					Arguments: fmt.Sprintf(`{"page":%d}`, p),
+				}}}, nil
+			},
+			compactStep(fmt.Sprintf("s%d", p)),
+		)
+	}
+	steps = append(steps, func(req llm.Request) (llm.Response, error) {
+		if got := countSteeringMessages(req.Messages); got != 0 {
+			return llm.Response{}, fmt.Errorf("final: unexpected steering message")
+		}
+		return llm.Response{Content: "synthesized all 6 pages"}, nil
+	})
+
+	s := &sink{}
+	out, err := newRuntime(&scripted{window: 400, steps: steps}).Start(context.Background(), turn, input(ts), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Final != "synthesized all 6 pages" {
+		t.Fatalf("outcome %+v", out)
+	}
+	if len(s.compacted) != 6 || readRuns.Load() != 6 {
+		t.Fatalf("compacted=%d readRuns=%d, want 6/6", len(s.compacted), readRuns.Load())
+	}
+	if last := s.messages[len(s.messages)-1]; last.StopReason != "" {
+		t.Fatalf("unexpected stopReason %q", last.StopReason)
+	}
+}
+
+func TestReadOnlyAgentRepeatedReadsTripCircuitBreaker(t *testing.T) {
+	var readRuns atomic.Int32
+	largeRead := strings.Repeat("page-content ", 140)
+	ts := ledgered(t, tool("read", assistant.ToolRead, tools.ApprovalNever, &readRuns, func(json.RawMessage) (string, error) {
+		return largeRead, nil
+	}))
+
+	model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+		calls(runtime.ToolCall{ID: "r1", Name: "read", Arguments: `{"page": 1}`}),
+		compactStep("s1"),
+		// Equivalent JSON key/whitespace repeats match the canonical signature.
+		calls(runtime.ToolCall{ID: "r2", Name: "read", Arguments: `{"page":1}`}),
+		compactStep("s2"),
+		calls(runtime.ToolCall{ID: "r3", Name: "read", Arguments: `{"page":1}`}),
+		compactStep("s3"),
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 1 {
+				return llm.Response{}, errors.New("expected read-only steering message")
+			}
+			last := req.Messages[len(req.Messages)-1]
+			if last.Content != compactionReadOnlySteeringNotice {
+				return llm.Response{}, fmt.Errorf("got steering %q, want read-only notice", last.Content)
+			}
+			if strings.Contains(strings.ToLower(last.Content), "edit") || strings.Contains(strings.ToLower(last.Content), "mutating") {
+				return llm.Response{}, fmt.Errorf("read-only steering instructed writes: %q", last.Content)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r4", Name: "read", Arguments: `{"page":1}`}}}, nil
+		},
+		compactStep("s4"),
+		calls(runtime.ToolCall{ID: "r5", Name: "read", Arguments: `{"page":1}`}),
+		compactStep("s5"),
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Final != compactionLoopNotice {
+		t.Fatalf("outcome %+v", out)
+	}
+	if last := s.messages[len(s.messages)-1]; last.StopReason != runtime.StopReasonCompactionLoop {
+		t.Fatalf("expected StopReasonCompactionLoop, got %+v", last)
+	}
+}
+
+func TestCompactionLoopCircuitBreakerViaContextOverflow(t *testing.T) {
+	var readRuns atomic.Int32
+	ts := ledgered(t, tool("read", assistant.ToolRead, tools.ApprovalNever, &readRuns, nil))
+	overflow := func(llm.Request) (llm.Response, error) {
+		return llm.Response{}, &llm.OverflowError{Model: "m", Err: &llm.APIError{Status: 400, Code: "context_length_exceeded"}}
+	}
+
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		// Overflow 1 -> compact #1 (count=1, no steer) -> first read (novel -> resets counter).
+		overflow,
+		compactStep("s1"),
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 0 {
+				return llm.Response{}, errors.New("unexpected steering after 1st overflow compaction")
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r1", Name: "read", Arguments: "{}"}}}, nil
+		},
+		// Overflow 2 -> compact #2 (count=0 because r1 was novel) -> repeat read.
+		overflow,
+		compactStep("s2"),
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 0 {
+				return llm.Response{}, errors.New("unexpected steering after novel read")
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r2", Name: "read", Arguments: "{}"}}}, nil
+		},
+		// Overflow 3 -> compact #3 (count=1) -> repeat read.
+		overflow,
+		compactStep("s3"),
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 0 {
+				return llm.Response{}, errors.New("unexpected steering at count=1")
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r3", Name: "read", Arguments: "{}"}}}, nil
+		},
+		// Overflow 4 -> compact #4 (count=2, steered) -> repeat read.
+		overflow,
+		compactStep("s4"),
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 1 {
+				return llm.Response{}, errors.New("expected steering at count=2")
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r4", Name: "read", Arguments: "{}"}}}, nil
+		},
+		// Overflow 5 -> compact #5 (count=3, steered) -> repeat read.
+		overflow,
+		compactStep("s5"),
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 1 {
+				return llm.Response{}, errors.New("expected steering at count=3")
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r5", Name: "read", Arguments: "{}"}}}, nil
+		},
+		// Overflow 6 -> compact #6 (count=4) -> exits cleanly before retrying stream.
+		overflow,
+		compactStep("s6"),
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Final != compactionLoopNotice {
+		t.Fatalf("outcome %+v", out)
+	}
+	if len(s.compacted) != 6 {
+		t.Fatalf("expected 6 compactions, got %d", len(s.compacted))
+	}
+	last := s.messages[len(s.messages)-1]
+	if last.Content != compactionLoopNotice || last.Phase != assistant.PhaseFinal || last.StopReason != runtime.StopReasonCompactionLoop {
+		t.Fatalf("final message %+v", last)
+	}
+}
+
+func TestCompactionSteeringPreservesLargeLatestUserMessage(t *testing.T) {
+	var readRuns atomic.Int32
+	largeRead := strings.Repeat("data ", 350)
+	ts := ledgered(t, tool("read", assistant.ToolRead, tools.ApprovalNever, &readRuns, func(json.RawMessage) (string, error) {
+		return largeRead, nil
+	}))
+	// ~130 tokens: fits in baseRoom (~170 tokens for window=400), but would not fit
+	// if steering tokens (~75) were subtracted unconditionally.
+	bigPrompt := strings.Repeat("build ", 86)
+	in := input(ts)
+	in.Messages = []runtime.Message{{Role: runtime.RoleUser, Content: bigPrompt}}
+
+	model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+		calls(runtime.ToolCall{ID: "r1", Name: "read", Arguments: "{}"}),
+		compactStep("s1"),
+		calls(runtime.ToolCall{ID: "r2", Name: "read", Arguments: "{}"}),
+		compactStep("s2"),
+		calls(runtime.ToolCall{ID: "r3", Name: "read", Arguments: "{}"}),
+		compactStep("s3"),
+		func(req llm.Request) (llm.Response, error) {
+			if countSteeringMessages(req.Messages) != 1 {
+				return llm.Response{}, errors.New("expected steering after 2nd no-progress compaction")
+			}
+			if !keeps(req.Messages, bigPrompt) {
+				return llm.Response{}, errors.New("latest user message was dropped")
+			}
+			return llm.Response{Content: "kept prompt and steered"}, nil
+		},
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, in, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Final != "kept prompt and steered" {
+		t.Fatalf("outcome %+v", out)
+	}
+}
+
+func TestReadCallSignaturePreservesLargeIntegers(t *testing.T) {
+	sigA := readCallSignature("read", `{"id":9007199254740992}`)
+	sigB := readCallSignature("read", `{"id":9007199254740993}`)
+	if sigA == sigB {
+		t.Fatalf("expected distinct signatures for large integers beyond float64 precision, both got %q", sigA)
+	}
+	if readCallSignature("read", `{"a":1,"b":2}`) != readCallSignature("read", `{ "b" : 2 , "a" : 1 }`) {
+		t.Fatal("expected canonical key-order and whitespace equivalence")
+	}
+	if readCallSignature("read", "") != readCallSignature("read", "{}") {
+		t.Fatal("expected empty args to match empty object")
+	}
+	bad1 := readCallSignature("read", "{not-json")
+	bad2 := readCallSignature("read", "{not-json")
+	if !strings.HasPrefix(bad1, "raw:") || bad1 != bad2 || strings.Contains(bad1, "not-json") {
+		t.Fatalf("unexpected non-JSON fallback signature: %q", bad1)
+	}
+}
