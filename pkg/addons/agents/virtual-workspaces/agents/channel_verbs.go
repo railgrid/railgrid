@@ -29,6 +29,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,7 +97,7 @@ func (s *Server) testChannel(w http.ResponseWriter, r *http.Request, c *call) {
 	defer cancel()
 	if err := channels.SendTo(ctx, c.client, &ch, "", text); err != nil {
 		code := http.StatusBadGateway
-		if errors.Is(err, channels.ErrNoCredential) {
+		if errors.Is(err, channels.ErrNoCredential) || errors.Is(err, channels.ErrChannelMisconfigured) {
 			code = http.StatusUnprocessableEntity
 		}
 		writeJSON(w, code, testResponse{Message: err.Error()})
@@ -193,12 +194,19 @@ func (r sendResponder) failAPIError(err error) {
 	r.fail(http.StatusInternalServerError, "InternalError", "internal", "failed to read channel", true)
 }
 
-func requestIDFor(r *http.Request) string {
-	id := strings.TrimSpace(r.Header.Get("X-Request-ID"))
-	if id == "" || len(id) > 160 {
-		id = rand.Text()
+func validRequestID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || len(id) > 160 || hasControlChars(id) {
+		return ""
 	}
 	return id
+}
+
+func requestIDFor(r *http.Request) string {
+	if id := validRequestID(r.Header.Get("X-Request-ID")); id != "" {
+		return id
+	}
+	return rand.Text()
 }
 
 func looksLikeEnvelope(raw []byte) bool {
@@ -207,7 +215,9 @@ func looksLikeEnvelope(raw []byte) bool {
 		return false
 	}
 	rest := bytes.TrimSpace(trimmed[1:])
-	return bytes.HasPrefix(rest, []byte(`"input"`)) || bytes.HasPrefix(rest, []byte(`"requestId"`))
+	return bytes.HasPrefix(rest, []byte(`"input"`)) ||
+		bytes.HasPrefix(rest, []byte(`"requestId"`)) ||
+		bytes.HasPrefix(rest, []byte(`"requestID"`))
 }
 
 func hasControlChars(s string) bool {
@@ -264,8 +274,9 @@ func decodeSendRequest(w http.ResponseWriter, r *http.Request) (sendRequest, sen
 	if _, hasInput := top["input"]; hasInput {
 		resp.enveloped = true
 		var env struct {
-			RequestID string          `json:"requestId,omitempty"`
-			Input     json.RawMessage `json:"input"`
+			RequestID      string          `json:"requestId,omitempty"`
+			RequestIDUpper string          `json:"requestID,omitempty"`
+			Input          json.RawMessage `json:"input"`
 		}
 		dec := json.NewDecoder(bytes.NewReader(trimmed))
 		dec.DisallowUnknownFields()
@@ -277,7 +288,9 @@ func decodeSendRequest(w http.ResponseWriter, r *http.Request) (sendRequest, sen
 			resp.fail(http.StatusBadRequest, "BadRequest", "invalid_input", "the body has trailing content", false)
 			return sendRequest{}, resp, false
 		}
-		if id := strings.TrimSpace(env.RequestID); id != "" && len(id) <= 160 {
+		if id := validRequestID(env.RequestID); id != "" {
+			resp.requestID = id
+		} else if id := validRequestID(env.RequestIDUpper); id != "" {
 			resp.requestID = id
 		}
 		inputBytes := bytes.TrimSpace(env.Input)
@@ -410,8 +423,14 @@ func (s *Server) sendChannel(w http.ResponseWriter, r *http.Request, c *call) {
 			caller:  c.caller,
 			key:     idemKey,
 		}
-		cached, finish, err := s.sendDedup.acquire(r.Context(), dedupKey, s.now)
+		payloadHash := sendPayloadHash(resolvedTarget, subject, text)
+		cached, finish, err := s.sendDedup.acquire(r.Context(), dedupKey, payloadHash, s.now)
 		if err != nil {
+			if errors.Is(err, errIdempotencyConflict) {
+				audit("conflict", "idempotency_conflict")
+				resp.fail(http.StatusConflict, "Conflict", "idempotency_conflict", err.Error(), false)
+				return
+			}
 			audit("failed", "request_canceled")
 			resp.fail(http.StatusGatewayTimeout, "Timeout", "timeout", "request canceled while waiting for in-flight send", true)
 			return
@@ -441,6 +460,9 @@ func (s *Server) sendChannel(w http.ResponseWriter, r *http.Request, c *call) {
 		case errors.Is(err, channels.ErrNoCredential):
 			audit("failed", "credential_missing")
 			resp.fail(http.StatusUnprocessableEntity, "SecretMissing", "credential_missing", "the channel's credential is missing or inaccessible", false)
+		case errors.Is(err, channels.ErrChannelMisconfigured):
+			audit("failed", "channel_misconfigured")
+			resp.fail(http.StatusUnprocessableEntity, "UnprocessableEntity", "channel_not_configured", err.Error(), false)
 		case errors.Is(err, channels.ErrCredentialRead):
 			audit("failed", "credential_read_failed")
 			resp.fail(http.StatusServiceUnavailable, "ServiceUnavailable", "credential_unavailable", "the channel's credential could not be read", true)
@@ -468,6 +490,16 @@ func (s *Server) sendChannel(w http.ResponseWriter, r *http.Request, c *call) {
 	resp.ok(out)
 }
 
+var errIdempotencyConflict = errors.New("idempotencyKey was already used with a different payload or target")
+
+func sendPayloadHash(resolvedTarget, subject, text string) [32]byte {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%d:%s\n%d:%s\n%d:%s\n", len(resolvedTarget), resolvedTarget, len(subject), subject, len(text), text)
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
 type sendIdempotencyKey struct {
 	cluster string
 	channel string
@@ -476,13 +508,14 @@ type sendIdempotencyKey struct {
 }
 
 type sendIdempotencyEntry struct {
-	key       sendIdempotencyKey
-	done      chan struct{}
-	expiresAt time.Time
-	resp      sendResponse
-	succeeded bool
-	inFlight  bool
-	orderElem *list.Element
+	key         sendIdempotencyKey
+	payloadHash [32]byte
+	done        chan struct{}
+	expiresAt   time.Time
+	resp        sendResponse
+	succeeded   bool
+	inFlight    bool
+	orderElem   *list.Element
 }
 
 type sendIdempotencyCache struct {
@@ -508,7 +541,7 @@ func newSendIdempotencyCache(ttl time.Duration, maxEntries int) *sendIdempotency
 	}
 }
 
-func (c *sendIdempotencyCache) acquire(ctx context.Context, key sendIdempotencyKey, now func() time.Time) (*sendResponse, func(bool, sendResponse), error) {
+func (c *sendIdempotencyCache) acquire(ctx context.Context, key sendIdempotencyKey, payloadHash [32]byte, now func() time.Time) (*sendResponse, func(bool, sendResponse), error) {
 	for {
 		c.mu.Lock()
 		ts := now()
@@ -516,6 +549,10 @@ func (c *sendIdempotencyCache) acquire(ctx context.Context, key sendIdempotencyK
 
 		if existing, ok := c.entries[key]; ok {
 			if existing.inFlight {
+				if existing.payloadHash != payloadHash {
+					c.mu.Unlock()
+					return nil, nil, errIdempotencyConflict
+				}
 				done := existing.done
 				c.mu.Unlock()
 				select {
@@ -530,6 +567,10 @@ func (c *sendIdempotencyCache) acquire(ctx context.Context, key sendIdempotencyK
 				}
 			}
 			if ts.Before(existing.expiresAt) {
+				if existing.payloadHash != payloadHash {
+					c.mu.Unlock()
+					return nil, nil, errIdempotencyConflict
+				}
 				cp := existing.resp
 				c.mu.Unlock()
 				return &cp, nil, nil
@@ -540,9 +581,10 @@ func (c *sendIdempotencyCache) acquire(ctx context.Context, key sendIdempotencyK
 		c.evictOverflowLocked(c.maxEntries - 1)
 
 		entry := &sendIdempotencyEntry{
-			key:      key,
-			done:     make(chan struct{}),
-			inFlight: true,
+			key:         key,
+			payloadHash: payloadHash,
+			done:        make(chan struct{}),
+			inFlight:    true,
 		}
 		entry.orderElem = c.order.PushBack(entry)
 		c.entries[key] = entry

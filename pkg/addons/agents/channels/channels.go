@@ -24,11 +24,13 @@ package channels
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/smtp"
 	"net/url"
@@ -38,6 +40,12 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/redact"
 )
+
+// ErrChannelMisconfigured marks a permanent Channel configuration error (such
+// as missing token/host/from, invalid webhook URL, unsupported channel type, or
+// header control characters) that callers should not retry without fixing the
+// Channel spec or credential.
+var ErrChannelMisconfigured = errors.New("channel is misconfigured")
 
 // Message is one outbound notification.
 type Message struct {
@@ -58,10 +66,21 @@ type Message struct {
 	Text string
 }
 
-var httpClient = &http.Client{Timeout: 15 * time.Second}
+const defaultDeliveryTimeout = 15 * time.Second
 
-// SMTPSendMail sends an SMTP message; tests may override it.
-var SMTPSendMail = smtp.SendMail
+var httpClient = &http.Client{
+	Timeout: defaultDeliveryTimeout,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// DiscordAPI is Discord's REST API root; tests may override it.
+var DiscordAPI = "https://discord.com/api/v10"
+
+// SMTPSendMail sends an SMTP message honoring ctx cancellation and deadlines;
+// tests may override it.
+var SMTPSendMail = sendMailContext
 
 // Send delivers m to its channel. Returns an error describing any delivery
 // failure (surfaced to the user on a "test" send).
@@ -127,11 +146,11 @@ func sendOne(ctx context.Context, typ string, m Message) error {
 	case "slack":
 		return sendSlack(ctx, m)
 	case "smtp":
-		return sendSMTP(m)
+		return sendSMTP(ctx, m)
 	case "discord":
 		return sendDiscord(ctx, m)
 	default:
-		return fmt.Errorf("channel type %q is not a messaging type", m.Type)
+		return fmt.Errorf("%w: channel type %q is not a messaging type", ErrChannelMisconfigured, m.Type)
 	}
 }
 
@@ -144,33 +163,38 @@ func sendOne(ctx context.Context, typ string, m Message) error {
 // Discord caps message content at 2000 chars; Send has already split the text
 // into pieces that fit, so this posts exactly what it is given.
 func sendDiscord(ctx context.Context, m Message) error {
-	if m.Target == "" {
-		return fmt.Errorf("discord needs a bot token + channel id, or an incoming-webhook URL")
+	target := strings.TrimSpace(m.Target)
+	if target == "" {
+		return fmt.Errorf("%w: discord needs a bot token + channel id, or an incoming-webhook URL", ErrChannelMisconfigured)
 	}
 	body, _ := json.Marshal(map[string]string{"content": m.Text})
 
 	var req *http.Request
 	var err error
-	if strings.HasPrefix(m.Target, "https://") {
+	if looksLikeURL(target) {
+		if !isDiscordWebhookURL(target) {
+			return fmt.Errorf("%w: discord webhook URL must use https://discord.com/api/webhooks/ or https://discordapp.com/api/webhooks/", ErrChannelMisconfigured)
+		}
 		// Webhook URL mode.
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, m.Target, bytes.NewReader(body))
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	} else {
 		// Bot mode: POST a message to the channel id as the bot.
 		if m.Token == "" {
-			return fmt.Errorf("discord channel id needs a bot token")
+			return fmt.Errorf("%w: discord channel id needs a bot token", ErrChannelMisconfigured)
 		}
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, "https://discord.com/api/v10/channels/"+m.Target+"/messages", bytes.NewReader(body))
+		endpoint := strings.TrimSuffix(DiscordAPI, "/") + "/channels/" + url.PathEscape(target) + "/messages"
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if req != nil {
 			req.Header.Set("Authorization", "Bot "+m.Token)
 		}
 	}
 	if err != nil {
-		return scrubSecrets(redact.Transport(err), m.Token, webhookSecret(m.Target))
+		return fmt.Errorf("%w: %v", ErrChannelMisconfigured, scrubSecrets(redact.Transport(err), m.Token, webhookSecret(target)))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return scrubSecrets(redact.Transport(err), m.Token, webhookSecret(m.Target))
+		return scrubSecrets(redact.Transport(err), m.Token, webhookSecret(target))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
@@ -180,14 +204,15 @@ func sendDiscord(ctx context.Context, m Message) error {
 }
 
 func sendTelegram(ctx context.Context, m Message) error {
-	if m.Token == "" || m.Target == "" {
-		return fmt.Errorf("telegram needs a bot token (secret) and a chat id (channel)")
+	target := strings.TrimSpace(m.Target)
+	if m.Token == "" || target == "" {
+		return fmt.Errorf("%w: telegram needs a bot token (secret) and a chat id (channel)", ErrChannelMisconfigured)
 	}
 	api := TelegramAPI + "/bot" + m.Token + "/sendMessage"
-	body, _ := json.Marshal(map[string]any{"chat_id": m.Target, "text": m.Text})
+	body, _ := json.Marshal(map[string]any{"chat_id": target, "text": m.Text})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api, bytes.NewReader(body))
 	if err != nil {
-		return scrubSecrets(redact.Transport(err), m.Token)
+		return fmt.Errorf("%w: %v", ErrChannelMisconfigured, scrubSecrets(redact.Transport(err), m.Token))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClient.Do(req)
@@ -204,16 +229,23 @@ func sendTelegram(ctx context.Context, m Message) error {
 func sendSlack(ctx context.Context, m Message) error {
 	// Two modes: an incoming-webhook URL (target is the URL) or the Web API
 	// with a bot token + channel id.
-	if strings.HasPrefix(m.Target, "https://hooks.slack.com/") {
+	target := strings.TrimSpace(m.Target)
+	if target == "" {
+		return fmt.Errorf("%w: slack needs a bot token (secret) + channel id, or an incoming-webhook URL as the channel", ErrChannelMisconfigured)
+	}
+	if looksLikeURL(target) {
+		if !isSlackWebhookURL(target) {
+			return fmt.Errorf("%w: slack webhook URL must use https://hooks.slack.com/", ErrChannelMisconfigured)
+		}
 		body, _ := json.Marshal(map[string]string{"text": m.Text})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.Target, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 		if err != nil {
-			return scrubSecrets(redact.Transport(err), m.Target)
+			return fmt.Errorf("%w: %v", ErrChannelMisconfigured, scrubSecrets(redact.Transport(err), target))
 		}
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			return scrubSecrets(redact.Transport(err), m.Target)
+			return scrubSecrets(redact.Transport(err), target)
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode/100 != 2 {
@@ -221,13 +253,13 @@ func sendSlack(ctx context.Context, m Message) error {
 		}
 		return nil
 	}
-	if m.Token == "" || m.Target == "" {
-		return fmt.Errorf("slack needs a bot token (secret) + channel id, or an incoming-webhook URL as the channel")
+	if m.Token == "" {
+		return fmt.Errorf("%w: slack needs a bot token (secret) + channel id, or an incoming-webhook URL as the channel", ErrChannelMisconfigured)
 	}
-	form := url.Values{"channel": {m.Target}, "text": {m.Text}}
+	form := url.Values{"channel": {target}, "text": {m.Text}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://slack.com/api/chat.postMessage", strings.NewReader(form.Encode()))
 	if err != nil {
-		return scrubSecrets(redact.Transport(err), m.Token)
+		return fmt.Errorf("%w: %v", ErrChannelMisconfigured, scrubSecrets(redact.Transport(err), m.Token))
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Authorization", "Bearer "+m.Token)
@@ -250,21 +282,24 @@ func sendSlack(ctx context.Context, m Message) error {
 	return nil
 }
 
-func sendSMTP(m Message) error {
+func sendSMTP(ctx context.Context, m Message) error {
 	host := strings.TrimSpace(m.Config["host"])
 	port := strings.TrimSpace(m.Config["port"])
 	from := strings.TrimSpace(m.Config["from"])
 	user := strings.TrimSpace(m.Config["username"])
 	target := strings.TrimSpace(m.Target)
 	if host == "" || from == "" || target == "" {
-		return fmt.Errorf("smtp needs config host, from, and a recipient (channel)")
+		return fmt.Errorf("%w: smtp needs config host, from, and a recipient (channel)", ErrChannelMisconfigured)
+	}
+	if hasHeaderControlChars(host) || hasHeaderControlChars(port) {
+		return fmt.Errorf("%w: smtp host and port must not contain control characters", ErrChannelMisconfigured)
 	}
 	if hasHeaderControlChars(from) || hasHeaderControlChars(target) {
-		return fmt.Errorf("smtp address must not contain control characters")
+		return fmt.Errorf("%w: smtp address must not contain control characters", ErrChannelMisconfigured)
 	}
 	subject := strings.TrimSpace(firstNonEmpty(m.Subject, firstNonEmpty(m.Config["subject"], "Message from your agent")))
 	if hasHeaderControlChars(subject) {
-		return fmt.Errorf("smtp subject must not contain control characters")
+		return fmt.Errorf("%w: smtp subject must not contain control characters", ErrChannelMisconfigured)
 	}
 	if port == "" {
 		port = "587"
@@ -272,10 +307,10 @@ func sendSMTP(m Message) error {
 	if user == "" {
 		user = from
 	}
-	addr := host + ":" + port
+	addr := net.JoinHostPort(host, port)
 	msg := "From: " + from + "\r\nTo: " + target + "\r\nSubject: " + subject + "\r\n\r\n" + m.Text
 	auth := smtp.PlainAuth("", user, m.Token, host)
-	if err := SMTPSendMail(addr, auth, from, []string{target}, []byte(msg)); err != nil {
+	if err := SMTPSendMail(ctx, addr, auth, from, []string{target}, []byte(msg)); err != nil {
 		var secrets []string
 		if m.Token != "" {
 			secrets = append(secrets,
@@ -287,6 +322,127 @@ func sendSMTP(m Message) error {
 		return scrubSecrets(redact.Transport(err), secrets...)
 	}
 	return nil
+}
+
+func sendMailContext(ctx context.Context, addr string, a smtp.Auth, from string, to []string, msg []byte) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(defaultDeliveryTimeout)
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("%w: invalid smtp address: %v", ErrChannelMisconfigured, err)
+	}
+	dialer := &net.Dialer{Timeout: defaultDeliveryTimeout}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		_ = conn.Close()
+		return smtpConnErr(ctx, err)
+	}
+	defer func() { _ = c.Close() }()
+
+	if err := c.Hello("localhost"); err != nil {
+		return smtpConnErr(ctx, err)
+	}
+	if ok, _ := c.Extension("STARTTLS"); ok {
+		if err := c.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+			return smtpConnErr(ctx, err)
+		}
+	}
+	if a != nil {
+		if ok, _ := c.Extension("AUTH"); ok {
+			if err := c.Auth(a); err != nil {
+				return smtpConnErr(ctx, err)
+			}
+		}
+	}
+	if err := c.Mail(from); err != nil {
+		return smtpConnErr(ctx, err)
+	}
+	for _, recipient := range to {
+		if err := c.Rcpt(recipient); err != nil {
+			return smtpConnErr(ctx, err)
+		}
+	}
+	w, err := c.Data()
+	if err != nil {
+		return smtpConnErr(ctx, err)
+	}
+	if _, err := w.Write(msg); err != nil {
+		_ = w.Close()
+		return smtpConnErr(ctx, err)
+	}
+	if err := w.Close(); err != nil {
+		return smtpConnErr(ctx, err)
+	}
+	if err := c.Quit(); err != nil {
+		return smtpConnErr(ctx, err)
+	}
+	return nil
+}
+
+func smtpConnErr(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
+	}
+	return err
+}
+
+func looksLikeURL(s string) bool {
+	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://") || strings.Contains(s, "://")
+}
+
+func isDiscordWebhookURL(raw string) bool {
+	if !strings.HasPrefix(raw, "https://discord.com/api/webhooks/") && !strings.HasPrefix(raw, "https://discordapp.com/api/webhooks/") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	if u.Host != "discord.com" && u.Host != "discordapp.com" {
+		return false
+	}
+	if !strings.HasPrefix(u.Path, "/api/webhooks/") || strings.Contains(u.Path, "..") {
+		return false
+	}
+	return len(strings.TrimPrefix(u.Path, "/api/webhooks/")) > 0
+}
+
+func isSlackWebhookURL(raw string) bool {
+	if !strings.HasPrefix(raw, "https://hooks.slack.com/") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Host != "hooks.slack.com" {
+		return false
+	}
+	if !strings.HasPrefix(u.Path, "/") || len(u.Path) <= 1 || strings.Contains(u.Path, "..") {
+		return false
+	}
+	return true
 }
 
 func hasHeaderControlChars(s string) bool {

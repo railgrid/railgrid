@@ -307,7 +307,7 @@ func TestSendChannelSMTPDomainOverrideAndSubjectWithoutMutatingSpec(t *testing.T
 		to  []string
 		msg string
 	}
-	channels.SMTPSendMail = func(_ string, _ smtp.Auth, _ string, to []string, msg []byte) error {
+	channels.SMTPSendMail = func(_ context.Context, _ string, _ smtp.Auth, _ string, to []string, msg []byte) error {
 		mu.Lock()
 		sent = append(sent, struct {
 			to  []string
@@ -449,18 +449,20 @@ func TestSendChannelIdempotencyAndConcurrency(t *testing.T) {
 		return w
 	}
 
-	// 1. Concurrent identical retries deduplicate cleanly without double-sending.
+	// 1. Concurrent identical retries deduplicate cleanly without double-sending,
+	// while a concurrent request with the same key and a DIFFERENT payload gets 409 Conflict.
 	var wg sync.WaitGroup
 	results := make([]sendResponse, 2)
 	codes := make([]int, 2)
-	wg.Add(2)
+	var inFlightConflictCode int
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		w := callSend(fakes.Cluster, "alice", "alerts", `{"text":"hello","idempotencyKey":"k-concurrent"}`, "")
 		codes[0] = w.Code
 		_ = json.Unmarshal(w.Body.Bytes(), &results[0])
 	}()
-	// Wait until first request enters the upstream call before launching the concurrent duplicate.
+	// Wait until first request enters the upstream call before launching concurrent requests.
 	<-inFlightEntered
 	go func() {
 		defer wg.Done()
@@ -468,13 +470,21 @@ func TestSendChannelIdempotencyAndConcurrency(t *testing.T) {
 		codes[1] = w.Code
 		_ = json.Unmarshal(w.Body.Bytes(), &results[1])
 	}()
-	// Give the second goroutine a brief moment to block on the in-flight entry, then release.
+	go func() {
+		defer wg.Done()
+		w := callSend(fakes.Cluster, "alice", "alerts", `{"text":"DIFFERENT PAYLOAD","idempotencyKey":"k-concurrent"}`, "")
+		inFlightConflictCode = w.Code
+	}()
+	// Give the concurrent goroutines a brief moment to hit the in-flight entry, then release.
 	time.Sleep(20 * time.Millisecond)
 	blockOnce.Do(func() { close(blockCh) })
 	wg.Wait()
 
 	if codes[0] != http.StatusOK || codes[1] != http.StatusOK {
 		t.Fatalf("concurrent send codes = %v, want [200 200]", codes)
+	}
+	if inFlightConflictCode != http.StatusConflict {
+		t.Fatalf("in-flight payload mismatch code = %d, want 409", inFlightConflictCode)
 	}
 	if sendCount.Load() != 1 {
 		t.Fatalf("concurrent duplicate caused %d upstream sends, want 1", sendCount.Load())
@@ -489,6 +499,17 @@ func TestSendChannelIdempotencyAndConcurrency(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &hdrOut)
 	if w.Code != http.StatusOK || !hdrOut.OK || !hdrOut.Deduplicated || sendCount.Load() != 1 {
 		t.Fatalf("header retry: code=%d out=%+v sends=%d", w.Code, hdrOut, sendCount.Load())
+	}
+
+	// 2b. Cached idempotency key reuse with different text or subject returns 409 Conflict (never silently drops).
+	for _, mismatched := range []string{
+		`{"text":"different message","idempotencyKey":"k-concurrent"}`,
+		`{"text":"hello","subject":"Different Subject","idempotencyKey":"k-concurrent"}`,
+	} {
+		cw := callSend(fakes.Cluster, "alice", "alerts", mismatched, "")
+		if cw.Code != http.StatusConflict || sendCount.Load() != 1 {
+			t.Fatalf("cached mismatch %s: code=%d body=%s sends=%d, want 409", mismatched, cw.Code, cw.Body, sendCount.Load())
+		}
 	}
 
 	// 3. Conflicting body idempotencyKey and Idempotency-Key header rejected with 400.
@@ -548,11 +569,11 @@ type capturingLogSink struct {
 	records *[]auditRecord
 }
 
-func (s capturingLogSink) Init(logr.RuntimeInfo)        {}
-func (s capturingLogSink) Enabled(int) bool             { return true }
+func (s capturingLogSink) Init(logr.RuntimeInfo)          {}
+func (s capturingLogSink) Enabled(int) bool               { return true }
 func (s capturingLogSink) WithValues(...any) logr.LogSink { return s }
-func (s capturingLogSink) WithName(string) logr.LogSink { return s }
-func (s capturingLogSink) Error(error, string, ...any)  {}
+func (s capturingLogSink) WithName(string) logr.LogSink   { return s }
+func (s capturingLogSink) Error(error, string, ...any)    {}
 func (s capturingLogSink) Info(_ int, msg string, keysAndValues ...any) {
 	kv := make(map[string]any, len(keysAndValues)/2)
 	for i := 0; i+1 < len(keysAndValues); i += 2 {
@@ -646,7 +667,7 @@ func TestSendChannelAuditLogAndSecretNonExposure(t *testing.T) {
 	}
 
 	oldSendMail := channels.SMTPSendMail
-	channels.SMTPSendMail = func(string, smtp.Auth, string, []string, []byte) error {
+	channels.SMTPSendMail = func(context.Context, string, smtp.Auth, string, []string, []byte) error {
 		return errors.New("535 rejected credentials " + smtpPassword)
 	}
 	t.Cleanup(func() { channels.SMTPSendMail = oldSendMail })
@@ -923,12 +944,30 @@ func TestSendChannelRBACAndCrossAddonVerbcall(t *testing.T) {
 		t.Fatalf("verbcall retry = %+v, sentCount=%d", retryOut, sentCount.Load())
 	}
 
+	// 2b. Reusing idempotencyKey with a different target or payload via verbcall.Call returns 409 idempotency_conflict (non-retryable).
+	var verbErr *verbcall.Error
+	err = verbcall.Call(t.Context(), cfgFor("allowed-addon"), channelsGVR, "alerts", "send", map[string]any{
+		"text":           "different payload",
+		"target":         "100",
+		"idempotencyKey": "vc-1",
+	}, &out)
+	if !errors.As(err, &verbErr) || verbErr.Status != http.StatusConflict || verbErr.Code != "idempotency_conflict" || verbErr.Retryable {
+		t.Fatalf("idempotency conflict via verbcall: got %v, want 409 idempotency_conflict non-retryable", err)
+	}
+	err = verbcall.Call(t.Context(), cfgFor("allowed-addon"), channelsGVR, "alerts", "send", map[string]any{
+		"text":           "build succeeded",
+		"target":         "42",
+		"idempotencyKey": "vc-1",
+	}, &out)
+	if !errors.As(err, &verbErr) || verbErr.Status != http.StatusConflict || verbErr.Code != "idempotency_conflict" || verbErr.Retryable {
+		t.Fatalf("idempotency target mismatch via verbcall: got %v, want 409 idempotency_conflict non-retryable", err)
+	}
+
 	// 3. Open-relay override via verbcall.Call returns typed *verbcall.Error (403 forbidden).
 	err = verbcall.Call(t.Context(), cfgFor("allowed-addon"), channelsGVR, "alerts", "send", map[string]any{
 		"text":   "spam",
 		"target": "999",
 	}, &out)
-	var verbErr *verbcall.Error
 	if !errors.As(err, &verbErr) || verbErr.Status != http.StatusForbidden || verbErr.Code != "forbidden" || verbErr.Retryable {
 		t.Fatalf("open-relay via verbcall: got %v, want 403 forbidden *verbcall.Error", err)
 	}
@@ -988,5 +1027,87 @@ func TestSendChannelRBACAndCrossAddonVerbcall(t *testing.T) {
 
 	if sentCount.Load() != 1 {
 		t.Fatalf("unexpected extra deliveries after denied/failed calls: got %d, want 1", sentCount.Load())
+	}
+}
+
+func TestSendChannelMisconfigurationReturns422NonRetryableAndEnvelopeRequestID(t *testing.T) {
+	noSecretRefTG := &agentsv1alpha1.Channel{
+		ObjectMeta: metav1.ObjectMeta{Name: "tg-no-secretref"},
+		Spec:       agentsv1alpha1.ChannelSpec{Type: agentsv1alpha1.ChannelTelegram, Target: "42"},
+	}
+	badSMTP := &agentsv1alpha1.Channel{
+		ObjectMeta: metav1.ObjectMeta{Name: "smtp-no-host"},
+		Spec:       agentsv1alpha1.ChannelSpec{Type: agentsv1alpha1.ChannelSMTP, Target: "ops@example.com", Config: map[string]string{"from": "noreply@example.com"}},
+	}
+	ssrfDiscord := &agentsv1alpha1.Channel{
+		ObjectMeta: metav1.ObjectMeta{Name: "discord-ssrf"},
+		Spec:       agentsv1alpha1.ChannelSpec{Type: agentsv1alpha1.ChannelDiscord, Target: "https://169.254.169.254/latest/meta-data"},
+	}
+	unknownType := &agentsv1alpha1.Channel{
+		ObjectMeta: metav1.ObjectMeta{Name: "weird"},
+		Spec:       agentsv1alpha1.ChannelSpec{Type: "pigeon", Target: "home"},
+	}
+	f := newFixture(noSecretRefTG, badSMTP, ssrfDiscord, unknownType)
+
+	// 1. All permanent channel misconfigurations return 422 UnprocessableEntity with retryable=false.
+	for _, chName := range []string{"tg-no-secretref", "smtp-no-host", "discord-ssrf", "weird"} {
+		w := f.call(t, http.MethodPost, "channels", chName, "send", "", `{"input":{"text":"hello"}}`)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: got HTTP %d (%s), want 422", chName, w.Code, w.Body)
+			continue
+		}
+		var env sendEnvelope
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env.Error == nil {
+			t.Errorf("%s: expected envelope error, got %s", chName, w.Body)
+			continue
+		}
+		if env.Error.Code != "channel_not_configured" || env.Error.Retryable {
+			t.Errorf("%s: error = %+v, want channel_not_configured non-retryable", chName, env.Error)
+		}
+		if strings.Contains(w.Body.String(), "169.254.169.254") {
+			t.Errorf("%s: response echoed disallowed URL: %s", chName, w.Body)
+		}
+	}
+
+	// 2. Oversized body starting with capital "requestID" still returns envelope 413.
+	oversized := `{"requestID":"req-oversized","input":{"text":"` + strings.Repeat("z", maxBody+512) + `"}}`
+	w := f.call(t, http.MethodPost, "channels", "tg-no-secretref", "send", "", oversized)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized requestID envelope: got %d (%s), want 413", w.Code, w.Body)
+	}
+	var env sendEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env.Error == nil || env.Error.Code != "input_too_large" {
+		t.Fatalf("oversized requestID envelope body = %s, want envelope input_too_large", w.Body)
+	}
+
+	// 3. Control characters in X-Request-ID header or body requestId/requestID are rejected (replaced with safe ID).
+	for _, tc := range []struct {
+		name   string
+		header string
+		body   string
+	}{
+		{"header CRLF", "bad\r\nInjected: 1", `{"input":{"text":""}}`},
+		{"body requestId CRLF", "", `{"requestId":"bad\r\nid","input":{"text":""}}`},
+		{"body requestID CRLF", "", `{"requestID":"bad\nid","input":{"text":""}}`},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+		if tc.header != "" {
+			r.Header.Set("X-Request-ID", tc.header)
+		}
+		ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+			Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version,
+			Resource: "channels", Name: "tg-no-secretref", Verb: "send",
+		})
+		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: "alice"})
+		rec := httptest.NewRecorder()
+		f.server.ServeHTTP(rec, r.WithContext(ctx))
+		gotHdr := rec.Header().Get("X-Request-ID")
+		if gotHdr == "" || hasControlChars(gotHdr) || strings.Contains(gotHdr, "bad") {
+			t.Errorf("%s: unsafe X-Request-ID header %q", tc.name, gotHdr)
+		}
+		var outEnv sendEnvelope
+		if err := json.Unmarshal(rec.Body.Bytes(), &outEnv); err != nil || outEnv.RequestID != gotHdr || hasControlChars(outEnv.RequestID) {
+			t.Errorf("%s: unsafe envelope requestID %q (header %q)", tc.name, outEnv.RequestID, gotHdr)
+		}
 	}
 }
