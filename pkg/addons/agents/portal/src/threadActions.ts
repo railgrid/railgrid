@@ -1,4 +1,15 @@
-import { sessionLabel, type Item, type RailgridContext, type Session } from './types'
+import { sessionLabel, type Item, type RailgridContext, type Session, type SessionSnapshot } from './types'
+
+export const TRANSCRIPT_SNAPSHOT_PAGE_LIMIT = 500
+export const TRANSCRIPT_MAX_PAGES = 20
+
+const TRUNCATED_CONTENT_MARKER = '… [truncated: exceeded snapshot size limit]'
+
+export interface FullTranscriptSnapshotResult {
+  session?: Session
+  items: Item[]
+  truncated: boolean
+}
 
 export type MoveThreadTarget =
   | { kind: 'project'; name: string }
@@ -51,6 +62,87 @@ export function buildThreadHref(
     return `${window.location.origin}${href.startsWith('/') ? '' : '/'}${href}`
   }
   return href
+}
+
+function isTranscriptMessageItem(item: Item): boolean {
+  if (item.type === 'user_message' || item.role === 'user') return true
+  return (item.type === 'agent_message' || item.role === 'assistant') && item.phase !== 'commentary'
+}
+
+function isTruncatedTranscriptItem(item: Item, singleItemTruncatedPage: boolean): boolean {
+  if (!isTranscriptMessageItem(item)) return false
+  const content = item.content ?? ''
+  return content.includes(TRUNCATED_CONTENT_MARKER) || (singleItemTruncatedPage && !content.trim())
+}
+
+export async function loadFullTranscriptSnapshot(
+  fetchPage: (input: { sessionID: string; before?: number; limit: number }) => Promise<SessionSnapshot>,
+  sessionID: string,
+  options?: { pageLimit?: number; maxPages?: number; shouldAbort?: () => boolean },
+): Promise<FullTranscriptSnapshotResult | null> {
+  const pageLimit = Math.max(1, options?.pageLimit ?? TRANSCRIPT_SNAPSHOT_PAGE_LIMIT)
+  const maxPages = Math.max(1, options?.maxPages ?? TRANSCRIPT_MAX_PAGES)
+  let before: number | undefined
+  let latestSession: Session | undefined
+  const itemsByKey = new Map<string, Item>()
+  let contentTruncated = false
+  let stoppedEarly = false
+
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+    if (options?.shouldAbort?.()) return null
+    const page = await fetchPage(
+      before !== undefined ? { sessionID, before, limit: pageLimit } : { sessionID, limit: pageLimit },
+    )
+    if (options?.shouldAbort?.()) return null
+    if (!latestSession && page.session) latestSession = page.session
+
+    let pageOldestSeq = Number.POSITIVE_INFINITY
+    for (const item of page.items) {
+      if (typeof item.seq === 'number' && item.seq > 0 && item.seq < pageOldestSeq) {
+        pageOldestSeq = item.seq
+      }
+      const key = item.seq > 0 ? `seq:${item.seq}` : `id:${item.id}`
+      if (!itemsByKey.has(key)) itemsByKey.set(key, item)
+    }
+
+    if (page.items.length === 0) {
+      if (page.hasEarlier === true) stoppedEarly = true
+      if (page.truncated === true) contentTruncated = true
+      break
+    }
+
+    const hasValidOldest = Number.isFinite(pageOldestSeq)
+    const rawHasEarlier = typeof page.hasEarlier === 'boolean'
+      ? page.hasEarlier
+      : (hasValidOldest && page.items.length >= pageLimit)
+    const pageHasEarlier = rawHasEarlier && hasValidOldest && pageOldestSeq > 1
+
+    const singleItemTruncated = Boolean(page.truncated && page.items.length === 1)
+    if (
+      page.truncated
+      && (!pageHasEarlier || page.items.some(item => isTruncatedTranscriptItem(item, singleItemTruncated)))
+    ) {
+      contentTruncated = true
+    }
+
+    if (!pageHasEarlier) break
+    if (before !== undefined && pageOldestSeq >= before) {
+      stoppedEarly = true
+      break
+    }
+    if (pageIndex + 1 >= maxPages) {
+      stoppedEarly = true
+      break
+    }
+    before = pageOldestSeq
+  }
+
+  const items = Array.from(itemsByKey.values()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+  return {
+    session: latestSession,
+    items,
+    truncated: contentTruncated || stoppedEarly,
+  }
 }
 
 export function formatTranscriptMarkdown(
