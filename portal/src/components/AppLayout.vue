@@ -25,7 +25,27 @@ import FirstWorkspaceWizard from '@/components/FirstWorkspaceWizard.vue'
 import NavIcon from '@/components/NavIcon.vue'
 import ModalDialog from '@/portalkit/ModalDialog.vue'
 import { toast } from '@/portalkit/toast'
-import { Blocks, ChevronRight, Hexagon, Home, GripHorizontal, GripVertical, PanelLeftClose, PanelLeftOpen, Search, SlidersHorizontal, X, Command } from 'lucide-vue-next'
+import {
+  ArrowLeft,
+  Blocks,
+  Building2,
+  ChevronRight,
+  CreditCard,
+  FolderTree,
+  Hexagon,
+  Home,
+  GripHorizontal,
+  GripVertical,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plug,
+  Search,
+  SlidersHorizontal,
+  Users,
+  X,
+  Command,
+} from 'lucide-vue-next'
+import type { SettingsNavGroup, SettingsNavIcon } from '@/components/settings/settingsNavigation'
 import {
   activeChild,
   filterNavGroups,
@@ -40,7 +60,23 @@ const { scopePath, routePath } = useScopedNavigation()
 
 const auth = useAuthStore()
 const tenantStore = useTenantStore()
-const layoutProps = defineProps<{ fullBleed?: boolean }>()
+const layoutProps = defineProps<{
+  fullBleed?: boolean
+  settingsMode?: boolean
+  settingsBackTo?: string
+  settingsBackLabel?: string
+  settingsNavGroups?: readonly SettingsNavGroup[]
+}>()
+
+const settingsNavIconMap: Record<SettingsNavIcon, typeof SlidersHorizontal> = {
+  general: SlidersHorizontal,
+  members: Users,
+  mcp: Plug,
+  organization: Building2,
+  workspaces: FolderTree,
+  billing: CreditCard,
+}
+const isSettingsMode = computed(() => Boolean(layoutProps.settingsMode))
 
 const router = useRouter()
 const route = useRoute()
@@ -294,8 +330,8 @@ const {
   sidebarExpanded,
   sidebarHovered,
   narrow,
-  isBlocked: () => navFilterFocused.value || workspaceOverflowOpen.value || customizingNav.value,
-  extraExpanded: () => workspaceOverflowOpen.value || customizingNav.value,
+  isBlocked: () => isSettingsMode.value || navFilterFocused.value || workspaceOverflowOpen.value || customizingNav.value,
+  extraExpanded: () => isSettingsMode.value || workspaceOverflowOpen.value || customizingNav.value,
   isKeyboardFocusTarget: target => target === navFilterInputRef.value,
 })
 const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
@@ -316,6 +352,7 @@ async function openSidebarQuickSearch() {
 }
 
 function onGlobalQuickSearchKeydown(event: KeyboardEvent) {
+  if (isSettingsMode.value) return
   if (!shouldHandleQuickSearchShortcut(event, {
     gettingStartedFocused: gettingStartedFocused.value,
     isVerticalDock: isVerticalDock.value,
@@ -367,12 +404,13 @@ const {
   onDragHandleKeydown,
   resetDockPos,
 } = useNavigationDock(
-  computed(() => !narrow.value && sidebarExpanded.value),
+  computed(() => !narrow.value && (isSettingsMode.value || sidebarExpanded.value)),
   computed(() => gettingStartedFocused.value ? 0 : agentsOverlay.sidePanelWidth),
   narrow,
+  isSettingsMode,
 )
 
-const isDrawerLabelsVisible = computed(() => narrow.value || effectiveSidebarExpanded.value)
+const isDrawerLabelsVisible = computed(() => narrow.value || isSettingsMode.value || effectiveSidebarExpanded.value)
 const isMobileTransparentHeader = computed(() =>
   narrow.value && route.name === 'dashboard' && Boolean(layoutProps.fullBleed),
 )
@@ -389,9 +427,14 @@ const mobilePageTitle = computed(() => {
     }
   }
   if (catalogItem.value && isActive(catalogItem.value.to, true)) return catalogItem.value.label
-  const path = routePath.value
+  const path = routePath.value.replace(/\/+$/, '')
+  if (path === '/settings/workspaces/mcp') return 'MCP & tokens'
+  if (path === '/settings/workspaces/members' || path === '/settings/organizations/members') return 'Members'
+  if (path === '/settings/organizations/workspaces') return 'Workspaces'
+  if (path === '/settings/organizations/billing') return 'Plan & billing'
+  if (path === '/settings/workspaces' || path === '/settings/organizations') return 'General'
   if (path.startsWith('/settings')) return 'Settings'
-  if (path.startsWith('/mcp')) return 'MCP Access'
+  if (path.startsWith('/mcp')) return 'MCP & tokens'
   if (path.startsWith('/organizations')) return 'Organizations'
   if (path.startsWith('/workspaces')) return 'Workspaces'
   return tenantStore.activeWorkspace?.displayName?.trim() || 'Railgrid'
@@ -600,7 +643,7 @@ const contextStatus = computed<ContextStatus>(() => {
          with 0px flex spacer so <main> gets 100% viewport width.
          On desktop unpinned mode, keep a static 56px rail spacer in flex flow
          and keep <aside> out-of-flow so hover collapse never shifts <main>. -->
-    <div v-if="!gettingStartedFocused && isVerticalDock && !isPinnedDesktopSidebar && !narrow" aria-hidden="true" class="flex-shrink-0" :style="{ width: railWidth(false) }" :class="dockState.mode === 'left' ? 'order-first' : 'order-last'" />
+    <div v-if="!gettingStartedFocused && isVerticalDock && !isSettingsMode && !isPinnedDesktopSidebar && !narrow" aria-hidden="true" class="flex-shrink-0" :style="{ width: railWidth(false) }" :class="dockState.mode === 'left' ? 'order-first' : 'order-last'" />
     <aside
       v-if="!gettingStartedFocused && ((isVerticalDock && !mobileFullBleedHiddenChrome) || (narrow && sidebarExpanded))"
       ref="dockedRef"
@@ -611,28 +654,110 @@ const contextStatus = computed<ContextStatus>(() => {
               'shell-sidebar-mobile fixed inset-y-0 left-0 h-dvh border-r motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out',
               sidebarExpanded ? 'translate-x-0 shell-sidebar-overlay--left' : '-translate-x-full pointer-events-none',
             ]
-          : [
-              'h-full py-3 transition-[width,box-shadow] duration-200 ease-out',
-              dockState.mode === 'left' ? 'order-first border-r' : 'order-last border-l',
-              !isPinnedDesktopSidebar
-                ? (dockState.mode === 'left' ? 'absolute inset-y-0 left-0' : 'absolute inset-y-0 right-0')
-                : 'relative',
-              isHoverOverlay
-                ? (dockState.mode === 'left' ? 'shell-sidebar-overlay--left' : 'shell-sidebar-overlay--right')
-                : '',
-            ],
+          : isSettingsMode
+            ? [
+                'h-full py-3 order-first border-r relative',
+              ]
+            : [
+                'h-full py-3 transition-[width,box-shadow] duration-200 ease-out',
+                dockState.mode === 'left' ? 'order-first border-r' : 'order-last border-l',
+                !isPinnedDesktopSidebar
+                  ? (dockState.mode === 'left' ? 'absolute inset-y-0 left-0' : 'absolute inset-y-0 right-0')
+                  : 'relative',
+                isHoverOverlay
+                  ? (dockState.mode === 'left' ? 'shell-sidebar-overlay--left' : 'shell-sidebar-overlay--right')
+                  : '',
+              ],
       ]"
-      :style="{ width: narrow ? `${NAV_DRAWER_MOBILE_PX}px` : railWidth(effectiveSidebarExpanded) }"
+      :style="{ width: narrow ? `${NAV_DRAWER_MOBILE_PX}px` : railWidth(isSettingsMode || effectiveSidebarExpanded) }"
       :inert="narrow && !sidebarExpanded"
-      :aria-label="narrow ? 'Navigation drawer' : undefined"
+      :aria-label="narrow ? 'Navigation drawer' : (isSettingsMode ? 'Settings navigation' : undefined)"
       :role="narrow && sidebarExpanded ? 'dialog' : undefined"
       :aria-modal="narrow && sidebarExpanded ? 'true' : undefined"
-      @mouseenter="onSidebarMouseEnter"
-      @mouseleave="onSidebarMouseLeave"
-      @focusin="onSidebarFocusIn"
-      @focusout="onSidebarFocusOut"
-      @keydown.esc="customizingNav ? closeCustomizer() : (narrow && sidebarExpanded ? closeMobileDrawerAndFocus() : (isHoverOverlay && resetSidebarHover()))"
+      @mouseenter="!isSettingsMode && onSidebarMouseEnter()"
+      @mouseleave="!isSettingsMode && onSidebarMouseLeave()"
+      @focusin="!isSettingsMode && onSidebarFocusIn($event)"
+      @focusout="!isSettingsMode && onSidebarFocusOut($event)"
+      @keydown.esc="customizingNav ? closeCustomizer() : (narrow && sidebarExpanded ? closeMobileDrawerAndFocus() : (!isSettingsMode && isHoverOverlay && resetSidebarHover()))"
     >
+      <!-- Settings sidebar-swap mode: calm, expanded text-driven nav with
+           quiet read-only scope headers and zero competing pickers. -->
+      <template v-if="isSettingsMode">
+        <div class="flex h-12 shrink-0 items-center gap-1 border-b border-border-default/60 px-1">
+          <router-link
+            :to="settingsBackTo || scopePath('/')"
+            class="shell-nav-link flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-xs font-medium text-text-secondary transition-colors hover:bg-surface-overlay hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <ArrowLeft class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" aria-hidden="true" />
+            <span class="min-w-0 truncate">{{ settingsBackLabel || 'Back to workspace' }}</span>
+          </router-link>
+          <button
+            v-if="narrow"
+            ref="mobileDrawerCloseRef"
+            type="button"
+            class="shell-mobile-hit36 flex h-9 w-9 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-surface-overlay hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            aria-label="Close navigation"
+            @click="closeMobileDrawerAndFocus"
+          >
+            <PanelLeftClose class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
+          </button>
+        </div>
+
+        <nav
+          aria-label="Settings navigation"
+          class="-mr-1 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overflow-x-hidden py-4 pr-1"
+          :class="{ 'overscroll-contain shell-nav-scroll-fade pb-4': narrow }"
+        >
+          <div
+            v-for="group in settingsNavGroups"
+            :key="group.key"
+            class="space-y-1"
+          >
+            <div class="px-2.5 pb-1 select-none">
+              <div class="text-[10px] font-semibold uppercase tracking-[0.14em] text-text-muted">
+                {{ group.heading }}
+              </div>
+              <div v-if="group.scopeLabel" class="mt-0.5 truncate text-xs font-medium text-text-primary">
+                {{ group.scopeLabel }}
+              </div>
+            </div>
+            <router-link
+              v-for="item in group.items"
+              :key="item.id"
+              :to="item.to"
+              class="shell-nav-link flex h-8 shrink-0 items-center gap-2.5 rounded-md px-2.5 text-xs transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              :class="item.active ? 'bg-accent-subtle font-medium text-accent shell-nav-active' : 'font-medium text-text-secondary hover:bg-surface-overlay/50 hover:text-text-primary'"
+              :aria-current="item.active ? 'page' : undefined"
+            >
+              <span class="relative flex h-4 w-4 shrink-0 items-center justify-center">
+                <component :is="settingsNavIconMap[item.icon]" class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
+                <span
+                  v-if="item.alert"
+                  class="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-danger ring-2 ring-surface-raised"
+                  aria-label="Attention needed"
+                />
+              </span>
+              <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
+              <span
+                v-if="item.count !== undefined && item.count !== null"
+                class="text-[11px] tabular-nums text-text-muted"
+              >
+                {{ item.count }}
+              </span>
+            </router-link>
+          </div>
+        </nav>
+
+        <div class="mt-1 shrink-0 border-t border-border-default/60 pt-2">
+          <AccountAccessMenu
+            :expanded="true"
+            :show-undock="false"
+            @logout="handleLogout"
+          />
+        </div>
+      </template>
+
+      <template v-else>
       <!-- Header: fixed 40px brand slot + always-mounted WorkspaceSwitcher so
            icons stay anchored and modals (CreateWorkspaceDialog) never unmount
            during hover collapse. -->
@@ -933,6 +1058,7 @@ const contextStatus = computed<ContextStatus>(() => {
           </div>
         </div>
       </div>
+      </template>
       </template>
     </aside>
 

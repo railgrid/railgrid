@@ -230,7 +230,7 @@ function workspaceBulkDeleteFixture() {
     workspaceInventoryVerified: { value: true },
     workspaceListLoading: { value: false },
     deletingWorkspaceUUID: { value: null },
-    activeSection: { value: 'organizations' },
+    activeSection: { value: 'org-workspaces' },
     organizationTargetUUID: { value: 'org-a' },
     activeOrg: { value: organization },
     workspaces: { value: rows },

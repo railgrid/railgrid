@@ -105,13 +105,15 @@ async function renderSettings({ orgs, activeOrg, section }) {
     history: createMemoryHistory(),
     routes: [
       { path: '/:orgID/settings/organizations', name: 'settings-organizations', component: TenantSettingsPage },
+      { path: '/:orgID/settings/organizations/members', name: 'settings-organization-members-org', component: TenantSettingsPage },
       { path: '/:orgID/:wsID/settings/workspaces', name: 'settings-workspaces', component: TenantSettingsPage },
+      { path: '/:orgID/:wsID/settings/workspaces/members', name: 'settings-workspace-members', component: TenantSettingsPage },
       { path: '/:pathMatch(.*)*', component: { render: () => null } },
     ],
   })
   const path = section === 'workspaces'
-    ? `/${activeOrg.uuid}/${ws.uuid}/settings/workspaces`
-    : `/${activeOrg.uuid}/settings/organizations`
+    ? `/${activeOrg.uuid}/${ws.uuid}/settings/workspaces/members`
+    : `/${activeOrg.uuid}/settings/organizations/members`
   await router.push(path)
   await router.isReady()
 
@@ -140,8 +142,8 @@ function sectionHtml(html, id) {
 
 test('personal org without shared orgs hides Add member and MemberList and shows Create org only', async () => {
   for (const [section, id, from, title] of [
-    ['organizations', 'organization-members', '/org-personal/settings/organizations', 'Personal organizations are for one person'],
-    ['workspaces', 'workspace-members', '/org-personal/ws-default/settings/workspaces', 'This workspace is private to you'],
+    ['organizations', 'organization-members', '/org-personal/settings/organizations/members', 'Personal organizations are for one person'],
+    ['workspaces', 'workspace-members', '/org-personal/ws-default/settings/workspaces/members', 'This workspace is private to you'],
   ]) {
     const html = await renderSettings({ orgs: [personalOrg], activeOrg: personalOrg, section })
     const members = sectionHtml(html, id)
@@ -156,8 +158,8 @@ test('personal org without shared orgs hides Add member and MemberList and shows
 
 test('personal org with shared orgs shows both Create and Switch organization CTAs', async () => {
   for (const [section, id, from] of [
-    ['organizations', 'organization-members', '/org-personal/settings/organizations'],
-    ['workspaces', 'workspace-members', '/org-personal/ws-default/settings/workspaces'],
+    ['organizations', 'organization-members', '/org-personal/settings/organizations/members'],
+    ['workspaces', 'workspace-members', '/org-personal/ws-default/settings/workspaces/members'],
   ]) {
     const html = await renderSettings({ orgs: [personalOrg, sharedOrg], activeOrg: personalOrg, section })
     const members = sectionHtml(html, id)

@@ -111,6 +111,7 @@ export function useNavigationDock(
   sidebarExpanded: Ref<boolean>,
   reservedRight: Ref<number> = ref(0),
   mobileMode: Ref<boolean> = ref(false),
+  forceLeftDock: Ref<boolean> = ref(false),
 ): NavigationDock {
   const viewportWidth = () => Math.max(0, window.innerWidth - reservedRight.value)
   const floatRef = ref<HTMLElement | null>(null)
@@ -119,10 +120,10 @@ export function useNavigationDock(
   const nearEdge = ref<DockMode | null>(null)
   const dockState = ref<DockState>(loadDockState())
 
-  const isDocked = computed(() => mobileMode.value || (!isDragging.value && dockState.value.mode !== 'float'))
-  const isVerticalDock = computed(() => mobileMode.value || (isDocked.value && (dockState.value.mode === 'left' || dockState.value.mode === 'right')))
-  const isHorizontalDock = computed(() => !mobileMode.value && isDocked.value && (dockState.value.mode === 'top' || dockState.value.mode === 'bottom'))
-  const showFloat = computed(() => !mobileMode.value && !isDocked.value)
+  const isDocked = computed(() => mobileMode.value || forceLeftDock.value || (!isDragging.value && dockState.value.mode !== 'float'))
+  const isVerticalDock = computed(() => mobileMode.value || forceLeftDock.value || (isDocked.value && (dockState.value.mode === 'left' || dockState.value.mode === 'right')))
+  const isHorizontalDock = computed(() => !mobileMode.value && !forceLeftDock.value && isDocked.value && (dockState.value.mode === 'top' || dockState.value.mode === 'bottom'))
+  const showFloat = computed(() => !mobileMode.value && !forceLeftDock.value && !isDocked.value)
 
   let dragOffset = { x: 0, y: 0 }
   let dragSize = { w: 300, h: 48 }
@@ -428,6 +429,13 @@ export function useNavigationDock(
         '--app-inset-bottom': '0px',
       }
     }
+    if (forceLeftDock.value) {
+      return {
+        '--app-inset-left': `${NAV_RAIL_EXPANDED_PX}px`,
+        '--app-inset-right': '0px',
+        '--app-inset-bottom': '0px',
+      }
+    }
     const railWidth = `${sidebarExpanded.value ? NAV_RAIL_EXPANDED_PX : NAV_RAIL_COLLAPSED_PX}px`
     const left = isVerticalDock.value && dockState.value.mode === 'left' ? railWidth : '0px'
     const right = isVerticalDock.value && dockState.value.mode === 'right' ? railWidth : '0px'
@@ -444,7 +452,9 @@ export function useNavigationDock(
   watchEffect(() => {
     const navWidth = mobileMode.value
       ? 0
-      : (isVerticalDock.value ? (sidebarExpanded.value ? NAV_RAIL_EXPANDED_PX : NAV_RAIL_COLLAPSED_PX) : 0)
+      : forceLeftDock.value
+        ? NAV_RAIL_EXPANDED_PX
+        : (isVerticalDock.value ? (sidebarExpanded.value ? NAV_RAIL_EXPANDED_PX : NAV_RAIL_COLLAPSED_PX) : 0)
     layoutInsets.set({
       left: layoutInsetsStyle.value['--app-inset-left'],
       right: reservedRight.value ? `calc(${layoutInsetsStyle.value['--app-inset-right']} + ${reservedRight.value}px)` : layoutInsetsStyle.value['--app-inset-right'],
