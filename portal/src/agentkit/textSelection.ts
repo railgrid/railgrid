@@ -10,7 +10,7 @@ export interface SelectionRect {
 }
 
 const DEFAULT_SOURCE_SELECTOR = '[data-quote-source="assistant"]'
-const EXCLUDED_SELECTION_SELECTOR = 'button, input, textarea, select, [contenteditable="true"], .agents-code-copy'
+const EXCLUDED_SELECTION_SELECTOR = 'button, input, textarea, select, [contenteditable="true"], .agents-code-copy, .k-ai-code-header, .k-ai-mermaid__header'
 
 export function isMacPlatform(nav?: {
   platform?: string
@@ -60,7 +60,7 @@ function anchorRectFromRange(range: Range): SelectionRect | null {
 
 function extractRangeText(selection: Selection, range: Range, sourceEl: Element): string {
   const excluded = typeof sourceEl.querySelectorAll === 'function'
-    ? Array.from(sourceEl.querySelectorAll('button, .agents-code-copy, .agents-code-copy-feedback'))
+    ? Array.from(sourceEl.querySelectorAll('button, .agents-code-copy, .agents-code-copy-feedback, .k-ai-code-header, .k-ai-mermaid__header'))
     : []
   const intersectsExcluded = typeof range.intersectsNode === 'function'
     && excluded.some((el) => {
@@ -76,7 +76,7 @@ function extractRangeText(selection: Selection, range: Range, sourceEl: Element)
   if (typeof range.cloneContents === 'function') {
     const fragment = range.cloneContents()
     if (fragment && typeof fragment.querySelectorAll === 'function') {
-      for (const el of Array.from(fragment.querySelectorAll('button, .agents-code-copy, .agents-code-copy-feedback, [aria-hidden="true"]'))) {
+      for (const el of Array.from(fragment.querySelectorAll('button, .agents-code-copy, .agents-code-copy-feedback, .k-ai-code-header, .k-ai-mermaid__header, [aria-hidden="true"]'))) {
         el.parentNode?.removeChild(el)
       }
       return fragment.textContent || ''
