@@ -1,4 +1,4 @@
-import { ORGANIZATION_ROUTE, WORKSPACE_ROUTE } from '@/portalkit/navigation'
+import { ORGANIZATION_ROUTE, UUID_PATTERN, WORKSPACE_ROUTE } from '@/portalkit/navigation'
 import type { RouteLocationGeneric } from 'vue-router'
 import { managementSections } from '@/pages/management/managementSections'
 
@@ -52,10 +52,15 @@ export const routes = [
     component: () => import('@/pages/WorkspaceOverviewPage.vue'),
   },
   {
-    // The workspace's MCP endpoint: how to connect, its tokens, its tools.
+    // Legacy workspace MCP URL redirects into Settings -> Workspace -> MCP & tokens.
     path: WORKSPACE_ROUTE + '/mcp',
     name: 'mcp',
-    component: () => import('@/pages/MCPAccessPage.vue'),
+    redirect: (to: RouteLocationGeneric) => ({
+      name: 'settings-workspace-mcp',
+      params: { orgID: to.params.orgID, workspaceID: to.params.workspaceID },
+      query: to.query,
+      hash: to.hash,
+    }),
   },
   {
     // The add-ons the workspace can bind.
@@ -84,8 +89,33 @@ export const routes = [
     component: () => import('@/pages/TenantSettingsPage.vue'),
   },
   {
+    path: WORKSPACE_ROUTE + '/settings/workspaces/members',
+    name: 'settings-workspace-members',
+    component: () => import('@/pages/TenantSettingsPage.vue'),
+  },
+  {
+    path: WORKSPACE_ROUTE + '/settings/workspaces/mcp',
+    name: 'settings-workspace-mcp',
+    component: () => import('@/pages/TenantSettingsPage.vue'),
+  },
+  {
     path: WORKSPACE_ROUTE + '/settings/organizations',
     name: 'settings-organizations',
+    component: () => import('@/pages/TenantSettingsPage.vue'),
+  },
+  {
+    path: WORKSPACE_ROUTE + '/settings/organizations/workspaces',
+    name: 'settings-organization-workspaces',
+    component: () => import('@/pages/TenantSettingsPage.vue'),
+  },
+  {
+    path: WORKSPACE_ROUTE + '/settings/organizations/members',
+    name: 'settings-organization-members',
+    component: () => import('@/pages/TenantSettingsPage.vue'),
+  },
+  {
+    path: WORKSPACE_ROUTE + '/settings/organizations/billing',
+    name: 'settings-organization-billing',
     component: () => import('@/pages/TenantSettingsPage.vue'),
   },
   {
@@ -95,7 +125,7 @@ export const routes = [
     component: () => import('@/pages/TenantSettingsPage.vue'),
   },
   {
-    path: ORGANIZATION_ROUTE + '/settings/workspaces/:workspaceUUID',
+    path: `${ORGANIZATION_ROUTE}/settings/workspaces/:workspaceUUID([adon]{0,5}-?${UUID_PATTERN})`,
     name: 'settings-workspace-overview',
     redirect: (to: RouteLocationGeneric) => ({
       name: 'settings-workspaces',
@@ -107,6 +137,21 @@ export const routes = [
   {
     path: ORGANIZATION_ROUTE + '/settings/organizations',
     name: 'settings-organization-overview',
+    component: () => import('@/pages/TenantSettingsPage.vue'),
+  },
+  {
+    path: ORGANIZATION_ROUTE + '/settings/organizations/workspaces',
+    name: 'settings-organization-workspaces-org',
+    component: () => import('@/pages/TenantSettingsPage.vue'),
+  },
+  {
+    path: ORGANIZATION_ROUTE + '/settings/organizations/members',
+    name: 'settings-organization-members-org',
+    component: () => import('@/pages/TenantSettingsPage.vue'),
+  },
+  {
+    path: ORGANIZATION_ROUTE + '/settings/organizations/billing',
+    name: 'settings-organization-billing-org',
     component: () => import('@/pages/TenantSettingsPage.vue'),
   },
   {

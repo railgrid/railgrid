@@ -32,6 +32,8 @@ import AddMemberDialog from '@/components/AddMemberDialog.vue'
 import OrgBillingCard from '@/components/OrgBillingCard.vue'
 import WorkspaceControlHeader from '@/components/WorkspaceControlHeader.vue'
 import WorkspaceDeletionProgress from '@/components/WorkspaceDeletionProgress.vue'
+import WorkspaceMCPSettings from '@/components/settings/WorkspaceMCPSettings.vue'
+import type { SettingsNavGroup } from '@/components/settings/settingsNavigation'
 import { useTenantStore, type MemberRow, type WorkspaceRow } from '@/stores/tenant'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsBulkAction, type SettingsBulkItem } from '@/composables/useSettingsBulkAction'
@@ -47,16 +49,14 @@ import InlineNotification from '@/portalkit/InlineNotification.vue'
 import type { TableFilterDefinition } from '@/portalkit/table'
 import { toast } from '@/portalkit/toast'
 import { authFetch } from '@/auth/session'
-import { loadAuth } from '@/auth/token'
+import { authSessionRevision, loadAuth } from '@/auth/token'
 import { kubeconfigFilename, kubeconfigURL, statusMessage, withKubeconfigToken } from '@/lib/tenancyApi'
 import { scopedBillingSettingsLocation } from '@/lib/billing-flow'
-import Tabs from '@/portalkit/Tabs.vue'
 import {
   ArrowRightLeft,
   Building2,
   Check,
   Download,
-  FolderTree,
   Loader2,
   Pencil,
   Plus,
@@ -71,34 +71,203 @@ const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
-type SettingsSection = 'organizations' | 'workspaces'
+type SettingsSection =
+  | 'ws-general'
+  | 'ws-members'
+  | 'ws-mcp'
+  | 'org-general'
+  | 'org-workspaces'
+  | 'org-members'
+  | 'org-billing'
 
-const settingsTabs = [
-  { id: 'workspaces', label: 'Workspace', icon: FolderTree },
-  { id: 'organizations', label: 'Organization', icon: Building2 },
-] as const
-const visibleSettingsTabs = computed(() => tenant.workspaceMode === 'workspace' && tenant.workspaceUUID
-  ? settingsTabs
-  : settingsTabs.filter((tab) => tab.id === 'organizations'),
+const hasWorkspaceContext = computed(() => tenant.workspaceMode === 'workspace' && !!tenant.workspaceUUID)
+const mcpUnreachableCount = ref(0)
+
+watch(
+  [() => tenant.orgUUID, () => tenant.workspaceUUID],
+  () => { mcpUnreachableCount.value = 0 },
+  { flush: 'sync' },
 )
 
 const activeSection = computed<SettingsSection>(() => {
-  // Route names are the identity of the settings sections. The path fallback
-  // keeps a hand-entered trailing slash on the same section when the router
-  // preserves it in the normalized location.
-  if (route.name === 'settings-organizations') return 'organizations'
-  if (routePath.value === '/settings/organizations') return 'organizations'
-  if (routePath.value.replace(/\/+$/, '') === '/settings/organizations') return 'organizations'
-  return 'workspaces'
+  const name = typeof route.name === 'string' ? route.name : ''
+  const path = routePath.value.replace(/\/+$/, '')
+
+  if (name === 'settings-workspace-mcp' || path === '/settings/workspaces/mcp') return 'ws-mcp'
+  if (name === 'settings-workspace-members' || path === '/settings/workspaces/members') return 'ws-members'
+  if (
+    name === 'settings-organization-billing' ||
+    name === 'settings-organization-billing-org' ||
+    path === '/settings/organizations/billing'
+  ) return 'org-billing'
+  if (
+    name === 'settings-organization-members' ||
+    name === 'settings-organization-members-org' ||
+    path === '/settings/organizations/members'
+  ) return 'org-members'
+  if (
+    name === 'settings-organization-workspaces' ||
+    name === 'settings-organization-workspaces-org' ||
+    path === '/settings/organizations/workspaces'
+  ) return 'org-workspaces'
+  if (
+    name === 'settings-organizations' ||
+    name === 'settings-organization-overview' ||
+    path === '/settings/organizations'
+  ) {
+    if ((billingProbing.value || billingInstalled.value || !!billingProbeError.value) && (route.query.panel === 'billing' || typeof route.query.billing === 'string')) {
+      return 'org-billing'
+    }
+    return 'org-general'
+  }
+  if (!hasWorkspaceContext.value) return 'org-general'
+  return 'ws-general'
 })
 
-function navigateSettings(section: string): void {
-  if (section === 'organizations') {
-    void router.push(scopePath('/settings/organizations'))
-    return
+const isWorkspaceSection = computed(() => activeSection.value.startsWith('ws-'))
+const currentSectionPath = computed(() => {
+  switch (activeSection.value) {
+    case 'ws-members': return scopePath('/settings/workspaces/members')
+    case 'ws-mcp': return scopePath('/settings/workspaces/mcp')
+    case 'ws-general': return scopePath('/settings/workspaces')
+    case 'org-workspaces': return scopePath('/settings/organizations/workspaces')
+    case 'org-members': return scopePath('/settings/organizations/members')
+    case 'org-billing': return scopePath('/settings/organizations/billing')
+    default: return scopePath('/settings/organizations')
   }
-  void router.push(scopePath('/settings/workspaces'))
-}
+})
+
+const settingsBackTo = computed(() => {
+  if (hasWorkspaceContext.value) return scopePath('/')
+  return tenant.orgUUID ? `/${encodeURIComponent(tenant.orgUUID)}/workspaces` : '/organizations'
+})
+
+const settingsBackLabel = computed(() => {
+  if (hasWorkspaceContext.value) {
+    const wsName = selWs.value?.displayName || tenant.activeWorkspace?.displayName || tenant.workspaceUUID
+    return wsName ? `Back to ${wsName}` : 'Back to workspace'
+  }
+  return 'Back to workspaces'
+})
+
+const settingsNavGroups = computed<SettingsNavGroup[]>(() => {
+  const groups: SettingsNavGroup[] = []
+  if (hasWorkspaceContext.value) {
+    const wsName = selWs.value?.displayName || tenant.activeWorkspace?.displayName || tenant.workspaceUUID || ''
+    const wsType = selWs.value?.type ?? tenant.activeWorkspace?.type
+    const wsItems: SettingsNavGroup['items'] = [
+      {
+        id: 'ws-general',
+        label: 'General',
+        to: scopePath('/settings/workspaces'),
+        icon: 'general',
+        active: activeSection.value === 'ws-general',
+      },
+      {
+        id: 'ws-members',
+        label: 'Members',
+        to: scopePath('/settings/workspaces/members'),
+        icon: 'members',
+        active: activeSection.value === 'ws-members',
+      },
+    ]
+    if (wsType !== 'Addon') {
+      wsItems.push({
+        id: 'ws-mcp',
+        label: 'MCP & tokens',
+        to: scopePath('/settings/workspaces/mcp'),
+        icon: 'mcp',
+        active: activeSection.value === 'ws-mcp',
+        alert: mcpUnreachableCount.value > 0,
+      })
+    }
+    groups.push({
+      key: 'workspace',
+      heading: 'Workspace',
+      scopeLabel: wsName,
+      items: wsItems,
+    })
+  }
+  const orgName = activeOrg.value?.displayName || tenant.activeOrg?.displayName || ''
+  const orgItems: SettingsNavGroup['items'] = [
+    {
+      id: 'org-general',
+      label: 'General',
+      to: scopePath('/settings/organizations'),
+      icon: 'organization',
+      active: activeSection.value === 'org-general',
+    },
+    {
+      id: 'org-members',
+      label: 'Members',
+      to: scopePath('/settings/organizations/members'),
+      icon: 'members',
+      active: activeSection.value === 'org-members',
+    },
+    {
+      id: 'org-workspaces',
+      label: 'Workspaces',
+      to: scopePath('/settings/organizations/workspaces'),
+      icon: 'workspaces',
+      active: activeSection.value === 'org-workspaces',
+    },
+  ]
+  if (billingInstalled.value) {
+    orgItems.push({
+      id: 'org-billing',
+      label: 'Plan & billing',
+      to: scopePath('/settings/organizations/billing'),
+      icon: 'billing',
+      active: activeSection.value === 'org-billing',
+    })
+  }
+  groups.push({
+    key: 'organization',
+    heading: 'Organization',
+    scopeLabel: orgName,
+    items: orgItems,
+  })
+  return groups
+})
+
+const pageTitle = computed(() => {
+  switch (activeSection.value) {
+    case 'ws-members': return 'Members'
+    case 'ws-mcp': return 'MCP & tokens'
+    case 'ws-general': return 'General'
+    case 'org-workspaces': return 'Workspaces'
+    case 'org-members': return 'Organization members'
+    case 'org-billing': return 'Plan & billing'
+    default: return 'Organization general'
+  }
+})
+
+const pageSubtitle = computed(() => {
+  const wsName = selWs.value?.displayName || selWs.value?.uuid || 'this workspace'
+  const orgName = activeOrg.value?.displayName || 'this organization'
+  switch (activeSection.value) {
+    case 'ws-members':
+      return isPersonalOrg.value
+        ? 'Workspaces in your personal organization are private to you.'
+        : `Manage who can open ${wsName}. Only workspace admins can add, remove, or change members.`
+    case 'ws-mcp':
+      return `Connect AI clients to ${wsName} and manage workspace tokens.`
+    case 'ws-general':
+      return `Identity, cluster access, and lifecycle for ${wsName}.`
+    case 'org-workspaces':
+      return `All workspaces you can access in ${orgName}.`
+    case 'org-members':
+      return isPersonalOrg.value
+        ? 'Personal organizations are just for you.'
+        : `Members can use ${orgName} and its workspaces. Only organization admins can add, remove, or change roles.`
+    case 'org-billing':
+      return `Subscription and usage for ${orgName}.`
+    default:
+      return isPersonalOrg.value
+        ? 'Manage your personal organization.'
+        : `Metadata and lifecycle for ${orgName}.`
+  }
+})
 
 // ===== Active organization and workspace selection =========================
 
@@ -117,40 +286,58 @@ const organizationTargetUUID = computed(() => activeOrg.value?.uuid ?? null)
 const canManageOrg = computed(() => activeOrg.value?.role === 'admin')
 const reviewPlansLocation = computed(() => scopedBillingSettingsLocation(scopePath, { review: true }))
 
-// ===== Plan & billing panel ================================================
-// The organization section has a second panel when the platform meters
-// usage. Whether it does is the hub's answer for this organization; until it
-// says so, and whenever it cannot, the section shows no trace of billing.
+// ===== Plan & billing section ==============================================
+// Whether the platform meters usage is the hub's answer for this organization;
+// until it says so, and whenever it cannot, the sidebar omits Plan & billing.
 const billingInstalled = ref(false)
+const billingProbing = ref(false)
+const billingProbeError = ref('')
 let billingProbe = 0
-watch([activeSection, organizationTargetUUID], async ([section, org]) => {
+let billingAbort: AbortController | undefined
+let lastBillingProbeKey = ''
+
+async function probeOrgBilling(org = organizationTargetUUID.value, options?: { force?: boolean }): Promise<void> {
+  const session = authSessionRevision()
+  const probeKey = org ? `${session}:${org}` : ''
+  if (!options?.force && probeKey === lastBillingProbeKey && !billingProbeError.value) return
+  lastBillingProbeKey = probeKey
   const probe = ++billingProbe
+  billingAbort?.abort()
+  billingAbort = undefined
   billingInstalled.value = false
-  if (section !== 'organizations' || !org) return
-  let installed = false
-  try {
-    installed = (await tenant.fetchOrgBilling(org, AbortSignal.timeout(10_000))).installed
-  } catch {
-    installed = false
+  billingProbeError.value = ''
+  if (!org) {
+    billingProbing.value = false
+    return
   }
-  if (probe === billingProbe && !pageDisposed) billingInstalled.value = installed
-}, { immediate: true })
-
-// The payment provider's pages return with ?panel=billing&billing=<outcome>.
-const organizationPanel = computed<'general' | 'billing'>(() =>
-  billingInstalled.value && (route.query.panel === 'billing' || typeof route.query.billing === 'string') ? 'billing' : 'general')
-const organizationPanelTabs = [{ id: 'general', label: 'General' }, { id: 'billing', label: 'Plan & billing' }]
-
-function navigateOrganizationPanel(panel: string): void {
-  const query = { ...route.query }
-  delete query.review
-  delete query.meter
-  delete query.billing
-  delete query.billingPlan
-  if (panel === 'billing') query.panel = 'billing'
-  else delete query.panel
-  void router.replace({ query })
+  const controller = new AbortController()
+  billingAbort = controller
+  billingProbing.value = true
+  try {
+    const result = await tenant.fetchOrgBilling(org, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]))
+    if (probe === billingProbe && !controller.signal.aborted && !pageDisposed && session === authSessionRevision()) {
+      billingInstalled.value = result.installed
+    }
+  } catch (err) {
+    if (probe === billingProbe && !controller.signal.aborted && !pageDisposed && session === authSessionRevision()) {
+      billingInstalled.value = false
+      billingProbeError.value = err instanceof Error && err.name === 'TimeoutError'
+        ? 'Checking billing status timed out. Try again.'
+        : (err instanceof Error ? err.message : 'Could not check billing status.')
+    }
+  } finally {
+    if (probe === billingProbe && !pageDisposed) {
+      billingProbing.value = false
+      if (billingAbort === controller) billingAbort = undefined
+    }
+  }
 }
+
+watch(
+  [organizationTargetUUID, () => auth.token],
+  ([org]) => { void probeOrgBilling(org) },
+  { immediate: true },
+)
 const canDeleteOrg = computed(() => canManageOrg.value && !isPersonalOrg.value)
 
 // A settings mutation failure is contextual to the route and selected
@@ -285,14 +472,14 @@ type OrgMemberContext = { target: string; generation: number }
 
 function currentOrgMemberContext(context: OrgMemberContext): boolean {
   return context.generation === orgMemberContextGeneration &&
-    activeSection.value === 'organizations' &&
+    activeSection.value === 'org-members' &&
     tenant.orgUUID === context.target &&
     organizationTargetUUID.value === context.target
 }
 
 function currentOrganizationTarget(targetOrgUUID: string, generation = orgMemberContextGeneration): boolean {
   return generation === orgMemberContextGeneration &&
-    activeSection.value === 'organizations' &&
+    activeSection.value === 'org-members' &&
     tenant.orgUUID === targetOrgUUID &&
     organizationTargetUUID.value === targetOrgUUID
 }
@@ -451,7 +638,7 @@ watch(
 watch(
   [activeSection, organizationTargetUUID],
   ([section, target]) => {
-    if (section !== 'organizations') return
+    if (section !== 'org-members') return
     void reloadOrgMembers(target)
   },
   { immediate: true },
@@ -591,7 +778,7 @@ const workspaceDeleteSelectionDisabled = computed(() =>
 function workspaceBulkDeleteDisabledReason(workspace: WorkspaceRow): string | null {
   if (!workspaceInventoryVerified.value) return 'Verify the current workspace inventory before deleting.'
   const targetOrg = organizationTargetUUID.value
-  if (!targetOrg || activeSection.value !== 'organizations' || workspace.orgUUID !== targetOrg || targetOrg !== tenant.orgUUID) {
+  if (!targetOrg || activeSection.value !== 'org-workspaces' || workspace.orgUUID !== targetOrg || targetOrg !== tenant.orgUUID) {
     return 'This workspace is outside the current organization settings scope.'
   }
   if (workspace.role !== 'admin') return 'Workspace admin access is required to delete this workspace.'
@@ -647,7 +834,7 @@ const workspaceDeleteFailedCount = computed(() => workspaceDeleteSummary.value?.
 
 function workspaceDeleteContextIsCurrent(context: WorkspaceDeleteContext): boolean {
   return !pageDisposed && context.generation === workspaceDeleteScopeGeneration &&
-    activeSection.value === 'organizations' && route.fullPath === context.routePath &&
+    activeSection.value === 'org-workspaces' && route.fullPath === context.routePath &&
     tenant.orgUUID === context.orgUUID && organizationTargetUUID.value === context.orgUUID &&
     tenant.workspaceMode === context.workspaceMode && (tenant.workspaceUUID ?? null) === context.workspaceUUID
 }
@@ -692,7 +879,7 @@ function recordWorkspaceDeleteOutcomes(
 async function requestWorkspaceDeletions(keys: Array<string | number>, retryOnly: boolean): Promise<void> {
   if (workspaceDeleteBatchBusy.value || !workspaceInventoryVerified.value || deletingWorkspaceUUID.value) return
   const orgUUID = organizationTargetUUID.value
-  if (!orgUUID || activeSection.value !== 'organizations') return
+  if (!orgUUID || activeSection.value !== 'org-workspaces') return
 
   const ids = [...new Set(keys.map((key) => String(key)))].filter(Boolean)
   if (retryOnly) {
@@ -1121,7 +1308,7 @@ type WorkspaceAccessContext = { target: WorkspaceTarget; generation: number }
 
 function isCurrentWsMembersContext(context: WorkspaceAccessContext): boolean {
   return context.generation === wsMembersContextGeneration &&
-    activeSection.value === 'workspaces' &&
+    activeSection.value === 'ws-members' &&
     isCurrentTarget(context.target) &&
     canManageWs.value
 }
@@ -1129,7 +1316,7 @@ function isCurrentWsMembersContext(context: WorkspaceAccessContext): boolean {
 async function reloadWsMembers() {
   const requestGeneration = ++wsMembersRequestGeneration
   const target = selectedTarget()
-  if (!target || activeSection.value !== 'workspaces' || isPersonalOrg.value) {
+  if (!target || activeSection.value !== 'ws-members' || isPersonalOrg.value) {
     wsMembers.value = []
     wsMembersHasSnapshot.value = false
     wsMembersReadDenied.value = false
@@ -1141,7 +1328,7 @@ async function reloadWsMembers() {
   wsMembersError.value = null
   try {
     const members = await tenant.listWorkspaceMembers(target.org, target.ws)
-    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && activeSection.value === 'workspaces') {
+    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && activeSection.value === 'ws-members') {
       const readError = tenant.listReadError('workspace-members', target.org, target.ws)
       const readDenied = tenant.listReadDenied('workspace-members', target.org, target.ws)
       if (readDenied) {
@@ -1161,11 +1348,11 @@ async function reloadWsMembers() {
       }
     }
   } catch (error: unknown) {
-    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && activeSection.value === 'workspaces') {
+    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && activeSection.value === 'ws-members') {
       wsMembersError.value = error instanceof Error ? error.message : 'Failed to load workspace members.'
     }
   } finally {
-    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && activeSection.value === 'workspaces') {
+    if (requestGeneration === wsMembersRequestGeneration && isCurrentTarget(target) && activeSection.value === 'ws-members') {
       wsMembersLoading.value = false
     }
   }
@@ -1229,7 +1416,7 @@ async function onRemoveWsMember(user: string) {
   const target = selectedTarget()
   if (!target || !canManageWs.value) return
   if (!(await confirmDialog({ title: `Remove ${user} from this workspace?`, danger: true, confirmLabel: 'Remove' }))) return
-  if (anySettingsAccessMutationBusy.value || !isCurrentTarget(target) || !canManageWs.value || activeSection.value !== 'workspaces') return
+  if (anySettingsAccessMutationBusy.value || !isCurrentTarget(target) || !canManageWs.value || activeSection.value !== 'ws-members') return
   invalidateWsMembersRequests()
   const context: WorkspaceAccessContext = { target, generation: wsMembersContextGeneration }
   wsMemberBusy.value = { ...wsMemberBusy.value, [user]: true }
@@ -1251,6 +1438,8 @@ async function onRemoveWsMember(user: string) {
 
 onBeforeUnmount(() => {
   pageDisposed = true
+  billingAbort?.abort()
+  billingAbort = undefined
   orgRenameGeneration.value++
   wsRenameGeneration.value++
   creationFeedbackGeneration++
@@ -1301,7 +1490,7 @@ const orgMemberSingleMutationBusy = computed(() => Object.keys(orgMemberBusy.val
 
 function captureOrgMemberBulkContext(): OrgMemberBulkContext | null {
   const target = organizationTargetUUID.value
-  if (!target || activeSection.value !== 'organizations' || tenant.orgUUID !== target ||
+  if (!target || activeSection.value !== 'org-members' || tenant.orgUUID !== target ||
     !canManageOrg.value || orgMembersReadDenied.value || orgBusy.value) return null
   return {
     target,
@@ -1313,7 +1502,7 @@ function captureOrgMemberBulkContext(): OrgMemberBulkContext | null {
 
 function isCurrentOrgMemberBulkContext(context: OrgMemberBulkContext): boolean {
   return !pageDisposed && context.generation === orgMemberBulkScopeGeneration.value &&
-    context.routePath === route.fullPath && activeSection.value === 'organizations' &&
+    context.routePath === route.fullPath && activeSection.value === 'org-members' &&
     tenant.orgUUID === context.target && organizationTargetUUID.value === context.target &&
     activeOrg.value?.uuid === context.target && canManageOrg.value &&
     !orgMembersReadDenied.value && !orgBusy.value
@@ -1321,7 +1510,7 @@ function isCurrentOrgMemberBulkContext(context: OrgMemberBulkContext): boolean {
 
 function captureSettingsBulkContext(): SettingsBulkContext | null {
   const target = selectedTarget()
-  if (!target || activeSection.value !== 'workspaces' || !canManageWs.value) return null
+  if (!target || activeSection.value !== 'ws-members' || !canManageWs.value) return null
   return {
     target,
     routePath: route.fullPath,
@@ -1333,7 +1522,7 @@ function captureSettingsBulkContext(): SettingsBulkContext | null {
 
 function isCurrentSettingsBulkContext(context: SettingsBulkContext): boolean {
   return !pageDisposed && context.generation === settingsBulkScopeGeneration.value &&
-    context.routePath === route.fullPath && activeSection.value === 'workspaces' &&
+    context.routePath === route.fullPath && activeSection.value === 'ws-members' &&
     isCurrentTarget(context.target) && canManageWs.value
 }
 
@@ -1687,8 +1876,8 @@ watch(
     if (section === previousSection && orgUUID === previousOrgUUID) return
     clearWorkspaceAccessState()
     if (
-      section === 'workspaces' &&
-      previousSection !== 'workspaces' &&
+      section === 'ws-members' &&
+      previousSection !== 'ws-members' &&
       scopedOrgUUID.value === orgUUID &&
       selectedWorkspaceUUID.value
     ) {
@@ -1754,25 +1943,24 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
 </script>
 
 <template>
-  <AppLayout>
+  <AppLayout
+    settings-mode
+    :settings-title="pageTitle"
+    :settings-nav-groups="settingsNavGroups"
+    :settings-back-to="settingsBackTo"
+    :settings-back-label="settingsBackLabel"
+  >
     <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ workspaceDeleteAnnouncement }}</div>
     <ResourcePage
-      :title="activeSection === 'workspaces' ? 'Workspace settings' : 'Organization settings'"
-      :subtitle="activeSection === 'workspaces' ? 'Manage the workspace you’re currently using.' : (isPersonalOrg ? 'Manage your personal organization and its workspaces.' : 'Manage your organization, its members, and all its workspaces.')"
+      :title="pageTitle"
+      :subtitle="pageSubtitle"
     >
-      <Tabs
-        :tabs="visibleSettingsTabs"
-        :active="activeSection"
-        aria-label="Settings sections"
-        @select="navigateSettings"
-      />
-
-      <div class="mt-4">
+      <div class="space-y-5">
         <InlineNotification
           v-if="tenant.error && tenant.error !== workspaceListError && activeOrg && !memberDialog"
           class="mb-4"
           tone="error"
-          :title="activeSection === 'organizations' ? 'Organization operation failed' : 'Workspace operation failed'"
+          :title="isWorkspaceSection ? 'Workspace operation failed' : 'Organization operation failed'"
           :message="tenant.error"
           announce="auto"
         />
@@ -1804,7 +1992,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
             announce="auto"
           />
           <router-link
-            :to="{ path: '/organizations', query: { from: scopePath(activeSection === 'organizations' ? '/settings/organizations' : '/settings/workspaces') } }"
+            :to="{ path: '/organizations', query: { from: currentSectionPath } }"
             class="k-btn k-btn--primary mt-4 text-[11px]"
           >
             Choose organization
@@ -1812,8 +2000,14 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
         </section>
 
         <template v-else>
-      <div v-if="activeSection === 'workspaces'" class="flex flex-col gap-5 lg:flex-row">
-        <!-- Active workspace settings -->
+      <!-- ========== Workspace: MCP & tokens ========== -->
+      <WorkspaceMCPSettings
+        v-if="activeSection === 'ws-mcp'"
+        @unreachable-count="mcpUnreachableCount = $event"
+      />
+
+      <!-- ========== Workspace: General / Members ========== -->
+      <div v-else-if="isWorkspaceSection" class="flex flex-col gap-5 lg:flex-row">
         <div class="min-w-0 flex-1 space-y-5">
           <InlineNotification v-if="workspaceListError" tone="error" title="Could not load workspace settings" :message="workspaceListError" announce="auto" action-label="Retry" :action-busy="workspaceListLoading" @action="reloadScopedWorkspaces(tenant.orgUUID)" />
           <div
@@ -1827,11 +2021,10 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
             v-else-if="!selWs"
             class="rounded-lg border border-border-subtle bg-surface-raised/60 p-6 text-sm text-text-muted"
           >
-            Choose a workspace in the workspace picker to manage its settings.
+            Choose a workspace to manage its settings.
           </div>
 
-          <!-- ========== Workspace detail ========== -->
-          <template v-else-if="selWs">
+          <template v-else-if="activeSection === 'ws-general' && selWs">
             <WorkspaceControlHeader
               :workspace-name="selWs.displayName || selWs.uuid"
               :organization-name="activeOrg?.displayName || activeOrg?.uuid || 'Unknown Organization'"
@@ -1903,37 +2096,36 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                 </div>
                 </div>
               </template>
-
-              <!-- Danger zone — workspace-admin only; members have no
-                   destructive action to take here, so the zone disappears
-                   entirely rather than showing disabled buttons. -->
-              <template v-if="canEditWs" #lifecycle>
-                <div aria-labelledby="workspace-danger-zone-title">
-                  <h3 id="workspace-danger-zone-title" class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-danger/80">Danger zone</h3>
-                  <div class="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-danger/20 p-3">
-                    <div class="min-w-0">
-                      <h4 class="text-[12px] font-semibold text-text-primary">Delete this workspace</h4>
-                      <p class="mt-1 text-[11px] text-text-muted">
-                        Deleting this workspace is permanent. The workspace and everything in it are removed and cannot be recovered.
-                      </p>
-                    </div>
-                    <div class="flex shrink-0 flex-wrap gap-2">
-                      <button
-                        type="button"
-                        class="k-btn k-btn--danger min-h-11 px-2.5 text-[11px] disabled:opacity-50 sm:min-h-0 sm:py-1"
-                        :disabled="wsBusy"
-                        title="Delete permanently"
-                        @click="onDeleteWorkspace"
-                      >
-                        <Trash2 class="h-3 w-3" :stroke-width="2" /> Delete workspace
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </template>
             </WorkspaceControlHeader>
 
-            <!-- Access -->
+            <!-- Danger zone — workspace-admin only -->
+            <section
+              v-if="canEditWs"
+              class="k-card flex flex-wrap items-center justify-between gap-4 border border-danger/25 px-4 py-4 sm:px-5"
+              aria-labelledby="workspace-danger-zone-title"
+            >
+              <div class="min-w-0">
+                <h2 id="workspace-danger-zone-title" class="text-[10px] font-semibold uppercase tracking-wider text-danger">Danger zone</h2>
+                <h3 class="mt-1 text-[12px] font-semibold text-text-primary">Delete this workspace</h3>
+                <p class="mt-0.5 text-[11px] text-text-muted">
+                  Deleting this workspace is permanent. The workspace and everything in it are removed and cannot be recovered.
+                </p>
+              </div>
+              <div class="flex shrink-0 flex-wrap gap-2">
+                <button
+                  type="button"
+                  class="k-btn k-btn--danger min-h-11 px-2.5 text-[11px] disabled:opacity-50 sm:min-h-0 sm:py-1"
+                  :disabled="wsBusy"
+                  title="Delete permanently"
+                  @click="onDeleteWorkspace"
+                >
+                  <Trash2 class="h-3 w-3" :stroke-width="2" /> Delete workspace
+                </button>
+              </div>
+            </section>
+          </template>
+
+          <template v-else-if="activeSection === 'ws-members' && selWs">
             <ResourceSectionCard
               id="workspace-members"
               heading-id="workspace-members-title"
@@ -1955,10 +2147,10 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                 :message="hasSharedOrgs ? 'Create a shared organization, or switch to an existing one, to share workspaces with others.' : 'Create a shared organization to share workspaces with others.'"
               >
                 <template #actions>
-                  <router-link :to="{ path: '/organizations/new', query: { from: scopePath('/settings/workspaces') } }" class="k-btn k-btn--primary shrink-0">
+                  <router-link :to="{ path: '/organizations/new', query: { from: scopePath('/settings/workspaces/members') } }" class="k-btn k-btn--primary shrink-0">
                     <Plus class="h-3.5 w-3.5" aria-hidden="true" /> Create organization
                   </router-link>
-                  <router-link v-if="hasSharedOrgs" :to="{ path: '/organizations', query: { from: scopePath('/settings/workspaces') } }" class="k-btn k-btn--ghost shrink-0">
+                  <router-link v-if="hasSharedOrgs" :to="{ path: '/organizations', query: { from: scopePath('/settings/workspaces/members') } }" class="k-btn k-btn--ghost shrink-0">
                     <ArrowRightLeft class="h-3.5 w-3.5" aria-hidden="true" /> Switch organization
                   </router-link>
                 </template>
@@ -2031,38 +2223,39 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
       </div>
 
       <!-- Organization settings are scoped to the active organization. -->
-      <template v-else-if="activeSection === 'organizations'">
-        <div class="space-y-5">
-          <Tabs
-            v-if="billingInstalled"
-            variant="secondary"
-            :tabs="organizationPanelTabs"
-            :active="organizationPanel"
-            aria-label="Organization settings sections"
-            @select="navigateOrganizationPanel"
-          />
-          <OrgBillingCard
-            v-if="organizationPanel === 'billing' && activeOrg.uuid === tenant.orgUUID"
-            :org-name="activeOrg.displayName"
-            :org-uuid="activeOrg.uuid"
-            :can-manage="canManageOrg"
-          />
-          <div v-show="organizationPanel === 'general'" class="space-y-5">
+      <template v-else-if="activeSection === 'org-billing'">
+        <div v-if="billingProbing" class="k-card p-6 text-sm text-text-muted" role="status">
+          Loading plan &amp; billing…
+        </div>
+        <InlineNotification
+          v-else-if="billingProbeError"
+          tone="error"
+          title="Could not load plan &amp; billing"
+          :message="billingProbeError"
+          announce="auto"
+          action-label="Retry"
+          :action-busy="billingProbing"
+          @action="probeOrgBilling(undefined, { force: true })"
+        />
+        <OrgBillingCard
+          v-else-if="billingInstalled && activeOrg.uuid === tenant.orgUUID"
+          :org-name="activeOrg.displayName"
+          :org-uuid="activeOrg.uuid"
+          :can-manage="canManageOrg"
+        />
+        <div v-else class="k-card p-6 text-sm text-text-muted" role="status">
+          Billing is not enabled for this organization.
+        </div>
+      </template>
+
+      <template v-else-if="activeSection === 'org-general'">
           <ResourceSectionCard
             id="organization-settings"
             heading-id="organization-settings-title"
-            eyebrow="Organization"
             :title="activeOrg.displayName"
             description="Organization metadata and lifecycle for this selected organization."
           >
             <template #actions>
-              <router-link
-                :to="{ path: '/organizations', query: { from: scopePath('/settings/organizations') } }"
-                class="k-btn k-btn--ghost shrink-0"
-              >
-                <Building2 class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
-                Switch organization
-              </router-link>
               <StatusBadge status="Active" tone="success" />
             </template>
 
@@ -2163,7 +2356,9 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
               </div>
             </div>
           </ResourceSectionCard>
+      </template>
 
+      <template v-else-if="activeSection === 'org-workspaces'">
           <ResourceSectionCard
             id="organization-workspaces"
             heading-id="organization-workspaces-title"
@@ -2274,20 +2469,31 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                 <StatusBadge :status="String(row.status)" :tone="row.status === 'Ready' ? 'success' : 'warning'" />
               </template>
               <template #actions="{ row }">
-                <ResourceTableActionButton
-                  v-if="row.role === 'admin'"
-                  :icon="Trash2"
-                  tone="danger"
-                  :label="`Delete workspace ${String(row.name)}`"
-                  :busy-label="`Deleting workspace ${String(row.name)}…`"
-                  :busy="deletingWorkspaceUUID === row.uuid"
-                  :disabled="!!workspaceRowDeleteDisabledReason(row as unknown as WorkspaceRow)"
-                  @click="deleteWorkspaceRow(row as unknown as WorkspaceRow, $event)"
-                />
+                <div class="inline-flex items-center justify-end gap-2">
+                  <router-link
+                    v-if="row.clusterName"
+                    :to="`/${encodeURIComponent(activeOrg.uuid)}/${encodeURIComponent(String(row.uuid))}/settings/workspaces`"
+                    class="k-btn k-btn--text text-[12px]"
+                  >
+                    Open settings
+                  </router-link>
+                  <ResourceTableActionButton
+                    v-if="row.role === 'admin'"
+                    :icon="Trash2"
+                    tone="danger"
+                    :label="`Delete workspace ${String(row.name)}`"
+                    :busy-label="`Deleting workspace ${String(row.name)}…`"
+                    :busy="deletingWorkspaceUUID === row.uuid"
+                    :disabled="!!workspaceRowDeleteDisabledReason(row as unknown as WorkspaceRow)"
+                    @click="deleteWorkspaceRow(row as unknown as WorkspaceRow, $event)"
+                  />
+                </div>
               </template>
             </ResourceTable>
           </ResourceSectionCard>
+      </template>
 
+      <template v-else-if="activeSection === 'org-members'">
           <ResourceSectionCard
             id="organization-members"
             heading-id="organization-members-title"
@@ -2309,10 +2515,10 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
               :message="hasSharedOrgs ? 'Create a shared organization, or switch to an existing one, to invite and collaborate with others.' : 'Create a shared organization to invite and collaborate with others.'"
             >
               <template #actions>
-                <router-link :to="{ path: '/organizations/new', query: { from: scopePath('/settings/organizations') } }" class="k-btn k-btn--primary shrink-0">
+                <router-link :to="{ path: '/organizations/new', query: { from: scopePath('/settings/organizations/members') } }" class="k-btn k-btn--primary shrink-0">
                   <Plus class="h-3.5 w-3.5" aria-hidden="true" /> Create organization
                 </router-link>
-                <router-link v-if="hasSharedOrgs" :to="{ path: '/organizations', query: { from: scopePath('/settings/organizations') } }" class="k-btn k-btn--ghost shrink-0">
+                <router-link v-if="hasSharedOrgs" :to="{ path: '/organizations', query: { from: scopePath('/settings/organizations/members') } }" class="k-btn k-btn--ghost shrink-0">
                   <ArrowRightLeft class="h-3.5 w-3.5" aria-hidden="true" /> Switch organization
                 </router-link>
               </template>
@@ -2405,8 +2611,6 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
               </div>
             </template>
           </ResourceSectionCard>
-          </div>
-        </div>
       </template>
 
         </template>
@@ -2419,7 +2623,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
       scope="workspace"
       :scope-name="selWs.displayName || selWs.uuid"
       :organization-name="activeOrg?.displayName || ''"
-      :organization-settings-path="scopePath('/settings/organizations')"
+      :organization-settings-path="scopePath('/settings/organizations/members')"
       :can-manage-organization="canManageOrg"
       :plan-limit-reached="tenant.lastPlanLimitMeter === 'members'"
       :review-plans-path="reviewPlansLocation"

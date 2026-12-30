@@ -233,7 +233,7 @@ function starterCardDescription(addon: AddonRow): string {
               Connect Claude Code or Codex directly to this workspace over MCP.
             </p>
           </div>
-          <router-link :to="scopePath('/mcp')" class="k-btn k-btn--ghost home-empty__card-cta">
+          <router-link :to="scopePath('/settings/workspaces/mcp')" class="k-btn k-btn--ghost home-empty__card-cta">
             <span>Set up MCP</span>
             <ArrowRight class="h-3.5 w-3.5" :stroke-width="1.75" aria-hidden="true" />
           </router-link>
@@ -332,7 +332,7 @@ function starterCardDescription(addon: AddonRow): string {
               </router-link>
             </template>
 
-            <router-link :to="scopePath('/mcp')" class="k-card k-card--flat home-empty__starter-card">
+            <router-link :to="scopePath('/settings/workspaces/mcp')" class="k-card k-card--flat home-empty__starter-card">
               <span class="home-empty__starter-left">
                 <span class="home-empty__icon-box home-empty__icon-box--accent" aria-hidden="true">
                   <Terminal class="h-4 w-4" :stroke-width="1.75" />
@@ -372,7 +372,7 @@ function starterCardDescription(addon: AddonRow): string {
           </router-link>
         </div>
 
-        <router-link :to="scopePath('/mcp')" class="k-card k-card--flat home-empty__mcp-row group">
+        <router-link :to="scopePath('/settings/workspaces/mcp')" class="k-card k-card--flat home-empty__mcp-row group">
           <span class="flex min-w-0 items-center gap-2.5">
             <Terminal class="h-4 w-4 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
             <span class="truncate text-[12px] font-medium text-text-primary">Connect Claude Code or Codex via MCP</span>

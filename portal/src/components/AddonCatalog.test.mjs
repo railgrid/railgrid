@@ -437,7 +437,7 @@ test('AddonsEnabledView routes addon vs non-addon tools safely and restores sect
   res.openToolEntry(byTool.get('agents__run'))
   res.openToolEntry(byTool.get('orphan__ping'))
   assert.deepEqual(emitted, [{ event: 'openDetail', args: ['agents', 'tools'] }])
-  assert.deepEqual(pushed, ['/mcp'])
+  assert.deepEqual(pushed, ['/settings/workspaces/mcp'])
 
   // Search auto-expands sections, still allows collapsing while searching, and restores pre-search state on clear.
   assert.equal(res.isAddonsOpen.value, true)
