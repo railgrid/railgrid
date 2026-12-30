@@ -204,7 +204,7 @@ build-dev-agent: ## Build the dev agent of the infrastructure add-on's developme
 
 # The ai add-on, built the same way.
 AI_PORTAL := pkg/addons/ai/portal
-AI_PORTAL_SOURCES := $(shell find $(AI_PORTAL)/src $(AI_PORTAL)/public portal/src/portalkit portal/src/addons -type f 2>/dev/null) \
+AI_PORTAL_SOURCES := $(shell find $(AI_PORTAL)/src $(AI_PORTAL)/public portal/src/portalkit portal/src/agentkit portal/src/addons -type f 2>/dev/null) \
 	$(AI_PORTAL)/package.json $(AI_PORTAL)/package-lock.json $(AI_PORTAL)/vite.config.ts $(AI_PORTAL)/tsconfig.json
 
 $(AI_PORTAL)/node_modules: $(AI_PORTAL)/package-lock.json

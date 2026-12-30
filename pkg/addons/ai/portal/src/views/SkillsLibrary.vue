@@ -1,40 +1,37 @@
-<!-- The workspace's skill library: every skill agents and apps here can find,
-     of the three sources (the platform's, the bound add-ons', the
-     workspace's own), in one catalog the hub's MCP service answers. Each can
-     be turned on or off for the workspace (SkillSettings/default); the
-     platform's and the add-ons' are read-only; the workspace's own are
-     created, edited (the SKILL.md with its tags and supporting files),
-     imported and exported here, as v1's SkillsLibrary.vue did. -->
+<!-- The workspace's skill library (Screen 16): standard collection page
+     header (matching Models, Provider connections, and Tool connections) above
+     a single-surface split-pane workbench with compact search/filter rail and
+     full-width Markdown reader. -->
 <script setup lang="ts">
-import AISkillCatalogList from '@portal/agentkit/AISkillCatalogList.vue'
-import type { AgentKitSkill } from '@portal/agentkit/composer'
+import { attachCodeCopy } from '@portal/agentkit/markdown'
+import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
-import ResourcePage from '@portal/portalkit/ResourcePage.vue'
-import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
+import Tabs from '@portal/portalkit/Tabs.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
-import { toast } from '@portal/portalkit/toast'
 import { isKubeConflict } from '@portal/portalkit/kube'
-import { BookOpen, Download, FileUp, Loader2, Package, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-vue-next'
+import { toast } from '@portal/portalkit/toast'
+import { ChevronRight, Download, FileText, FileUp, ListFilter, Loader2, Package, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-vue-next'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api, errorMessage, isForbidden, trackEvent } from '../api'
 import { addonHref } from '../links'
 import { buildNewSkillDraft, customizeReadOnlySkillDraft, improveWorkspaceSkillDraft } from '../skill-assistant'
-import { creditLine, formatBytes, parseTagInput, RECOMMENDED_TAGS, routeSkillID, skillRouteName, sourceLabel, userSkillID, userSkillName, MAX_SKILL_TAGS, type SkillDetail, type SkillSource, type SkillView } from '../skill-catalog'
+import { catalogTags, filterCatalog, formatBytes, MAX_SKILL_TAGS, parseTagInput, RECOMMENDED_TAGS, routeSkillID, skillRouteName, userSkillID, userSkillName, type SkillDetail, type SkillSource, type SkillView } from '../skill-catalog'
 import { createSkillDocument, parseSkillDocument, setSkillDocumentTags, skillPackageName, validateSkillResources } from '../skill-document'
 import { importSkillFile, skillExport } from '../skill-io'
+import { renderSkillMarkdown } from '../skill-markdown'
 import type { Skill, SkillResource } from '../types'
 import { useRead } from '../useRead'
 
-const props = defineProps<{ mode: 'list' | 'create' | 'edit'; name?: string; assistantAvailable?: boolean }>()
+const props = defineProps<{
+  mode: 'list' | 'create' | 'edit'
+  name?: string
+  assistantAvailable?: boolean
+}>()
 const emit = defineEmits<{ navigate: [subPath: string, replace?: boolean]; 'ask-assistant': [draft: string] }>()
 
-// The library is the catalog and, beside it, the workspace's own Skill
-// objects: an object is what is edited, exported and deleted, and one whose
-// SKILL.md does not parse is in no catalog, yet has to be shown to be fixed.
-// A caller who may not list the objects still reads the catalog.
 const skills = useRead(async () => {
   const [catalog, objects] = await Promise.all([
     api.skillCatalog(),
@@ -42,13 +39,18 @@ const skills = useRead(async () => {
   ])
   return { catalog, objects }
 }, undefined, ['skills', 'skillsettings'])
+
 const search = ref('')
 const tagFilter = ref<string[]>([])
 const sourceFilter = ref<SkillSource | ''>('')
+const filtersOpen = ref(false)
+const instructionView = ref<'formatted' | 'raw'>('formatted')
+const instructionTabs = [
+  { id: 'formatted', label: 'Formatted' },
+  { id: 'raw', label: 'Raw' },
+] as const
 const canToggle = ref(true)
 const togglingID = ref('')
-// switched is what this page turned on or off and the catalog has not caught
-// up with yet: the write was accepted, so it is what the page shows.
 const switched = ref<Record<string, boolean>>({})
 const tagDraft = ref('')
 const packageName = ref('')
@@ -65,8 +67,6 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const editorHeading = ref<HTMLElement | null>(null)
 const locked = computed(() => saving.value || deleting.value || importing.value)
 
-// Entry is a skill of the library. skill is the workspace's own object,
-// when it is one of those and the caller may read them.
 interface CatalogSkill extends SkillView { invalid?: string }
 interface Entry extends CatalogSkill { skill?: Skill; body?: string }
 const objects = computed(() => new Map((skills.value.value?.objects ?? []).map(skill => [skill.name, skill])))
@@ -96,33 +96,86 @@ const catalog = computed<Entry[]>(() => {
   }
   return entries.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
 })
+
 const selectedID = computed(() => routeSkillID(props.name))
 const selected = computed(() => catalog.value.find(item => item.id === selectedID.value) ?? null)
+const activeSkill = computed(() => selected.value ?? (!props.name ? catalog.value[0] ?? null : null))
 const firstRun = computed(() => skills.loaded.value && !catalog.value.length)
 const warnings = computed(() => skills.value.value?.catalog.warnings ?? [])
-const SKILL_SOURCES = [
+
+const SKILL_SOURCES: Array<{ id: SkillSource | ''; label: string }> = [
   { id: '', label: 'All' },
   { id: 'platform', label: 'Platform' },
   { id: 'addon', label: 'Add-ons' },
   { id: 'user', label: 'Yours' },
 ]
 const skillSources = computed(() => SKILL_SOURCES.filter(option => !option.id || catalog.value.some(skill => skill.source === option.id)))
-const catalogItems = computed<AgentKitSkill[]>(() => catalog.value.map(entry => ({ ...entry, scope: sourceLabel(entry) })))
-function entryForSkill(skill: AgentKitSkill): Entry | undefined {
-  return catalog.value.find(item => item.id === skill.id)
+const availableTags = computed(() => catalogTags(catalog.value))
+const hasFilters = computed(() => skillSources.value.length > 2 || availableTags.value.length > 0)
+const activeFilterCount = computed(() => (sourceFilter.value ? 1 : 0) + tagFilter.value.length)
+watch(hasFilters, ok => {
+  if (!ok) filtersOpen.value = false
+})
+watch(
+  [() => props.mode, () => props.name, () => skills.loaded.value, () => catalog.value[0]?.id],
+  ([mode, name, loaded, firstID]) => {
+    if (mode === 'list' && !name && loaded && firstID) {
+      emit('navigate', `skills/${encodeURIComponent(firstID)}`, true)
+    }
+  },
+  { immediate: true },
+)
+const filteredCatalog = computed(() => filterCatalog(catalog.value, {
+  query: search.value,
+  source: sourceFilter.value,
+  tags: tagFilter.value,
+}))
+const narrowed = computed(() => Boolean(search.value.trim() || sourceFilter.value || tagFilter.value.length))
+
+function toggleTagFilter(tag: string) {
+  tagFilter.value = tagFilter.value.includes(tag)
+    ? tagFilter.value.filter(item => item !== tag)
+    : [...tagFilter.value, tag]
 }
+
 function clearCatalogFilters() {
   search.value = ''
   tagFilter.value = []
   sourceFilter.value = ''
 }
-function switchTitleForSkill(skill: AgentKitSkill): string {
-  if (!canToggle.value) return 'You may not change which skills this workspace uses.'
-  return skill.enabled ? `Turn ${skill.name} off for this workspace` : `Turn ${skill.name} on for this workspace`
+
+const newSkillMenuItems = computed<ActionMenuItem[]>(() => [
+  { id: 'create', label: 'Create skill', description: 'Write a new SKILL.md package', icon: Plus },
+  ...(props.assistantAvailable ? [{ id: 'assistant', label: 'Build with Agent', description: 'Draft a skill with the assistant', icon: Sparkles }] : []),
+  { id: 'import', label: 'Import skill', description: 'Upload a .md or .skill.json file', icon: FileUp, separatorBefore: true },
+])
+
+function handleNewSkillAction(id: string) {
+  if (id === 'create') emit('navigate', 'create/skill')
+  else if (id === 'assistant') emit('ask-assistant', buildNewSkillDraft())
+  else if (id === 'import') openImport()
 }
 
-// The catalog catching up with a switch this page made ends the page's own
-// account of it.
+function workspaceSkillMenuItems(entry: Entry): ActionMenuItem[] {
+  return [
+    ...(props.assistantAvailable && entry.skill ? [{ id: 'improve', label: 'Improve with Agent', icon: Sparkles }] : []),
+    { id: 'export', label: 'Export', icon: Download },
+    { id: 'delete', label: 'Delete skill', icon: Trash2, tone: 'danger' as const, separatorBefore: true },
+  ]
+}
+
+function handleWorkspaceSkillAction(entry: Entry, id: string) {
+  if (id === 'improve' && entry.skill) emit('ask-assistant', improveWorkspaceSkillDraft(entry.skill.name, entry.name))
+  else if (id === 'export') exportSkill(entry)
+  else if (id === 'delete') void removeSkill(entry)
+}
+
+function skillTypeLabel(entry: Entry): string {
+  if (entry.source === 'platform') return 'Built-in platform skill'
+  if (entry.source === 'addon') return entry.addon ? `Add-on skill · ${entry.addon}` : 'Add-on skill'
+  return 'Workspace skill'
+}
+
 watch(() => skills.value.value?.catalog, current => {
   if (!current) return
   const next: Record<string, boolean> = {}
@@ -133,26 +186,28 @@ watch(() => skills.value.value?.catalog, current => {
   switched.value = next
 })
 
-onMounted(async () => { canToggle.value = await api.canSetSkillEnabled() })
+const markdownRef = ref<HTMLElement | null>(null)
+function syncMarkdownEnhancements() {
+  if (markdownRef.value) attachCodeCopy(markdownRef.value, '.k-ai-markdown pre')
+}
 
-// A skill with no object here (the platform's, an add-on's, or one of the
-// workspace's the caller may not read as an object) is read from the catalog:
-// its instructions and its files' names and sizes.
+onMounted(async () => {
+  void nextTick(syncMarkdownEnhancements)
+  canToggle.value = await api.canSetSkillEnabled()
+})
+
 const detail = ref<SkillDetail | null>(null)
 const detailError = ref('')
-const detailLoading = ref(false)
 let detailRead = 0
-watch(() => [props.mode, selected.value?.id, selected.value?.skill ? '' : skills.value.value?.catalog.catalogDigest] as const, async ([mode, id]) => {
+watch(() => [props.mode, activeSkill.value?.id, activeSkill.value?.skill ? '' : skills.value.value?.catalog.catalogDigest] as const, async ([mode, id]) => {
   const read = ++detailRead
-  const current = selected.value
+  const current = activeSkill.value
   if (mode !== 'list' || !id || !current || current.skill) {
     detail.value = null
     detailError.value = ''
-    detailLoading.value = false
     return
   }
   if (detail.value?.id !== id) detail.value = null
-  detailLoading.value = true
   try {
     const next = await api.skillDetail(id)
     if (read !== detailRead) return
@@ -160,10 +215,26 @@ watch(() => [props.mode, selected.value?.id, selected.value?.skill ? '' : skills
     detailError.value = ''
   } catch (e) {
     if (read === detailRead) detailError.value = errorMessage(e)
-  } finally {
-    if (read === detailRead) detailLoading.value = false
   }
 }, { immediate: true })
+
+const rawInstructions = computed(() => {
+  const entry = activeSkill.value
+  if (!entry) return ''
+  if (entry.skill) return entry.body === undefined ? entry.skill.document : entry.body
+  return detail.value?.content ?? ''
+})
+
+const renderedInstructions = computed(() => renderSkillMarkdown(rawInstructions.value))
+
+watch([renderedInstructions, instructionView, () => activeSkill.value?.id], () => {
+  void nextTick(syncMarkdownEnhancements)
+})
+
+watch(() => activeSkill.value?.id, () => {
+  instructionView.value = 'formatted'
+  deleteFailure.value = ''
+})
 
 async function toggle(skill: CatalogSkill, enabled: boolean) {
   if (togglingID.value || !canToggle.value) return
@@ -189,8 +260,6 @@ function select(skill: CatalogSkill) {
   emit('navigate', `skills/${encodeURIComponent(skillRouteName(skill.id))}`)
 }
 
-// The tags of the SKILL.md being written, read from its frontmatter and
-// written back to it: the document is the one place they are kept.
 const draftTags = computed<{ ok: boolean; tags: string[] }>(() => {
   try {
     return { ok: true, tags: parseSkillDocument(skillDocument.value).tags }
@@ -244,7 +313,6 @@ function resetDraft() {
   tagDraft.value = ''
 }
 
-// A pending import is kept across the navigation to the create page.
 let imported: { packageName: string; document: string; resources: SkillResource[] } | null = null
 
 watch(() => [props.mode, props.name, skills.loaded.value] as const, ([mode, name]) => {
@@ -269,7 +337,6 @@ watch(() => [props.mode, props.name, skills.loaded.value] as const, ([mode, name
     tagDraft.value = ''
   }
 }, { immediate: true })
-watch(() => props.name, () => { deleteFailure.value = '' })
 
 function addResource() { resources.value = [...resources.value, { name: '', content: '' }] }
 function updateResource(index: number, patch: Partial<SkillResource>) { resources.value = resources.value.map((resource, row) => row === index ? { ...resource, ...patch } : resource) }
@@ -391,6 +458,7 @@ function follow(event: MouseEvent, subPath: string) {
 
 <template>
   <input ref="fileInput" type="file" hidden accept=".md,.markdown,.json,application/json,text/markdown,text/plain" :disabled="locked" @change="importFile" />
+
   <div v-if="mode !== 'list'" class="k-create-page">
     <ResourceBackLink :href="addonHref('skills')" :disabled="locked" @back="leaveEditor">Skills library</ResourceBackLink>
     <header class="k-create-header">
@@ -458,22 +526,35 @@ function follow(event: MouseEvent, subPath: string) {
     </form>
   </div>
 
-  <ResourcePage v-else title="Skills library" variant="collection" subtitle="The instructions agents and apps in this workspace can find and load: the platform's, the ones your add-ons bring, and your own."
-    :loaded="skills.loaded.value" :loading="skills.loading.value" :error="skills.loaded.value ? null : skills.error.value" retryable @retry="skills.reload">
-    <template v-if="!firstRun" #actions>
-      <button v-if="assistantAvailable" type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="emit('ask-assistant', buildNewSkillDraft())">
-        <Sparkles :size="14" aria-hidden="true" /> Build with Agent
-      </button>
-      <button type="button" class="k-btn k-btn--ghost" :disabled="locked" :aria-busy="importing ? 'true' : undefined" @click="openImport">
-        <Loader2 v-if="importing" class="k-spin" :size="14" aria-hidden="true" /><FileUp v-else :size="14" aria-hidden="true" /> {{ importing ? 'Importing…' : 'Import skill' }}
-      </button>
-      <a class="k-btn k-btn--primary" :href="addonHref('create/skill')" @click="follow($event, 'create/skill')"><Plus :size="14" aria-hidden="true" /> Create skill</a>
-    </template>
+  <section v-else class="k-resource-page k-resource-page--collection" aria-labelledby="skills-library-title">
+    <header class="k-resource-page__header">
+      <div class="k-resource-page__heading">
+        <h2 id="skills-library-title" class="k-resource-page__title">Skills library</h2>
+        <p class="k-resource-page__subtitle">Reusable instructions and reference files that agents and apps in this workspace can load on demand.</p>
+      </div>
+      <div v-if="skills.loaded.value && !firstRun" class="k-resource-page__header-side">
+        <div class="k-resource-page__actions">
+          <ActionMenu
+            label="New skill"
+            :items="newSkillMenuItems"
+            :disabled="locked"
+            :busy="importing"
+            busy-label="Importing skill…"
+            primary-menu
+            show-label
+            @select="handleNewSkillAction"
+          />
+        </div>
+      </div>
+    </header>
 
     <InlineNotification v-if="warnings.length" tone="warning" :title="`${warnings.length} skill ${warnings.length === 1 ? 'source or package' : 'sources or packages'} could not be loaded`" :message="warnings.slice(0, 5).join(' · ') + (warnings.length > 5 ? ` · and ${warnings.length - 5} more` : '')" />
     <InlineNotification v-if="skills.loaded.value && skills.error.value" tone="warning" :message="`Could not refresh the skill library. Showing the last loaded skills. ${skills.error.value}`" action-label="Retry" action-busy-label="Retrying…" :action-busy="skills.loading.value" @action="skills.reload" />
 
-    <FirstRunGuide v-if="firstRun" title="Create your first skill" description="Give your agents reusable instructions for tasks such as reviewing a rollout or summarizing an incident." :steps="[]">
+    <LoadingSkeleton v-if="!skills.loaded.value && !skills.error.value" label="Loading skills…" />
+    <InlineNotification v-else-if="!skills.loaded.value && skills.error.value" tone="error" title="Could not load skills" :message="skills.error.value" action-label="Retry" :action-busy="skills.loading.value" @action="skills.reload" />
+
+    <FirstRunGuide v-else-if="firstRun" title="Create your first skill" description="Give your agents reusable instructions for tasks such as reviewing a rollout or summarizing an incident." :steps="[]">
       <template #icon><Package :stroke-width="1.5" aria-hidden="true" /></template>
       <template #actions>
         <a class="k-btn k-btn--primary" :href="addonHref('create/skill')" @click="follow($event, 'create/skill')"><Plus :size="14" aria-hidden="true" /> Create skill</a>
@@ -482,143 +563,245 @@ function follow(event: MouseEvent, subPath: string) {
       </template>
     </FirstRunGuide>
 
-    <div v-else-if="skills.loaded.value" class="ai-skill-columns" :class="{ 'has-detail': selected }">
-      <section class="k-card k-card--flat ai-skill-columns__catalog" aria-label="Skill catalog">
-        <AISkillCatalogList
-          v-model:query="search"
-          v-model:tags="tagFilter"
-          v-model:source="sourceFilter"
-          :skills="catalogItems"
-          :sources="skillSources"
-          :selected-i-d="selected?.id"
-          :loading="skills.loading.value && !catalog.length"
-          :busy="locked"
-          variant="workbench"
-          title="Skills"
-          heading-level="h2"
-          :show-status="false"
-          empty-text="No skills yet."
-          @select="skill => { const entry = entryForSkill(skill); if (entry) select(entry) }"
-        >
-          <template #item-icon>
-            <BookOpen class="k-ai-skill-catalog__icon-svg" :stroke-width="1.75" aria-hidden="true" />
-          </template>
-          <template #item-meta="{ skill }">
-            <span class="k-badge k-badge--muted k-badge--label">{{ skill.scope }}</span>
-            <span v-if="(skill as unknown as Entry).invalid" class="k-badge k-badge--warning k-badge--label">Does not parse</span>
-            <span v-for="tag in skill.tags" :key="tag" class="k-ai-skill-catalog__tag">{{ tag }}</span>
-            <span v-if="creditLine((skill as unknown as Entry).attribution)" class="k-ai-skill-catalog__credit">{{ creditLine((skill as unknown as Entry).attribution) }}</span>
-          </template>
-          <template #row-after="{ skill }">
-            <button
-              v-if="!(skill as unknown as Entry).invalid"
-              type="button"
-              class="k-toggle k-ai-skill-catalog__switch"
-              role="switch"
-              :aria-checked="skill.enabled"
-              :aria-label="`${skill.name} is ${skill.enabled ? 'on' : 'off'} for this workspace`"
-              :title="switchTitleForSkill(skill)"
-              :disabled="locked || !canToggle || togglingID === skill.id"
-              :aria-busy="togglingID === skill.id || undefined"
-              @click="() => { const entry = entryForSkill(skill); if (entry) toggle(entry, !entry.enabled) }"
+    <section v-else class="ai-skills-split" aria-label="Skills workbench">
+      <div class="ai-skills-rail">
+        <div class="ai-skills-toolbar">
+          <div class="ai-search-wrap">
+            <Search class="ai-search-icon" :size="14" :stroke-width="1.75" aria-hidden="true" />
+            <input
+              v-model="search"
+              type="search"
+              class="k-input ai-search-input ai-search-input--compact"
+              :placeholder="`Search ${catalog.length} skill${catalog.length === 1 ? '' : 's'}…`"
+              aria-label="Search skills"
             >
-              <span class="k-toggle__knob" />
-            </button>
-          </template>
-          <template #empty="{ narrowed }">
-            <template v-if="narrowed">No skills match. <button type="button" class="k-btn k-btn--text" @click="clearCatalogFilters">Clear the filters</button></template>
-            <template v-else>No skills yet.</template>
-          </template>
-        </AISkillCatalogList>
-      </section>
-      <div v-if="selected" role="region" aria-label="Skill details" class="ai-skill-columns__detail">
-        <ResourceSectionCard :title="selected.name" :description="selected.description">
-          <template v-if="selected.skill || (assistantAvailable && selected.source !== 'user')" #actions>
-            <button
-              v-if="assistantAvailable && selected.skill"
-              type="button"
-              class="k-btn k-btn--ghost"
-              :disabled="locked"
-              @click="emit('ask-assistant', improveWorkspaceSkillDraft(selected.skill.name, selected.name))"
-            >
-              <Sparkles :size="14" aria-hidden="true" /> Improve with Agent
-            </button>
-            <button
-              v-else-if="assistantAvailable && selected.source !== 'user'"
-              type="button"
-              class="k-btn k-btn--ghost"
-              :disabled="locked"
-              @click="emit('ask-assistant', customizeReadOnlySkillDraft(selected.id, selected.name))"
-            >
-              <Sparkles :size="14" aria-hidden="true" /> Customize copy with Agent
-            </button>
-            <template v-if="selected.skill">
-              <button type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="exportSkill(selected)"><Download :size="14" aria-hidden="true" /> Export</button>
-              <a class="k-btn k-btn--ghost" :href="addonHref(`skills/${encodeURIComponent(selected.skill.name)}/edit`)" @click="follow($event, `skills/${encodeURIComponent(selected.skill.name)}/edit`)"><Pencil :size="14" aria-hidden="true" /> Edit</a>
-              <button type="button" class="k-icon-action ai-danger" :disabled="locked" :aria-busy="deleting || undefined" :aria-label="deleting ? 'Deleting workspace skill…' : 'Delete workspace skill'" title="Delete workspace skill" @click="removeSkill(selected)">
-                <Loader2 v-if="deleting" class="k-spin" aria-hidden="true" /><Trash2 v-else :stroke-width="1.75" aria-hidden="true" />
-              </button>
-            </template>
-          </template>
-          <p class="ai-hint ai-skill-meta">
-            <span class="k-badge k-badge--muted k-badge--label">{{ sourceLabel(selected) }}</span>
-            <code>{{ selected.id }}</code>
-            <span v-for="tag in selected.tags" :key="tag" class="ai-skill-tag">{{ tag }}</span>
-          </p>
-          <dl v-if="selected.attribution" class="ai-skill-attribution" aria-label="Credit">
-            <template v-if="selected.attribution.author"><dt>Author</dt><dd>{{ selected.attribution.author }}</dd></template>
-            <template v-if="selected.attribution.license"><dt>License</dt><dd>{{ selected.attribution.license }}</dd></template>
-            <template v-if="selected.attribution.source"><dt>Source</dt><dd><a :href="selected.attribution.source" target="_blank" rel="noopener noreferrer">{{ selected.attribution.source }}</a></dd></template>
-            <template v-if="selected.attribution.changes"><dt>Changes</dt><dd>{{ selected.attribution.changes }}</dd></template>
-          </dl>
-          <p v-if="selected.source === 'platform'" class="ai-hint">The platform maintains this skill. It is read-only here.</p>
-          <p v-else-if="selected.source === 'addon'" class="ai-hint">This skill comes with the {{ selected.addon || 'bound' }} add-on. It is read-only here.</p>
-          <div v-if="!selected.invalid" class="ai-skill-switch">
-            <button type="button" class="k-toggle" role="switch" :aria-checked="selected.enabled" aria-labelledby="ai-skill-switch-label" :disabled="locked || !canToggle || togglingID === selected.id" :aria-busy="togglingID === selected.id || undefined" @click="toggle(selected, !selected.enabled)"><span class="k-toggle__knob" /></button>
-            <span class="ai-skill-switch__text">
-              <span id="ai-skill-switch-label">{{ selected.enabled ? 'On for this workspace' : 'Off for this workspace' }}</span>
-              <span class="ai-hint">
-                <template v-if="selected.enabled === selected.defaultEnabled">This is its default. </template>
-                <template v-else>Its default is {{ selected.defaultEnabled ? 'on' : 'off' }}. <button type="button" class="k-btn k-btn--text" :disabled="locked || !canToggle || togglingID === selected.id" @click="toggle(selected, selected.defaultEnabled)">Use the default</button></template>
-                <template v-if="!canToggle"> You may not change which skills this workspace uses.</template>
-                <template v-else-if="selected.enabled">Agents and apps here can find and load it.</template>
-                <template v-else>No agent or app here is offered it.</template>
-              </span>
-            </span>
           </div>
-          <InlineNotification v-if="deleteFailure" tone="error" :title="`Could not delete workspace skill ${selected.name}`" :message="deleteFailure" dismissible @dismiss="deleteFailure = ''" />
-          <InlineNotification v-if="selected.invalid" tone="warning" title="This SKILL.md does not parse" :message="selected.invalid" />
-          <template v-if="selected.skill">
-            <div>
-              <h3 class="ai-subheading">Instructions</h3>
-              <pre class="ai-pre">{{ selected.body === undefined ? selected.skill.document : selected.body }}</pre>
+          <button
+            v-if="hasFilters"
+            type="button"
+            class="ai-filter-btn"
+            :class="{ 'is-active': filtersOpen || activeFilterCount > 0 }"
+            :aria-expanded="filtersOpen"
+            aria-controls="ai-skills-filter-drawer"
+            @click="filtersOpen = !filtersOpen"
+          >
+            <ListFilter :size="13" :stroke-width="1.75" aria-hidden="true" />
+            <span>Filter</span>
+            <span v-if="activeFilterCount" class="ai-filter-count">{{ activeFilterCount }}</span>
+          </button>
+        </div>
+
+        <div v-if="hasFilters && filtersOpen" id="ai-skills-filter-drawer" class="ai-skills-filter-drawer">
+          <div v-if="skillSources.length > 2" class="ai-filter-group" role="group" aria-label="Filter skills by source">
+            <span class="ai-filter-label">Source</span>
+            <div class="ai-filter-pills">
+              <button
+                v-for="option in skillSources"
+                :key="option.id || 'all'"
+                type="button"
+                class="k-ai-skill-catalog__pill"
+                :class="{ 'is-active': sourceFilter === option.id }"
+                :aria-pressed="sourceFilter === option.id"
+                @click="sourceFilter = option.id"
+              >{{ option.label }}</button>
             </div>
-            <div v-if="selected.skill.resources.length">
-              <h3 class="ai-subheading">Supporting files</h3>
-              <details v-for="resource in selected.skill.resources" :key="resource.name" class="ai-skill-resource">
-                <summary><code>{{ resource.name }}</code> <span class="ai-muted">· {{ byteLength(resource.content) }} bytes</span></summary>
-                <pre class="ai-pre">{{ resource.content }}</pre>
+          </div>
+
+          <div v-if="availableTags.length" class="ai-filter-group" role="group" aria-label="Filter skills by tag">
+            <span class="ai-filter-label">Tags</span>
+            <div class="ai-filter-pills">
+              <button
+                v-for="item in availableTags"
+                :key="item.tag"
+                type="button"
+                class="k-ai-skill-catalog__pill"
+                :class="{ 'is-active': tagFilter.includes(item.tag) }"
+                :aria-pressed="tagFilter.includes(item.tag)"
+                @click="toggleTagFilter(item.tag)"
+              >{{ item.tag }}</button>
+            </div>
+          </div>
+
+          <button v-if="narrowed" type="button" class="ai-quiet-btn ai-self-start" @click="clearCatalogFilters">Clear filters</button>
+        </div>
+
+        <div v-if="!filteredCatalog.length" class="ai-skills-empty" role="status">
+          <p class="ai-hint">No skills match your filters.</p>
+          <button type="button" class="ai-quiet-btn" @click="clearCatalogFilters">Clear filters</button>
+        </div>
+        <ul v-else class="ai-skill-list" aria-label="Skill catalog">
+          <li v-for="item in filteredCatalog" :key="item.id">
+            <button
+              type="button"
+              class="ai-skill-row"
+              :class="{ 'is-active': activeSkill?.id === item.id, 'is-off': !item.enabled }"
+              :aria-current="activeSkill?.id === item.id ? 'true' : undefined"
+              :disabled="locked"
+              @click="select(item)"
+            >
+              <span class="ai-skill-row__top">
+                <span class="ai-skill-row__name">{{ item.name }}</span>
+                <span v-if="item.invalid" class="ai-skill-row__off">Invalid</span>
+                <span v-else-if="!item.enabled" class="ai-skill-row__off">Off</span>
+              </span>
+              <span class="ai-skill-row__desc">{{ item.description || 'No description provided.' }}</span>
+            </button>
+          </li>
+        </ul>
+      </div>
+
+      <article v-if="activeSkill" class="ai-skills-reader" aria-label="Skill details">
+        <div class="ai-reader-inner">
+          <header class="ai-reader-head">
+            <div class="ai-reader-head__main">
+              <h3 class="ai-reader-title">{{ activeSkill.name }}</h3>
+              <p class="ai-reader-desc">{{ activeSkill.description || 'No description provided.' }}</p>
+              <div class="ai-reader-meta">
+                <span>{{ skillTypeLabel(activeSkill) }}</span>
+                <span aria-hidden="true">·</span>
+                <code>{{ activeSkill.id }}</code>
+                <template v-if="activeSkill.tags.length">
+                  <span aria-hidden="true">·</span>
+                  <span>Tags: {{ activeSkill.tags.join(', ') }}</span>
+                </template>
+              </div>
+              <dl v-if="activeSkill.attribution" class="ai-skill-attribution ai-reader-attribution" aria-label="Credit">
+                <template v-if="activeSkill.attribution.author"><dt>Author</dt><dd>{{ activeSkill.attribution.author }}</dd></template>
+                <template v-if="activeSkill.attribution.license"><dt>License</dt><dd>{{ activeSkill.attribution.license }}</dd></template>
+                <template v-if="activeSkill.attribution.source"><dt>Source</dt><dd><a class="ai-link" :href="activeSkill.attribution.source" target="_blank" rel="noopener noreferrer">{{ activeSkill.attribution.source }}</a></dd></template>
+                <template v-if="activeSkill.attribution.changes"><dt>Changes</dt><dd>{{ activeSkill.attribution.changes }}</dd></template>
+              </dl>
+            </div>
+
+            <div class="ai-reader-controls">
+              <div v-if="!activeSkill.invalid" class="ai-reader-switch-wrap">
+                <label class="ai-reader-switch">
+                  <span>{{ activeSkill.enabled ? 'Enabled' : 'Off' }}</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    class="k-toggle"
+                    :aria-checked="activeSkill.enabled"
+                    :aria-label="`${activeSkill.enabled ? 'Disable' : 'Enable'} ${activeSkill.name} for this workspace`"
+                    :disabled="locked || !canToggle || togglingID === activeSkill.id"
+                    :aria-busy="togglingID === activeSkill.id || undefined"
+                    @click="toggle(activeSkill, !activeSkill.enabled)"
+                  >
+                    <span class="k-toggle__knob" aria-hidden="true" />
+                  </button>
+                </label>
+                <button
+                  v-if="activeSkill.enabled !== activeSkill.defaultEnabled && canToggle"
+                  type="button"
+                  class="ai-quiet-btn ai-reader-reset"
+                  :disabled="locked || togglingID === activeSkill.id"
+                  @click="toggle(activeSkill, activeSkill.defaultEnabled)"
+                >Use default</button>
+              </div>
+
+              <button
+                v-if="assistantAvailable && activeSkill.source !== 'user'"
+                type="button"
+                class="k-btn k-btn--ghost ai-btn-sm"
+                :disabled="locked"
+                @click="emit('ask-assistant', customizeReadOnlySkillDraft(activeSkill.id, activeSkill.name))"
+              >Fork to workspace</button>
+
+              <template v-else-if="activeSkill.skill">
+                <a
+                  class="k-btn k-btn--ghost ai-btn-sm"
+                  :href="addonHref(`skills/${encodeURIComponent(activeSkill.skill.name)}/edit`)"
+                  @click="follow($event, `skills/${encodeURIComponent(activeSkill.skill.name)}/edit`)"
+                ><Pencil :size="13" aria-hidden="true" /> Edit</a>
+                <ActionMenu
+                  :label="`Actions for ${activeSkill.name}`"
+                  :items="workspaceSkillMenuItems(activeSkill)"
+                  :disabled="locked"
+                  :busy="deleting"
+                  busy-label="Deleting skill…"
+                  bordered
+                  size="sm"
+                  @select="handleWorkspaceSkillAction(activeSkill, $event)"
+                />
+              </template>
+            </div>
+          </header>
+
+          <InlineNotification v-if="deleteFailure" tone="error" :title="`Could not delete workspace skill ${activeSkill.name}`" :message="deleteFailure" dismissible @dismiss="deleteFailure = ''" />
+          <InlineNotification v-if="activeSkill.invalid" tone="warning" title="This SKILL.md does not parse" :message="activeSkill.invalid" />
+
+          <div class="ai-reader-section-bar">
+            <span class="ai-reader-label">Instructions</span>
+            <Tabs
+              :tabs="instructionTabs"
+              :active="instructionView"
+              variant="secondary"
+              mode="tablist"
+              aria-label="Instruction view mode"
+              @select="(id: string) => { instructionView = id as 'formatted' | 'raw' }"
+            />
+          </div>
+
+          <InlineNotification v-if="!activeSkill.skill && detailError && !detail" tone="error" title="Could not read this skill" :message="detailError" />
+          <LoadingSkeleton v-else-if="!activeSkill.skill && !detail" label="Loading skill…" />
+          <template v-else>
+            <div
+              v-if="instructionView === 'formatted'"
+              ref="markdownRef"
+              class="k-ai-markdown k-ai-prose ai-skill-markdown"
+              v-html="renderedInstructions"
+            />
+            <pre v-else class="ai-pre ai-reader-pre">{{ rawInstructions }}</pre>
+
+            <div v-if="activeSkill.skill && activeSkill.skill.resources.length" class="ai-reader-files">
+              <div class="ai-reader-label">Supporting files</div>
+              <details v-for="resource in activeSkill.skill.resources" :key="resource.name" class="ai-file-disclosure">
+                <summary class="ai-file-row">
+                  <span class="ai-file-row__left">
+                    <FileText :size="14" :stroke-width="1.75" aria-hidden="true" />
+                    <span>{{ resource.name }}</span>
+                  </span>
+                  <span class="ai-file-row__right">
+                    <span>{{ formatBytes(byteLength(resource.content)) }}</span>
+                    <ChevronRight :size="13" :stroke-width="2" class="ai-file-row__chevron" aria-hidden="true" />
+                  </span>
+                </summary>
+                <pre class="ai-pre ai-file-disclosure__pre">{{ resource.content }}</pre>
+              </details>
+            </div>
+
+            <div v-else-if="!activeSkill.skill && detail && detail.resources.length" class="ai-reader-files">
+              <div class="ai-reader-label">Supporting files</div>
+              <details v-for="resource in detail.resources" :key="resource.path" class="ai-file-disclosure">
+                <summary class="ai-file-row">
+                  <span class="ai-file-row__left">
+                    <FileText :size="14" :stroke-width="1.75" aria-hidden="true" />
+                    <span>{{ resource.path }}</span>
+                  </span>
+                  <span class="ai-file-row__right">
+                    <span>{{ formatBytes(resource.size) }}</span>
+                    <ChevronRight :size="13" :stroke-width="2" class="ai-file-row__chevron" aria-hidden="true" />
+                  </span>
+                </summary>
+                <div class="ai-file-disclosure__note">
+                  <p class="ai-hint">Loaded on demand by agents when this skill runs.</p>
+                  <button
+                    v-if="assistantAvailable"
+                    type="button"
+                    class="ai-quiet-btn"
+                    :disabled="locked"
+                    @click="emit('ask-assistant', customizeReadOnlySkillDraft(activeSkill.id, activeSkill.name))"
+                  >Fork to workspace</button>
+                </div>
               </details>
             </div>
           </template>
-          <InlineNotification v-else-if="detailError && !detail" tone="error" title="Could not read this skill" :message="detailError" />
-          <LoadingSkeleton v-else-if="!detail" label="Loading skill…" />
-          <template v-else>
-            <div>
-              <h3 class="ai-subheading">Instructions</h3>
-              <pre class="ai-pre">{{ detail.content }}</pre>
-            </div>
-            <div v-if="detail.resources.length">
-              <h3 class="ai-subheading">Supporting files</h3>
-              <ul class="ai-skill-file-list">
-                <li v-for="resource in detail.resources" :key="resource.path"><code>{{ resource.path }}</code> <span class="ai-muted">· {{ formatBytes(resource.size) }}</span></li>
-              </ul>
-              <p class="ai-hint">An agent reads these on demand, with the skill.</p>
-            </div>
-          </template>
-        </ResourceSectionCard>
+        </div>
+      </article>
+
+      <div v-else-if="name" class="ai-skills-reader">
+        <p class="ai-state" role="status">Skill “{{ name }}” was not found in this workspace.</p>
       </div>
-      <p v-else-if="name" class="k-card ai-state" role="status">Skill “{{ name }}” was not found in this workspace.</p>
-    </div>
-  </ResourcePage>
+    </section>
+  </section>
 </template>

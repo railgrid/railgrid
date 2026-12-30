@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { collectEdgeHarnessCatalog, collectEdgeHarnessModels } from './api'
+import { collectEdgeHarnessCatalog, collectEdgeHarnessModels, summarizeEdgeHarnesses } from './api'
 import { draftOf, emptyDraft, settingsOf } from './model-settings'
 import { modelName, reasoningEffortOptions, uniqueName } from './reasoning'
 import type { Model } from './types'
@@ -100,6 +100,42 @@ describe('reasoningEffortOptions and collectEdgeHarnessModels', () => {
         'claude-code': [],
       },
       settlingProviders: ['antigravity', 'codex'],
+    })
+  })
+
+  it('summarizes ready and login-required edges per CLI provider without double counting', () => {
+    expect(summarizeEdgeHarnesses([])).toEqual({ totalEdges: 0, byProvider: {} })
+
+    const summary = summarizeEdgeHarnesses([
+      {
+        metadata: { name: 'mac-studio' },
+        status: {
+          harnesses: [
+            { name: 'claude', enabled: true, ready: true },
+            { name: 'antigravity', enabled: true, ready: true, hostAuth: 'login_required' },
+            { name: 'codex', enabled: true, ready: false },
+          ],
+        },
+      },
+      {
+        metadata: { name: 'linux-dev' },
+        status: {
+          harnesses: [
+            { name: 'claude', enabled: true, ready: true },
+            { name: 'claude', enabled: true, ready: true },
+            { name: 'antigravity', enabled: false, ready: false },
+          ],
+        },
+      },
+    ])
+
+    expect(summary).toEqual({
+      totalEdges: 2,
+      byProvider: {
+        'claude-code': { readyEdges: ['mac-studio', 'linux-dev'], loginRequiredEdges: [], notReadyEdges: [] },
+        antigravity: { readyEdges: [], loginRequiredEdges: ['mac-studio'], notReadyEdges: [] },
+        codex: { readyEdges: [], loginRequiredEdges: [], notReadyEdges: ['mac-studio'] },
+      },
     })
   })
 })

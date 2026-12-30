@@ -1,7 +1,8 @@
-<!-- Ported from v1's Models.vue "Provider connections" section: provider
-     connections and harness identities in one table, with the models each
+<!-- Ported from v1's Models.vue "Provider connections" section: API-key
+     provider connections and Edge CLI logins in one table, with the models each
      serves, readiness, and add model / edit / delete. -->
 <script setup lang="ts">
+import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
@@ -11,7 +12,7 @@ import ResourceTableEditButton from '@portal/portalkit/ResourceTableEditButton.v
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
-import { Plus } from 'lucide-vue-next'
+import { ArrowRight, KeyRound, Plus, Terminal } from 'lucide-vue-next'
 import { computed, reactive, ref } from 'vue'
 import { useReactiveTimestampNow } from '@portal/portalkit/timestampClock'
 import { api, errorMessage } from '../api'
@@ -64,7 +65,7 @@ const now = computed(() => Math.floor(clock.value / 30_000) * 30_000)
 const rows = computed(() => (providers.value.value ?? []).map(provider => ({
   id: provider.name,
   name: provider.name,
-  type: isHarness(provider.type) ? `${PROVIDER_TYPE_LABELS[provider.type]} identity` : presetFor(provider).id === 'openrouter' ? 'OpenRouter' : `${PROVIDER_TYPE_LABELS[provider.type] ?? provider.type} connection`,
+  type: isHarness(provider.type) ? `${PROVIDER_TYPE_LABELS[provider.type]} CLI login` : presetFor(provider).id === 'openrouter' ? 'OpenRouter' : `${PROVIDER_TYPE_LABELS[provider.type] ?? provider.type} connection`,
   endpoint: isHarness(provider.type) ? 'Edge machine' : provider.endpoint || 'Provider default',
   modelCount: isHarness(provider.type) ? null : (models.value.value ?? []).filter(m => m.provider === provider.name).length,
   discovered: provider.models.length,
@@ -77,6 +78,15 @@ const rows = computed(() => (providers.value.value ?? []).map(provider => ({
 const asProvider = (row: Record<string, unknown>): ModelProvider => row.provider as ModelProvider
 const showFirstRun = computed(() => providers.loaded.value && !rows.value.length)
 
+const connectMenuItems: ActionMenuItem[] = [
+  { id: 'api', label: 'API key', description: 'Paste a key from your AI provider', icon: KeyRound },
+  { id: 'cli', label: 'Edge CLI login', description: 'Reuse a coding CLI signed in on your machine', icon: Terminal },
+]
+
+function handleConnectAction(id: string) {
+  emit('navigate', id === 'cli' ? 'create/provider/harness' : 'create/provider')
+}
+
 function follow(event: MouseEvent, subPath: string) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
@@ -85,9 +95,12 @@ function follow(event: MouseEvent, subPath: string) {
 
 async function remove(provider: ModelProvider) {
   const used = (models.value.value ?? []).filter(m => m.provider === provider.name).length
+  const harness = isHarness(provider.type)
   const ok = await confirmDialog({
-    title: `Delete ${isHarness(provider.type) ? 'harness identity' : 'provider connection'} “${provider.name}”?`,
-    message: `${used ? `${used} model${used === 1 ? '' : 's'} on it stop working. ` : ''}Its key is deleted with it.`,
+    title: `Delete ${harness ? 'Edge CLI login' : 'provider connection'} “${provider.name}”?`,
+    message: harness
+      ? 'Agents using this Edge CLI login will no longer be able to reference it.'
+      : `${used ? `${used} model${used === 1 ? '' : 's'} on it stop working. ` : ''}Its key is deleted with it.`,
     confirmLabel: 'Delete',
     danger: true,
   })
@@ -111,33 +124,51 @@ async function remove(provider: ModelProvider) {
     <header class="k-resource-page__header">
       <div class="k-resource-page__heading">
         <h2 id="provider-connections-title" class="k-resource-page__title">Provider connections</h2>
-        <p class="k-resource-page__subtitle">A provider connection can be used by multiple models. Harness identities are separate logins for coding agents.</p>
+        <p class="k-resource-page__subtitle">A provider connection can be used by multiple models. Edge CLI logins reuse coding CLIs signed in on your machine.</p>
       </div>
-      <div class="k-resource-page__header-side">
+      <div v-if="(providers.loaded.value && !showFirstRun) || Boolean(providers.error.value)" class="k-resource-page__header-side">
         <div class="k-resource-page__actions">
-          <a class="k-btn k-btn--ghost" :href="addonHref('create/provider/harness')" @click="follow($event, 'create/provider/harness')"><Plus :stroke-width="1.75" aria-hidden="true" /> Add harness identity</a>
-          <a class="k-btn k-btn--primary" :href="addonHref('create/provider')" @click="follow($event, 'create/provider')"><Plus :stroke-width="1.75" aria-hidden="true" /> Connect provider</a>
+          <ActionMenu
+            label="Connect provider"
+            :items="connectMenuItems"
+            primary-menu
+            show-label
+            @select="handleConnectAction"
+          />
         </div>
       </div>
     </header>
     <InlineNotification v-if="actionError" tone="error" :message="actionError" dismissible @dismiss="actionError = null" />
-    <FirstRunGuide v-if="showFirstRun && !providers.error.value" title="Add provider access or a harness identity" description="Connect an API provider to add chat models, or add a Claude Code, Codex, or Antigravity identity for an agent running on an edge machine." :actions-visible="false" :steps="[]" />
+    <FirstRunGuide
+      v-if="showFirstRun && !providers.error.value"
+      title="Connect a model provider"
+      description="Connect an API key to add chat models, or reuse a Claude Code, Codex, or Antigravity CLI login on an edge machine."
+      :steps="[]"
+    >
+      <template #icon><KeyRound :stroke-width="1.75" aria-hidden="true" /></template>
+      <template #actions>
+        <a class="k-btn k-btn--primary" :href="addonHref('create/provider')" @click="follow($event, 'create/provider')">Connect provider <ArrowRight :stroke-width="1.75" aria-hidden="true" /></a>
+        <a class="k-btn k-btn--ghost" :href="addonHref('create/provider/harness')" @click="follow($event, 'create/provider/harness')">Edge CLI login</a>
+      </template>
+    </FirstRunGuide>
     <ResourceTable
       v-else
       :columns="[{ key: 'name', label: 'Name', primary: true, sortable: true }, { key: 'type', label: 'Type', sortable: true }, { key: 'endpoint', label: 'Endpoint / machine', sortable: true }, { key: 'modelCount', label: 'Models', sortable: true }, { key: 'usage', label: 'Usage' }, { key: 'status', label: 'Readiness', sortable: true }, { key: 'actions', label: '', ariaLabel: 'Actions', align: 'end' }]"
       :rows="rows"
       row-key="id"
-      aria-label="Provider connections and harness identities"
+      aria-label="Provider connections and Edge CLI logins"
       :loaded="providers.loaded.value"
       :loading="providers.loading.value"
       :error="providers.error.value"
       :stale="providers.loaded.value && !!providers.error.value"
       retryable
       searchable
-      search-placeholder="Search provider access and identities…"
+      search-placeholder="Search provider connections…"
       :search-keys="['name', 'type', 'endpoint']"
-      empty-text="No provider connections or harness identities yet."
-      search-empty-text="No provider connections or harness identities match your search."
+      :filters="[{ key: 'type', label: 'Type', allLabel: 'All types' }, { key: 'status', label: 'Readiness', allLabel: 'Any status' }]"
+      empty-text="No provider connections yet."
+      filter-empty-text="No provider connections match the active filters."
+      search-empty-text="No provider connections match your search."
       paginated
       sort-preference-key="railgrid:ai:provider-connections:sort"
       :interactive="false"
@@ -160,8 +191,8 @@ async function remove(provider: ModelProvider) {
       </template>
       <template #actions="{ row }">
         <ResourceTableActionButton v-if="!row.harness" :icon="Plus" :label="`Add model to ${row.name}`" :disabled="deleting !== null" @click="emit('navigate', `create/model/${encodeURIComponent(String(row.id))}`)" />
-        <ResourceTableEditButton :label="row.harness ? `Edit ${row.name} harness identity` : `Edit provider connection ${row.name}`" :disabled="deleting !== null" @click="emit('navigate', `providers/${encodeURIComponent(String(row.id))}`)" />
-        <ResourceTableDeleteButton :label="row.harness ? `Delete ${row.name} harness identity` : `Delete provider connection ${row.name}`" :busy="deleting === row.id" :disabled="deleting !== null" @click="remove(asProvider(row))" />
+        <ResourceTableEditButton :label="row.harness ? `Edit ${row.name} Edge CLI login` : `Edit provider connection ${row.name}`" :disabled="deleting !== null" @click="emit('navigate', `providers/${encodeURIComponent(String(row.id))}`)" />
+        <ResourceTableDeleteButton :label="row.harness ? `Delete ${row.name} Edge CLI login` : `Delete provider connection ${row.name}`" :busy="deleting === row.id" :disabled="deleting !== null" @click="remove(asProvider(row))" />
       </template>
     </ResourceTable>
   </section>

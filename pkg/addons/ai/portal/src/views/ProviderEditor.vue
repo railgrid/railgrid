@@ -1,47 +1,56 @@
-<!-- Unified two-column provider & model setup workbench: configure and verify
-     provider credentials on the left, review live summary & configure selected
-     models on the right. -->
+<!-- Unified full-width provider connection & Edge CLI login flow (Screens 7, 8,
+     and 13): single auth-method switch, clean horizontal form rows, compact
+     verified summary bar, and stripped selected-models queue. -->
 <script setup lang="ts">
 import AIProviderBrandIcon from '@portal/agentkit/AIProviderBrandIcon.vue'
-import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
-import StatusBadge from '@portal/portalkit/StatusBadge.vue'
+import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
+import Tabs from '@portal/portalkit/Tabs.vue'
+import { copyTextToClipboard } from '@portal/portalkit/clipboard'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { failureReason } from '@portal/portalkit/telemetry'
 import { toast } from '@portal/portalkit/toast'
-import { ArrowLeft, Eye, EyeOff, Loader2, Server, Star, X } from 'lucide-vue-next'
+import { Check, Copy, Eye, EyeOff, Loader2, Server } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { api, errorMessage, trackEvent, type ProviderDraft } from '../api'
+import { api, errorMessage, trackEvent, type EdgeHarnessSummary, type ProviderDraft } from '../api'
+import ConnectionNameDetails from '../components/ConnectionNameDetails.vue'
 import ModelPickerList from '../components/ModelPickerList.vue'
-import ModelSettingsFields from '../components/ModelSettingsFields.vue'
+import ModelSelectionQueue from '../components/ModelSelectionQueue.vue'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
 import { PROVIDER_PRESETS, harnessNativeLoginCommand, providerPreset, type ProviderFamily } from '../conn-defs'
 import { endpointInputError, isValidEndpoint } from '../endpoint'
 import { addonHref } from '../links'
+import { runModelCreationBatch } from '../model-batch'
+import { brandForPreset, recommendedModelsFor } from '../model-picker'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
-import { brandForPreset, defaultEndpointForPreset, planModelCreations, recommendedModelsFor } from '../model-picker'
-import { emptyDraft, settingsOf, type DraftErrors, type ModelSettingsDraft } from '../model-settings'
 import { uniqueName } from '../reasoning'
 import type { ProbeResult } from '../types'
 import { useRead } from '../useRead'
 
-const props = defineProps<{ family: ProviderFamily }>()
+const props = defineProps<{ family: ProviderFamily; returnTo?: 'models' | 'providers' }>()
 const emit = defineEmits<{ cancel: []; saved: [providerName: string, modelNames: string[]]; navigate: [subPath: string] }>()
+const backTarget = computed(() => props.returnTo ?? 'models')
+const backLabel = computed(() => (backTarget.value === 'providers' ? 'Provider connections' : 'Models'))
 
 const NAME = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
 
 const existing = useRead(() => api.listProviders(), undefined, ['modelproviders'])
 const existingModels = useRead(() => api.listModels(), undefined, ['models'])
+const edgeSummary = useRead<EdgeHarnessSummary>(() => (
+  props.family === 'harness' && api.listEdgeSummary
+    ? api.listEdgeSummary()
+    : Promise.resolve<EdgeHarnessSummary>({ totalEdges: 0, byProvider: {} })
+))
 
 const presets = computed(() => PROVIDER_PRESETS.filter(item => item.family === props.family))
 const preset = ref(presets.value[0].id)
-watch(() => props.family, () => {
+watch(() => props.family, family => {
   preset.value = presets.value[0].id
+  if (family === 'harness') void edgeSummary.reload?.()
 })
 
 const current = computed(() => providerPreset(preset.value))
 const harness = computed(() => current.value.family === 'harness')
-const standardEndpoint = computed(() => defaultEndpointForPreset(current.value))
 
 const baseURL = ref(current.value.baseURL)
 const credential = ref('')
@@ -49,6 +58,8 @@ const showKey = ref(false)
 const name = ref('')
 const nameTouched = ref(false)
 const connAdvancedOpen = ref(false)
+const copiedCommand = ref('')
+let copiedTimer: ReturnType<typeof setTimeout> | undefined
 
 const busy = ref(false)
 const discovering = ref(false)
@@ -61,13 +72,11 @@ const fieldError = ref('')
 const fieldErrorTarget = ref<'endpoint' | 'key' | 'name' | null>(null)
 const saveError = ref('')
 
-// Model selection (chat only, unlocked inline upon verification).
+// Model selection (unlocked inline upon verification).
 const selectedModels = ref<string[]>([])
 const defaultModelID = ref('')
 const makeDefault = ref(false)
 const defaultTouched = ref(false)
-const settings = ref<ModelSettingsDraft>(emptyDraft(''))
-const settingsErrors = ref<DraftErrors>({})
 
 const suggestedName = computed(() => uniqueName(current.value.id === 'custom' ? 'gateway' : current.value.id, (existing.value.value ?? []).map(p => p.name)))
 watch(suggestedName, value => { if (!nameTouched.value) name.value = value }, { immediate: true })
@@ -85,18 +94,16 @@ watch(preset, () => {
   fieldError.value = ''
   fieldErrorTarget.value = null
   saveError.value = ''
-  settingsErrors.value = {}
-  settings.value = emptyDraft('')
 })
 watch(baseURL, () => {
-  credential.value = ''
   selectedModels.value = []
 })
-onBeforeUnmount(() => { credential.value = '' })
+onBeforeUnmount(() => {
+  credential.value = ''
+  if (copiedTimer) clearTimeout(copiedTimer)
+})
 
 const endpointError = computed(() => current.value.editableURL ? endpointInputError(baseURL.value) : '')
-const isHostAuth = computed(() => harness.value)
-const hostAuthCommand = computed(() => harnessNativeLoginCommand(current.value.type))
 const draft = computed<ProviderDraft>(() => ({
   type: current.value.type,
   authMode: harness.value ? 'host' : undefined,
@@ -131,37 +138,79 @@ watch(noDefaultYet, value => {
 
 watch(selectedModels, ids => {
   if (!ids.includes(defaultModelID.value)) defaultModelID.value = ids[0] ?? ''
-  if (ids.length === 1) {
-    settings.value = { ...settings.value, displayName: ids[0] }
-  } else {
-    settings.value = { ...settings.value, displayName: '' }
-  }
 })
 
 const locked = computed(() => busy.value || discovering.value)
-const credentialLabel = computed(() => (isHostAuth.value ? 'Host login (edge-managed)' : 'API key'))
-const credentialPlaceholder = computed(() => 'Paste your API key')
-
-const effectiveSecretKey = computed(() => (isHostAuth.value ? '' : 'apiKey'))
-
-const summaryEndpoint = computed(() => {
-  if (harness.value) return 'Edge machine'
-  return current.value.editableURL ? (baseURL.value.trim() || 'Not set') : standardEndpoint.value
-})
 const resolvedName = computed(() => name.value.trim() || (nameTouched.value ? '' : suggestedName.value))
 const summaryName = computed(() => resolvedName.value || 'Not set')
 
-const verificationBadge = computed<{ label: string; tone: 'success' | 'warning' | 'danger' | 'muted' }>(() => {
-  if (discovering.value) return { label: 'Checking…', tone: 'warning' }
-  if (verified.value && result.value) {
-    return {
-      label: isHostAuth.value ? 'Host login configured' : harness.value ? 'Credential checked' : `Verified · ${result.value.models.length} models`,
-      tone: 'success',
-    }
+const shortPresetLabel = (id: string, fallback: string) => {
+  if (id === 'google') return 'Gemini'
+  if (id === 'custom') return 'Custom'
+  if (id === 'claude-code') return 'Claude Code'
+  if (id === 'codex') return 'Codex'
+  if (id === 'antigravity') return 'Antigravity'
+  return fallback
+}
+
+const credentialPlaceholder = computed(() => {
+  switch (current.value.id) {
+    case 'openai': return 'sk-...'
+    case 'anthropic': return 'sk-ant-...'
+    case 'google': return 'AIza...'
+    case 'openrouter': return 'sk-or-...'
+    default: return 'Paste your API key'
   }
-  if (result.value && !result.value.ok) return { label: 'Check failed', tone: 'danger' }
-  return { label: 'Not verified', tone: 'muted' }
 })
+
+const maskedCredential = computed(() => {
+  const value = credential.value.trim()
+  if (!value) return '••••••'
+  if (value.length <= 10) return '••••••'
+  return `${value.slice(0, 7)}••••••`
+})
+
+const edgeTotal = computed(() => edgeSummary.value.value?.totalEdges ?? 0)
+const selectedEdgeInfo = computed(() => edgeSummary.value.value?.byProvider[current.value.type] ?? { readyEdges: [], loginRequiredEdges: [], notReadyEdges: [] })
+const selectedLoginCommand = computed(() => harnessNativeLoginCommand(current.value.type))
+const edgeStatusKind = computed<'loading' | 'none' | 'ready' | 'login' | 'not-ready' | 'missing'>(() => {
+  if (!edgeSummary.loaded.value) return 'loading'
+  if (edgeTotal.value === 0) return 'none'
+  if (selectedEdgeInfo.value.readyEdges.length > 0) return 'ready'
+  if (selectedEdgeInfo.value.loginRequiredEdges.length > 0) return 'login'
+  if (selectedEdgeInfo.value.notReadyEdges.length > 0) return 'not-ready'
+  return 'missing'
+})
+const edgeStatusText = computed(() => {
+  switch (edgeStatusKind.value) {
+    case 'loading': return 'Checking connected edges…'
+    case 'none': return 'No edges connected yet'
+    case 'ready': {
+      const readyCount = selectedEdgeInfo.value.readyEdges.length
+      return `${readyCount} of ${edgeTotal.value} edge${edgeTotal.value === 1 ? '' : 's'} signed in`
+    }
+    case 'login': return `Sign-in needed on connected edge${selectedEdgeInfo.value.loginRequiredEdges.length === 1 ? '' : 's'}`
+    case 'not-ready': return `Not ready on connected edge${selectedEdgeInfo.value.notReadyEdges.length === 1 ? '' : 's'}`
+    default: return `Not detected on connected edge${edgeTotal.value === 1 ? '' : 's'}`
+  }
+})
+
+function onPresetKeydown(event: KeyboardEvent, index: number) {
+  const list = presets.value
+  if (!list.length) return
+  let nextIndex = -1
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (index + 1) % list.length
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIndex = (index - 1 + list.length) % list.length
+  else if (event.key === 'Home') nextIndex = 0
+  else if (event.key === 'End') nextIndex = list.length - 1
+  if (nextIndex < 0) return
+  event.preventDefault()
+  preset.value = list[nextIndex].id
+  const currentTarget = event.currentTarget as HTMLElement | null
+  const group = currentTarget?.closest?.('[role="radiogroup"]')
+  const radios = group?.querySelectorAll?.<HTMLButtonElement>('[role="radio"]')
+  radios?.[nextIndex]?.focus?.()
+}
 
 function toggleDefaultFor(id: string) {
   defaultTouched.value = true
@@ -178,6 +227,29 @@ function removeSelected(id: string) {
   selectedModels.value = selectedModels.value.filter(item => item !== id)
 }
 
+function changeKey() {
+  if (locked.value) return
+  verifiedFingerprint.value = ''
+  result.value = null
+  selectedModels.value = []
+  saveError.value = ''
+  fieldError.value = ''
+  fieldErrorTarget.value = null
+}
+
+async function copyLoginCommand(cmd: string) {
+  if (!cmd) return
+  const ok = await copyTextToClipboard(cmd)
+  if (!ok) {
+    toast('error', 'Could not copy login command.')
+    return
+  }
+  copiedCommand.value = cmd
+  toast('info', `Copied “${cmd}”.`)
+  if (copiedTimer) clearTimeout(copiedTimer)
+  copiedTimer = setTimeout(() => { copiedCommand.value = '' }, 1800)
+}
+
 function valid(): boolean {
   fieldError.value = ''
   fieldErrorTarget.value = null
@@ -188,11 +260,11 @@ function valid(): boolean {
       return false
     }
   }
-  if (isHostAuth.value) return true
+  if (harness.value) return true
   const value = credential.value.trim()
   if (!value) {
     fieldErrorTarget.value = 'key'
-    fieldError.value = `Enter the ${credentialLabel.value}.`
+    fieldError.value = 'Enter the API key.'
     return false
   }
   if (/\s/.test(value)) {
@@ -254,14 +326,6 @@ async function save(options: { skipVerification?: boolean; skipModels?: boolean 
   if (!valid() || !validName()) return
 
   const addingModels = !harness.value && !skipModels && selectedModels.value.length > 0
-  let modelValues = settingsOf(settings.value).settings
-  if (addingModels) {
-    const draftForSave = selectedModels.value.length > 1 ? { ...settings.value, displayName: '' } : settings.value
-    const checked = settingsOf(draftForSave)
-    settingsErrors.value = checked.errors
-    if (!checked.settings) return
-    modelValues = checked.settings
-  }
 
   if (!skipVerification && !verified.value && !(await discover())) return
 
@@ -276,51 +340,48 @@ async function save(options: { skipVerification?: boolean; skipModels?: boolean 
       createdProviderName.value = providerName
     }
 
-    let plans: ReturnType<typeof planModelCreations> = []
-    if (addingModels && modelValues) {
-      const existingNames = [...(existingModels.value.value ?? []).map(m => m.name), ...createdModelNames.value]
-      plans = planModelCreations(
-        selectedModels.value,
-        existingNames,
-        { makeDefault: makeDefault.value && !createdDefault.value, defaultID: defaultModelID.value },
+    let savedModels = [...createdModelNames.value]
+    if (addingModels) {
+      const batch = await runModelCreationBatch(
+        {
+          createModel: (modelResName, provider, id, settings) => api.createModel(modelResName, provider, id, settings),
+          unsetDefault: modelResName => api.unsetDefault(modelResName),
+          onModelCreated: providerType => trackEvent('model_created', { provider_type: providerType }),
+        },
+        {
+          providerName,
+          providerType: draft.value.type,
+          selectedIDs: selectedModels.value,
+          existingModels: existingModels.value.value ?? [],
+          createdModelNames: createdModelNames.value,
+          makeDefault: makeDefault.value,
+          defaultID: defaultModelID.value,
+          createdDefault: createdDefault.value,
+          onItemCreated: (plan, createdName) => {
+            createdModelNames.value.push(createdName)
+            if (plan.isDefault) {
+              createdDefault.value = true
+              makeDefault.value = false
+              defaultTouched.value = true
+            }
+            selectedModels.value = selectedModels.value.filter(id => id !== plan.id)
+          },
+        },
       )
-      for (const plan of plans) {
-        const created = await api.createModel(plan.name, providerName, plan.id, {
-          ...modelValues,
-          default: plan.isDefault,
-        })
-        trackEvent('model_created', { provider_type: draft.value.type })
-        createdModelNames.value.push(created.name)
-        if (plan.isDefault) {
-          createdDefault.value = true
-          makeDefault.value = false
-          defaultTouched.value = true
-        }
-        selectedModels.value = selectedModels.value.filter(id => id !== plan.id)
-      }
-    }
-
-    if (createdDefault.value) {
-      const others = (existingModels.value.value ?? []).filter(m => m.markedDefault && !createdModelNames.value.includes(m.name))
-      if (others.length) {
-        try {
-          for (const other of others) await api.unsetDefault(other.name)
-        } catch (e) {
-          credential.value = ''
-          const savedModels = [...createdModelNames.value]
-          toast('info', savedModels.length
-            ? `Connected ${providerName} and added ${savedModels.length} model${savedModels.length === 1 ? '' : 's'}, but could not clear the previous workspace default: ${errorMessage(e)}`
-            : `Connected ${providerName}, but could not clear the previous workspace default: ${errorMessage(e)}`)
-          emit('saved', providerName, savedModels)
-          return
-        }
+      savedModels = batch.savedNames
+      if (batch.unsetDefaultError) {
+        credential.value = ''
+        toast('info', savedModels.length
+          ? `Connected ${providerName} and added ${savedModels.length} model${savedModels.length === 1 ? '' : 's'}, but could not clear the previous workspace default: ${errorMessage(batch.unsetDefaultError)}`
+          : `Connected ${providerName}, but could not clear the previous workspace default: ${errorMessage(batch.unsetDefaultError)}`)
+        emit('saved', providerName, savedModels)
+        return
       }
     }
 
     credential.value = ''
-    const savedModels = [...createdModelNames.value]
     if (harness.value) {
-      toast('info', 'Harness identity added.')
+      toast('info', 'CLI login connected.')
     } else if (savedModels.length) {
       toast('info', `Connected ${providerName} and added ${savedModels.length} model${savedModels.length === 1 ? '' : 's'}.`)
     } else {
@@ -351,280 +412,357 @@ async function onPrimarySubmit() {
   await save()
 }
 
-function follow(event: MouseEvent, subPath: string) {
-  if (locked.value) {
-    event.preventDefault()
-    return
-  }
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-  event.preventDefault()
-  if (credential.value) {
-    void confirmDialog({ title: 'Discard connection changes?', message: 'Your unsaved changes will be lost.', confirmLabel: 'Discard changes' }).then(ok => {
-      if (ok) emit('navigate', subPath)
-    })
-    return
-  }
-  emit('navigate', subPath)
+async function confirmDiscard(): Promise<boolean> {
+  if (!credential.value) return true
+  return confirmDialog({ title: 'Discard connection changes?', message: 'Your unsaved changes will be lost.', confirmLabel: 'Discard changes' })
+}
+
+async function goBack() {
+  if (locked.value) return
+  if (await confirmDiscard()) emit('navigate', backTarget.value)
+}
+
+function switchMode(target: ProviderFamily) {
+  if (locked.value || target === props.family) return
+  const subPath = target === 'harness' ? 'create/provider/harness' : 'create/provider'
+  void confirmDiscard().then(ok => {
+    if (ok) emit('navigate', subPath)
+  })
 }
 
 async function cancel() {
   if (busy.value || discovering.value) return
-  if (credential.value && !(await confirmDialog({ title: 'Discard connection changes?', message: 'Your unsaved changes will be lost.', confirmLabel: 'Discard changes' }))) return
-  emit('cancel')
+  if (await confirmDiscard()) emit('cancel')
 }
 
 const primaryLabel = computed(() => {
-  if (busy.value) return 'Saving…'
-  if (discovering.value) return harness.value ? 'Checking configuration…' : 'Checking provider…'
-  if (harness.value) return verified.value ? 'Save harness identity' : 'Verify & add identity'
+  if (busy.value) return 'Connecting…'
+  if (discovering.value) return harness.value ? 'Checking…' : 'Checking provider…'
+  if (harness.value) return 'Connect'
   if (verified.value) {
     const count = selectedModels.value.length
-    return count ? `Connect & add ${count} model${count === 1 ? '' : 's'}` : 'Save provider connection'
+    return count ? `Connect & add ${count} model${count === 1 ? '' : 's'}` : 'Connect provider'
   }
   return result.value && !result.value.ok ? 'Retry provider check' : 'Verify & continue'
 })
 
-const backTarget = computed(() => (harness.value ? 'providers' : 'models'))
-const backLabel = computed(() => (harness.value ? 'Provider connections' : 'Models'))
+const pageSubtitle = computed(() => (
+  !harness.value && verified.value
+    ? 'Choose which discovered models to enable in this workspace.'
+    : 'Connect an API key or edge CLI login to enable models in this workspace.'
+))
+
+const authTabs = computed(() => [
+  { id: 'chat', label: 'API key', disabled: locked.value },
+  { id: 'harness', label: 'Edge CLI login', disabled: locked.value },
+])
 </script>
 
 <template>
   <div class="k-create-page ai-create-page">
-    <a class="k-btn k-btn--ghost k-back-action" :href="addonHref(backTarget)" :aria-disabled="locked ? 'true' : undefined" @click="follow($event, backTarget)">
-      <ArrowLeft :stroke-width="1.75" aria-hidden="true" /> {{ backLabel }}
-    </a>
+    <ResourceBackLink :href="addonHref(backTarget)" :disabled="locked" :before-thread-return="confirmDiscard" @back="goBack">{{ backLabel }}</ResourceBackLink>
     <header class="k-create-header">
-      <h2 class="k-create-title">{{ harness ? 'Add harness identity' : 'Connect a model provider' }}</h2>
-      <p class="k-create-description">{{ harness ? 'Add a host-authenticated coding harness identity for edge machines.' : 'Verify your API key, then pick and configure the models agents and apps in this workspace may use.' }}</p>
+      <h2 class="k-create-title">Connect a model provider</h2>
+      <p class="k-create-description">{{ pageSubtitle }}</p>
     </header>
 
-    <form class="k-create-surface k-create-surface--guided ai-create-surface k-model-form" :aria-label="harness ? 'Harness identity form' : 'Provider connection form'" novalidate :aria-busy="locked" @submit.prevent="onPrimarySubmit">
-      <div class="k-create-body k-create-body--guided">
-        <div class="k-create-fields">
-          <section class="k-model-form-section ai-section--first" aria-labelledby="provider-connection-heading">
-            <div class="k-model-form-row">
-              <h2 id="provider-connection-heading" class="k-model-form-heading">{{ harness ? 'Harness CLI' : 'Provider connection' }}</h2>
-              <a
-                class="ai-link"
-                :href="addonHref(harness ? 'create/provider' : 'create/provider/harness')"
-                :aria-disabled="locked ? 'true' : undefined"
-                @click="follow($event, harness ? 'create/provider' : 'create/provider/harness')"
-              >{{ harness ? 'Connect an API provider instead' : 'Use a CLI harness login instead' }}</a>
-            </div>
+    <form class="ai-surface" aria-label="Provider connection form" novalidate :aria-busy="locked" @submit.prevent="onPrimarySubmit">
+      <!-- Mode switcher bar (Screens 7 & 13) -->
+      <div v-if="harness || !verified" class="ai-mode-bar">
+        <Tabs
+          :tabs="authTabs"
+          :active="harness ? 'harness' : 'chat'"
+          variant="secondary"
+          mode="tablist"
+          aria-label="Authentication method"
+          @select="(id: string) => switchMode(id as ProviderFamily)"
+        />
+      </div>
 
-            <div :class="harness ? 'ai-harness-tiles' : 'ai-provider-tiles'" role="group" :aria-label="harness ? 'Harness CLI' : 'Model provider'">
+      <!-- Compact verified summary bar (Screen 8) -->
+      <div v-else class="ai-summary-bar">
+        <div class="ai-summary-bar__left">
+          <span class="ai-summary-provider">
+            <AIProviderBrandIcon v-if="brandForPreset(current.id)" :brand="brandForPreset(current.id)" :size="15" />
+            <Server v-else :size="15" :stroke-width="1.75" aria-hidden="true" />
+            <span>{{ current.label }}</span>
+          </span>
+          <span class="ai-sep" aria-hidden="true">·</span>
+          <span class="ai-summary-key">{{ maskedCredential }}</span>
+          <span class="ai-sep" aria-hidden="true">·</span>
+          <span class="ai-status-ok"><Check :size="13" :stroke-width="2.4" aria-hidden="true" /><span>Verified</span></span>
+        </div>
+        <div class="ai-summary-bar__right">
+          <button type="button" class="ai-quiet-btn" :disabled="locked" @click="discover">
+            <Loader2 v-if="discovering" :size="12" class="k-spin" aria-hidden="true" />
+            {{ discovering ? 'Checking…' : 'Re-check' }}
+          </button>
+          <button type="button" class="ai-quiet-btn" :disabled="locked" @click="changeKey">Change key</button>
+        </div>
+      </div>
+
+      <!-- Screen 7: API key initial setup -->
+      <template v-if="!harness && !verified">
+        <div class="ai-hrow">
+          <div class="ai-hrow__meta">
+            <span class="ai-hrow__label">Provider</span>
+          </div>
+          <div class="ai-hrow__control">
+            <div class="ai-provider-strip" role="radiogroup" aria-label="Provider">
               <button
-                v-for="item in presets"
+                v-for="(item, index) in presets"
                 :key="item.id"
                 type="button"
-                class="ai-provider-tile"
-                :aria-pressed="preset === item.id"
+                class="ai-provider-pill"
+                :class="{ 'is-active': preset === item.id }"
+                role="radio"
+                :aria-checked="preset === item.id"
+                :tabindex="preset === item.id ? 0 : -1"
                 :disabled="locked"
                 @click="preset = item.id"
+                @keydown="onPresetKeydown($event, index)"
               >
-                <span class="ai-provider-tile__top">
-                  <AIProviderBrandIcon v-if="brandForPreset(item.id)" :brand="brandForPreset(item.id)" :size="18" />
-                  <Server v-else :size="18" :stroke-width="1.75" class="ai-provider-tile__icon" aria-hidden="true" />
-                  <span v-if="preset === item.id" class="ai-active-dot" aria-hidden="true" />
-                </span>
-                <span class="ai-provider-tile__label">{{ item.id === 'claude-code' ? 'Claude Code' : item.id === 'codex' ? 'Codex' : item.id === 'antigravity' ? 'Antigravity' : item.label }}</span>
-                <span v-if="harness && item.origin" class="k-model-form-hint">Host login (edge-managed)</span>
+                <AIProviderBrandIcon v-if="brandForPreset(item.id)" :brand="brandForPreset(item.id)" :size="15" />
+                <Server v-else :size="15" :stroke-width="1.75" aria-hidden="true" />
+                <span>{{ shortPresetLabel(item.id, item.label) }}</span>
               </button>
             </div>
 
-            <template v-if="!harness">
-              <label v-if="current.editableURL" class="k-model-form-field"><span id="ai-provider-url-label">API endpoint (required)</span>
-                <input id="model-base-url" v-model="baseURL" class="k-input ai-mono" name="baseURL" type="url" required aria-required="true" placeholder="https://your-provider.example/v1" :disabled="locked" aria-labelledby="ai-provider-url-label" :aria-invalid="Boolean(endpointError || fieldErrorTarget === 'endpoint')" aria-describedby="provider-url-help">
-                <span id="provider-url-help" class="k-model-form-hint">Must be OpenAI-compatible; the add-on checks <code>GET /models</code>.</span>
-                <span v-if="endpointError && fieldErrorTarget !== 'endpoint'" class="k-model-form-hint" role="alert">{{ endpointError }}</span>
-              </label>
-              <p v-else class="k-model-form-hint">Standard endpoint: <code>{{ standardEndpoint }}</code></p>
-            </template>
-            <p v-else-if="current.origin" class="k-model-form-hint">{{ current.origin }}</p>
-          </section>
-
-          <section class="k-model-form-section" aria-labelledby="provider-key-heading">
-            <div class="k-model-form-row">
-              <h2 id="provider-key-heading" class="k-model-form-heading">{{ harness ? 'Authentication' : 'API key' }}</h2>
-              <span class="k-model-form-hint">{{ isHostAuth ? 'Edge-managed host session · no workspace Secret' : 'Stored as a workspace Secret · never returned to the browser' }}</span>
-            </div>
-
-            <div v-if="isHostAuth" class="k-model-form-field">
-              <p class="k-model-form-hint">No secret is stored in the workspace. Edges use the host account’s native CLI session by default; if not signed in, run <code>{{ hostAuthCommand }}</code> on that machine.</p>
-              <div class="ai-form-actions ai-self-start">
-                <button type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="discover">
-                  <Loader2 v-if="discovering" :size="14" class="k-spin" aria-hidden="true" />
-                  {{ discovering ? 'Checking…' : verified ? 'Re-check' : 'Check configuration' }}
-                </button>
-              </div>
-            </div>
-            <label v-else :for="'model-credential'" class="k-model-form-field">
-              <span>{{ credentialLabel }}</span>
-              <div class="ai-credential-row">
-                <div class="ai-password-wrap">
-                  <input
-                    id="model-credential"
-                    v-model="credential"
-                    class="k-input k-input--eye"
-                    :class="{ 'ai-mono': showKey }"
-                    :type="showKey ? 'text' : 'password'"
-                    name="apiKey"
-                    autocomplete="new-password"
-                    :placeholder="credentialPlaceholder"
-                    :disabled="locked"
-                    aria-required="true"
-                    :aria-invalid="fieldErrorTarget === 'key'"
-                  >
-                  <button
-                    type="button"
-                    class="ai-eye-btn"
-                    :aria-label="showKey ? 'Hide key' : 'Show key'"
-                    :title="showKey ? 'Hide key' : 'Show key'"
-                    :disabled="locked"
-                    @click="showKey = !showKey"
-                  >
-                    <EyeOff v-if="showKey" :size="15" :stroke-width="1.75" aria-hidden="true" />
-                    <Eye v-else :size="15" :stroke-width="1.75" aria-hidden="true" />
-                  </button>
-                </div>
-                <button type="button" class="k-btn k-btn--ghost" :disabled="locked || !credential.trim()" @click="discover">
-                  <Loader2 v-if="discovering" :size="14" class="k-spin" aria-hidden="true" />
-                  {{ discovering ? 'Checking…' : verified ? 'Re-check' : 'Verify key' }}
-                </button>
-              </div>
+            <label v-if="current.editableURL" for="model-base-url" class="k-model-form-field ai-endpoint-field">
+              <span>API endpoint</span>
+              <input
+                id="model-base-url"
+                v-model="baseURL"
+                class="k-input ai-mono ai-input-bounded"
+                name="baseURL"
+                type="url"
+                required
+                aria-required="true"
+                placeholder="https://your-provider.example/v1"
+                :disabled="locked"
+                :aria-invalid="Boolean(endpointError || fieldErrorTarget === 'endpoint')"
+                aria-describedby="provider-url-help"
+              >
+              <span id="provider-url-help" class="k-model-form-hint">Must be OpenAI-compatible; Railgrid checks <code>GET /models</code>.</span>
+              <span v-if="endpointError && fieldErrorTarget !== 'endpoint'" class="k-model-form-hint ai-danger" role="alert">{{ endpointError }}</span>
             </label>
+          </div>
+        </div>
+
+        <div class="ai-hrow">
+          <div class="ai-hrow__meta">
+            <label class="ai-hrow__label" for="model-credential">API key</label>
+            <p class="ai-hrow__desc">Encrypted at rest in this workspace. Never shown again.</p>
+          </div>
+          <div class="ai-hrow__control">
+            <div class="ai-password-wrap ai-input-bounded">
+              <input
+                id="model-credential"
+                v-model="credential"
+                class="k-input ai-credential-input"
+                :class="{ 'k-input--eye': credential.trim().length > 0, 'ai-mono': showKey }"
+                :type="showKey ? 'text' : 'password'"
+                name="apiKey"
+                autocomplete="new-password"
+                :placeholder="credentialPlaceholder"
+                :disabled="locked"
+                aria-required="true"
+                :aria-invalid="fieldErrorTarget === 'key'"
+              >
+              <button
+                v-if="credential.trim().length > 0"
+                type="button"
+                class="ai-eye-btn"
+                :aria-label="showKey ? 'Hide key' : 'Show key'"
+                :title="showKey ? 'Hide key' : 'Show key'"
+                :disabled="locked"
+                @click="showKey = !showKey"
+              >
+                <EyeOff v-if="showKey" :size="15" :stroke-width="1.75" aria-hidden="true" />
+                <Eye v-else :size="15" :stroke-width="1.75" aria-hidden="true" />
+              </button>
+            </div>
 
             <InlineNotification v-if="fieldError" id="provider-connection-error" tone="error" :message="fieldError" />
-
-            <InlineNotification
-              v-if="verified && result"
-              tone="success"
-              :title="isHostAuth ? 'Host login configured' : harness ? 'Credential checked' : 'Provider access verified'"
-              :message="isHostAuth ? (result.message || 'Host login is configured for this harness.') : harness ? 'The login format passed validation.' : `${result.models.length} model${result.models.length === 1 ? '' : 's'} listed by ${current.label}.`"
-            />
-            <template v-else-if="result && !result.ok">
+            <template v-if="result && !result.ok">
               <InlineNotification tone="error" :message="result.error" />
               <TechnicalDetails compact :diagnostic="result.technicalDiagnostic" />
             </template>
 
-            <details class="ai-advanced" :open="connAdvancedOpen" @toggle="connAdvancedOpen = ($event.target as HTMLDetailsElement).open">
-              <summary>{{ harness ? 'Identity settings' : 'Connection settings' }} <span class="ai-muted">· Saved as <code>{{ summaryName }}</code></span></summary>
-              <label for="provider-connection-name" class="k-model-form-field">{{ harness ? 'Identity name' : 'Connection name' }}
-                <input id="provider-connection-name" v-model="name" class="k-input ai-mono" :placeholder="suggestedName" :disabled="locked" maxlength="253" autocomplete="off" :aria-invalid="fieldErrorTarget === 'name'" @input="nameTouched = true">
-                <span class="k-model-form-hint">Workspace resource name. Lowercase letters, numbers, and hyphens.</span>
-              </label>
-            </details>
-          </section>
+            <ConnectionNameDetails
+              v-model:name="name"
+              v-model:open="connAdvancedOpen"
+              :summary-name="summaryName"
+              :placeholder="suggestedName"
+              :disabled="locked"
+              :invalid="fieldErrorTarget === 'name'"
+              @touched="nameTouched = true"
+            />
+          </div>
+        </div>
+      </template>
 
-          <section v-if="!harness && verified" class="k-model-form-section" aria-labelledby="provider-models-heading">
-            <div class="k-model-form-row">
-              <h2 id="provider-models-heading" class="k-model-form-heading">Models to add</h2>
-              <span class="k-model-form-hint">{{ result?.models.length ?? 0 }} available</span>
-            </div>
-
-            <ModelPickerList v-model="selectedModels" :models="result?.models ?? []" :provider-type="current.type" :disabled="locked" />
-          </section>
+      <!-- Screen 8: Verified model selection workbench -->
+      <div v-else-if="!harness && verified" class="ai-wb-split">
+        <div class="ai-wb-left">
+          <div class="ai-row-between">
+            <span class="ai-section-label">Models</span>
+            <span class="ai-count">{{ result?.models.length ?? 0 }} available</span>
+          </div>
+          <ModelPickerList v-model="selectedModels" :models="result?.models ?? []" :provider-type="current.type" :disabled="locked" />
         </div>
 
-        <CreateGuidance
-          v-if="harness || !verified"
-          title="Connection summary"
-          :description="harness
-            ? 'Verify host login configuration before saving this identity for coding agents running on edge machines.'
-            : 'Verify your key to inspect available models and add them to this workspace in the same step.'"
-          values-heading="Connection details"
-          :values="[
-            { label: 'Provider', value: current.label },
-            { label: harness ? 'Target' : 'Endpoint', value: summaryEndpoint, technical: true },
-            { label: 'Resource name', value: summaryName, technical: true },
-            {
-              label: isHostAuth ? 'Authentication' : 'Secret',
-              value: isHostAuth
-                ? 'Host login (edge-managed, no workspace secret)'
-                : (resolvedName ? `${resolvedName}-key · ${effectiveSecretKey}` : 'Not set'),
-              technical: !isHostAuth,
-            },
-          ]"
-        />
-        <aside v-else class="k-create-guidance" aria-labelledby="connection-summary-heading">
-          <div class="k-model-form-row">
-            <h2 id="connection-summary-heading" class="k-model-form-heading">Connection summary</h2>
-            <StatusBadge :status="verificationBadge.label" :tone="verificationBadge.tone" />
-          </div>
-
-          <dl class="ai-summary-dl">
-            <div><dt>Provider</dt><dd>{{ current.label }}</dd></div>
-            <div>
-              <dt>{{ harness ? 'Target' : 'Endpoint' }}</dt>
-              <dd><code>{{ summaryEndpoint }}</code></dd>
-            </div>
-            <div><dt>Resource name</dt><dd><code>{{ summaryName }}</code></dd></div>
-            <div>
-              <dt>{{ isHostAuth ? 'Authentication' : 'Secret' }}</dt>
-              <dd v-if="isHostAuth">Host login (edge-managed, no workspace secret)</dd>
-              <dd v-else><code>{{ resolvedName ? `${resolvedName}-key · ${effectiveSecretKey}` : 'Not set' }}</code></dd>
-            </div>
-          </dl>
-
-          <div class="ai-aside-section">
-            <div class="k-model-form-row">
-              <h3 class="k-model-form-heading">Selected models</h3>
-              <span class="k-model-form-hint">{{ selectedModels.length }} selected</span>
-            </div>
-
-            <div v-if="!selectedModels.length" class="ai-aside-empty">
-              <p class="ai-aside-empty__title">No models selected</p>
-              <p class="k-model-form-hint">Select models from the catalog on the left to enable them right away, or choose <strong>Save provider only</strong> below.</p>
-            </div>
-
-            <template v-else>
-              <ul class="ai-selection-list" aria-label="Models staged to add">
-                <li v-for="id in selectedModels" :key="id" class="ai-selection-item">
-                  <code class="ai-selection-id" :title="id">{{ id }}</code>
-                  <div class="ai-selection-actions">
-                    <button
-                      type="button"
-                      class="ai-selection-default"
-                      :class="{ 'is-default': makeDefault && defaultModelID === id }"
-                      :aria-pressed="makeDefault && defaultModelID === id"
-                      :title="makeDefault && defaultModelID === id ? 'Workspace default model (click to unset)' : `Make ${id} workspace default`"
-                      :disabled="locked"
-                      @click="toggleDefaultFor(id)"
-                    >
-                      <Star :size="13" :stroke-width="1.8" aria-hidden="true" />
-                      <span>{{ makeDefault && defaultModelID === id ? 'Default' : 'Set default' }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="ai-selection-remove"
-                      :aria-label="`Remove ${id}`"
-                      :title="`Remove ${id}`"
-                      :disabled="locked"
-                      @click="removeSelected(id)"
-                    >
-                      <X :size="14" :stroke-width="1.8" aria-hidden="true" />
-                    </button>
-                  </div>
-                </li>
-              </ul>
-
-              <div class="ai-aside-settings">
-                <ModelSettingsFields v-model="settings" :provider-type="current.type" :disabled="locked" :errors="settingsErrors" :hide-display-name="selectedModels.length > 1" />
-              </div>
-            </template>
-          </div>
-        </aside>
+        <ModelSelectionQueue
+          :selected="selectedModels"
+          title="Selected"
+          aria-label="Selected models"
+          empty-hint="Select models on the left to enable them right away, or connect this provider now and add models later."
+          footer-hint="Display names, reasoning effort, and pricing can be edited after connecting."
+          :make-default="makeDefault"
+          :default-model-id="defaultModelID"
+          :disabled="locked"
+          @toggle-default="toggleDefaultFor"
+          @remove="removeSelected"
+        >
+          <template #footer>
+            <ConnectionNameDetails
+              v-model:name="name"
+              v-model:open="connAdvancedOpen"
+              :summary-name="summaryName"
+              :placeholder="suggestedName"
+              :disabled="locked"
+              :invalid="fieldErrorTarget === 'name'"
+              @touched="nameTouched = true"
+            />
+            <InlineNotification v-if="fieldError" tone="error" :message="fieldError" />
+          </template>
+        </ModelSelectionQueue>
       </div>
 
-      <footer class="k-create-actions k-create-actions--split">
-        <InlineNotification v-if="saveError" tone="error" :message="saveError" />
-        <div class="ai-create-actions__left">
-          <button v-if="!harness && verified" type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="save({ skipModels: true })">Save provider only</button>
-          <button v-else-if="result && !result.ok" type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="save({ skipVerification: true, skipModels: true })">Save without verifying</button>
+      <!-- Screen 13: Edge CLI login -->
+      <template v-else>
+        <div class="ai-hrow">
+          <div class="ai-hrow__meta">
+            <span class="ai-hrow__label">CLI agent</span>
+            <p class="ai-hrow__desc">Uses the signed-in session on your edge machine. No API key is stored.</p>
+          </div>
+          <div class="ai-hrow__control">
+            <div class="ai-cli-grid" role="radiogroup" aria-label="CLI agent">
+              <div
+                v-for="(item, index) in presets"
+                :key="item.id"
+                class="ai-cli-card"
+                :class="{ 'is-selected': preset === item.id }"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  class="ai-cli-card__select"
+                  :aria-checked="preset === item.id"
+                  :tabindex="preset === item.id ? 0 : -1"
+                  :disabled="locked"
+                  @click="preset = item.id"
+                  @keydown="onPresetKeydown($event, index)"
+                >
+                  <span class="ai-cli-card__identity">
+                    <AIProviderBrandIcon v-if="brandForPreset(item.id)" :brand="brandForPreset(item.id)" :size="15" />
+                    <Server v-else :size="15" :stroke-width="1.75" aria-hidden="true" />
+                    <span>{{ shortPresetLabel(item.id, item.label) }}</span>
+                  </span>
+                  <span class="ai-radio-circle" aria-hidden="true">
+                    <span v-if="preset === item.id" class="ai-radio-dot" />
+                  </span>
+                </button>
+                <div class="ai-cmd-row">
+                  <code>{{ harnessNativeLoginCommand(item.type) }}</code>
+                  <button
+                    type="button"
+                    class="ai-cmd-copy"
+                    :aria-label="`Copy command ${harnessNativeLoginCommand(item.type)}`"
+                    :title="`Copy ${harnessNativeLoginCommand(item.type)}`"
+                    :disabled="locked"
+                    @click="copyLoginCommand(harnessNativeLoginCommand(item.type))"
+                  >
+                    <Check v-if="copiedCommand === harnessNativeLoginCommand(item.type)" :size="13" :stroke-width="2.2" aria-hidden="true" />
+                    <Copy v-else :size="13" :stroke-width="1.8" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
-        <div class="ai-create-actions__right">
+
+        <div class="ai-hrow ai-hrow--compact">
+          <div class="ai-hrow__meta">
+            <span class="ai-hrow__label">Connected edges</span>
+            <p class="ai-hrow__desc">Edges are chosen per agent — no edge is pinned here.</p>
+          </div>
+          <div class="ai-hrow__control">
+            <div class="ai-edge-status">
+              <span :class="edgeStatusKind === 'ready' ? 'ai-status-ok' : 'ai-status-muted'">
+                <Check v-if="edgeStatusKind === 'ready'" :size="13" :stroke-width="2.4" aria-hidden="true" />
+                <span>{{ edgeStatusText }}</span>
+              </span>
+              <template v-if="edgeStatusKind === 'ready'">
+                <span class="ai-sep" aria-hidden="true">·</span>
+                <span class="ai-hint">{{ selectedEdgeInfo.readyEdges.join(', ') }}</span>
+              </template>
+              <template v-else-if="edgeStatusKind === 'none'">
+                <span class="ai-sep" aria-hidden="true">·</span>
+                <span class="ai-hint">You can still connect this CLI login now and sign in on an edge later.</span>
+              </template>
+              <template v-else-if="edgeStatusKind === 'login'">
+                <span class="ai-sep" aria-hidden="true">·</span>
+                <span class="ai-hint">Run <code>{{ selectedLoginCommand }}</code> on {{ selectedEdgeInfo.loginRequiredEdges.join(', ') }}.</span>
+              </template>
+              <template v-else-if="edgeStatusKind === 'not-ready'">
+                <span class="ai-sep" aria-hidden="true">·</span>
+                <span class="ai-hint">{{ selectedEdgeInfo.notReadyEdges.join(', ') }} — check that the CLI is installed and signed in (<code>{{ selectedLoginCommand }}</code>).</span>
+              </template>
+              <template v-else-if="edgeStatusKind === 'missing'">
+                <span class="ai-sep" aria-hidden="true">·</span>
+                <span class="ai-hint">Run <code>{{ selectedLoginCommand }}</code> on the edge machine where this agent will run.</span>
+              </template>
+            </div>
+
+            <InlineNotification v-if="fieldError" tone="error" :message="fieldError" />
+            <template v-if="result && !result.ok">
+              <InlineNotification tone="error" :message="result.error" />
+              <TechnicalDetails compact :diagnostic="result.technicalDiagnostic" />
+            </template>
+
+            <ConnectionNameDetails
+              v-model:name="name"
+              v-model:open="connAdvancedOpen"
+              :summary-name="summaryName"
+              :placeholder="suggestedName"
+              :disabled="locked"
+              :invalid="fieldErrorTarget === 'name'"
+              @touched="nameTouched = true"
+            />
+          </div>
+        </div>
+      </template>
+
+      <footer class="ai-surface__footer">
+        <div v-if="saveError || (!harness && !verified && result && !result.ok)" class="ai-surface__footer-left">
+          <InlineNotification v-if="saveError" tone="error" :message="saveError" />
+          <button
+            v-if="!harness && !verified && result && !result.ok"
+            type="button"
+            class="k-btn k-btn--ghost"
+            :disabled="locked"
+            @click="save({ skipVerification: true, skipModels: true })"
+          >Save without verifying</button>
+        </div>
+        <div class="ai-surface__footer-right">
           <button type="button" class="k-btn k-btn--ghost" :disabled="locked" @click="cancel">Cancel</button>
-          <button type="submit" class="k-btn k-btn--primary" :disabled="locked || (!isHostAuth && !credential.trim())" :aria-busy="locked || undefined">
+          <button
+            type="submit"
+            class="k-btn k-btn--primary ai-btn-primary"
+            :disabled="locked || (!harness && !credential.trim())"
+            :aria-busy="locked || undefined"
+          >
             <Loader2 v-if="locked" :size="14" class="k-spin" aria-hidden="true" />
             {{ primaryLabel }}
           </button>

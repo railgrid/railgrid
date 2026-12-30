@@ -130,7 +130,7 @@ function handleCardAction(row: { id: string; item: Model }, actionID: string) {
         <h2 class="k-resource-page__title">Models</h2>
         <p class="k-resource-page__subtitle">Assign models to agents and apps. Each model shows the provider connection it is served from; the default is used where nothing names a model.</p>
       </div>
-      <div v-if="!showFirstRun" class="k-resource-page__header-side">
+      <div v-if="(models.loaded.value && providers.loaded.value && !showFirstRun) || Boolean(models.error.value)" class="k-resource-page__header-side">
         <div class="k-resource-page__actions">
           <a class="k-btn" :class="showFirstModel ? 'k-btn--ghost' : 'k-btn--primary'" :href="addonHref('create/model')" @click="follow($event, 'create/model')"><Plus :stroke-width="1.75" aria-hidden="true" /> Add model</a>
         </div>

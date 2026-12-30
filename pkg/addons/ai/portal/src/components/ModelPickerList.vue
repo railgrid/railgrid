@@ -1,14 +1,15 @@
-<!-- Searchable multi-select model catalog with curated recommendations,
-     already-added guards, and manual exact-ID entry fallback. -->
+<!-- Searchable single-column multi-select model catalog with curated
+     recommendations, already-added guards, and manual exact-ID entry fallback. -->
 <script setup lang="ts">
-import { Check, Loader2, RefreshCw } from 'lucide-vue-next'
+import { Check, Loader2, RefreshCw, Search } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { filterModelCatalog, recommendedModelsFor } from '../model-picker'
 import type { ProviderType } from '../types'
 
 interface PickerRow {
   id: string
-  badge?: { text: string; variant: 'accent' | 'success' | 'muted' }
+  added?: boolean
+  badge?: { text: string; variant: 'muted' }
 }
 
 interface PickerGroup {
@@ -47,7 +48,7 @@ const recommended = computed(() => recommendedModelsFor(props.providerType, prop
 const filtered = computed(() => filterModelCatalog(props.models, query.value, recommended.value))
 
 function rowFor(id: string, defaultBadge?: PickerRow['badge']): PickerRow {
-  if (addedSet.value.has(id)) return { id, badge: { text: 'Added', variant: 'success' } }
+  if (addedSet.value.has(id)) return { id, added: true }
   return defaultBadge ? { id, badge: defaultBadge } : { id }
 }
 
@@ -57,13 +58,13 @@ const groups = computed<PickerGroup[]>(() => {
     result.push({
       key: 'recommended',
       label: 'Recommended',
-      items: filtered.value.recommended.map(id => rowFor(id, { text: 'Recommended', variant: 'accent' })),
+      items: filtered.value.recommended.map(id => rowFor(id)),
     })
   }
   if (filtered.value.others.length) {
     result.push({
       key: 'others',
-      label: filtered.value.recommended.length ? 'All listed models' : 'Available models',
+      label: filtered.value.recommended.length ? 'Other listed models' : 'Available models',
       items: filtered.value.others.map(id => rowFor(id)),
     })
   }
@@ -107,40 +108,42 @@ function onSearchEnter() {
 }
 
 const searchPlaceholder = computed(() => props.models.length
-  ? `Filter ${props.models.length} model${props.models.length === 1 ? '' : 's'} or enter an exact ID…`
+  ? 'Filter models or enter a custom ID…'
   : 'Enter an exact model ID…')
 </script>
 
 <template>
   <div class="ai-picker">
     <div class="ai-picker__search">
-      <input
-        v-model="query"
-        type="search"
-        class="k-input"
-        :placeholder="searchPlaceholder"
-        aria-label="Filter models or enter an exact model ID"
-        :disabled="disabled"
-        @keydown.enter.prevent="onSearchEnter"
-      >
+      <div class="ai-search-wrap">
+        <Search class="ai-search-icon" :size="15" :stroke-width="1.75" aria-hidden="true" />
+        <input
+          v-model="query"
+          type="search"
+          class="k-input ai-search-input"
+          :placeholder="searchPlaceholder"
+          aria-label="Filter models or enter a custom model ID"
+          :disabled="disabled"
+          @keydown.enter.prevent="onSearchEnter"
+        >
+      </div>
       <button
         v-if="showRefresh"
         type="button"
-        class="k-icon-action"
-        aria-label="Refresh models"
-        title="Refresh models"
+        class="k-btn k-btn--ghost ai-picker__refresh"
         :disabled="disabled || refreshing"
         :aria-busy="refreshing || undefined"
         @click="emit('refresh')"
       >
-        <Loader2 v-if="refreshing" class="k-spin" aria-hidden="true" />
-        <RefreshCw v-else :stroke-width="1.75" aria-hidden="true" />
+        <Loader2 v-if="refreshing" :size="14" class="k-spin" aria-hidden="true" />
+        <RefreshCw v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
+        <span>{{ refreshing ? 'Refreshing…' : 'Refresh' }}</span>
       </button>
     </div>
 
     <div class="ai-picker__list" role="listbox" aria-multiselectable="true" aria-label="Models">
-      <template v-for="group in groups" :key="group.key">
-        <div class="ai-picker__group">{{ group.label }}</div>
+      <template v-for="(group, groupIndex) in groups" :key="group.key">
+        <div class="ai-picker__group" :class="{ 'ai-picker__group--mid': groupIndex > 0 }">{{ group.label }}</div>
         <div class="ai-picker__items" role="group" :aria-label="group.label">
           <button
             v-for="item in group.items"
@@ -148,26 +151,24 @@ const searchPlaceholder = computed(() => props.models.length
             type="button"
             role="option"
             class="ai-picker__row"
-            :class="{ 'is-selected': selectedSet.has(item.id) }"
+            :class="{ 'is-selected': selectedSet.has(item.id), 'is-added': item.added }"
             :aria-selected="selectedSet.has(item.id)"
-            :disabled="disabled || addedSet.has(item.id)"
+            :disabled="disabled || Boolean(item.added)"
             @click="toggle(item.id)"
           >
             <span class="ai-picker__row-main">
               <span
                 class="ai-picker__check"
-                :class="{ 'is-checked': selectedSet.has(item.id) || addedSet.has(item.id) }"
+                :class="{ 'is-added': item.added, 'is-checked': !item.added && selectedSet.has(item.id) }"
                 aria-hidden="true"
               >
-                <Check v-if="selectedSet.has(item.id) || addedSet.has(item.id)" :size="12" :stroke-width="2.5" />
+                <Check v-if="item.added || selectedSet.has(item.id)" :size="11" :stroke-width="2.8" />
               </span>
               <code class="ai-picker__id">{{ item.id }}</code>
             </span>
-            <span v-if="item.badge" class="ai-picker__meta">
-              <span
-                class="k-badge k-badge--label"
-                :class="item.badge.variant === 'success' ? 'k-badge--success' : item.badge.variant === 'accent' ? 'ai-picker__tag--accent' : 'k-badge--muted'"
-              >{{ item.badge.text }}</span>
+            <span v-if="item.added" class="ai-picker__added-label">Added</span>
+            <span v-else-if="item.badge" class="ai-picker__meta">
+              <span class="k-badge k-badge--label k-badge--muted">{{ item.badge.text }}</span>
             </span>
           </button>
         </div>

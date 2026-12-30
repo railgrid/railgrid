@@ -1551,7 +1551,7 @@ const connectGuidance = computed(() => {
 
   <!-- the list -->
   <ResourcePage v-else title="Tool connections" variant="collection" subtitle="Connections give agents and apps reusable access to external tools.">
-    <template v-if="!showFirstRun" #actions>
+    <template v-if="(connections.loaded.value && !showFirstRun) || Boolean(connections.error.value)" #actions>
       <a class="k-btn k-btn--primary" :href="addonHref('create/tool')" @click="follow($event, 'create/tool')"><Plus :stroke-width="1.75" aria-hidden="true" /> New connection</a>
     </template>
     <InlineNotification v-if="actionError" tone="error" :message="actionError" dismissible @dismiss="actionError = null" />

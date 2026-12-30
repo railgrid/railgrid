@@ -74,6 +74,15 @@ function yamlNodeNonEmpty(node: Node | null): boolean {
   return false
 }
 
+/** Strip leading YAML frontmatter when present, returning the raw markdown body. */
+export function stripSkillFrontmatter(document: string): string {
+  try {
+    return splitFrontmatter(document).body
+  } catch {
+    return document.replace(/^\uFEFF/u, '')
+  }
+}
+
 /** Parse the constrained SKILL.md frontmatter fields shared with the SDK. */
 export function parseSkillDocument(document: string): ParsedSkillDocument {
   if (bytes(document) > MAX_DOCUMENT_BYTES) throw new Error(`SKILL.md must be ${MAX_DOCUMENT_BYTES / 1024} KiB or smaller.`)

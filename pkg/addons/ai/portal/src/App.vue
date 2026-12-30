@@ -52,8 +52,24 @@ const tabs = computed(() => ([
   { id: 'tools', label: 'Tool connections', icon: Wrench },
 ] as Array<{ id: Section; label: string; icon: typeof Cpu }>).map(tab => ({ ...tab, href: addonHref(tab.id) })))
 const showTabs = computed(() => route.value.view === 'list')
+const providerReturnTarget = ref<'models' | 'providers'>(
+  route.value.section === 'providers' && route.value.view === 'create' && route.value.family === 'harness'
+    ? 'providers'
+    : 'models',
+)
+watch(
+  route,
+  current => {
+    if (current.section === 'providers' && current.view === 'create') return
+    providerReturnTarget.value = current.section === 'providers' ? 'providers' : 'models'
+  },
+  { immediate: true },
+)
 const key = computed(() => `${generation.value}:${props.ctx?.subPath ?? ''}`)
 const assistantAvailable = computed(() => Boolean(props.ctx?.assistantAvailable && props.ctx?.askAssistant))
+const hideAssistantOverlay = computed(() =>
+  route.value.view === 'create' && (route.value.section === 'providers' || route.value.section === 'models'),
+)
 
 function askAssistant(draft: string) {
   props.ctx?.askAssistant?.(draft)
@@ -91,7 +107,16 @@ watch(
   { immediate: true },
 )
 
+watch(
+  [() => props.ctx, hideAssistantOverlay],
+  ([ctx, hidden]) => {
+    ctx?.setAssistantOverlay?.(hidden ? 'hidden' : 'default')
+  },
+  { immediate: true },
+)
+
 onBeforeUnmount(() => {
+  props.ctx?.setAssistantOverlay?.('default')
   props.ctx?.publishViewState?.(null)
 })
 
@@ -119,8 +144,8 @@ function navigate(path: string, replace = false) {
       </template>
 
       <template v-else-if="route.section === 'providers'">
-        <ProviderEditor v-if="route.view === 'create'" :key="key" :family="route.family"
-          @cancel="navigate('providers', true)"
+        <ProviderEditor v-if="route.view === 'create'" :key="`${generation}:create-provider`" :family="route.family" :return-to="providerReturnTarget"
+          @cancel="navigate(providerReturnTarget, true)"
           @saved="(providerName: string, modelNames: string[]) => navigate(modelNames.length === 1 ? `models/${encodeURIComponent(modelNames[0])}` : modelNames.length > 1 ? 'models' : `providers/${encodeURIComponent(providerName)}`, true)"
           @navigate="(p: string) => navigate(p)" />
         <ProviderDetail v-else-if="route.view === 'detail'" :key="key" :name="route.name" @navigate="navigate" />
