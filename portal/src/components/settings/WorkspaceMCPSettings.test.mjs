@@ -56,3 +56,13 @@ test('WorkspaceMCPSettings uses modal token creation, quiet tools disclosure, an
   assert.match(source, /Expand all/)
   assert.doesNotMatch(source, /\beyebrow=/)
 })
+
+test('TenantSettingsPage orders both Workspace and Organization nav groups as General, Members, then other sections', () => {
+  const source = read('../../pages/TenantSettingsPage.vue')
+  const start = source.indexOf('const settingsNavGroups = computed')
+  const end = source.indexOf('const pageTitle = computed', start)
+  assert.ok(start >= 0 && end > start)
+  const block = source.slice(start, end)
+  const ids = [...block.matchAll(/id:\s*'(ws-[a-z]+|org-[a-z]+)'/g)].map((m) => m[1])
+  assert.deepEqual(ids, ['ws-general', 'ws-members', 'ws-mcp', 'org-general', 'org-members', 'org-workspaces', 'org-billing'])
+})

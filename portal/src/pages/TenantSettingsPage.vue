@@ -189,20 +189,20 @@ const settingsNavGroups = computed<SettingsNavGroup[]>(() => {
       active: activeSection.value === 'org-general',
     },
     {
-      id: 'org-workspaces',
-      label: 'Workspaces',
-      to: scopePath('/settings/organizations/workspaces'),
-      icon: 'workspaces',
-      active: activeSection.value === 'org-workspaces',
-      count: workspaceListLoaded.value ? workspaces.value.length : null,
-    },
-    {
       id: 'org-members',
       label: 'Members',
       to: scopePath('/settings/organizations/members'),
       icon: 'members',
       active: activeSection.value === 'org-members',
       count: !isPersonalOrg.value && orgMembersHasSnapshot.value ? orgMembers.value.length : null,
+    },
+    {
+      id: 'org-workspaces',
+      label: 'Workspaces',
+      to: scopePath('/settings/organizations/workspaces'),
+      icon: 'workspaces',
+      active: activeSection.value === 'org-workspaces',
+      count: workspaceListLoaded.value ? workspaces.value.length : null,
     },
   ]
   if (billingInstalled.value) {
