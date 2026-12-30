@@ -458,6 +458,10 @@ body {
   background: var(--railgrid-btn-surface);
 }
 
+.theme-btn-provider.has-last-used {
+  padding: 8px 90px;
+}
+
 .dex-error-box {
   margin: 16px 0;
   padding: 10px 14px;
@@ -571,6 +575,7 @@ body {
   font-size: 12px;
   line-height: 1.5;
   text-align: center;
+  text-wrap: balance;
 }
 
 form {
@@ -582,10 +587,14 @@ button {
   font: inherit;
 }
 
-@media (max-width: 380px) {
+@media (max-width: 400px) {
   .theme-btn-provider.has-last-used {
     justify-content: flex-start;
-    padding-right: 84px;
+    padding: 8px 90px 8px 16px;
+  }
+
+  .theme-btn-provider.has-last-used .dex-btn-text {
+    text-align: left;
   }
 }
 
