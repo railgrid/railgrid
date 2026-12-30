@@ -301,8 +301,10 @@ func (r *reconciler) fail(ctx context.Context, cl client.Client, ar *extensionsv
 }
 
 // finalize removes what the request made: the add-on's binding here, then
-// its workspace, which waits while another workspace binds it. The
-// finalizer goes once the stored Workspace is gone.
+// its workspace, which waits while another workspace binds it. The workspace's
+// own binding is unbound even if the stored Workspace is already terminating
+// or gone, so no orphaned APIBinding stays behind. The finalizer goes once the
+// stored Workspace is gone and the binding here has been unbound.
 func (r *reconciler) finalize(ctx context.Context, cl client.Client, ar *extensionsv1alpha1.AddonRequest, cluster, org, team string) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(ar, extensionsv1alpha1.AddonRequestFinalizer) {
 		return ctrl.Result{}, nil
@@ -311,14 +313,20 @@ func (r *reconciler) finalize(ctx context.Context, cl client.Client, ar *extensi
 		ws, err := r.ext.StoredAddonWorkspace(ctx, ar.Status.Addon)
 		switch {
 		case apierrors.IsNotFound(err):
+			if err := r.ext.UnbindAddon(ctx, org, team, ar.Status.Addon); err != nil && !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, r.note(ctx, cl, ar, err)
+			}
 		case err != nil:
 			return ctrl.Result{}, err
 		case !madeBy(ws, cluster, ar):
 		case ws.DeletionTimestamp != nil:
+			if err := r.ext.UnbindAddon(ctx, org, team, ar.Status.Addon); err != nil && !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, r.note(ctx, cl, ar, err)
+			}
 			// Its removal is an event of the stored Workspace.
 			return ctrl.Result{}, nil
 		default:
-			if err := r.ext.UnbindAddon(ctx, org, team, ar.Status.Addon); err != nil {
+			if err := r.ext.UnbindAddon(ctx, org, team, ar.Status.Addon); err != nil && !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, r.note(ctx, cl, ar, err)
 			}
 			if err := r.ext.DeleteAddonWorkspace(ctx, org, ws.Name, ws.UID); err != nil {

@@ -70,6 +70,14 @@ import (
 // it to one intent and the token makes each retry distinct.
 const retryPendingCommitAnnotation = "apps.ai.railgrid.ai/retry-pending-commit"
 
+// skipCICommitsAnnotation opts a Project's automatic workspace commits out of
+// triggering CI builds by adding "[skip ci]" to the commit subject when set to
+// "true". It defaults to false so promotion CI builds run as usual.
+const (
+	skipCICommitsAnnotation = "apps.ai.railgrid.ai/skip-ci-commits"
+	skipCIToken             = "[skip ci]"
+)
+
 const (
 	repositoryCommitFailedReason     = "RepositoryCommitFailed"
 	repositoryCommitFailedMessage    = "The RepositoryCommit failed. Railgrid will automatically retry these dirty source files after a 30-second cooldown."
@@ -284,6 +292,9 @@ func (r *Reconciler) commitWorkspace(ctx context.Context, c client.Client, scope
 		return commitOutcome{dirty: true, retry: true}, nil
 	}
 	message := commitMessage(writtenPaths, bundle.deletePaths)
+	if shouldSkipCICommits(p) {
+		message = appendSkipCI(message)
+	}
 	requestID := uuid.NewString()
 	code := r.code()
 	staged, err := code.StageBundle(ctx, codecommit.Request{
@@ -901,8 +912,11 @@ const (
 )
 
 const (
-	// commitMessageMaxLength keeps generated messages under the
-	// RepositoryCommit spec.message limit (512 characters) with headroom.
+	// repositoryCommitMessageMaxLength is RepositoryCommit spec.message's
+	// hard API limit (512 characters).
+	repositoryCommitMessageMaxLength = 512
+	// commitMessageMaxLength keeps generated messages under
+	// repositoryCommitMessageMaxLength with headroom.
 	commitMessageMaxLength = 480
 	// commitSubjectMaxLength bounds the subject so the body always has room
 	// for at least the "… and N more" line.
@@ -969,6 +983,35 @@ func commitMessage(writePaths, deletePaths []string) string {
 		listed++
 	}
 	return message + more(total-listed)
+}
+
+// shouldSkipCICommits reports whether p opted into appending [skip ci] to its
+// automatic workspace commits.
+func shouldSkipCICommits(p *appsv1alpha1.Project) bool {
+	return p != nil && strings.EqualFold(strings.TrimSpace(p.Annotations[skipCICommitsAnnotation]), "true")
+}
+
+// appendSkipCI places "[skip ci]" on the commit subject line while keeping
+// the message within RepositoryCommit's 512-character spec.message limit.
+func appendSkipCI(message string) string {
+	if strings.Contains(strings.ToLower(message), skipCIToken) {
+		return message
+	}
+	subject, body, hasBody := strings.Cut(message, "\n")
+	suffix := " " + skipCIToken
+	subject = truncateRunes(subject, commitSubjectMaxLength-utf8.RuneCountInString(suffix)) + suffix
+	if !hasBody {
+		return subject
+	}
+	out := subject + "\n" + body
+	if utf8.RuneCountInString(out) <= repositoryCommitMessageMaxLength {
+		return out
+	}
+	room := repositoryCommitMessageMaxLength - utf8.RuneCountInString(subject) - 1
+	if room <= 0 {
+		return subject
+	}
+	return subject + "\n" + truncateRunes(body, room)
 }
 
 // truncateRunes shortens s to at most n characters, marking the cut.

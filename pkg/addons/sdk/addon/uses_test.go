@@ -101,3 +101,133 @@ func TestUsesAreValidated(t *testing.T) {
 		t.Fatalf("a valid Use: %v", err)
 	}
 }
+
+func TestUseOptionalRequirementsAndValidation(t *testing.T) {
+	worksuiteUse := func(optional bool) Use {
+		return Use{
+			Addon:    "worksuite",
+			Group:    "worksuite.railgrid.ai",
+			Optional: optional,
+			Resources: []UsedResource{
+				{Resource: "documentlibraries", Verbs: []string{"get", "list"}},
+				{Resource: "documentlibraries/create-document", Verbs: []string{"create"}},
+			},
+		}
+	}
+
+	t.Run("Use.Optional emits optional requirement and claims without duplicating Spec.Requires", func(t *testing.T) {
+		a := widgetsAddon(nil)
+		a.Uses = []Use{edgesUse, worksuiteUse(true)}
+		if err := a.validate(); err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		got := a.requires()
+		want := []extensionsv1alpha1.AddonRequirement{
+			{Name: "edges", Optional: false},
+			{Name: "worksuite", Optional: true},
+		}
+		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("requires = %+v, want %+v", got, want)
+		}
+		files, err := a.Generate()
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		export, err := install.LoadAPIExport(files)
+		if err != nil {
+			t.Fatalf("LoadAPIExport: %v", err)
+		}
+		claims, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
+		found := map[string]bool{}
+		for _, raw := range claims {
+			claim := raw.(map[string]any)
+			if claim["group"] == "worksuite.railgrid.ai" {
+				found[claim["resource"].(string)] = true
+			}
+		}
+		if !found["documentlibraries"] || !found["documentlibraries/create-document"] {
+			t.Fatalf("claims = %v, want worksuite resources claimed", claims)
+		}
+	})
+
+	t.Run("backwards compatible when Spec.Requires sets Optional:true and Use.Optional is false", func(t *testing.T) {
+		a := widgetsAddon(nil)
+		a.Spec.Requires = []extensionsv1alpha1.AddonRequirement{{Name: "worksuite", Optional: true}}
+		a.Uses = []Use{worksuiteUse(false)}
+		if err := a.validate(); err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		got := a.requires()
+		if len(got) != 1 || got[0] != (extensionsv1alpha1.AddonRequirement{Name: "worksuite", Optional: true}) {
+			t.Fatalf("requires = %+v, want single optional worksuite requirement", got)
+		}
+	})
+
+	t.Run("deduplicates when both Spec.Requires and Use set Optional:true", func(t *testing.T) {
+		a := widgetsAddon(nil)
+		a.Spec.Requires = []extensionsv1alpha1.AddonRequirement{{Name: "worksuite", Optional: true}, {Name: "ai"}}
+		a.Uses = []Use{worksuiteUse(true)}
+		if err := a.validate(); err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		got := a.requires()
+		want := []extensionsv1alpha1.AddonRequirement{
+			{Name: "worksuite", Optional: true},
+			{Name: "ai", Optional: false},
+		}
+		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("requires = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("deduplicates multiple Uses of the same optional add-on", func(t *testing.T) {
+		a := widgetsAddon(nil)
+		a.Uses = []Use{
+			worksuiteUse(true),
+			{
+				Addon:    "worksuite",
+				Group:    "docs.worksuite.railgrid.ai",
+				Optional: true,
+				Resources: []UsedResource{
+					{Resource: "documents", Verbs: []string{"get"}},
+				},
+			},
+		}
+		if err := a.validate(); err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		got := a.requires()
+		if len(got) != 1 || got[0] != (extensionsv1alpha1.AddonRequirement{Name: "worksuite", Optional: true}) {
+			t.Fatalf("requires = %+v, want single optional worksuite requirement", got)
+		}
+	})
+
+	t.Run("rejects Use.Optional:true contradicting Spec.Requires Optional:false", func(t *testing.T) {
+		a := widgetsAddon(nil)
+		a.Spec.Requires = []extensionsv1alpha1.AddonRequirement{{Name: "worksuite", Optional: false}}
+		a.Uses = []Use{worksuiteUse(true)}
+		err := a.validate()
+		if err == nil || !strings.Contains(err.Error(), "spec.requires marks worksuite as required") {
+			t.Fatalf("got %v, want contradiction error for worksuite", err)
+		}
+	})
+
+	t.Run("rejects Uses of the same add-on disagreeing on Optional", func(t *testing.T) {
+		a := widgetsAddon(nil)
+		a.Uses = []Use{
+			worksuiteUse(true),
+			{
+				Addon:    "worksuite",
+				Group:    "docs.worksuite.railgrid.ai",
+				Optional: false,
+				Resources: []UsedResource{
+					{Resource: "documents", Verbs: []string{"get"}},
+				},
+			},
+		}
+		err := a.validate()
+		if err == nil || !strings.Contains(err.Error(), "disagree on Optional") {
+			t.Fatalf("got %v, want Optional disagreement error", err)
+		}
+	})
+}

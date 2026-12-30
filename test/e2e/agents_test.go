@@ -164,7 +164,9 @@ func (a coreAddonInstalled) serve(t *testing.T, name string, env ...string) {
 }
 
 // coreAddonBind binds an add-on in a workspace and waits for kcp to apply every
-// claim its export declares.
+// permission claim its export declares that applies to the workspace (built-in
+// claims with no identityHash, plus cross-export claims served by a bound
+// non-terminating add-on or hub controller export).
 func coreAddonBind(t *testing.T, who *caller, scope, cluster, addon, exportName string) {
 	t.Helper()
 	if _, err := who.addonBindings(t, scope).Create(t.Context(), object(extensionsv1alpha1.SchemeGroupVersion.String(), "AddonBinding", addon, nil), metav1.CreateOptions{}); err != nil {
@@ -172,17 +174,65 @@ func coreAddonBind(t *testing.T, who *caller, scope, cluster, addon, exportName 
 	}
 	apiBindings := schema.GroupVersionResource{Group: "apis.kcp.io", Version: "v1alpha2", Resource: "apibindings"}
 	wait(t, "the permission claims of the "+addon+" binding in "+scope+" to apply", func(ctx context.Context) (bool, error) {
-		binding, err := kcpAdmin(t, cluster).Resource(apiBindings).Get(ctx, addon, metav1.GetOptions{})
+		list, err := kcpAdmin(t, cluster).Resource(apiBindings).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return false, err
 		}
-		applied, _, _ := unstructured.NestedSlice(binding.Object, "status", "appliedPermissionClaims")
+		type servedKey struct{ group, identity string }
+		served := map[servedKey]bool{}
+		var target *unstructured.Unstructured
+		for i := range list.Items {
+			b := &list.Items[i]
+			if b.GetName() == addon {
+				target = b
+			}
+			if b.GetDeletionTimestamp() != nil {
+				continue
+			}
+			isAddon := b.GetLabels()[extensionsv1alpha1.AddonLabel] == b.GetName()
+			exportPath, _, _ := unstructured.NestedString(b.Object, "spec", "reference", "export", "path")
+			isHub := exportPath == "root:railgrid:system:controllers"
+			if !isAddon && !isHub {
+				continue
+			}
+			bound, _, _ := unstructured.NestedSlice(b.Object, "status", "boundResources")
+			for _, raw := range bound {
+				r, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				group, _, _ := unstructured.NestedString(r, "group")
+				id, _, _ := unstructured.NestedString(r, "schema", "identityHash")
+				if id != "" {
+					served[servedKey{group, id}] = true
+				}
+			}
+		}
+		if target == nil {
+			return false, fmt.Errorf("APIBinding %s not created yet", addon)
+		}
+		if phase, _, _ := unstructured.NestedString(target.Object, "status", "phase"); phase != "Bound" {
+			return false, fmt.Errorf("APIBinding %s phase = %q, want Bound", addon, phase)
+		}
+		applied, _, _ := unstructured.NestedSlice(target.Object, "status", "appliedPermissionClaims")
 		export, err := kcpAdmin(t, "root:railgrid:system:addons:"+addon).Resource(apiExportsGVR).Get(ctx, exportName, metav1.GetOptions{})
 		if err != nil {
 			return false, err
 		}
 		declared, _, _ := unstructured.NestedSlice(export.Object, "spec", "permissionClaims")
-		return len(applied) == len(declared), fmt.Errorf("%d of %d claims applied: %v", len(applied), len(declared), binding.Object["status"])
+		expected := 0
+		for _, raw := range declared {
+			c, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, _, _ := unstructured.NestedString(c, "identityHash")
+			group, _, _ := unstructured.NestedString(c, "group")
+			if id == "" || served[servedKey{group, id}] {
+				expected++
+			}
+		}
+		return len(applied) == expected, fmt.Errorf("%d of %d expected claims applied (%d declared): %v", len(applied), expected, len(declared), target.Object["status"])
 	})
 }
 

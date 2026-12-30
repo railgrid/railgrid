@@ -276,7 +276,11 @@ func (b *Bootstrapper) EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, 
 	if err != nil {
 		return false, fmt.Errorf("creating workspace client: %w", err)
 	}
-	binding, err := b.addonBinding(ctx, orgUUID, addon, export)
+	served, err := workspaceServedClaimGroups(ctx, client)
+	if err != nil {
+		return false, fmt.Errorf("listing bindings in %s/%s: %w", orgUUID, wsUUID, err)
+	}
+	binding, err := b.addonBindingFor(ctx, orgUUID, addon, export, served)
 	if err != nil {
 		return false, err
 	}
@@ -284,10 +288,15 @@ func (b *Bootstrapper) EnsureAddonBinding(ctx context.Context, orgUUID, wsUUID, 
 }
 
 // addonBinding is the APIBinding of the add-on addon of organization orgUUID
-// to its APIExport export, named after the add-on, with the export's claims
-// accepted as they are now.
+// to its APIExport export, named after the add-on, with its built-in claims
+// accepted. Cross-export claims are scoped to the workspace's bound add-ons
+// by EnsureAddonBinding and syncAddonClaims.
 func (b *Bootstrapper) addonBinding(ctx context.Context, orgUUID, addon, export string) (*unstructured.Unstructured, error) {
-	claims, err := b.addonClaims(ctx, orgUUID, addon, export)
+	return b.addonBindingFor(ctx, orgUUID, addon, export, nil)
+}
+
+func (b *Bootstrapper) addonBindingFor(ctx context.Context, orgUUID, addon, export string, served map[servedGroup]bool) (*unstructured.Unstructured, error) {
+	claims, err := b.addonClaims(ctx, orgUUID, addon, export, served)
 	if err != nil {
 		return nil, err
 	}
@@ -327,11 +336,21 @@ func createAddonBinding(ctx context.Context, client dynamic.Interface, binding *
 	return true, nil
 }
 
-// addonClaims is the permission claims of an add-on's APIExport, accepted:
-// what the add-on may do in a workspace that binds it, beyond its own kinds.
-// Binding an add-on is consenting to them, so they are accepted as declared,
-// each within the selector the export proposes.
-func (b *Bootstrapper) addonClaims(ctx context.Context, orgUUID, addon, export string) ([]apisv1alpha2.AcceptablePermissionClaim, error) {
+// addonClaims is the permission claims of an add-on's APIExport that apply in
+// a workspace serving served, accepted: built-in claims plus cross-export
+// claims whose (group, identityHash) is in served.
+func (b *Bootstrapper) addonClaims(ctx context.Context, orgUUID, addon, export string, served map[servedGroup]bool) ([]apisv1alpha2.AcceptablePermissionClaim, error) {
+	raw, err := b.addonExportClaims(ctx, orgUUID, addon, export)
+	if err != nil {
+		return nil, err
+	}
+	logUnrecognizedClaims(ctx, addon, raw)
+	return acceptedClaims(filterAddonClaims(raw, served)), nil
+}
+
+// addonExportClaims reads the raw permission claims declared on an add-on's
+// APIExport.
+func (b *Bootstrapper) addonExportClaims(ctx context.Context, orgUUID, addon, export string) ([]apisv1alpha2.PermissionClaim, error) {
 	client, err := dynamic.NewForConfig(configForPath(b.config, addonPath(orgUUID, addon)))
 	if err != nil {
 		return nil, fmt.Errorf("creating add-on workspace client: %w", err)
@@ -344,7 +363,7 @@ func (b *Bootstrapper) addonClaims(ctx context.Context, orgUUID, addon, export s
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, &typed); err != nil {
 		return nil, fmt.Errorf("decoding APIExport %s of add-on %s: %w", export, addon, err)
 	}
-	return acceptedClaims(typed.Spec.PermissionClaims), nil
+	return typed.Spec.PermissionClaims, nil
 }
 
 // boundAddonRules is what the members of the team workspace wsUUID may do

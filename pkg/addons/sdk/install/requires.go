@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -48,6 +49,17 @@ var OptionalRequirementTimeout = 15 * time.Second
 // claims (for example a virtual ClusterCachedResourceEndpointSlice resource
 // whose binding lags behind CRD-backed resources).
 var ClaimBindTimeout = 30 * time.Second
+
+// maxConcurrentRequirements bounds the number of simultaneous APIBinding polls
+// run by BindRequirements (matching AddonSpec.Requires's MaxItems=16 bound).
+const maxConcurrentRequirements = 16
+
+// requirementPollInterval is the upper bound between APIBinding polls.
+const requirementPollInterval = 500 * time.Millisecond
+
+// errSiblingFailed marks context cancellation triggered because another
+// requirement in the same BindRequirements call failed fatally.
+var errSiblingFailed = errors.New("sibling requirement failed")
 
 type parsedClaim struct {
 	raw           map[string]any
@@ -138,23 +150,85 @@ func BindRequirements(ctx context.Context, cl dynamic.Interface, export *unstruc
 			claimedByGroup[claim.group] = append(claimedByGroup[claim.group], claim.plural.Resource)
 		}
 	}
+	type requirementResult struct {
+		bound           map[schema.GroupResource]string
+		missingOptional bool
+		err             error
+	}
+
 	required := map[string]string{}
 	missingOptional := map[string]bool{}
-	for _, requirement := range requires {
-		bound, err := requirementIdentities(ctx, cl, requirement.Name, requirement.Optional, claimedByGroup)
-		if err != nil {
-			if requirement.Optional && errors.Is(err, errOptionalRequirementAbsent) {
-				missingOptional[requirement.Name] = true
+	if len(requires) > 0 {
+		results := make([]requirementResult, len(requires))
+		reqCtx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+
+		var g errgroup.Group
+		g.SetLimit(maxConcurrentRequirements)
+		for i, requirement := range requires {
+			if reqCtx.Err() != nil {
+				results[i].err = reqCtx.Err()
+				continue
+			}
+			g.Go(func() error {
+				bound, err := requirementIdentities(reqCtx, cl, requirement.Name, requirement.Optional, claimedByGroup)
+				if err != nil {
+					if requirement.Optional && errors.Is(err, errOptionalRequirementAbsent) {
+						results[i].missingOptional = true
+						return nil
+					}
+					results[i].err = err
+					cancel(errSiblingFailed)
+					return nil
+				}
+				results[i].bound = bound
+				return nil
+			})
+		}
+		_ = g.Wait()
+
+		var firstSiblingCanceledErr error
+		var firstSiblingCanceledName string
+		for i, requirement := range requires {
+			err := results[i].err
+			if err == nil {
+				continue
+			}
+			if errors.Is(err, context.Canceled) && ctx.Err() == nil && errors.Is(context.Cause(reqCtx), errSiblingFailed) {
+				if firstSiblingCanceledErr == nil {
+					firstSiblingCanceledErr = err
+					firstSiblingCanceledName = requirement.Name
+				}
 				continue
 			}
 			return fmt.Errorf("required add-on %s: %w", requirement.Name, err)
 		}
-		for resource, identity := range bound {
-			if other, ok := required[resource.Group]; ok && other != requirement.Name {
-				return fmt.Errorf("required add-ons %s and %s both serve %s", other, requirement.Name, resource.Group)
+		if firstSiblingCanceledErr != nil {
+			return fmt.Errorf("required add-on %s: %w", firstSiblingCanceledName, firstSiblingCanceledErr)
+		}
+
+		for i, requirement := range requires {
+			if results[i].missingOptional {
+				missingOptional[requirement.Name] = true
+				continue
 			}
-			required[resource.Group] = requirement.Name
-			identities[resource] = identity
+			resources := make([]schema.GroupResource, 0, len(results[i].bound))
+			for resource := range results[i].bound {
+				resources = append(resources, resource)
+			}
+			slices.SortFunc(resources, func(a, b schema.GroupResource) int {
+				if c := strings.Compare(a.Group, b.Group); c != 0 {
+					return c
+				}
+				return strings.Compare(a.Resource, b.Resource)
+			})
+			for _, resource := range resources {
+				if other, ok := required[resource.Group]; ok && other != requirement.Name {
+					return fmt.Errorf("required add-ons %s and %s both serve %s", other, requirement.Name, resource.Group)
+				}
+				required[resource.Group] = requirement.Name
+				identities[resource] = results[i].bound[resource]
+			}
 		}
 	}
 	kept := make([]any, 0, len(parsed))
@@ -286,8 +360,14 @@ func requirementIdentities(ctx context.Context, cl dynamic.Interface, name strin
 	seenBinding := false
 	settled := false
 	var partialSince time.Time
+	pollInterval := requirementPollInterval
+	if optional {
+		if bounded := OptionalRequirementTimeout / 8; bounded < pollInterval {
+			pollInterval = max(10*time.Millisecond, bounded)
+		}
+	}
 	absentDeadline := time.Now().Add(OptionalRequirementTimeout)
-	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, RequirementTimeout, true, func(ctx context.Context) (bool, error) {
+	err := wait.PollUntilContextTimeout(ctx, pollInterval, RequirementTimeout, true, func(ctx context.Context) (bool, error) {
 		binding, err := cl.Resource(apiBindingGVR).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			if optional && !seenBinding && time.Now().After(absentDeadline) {

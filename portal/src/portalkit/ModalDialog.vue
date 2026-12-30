@@ -6,6 +6,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { containModalTab } from './modal-focus'
+import { resolveModalPanelClasses, useInjectedModalPanelClass } from './modal-scope'
 
 defineOptions({ inheritAttrs: false })
 
@@ -54,6 +55,8 @@ const panelRef = ref<HTMLElement | null>(null)
 let previousFocus: HTMLElement | null = null
 let composing = false
 
+const injectedPanelClass = useInjectedModalPanelClass()
+const effectivePanelClasses = computed(() => resolveModalPanelClasses(injectedPanelClass, props.panelClass))
 const effectiveTitleID = computed(() => props.ariaLabelledby || (props.title ? generatedTitleID : undefined))
 const effectiveDescID = computed(() => props.ariaDescribedby || (props.description ? generatedDescID : undefined))
 const sizeClass = computed(() => {
@@ -151,7 +154,7 @@ defineExpose({
       <div
         ref="panelRef"
         class="k-modal k-modal--framed"
-        :class="[sizeClass, panelClass, { 'k-modal--danger': danger }]"
+        :class="[sizeClass, ...effectivePanelClasses, { 'k-modal--danger': danger }]"
         @keydown="onKeydown"
       >
         <header v-if="$slots.header || title || description" class="k-modal__head">
