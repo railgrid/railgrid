@@ -664,7 +664,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     ?? (chat.value?.session?.id === id ? chat.value.session : { id })
   const knownProjects = resolveSessionProjects(api.cluster, name, existingSession)
   if (knownProjects.length) persistedProjectsBySession.set(id, knownProjects)
-  if (!cached) {
+  if (!cached && !opts?.fresh) {
     emitSessionProjects(id, knownProjects)
   }
   const controller = new AbortController()
@@ -672,6 +672,32 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
   followStatus.value = 'connecting'
 
   let eagerState: ChatState | null = null
+  if (opts?.fresh) {
+    clearTransientState()
+    selectingSessionID.value = ''
+    const state = emptyChatState(id)
+    if (fresherKnownSession) {
+      state.session = fresherKnownSession
+    }
+    emitSessionProjects(id, knownProjects)
+    emitUIArtifacts(uiArtifactsOf(state))
+    emitSubagents(subagentsOf(state))
+    emitPullRequests([])
+    hasEarlierMessages.value = false
+    chat.value = state
+    sessionHydrated.value = true
+    messagesHasSnapshot.value = true
+    putCachedThread(api.cluster, name, id, {
+      state,
+      hasEarlierMessages: false,
+      runIDs: new Map(runIDs.value),
+      boundProjects: knownProjects,
+      cachedAt: Date.now(),
+    })
+    chatVersion.value++
+    startFollow(api, name, id, state, controller)
+    return
+  }
   if (cached) {
     clearTransientState()
     seedSeenSetsFromState(cached.state, opts)
@@ -2945,7 +2971,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
       ...(skillTags.length ? { skillTags } : {}),
       ...(annPayload.annotations.length ? { annotations: annPayload.annotations } : {}),
     }
-    const started = await authority.api.turn(name, {
+    const { turn: started, item: startedItem } = await authority.api.turn(name, {
       sessionID: session,
       content: turnContent,
       clientRequestID: requestID,
@@ -2984,6 +3010,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     }
     optimistic.value = optimistic.value.map(m => m.id === pending.id ? { ...m, turnID: started.id } : m)
     if (chat.value) {
+      if (startedItem) applyItems(chat.value, [startedItem])
       applyTurn(chat.value, started)
       chatVersion.value++
     }

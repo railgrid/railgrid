@@ -37,11 +37,18 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 describe('chat verbs', () => {
   it('posts {"input": …} to the verb on the agent and unwraps the envelope', async () => {
     const { api, calls } = client(() => json({ action: 'turn', result: { turn: { id: 't1', status: 'queued' } } }))
-    const turn = await api.turn('helper', { sessionID: 's1', content: 'hi', clientRequestID: 'r1' })
-    expect(turn).toEqual({ id: 't1', status: 'queued' })
+    const res = await api.turn('helper', { sessionID: 's1', content: 'hi', clientRequestID: 'r1' })
+    expect(res).toEqual({ turn: { id: 't1', status: 'queued' } })
     expect(calls[0].url).toBe('/clusters/c1/apis/agents.ai.railgrid.ai/v1alpha1/agents/helper/turn')
     expect(calls[0].method).toBe('POST')
     expect(calls[0].body).toEqual({ input: { sessionID: 's1', content: 'hi', clientRequestID: 'r1' } })
+  })
+
+  it('preserves the opening user_message item returned by turn', async () => {
+    const item = { id: 'u-t1', turnID: 't1', type: 'user_message', status: 'completed', seq: 1, content: 'hi' }
+    const { api } = client(() => json({ action: 'turn', result: { turn: { id: 't1', status: 'running' }, item } }))
+    const res = await api.turn('helper', { sessionID: 's1', content: 'hi' })
+    expect(res).toEqual({ turn: { id: 't1', status: 'running' }, item })
   })
 
   it('throws the envelope error with its code', async () => {

@@ -15,7 +15,7 @@ function transpile(code: string): string {
 
 function makeSubmitHarness(opts: {
   compact?: boolean
-  turnImpl: () => Promise<{ id: string; status: string }>
+  turnImpl: () => Promise<{ turn: { id: string; status: string }; item?: Record<string, unknown> }>
   trackImpl?: (name: string, props?: Record<string, string>) => void
   isNotReady?: (err: unknown) => boolean
 }) {
@@ -56,6 +56,8 @@ function makeSubmitHarness(opts: {
   const locallyStartedTurnIDs = new Set<string>()
   const emit = vi.fn()
   const toast = vi.fn()
+  const applyItems = vi.fn()
+  const applyTurn = vi.fn()
 
   const ctx = {
     cluster: 'c-1',
@@ -89,7 +91,7 @@ function makeSubmitHarness(opts: {
     'user', 'draftScope', 'composerOwnerKey', 'composer', 'sendingDraftKey', 'handoffSending', 'atBottom',
     'sessionID', 'sessions', 'chat', 'resolveSessionProject', 'pageContextEnvelope', 'receipts',
     'handoffOptimistic', 'pendingHandoff', 'scrollToBottom', 'trackAddon', 'locallyStartedTurnIDs',
-    'authorityIsCurrent', 'writeChatDraft', 'applyTurn', 'chatVersion', 'clearPendingTitle',
+    'authorityIsCurrent', 'writeChatDraft', 'applyItems', 'applyTurn', 'chatVersion', 'clearPendingTitle',
     'isNotReadyAnswer', 'threadAnnotations', 'setThreadAnnotations', 'notReadyText', 'failureReason',
     'ApiError', 'focusComposer', 'openSession', 'firstSelection', 'skipNextDraftKeyLoad', 'activeProject',
     'setSessionProjectCache', 'emitSessionProjects', 'setSessionFolderCache', 'firstLineTitlePreview',
@@ -108,7 +110,7 @@ function makeSubmitHarness(opts: {
     user, draftScope, composerOwnerKey, composer, '', handoffSending, atBottom,
     sessionID, sessions, chat, () => '', () => '', receipts,
     handoffOptimistic, pendingHandoff, () => {}, trackAddon, locallyStartedTurnIDs,
-    () => true, () => {}, () => {}, chatVersion, () => {},
+    () => true, () => {}, applyItems, applyTurn, chatVersion, () => {},
     opts.isNotReady ?? (() => false), () => ({ drafts: [] }), () => {}, () => 'Agent is starting', failureReason,
     ApiError, () => {}, () => {}, false, false, ref(''),
     () => {}, () => {}, () => {}, () => '',
@@ -118,7 +120,7 @@ function makeSubmitHarness(opts: {
     ref(null), ref(null), (x: unknown) => x,
   ) as () => Promise<boolean>
 
-  return { submitMessage, events, optimistic, draft, locallyStartedTurnIDs, emit, toast, api }
+  return { submitMessage, events, optimistic, draft, locallyStartedTurnIDs, emit, toast, api, applyItems, applyTurn }
 }
 
 function makeApprovalHarness(opts: {
@@ -195,25 +197,30 @@ function runTerminalTurnLoop(opts: {
 
 describe('AgentChat behavioral telemetry', () => {
   it('emits chat_message_sent with chat/overlay surface on success and ignores throwing track', async () => {
+    const openingItem = { id: 'u-t-1', turnID: 't-1', type: 'user_message', status: 'completed', seq: 1, content: 'Hello agent' }
     const chatHarness = makeSubmitHarness({
       compact: false,
-      turnImpl: async () => ({ id: 't-1', status: 'running' }),
+      turnImpl: async () => ({ turn: { id: 't-1', status: 'running' }, item: openingItem }),
     })
     expect(await chatHarness.submitMessage()).toBe(true)
     expect(chatHarness.events).toEqual([{ name: 'chat_message_sent', props: { surface: 'chat' } }])
     expect(chatHarness.locallyStartedTurnIDs.has('t-1')).toBe(true)
+    expect(chatHarness.applyItems).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 's-1' }), [openingItem])
+    expect(chatHarness.applyTurn).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 's-1' }), { id: 't-1', status: 'running' })
 
     const overlayHarness = makeSubmitHarness({
       compact: true,
-      turnImpl: async () => ({ id: 't-2', status: 'running' }),
+      turnImpl: async () => ({ turn: { id: 't-2', status: 'running' } }),
     })
     expect(await overlayHarness.submitMessage()).toBe(true)
     expect(overlayHarness.events).toEqual([{ name: 'chat_message_sent', props: { surface: 'overlay' } }])
+    expect(overlayHarness.applyItems).not.toHaveBeenCalled()
+    expect(overlayHarness.applyTurn).toHaveBeenCalledWith(expect.objectContaining({ sessionID: 's-1' }), { id: 't-2', status: 'running' })
 
     const thrown: string[] = []
     const resilient = makeSubmitHarness({
       compact: false,
-      turnImpl: async () => ({ id: 't-3', status: 'running' }),
+      turnImpl: async () => ({ turn: { id: 't-3', status: 'running' } }),
       trackImpl: (name) => {
         thrown.push(name)
         throw new Error('telemetry broke')

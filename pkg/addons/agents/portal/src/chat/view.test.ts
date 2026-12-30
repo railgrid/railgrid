@@ -7,6 +7,7 @@ import {
 } from './view'
 
 const user = (id: string, turnID?: string, steer = false): ChatMessage => ({ id, role: 'user', content: id, turnID, steer, tools: [] })
+const assistant = (id: string, turnID?: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({ id, role: 'assistant', content: '', turnID, tools: [], ...extra })
 const turn = (status: Turn['status'], extra: Partial<Turn> = {}): Turn => ({ id: 't', sessionID: 's', actor: 'a', status, createdAt: 'x', ...extra })
 
 describe('optimistic messages', () => {
@@ -17,6 +18,72 @@ describe('optimistic messages', () => {
     // A steering message of the same turn does not count as delivered.
     expect(settledOptimistic([user('s', 't2', true)], pending).map(m => m.id)).toEqual(['o1', 'o2'])
     expect(settledOptimistic([user('b', 't2')], pending).map(m => m.id)).toEqual(['o1'])
+  })
+
+  it('places a turnID-matched optimistic message before its turn\'s projected messages', () => {
+    // Turn 1: applyTurn arrived before the opening user_message item.
+    expect(
+      mergeOptimistic(
+        [assistant('turn:t1', 't1', { streaming: true })],
+        [{ id: 'o1', content: 'hi', createdAt: 'now', turnID: 't1' }],
+      ).map(m => m.id),
+    ).toEqual(['o1', 'turn:t1'])
+
+    // Turn 2+: keeps prior turns intact and inserts before turn 2's assistant message.
+    expect(
+      mergeOptimistic(
+        [user('u1', 't1'), assistant('turn:t1', 't1', { streaming: false }), assistant('turn:t2', 't2', { streaming: true })],
+        [{ id: 'o2', content: 'next', createdAt: 'now', turnID: 't2' }],
+      ).map(m => m.id),
+    ).toEqual(['u1', 'turn:t1', 'o2', 'turn:t2'])
+
+    // Steering message already present before the opening user_message item.
+    expect(
+      mergeOptimistic(
+        [user('s1', 't2', true), assistant('turn:t2', 't2', { streaming: true })],
+        [{ id: 'o2', content: 'next', createdAt: 'now', turnID: 't2' }],
+      ).map(m => m.id),
+    ).toEqual(['o2', 's1', 'turn:t2'])
+  })
+
+  it('places an untagged optimistic message before a trailing active assistant placeholder', () => {
+    // SSE turn.started arrived before POST .../turn resolved and before item.completed.
+    expect(
+      mergeOptimistic(
+        [user('u1', 't1'), assistant('turn:t1', 't1', { streaming: false }), assistant('turn:t2', 't2', { streaming: true })],
+        [{ id: 'o2', content: 'next', createdAt: 'now' }],
+      ).map(m => m.id),
+    ).toEqual(['u1', 'turn:t1', 'o2', 'turn:t2'])
+  })
+
+  it('does not prepend an untagged optimistic message when guards do not match', () => {
+    const untagged = [{ id: 'o2', content: 'next', createdAt: 'now' }]
+    // Completed trailing turn.
+    expect(
+      mergeOptimistic([assistant('turn:t1', 't1', { streaming: false })], untagged).map(m => m.id),
+    ).toEqual(['turn:t1', 'o2'])
+    // Triggered Run turn.
+    expect(
+      mergeOptimistic([assistant('turn:t1', 't1', { streaming: true, runID: 'run-1' })], untagged).map(m => m.id),
+    ).toEqual(['turn:t1', 'o2'])
+    // Active turn that already has its opening user message.
+    expect(
+      mergeOptimistic([user('u1', 't1'), assistant('turn:t1', 't1', { streaming: true })], untagged).map(m => m.id),
+    ).toEqual(['u1', 'turn:t1', 'o2'])
+    // Explicit turnID in pending claims the turn instead of the earlier untagged message.
+    expect(
+      mergeOptimistic(
+        [assistant('turn:t2', 't2', { streaming: true })],
+        [{ id: 'o1', content: 'other', createdAt: 'now' }, { id: 'o2', content: 'next', createdAt: 'now', turnID: 't2' }],
+      ).map(m => m.id),
+    ).toEqual(['o2', 'turn:t2', 'o1'])
+    // Earlier unmatched pending message pushed to `out` does not hide the projected tail.
+    expect(
+      mergeOptimistic(
+        [assistant('turn:t2', 't2', { streaming: true })],
+        [{ id: 'o1', content: 'later', createdAt: 'now', turnID: 't3' }, { id: 'o2', content: 'current', createdAt: 'now' }],
+      ).map(m => m.id),
+    ).toEqual(['o2', 'turn:t2', 'o1'])
   })
 })
 

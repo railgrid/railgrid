@@ -24,18 +24,23 @@ export interface OptimisticMessage {
   contentParts?: AgentKitComposerPart[]
 }
 
-// mergeOptimistic appends the sent messages the journal has not shown yet.
-// One is shown until its turn's opening message arrives.
+// mergeOptimistic shows the sent messages the journal has not shown yet,
+// placing each before its turn's projected messages when that turn already
+// appears (for example after POST .../turn or turn.started beats the
+// user_message item). One is shown until its turn's opening message arrives.
 export function mergeOptimistic(messages: readonly ChatMessage[], pending: readonly OptimisticMessage[]): ChatMessage[] {
   const delivered = new Set(messages.filter(m => m.role === 'user' && m.turnID && !m.steer).map(m => m.turnID))
   const recentUserContents = new Set(
     messages.filter(m => m.role === 'user' && !m.steer).slice(-4).map(m => m.content.trim()),
   )
+  const explicitTurnIDs = new Set(pending.map(m => m.turnID).filter((id): id is string => Boolean(id)))
+  const claimedTurnIDs = new Set<string>()
+  const projectedTail = messages[messages.length - 1]
   const out = [...messages]
   for (const message of pending) {
     if (message.turnID && delivered.has(message.turnID)) continue
     if (!message.turnID && recentUserContents.has(message.content.trim())) continue
-    out.push({
+    const chatMessage: ChatMessage = {
       id: message.id,
       role: 'user',
       content: message.content,
@@ -46,7 +51,27 @@ export function mergeOptimistic(messages: readonly ChatMessage[], pending: reado
       ...(message.annotations?.length ? { annotations: message.annotations } : {}),
       ...(message.skills?.length ? { skills: message.skills } : {}),
       ...(message.contentParts?.length ? { contentParts: message.contentParts } : {}),
-    })
+    }
+    let insertAt = -1
+    if (message.turnID) {
+      insertAt = out.findIndex(m => m.turnID === message.turnID)
+    } else {
+      const tailTurnID = projectedTail?.turnID
+      if (
+        tailTurnID
+        && projectedTail.role === 'assistant'
+        && projectedTail.streaming
+        && !projectedTail.runID
+        && !delivered.has(tailTurnID)
+        && !explicitTurnIDs.has(tailTurnID)
+        && !claimedTurnIDs.has(tailTurnID)
+      ) {
+        insertAt = out.findIndex(m => m.turnID === tailTurnID)
+        claimedTurnIDs.add(tailTurnID)
+      }
+    }
+    if (insertAt >= 0) out.splice(insertAt, 0, chatMessage)
+    else out.push(chatMessage)
   }
   return out
 }

@@ -1642,3 +1642,45 @@ test('x.agents.pull_requests increments pullRequestsVersion while item.delta doe
   assert.equal(pullRequests.parsePullRequestURL('https://gitlab.acme.internal/org/sub/api/-/merge_requests/99\\'), null)
   assert.equal(pullRequests.parsePullRequestURL('https://gitlab.acme.internal/org/sub/api/-/merge_requests/99')?.key, 'gitlab:gitlab.acme.internal/org/sub/api#99')
 })
+
+test('mergeOptimistic keeps user message above Thinking placeholder across applyTurn and item.completed', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests, './sessionFreshness': sessionFreshness })
+  const view = await load('thread/view.ts', { '../composer': composer, '../conversation': conversation, './reducer': reducer })
+  const state = reducer.emptyChatState('s-opt-order')
+
+  // Turn 1: POST .../turn resolves before user_message arrives.
+  const t1 = { id: 't1', sessionID: 's-opt-order', actor: 'alice', status: 'running', createdAt: '2026-12-30T16:00:00Z' }
+  reducer.applyTurn(state, t1)
+  const pending1 = [{ id: 'opt-1', content: 'First message', createdAt: '2026-12-30T16:00:00Z', turnID: 't1' }]
+  const turn1Optimistic = view.mergeOptimistic(reducer.project(state), pending1)
+  assert.deepEqual(
+    turn1Optimistic.map(m => ({ id: m.id, role: m.role })),
+    [{ id: 'opt-1', role: 'user' }, { id: 'turn:t1', role: 'assistant' }],
+  )
+
+  // Turn 1 user_message arrives: order stays [user, assistant] with no duplicate.
+  reducer.applyEvent(state, {
+    sessionID: 's-opt-order', seq: 1, turnID: 't1', itemID: 'in-t1', type: 'item.completed', createdAt: '2026-12-30T16:00:01Z',
+    data: { item: { cluster: 'c1', sessionID: 's-opt-order', seq: 1, id: 'in-t1', turnID: 't1', type: 'user_message', status: 'completed', content: 'First message' } },
+  })
+  const turn1Settled = view.mergeOptimistic(reducer.project(state), pending1)
+  assert.deepEqual(
+    turn1Settled.map(m => ({ id: m.id, role: m.role })),
+    [{ id: 'in-t1', role: 'user' }, { id: 'turn:t1', role: 'assistant' }],
+  )
+
+  // Turn 1 completes; Turn 2 starts before its user_message arrives.
+  reducer.applyTurn(state, { ...t1, status: 'completed' })
+  reducer.applyTurn(state, { id: 't2', sessionID: 's-opt-order', actor: 'alice', status: 'running', createdAt: '2026-12-30T16:01:00Z' })
+  const pending2 = [{ id: 'opt-2', content: 'Second message', createdAt: '2026-12-30T16:01:00Z', turnID: 't2' }]
+  const turn2Optimistic = view.mergeOptimistic(reducer.project(state), pending2)
+  assert.deepEqual(
+    turn2Optimistic.map(m => ({ id: m.id, role: m.role })),
+    [
+      { id: 'in-t1', role: 'user' },
+      { id: 'turn:t1', role: 'assistant' },
+      { id: 'opt-2', role: 'user' },
+      { id: 'turn:t2', role: 'assistant' },
+    ],
+  )
+})

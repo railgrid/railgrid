@@ -2275,3 +2275,40 @@ func TestRunnerMessageLifecycleAcrossToolsSubagentsAndWhitespace(t *testing.T) {
 		t.Fatalf("unexpected mid-ws items: %+v err=%v", items4, err)
 	}
 }
+
+func TestStartTurnWithItemReturnsOpeningUserMessageAndIdempotentReplay(t *testing.T) {
+	h := newHarness(t, Policy{})
+	s, err := h.a.CreateSession(h.ctx(), h.scope, alice, SessionSpec{Title: "turn-item"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, item, err := h.a.StartTurnWithItem(h.ctx(), h.scope, alice, s.ID, TurnRequest{
+		Content:         "hello world",
+		ClientRequestID: "req-item-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item == nil {
+		t.Fatal("expected opening user_message item, got nil")
+	}
+	if item.ID != "u-"+turn.ID || item.TurnID != turn.ID || item.Type != assistant.ItemUserMessage || item.Content != "hello world" || item.Seq <= 0 {
+		t.Fatalf("unexpected opening item: %+v (turn %s)", item, turn.ID)
+	}
+	replayTurn, replayItem, err := h.a.StartTurnWithItem(h.ctx(), h.scope, alice, s.ID, TurnRequest{
+		Content:         "hello world",
+		ClientRequestID: "req-item-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayTurn.ID != turn.ID {
+		t.Fatalf("replay turn ID = %s, want %s", replayTurn.ID, turn.ID)
+	}
+	if len(replayTurn.Checkpoint) != 0 {
+		t.Fatalf("replay turn leaked checkpoint: %s", replayTurn.Checkpoint)
+	}
+	if replayItem == nil || replayItem.ID != item.ID || replayItem.Seq != item.Seq {
+		t.Fatalf("unexpected replay item: %+v (want %+v)", replayItem, item)
+	}
+}

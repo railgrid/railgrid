@@ -256,13 +256,26 @@ func TestTurnRespondCompleteOverTheWire(t *testing.T) {
 	}
 	events := subscribe(t, srv, session.ID, 0, "")
 
-	var started struct{ Turn assistant.Turn }
+	var started struct {
+		Turn assistant.Turn
+		Item *assistant.Item
+	}
 	if _, code := invoke(t, srv, "alice", verbs.Turn, map[string]any{"sessionID": session.ID, "content": "deploy", "clientRequestID": "c-1"}, &started); code != "" {
 		t.Fatalf("turn: %s", code)
 	}
-	var again struct{ Turn assistant.Turn }
+	if started.Item == nil || started.Item.ID != "u-"+started.Turn.ID || started.Item.TurnID != started.Turn.ID ||
+		started.Item.Type != assistant.ItemUserMessage || started.Item.Content != "deploy" || started.Item.Seq <= 0 {
+		t.Fatalf("unexpected opening item on turn response: %+v", started.Item)
+	}
+	var again struct {
+		Turn assistant.Turn
+		Item *assistant.Item
+	}
 	if _, code := invoke(t, srv, "alice", verbs.Turn, map[string]any{"sessionID": session.ID, "content": "deploy", "clientRequestID": "c-1"}, &again); code != "" || again.Turn.ID != started.Turn.ID {
 		t.Fatalf("retried turn: %s %s", code, again.Turn.ID)
+	}
+	if again.Item == nil || again.Item.ID != started.Item.ID || again.Item.Seq != started.Item.Seq {
+		t.Fatalf("unexpected opening item on idempotent turn retry: %+v (want %+v)", again.Item, started.Item)
 	}
 
 	seen := until(t, events, assistant.EventApprovalRequested)
