@@ -444,9 +444,10 @@ func (h *Handler) completeDeviceLogin(w http.ResponseWriter, r *http.Request, re
 	}
 	deviceBrowserHeaders(w)
 	page := statuspage.Page{
-		Title:   "CLI sign-in approved",
-		Heading: "CLI sign-in approved",
-		Message: "Return to the terminal to finish signing in.",
+		Title:    "CLI sign-in approved",
+		Heading:  "CLI sign-in approved",
+		Message:  "Return to your terminal to finish signing in.",
+		Footnote: "You can safely close this tab.",
 	}
 	if result.Error != "" {
 		page.Title = "CLI sign-in failed"
@@ -454,7 +455,8 @@ func (h *Handler) completeDeviceLogin(w http.ResponseWriter, r *http.Request, re
 			page.Title = "CLI sign-in declined"
 		}
 		page.Heading = page.Title
-		page.Message = "Return to the terminal to start a new sign-in."
+		page.Message = "Return to your terminal to start a new sign-in."
+		page.Footnote = ""
 		page.State = statuspage.Error
 	}
 	_ = statuspage.Render(w, page)
