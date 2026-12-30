@@ -27,6 +27,8 @@ export function parseRoute(subPath: string | undefined): Route {
   return { page: 'on-call' }
 }
 
+export type SectionTab = 'on-call' | 'rotas'
+
 export function routePath(route: Route): string {
   switch (route.page) {
     case 'on-call':
@@ -37,5 +39,19 @@ export function routePath(route: Route): string {
       return 'new'
     case 'detail':
       return `rotas/${encodeURIComponent(route.name)}`
+  }
+}
+
+// activeSectionTab returns the top-level section tab for route, or null on
+// routes where the section tab bar is hidden (create, detail).
+export function activeSectionTab(route: Route): SectionTab | null {
+  switch (route.page) {
+    case 'on-call':
+      return 'on-call'
+    case 'list':
+      return 'rotas'
+    case 'create':
+    case 'detail':
+      return null
   }
 }

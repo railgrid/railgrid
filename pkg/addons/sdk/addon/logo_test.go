@@ -18,8 +18,15 @@ package addon
 
 import (
 	"encoding/base64"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"sigs.k8s.io/yaml"
+
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 )
 
 func TestSVGLogo(t *testing.T) {
@@ -85,7 +92,7 @@ func TestValidateLogo(t *testing.T) {
 		{"whitespace in base64", "data:image/svg+xml;base64,PHN2 Zz4="},
 		{"invalid base64 payload", "data:image/png;base64,abc"},
 		{"unsupported mime", "data:image/gif;base64,R0lGODlhAQABAAAAACw="},
-		{"too large", "data:image/png;base64," + strings.Repeat("A", maxLogoLength)},
+		{"too large", "data:image/png;base64," + strings.Repeat("A", extensionsv1alpha1.LogoMaxLength)},
 	}
 	for _, tc := range invalid {
 		t.Run("rejects "+tc.name, func(t *testing.T) {
@@ -95,5 +102,41 @@ func TestValidateLogo(t *testing.T) {
 				t.Fatalf("Addon.validate(%s) = nil, want error", tc.name)
 			}
 		})
+	}
+}
+
+func TestLogoValidationMatchesCRD(t *testing.T) {
+	crdPath := filepath.Join("..", "..", "..", "..", "config", "crds", "extensions.railgrid.ai_addons.yaml")
+	raw, err := os.ReadFile(crdPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", crdPath, err)
+	}
+	var crd apiextensionsv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(raw, &crd); err != nil {
+		t.Fatalf("unmarshal %s: %v", crdPath, err)
+	}
+	found := false
+	for _, version := range crd.Spec.Versions {
+		if !version.Served || version.Schema == nil || version.Schema.OpenAPIV3Schema == nil {
+			continue
+		}
+		specSchema, ok := version.Schema.OpenAPIV3Schema.Properties["spec"]
+		if !ok {
+			continue
+		}
+		logoSchema, ok := specSchema.Properties["logo"]
+		if !ok {
+			continue
+		}
+		found = true
+		if logoSchema.MaxLength == nil || *logoSchema.MaxLength != extensionsv1alpha1.LogoMaxLength {
+			t.Errorf("version %s logo maxLength = %v, want %d", version.Name, logoSchema.MaxLength, extensionsv1alpha1.LogoMaxLength)
+		}
+		if logoSchema.Pattern != extensionsv1alpha1.LogoPattern {
+			t.Errorf("version %s logo pattern = %q, want %q", version.Name, logoSchema.Pattern, extensionsv1alpha1.LogoPattern)
+		}
+	}
+	if !found {
+		t.Fatalf("no served version in %s defines spec.properties.logo", crdPath)
 	}
 }

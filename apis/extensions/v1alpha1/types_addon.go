@@ -28,6 +28,14 @@ const (
 	// AddonLabel marks the kcp APIBinding a workspace holds for an add-on
 	// with that add-on's name.
 	AddonLabel = "extensions.railgrid.ai/addon"
+
+	// LogoMaxLength is the maximum byte length of AddonSpec.Logo, matching
+	// the kubebuilder MaxLength marker on AddonSpec.Logo.
+	LogoMaxLength = 131072
+
+	// LogoPattern is the validation regex for AddonSpec.Logo, matching the
+	// kubebuilder Pattern marker on AddonSpec.Logo.
+	LogoPattern = `^data:image/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$`
 )
 
 // +genclient

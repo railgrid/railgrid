@@ -12,7 +12,7 @@ import { Clock, Users } from 'lucide-vue-next'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { oncallAPI } from './api'
 import { subscribeAssistant, type AssistantEvent, type QuickstartContext } from './context'
-import { parseRoute } from './routes'
+import { activeSectionTab, parseRoute } from './routes'
 import OnCall from './views/OnCall.vue'
 import RotaCreate from './views/RotaCreate.vue'
 import RotaDetail from './views/RotaDetail.vue'
@@ -75,15 +75,14 @@ const tabs = computed<PortalTabItem[]>(() => [
   { id: 'on-call', label: 'On call', icon: Clock, href: href('on-call') },
   { id: 'rotas', label: 'Rotas', icon: Users, href: href('rotas') },
 ])
-const activeTab = computed(() => (route.value.page === 'list' ? 'rotas' : 'on-call'))
-const showTabs = computed(() => route.value.page === 'on-call' || route.value.page === 'list')
+const activeTab = computed(() => activeSectionTab(route.value))
 </script>
 
 <template>
   <div class="qs-app">
     <p v-if="!ctx || !api" class="k-resource-page__subtitle">Select a workspace to see who is on call.</p>
     <template v-else>
-      <Tabs v-if="showTabs" :tabs="tabs" :active="activeTab" aria-label="On-call sections" @select="(id: string) => go(id)" />
+      <Tabs v-if="activeTab" :tabs="tabs" :active="activeTab" aria-label="On-call sections" @select="(id: string) => go(id)" />
       <RotaCreate v-if="route.page === 'create'" :key="`${workspaceKey}:new`" :api="api" :href="href" :go="go" />
       <RotaDetail
         v-else-if="route.page === 'detail'"

@@ -22,11 +22,11 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 )
 
-const maxLogoLength = 131072
-
-var logoPattern = regexp.MustCompile(`^data:image/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$`)
+var logoPattern = regexp.MustCompile(extensionsv1alpha1.LogoPattern)
 
 // SVGLogo encodes an inline SVG as a data URI suitable for Addon.Spec.Logo.
 // Leading and trailing whitespace is trimmed; an empty input returns "".
@@ -47,8 +47,8 @@ func validateLogo(logo string) error {
 	if logo == "" {
 		return nil
 	}
-	if len(logo) > maxLogoLength {
-		return fmt.Errorf("Spec.Logo exceeds %d bytes", maxLogoLength)
+	if len(logo) > extensionsv1alpha1.LogoMaxLength {
+		return fmt.Errorf("Spec.Logo exceeds %d bytes", extensionsv1alpha1.LogoMaxLength)
 	}
 	if !logoPattern.MatchString(logo) {
 		return errors.New("Spec.Logo must be a data:image/(png|jpeg|webp|svg+xml);base64,... URI (use addon.SVGLogo for inline SVG)")
