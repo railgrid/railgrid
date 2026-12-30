@@ -99,15 +99,20 @@ func TestTheUIIsExported(t *testing.T) {
 	}
 }
 
-// A resource route names a kind of the add-on's own API, by its plural.
+// A resource route names a kind or declared endpoint of the add-on's own API,
+// by its plural, never mcp or ui.
 func TestTheUIRoutesNameAnExportedKind(t *testing.T) {
 	routes := func(resource string) Addon {
-		return widgetsAddon(&UI{Files: bundle, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{Resource: resource}}})
+		a := widgetsAddon(&UI{Files: bundle, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{Resource: resource}}})
+		a.Endpoints = []Endpoint{{Name: "widget-stats", Handle: func(http.ResponseWriter, *http.Request, Call) {}}}
+		return a
 	}
-	if _, err := routes("widgets").Generate(); err != nil {
-		t.Fatalf("a route to widgets: %v", err)
+	for _, resource := range []string{"widgets", "widget-stats"} {
+		if _, err := routes(resource).Generate(); err != nil {
+			t.Fatalf("a route to %s: %v", resource, err)
+		}
 	}
-	for _, resource := range []string{"widget", "gadgets", install.UIResource} {
+	for _, resource := range []string{"widget", "gadgets", install.MCPResource, install.UIResource} {
 		if _, err := routes(resource).Generate(); err == nil {
 			t.Errorf("a route to %s generated", resource)
 		}

@@ -41,8 +41,9 @@ import (
 //
 // The right column is the Kubernetes verb kcp authorized the caller for, on
 // the resource Name (by <id> when there is one): Call.KubeVerb. A member of a
-// workspace that bound the add-on holds all of them. Nothing below <id>
-// reaches the add-on, and neither does a watch.
+// workspace that bound the add-on holds all of them. Declared Verbs may also
+// target an endpoint (<name>/<id>/<verb>[/<tail>]); undeclared subresources
+// below <id> and watches do not reach the add-on.
 //
 // An endpoint is served like a verb: the body is {"input": ...} (Input), the
 // answer {"result": ...} (Result) or {"error": ...} (Fail), and a GET's input

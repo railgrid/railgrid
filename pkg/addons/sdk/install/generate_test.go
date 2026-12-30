@@ -288,3 +288,51 @@ func TestGenerateAnnotatesReadOnlyVerbs(t *testing.T) {
 		t.Fatalf("%s annotation = %q, want widgets/query", ReadOnlyVerbsAnnotation, got)
 	}
 }
+
+func TestGenerateEndpointVerbs(t *testing.T) {
+	files, err := Generate(GenerateOptions{
+		ExportName: "widgets", Group: "example.dev", Version: "v1",
+		CRDs:      widgets("Cluster", "string"),
+		Endpoints: []string{"widget-stats"},
+		Verbs: []Verb{
+			{Resource: "widget-stats", Name: "grants", ReadOnly: true},
+			{Resource: "widget-stats", Name: "ws"},
+		},
+		Endpoint: "widgets",
+	})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	export, err := LoadAPIExport(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := export.GetAnnotations()[ReadOnlyVerbsAnnotation]; got != "widget-stats/grants" {
+		t.Fatalf("%s annotation = %q, want widget-stats/grants", ReadOnlyVerbsAnnotation, got)
+	}
+	resources, _, _ := unstructured.NestedSlice(export.Object, "spec", "resources")
+	found := map[string]string{}
+	for _, raw := range resources {
+		entry := raw.(map[string]any)
+		refName, _, _ := unstructured.NestedString(entry, "storage", "virtual", "reference", "name")
+		found[entry["name"].(string)] = refName
+	}
+	for _, want := range []string{"widget-stats", "widget-stats/grants", "widget-stats/ws"} {
+		if found[want] != "widgets" {
+			t.Errorf("%s virtual endpoint = %q, want widgets (resources=%v)", want, found[want], found)
+		}
+	}
+	for _, bad := range []Verb{
+		{Resource: "widget-stats", Name: "status"},
+		{Resource: "widget-stats", Name: "scale"},
+		{Resource: "unknown-endpoint", Name: "grants"},
+	} {
+		if _, err := Generate(GenerateOptions{
+			ExportName: "widgets", Group: "example.dev", Version: "v1",
+			CRDs: widgets("Cluster", "string"), Endpoints: []string{"widget-stats"},
+			Verbs: []Verb{bad}, Endpoint: "widgets",
+		}); err == nil {
+			t.Errorf("Generate accepted invalid endpoint verb %+v", bad)
+		}
+	}
+}

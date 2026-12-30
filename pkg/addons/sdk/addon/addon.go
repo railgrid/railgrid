@@ -190,9 +190,9 @@ type Addon struct {
 
 // Verb is one verb of the add-on: POST, or any method, on
 // /apis/<group>/<version>/<resource>/<name>/<verb> of a workspace that bound
-// it.
+// it, where Resource is a cluster-scoped kind or a declared Endpoint.
 type Verb struct {
-	// Resource is the plural of the kind the verb is on.
+	// Resource is the plural of the kind or endpoint the verb is on.
 	Resource string
 	// Name is the verb.
 	Name string
@@ -249,6 +249,9 @@ type Call struct {
 	// directoryCache is the server-scoped cached workspace directory shared
 	// across calls so Call.Directory never allocates an HTTP client per call.
 	directoryCache *directory.Cache
+	// group is the add-on's API group, sent as targetGroup when resolving an
+	// agent turn context.
+	group string
 	// turnID and turnToken are extracted from ?turn=&turnToken= on MCP requests.
 	turnID    string
 	turnToken string
@@ -612,8 +615,8 @@ func (a Addon) Generate() (fs.FS, error) {
 		if group == "" {
 			group = a.Group
 		}
-		if !exported[schema.GroupResource{Group: group, Resource: route.Resource}] || route.Resource == install.MCPResource || route.Resource == install.UIResource || (group == a.Group && slices.Contains(endpoints, route.Resource)) {
-			return nil, fmt.Errorf("add-on %s: UI resource route %s: %s exports no kind of that plural", a.Name, route.Resource, group)
+		if !exported[schema.GroupResource{Group: group, Resource: route.Resource}] || route.Resource == install.MCPResource || route.Resource == install.UIResource {
+			return nil, fmt.Errorf("add-on %s: UI resource route %s: %s exports no kind or endpoint of that plural", a.Name, route.Resource, group)
 		}
 	}
 	return files, nil
@@ -821,6 +824,7 @@ func (a Addon) handlerWithBase(clients *workspaces.Dynamic, reviewer *virtualwor
 			reviewer:       reviewer,
 			baseConfig:     baseConfig,
 			directoryCache: dirCache,
+			group:          a.Group,
 			turnID:         turnID,
 			turnToken:      turnToken,
 		})

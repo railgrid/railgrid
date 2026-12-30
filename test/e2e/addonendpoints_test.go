@@ -39,26 +39,29 @@ import (
 	"github.com/railgrid/railgrid/pkg/util/identity"
 )
 
-// endpointsAddon is an add-on of group with one kind, Widget, and one backend
-// endpoint, widget-stats, which answers with what it was handed.
+// endpointsAddon is an add-on of group with one kind, Widget, one backend
+// endpoint, widget-stats, and one declared verb on that endpoint, summary.
 func endpointsAddon(group string) sdkaddon.Addon {
+	echo := func(w http.ResponseWriter, r *http.Request, call sdkaddon.Call) {
+		var in map[string]any
+		if err := sdkaddon.Input(r, &in); err != nil {
+			sdkaddon.Fail(w, http.StatusBadRequest, "BadInput", err.Error())
+			return
+		}
+		sdkaddon.Result(w, map[string]any{
+			"method": r.Method, "name": call.Name, "verb": call.Verb, "tail": call.Tail,
+			"kubeVerb": call.KubeVerb, "query": r.URL.Query().Get("q"),
+			"input": in, "to": call.Caller.GetName(), "cluster": call.Cluster,
+		})
+	}
 	return sdkaddon.Addon{
-		Name:    "endpoints",
-		Group:   group,
-		Version: "v1alpha1",
-		CRDs:    widgetsCRD(group),
-		Spec:    extensionsv1alpha1.AddonSpec{Description: "An add-on with a backend endpoint."},
-		Endpoints: []sdkaddon.Endpoint{{Name: "widget-stats", Handle: func(w http.ResponseWriter, r *http.Request, call sdkaddon.Call) {
-			var in map[string]any
-			if err := sdkaddon.Input(r, &in); err != nil {
-				sdkaddon.Fail(w, http.StatusBadRequest, "BadInput", err.Error())
-				return
-			}
-			sdkaddon.Result(w, map[string]any{
-				"method": r.Method, "name": call.Name, "kubeVerb": call.KubeVerb, "query": r.URL.Query().Get("q"),
-				"input": in, "to": call.Caller.GetName(), "cluster": call.Cluster,
-			})
-		}}},
+		Name:      "endpoints",
+		Group:     group,
+		Version:   "v1alpha1",
+		CRDs:      widgetsCRD(group),
+		Spec:      extensionsv1alpha1.AddonSpec{Description: "An add-on with a backend endpoint."},
+		Endpoints: []sdkaddon.Endpoint{{Name: "widget-stats", Handle: echo}},
+		Verbs:     []sdkaddon.Verb{{Resource: "widget-stats", Name: "summary", ReadOnly: true, Handle: echo}},
 	}
 }
 
@@ -132,15 +135,16 @@ func TestAddonEndpoints(t *testing.T) {
 	// the Kubernetes verb it authorized the caller for, the query and the
 	// body as sent.
 	for _, c := range []struct {
-		method, path, body, name, kubeVerb, query string
+		method, path, body, name, verb, tail, kubeVerb, query string
 	}{
-		{http.MethodGet, base + "?q=find+me", "", "", "list", "find me"},
-		{http.MethodGet, base + "/w1?q=x", "", "w1", "get", "x"},
-		{http.MethodPost, base, `{"input":{"size":3}}`, "", "create", ""},
-		{http.MethodPut, base + "/w1", `{"input":{"size":4}}`, "w1", "update", ""},
-		{http.MethodPatch, base + "/w1", `{"input":{"size":5}}`, "w1", "patch", ""},
-		{http.MethodDelete, base + "/w1", "", "w1", "delete", ""},
-		{http.MethodDelete, base, "", "", "deletecollection", ""},
+		{http.MethodGet, base + "?q=find+me", "", "", "", "", "list", "find me"},
+		{http.MethodGet, base + "/w1?q=x", "", "w1", "", "", "get", "x"},
+		{http.MethodGet, base + "/w1/summary/extra", "", "w1", "summary", "extra", "get", ""},
+		{http.MethodPost, base, `{"input":{"size":3}}`, "", "", "", "create", ""},
+		{http.MethodPut, base + "/w1", `{"input":{"size":4}}`, "w1", "", "", "update", ""},
+		{http.MethodPatch, base + "/w1", `{"input":{"size":5}}`, "w1", "", "", "patch", ""},
+		{http.MethodDelete, base + "/w1", "", "w1", "", "", "delete", ""},
+		{http.MethodDelete, base, "", "", "", "", "deletecollection", ""},
 	} {
 		code, body, err := endpointRequest(ctx, alice, c.method, c.path, c.body)
 		if err != nil {
@@ -148,16 +152,16 @@ func TestAddonEndpoints(t *testing.T) {
 		}
 		var out struct {
 			Result struct {
-				Method, Name, KubeVerb, Query, To, Cluster string
-				Input                                      map[string]any
+				Method, Name, Verb, Tail, KubeVerb, Query, To, Cluster string
+				Input                                                  map[string]any
 			}
 		}
 		if code != http.StatusOK || json.Unmarshal([]byte(body), &out) != nil {
 			t.Fatalf("%s %s: %d %s", c.method, c.path, code, body)
 		}
 		got := out.Result
-		if got.Method != c.method || got.Name != c.name || got.KubeVerb != c.kubeVerb || got.Query != c.query || got.To != aliceName || got.Cluster != teamCluster {
-			t.Errorf("%s %s was handed %+v, want name %q, verb %s, query %q, from %s in %s", c.method, c.path, got, c.name, c.kubeVerb, c.query, aliceName, teamCluster)
+		if got.Method != c.method || got.Name != c.name || got.Verb != c.verb || got.Tail != c.tail || got.KubeVerb != c.kubeVerb || got.Query != c.query || got.To != aliceName || got.Cluster != teamCluster {
+			t.Errorf("%s %s was handed %+v, want name %q, verb %q, tail %q, kubeVerb %s, query %q, from %s in %s", c.method, c.path, got, c.name, c.verb, c.tail, c.kubeVerb, c.query, aliceName, teamCluster)
 		}
 		if c.body != "" && fmt.Sprint(got.Input["size"]) == "" {
 			t.Errorf("%s %s: the input did not arrive: %+v", c.method, c.path, got)
@@ -165,16 +169,15 @@ func TestAddonEndpoints(t *testing.T) {
 	}
 
 	// What does not reach the add-on: a stranger; a watch, which the add-on
-	// refuses; anything below one object, which kcp refuses before it routes
-	// it, since it is a subresource no member is granted (and the export
-	// declares none for kcp to forward); status, which follows the endpoint
-	// to the add-on, and the add-on refuses.
+	// refuses; undeclared subresources below one object, which kcp refuses
+	// before routing; and status, which the add-on's authorizer refuses.
 	for _, c := range []struct {
 		who          *caller
 		method, path string
 		want         int
 	}{
 		{bob, http.MethodGet, base, http.StatusForbidden},
+		{bob, http.MethodGet, base + "/w1/summary", http.StatusForbidden},
 		{alice, http.MethodGet, base + "?watch=true", http.StatusForbidden},
 		{alice, http.MethodGet, base + "/w1/more", http.StatusForbidden},
 		{alice, http.MethodGet, base + "/w1/status", http.StatusForbidden},

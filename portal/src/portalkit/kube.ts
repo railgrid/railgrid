@@ -488,7 +488,12 @@ export async function checkObjectIdentity(
 ): Promise<ObjectIdentityState> {
   try {
     const current = await client.get(ref, name, opts)
-    return current?.metadata?.uid === expectedUID ? 'current' : 'replaced'
+    const record = current as {
+      metadata?: { uid?: unknown }
+      result?: { metadata?: { uid?: unknown }; uid?: unknown }
+    } | null
+    const actualUID = record?.metadata?.uid ?? record?.result?.metadata?.uid ?? record?.result?.uid
+    return actualUID === expectedUID ? 'current' : 'replaced'
   } catch (error) {
     if (error instanceof KubeError && error.status === 404) return 'missing'
     if (error instanceof KubeError && error.status === 403) return 'forbidden'

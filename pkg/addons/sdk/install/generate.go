@@ -40,8 +40,8 @@ const ReadOnlyVerbsAnnotation = "extensions.railgrid.ai/read-only-verbs"
 // Verb is a verb an add-on serves on the objects of one of its resources:
 // the custom subresource "<Resource>/<Name>" of its APIExport.
 type Verb struct {
-	// Resource is the plural of the kind the verb is on, which must be
-	// cluster-scoped.
+	// Resource is the plural of the kind (which must be cluster-scoped) or a
+	// declared backend endpoint the verb is on.
 	Resource string
 	// Name is the verb, a DNS label.
 	Name string
@@ -73,7 +73,8 @@ type GenerateOptions struct {
 	// YAML file each, as controller-gen writes them. Subdirectories are not
 	// read.
 	CRDs fs.FS
-	// Verbs are the verbs served, each on a resource CRDs defines.
+	// Verbs are the verbs served, each on a cluster-scoped kind CRDs defines
+	// or a declared backend endpoint in Endpoints.
 	Verbs []Verb
 	// MCP exports the workspace resource MCPResource in Group: the add-on's
 	// MCP endpoint in every workspace that binds it, which kcp forwards to
@@ -231,14 +232,29 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 	virtual := map[string]any{"virtual": map[string]any{"reference": map[string]any{
 		"apiGroup": opts.Group, "kind": EndpointSliceKind, "name": opts.Endpoint,
 	}}}
+	// Validate declared backend endpoints before verbs so verbs may target
+	// them as "<endpoint>/<verb>".
+	endpoints := map[string]bool{}
+	for _, name := range opts.Endpoints {
+		if problems := validation.IsDNS1123Label(name); len(problems) > 0 {
+			return nil, fmt.Errorf("generate: endpoint %q: %s", name, strings.Join(problems, "; "))
+		}
+		if plurals[name] || name == MCPResource || name == UIResource || endpoints[name] {
+			return nil, fmt.Errorf("generate: endpoint %s: %s is another resource of %s already", name, name, opts.Group)
+		}
+		endpoints[name] = true
+	}
 	readOnlySet := map[string]bool{}
 	var readOnlyVerbs []string
 	for _, verb := range opts.Verbs {
 		if problems := validation.IsDNS1123Label(verb.Name); len(problems) > 0 {
 			return nil, fmt.Errorf("generate: verb %q: %s", verb.Name, strings.Join(problems, "; "))
 		}
-		if !exported[verb.Resource] {
-			return nil, fmt.Errorf("generate: verb %s/%s: %s is not a cluster-scoped kind of %s among the CustomResourceDefinitions", verb.Resource, verb.Name, verb.Resource, opts.Group)
+		if !exported[verb.Resource] && !endpoints[verb.Resource] {
+			return nil, fmt.Errorf("generate: verb %s/%s: %s is not a cluster-scoped kind or endpoint of %s", verb.Resource, verb.Name, verb.Resource, opts.Group)
+		}
+		if endpoints[verb.Resource] && (verb.Name == "status" || verb.Name == "scale") {
+			return nil, fmt.Errorf("generate: verb %s/%s: %s is reserved on an endpoint", verb.Resource, verb.Name, verb.Name)
 		}
 		if plurals[verb.Name] {
 			return nil, fmt.Errorf("generate: verb %s/%s: %s is also a resource of %s", verb.Resource, verb.Name, verb.Name, opts.Group)
@@ -281,15 +297,7 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 			"group": opts.Group, "name": UIResource, "schema": schemaName, "storage": virtual,
 		})
 	}
-	endpoints := map[string]bool{}
 	for _, name := range opts.Endpoints {
-		if problems := validation.IsDNS1123Label(name); len(problems) > 0 {
-			return nil, fmt.Errorf("generate: endpoint %q: %s", name, strings.Join(problems, "; "))
-		}
-		if plurals[name] || name == MCPResource || name == UIResource || endpoints[name] {
-			return nil, fmt.Errorf("generate: endpoint %s: %s is another resource of %s already", name, name, opts.Group)
-		}
-		endpoints[name] = true
 		schemaName, err := request(name)
 		if err != nil {
 			return nil, err

@@ -56,10 +56,10 @@ type WorkspacesOptions struct {
 	// Endpoints are the add-on's backend endpoints: workspace resources like
 	// Resources, whose objects are addressed by name too, as kcp forwards
 	// them: GET, POST, PUT, PATCH and DELETE on
-	// .../<group>/<version>/<endpoint> and .../<endpoint>/<name>. A
-	// subresource of one (<endpoint>/<name>/<more>) and a watch are refused:
-	// kcp forwards only the subresources an export declares, and status and
-	// scale, which an endpoint has none of.
+	// .../<group>/<version>/<endpoint> and .../<endpoint>/<name>, plus any
+	// declared subresource verbs at .../<endpoint>/<name>/<verb>[/<tail>].
+	// A watch, and the built-in status and scale subresources of an endpoint,
+	// are refused.
 	Endpoints []string
 	// UI is the add-on's micro-frontend. Set, the files at its root are
 	// served as the objects of the workspace resource UIResource, which the
@@ -209,8 +209,10 @@ func (w *workspaces) resolveRootPath(ctx context.Context, match framework.PathMa
 //     a way to reach the object;
 //   - a workspace resource: the request's Kubernetes verb on the resource;
 //   - an endpoint, or one object of it: the request's Kubernetes verb on the
-//     endpoint, by that name when there is one; a watch, and anything below
-//     one of its objects, is not served;
+//     endpoint, by that name when there is one; a watch and the built-in
+//     status/scale subresources are refused, while declared subresource verbs
+//     on an endpoint object are checked like any other verb (subresource verb
+//     plus get on the object itself);
 //   - a file of the micro-frontend: get on that object of UIResource.
 //
 // Anything else is not the add-on's to serve and is refused.
@@ -220,9 +222,10 @@ func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (au
 	if cluster == nil || cluster.Name.Empty() || who == nil || !a.IsResourceRequest() || a.GetAPIGroup() != w.group {
 		return authorizer.DecisionDeny, "not an API of this add-on", nil
 	}
+	endpointBuiltInSubresource := w.endpoints[a.GetResource()] && (a.GetSubresource() == "status" || a.GetSubresource() == "scale")
 	var checks []authorizationv1.ResourceAttributes
 	switch {
-	case a.GetName() != "" && a.GetSubresource() != "" && !w.endpoints[a.GetResource()]:
+	case a.GetName() != "" && a.GetSubresource() != "" && !endpointBuiltInSubresource:
 		checks = []authorizationv1.ResourceAttributes{
 			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Subresource: a.GetSubresource(), Name: a.GetName(), Verb: a.GetVerb()},
 			{Group: a.GetAPIGroup(), Version: a.GetAPIVersion(), Resource: a.GetResource(), Name: a.GetName(), Verb: "get"},

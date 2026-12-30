@@ -224,8 +224,10 @@ func TestAWorkspaceResource(t *testing.T) {
 
 // An endpoint is a workspace resource whose objects are addressed by name
 // too: the request's verb on the endpoint, by name when there is one, as kcp
-// maps the HTTP method onto it. A watch and anything below an object are
-// not served.
+// maps the HTTP method onto it. Subresource verbs on an endpoint object (with
+// optional tail) are checked against both <endpoint>/<subresource> and get on
+// <endpoint>/<name>. A watch and the built-in status/scale subresources are
+// refused.
 func TestAnEndpoint(t *testing.T) {
 	h, reviews := testServer(t)
 	base := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/notes"
@@ -256,15 +258,49 @@ func TestAnEndpoint(t *testing.T) {
 		}
 	}
 	for _, c := range []struct {
+		method, path         string
+		name, verb, tail, kv string
+	}{
+		// Distinct object names avoid hitting the reviewer cache populated by
+		// the GET /notes/n1 check above so both SAR checks are asserted.
+		{http.MethodGet, base + "/n2/grants", "n2", "grants", "", "get"},
+		{http.MethodPost, base + "/n3/ws/room-1", "n3", "ws", "room-1", "create"},
+		{http.MethodGet, base + "/n4/comments/a/b", "n4", "comments", "a/b", "get"},
+	} {
+		reviews.asked = nil
+		code, got := do(t, h, c.method, c.path, "alice", nil)
+		want := Request{Cluster: testCluster, Group: testGroup, Version: "v1alpha1", Resource: "notes", Name: c.name, Verb: c.verb, Tail: c.tail, KubeVerb: c.kv}
+		if code != http.StatusOK || got.Request != want || got.Caller != "alice" {
+			t.Errorf("%s %s: %d, handed %+v as %q, want %+v", c.method, c.path, code, got.Request, got.Caller, want)
+			continue
+		}
+		sawSub, sawGet := false, false
+		for _, a := range reviews.asked {
+			if a.Resource == "notes" && a.Subresource == c.verb && a.Name == c.name && a.Verb == c.kv {
+				sawSub = true
+			}
+			if a.Resource == "notes" && a.Subresource == "" && a.Name == c.name && a.Verb == "get" {
+				sawGet = true
+			}
+		}
+		if len(reviews.asked) != 2 || !sawSub || !sawGet {
+			t.Errorf("%s %s: asked kcp %+v, want %s on notes/%s and get on notes %q", c.method, c.path, reviews.asked, c.kv, c.verb, c.name)
+		}
+		if p, err := Path(want); err != nil || p != c.path {
+			t.Errorf("Path(%+v) = %q, %v; want %s", want, p, err, c.path)
+		}
+	}
+	for _, c := range []struct {
 		method, path, token string
 		want                int
 	}{
 		{http.MethodGet, base, "bob", http.StatusForbidden},
 		{http.MethodGet, base + "/n1", "", http.StatusUnauthorized},
+		{http.MethodGet, base + "/n1/grants", "bob", http.StatusForbidden},
+		{http.MethodGet, base + "/n1/grants", "", http.StatusUnauthorized},
 		{http.MethodGet, base + "?watch=true", "alice", http.StatusForbidden},
-		{http.MethodGet, base + "/n1/more", "alice", http.StatusForbidden},
 		{http.MethodGet, base + "/n1/status", "alice", http.StatusForbidden},
-		{http.MethodGet, base + "/n1/a/b", "alice", http.StatusForbidden},
+		{http.MethodGet, base + "/n1/scale", "alice", http.StatusForbidden},
 	} {
 		if code, _ := do(t, h, c.method, c.path, c.token, nil); code != c.want {
 			t.Errorf("%s %s as %q: %d, want %d", c.method, c.path, c.token, code, c.want)

@@ -82,13 +82,13 @@ func TestAnEndpointServesTheCall(t *testing.T) {
 	}
 }
 
-// What the add-on does not serve is a 404, endpoint or not: a verb on an
-// endpoint, a collection of another name.
+// What the add-on does not serve is a 404, endpoint or not: an undeclared
+// verb on an endpoint, a collection of another name.
 func TestAnEndpointServesOnlyItself(t *testing.T) {
 	a := endpointAddon(func(w http.ResponseWriter, _ *http.Request, _ Call) { Result(w, "served") })
 	for name, req := range map[string]virtualworkspace.Request{
-		"a verb on the endpoint": {Cluster: "team1", Group: "example.dev", Version: "v1", Resource: "widget-stats", Name: "w1", Verb: "poke", KubeVerb: "create"},
-		"another collection":     {Cluster: "team1", Group: "example.dev", Version: "v1", Resource: "gadget-stats", KubeVerb: "list"},
+		"an undeclared verb on the endpoint": {Cluster: "team1", Group: "example.dev", Version: "v1", Resource: "widget-stats", Name: "w1", Verb: "poke", KubeVerb: "create"},
+		"another collection":                 {Cluster: "team1", Group: "example.dev", Version: "v1", Resource: "gadget-stats", KubeVerb: "list"},
 	} {
 		server := serve(a, &reviews{}, req, &user.DefaultInfo{Name: "alice"})
 		resp, err := http.Get(server.URL)
@@ -135,12 +135,67 @@ func TestAnEndpointIsExported(t *testing.T) {
 	if err := twice.validate(); err == nil {
 		t.Error("two endpoints of one name were accepted")
 	}
-	// A resource route is the page of an object of a kind: an endpoint has
-	// none.
+	// A resource route may target an exported endpoint, not mcp or ui.
 	routed := endpointAddon(func(http.ResponseWriter, *http.Request, Call) {})
 	routed.UI = &UI{Files: fstest.MapFS{}, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{Resource: "widget-stats"}}}
-	if _, err := routed.Generate(); err == nil {
-		t.Error("a resource route to an endpoint was accepted")
+	if _, err := routed.Generate(); err != nil {
+		t.Errorf("a resource route to an endpoint was rejected: %v", err)
+	}
+	for _, forbidden := range []string{install.MCPResource, install.UIResource, "missing-endpoint"} {
+		bad := endpointAddon(func(http.ResponseWriter, *http.Request, Call) {})
+		bad.UI = &UI{Files: fstest.MapFS{}, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{Resource: forbidden}}}
+		if _, err := bad.Generate(); err == nil {
+			t.Errorf("a resource route to %s was accepted", forbidden)
+		}
+	}
+}
+
+func TestAnEndpointSupportsDeclaredVerbs(t *testing.T) {
+	var got Call
+	a := endpointAddon(func(w http.ResponseWriter, _ *http.Request, _ Call) { Result(w, "endpoint") })
+	a.Verbs = []Verb{{
+		Resource: "widget-stats",
+		Name:     "grants",
+		ReadOnly: true,
+		Handle: func(w http.ResponseWriter, _ *http.Request, call Call) {
+			got = call
+			Result(w, map[string]any{"name": call.Name, "verb": call.Verb, "tail": call.Tail})
+		},
+	}}
+	files, err := a.Generate()
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	export, err := install.LoadAPIExport(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ann := export.GetAnnotations()[install.ReadOnlyVerbsAnnotation]; ann != "widget-stats/grants" {
+		t.Fatalf("ReadOnlyVerbsAnnotation = %q, want widget-stats/grants", ann)
+	}
+	resources, _, _ := unstructured.NestedSlice(export.Object, "spec", "resources")
+	found := false
+	for _, raw := range resources {
+		found = found || raw.(map[string]any)["name"] == "widget-stats/grants"
+	}
+	if !found {
+		t.Fatalf("export missing widget-stats/grants: %v", resources)
+	}
+
+	req := virtualworkspace.Request{Cluster: "team1", Group: "example.dev", Version: "v1", Resource: "widget-stats", Name: "w1", Verb: "grants", Tail: "share/u1", KubeVerb: "get"}
+	server := serve(a, &reviews{}, req, &user.DefaultInfo{Name: "alice"})
+	defer server.Close()
+
+	resp, err := http.Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if got.Resource != "widget-stats" || got.Name != "w1" || got.Verb != "grants" || got.Tail != "share/u1" || got.KubeVerb != "get" {
+		t.Fatalf("verb handler received %+v", got)
 	}
 }
 
