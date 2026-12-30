@@ -250,13 +250,13 @@ function onAddonMenuSelect(addon: AddonRow, actionId: string): void {
 }
 
 const mcpEndpointMenuItems: ActionMenuItem[] = [
-  { id: 'open', label: 'Open MCP Access' },
+  { id: 'open', label: 'Open MCP & tokens' },
   { id: 'copy', label: 'Copy endpoint' },
 ]
 
 function onMcpEndpointMenuSelect(actionId: string): void {
   if (actionId === 'open') {
-    void router.push(scopePath('/mcp'))
+    void router.push(scopePath('/settings/workspaces/mcp'))
     return
   }
   if (actionId === 'copy') {
@@ -268,7 +268,7 @@ function openToolEntry(entry: { addonName: string; hasAddon: boolean }): void {
   if (entry.hasAddon) {
     emit('openDetail', entry.addonName, 'tools')
   } else {
-    void router.push(scopePath('/mcp'))
+    void router.push(scopePath('/settings/workspaces/mcp'))
   }
 }
 </script>
@@ -492,7 +492,7 @@ function openToolEntry(entry: { addonName: string; hasAddon: boolean }): void {
           :aria-expanded="isMcpOpen"
           @click="toggleSection('mcp')"
         >
-          <span class="text-base font-semibold text-text-primary">MCP Access</span>
+          <span class="text-base font-semibold text-text-primary">MCP &amp; tokens</span>
           <span
             class="inline-flex h-5 min-w-5 items-center justify-center rounded-lg bg-surface-overlay px-1.5 font-sans text-[11px] font-medium leading-none tabular-nums"
             :class="mcpAccessCount > 0 ? 'text-text-secondary' : 'text-text-muted'"
@@ -509,7 +509,7 @@ function openToolEntry(entry: { addonName: string; hasAddon: boolean }): void {
 
         <router-link
           v-if="isMcpOpen"
-          :to="scopePath('/mcp')"
+          :to="scopePath('/settings/workspaces/mcp')"
           class="k-btn k-btn--ghost inline-flex items-center gap-1.5 border-transparent px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary"
         >
           <Plus class="h-3.5 w-3.5" :stroke-width="2" aria-hidden="true" />
@@ -542,7 +542,7 @@ function openToolEntry(entry: { addonName: string; hasAddon: boolean }): void {
             <button
               type="button"
               class="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              @click="router.push(scopePath('/mcp'))"
+              @click="router.push(scopePath('/settings/workspaces/mcp'))"
             >
               <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface">
                 <Plug class="h-5 w-5 text-accent" :stroke-width="1.75" aria-hidden="true" />
@@ -574,7 +574,7 @@ function openToolEntry(entry: { addonName: string; hasAddon: boolean }): void {
             :key="token.name"
             type="button"
             class="flex w-full cursor-pointer items-center gap-3.5 rounded-lg px-3 py-3 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            @click="router.push(scopePath('/mcp'))"
+            @click="router.push(scopePath('/settings/workspaces/mcp'))"
           >
             <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface">
               <KeyRound class="h-5 w-5 text-text-secondary" :stroke-width="1.75" aria-hidden="true" />

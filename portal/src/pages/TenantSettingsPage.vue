@@ -294,10 +294,14 @@ const billingProbing = ref(false)
 const billingProbeError = ref('')
 let billingProbe = 0
 let billingAbort: AbortController | undefined
+let lastBillingProbeKey = ''
 
-async function probeOrgBilling(org = organizationTargetUUID.value): Promise<void> {
-  const probe = ++billingProbe
+async function probeOrgBilling(org = organizationTargetUUID.value, options?: { force?: boolean }): Promise<void> {
   const session = authSessionRevision()
+  const probeKey = org ? `${session}:${org}` : ''
+  if (!options?.force && probeKey === lastBillingProbeKey && !billingProbeError.value) return
+  lastBillingProbeKey = probeKey
+  const probe = ++billingProbe
   billingAbort?.abort()
   billingAbort = undefined
   billingInstalled.value = false
@@ -1941,6 +1945,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
 <template>
   <AppLayout
     settings-mode
+    :settings-title="pageTitle"
     :settings-nav-groups="settingsNavGroups"
     :settings-back-to="settingsBackTo"
     :settings-back-label="settingsBackLabel"
@@ -2230,7 +2235,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
           announce="auto"
           action-label="Retry"
           :action-busy="billingProbing"
-          @action="probeOrgBilling()"
+          @action="probeOrgBilling(undefined, { force: true })"
         />
         <OrgBillingCard
           v-else-if="billingInstalled && activeOrg.uuid === tenant.orgUUID"

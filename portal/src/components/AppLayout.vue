@@ -63,6 +63,7 @@ const tenantStore = useTenantStore()
 const layoutProps = defineProps<{
   fullBleed?: boolean
   settingsMode?: boolean
+  settingsTitle?: string
   settingsBackTo?: string
   settingsBackLabel?: string
   settingsNavGroups?: readonly SettingsNavGroup[]
@@ -428,6 +429,7 @@ const mobilePageTitle = computed(() => {
   }
   if (catalogItem.value && isActive(catalogItem.value.to, true)) return catalogItem.value.label
   if (isSettingsMode.value) {
+    if (layoutProps.settingsTitle) return layoutProps.settingsTitle
     const activeItem = layoutProps.settingsNavGroups?.flatMap(group => group.items).find(item => item.active)
     if (activeItem) return activeItem.label
   }

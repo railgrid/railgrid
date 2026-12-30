@@ -238,7 +238,8 @@ async function revoke(token: TokenRow) {
     }
     if (minted.value?.name === token.name) minted.value = null
     toast('ok', `${token.name} revoked.`)
-    await loadTokens()
+    deleting.value = ''
+    void loadTokens()
   } catch (e) {
     if (!disposed && scope === scopeKey()) {
       toast('error', e instanceof Error ? e.message : `Could not revoke ${token.name}.`)

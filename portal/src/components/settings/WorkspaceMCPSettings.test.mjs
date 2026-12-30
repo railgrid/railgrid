@@ -214,6 +214,8 @@ test('AppLayout settingsMode renders a fixed text-driven sidebar without competi
   assert.doesNotMatch(settingsBlock, /NavigationCustomizer/)
   assert.doesNotMatch(settingsBlock, /aria-label="Attention needed"/)
   assert.match(settingsBlock, /AccountAccessMenu/)
+  assert.match(layout, /settingsTitle\?:\s*string/)
+  assert.match(layout, /if \(layoutProps\.settingsTitle\) return layoutProps\.settingsTitle/)
   assert.match(layout, /layoutProps\.settingsNavGroups\?\.flatMap\(group => group\.items\)\.find\(item => item\.active\)/)
   assert.doesNotMatch(layout, /path === '\/settings\/organizations' && \(route\.query\.panel === 'billing'/)
 })
@@ -238,6 +240,8 @@ test('TenantSettingsPage aligns nav order, omits ephemeral counts, hides Addon M
   assert.match(source, /:organization-settings-path="scopePath\('\/settings\/organizations\/members'\)"/)
   assert.match(source, /const billingProbing = ref\(false\)/)
   assert.match(source, /const billingProbeError = ref\(''\)/)
+  assert.match(source, /let lastBillingProbeKey = ''/)
+  assert.match(source, /:settings-title="pageTitle"/)
   assert.match(source, /authSessionRevision\(\)/)
   assert.match(source, /\(billingProbing\.value \|\| billingInstalled\.value \|\| !!billingProbeError\.value\)/)
 })
@@ -567,6 +571,38 @@ test('createToken clears creating immediately so Done closes modal while backgro
     f.api.closeCreateModal()
     assert.equal(f.api.createModalOpen.value, false)
     assert.equal(f.api.minted.value, null)
+
+    resolveList(new Response(JSON.stringify({ items: [] }), { status: 200 }))
+    await flush()
+  } finally {
+    f.close()
+  }
+})
+
+test('revoke clears deleting immediately while background loadTokens is pending', async () => {
+  let resolveList
+  let listCalls = 0
+  const f = mcpFixture({
+    authFetch: async (url, init) => {
+      const u = String(url)
+      if (u.includes('/tokens') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 })
+      }
+      if (u.includes('/tokens')) {
+        listCalls += 1
+        if (listCalls === 1) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+        return new Promise((resolve) => { resolveList = resolve })
+      }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [], contents: [{ text: '{"addons":[]}' }] } }), { status: 200 })
+    },
+  })
+  try {
+    await flush()
+    f.setConfirmResult(true)
+    await f.api.revoke({ name: 'old-tok', description: '', identity: '', createdBy: '', createdAt: '', token: '' })
+    assert.equal(f.api.deleting.value, '')
+    assert.equal(f.toasts.length, 1)
+    assert.equal(f.toasts[0][0], 'ok')
 
     resolveList(new Response(JSON.stringify({ items: [] }), { status: 200 }))
     await flush()
