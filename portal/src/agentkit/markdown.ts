@@ -44,14 +44,220 @@ const FORGED_ENTITY_CLASSES = [
   'k-ai-entity__dir',
   'k-ai-entity__name',
   'k-ai-entity__line',
+  'k-ai-callout',
+  'k-ai-callout--note',
+  'k-ai-callout--tip',
+  'k-ai-callout--important',
+  'k-ai-callout--warning',
+  'k-ai-callout--caution',
+  'k-ai-callout__title',
+  'k-ai-callout__icon',
+  'k-ai-callout__label',
+  'k-ai-callout__body',
+  'k-ai-diff',
+  'k-ai-diff-line',
+  'k-ai-diff-line--add',
+  'k-ai-diff-line--del',
+  'k-ai-diff-line--hunk',
+  'k-ai-diff-line--meta',
+  'k-ai-diff-line--ctx',
+  'k-ai-diff-sign',
+  'k-ai-math',
+  'k-ai-math--inline',
+  'k-ai-math--block',
+  'k-ai-math__fallback',
+  'k-ai-mermaid',
+  'k-ai-mermaid__header',
+  'k-ai-mermaid__label',
+  'k-ai-mermaid__status',
+  'k-ai-mermaid__actions',
+  'k-ai-mermaid__stage',
+  'k-ai-mermaid__source',
+  'k-ai-task-list',
+  'k-ai-task-item',
+  'k-ai-task-checkbox',
+  'k-ai-code-header',
+  'k-ai-code-lang',
+  'k-ai-code-stats',
+  'k-ai-code-stats__add',
+  'k-ai-code-stats__del',
+  'k-ai-table-scroll',
 ] as const
+
+const FORGED_RICH_ATTRIBUTES = [
+  'data-callout',
+  'data-math-tex',
+  'data-math-display',
+  'data-math-rendered',
+  'data-math-rendered-tex',
+  'data-mermaid-state',
+  'data-mermaid-label',
+  'data-mermaid-view',
+  'data-mermaid-rendered-theme',
+  'data-mermaid-rendered-source',
+  'data-mermaid-controls-wired',
+  'data-code-lang',
+  'data-diff-add',
+  'data-diff-del',
+] as const
+
+const MATH_PLACEHOLDER_ATTR = 'data-railgrid-math'
+
+interface MathTokenEntry {
+  tex: string
+  display: boolean
+}
+
+let activeMathCollector: { nonce: string; nextKey: number; entries: Map<string, MathTokenEntry> } | null = null
+let activeMathRenderEntries: ReadonlyMap<string, MathTokenEntry> | null = null
+
+function escapeMathHTML(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function recordMathEntry(tex: string, display: boolean): string {
+  if (!activeMathCollector) return ''
+  const key = `${activeMathCollector.nonce}-${activeMathCollector.nextKey++}`
+  activeMathCollector.entries.set(key, { tex, display })
+  return key
+}
+
+function findUnescapedDollar(src: string): number {
+  let idx = src.indexOf('$')
+  while (idx >= 0) {
+    let slashes = 0
+    for (let j = idx - 1; j >= 0 && src[j] === '\\'; j--) slashes++
+    if (slashes % 2 === 0) return idx
+    idx = src.indexOf('$', idx + 1)
+  }
+  return -1
+}
+
+function configureMathExtensions(): void {
+  if (typeof markdown.use !== 'function') return
+  markdown.use({
+    extensions: [
+      {
+        name: 'mathBlock',
+        level: 'block',
+        start(src: string) {
+          const match = /(?:^|\n)[ \t]*\$\$/.exec(src)
+          return match ? match.index + match[0].indexOf('$$') : undefined
+        },
+        tokenizer(src: string) {
+          if (!activeMathCollector || !src.startsWith('$$')) return undefined
+          const multi = /^\$\$[ \t]*\r?\n([\s\S]+?)\r?\n[ \t]*\$\$(?:[ \t]*(?:\r?\n|$))/.exec(src)
+          const single = !multi ? /^\$\$[ \t]*([^\r\n$]+?)[ \t]*\$\$(?:[ \t]*(?:\r?\n|$))/.exec(src) : null
+          const match = multi ?? single
+          if (!match) return undefined
+          const tex = match[1].trim()
+          if (!tex) return undefined
+          return {
+            type: 'mathBlock',
+            raw: match[0],
+            tex,
+            key: recordMathEntry(tex, true),
+          }
+        },
+        renderer(token) {
+          const key = typeof token.key === 'string' ? token.key : ''
+          const tex = escapeMathHTML(typeof token.tex === 'string' ? token.tex : '')
+          if (!key) return `<p>${tex}</p>\n`
+          return `<p><span ${MATH_PLACEHOLDER_ATTR}="${key}">${tex}</span></p>\n`
+        },
+      },
+      {
+        name: 'mathInline',
+        level: 'inline',
+        start(src: string) {
+          const idx = findUnescapedDollar(src)
+          return idx >= 0 ? idx : undefined
+        },
+        tokenizer(src: string, tokens) {
+          if (!activeMathCollector || !src.startsWith('$')) return undefined
+          if (src.startsWith('$$')) {
+            let i = 2
+            while (i < src.length - 1) {
+              if (src[i] === '\\') {
+                i += 2
+                continue
+              }
+              if (src[i] === '\n' && src[i + 1] === '\n') return undefined
+              if (src[i] === '$' && src[i + 1] === '$') {
+                const tex = src.slice(2, i).trim()
+                if (!tex) return undefined
+                return {
+                  type: 'mathInline',
+                  raw: src.slice(0, i + 2),
+                  tex,
+                  display: true,
+                  key: recordMathEntry(tex, true),
+                }
+              }
+              i++
+            }
+            return undefined
+          }
+          // Currency- and shell-variable-safe single-$ inline math:
+          // Opening '$' must not follow an identifier character or '$'.
+          const prevToken = tokens.length > 0 ? tokens[tokens.length - 1] : undefined
+          const prevRaw = prevToken && typeof prevToken.raw === 'string' ? prevToken.raw : ''
+          const prevChar = prevRaw ? prevRaw[prevRaw.length - 1] : ''
+          if (prevChar && /[A-Za-z0-9_$]/.test(prevChar)) return undefined
+          // Opening '$' must not be followed by whitespace or '$'.
+          if (src.length < 3 || /[ \t\r\n$]/.test(src[1])) return undefined
+          let i = 1
+          while (i < src.length) {
+            const ch = src[i]
+            if (ch === '\\' && i + 1 < src.length) {
+              i += 2
+              continue
+            }
+            if (ch === '`') return undefined
+            if (ch === '\n' && src[i + 1] === '\n') return undefined
+            if (ch === '$') {
+              // Closing '$' must not be preceded by whitespace or followed by identifier chars, '$', or '{'.
+              if (i === 1 || /[ \t\r\n]/.test(src[i - 1])) return undefined
+              const next = src[i + 1]
+              if (next && /[A-Za-z0-9_${]/.test(next)) return undefined
+              const tex = src.slice(1, i)
+              if (!tex.trim()) return undefined
+              return {
+                type: 'mathInline',
+                raw: src.slice(0, i + 1),
+                tex,
+                display: false,
+                key: recordMathEntry(tex, false),
+              }
+            }
+            i++
+          }
+          return undefined
+        },
+        renderer(token) {
+          const key = typeof token.key === 'string' ? token.key : ''
+          const tex = escapeMathHTML(typeof token.tex === 'string' ? token.tex : '')
+          if (!key) return tex
+          return `<span ${MATH_PLACEHOLDER_ATTR}="${key}">${tex}</span>`
+        },
+      },
+    ],
+  })
+}
+
+configureMathExtensions()
 
 function ensureSanitizerHook(): void {
   if (typeof DOMPurify?.addHook !== 'function') return
   if (registeredPurifiers.has(DOMPurify as object)) return
   registeredPurifiers.add(DOMPurify as object)
   DOMPurify.addHook('afterSanitizeAttributes', node => {
-    // Only rendering may mark a link as a resolved citation, subagent link, file link, inline entity, or attachment image, never the model.
+    // Only rendering may mark a link as a resolved citation, subagent link, file link, inline entity, rich markdown block, or attachment image, never the model.
     if (node instanceof Element) {
       stripForgedResourceCitationAttributes(node)
       stripForgedFileLinkAttributes(node)
@@ -60,12 +266,22 @@ function ensureSanitizerHook(): void {
       node.removeAttribute('data-railgrid-attachment-state')
       node.removeAttribute('data-railgrid-local-image')
       node.removeAttribute('data-file-kind')
+      for (const attr of FORGED_RICH_ATTRIBUTES) node.removeAttribute(attr)
+      if (node.hasAttribute(MATH_PLACEHOLDER_ATTR)) {
+        const mathKey = node.getAttribute(MATH_PLACEHOLDER_ATTR) || ''
+        if (node.tagName !== 'SPAN' || !activeMathRenderEntries?.has(mathKey)) {
+          node.removeAttribute(MATH_PLACEHOLDER_ATTR)
+        }
+      }
       node.classList.remove('k-ai-subagent-link')
       node.classList.remove(...FORGED_ENTITY_CLASSES)
     }
     if (node instanceof HTMLAnchorElement && node.hasAttribute('href')) {
-      node.setAttribute('target', '_blank')
-      node.setAttribute('rel', 'noopener noreferrer')
+      const href = node.getAttribute('href') || ''
+      if (!href.startsWith('#railgrid-')) {
+        node.setAttribute('target', '_blank')
+        node.setAttribute('rel', 'noopener noreferrer')
+      }
     }
   })
 }
@@ -85,6 +301,7 @@ export function attachCodeCopy(root: ParentNode, selector = '.agents-body pre, .
     : root.querySelectorAll<HTMLPreElement>(selector)
   pres.forEach(pre => {
     if (pre.dataset.copyWired) return
+    if (pre.classList.contains('k-ai-mermaid__source')) return
     pre.dataset.copyWired = '1'
 
     const button = document.createElement('button')
@@ -98,6 +315,39 @@ export function attachCodeCopy(root: ParentNode, selector = '.agents-body pre, .
     const frame = document.createElement('div')
     frame.className = 'agents-code-frame'
     pre.replaceWith(frame)
+    const codeLang = pre.dataset.codeLang?.trim()
+    let header: HTMLDivElement | null = null
+    if (codeLang) {
+      frame.classList.add('agents-code-frame--labeled')
+      header = document.createElement('div')
+      header.className = 'k-ai-code-header'
+      const langSpan = document.createElement('span')
+      langSpan.className = 'k-ai-code-lang'
+      langSpan.textContent = codeLang
+      header.appendChild(langSpan)
+      if (pre.classList.contains('k-ai-diff')) {
+        const adds = Number.parseInt(pre.dataset.diffAdd || '0', 10) || 0
+        const dels = Number.parseInt(pre.dataset.diffDel || '0', 10) || 0
+        if (adds > 0 || dels > 0) {
+          const stats = document.createElement('span')
+          stats.className = 'k-ai-code-stats'
+          if (adds > 0) {
+            const addEl = document.createElement('span')
+            addEl.className = 'k-ai-code-stats__add'
+            addEl.textContent = `+${adds}`
+            stats.appendChild(addEl)
+          }
+          if (dels > 0) {
+            const delEl = document.createElement('span')
+            delEl.className = 'k-ai-code-stats__del'
+            delEl.textContent = `-${dels}`
+            stats.appendChild(delEl)
+          }
+          header.appendChild(stats)
+        }
+      }
+      frame.appendChild(header)
+    }
     frame.appendChild(pre)
     const feedback = document.createElement('span')
     feedback.className = 'agents-code-copy-feedback'
@@ -123,7 +373,8 @@ export function attachCodeCopy(root: ParentNode, selector = '.agents-body pre, .
       }
     })
     pre.appendChild(feedback)
-    frame.appendChild(button)
+    if (header) header.appendChild(button)
+    else frame.appendChild(button)
   })
 }
 
@@ -261,78 +512,86 @@ function rewriteConversationLinks(
   source: string,
   subagentTargets?: ReadonlyMap<string, string>,
   fileLinks?: FileLinkIndex,
-): { html: string; fileEntries: Map<string, ResolvedFileTokenEntry> } {
+): { html: string; fileEntries: Map<string, ResolvedFileTokenEntry>; mathEntries: Map<string, MathTokenEntry> } {
   const fileEntries = new Map<string, ResolvedFileTokenEntry>()
-  if (!source) return { html: '', fileEntries }
-  const tokens = markdown.lexer(source)
-  const mayHaveSubagents = source.includes(CONVERSATION_LINK_PREFIX)
-  const mayHaveFileLinks = Boolean(fileLinks) || source.includes('file://') || source.includes(FILE_LINK_HASH_PREFIX)
-  const mayHaveImages = source.includes('![') || source.includes(ATTACHMENT_IMAGE_PREFIX)
-  if (mayHaveSubagents || mayHaveFileLinks || mayHaveImages) {
-    const renderNonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
-    let nextFileKey = 0
-    markdown.walkTokens(tokens, token => {
-      if (token.type === 'image' && typeof token.href === 'string') {
-        const href = token.href.trim()
-        if (href.startsWith(ATTACHMENT_IMAGE_PREFIX)) {
-          const rawID = href.slice(ATTACHMENT_IMAGE_PREFIX.length)
-          let id = rawID
-          try {
-            id = decodeURIComponent(rawID)
-          } catch {
-            id = ''
+  const mathEntries = new Map<string, MathTokenEntry>()
+  if (!source) return { html: '', fileEntries, mathEntries }
+  const renderNonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+  const mayHaveMath = source.includes('$')
+  const prevCollector = activeMathCollector
+  activeMathCollector = mayHaveMath ? { nonce: renderNonce, nextKey: 0, entries: mathEntries } : null
+  try {
+    const tokens = markdown.lexer(source)
+    const mayHaveSubagents = source.includes(CONVERSATION_LINK_PREFIX)
+    const mayHaveFileLinks = Boolean(fileLinks) || source.includes('file://') || source.includes(FILE_LINK_HASH_PREFIX)
+    const mayHaveImages = source.includes('![') || source.includes(ATTACHMENT_IMAGE_PREFIX)
+    if (mayHaveSubagents || mayHaveFileLinks || mayHaveImages) {
+      let nextFileKey = 0
+      markdown.walkTokens(tokens, token => {
+        if (token.type === 'image' && typeof token.href === 'string') {
+          const href = token.href.trim()
+          if (href.startsWith(ATTACHMENT_IMAGE_PREFIX)) {
+            const rawID = href.slice(ATTACHMENT_IMAGE_PREFIX.length)
+            let id = rawID
+            try {
+              id = decodeURIComponent(rawID)
+            } catch {
+              id = ''
+            }
+            token.href = isValidAssistantAttachmentID(id)
+              ? `${ATTACHMENT_IMAGE_HASH_PREFIX}${encodeURIComponent(id)}`
+              : ''
+            return
           }
-          token.href = isValidAssistantAttachmentID(id)
-            ? `${ATTACHMENT_IMAGE_HASH_PREFIX}${encodeURIComponent(id)}`
-            : ''
+          if (isHostLocalImagePath(href)) {
+            token.href = LOCAL_IMAGE_HASH_SENTINEL
+          }
           return
         }
-        if (isHostLocalImagePath(href)) {
-          token.href = LOCAL_IMAGE_HASH_SENTINEL
+        if (token.type !== 'link' || typeof token.href !== 'string') return
+        if (token.href.startsWith(FILE_LINK_HASH_PREFIX)) {
+          token.href = FILE_LINK_UNRESOLVED_SENTINEL
+          return
         }
-        return
-      }
-      if (token.type !== 'link' || typeof token.href !== 'string') return
-      if (token.href.startsWith(FILE_LINK_HASH_PREFIX)) {
-        token.href = FILE_LINK_UNRESOLVED_SENTINEL
-        return
-      }
-      if (mayHaveSubagents && token.href.startsWith(CONVERSATION_LINK_PREFIX)) {
-        const rawRef = token.href.slice(CONVERSATION_LINK_PREFIX.length)
-        let target = subagentTargets?.get(rawRef)
-        if (!target && rawRef) {
-          try {
-            target = subagentTargets?.get(decodeURIComponent(rawRef))
-          } catch {
-            target = undefined
+        if (mayHaveSubagents && token.href.startsWith(CONVERSATION_LINK_PREFIX)) {
+          const rawRef = token.href.slice(CONVERSATION_LINK_PREFIX.length)
+          let target = subagentTargets?.get(rawRef)
+          if (!target && rawRef) {
+            try {
+              target = subagentTargets?.get(decodeURIComponent(rawRef))
+            } catch {
+              target = undefined
+            }
+          }
+          token.href = target ? `${SUBAGENT_LINK_PREFIX}${encodeURIComponent(target)}` : SUBAGENT_LINK_PREFIX
+          return
+        }
+        if (mayHaveFileLinks) {
+          const parsed = parseFileReference(token.href, { decodePercent: true })
+          if (parsed) {
+            const resolved = fileLinks?.resolve(parsed.rawPath) ?? null
+            if (resolved) {
+              const key = `${renderNonce}-${nextFileKey++}`
+              fileEntries.set(key, {
+                resolved,
+                ...(parsed.startLine !== undefined ? { startLine: parsed.startLine } : {}),
+                ...(parsed.endLine !== undefined ? { endLine: parsed.endLine } : {}),
+              })
+              token.href = `${FILE_LINK_HASH_PREFIX}${key}`
+              return
+            }
+            if (parsed.isFileURL) {
+              token.href = FILE_LINK_UNRESOLVED_SENTINEL
+              return
+            }
           }
         }
-        token.href = target ? `${SUBAGENT_LINK_PREFIX}${encodeURIComponent(target)}` : SUBAGENT_LINK_PREFIX
-        return
-      }
-      if (mayHaveFileLinks) {
-        const parsed = parseFileReference(token.href, { decodePercent: true })
-        if (parsed) {
-          const resolved = fileLinks?.resolve(parsed.rawPath) ?? null
-          if (resolved) {
-            const key = `${renderNonce}-${nextFileKey++}`
-            fileEntries.set(key, {
-              resolved,
-              ...(parsed.startLine !== undefined ? { startLine: parsed.startLine } : {}),
-              ...(parsed.endLine !== undefined ? { endLine: parsed.endLine } : {}),
-            })
-            token.href = `${FILE_LINK_HASH_PREFIX}${key}`
-            return
-          }
-          if (parsed.isFileURL) {
-            token.href = FILE_LINK_UNRESOLVED_SENTINEL
-            return
-          }
-        }
-      }
-    })
+      })
+    }
+    return { html: markdown.parser(tokens), fileEntries, mathEntries }
+  } finally {
+    activeMathCollector = prevCollector
   }
-  return { html: markdown.parser(tokens), fileEntries }
 }
 
 export type InlineFileKind = 'vue' | 'ts' | 'js' | 'css' | 'go' | 'py' | 'data' | 'doc' | 'code'
@@ -712,7 +971,7 @@ function decorateFileLinksInDoc(
 
   if (hasCodespans && fileLinks) {
     for (const code of Array.from(doc.body.querySelectorAll('code'))) {
-      if (code.closest('pre, a')) continue
+      if (code.closest('pre, a, .k-ai-math, .k-ai-mermaid')) continue
       if (code.children.length > 0) continue
       const text = code.textContent ?? ''
       if (!isPlausibleCodespanFileRef(text)) continue
@@ -752,7 +1011,7 @@ function decorateInlineEntitiesInDoc(doc: Document): boolean {
   let changed = false
 
   for (const code of Array.from(doc.body.querySelectorAll('code'))) {
-    if (code.closest('pre, a') || code.children.length > 0) continue
+    if (code.closest('pre, a, .k-ai-math, .k-ai-mermaid') || code.children.length > 0) continue
     const parsed = parseInlineFileEntity(code.textContent ?? '')
     if (!parsed) continue
     code.classList.add('k-ai-entity', 'k-ai-entity--file')
@@ -807,9 +1066,338 @@ function decorateInlineEntitiesInDoc(doc: Document): boolean {
   return changed
 }
 
+type CalloutKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
+
+const CALLOUT_LABELS: Readonly<Record<CalloutKind, string>> = {
+  note: 'Note',
+  tip: 'Tip',
+  important: 'Important',
+  warning: 'Warning',
+  caution: 'Caution',
+}
+
+function createCalloutIconSVG(doc: Document, kind: CalloutKind): SVGSVGElement {
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('width', '14')
+  svg.setAttribute('height', '14')
+  svg.setAttribute('viewBox', '0 0 16 16')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('aria-hidden', 'true')
+  switch (kind) {
+    case 'note':
+      appendSVGEl(doc, svg, 'circle', { cx: '8', cy: '8', r: '6', stroke: 'currentColor', 'stroke-width': '1.4' })
+      appendSVGEl(doc, svg, 'path', { d: 'M8 7.2v3.6M8 4.9h.01', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round' })
+      break
+    case 'tip':
+      appendSVGEl(doc, svg, 'path', { d: 'M8 1.8a4.2 4.2 0 00-2.6 7.5c.45.36.7.87.7 1.45v.25h3.8v-.25c0-.58.25-1.09.7-1.45A4.2 4.2 0 008 1.8z', stroke: 'currentColor', 'stroke-width': '1.35', 'stroke-linejoin': 'round' })
+      appendSVGEl(doc, svg, 'path', { d: 'M6.3 13.4h3.4', stroke: 'currentColor', 'stroke-width': '1.35', 'stroke-linecap': 'round' })
+      break
+    case 'important':
+      appendSVGEl(doc, svg, 'path', { d: 'M2.6 3.6A1.6 1.6 0 014.2 2h7.6a1.6 1.6 0 011.6 1.6v6.2a1.6 1.6 0 01-1.6 1.6H7.2l-3.1 2.4v-2.4H4.2a1.6 1.6 0 01-1.6-1.6V3.6z', stroke: 'currentColor', 'stroke-width': '1.35', 'stroke-linejoin': 'round' })
+      appendSVGEl(doc, svg, 'path', { d: 'M8 4.6v3.1M8 9.6h.01', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round' })
+      break
+    case 'warning':
+      appendSVGEl(doc, svg, 'path', { d: 'M7.15 2.4a1 1 0 011.7 0l5.3 9.4A1 1 0 0113.3 13.3H2.7a1 1 0 01-.85-1.5l5.3-9.4z', stroke: 'currentColor', 'stroke-width': '1.35', 'stroke-linejoin': 'round' })
+      appendSVGEl(doc, svg, 'path', { d: 'M8 6.1v3.1M8 11.1h.01', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round' })
+      break
+    case 'caution':
+      appendSVGEl(doc, svg, 'path', { d: 'M5.6 1.8h4.8l3.8 3.8v4.8l-3.8 3.8H5.6l-3.8-3.8V5.6l3.8-3.8z', stroke: 'currentColor', 'stroke-width': '1.35', 'stroke-linejoin': 'round' })
+      appendSVGEl(doc, svg, 'path', { d: 'M8 5v3.4M8 10.6h.01', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round' })
+      break
+  }
+  return svg
+}
+
+function decorateMathInDoc(
+  doc: Document,
+  mathEntries: ReadonlyMap<string, MathTokenEntry>,
+): boolean {
+  let changed = false
+  for (const placeholder of Array.from(doc.body.querySelectorAll(`[${MATH_PLACEHOLDER_ATTR}]`))) {
+    const key = placeholder.getAttribute(MATH_PLACEHOLDER_ATTR) || ''
+    const entry = placeholder.tagName === 'SPAN' ? mathEntries.get(key) : undefined
+    if (!entry) {
+      placeholder.removeAttribute(MATH_PLACEHOLDER_ATTR)
+      changed = true
+      continue
+    }
+    const inAnchor = Boolean(placeholder.closest('a'))
+    const isBlock = entry.display && !inAnchor
+    const wrapper = doc.createElement(isBlock ? 'div' : 'span')
+    wrapper.className = isBlock ? 'k-ai-math k-ai-math--block' : 'k-ai-math k-ai-math--inline'
+    wrapper.setAttribute('data-math-tex', entry.tex)
+    wrapper.setAttribute('data-math-display', isBlock ? '1' : '0')
+    const fallback = doc.createElement('code')
+    fallback.className = 'k-ai-math__fallback'
+    fallback.textContent = entry.tex
+    wrapper.appendChild(fallback)
+    const parent = placeholder.parentElement
+    if (
+      isBlock
+      && parent
+      && (parent.tagName === 'P' || parent.tagName === 'DIV')
+      && Array.from(parent.childNodes).every(n => n === placeholder || (n.nodeType === 3 && !(n.nodeValue ?? '').trim()))
+    ) {
+      parent.replaceWith(wrapper)
+    } else {
+      placeholder.replaceWith(wrapper)
+    }
+    changed = true
+  }
+  return changed
+}
+
+const CALLOUT_MARKER_RE = /^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/i
+const CALLOUT_INLINE_NEWLINE_RE = /^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*\r?\n/i
+
+function decorateCalloutAlertsInDoc(doc: Document): boolean {
+  let changed = false
+  for (const bq of Array.from(doc.body.querySelectorAll('blockquote'))) {
+    const firstEl = bq.firstElementChild
+    if (!firstEl || firstEl.tagName !== 'P') continue
+    const firstChild = firstEl.firstChild
+    if (!firstChild || firstChild.nodeType !== 3) continue
+    const rawText = firstChild.nodeValue ?? ''
+    const nextNode = firstEl.childNodes[1] ?? null
+
+    let kind: CalloutKind | null = null
+    const exactMatch = CALLOUT_MARKER_RE.exec(rawText)
+    if (exactMatch && (!nextNode || (nextNode.nodeType === 1 && (nextNode as Element).tagName === 'BR'))) {
+      kind = exactMatch[1].toLowerCase() as CalloutKind
+      firstEl.removeChild(firstChild)
+      if (nextNode && nextNode.nodeType === 1 && (nextNode as Element).tagName === 'BR') {
+        firstEl.removeChild(nextNode)
+        const afterBr = firstEl.firstChild
+        if (afterBr && afterBr.nodeType === 3) {
+          afterBr.nodeValue = (afterBr.nodeValue ?? '').replace(/^[ \t]+/, '')
+        }
+      }
+    } else {
+      const nlMatch = CALLOUT_INLINE_NEWLINE_RE.exec(rawText)
+      if (nlMatch) {
+        kind = nlMatch[1].toLowerCase() as CalloutKind
+        firstChild.nodeValue = rawText.slice(nlMatch[0].length)
+      }
+    }
+    if (!kind) continue
+
+    const isFirstEmpty = Array.from(firstEl.childNodes).every(
+      n => n.nodeType === 3 && !(n.nodeValue ?? '').trim(),
+    )
+    if (isFirstEmpty) bq.removeChild(firstEl)
+
+    const callout = doc.createElement('div')
+    callout.className = `k-ai-callout k-ai-callout--${kind}`
+    callout.setAttribute('data-callout', kind)
+    callout.setAttribute('role', 'note')
+
+    const title = doc.createElement('div')
+    title.className = 'k-ai-callout__title'
+    const icon = doc.createElement('span')
+    icon.className = 'k-ai-callout__icon'
+    icon.setAttribute('aria-hidden', 'true')
+    icon.appendChild(createCalloutIconSVG(doc, kind))
+    const label = doc.createElement('span')
+    label.className = 'k-ai-callout__label'
+    label.textContent = CALLOUT_LABELS[kind]
+    title.appendChild(icon)
+    title.appendChild(label)
+    callout.appendChild(title)
+
+    const body = doc.createElement('div')
+    body.className = 'k-ai-callout__body'
+    while (bq.firstChild) body.appendChild(bq.firstChild)
+    callout.appendChild(body)
+
+    bq.replaceWith(callout)
+    changed = true
+  }
+  return changed
+}
+
+export function detectMermaidDiagramLabel(source: string): string {
+  const lines = source.split(/\r?\n/)
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (!line || line.startsWith('%%')) continue
+    if (/^(?:flowchart|graph)\b/i.test(line)) return 'Flowchart'
+    if (/^sequenceDiagram\b/i.test(line)) return 'Sequence'
+    if (/^stateDiagram(?:-v2)?\b/i.test(line)) return 'State'
+    if (/^erDiagram\b/i.test(line)) return 'ER Diagram'
+    if (/^classDiagram\b/i.test(line)) return 'Class'
+    if (/^xychart(?:-beta)?\b/i.test(line)) return 'XY Chart'
+    if (/^gantt\b/i.test(line)) return 'Gantt'
+    if (/^pie\b/i.test(line)) return 'Pie Chart'
+    if (/^gitGraph\b/i.test(line)) return 'Git Graph'
+    if (/^mindmap\b/i.test(line)) return 'Mindmap'
+    if (/^timeline\b/i.test(line)) return 'Timeline'
+    break
+  }
+  return 'Mermaid'
+}
+
+function decorateMermaidBlocksInDoc(doc: Document): boolean {
+  let changed = false
+  for (const pre of Array.from(doc.body.querySelectorAll('pre'))) {
+    if (pre.classList.contains('k-ai-mermaid__source')) continue
+    const code = pre.firstElementChild
+    if (!code || code.tagName !== 'CODE' || !code.classList.contains('language-mermaid')) continue
+    const source = code.textContent ?? ''
+    const labelText = detectMermaidDiagramLabel(source)
+
+    const card = doc.createElement('div')
+    card.className = 'k-ai-mermaid'
+    card.setAttribute('data-mermaid-state', 'pending')
+    card.setAttribute('data-mermaid-label', labelText)
+
+    const header = doc.createElement('div')
+    header.className = 'k-ai-mermaid__header'
+    const label = doc.createElement('span')
+    label.className = 'k-ai-mermaid__label'
+    label.textContent = labelText
+    const status = doc.createElement('span')
+    status.className = 'k-ai-mermaid__status'
+    const actions = doc.createElement('div')
+    actions.className = 'k-ai-mermaid__actions'
+    header.appendChild(label)
+    header.appendChild(status)
+    header.appendChild(actions)
+
+    const stage = doc.createElement('div')
+    stage.className = 'k-ai-mermaid__stage'
+    stage.setAttribute('hidden', '')
+
+    pre.replaceWith(card)
+    pre.classList.add('k-ai-mermaid__source')
+    card.appendChild(header)
+    card.appendChild(stage)
+    card.appendChild(pre)
+    changed = true
+  }
+  return changed
+}
+
+export type DiffLineKind = 'add' | 'del' | 'hunk' | 'meta' | 'ctx'
+
+export function classifyDiffLine(line: string, inHunk = false): DiffLineKind {
+  if (line.startsWith('diff --git ')) return 'meta'
+  if (!inHunk && /^(?:index |--- |\+\+\+ |new file mode |deleted file mode |rename from |rename to |similarity index )/.test(line)) {
+    return 'meta'
+  }
+  if (line.startsWith('@@')) return 'hunk'
+  if (line.startsWith('+')) return 'add'
+  if (line.startsWith('-')) return 'del'
+  return 'ctx'
+}
+
+const CODE_LANG_CLASS_RE = /^language-([a-z0-9_+#.-]+)$/i
+
+function decorateDiffCodeBlocksInDoc(doc: Document): boolean {
+  let changed = false
+  for (const pre of Array.from(doc.body.querySelectorAll('pre'))) {
+    if (pre.classList.contains('k-ai-mermaid__source')) continue
+    const code = pre.firstElementChild
+    if (!code || code.tagName !== 'CODE') continue
+
+    const classAttr = code.getAttribute('class') || ''
+    let lang = ''
+    for (const token of classAttr.split(/\s+/)) {
+      const m = CODE_LANG_CLASS_RE.exec(token)
+      if (m) {
+        lang = m[1].toLowerCase()
+        break
+      }
+    }
+    if (!lang) continue
+    pre.setAttribute('data-code-lang', lang)
+    changed = true
+
+    if (lang !== 'diff' && lang !== 'patch') continue
+    pre.classList.add('k-ai-diff')
+    const raw = code.textContent ?? ''
+    const lines = raw.split('\n')
+    const hasTrailingNewline = lines.length > 1 && lines[lines.length - 1] === ''
+    const renderCount = hasTrailingNewline ? lines.length - 1 : lines.length
+    let adds = 0
+    let dels = 0
+    let inHunk = false
+    code.textContent = ''
+    for (let i = 0; i < renderCount; i++) {
+      const line = lines[i]
+      if (line.startsWith('diff --git ')) inHunk = false
+      const kind = classifyDiffLine(line, inHunk)
+      if (kind === 'hunk') inHunk = true
+      if (kind === 'add') adds++
+      else if (kind === 'del') dels++
+      const span = doc.createElement('span')
+      span.className = `k-ai-diff-line k-ai-diff-line--${kind}`
+      if ((kind === 'add' || kind === 'del') && line.length > 0) {
+        const sign = doc.createElement('span')
+        sign.className = 'k-ai-diff-sign'
+        sign.textContent = line[0]
+        span.appendChild(sign)
+        if (line.length > 1) span.appendChild(doc.createTextNode(line.slice(1)))
+      } else {
+        span.textContent = line
+      }
+      code.appendChild(span)
+      if (i < renderCount - 1 || hasTrailingNewline) {
+        code.appendChild(doc.createTextNode('\n'))
+      }
+    }
+    pre.setAttribute('data-diff-add', String(adds))
+    pre.setAttribute('data-diff-del', String(dels))
+  }
+  return changed
+}
+
+function isCheckboxInput(el: Element | null): el is Element {
+  return Boolean(el && el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'checkbox')
+}
+
+function decorateTaskListsInDoc(doc: Document): boolean {
+  let changed = false
+  const candidateLists = new Set<Element>()
+  for (const li of Array.from(doc.body.querySelectorAll('li'))) {
+    let checkbox = isCheckboxInput(li.firstElementChild) ? li.firstElementChild : null
+    if (!checkbox && li.firstElementChild?.tagName === 'P' && isCheckboxInput(li.firstElementChild.firstElementChild)) {
+      checkbox = li.firstElementChild.firstElementChild
+    }
+    if (!checkbox) continue
+    checkbox.setAttribute('disabled', '')
+    checkbox.setAttribute('tabindex', '-1')
+    checkbox.classList.add('k-ai-task-checkbox')
+    li.classList.add('k-ai-task-item')
+    if (checkbox.hasAttribute('checked')) li.classList.add('is-checked')
+    const parent = li.parentElement
+    if (parent && parent.tagName === 'UL') candidateLists.add(parent)
+    changed = true
+  }
+  for (const ul of candidateLists) {
+    const items = Array.from(ul.children).filter(c => c.tagName === 'LI')
+    if (items.length > 0 && items.every(item => item.classList.contains('k-ai-task-item'))) {
+      ul.classList.add('k-ai-task-list')
+    }
+  }
+  return changed
+}
+
 function wrapScrollableTablesInDoc(doc: Document): boolean {
   let changed = false
   for (const table of Array.from(doc.body.querySelectorAll('table'))) {
+    for (const cell of Array.from(table.querySelectorAll('th, td'))) {
+      if (!cell.hasAttribute('align')) continue
+      const normalized = (cell.getAttribute('align') || '').trim().toLowerCase()
+      if (normalized === 'left' || normalized === 'center' || normalized === 'right') {
+        if (cell.getAttribute('align') !== normalized) {
+          cell.setAttribute('align', normalized)
+          changed = true
+        }
+      } else {
+        cell.removeAttribute('align')
+        changed = true
+      }
+    }
     if (table.parentElement?.classList.contains('k-ai-table-scroll')) continue
     const wrapper = doc.createElement('div')
     wrapper.className = 'k-ai-table-scroll'
@@ -897,23 +1485,43 @@ function renderSanitizedHTML(
     }
   }
   ensureSanitizerHook()
-  const { html: rawHTML, fileEntries } = rewriteConversationLinks(input, subagentTargets, fileLinks)
-  const sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
+  const { html: rawHTML, fileEntries, mathEntries } = rewriteConversationLinks(input, subagentTargets, fileLinks)
+  const prevMathRenderEntries = activeMathRenderEntries
+  activeMathRenderEntries = typeof DOMParser === 'function' && mathEntries.size > 0 ? mathEntries : null
+  let sanitized: string
+  try {
+    sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
+  } finally {
+    activeMathRenderEntries = prevMathRenderEntries
+  }
+  const hasMath = mathEntries.size > 0 || sanitized.includes(MATH_PLACEHOLDER_ATTR)
   const hasAttachmentImages = sanitized.includes(ATTACHMENT_IMAGE_HASH_PREFIX)
     || sanitized.includes(LOCAL_IMAGE_HASH_SENTINEL)
     || sanitized.includes('<img')
   const hasSubagents = sanitized.includes(SUBAGENT_LINK_PREFIX)
   const hasFileLinks = sanitized.includes(FILE_LINK_HASH_PREFIX) || (Boolean(fileLinks) && sanitized.includes('<code'))
   const hasEntities = sanitized.includes('<code') || sanitized.includes('<a ')
+  const hasCallouts = sanitized.includes('<blockquote') && sanitized.includes('[!')
+  const hasMermaid = sanitized.includes('language-mermaid')
+  const hasPreCode = sanitized.includes('<pre') && sanitized.includes('<code')
+  const hasTaskLists = sanitized.includes('<li') && sanitized.includes('checkbox')
   const hasTables = sanitized.includes('<table')
   let rendered = sanitized
-  if ((hasAttachmentImages || hasSubagents || hasFileLinks || hasEntities || hasTables) && typeof DOMParser === 'function') {
+  if (
+    (hasMath || hasAttachmentImages || hasSubagents || hasFileLinks || hasEntities || hasCallouts || hasMermaid || hasPreCode || hasTaskLists || hasTables)
+    && typeof DOMParser === 'function'
+  ) {
     const doc = new DOMParser().parseFromString(`<body>${sanitized}</body>`, 'text/html')
     let changed = false
+    if (hasMath) changed = decorateMathInDoc(doc, mathEntries) || changed
     if (hasAttachmentImages) changed = decorateAttachmentImagesInDoc(doc) || changed
     if (hasSubagents) changed = decorateSubagentLinksInDoc(doc, subagentTargets) || changed
     if (hasFileLinks) changed = decorateFileLinksInDoc(doc, fileEntries, fileLinks) || changed
     if (hasEntities) changed = decorateInlineEntitiesInDoc(doc) || changed
+    if (hasCallouts) changed = decorateCalloutAlertsInDoc(doc) || changed
+    if (hasMermaid) changed = decorateMermaidBlocksInDoc(doc) || changed
+    if (hasPreCode) changed = decorateDiffCodeBlocksInDoc(doc) || changed
+    if (hasTaskLists) changed = decorateTaskListsInDoc(doc) || changed
     if (hasTables) changed = wrapScrollableTablesInDoc(doc) || changed
     if (changed) rendered = doc.body.innerHTML
   }

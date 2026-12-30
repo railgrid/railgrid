@@ -38,7 +38,7 @@ import { skippedQuestionResponse } from '../question-presentation'
 import RunFailureNotice from '../components/RunFailureNotice.vue'
 import type { FailureRecoveryTarget, RunFailurePhase } from '../failure-presentation'
 import { inboxResolutionFailureMessage, redactTechnicalSecrets, sanitizeTechnicalDiagnostic, stripRetryAfter } from '../failure-presentation'
-import { attachCodeCopy, attachMarkdownImages, createAttachmentImageHydrator, renderAssistantReply, sanitizedMarkdown } from '../vue/chat'
+import { attachCodeCopy, attachMarkdownImages, createAttachmentImageHydrator, createRichMarkdownHydrator, renderAssistantReply, sanitizedMarkdown } from '../vue/chat'
 import type { ChatState } from '../chat/reducer'
 import { LIVE_PHASES, phaseMeta, replyAnswer, runChecks, runDisplayTitle, runSummary, shortSha, traceState, traceView, type RunStep, type RunSummary, type RunTraceView } from '../runs'
 
@@ -538,6 +538,7 @@ const attachmentHydrator = createAttachmentImageHydrator({
     if (runMounted) attachMarkdownImages(target)
   },
 })
+const richMarkdownHydrator = createRichMarkdownHydrator()
 
 function syncRunOutputEnhancements(): void {
   void nextTick(() => {
@@ -545,6 +546,7 @@ function syncRunOutputEnhancements(): void {
       attachCodeCopy(root.value)
       attachmentHydrator.sync(root.value, loadRunAttachmentByID.value)
       attachMarkdownImages(root.value)
+      richMarkdownHydrator.sync(root.value)
     }
   })
 }
@@ -584,6 +586,7 @@ onUpdated(syncRunOutputEnhancements)
 onBeforeUnmount(() => {
   runMounted = false
   attachmentHydrator.dispose()
+  richMarkdownHydrator.dispose()
   requestGeneration += 1
   activeRead = null
   stopLive()

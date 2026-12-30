@@ -15,6 +15,12 @@ export {
   renderAssistantReply,
   sanitizedMarkdown,
 } from '../markdown'
+export {
+  attachRichMarkdown,
+  createRichMarkdownHydrator,
+  type RichMarkdownHydrator,
+  type RichMarkdownSyncOptions,
+} from '../richMarkdown'
 
 export { formatToolDetails, toolCallToActivityRow, toolCallToExecutionView, type FormattedToolDetails } from './activity'
 

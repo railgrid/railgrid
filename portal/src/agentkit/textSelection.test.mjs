@@ -143,7 +143,7 @@ test('extractSelectedQuoteText rejects collapsed, cross-message, outside-contain
   // Interactive button selection
   const insideButton = fakeElement({
     closestMap: {
-      'button, input, textarea, select, [contenteditable="true"], .agents-code-copy': {},
+      'button, input, textarea, select, [contenteditable="true"], .agents-code-copy, .k-ai-code-header, .k-ai-mermaid__header': {},
       '[data-quote-source="assistant"]': sourceA,
     },
   })

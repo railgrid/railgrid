@@ -55,7 +55,7 @@ import { questionPresentation, skippedQuestionResponse } from '../question-prese
 import { presentToolActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
 import { attachCodeCopy, attachMarkdownImages, renderAssistantReply, stripFileLinks, type FileLinkIndex, type FileLinkTarget } from '../vue/chat'
-import { createAttachmentImageHydrator, type AttachmentImageLoader } from '../vue/chat'
+import { createAttachmentImageHydrator, createRichMarkdownHydrator, type AttachmentImageLoader } from '../vue/chat'
 import { sanitizedMarkdown } from '@portal/agentkit/markdown'
 import { useShowThinking } from '@portal/agentkit/thinkingPreference'
 import AIResourceReferences from '@portal/agentkit/AIResourceReferences.vue'
@@ -998,12 +998,14 @@ const attachmentHydrator = createAttachmentImageHydrator({
     if (mounted) attachMarkdownImages(target)
   },
 })
+const richMarkdownHydrator = createRichMarkdownHydrator()
 
 function syncRenderedMarkdownDom(): void {
   if (mounted && root.value) {
     attachCodeCopy(root.value)
     attachmentHydrator.sync(root.value, effectiveAttachmentLoader.value)
     attachMarkdownImages(root.value)
+    richMarkdownHydrator.sync(root.value)
   }
 }
 
@@ -1016,6 +1018,7 @@ onMounted(() => {
 watch(
   [
     assistantHTML,
+    renderedMarkdownPlans,
     progressExpanded,
     () => (progressExpanded.value ? commentaryRendered.value.byID : null),
     () => (progressExpanded.value ? reasoningRendered.value : null),
@@ -1028,6 +1031,7 @@ const addonEventExpanded = ref(false)
 onBeforeUnmount(() => {
   mounted = false
   attachmentHydrator.dispose()
+  richMarkdownHydrator.dispose()
 })
 </script>
 

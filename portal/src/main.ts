@@ -14,12 +14,14 @@ import '@fontsource/ibm-plex-mono/500.css'
 import '@fontsource/ibm-plex-mono/600.css'
 import './assets/main.css'
 import { ensureTooltips } from './portalkit/tooltip'
+import { installMarkdownRuntime } from './lib/registerMarkdownRuntime'
 import { installTelemetry } from './telemetry/install'
 
 // Apply theme before mount to prevent flash
 initTheme()
 initPlatformClass()
 ensureTooltips()
+installMarkdownRuntime()
 
 if (typeof window !== 'undefined') {
   window.addEventListener('vite:preloadError', () => {

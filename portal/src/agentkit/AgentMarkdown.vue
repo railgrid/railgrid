@@ -11,6 +11,7 @@ import { followAddonTarget } from '../addons/addonLinks'
 import AIResourceReferences from './AIResourceReferences.vue'
 import { createAttachmentImageHydrator, type AttachmentImageLoader } from './attachmentImages'
 import { attachCodeCopy, attachMarkdownImages, renderAssistantReply } from './markdown'
+import { createRichMarkdownHydrator } from './richMarkdown'
 import type { CitedObject, CitedResource, ResourceCitationContext } from './resourceCitations'
 import { ensureAgentUIStyles } from './styles'
 import { useResourceRouteCatalog } from './useResourceRouteCatalog'
@@ -76,12 +77,14 @@ const attachmentHydrator = createAttachmentImageHydrator({
     if (mounted) attachMarkdownImages(target, '.k-ai-markdown img')
   },
 })
+const richMarkdownHydrator = createRichMarkdownHydrator()
 
 function syncCodeCopy(): void {
   if (!wrapRef.value) return
   if (props.codeCopy) attachCodeCopy(wrapRef.value, '.k-ai-markdown pre')
   attachmentHydrator.sync(wrapRef.value, props.loadAttachmentByID)
   attachMarkdownImages(wrapRef.value, '.k-ai-markdown img')
+  richMarkdownHydrator.sync(wrapRef.value)
 }
 
 onMounted(() => {
@@ -92,6 +95,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   mounted = false
   attachmentHydrator.dispose()
+  richMarkdownHydrator.dispose()
 })
 
 watch([renderedHtml, () => props.loadAttachmentByID], () => {

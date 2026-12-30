@@ -1193,13 +1193,17 @@ railgrid-addon-agents .agents-turn-failure > button { justify-self: start; }
 
 /* Code-copy is provider behavior; prose geometry and typography come from the shared kit. */
 railgrid-addon-agents .agents-body pre { position: relative; }
-railgrid-addon-agents .agents-code-copy {
+railgrid-addon-agents .agents-code-frame:not(.agents-code-frame--labeled) .agents-code-copy {
   position: absolute; top: 6px; right: 6px; padding: 2px 8px; font-size: 11px; font-weight: 600; border-radius: 6px;
   background: var(--color-surface-overlay, #171927); color: var(--color-text-secondary, #a7a9c2);
   border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11)); opacity: 0; transition: opacity 0.12s;
 }
+railgrid-addon-agents .agents-code-frame:not(.agents-code-frame--labeled):hover .agents-code-copy,
 railgrid-addon-agents .agents-body pre:hover .agents-code-copy,
 railgrid-addon-agents .agents-code-copy:focus-visible { opacity: 1; }
+railgrid-addon-agents .k-ai-code-header .agents-code-copy {
+  position: static; opacity: 1;
+}
 
 /* Provider-specific approval copy; the frame itself comes from PortalKit. */
 railgrid-addon-agents .agents-approval-head { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; font-weight: 600; }
@@ -2502,6 +2506,7 @@ railgrid-addon-agents .agents-run-main .agents-body {
   font-size: 14px; line-height: 1.65; max-width: 68ch; color: var(--color-text-primary); overflow-wrap: anywhere;
 }
 railgrid-addon-agents .agents-run-main .agents-body ul { list-style: disc; }
+railgrid-addon-agents .agents-run-main .agents-body ul.k-ai-task-list { list-style: none; }
 railgrid-addon-agents .agents-run-main .agents-body ul ul { list-style: circle; }
 railgrid-addon-agents .agents-run-main .agents-body ul ul ul { list-style: square; }
 railgrid-addon-agents .agents-run-main .agents-body ol { list-style: decimal; }
