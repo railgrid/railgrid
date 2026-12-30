@@ -1,8 +1,177 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import test from 'node:test'
+import { parse, compileScript } from '@vue/compiler-sfc'
+import ts from 'typescript'
+import * as Vue from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 
 const read = (rel) => fs.readFileSync(new URL(rel, import.meta.url), 'utf8')
+
+function transpile(rel) {
+  return ts.transpileModule(read(rel), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+}
+
+const { descriptor } = parse(read('./WorkspaceMCPSettings.vue'))
+const compiled = compileScript(descriptor, { id: 'workspace-mcp-settings' })
+const componentCode = ts.transpileModule(compiled.content, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText
+
+const mcpApiExports = {}
+new Function('require', 'exports', transpile('../../lib/mcpApi.ts'))(
+  (id) => {
+    if (id === './constants') return { TENANCY_API: '/services/tenancy' }
+    throw new Error(`Unexpected mcpApi import: ${id}`)
+  },
+  mcpApiExports,
+)
+
+const rawClipboardExports = {}
+new Function('exports', transpile('../../portalkit/clipboard.ts'))(rawClipboardExports)
+const clipboardExports = {}
+new Function('require', 'exports', transpile('../../portalkit/useClipboardFeedback.ts'))(
+  (id) => {
+    if (id === './clipboard') return rawClipboardExports
+    if (id === 'vue') return Vue
+    throw new Error(`Unexpected clipboard import: ${id}`)
+  },
+  clipboardExports,
+)
+
+const navExports = {}
+new Function('exports', transpile('../../portalkit/navigation.ts'))(navExports)
+
+function loadRoutes() {
+  const routesExports = {}
+  new Function('require', 'exports', transpile('../../router/routes.ts'))(
+    (id) => {
+      if (id === '@/portalkit/navigation') return navExports
+      if (id === '@/pages/management/managementSections') return { managementSections: [] }
+      throw new Error(`Unexpected routes import: ${id}`)
+    },
+    routesExports,
+  )
+  return routesExports.routes.map((r) =>
+    r.component ? { ...r, component: { render: () => null } } : r,
+  )
+}
+
+function mcpFixture(options = {}) {
+  const cleanup = []
+  const emitted = []
+  const toasts = []
+  const tracked = []
+  const copyCalls = []
+  let confirmResult = options.confirmResult ?? true
+  const confirmCalls = []
+
+  const tenant = Vue.reactive({
+    orgUUID: options.orgUUID ?? 'org-1',
+    activeWorkspace: options.workspace ?? {
+      uuid: 'ws-1',
+      displayName: 'platform-prod',
+      clusterName: 'cluster-1',
+      type: 'Workspace',
+    },
+  })
+  const addonsStore = Vue.reactive({
+    addons: options.catalog ?? [
+      { name: 'edges', displayName: 'Edges' },
+      { name: 'app-studio', displayName: 'App Studio' },
+    ],
+  })
+
+  const defaultFetch = async (url, init) => {
+    const u = String(url)
+    if (u.includes('/tokens') && (!init?.method || init.method === 'GET')) {
+      return new Response(JSON.stringify({ items: [{ metadata: { name: 'existing-tok' }, spec: {}, status: {} }] }), { status: 200 })
+    }
+    if (u.includes('/services/mcp/')) {
+      const body = JSON.parse(init.body)
+      if (body.method === 'tools/list') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { contents: [{ text: JSON.stringify({ addons: [] }) }] } }), { status: 200 })
+    }
+    return new Response('{}', { status: 200 })
+  }
+  const authFetchImpl = options.authFetch ?? defaultFetch
+  const getBearerTokenImpl = options.getBearerToken ?? (async () => 'sess-token-123')
+
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      clipboard: {
+        writeText: async (text) => { copyCalls.push(text) },
+      },
+    },
+  })
+
+  const modules = {
+    vue: { ...Vue, onBeforeUnmount: (fn) => cleanup.push(fn) },
+    'lucide-vue-next': {},
+    '@/auth/session': { authFetch: authFetchImpl, getBearerToken: getBearerTokenImpl },
+    '@/lib/mcpApi': mcpApiExports,
+    '@/lib/apiOrigin': { apiOrigin: () => 'https://api.example' },
+    '@/lib/tenancyApi': { statusMessage: async (r) => r.statusText || '' },
+    '@/portalkit/confirm': { confirmDialog: async (opts) => { confirmCalls.push(opts); return confirmResult } },
+    '@/portalkit/CopyValue.vue': { default: {} },
+    '@/portalkit/InlineNotification.vue': { default: {} },
+    '@/portalkit/ModalDialog.vue': { default: {} },
+    '@/portalkit/ResourceSectionCard.vue': { default: {} },
+    '@/portalkit/ResourceTable.vue': { default: {} },
+    '@/portalkit/ResourceTableDeleteButton.vue': { default: {} },
+    '@/portalkit/ResourceTimestamp.vue': { default: {} },
+    '@/portalkit/StatusBadge.vue': { default: {} },
+    '@/portalkit/Tabs.vue': { default: {} },
+    '@/portalkit/toast': { toast: (...args) => toasts.push(args) },
+    '@/portalkit/useClipboardFeedback': clipboardExports,
+    '@/telemetry/track': { trackEvent: (...args) => tracked.push(args) },
+    '@/stores/addons': { useAddonsStore: () => addonsStore },
+    '@/stores/tenant': { useTenantStore: () => tenant },
+  }
+
+  const exports = {}
+  new Function('require', 'exports', componentCode)((id) => {
+    assert.ok(modules[id], `Unexpected import: ${id}`)
+    return modules[id]
+  }, exports)
+
+  const scope = Vue.effectScope()
+  const api = scope.run(() =>
+    exports.default.setup({}, { expose() {}, emit: (...args) => emitted.push(args) }),
+  )
+
+  return {
+    api,
+    emitted,
+    toasts,
+    tracked,
+    copyCalls,
+    confirmCalls,
+    tenant,
+    setConfirmResult: (v) => { confirmResult = v },
+    close() {
+      cleanup.forEach((fn) => fn())
+      scope.stop()
+      if (previousNavigator === undefined) delete globalThis.navigator
+      else Object.defineProperty(globalThis, 'navigator', previousNavigator)
+    },
+  }
+}
+
+const flush = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await Vue.nextTick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await Vue.nextTick()
+}
+
+// ===== Structural & navigation contract checks =====
 
 test('AccountAccessMenu no longer exposes MCP Access', () => {
   const source = read('../AccountAccessMenu.vue')
@@ -11,25 +180,16 @@ test('AccountAccessMenu no longer exposes MCP Access', () => {
   assert.doesNotMatch(source, /\bPlug\b/)
 })
 
-test('routes redirect legacy /mcp to settings-workspace-mcp and define all settings sub-sections', () => {
-  const routes = read('../../router/routes.ts')
-  assert.match(routes, /name:\s*'mcp'[\s\S]*?redirect:[\s\S]*?name:\s*'settings-workspace-mcp'/)
-  for (const name of [
-    'settings-workspaces',
-    'settings-workspace-members',
-    'settings-workspace-mcp',
-    'settings-organizations',
-    'settings-organization-workspaces',
-    'settings-organization-members',
-    'settings-organization-billing',
-    'settings-organization-overview',
-    'settings-organization-workspaces-org',
-    'settings-organization-members-org',
-    'settings-organization-billing-org',
-  ]) {
-    assert.match(routes, new RegExp(`name:\\s*'${name}'`), `expected route ${name}`)
-  }
-  assert.doesNotMatch(routes, /MCPAccessPage/)
+test('routes redirect legacy /mcp to settings-workspace-mcp preserving query and hash', async () => {
+  const org = '11111111-1111-4111-8111-111111111111'
+  const ws = '22222222-2222-4222-8222-222222222222'
+  const router = createRouter({ history: createMemoryHistory(), routes: loadRoutes() })
+  await router.push(`/${org}/${ws}/mcp?tab=tokens#mcp-tokens`)
+  await router.isReady()
+  assert.equal(router.currentRoute.value.name, 'settings-workspace-mcp')
+  assert.equal(router.currentRoute.value.path, `/${org}/${ws}/settings/workspaces/mcp`)
+  assert.deepEqual(router.currentRoute.value.query, { tab: 'tokens' })
+  assert.equal(router.currentRoute.value.hash, '#mcp-tokens')
 })
 
 test('AppLayout settingsMode renders a fixed text-driven sidebar without competing pickers', () => {
@@ -42,22 +202,10 @@ test('AppLayout settingsMode renders a fixed text-driven sidebar without competi
   assert.doesNotMatch(settingsBlock, /WorkspaceSwitcher/)
   assert.doesNotMatch(settingsBlock, /NavigationCustomizer/)
   assert.match(settingsBlock, /AccountAccessMenu/)
+  assert.match(layout, /path === '\/settings\/organizations' && \(route\.query\.panel === 'billing'/)
 })
 
-test('WorkspaceMCPSettings uses modal token creation, quiet tools disclosure, and no card eyebrows', () => {
-  const source = read('./WorkspaceMCPSettings.vue')
-  assert.match(source, /<ModalDialog/)
-  assert.match(source, /Create token/)
-  assert.match(source, /Copy with my session/)
-  assert.match(source, /Exposed tools/)
-  assert.match(source, /emit\('unreachableCount'/)
-  assert.match(source, /function toggleAddon\(/)
-  assert.match(source, /:aria-expanded="isAddonOpen\(row\.addon\.name\)"/)
-  assert.match(source, /Expand all/)
-  assert.doesNotMatch(source, /\beyebrow=/)
-})
-
-test('TenantSettingsPage orders both Workspace and Organization nav groups as General, Members, then other sections', () => {
+test('TenantSettingsPage aligns nav order, omits ephemeral counts, hides Addon MCP, and gates Open settings', () => {
   const source = read('../../pages/TenantSettingsPage.vue')
   const start = source.indexOf('const settingsNavGroups = computed')
   const end = source.indexOf('const pageTitle = computed', start)
@@ -65,4 +213,190 @@ test('TenantSettingsPage orders both Workspace and Organization nav groups as Ge
   const block = source.slice(start, end)
   const ids = [...block.matchAll(/id:\s*'(ws-[a-z]+|org-[a-z]+)'/g)].map((m) => m[1])
   assert.deepEqual(ids, ['ws-general', 'ws-members', 'ws-mcp', 'org-general', 'org-members', 'org-workspaces', 'org-billing'])
+  assert.doesNotMatch(block, /\bcount:/)
+  assert.match(block, /wsType !== 'Addon'/)
+  assert.match(source, /v-if="row\.clusterName"[\s\S]{0,240}Open settings/)
+  assert.match(source, /:organization-settings-path="scopePath\('\/settings\/organizations\/members'\)"/)
+  assert.match(source, /const billingProbing = ref\(false\)/)
+})
+
+test('WorkspaceMCPSettings protects minted secret modal and avoids card eyebrows', () => {
+  const source = read('./WorkspaceMCPSettings.vue')
+  assert.match(source, /:dismissible="!minted"/)
+  assert.match(source, /function toggleAddon\(/)
+  assert.match(source, /:aria-expanded="isAddonOpen\(row\.addon\.name\)"/)
+  assert.match(source, /Expand all/)
+  assert.doesNotMatch(source, /\beyebrow=/)
+})
+
+// ===== Runtime behavioral tests =====
+
+test('token name validation rejects invalid labels and duplicates', async () => {
+  const f = mcpFixture()
+  try {
+    await flush()
+    f.api.name.value = 'Bad_Name'
+    assert.match(f.api.nameProblem.value, /Lowercase letters/)
+    assert.equal(f.api.canCreate.value, false)
+
+    f.api.name.value = 'existing-tok'
+    assert.match(f.api.nameProblem.value, /exists/)
+    assert.equal(f.api.canCreate.value, false)
+
+    f.api.name.value = 'claude-laptop'
+    assert.equal(f.api.nameProblem.value, '')
+    assert.equal(f.api.canCreate.value, true)
+  } finally {
+    f.close()
+  }
+})
+
+test('createToken reveals minted secret with all client formats and raw token', async () => {
+  const created = []
+  const f = mcpFixture({
+    authFetch: async (url, init) => {
+      const u = String(url)
+      if (u.includes('/tokens') && init?.method === 'POST') {
+        created.push({ metadata: { name: 'ci-bot' }, spec: { description: 'CI runner' }, status: {} })
+        return new Response(JSON.stringify({
+          metadata: { name: 'ci-bot' },
+          spec: { description: 'CI runner' },
+          status: { token: 'rg_tok_secret', identity: 'system:serviceaccount:default:ci-bot' },
+        }), { status: 201 })
+      }
+      if (u.includes('/tokens')) {
+        return new Response(JSON.stringify({ items: created }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [], contents: [{ text: '{"addons":[]}' }] } }), { status: 200 })
+    },
+  })
+  try {
+    await flush()
+    f.api.openCreateModal()
+    f.api.name.value = 'ci-bot'
+    f.api.description.value = 'CI runner'
+    await f.api.createToken()
+    await flush()
+
+    assert.equal(f.api.minted.value.name, 'ci-bot')
+    assert.equal(f.api.minted.value.token, 'rg_tok_secret')
+    assert.deepEqual(f.tracked, [['mcp_token_created']])
+
+    f.api.modalClient.value = 'claude-desktop'
+    assert.match(f.api.mintedSnippet.value, /"mcpServers"/)
+    assert.match(f.api.mintedSnippet.value, /rg_tok_secret/)
+
+    f.api.modalClient.value = 'codex'
+    assert.match(f.api.mintedSnippet.value, /RAILGRID_MCP_TOKEN/)
+
+    f.api.modalClient.value = 'raw'
+    assert.equal(f.api.mintedSnippet.value, 'rg_tok_secret')
+  } finally {
+    f.close()
+  }
+})
+
+test('revoke respects cancellation and surfaces network errors as toast without throwing', async () => {
+  const f = mcpFixture({
+    authFetch: async (url, init) => {
+      if (init?.method === 'DELETE') throw new Error('network down')
+      if (String(url).includes('/tokens')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [], contents: [{ text: '{"addons":[]}' }] } }), { status: 200 })
+    },
+  })
+  try {
+    await flush()
+    f.setConfirmResult(false)
+    await f.api.revoke({ name: 'bot-1', description: '', identity: '', createdBy: '', createdAt: '', token: '' })
+    assert.equal(f.toasts.length, 0)
+
+    f.setConfirmResult(true)
+    await f.api.revoke({ name: 'bot-1', description: '', identity: '', createdBy: '', createdAt: '', token: '' })
+    assert.equal(f.toasts.length, 1)
+    assert.equal(f.toasts[0][0], 'error')
+    assert.match(f.toasts[0][1], /network down/)
+    assert.equal(f.api.deleting.value, '')
+  } finally {
+    f.close()
+  }
+})
+
+test('loadInventory emits unreachableCount, auto-expands errors, and toggleAddon/toggleAllAddons/search work', async () => {
+  const makeFetch = (addonsPayload) => async (url, init) => {
+    if (String(url).includes('/tokens')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
+    const body = JSON.parse(init.body)
+    if (body.method === 'tools/list') {
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { tools: [{ name: 'app-studio__list_projects', description: 'List projects' }] },
+      }), { status: 200 })
+    }
+    return new Response(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      result: { contents: [{ text: JSON.stringify({ addons: addonsPayload }) }] },
+    }), { status: 200 })
+  }
+
+  // Case 1: One unreachable add-on auto-expands inspector and emits count 1
+  const f = mcpFixture({
+    authFetch: makeFetch([
+      { name: 'app-studio', endpoint: 'https://a', tools: 1 },
+      { name: 'edges', endpoint: 'https://e', error: 'connection refused', tools: 0 },
+    ]),
+  })
+  try {
+    await flush()
+    assert.equal(f.api.toolsExpanded.value, true)
+    assert.equal(f.api.isAddonOpen('edges'), true)
+    assert.equal(f.api.isAddonOpen('app-studio'), false)
+    assert.ok(f.emitted.some((e) => e[0] === 'unreachableCount' && e[1] === 1))
+
+    f.api.toggleAddon('app-studio')
+    assert.equal(f.api.isAddonOpen('app-studio'), true)
+    assert.equal(f.api.allAddonsOpen.value, true)
+
+    f.api.toggleAllAddons()
+    assert.equal(f.api.isAddonOpen('app-studio'), false)
+    assert.equal(f.api.isAddonOpen('edges'), false)
+
+    f.api.toolsSearch.value = 'projects'
+    assert.equal(f.api.isAddonOpen('app-studio'), true)
+  } finally {
+    f.close()
+  }
+
+  // Case 2: Single healthy add-on auto-expands itself without opening the top-level drawer
+  const single = mcpFixture({
+    authFetch: makeFetch([{ name: 'app-studio', endpoint: 'https://a', tools: 1 }]),
+  })
+  try {
+    await flush()
+    assert.equal(single.api.toolsExpanded.value, false)
+    assert.equal(single.api.isAddonOpen('app-studio'), true)
+    assert.equal(single.api.unreachableRows.value.length, 0)
+  } finally {
+    single.close()
+  }
+})
+
+test('copySnippet aborts if user switches client tab while fetching bearer token', async () => {
+  let resolveToken
+  const f = mcpFixture({
+    getBearerToken: () => new Promise((r) => { resolveToken = r }),
+  })
+  try {
+    await flush()
+    const pending = f.api.copySnippet()
+    f.api.selectedClient.value = 'codex'
+    resolveToken('tok-abc')
+    await pending
+    assert.equal(f.copyCalls.length, 0)
+    assert.equal(f.tracked.length, 0)
+  } finally {
+    f.close()
+  }
 })

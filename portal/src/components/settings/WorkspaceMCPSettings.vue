@@ -21,7 +21,7 @@ limitations under the License.
   inspector for the live tools exposed by bound add-ons.
 -->
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight, KeyRound, Loader2, Plus, RefreshCw, Search } from 'lucide-vue-next'
 import { authFetch, getBearerToken } from '@/auth/session'
 import {
@@ -69,9 +69,13 @@ const displaySnippet = computed(() => endpoint.value ? snippet(selectedClient.va
 
 const { copy, copiedField, pendingField, errors: copyErrors } = useClipboardFeedback(() => [cluster.value, selectedClient.value])
 async function copySnippet() {
+  const targetClient = selectedClient.value
+  const targetEndpoint = endpoint.value
+  const scope = scopeKey()
   const token = (await getBearerToken()) ?? TOKEN_PLACEHOLDER
-  if (await copy(snippet(selectedClient.value, endpoint.value, token), 'snippet', 'Could not copy. Copy the snippet shown and put your token in.')) {
-    trackEvent('mcp_config_copied', { client: selectedClient.value })
+  if (disposed || scope !== scopeKey() || selectedClient.value !== targetClient || !targetEndpoint) return
+  if (await copy(snippet(targetClient, targetEndpoint, token), 'snippet', 'Could not copy. Copy the snippet shown and put your token in.')) {
+    trackEvent('mcp_config_copied', { client: targetClient })
   }
 }
 
@@ -87,6 +91,8 @@ const tokensLoading = ref(false)
 const tokensLoaded = ref(false)
 const tokensError = ref('')
 let tokensRequestID = 0
+let createRequestID = 0
+let disposed = false
 
 const tokenColumns = [
   { key: 'name', label: 'Token', primary: true },
@@ -159,21 +165,21 @@ async function loadTokens() {
   tokensError.value = ''
   try {
     const response = await authFetch(tokensURL(orgUUID.value, workspaceUUID.value))
-    if (reqID !== tokensRequestID || scope !== scopeKey()) return
+    if (disposed || reqID !== tokensRequestID || scope !== scopeKey()) return
     if (!response.ok) {
       tokensError.value = (await statusMessage(response)) || `HTTP ${response.status}`
       return
     }
     const list = (await response.json()) as { items?: TokenObject[] }
-    if (reqID !== tokensRequestID || scope !== scopeKey()) return
+    if (disposed || reqID !== tokensRequestID || scope !== scopeKey()) return
     tokens.value = (list.items ?? []).map(tokenRow).sort((a, b) => a.name.localeCompare(b.name))
     tokensLoaded.value = true
   } catch (e) {
-    if (reqID === tokensRequestID && scope === scopeKey()) {
+    if (!disposed && reqID === tokensRequestID && scope === scopeKey()) {
       tokensError.value = e instanceof Error ? e.message : String(e)
     }
   } finally {
-    if (reqID === tokensRequestID && scope === scopeKey()) {
+    if (!disposed && reqID === tokensRequestID && scope === scopeKey()) {
       tokensLoading.value = false
     }
   }
@@ -181,12 +187,13 @@ async function loadTokens() {
 
 async function createToken() {
   if (!canCreate.value) return
+  const reqID = ++createRequestID
   const scope = scopeKey()
   creating.value = true
   createError.value = ''
   try {
     const response = await authFetch(tokensURL(orgUUID.value, workspaceUUID.value), createTokenRequest(name.value.trim(), description.value.trim()))
-    if (scope !== scopeKey()) return
+    if (disposed || reqID !== createRequestID || scope !== scopeKey()) return
     if (!response.ok) {
       createError.value = (await statusMessage(response)) || `Could not create the token (HTTP ${response.status}).`
       return
@@ -197,11 +204,13 @@ async function createToken() {
     description.value = ''
     await loadTokens()
   } catch (e) {
-    if (scope === scopeKey()) {
+    if (!disposed && reqID === createRequestID && scope === scopeKey()) {
       createError.value = e instanceof Error ? e.message : String(e)
     }
   } finally {
-    creating.value = false
+    if (!disposed && reqID === createRequestID && scope === scopeKey()) {
+      creating.value = false
+    }
   }
 }
 
@@ -215,11 +224,11 @@ async function revoke(token: TokenRow) {
     danger: true,
     irreversibleMessage: 'This cannot be undone.',
   })
-  if (!confirmed || deleting.value || scope !== scopeKey()) return
+  if (disposed || !confirmed || deleting.value || scope !== scopeKey()) return
   deleting.value = token.name
   try {
     const response = await authFetch(tokensURL(orgUUID.value, workspaceUUID.value, token.name), { method: 'DELETE' })
-    if (scope !== scopeKey()) return
+    if (disposed || scope !== scopeKey()) return
     if (!response.ok && response.status !== 404) {
       toast('error', (await statusMessage(response)) || `Could not revoke ${token.name} (HTTP ${response.status}).`)
       return
@@ -227,8 +236,12 @@ async function revoke(token: TokenRow) {
     if (minted.value?.name === token.name) minted.value = null
     toast('ok', `${token.name} revoked.`)
     await loadTokens()
+  } catch (e) {
+    if (!disposed && scope === scopeKey()) {
+      toast('error', e instanceof Error ? e.message : `Could not revoke ${token.name}.`)
+    }
   } finally {
-    if (deleting.value === token.name) deleting.value = ''
+    if (!disposed && deleting.value === token.name) deleting.value = ''
   }
 }
 
@@ -276,7 +289,7 @@ async function loadInventory() {
       ask<{ tools?: MCPTool[] }>('tools/list', {}),
       ask<{ contents?: { text?: string }[] }>('resources/read', { uri: 'railgrid://workspace' }),
     ])
-    if (reqID !== inventoryRequestID || scope !== scopeKey()) return
+    if (disposed || reqID !== inventoryRequestID || scope !== scopeKey()) return
     inventory.value = groupTools(listed.tools ?? [])
     const text = resource.contents?.[0]?.text
     addons.value = text ? ((JSON.parse(text) as { addons?: WorkspaceAddon[] }).addons ?? []) : []
@@ -293,11 +306,11 @@ async function loadInventory() {
       toolsExpanded.value = true
     }
   } catch (e) {
-    if (reqID === inventoryRequestID && scope === scopeKey()) {
+    if (!disposed && reqID === inventoryRequestID && scope === scopeKey()) {
       inventoryError.value = e instanceof Error ? e.message : String(e)
     }
   } finally {
-    if (reqID === inventoryRequestID && scope === scopeKey()) {
+    if (!disposed && reqID === inventoryRequestID && scope === scopeKey()) {
       inventoryLoading.value = false
     }
   }
@@ -386,7 +399,9 @@ watch(
   () => [orgUUID.value, workspaceUUID.value, cluster.value, workspace.value?.type],
   () => {
     tokensRequestID += 1
+    createRequestID += 1
     inventoryRequestID += 1
+    creating.value = false
     minted.value = null
     createModalOpen.value = false
     createError.value = ''
@@ -409,6 +424,13 @@ watch(
   },
   { immediate: true },
 )
+
+onBeforeUnmount(() => {
+  disposed = true
+  tokensRequestID += 1
+  createRequestID += 1
+  inventoryRequestID += 1
+})
 </script>
 
 <template>
@@ -702,6 +724,7 @@ watch(
       :description="minted ? undefined : `Create a long-lived credential scoped to ${workspaceName}.`"
       size="md"
       :busy="creating"
+      :dismissible="!minted"
       @close="closeCreateModal"
     >
       <form v-if="!minted" id="create-mcp-token-form" class="grid gap-4" @submit.prevent="createToken">

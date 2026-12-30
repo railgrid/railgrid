@@ -432,6 +432,7 @@ const mobilePageTitle = computed(() => {
   if (path === '/settings/workspaces/members' || path === '/settings/organizations/members') return 'Members'
   if (path === '/settings/organizations/workspaces') return 'Workspaces'
   if (path === '/settings/organizations/billing') return 'Plan & billing'
+  if (path === '/settings/organizations' && (route.query.panel === 'billing' || typeof route.query.billing === 'string')) return 'Plan & billing'
   if (path === '/settings/workspaces' || path === '/settings/organizations') return 'General'
   if (path.startsWith('/settings')) return 'Settings'
   if (path.startsWith('/mcp')) return 'MCP & tokens'

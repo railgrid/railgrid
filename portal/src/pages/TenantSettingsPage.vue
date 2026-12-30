@@ -83,6 +83,12 @@ type SettingsSection =
 const hasWorkspaceContext = computed(() => tenant.workspaceMode === 'workspace' && !!tenant.workspaceUUID)
 const mcpUnreachableCount = ref(0)
 
+watch(
+  [() => tenant.orgUUID, () => tenant.workspaceUUID],
+  () => { mcpUnreachableCount.value = 0 },
+  { flush: 'sync' },
+)
+
 const activeSection = computed<SettingsSection>(() => {
   const name = typeof route.name === 'string' ? route.name : ''
   const path = routePath.value.replace(/\/+$/, '')
@@ -148,35 +154,38 @@ const settingsNavGroups = computed<SettingsNavGroup[]>(() => {
   const groups: SettingsNavGroup[] = []
   if (hasWorkspaceContext.value) {
     const wsName = selWs.value?.displayName || tenant.activeWorkspace?.displayName || tenant.workspaceUUID || ''
+    const wsType = selWs.value?.type ?? tenant.activeWorkspace?.type
+    const wsItems: SettingsNavGroup['items'] = [
+      {
+        id: 'ws-general',
+        label: 'General',
+        to: scopePath('/settings/workspaces'),
+        icon: 'general',
+        active: activeSection.value === 'ws-general',
+      },
+      {
+        id: 'ws-members',
+        label: 'Members',
+        to: scopePath('/settings/workspaces/members'),
+        icon: 'members',
+        active: activeSection.value === 'ws-members',
+      },
+    ]
+    if (wsType !== 'Addon') {
+      wsItems.push({
+        id: 'ws-mcp',
+        label: 'MCP & tokens',
+        to: scopePath('/settings/workspaces/mcp'),
+        icon: 'mcp',
+        active: activeSection.value === 'ws-mcp',
+        alert: mcpUnreachableCount.value > 0,
+      })
+    }
     groups.push({
       key: 'workspace',
       heading: 'Workspace',
       scopeLabel: wsName,
-      items: [
-        {
-          id: 'ws-general',
-          label: 'General',
-          to: scopePath('/settings/workspaces'),
-          icon: 'general',
-          active: activeSection.value === 'ws-general',
-        },
-        {
-          id: 'ws-members',
-          label: 'Members',
-          to: scopePath('/settings/workspaces/members'),
-          icon: 'members',
-          active: activeSection.value === 'ws-members',
-          count: !isPersonalOrg.value && wsMembersHasSnapshot.value ? wsMembers.value.length : null,
-        },
-        {
-          id: 'ws-mcp',
-          label: 'MCP & tokens',
-          to: scopePath('/settings/workspaces/mcp'),
-          icon: 'mcp',
-          active: activeSection.value === 'ws-mcp',
-          alert: mcpUnreachableCount.value > 0,
-        },
-      ],
+      items: wsItems,
     })
   }
   const orgName = activeOrg.value?.displayName || tenant.activeOrg?.displayName || ''
@@ -194,7 +203,6 @@ const settingsNavGroups = computed<SettingsNavGroup[]>(() => {
       to: scopePath('/settings/organizations/members'),
       icon: 'members',
       active: activeSection.value === 'org-members',
-      count: !isPersonalOrg.value && orgMembersHasSnapshot.value ? orgMembers.value.length : null,
     },
     {
       id: 'org-workspaces',
@@ -202,7 +210,6 @@ const settingsNavGroups = computed<SettingsNavGroup[]>(() => {
       to: scopePath('/settings/organizations/workspaces'),
       icon: 'workspaces',
       active: activeSection.value === 'org-workspaces',
-      count: workspaceListLoaded.value ? workspaces.value.length : null,
     },
   ]
   if (billingInstalled.value) {
@@ -283,18 +290,33 @@ const reviewPlansLocation = computed(() => scopedBillingSettingsLocation(scopePa
 // Whether the platform meters usage is the hub's answer for this organization;
 // until it says so, and whenever it cannot, the sidebar omits Plan & billing.
 const billingInstalled = ref(false)
+const billingProbing = ref(false)
 let billingProbe = 0
+let billingAbort: AbortController | undefined
 watch(organizationTargetUUID, async (org) => {
   const probe = ++billingProbe
+  billingAbort?.abort()
+  billingAbort = undefined
   billingInstalled.value = false
-  if (!org) return
+  if (!org) {
+    billingProbing.value = false
+    return
+  }
+  const controller = new AbortController()
+  billingAbort = controller
+  billingProbing.value = true
   let installed = false
   try {
-    installed = (await tenant.fetchOrgBilling(org, AbortSignal.timeout(10_000))).installed
+    installed = (await tenant.fetchOrgBilling(org, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]))).installed
   } catch {
     installed = false
+  } finally {
+    if (probe === billingProbe && !pageDisposed) {
+      billingProbing.value = false
+      if (billingAbort === controller) billingAbort = undefined
+    }
   }
-  if (probe === billingProbe && !pageDisposed) billingInstalled.value = installed
+  if (probe === billingProbe && !controller.signal.aborted && !pageDisposed) billingInstalled.value = installed
 }, { immediate: true })
 const canDeleteOrg = computed(() => canManageOrg.value && !isPersonalOrg.value)
 
@@ -1396,6 +1418,8 @@ async function onRemoveWsMember(user: string) {
 
 onBeforeUnmount(() => {
   pageDisposed = true
+  billingAbort?.abort()
+  billingAbort = undefined
   orgRenameGeneration.value++
   wsRenameGeneration.value++
   creationFeedbackGeneration++
@@ -2179,8 +2203,11 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
 
       <!-- Organization settings are scoped to the active organization. -->
       <template v-else-if="activeSection === 'org-billing'">
+        <div v-if="billingProbing" class="k-card p-6 text-sm text-text-muted" role="status">
+          Loading plan &amp; billing…
+        </div>
         <OrgBillingCard
-          v-if="billingInstalled && activeOrg.uuid === tenant.orgUUID"
+          v-else-if="billingInstalled && activeOrg.uuid === tenant.orgUUID"
           :org-name="activeOrg.displayName"
           :org-uuid="activeOrg.uuid"
           :can-manage="canManageOrg"
@@ -2413,6 +2440,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
               <template #actions="{ row }">
                 <div class="inline-flex items-center justify-end gap-2">
                   <router-link
+                    v-if="row.clusterName"
                     :to="`/${encodeURIComponent(activeOrg.uuid)}/${encodeURIComponent(String(row.uuid))}/settings/workspaces`"
                     class="k-btn k-btn--text text-[12px]"
                   >
@@ -2564,7 +2592,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
       scope="workspace"
       :scope-name="selWs.displayName || selWs.uuid"
       :organization-name="activeOrg?.displayName || ''"
-      :organization-settings-path="scopePath('/settings/organizations')"
+      :organization-settings-path="scopePath('/settings/organizations/members')"
       :can-manage-organization="canManageOrg"
       :plan-limit-reached="tenant.lastPlanLimitMeter === 'members'"
       :review-plans-path="reviewPlansLocation"
