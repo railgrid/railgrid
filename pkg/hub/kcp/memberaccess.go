@@ -35,7 +35,7 @@ import (
 // add-on scopes access per object itself, so members hold only the rules it
 // declares, plus its mcp and ui resources, and the blanket rules go to the
 // workspace's admins alone, through WorkspaceAdminAddonsRoleName. Tokens
-// and agents hold what a member holds: any member can mint a Token and bind
+// and agents hold those declared rules too, and never more: any member can mint a Token and bind
 // the tools role to an agent, so anything wider would be a way around the
 // narrowing.
 const (

@@ -194,8 +194,11 @@ type Addon struct {
 	// itself, per object: with ClusterRoles and bindings it writes through
 	// its Claims, or with a ClusterRole labelled
 	// install.WorkspaceMembersAggregationLabel for what every member gets.
-	// A workspace Token, and an agent bound to the workspace tools, hold what
-	// a member holds.
+	// A workspace Token holds all a member does. An agent bound to the
+	// workspace tools holds the Rules, mcp and ui, but is no member: it gets
+	// nothing from a role with that label, and the membership marker
+	// (install.WorkspaceMemberMarkerRoleName) says no for it. Grant an agent
+	// more per object, like a person.
 	MemberAccess *MemberAccess
 }
 
@@ -209,7 +212,8 @@ type MemberAccess struct {
 
 // MemberRule is one rule of MemberAccess: Verbs on Resources (a kind's
 // plural, "<plural>/<verb>" of one of Verbs, or an endpoint's name),
-// optionally only on the objects ResourceNames.
+// optionally only on the objects ResourceNames. With ResourceNames, create is
+// for "<plural>/<verb>" alone: creating an object names none to match.
 type MemberRule = install.MemberRule
 
 // Verb is one verb of the add-on: POST, or any method, on

@@ -105,8 +105,9 @@ add-ons bound there, with a ClusterRoleBinding of its own
 An add-on that narrows what an ordinary member gets (`MemberAccess`, see
 `pkg/addons/sdk/addon`) is in either role only as far as a member holds it:
 the role is something any member can bind to an agent, so it never holds
-more than a member does. Such an add-on grants an agent more per object,
-like it grants a person.
+more than a member does. An agent is not itself a member: what add-ons give
+every member through `railgrid:workspace-members` does not reach it. Such an
+add-on grants an agent more per object, like it grants a person.
 - `None`: neither. The agent then reaches only what people grant its
   ServiceAccount, and an add-on it was not granted is simply not offered.
 

@@ -240,8 +240,12 @@ MemberAccess: &addon.MemberAccess{Rules: []addon.MemberRule{
 - Members then hold only these rules (in the add-on's own group: a kind's
   plural, a `<plural>/<verb>`, an endpoint; lower-case Kubernetes verbs, no
   `*`) and the add-on's `mcp` and `ui`. The workspace's admins keep
-  everything. A workspace Token, and an agent given workspace access, hold
-  what a member holds. `init` refuses a resource the add-on does not export.
+  everything. A workspace Token holds all a member does. An agent given
+  workspace access holds these rules at most, and is not a member: grant it
+  more per object, like a person. `init` refuses a resource the add-on does
+  not export.
+- `ResourceNames` narrows a rule to named objects. With it, `create` is only
+  for a `<plural>/<verb>`: creating an object names none, so `init` refuses it.
 - The add-on grants the rest per object itself: ClusterRoles and
   ClusterRoleBindings it writes through a claim on
   `rbac.authorization.k8s.io` `clusterroles` and `clusterrolebindings`, kept
@@ -251,11 +255,12 @@ MemberAccess: &addon.MemberAccess{Rules: []addon.MemberRule{
   `install.WorkspaceMembersAggregationValue`
   (`rbac.railgrid.ai/aggregate-to-workspace-members: "true"`) and no binding:
   kcp aggregates it into `railgrid:workspace-members`, which every member and
-  their Tokens hold.
+  their Tokens hold, and agents do not.
 - To ask whether a caller is a member of the workspace, `call.Allowed` the
   marker: verb `install.WorkspaceMemberVerb` (`use`) on
   `install.WorkspaceMemberResource` (`workspacemembers`) in
-  `install.WorkspaceMemberGroup` (`extensions.railgrid.ai`).
+  `install.WorkspaceMemberGroup` (`extensions.railgrid.ai`). It says no for an
+  agent.
 - Members can still write RBAC in their workspace: they cannot grant what
   they do not hold, but can re-share what they hold, label a role of theirs
   into the members' aggregation, or delete your projected RBAC until your

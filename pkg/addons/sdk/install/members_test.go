@@ -100,6 +100,9 @@ func TestGenerateRefusesMemberRules(t *testing.T) {
 		"an upper-case verb":               {Resources: []string{"widgets"}, Verbs: []string{"GET"}},
 		"an RBAC verb":                     {Resources: []string{"widgets"}, Verbs: []string{"escalate"}},
 		"a wildcard name":                  {Resources: []string{"widgets"}, Verbs: []string{"get"}, ResourceNames: []string{"*"}},
+		"create of a kind by name":         {Resources: []string{"widgets"}, Verbs: []string{"get", "create"}, ResourceNames: []string{"w1"}},
+		"create of an endpoint by name":    {Resources: []string{"search"}, Verbs: []string{"create"}, ResourceNames: []string{"x"}},
+		"create of a kind among verbs":     {Resources: []string{"widgets/spin", "widgets"}, Verbs: []string{"create"}, ResourceNames: []string{"w1"}},
 	} {
 		if _, err := memberExport(t, &[]MemberRule{rule}); err == nil {
 			t.Errorf("%s: generated", name)

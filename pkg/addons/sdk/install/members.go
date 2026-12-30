@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -40,7 +41,9 @@ const MemberRulesAnnotation = "extensions.railgrid.ai/member-rules"
 // WorkspaceMembersAggregationLabel=WorkspaceMembersAggregationValue: an
 // add-on makes something available to all members by writing such a
 // ClusterRole (through its permission claim on clusterroles), with no
-// binding of its own.
+// binding of its own. An agent is not a member: its identity is bound to the
+// workspace tools role, never to this one, so it holds neither what is
+// aggregated here nor the marker of membership below.
 const (
 	// WorkspaceMembersRoleName is the aggregated ClusterRole, and the
 	// ClusterRoleBinding granting it to the workspace's members.
@@ -78,7 +81,12 @@ type MemberRule struct {
 	// Verbs are Kubernetes verbs, in lower case; a verb the add-on serves is
 	// named after the HTTP method its caller uses (create for POST).
 	Verbs []string `json:"verbs"`
-	// ResourceNames narrows the rule to these objects.
+	// ResourceNames narrows the rule to these objects. RBAC matches them
+	// against the name in the request, and creating an object (or a POST to
+	// an endpoint) has none, so with them create is only for
+	// "<plural>/<verb>", whose request names the object the verb is on. list,
+	// watch and deletecollection match only a request that selects one object
+	// by metadata.name.
 	ResourceNames []string `json:"resourceNames,omitempty"`
 }
 
@@ -90,8 +98,8 @@ var memberVerbs = map[string]bool{
 }
 
 // ValidateMemberRule reports what is wrong with rule on its own: a rule needs
-// resources and verbs, no "*" anywhere, and only lower-case Kubernetes
-// verbs. Whether its resources are the export's is Generate's to check.
+// resources and verbs, no "*" anywhere, only lower-case Kubernetes verbs, and
+// no create by name except of a "<plural>/<verb>". Whether its resources are the export's is Generate's to check.
 func ValidateMemberRule(rule MemberRule) error {
 	if len(rule.Resources) == 0 {
 		return fmt.Errorf("member rule names no resource")
@@ -112,6 +120,13 @@ func ValidateMemberRule(rule MemberRule) error {
 	for _, name := range rule.ResourceNames {
 		if name == "" || strings.Contains(name, "*") {
 			return fmt.Errorf("member rule on %s: resource name %q", strings.Join(rule.Resources, ","), name)
+		}
+	}
+	if len(rule.ResourceNames) > 0 && slices.Contains(rule.Verbs, "create") {
+		for _, resource := range rule.Resources {
+			if !strings.Contains(resource, "/") {
+				return fmt.Errorf("member rule on %s: create with resource names grants nothing, since a create request names no object; put create in a rule without resourceNames", resource)
+			}
 		}
 	}
 	return nil
