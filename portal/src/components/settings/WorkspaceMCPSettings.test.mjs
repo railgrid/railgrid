@@ -245,15 +245,13 @@ test('TenantSettingsPage aligns nav order, omits ephemeral counts, hides Addon M
   assert.match(source, /:settings-title="pageTitle"/)
   assert.match(source, /authSessionRevision\(\)/)
   assert.match(source, /\(billingProbing\.value \|\| billingInstalled\.value \|\| !!billingProbeError\.value\)/)
-  assert.match(source, /async function probeMcpHealth\(/)
-  assert.match(source, /function stopMcpHealthProbe\(/)
-  assert.match(source, /function stopMcpHealthPolling\(/)
-  assert.match(source, /document\.addEventListener\('visibilitychange', onMcpHealthVisibilityChange\)/)
-  assert.match(source, /document\.removeEventListener\('visibilitychange', onMcpHealthVisibilityChange\)/)
+  assert.match(source, /useWorkspaceMcpHealth\(/)
+  assert.doesNotMatch(source, /railgrid:\/\/workspace/)
 })
 
-test('WorkspaceMCPSettings protects minted secret modal and avoids card eyebrows', () => {
+test('WorkspaceMCPSettings protects minted secret modal, reuses readWorkspaceAddons, and avoids card eyebrows', () => {
   const source = read('./WorkspaceMCPSettings.vue')
+  assert.match(source, /readWorkspaceAddons\(/)
   assert.match(source, /:dismissible="!minted"/)
   assert.match(source, /function toggleAddon\(/)
   assert.match(source, /:aria-expanded="isAddonOpen\(row\.addon\.name\)"/)

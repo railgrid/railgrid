@@ -50,7 +50,7 @@ import type { TableFilterDefinition } from '@/portalkit/table'
 import { toast } from '@/portalkit/toast'
 import { authFetch } from '@/auth/session'
 import { authSessionRevision, loadAuth } from '@/auth/token'
-import { jsonRPC, mcpEndpointPath, parseJSONRPC, type WorkspaceAddon } from '@/lib/mcpApi'
+import { useWorkspaceMcpHealth } from '@/composables/useWorkspaceMcpHealth'
 import { kubeconfigFilename, kubeconfigURL, statusMessage, withKubeconfigToken } from '@/lib/tenancyApi'
 import { scopedBillingSettingsLocation } from '@/lib/billing-flow'
 import {
@@ -82,34 +82,6 @@ type SettingsSection =
   | 'org-billing'
 
 const hasWorkspaceContext = computed(() => tenant.workspaceMode === 'workspace' && !!tenant.workspaceUUID)
-const mcpUnreachableCount = ref(0)
-const MCP_HEALTH_POLL_MS = 30_000
-let mcpHealthProbe = 0
-let mcpHealthAbort: AbortController | undefined
-let mcpHealthPollTimer: ReturnType<typeof setInterval> | undefined
-
-function stopMcpHealthProbe(): void {
-  mcpHealthProbe++
-  mcpHealthAbort?.abort()
-  mcpHealthAbort = undefined
-}
-
-function stopMcpHealthPolling(): void {
-  if (mcpHealthPollTimer !== undefined) {
-    clearInterval(mcpHealthPollTimer)
-    mcpHealthPollTimer = undefined
-  }
-}
-
-watch(
-  [() => tenant.orgUUID, () => tenant.workspaceUUID],
-  () => {
-    stopMcpHealthProbe()
-    stopMcpHealthPolling()
-    mcpUnreachableCount.value = 0
-  },
-  { flush: 'sync' },
-)
 
 const activeSection = computed<SettingsSection>(() => {
   const name = typeof route.name === 'string' ? route.name : ''
@@ -1164,102 +1136,24 @@ watch(
 
 onMounted(() => {
   void tenant.fetchOrgs()
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', onMcpHealthVisibilityChange)
-  }
 })
 
 // Resolved row for the selected workspace. Null while the list is loading or
 // the row vanished after a deletion/refetch.
 const selWs = selectedWorkspace
 
-async function probeMcpHealth(): Promise<void> {
-  if (pageDisposed || !hasWorkspaceContext.value || activeSection.value === 'ws-mcp') return
-  const ws = selWs.value ?? tenant.activeWorkspace
-  const cluster = ws?.clusterName ?? ''
-  const wsType = ws?.type
-  if (!cluster || wsType === 'Addon') {
-    mcpUnreachableCount.value = 0
-    stopMcpHealthPolling()
-    return
-  }
-  const probe = ++mcpHealthProbe
-  const session = authSessionRevision()
-  const targetOrg = tenant.orgUUID
-  const targetWs = tenant.workspaceUUID
-  mcpHealthAbort?.abort()
-  const controller = new AbortController()
-  mcpHealthAbort = controller
-  try {
-    const response = await authFetch(mcpEndpointPath(cluster), {
-      ...jsonRPC('resources/read', { uri: 'railgrid://workspace' }),
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
-    })
-    if (!response.ok) return
-    const resource = parseJSONRPC<{ contents?: { text?: string }[] }>(await response.text())
-    const text = resource.contents?.[0]?.text
-    const addons = text ? ((JSON.parse(text) as { addons?: WorkspaceAddon[] }).addons ?? []) : []
-    const unreachable = addons.filter((a) => Boolean(a.error)).length
-    if (
-      !pageDisposed &&
-      probe === mcpHealthProbe &&
-      !controller.signal.aborted &&
-      session === authSessionRevision() &&
-      tenant.orgUUID === targetOrg &&
-      tenant.workspaceUUID === targetWs
-    ) {
-      mcpUnreachableCount.value = unreachable
-    }
-  } catch {
-    // Keep the current badge state on transient errors.
-  } finally {
-    if (mcpHealthAbort === controller) mcpHealthAbort = undefined
-  }
-}
-
-function syncMcpHealthPolling(): void {
-  if (!pageDisposed && mcpUnreachableCount.value > 0 && activeSection.value !== 'ws-mcp' && hasWorkspaceContext.value) {
-    if (mcpHealthPollTimer === undefined) {
-      mcpHealthPollTimer = setInterval(() => { void probeMcpHealth() }, MCP_HEALTH_POLL_MS)
-    }
-    return
-  }
-  stopMcpHealthPolling()
-}
-
-function onMcpHealthVisibilityChange(): void {
-  if (typeof document !== 'undefined' && document.visibilityState === 'visible' && mcpUnreachableCount.value > 0 && activeSection.value !== 'ws-mcp') {
-    void probeMcpHealth()
-  }
-}
-
-watch(
-  [
-    activeSection,
-    hasWorkspaceContext,
-    () => (selWs.value ?? tenant.activeWorkspace)?.clusterName ?? '',
-    () => (selWs.value ?? tenant.activeWorkspace)?.type ?? '',
-    () => auth.token,
-  ],
-  ([section, hasWs, cluster, wsType]) => {
-    if (section === 'ws-mcp') {
-      stopMcpHealthProbe()
-      stopMcpHealthPolling()
-      return
-    }
-    if (!hasWs || !cluster || wsType === 'Addon') {
-      stopMcpHealthProbe()
-      stopMcpHealthPolling()
-      mcpUnreachableCount.value = 0
-      return
-    }
-    void probeMcpHealth()
-    syncMcpHealthPolling()
-  },
-  { immediate: true },
-)
-
-watch([mcpUnreachableCount, activeSection, hasWorkspaceContext], syncMcpHealthPolling)
+const {
+  unreachableCount: mcpUnreachableCount,
+  setUnreachableCount: setMcpUnreachableCount,
+} = useWorkspaceMcpHealth({
+  orgUUID: () => tenant.orgUUID,
+  workspaceUUID: () => tenant.workspaceUUID,
+  hasWorkspace: () => hasWorkspaceContext.value,
+  clusterName: () => (selWs.value ?? tenant.activeWorkspace)?.clusterName ?? '',
+  workspaceType: () => (selWs.value ?? tenant.activeWorkspace)?.type,
+  authToken: () => auth.token,
+  isMcpActive: () => activeSection.value === 'ws-mcp',
+})
 
 type WorkspaceTarget = { org: string; ws: string }
 
@@ -1553,11 +1447,6 @@ onBeforeUnmount(() => {
   pageDisposed = true
   billingAbort?.abort()
   billingAbort = undefined
-  stopMcpHealthProbe()
-  stopMcpHealthPolling()
-  if (typeof document !== 'undefined') {
-    document.removeEventListener('visibilitychange', onMcpHealthVisibilityChange)
-  }
   orgRenameGeneration.value++
   wsRenameGeneration.value++
   creationFeedbackGeneration++
@@ -2121,7 +2010,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
       <!-- ========== Workspace: MCP & tokens ========== -->
       <WorkspaceMCPSettings
         v-if="activeSection === 'ws-mcp'"
-        @unreachable-count="mcpUnreachableCount = $event"
+        @unreachable-count="setMcpUnreachableCount($event)"
       />
 
       <!-- ========== Workspace: General / Members ========== -->

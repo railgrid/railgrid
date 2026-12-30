@@ -106,6 +106,41 @@ export interface WorkspaceAddon {
   tools: number
 }
 
+export const WORKSPACE_RESOURCE_URI = 'railgrid://workspace'
+
+// parseWorkspaceAddons reads the add-on list out of a railgrid://workspace
+// resources/read result.
+export function parseWorkspaceAddons(resource: { contents?: { text?: string }[] }): WorkspaceAddon[] {
+  const text = resource.contents?.[0]?.text
+  if (!text) return []
+  return (JSON.parse(text) as { addons?: WorkspaceAddon[] }).addons ?? []
+}
+
+// countUnreachableAddons counts add-ons reporting an endpoint error.
+export function countUnreachableAddons(addons: readonly WorkspaceAddon[]): number {
+  return addons.filter((addon) => Boolean(addon.error)).length
+}
+
+// readWorkspaceAddons queries the workspace MCP endpoint for its bound add-on
+// inventory (railgrid://workspace).
+export async function readWorkspaceAddons(
+  cluster: string,
+  fetchImpl: (input: string, init?: RequestInit) => Promise<Response>,
+  options?: { signal?: AbortSignal; statusMessage?: (response: Response) => Promise<string> },
+): Promise<WorkspaceAddon[]> {
+  const init = jsonRPC('resources/read', { uri: WORKSPACE_RESOURCE_URI })
+  const response = await fetchImpl(
+    mcpEndpointPath(cluster),
+    options?.signal ? { ...init, signal: options.signal } : init,
+  )
+  if (!response.ok) {
+    const message = options?.statusMessage ? await options.statusMessage(response) : ''
+    throw new Error(message || `HTTP ${response.status}`)
+  }
+  const resource = parseJSONRPC<{ contents?: { text?: string }[] }>(await response.text())
+  return parseWorkspaceAddons(resource)
+}
+
 // AddonTools is the tools of one add-on, as the endpoint names them: the
 // add-on's name, two underscores, the tool's own name.
 export interface AddonTools {
