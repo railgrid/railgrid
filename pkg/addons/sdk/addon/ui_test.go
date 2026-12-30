@@ -105,6 +105,7 @@ func TestTheUIRoutesNameAnExportedKind(t *testing.T) {
 	routes := func(resource string) Addon {
 		a := widgetsAddon(&UI{Files: bundle, ResourceRoutes: []extensionsv1alpha1.AddonResourceRoute{{Resource: resource}}})
 		a.Endpoints = []Endpoint{{Name: "widget-stats", Handle: func(http.ResponseWriter, *http.Request, Call) {}}}
+		a.Verbs = []Verb{{Resource: "widget-stats", Name: "grants", Handle: func(http.ResponseWriter, *http.Request, Call) {}}}
 		return a
 	}
 	for _, resource := range []string{"widgets", "widget-stats"} {
@@ -112,7 +113,7 @@ func TestTheUIRoutesNameAnExportedKind(t *testing.T) {
 			t.Fatalf("a route to %s: %v", resource, err)
 		}
 	}
-	for _, resource := range []string{"widget", "gadgets", install.MCPResource, install.UIResource} {
+	for _, resource := range []string{"widget", "gadgets", "widget-stats/grants", install.MCPResource, install.UIResource} {
 		if _, err := routes(resource).Generate(); err == nil {
 			t.Errorf("a route to %s generated", resource)
 		}

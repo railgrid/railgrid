@@ -30,6 +30,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 const (
@@ -50,15 +52,15 @@ var (
 // ResolvedTurn is the verified metadata returned by the agents add-on for an
 // active agent turn context attached to an MCP tool call.
 type ResolvedTurn struct {
-	AgentRef         string          `json:"agentRef"`
-	AgentUID         string          `json:"agentUid"`
-	SessionID        string          `json:"sessionId"`
-	TurnID           string          `json:"turnId"`
-	Actor            string          `json:"actor,omitempty"`
-	CreatedBy        string          `json:"createdBy,omitempty"`
-	ThreadVisibility string          `json:"threadVisibility,omitempty"`
-	Trigger          string          `json:"trigger,omitempty"`
-	IsInteractive    bool            `json:"isInteractive"`
+	AgentRef         string `json:"agentRef"`
+	AgentUID         string `json:"agentUid"`
+	SessionID        string `json:"sessionId"`
+	TurnID           string `json:"turnId"`
+	Actor            string `json:"actor,omitempty"`
+	CreatedBy        string `json:"createdBy,omitempty"`
+	ThreadVisibility string `json:"threadVisibility,omitempty"`
+	Trigger          string `json:"trigger,omitempty"`
+	IsInteractive    bool   `json:"isInteractive"`
 	// ActorIdentity is populated from the workspace directory when Actor is a
 	// human identity (non-empty and not "system" / "system:*") and the
 	// directory lookup succeeds. If the directory is unavailable or the actor
@@ -89,6 +91,13 @@ func (c Call) ResolveTurn(ctx context.Context) (*ResolvedTurn, error) {
 	if !ok {
 		return nil, nil
 	}
+	group := c.group
+	if group == "" {
+		group = c.Group
+	}
+	if group == "" {
+		return nil, errors.New("resolve-turn: call has no target group")
+	}
 	endpoint, clientCfg, err := c.resolveTurnTarget()
 	if err != nil {
 		return nil, err
@@ -100,7 +109,7 @@ func (c Call) ResolveTurn(ctx context.Context) (*ResolvedTurn, error) {
 	body, err := json.Marshal(resolveTurnRequest{
 		TurnID:      tc.TurnID,
 		TurnToken:   tc.TurnToken,
-		TargetGroup: c.group,
+		TargetGroup: group,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("resolve-turn: encoding request: %w", err)
@@ -173,6 +182,9 @@ func (c Call) ResolveTurn(ctx context.Context) (*ResolvedTurn, error) {
 func (c Call) resolveTurnTarget() (endpoint string, cfg *rest.Config, err error) {
 	cluster := strings.TrimSpace(c.Cluster)
 	if c.baseConfig != nil && strings.TrimSpace(c.baseConfig.Host) != "" && cluster != "" {
+		if !virtualworkspace.IsClusterID(cluster) {
+			return "", nil, fmt.Errorf("resolve-turn: invalid workspace cluster ID %q", cluster)
+		}
 		baseURL, err := parseFrontDoorHost(c.baseConfig.Host)
 		if err != nil {
 			return "", nil, fmt.Errorf("resolve-turn: %w", err)
@@ -186,13 +198,22 @@ func (c Call) resolveTurnTarget() (endpoint string, cfg *rest.Config, err error)
 		if cluster == "" {
 			return "", nil, errors.New("resolve-turn: apiexport host requires workspace cluster ID")
 		}
+		if !virtualworkspace.IsClusterID(cluster) {
+			return "", nil, fmt.Errorf("resolve-turn: invalid workspace cluster ID %q", cluster)
+		}
 		baseURL, err := parseFrontDoorHost(c.Config.Host)
 		if err != nil {
 			return "", nil, fmt.Errorf("resolve-turn: %w", err)
 		}
 		return baseURL + "/clusters/" + url.PathEscape(cluster) + resolveTurnPath, c.Config, nil
 	}
-	return strings.TrimRight(strings.TrimSpace(c.Config.Host), "/") + resolveTurnPath, c.Config, nil
+	u, err := url.Parse(strings.TrimSpace(c.Config.Host))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", nil, fmt.Errorf("resolve-turn: invalid kcp host %q", c.Config.Host)
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/") + resolveTurnPath, c.Config, nil
 }
 
 func parseFrontDoorHost(raw string) (string, error) {

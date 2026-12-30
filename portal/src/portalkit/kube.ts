@@ -493,7 +493,7 @@ export async function checkObjectIdentity(
       result?: { metadata?: { uid?: unknown }; uid?: unknown }
     } | null
     const actualUID = record?.metadata?.uid ?? record?.result?.metadata?.uid ?? record?.result?.uid
-    return actualUID === expectedUID ? 'current' : 'replaced'
+    return typeof actualUID === 'string' && actualUID !== '' && actualUID === expectedUID ? 'current' : 'replaced'
   } catch (error) {
     if (error instanceof KubeError && error.status === 404) return 'missing'
     if (error instanceof KubeError && error.status === 403) return 'forbidden'

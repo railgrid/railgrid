@@ -244,6 +244,7 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 		}
 		endpoints[name] = true
 	}
+	seenVerbs := map[string]bool{}
 	readOnlySet := map[string]bool{}
 	var readOnlyVerbs []string
 	for _, verb := range opts.Verbs {
@@ -256,14 +257,18 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 		if endpoints[verb.Resource] && (verb.Name == "status" || verb.Name == "scale") {
 			return nil, fmt.Errorf("generate: verb %s/%s: %s is reserved on an endpoint", verb.Resource, verb.Name, verb.Name)
 		}
-		if plurals[verb.Name] {
+		if plurals[verb.Name] || verb.Name == MCPResource || verb.Name == UIResource {
 			return nil, fmt.Errorf("generate: verb %s/%s: %s is also a resource of %s", verb.Resource, verb.Name, verb.Name, opts.Group)
 		}
+		subresource := verb.Resource + "/" + verb.Name
+		if seenVerbs[subresource] {
+			return nil, fmt.Errorf("generate: verb %s is declared more than once", subresource)
+		}
+		seenVerbs[subresource] = true
 		schemaName, err := request(verb.Name)
 		if err != nil {
 			return nil, err
 		}
-		subresource := verb.Resource + "/" + verb.Name
 		resources = append(resources, map[string]any{
 			"group": opts.Group, "name": subresource, "schema": schemaName, "storage": virtual,
 		})

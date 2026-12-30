@@ -31,6 +31,9 @@ test('checkObjectIdentity supports CRD and addon endpoint response shapes', asyn
     'current',
   )
   assert.equal(await checkObjectIdentity(mockClient(200, { result: { title: 'No UID' } }), REF, 'd1', UID), 'replaced')
+  assert.equal(await checkObjectIdentity(mockClient(200, { metadata: { name: 'd1', uid: '' } }), REF, 'd1', ''), 'replaced')
+  assert.equal(await checkObjectIdentity(mockClient(200, { result: { uid: '' } }), REF, 'd1', ''), 'replaced')
+  assert.equal(await checkObjectIdentity(mockClient(200, { metadata: { name: 'd1', uid: UID } }), REF, 'd1', ''), 'replaced')
 })
 
 test('checkObjectIdentity maps HTTP errors including addon.Fail envelopes', async () => {

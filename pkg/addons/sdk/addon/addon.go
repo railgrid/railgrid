@@ -605,7 +605,7 @@ func (a Addon) Generate() (fs.FS, error) {
 		if entry, ok := raw.(map[string]any); ok {
 			group, _ := entry["group"].(string)
 			name, _ := entry["name"].(string)
-			if name != "" {
+			if name != "" && !strings.Contains(name, "/") {
 				exported[schema.GroupResource{Group: group, Resource: name}] = true
 			}
 		}
@@ -615,7 +615,7 @@ func (a Addon) Generate() (fs.FS, error) {
 		if group == "" {
 			group = a.Group
 		}
-		if !exported[schema.GroupResource{Group: group, Resource: route.Resource}] || route.Resource == install.MCPResource || route.Resource == install.UIResource {
+		if strings.Contains(route.Resource, "/") || !exported[schema.GroupResource{Group: group, Resource: route.Resource}] || route.Resource == install.MCPResource || route.Resource == install.UIResource {
 			return nil, fmt.Errorf("add-on %s: UI resource route %s: %s exports no kind or endpoint of that plural", a.Name, route.Resource, group)
 		}
 	}

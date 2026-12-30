@@ -308,6 +308,75 @@ func TestAnEndpoint(t *testing.T) {
 	}
 }
 
+type splitReviews struct {
+	allow func(attr authorizationv1.ResourceAttributes) bool
+}
+
+func (s splitReviews) TokenReview(_ context.Context, cluster string, review *authenticationv1.TokenReview) error {
+	if cluster == testCluster && review.Spec.Token != "" {
+		review.Status = authenticationv1.TokenReviewStatus{
+			Authenticated: true,
+			User:          authenticationv1.UserInfo{Username: review.Spec.Token, Groups: []string{"system:authenticated"}},
+		}
+	}
+	return nil
+}
+
+func (s splitReviews) SubjectAccessReview(_ context.Context, _ string, review *authorizationv1.SubjectAccessReview) error {
+	review.Status.Allowed = s.allow(*review.Spec.ResourceAttributes)
+	return nil
+}
+
+func TestAnEndpointSubresourceDualSAR(t *testing.T) {
+	path := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/notes/n1/grants"
+	for name, tc := range map[string]struct {
+		allow func(attr authorizationv1.ResourceAttributes) bool
+		want  int
+	}{
+		"allowed on subresource only is denied": {
+			allow: func(a authorizationv1.ResourceAttributes) bool {
+				return a.Resource == "notes" && a.Subresource == "grants"
+			},
+			want: http.StatusForbidden,
+		},
+		"allowed on parent get only is denied": {
+			allow: func(a authorizationv1.ResourceAttributes) bool {
+				return a.Resource == "notes" && a.Subresource == "" && a.Verb == "get"
+			},
+			want: http.StatusForbidden,
+		},
+		"allowed on both succeeds": {
+			allow: func(a authorizationv1.ResourceAttributes) bool {
+				return a.Resource == "notes" && (a.Subresource == "grants" || (a.Subresource == "" && a.Verb == "get"))
+			},
+			want: http.StatusOK,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, err := New(Options{
+				Name:         "things",
+				ClientCAFile: kcp().CAFile,
+				VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+					Workspaces("things", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.WriteHeader(http.StatusOK)
+					}), WorkspacesOptions{
+						Group:     testGroup,
+						Endpoints: []string{"notes"},
+						Reviewer:  NewReviewer(splitReviews{allow: tc.allow}),
+					}),
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, _ := do(t, server.Handler(), http.MethodGet, path, "alice", nil)
+			if code != tc.want {
+				t.Fatalf("GET %s: status = %d, want %d", path, code, tc.want)
+			}
+		})
+	}
+}
+
 // The micro-frontend is the objects of the ui resource: get on the file, as
 // whoever may. An object with a handler gets the request, query and all.
 func TestTheUIIsAWorkspaceResource(t *testing.T) {

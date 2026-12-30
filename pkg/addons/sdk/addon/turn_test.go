@@ -165,25 +165,61 @@ func TestCallResolveTurnRouting(t *testing.T) {
 			baseHostFn: func(u string) string { return u + "/services/tenancy/apis/tenants.railgrid.ai/v1alpha1" },
 			wantPath:   "/clusters/ws-123/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
 		},
-		"baseConfig escapes cluster segment": {
+		"baseConfig accepts valid cluster ID": {
+			cluster:    "11tcw27t4rdtnacy",
+			baseHostFn: func(u string) string { return u },
+			wantPath:   "/clusters/11tcw27t4rdtnacy/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
+		},
+		"baseConfig rejects slash cluster segment": {
 			cluster:    "ws/123",
 			baseHostFn: func(u string) string { return u },
-			wantPath:   "/clusters/ws%2F123/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
+			wantErr:    true,
+		},
+		"baseConfig rejects dot cluster segment": {
+			cluster:    ".",
+			baseHostFn: func(u string) string { return u },
+			wantErr:    true,
+		},
+		"baseConfig rejects dot-dot cluster segment": {
+			cluster:    "..",
+			baseHostFn: func(u string) string { return u },
+			wantErr:    true,
 		},
 		"nil baseConfig strips apiexport path from Config.Host": {
-			cluster:      "ws-123",
-			configHostFn: func(u string) string { return u + "/services/apiexport/hash123/worksuite.providers.railgrid.ai/clusters/ws-123" },
-			wantPath:     "/clusters/ws-123/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
+			cluster: "ws-123",
+			configHostFn: func(u string) string {
+				return u + "/services/apiexport/hash123/worksuite.providers.railgrid.ai/clusters/ws-123"
+			},
+			wantPath: "/clusters/ws-123/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
 		},
 		"nil baseConfig with apiexport and empty cluster errors": {
-			cluster:      "",
-			configHostFn: func(u string) string { return u + "/services/apiexport/hash123/worksuite.providers.railgrid.ai/clusters/ws-123" },
-			wantErr:      true,
+			cluster: "",
+			configHostFn: func(u string) string {
+				return u + "/services/apiexport/hash123/worksuite.providers.railgrid.ai/clusters/ws-123"
+			},
+			wantErr: true,
+		},
+		"nil baseConfig with apiexport and invalid cluster errors": {
+			cluster: "..",
+			configHostFn: func(u string) string {
+				return u + "/services/apiexport/hash123/worksuite.providers.railgrid.ai/clusters/ws-123"
+			},
+			wantErr: true,
 		},
 		"nil baseConfig with plain Config.Host keeps direct path": {
 			cluster:      "ws-123",
 			configHostFn: func(u string) string { return u + "/" },
 			wantPath:     "/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
+		},
+		"nil baseConfig direct fallback strips query and fragment": {
+			cluster:      "ws-123",
+			configHostFn: func(u string) string { return u + "/?foo=bar#baz" },
+			wantPath:     "/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
+		},
+		"nil baseConfig direct fallback rejects non-http scheme": {
+			cluster:      "ws-123",
+			configHostFn: func(string) string { return "ftp://example.invalid" },
+			wantErr:      true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -347,9 +383,46 @@ func TestCallResolveTurnErrors(t *testing.T) {
 	}
 
 	t.Run("missing config", func(t *testing.T) {
-		call := Call{turnID: "turn-1", turnToken: "tok-1"}
+		call := Call{group: "worksuite.railgrid.ai", turnID: "turn-1", turnToken: "tok-1"}
 		if _, err := call.ResolveTurn(context.Background()); err == nil {
 			t.Fatal("expected error when Config is nil")
+		}
+	})
+
+	t.Run("falls back to Request.Group and rejects empty group", func(t *testing.T) {
+		var gotGroup string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body resolveTurnRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+			gotGroup = body.TargetGroup
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"agentRef": "default/helper", "turnId": "turn-1"})
+		}))
+		defer srv.Close()
+
+		call := Call{
+			Request:   virtualworkspace.Request{Cluster: "team1", Group: "fallback.railgrid.ai"},
+			Config:    &rest.Config{Host: srv.URL},
+			turnID:    "turn-1",
+			turnToken: "tok-1",
+		}
+		if _, err := call.ResolveTurn(t.Context()); err != nil {
+			t.Fatalf("ResolveTurn with Request.Group fallback: %v", err)
+		}
+		if gotGroup != "fallback.railgrid.ai" {
+			t.Fatalf("targetGroup = %q, want fallback.railgrid.ai", gotGroup)
+		}
+
+		empty := Call{
+			Request:   virtualworkspace.Request{Cluster: "team1"},
+			Config:    &rest.Config{Host: srv.URL},
+			turnID:    "turn-1",
+			turnToken: "tok-1",
+		}
+		if _, err := empty.ResolveTurn(t.Context()); err == nil {
+			t.Fatal("expected error when both group and Request.Group are empty")
 		}
 	})
 }
