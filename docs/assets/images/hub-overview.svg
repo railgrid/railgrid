@@ -10,8 +10,8 @@
 <rect width="1200" height="400" rx="18" fill="url(#grid)" opacity=".7"/>
 <polygon points="96.0,70.0 125.4,87.0 125.4,121.0 96.0,138.0 66.6,121.0 66.6,87.0" fill="none" stroke="#8b6bff" stroke-width="6.5" stroke-linejoin="round"/>
 <text x="146" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="68" font-weight="800" letter-spacing="-1.5" fill="#e9e9f2">railgrid</text>
-<text x="66" y="186" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="23" fill="#a9abc6">One open control plane for infrastructure,</text>
-<text x="66" y="216" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="23" fill="#a9abc6">internal apps, and governed AI agents.</text>
+<text x="66" y="186" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="23" fill="#a9abc6">The open platform where teams and agents</text>
+<text x="66" y="216" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="23" fill="#a9abc6">build, create, and ship.</text>
 <text x="66" y="262" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#2fd6a0">$ railgrid use prod-eu-1</text>
 <rect x="64" y="298" width="144" height="40" rx="20" fill="#0e0f1c" stroke="#8b6bff" stroke-width="1.5"/>
 <circle cx="84" cy="318" r="5" fill="#8b6bff"/>
