@@ -332,43 +332,47 @@ onBeforeUnmount(() => {
   <section
     v-else-if="mode === 'inline'"
     class="agents-genui-inline"
+    :class="{ 'is-hover-open': hoverOpen || copied }"
     data-testid="generative-ui-inline"
     :aria-label="`Interactive widget: ${ui.title}`"
   >
-    <div class="agents-genui-inline__actions">
-      <button
-        type="button"
-        class="agents-genui-inline__action"
-        data-testid="generative-ui-inline-info"
-        aria-label="Widget details"
-        @mouseenter="scheduleHoverOpen($event)"
-        @mouseleave="scheduleHoverClose()"
-        @focus="openHoverNow($event)"
-        @blur="scheduleHoverClose()"
-      >
-        <Info :size="13" :stroke-width="1.75" aria-hidden="true" />
-      </button>
-      <button
-        v-if="canOpenInWorkbench"
-        type="button"
-        class="agents-genui-inline__action"
-        title="Open in Workbench"
-        aria-label="Open in Workbench"
-        @click="emit('open-in-workbench', ui)"
-      >
-        <PanelRightOpen :size="13" :stroke-width="1.75" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        class="agents-genui-inline__action"
-        :title="copied ? 'Copied HTML' : 'Copy HTML'"
-        :aria-label="copied ? 'Copied HTML' : 'Copy HTML'"
-        @click="copyHtml"
-      >
-        <Check v-if="copied" :size="13" :stroke-width="2" aria-hidden="true" />
-        <Copy v-else :size="13" :stroke-width="1.75" aria-hidden="true" />
-      </button>
-    </div>
+    <header class="agents-genui-inline__bar">
+      <span v-if="ui.title?.trim()" class="agents-genui-inline__title" :title="ui.title.trim()">{{ ui.title.trim() }}</span>
+      <div class="agents-genui-inline__actions">
+        <button
+          type="button"
+          class="agents-genui-inline__action"
+          data-testid="generative-ui-inline-info"
+          aria-label="Widget details"
+          @mouseenter="scheduleHoverOpen($event)"
+          @mouseleave="scheduleHoverClose()"
+          @focus="openHoverNow($event)"
+          @blur="scheduleHoverClose()"
+        >
+          <Info :size="13" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+        <button
+          v-if="canOpenInWorkbench"
+          type="button"
+          class="agents-genui-inline__action"
+          title="Open in Workbench"
+          aria-label="Open in Workbench"
+          @click="emit('open-in-workbench', ui)"
+        >
+          <PanelRightOpen :size="13" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="agents-genui-inline__action"
+          :title="copied ? 'Copied HTML' : 'Copy HTML'"
+          :aria-label="copied ? 'Copied HTML' : 'Copy HTML'"
+          @click="copyHtml"
+        >
+          <Check v-if="copied" :size="13" :stroke-width="2" aria-hidden="true" />
+          <Copy v-else :size="13" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+      </div>
+    </header>
     <iframe
       :key="frameKey"
       ref="frame"
