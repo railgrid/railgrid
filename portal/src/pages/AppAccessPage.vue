@@ -6,7 +6,9 @@
 // guard signs them in first and returns here.
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { AlertCircle, Hexagon, Loader2, Lock } from 'lucide-vue-next'
+import { AlertCircle, Lock } from 'lucide-vue-next'
+import AuthShell from '@/components/AuthShell.vue'
+import StatusEmblem from '@/components/StatusEmblem.vue'
 import { useAuthStore } from '@/stores/auth'
 import { rememberPortalNext } from '@/auth/portalNext'
 import { AUTHENTICATION_API } from '@/lib/constants'
@@ -106,39 +108,92 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main class="grid min-h-dvh place-items-center bg-surface px-6 py-20">
-    <div class="w-full max-w-sm text-center">
-      <div class="mb-8 inline-flex items-center gap-2.5 text-text-primary">
-        <Hexagon class="size-7 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
-        <span class="type-display text-2xl/none font-bold">RAILGRID</span>
-      </div>
+  <AuthShell>
+    <div v-if="state === 'working'" class="flex flex-col items-center" role="status" aria-live="polite" aria-busy="true">
+      <svg class="mb-4 size-9" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
+          stroke="var(--color-accent)"
+          stroke-opacity="0.24"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <path
+          class="app-access-trace"
+          d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
+          pathLength="100"
+          stroke="var(--color-accent)"
+          stroke-width="2.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+      <p class="text-[15px] font-semibold text-text-primary">Signing in to {{ app || 'the app' }}…</p>
+      <p class="mt-1.5 text-[13px] text-text-secondary">Checking your workspace access.</p>
+    </div>
 
-      <div v-if="state === 'working'" class="flex flex-col items-center gap-3" role="status">
-        <Loader2 class="k-spin size-6 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
-        <p class="text-sm text-text-secondary">Signing you in to {{ app || 'the app' }}…</p>
-      </div>
+    <div v-else-if="state === 'forbidden'">
+      <StatusEmblem>
+        <Lock class="size-[22px]" :stroke-width="1.75" />
+      </StatusEmblem>
+      <h1 class="text-2xl font-semibold tracking-[-0.025em] text-text-primary">
+        No access to {{ app || 'this app' }}
+      </h1>
+      <p class="mt-2 text-sm/5 text-balance text-text-secondary">
+        Ask a workspace member to share this app with you, or switch to another account.
+      </p>
+      <p v-if="message" class="mt-2 text-sm/5 text-balance text-text-secondary">{{ message }}</p>
 
-      <div v-else-if="state === 'forbidden'" class="space-y-4">
-        <Lock class="mx-auto size-8 text-text-muted" :stroke-width="1.75" aria-hidden="true" />
-        <h1 class="text-xl font-semibold tracking-tight text-text-primary">You don't have access to {{ app || 'this app' }}</h1>
-        <p class="text-sm/5 text-balance text-text-secondary">
-          <template v-if="account">You are signed in as <span class="font-medium text-text-primary">{{ account }}</span>. </template>
-          Ask someone in the app's workspace to share it with you, or sign in with another account.
-        </p>
-        <p v-if="message" class="text-sm/5 text-balance text-text-secondary">{{ message }}</p>
-        <div class="flex flex-col gap-2">
-          <button type="button" class="k-btn k-btn--primary min-h-11 w-full" @click="switchAccount">Sign in with another account</button>
-          <router-link to="/" class="k-btn k-btn--text w-full">Go to the console</router-link>
+      <div class="mt-6 flex flex-col gap-4">
+        <div v-if="account" class="overflow-hidden rounded-lg border border-border-default bg-surface-raised text-left">
+          <div class="flex items-center justify-between gap-3 px-4 py-2.5 text-[13px]">
+            <span class="text-xs font-medium text-text-secondary">Signed in as</span>
+            <span class="truncate font-medium text-text-primary">{{ account }}</span>
+          </div>
         </div>
-      </div>
 
-      <div v-else class="space-y-4">
-        <div class="flex items-start gap-2 rounded-md bg-danger-subtle p-3 text-left text-sm text-danger" role="alert">
-          <AlertCircle class="mt-0.5 size-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-          {{ message }}
+        <div class="flex flex-col gap-2.5">
+          <button type="button" class="k-btn k-btn--primary min-h-11 w-full text-sm font-semibold" @click="switchAccount">
+            Sign in with another account
+          </button>
+          <router-link to="/" class="k-btn k-btn--ghost min-h-11 w-full text-sm font-medium">
+            Go to console
+          </router-link>
         </div>
-        <router-link to="/" class="k-btn k-btn--text w-full">Go to the console</router-link>
       </div>
     </div>
-  </main>
+
+    <div v-else role="alert">
+      <StatusEmblem tone="danger">
+        <AlertCircle class="size-[22px]" :stroke-width="1.75" />
+      </StatusEmblem>
+      <h1 class="text-2xl font-semibold tracking-[-0.025em] text-text-primary">Invalid app sign-in link</h1>
+      <p class="mt-2 text-sm/5 text-balance text-text-secondary">{{ message }}</p>
+      <div class="mt-6">
+        <router-link to="/" class="k-btn k-btn--primary min-h-11 w-full text-sm font-semibold">
+          Go to console
+        </router-link>
+      </div>
+    </div>
+  </AuthShell>
 </template>
+
+<style scoped>
+.app-access-trace {
+  stroke-dasharray: 32 68;
+  stroke-dashoffset: 0;
+  animation: app-access-trace 1.6s linear infinite;
+}
+@keyframes app-access-trace {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: 100; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-access-trace {
+    animation: none;
+    stroke-dasharray: none;
+    opacity: 0.85;
+  }
+}
+</style>

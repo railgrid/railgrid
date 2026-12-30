@@ -17,7 +17,9 @@ function markRedirectFailed(key: string): void {
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
-import { AlertTriangle, Loader2 } from 'lucide-vue-next'
+import { Loader2, Unlink } from 'lucide-vue-next'
+import AuthShell from '@/components/AuthShell.vue'
+import StatusEmblem from '@/components/StatusEmblem.vue'
 import type { AddonContext, PublicShareViewerAuth } from '@/addons/addonContext'
 import { coreAddonScript, isOrganizationAddon, loadAddonScript, setAddonsRelease } from '@/addons/addonScript'
 import { createPublicAddonFetch } from '@/addons/publicAddonFetch'
@@ -258,18 +260,26 @@ onBeforeUnmount(() => {
       <Loader2 class="k-spin" :size="20" :stroke-width="2" aria-hidden="true" />
       <span>Loading shared view…</span>
     </div>
-    <div v-else-if="errorMessage" class="public-share-state" role="alert">
-      <div class="k-card public-share-error-card">
-        <AlertTriangle :size="20" :stroke-width="1.75" aria-hidden="true" />
-        <h1>Link unavailable</h1>
-        <p>{{ errorMessage }}</p>
-        <div class="public-share-error-actions">
-          <button v-if="canRetry" type="button" class="k-btn k-btn--sm k-btn--ghost" @click="mountViewer()">Try again</button>
-          <a v-else :href="loginRecoveryUrl" class="k-btn k-btn--sm k-btn--primary">Workspace member? Sign in</a>
+    <AuthShell v-else-if="errorMessage">
+      <div role="alert">
+        <StatusEmblem>
+          <Unlink class="size-[22px]" :stroke-width="1.75" />
+        </StatusEmblem>
+        <h1 class="text-2xl font-semibold tracking-[-0.025em] text-text-primary">Link unavailable</h1>
+        <p class="mt-2 text-sm/5 text-balance text-text-secondary">{{ errorMessage }}</p>
+        <div class="mt-6 flex flex-col gap-2.5">
+          <button v-if="canRetry" type="button" class="k-btn k-btn--primary min-h-11 w-full text-sm font-semibold" @click="mountViewer()">Try again</button>
+          <a
+            :href="loginRecoveryUrl"
+            class="k-btn min-h-11 w-full text-sm"
+            :class="canRetry ? 'k-btn--ghost font-medium' : 'k-btn--primary font-semibold'"
+          >
+            Workspace member? Sign in
+          </a>
         </div>
       </div>
-    </div>
-    <div ref="mountRef" class="public-share-mount" />
+    </AuthShell>
+    <div v-show="!loading && !errorMessage" ref="mountRef" class="public-share-mount" />
   </div>
 </template>
 
@@ -299,33 +309,6 @@ onBeforeUnmount(() => {
   gap: 10px;
   padding: 24px;
   font-size: 14px;
-  color: var(--color-text-secondary, #8a8ca6);
-}
-.public-share-error-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  max-width: 380px;
-  padding: 24px 28px;
-  text-align: center;
-}
-.public-share-error-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-.public-share-error-card h1 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--color-text-primary, #e9e9f2);
-}
-.public-share-error-card p {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--color-text-secondary, #8a8ca6);
+  color: var(--color-text-secondary, #a7a9c2);
 }
 </style>

@@ -2,6 +2,9 @@
 import { computed, useId } from 'vue'
 import { useRouter } from 'vue-router'
 import { parsePortalScope } from '@/portalkit/navigation'
+import { FolderX } from 'lucide-vue-next'
+import AuthShell from '@/components/AuthShell.vue'
+import StatusEmblem from '@/components/StatusEmblem.vue'
 import { useRouteContextStore } from '@/stores/routeContext'
 import { useAuthStore } from '@/stores/auth'
 import { rememberPortalNext } from '@/auth/portalNext'
@@ -67,20 +70,22 @@ function switchAccount() {
     </div>
   </main>
 
-  <main
-    v-else
-    class="fixed inset-0 z-(--k-layer-modal) flex items-center justify-center bg-surface px-6 text-text-primary"
-  >
-    <section class="w-full max-w-md" aria-live="polite">
-      <h1 class="text-xl font-semibold">{{ title }}</h1>
-      <p class="mt-3 text-sm text-text-secondary">{{ context.message }}</p>
-      <div class="mt-6 flex flex-wrap gap-3">
-        <button type="button" class="k-btn k-btn--primary" @click="retry">Retry</button>
-        <button type="button" class="k-btn k-btn--ghost" @click="switchAccount">Switch account</button>
-        <router-link to="/organizations" class="k-btn k-btn--ghost">Choose organization</router-link>
+  <AuthShell v-else overlay>
+    <section aria-live="polite">
+      <StatusEmblem>
+        <FolderX class="size-[22px]" :stroke-width="1.75" />
+      </StatusEmblem>
+      <h1 class="text-2xl font-semibold tracking-[-0.025em] text-text-primary">{{ title }}</h1>
+      <p class="mt-2 text-sm/5 text-balance text-text-secondary">{{ context.message }}</p>
+      <div class="mt-6 flex flex-col gap-2.5">
+        <button type="button" class="k-btn k-btn--primary min-h-11 w-full text-sm font-semibold" @click="retry">Retry</button>
+        <div class="grid grid-cols-2 gap-2.5">
+          <button type="button" class="k-btn k-btn--ghost min-h-11 w-full text-sm font-medium" @click="switchAccount">Switch account</button>
+          <router-link to="/organizations" class="k-btn k-btn--ghost min-h-11 w-full text-sm font-medium">Organizations</router-link>
+        </div>
       </div>
     </section>
-  </main>
+  </AuthShell>
 </template>
 
 <style scoped>
