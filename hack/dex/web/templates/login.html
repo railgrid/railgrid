@@ -2,18 +2,49 @@
 
 <div class="theme-panel">
   <h1 class="theme-heading">Sign in to Railgrid</h1>
-  <p class="dex-subtitle">Choose a provider to continue.</p>
+  <p class="dex-subtitle">Sign in to access your workspaces.</p>
   <div class="login-providers">
     {{ range $c := .Connectors }}
       <div class="theme-form-row">
-        <a class="dex-btn theme-btn-provider" href="{{ $c.URL }}" target="_self">
+        <a class="dex-btn theme-btn-provider" href="{{ $c.URL }}" target="_self" data-connector-id="{{ $c.ID }}">
           <span class="dex-btn-icon dex-btn-icon--{{ $c.Type }}" aria-hidden="true"></span>
           <span class="dex-btn-text">Sign in with {{ $c.Name }}</span>
+          <span class="last-used-badge" hidden>Last used</span>
         </a>
       </div>
     {{ end }}
   </div>
-  <p class="dex-footer-text">By signing in you agree to the Railgrid terms and privacy policy.</p>
+  <p class="dex-footer-text">By signing in you agree to the Railgrid Terms and Privacy Policy.</p>
 </div>
+
+<script type="text/javascript">
+  (function () {
+    var key = "railgrid:last-auth-connector";
+    var buttons = document.querySelectorAll("[data-connector-id]");
+    var last = "";
+    try {
+      last = window.localStorage.getItem(key) || "";
+    } catch (e) {}
+
+    for (var i = 0; i < buttons.length; i++) {
+      var btn = buttons[i];
+      var id = btn.getAttribute("data-connector-id");
+      if (buttons.length > 1 && last && id === last) {
+        var badge = btn.querySelector(".last-used-badge");
+        if (badge) {
+          badge.hidden = false;
+          btn.classList.add("has-last-used");
+        }
+      }
+      btn.addEventListener("click", (function (connectorId) {
+        return function () {
+          try {
+            window.localStorage.setItem(key, connectorId);
+          } catch (e) {}
+        };
+      })(id));
+    }
+  })();
+</script>
 
 {{ template "footer.html" . }}

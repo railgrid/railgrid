@@ -60,8 +60,9 @@ func TestEmbeddedRailgridWebAssetsKeepOIDCFrontendContract(t *testing.T) {
 		!strings.Contains(header, `static/railgrid-mark.svg`) ||
 		!strings.Contains(header, `<html lang="en">`) ||
 		!strings.Contains(header, `<main class="dex-container">`) ||
-		!strings.Contains(header, `class="brand-mark"`) {
-		t.Fatalf("header lost Railgrid title, description, main landmark, or mark: %s", header)
+		!strings.Contains(header, `class="brand-mark"`) ||
+		!strings.Contains(header, `class="brand-divider"`) {
+		t.Fatalf("header lost Railgrid title, description, main landmark, mark, or divider: %s", header)
 	}
 	errorPage := readEmbedded(t, assets, "templates/error.html")
 	if !strings.Contains(errorPage, `class="dex-error-box" role="alert"`) {
@@ -81,6 +82,11 @@ func TestEmbeddedRailgridWebAssetsKeepOIDCFrontendContract(t *testing.T) {
 	login := readEmbedded(t, assets, "templates/login.html")
 	if !strings.Contains(login, "Sign in with {{ $c.Name }}") || strings.Contains(login, "Continue with") {
 		t.Fatalf("connector action copy is not Railgrid sign-in copy: %s", login)
+	}
+	if !strings.Contains(login, `data-connector-id="{{ $c.ID }}"`) ||
+		!strings.Contains(login, `class="last-used-badge" hidden`) ||
+		!strings.Contains(login, `railgrid:last-auth-connector`) {
+		t.Fatalf("login template lost last-used connector hooks: %s", login)
 	}
 	password := readEmbedded(t, assets, "templates/password.html")
 	if !strings.Contains(password, "Sign in with Railgrid") ||
@@ -130,6 +136,8 @@ func TestEmbeddedRailgridWebAssetsKeepOIDCFrontendContract(t *testing.T) {
 		"--railgrid-text-secondary: #a7a9c2",
 		"--railgrid-text-muted: #8587a1",
 		"--railgrid-on-accent: #0a0b12",
+		".theme-btn-provider.has-last-used",
+		".last-used-badge",
 	} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("Dex stylesheet is missing canonical theme token %q", want)
