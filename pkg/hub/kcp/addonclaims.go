@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -28,48 +29,145 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
-
-	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 )
 
+// servedGroup identifies an API group served by a specific APIExport.
+type servedGroup struct{ group, identity string }
+
+// builtinClaimGroup reports whether group is a built-in Kubernetes or kcp API
+// group whose permission claims carry no export identityHash.
+func builtinClaimGroup(group string) bool {
+	return group == "" || strings.HasSuffix(group, ".k8s.io") || group == "apis.kcp.io"
+}
+
+// servedClaimGroups collects every (group, identityHash) currently served in a
+// team workspace by a bound add-on or by a hub controller export
+// (root:railgrid:system:controllers). Bindings being deleted are excluded so
+// unbinding an optional add-on withdraws accepted claims on its APIs at once.
+func servedClaimGroups(bindings []apisv1alpha2.APIBinding) map[servedGroup]bool {
+	served := map[servedGroup]bool{}
+	for i := range bindings {
+		binding := &bindings[i]
+		if binding.DeletionTimestamp != nil {
+			continue
+		}
+		isHubExport := binding.Spec.Reference.Export != nil && binding.Spec.Reference.Export.Path == systemControllersPath
+		if !isAddonBinding(binding) && !isHubExport {
+			continue
+		}
+		for _, resource := range binding.Status.BoundResources {
+			if resource.Schema.IdentityHash != "" {
+				served[servedGroup{resource.Group, resource.Schema.IdentityHash}] = true
+			}
+		}
+	}
+	return served
+}
+
+// listAPIBindings lists and decodes all APIBindings in the workspace client
+// addresses.
+func listAPIBindings(ctx context.Context, client dynamic.Interface) ([]apisv1alpha2.APIBinding, error) {
+	list, err := client.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	bindings := make([]apisv1alpha2.APIBinding, len(list.Items))
+	for i := range list.Items {
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &bindings[i]); err != nil {
+			return nil, fmt.Errorf("decoding APIBinding %s: %w", list.Items[i].GetName(), err)
+		}
+	}
+	return bindings, nil
+}
+
+// workspaceServedClaimGroups returns the (group, identityHash) pairs currently
+// served in the workspace client addresses by bound add-ons and hub controller
+// exports.
+func workspaceServedClaimGroups(ctx context.Context, client dynamic.Interface) (map[servedGroup]bool, error) {
+	bindings, err := listAPIBindings(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	return servedClaimGroups(bindings), nil
+}
+
+// filterAddonClaims retains only the permission claims of an add-on's APIExport
+// that apply in a team workspace: built-in Kubernetes/kcp groups, and
+// cross-export claims whose (group, identityHash) is served in that workspace
+// by a bound add-on or a hub controller export. Claims for optional add-ons
+// that are not bound in the workspace are omitted until those add-ons are bound.
+func filterAddonClaims(claims []apisv1alpha2.PermissionClaim, served map[servedGroup]bool) []apisv1alpha2.PermissionClaim {
+	out := make([]apisv1alpha2.PermissionClaim, 0, len(claims))
+	for _, claim := range claims {
+		if claim.IdentityHash == "" && builtinClaimGroup(claim.Group) {
+			out = append(out, claim)
+			continue
+		}
+		if claim.IdentityHash != "" && served[servedGroup{claim.Group, claim.IdentityHash}] {
+			out = append(out, claim)
+		}
+	}
+	return out
+}
+
 // syncAddonClaims brings the accepted permission claims of every add-on the
-// team workspace wsUUID has bound to its export's claims as they are now
-// (addonClaims). Binding accepts the claims the export makes then; an add-on
-// that claims something more later (a kind it reads, the role it writes)
-// reaches a workspace bound before only through this. It runs wherever the
-// workspace's roles are synced (ReconcileWorkspace): on every change to one
-// of the workspace's APIBindings, when an APIExport changes in the workspace
-// of an add-on it binds, and when a hub starts leading
-// (pkg/hub/controllers/addonroles).
+// team workspace wsUUID has bound to its export's claims filtered to what is
+// actually served in wsUUID (built-in groups, hub controller exports, and
+// bound add-ons). It runs wherever the workspace's roles are synced
+// (ReconcileWorkspace): on every change to one of the workspace's APIBindings,
+// when an APIExport changes in the workspace of an add-on it binds, and when a
+// hub starts leading (pkg/hub/controllers/addonroles).
 //
-// Binding an add-on is consenting to what it claims, so a claim it adds is
-// accepted as a new one would be at bind, and one it drops goes.
+// When an optional add-on is later bound or unbound in wsUUID, its APIBinding
+// change reconciles the workspace and re-syncs every bound add-on's claims
+// accordingly.
 func (b *Bootstrapper) syncAddonClaims(ctx context.Context, orgUUID, wsUUID string) error {
 	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
 		return fmt.Errorf("creating workspace client: %w", err)
 	}
-	bindings, err := client.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{LabelSelector: extensionsv1alpha1.AddonLabel})
-	if err != nil {
-		return fmt.Errorf("listing add-on bindings in %s/%s: %w", orgUUID, wsUUID, err)
+	if err := syncWorkspaceAddonClaims(ctx, client, func(ctx context.Context, addon, export string) ([]apisv1alpha2.PermissionClaim, error) {
+		return b.addonExportClaims(ctx, orgUUID, addon, export)
+	}); err != nil {
+		return fmt.Errorf("syncing add-on claims in %s/%s: %w", orgUUID, wsUUID, err)
 	}
+	return nil
+}
+
+// syncWorkspaceAddonClaims reconciles the accepted permission claims on every
+// add-on APIBinding in the workspace client addresses, scoping cross-export
+// claims to the (group, identityHash) pairs actually served there.
+func syncWorkspaceAddonClaims(
+	ctx context.Context,
+	client dynamic.Interface,
+	exportClaims func(ctx context.Context, addon, export string) ([]apisv1alpha2.PermissionClaim, error),
+) error {
+	bindings, err := listAPIBindings(ctx, client)
+	if err != nil {
+		return fmt.Errorf("listing bindings: %w", err)
+	}
+	served := servedClaimGroups(bindings)
 	var errs []error
-	for i := range bindings.Items {
-		binding := &bindings.Items[i]
-		if binding.GetDeletionTimestamp() != nil {
+	for i := range bindings {
+		binding := &bindings[i]
+		// isAddonBinding skips non-addon bindings and terminating ones (DeletionTimestamp != nil).
+		if !isAddonBinding(binding) {
 			continue
 		}
-		export, _, _ := unstructured.NestedString(binding.Object, "spec", "reference", "export", "name")
-		claims, err := b.addonClaims(ctx, orgUUID, binding.GetName(), export)
+		if binding.Spec.Reference.Export == nil || binding.Spec.Reference.Export.Name == "" {
+			continue
+		}
+		raw, err := exportClaims(ctx, binding.Name, binding.Spec.Reference.Export.Name)
 		if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
 			// The add-on or its APIExport is gone: nothing to follow.
 			continue
 		}
 		if err == nil {
-			err = syncBindingClaims(ctx, client, binding.GetName(), claims)
+			desired := acceptedClaims(filterAddonClaims(raw, served))
+			err = syncBindingClaims(ctx, client, binding.Name, desired)
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("add-on %s: %w", binding.GetName(), err))
+			errs = append(errs, fmt.Errorf("add-on %s: %w", binding.Name, err))
 		}
 	}
 	return errors.Join(errs...)

@@ -59,6 +59,10 @@ func (b *Bootstrapper) syncAddonExports(ctx context.Context, orgUUID, wsUUID str
 	if err != nil {
 		return fmt.Errorf("listing add-on bindings in %s/%s: %w", orgUUID, wsUUID, err)
 	}
+	served, err := workspaceServedClaimGroups(ctx, client)
+	if err != nil {
+		return fmt.Errorf("listing bindings in %s/%s: %w", orgUUID, wsUUID, err)
+	}
 	var errs []error
 	for i := range bindings.Items {
 		binding := &bindings.Items[i]
@@ -69,7 +73,7 @@ func (b *Bootstrapper) syncAddonExports(ctx context.Context, orgUUID, wsUUID str
 		export, err := b.publishedExport(ctx, orgUUID, addon)
 		if err == nil {
 			err = rebindAddon(ctx, client, binding, export, func(ctx context.Context) (*unstructured.Unstructured, error) {
-				return b.addonBinding(ctx, orgUUID, addon, export)
+				return b.addonBindingFor(ctx, orgUUID, addon, export, served)
 			})
 		}
 		if err != nil {

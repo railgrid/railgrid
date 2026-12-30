@@ -50,6 +50,7 @@ type fakeExtensions struct {
 	bindAs    []string
 	deleteErr error
 	bindErr   error // BindAddon's error once published
+	unbindErr error
 	deleted   []string
 	unbound   []string
 }
@@ -122,6 +123,9 @@ func (f *fakeExtensions) AddonBinding(_ context.Context, _, _, addon string) (bo
 }
 
 func (f *fakeExtensions) UnbindAddon(_ context.Context, _, _, addon string) error {
+	if f.unbindErr != nil {
+		return f.unbindErr
+	}
 	f.unbound = append(f.unbound, addon)
 	delete(f.bindings, addon)
 	return nil
@@ -347,6 +351,176 @@ func TestAddonRequestDeletionRemovesTheAddon(t *testing.T) {
 }
 
 var errBoundElsewhere = apierrors.NewBadRequest("bound in w2")
+var errRequiredHere = apierrors.NewBadRequest("other add-on requires it; unbind that first")
+
+func TestAddonRequestDeletionUnbindsWhenWorkspaceAlreadyGone(t *testing.T) {
+	h := newHarness(t, request("greetings", "railgrid:alice", true))
+	h.reconcile(teamCluster, "greetings")
+	h.reconcile(teamCluster, "greetings")
+	h.readyServer()
+	h.ext.published = true
+	h.reconcile(teamCluster, "greetings")
+	h.ext.bindings[addonName] = true
+	h.reconcile(teamCluster, "greetings")
+
+	// Simulate the stored add-on Workspace disappearing while the team
+	// workspace still holds its APIBinding.
+	delete(h.ext.stored, addonName)
+	if err := h.cl.Delete(context.Background(), h.get("greetings")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unbind conflict (e.g. another bound add-on requires it): finalizer stays
+	// and status records why.
+	h.ext.unbindErr = apierrors.NewConflict(extensionsv1alpha1.Resource("addonbindings"), addonName, errRequiredHere)
+	if _, err := h.r.reconcile(context.Background(), h.cl, teamCluster, "greetings"); !apierrors.IsConflict(err) {
+		t.Fatalf("err = %v, want Conflict", err)
+	}
+	ar := h.get("greetings")
+	if ar == nil || !containsString(ar.Finalizers, extensionsv1alpha1.AddonRequestFinalizer) {
+		t.Fatalf("finalizer dropped despite unbind conflict: %+v", ar)
+	}
+	if ar.Status.Message == "" {
+		t.Fatalf("expected conflict message recorded via note: %+v", ar.Status)
+	}
+	if _, stillBound := h.ext.bindings[addonName]; !stillBound {
+		t.Fatal("binding disappeared while unbind returned Conflict")
+	}
+
+	// Once the conflict clears, retry unbinds the orphaned binding and removes
+	// the finalizer.
+	h.ext.unbindErr = nil
+	h.reconcile(teamCluster, "greetings")
+	if _, stillBound := h.ext.bindings[addonName]; stillBound {
+		t.Fatal("orphaned binding remained after finalize with NotFound workspace")
+	}
+	if len(h.ext.unbound) != 1 || h.ext.unbound[0] != addonName {
+		t.Fatalf("unbound = %v, want [%s]", h.ext.unbound, addonName)
+	}
+	if ar := h.get("greetings"); ar != nil {
+		t.Fatalf("request still exists after unbind: %+v", ar)
+	}
+}
+
+func TestAddonRequestDeletionIgnoresNotFoundOnUnbind(t *testing.T) {
+	h := newHarness(t, request("greetings", "railgrid:alice", true))
+	h.reconcile(teamCluster, "greetings")
+	h.reconcile(teamCluster, "greetings")
+	delete(h.ext.stored, addonName)
+	if err := h.cl.Delete(context.Background(), h.get("greetings")); err != nil {
+		t.Fatal(err)
+	}
+
+	// An already-gone binding reported as NotFound does not block finalization.
+	h.ext.unbindErr = apierrors.NewNotFound(extensionsv1alpha1.Resource("addonbindings"), addonName)
+	h.reconcile(teamCluster, "greetings")
+	if ar := h.get("greetings"); ar != nil {
+		t.Fatalf("request still exists after NotFound on unbind: %+v", ar)
+	}
+}
+
+func TestAddonRequestDeletionUnbindsWhenWorkspaceTerminating(t *testing.T) {
+	h := newHarness(t, request("greetings", "railgrid:alice", true))
+	h.reconcile(teamCluster, "greetings")
+	h.reconcile(teamCluster, "greetings")
+	h.readyServer()
+	h.ext.published = true
+	h.reconcile(teamCluster, "greetings")
+	h.ext.bindings[addonName] = true
+	h.reconcile(teamCluster, "greetings")
+
+	// Simulate the stored Workspace already terminating while the binding still
+	// exists in the team workspace.
+	now := metav1.Now()
+	h.ext.stored[addonName].DeletionTimestamp = &now
+	if err := h.cl.Delete(context.Background(), h.get("greetings")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Conflict on unbind while terminating: surfaced via note, finalizer kept.
+	h.ext.unbindErr = apierrors.NewConflict(extensionsv1alpha1.Resource("addonbindings"), addonName, errRequiredHere)
+	if _, err := h.r.reconcile(context.Background(), h.cl, teamCluster, "greetings"); !apierrors.IsConflict(err) {
+		t.Fatalf("err = %v, want Conflict", err)
+	}
+	if ar := h.get("greetings"); ar == nil || ar.Status.Message == "" || !containsString(ar.Finalizers, extensionsv1alpha1.AddonRequestFinalizer) {
+		t.Fatalf("expected status message and finalizer on terminating-ws unbind conflict: %+v", ar)
+	}
+
+	// Retry once conflict clears: unbinds the binding, does not re-delete the
+	// already-terminating workspace, and keeps the finalizer until ws is gone.
+	h.ext.unbindErr = nil
+	h.reconcile(teamCluster, "greetings")
+	if _, stillBound := h.ext.bindings[addonName]; stillBound {
+		t.Fatal("binding remained while workspace was terminating")
+	}
+	if len(h.ext.deleted) != 0 {
+		t.Fatalf("DeleteAddonWorkspace called on already-terminating workspace: %v", h.ext.deleted)
+	}
+	if ar := h.get("greetings"); ar == nil || !containsString(ar.Finalizers, extensionsv1alpha1.AddonRequestFinalizer) {
+		t.Fatalf("finalizer went before terminating workspace was removed: %+v", ar)
+	}
+
+	// Once the stored Workspace is gone, finalizer is removed cleanly.
+	delete(h.ext.stored, addonName)
+	h.reconcile(teamCluster, "greetings")
+	if ar := h.get("greetings"); ar != nil {
+		t.Fatalf("request still exists after workspace gone: %+v", ar)
+	}
+}
+
+func TestAddonRequestDeletionConflictOnUnbindBeforeWorkspaceDelete(t *testing.T) {
+	h := newHarness(t, request("greetings", "railgrid:alice", true))
+	h.reconcile(teamCluster, "greetings")
+	h.reconcile(teamCluster, "greetings")
+	h.readyServer()
+	h.ext.published = true
+	h.reconcile(teamCluster, "greetings")
+	h.ext.bindings[addonName] = true
+	if err := h.cl.Delete(context.Background(), h.get("greetings")); err != nil {
+		t.Fatal(err)
+	}
+
+	h.ext.unbindErr = apierrors.NewConflict(extensionsv1alpha1.Resource("addonbindings"), addonName, errRequiredHere)
+	if _, err := h.r.reconcile(context.Background(), h.cl, teamCluster, "greetings"); !apierrors.IsConflict(err) {
+		t.Fatalf("err = %v, want Conflict", err)
+	}
+	if len(h.ext.deleted) != 0 {
+		t.Fatalf("workspace deleted while unbind failed: %v", h.ext.deleted)
+	}
+	if ar := h.get("greetings"); ar == nil || ar.Status.Message == "" {
+		t.Fatalf("conflict not recorded in status: %+v", ar)
+	}
+
+	h.ext.unbindErr = nil
+	h.reconcile(teamCluster, "greetings")
+	if _, stillBound := h.ext.bindings[addonName]; stillBound {
+		t.Fatal("binding remained after conflict cleared")
+	}
+	if len(h.ext.deleted) != 1 {
+		t.Fatalf("deleted = %v, want 1", h.ext.deleted)
+	}
+}
+
+func TestAddonRequestDeletionSkipsUnbindWhenOwnedByAnother(t *testing.T) {
+	h := newHarness(t, request("greetings", "railgrid:alice", false))
+	h.reconcile(teamCluster, "greetings")
+	// Another request owns addonName and has bound it.
+	h.ext.stored[addonName] = &tenancyv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: addonName}}
+	h.ext.bindings[addonName] = true
+	if err := h.cl.Delete(context.Background(), h.get("greetings")); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile(teamCluster, "greetings")
+	if ar := h.get("greetings"); ar != nil {
+		t.Fatalf("request still exists: %+v", ar)
+	}
+	if len(h.ext.unbound) != 0 || len(h.ext.deleted) != 0 {
+		t.Fatalf("touched another request's add-on: unbound=%v deleted=%v", h.ext.unbound, h.ext.deleted)
+	}
+	if _, stillBound := h.ext.bindings[addonName]; !stillBound {
+		t.Fatal("unbound another request's add-on")
+	}
+}
 
 func containsString(list []string, s string) bool {
 	for _, x := range list {
