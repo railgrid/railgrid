@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -88,10 +89,11 @@ func (c Call) ResolveTurn(ctx context.Context) (*ResolvedTurn, error) {
 	if !ok {
 		return nil, nil
 	}
-	if c.Config == nil || strings.TrimSpace(c.Config.Host) == "" {
-		return nil, errors.New("resolve-turn: call has no workspace client config")
+	endpoint, clientCfg, err := c.resolveTurnTarget()
+	if err != nil {
+		return nil, err
 	}
-	httpClient, err := rest.HTTPClientFor(rest.CopyConfig(c.Config))
+	httpClient, err := rest.HTTPClientFor(rest.CopyConfig(clientCfg))
 	if err != nil {
 		return nil, fmt.Errorf("resolve-turn: building HTTP client: %w", err)
 	}
@@ -106,7 +108,6 @@ func (c Call) ResolveTurn(ctx context.Context) (*ResolvedTurn, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, resolveTurnTimeout)
 	defer cancel()
 
-	endpoint := strings.TrimSuffix(c.Config.Host, "/") + resolveTurnPath
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("resolve-turn: building request: %w", err)
@@ -167,6 +168,51 @@ func (c Call) ResolveTurn(ctx context.Context) (*ResolvedTurn, error) {
 		}
 	}
 	return &res, nil
+}
+
+func (c Call) resolveTurnTarget() (endpoint string, cfg *rest.Config, err error) {
+	cluster := strings.TrimSpace(c.Cluster)
+	if c.baseConfig != nil && strings.TrimSpace(c.baseConfig.Host) != "" && cluster != "" {
+		baseURL, err := parseFrontDoorHost(c.baseConfig.Host)
+		if err != nil {
+			return "", nil, fmt.Errorf("resolve-turn: %w", err)
+		}
+		return baseURL + "/clusters/" + url.PathEscape(cluster) + resolveTurnPath, c.baseConfig, nil
+	}
+	if c.Config == nil || strings.TrimSpace(c.Config.Host) == "" {
+		return "", nil, errors.New("resolve-turn: call has no workspace client config")
+	}
+	if strings.Contains(c.Config.Host, "/services/apiexport/") {
+		if cluster == "" {
+			return "", nil, errors.New("resolve-turn: apiexport host requires workspace cluster ID")
+		}
+		baseURL, err := parseFrontDoorHost(c.Config.Host)
+		if err != nil {
+			return "", nil, fmt.Errorf("resolve-turn: %w", err)
+		}
+		return baseURL + "/clusters/" + url.PathEscape(cluster) + resolveTurnPath, c.Config, nil
+	}
+	return strings.TrimRight(strings.TrimSpace(c.Config.Host), "/") + resolveTurnPath, c.Config, nil
+}
+
+func parseFrontDoorHost(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("invalid kcp host %q", raw)
+	}
+	path := u.Path
+	cutAt := len(path)
+	if idx := strings.Index(path, "/services/"); idx >= 0 && idx < cutAt {
+		cutAt = idx
+	}
+	if idx := strings.Index(path, "/clusters/"); idx >= 0 && idx < cutAt {
+		cutAt = idx
+	}
+	u.Path = strings.TrimRight(path[:cutAt], "/")
+	u.RawPath = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/"), nil
 }
 
 func isHumanActor(actor string) bool {

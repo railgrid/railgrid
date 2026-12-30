@@ -58,13 +58,39 @@ func TestCallResolveTurnNoContext(t *testing.T) {
 }
 
 func TestCallResolveTurnSuccessAndDirectoryEnrichment(t *testing.T) {
-	var gotPath, gotMethod string
+	var gotPath, gotMethod, gotAuth string
 	var gotBody resolveTurnRequest
-	var dirHits atomic.Int32
+	var dirHits, apiExportHits atomic.Int32
 
-	turnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	apiExportSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiExportHits.Add(1)
+		t.Errorf("unexpected hit to APIExport virtual workspace URL: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"kind":"Status","status":"Failure","message":"Object 'Kind' is missing"}`))
+	}))
+	defer apiExportSrv.Close()
+
+	frontDoorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/directory") {
+			dirHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(directory.WorkspaceDirectory{
+				Cluster: "ws-123",
+				Members: []directory.Member{
+					{
+						UserID:       "user-alice",
+						Email:        "alice@example.com",
+						DisplayName:  "Alice",
+						Role:         "admin",
+						RBACIdentity: "railgrid:alice@example.com",
+					},
+				},
+			})
+			return
+		}
 		gotPath = r.URL.Path
 		gotMethod = r.Method
+		gotAuth = r.Header.Get("Authorization")
 		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
@@ -81,30 +107,12 @@ func TestCallResolveTurnSuccessAndDirectoryEnrichment(t *testing.T) {
 			"isInteractive":    true,
 		})
 	}))
-	defer turnSrv.Close()
-
-	dirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		dirHits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(directory.WorkspaceDirectory{
-			Cluster: "team1",
-			Members: []directory.Member{
-				{
-					UserID:       "user-alice",
-					Email:        "alice@example.com",
-					DisplayName:  "Alice",
-					Role:         "admin",
-					RBACIdentity: "railgrid:alice@example.com",
-				},
-			},
-		})
-	}))
-	defer dirSrv.Close()
+	defer frontDoorSrv.Close()
 
 	call := Call{
-		Request:    virtualworkspace.Request{Cluster: "team1"},
-		Config:     &rest.Config{Host: turnSrv.URL + "/", BearerToken: "ws-token"},
-		baseConfig: &rest.Config{Host: dirSrv.URL, BearerToken: "front-door"},
+		Request:    virtualworkspace.Request{Cluster: "ws-123"},
+		Config:     &rest.Config{Host: apiExportSrv.URL + "/services/apiexport/vywqt7b1i9zegq8y/worksuite.providers.railgrid.ai/clusters/ws-123", BearerToken: "ws-token"},
+		baseConfig: &rest.Config{Host: frontDoorSrv.URL + "/", BearerToken: "front-door"},
 		group:      "worksuite.railgrid.ai",
 		turnID:     "turn-1",
 		turnToken:  "tok-1",
@@ -113,8 +121,14 @@ func TestCallResolveTurnSuccessAndDirectoryEnrichment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveTurn: %v", err)
 	}
-	if gotMethod != http.MethodPost || gotPath != "/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn" {
+	if apiExportHits.Load() != 0 {
+		t.Fatalf("expected 0 hits to APIExport URL, got %d", apiExportHits.Load())
+	}
+	if gotMethod != http.MethodPost || gotPath != "/clusters/ws-123/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn" {
 		t.Fatalf("request = %s %s", gotMethod, gotPath)
+	}
+	if gotAuth != "Bearer front-door" {
+		t.Fatalf("Authorization = %q, want %q", gotAuth, "Bearer front-door")
 	}
 	if gotBody.TurnID != "turn-1" || gotBody.TurnToken != "tok-1" || gotBody.TargetGroup != "worksuite.railgrid.ai" {
 		t.Fatalf("request body = %+v", gotBody)
@@ -130,6 +144,86 @@ func TestCallResolveTurnSuccessAndDirectoryEnrichment(t *testing.T) {
 	}
 	if res.ActorIdentity.UserID != "user-alice" || res.ActorIdentity.Email != "alice@example.com" || res.ActorIdentity.DisplayName != "Alice" || res.ActorIdentity.WorkspaceRole != "admin" || res.ActorIdentity.Username != "railgrid:alice@example.com" {
 		t.Fatalf("ActorIdentity = %+v", res.ActorIdentity)
+	}
+}
+
+func TestCallResolveTurnRouting(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cluster      string
+		baseHostFn   func(srvURL string) string
+		configHostFn func(srvURL string) string
+		wantPath     string
+		wantErr      bool
+	}{
+		"baseConfig strips /clusters/ suffix": {
+			cluster:    "ws-123",
+			baseHostFn: func(u string) string { return u + "/clusters/root" },
+			wantPath:   "/clusters/ws-123/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
+		},
+		"baseConfig strips /services/ suffix": {
+			cluster:    "ws-123",
+			baseHostFn: func(u string) string { return u + "/services/tenancy/apis/tenants.railgrid.ai/v1alpha1" },
+			wantPath:   "/clusters/ws-123/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
+		},
+		"baseConfig escapes cluster segment": {
+			cluster:    "ws/123",
+			baseHostFn: func(u string) string { return u },
+			wantPath:   "/clusters/ws%2F123/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
+		},
+		"nil baseConfig strips apiexport path from Config.Host": {
+			cluster:      "ws-123",
+			configHostFn: func(u string) string { return u + "/services/apiexport/hash123/worksuite.providers.railgrid.ai/clusters/ws-123" },
+			wantPath:     "/clusters/ws-123/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
+		},
+		"nil baseConfig with apiexport and empty cluster errors": {
+			cluster:      "",
+			configHostFn: func(u string) string { return u + "/services/apiexport/hash123/worksuite.providers.railgrid.ai/clusters/ws-123" },
+			wantErr:      true,
+		},
+		"nil baseConfig with plain Config.Host keeps direct path": {
+			cluster:      "ws-123",
+			configHostFn: func(u string) string { return u + "/" },
+			wantPath:     "/apis/agents.ai.railgrid.ai/v1alpha1/resolve-turn",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var gotEscapedPath string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotEscapedPath = r.URL.EscapedPath()
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"agentRef": "default/helper",
+					"turnId":   "turn-1",
+				})
+			}))
+			defer srv.Close()
+
+			call := Call{
+				Request:   virtualworkspace.Request{Cluster: tc.cluster},
+				group:     "worksuite.railgrid.ai",
+				turnID:    "turn-1",
+				turnToken: "tok-1",
+			}
+			if tc.baseHostFn != nil {
+				call.baseConfig = &rest.Config{Host: tc.baseHostFn(srv.URL)}
+			}
+			if tc.configHostFn != nil {
+				call.Config = &rest.Config{Host: tc.configHostFn(srv.URL)}
+			}
+			_, err := call.ResolveTurn(t.Context())
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ResolveTurn: %v", err)
+			}
+			if gotEscapedPath != tc.wantPath {
+				t.Fatalf("path = %q, want %q", gotEscapedPath, tc.wantPath)
+			}
+		})
 	}
 }
 
@@ -158,7 +252,13 @@ func TestCallResolveTurnSkipsDirectoryForSystemActorsAndHandlesLookupErrors(t *t
 	} {
 		t.Run(name, func(t *testing.T) {
 			var dirHits atomic.Int32
-			turnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			frontDoorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/directory") {
+					dirHits.Add(1)
+					w.WriteHeader(tc.dirStatus)
+					_, _ = w.Write([]byte(tc.dirBody))
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"agentRef":      "default/helper",
@@ -169,19 +269,12 @@ func TestCallResolveTurnSkipsDirectoryForSystemActorsAndHandlesLookupErrors(t *t
 					"isInteractive": false,
 				})
 			}))
-			defer turnSrv.Close()
-
-			dirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				dirHits.Add(1)
-				w.WriteHeader(tc.dirStatus)
-				_, _ = w.Write([]byte(tc.dirBody))
-			}))
-			defer dirSrv.Close()
+			defer frontDoorSrv.Close()
 
 			call := Call{
 				Request:    virtualworkspace.Request{Cluster: "team1"},
-				Config:     &rest.Config{Host: turnSrv.URL},
-				baseConfig: &rest.Config{Host: dirSrv.URL},
+				Config:     &rest.Config{Host: "http://unused.invalid/services/apiexport/hash/worksuite.providers.railgrid.ai/clusters/team1"},
+				baseConfig: &rest.Config{Host: frontDoorSrv.URL},
 				group:      "worksuite.railgrid.ai",
 				turnID:     "turn-1",
 				turnToken:  "tok-1",
