@@ -698,6 +698,9 @@ html.light .k-ai-prose .k-ai-callout {
   font-size: 1.04em;
   color: var(--color-text-primary, #e9e9f2);
 }
+.k-ai-prose a .k-ai-math .katex {
+  color: inherit;
+}
 .k-ai-prose .k-ai-math--block .katex-display {
   margin: 0;
 }

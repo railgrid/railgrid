@@ -283,6 +283,15 @@ function createMiniDOM() {
         continue
       }
       if (!openTag) continue
+      // HTML5 forbids nested <a> elements; auto-close any open ancestor <a>.
+      if (openTag.toLowerCase() === 'a') {
+        for (let i = stack.length - 1; i > 0; i--) {
+          if (stack[i].rawTag.toLowerCase() === 'a') {
+            stack.length = i
+            break
+          }
+        }
+      }
       const parent = stack[stack.length - 1]
       const ns = (openTag.toLowerCase() === 'svg' || parent.namespaceURI.includes('svg'))
         ? 'http://www.w3.org/2000/svg'
@@ -517,6 +526,8 @@ test('currency-safe math tokenization, nested fences, and KaTeX trust:false safe
       '````',
       '',
       '[forged](#railgrid-math=fake-0)',
+      '<span data-railgrid-math="fake-0">forged</span>',
+      '<div data-railgrid-math="fake-0">forged</div>',
       '<span class="k-ai-math" data-math-tex="1+1" data-math-display="1">fake</span>',
     ].join('\n')
     const root = new dom.DOMParser().parseFromString(`<body>${markdown.renderAssistantReply(md).html}</body>`).body
@@ -528,7 +539,9 @@ test('currency-safe math tokenization, nested fences, and KaTeX trust:false safe
     assert.ok(root.querySelector('p')?.textContent.includes('$5 and $10'))
     assert.ok(root.querySelector('p')?.textContent.includes('$5-$10'))
     assert.ok(root.querySelector('p')?.textContent.includes('$120,000'))
-    assert.equal(root.querySelectorAll('a').length, 0)
+    assert.equal(root.querySelectorAll('[data-railgrid-math]').length, 0)
+    assert.equal(root.querySelectorAll('a').length, 1)
+    assert.equal(root.querySelector('a')?.getAttribute('href'), '#railgrid-math=fake-0')
 
     const nestedCode = root.querySelector('pre code.language-markdown')
     assert.ok(nestedCode)
@@ -787,5 +800,67 @@ test('review regressions: unique cached SVG IDs, in-flight deduplication, detach
       `<body>${markdown.renderAssistantReply('- [x] One\n- [ ] Two').html}</body>`,
     ).body
     assert.equal(pureRoot.querySelector('ul')?.classList.contains('k-ai-task-list'), true)
+  })
+})
+
+test('inline math rejects shell variables and preserves links containing math', async () => {
+  const { markdown, dom } = await loadPipeline()
+  await withGlobals(dom, () => {
+    const parse = (src) => new dom.DOMParser().parseFromString(`<body>${markdown.renderAssistantReply(src).html}</body>`).body
+
+    // 1. Shell variables and $-joined prose stay literal text.
+    const shellSamples = [
+      'set PATH=$HOME:$PATH now',
+      '$VAR/$VAR',
+      '$A:$B',
+      '${HOME}:${PATH}',
+      'Outer$Inner$Leaf',
+      'echo "$A" "$B"',
+      '^foo$/^bar$',
+      'Costs $5, regex `^foo$`',
+    ]
+    for (const sample of shellSamples) {
+      const root = parse(sample)
+      assert.equal(root.querySelectorAll('.k-ai-math').length, 0, `expected no math for ${JSON.stringify(sample)}`)
+      assert.ok(root.textContent.includes(sample.replace(/`/g, '')), `expected literal text preserved for ${JSON.stringify(sample)}`)
+    }
+
+    // 2. Shell variables alongside real inline math keep variables literal and render the equation.
+    const mixedRoot = parse('Set PATH=$HOME:$PATH where $x = 1$.')
+    const mixedMath = mixedRoot.querySelectorAll('.k-ai-math--inline')
+    assert.equal(mixedMath.length, 1)
+    assert.equal(mixedMath[0].getAttribute('data-math-tex'), 'x = 1')
+    assert.ok(mixedRoot.textContent.includes('PATH=$HOME:$PATH'))
+
+    // 3. Adjacent inline math ratio $a$/$b$ still renders two equations.
+    const ratioRoot = parse('Ratio $a$/$b$ holds.')
+    const ratioMath = ratioRoot.querySelectorAll('.k-ai-math--inline')
+    assert.equal(ratioMath.length, 2)
+    assert.equal(ratioMath[0].getAttribute('data-math-tex'), 'a')
+    assert.equal(ratioMath[1].getAttribute('data-math-tex'), 'b')
+    assert.equal(ratioRoot.textContent.trim(), 'Ratio a/b holds.')
+
+    // 4. Math inside Markdown link labels stays inside a single unbroken <a> without nested <a> or <div>.
+    const linkCases = [
+      { md: '[link $x$](https://e.com)', text: 'link x', texs: ['x'] },
+      { md: '[see $x$ and $y$ here](https://e.com)', text: 'see x and y here', texs: ['x', 'y'] },
+      { md: '[see $$x^2$$](https://e.com)', text: 'see x^2', texs: ['x^2'] },
+    ]
+    for (const tc of linkCases) {
+      const root = parse(tc.md)
+      const anchors = root.querySelectorAll('a')
+      assert.equal(anchors.length, 1, `expected single <a> for ${tc.md}`)
+      const a = anchors[0]
+      assert.equal(a.getAttribute('href'), 'https://e.com')
+      assert.equal(a.getAttribute('target'), '_blank')
+      assert.equal(a.getAttribute('rel'), 'noopener noreferrer')
+      assert.equal(a.textContent, tc.text)
+      assert.equal(a.querySelectorAll('a').length, 0)
+      assert.equal(a.querySelectorAll('div').length, 0)
+      const innerMath = a.querySelectorAll('.k-ai-math--inline')
+      assert.deepEqual(innerMath.map(el => el.getAttribute('data-math-tex')), tc.texs)
+      assert.equal(root.querySelectorAll('.k-ai-math--block').length, 0)
+      assert.equal(root.querySelectorAll('[data-railgrid-math]').length, 0)
+    }
   })
 })

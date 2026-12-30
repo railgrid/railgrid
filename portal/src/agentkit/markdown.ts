@@ -101,8 +101,7 @@ const FORGED_RICH_ATTRIBUTES = [
   'data-diff-del',
 ] as const
 
-const MATH_LINK_HASH_PREFIX = '#railgrid-math='
-const MATH_UNRESOLVED_SENTINEL = '#railgrid-math=unresolved'
+const MATH_PLACEHOLDER_ATTR = 'data-railgrid-math'
 
 interface MathTokenEntry {
   tex: string
@@ -110,6 +109,7 @@ interface MathTokenEntry {
 }
 
 let activeMathCollector: { nonce: string; nextKey: number; entries: Map<string, MathTokenEntry> } | null = null
+let activeMathRenderEntries: ReadonlyMap<string, MathTokenEntry> | null = null
 
 function escapeMathHTML(raw: string): string {
   return raw
@@ -146,8 +146,8 @@ function configureMathExtensions(): void {
         name: 'mathBlock',
         level: 'block',
         start(src: string) {
-          const idx = src.indexOf('$$')
-          return idx >= 0 ? idx : undefined
+          const match = /(?:^|\n)[ \t]*\$\$/.exec(src)
+          return match ? match.index + match[0].indexOf('$$') : undefined
         },
         tokenizer(src: string) {
           if (!activeMathCollector || !src.startsWith('$$')) return undefined
@@ -168,7 +168,7 @@ function configureMathExtensions(): void {
           const key = typeof token.key === 'string' ? token.key : ''
           const tex = escapeMathHTML(typeof token.tex === 'string' ? token.tex : '')
           if (!key) return `<p>${tex}</p>\n`
-          return `<p><a href="${MATH_LINK_HASH_PREFIX}${key}">${tex}</a></p>\n`
+          return `<p><span ${MATH_PLACEHOLDER_ATTR}="${key}">${tex}</span></p>\n`
         },
       },
       {
@@ -178,7 +178,7 @@ function configureMathExtensions(): void {
           const idx = findUnescapedDollar(src)
           return idx >= 0 ? idx : undefined
         },
-        tokenizer(src: string) {
+        tokenizer(src: string, tokens) {
           if (!activeMathCollector || !src.startsWith('$')) return undefined
           if (src.startsWith('$$')) {
             let i = 2
@@ -203,7 +203,12 @@ function configureMathExtensions(): void {
             }
             return undefined
           }
-          // Currency-safe single-$ inline math:
+          // Currency- and shell-variable-safe single-$ inline math:
+          // Opening '$' must not follow an identifier character or '$'.
+          const prevToken = tokens.length > 0 ? tokens[tokens.length - 1] : undefined
+          const prevRaw = prevToken && typeof prevToken.raw === 'string' ? prevToken.raw : ''
+          const prevChar = prevRaw ? prevRaw[prevRaw.length - 1] : ''
+          if (prevChar && /[A-Za-z0-9_$]/.test(prevChar)) return undefined
           // Opening '$' must not be followed by whitespace or '$'.
           if (src.length < 3 || /[ \t\r\n$]/.test(src[1])) return undefined
           let i = 1
@@ -213,12 +218,13 @@ function configureMathExtensions(): void {
               i += 2
               continue
             }
+            if (ch === '`') return undefined
             if (ch === '\n' && src[i + 1] === '\n') return undefined
             if (ch === '$') {
-              // Closing '$' must not be preceded by whitespace or followed by a digit or '$'.
+              // Closing '$' must not be preceded by whitespace or followed by identifier chars, '$', or '{'.
               if (i === 1 || /[ \t\r\n]/.test(src[i - 1])) return undefined
               const next = src[i + 1]
-              if (next && /[0-9$]/.test(next)) return undefined
+              if (next && /[A-Za-z0-9_${]/.test(next)) return undefined
               const tex = src.slice(1, i)
               if (!tex.trim()) return undefined
               return {
@@ -237,7 +243,7 @@ function configureMathExtensions(): void {
           const key = typeof token.key === 'string' ? token.key : ''
           const tex = escapeMathHTML(typeof token.tex === 'string' ? token.tex : '')
           if (!key) return tex
-          return `<a href="${MATH_LINK_HASH_PREFIX}${key}">${tex}</a>`
+          return `<span ${MATH_PLACEHOLDER_ATTR}="${key}">${tex}</span>`
         },
       },
     ],
@@ -261,6 +267,12 @@ function ensureSanitizerHook(): void {
       node.removeAttribute('data-railgrid-local-image')
       node.removeAttribute('data-file-kind')
       for (const attr of FORGED_RICH_ATTRIBUTES) node.removeAttribute(attr)
+      if (node.hasAttribute(MATH_PLACEHOLDER_ATTR)) {
+        const mathKey = node.getAttribute(MATH_PLACEHOLDER_ATTR) || ''
+        if (node.tagName !== 'SPAN' || !activeMathRenderEntries?.has(mathKey)) {
+          node.removeAttribute(MATH_PLACEHOLDER_ATTR)
+        }
+      }
       node.classList.remove('k-ai-subagent-link')
       node.classList.remove(...FORGED_ENTITY_CLASSES)
     }
@@ -513,8 +525,7 @@ function rewriteConversationLinks(
     const mayHaveSubagents = source.includes(CONVERSATION_LINK_PREFIX)
     const mayHaveFileLinks = Boolean(fileLinks) || source.includes('file://') || source.includes(FILE_LINK_HASH_PREFIX)
     const mayHaveImages = source.includes('![') || source.includes(ATTACHMENT_IMAGE_PREFIX)
-    const mayHaveForgedMath = source.includes(MATH_LINK_HASH_PREFIX)
-    if (mayHaveSubagents || mayHaveFileLinks || mayHaveImages || mayHaveForgedMath) {
+    if (mayHaveSubagents || mayHaveFileLinks || mayHaveImages) {
       let nextFileKey = 0
       markdown.walkTokens(tokens, token => {
         if (token.type === 'image' && typeof token.href === 'string') {
@@ -538,10 +549,6 @@ function rewriteConversationLinks(
           return
         }
         if (token.type !== 'link' || typeof token.href !== 'string') return
-        if (token.href.startsWith(MATH_LINK_HASH_PREFIX)) {
-          token.href = MATH_UNRESOLVED_SENTINEL
-          return
-        }
         if (token.href.startsWith(FILE_LINK_HASH_PREFIX)) {
           token.href = FILE_LINK_UNRESOLVED_SENTINEL
           return
@@ -1106,34 +1113,34 @@ function decorateMathInDoc(
   mathEntries: ReadonlyMap<string, MathTokenEntry>,
 ): boolean {
   let changed = false
-  for (const anchor of Array.from(doc.body.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
-    const href = anchor.getAttribute('href') || ''
-    if (!href.startsWith(MATH_LINK_HASH_PREFIX)) continue
-    const key = href.slice(MATH_LINK_HASH_PREFIX.length)
-    const entry = href === MATH_UNRESOLVED_SENTINEL ? undefined : mathEntries.get(key)
+  for (const placeholder of Array.from(doc.body.querySelectorAll(`[${MATH_PLACEHOLDER_ATTR}]`))) {
+    const key = placeholder.getAttribute(MATH_PLACEHOLDER_ATTR) || ''
+    const entry = placeholder.tagName === 'SPAN' ? mathEntries.get(key) : undefined
     if (!entry) {
-      anchor.replaceWith(doc.createTextNode(anchor.textContent ?? ''))
+      placeholder.removeAttribute(MATH_PLACEHOLDER_ATTR)
       changed = true
       continue
     }
-    const wrapper = doc.createElement(entry.display ? 'div' : 'span')
-    wrapper.className = entry.display ? 'k-ai-math k-ai-math--block' : 'k-ai-math k-ai-math--inline'
+    const inAnchor = Boolean(placeholder.closest('a'))
+    const isBlock = entry.display && !inAnchor
+    const wrapper = doc.createElement(isBlock ? 'div' : 'span')
+    wrapper.className = isBlock ? 'k-ai-math k-ai-math--block' : 'k-ai-math k-ai-math--inline'
     wrapper.setAttribute('data-math-tex', entry.tex)
-    wrapper.setAttribute('data-math-display', entry.display ? '1' : '0')
+    wrapper.setAttribute('data-math-display', isBlock ? '1' : '0')
     const fallback = doc.createElement('code')
     fallback.className = 'k-ai-math__fallback'
     fallback.textContent = entry.tex
     wrapper.appendChild(fallback)
-    const parent = anchor.parentElement
+    const parent = placeholder.parentElement
     if (
-      entry.display
+      isBlock
       && parent
       && (parent.tagName === 'P' || parent.tagName === 'DIV')
-      && Array.from(parent.childNodes).every(n => n === anchor || (n.nodeType === 3 && !(n.nodeValue ?? '').trim()))
+      && Array.from(parent.childNodes).every(n => n === placeholder || (n.nodeType === 3 && !(n.nodeValue ?? '').trim()))
     ) {
       parent.replaceWith(wrapper)
     } else {
-      anchor.replaceWith(wrapper)
+      placeholder.replaceWith(wrapper)
     }
     changed = true
   }
@@ -1479,8 +1486,15 @@ function renderSanitizedHTML(
   }
   ensureSanitizerHook()
   const { html: rawHTML, fileEntries, mathEntries } = rewriteConversationLinks(input, subagentTargets, fileLinks)
-  const sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
-  const hasMath = mathEntries.size > 0 || sanitized.includes(MATH_LINK_HASH_PREFIX)
+  const prevMathRenderEntries = activeMathRenderEntries
+  activeMathRenderEntries = typeof DOMParser === 'function' && mathEntries.size > 0 ? mathEntries : null
+  let sanitized: string
+  try {
+    sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
+  } finally {
+    activeMathRenderEntries = prevMathRenderEntries
+  }
+  const hasMath = mathEntries.size > 0 || sanitized.includes(MATH_PLACEHOLDER_ATTR)
   const hasAttachmentImages = sanitized.includes(ATTACHMENT_IMAGE_HASH_PREFIX)
     || sanitized.includes(LOCAL_IMAGE_HASH_SENTINEL)
     || sanitized.includes('<img')
