@@ -304,14 +304,7 @@ func (h *handler) verb(name string) verbFunc {
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{
-				"session":  snap.Session,
-				"items":    nonNil(snap.Items),
-				"turns":    nonNil(snap.Turns),
-				"requests": nonNil(snap.Requests),
-				"events":   nonNil(snap.Events),
-				"eventSeq": snap.EventSeq,
-			}, nil
+			return fitSnapshotResponse(snap, in, maxOutputBytes)
 		}
 	case Turn:
 		return func(ctx context.Context, c *request, raw json.RawMessage) (any, error) {

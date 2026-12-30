@@ -730,3 +730,85 @@ func streamStatus(t *testing.T, srv *httptest.Server, who, sessionID string) int
 	_ = resp.Body.Close()
 	return resp.StatusCode
 }
+
+func TestItemsCapsSnapshotUnderVerbOutputLimitAndPagesEarlier(t *testing.T) {
+	st := memory.New()
+	e, err := engine.New(engine.Config{
+		Store:    st,
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return &script{}, nil }})},
+		Hooks: engine.Hooks{PrepareTurn: func(context.Context, engine.TurnContext) (engine.Plan, error) {
+			return engine.Plan{Model: "m", Resolve: func(context.Context, string) (resolve.Settings, error) { return resolve.Settings{Model: "m"}, nil }}, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	handler := verbs.New(verbs.Options{
+		Engine: e, AddOn: "agents", Group: group, Version: version, Resource: resource, Kind: "Agent",
+		Scope: func(_ context.Context, req virtualworkspace.Request) (assistant.Scope, error) {
+			if req.Name != scope.Owner {
+				return assistant.Scope{}, store.ErrNotFound
+			}
+			return scope, nil
+		},
+		Stream: streamOptions,
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+			Cluster: parts[1], Group: parts[3], Version: parts[4], Resource: parts[5], Name: parts[6], Verb: parts[7],
+		})
+		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: r.Header.Get("X-Test-User")})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	t.Cleanup(srv.Close)
+
+	var session assistant.Session
+	if status, code := invoke(t, srv, "alice", verbs.CreateSession, map[string]any{"title": "huge"}, &session); code != "" {
+		t.Fatalf("create-session: %d %s", status, code)
+	}
+	// Seed 10 items x 600 KiB (~6 MiB > 4 MiB verb output limit).
+	bigPayload := strings.Repeat("a", 600<<10)
+	for i := range 10 {
+		if _, err := st.AppendItem(context.Background(), assistant.Item{
+			Cluster:   scope.Cluster,
+			SessionID: session.ID,
+			ID:        fmt.Sprintf("big-%d", i+1),
+			Type:      assistant.ItemToolCall,
+			Status:    assistant.ItemCompleted,
+			Content:   bigPayload,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type snapResp struct {
+		Items      []assistant.Item `json:"items"`
+		HasEarlier bool             `json:"hasEarlier"`
+		Truncated  bool             `json:"truncated"`
+	}
+	var tail snapResp
+	if status, code := invoke(t, srv, "alice", verbs.Items, map[string]any{"sessionID": session.ID, "limit": 200}, &tail); status != http.StatusOK || code != "" {
+		t.Fatalf("items tail: status=%d code=%s", status, code)
+	}
+	if !tail.HasEarlier || !tail.Truncated {
+		t.Fatalf("expected hasEarlier=true truncated=true, got %+v", tail)
+	}
+	if len(tail.Items) == 0 || len(tail.Items) >= 10 {
+		t.Fatalf("expected trimmed subset of items, got %d", len(tail.Items))
+	}
+	if tail.Items[len(tail.Items)-1].Seq != 10 {
+		t.Fatalf("expected newest item seq 10, got %d", tail.Items[len(tail.Items)-1].Seq)
+	}
+
+	var earlier snapResp
+	if status, code := invoke(t, srv, "alice", verbs.Items, map[string]any{
+		"sessionID": session.ID, "before": tail.Items[0].Seq, "limit": 200,
+	}, &earlier); status != http.StatusOK || code != "" {
+		t.Fatalf("items earlier: status=%d code=%s", status, code)
+	}
+	if len(earlier.Items) == 0 || earlier.Items[len(earlier.Items)-1].Seq != tail.Items[0].Seq-1 {
+		t.Fatalf("expected contiguous earlier page ending at %d, got %+v", tail.Items[0].Seq-1, len(earlier.Items))
+	}
+}

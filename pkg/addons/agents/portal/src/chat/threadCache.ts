@@ -5,7 +5,7 @@ import { applySnapshot, emptyChatState, oldestItemSeq, type ChatState } from './
 export const MAX_CACHED_THREADS = 25
 export const MAX_CONCURRENT_PREFETCHES = 2
 export const MAX_SSE_CATCHUP_EVENTS = 200
-export const THREAD_SNAPSHOT_LIMIT = 1000
+export const THREAD_SNAPSHOT_LIMIT = 200
 export const PREFETCH_TTL_MS = 30 * 1000
 export const MAX_SKILL_CATALOGS = 20
 export const SKILL_CATALOG_TTL_MS = 5 * 60 * 1000
@@ -172,7 +172,7 @@ export function prefetchThreadSnapshot(
       const oldest = oldestItemSeq(state)
       putCachedThread(cluster, agent, sessionID, {
         state,
-        hasEarlierMessages: snapshot.items.length >= limit && oldest > 1,
+        hasEarlierMessages: (typeof snapshot.hasEarlier === 'boolean' ? snapshot.hasEarlier : snapshot.items.length >= limit) && oldest > 1,
         runIDs: new Map(),
         boundProjects: [],
         cachedAt: Date.now(),

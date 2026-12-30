@@ -97,6 +97,8 @@ export interface AgentSessionSnapshot {
   requests: unknown[]
   events?: AgentSessionEvent[]
   eventSeq: number
+  hasEarlier?: boolean
+  truncated?: boolean
 }
 
 export interface AgentToolActivity {
@@ -241,6 +243,8 @@ function unwrapSnapshot(result: unknown): AgentSessionSnapshot {
     requests: Array.isArray(bag.requests) ? bag.requests : [],
     events: Array.isArray(bag.events) ? bag.events as AgentSessionEvent[] : undefined,
     eventSeq: typeof bag.eventSeq === 'number' ? bag.eventSeq : 0,
+    ...(typeof bag.hasEarlier === 'boolean' ? { hasEarlier: bag.hasEarlier } : {}),
+    ...(typeof bag.truncated === 'boolean' ? { truncated: bag.truncated } : {}),
   }
 }
 
@@ -469,8 +473,35 @@ export function createAgentChatClient(
     },
 
     async getSnapshot(sessionID, input = {}, signal) {
-      const res = await postVerb<unknown>('items', { sessionID, ...input }, signal)
-      return unwrapSnapshot(res)
+      let limit = input.limit
+      let halved = false
+      for (;;) {
+        try {
+          const payload = limit !== undefined ? { sessionID, ...input, limit } : { sessionID, ...input }
+          const snap = unwrapSnapshot(await postVerb<unknown>('items', payload, signal))
+          if (
+            halved
+            && typeof snap.hasEarlier !== 'boolean'
+            && !input.after
+            && snap.items.length >= (limit ?? 0)
+            && (snap.items[0]?.seq ?? 0) > 1
+          ) {
+            return { ...snap, hasEarlier: true, truncated: true }
+          }
+          return snap
+        } catch (err) {
+          if (err instanceof AgentChatError && err.code === 'result_limit' && !signal?.aborted) {
+            const current = limit && limit > 0 ? limit : 100
+            const nextLimit = Math.floor(current / 2)
+            if (nextLimit >= 1) {
+              limit = nextLimit
+              halved = true
+              continue
+            }
+          }
+          throw err
+        }
+      }
     },
 
     async attachmentBytes(sessionID, id, signal) {

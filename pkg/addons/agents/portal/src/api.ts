@@ -687,14 +687,47 @@ export class ApiClient {
   // snapshot fetches an atomic session snapshot (the newest `limit` items when
   // neither `after` nor `before` is set, or cursor-paged in ascending order).
   snapshot = async (agent: string, input: { sessionID: string; after?: number; before?: number; limit?: number }, signal?: AbortSignal): Promise<SessionSnapshot> => {
-    const res = await this.chat<Partial<SessionSnapshot>>(agent, 'items', input, signal)
-    return {
-      session: res?.session,
-      items: res?.items ?? [],
-      turns: res?.turns ?? [],
-      requests: res?.requests ?? [],
-      events: res?.events ?? [],
-      eventSeq: typeof res?.eventSeq === 'number' ? res.eventSeq : 0,
+    let limit = input.limit
+    let halved = false
+    for (;;) {
+      try {
+        const req = limit !== undefined ? { ...input, limit } : input
+        const res = await this.chat<Partial<SessionSnapshot>>(agent, 'items', req, signal)
+        const items = res?.items ?? []
+        const hasEarlier = typeof res?.hasEarlier === 'boolean' ? res.hasEarlier : undefined
+        const truncated = typeof res?.truncated === 'boolean' ? res.truncated : undefined
+        const snap: SessionSnapshot = {
+          session: res?.session,
+          items,
+          turns: res?.turns ?? [],
+          requests: res?.requests ?? [],
+          events: res?.events ?? [],
+          eventSeq: typeof res?.eventSeq === 'number' ? res.eventSeq : 0,
+          ...(hasEarlier !== undefined ? { hasEarlier } : {}),
+          ...(truncated !== undefined ? { truncated } : {}),
+        }
+        if (
+          halved
+          && hasEarlier === undefined
+          && !input.after
+          && items.length >= (limit ?? 0)
+          && (items[0]?.seq ?? 0) > 1
+        ) {
+          return { ...snap, hasEarlier: true, truncated: true }
+        }
+        return snap
+      } catch (err) {
+        if (err instanceof ApiError && err.code === 'result_limit' && !signal?.aborted) {
+          const current = limit && limit > 0 ? limit : 100
+          const nextLimit = Math.floor(current / 2)
+          if (nextLimit >= 1) {
+            limit = nextLimit
+            halved = true
+            continue
+          }
+        }
+        throw err
+      }
     }
   }
   turn = async (agent: string, input: { sessionID: string; content: string; clientRequestID?: string; attachments?: string[]; skills?: string[]; data?: Record<string, unknown> }) => {

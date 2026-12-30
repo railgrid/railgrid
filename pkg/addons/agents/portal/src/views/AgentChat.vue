@@ -612,7 +612,7 @@ async function loadEarlierMessages(): Promise<void> {
       }
     }
     const nextOldest = oldestItemSeq(state)
-    hasEarlierMessages.value = page.items.length >= SNAPSHOT_LIMIT && nextOldest > 1 && nextOldest < before
+    hasEarlierMessages.value = (typeof page.hasEarlier === 'boolean' ? page.hasEarlier : page.items.length >= SNAPSHOT_LIMIT) && nextOldest > 1 && nextOldest < before
     chatVersion.value++
     await nextTick()
     if (el && log.value === el && chat.value === state) {
@@ -793,7 +793,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
       emitSubagents(subagentsOf(state))
       void refreshPullRequests(id)
       const oldest = oldestItemSeq(state)
-      hasEarlierMessages.value = snapshot.items.length >= SNAPSHOT_LIMIT && oldest > 1
+      hasEarlierMessages.value = (typeof snapshot.hasEarlier === 'boolean' ? snapshot.hasEarlier : snapshot.items.length >= SNAPSHOT_LIMIT) && oldest > 1
       const boundProjects = hydrateSnapshotMetadata(api, name, id, snapshot)
       chat.value = state
       sessionHydrated.value = true
