@@ -35,9 +35,19 @@ staticClients:
 
 enablePasswordDB: true
 
-# admin@example.com / password
+# The password of every user is "password". admin is the platform admin
+# (OIDC_MANAGEMENT_USERS in the Makefile); alice and bob are ordinary users,
+# for testing what happens between users.
 staticPasswords:
   - email: admin@example.com
     hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
     username: admin
     userID: "08a8684b-db88-4b73-90a9-3cd1661f5466"
+  - email: alice@example.com
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: alice
+    userID: "6b17a83f-a4db-4f05-9e63-c04139e17ff8"
+  - email: bob@example.com
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: bob
+    userID: "124458b0-45da-48ee-a7c2-dffada9fb49f"
