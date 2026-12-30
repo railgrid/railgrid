@@ -428,10 +428,14 @@ func TestFilterAddonClaimsRejectsBuiltinGroupWithUnexpectedIdentityHash(t *testi
 		rawClaim("", "secrets", "spoofed-id", []string{"get"}, nil),
 		rawClaim("rbac.authorization.k8s.io", "roles", "", []string{"get"}, nil),
 		rawClaim("apis.kcp.io", "apibindings", "", []string{"get"}, nil),
+		rawClaim("core.kcp.io", "logicalclusters", "", []string{"get"}, nil),
+		rawClaim("apps", "deployments", "", []string{"get"}, nil),
+		rawClaim("batch", "jobs", "", []string{"get"}, nil),
 		rawClaim("k8s.io", "things", "", []string{"get"}, nil),
+		rawClaim("custom.example.io", "widgets", "", []string{"get"}, nil),
 	}
 	got := filterAddonClaims(claims, nil)
-	want := []apisv1alpha2.PermissionClaim{claims[0], claims[2], claims[3]}
+	want := []apisv1alpha2.PermissionClaim{claims[0], claims[2], claims[3], claims[4], claims[5], claims[6]}
 	if !equality.Semantic.DeepEqual(got, want) {
 		t.Fatalf("filtered = %+v\nwant %+v", got, want)
 	}

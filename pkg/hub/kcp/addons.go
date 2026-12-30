@@ -344,6 +344,7 @@ func (b *Bootstrapper) addonClaims(ctx context.Context, orgUUID, addon, export s
 	if err != nil {
 		return nil, err
 	}
+	logUnrecognizedClaims(ctx, addon, raw)
 	return acceptedClaims(filterAddonClaims(raw, served)), nil
 }
 

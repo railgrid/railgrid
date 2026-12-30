@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/klog/v2"
 )
 
 // servedGroup identifies an API group served by a specific APIExport.
@@ -37,7 +38,15 @@ type servedGroup struct{ group, identity string }
 // builtinClaimGroup reports whether group is a built-in Kubernetes or kcp API
 // group whose permission claims carry no export identityHash.
 func builtinClaimGroup(group string) bool {
-	return group == "" || strings.HasSuffix(group, ".k8s.io") || group == "apis.kcp.io"
+	if group == "" || strings.HasSuffix(group, ".k8s.io") || strings.HasSuffix(group, ".kcp.io") {
+		return true
+	}
+	switch group {
+	case "apps", "autoscaling", "batch", "policy":
+		return true
+	default:
+		return false
+	}
 }
 
 // servedClaimGroups collects every (group, identityHash) currently served in a
@@ -64,31 +73,48 @@ func servedClaimGroups(bindings []apisv1alpha2.APIBinding) map[servedGroup]bool 
 	return served
 }
 
-// listAPIBindings lists and decodes all APIBindings in the workspace client
-// addresses.
-func listAPIBindings(ctx context.Context, client dynamic.Interface) ([]apisv1alpha2.APIBinding, error) {
-	list, err := client.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	bindings := make([]apisv1alpha2.APIBinding, len(list.Items))
-	for i := range list.Items {
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &bindings[i]); err != nil {
-			return nil, fmt.Errorf("decoding APIBinding %s: %w", list.Items[i].GetName(), err)
+// decodeAPIBindings converts unstructured APIBindings into typed objects.
+func decodeAPIBindings(items []unstructured.Unstructured) ([]apisv1alpha2.APIBinding, error) {
+	bindings := make([]apisv1alpha2.APIBinding, len(items))
+	for i := range items {
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(items[i].Object, &bindings[i]); err != nil {
+			return nil, fmt.Errorf("decoding APIBinding %s: %w", items[i].GetName(), err)
 		}
 	}
 	return bindings, nil
+}
+
+// listAPIBindings lists and decodes APIBindings matching opts in the workspace
+// client addresses.
+func listAPIBindings(ctx context.Context, client dynamic.Interface, opts metav1.ListOptions) ([]apisv1alpha2.APIBinding, error) {
+	list, err := client.Resource(apiBindingGVR).List(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeAPIBindings(list.Items)
 }
 
 // workspaceServedClaimGroups returns the (group, identityHash) pairs currently
 // served in the workspace client addresses by bound add-ons and hub controller
 // exports.
 func workspaceServedClaimGroups(ctx context.Context, client dynamic.Interface) (map[servedGroup]bool, error) {
-	bindings, err := listAPIBindings(ctx, client)
+	bindings, err := listAPIBindings(ctx, client, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
 	return servedClaimGroups(bindings), nil
+}
+
+// logUnrecognizedClaims records any permission claims without an identityHash
+// whose API group is not recognized as a built-in Kubernetes or kcp group so
+// dropped claims are never silent.
+func logUnrecognizedClaims(ctx context.Context, addon string, claims []apisv1alpha2.PermissionClaim) {
+	logger := klog.FromContext(ctx)
+	for _, claim := range claims {
+		if claim.IdentityHash == "" && !builtinClaimGroup(claim.Group) {
+			logger.Info("dropping unrecognized permission claim without identityHash", "addon", addon, "group", claim.Group, "resource", claim.Resource)
+		}
+	}
 }
 
 // filterAddonClaims retains only the permission claims of an add-on's APIExport
@@ -142,7 +168,7 @@ func syncWorkspaceAddonClaims(
 	client dynamic.Interface,
 	exportClaims func(ctx context.Context, addon, export string) ([]apisv1alpha2.PermissionClaim, error),
 ) error {
-	bindings, err := listAPIBindings(ctx, client)
+	bindings, err := listAPIBindings(ctx, client, metav1.ListOptions{})
 	if err != nil {
 		return fmt.Errorf("listing bindings: %w", err)
 	}
@@ -163,6 +189,7 @@ func syncWorkspaceAddonClaims(
 			continue
 		}
 		if err == nil {
+			logUnrecognizedClaims(ctx, binding.Name, raw)
 			desired := acceptedClaims(filterAddonClaims(raw, served))
 			err = syncBindingClaims(ctx, client, binding.Name, desired)
 		}

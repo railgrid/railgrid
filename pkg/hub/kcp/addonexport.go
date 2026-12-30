@@ -55,17 +55,18 @@ func (b *Bootstrapper) syncAddonExports(ctx context.Context, orgUUID, wsUUID str
 	if err != nil {
 		return fmt.Errorf("creating workspace client: %w", err)
 	}
-	bindings, err := client.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{LabelSelector: extensionsv1alpha1.AddonLabel})
-	if err != nil {
-		return fmt.Errorf("listing add-on bindings in %s/%s: %w", orgUUID, wsUUID, err)
-	}
-	served, err := workspaceServedClaimGroups(ctx, client)
+	list, err := client.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return fmt.Errorf("listing bindings in %s/%s: %w", orgUUID, wsUUID, err)
 	}
+	decoded, err := decodeAPIBindings(list.Items)
+	if err != nil {
+		return fmt.Errorf("decoding bindings in %s/%s: %w", orgUUID, wsUUID, err)
+	}
+	served := servedClaimGroups(decoded)
 	var errs []error
-	for i := range bindings.Items {
-		binding := &bindings.Items[i]
+	for i := range list.Items {
+		binding := &list.Items[i]
 		addon := binding.GetName()
 		if binding.GetLabels()[extensionsv1alpha1.AddonLabel] != addon {
 			continue

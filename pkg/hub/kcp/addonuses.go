@@ -26,7 +26,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
@@ -148,15 +147,9 @@ func (b *Bootstrapper) syncAddonUses(ctx context.Context, orgUUID, wsUUID string
 	if err != nil {
 		return fmt.Errorf("creating tenant client for %s/%s: %w", orgUUID, wsUUID, err)
 	}
-	list, err := client.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{LabelSelector: extensionsv1alpha1.AddonLabel})
+	bindings, err := listAPIBindings(ctx, client, metav1.ListOptions{LabelSelector: extensionsv1alpha1.AddonLabel})
 	if err != nil {
 		return fmt.Errorf("listing add-on bindings in %s/%s: %w", orgUUID, wsUUID, err)
-	}
-	bindings := make([]apisv1alpha2.APIBinding, len(list.Items))
-	for i := range list.Items {
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &bindings[i]); err != nil {
-			return fmt.Errorf("decoding APIBinding %s: %w", list.Items[i].GetName(), err)
-		}
 	}
 	return ensureAddonUses(ctx, client, addonUses(bindings))
 }

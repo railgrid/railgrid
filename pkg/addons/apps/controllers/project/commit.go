@@ -912,8 +912,11 @@ const (
 )
 
 const (
-	// commitMessageMaxLength keeps generated messages under the
-	// RepositoryCommit spec.message limit (512 characters) with headroom.
+	// repositoryCommitMessageMaxLength is RepositoryCommit spec.message's
+	// hard API limit (512 characters).
+	repositoryCommitMessageMaxLength = 512
+	// commitMessageMaxLength keeps generated messages under
+	// repositoryCommitMessageMaxLength with headroom.
 	commitMessageMaxLength = 480
 	// commitSubjectMaxLength bounds the subject so the body always has room
 	// for at least the "… and N more" line.
@@ -1000,12 +1003,11 @@ func appendSkipCI(message string) string {
 	if !hasBody {
 		return subject
 	}
-	const maxTotalLength = 512
 	out := subject + "\n" + body
-	if utf8.RuneCountInString(out) <= maxTotalLength {
+	if utf8.RuneCountInString(out) <= repositoryCommitMessageMaxLength {
 		return out
 	}
-	room := maxTotalLength - utf8.RuneCountInString(subject) - 1
+	room := repositoryCommitMessageMaxLength - utf8.RuneCountInString(subject) - 1
 	if room <= 0 {
 		return subject
 	}
