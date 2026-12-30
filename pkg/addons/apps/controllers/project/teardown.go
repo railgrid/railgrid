@@ -30,9 +30,13 @@ package project
 //  3. delete its working copy and what the add-on's store keeps for it;
 //  4. release the finalizer.
 //
-// The ServiceAccount of the project's identity and the Secrets
-// the add-on wrote for it carry an owner reference to it, so kcp's garbage
-// collector removes them; nothing here has to.
+// The ServiceAccount of the project's identity, the Secrets the add-on wrote
+// for it, and its development AddonRequest carry an owner reference to it, so
+// kcp's garbage collector removes them; nothing here has to. A production
+// AddonRequest intentionally carries no owner reference so the released add-on
+// outlives the project (addon.go, utils/addonrequests). The export also claims
+// extensions.railgrid.ai/addonrequests read-only (get, list, watch), so
+// finalize never deletes AddonRequests.
 //
 // A workspace that stopped serving a claimed kind answers with a mapping
 // error rather than NotFound, so nothing below mistakes it for "already

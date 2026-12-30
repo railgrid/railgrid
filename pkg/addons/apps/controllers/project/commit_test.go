@@ -364,4 +364,57 @@ func TestCommitMessage(t *testing.T) {
 	}
 }
 
+func TestCommitSkipCIAnnotation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		annotations map[string]string
+		wantSkipCI  bool
+	}{
+		{name: "default leaves promotion CI enabled"},
+		{name: "explicit false leaves promotion CI enabled", annotations: map[string]string{skipCICommitsAnnotation: "false"}},
+		{name: "opt-in true appends skip ci", annotations: map[string]string{skipCICommitsAnnotation: "true"}, wantSkipCI: true},
+		{name: "opt-in is case-insensitive and trimmed", annotations: map[string]string{skipCICommitsAnnotation: " TRUE "}, wantSkipCI: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommitFixture(t, tc.annotations)
+			f.write(t, "index.html", "<h1>shop</h1>")
+			if err := f.reconcile(t); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.code.verbs(); !slices.Equal(got, []string{codecommit.StageBundleAction, codecommit.Action}) {
+				t.Fatalf("code calls = %v, want stage then commit", got)
+			}
+			msg := f.code.calls[1].input["message"].(string)
+			subject, _, _ := strings.Cut(msg, "\n")
+			if got := strings.Contains(subject, skipCIToken); got != tc.wantSkipCI {
+				t.Errorf("subject %q: contains %q = %v, want %v", subject, skipCIToken, got, tc.wantSkipCI)
+			}
+			if utf8.RuneCountInString(msg) > 512 {
+				t.Errorf("message length = %d, exceeds 512", utf8.RuneCountInString(msg))
+			}
+		})
+	}
+}
+
+func TestAppendSkipCI(t *testing.T) {
+	// Idempotent if already present.
+	already := "Update index.html [skip ci]\n\n- index.html"
+	if got := appendSkipCI(already); got != already {
+		t.Errorf("appendSkipCI was not idempotent: %q", got)
+	}
+	// Long subject + body stays within 512 runes and keeps [skip ci] on subject.
+	long := strings.Repeat("a", 200) + "\n\n" + strings.Repeat("b", 400)
+	got := appendSkipCI(long)
+	subject, _, _ := strings.Cut(got, "\n")
+	if !strings.HasSuffix(subject, " "+skipCIToken) {
+		t.Errorf("long subject missing suffix: %q", subject)
+	}
+	if utf8.RuneCountInString(subject) > commitSubjectMaxLength {
+		t.Errorf("subject length = %d, want <= %d", utf8.RuneCountInString(subject), commitSubjectMaxLength)
+	}
+	if utf8.RuneCountInString(got) > 512 {
+		t.Errorf("total length = %d, want <= 512", utf8.RuneCountInString(got))
+	}
+}
+
 var _ client.Object = &appsv1alpha1.Project{}
