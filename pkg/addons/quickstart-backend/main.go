@@ -98,6 +98,9 @@ func definition(db *database.DB) addon.Addon {
 		CRDs:        crds(),
 		Spec: extensionsv1alpha1.AddonSpec{
 			Description: "On-call rotas and who is on call: the add-on with a backend, a controller and a database new ones start from.",
+			// addon.SVGLogo encodes an inline SVG that the console renders as
+			// an accent-colored icon in the header and sidebar.
+			Logo: addon.SVGLogo(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#8b6bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="24" height="24"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>`),
 		},
 		Endpoints:    endpoints(db),
 		Tools:        tools(db),

@@ -38,8 +38,9 @@ import (
 // organization's the name the hub gave its request. Naming an export there is
 // what puts the add-on into the catalog.
 //
-// A spec without a display name keeps the one the Addon has: the one its
-// request asked for.
+// A spec without a display name or logo keeps the one the Addon already has:
+// the display name its request asked for, and any logo set in the console's
+// add-on contract view.
 //
 // Once the Addon names its export, the add-on's exports of other names are
 // removed (PruneExports): an add-on whose API group changed ships an export
@@ -60,6 +61,9 @@ func PublishAddon(ctx context.Context, cl dynamic.Interface, spec extensionsv1al
 	}
 	if spec.DisplayName == "" {
 		spec.DisplayName, _, _ = unstructured.NestedString(current.Object, "spec", "displayName")
+	}
+	if spec.Logo == "" {
+		spec.Logo, _, _ = unstructured.NestedString(current.Object, "spec", "logo")
 	}
 	desired, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&spec)
 	if err != nil {

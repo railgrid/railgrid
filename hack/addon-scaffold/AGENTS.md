@@ -95,7 +95,8 @@ add-on name `widgets`. Use the user's names.
    `Named(...)`, and every `quickstartv1alpha1.Greeting`. Write the real
    reconcile logic (status only on change, `observedGeneration`, a `Ready`
    condition).
-6. **main.go.** In `definition()`: `Name: "widgets"`; `Spec.Description`; the resource variable
+6. **main.go.** In `definition()`: `Name: "widgets"`; `Spec.Description`;
+   `Spec.Logo` (`addon.SVGLogo(...)`); the resource variable
    (`greetings` → `widgets` via `.WithResource("widgets")`); each `Verbs`
    entry's `Resource` and `Name` and its handler (`greet`); `Controllers`
    (`controllers.SetupWidgets`); the package comment. The import alias

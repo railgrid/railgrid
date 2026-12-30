@@ -188,6 +188,9 @@ func definition(db *database.DB) addon.Addon {
 		CRDs:        crds(),
 		Spec: extensionsv1alpha1.AddonSpec{
 			Description: "Guestbooks people sign: the add-on with a database new ones start from.",
+			// addon.SVGLogo encodes an inline SVG that the console renders as
+			// an accent-colored icon in the header and sidebar.
+			Logo: addon.SVGLogo(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#8b6bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="24" height="24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" /><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" /></svg>`),
 		},
 		Verbs: []addon.Verb{
 			{Resource: "guestbooks", Name: "sign", Handle: sign(db)},

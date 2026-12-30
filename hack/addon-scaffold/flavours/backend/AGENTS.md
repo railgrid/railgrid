@@ -118,12 +118,12 @@ Use the user's names.
    `Ready` condition, nothing on a clock) and its `Finalizer` renamed.
 7. **Endpoints.** `backend.go`: rename `shifts` and `on-call`, their
    handlers, `mayReadRotas`. Then `tools.go`.
-8. **main.go.** `Name`, `Spec.Description`, the resource variable,
+8. **main.go.** `Name`, `Spec.Description`, `Spec.Logo` (`addon.SVGLogo(...)`), the resource variable,
    `Endpoints`, `Controllers`, `UI.Pages`, `UI.ResourceRoutes`, the package
    comment, the import alias `oncallv1alpha1`.
 9. **Pages** (see "Pages"): `addon.ts` (`GROUP`, `VERSION`, `rotas`,
    `shiftsEndpoint`, `onCallEndpoint`, the types, `BUILD_NAME`), `api.ts`
-   (`oncallAPI`), `routes.ts`, `App.vue`, the views, `package.json`'s
+   (`oncallAPI`), `routes.ts`, `<Tabs>` in `App.vue`, the views, `package.json`'s
    `name`, and `package-lock.json`'s `name` (both top-level and
    `packages[""].name`).
 10. **Search** for `oncall`, `Rota`, `rota`, `shift`, `on-call`,

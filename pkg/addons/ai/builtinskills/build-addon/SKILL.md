@@ -46,7 +46,9 @@ for another flavour, start a new project.
   - **Phase 1 — Go backend:** complete the full Go conversion without pausing
     between files—rename, API types, registration, `make generated`
     (`apis/*/zz_generated.deepcopy.go` and `crds/*.yaml`), migrations/endpoints
-    (when applicable), reconciler, verbs, MCP tools, `main.go`, and Go tests.
+    (when applicable), reconciler, verbs, MCP tools, `main.go` (including a
+    domain-appropriate 24×24 stroke-only SVG `Spec.Logo: addon.SVGLogo(...)`),
+    and Go tests.
     Verify `make generated` prints only `=== END` and `go build ./...`,
     `go vet ./...`, and `go test ./...` pass through `apps__exec_development`.
     Report Phase 1 complete (or proceed directly to Phase 2 only if context is
@@ -55,6 +57,9 @@ for another flavour, start a new project.
     `"build-addon/ui-guide.md"`) and only your own files under `portal/src/`
     (such as `portal/src/addon.ts`, `portal/src/api.ts`, `portal/src/routes.ts`,
     `portal/src/App.vue`, and `portal/src/views/`).
+    Remember that `UI.Pages` only populates the left sidebar—for add-ons with
+    2+ top-level sections, render `<Tabs>` (`@portal/portalkit/Tabs.vue`) in
+    `App.vue` per `ui-guide.md`.
     Rename/build the console pages, verify `make portal` and `make portal-test`
     pass, check every item in `ui-guide.md`'s **UI & Visual Quality Review
     Checklist**, confirm no scaffold example names remain, and verify the
@@ -62,9 +67,10 @@ for another flavour, start a new project.
 - **Skip vendored portal directories:** do NOT list, search inside, or read
   `portal/src/portalkit`, `portal/src/agentkit`, `portal/src/addons`, or
   `portal/src/lib` (nor `portal/dist` or `portal/node_modules`) unless you are
-  explicitly debugging an import or type error. They are large vendored
-  framework files; reading them exhausts the context window without helping
-  you write your add-on's own code.
+  explicitly debugging an import or type error. `ui-guide.md` and `AGENTS.md`
+  already document the vendored `@portal/portalkit/...` (including `Tabs.vue`)
+  and `@portal/agentkit/...` primitives to import, so you do not need to crawl
+  those directories.
 - **Done means:** none of the example's names left (AGENTS.md, contract 2,
   lists them: `Greeting`, `Guestbook` or `Rota`, and the rest) outside
   `AGENTS.md` and the vendored `portal/src/portalkit`, `portal/src/agentkit`,
@@ -108,21 +114,25 @@ for another flavour, start a new project.
   skill's `ui-guide.md` (`apps__read_guide` `"build-addon/ui-guide.md"`) for the
   exact `--color-*` tokens (Light theme is default), `k-*` recipes,
   `@portal/agentkit/agentClient` usage, and the mandatory **UI & Visual Quality
-  Review Checklist**. AGENTS.md, "Pages", has the rules and how to add a
+  Review Checklist**. For 2+ top-level sections, render `<Tabs>`
+  (`@portal/portalkit/Tabs.vue`) in `App.vue` (`UI.Pages` only populates the
+  sidebar). AGENTS.md, "Pages", has the rules and how to add a
   page; its "Turn ... into your kind" renames them.
 
 ## 1. Design before code
 
 Agree with the person, in a few lines, on:
 
-- the API group (a DNS name they own, never `*.railgrid.ai`) and the add-on name;
+- the API group (a DNS name they own, never `*.railgrid.ai`), the add-on name,
+  and its icon (`Spec.Logo` via `addon.SVGLogo`);
 - each kind: what its `spec` asks for, what its `status` reports;
 - each verb: the one action it takes on one object;
 - each MCP tool: what an assistant in a bound workspace asks it;
 - with a database: each table, and the object each row belongs to;
 - with a backend: each endpoint, the question about the workspace it answers;
-- the pages: a list and a detail page per kind (as the example's pages do),
-  which verbs get a button, what "Ask the assistant" asks.
+- the top-level sections (`UI.Pages` + `<Tabs>` in `App.vue`) and pages: a list
+  and a detail page per kind (as the example's pages do), which verbs get a
+  button, what "Ask the assistant" asks.
 
 Keep it minimal: one kind is usually enough to start. Then build Phase 1
 (Go backend) followed by Phase 2 (Portal UI) as laid out in section 0.

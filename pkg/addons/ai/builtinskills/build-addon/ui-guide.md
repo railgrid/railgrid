@@ -32,7 +32,55 @@ styles track both Light (default) and Dark Console themes seamlessly:
 
 ---
 
-## 2. Core `k-*` Recipes & Common Footguns
+## 2. Header Icon, Section Tabs & Core `k-*` Recipes
+
+- **Add-on Header Icon (`Spec.Logo`):** `AddonPage.vue` renders
+  `<AddonLogo :logo="addon.logo" active />`, which tints inline base64 SVG
+  masks in `--color-accent` (`text-accent`). Leaving `Spec.Logo` empty shows
+  the muted gray fallback `<Blocks>` icon. Set a 24×24 stroke-only SVG in
+  `main.go` with `addon.SVGLogo(...)` (validated by `Addon.validate()` and
+  preserved by `PublishAddon` when omitted):
+
+  ```go
+  Spec: extensionsv1alpha1.AddonSpec{
+      Description: "Monitor operational health and incidents.",
+      Logo: addon.SVGLogo(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#8b6bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="24" height="24"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>`),
+  },
+  ```
+
+- **Section Navigation (`<Tabs>`):** `AddonPage.vue` never renders a tab bar
+  from `UI.Pages` — `UI.Pages` only populates the left sidebar. Every
+  multi-section built-in add-on (`ai`, `code`, `infrastructure`, `agents`)
+  renders `<Tabs>` (`@portal/portalkit/Tabs.vue`) inside its own `App.vue` on
+  top-level section views and hides it on detail/create routes. Always use the
+  default primary variant (never `secondary` or `compact` for top-level add-on
+  sections), include `lucide-vue-next` icons and `href` (for middle-click /
+  new-tab support), keep tab IDs/labels synced with `UI.Pages`, and never put
+  section-switching buttons in `<ResourcePage>` `#actions`:
+
+  ```vue
+  <script setup lang="ts">
+  import Tabs, { type PortalTabItem } from '@portal/portalkit/Tabs.vue'
+  import { Clock, Users } from 'lucide-vue-next'
+  import { computed } from 'vue'
+
+  const tabs = computed<PortalTabItem[]>(() => [
+    { id: 'on-call', label: 'On call', icon: Clock, href: href('on-call') },
+    { id: 'rotas', label: 'Rotas', icon: Users, href: href('rotas') },
+  ])
+  const showTabs = computed(() => route.value.page === 'on-call' || route.value.page === 'list')
+  </script>
+
+  <template>
+    <div class="qs-app">
+      <Tabs v-if="showTabs" :tabs="tabs" :active="activeTab" aria-label="On-call sections" @select="(id: string) => go(id)" />
+      <!-- section views -->
+    </div>
+  </template>
+  ```
+
+  Ensure your root wrapper (e.g. `.qs-app`) sets `min-width: 0;` so horizontal
+  tab overflow works cleanly inside flex layouts.
 
 - **Buttons always need a modifier:** Bare `.k-btn` sets `border: 1px solid transparent` and `background: transparent`, making controls look like floating unbordered text. Always pair `.k-btn` with one of:
   - `.k-btn--primary` (main action)
@@ -135,4 +183,5 @@ Before reporting any `portal/` change as complete, audit every CSS and Vue file 
 3. **Readable source formatting:** Keep `style.css` and Vue templates properly formatted and multi-line (never minified one-line dumps).
 4. **No raw transcript leakage:** Verify no raw `JSON.stringify(item)` message dumps or empty commentary `ASSISTANT` cards can render; format structured tool arguments/outputs inside collapsed disclosures.
 5. **Pickers & selects for referenced workspace kinds:** Agent/session chrome uses `<AgentThreadWorkspace>`, `<AgentPicker>`, or `<AgentSessionPicker>`. Other forms referencing workspace resources (`SemanticModel`, etc.) use `<FormSelect>` (or `<select class="k-input">` when a native element is specifically needed, with a fallback note when none are Ready) over raw free-text inputs.
-6. **Live sanity check:** Confirm `make portal-test` and `make portal` pass, verify on the live development add-on in the Console when available, and check for bottom-right FAB clearance and zero console/network errors.
+6. **Header icon & section tabs:** Verify `main.go` sets a custom 24×24 stroke-only SVG via `Spec.Logo: addon.SVGLogo(...)`, and whenever the add-on declares 2+ top-level `UI.Pages`, `App.vue` renders primary `<Tabs>` (`@portal/portalkit/Tabs.vue`, with Lucide icons and `href`) hidden on detail/create routes.
+7. **Live sanity check:** Confirm `make portal-test` and `make portal` pass, verify on the live development add-on in the Console when available, and check for bottom-right FAB clearance and zero console/network errors.

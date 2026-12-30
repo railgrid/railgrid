@@ -126,6 +126,9 @@ func definition() addon.Addon {
 		CRDs:        crds(),
 		Spec: extensionsv1alpha1.AddonSpec{
 			Description: "Greetings: the add-on new add-ons start from.",
+			// addon.SVGLogo encodes an inline SVG that the console renders as
+			// an accent-colored icon in the header and sidebar.
+			Logo: addon.SVGLogo(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#8b6bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="24" height="24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>`),
 		},
 		Verbs: []addon.Verb{
 			{Resource: "greetings", Name: "greet", Handle: greet},
