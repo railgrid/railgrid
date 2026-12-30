@@ -6,7 +6,8 @@ import { useThemeStore } from '@/stores/theme'
 import { consumePortalNext, rememberPortalNext } from '@/auth/portalNext'
 import { API_PATHS } from '@/lib/constants'
 import { apiUrl } from '@/lib/apiOrigin'
-import { AlertCircle, Hexagon, Loader2, Monitor, Moon, Sun } from 'lucide-vue-next'
+import AuthShell from '@/components/AuthShell.vue'
+import { AlertCircle, Eye, EyeOff, Loader2, Monitor, Moon, Sun } from 'lucide-vue-next'
 
 const auth = useAuthStore()
 const theme = useThemeStore()
@@ -17,6 +18,7 @@ const themeIcon = computed(() => {
 })
 const router = useRouter()
 const tokenInput = ref('')
+const tokenVisible = ref(false)
 const loginError = ref<string | null>(null)
 const tokenField = ref<HTMLInputElement | null>(null)
 const showTokenForm = ref(false)
@@ -32,6 +34,14 @@ const tokenAvailable = computed(
 const tokenFormVisible = computed(
   () => tokenAvailable.value && (!oidcAvailable.value || showTokenForm.value),
 )
+
+function formatLoginError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : 'Login failed'
+  if (/token login failed:\s*(?:401|403)\b/i.test(msg)) {
+    return "That bearer token wasn't accepted. Check the token and try again."
+  }
+  return msg
+}
 
 onMounted(async () => {
   const search = new URLSearchParams(window.location.search)
@@ -56,7 +66,7 @@ async function handleTokenLogin() {
     await auth.loginStatic(tokenInput.value)
     router.replace(consumePortalNext() ?? '/')
   } catch (e) {
-    loginError.value = e instanceof Error ? e.message : 'Login failed'
+    loginError.value = formatLoginError(e)
   }
 }
 
@@ -97,50 +107,39 @@ async function revealTokenForm() {
 </script>
 
 <template>
-  <main class="relative grid min-h-dvh place-items-center bg-surface px-6 py-20">
-    <div class="absolute right-4 top-4">
+  <AuthShell>
+    <template #chrome>
       <button
         type="button"
-        class="k-icon-action"
+        class="inline-flex size-9 items-center justify-center rounded-md border border-border-default bg-surface-raised text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         :aria-label="`Toggle theme (current: ${theme.mode})`"
         :title="`Toggle theme (current: ${theme.mode})`"
         @click="theme.toggle()"
       >
-        <component :is="themeIcon" :stroke-width="1.75" aria-hidden="true" />
+        <component :is="themeIcon" class="size-4" :stroke-width="1.75" aria-hidden="true" />
       </button>
-    </div>
+    </template>
 
-    <div class="w-full max-w-sm">
-      <div class="mb-9 text-center">
-        <div class="inline-flex items-center gap-2.5 text-text-primary">
-          <Hexagon class="size-7 shrink-0 text-accent" :stroke-width="1.75" aria-hidden="true" />
-          <span class="type-display text-2xl/none font-bold">RAILGRID</span>
-        </div>
-        <div class="mx-auto mt-4 h-2 w-16 border-y border-border-default" aria-hidden="true" />
+    <h1 class="text-2xl font-semibold tracking-[-0.025em] text-text-primary">Sign in to Railgrid</h1>
+    <p class="mt-2 text-sm/5 text-balance text-text-secondary">
+      Build apps, run AI agents, and work with connected data and infrastructure.
+    </p>
+
+    <div class="mt-6 flex flex-col gap-4">
+      <div
+        v-if="loginError || auth.error"
+        id="login-error"
+        class="flex items-start gap-2.5 rounded-md border border-danger/30 bg-danger-subtle px-3 py-2.5 text-left text-[13px] font-medium text-danger"
+        role="alert"
+      >
+        <AlertCircle class="mt-0.5 size-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
+        <span>{{ loginError || auth.error }}</span>
       </div>
 
-      <div class="text-center">
-        <h1 class="text-2xl font-semibold tracking-tight text-text-primary">Sign in to Railgrid</h1>
-        <p class="mt-2 text-sm/5 text-balance text-text-secondary">
-          Build apps, run AI agents, and work with connected data and infrastructure.
-        </p>
-      </div>
-
-      <div class="mt-6 space-y-3">
-        <div
-          v-if="loginError || auth.error"
-          id="login-error"
-          class="flex items-start gap-2 rounded-md bg-danger-subtle p-3 text-sm text-danger"
-          role="alert"
-        >
-          <AlertCircle class="mt-0.5 size-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-          {{ loginError || auth.error }}
-        </div>
-
+      <div v-if="oidcAvailable" class="flex flex-col gap-2.5">
         <button
-          v-if="oidcAvailable"
           type="button"
-          class="k-btn k-btn--primary min-h-11 w-full"
+          class="k-btn k-btn--primary min-h-11 w-full text-sm font-semibold"
           data-track="sign_in"
           data-track-method="oidc"
           @click="startOIDCLogin"
@@ -149,49 +148,62 @@ async function revealTokenForm() {
         </button>
 
         <button
-          v-if="oidcAvailable && tokenAvailable && !showTokenForm"
+          v-if="tokenAvailable && !showTokenForm"
           type="button"
-          class="k-btn k-btn--text w-full"
+          class="k-btn k-btn--ghost min-h-11 w-full text-sm font-medium"
           @click="revealTokenForm"
         >
           Use bearer token instead
         </button>
+      </div>
 
-        <div v-if="oidcAvailable && tokenFormVisible" class="flex items-center gap-3 text-xs text-text-secondary">
-          <span class="h-px flex-1 bg-border-default" aria-hidden="true" />
-          or
-          <span class="h-px flex-1 bg-border-default" aria-hidden="true" />
-        </div>
+      <div v-if="oidcAvailable && tokenFormVisible" class="flex items-center gap-3 text-xs text-text-muted">
+        <span class="h-px flex-1 bg-border-default" aria-hidden="true" />
+        or
+        <span class="h-px flex-1 bg-border-default" aria-hidden="true" />
+      </div>
 
-        <form v-if="tokenFormVisible" class="space-y-3" @submit.prevent="handleTokenLogin">
-          <div>
-            <label for="token" class="mb-1 block text-sm font-medium text-text-primary">Bearer token</label>
+      <form v-if="tokenFormVisible" class="flex flex-col gap-4 text-left" @submit.prevent="handleTokenLogin">
+        <div class="flex flex-col gap-1.5">
+          <label for="token" class="block text-xs font-medium text-text-secondary">Bearer token</label>
+          <div class="relative flex items-center">
             <input
               id="token"
               ref="tokenField"
               v-model="tokenInput"
-              type="password"
+              :type="tokenVisible ? 'text' : 'password'"
               placeholder="Paste token here"
-              class="k-input w-full font-mono"
+              class="k-input min-h-11 w-full pr-10 font-mono text-[13px]"
+              :class="loginError ? 'border-danger' : undefined"
               :aria-describedby="loginError ? 'login-error' : undefined"
               :aria-invalid="loginError ? 'true' : undefined"
             />
+            <button
+              type="button"
+              class="absolute right-1.5 inline-flex size-8 items-center justify-center rounded-sm text-text-muted transition-colors hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent"
+              :aria-label="tokenVisible ? 'Hide token' : 'Show token'"
+              :aria-pressed="tokenVisible"
+              @click="tokenVisible = !tokenVisible"
+            >
+              <EyeOff v-if="tokenVisible" class="size-4" :stroke-width="1.75" aria-hidden="true" />
+              <Eye v-else class="size-4" :stroke-width="1.75" aria-hidden="true" />
+            </button>
           </div>
-          <button
-            type="submit"
-            class="k-btn min-h-11 w-full"
-            :class="oidcAvailable ? 'k-btn--ghost' : 'k-btn--primary'"
-            data-track="sign_in"
-            data-track-method="token"
-            :disabled="!tokenInput"
-            :aria-disabled="auth.loading || undefined"
-            :aria-busy="auth.loading || undefined"
-          >
-            <Loader2 v-if="auth.loading" class="k-spin size-4" :stroke-width="1.75" aria-hidden="true" />
-            {{ auth.loading ? 'Signing in…' : 'Sign in with token' }}
-          </button>
-        </form>
-      </div>
+        </div>
+        <button
+          type="submit"
+          class="k-btn min-h-11 w-full text-sm"
+          :class="oidcAvailable ? 'k-btn--ghost font-medium' : 'k-btn--primary font-semibold'"
+          data-track="sign_in"
+          data-track-method="token"
+          :disabled="!tokenInput"
+          :aria-disabled="auth.loading || undefined"
+          :aria-busy="auth.loading || undefined"
+        >
+          <Loader2 v-if="auth.loading" class="k-spin size-4" :stroke-width="1.75" aria-hidden="true" />
+          {{ auth.loading ? 'Signing in…' : 'Sign in with token' }}
+        </button>
+      </form>
     </div>
-  </main>
+  </AuthShell>
 </template>

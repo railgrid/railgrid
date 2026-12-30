@@ -6,14 +6,19 @@
 
   <div class="permissions-section">
     {{ if .Scopes }}
-    <div class="dex-subtle-text">This app will be able to:</div>
+    <div class="dex-subtle-text">This application will be able to:</div>
     <ul class="dex-list">
       {{ range $scope := .Scopes }}
-      <li>{{ $scope }}</li>
+      <li>
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M20 6 9 17l-5-5"/>
+        </svg>
+        <span>{{ $scope }}</span>
+      </li>
       {{ end }}
     </ul>
     {{ else }}
-    <div class="dex-subtle-text">This app is not requesting any personal information.</div>
+    <div class="dex-subtle-text">This application is not requesting any personal information.</div>
     {{ end }}
   </div>
 
@@ -23,7 +28,7 @@
         <input type="hidden" name="req" value="{{ .AuthReqID }}"/>
         <input type="hidden" name="approval" value="approve">
         <button type="submit" class="dex-btn theme-btn--primary">
-            <span class="dex-btn-text">Authorize</span>
+          <span class="dex-btn-text">Authorize</span>
         </button>
       </form>
     </div>
@@ -32,12 +37,11 @@
         <input type="hidden" name="req" value="{{ .AuthReqID }}"/>
         <input type="hidden" name="approval" value="rejected">
         <button type="submit" class="dex-btn theme-btn-provider">
-            <span class="dex-btn-text">Cancel</span>
+          <span class="dex-btn-text">Cancel</span>
         </button>
       </form>
     </div>
   </div>
-
 </div>
 
 {{ template "footer.html" . }}

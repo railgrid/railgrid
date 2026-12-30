@@ -1,30 +1,27 @@
 <script setup lang="ts">
-import { ArrowLeft } from 'lucide-vue-next'
-import RailgridMark from '@/portalkit/RailgridMark.vue'
+import { ArrowLeft, Compass } from 'lucide-vue-next'
+import AuthShell from '@/components/AuthShell.vue'
+import StatusEmblem from '@/components/StatusEmblem.vue'
 </script>
 
 <template>
-  <main class="grid min-h-dvh place-items-center bg-surface px-6 py-12">
-    <section class="w-full max-w-sm text-center" aria-labelledby="not-found-heading">
-      <RailgridMark class="mx-auto size-11" :stroke-width="2.1" />
-
-      <h1
-        id="not-found-heading"
-        class="mt-5 font-sans text-5xl/none font-semibold tracking-tight tabular-nums text-text-primary"
-      >
-        404
+  <AuthShell>
+    <section aria-labelledby="not-found-heading">
+      <StatusEmblem>
+        <Compass class="size-[22px]" :stroke-width="1.75" />
+      </StatusEmblem>
+      <h1 id="not-found-heading" class="text-2xl font-semibold tracking-[-0.025em] text-text-primary">
+        Page not found
       </h1>
-      <p class="mt-2.5 text-sm leading-relaxed text-text-secondary">
-        This page doesn't exist.
+      <p class="mt-2 text-sm/5 text-balance text-text-secondary">
+        We couldn't find that page (404). It doesn't exist or may have been moved.
       </p>
-
-      <router-link
-        to="/"
-        class="k-btn k-btn--primary mt-7 inline-flex min-h-10 items-center gap-2 px-[18px]"
-      >
-        <ArrowLeft class="h-3.5 w-3.5" :stroke-width="1.85" aria-hidden="true" />
-        Back to home
-      </router-link>
+      <div class="mt-6">
+        <router-link to="/" class="k-btn k-btn--primary min-h-11 w-full text-sm font-semibold">
+          <ArrowLeft class="size-4" :stroke-width="1.8" aria-hidden="true" />
+          Back to home
+        </router-link>
+      </div>
     </section>
-  </main>
+  </AuthShell>
 </template>

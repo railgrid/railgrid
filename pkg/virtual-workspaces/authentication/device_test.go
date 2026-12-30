@@ -896,9 +896,9 @@ func TestDevicePagesBrandingEscapingAndErrors(t *testing.T) {
 	for _, want := range []string{
 		`<span>Railgrid</span>`,
 		`class="railgrid-brand__mark"`,
-		`--railgrid-surface: #0a0b12`,
-		`@media (prefers-color-scheme: light)`,
 		`--railgrid-surface: #f1f1f6`,
+		`@media (prefers-color-scheme: dark)`,
+		`--railgrid-surface: #0a0b12`,
 		`name="user_code"`,
 		`aria-describedby="code-hint"`,
 	} {

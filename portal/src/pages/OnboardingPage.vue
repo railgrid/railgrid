@@ -16,13 +16,13 @@ limitations under the License.
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Hexagon, Loader2 } from 'lucide-vue-next'
+import { Building2, Loader2, User } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
+import AuthShell from '@/components/AuthShell.vue'
 import { authFetch } from '@/auth/session'
 import { listRows, organizationRow, organizationsURL, workspaceRow, workspacesURL, type TenancyObject } from '@/lib/tenancyApi'
 import { authSessionRevision } from '@/auth/token'
 import { requestIdV7, reusableRequestId } from '@/lib/requestId'
-import FormSelect, { type FormSelectOption } from '@/portalkit/FormSelect.vue'
 import { readOrganizationWorkspace } from '@/router/landingPreference'
 import { preferredWorkspace } from '@/router/workspaceEntry'
 import { useAuthStore } from '@/stores/auth'
@@ -72,9 +72,19 @@ function saveDraft(value: Draft | null) {
 const valid = computed(() => startWith.value === 'personal' || !!name.value.trim())
 const submitLabel = computed(() => startWith.value === 'personal' || createdOrg.value ? 'Continue' : 'Create organization')
 
-const startOptions: FormSelectOption[] = [
-  { value: 'personal', label: 'Personal workspace' },
-  { value: 'organization', label: 'Create an organization' },
+const startOptions = [
+  {
+    value: 'personal' as const,
+    label: 'Personal workspace',
+    description: 'Start immediately in your own private workspace.',
+    icon: User,
+  },
+  {
+    value: 'organization' as const,
+    label: 'Create an organization',
+    description: 'Set up a shared space for your team and workspaces.',
+    icon: Building2,
+  },
 ]
 
 async function readOnboardingList<T>(path: string, message: string, row: (object: TenancyObject) => T): Promise<T[]> {
@@ -210,40 +220,89 @@ onMounted(() => {
 </script>
 
 <template>
-  <main class="mx-auto flex min-h-dvh w-full max-w-xl flex-col justify-center px-4 py-10 sm:px-8">
-    <section class="rounded-xl border border-border-default bg-surface-raised p-5 sm:p-8" aria-labelledby="onboarding-heading">
-      <div class="mb-5 flex items-center gap-2 text-sm font-semibold text-text-primary">
-        <Hexagon class="h-5 w-5 text-accent" aria-hidden="true" />
-        <span>Railgrid</span>
-      </div>
-      <h1 id="onboarding-heading" class="text-2xl font-semibold">Where do you want to start?</h1>
-      <form class="mt-6 space-y-5" @submit.prevent="submit">
-        <div>
-          <label id="onboarding-start-label" for="onboarding-start" class="mb-2 block text-sm font-medium">Start with</label>
-          <FormSelect
-            id="onboarding-start"
-            v-model="startWith"
-            labelledby="onboarding-start-label"
-            :options="startOptions"
+  <AuthShell>
+    <section aria-labelledby="onboarding-heading">
+      <h1 id="onboarding-heading" class="text-2xl font-semibold tracking-[-0.025em] text-text-primary">
+        Where do you want to start?
+      </h1>
+      <p class="mt-2 text-sm/5 text-balance text-text-secondary">
+        You can create or join more organizations anytime.
+      </p>
+
+      <form class="mt-6 flex flex-col gap-4" @submit.prevent="submit">
+        <div class="flex flex-col gap-2.5 text-left" role="radiogroup" aria-label="Start with">
+          <button
+            v-for="option in startOptions"
+            :key="option.value"
+            type="button"
+            role="radio"
+            :aria-checked="startWith === option.value"
             :disabled="busy || !!createdOrg"
-          />
+            class="flex w-full items-start gap-3 rounded-lg border px-4 py-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60"
+            :class="startWith === option.value
+              ? 'border-accent bg-accent-subtle/40 shadow-[0_0_0_3px_var(--color-accent-subtle)]'
+              : 'border-border-default bg-surface-raised hover:bg-surface-hover'"
+            @click="startWith = option.value"
+          >
+            <span
+              class="inline-flex size-[34px] shrink-0 items-center justify-center rounded-md"
+              :class="startWith === option.value ? 'bg-accent-subtle text-accent' : 'bg-surface-overlay text-text-secondary'"
+              aria-hidden="true"
+            >
+              <component :is="option.icon" class="size-[17px]" :stroke-width="1.75" />
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="block text-sm font-semibold leading-snug text-text-primary">{{ option.label }}</span>
+              <span class="mt-0.5 block text-[12.5px] leading-snug text-text-secondary">{{ option.description }}</span>
+            </span>
+            <span
+              class="mt-0.5 inline-flex size-[18px] shrink-0 items-center justify-center rounded-full border-[1.5px]"
+              :class="startWith === option.value ? 'border-accent' : 'border-border-default'"
+              aria-hidden="true"
+            >
+              <span v-if="startWith === option.value" class="size-2 rounded-full bg-accent" />
+            </span>
+          </button>
         </div>
 
-        <label v-if="startWith === 'organization'" class="block text-sm font-medium">
-          Organization name
-          <input v-model="name" class="k-input mt-2 min-h-11" required :readonly="!!createdOrg || !!draft" :disabled="busy" />
+        <label v-if="startWith === 'organization'" class="flex flex-col gap-1.5 text-left">
+          <span class="text-xs font-medium text-text-secondary">Organization name</span>
+          <input
+            v-model="name"
+            class="k-input min-h-11 w-full"
+            placeholder="e.g. Acme Platform"
+            required
+            :readonly="!!createdOrg || !!draft"
+            :disabled="busy"
+          />
         </label>
 
         <p role="status" class="sr-only">{{ status }}</p>
-        <p v-if="error" role="alert" class="text-sm text-danger">{{ error }}</p>
-        <div class="flex flex-wrap justify-end gap-2">
-          <button v-if="(createdOrg || draft) && error && !busy" type="button" class="k-btn k-btn--text min-h-11" data-track="onboarding_reset" @click="startOver()">Start over</button>
-          <button type="submit" class="k-btn k-btn--primary min-h-11" :disabled="busy || !valid" :aria-busy="busy">
-            <Loader2 v-if="busy" class="h-4 w-4 animate-spin" aria-hidden="true" />
+        <p v-if="error" role="alert" class="rounded-md border border-danger/30 bg-danger-subtle px-3 py-2 text-left text-[13px] font-medium text-danger">
+          {{ error }}
+        </p>
+
+        <div class="flex flex-col gap-2.5">
+          <button
+            type="submit"
+            class="k-btn k-btn--primary min-h-11 w-full text-sm font-semibold"
+            :disabled="busy || !valid"
+            :aria-busy="busy"
+          >
+            <Loader2 v-if="busy" class="size-4 animate-spin" aria-hidden="true" />
             {{ status || submitLabel }}
+          </button>
+          <button
+            v-if="(createdOrg || draft) && error && !busy"
+            type="button"
+            class="k-btn k-btn--ghost min-h-11 w-full text-sm font-medium"
+            data-track="onboarding_reset"
+            @click="startOver()"
+          >
+            Start over
           </button>
         </div>
       </form>
     </section>
-  </main>
+  </AuthShell>
 </template>

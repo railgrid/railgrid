@@ -37,28 +37,18 @@ type deviceConfirmPageData struct {
 }
 
 const devicePageStyles = statuspage.BaseStyles + `
-    :root {
-      --device-btn-glow: color-mix(in srgb, var(--railgrid-accent) 30%, transparent);
-    }
-    @media (prefers-color-scheme: light) {
-      :root {
-        --device-btn-glow: color-mix(in srgb, var(--railgrid-accent) 18%, transparent);
-      }
-    }
-
     .page {
       min-height: 100vh;
       min-height: 100dvh;
       display: grid;
       place-items: center;
-      padding: 48px 24px;
+      padding: 32px 20px;
     }
     .shell {
-      width: 100%;
-      max-width: 25rem;
+      width: min(100%, 380px);
     }
     .shell .railgrid-brand-header {
-      margin-bottom: 32px;
+      margin-bottom: 28px;
     }
 
     .intro {
@@ -68,29 +58,29 @@ const devicePageStyles = statuspage.BaseStyles + `
       margin: 0;
       font-size: 24px;
       font-weight: 600;
-      letter-spacing: -0.02em;
-      line-height: 1.25;
+      letter-spacing: -0.025em;
+      line-height: 1.2;
       color: var(--railgrid-text-primary);
+      text-wrap: balance;
     }
     .lead {
       margin: 8px auto 0;
-      max-width: 34ch;
+      max-width: 36ch;
       font-size: 14px;
-      line-height: 1.45;
+      line-height: 1.5;
       color: var(--railgrid-text-secondary);
       text-wrap: balance;
     }
 
     code {
-      display: inline-block;
+      display: inline;
       padding: 1px 4px;
       border-radius: 3px;
       background: var(--railgrid-surface-overlay);
-      border: 1px solid var(--railgrid-border-subtle);
       color: var(--railgrid-text-primary);
       font-family: var(--railgrid-font-mono);
-      font-size: 0.875em;
-      line-height: 1.35;
+      font-size: 12.5px;
+      font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
 
@@ -106,7 +96,7 @@ const devicePageStyles = statuspage.BaseStyles + `
       display: flex;
       align-items: flex-start;
       gap: 10px;
-      padding: 12px;
+      padding: 11px 13px;
       border-radius: 4px;
       border: 1px solid transparent;
       font-size: 13px;
@@ -123,6 +113,7 @@ const devicePageStyles = statuspage.BaseStyles + `
       background: var(--railgrid-danger-subtle);
       border-color: var(--railgrid-danger-border);
       color: var(--railgrid-danger);
+      font-weight: 500;
     }
     .notice {
       background: var(--railgrid-warning-subtle);
@@ -136,8 +127,8 @@ const devicePageStyles = statuspage.BaseStyles + `
       margin: 0;
     }
     .notice code {
-      background: var(--railgrid-surface-raised);
-      border-color: var(--railgrid-warning-border);
+      background: color-mix(in srgb, var(--railgrid-warning) 10%, transparent);
+      padding: 0 4px;
     }
 
     .form {
@@ -151,28 +142,28 @@ const devicePageStyles = statuspage.BaseStyles + `
       gap: 6px;
     }
     label {
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 500;
-      color: var(--railgrid-text-primary);
+      letter-spacing: 0.01em;
+      color: var(--railgrid-text-secondary);
     }
     .code-input {
       width: 100%;
-      min-height: 48px;
+      min-height: 52px;
       padding: 10px 14px;
       border: 1px solid var(--railgrid-border-default);
       border-radius: 4px;
       background: var(--railgrid-surface-raised);
       color: var(--railgrid-text-primary);
       caret-color: var(--railgrid-accent);
-      box-shadow: var(--railgrid-shadow-card);
       font-family: var(--railgrid-font-mono);
-      font-size: 20px;
+      font-size: 22px;
       font-weight: 600;
-      letter-spacing: 0.16em;
+      letter-spacing: 0.14em;
       text-align: center;
       text-transform: uppercase;
       font-variant-numeric: tabular-nums;
-      transition: border-color 150ms ease, background-color 150ms ease;
+      transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
     }
     .code-input::placeholder {
       color: var(--railgrid-text-muted);
@@ -180,20 +171,20 @@ const devicePageStyles = statuspage.BaseStyles + `
       opacity: 1;
     }
     .code-input:hover {
-      border-color: var(--railgrid-text-muted);
+      border-color: color-mix(in srgb, var(--railgrid-accent) 45%, var(--railgrid-border-default));
     }
     .code-input:focus-visible {
-      outline: 2px solid var(--railgrid-accent);
-      outline-offset: -1px;
+      outline: none;
       border-color: var(--railgrid-accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--railgrid-accent) 22%, transparent);
     }
     .code-input[aria-invalid="true"] {
       border-color: var(--railgrid-danger);
     }
     .code-input[aria-invalid="true"]:focus-visible {
-      outline: 2px solid var(--railgrid-danger);
-      outline-offset: -1px;
+      outline: none;
       border-color: var(--railgrid-danger);
+      box-shadow: 0 0 0 3px var(--railgrid-danger-subtle);
     }
     .field-hint {
       margin: 0;
@@ -208,21 +199,20 @@ const devicePageStyles = statuspage.BaseStyles + `
       border: 1px solid var(--railgrid-border-default);
       border-radius: 6px;
       background: var(--railgrid-surface-raised);
-      box-shadow: var(--railgrid-shadow-card);
     }
     .detail-row {
       display: flex;
       flex-wrap: wrap;
-      align-items: baseline;
+      align-items: center;
       justify-content: space-between;
       gap: 4px 12px;
-      padding: 12px 16px;
+      padding: 11px 16px;
       border-top: 1px solid var(--railgrid-border-subtle);
     }
     .detail-row--code {
       flex-direction: column;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       padding: 18px 16px;
       border-top: 0;
       background: var(--railgrid-surface-overlay);
@@ -240,7 +230,7 @@ const devicePageStyles = statuspage.BaseStyles + `
     }
     .code-value {
       font-family: var(--railgrid-font-mono);
-      font-size: 22px;
+      font-size: 26px;
       font-weight: 700;
       letter-spacing: 0.14em;
       line-height: 1.2;
@@ -248,7 +238,7 @@ const devicePageStyles = statuspage.BaseStyles + `
     }
     .mono-value {
       font-family: var(--railgrid-font-mono);
-      font-size: 13px;
+      font-size: 12.5px;
       font-variant-numeric: tabular-nums;
     }
 
@@ -269,42 +259,45 @@ const devicePageStyles = statuspage.BaseStyles + `
       border-radius: 4px;
       font-family: var(--railgrid-font-sans);
       font-size: 14px;
-      font-weight: 600;
-      line-height: 1.2;
+      font-weight: 500;
+      line-height: 1.3;
       text-decoration: none;
       cursor: pointer;
-      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
     }
     .btn:active {
       transform: translateY(1px);
     }
     .btn:focus-visible {
-      outline: 2px solid var(--railgrid-accent);
-      outline-offset: 2px;
+      outline: none;
+      border-color: var(--railgrid-accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--railgrid-accent) 22%, transparent);
     }
     .btn--primary {
+      border-color: var(--railgrid-accent);
       background: var(--railgrid-accent);
       color: var(--railgrid-on-accent);
-      box-shadow: 0 0 16px var(--device-btn-glow);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
     }
     .btn--primary:hover {
+      border-color: var(--railgrid-accent-hover);
       background: var(--railgrid-accent-hover);
-      box-shadow: 0 0 22px var(--device-btn-glow);
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
     }
     .btn--ghost {
-      background: transparent;
-      border-color: var(--railgrid-border-default);
+      background: var(--railgrid-btn-surface);
+      border-color: var(--railgrid-btn-border);
       color: var(--railgrid-text-primary);
     }
     .btn--ghost:hover {
-      background: var(--railgrid-surface-hover);
-      border-color: var(--railgrid-border-default);
+      border-color: color-mix(in srgb, var(--railgrid-accent) 55%, var(--railgrid-btn-border));
+      background: var(--railgrid-btn-hover);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
     }
 
     @media (max-width: 480px) {
-      .page { padding: 32px 16px; }
-      .shell .railgrid-brand-header { margin-bottom: 24px; }
-      h1 { font-size: 22px; }
+      .page { padding: 24px 16px; }
     }
     @media (prefers-reduced-motion: reduce) {
       .btn:active {
@@ -340,7 +333,7 @@ var deviceCodePage = template.Must(template.New("device-code").Parse(`<!doctype 
 
       <div class="intro">
         <h1>Sign in to Railgrid CLI</h1>
-        <p class="lead">Enter the code shown in the terminal where you ran <code>railgrid login --device</code>.</p>
+        <p class="lead">Enter the code shown in your terminal where you ran <code>railgrid login --device</code>.</p>
       </div>
 
       <div class="content">
@@ -358,7 +351,7 @@ var deviceCodePage = template.Must(template.New("device-code").Parse(`<!doctype 
         <form class="form" method="post">
           <div class="field">
             <label for="user_code">Device code</label>
-            <input id="user_code" name="user_code" type="text" class="code-input" placeholder="XXXX XXXX" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="off" maxlength="16" enterkeyhint="go" autofocus required{{if .Error}} aria-invalid="true" aria-describedby="code-error code-hint"{{else}} aria-describedby="code-hint"{{end}}>
+            <input id="user_code" name="user_code" type="text" class="code-input" placeholder="XXXX-XXXX" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="off" maxlength="16" enterkeyhint="go" autofocus required{{if .Error}} aria-invalid="true" aria-describedby="code-error code-hint"{{else}} aria-describedby="code-hint"{{end}}>
             <p id="code-hint" class="field-hint">Hyphens, spaces, and letter case are optional.</p>
           </div>
           <button type="submit" class="btn btn--primary">Continue</button>
@@ -383,8 +376,8 @@ var deviceConfirmPage = template.Must(template.New("device-confirm").Parse(`<!do
       ` + statuspage.BrandHeaderHTML + `
 
       <div class="intro">
-        <h1>Confirm Railgrid CLI sign-in</h1>
-        <p class="lead">Approving gives the CLI that requested this code access to Railgrid as you.</p>
+        <h1>Confirm CLI sign-in</h1>
+        <p class="lead">Approving grants your terminal access to Railgrid as you.</p>
       </div>
 
       <div class="content">
@@ -409,7 +402,7 @@ var deviceConfirmPage = template.Must(template.New("device-confirm").Parse(`<!do
             <path d="M12 8v4"/>
             <path d="M12 16h.01"/>
           </svg>
-          <p>Continue only if you ran <code>railgrid login --device</code> yourself and the code matches your terminal. If someone sent you the code, cancel.</p>
+          <p>Only approve if you ran <code>railgrid login --device</code> and this code matches your terminal. If someone sent you the code, cancel.</p>
         </div>
 
         <form class="actions" method="post">

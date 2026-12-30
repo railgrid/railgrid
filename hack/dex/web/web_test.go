@@ -65,12 +65,12 @@ func TestEmbeddedRailgridWebAssetsKeepOIDCFrontendContract(t *testing.T) {
 		t.Fatalf("header lost Railgrid title, description, main landmark, mark, or divider: %s", header)
 	}
 	errorPage := readEmbedded(t, assets, "templates/error.html")
-	if !strings.Contains(errorPage, `class="dex-error-box" role="alert"`) {
+	if !strings.Contains(errorPage, `class="dex-well dex-error-box" role="alert"`) {
 		t.Fatalf("error page lost alert role: %s", errorPage)
 	}
 	deviceSuccess := readEmbedded(t, assets, "templates/device_success.html")
-	if !strings.Contains(deviceSuccess, `type="button"`) {
-		t.Fatalf("device success button missing explicit type=\"button\": %s", deviceSuccess)
+	if !strings.Contains(deviceSuccess, `dex-emblem--success`) || !strings.Contains(deviceSuccess, `You can safely close this tab.`) {
+		t.Fatalf("device success missing emerald emblem or close-tab footnote: %s", deviceSuccess)
 	}
 	mark := readEmbedded(t, assets, "static/railgrid-mark.svg")
 	if !strings.Contains(mark, `viewBox="0 0 24 24"`) ||
@@ -99,7 +99,7 @@ func TestEmbeddedRailgridWebAssetsKeepOIDCFrontendContract(t *testing.T) {
 	device := readEmbedded(t, assets, "templates/device.html")
 	if strings.Contains(device, "tabindex=") ||
 		!strings.Contains(device, "Verify code") ||
-		!strings.Contains(device, `aria-describedby="login-error"`) ||
+		!strings.Contains(device, `aria-describedby="login-error code-hint"`) ||
 		!strings.Contains(device, `role="alert"`) {
 		t.Fatalf("device form lost native order, error association, or action copy: %s", device)
 	}
@@ -138,10 +138,16 @@ func TestEmbeddedRailgridWebAssetsKeepOIDCFrontendContract(t *testing.T) {
 		"--railgrid-on-accent: #0a0b12",
 		".theme-btn-provider.has-last-used",
 		".last-used-badge",
+		"border-radius: 3px;",
+		"border-radius: 4px;",
+		"border-radius: 6px;",
 	} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("Dex stylesheet is missing canonical theme token %q", want)
 		}
+	}
+	if strings.Contains(css, "border-radius: 9999px") || strings.Contains(css, "border-radius: 8px") || strings.Contains(css, "border-radius: 10px") {
+		t.Fatalf("Dex stylesheet must use main Console sharp radii (3px/4px/6px), not pill/8px/10px")
 	}
 	for _, forbiddenCSS := range []string{
 		"body::before",
