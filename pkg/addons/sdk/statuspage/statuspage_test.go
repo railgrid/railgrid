@@ -37,13 +37,15 @@ func TestRenderEscapesDisplayTextAndProvidesAccessibleErrorState(t *testing.T) {
 		`role="alert" aria-live="assertive"`,
 		`aria-labelledby="status-heading"`,
 		`aria-describedby="status-message"`,
-		`--railgrid-surface: #0a0b12`,
-		`--railgrid-text-secondary: #8a8ca6`,
-		`--railgrid-text-primary: #e9e9f2`,
-		`@media (prefers-color-scheme: light)`,
 		`--railgrid-surface: #f1f1f6`,
+		`--railgrid-text-secondary: #454866`,
 		`--railgrid-accent: #6b48e8`,
+		`@media (prefers-color-scheme: dark)`,
+		`--railgrid-surface: #0a0b12`,
+		`--railgrid-text-primary: #e9e9f2`,
+		`--railgrid-text-secondary: #a7a9c2`,
 		`class="railgrid-status__icon"`,
+		`border-radius: 6px;`,
 		`<line x1="12" y1="8" x2="12" y2="12"/>`,
 		`overflow-wrap: anywhere`,
 		`viewBox="0 0 24 24"`,
@@ -57,25 +59,29 @@ func TestRenderEscapesDisplayTextAndProvidesAccessibleErrorState(t *testing.T) {
 	if strings.Contains(body, `role="status"`) {
 		t.Fatalf("error page has success status role: %s", body)
 	}
-	if strings.Contains(body, `railgrid-status__surface::before`) || strings.Contains(body, `railgrid-accent-glow`) {
-		t.Fatalf("status page uses a decorative glow: %s", body)
+	if strings.Contains(body, `railgrid-status__surface`) || strings.Contains(body, `railgrid-accent-glow`) {
+		t.Fatalf("status page uses a card wrapper or decorative glow: %s", body)
 	}
 }
 
-func TestRenderUsesPoliteSuccessStateAndCallerScript(t *testing.T) {
+func TestRenderUsesPoliteSuccessStateFootnoteAndCallerScript(t *testing.T) {
 	var out bytes.Buffer
 	if err := Render(&out, Page{
-		Title:   "Complete",
-		Heading: "Connected",
-		Message: "Return to the portal.",
-		State:   Success,
-		Script:  template.HTML(`<script>document.title = "Connected";</script>`),
+		Title:    "Complete",
+		Heading:  "Connected",
+		Message:  "Return to the portal.",
+		Footnote: "You can safely close this tab.",
+		State:    Success,
+		Script:   template.HTML(`<script>document.title = "Connected";</script>`),
 	}); err != nil {
 		t.Fatalf("Render: %v", err)
 	}
 	body := out.String()
 	if !strings.Contains(body, `role="status" aria-live="polite"`) {
 		t.Fatalf("success page is not a polite status: %s", body)
+	}
+	if !strings.Contains(body, `<p class="railgrid-status__footnote">You can safely close this tab.</p>`) {
+		t.Fatalf("success page missing footnote: %s", body)
 	}
 	if !strings.Contains(body, `<script>document.title = "Connected";</script>`) {
 		t.Fatalf("caller script was not preserved: %s", body)
