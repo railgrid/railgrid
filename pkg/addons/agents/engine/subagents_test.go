@@ -264,11 +264,11 @@ func TestInspectTurn(t *testing.T) {
 			},
 		},
 		{
-			name: "AddonEvent trigger counts as chat/interactive and keeps raw trigger",
+			name: "AddonEvent wake trigger is accepted with raw trigger and isInteractive false",
 			turn: wakeTurn, sess: wakeSess,
 			want: ResolvedTurn{
 				AgentRef: coord.Name, AgentUID: string(coord.UID), SessionID: wakeSess.ID, TurnID: wakeTurn.ID,
-				Actor: "alice", CreatedBy: "alice", ThreadVisibility: "private", Trigger: agentsv1alpha1.RunTriggerAddonEvent, IsInteractive: true,
+				Actor: "alice", CreatedBy: "alice", ThreadVisibility: "private", Trigger: agentsv1alpha1.RunTriggerAddonEvent, IsInteractive: false,
 			},
 		},
 		{

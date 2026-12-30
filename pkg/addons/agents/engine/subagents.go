@@ -80,7 +80,11 @@ type ResolvedTurn struct {
 	CreatedBy        string `json:"createdBy"`
 	ThreadVisibility string `json:"threadVisibility"`
 	Trigger          string `json:"trigger"`
-	IsInteractive    bool   `json:"isInteractive"`
+	// IsInteractive is true only for human-present chat turns ("" or "chat"),
+	// matching PersonOfTurn. Unattended triggers (including AddonEvent wake
+	// turns, where WakeSession sets Actor to sess.CreatedBy with no human
+	// present), schedules, and channels are false.
+	IsInteractive bool `json:"isInteractive"`
 }
 
 // ResolveTurnRequest verifies an MCP turn's HMAC token and mints a delegation grant.
@@ -259,7 +263,13 @@ func (a *Adapter) InspectTurn(ctx context.Context, req InspectTurnRequest) (Reso
 		CreatedBy:        strings.TrimSpace(sess.CreatedBy),
 		ThreadVisibility: string(sess.Visibility),
 		Trigger:          turn.Trigger,
-		IsInteractive:    chat(turn.Trigger),
+		// Match PersonOfTurn's human-present interactive check ("" or "chat")
+		// rather than chat(turn.Trigger). WakeSession sets turn.Actor =
+		// sess.CreatedBy on RunTriggerAddonEvent wake turns even when no human
+		// is present, so treating AddonEvent as interactive would let RBAC
+		// gates grant live-human access to unattended wake turns. Schedules,
+		// channels, and other non-chat triggers are likewise excluded.
+		IsInteractive: turn.Trigger == "" || turn.Trigger == "chat",
 	}, nil
 }
 
