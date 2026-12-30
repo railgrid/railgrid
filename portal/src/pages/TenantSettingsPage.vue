@@ -49,7 +49,7 @@ import InlineNotification from '@/portalkit/InlineNotification.vue'
 import type { TableFilterDefinition } from '@/portalkit/table'
 import { toast } from '@/portalkit/toast'
 import { authFetch } from '@/auth/session'
-import { loadAuth } from '@/auth/token'
+import { authSessionRevision, loadAuth } from '@/auth/token'
 import { kubeconfigFilename, kubeconfigURL, statusMessage, withKubeconfigToken } from '@/lib/tenancyApi'
 import { scopedBillingSettingsLocation } from '@/lib/billing-flow'
 import {
@@ -115,7 +115,7 @@ const activeSection = computed<SettingsSection>(() => {
     name === 'settings-organization-overview' ||
     path === '/settings/organizations'
   ) {
-    if (billingInstalled.value && (route.query.panel === 'billing' || typeof route.query.billing === 'string')) {
+    if ((billingProbing.value || billingInstalled.value || !!billingProbeError.value) && (route.query.panel === 'billing' || typeof route.query.billing === 'string')) {
       return 'org-billing'
     }
     return 'org-general'
@@ -291,13 +291,17 @@ const reviewPlansLocation = computed(() => scopedBillingSettingsLocation(scopePa
 // until it says so, and whenever it cannot, the sidebar omits Plan & billing.
 const billingInstalled = ref(false)
 const billingProbing = ref(false)
+const billingProbeError = ref('')
 let billingProbe = 0
 let billingAbort: AbortController | undefined
-watch(organizationTargetUUID, async (org) => {
+
+async function probeOrgBilling(org = organizationTargetUUID.value): Promise<void> {
   const probe = ++billingProbe
+  const session = authSessionRevision()
   billingAbort?.abort()
   billingAbort = undefined
   billingInstalled.value = false
+  billingProbeError.value = ''
   if (!org) {
     billingProbing.value = false
     return
@@ -305,19 +309,31 @@ watch(organizationTargetUUID, async (org) => {
   const controller = new AbortController()
   billingAbort = controller
   billingProbing.value = true
-  let installed = false
   try {
-    installed = (await tenant.fetchOrgBilling(org, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]))).installed
-  } catch {
-    installed = false
+    const result = await tenant.fetchOrgBilling(org, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]))
+    if (probe === billingProbe && !controller.signal.aborted && !pageDisposed && session === authSessionRevision()) {
+      billingInstalled.value = result.installed
+    }
+  } catch (err) {
+    if (probe === billingProbe && !controller.signal.aborted && !pageDisposed && session === authSessionRevision()) {
+      billingInstalled.value = false
+      billingProbeError.value = err instanceof Error && err.name === 'TimeoutError'
+        ? 'Checking billing status timed out. Try again.'
+        : (err instanceof Error ? err.message : 'Could not check billing status.')
+    }
   } finally {
     if (probe === billingProbe && !pageDisposed) {
       billingProbing.value = false
       if (billingAbort === controller) billingAbort = undefined
     }
   }
-  if (probe === billingProbe && !controller.signal.aborted && !pageDisposed) billingInstalled.value = installed
-}, { immediate: true })
+}
+
+watch(
+  [organizationTargetUUID, () => auth.token],
+  ([org]) => { void probeOrgBilling(org) },
+  { immediate: true },
+)
 const canDeleteOrg = computed(() => canManageOrg.value && !isPersonalOrg.value)
 
 // A settings mutation failure is contextual to the route and selected
@@ -2206,6 +2222,16 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
         <div v-if="billingProbing" class="k-card p-6 text-sm text-text-muted" role="status">
           Loading plan &amp; billing…
         </div>
+        <InlineNotification
+          v-else-if="billingProbeError"
+          tone="error"
+          title="Could not load plan &amp; billing"
+          :message="billingProbeError"
+          announce="auto"
+          action-label="Retry"
+          :action-busy="billingProbing"
+          @action="probeOrgBilling()"
+        />
         <OrgBillingCard
           v-else-if="billingInstalled && activeOrg.uuid === tenant.orgUUID"
           :org-name="activeOrg.displayName"

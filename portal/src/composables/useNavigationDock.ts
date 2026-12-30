@@ -140,7 +140,7 @@ export function useNavigationDock(
   }
 
   function onDragStart(event: PointerEvent): void {
-    if (mobileMode.value) return
+    if (mobileMode.value || forceLeftDock.value) return
     if (event.button !== 0 || activePointerId !== null) return
     const element = dockedRef.value || floatRef.value
     if (!element) return
@@ -297,7 +297,7 @@ export function useNavigationDock(
   }
 
   function onDragHandleKeydown(event: KeyboardEvent): void {
-    if (mobileMode.value) return
+    if (mobileMode.value || forceLeftDock.value) return
     const edgeByKey: Record<string, DockMode> = {
       ArrowLeft: 'left',
       ArrowRight: 'right',

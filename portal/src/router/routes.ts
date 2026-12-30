@@ -1,4 +1,4 @@
-import { ORGANIZATION_ROUTE, WORKSPACE_ROUTE } from '@/portalkit/navigation'
+import { ORGANIZATION_ROUTE, UUID_PATTERN, WORKSPACE_ROUTE } from '@/portalkit/navigation'
 import type { RouteLocationGeneric } from 'vue-router'
 import { managementSections } from '@/pages/management/managementSections'
 
@@ -125,7 +125,7 @@ export const routes = [
     component: () => import('@/pages/TenantSettingsPage.vue'),
   },
   {
-    path: ORGANIZATION_ROUTE + '/settings/workspaces/:workspaceUUID',
+    path: `${ORGANIZATION_ROUTE}/settings/workspaces/:workspaceUUID([adon]{0,5}-?${UUID_PATTERN})`,
     name: 'settings-workspace-overview',
     redirect: (to: RouteLocationGeneric) => ({
       name: 'settings-workspaces',

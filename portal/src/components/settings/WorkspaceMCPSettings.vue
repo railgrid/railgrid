@@ -198,11 +198,14 @@ async function createToken() {
       createError.value = (await statusMessage(response)) || `Could not create the token (HTTP ${response.status}).`
       return
     }
-    minted.value = tokenRow((await response.json()) as TokenObject)
+    const tokenObject = (await response.json()) as TokenObject
+    if (disposed || reqID !== createRequestID || scope !== scopeKey()) return
+    minted.value = tokenRow(tokenObject)
     trackEvent('mcp_token_created')
     name.value = ''
     description.value = ''
-    await loadTokens()
+    creating.value = false
+    void loadTokens()
   } catch (e) {
     if (!disposed && reqID === createRequestID && scope === scopeKey()) {
       createError.value = e instanceof Error ? e.message : String(e)
@@ -254,7 +257,12 @@ const inventoryError = ref('')
 const toolsExpanded = ref(false)
 const toolsSearch = ref('')
 const openAddons = ref<Set<string>>(new Set())
+const searchClosedAddons = ref<Set<string>>(new Set())
 let inventoryRequestID = 0
+
+watch(toolsSearch, () => {
+  searchClosedAddons.value = new Set()
+})
 
 const addonDisplayNames = computed(() => {
   const map = new Map<string, string>()
@@ -290,19 +298,25 @@ async function loadInventory() {
       ask<{ contents?: { text?: string }[] }>('resources/read', { uri: 'railgrid://workspace' }),
     ])
     if (disposed || reqID !== inventoryRequestID || scope !== scopeKey()) return
+    const wasLoaded = inventoryLoaded.value
+    const previousUnreachable = new Set(addons.value.filter((a) => Boolean(a.error)).map((a) => a.name))
     inventory.value = groupTools(listed.tools ?? [])
     const text = resource.contents?.[0]?.text
     addons.value = text ? ((JSON.parse(text) as { addons?: WorkspaceAddon[] }).addons ?? []) : []
     inventoryLoaded.value = true
     const nextOpen = new Set(openAddons.value)
+    let hasNewUnreachable = false
     for (const addon of addons.value) {
-      if (addon.error) nextOpen.add(addon.name)
+      if (addon.error && (!wasLoaded || !previousUnreachable.has(addon.name))) {
+        nextOpen.add(addon.name)
+        hasNewUnreachable = true
+      }
     }
-    if (rows.value.length === 1) {
+    if (!wasLoaded && rows.value.length === 1) {
       nextOpen.add(rows.value[0]!.addon.name)
     }
     openAddons.value = nextOpen
-    if (addons.value.some((a) => Boolean(a.error))) {
+    if (hasNewUnreachable) {
       toolsExpanded.value = true
     }
   } catch (e) {
@@ -364,9 +378,17 @@ const filteredRows = computed(() => {
 
 const toolsSectionRef = ref<HTMLElement | null>(null)
 function isAddonOpen(name: string): boolean {
-  return toolsSearch.value.trim().length > 0 || openAddons.value.has(name)
+  if (toolsSearch.value.trim().length > 0) return !searchClosedAddons.value.has(name)
+  return openAddons.value.has(name)
 }
 function toggleAddon(name: string) {
+  if (toolsSearch.value.trim().length > 0) {
+    const next = new Set(searchClosedAddons.value)
+    if (next.has(name)) next.delete(name)
+    else next.add(name)
+    searchClosedAddons.value = next
+    return
+  }
   const next = new Set(openAddons.value)
   if (next.has(name)) next.delete(name)
   else next.add(name)
@@ -415,6 +437,7 @@ watch(
     toolsExpanded.value = false
     toolsSearch.value = ''
     openAddons.value = new Set()
+    searchClosedAddons.value = new Set()
     if (ready.value) {
       void loadTokens()
       void loadInventory()

@@ -427,12 +427,15 @@ const mobilePageTitle = computed(() => {
     }
   }
   if (catalogItem.value && isActive(catalogItem.value.to, true)) return catalogItem.value.label
+  if (isSettingsMode.value) {
+    const activeItem = layoutProps.settingsNavGroups?.flatMap(group => group.items).find(item => item.active)
+    if (activeItem) return activeItem.label
+  }
   const path = routePath.value.replace(/\/+$/, '')
   if (path === '/settings/workspaces/mcp') return 'MCP & tokens'
   if (path === '/settings/workspaces/members' || path === '/settings/organizations/members') return 'Members'
   if (path === '/settings/organizations/workspaces') return 'Workspaces'
   if (path === '/settings/organizations/billing') return 'Plan & billing'
-  if (path === '/settings/organizations' && (route.query.panel === 'billing' || typeof route.query.billing === 'string')) return 'Plan & billing'
   if (path === '/settings/workspaces' || path === '/settings/organizations') return 'General'
   if (path.startsWith('/settings')) return 'Settings'
   if (path.startsWith('/mcp')) return 'MCP & tokens'
@@ -672,7 +675,7 @@ const contextStatus = computed<ContextStatus>(() => {
       ]"
       :style="{ width: narrow ? `${NAV_DRAWER_MOBILE_PX}px` : railWidth(isSettingsMode || effectiveSidebarExpanded) }"
       :inert="narrow && !sidebarExpanded"
-      :aria-label="narrow ? 'Navigation drawer' : (isSettingsMode ? 'Settings navigation' : undefined)"
+      :aria-label="narrow ? 'Navigation drawer' : undefined"
       :role="narrow && sidebarExpanded ? 'dialog' : undefined"
       :aria-modal="narrow && sidebarExpanded ? 'true' : undefined"
       @mouseenter="!isSettingsMode && onSidebarMouseEnter()"
@@ -735,10 +738,11 @@ const contextStatus = computed<ContextStatus>(() => {
                 <span
                   v-if="item.alert"
                   class="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-danger ring-2 ring-surface-raised"
-                  aria-label="Attention needed"
+                  aria-hidden="true"
                 />
               </span>
               <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
+              <span v-if="item.alert" class="sr-only">, attention needed</span>
               <span
                 v-if="item.count !== undefined && item.count !== null"
                 class="text-[11px] tabular-nums text-text-muted"
