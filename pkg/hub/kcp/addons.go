@@ -24,7 +24,6 @@ import (
 	"strings"
 
 	apisv1alpha2 "github.com/kcp-dev/sdk/apis/apis/v1alpha2"
-	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -34,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
+	"k8s.io/klog/v2"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/install"
@@ -366,31 +366,26 @@ func (b *Bootstrapper) addonExportClaims(ctx context.Context, orgUUID, addon, ex
 	return typed.Spec.PermissionClaims, nil
 }
 
-// boundAddonRules is what the members of the team workspace wsUUID may do
-// with the APIs of the add-ons it has bound: everything, on each resource of
-// each bound APIExport. The tenant-admin role is an allowlist, so without
-// these a bound API would be served and nobody could use it.
+// boundAddonExports is the APIExports of the add-ons the team workspace
+// wsUUID has bound, as they are now. What the workspace's members, admins,
+// Tokens and agents may do with those APIs is derived from them
+// (addonRulesFrom). The roles are allowlists, so without these rules a bound
+// API would be served and nobody could use it.
 //
-// The rules are read off the APIExports as they are now, whenever the
-// workspace is reconciled: on every change to one of its APIBindings, and on
-// every change of an APIExport in the workspace of an add-on it binds
+// They are read whenever the workspace is reconciled: on every change to one
+// of its APIBindings, and on every change of an APIExport in the workspace of
+// an add-on it binds, its annotations included
 // (pkg/hub/controllers/addonroles).
-func (b *Bootstrapper) boundAddonRules(ctx context.Context, orgUUID, wsUUID string) ([]rbacv1.PolicyRule, error) {
-	all, _, err := b.boundAddonRulesWithReadOnly(ctx, orgUUID, wsUUID)
-	return all, err
-}
-
-func (b *Bootstrapper) boundAddonRulesWithReadOnly(ctx context.Context, orgUUID, wsUUID string) ([]rbacv1.PolicyRule, []rbacv1.PolicyRule, error) {
+func (b *Bootstrapper) boundAddonExports(ctx context.Context, orgUUID, wsUUID string) ([]*unstructured.Unstructured, error) {
 	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
-		return nil, nil, fmt.Errorf("creating workspace client: %w", err)
+		return nil, fmt.Errorf("creating workspace client: %w", err)
 	}
 	bindings, err := client.Resource(apiBindingGVR).List(ctx, metav1.ListOptions{LabelSelector: extensionsv1alpha1.AddonLabel})
 	if err != nil {
-		return nil, nil, fmt.Errorf("listing add-on bindings in %s/%s: %w", orgUUID, wsUUID, err)
+		return nil, fmt.Errorf("listing add-on bindings in %s/%s: %w", orgUUID, wsUUID, err)
 	}
-	var rules []rbacv1.PolicyRule
-	var readOnlySubresources []rbacv1.PolicyRule
+	var exports []*unstructured.Unstructured
 	for i := range bindings.Items {
 		binding := &bindings.Items[i]
 		if binding.GetDeletionTimestamp() != nil {
@@ -399,7 +394,7 @@ func (b *Bootstrapper) boundAddonRulesWithReadOnly(ctx context.Context, orgUUID,
 		exportName, _, _ := unstructured.NestedString(binding.Object, "spec", "reference", "export", "name")
 		exportClient, err := dynamic.NewForConfig(configForPath(b.config, addonPath(orgUUID, binding.GetName())))
 		if err != nil {
-			return nil, nil, fmt.Errorf("creating add-on workspace client: %w", err)
+			return nil, fmt.Errorf("creating add-on workspace client: %w", err)
 		}
 		export, err := exportClient.Resource(apiExportGVR).Get(ctx, exportName, metav1.GetOptions{})
 		if errors.IsNotFound(err) || errors.IsForbidden(err) {
@@ -407,36 +402,27 @@ func (b *Bootstrapper) boundAddonRulesWithReadOnly(ctx context.Context, orgUUID,
 			continue
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("reading APIExport %s of add-on %s: %w", exportName, binding.GetName(), err)
+			return nil, fmt.Errorf("reading APIExport %s of add-on %s: %w", exportName, binding.GetName(), err)
 		}
-		readOnly := parseReadOnlyVerbs(export)
-		resources, _, _ := unstructured.NestedSlice(export.Object, "spec", "resources")
-		for _, r := range resources {
-			res, _ := r.(map[string]interface{})
-			group, _ := res["group"].(string)
-			name, _ := res["name"].(string)
-			if name == "" {
-				continue
-			}
-			// "use" is what an agent's or a project's ServiceAccount needs on
-			// a Model or a ToolConnection. A member can already rewrite the
-			// object, so holding it gives them nothing; they hold it so that
-			// kcp lets them grant it to such a ServiceAccount.
-			verbs := []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection", "use"}
-			if strings.Contains(name, "/") {
-				// A verb the add-on serves on the resource. kcp names the
-				// permission after the HTTP method the caller used.
-				verbs = []string{"*"}
-				if readOnly[name] {
-					readOnlySubresources = append(readOnlySubresources, rbacv1.PolicyRule{
-						APIGroups: []string{group}, Resources: []string{name}, Verbs: []string{"create"},
-					})
-				}
-			}
-			rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{group}, Resources: []string{name}, Verbs: verbs})
-		}
+		exports = append(exports, export)
 	}
-	return rules, readOnlySubresources, nil
+	return exports, nil
+}
+
+// workspaceAddonRules is addonRulesFrom the add-on exports the team workspace
+// wsUUID binds. An export whose member rules cannot be read fails closed and
+// is logged.
+func (b *Bootstrapper) workspaceAddonRules(ctx context.Context, orgUUID, wsUUID string) (workspaceAddonRules, error) {
+	exports, err := b.boundAddonExports(ctx, orgUUID, wsUUID)
+	if err != nil {
+		return workspaceAddonRules{}, err
+	}
+	rules := addonRulesFrom(exports)
+	for _, err := range rules.Invalid {
+		klog.FromContext(ctx).Info("An add-on's member rules cannot be read; members get its mcp and ui resources alone",
+			"organization", orgUUID, "workspace", wsUUID, "err", err.Error())
+	}
+	return rules, nil
 }
 
 func parseReadOnlyVerbs(export *unstructured.Unstructured) map[string]bool {

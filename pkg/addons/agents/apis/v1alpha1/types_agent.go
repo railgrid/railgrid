@@ -136,11 +136,13 @@ type AgentSpec struct {
 	//
 	//   - Write (the default): railgrid:workspace-tools, every verb of every
 	//     bound add-on, so the agent can create and change what it is asked
-	//     to (a deck, a document, a service). Whether a call waits for a
-	//     person is spec.autonomy's, not this.
+	//     to (a deck, a document, a service). Of an add-on that narrows what
+	//     members get (its MemberAccess), only what a member holds. Whether a
+	//     call waits for a person is spec.autonomy's, not this.
 	//   - Read: railgrid:workspace-access, get, list and watch on every kind
 	//     of each bound add-on, the call of each one's mcp endpoint and the
-	//     verbs it marks read-only; a tool that writes is refused.
+	//     verbs it marks read-only, each within what a member holds; a tool
+	//     that writes is refused.
 	//   - None: neither; the agent reaches only what people grant its
 	//     ServiceAccount.
 	// +optional

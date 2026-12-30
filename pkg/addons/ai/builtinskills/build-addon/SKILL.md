@@ -233,6 +233,49 @@ verb comes first), ship it as a skill, not as tool descriptions:
   Tag by subject, never by tool name: a skill tagged `writing` serves every
   page that writes.
 
+## 2c. Who in a workspace may use it
+
+By default every member of a workspace that binds the add-on holds every verb
+on every kind, verb and endpoint of it; that is right for most add-ons. An
+add-on whose objects belong to people (a document only its owner and those
+they share it with may open) narrows that in `main.go`:
+
+```go
+MemberAccess: &addon.MemberAccess{Rules: []addon.MemberRule{
+	{Resources: []string{"documents"}, Verbs: []string{"create"}},
+	{Resources: []string{"search"}, Verbs: []string{"get"}},
+}},
+```
+
+- Members then hold only these rules (in the add-on's own group: a kind's
+  plural, a `<plural>/<verb>`, an endpoint; lower-case Kubernetes verbs, no
+  `*`) and the add-on's `mcp` and `ui`. The workspace's admins keep
+  everything. A workspace Token holds all a member does. An agent given
+  workspace access holds these rules at most, and is not a member: grant it
+  more per object, like a person. `init` refuses a resource the add-on does
+  not export.
+- `ResourceNames` narrows a rule to named objects. With it, `create` is only
+  for a `<plural>/<verb>`: creating an object names none, so `init` refuses it.
+- The add-on grants the rest per object itself: ClusterRoles and
+  ClusterRoleBindings it writes through a claim on
+  `rbac.authorization.k8s.io` `clusterroles` and `clusterrolebindings`, kept
+  by a reconciler.
+- For what every member gets, write a ClusterRole labelled
+  `install.WorkspaceMembersAggregationLabel`:
+  `install.WorkspaceMembersAggregationValue`
+  (`rbac.railgrid.ai/aggregate-to-workspace-members: "true"`) and no binding:
+  kcp aggregates it into `railgrid:workspace-members`, which every member and
+  their Tokens hold, and agents do not.
+- To ask whether a caller is a member of the workspace, `call.Allowed` the
+  marker: verb `install.WorkspaceMemberVerb` (`use`) on
+  `install.WorkspaceMemberResource` (`workspacemembers`) in
+  `install.WorkspaceMemberGroup` (`extensions.railgrid.ai`). It says no for an
+  agent.
+- Members can still write RBAC in their workspace: they cannot grant what
+  they do not hold, but can re-share what they hold, label a role of theirs
+  into the members' aggregation, or delete your projected RBAC until your
+  reconciler puts it back. Treat a member's grant as theirs to pass on.
+
 ## 3. Try it live: the development add-on
 
 The project has two add-ons, and they are separate:

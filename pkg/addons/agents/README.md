@@ -101,6 +101,13 @@ add-ons bound there, with a ClusterRoleBinding of its own
   of each bound add-on, `create` on each one's `mcp` resource, the verbs it
   marks read-only, and what finding them takes. A tool that writes is checked
   again by its add-on, as the agent, and refused.
+
+An add-on that narrows what an ordinary member gets (`MemberAccess`, see
+`pkg/addons/sdk/addon`) is in either role only as far as a member holds it:
+the role is something any member can bind to an agent, so it never holds
+more than a member does. An agent is not itself a member: what add-ons give
+every member through `railgrid:workspace-members` does not reach it. Such an
+add-on grants an agent more per object, like it grants a person.
 - `None`: neither. The agent then reaches only what people grant its
   ServiceAccount, and an add-on it was not granted is simply not offered.
 
@@ -312,7 +319,8 @@ bound to a hub-kept workspace role and has all of this. One with `None`
 reaches only what people grant its ServiceAccount: what finding the
 add-ons takes, and the `mcp` resources of the add-ons it should use (or the
 workspace's `railgrid:workspace-tools` role, which the hub keeps in step with
-the bound add-ons and which every Token holds):
+the bound add-ons and which every Token holds; of an add-on that narrows what
+members get, it holds only what a member does):
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1

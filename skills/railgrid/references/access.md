@@ -56,7 +56,8 @@ phase is `Bound`.
   short-lived token by itself. It carries everything you may do.
 - **A workspace Token**, for an MCP client or a machine. It does not expire,
   is revoked by deleting it, and holds the workspace's tools role rather than
-  your own permissions. The bearer is shown once, in the answer to creating it.
+  your own permissions: what any member may do with the bound add-ons, and
+  nothing an add-on grants only to you or only to admins. The bearer is shown once, in the answer to creating it.
 
 ```bash
 TOKEN=$($CTX --server "$API/services/tenancy/clusters/$ORG:$WS" create -o jsonpath='{.status.token}' -f - <<'YAML'

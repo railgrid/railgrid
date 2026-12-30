@@ -679,10 +679,14 @@ func ApplyAPIExport(ctx context.Context, cl dynamic.Interface, export *unstructu
 	for k, v := range existing.GetAnnotations() {
 		annotations[k] = v
 	}
-	if val, ok := export.GetAnnotations()[ReadOnlyVerbsAnnotation]; ok && val != "" {
-		annotations[ReadOnlyVerbsAnnotation] = val
-	} else {
-		delete(annotations, ReadOnlyVerbsAnnotation)
+	// The annotations Generate writes are the add-on's to say: each follows
+	// what was generated, and one it no longer writes goes.
+	for _, key := range generatedExportAnnotations {
+		if val, ok := export.GetAnnotations()[key]; ok && val != "" {
+			annotations[key] = val
+		} else {
+			delete(annotations, key)
+		}
 	}
 	if len(annotations) == 0 {
 		desired.SetAnnotations(nil)

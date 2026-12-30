@@ -37,6 +37,11 @@ import (
 // read-only query actions ("create" verb in kcp).
 const ReadOnlyVerbsAnnotation = "extensions.railgrid.ai/read-only-verbs"
 
+// generatedExportAnnotations are the annotations Generate may write on the
+// APIExport, which ApplyAPIExport keeps in step on an existing one: added,
+// changed, and removed when Generate no longer writes them.
+var generatedExportAnnotations = []string{ReadOnlyVerbsAnnotation, MemberRulesAnnotation}
+
 // Verb is a verb an add-on serves on the objects of one of its resources:
 // the custom subresource "<Resource>/<Name>" of its APIExport.
 type Verb struct {
@@ -97,6 +102,13 @@ type GenerateOptions struct {
 	// tokenreviews and subjectaccessreviews, by which it asks kcp who a
 	// caller is and what they may do.
 	Claims []Claim
+	// MemberRules narrows what an ordinary member of a workspace that binds
+	// the add-on may do with its API (MemberRulesAnnotation). Nil, members
+	// hold every verb on every resource of the export. Not nil, even empty,
+	// they hold these rules and the export's mcp and ui resources, and the
+	// workspace's admins hold everything. Each resource must be one the
+	// export has in Group.
+	MemberRules *[]MemberRule
 }
 
 // ReadCRDs reads the CustomResourceDefinitions in fsys, one YAML file each
@@ -233,6 +245,11 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 	}}}
 	readOnlySet := map[string]bool{}
 	var readOnlyVerbs []string
+	// memberResources are the resources of Group a member rule may name.
+	memberResources := map[string]bool{}
+	for plural := range plurals {
+		memberResources[plural] = true
+	}
 	for _, verb := range opts.Verbs {
 		if problems := validation.IsDNS1123Label(verb.Name); len(problems) > 0 {
 			return nil, fmt.Errorf("generate: verb %q: %s", verb.Name, strings.Join(problems, "; "))
@@ -251,6 +268,7 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 		resources = append(resources, map[string]any{
 			"group": opts.Group, "name": subresource, "schema": schemaName, "storage": virtual,
 		})
+		memberResources[subresource] = true
 		if verb.ReadOnly && !readOnlySet[subresource] {
 			readOnlySet[subresource] = true
 			readOnlyVerbs = append(readOnlyVerbs, subresource)
@@ -268,6 +286,7 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 		resources = append(resources, map[string]any{
 			"group": opts.Group, "name": MCPResource, "schema": schemaName, "storage": virtual,
 		})
+		memberResources[MCPResource] = true
 	}
 	if opts.UI {
 		if plurals[UIResource] {
@@ -280,6 +299,7 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 		resources = append(resources, map[string]any{
 			"group": opts.Group, "name": UIResource, "schema": schemaName, "storage": virtual,
 		})
+		memberResources[UIResource] = true
 	}
 	endpoints := map[string]bool{}
 	for _, name := range opts.Endpoints {
@@ -290,6 +310,7 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 			return nil, fmt.Errorf("generate: endpoint %s: %s is another resource of %s already", name, name, opts.Group)
 		}
 		endpoints[name] = true
+		memberResources[name] = true
 		schemaName, err := request(name)
 		if err != nil {
 			return nil, err
@@ -321,10 +342,22 @@ func Generate(opts GenerateOptions) (fs.FS, error) {
 		claims = append(claims, entry)
 	}
 	metadata := map[string]any{"name": opts.ExportName}
+	annotations := map[string]any{}
 	if len(readOnlyVerbs) > 0 {
-		metadata["annotations"] = map[string]any{
-			ReadOnlyVerbsAnnotation: strings.Join(readOnlyVerbs, ","),
+		annotations[ReadOnlyVerbsAnnotation] = strings.Join(readOnlyVerbs, ",")
+	}
+	if opts.MemberRules != nil {
+		if err := validateMemberRules(*opts.MemberRules, opts.Group, memberResources); err != nil {
+			return nil, fmt.Errorf("generate: %w", err)
 		}
+		value, err := RenderMemberRules(*opts.MemberRules)
+		if err != nil {
+			return nil, fmt.Errorf("generate: %w", err)
+		}
+		annotations[MemberRulesAnnotation] = value
+	}
+	if len(annotations) > 0 {
+		metadata["annotations"] = annotations
 	}
 	export, err := yaml.Marshal(map[string]any{
 		"apiVersion": "apis.kcp.io/v1alpha2",

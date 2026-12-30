@@ -63,6 +63,10 @@ func TestSyncTokensBindsEveryTokenAndNothingElse(t *testing.T) {
 	if got := crbSubjects(t, dyn, WorkspaceToolsRoleName); len(got) != 2 || got[0] != "ci" || got[1] != "laptop" {
 		t.Fatalf("tools binding subjects = %v, want the two Tokens", got)
 	}
+	// A Token holds what every member holds, through the members' role.
+	if got := crbSubjects(t, dyn, WorkspaceMembersTokensBindingName); len(got) != 2 || got[0] != "ci" || got[1] != "laptop" {
+		t.Fatalf("members binding subjects = %v, want the two Tokens", got)
+	}
 	for _, name := range []string{"ci", "laptop"} {
 		secret, err := kube.CoreV1().Secrets(tokenNamespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
@@ -85,6 +89,9 @@ func TestSyncTokensBindsEveryTokenAndNothingElse(t *testing.T) {
 	}
 	if got := crbSubjects(t, dyn, WorkspaceToolsRoleName); len(got) != 1 || got[0] != "ci" {
 		t.Errorf("tools binding subjects = %v after the ServiceAccount went, want ci alone", got)
+	}
+	if got := crbSubjects(t, dyn, WorkspaceMembersTokensBindingName); len(got) != 1 || got[0] != "ci" {
+		t.Errorf("members binding subjects = %v after the ServiceAccount went, want ci alone", got)
 	}
 }
 
