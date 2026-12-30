@@ -240,6 +240,7 @@ const inventoryLoaded = ref(false)
 const inventoryError = ref('')
 const toolsExpanded = ref(false)
 const toolsSearch = ref('')
+const openAddons = ref<Set<string>>(new Set())
 let inventoryRequestID = 0
 
 const addonDisplayNames = computed(() => {
@@ -280,6 +281,14 @@ async function loadInventory() {
     const text = resource.contents?.[0]?.text
     addons.value = text ? ((JSON.parse(text) as { addons?: WorkspaceAddon[] }).addons ?? []) : []
     inventoryLoaded.value = true
+    const nextOpen = new Set(openAddons.value)
+    for (const addon of addons.value) {
+      if (addon.error) nextOpen.add(addon.name)
+    }
+    if (rows.value.length === 1) {
+      nextOpen.add(rows.value[0]!.addon.name)
+    }
+    openAddons.value = nextOpen
     if (addons.value.some((a) => Boolean(a.error))) {
       toolsExpanded.value = true
     }
@@ -341,6 +350,27 @@ const filteredRows = computed(() => {
 })
 
 const toolsSectionRef = ref<HTMLElement | null>(null)
+function isAddonOpen(name: string): boolean {
+  return toolsSearch.value.trim().length > 0 || openAddons.value.has(name)
+}
+function toggleAddon(name: string) {
+  const next = new Set(openAddons.value)
+  if (next.has(name)) next.delete(name)
+  else next.add(name)
+  openAddons.value = next
+}
+const allAddonsOpen = computed(() =>
+  filteredRows.value.length > 0 && filteredRows.value.every((r) => openAddons.value.has(r.addon.name)),
+)
+function toggleAllAddons() {
+  if (allAddonsOpen.value) {
+    openAddons.value = new Set()
+    return
+  }
+  const next = new Set(openAddons.value)
+  for (const r of filteredRows.value) next.add(r.addon.name)
+  openAddons.value = next
+}
 function inspectTools() {
   toolsExpanded.value = true
   void nextTick(() => toolsSectionRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
@@ -369,6 +399,7 @@ watch(
     inventoryError.value = ''
     toolsExpanded.value = false
     toolsSearch.value = ''
+    openAddons.value = new Set()
     if (ready.value) {
       void loadTokens()
       void loadInventory()
@@ -587,20 +618,41 @@ watch(
                 class="k-input w-full pl-8 text-[12px]"
               />
             </div>
-            <span class="text-[11px] text-text-muted">Live result from <code class="font-mono">tools/list</code></span>
+            <div class="flex items-center gap-3 text-[11px] text-text-muted">
+              <button
+                v-if="filteredRows.length > 1 && !toolsSearch.trim()"
+                type="button"
+                class="k-btn k-btn--text text-[11px]"
+                @click="toggleAllAddons"
+              >
+                {{ allAddonsOpen ? 'Collapse all' : 'Expand all' }}
+              </button>
+              <span>Live result from <code class="font-mono">tools/list</code></span>
+            </div>
           </div>
 
           <p v-if="filteredRows.length === 0" class="py-3 text-center text-[12px] text-text-muted">
             No tools match "{{ toolsSearch.trim() }}".
           </p>
-          <div v-else class="grid min-w-0 gap-2.5">
+          <div v-else class="grid min-w-0 gap-2">
             <div
               v-for="row in filteredRows"
               :key="row.addon.name"
               class="min-w-0 overflow-hidden rounded-md border border-border-subtle bg-surface-raised"
             >
-              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-overlay/50 px-3.5 py-2">
+              <button
+                type="button"
+                class="flex w-full flex-wrap items-center justify-between gap-2 bg-surface-overlay/50 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                :aria-expanded="isAddonOpen(row.addon.name)"
+                @click="toggleAddon(row.addon.name)"
+              >
                 <span class="flex min-w-0 flex-wrap items-center gap-2">
+                  <component
+                    :is="isAddonOpen(row.addon.name) ? ChevronDown : ChevronRight"
+                    class="h-3.5 w-3.5 shrink-0 text-text-muted"
+                    :stroke-width="2"
+                    aria-hidden="true"
+                  />
                   <span class="min-w-0 break-words text-[12px] font-semibold text-text-primary">{{ row.displayName }}</span>
                   <span v-if="row.displayName !== row.addon.name" class="font-mono text-[11px] text-text-muted">{{ row.addon.name }}</span>
                   <StatusBadge v-if="row.addon.error" status="Unreachable" tone="danger" />
@@ -608,8 +660,13 @@ watch(
                 <span class="shrink-0 text-[11px] tabular-nums text-text-muted">
                   {{ row.tools.length }} {{ row.tools.length === 1 ? 'tool' : 'tools' }}
                 </span>
-              </div>
-              <div class="p-3.5">
+              </button>
+              <div
+                v-if="isAddonOpen(row.addon.name)"
+                class="border-t border-border-subtle p-3.5"
+                role="region"
+                :aria-label="`${row.displayName} tools`"
+              >
                 <p v-if="row.addon.error" class="rounded-md border border-danger/30 bg-danger/5 p-2.5 font-mono text-[12px] text-danger [overflow-wrap:anywhere]">
                   {{ row.addon.error }}
                 </p>

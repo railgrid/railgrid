@@ -51,5 +51,8 @@ test('WorkspaceMCPSettings uses modal token creation, quiet tools disclosure, an
   assert.match(source, /Copy with my session/)
   assert.match(source, /Exposed tools/)
   assert.match(source, /emit\('unreachableCount'/)
+  assert.match(source, /function toggleAddon\(/)
+  assert.match(source, /:aria-expanded="isAddonOpen\(row\.addon\.name\)"/)
+  assert.match(source, /Expand all/)
   assert.doesNotMatch(source, /\beyebrow=/)
 })
