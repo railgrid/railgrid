@@ -906,14 +906,14 @@ type TurnRequest struct {
 // StartTurn admits a turn and runs it detached. A request with a client
 // request id that already started a turn returns that turn.
 func (e *Engine) StartTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest) (assistant.Turn, error) {
-	turn, _, err := e.StartTurnWithItem(ctx, scope, viewer, sessionID, req)
+	turn, _, err := e.startTurn(ctx, scope, viewer, sessionID, req, false)
 	return turn, err
 }
 
 // StartTurnWithItem admits a turn like StartTurn and also returns its
 // persisted opening user_message item when available.
 func (e *Engine) StartTurnWithItem(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest) (assistant.Turn, *assistant.Item, error) {
-	return e.startTurn(ctx, scope, viewer, sessionID, req)
+	return e.startTurn(ctx, scope, viewer, sessionID, req, true)
 }
 
 func (e *Engine) openingInputItem(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID, turnID string) *assistant.Item {
@@ -931,7 +931,7 @@ func (e *Engine) openingInputItem(ctx context.Context, scope assistant.Scope, vi
 	return nil
 }
 
-func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest) (assistant.Turn, *assistant.Item, error) {
+func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest, wantItem bool) (assistant.Turn, *assistant.Item, error) {
 	if strings.TrimSpace(req.Content) == "" {
 		return assistant.Turn{}, nil, fmt.Errorf("%w: a turn needs content", ErrInvalid)
 	}
@@ -963,6 +963,9 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	if err != nil || !created {
 		if err != nil {
 			return assistant.Turn{}, nil, err
+		}
+		if !wantItem {
+			return view(turn), nil, nil
 		}
 		return view(turn), e.openingInputItem(ctx, scope, viewer, sessionID, turn.ID), nil
 	}
