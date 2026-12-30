@@ -49,6 +49,7 @@ Railgrid (available once Tilt has finished deploying):
   Console         $DEV_URL/
     username      admin@example.com
     password      password
+    other users   alice@example.com, bob@example.com (same password)
   kcp API         $API_URL
   Dex             https://localhost:5554/dex
   Portal (Vite)   $PORTAL_DEV_URL/

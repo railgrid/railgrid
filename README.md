@@ -221,7 +221,7 @@ Each add-on installs its CRDs and `APIExport` into a workspace of its own and se
 make tilt
 ```
 
-The console is at `https://console.127.0.0.1.sslip.io:8443/` and the API at `https://api.127.0.0.1.sslip.io:6443`; sign in as `admin@example.com` with the password `password`. Your browser has to accept the self-signed certificate of the API address once as well. The [Tiltfile](Tiltfile) documents the `TILT_ARGS` options (`--external-kcp`, `--addons=`, `--no-kro`, `--switchboard=DIR`, `--metering=DIR`, `--addons-repo=DIR`).
+The console is at `https://console.127.0.0.1.sslip.io:8443/` and the API at `https://api.127.0.0.1.sslip.io:6443`; sign in as `admin@example.com` with the password `password`. `alice@example.com` and `bob@example.com` are ordinary users with the same password, for testing across users. Your browser has to accept the self-signed certificate of the API address once as well. The [Tiltfile](Tiltfile) documents the `TILT_ARGS` options (`--external-kcp`, `--addons=`, `--no-kro`, `--switchboard=DIR`, `--metering=DIR`, `--addons-repo=DIR`).
 
 The `Makefile` targets you will use most (`make help` lists all of them):
 
