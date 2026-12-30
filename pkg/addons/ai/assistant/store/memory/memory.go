@@ -691,6 +691,20 @@ func (s *Store) UpdateItem(_ context.Context, item assistant.Item) (assistant.It
 	return assistant.Item{}, fmt.Errorf("item %s: %w", item.ID, store.ErrNotFound)
 }
 
+func (s *Store) GetItem(_ context.Context, cluster, sessionID, id string) (assistant.Item, error) {
+	if err := storeutil.Required("cluster", cluster, "session id", sessionID, "item id", id); err != nil {
+		return assistant.Item{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, existing := range s.items[key{cluster, sessionID}] {
+		if existing.ID == id {
+			return cloneItem(*existing), nil
+		}
+	}
+	return assistant.Item{}, fmt.Errorf("item %s: %w", id, store.ErrNotFound)
+}
+
 func (s *Store) listItemsLocked(cluster, sessionID string, opts store.ListOptions) []assistant.Item {
 	limit := store.ClampLimit(opts.Limit)
 	all := s.items[key{cluster, sessionID}]

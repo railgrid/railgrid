@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatMessage, Turn } from '../types'
 import { emptyChatState } from './reducer'
 import {
-  authorLabel, draftCommandIDs, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, readChatDraft, replyText,
+  authorLabel, draftCommandIDs, draftKey, draftReceipts, draftSkillIDs, enrichUserWithDirectory, firstLineTitlePreview, inlineMessageParts, isOwnMessageAuthor, mergeOptimistic, readChatDraft, replyText,
   sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
 } from './view'
 
@@ -123,12 +123,64 @@ describe('replies and authors', () => {
     expect(replyText(undefined)).toBe('')
   })
 
-  it('names the signed-in user by email and others by user name', () => {
-    const me = { id: 'u1', email: 'admin@example.com' }
-    expect(authorLabel('oidc:admin@example.com', me)).toBe('admin@example.com')
-    expect(authorLabel('u1', me)).toBe('admin@example.com')
-    expect(authorLabel('railgrid:bob', me)).toBe('bob')
-    expect(authorLabel('', me)).toBe('admin@example.com')
+  it('names the signed-in user "You" and resolves others via workspace directory or fallback', () => {
+    const me = { id: 'u1', email: 'admin@example.com', rbacIdentity: 'railgrid:user:u1' }
+    const members = [
+      { userId: 'u2', email: 'bob@example.com', displayName: 'Bob Builder', rbacIdentity: 'railgrid:bob-id' },
+      { userId: 'u3', email: 'carol@example.com' },
+    ]
+    expect(authorLabel('oidc:admin@example.com', me, members)).toBe('You')
+    expect(authorLabel('u1', me, members)).toBe('You')
+    expect(authorLabel('railgrid:user:u1', me, members)).toBe('You')
+    expect(authorLabel('', me, members)).toBe('You')
+    expect(authorLabel('railgrid:bob-id', me, members)).toBe('Bob Builder')
+    expect(authorLabel('oidc:bob@example.com', me, members)).toBe('Bob Builder')
+    expect(authorLabel('u3', me, members)).toBe('carol@example.com')
+    expect(authorLabel('railgrid:unknown', me, members)).toBe('unknown')
+    expect(authorLabel('', me, members, { visibility: 'private' })).toBe('You')
+    expect(authorLabel('', me, members, { visibility: 'shared' })).toBe('Unknown sender')
+    expect(authorLabel('', me, members, { visibility: 'shared', optimistic: true })).toBe('You')
+    expect(authorLabel('channel/slack:admin@example.com', me, members)).toBe('channel/slack:admin@example.com')
+  })
+
+  it('determines message ownership with optimistic and visibility rules', () => {
+    const me = { id: 'u1', email: 'admin@example.com', rbacIdentity: 'railgrid:user:u1' }
+    expect(isOwnMessageAuthor(undefined, me, { optimistic: true })).toBe(true)
+    expect(isOwnMessageAuthor('other', me, { optimistic: true })).toBe(true)
+    expect(isOwnMessageAuthor('', me, { visibility: 'private' })).toBe(true)
+    expect(isOwnMessageAuthor('', me, { visibility: 'shared' })).toBe(false)
+    expect(isOwnMessageAuthor('oidc:admin@example.com', me, { visibility: 'shared' })).toBe(true)
+    expect(isOwnMessageAuthor('railgrid:user:u1', me, { visibility: 'shared' })).toBe(true)
+    expect(isOwnMessageAuthor('railgrid:bob', me, { visibility: 'shared' })).toBe(false)
+    expect(isOwnMessageAuthor('channel/slack:admin@example.com', me, { visibility: 'shared' })).toBe(false)
+    expect(isOwnMessageAuthor('system:serviceaccount:default:u1', me, { visibility: 'shared' })).toBe(false)
+  })
+
+  it('enriches user rbacIdentity from directory members without overwriting an existing value', () => {
+    const members = [
+      { userId: 'u1', email: 'admin@example.com', rbacIdentity: 'railgrid:user:u1' },
+      { userId: 'u2', email: 'bob@example.com', rbacIdentity: 'oidc:bob-sub' },
+    ]
+    expect(enrichUserWithDirectory(null, members)).toBeNull()
+    expect(enrichUserWithDirectory({ id: 'U1' }, members)).toEqual({ id: 'U1', rbacIdentity: 'railgrid:user:u1' })
+    expect(enrichUserWithDirectory({ email: 'BOB@example.com' }, members)).toEqual({ email: 'BOB@example.com', rbacIdentity: 'oidc:bob-sub' })
+    const withExisting = { id: 'u1', rbacIdentity: 'custom:u1' }
+    expect(enrichUserWithDirectory(withExisting, members)).toBe(withExisting)
+  })
+
+  it('does not place an untagged optimistic message above another user turn in a shared session', () => {
+    const me = { id: 'u1', email: 'admin@example.com', rbacIdentity: 'oidc:admin-sub' }
+    const turns = new Map([
+      ['t-bob', { actor: 'oidc:bob-sub' }],
+      ['t-me', { actor: 'oidc:admin-sub' }],
+    ])
+    const pending = [{ id: 'opt-1', content: 'My prompt', createdAt: '2026-12-30T18:00:01Z', actorID: 'admin@example.com' }]
+    expect(
+      mergeOptimistic([assistant('turn:t-bob', 't-bob', { streaming: true })], pending, { turns, user: me, visibility: 'shared' }).map(m => m.id),
+    ).toEqual(['turn:t-bob', 'opt-1'])
+    expect(
+      mergeOptimistic([assistant('turn:t-me', 't-me', { streaming: true })], pending, { turns, user: me, visibility: 'shared' }).map(m => m.id),
+    ).toEqual(['opt-1', 'turn:t-me'])
   })
 })
 
@@ -399,6 +451,7 @@ describe('optimistic messages', () => {
     expect(merged[0].attachments).toEqual(['att-1'])
     expect(merged[0].skills).toEqual(['system:grill-me'])
     expect(merged[0].contentParts).toEqual(inline)
+    expect(merged[0].optimistic).toBe(true)
   })
 })
 

@@ -66,6 +66,7 @@ import { formatToolLabel } from '../toolLabel'
 
 const props = withDefaults(defineProps<{
   message: ChatMessage
+  isSelf?: boolean
   authorLabel?: string
   announce?: boolean
   questionDocked?: boolean
@@ -117,7 +118,7 @@ const props = withDefaults(defineProps<{
   reconnecting?: boolean
   /** What a waiting turn is paused on (approval vs user question). */
   waitingOn?: 'approval' | 'question'
-}>(), { appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, loadAttachmentByID: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenAttachmentInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined, fileLinks: undefined, canOpenFile: false, planReviewActive: false, planReviewBusy: false, planReviewDisabled: false, planReviewShortcutEnabled: false, stopping: false, reconnecting: false, waitingOn: undefined })
+}>(), { isSelf: false, appTheme: 'light', announce: false, approvalBusy: undefined, showRunLink: true, attachmentReceipts: () => [], foreignAttachments: 0, loadAttachment: undefined, loadAttachmentByID: undefined, canOpenUiInWorkbench: false, canOpenProjectInWorkbench: false, canOpenAttachmentInWorkbench: false, canOpenSkill: false, subagents: () => [], showThinking: undefined, fileLinks: undefined, canOpenFile: false, planReviewActive: false, planReviewBusy: false, planReviewDisabled: false, planReviewShortcutEnabled: false, stopping: false, reconnecting: false, waitingOn: undefined })
 const emit = defineEmits<{
   approval: [detail: { inboxID: string; decision: 'approve' | 'deny' | 'answer'; response?: QuestionReply; optionID?: string }]
   'view-run': [runID: string]
@@ -1074,6 +1075,7 @@ onBeforeUnmount(() => {
       class="agents-ai-message"
       :id="message.id"
       :role="message.role"
+      :self="message.role === 'user' && isSelf"
       :copy-text="messageCopyText"
       :bubble="message.role === 'user' && (userHasBubbleContent || message.questionPrompt !== undefined)"
       :aria-label="message.role === 'user' ? `Message from ${messageAuthor}` : 'Assistant message'"

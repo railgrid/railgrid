@@ -44,3 +44,26 @@ describe('agents addon stylesheet code cascade', () => {
     expect(withoutBaseLayers).not.toMatch(/\.agents-body\s+code\b/)
   })
 })
+
+describe('agents addon self user bubble contrast overrides', () => {
+  it('scopes inline chip and question history overrides under .k-ai-message--user-self', () => {
+    expect(styleSource).toMatch(
+      /railgrid-addon-agents\s+\.k-ai-message--user-self\s+\.agents-inline-skill[\s\S]*?background:\s*rgba\(255,\s*255,\s*255,\s*0\.16\);[\s\S]*?color:\s*#ffffff;/,
+    )
+    expect(styleSource).toMatch(
+      /railgrid-addon-agents\s+\.k-ai-message--user-self\s+\.agents-inline-command[\s\S]*?railgrid-addon-agents\s+\.k-ai-message--user-self\s+\.agents-inline-quote/,
+    )
+    expect(styleSource).toMatch(
+      /railgrid-addon-agents\s+\.k-ai-message--user-self\s+\.agents-inline-skill__icon,\s*railgrid-addon-agents\s+\.k-ai-message--user-self\s+\.agents-inline-command__icon\s*\{\s*color:\s*rgba\(255,\s*255,\s*255,\s*0\.9\);/,
+    )
+    expect(styleSource).toMatch(
+      /railgrid-addon-agents\s+\.k-ai-message--user-self\s+\.agents-question-history\s+\.agents-answer-context\s*\{\s*color:\s*rgba\(255,\s*255,\s*255,\s*0\.78\);/,
+    )
+    expect(styleSource).toMatch(
+      /railgrid-addon-agents\s+\.k-ai-message--user-self\s+\.agents-question-history\s+\.agents-body\s*\{\s*color:\s*#ffffff;/,
+    )
+    expect(styleSource).toMatch(
+      /railgrid-addon-agents\s+\.k-ai-message--user-self\s+\.agents-question-history\s+\.agents-body\.is-skipped\s*\{\s*color:\s*rgba\(255,\s*255,\s*255,\s*0\.76\);/,
+    )
+  })
+})

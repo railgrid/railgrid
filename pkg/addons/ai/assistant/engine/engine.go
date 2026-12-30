@@ -916,19 +916,12 @@ func (e *Engine) StartTurnWithItem(ctx context.Context, scope assistant.Scope, v
 	return e.startTurn(ctx, scope, viewer, sessionID, req, true)
 }
 
-func (e *Engine) openingInputItem(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID, turnID string) *assistant.Item {
-	snap, err := e.cfg.Store.SessionSnapshot(ctx, scope, viewer, sessionID, store.ListOptions{Limit: 32})
+func (e *Engine) openingInputItem(ctx context.Context, scope assistant.Scope, sessionID, turnID string) *assistant.Item {
+	item, err := e.cfg.Store.GetItem(ctx, scope.Cluster, sessionID, inputItemID(turnID))
 	if err != nil {
 		return nil
 	}
-	wantID := inputItemID(turnID)
-	for i := range snap.Items {
-		if snap.Items[i].ID == wantID {
-			item := snap.Items[i]
-			return &item
-		}
-	}
-	return nil
+	return &item
 }
 
 func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest, wantItem bool) (assistant.Turn, *assistant.Item, error) {
@@ -967,7 +960,7 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 		if !wantItem {
 			return view(turn), nil, nil
 		}
-		return view(turn), e.openingInputItem(ctx, scope, viewer, sessionID, turn.ID), nil
+		return view(turn), e.openingInputItem(ctx, scope, sessionID, turn.ID), nil
 	}
 	for _, id := range req.Attachments {
 		if _, err := e.cfg.Store.BindAttachment(ctx, scope, id, sessionID, turn.ID); err != nil {
@@ -1029,7 +1022,11 @@ func (e *Engine) Steer(ctx context.Context, scope assistant.Scope, viewer assist
 	if req.ClientRequestID != "" {
 		id = "s-" + active.ID + "-" + req.ClientRequestID
 	}
-	data, _ := json.Marshal(steerData{Steer: true})
+	actor := viewer.User
+	if actor == "" && viewer.System {
+		actor = "system"
+	}
+	data, _ := json.Marshal(steerData{Steer: true, Actor: actor})
 	item, err := e.cfg.Store.AppendItem(ctx, assistant.Item{
 		Cluster: scope.Cluster, SessionID: sessionID, ID: id, TurnID: active.ID,
 		Type: assistant.ItemUserMessage, Role: string(runtime.RoleUser), Status: assistant.ItemCompleted,

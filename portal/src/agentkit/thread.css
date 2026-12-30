@@ -692,6 +692,10 @@
   font-size: 12px;
 }
 
+.k-ai-message--user-self .k-ai-thread__question-prompt {
+  color: rgba(255, 255, 255, 0.78);
+}
+
 .k-ai-thread__tool-slot-list {
   display: grid;
   gap: 8px;

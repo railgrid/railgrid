@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 106;
+  --railgrid-agent-ui-version: 107;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 720px;
   --k-ai-pane-enter-duration: 280ms;
@@ -1413,6 +1413,21 @@ html.light .k-ai-conversation-layout {
   font-size: 14px;
   line-height: 1.55;
   box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary, #14152a) 4%, transparent);
+}
+.k-ai-message--user-self .k-ai-message__content--bubble {
+  background: #5b3fd4;
+  border-color: #6a4ee0;
+  color: #ffffff;
+}
+html.light .k-ai-message--user-self .k-ai-message__content--bubble {
+  background: var(--color-accent, #6b48e8);
+  border-color: var(--color-accent, #6b48e8);
+  color: #ffffff;
+}
+.k-ai-message--user-self .k-ai-message__content--bubble ::selection,
+.k-ai-message--user-self .k-ai-message__content--bubble::selection {
+  background: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
 }
 .k-ai-message-metadata {
   display: inline-flex;

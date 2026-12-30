@@ -1011,6 +1011,23 @@ func (s *Store) UpdateItem(ctx context.Context, item assistant.Item) (assistant.
 	return saved, nil
 }
 
+func (s *Store) GetItem(ctx context.Context, cluster, sessionID, id string) (assistant.Item, error) {
+	if err := storeutil.Required("cluster", cluster, "session id", sessionID, "item id", id); err != nil {
+		return assistant.Item{}, err
+	}
+	item, err := scanItem(s.db.QueryRowContext(ctx, `
+		SELECT `+itemColumns+` FROM assistant_items
+		WHERE cluster = $1 AND session_id = $2 AND id = $3`,
+		cluster, sessionID, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return assistant.Item{}, fmt.Errorf("item %s: %w", id, store.ErrNotFound)
+	}
+	if err != nil {
+		return assistant.Item{}, fmt.Errorf("get item: %w", err)
+	}
+	return item, nil
+}
+
 func listItems(ctx context.Context, q querier, cluster, sessionID string, opts store.ListOptions) ([]assistant.Item, error) {
 	limit := store.ClampLimit(opts.Limit)
 	if opts.Before > 0 {

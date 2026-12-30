@@ -725,7 +725,11 @@ export function useAgentThread(
 
   const messages = computed(() => {
     void state.value.version
-    return mergeOptimistic(project(state.value), optimistic.value)
+    return mergeOptimistic(project(state.value), optimistic.value, {
+      turns: state.value.turns,
+      user: ctx.value?.user,
+      visibility: state.value.session?.visibility,
+    })
   })
 
   const citedObjects = computed(() => {

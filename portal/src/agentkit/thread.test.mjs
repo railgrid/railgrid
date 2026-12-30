@@ -357,8 +357,8 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 106\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*106;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 107\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*107;/)
   assert.match(agentUICss, /\.k-ai-message:has\(\.k-ai-timestamp :focus-visible, \.k-ai-message-hover-action:focus-visible\)/)
   assert.doesNotMatch(agentUICss, /\.k-ai-message:focus-within\s+\.k-ai-message-hover-action\b/)
   assert.match(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow:\s*visible;/)
@@ -1682,5 +1682,153 @@ test('mergeOptimistic keeps user message above Thinking placeholder across apply
       { id: 'opt-2', role: 'user' },
       { id: 'turn:t2', role: 'assistant' },
     ],
+  )
+  assert.equal(turn2Optimistic.find(m => m.id === 'opt-2')?.optimistic, true)
+})
+
+test('isOwnMessageAuthor and authorLabel resolve self, directory names, and fallbacks', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests, './sessionFreshness': sessionFreshness })
+  const view = await load('thread/view.ts', { '../composer': composer, '../conversation': conversation, './reducer': reducer })
+  const me = { id: 'u-1', email: 'Alice@Example.com', rbacIdentity: 'railgrid:alice-id' }
+  const directory = [
+    { userId: 'u-1', email: 'alice@example.com', displayName: 'Alice A', rbacIdentity: 'railgrid:alice-id' },
+    { userId: 'u-2', email: 'bob@example.com', displayName: '  Bob Builder  ', rbacIdentity: 'oidc:bob-sub' },
+    { userId: 'u-3', email: 'carol@example.com', displayName: '   ' },
+    { userId: 'u-4' },
+  ]
+
+  // Optimistic sends are always self.
+  assert.equal(view.isOwnMessageAuthor('railgrid:someone-else', me, { visibility: 'shared', optimistic: true }), true)
+  assert.equal(view.isOwnMessageAuthor('', null, { visibility: 'shared', optimistic: true }), true)
+
+  // Missing actor is self only in private threads.
+  assert.equal(view.isOwnMessageAuthor('', me, { visibility: 'private' }), true)
+  assert.equal(view.isOwnMessageAuthor('   ', me, { visibility: 'shared' }), false)
+  assert.equal(view.isOwnMessageAuthor(undefined, me), false)
+
+  // Case-insensitive exact and :suffix matching on rbacIdentity, email, and id.
+  assert.equal(view.isOwnMessageAuthor('RAILGRID:ALICE-ID', me), true)
+  assert.equal(view.isOwnMessageAuthor('oidc:alice@example.com', me), true)
+  assert.equal(view.isOwnMessageAuthor('u-1', me), true)
+  assert.equal(view.isOwnMessageAuthor('tenant:u-1', me), true)
+  assert.equal(view.isOwnMessageAuthor('malice@example.com', me), false)
+  assert.equal(view.isOwnMessageAuthor('channel/slack:alice@example.com', me), false)
+  assert.equal(view.isOwnMessageAuthor('CHANNEL/slack:u-1', me), false)
+  assert.equal(view.isOwnMessageAuthor('system:serviceaccount:default:u-1', me), false)
+  assert.equal(view.isOwnMessageAuthor('SYSTEM:serviceaccount:default:alice@example.com', me), false)
+  assert.equal(view.isOwnMessageAuthor('channel/slack:alice-id', { id: 'u-1', rbacIdentity: 'channel/slack:alice-id' }), true)
+  assert.equal(view.isOwnMessageAuthor('system:serviceaccount:default:u-1', { id: 'u-1', rbacIdentity: 'system:serviceaccount:default:u-1' }), true)
+  assert.equal(view.isOwnMessageAuthor('railgrid:bob-sub', { id: '   ', email: '', rbacIdentity: '' }), false)
+
+  // authorLabel returns 'You' for self/empty (except shared empty actor -> 'Unknown sender'), directory displayName/email for others, or formatted actor fallback.
+  assert.equal(view.authorLabel('', me, directory), 'You')
+  assert.equal(view.authorLabel('', me, directory, { visibility: 'private' }), 'You')
+  assert.equal(view.authorLabel('', me, directory, { visibility: 'shared' }), 'Unknown sender')
+  assert.equal(view.authorLabel('', me, directory, { visibility: 'shared', optimistic: true }), 'You')
+  assert.equal(view.authorLabel('channel/slack:bob@example.com', me, directory, { visibility: 'shared' }), 'channel/slack:bob@example.com')
+  assert.equal(view.authorLabel('system:serviceaccount:default:u-1', me, directory, { visibility: 'shared' }), 'system:serviceaccount:default:u-1')
+  assert.equal(view.authorLabel('system:serviceaccount:default:u-2', me, directory, { visibility: 'shared' }), 'system:serviceaccount:default:u-2')
+  assert.equal(view.authorLabel('oidc:alice@example.com', me, directory), 'You')
+  assert.equal(view.authorLabel('railgrid:alice-id', me, directory), 'You')
+  assert.equal(view.authorLabel('OIDC:BOB-SUB', me, directory), 'Bob Builder')
+  assert.equal(view.authorLabel('oidc:bob@example.com', me, directory), 'Bob Builder')
+  assert.equal(view.authorLabel('u-2', me, directory), 'Bob Builder')
+  assert.equal(view.authorLabel('railgrid:carol@example.com', me, directory), 'carol@example.com')
+  assert.equal(view.authorLabel('u-4', me, directory), 'u-4')
+  assert.equal(view.authorLabel('railgrid:Dana', me, directory), 'Dana')
+  assert.equal(view.authorLabel('oidc:dave@example.com', me), 'oidc:dave@example.com')
+})
+
+test('reducer prefers steered item data.actor over turn.actor', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests, './sessionFreshness': sessionFreshness })
+  const state = reducer.emptyChatState('s-steer-actor')
+  reducer.applyTurn(state, { id: 't1', sessionID: 's-steer-actor', actor: 'railgrid:alice', status: 'running', createdAt: '2026-12-30T17:00:00Z' })
+  reducer.applyItems(state, [
+    { sessionID: 's-steer-actor', seq: 1, id: 'u1', turnID: 't1', type: 'user_message', role: 'user', status: 'completed', content: 'Start', createdAt: '2026-12-30T17:00:00Z' },
+    { sessionID: 's-steer-actor', seq: 2, id: 's1', turnID: 't1', type: 'user_message', role: 'user', status: 'completed', content: 'Steer by Bob', data: { steer: true, actor: '  railgrid:bob  ' }, createdAt: '2026-12-30T17:00:01Z' },
+    { sessionID: 's-steer-actor', seq: 3, id: 's2', turnID: 't1', type: 'user_message', role: 'user', status: 'completed', content: 'Blank steer actor', data: { steer: true, actor: '   ' }, createdAt: '2026-12-30T17:00:02Z' },
+  ])
+  const users = reducer.project(state).filter(m => m.role === 'user')
+  assert.deepEqual(
+    users.map(m => ({ id: m.id, steer: Boolean(m.steer), actorID: m.actorID })),
+    [
+      { id: 'u1', steer: false, actorID: 'railgrid:alice' },
+      { id: 's1', steer: true, actorID: 'railgrid:bob' },
+      { id: 's2', steer: true, actorID: 'railgrid:alice' },
+    ],
+  )
+})
+
+test('AIMessage, AIConversationTurn, AgentThread, and agent-ui.css wire binary self bubble styling', async () => {
+  const aiMessageSrc = await readFile(path.join(here, 'AIMessage.vue'), 'utf8')
+  const turnSrc = await readFile(path.join(here, 'AIConversationTurn.vue'), 'utf8')
+  const threadSrc = await readFile(path.join(here, 'AgentThread.vue'), 'utf8')
+  const cssSrc = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
+  const threadCssSrc = await readFile(path.join(here, 'thread.css'), 'utf8')
+
+  assert.match(aiMessageSrc, /self\?:\s*boolean/)
+  assert.match(aiMessageSrc, /self:\s*false/)
+  assert.match(aiMessageSrc, /'k-ai-message--user-self':\s*role === 'user' && self/)
+  assert.match(aiMessageSrc, /<span class="k-ai-message-copy-feedback k-ai-message-hover-action" role="status" aria-live="polite">\{\{ copyStatus \}\}<\/span>/)
+  assert.match(cssSrc, /\.k-ai-message--copy-error \.k-ai-message-hover-action\s*\{\s*opacity:\s*1;\s*\}/)
+
+  assert.match(turnSrc, /self:\s*\{\s*type:\s*Boolean,\s*default:\s*false\s*\}/)
+  assert.match(turnSrc, /self:\s*props\.self/)
+
+  assert.match(threadSrc, /import\s+\{\s*enrichUserWithDirectory,\s*isOwnMessageAuthor\s*\}\s+from\s+'\.\/thread\/view'/)
+  assert.match(threadSrc, /import\s+\{\s*useWorkspaceDirectory\s*\}\s+from\s+'\.\.\/portalkit\/workspaceDirectory'/)
+  assert.match(threadSrc, /const directory = useWorkspaceDirectory\(\(\) => props\.thread\.ctx\.value\)/)
+  assert.match(threadSrc, /const currentUserWithRbac = computed\(\(\) =>\s*enrichUserWithDirectory\(/)
+  assert.match(threadSrc, /const activeSessionVisibility = computed/)
+  assert.match(threadSrc, /:self="isOwnMessageAuthor\(message\.actorID, currentUserWithRbac, \{ visibility: activeSessionVisibility, optimistic: message\.optimistic \}\)"/)
+
+  assert.match(cssSrc, /\.k-ai-message--user-self \.k-ai-message__content--bubble\s*\{\s*background:\s*#5b3fd4;\s*border-color:\s*#6a4ee0;\s*color:\s*#ffffff;\s*\}/)
+  assert.match(cssSrc, /html\.light \.k-ai-message--user-self \.k-ai-message__content--bubble\s*\{\s*background:\s*var\(--color-accent, #6b48e8\);\s*border-color:\s*var\(--color-accent, #6b48e8\);\s*color:\s*#ffffff;\s*\}/)
+  assert.match(cssSrc, /\.k-ai-message--user-self \.k-ai-message__content--bubble ::selection,\s*\.k-ai-message--user-self \.k-ai-message__content--bubble::selection\s*\{\s*background:\s*rgba\(255, 255, 255, 0\.28\);\s*color:\s*#ffffff;\s*\}/)
+  assert.match(threadCssSrc, /\.k-ai-message--user-self \.k-ai-thread__question-prompt\s*\{\s*color:\s*rgba\(255, 255, 255, 0\.78\);\s*\}/)
+})
+
+test('enrichUserWithDirectory enriches by userId or email and preserves existing rbacIdentity', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests, './sessionFreshness': sessionFreshness })
+  const view = await load('thread/view.ts', { '../composer': composer, '../conversation': conversation, './reducer': reducer })
+  const members = [
+    { userId: 'u-1', email: 'alice@example.com', rbacIdentity: '  oidc:sub-alice  ' },
+    { userId: 'u-2', email: 'bob@example.com', rbacIdentity: 'railgrid:bob-sub' },
+  ]
+  assert.equal(view.enrichUserWithDirectory(null, members), null)
+  assert.deepEqual(
+    view.enrichUserWithDirectory({ id: 'U-1', email: 'other@example.com' }, members),
+    { id: 'U-1', email: 'other@example.com', rbacIdentity: 'oidc:sub-alice' },
+  )
+  assert.deepEqual(
+    view.enrichUserWithDirectory({ id: 'missing', email: 'BOB@Example.com' }, members),
+    { id: 'missing', email: 'BOB@Example.com', rbacIdentity: 'railgrid:bob-sub' },
+  )
+  const existing = { id: 'u-1', email: 'alice@example.com', rbacIdentity: 'existing:id' }
+  assert.equal(view.enrichUserWithDirectory(existing, members), existing)
+  const noMatch = { id: 'u-9', email: 'carol@example.com' }
+  assert.equal(view.enrichUserWithDirectory(noMatch, members), noMatch)
+  assert.equal(view.enrichUserWithDirectory(noMatch, []), noMatch)
+})
+
+test('mergeOptimistic skips collaborator streaming tail turns in shared sessions', async () => {
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests, './sessionFreshness': sessionFreshness })
+  const view = await load('thread/view.ts', { '../composer': composer, '../conversation': conversation, './reducer': reducer })
+  const alice = { id: 'u-alice', email: 'alice@example.com', rbacIdentity: 'oidc:alice-sub' }
+  const turns = new Map([
+    ['t-bob', { actor: 'railgrid:bob-sub' }],
+    ['t-alice', { actor: 'oidc:alice-sub' }],
+  ])
+  const bobTail = [{ id: 'turn:t-bob', role: 'assistant', content: '', createdAt: '2026-12-30T18:00:00Z', turnID: 't-bob', streaming: true, tools: [] }]
+  const aliceTail = [{ id: 'turn:t-alice', role: 'assistant', content: '', createdAt: '2026-12-30T18:00:00Z', turnID: 't-alice', streaming: true, tools: [] }]
+  const pending = [{ id: 'opt-1', content: 'Alice question', createdAt: '2026-12-30T18:00:01Z', actorID: 'alice@example.com' }]
+
+  assert.deepEqual(
+    view.mergeOptimistic(bobTail, pending, { turns, user: alice, visibility: 'shared' }).map(m => m.id),
+    ['turn:t-bob', 'opt-1'],
+  )
+  assert.deepEqual(
+    view.mergeOptimistic(aliceTail, pending, { turns, user: alice, visibility: 'shared' }).map(m => m.id),
+    ['opt-1', 'turn:t-alice'],
   )
 })

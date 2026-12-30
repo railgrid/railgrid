@@ -2091,6 +2091,88 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     }
   })
 
+  it('allows canShareEntry when createdBy matches only via workspace directory rbacIdentity', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'general-assistant', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'General Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const rbacThread = {
+        id: 'priv-rbac', title: 'RBAC thread', createdBy: 'oidc:sub-alice', visibility: 'private' as const,
+        eventSeq: 2, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const otherThread = {
+        id: 'priv-other', title: 'Other thread', createdBy: 'oidc:sub-bob', visibility: 'private' as const,
+        eventSeq: 2, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeFetch = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          members: [
+            { userId: 'u-1', email: 'alice@example.com', displayName: 'Alice', role: 'member', rbacIdentity: 'oidc:sub-alice' },
+            { userId: 'u-2', email: 'bob@example.com', displayName: 'Bob', role: 'member', rbacIdentity: 'oidc:sub-bob' },
+          ],
+        }),
+      }))
+      const fakeApi = {
+        cluster: 'c-1',
+        ctx: { cluster: 'c-1', fetch: fakeFetch, user: { id: 'u-1', email: 'alice@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [rbacThread, otherThread],
+        })),
+        editSession: vi.fn(async () => rbacThread),
+        discardSession: vi.fn(async () => {}),
+      }
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: undefined, threadId: undefined },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        canShareEntry: (entry: { agentName: string; agentDisplayName: string; session: typeof rbacThread }) => boolean
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      expect(setupState.canShareEntry({ agentName: 'general-assistant', agentDisplayName: 'General Assistant', session: rbacThread })).toBe(true)
+      expect(setupState.canShareEntry({ agentName: 'general-assistant', agentDisplayName: 'General Assistant', session: otherThread })).toBe(false)
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    }
+  })
+
   it('handles unpinning to own folder without editSession, rolls back failed drags, preserves snapshot settings on promote, and guards live running side questions', async () => {
     const storeMap = new Map<string, string>()
     const memStorage = {
