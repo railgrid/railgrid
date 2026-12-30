@@ -2,14 +2,36 @@
 
 <div class="theme-panel">
   <h1 class="theme-heading">Authorization code</h1>
-  <p class="dex-subtitle">Paste this into your application to finish signing in.</p>
-  <div class="code-section">
-    <div class="theme-form-label">
-      <label for="auth-code">Code</label>
-    </div>
-    <input type="text" id="auth-code" class="theme-form-input" value="{{ .Code }}" readonly onclick="this.select();" />
-    <p class="dex-footer-text">Click the code to select it.</p>
+  <p class="dex-subtitle">Paste this code into your application to finish signing in.</p>
+  <div id="auth-code" class="oob-code">{{ .Code }}</div>
+  <div class="form-actions">
+    <button id="copy-code" type="button" class="dex-btn theme-btn--primary">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+        <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>
+        <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+      </svg>
+      <span id="copy-code-label">Copy code</span>
+    </button>
   </div>
 </div>
+
+<script type="text/javascript">
+  (function () {
+    var btn = document.querySelector('#copy-code');
+    var codeEl = document.querySelector('#auth-code');
+    var label = document.querySelector('#copy-code-label');
+    if (!btn || !codeEl || !label) return;
+    btn.addEventListener('click', function () {
+      var text = codeEl.textContent || '';
+      var done = function () {
+        label.textContent = 'Copied';
+        setTimeout(function () { label.textContent = 'Copy code'; }, 2000);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(function () {});
+      }
+    });
+  })();
+</script>
 
 {{ template "footer.html" . }}

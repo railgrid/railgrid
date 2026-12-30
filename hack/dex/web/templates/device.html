@@ -4,23 +4,32 @@
   <h1 class="theme-heading">Authorize device</h1>
   <p class="dex-subtitle">Enter the code shown on your device.</p>
   <form method="post" action="{{ .PostURL }}">
+    {{ if .Invalid }}
+    <div id="login-error" class="dex-error-box dex-alert" role="alert" aria-live="assertive" aria-atomic="true">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+        <circle cx="12" cy="12" r="10"/>
+        <line x1="12" y1="8" x2="12" y2="12"/>
+        <line x1="12" y1="16" x2="12.01" y2="16"/>
+      </svg>
+      <span>That code is invalid or expired. Check the value on your device and try again.</span>
+    </div>
+    {{ end }}
+
     <div class="theme-form-row">
       <div class="theme-form-label">
         <label for="user_code">Device code</label>
       </div>
-      {{ if( .UserCode  )}}
-      <input required id="user_code" name="user_code" type="text" class="theme-form-input" autocomplete="off" value="{{.UserCode}}" {{ if .Invalid }} autofocus aria-invalid="true" aria-describedby="login-error" aria-errormessage="login-error" {{ end }}/>
+      {{ if .UserCode }}
+      <input required id="user_code" name="user_code" type="text" class="theme-form-input" autocomplete="off" value="{{ .UserCode }}" {{ if .Invalid }} autofocus aria-invalid="true" aria-describedby="login-error code-hint" aria-errormessage="login-error" {{ else }} aria-describedby="code-hint" {{ end }}/>
       {{ else }}
-      <input required id="user_code" name="user_code" type="text" class="theme-form-input" placeholder="XXXX-XXXX" autocomplete="off"  {{ if .Invalid }} autofocus aria-invalid="true" aria-describedby="login-error" aria-errormessage="login-error" {{ end }}/>
+      <input required id="user_code" name="user_code" type="text" class="theme-form-input" placeholder="XXXX-XXXX" autocomplete="off" {{ if .Invalid }} autofocus aria-invalid="true" aria-describedby="login-error code-hint" aria-errormessage="login-error" {{ else }} aria-describedby="code-hint" {{ end }}/>
       {{ end }}
+      <p id="code-hint" class="field-hint">Hyphens, spaces, and letter case are optional.</p>
     </div>
 
-    {{ if .Invalid }}
-    <div id="login-error" class="dex-error-box" role="alert" aria-live="assertive" aria-atomic="true">
-      That code is invalid or expired — check the value on your device and try again.
+    <div class="form-actions">
+      <button id="submit-login" type="submit" class="dex-btn theme-btn--primary">Verify code</button>
     </div>
-    {{ end }}
-    <button id="submit-login" type="submit" class="dex-btn theme-btn--primary">Verify code</button>
   </form>
 </div>
 
