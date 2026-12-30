@@ -193,6 +193,28 @@ test('sendTurn and subscribeEvents stream frames and attach fallback seq/type', 
   assert.equal(events[0].turnID, 't-9')
 })
 
+test('sendTurnWithItem returns both turn and opening item while sendTurn keeps returning turn', async () => {
+  const openingItem = { id: 'u-t-10', turnID: 't-10', type: 'user_message', status: 'completed', seq: 1, content: 'Hello' }
+  const client = createAgentChatClient({
+    cluster: 'c1',
+    fetch: async (url) => {
+      if (url.endsWith('/turn')) {
+        return jsonResponse({ result: { turn: { id: 't-10', status: 'running' }, item: openingItem } })
+      }
+      throw new Error(`unexpected url ${url}`)
+    },
+  }, 'helper')
+
+  const withItem = await client.sendTurnWithItem('s-1', 'Hello', { clientRequestID: 'req-10' })
+  assert.deepEqual(withItem, { turn: { id: 't-10', status: 'running' }, item: openingItem })
+
+  const bareTurn = await client.sendTurn('s-1', 'Hello', { clientRequestID: 'req-10' })
+  assert.deepEqual(bareTurn, { id: 't-10', status: 'running' })
+
+  const { sendTurn } = client
+  assert.deepEqual(await sendTurn('s-1', 'Hello', { clientRequestID: 'req-10' }), { id: 't-10', status: 'running' })
+})
+
 test('projectAgentTurns excludes reasoning/notice items and falls back on empty tool content', () => {
   const turns = projectAgentTurns([
     { id: 'u1', turnID: 't1', type: 'user_message', status: 'completed', content: 'Hi' },

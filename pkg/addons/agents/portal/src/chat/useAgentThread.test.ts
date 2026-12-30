@@ -227,6 +227,64 @@ describe('useAgentThread composable', () => {
     expect(String(createPayloads[0]?.id)).toMatch(/^chat-/)
     expect(createdSessions).toEqual([thread.sessionID.value])
     expect(thread.messages.value.some(m => m.role === 'user' && m.content === 'Compare revenue by franchise')).toBe(true)
+    expect(thread.messages.value.map(m => m.role)).toEqual(['user', 'assistant'])
+
+    scope.stop()
+  })
+
+  it('applies opening user_message item returned from POST .../turn immediately before SSE delivers it', async () => {
+    const scope = effectScope()
+    const ctxRef = ref(makeCtx(async (input, init) => {
+      const url = String(input)
+      const body = init?.body ? JSON.parse(String(init.body)) as { input?: Record<string, unknown> } : null
+      if (url.endsWith('/sessions')) {
+        return jsonResponse({ result: { items: [] } })
+      }
+      if (url.endsWith('/create-session')) {
+        return jsonResponse({
+          result: {
+            id: String(body?.input?.id ?? 's-item'),
+            createdBy: 'analyst@railgrid.ai',
+            visibility: 'private',
+            eventSeq: 0,
+            itemSeq: 0,
+            createdAt: '2026-12-30T16:00:00Z',
+            updatedAt: '2026-12-30T16:00:00Z',
+          },
+        })
+      }
+      if (url.includes('/events')) {
+        return sseResponse([], true)
+      }
+      if (url.endsWith('/turn')) {
+        return jsonResponse({
+          result: {
+            turn: { id: 't-item', sessionID: String(body?.input?.sessionID), actor: 'analyst@railgrid.ai', status: 'running', createdAt: '2026-12-30T16:00:01Z' },
+            item: {
+              id: 'u-t-item',
+              sessionID: String(body?.input?.sessionID),
+              turnID: 't-item',
+              type: 'user_message',
+              role: 'user',
+              status: 'completed',
+              seq: 1,
+              content: 'Instant opening message',
+              createdAt: '2026-12-30T16:00:01Z',
+            },
+          },
+        })
+      }
+      throw new Error(`unexpected url ${url}`)
+    }))
+
+    const thread = scope.run(() => useAgentThread(ctxRef, { agent: 'bi-analyst' }))!
+    await flushMicrotasks()
+    await thread.send('Instant opening message')
+
+    expect(thread.messages.value.map(m => ({ id: m.id, role: m.role }))).toEqual([
+      { id: 'u-t-item', role: 'user' },
+      { id: 'turn:t-item', role: 'assistant' },
+    ])
 
     scope.stop()
   })

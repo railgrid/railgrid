@@ -6899,6 +6899,98 @@ describe('stale thread cache freshness preservation on click', () => {
     }
   })
 
+  it('skips the initial snapshot and starts SSE immediately on AgentChat.openSession({ fresh: true })', async () => {
+    clearAllThreadCachesForTest()
+    const openSessionSlice = chatSource.match(/function openSession\(id: string, opts\?: \{ fresh\?: boolean \}\): void \{[\s\S]*?(?=\nfunction hasTriggeredTurns)/)?.[0] ?? ''
+    expect(openSessionSlice).toBeTruthy()
+
+    const compiled = ts.transpileModule(
+      openSessionSlice,
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText
+
+    const scope = effectScope()
+    try {
+      const createdSession = {
+        id: 's-fresh',
+        createdBy: 'u-1',
+        visibility: 'private' as const,
+        title: 'Fresh chat',
+        eventSeq: 0,
+        itemSeq: 0,
+        createdAt: '2026-12-30T16:00:00Z',
+        updatedAt: '2026-12-30T16:00:00Z',
+      }
+      const chat = ref<{ sessionID: string; session?: typeof createdSession; lastSeq: number; turns: Map<string, unknown> } | null>(null)
+      const chatVersion = ref(0)
+      const sessionID = ref('s-fresh')
+      const selectingSessionID = ref('s-fresh')
+      const sessionHydrated = ref(false)
+      const messagesHasSnapshot = ref(false)
+      const loadError = ref('')
+      const followStatus = ref('closed')
+      const hasEarlierMessages = ref(true)
+      const runIDs = ref(new Map<string, string>())
+      const sessions = ref([createdSession])
+      const persistedProjectsBySession = new Map<string, string[]>()
+      const startFollowSpy = vi.fn()
+      const loadWithRetrySpy = vi.fn()
+      const emitSessionProjectsSpy = vi.fn()
+      const emit = vi.fn()
+      const props = reactive({
+        name: 'codex',
+        api: { cluster: 'c-fresh' },
+        selectedSession: createdSession,
+      })
+
+      const runner = scope.run(() => new Function(
+        'props', 'chat', 'chatVersion', 'sessionID', 'selectingSessionID', 'sessionHydrated',
+        'messagesHasSnapshot', 'loadError', 'followStatus', 'hasEarlierMessages', 'runIDs', 'sessions',
+        'persistedProjectsBySession', 'emit', 'getCachedThread', 'putCachedThread', 'invalidateCachedThread',
+        'takeOrJoinPrefetch', 'pickFresherSession', 'mergeSessionMonotonic', 'MAX_SSE_CATCHUP_EVENTS',
+        'SNAPSHOT_LIMIT', 'COLD_SKELETON_DELAY_MS', 'persistCurrentThreadToCache', 'closeFollow',
+        'clearTransientState', 'clearColdSkeletonTimer', 'seedSeenSetsFromState', 'hydrateSnapshotMetadata',
+        'resolveSessionProjects', 'projectsFromSession', 'setSessionProjectsCache', 'emitSessionProjects',
+        'emitUIArtifacts', 'emitSubagents', 'emitPullRequests', 'refreshPullRequests', 'uiArtifactsOf',
+        'subagentsOf', 'startFollow', 'hasTriggeredTurns', 'loadRunLinks', 'emptyChatState',
+        'loadWithRetry', 'applySnapshot', 'oldestItemSeq', 'isFatalStreamError', 'isNotFound', 'isForbidden',
+        'clearPendingTitle',
+        `let follow = null; let coldSkeletonTimer = null; let lastEmittedUISig = ''; let lastEmittedSubagentsSig = ''; let lastEmittedPullRequestsSig = null; let lastEmittedPullRequestsCount = 0; let lastEmittedTurnSig = '';
+        ${compiled}
+        return { openSession }`,
+      )(
+        props, chat, chatVersion, sessionID, selectingSessionID, sessionHydrated,
+        messagesHasSnapshot, loadError, followStatus, hasEarlierMessages, runIDs, sessions,
+        persistedProjectsBySession, emit, getCachedThread, putCachedThread, () => {},
+        () => null, pickFresherSession, mergeSessionMonotonic, MAX_SSE_CATCHUP_EVENTS,
+        1000, 120, () => {}, () => {},
+        () => {}, () => {}, () => {}, () => [],
+        () => [], () => [], () => {}, emitSessionProjectsSpy,
+        () => {}, () => {}, () => {}, () => {}, () => [],
+        () => [], startFollowSpy, () => false, () => {}, emptyChatState,
+        loadWithRetrySpy, () => {}, () => 1, () => false, () => false, () => false,
+        () => {},
+      )) as { openSession: (id: string, opts?: { fresh?: boolean }) => void }
+
+      runner.openSession('s-fresh', { fresh: true })
+
+      expect(loadWithRetrySpy).not.toHaveBeenCalled()
+      expect(emitSessionProjectsSpy).toHaveBeenCalledTimes(1)
+      expect(startFollowSpy).toHaveBeenCalledTimes(1)
+      expect(startFollowSpy.mock.calls[0]?.[2]).toBe('s-fresh')
+      expect(chat.value?.sessionID).toBe('s-fresh')
+      expect(chat.value?.session).toEqual(createdSession)
+      expect(sessionHydrated.value).toBe(true)
+      expect(messagesHasSnapshot.value).toBe(true)
+      expect(hasEarlierMessages.value).toBe(false)
+      expect(selectingSessionID.value).toBe('')
+      expect(getCachedThread('c-fresh', 'codex', 's-fresh')?.state).toStrictEqual(chat.value)
+    } finally {
+      scope.stop()
+      clearAllThreadCachesForTest()
+    }
+  })
+
   it('never regresses updatedAt, sidebar sort order, or threadReadState seen markers on stale onSessionUpdated', async () => {
     const origWindow = globalThis.window
     const hadWindow = 'window' in globalThis

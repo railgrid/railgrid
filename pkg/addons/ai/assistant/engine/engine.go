@@ -906,16 +906,38 @@ type TurnRequest struct {
 // StartTurn admits a turn and runs it detached. A request with a client
 // request id that already started a turn returns that turn.
 func (e *Engine) StartTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest) (assistant.Turn, error) {
+	turn, _, err := e.StartTurnWithItem(ctx, scope, viewer, sessionID, req)
+	return turn, err
+}
+
+// StartTurnWithItem admits a turn like StartTurn and also returns its
+// persisted opening user_message item when available.
+func (e *Engine) StartTurnWithItem(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest) (assistant.Turn, *assistant.Item, error) {
 	return e.startTurn(ctx, scope, viewer, sessionID, req)
 }
 
-func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest) (assistant.Turn, error) {
+func (e *Engine) openingInputItem(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID, turnID string) *assistant.Item {
+	snap, err := e.cfg.Store.SessionSnapshot(ctx, scope, viewer, sessionID, store.ListOptions{Limit: 32})
+	if err != nil {
+		return nil
+	}
+	wantID := inputItemID(turnID)
+	for i := range snap.Items {
+		if snap.Items[i].ID == wantID {
+			item := snap.Items[i]
+			return &item
+		}
+	}
+	return nil
+}
+
+func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, sessionID string, req TurnRequest) (assistant.Turn, *assistant.Item, error) {
 	if strings.TrimSpace(req.Content) == "" {
-		return assistant.Turn{}, fmt.Errorf("%w: a turn needs content", ErrInvalid)
+		return assistant.Turn{}, nil, fmt.Errorf("%w: a turn needs content", ErrInvalid)
 	}
 	session, err := e.actable(ctx, scope, viewer, sessionID)
 	if err != nil {
-		return assistant.Turn{}, err
+		return assistant.Turn{}, nil, err
 	}
 	actor := viewer.User
 	if actor == "" {
@@ -923,15 +945,15 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	}
 	if len(req.Attachments) > 0 {
 		if req.Data, err = withAttachments(req.Data, req.Attachments); err != nil {
-			return assistant.Turn{}, err
+			return assistant.Turn{}, nil, err
 		}
 		if err := e.checkAttachments(ctx, scope, actor, sessionID, req.Attachments); err != nil {
-			return assistant.Turn{}, err
+			return assistant.Turn{}, nil, err
 		}
 	}
 	ck, err := json.Marshal(checkpoint{Scope: scope})
 	if err != nil {
-		return assistant.Turn{}, err
+		return assistant.Turn{}, nil, err
 	}
 	turn, created, err := e.cfg.Store.CreateTurn(ctx, assistant.Turn{
 		Cluster: scope.Cluster, SessionID: sessionID, Actor: actor, Trigger: req.Trigger,
@@ -939,11 +961,14 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 		Status: assistant.TurnQueued, Checkpoint: ck,
 	})
 	if err != nil || !created {
-		return turn, err
+		if err != nil {
+			return assistant.Turn{}, nil, err
+		}
+		return view(turn), e.openingInputItem(ctx, scope, viewer, sessionID, turn.ID), nil
 	}
 	for _, id := range req.Attachments {
 		if _, err := e.cfg.Store.BindAttachment(ctx, scope, id, sessionID, turn.ID); err != nil {
-			return assistant.Turn{}, fmt.Errorf("attachment %s: %w", id, err)
+			return assistant.Turn{}, nil, fmt.Errorf("attachment %s: %w", id, err)
 		}
 	}
 	item, err := e.cfg.Store.AppendItem(ctx, assistant.Item{
@@ -952,7 +977,7 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 		Content: req.Content, Data: req.Data,
 	})
 	if err != nil {
-		return assistant.Turn{}, err
+		return assistant.Turn{}, nil, err
 	}
 	emitStart := func(eventCtx context.Context, t assistant.Turn) error {
 		if err := e.event(eventCtx, scope.Cluster, sessionID, t.ID, "", assistant.EventTurnStarted, map[string]any{"turn": view(t)}); err != nil {
@@ -962,15 +987,15 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	}
 	launched, ok, err := e.launchWith(ctx, turn, nil, emitStart)
 	if err != nil {
-		return assistant.Turn{}, err
+		return assistant.Turn{}, nil, err
 	}
 	if ok {
-		return view(launched), nil
+		return view(launched), &item, nil
 	}
 	if err := emitStart(ctx, turn); err != nil {
-		return assistant.Turn{}, err
+		return assistant.Turn{}, nil, err
 	}
-	return view(turn), nil
+	return view(turn), &item, nil
 }
 
 // SteerRequest is a user message sent into a running turn.

@@ -319,13 +319,17 @@ func (h *handler) verb(name string) verbFunc {
 			if err := decode(raw, &in); err != nil {
 				return nil, err
 			}
-			turn, err := e.StartTurn(ctx, c.scope, c.viewer, in.SessionID, engine.TurnRequest{
+			turn, item, err := e.StartTurnWithItem(ctx, c.scope, c.viewer, in.SessionID, engine.TurnRequest{
 				Content: in.Content, Data: in.Data, ClientRequestID: in.ClientRequestID, Mode: in.Mode, Attachments: in.Attachments,
 			})
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"turn": viewTurn(turn)}, nil
+			out := map[string]any{"turn": viewTurn(turn)}
+			if item != nil {
+				out["item"] = *item
+			}
+			return out, nil
 		}
 	case Steer:
 		return func(ctx context.Context, c *request, raw json.RawMessage) (any, error) {
