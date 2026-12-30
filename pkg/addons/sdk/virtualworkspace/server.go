@@ -312,6 +312,10 @@ func requestAuthenticator(kcp *voucher) authenticator.Request {
 		if !ok {
 			return anonymous, true, nil
 		}
+		if _, ok := discoveryVersion(r.Context()); ok {
+			// Of no workspace, so there is none to authenticate anyone in.
+			return anonymous, true, nil
+		}
 		cluster := genericapirequest.ClusterFrom(r.Context())
 		if cluster == nil {
 			return nil, false, nil

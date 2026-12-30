@@ -179,13 +179,17 @@ func IsClusterID(s string) bool { return clusterIDPattern.MatchString(s) }
 // /clusters/<cluster>/apis/... when Group is empty) and strips
 // /clusters/<cluster>, so the request is a kube API request to the rest of
 // the chain while letting multiple Workspaces with distinct API groups share
-// one server.
+// one server. For all workspaces (/clusters/*) it accepts discovery of the
+// group alone (resolveDiscovery).
 func (w *workspaces) resolveRootPath(ctx context.Context, match framework.PathMatch) (bool, string, context.Context) {
 	rest, ok := strings.CutPrefix(match.Path, w.prefix+"/clusters/")
 	if !ok {
 		return false, "", ctx
 	}
 	cluster, tail, ok := strings.Cut(rest, "/")
+	if ok && cluster == allClusters {
+		return w.resolveDiscovery(ctx, tail)
+	}
 	if !ok || !IsClusterID(cluster) {
 		return false, "", ctx
 	}
@@ -213,8 +217,15 @@ func (w *workspaces) resolveRootPath(ctx context.Context, match framework.PathMa
 //     one of its objects, is not served;
 //   - a file of the micro-frontend: get on that object of UIResource.
 //
+// Discovery for all workspaces (resolveDiscovery) is anyone's to read.
 // Anything else is not the add-on's to serve and is refused.
 func (w *workspaces) Authorize(ctx context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
+	if _, ok := discoveryVersion(ctx); ok {
+		if a.GetVerb() != "get" || a.IsResourceRequest() {
+			return authorizer.DecisionDeny, "not served by this add-on", nil
+		}
+		return authorizer.DecisionAllow, "", nil
+	}
 	cluster := genericapirequest.ClusterFrom(ctx)
 	who := a.GetUser()
 	if cluster == nil || cluster.Name.Empty() || who == nil || !a.IsResourceRequest() || a.GetAPIGroup() != w.group {
@@ -352,6 +363,10 @@ func WithCaller(ctx context.Context, who user.Info) context.Context {
 // arrived percent-encoded, is refused rather than reinterpreted.
 func (w *workspaces) serve(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if version, ok := discoveryVersion(r.Context()); ok {
+			w.serveDiscovery(rw, version)
+			return
+		}
 		info, ok := genericapirequest.RequestInfoFrom(r.Context())
 		cluster := genericapirequest.ClusterFrom(r.Context())
 		if !ok || cluster == nil || !info.IsResourceRequest || r.URL.RawPath != "" {
