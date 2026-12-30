@@ -184,6 +184,8 @@ the project never gets what its people do not have.
 for 30 seconds per workspace: the workspace's add-on bindings
 (`workloadidentity.FindAddons`), the `<resource>/<verb>` rules of the hub-kept
 `railgrid:workspace-tools` role, and API discovery for their versions and kinds.
+Of an add-on that narrows what members get (`MemberAccess`), that role holds
+only what a member does, so the catalog offers only those verbs.
 `apps.ai.railgrid.ai` is omitted from the catalog (`SkipGroup`).
 
 **The verbs** (on projects):
@@ -227,7 +229,11 @@ is a ClusterRole allowing get on `instances/access` of that one Instance
 go with it. The console writes them as the person sharing, so kcp's
 escalation check stands between a member and anything they do not hold
 themselves; the grant verbs only list the grants and, on a POST, answer the
-objects to write. Revoking is deleting the binding.
+objects to write. Revoking is deleting the binding. The check stops a member
+granting what they lack, not re-granting what they hold: a member who can
+open an app can share it on. Members write RBAC in their workspace, which no
+admission policy narrows yet (the management README, "What members hold of
+add-ons").
 
 **The verbs** (on projects):
 

@@ -125,6 +125,56 @@ In every team workspace the hub then:
    tenant-admin role carries neither `bind` nor `escalate`, so a member
    cannot grant themselves more either.
 
+### What members hold of add-ons
+
+Every member of a team workspace, and every admin of its organization, holds
+`railgrid:tenant-admin`, one binding each. Of an add-on bound there it holds,
+by default, every verb on every kind, verb and endpoint. An add-on can narrow
+that (`MemberAccess` in `pkg/addons/sdk/addon`, the
+`extensions.railgrid.ai/member-rules` annotation on its APIExport): members
+then hold only the rules it declares plus its `mcp` and `ui` resources, and
+the add-on grants the rest per object. An annotation the hub cannot read
+fails closed: members get `mcp` and `ui` alone, and the hub logs it.
+
+- The workspace's admins (its own and the organization's) also hold
+  `railgrid:workspace-admin-addons`: every verb of each narrowed add-on. With
+  none bound the role has no rules.
+- `railgrid:workspace-tools` (every Token, an Agent with `Write`) holds what a
+  member holds of the add-ons, never more: any member can mint a Token, and
+  the console lets a member bind it, `railgrid:workspace-access` and
+  `railgrid:app-builder` to an agent's ServiceAccount, which kcp allows only
+  for a role the member holds all of. `railgrid:workspace-access` reads a
+  narrowed add-on only as a member may, on the objects the member rule names,
+  and `railgrid:app-builder` holds of a narrowed apps add-on only its
+  allowlist within what a member holds.
+- `railgrid:workspace-members` is "every member of this workspace": bound to
+  each member and organization admin (`railgrid:workspace-members`) and to
+  each Token (`railgrid:workspace-members-tokens`). Its rules are aggregated
+  by kcp from every ClusterRole of the workspace labelled
+  `rbac.railgrid.ai/aggregate-to-workspace-members: "true"`; the hub writes
+  only its `aggregationRule`. An add-on gives every member something by
+  writing such a ClusterRole, with no binding.
+- `railgrid:workspace-member` is labelled into it with one rule, `use` on
+  `workspacemembers.extensions.railgrid.ai`, which nothing serves. An add-on
+  asks whether a caller is a member with one SubjectAccessReview of it.
+
+The roles that follow the bound add-ons are written by the per-workspace
+reconcile (`pkg/hub/controllers/addonroles`), on every binding change and
+every change to a bound export, its annotations included. The bindings to
+people are the membership projection's (`pkg/hub/controllers/organization`),
+the Tokens' bindings the Token reconcile's. Each object has one writer, and
+both run for every workspace when a hub starts, so an existing workspace
+gets the new roles without any membership changing.
+
+**Not covered.** Members can still write RBAC in their workspace: sharing an
+app, the agents and AI access pages and the app-builder bootstrap write
+bindings as the person and rely on kcp's escalation check. That check stops
+a member granting what they do not hold, but a member can still re-bind a
+role they hold (re-share something they can already use), label a role of
+theirs into the members' aggregation, or delete an add-on's projected RBAC
+until its reconciler puts it back. Closing that needs an admission policy in
+team workspaces, which there is not yet.
+
 ### When it is applied
 
 Every team workspace binds the hub's own export, `hub.railgrid.ai`, which

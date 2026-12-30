@@ -34,6 +34,9 @@ import (
 // the workspace. The add-on's server gets the authors' role in the add-on
 // workspace and the add-on is offered to the whole organization, which is
 // an admin's decision, as asking for one through the extensions API is.
+//
+// What admins alone hold of the add-ons bound in the workspace is
+// WorkspaceAdminAddonsRoleName, bound to the same identities.
 const WorkspaceAdminRoleName = "railgrid:workspace-admin"
 
 func workspaceAdminOnlyRules() []rbacv1.PolicyRule {
@@ -44,9 +47,9 @@ func workspaceAdminOnlyRules() []rbacv1.PolicyRule {
 	}
 }
 
-// SyncChildWorkspaceOwners brings WorkspaceAdminRoleName and its binding in
-// the team workspace wsUUID of organization orgUUID to rbacIdentities: the
-// workspace's admins. An add-on workspace has none of it. Idempotent; an
+// SyncChildWorkspaceOwners brings WorkspaceAdminRoleName and its binding,
+// and the binding of WorkspaceAdminAddonsRoleName, in the team workspace
+// wsUUID of organization orgUUID to rbacIdentities: the workspace's admins. An add-on workspace has none of it. Idempotent; an
 // identity that is no admin any more leaves the binding on the next sync.
 func (b *Bootstrapper) SyncChildWorkspaceOwners(ctx context.Context, orgUUID, wsUUID string, rbacIdentities []string) error {
 	if orgUUID == "" || wsUUID == "" {
@@ -63,19 +66,17 @@ func (b *Bootstrapper) SyncChildWorkspaceOwners(ctx context.Context, orgUUID, ws
 }
 
 func syncWorkspaceOwners(ctx context.Context, client dynamic.Interface, rbacIdentities []string) error {
-	subjects := make([]rbacv1.Subject, 0, len(rbacIdentities))
-	seen := map[string]bool{}
-	for _, id := range rbacIdentities {
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		subjects = append(subjects, rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: id})
-	}
+	subjects := userSubjects(rbacIdentities)
 	if err := ensureClusterRole(ctx, client, WorkspaceAdminRoleName, workspaceAdminOnlyRules()); err != nil {
 		return err
 	}
-	return ensureClusterRoleBinding(ctx, client, WorkspaceAdminRoleName, WorkspaceAdminRoleName, subjects)
+	if err := ensureClusterRoleBinding(ctx, client, WorkspaceAdminRoleName, WorkspaceAdminRoleName, subjects); err != nil {
+		return err
+	}
+	// What the admins alone hold of the add-ons that narrow what members get.
+	// The role follows the bound add-ons and is the per-workspace
+	// reconciler's (syncWorkspaceToolsRole); its binding follows the admins.
+	return ensureClusterRoleBinding(ctx, client, WorkspaceAdminAddonsRoleName, WorkspaceAdminAddonsRoleName, subjects)
 }
 
 // WorkspaceOfCluster names the workspace of an organization whose logical

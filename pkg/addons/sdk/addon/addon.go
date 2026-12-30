@@ -186,7 +186,31 @@ type Addon struct {
 	// UI is the add-on's pages in the console. Nil, it has none and is used
 	// through its API alone. Spec.UI is written from it: leave that unset.
 	UI *UI
+	// MemberAccess narrows what an ordinary member of a workspace may do
+	// with the add-on's API. Nil keeps the default: every member holds every
+	// verb on every kind, verb and endpoint of the add-on. Not nil, members
+	// hold only its Rules (and the add-on's mcp and ui resources), the
+	// workspace's admins keep everything, and the add-on grants the rest
+	// itself, per object: with ClusterRoles and bindings it writes through
+	// its Claims, or with a ClusterRole labelled
+	// install.WorkspaceMembersAggregationLabel for what every member gets.
+	// A workspace Token, and an agent bound to the workspace tools, hold what
+	// a member holds.
+	MemberAccess *MemberAccess
 }
+
+// MemberAccess is what an ordinary member of a workspace that binds the
+// add-on may do with its API (Addon.MemberAccess).
+type MemberAccess struct {
+	// Rules are in the add-on's own API group. None gives members the
+	// add-on's mcp and ui resources and nothing else.
+	Rules []MemberRule
+}
+
+// MemberRule is one rule of MemberAccess: Verbs on Resources (a kind's
+// plural, "<plural>/<verb>" of one of Verbs, or an endpoint's name),
+// optionally only on the objects ResourceNames.
+type MemberRule = install.MemberRule
 
 // Verb is one verb of the add-on: POST, or any method, on
 // /apis/<group>/<version>/<resource>/<name>/<verb> of a workspace that bound
@@ -422,7 +446,29 @@ func (a Addon) validate() error {
 	if _, err := a.kinds(); err != nil {
 		return fmt.Errorf("add-on %s: %w", a.Name, err)
 	}
+	if a.MemberAccess != nil {
+		// Whether each resource is one the add-on exports is Generate's to
+		// say, which knows them all.
+		for _, rule := range a.MemberAccess.Rules {
+			if err := install.ValidateMemberRule(rule); err != nil {
+				return fmt.Errorf("add-on %s: MemberAccess: %w", a.Name, err)
+			}
+		}
+	}
 	return nil
+}
+
+// memberRules is what Generate is given of MemberAccess: nil when the add-on
+// does not narrow what members get, a list (empty for none) when it does.
+func (a Addon) memberRules() *[]install.MemberRule {
+	if a.MemberAccess == nil {
+		return nil
+	}
+	rules := slices.Clone(a.MemberAccess.Rules)
+	if rules == nil {
+		rules = []install.MemberRule{}
+	}
+	return &rules
 }
 
 // scheme is the kinds the add-on's clients know: Kubernetes' own, kcp's
@@ -585,7 +631,7 @@ func (a Addon) Generate() (fs.FS, error) {
 	files, err := install.Generate(install.GenerateOptions{
 		ExportName: a.exportName(), Group: a.Group, Version: a.Version,
 		CRDs: a.CRDs, Verbs: verbs, MCP: mcp, UI: a.UI != nil, Endpoints: endpoints,
-		Endpoint: a.Name, Claims: a.claims(),
+		Endpoint: a.Name, Claims: a.claims(), MemberRules: a.memberRules(),
 	})
 	if err != nil || a.UI == nil || len(a.UI.ResourceRoutes) == 0 {
 		return files, err

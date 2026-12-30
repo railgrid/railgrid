@@ -60,6 +60,9 @@ func TestWorkspaceOwnersFollowTheAdmins(t *testing.T) {
 	if got := subjects(); fmt.Sprint(got) != fmt.Sprint([]string{"User:railgrid:alice", "User:railgrid:bob"}) {
 		t.Errorf("subjects: %v", got)
 	}
+	if got := crbSubjects(t, client, WorkspaceAdminAddonsRoleName); fmt.Sprint(got) != fmt.Sprint([]string{"railgrid:alice", "railgrid:bob"}) {
+		t.Errorf("the admins' add-on binding: %v", got)
+	}
 	obj, err := client.Resource(clusterRoleGVR).Get(ctx, WorkspaceAdminRoleName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -78,6 +81,9 @@ func TestWorkspaceOwnersFollowTheAdmins(t *testing.T) {
 	}
 	if got := subjects(); fmt.Sprint(got) != fmt.Sprint([]string{"User:railgrid:alice"}) {
 		t.Errorf("subjects after bob stopped administering: %v", got)
+	}
+	if got := crbSubjects(t, client, WorkspaceAdminAddonsRoleName); fmt.Sprint(got) != fmt.Sprint([]string{"railgrid:alice"}) {
+		t.Errorf("the admins' add-on binding after bob stopped administering: %v", got)
 	}
 }
 

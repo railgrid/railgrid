@@ -150,16 +150,12 @@ func coreAddonRules() []rbacv1.PolicyRule {
 
 // workspaceAdminRules is the tenant-admin role of the workspace wsUUID of
 // organization orgUUID: what its members may do there. An add-on workspace
-// adds the authors' rules; a team workspace adds the APIs of the add-ons it
-// has bound and, as far as each allows, of the bindings WorkspaceSeeds put
-// there.
-func (b *Bootstrapper) workspaceAdminRules(ctx context.Context, orgUUID, wsUUID string) ([]rbacv1.PolicyRule, error) {
+// adds the authors' rules; a team workspace adds what a member may do with
+// the add-ons it has bound (addons.Member) and, as far as each allows, with
+// the bindings WorkspaceSeeds put there.
+func (b *Bootstrapper) workspaceAdminRules(ctx context.Context, orgUUID, wsUUID string, addons workspaceAddonRules) ([]rbacv1.PolicyRule, error) {
 	if IsAddonWorkspace(wsUUID) {
 		return orgAddonRules(), nil
-	}
-	bound, err := b.boundAddonRules(ctx, orgUUID, wsUUID)
-	if err != nil {
-		return nil, err
 	}
 	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
 	if err != nil {
@@ -169,17 +165,18 @@ func (b *Bootstrapper) workspaceAdminRules(ctx context.Context, orgUUID, wsUUID 
 	if err != nil {
 		return nil, err
 	}
-	return append(append(tenantAdminRules(), bound...), seeded...), nil
+	return append(append(tenantAdminRules(), addons.Member...), seeded...), nil
 }
 
 // syncWorkspaceRoles brings the tenant-admin role of a workspace to
 // workspaceAdminRules and, in a team workspace, the accepted claims of its
 // add-on bindings (syncAddonClaims), the add-on callers' role and binding
 // (syncAddonCallers), what each add-on's server may use of the others
-// (syncAddonUses) and the tools role (see tokens.go) along with it: all
-// follow the add-ons the workspace has bound. Idempotent; ReconcileWorkspace
-// runs it.
+// (syncAddonUses), and the tools, access, app-builder and admins' add-on
+// roles (syncWorkspaceToolsRole) along with it: all follow the add-ons the
+// workspace has bound. Idempotent; ReconcileWorkspace runs it.
 func (b *Bootstrapper) syncWorkspaceRoles(ctx context.Context, orgUUID, wsUUID string) error {
+	var addons workspaceAddonRules
 	if !IsAddonWorkspace(wsUUID) {
 		// Each add-on bound to the export its Addon names, then the add-ons'
 		// claims: what they may do follows their exports like the roles do.
@@ -189,8 +186,12 @@ func (b *Bootstrapper) syncWorkspaceRoles(ctx context.Context, orgUUID, wsUUID s
 		if err := b.syncAddonClaims(ctx, orgUUID, wsUUID); err != nil {
 			return err
 		}
+		var err error
+		if addons, err = b.workspaceAddonRules(ctx, orgUUID, wsUUID); err != nil {
+			return err
+		}
 	}
-	rules, err := b.workspaceAdminRules(ctx, orgUUID, wsUUID)
+	rules, err := b.workspaceAdminRules(ctx, orgUUID, wsUUID, addons)
 	if err != nil {
 		return err
 	}
@@ -210,7 +211,7 @@ func (b *Bootstrapper) syncWorkspaceRoles(ctx context.Context, orgUUID, wsUUID s
 	if err := b.syncAddonUses(ctx, orgUUID, wsUUID); err != nil {
 		return err
 	}
-	return b.syncWorkspaceToolsRole(ctx, orgUUID, wsUUID)
+	return syncWorkspaceToolsRole(ctx, client, addons)
 }
 
 // ensureTenantAdminRole brings the tenant-admin ClusterRole in the workspace
@@ -222,9 +223,19 @@ func ensureTenantAdminRole(ctx context.Context, client dynamic.Interface, rules 
 // ensureClusterRole brings the hub-managed ClusterRole name in the workspace
 // client targets to rules. Idempotent.
 func ensureClusterRole(ctx context.Context, client dynamic.Interface, name string, rules []rbacv1.PolicyRule) error {
+	return ensureLabelledClusterRole(ctx, client, name, nil, rules)
+}
+
+// ensureLabelledClusterRole is ensureClusterRole for a role that carries
+// labels besides the hub's own, which it keeps there.
+func ensureLabelledClusterRole(ctx context.Context, client dynamic.Interface, name string, labels map[string]string, rules []rbacv1.PolicyRule) error {
+	want := map[string]string{managedByLabel: "hub"}
+	for k, v := range labels {
+		want[k] = v
+	}
 	desired, err := toUnstructured(&rbacv1.ClusterRole{
 		TypeMeta:   metav1.TypeMeta{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "ClusterRole"},
-		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{managedByLabel: "hub"}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: want},
 		Rules:      rules,
 	})
 	if err != nil {
@@ -243,11 +254,26 @@ func ensureClusterRole(ctx context.Context, client dynamic.Interface, name strin
 		if err != nil {
 			return err
 		}
-		if reflect.DeepEqual(current.Object["rules"], desired.Object["rules"]) {
+		next := current.DeepCopy()
+		changed := false
+		if !reflect.DeepEqual(current.Object["rules"], desired.Object["rules"]) {
+			next.Object["rules"] = desired.Object["rules"]
+			changed = true
+		}
+		currentLabels := next.GetLabels()
+		for k, v := range labels {
+			if currentLabels[k] != v {
+				if currentLabels == nil {
+					currentLabels = map[string]string{}
+				}
+				currentLabels[k] = v
+				changed = true
+			}
+		}
+		if !changed {
 			return nil
 		}
-		next := current.DeepCopy()
-		next.Object["rules"] = desired.Object["rules"]
+		next.SetLabels(currentLabels)
 		_, err = roles.Update(ctx, next, metav1.UpdateOptions{})
 		return err
 	})
@@ -293,10 +319,12 @@ func userAdminCRB(rbacIdentity string) *unstructured.Unstructured {
 // SyncChildWorkspaceAdmins brings the per-user tenant-admin bindings in the
 // workspace wsUUID of organization orgUUID to exactly rbacIdentities: each one
 // gets its binding, and every other per-user binding the hub made there is
-// removed. It is the membership projection's one write into a workspace:
-// whoever holds a binding no Membership justifies loses it here. It writes
-// bindings only: the railgrid:tenant-admin role they name is the hub's
-// per-workspace reconciler's (syncWorkspaceRoles). Idempotent.
+// removed. In a team workspace it brings the members' aggregated role, its
+// marker and its binding to the same identities too (syncWorkspaceMembers).
+// It is the membership projection's write into a workspace: whoever holds a
+// binding no Membership justifies loses it here. The railgrid:tenant-admin
+// role the per-user bindings name is the hub's per-workspace reconciler's
+// (syncWorkspaceRoles). Idempotent.
 func (b *Bootstrapper) SyncChildWorkspaceAdmins(ctx context.Context, orgUUID, wsUUID string, rbacIdentities []string) error {
 	if orgUUID == "" || wsUUID == "" {
 		return fmt.Errorf("SyncChildWorkspaceAdmins: orgUUID and wsUUID are required")
@@ -305,7 +333,13 @@ func (b *Bootstrapper) SyncChildWorkspaceAdmins(ctx context.Context, orgUUID, ws
 	if err != nil {
 		return fmt.Errorf("creating tenant client for %s/%s: %w", orgUUID, wsUUID, err)
 	}
-	return syncWorkspaceAdmins(ctx, client, rbacIdentities)
+	if err := syncWorkspaceAdmins(ctx, client, rbacIdentities); err != nil {
+		return err
+	}
+	if IsAddonWorkspace(wsUUID) {
+		return nil
+	}
+	return syncWorkspaceMembers(ctx, client, rbacIdentities)
 }
 
 // syncWorkspaceAdmins is SyncChildWorkspaceAdmins against the workspace client

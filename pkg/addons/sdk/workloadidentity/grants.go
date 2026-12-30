@@ -57,7 +57,8 @@ type Grant struct {
 // WorkspaceAccessRoleName is the ClusterRole the hub keeps in every team
 // workspace with read access to the add-ons bound there: get, list and
 // watch on every kind of each, and the call of its mcp endpoint, plus what
-// finding them takes. It is what an assistant needs to see and debug the
+// finding them takes. Of an add-on that narrows what members get
+// (install.MemberRulesAnnotation) it reads only what a member may. It is what an assistant needs to see and debug the
 // workspace it runs in, and nothing that changes it: an add-on checks each
 // tool call as the caller, so a tool that writes is refused to an identity
 // that holds only this.
@@ -69,7 +70,10 @@ var WorkspaceAccess = Grant{Role: WorkspaceAccessRoleName}
 // WorkspaceToolsRoleName is the ClusterRole the hub keeps in every team
 // workspace with every verb of every add-on bound there, plus what finding
 // them takes: what a workspace Token holds, and what an Agent with write
-// workspace access is bound to. A superset of WorkspaceAccessRoleName.
+// workspace access is bound to. Of an add-on that narrows what members get
+// (install.MemberRulesAnnotation) it holds only what a member holds, since
+// any member can bind it to an agent or mint a Token. It covers
+// WorkspaceAccessRoleName.
 const WorkspaceToolsRoleName = "railgrid:workspace-tools"
 
 // WorkspaceTools binds WorkspaceToolsRoleName to the owner's identity.

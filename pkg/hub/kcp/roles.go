@@ -21,8 +21,10 @@ import (
 )
 
 // The roles the hub keeps in a team workspace (tenant-admin, workspace-tools,
-// addon-callers) follow the add-ons it has bound: each bound export's
-// resources become rules. So do the claims each add-on binding accepts: they
+// workspace-access, app-builder, workspace-admin-addons, addon-callers)
+// follow the add-ons it has bound: each bound export's resources become
+// rules, for members or, of an export that narrows what members get
+// (install.MemberRulesAnnotation), for its admins alone (memberaccess.go). So do the claims each add-on binding accepts: they
 // are the export's (syncAddonClaims), and so does the export a binding
 // references: the one its Addon names (syncAddonExports). They are written
 // per workspace by ReconcileWorkspace (hubbinding.go), which

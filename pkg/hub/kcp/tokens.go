@@ -68,11 +68,13 @@ import (
 // copied from one Token is worth nothing on any other ServiceAccount.
 const (
 	// WorkspaceToolsRoleName is the ClusterRole every Token of a team
-	// workspace holds, and the ClusterRoleBinding that grants it to them: the
-	// APIs of the add-ons bound in it, which is what the tools act on, and
-	// what a client needs to find them. The hub keeps it in step with the
-	// workspace's bindings, like the tenant-admin role. An Agent with
-	// workspacePermissions Write is bound to it too.
+	// workspace holds, and the ClusterRoleBinding that grants it to them:
+	// what a member holds of the APIs of the add-ons bound in it, which is
+	// what the tools act on, and what a client needs to find them. The hub
+	// keeps it in step with the workspace's bindings, like the tenant-admin
+	// role. An Agent with workspacePermissions Write is bound to it too. A
+	// Token also holds the members' aggregated role
+	// (WorkspaceMembersTokensBindingName).
 	WorkspaceToolsRoleName = workloadidentity.WorkspaceToolsRoleName
 
 	// AppBuilderRoleName is the ClusterRole a workspace admin may bind to an
@@ -121,9 +123,12 @@ func (t WorkspaceToken) Identity() string {
 	return "system:serviceaccount:" + tokenNamespace + ":" + t.Name
 }
 
-// workspaceToolsRules is the tools role of a team workspace: bound is the
-// rules of the add-ons it has bound (boundAddonRules).
-func workspaceToolsRules(bound []rbacv1.PolicyRule) []rbacv1.PolicyRule {
+// workspaceToolsRules is the tools role of a team workspace: member is what
+// a member holds of the add-ons it has bound (workspaceAddonRules.Member).
+// It stays within the tenant-admin role every member holds: a member binds
+// it to an agent's ServiceAccount, which kcp allows only for a role the
+// member holds all of, and any member can mint a Token, which holds it.
+func workspaceToolsRules(member []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 	read := []string{"get", "list", "watch"}
 	rules := []rbacv1.PolicyRule{
 		// kcp's workspace-local entry gate.
@@ -134,48 +139,26 @@ func workspaceToolsRules(bound []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 		{APIGroups: []string{"core.kcp.io"}, Resources: []string{"logicalclusters"}, Verbs: read},
 		{NonResourceURLs: []string{"/api", "/api/*", "/apis", "/apis/*", "/openapi", "/openapi/*", "/version"}, Verbs: []string{"get"}},
 	}
-	return append(rules, bound...)
+	return append(rules, member...)
 }
 
 // workspaceAccessRules is the access role of a team workspace
-// (workloadidentity.WorkspaceAccessRoleName): what the tools role lets a
-// client find, and of the add-ons bound there reading, calling their mcp
-// endpoints, and creating only the custom subresource verbs the add-on marks
-// read-only (install.ReadOnlyVerbsAnnotation). It is what an add-on binds to
-// the identity of an Agent whose workspace access is on, so an assistant sees
-// every object of the workspace it runs in, with its status, and reaches every
-// add-on's read/query tools; mutating verbs and tools stay refused to an
-// identity holding only this.
+// (workloadidentity.WorkspaceAccessRoleName) for ordinary add-on exports:
+// what the tools role lets a client find, and of the add-ons bound there
+// reading, calling their mcp endpoints, and creating only the custom
+// subresource verbs the add-on marks read-only
+// (install.ReadOnlyVerbsAnnotation); accessRulesOf. It is what an add-on
+// binds to the identity of an Agent whose workspace access is on, so an
+// assistant sees every object of the workspace it runs in, with its status,
+// and reaches every add-on's read/query tools; mutating verbs and tools stay
+// refused to an identity holding only this. An add-on that narrows what
+// members get is read only as far as a member may (narrowedAccessRules).
 func workspaceAccessRules(bound []rbacv1.PolicyRule, readOnlyVerbs ...[]rbacv1.PolicyRule) []rbacv1.PolicyRule {
-	rules := workspaceToolsRules(nil)
-	read := []string{"get", "list", "watch"}
-	for _, rule := range bound {
-		if len(rule.Resources) != 1 || strings.Contains(rule.Resources[0], "/") {
-			continue
-		}
-		verbs := read
-		switch rule.Resources[0] {
-		case install.MCPResource:
-			// An MCP call is a POST, which kcp names create; a client may
-			// also GET the endpoint's event stream.
-			verbs = []string{"create", "get"}
-		case install.UIResource:
-			verbs = []string{"get"}
-		}
-		rules = append(rules, rbacv1.PolicyRule{APIGroups: rule.APIGroups, Resources: rule.Resources, Verbs: verbs})
-	}
-	for _, group := range readOnlyVerbs {
-		for _, rule := range group {
-			if len(rule.Resources) != 1 || !strings.Contains(rule.Resources[0], "/") || strings.HasPrefix(rule.Resources[0], "addonrequests") {
-				continue
-			}
-			rules = append(rules, rbacv1.PolicyRule{
-				APIGroups: rule.APIGroups, Resources: rule.Resources, Verbs: []string{"create"},
-			})
-		}
-	}
-	return rules
+	return append(workspaceToolsRules(nil), accessRulesOf(bound, readOnlyVerbs...)...)
 }
+
+// appsGroup is the apps add-on's API group, which app-builder grants part of.
+const appsGroup = "apps.ai.railgrid.ai"
 
 // appBuilderAllowedVerbs restricts railgrid:app-builder to development app
 // creation and iteration under apps.ai.railgrid.ai, excluding production
@@ -212,14 +195,20 @@ var appBuilderAllowedVerbs = map[string][]string{
 }
 
 // appBuilderRules is the scoped development app-builder role of a team
-// workspace (AppBuilderRoleName): discovery from workspaceToolsRules(nil) plus
-// the allowlisted apps.ai.railgrid.ai resources and development verbs from
-// bound.
+// workspace (AppBuilderRoleName) for ordinary add-on exports: discovery from
+// workspaceToolsRules(nil) plus the allowlisted apps.ai.railgrid.ai
+// resources and development verbs from bound (appBuilderRulesOf). An apps
+// add-on that narrows what members get is granted only as far as a member
+// may (narrowedAppBuilderRules).
 func appBuilderRules(bound []rbacv1.PolicyRule) []rbacv1.PolicyRule {
-	rules := workspaceToolsRules(nil)
+	return append(workspaceToolsRules(nil), appBuilderRulesOf(bound)...)
+}
+
+func appBuilderRulesOf(bound []rbacv1.PolicyRule) []rbacv1.PolicyRule {
+	var rules []rbacv1.PolicyRule
 	seen := make(map[string]bool, len(appBuilderAllowedVerbs))
 	for _, rule := range bound {
-		if len(rule.APIGroups) != 1 || rule.APIGroups[0] != "apps.ai.railgrid.ai" || len(rule.Resources) != 1 {
+		if len(rule.APIGroups) != 1 || rule.APIGroups[0] != appsGroup || len(rule.Resources) != 1 {
 			continue
 		}
 		res := rule.Resources[0]
@@ -232,7 +221,7 @@ func appBuilderRules(bound []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 		}
 		seen[res] = true
 		rules = append(rules, rbacv1.PolicyRule{
-			APIGroups: []string{"apps.ai.railgrid.ai"},
+			APIGroups: []string{appsGroup},
 			Resources: []string{res},
 			Verbs:     slices.Clone(verbs),
 		})
@@ -240,24 +229,22 @@ func appBuilderRules(bound []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 	return rules
 }
 
-// syncWorkspaceToolsRole brings the tools, access, and app-builder roles of a
-// team workspace to the add-ons it has bound. Idempotent.
-func (b *Bootstrapper) syncWorkspaceToolsRole(ctx context.Context, orgUUID, wsUUID string) error {
-	bound, readOnlyVerbs, err := b.boundAddonRulesWithReadOnly(ctx, orgUUID, wsUUID)
-	if err != nil {
+// syncWorkspaceToolsRole brings the tools, access and app-builder roles of
+// a team workspace, and the role its admins hold of the add-ons that narrow
+// what members get (WorkspaceAdminAddonsRoleName), to the add-ons it has
+// bound (addons). The admins' binding to that role is the membership
+// projection's (syncWorkspaceOwners). Idempotent.
+func syncWorkspaceToolsRole(ctx context.Context, client dynamic.Interface, addons workspaceAddonRules) error {
+	if err := ensureClusterRole(ctx, client, WorkspaceToolsRoleName, workspaceToolsRules(addons.Member)); err != nil {
 		return err
 	}
-	client, err := dynamic.NewForConfig(b.ChildWorkspaceConfig(orgUUID, wsUUID))
-	if err != nil {
-		return fmt.Errorf("creating tenant client for %s/%s: %w", orgUUID, wsUUID, err)
-	}
-	if err := ensureClusterRole(ctx, client, WorkspaceToolsRoleName, workspaceToolsRules(bound)); err != nil {
+	if err := ensureClusterRole(ctx, client, AppBuilderRoleName, append(workspaceToolsRules(nil), addons.AppBuilder...)); err != nil {
 		return err
 	}
-	if err := ensureClusterRole(ctx, client, AppBuilderRoleName, appBuilderRules(bound)); err != nil {
+	if err := ensureClusterRole(ctx, client, workloadidentity.WorkspaceAccessRoleName, append(workspaceToolsRules(nil), addons.Access...)); err != nil {
 		return err
 	}
-	return ensureClusterRole(ctx, client, workloadidentity.WorkspaceAccessRoleName, workspaceAccessRules(bound, readOnlyVerbs))
+	return ensureClusterRole(ctx, client, WorkspaceAdminAddonsRoleName, addons.AdminOnly)
 }
 
 func (b *Bootstrapper) tokenClient(orgUUID, wsUUID string) (kubernetes.Interface, error) {
@@ -372,6 +359,11 @@ func syncTokens(ctx context.Context, client kubernetes.Interface, dyn dynamic.In
 	// The grant before the bearer: a Secret kcp has filled is one that works.
 	if err := ensureClusterRoleBinding(ctx, dyn, WorkspaceToolsRoleName, WorkspaceToolsRoleName, subjects); err != nil {
 		return fmt.Errorf("binding the Tokens: %w", err)
+	}
+	// A Token is a member's: it holds what every member is given through the
+	// members' aggregated role too.
+	if err := ensureClusterRoleBinding(ctx, dyn, WorkspaceMembersTokensBindingName, install.WorkspaceMembersRoleName, subjects); err != nil {
+		return fmt.Errorf("binding the Tokens to the members' role: %w", err)
 	}
 	errs := []error{deleteLegacyTokenBindings(ctx, client)}
 	for _, sa := range accounts {
