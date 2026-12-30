@@ -114,9 +114,11 @@ function stepSelectedModel(delta: number, event?: KeyboardEvent): void {
           <div class="agents-blocked-copy">
             <h2 :id="headingId" class="agents-blocked-title">Connect a model to wake up {{ agentName }}</h2>
             <p class="agents-blocked-desc">
-              {{ recovery.hasProvider
+              {{ recovery.hasProvider && recovery.hasReadyProvider
                 ? 'Your provider connection is ready, but no workspace models exist yet. Add one and this agent will recover once configured. Your draft below is kept.'
-                : 'This workspace does not have an AI model provider connected yet. Add one in AI settings to start chatting. Your draft below is kept.' }}
+                : recovery.hasProvider
+                  ? 'A provider connection is saved, but none is ready yet. Check its connection or add a model so this agent can recover. Your draft below is kept.'
+                  : 'This workspace does not have an AI model provider connected yet. Add one in AI settings to start chatting. Your draft below is kept.' }}
             </p>
           </div>
         </div>

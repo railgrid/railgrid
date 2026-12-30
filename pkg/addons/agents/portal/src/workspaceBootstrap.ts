@@ -1,6 +1,7 @@
 // Zero-friction Workspace Assistant bootstrap and model readiness helpers
 // for Threads and the docked Agents side panel when a workspace has 0 agents.
 
+import { resolveNoModelsSetup, summarizeChatProviders, type ChatProviderSummary } from '@portal/agentkit/noModelsSetup'
 import {
   DEFAULT_WORKSPACE_AGENT,
   DEFAULT_WORKSPACE_AGENT_MAX_TOOL_TURNS,
@@ -42,12 +43,18 @@ export function hasChatModelProvider(store: AppStore): boolean {
 }
 
 /**
+ * Summarizes non-harness chat model providers for the dormant composer status row.
+ */
+export function chatProviderSummary(store: AppStore): ChatProviderSummary {
+  return summarizeChatProviders(store.modelProviders.data)
+}
+
+/**
  * Returns the smart AI add-on setup route and CTA label when 0 chat models exist.
  */
 export function aiModelSetupAction(store: AppStore): { path: 'create/provider' | 'create/model'; label: string } {
-  return hasChatModelProvider(store)
-    ? { path: 'create/model', label: 'Add a model' }
-    : { path: 'create/provider', label: 'Connect a model provider' }
+  const setup = resolveNoModelsSetup({ hasChatProvider: hasChatModelProvider(store) })
+  return { path: setup.path, label: setup.ctaLabel }
 }
 
 /**

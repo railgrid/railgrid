@@ -13,7 +13,7 @@ import type { AppStore } from './store'
 import type { Agent, Model } from './types'
 import {
   aiModelSetupAction,
-  hasChatModelProvider,
+  chatProviderSummary,
 } from './workspaceBootstrap'
 
 export interface BlockedModelChoice {
@@ -29,6 +29,7 @@ export type BlockedAgentRecovery =
   | {
       kind: 'no-workspace-models'
       hasProvider: boolean
+      hasReadyProvider: boolean
       setup: { path: 'create/provider' | 'create/model'; label: string }
     }
   | {
@@ -128,9 +129,11 @@ export function classifyBlockedAgent({
 
     const available = orderedChatModelChoices(store)
     if (modelsKnown && providersKnown && available.length === 0) {
+      const summary = chatProviderSummary(store)
       return {
         kind: 'no-workspace-models',
-        hasProvider: hasChatModelProvider(store),
+        hasProvider: summary.hasChatProvider,
+        hasReadyProvider: summary.hasReadyChatProvider,
         setup: aiModelSetupAction(store),
       }
     }

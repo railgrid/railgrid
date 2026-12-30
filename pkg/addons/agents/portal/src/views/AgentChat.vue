@@ -4689,9 +4689,11 @@ onBeforeUnmount(() => {
                 <div class="agents-blocked-banner__lead">
                   <TriangleAlert :size="14" :stroke-width="1.75" aria-hidden="true" />
                   <span v-if="blockedRecovery.kind === 'no-workspace-models'">
-                    {{ blockedRecovery.hasProvider
+                    {{ blockedRecovery.hasProvider && blockedRecovery.hasReadyProvider
                       ? 'Your provider connection is ready, but no workspace models exist yet. Add a model to resume replying.'
-                      : 'No workspace chat models exist yet. Connect a provider to resume replying.' }}
+                      : blockedRecovery.hasProvider
+                        ? 'A provider connection is saved, but none is ready yet. Check its connection or add a model to resume replying.'
+                        : 'No workspace chat models exist yet. Connect a provider to resume replying.' }}
                   </span>
                   <span v-else-if="blockedRecovery.kind === 'missing-model-switch'">
                     {{ blockedRecovery.missingModelName ? `Model "${blockedRecovery.missingModelName}" isn’t available.` : 'This agent has no active model.' }}

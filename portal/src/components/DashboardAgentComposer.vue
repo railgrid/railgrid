@@ -65,6 +65,7 @@ import {
   type WorkspaceActionIconKey,
 } from '@/agentkit/workspaceActions'
 import AINoModelsSetupCard from '@/agentkit/AINoModelsSetupCard.vue'
+import { resolveNoModelsSetup, summarizeChatProviders } from '@/agentkit/noModelsSetup'
 import AIWelcomeCanvas from '@/agentkit/AIWelcomeCanvas.vue'
 import { welcomeFirstName, welcomeGreeting } from '@/agentkit/welcome'
 import DashboardHomeEmptyState from '@/components/DashboardHomeEmptyState.vue'
@@ -516,8 +517,15 @@ const workspaceChatModels = computed(() =>
   workspaceModels.value.filter(m => !harnessProviderNames.value.has((m.spec?.providerRef?.name ?? '').trim())),
 )
 
-const hasChatModelProvider = computed(() =>
-  workspaceModelProviders.value.some(p => !isHarnessProviderType(p.spec?.type)),
+const chatProviderSummary = computed(() =>
+  summarizeChatProviders(workspaceModelProviders.value),
+)
+
+const showModelsPending = computed(() =>
+  overlay.available
+  && !overlay.agentsError
+  && activeAgentChoice.value?.runtimeType !== 'Harness'
+  && homeMenuPending.value,
 )
 
 const showNoModelsSetup = computed(() =>
@@ -535,23 +543,29 @@ const availableHarnessAgent = computed(() =>
 
 const createHarnessAgentPath = computed(() => scopePath('/addons/agents/create/agent'))
 
-const noModelsSetupAction = computed(() =>
-  hasChatModelProvider.value
-    ? {
-        title: 'Add a model to start chatting',
-        badge: '0 models',
-        description: 'Your provider connection is ready. Add a model to start chatting with Workspace Assistant from Home.',
-        ctaLabel: 'Add a model',
-        to: scopePath('/addons/ai/create/model'),
-      }
-    : {
-        title: 'Connect a model provider to start chatting',
-        badge: '0 providers',
-        description: 'Workspace Assistant needs an AI model provider before it can answer prompts from Home.',
-        ctaLabel: 'Connect a model provider',
-        to: scopePath('/addons/ai/create/provider'),
-      },
-)
+const noModelsSetupAction = computed(() => {
+  const activeModelAgentLabel = activeAgentChoice.value?.runtimeType === 'Model'
+    ? (activeAgentChoice.value.displayName || activeAgentChoice.value.name)
+    : undefined
+  const summary = chatProviderSummary.value
+  const setup = resolveNoModelsSetup({
+    hasChatProvider: summary.hasChatProvider,
+    hasReadyChatProvider: summary.hasReadyChatProvider,
+    providerLabel: summary.providerLabel,
+    providerCount: summary.providerCount,
+    agentLabel: activeModelAgentLabel,
+  })
+  return {
+    title: setup.title,
+    placeholder: setup.placeholder,
+    statusText: setup.statusText,
+    ctaLabel: setup.ctaLabel,
+    providerState: summary.providerState,
+    providerLabel: summary.providerLabel,
+    providerBrand: summary.providerBrand,
+    to: scopePath(`/addons/ai/${setup.path}`),
+  }
+})
 
 watch([() => overlay.cluster, agent, preferenceUserKey], ([clusterName, agentName, userKey]) => {
   const pref = loadAgentModelPreference(clusterName, agentName, undefined, userKey)
@@ -1066,8 +1080,11 @@ async function send(directPrompt?: unknown) {
         v-if="showNoModelsSetup"
         data-home-no-models
         :title="noModelsSetupAction.title"
-        :badge="noModelsSetupAction.badge"
-        :description="noModelsSetupAction.description"
+        :placeholder="noModelsSetupAction.placeholder"
+        :status-text="noModelsSetupAction.statusText"
+        :provider-state="noModelsSetupAction.providerState"
+        :provider-label="noModelsSetupAction.providerLabel"
+        :provider-brand="noModelsSetupAction.providerBrand"
       >
         <template #primary>
           <router-link :to="noModelsSetupAction.to" class="k-btn k-btn--primary">
@@ -1076,19 +1093,34 @@ async function send(directPrompt?: unknown) {
           </router-link>
         </template>
         <template #secondary>
-          <button
-            v-if="availableHarnessAgent"
-            type="button"
-            class="k-ai-model-setup__link"
-            @click="selectHomeAgent(availableHarnessAgent.name)"
-          >
-            Switch to {{ availableHarnessAgent.displayName || availableHarnessAgent.name }}
-          </button>
-          <router-link v-else :to="createHarnessAgentPath" class="k-ai-model-setup__link">
-            Create a Harness agent
-          </router-link>
+          <template v-if="availableHarnessAgent">
+            Or
+            <button
+              type="button"
+              class="k-ai-model-setup__link"
+              @click="selectHomeAgent(availableHarnessAgent.name)"
+            >
+              switch to {{ availableHarnessAgent.displayName || availableHarnessAgent.name }}
+            </button>
+            to start chatting now.
+          </template>
+          <template v-else>
+            Or
+            <router-link :to="createHarnessAgentPath" class="k-ai-model-setup__link">
+              create an edge CLI agent
+            </router-link>
+            to use Claude Code, Codex, or Antigravity on your machine.
+          </template>
         </template>
       </AINoModelsSetupCard>
+      <div
+        v-else-if="showModelsPending"
+        class="k-ai-composer k-ai-model-setup--pending"
+        data-home-models-pending
+        role="status"
+        aria-label="Loading workspace models"
+        aria-busy="true"
+      />
       <form v-else class="dashboard-composer" @submit.prevent="send">
         <AIComposer
           :class="{ 'k-ai-composer--adaptive': !showHomeUnifiedMenu }"
@@ -1187,7 +1219,7 @@ async function send(directPrompt?: unknown) {
     </template>
 
     <template
-      v-if="overlay.available && !showNoModelsSetup && (sendError || overlay.agentsError || (agentsReady && !overlay.agents.length))"
+      v-if="overlay.available && !showNoModelsSetup && !showModelsPending && (sendError || overlay.agentsError || (agentsReady && !overlay.agents.length))"
       #caption
     >
       <p v-if="sendError" role="alert" class="text-[12px] text-danger">{{ sendError }}</p>

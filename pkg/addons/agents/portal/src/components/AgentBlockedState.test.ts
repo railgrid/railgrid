@@ -77,7 +77,8 @@ describe('AgentBlockedState', () => {
       recovery: {
         kind: 'no-workspace-models',
         hasProvider: false,
-        setup: { path: 'create/provider', label: 'Connect a model provider' },
+        hasReadyProvider: false,
+        setup: { path: 'create/provider', label: 'Connect provider' },
       },
     })
     expect(view.diagSummary.value).toBe('7/8 ready')
