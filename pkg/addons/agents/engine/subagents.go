@@ -60,6 +60,29 @@ const maxWakeCountItems = 200
 // nil admits every Agent.
 type AgentFilter func(ctx context.Context, agentName string) (bool, error)
 
+// InspectTurnRequest verifies an MCP turn's HMAC token without requiring an
+// agent path name or minting any delegation grant.
+type InspectTurnRequest struct {
+	Cluster     string
+	TurnID      string
+	TurnToken   string
+	TargetGroup string
+}
+
+// ResolvedTurn is the verified, read-only metadata returned by the
+// workspace-level resolve-turn endpoint.
+type ResolvedTurn struct {
+	AgentRef         string `json:"agentRef"`
+	AgentUID         string `json:"agentUid"`
+	SessionID        string `json:"sessionId"`
+	TurnID           string `json:"turnId"`
+	Actor            string `json:"actor"`
+	CreatedBy        string `json:"createdBy"`
+	ThreadVisibility string `json:"threadVisibility"`
+	Trigger          string `json:"trigger"`
+	IsInteractive    bool   `json:"isInteractive"`
+}
+
 // ResolveTurnRequest verifies an MCP turn's HMAC token and mints a delegation grant.
 type ResolveTurnRequest struct {
 	Cluster     string
@@ -185,6 +208,60 @@ type SubagentChildEntry struct {
 
 // SigningKey returns the adapter's signing key used for turnToken HMACs.
 func (a *Adapter) SigningKey() []byte { return a.signingKey }
+
+// InspectTurn verifies the HMAC turnToken for an active turn in req.Cluster
+// and returns read-only turn/session metadata. It accepts all active triggers,
+// mints no delegation grant, and performs no git status checks.
+//
+// Missing turns/sessions, inactive turns, non-Agent sessions, and invalid
+// tokens all return the same ErrSubagentForbidden error so callers cannot probe
+// for turn ID existence.
+func (a *Adapter) InspectTurn(ctx context.Context, req InspectTurnRequest) (ResolvedTurn, error) {
+	deny := func() (ResolvedTurn, error) {
+		return ResolvedTurn{}, fmt.Errorf("%w: invalid or inactive turn", ErrSubagentForbidden)
+	}
+	cluster := strings.TrimSpace(req.Cluster)
+	turnID := strings.TrimSpace(req.TurnID)
+	turnToken := strings.TrimSpace(req.TurnToken)
+	targetGroup := strings.TrimSpace(req.TargetGroup)
+	if cluster == "" || turnID == "" || turnToken == "" || targetGroup == "" {
+		return deny()
+	}
+	turn, err := a.store.GetTurn(ctx, cluster, turnID)
+	if err != nil {
+		if errors.Is(err, assistantstore.ErrNotFound) {
+			return deny()
+		}
+		return ResolvedTurn{}, err
+	}
+	if turn.Cluster != cluster || !turn.Status.Active() {
+		return deny()
+	}
+	sess, err := a.store.GetSessionByID(ctx, cluster, turn.SessionID)
+	if err != nil {
+		if errors.Is(err, assistantstore.ErrNotFound) {
+			return deny()
+		}
+		return ResolvedTurn{}, err
+	}
+	if sess.Scope.Cluster != cluster || sess.Scope.OwnerKind != OwnerKind {
+		return deny()
+	}
+	if !VerifyTurnToken(a.signingKey, cluster, sess.Scope.OwnerUID, turnID, targetGroup, turnToken) {
+		return deny()
+	}
+	return ResolvedTurn{
+		AgentRef:         sess.Scope.Owner,
+		AgentUID:         sess.Scope.OwnerUID,
+		SessionID:        sess.ID,
+		TurnID:           turn.ID,
+		Actor:            strings.TrimSpace(turn.Actor),
+		CreatedBy:        strings.TrimSpace(sess.CreatedBy),
+		ThreadVisibility: string(sess.Visibility),
+		Trigger:          turn.Trigger,
+		IsInteractive:    chat(turn.Trigger),
+	}, nil
+}
 
 // ResolveTurn verifies the HMAC turnToken for an MCP call, checks that it
 // refers to an interactive chat (or AddonEvent) turn on agent, mints a

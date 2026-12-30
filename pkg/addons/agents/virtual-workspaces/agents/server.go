@@ -235,7 +235,7 @@ func (s *Server) now() time.Time {
 func (s *Server) VirtualWorkspace() rootapiserver.NamedVirtualWorkspace {
 	return virtualworkspace.Workspaces(Name, s, virtualworkspace.WorkspacesOptions{
 		Group:      agentsv1alpha1.GroupName,
-		Resources:  []string{ResourceMCP, ResourceAgentTemplates},
+		Resources:  []string{ResourceMCP, ResourceAgentTemplates, ResourceResolveTurn},
 		UI:         s.opts.UI,
 		Reviewer:   s.opts.Reviewer,
 		Ready:      s.opts.Ready,
@@ -272,6 +272,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Resource == ResourceAgentTemplates {
 			s.agentTemplates(w, r)
+			return
+		}
+		if req.Resource == ResourceResolveTurn {
+			s.inspectTurn(w, r, req)
 			return
 		}
 		http.NotFound(w, r)

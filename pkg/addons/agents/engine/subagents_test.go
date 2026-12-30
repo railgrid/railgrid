@@ -182,6 +182,167 @@ func TestResolveTurn(t *testing.T) {
 	}
 }
 
+func TestInspectTurn(t *testing.T) {
+	ctx := context.Background()
+	key := []byte("inspect-key")
+	adapter, st, own, coord, _ := testSubagentAdapter(t, key)
+	agentScope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	otherScope := assistant.Scope{Cluster: "c1", OwnerKind: "NotAnAgent", Owner: "proj-1", OwnerUID: "proj-uid"}
+
+	privSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-priv", Scope: agentScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-shared", Scope: agentScope, CreatedBy: "bob", Visibility: assistant.VisibilityShared,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyTrigSess, _ := st.CreateSession(ctx, assistant.Session{
+		ID: "s-empty", Scope: agentScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+	})
+	wakeSess, _ := st.CreateSession(ctx, assistant.Session{
+		ID: "s-wake", Scope: agentScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+	})
+	chanSess, _ := st.CreateSession(ctx, assistant.Session{
+		ID: "s-chan", Scope: agentScope, CreatedBy: "carol", Visibility: assistant.VisibilityShared,
+	})
+	sysSess, _ := st.CreateSession(ctx, assistant.Session{
+		ID: "s-sys", Scope: agentScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+	})
+	doneSess, _ := st.CreateSession(ctx, assistant.Session{
+		ID: "s-done", Scope: agentScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+	})
+	nonAgentSess, _ := st.CreateSession(ctx, assistant.Session{
+		ID: "s-non-agent", Scope: otherScope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate,
+	})
+
+	createTurn := func(id, sessID, actor, trigger string, status assistant.TurnStatus) assistant.Turn {
+		t.Helper()
+		tr, _, err := st.CreateTurn(ctx, assistant.Turn{
+			ID: id, Cluster: "c1", SessionID: sessID, Actor: actor, Trigger: trigger, Status: status,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+
+	group := "worksuite.railgrid.ai"
+	chatTurn := createTurn("t-chat", privSess.ID, "alice", "chat", assistant.TurnRunning)
+	emptyTurn := createTurn("t-empty", emptyTrigSess.ID, "alice", "", assistant.TurnQueued)
+	wakeTurn := createTurn("t-wake", wakeSess.ID, "alice", agentsv1alpha1.RunTriggerAddonEvent, assistant.TurnWaiting)
+	schedTurn := createTurn("t-sched", sharedSess.ID, "system:schedule", agentsv1alpha1.RunTriggerSchedule, assistant.TurnRunning)
+	chanTurn := createTurn("t-chan", chanSess.ID, "carol", agentsv1alpha1.RunTriggerChannel, assistant.TurnRunning)
+	sysTurn := createTurn("t-sys", sysSess.ID, "system", "chat", assistant.TurnRunning)
+	doneTurn := createTurn("t-done", doneSess.ID, "alice", "chat", assistant.TurnCompleted)
+	nonAgentTurn := createTurn("t-non-agent", nonAgentSess.ID, "alice", "chat", assistant.TurnRunning)
+
+	cases := []struct {
+		name string
+		turn assistant.Turn
+		sess assistant.Session
+		want ResolvedTurn
+	}{
+		{
+			name: "private chat turn",
+			turn: chatTurn, sess: privSess,
+			want: ResolvedTurn{
+				AgentRef: coord.Name, AgentUID: string(coord.UID), SessionID: privSess.ID, TurnID: chatTurn.ID,
+				Actor: "alice", CreatedBy: "alice", ThreadVisibility: "private", Trigger: "chat", IsInteractive: true,
+			},
+		},
+		{
+			name: "empty trigger counts as interactive",
+			turn: emptyTurn, sess: emptyTrigSess,
+			want: ResolvedTurn{
+				AgentRef: coord.Name, AgentUID: string(coord.UID), SessionID: emptyTrigSess.ID, TurnID: emptyTurn.ID,
+				Actor: "alice", CreatedBy: "alice", ThreadVisibility: "private", Trigger: "", IsInteractive: true,
+			},
+		},
+		{
+			name: "AddonEvent trigger counts as chat/interactive and keeps raw trigger",
+			turn: wakeTurn, sess: wakeSess,
+			want: ResolvedTurn{
+				AgentRef: coord.Name, AgentUID: string(coord.UID), SessionID: wakeSess.ID, TurnID: wakeTurn.ID,
+				Actor: "alice", CreatedBy: "alice", ThreadVisibility: "private", Trigger: agentsv1alpha1.RunTriggerAddonEvent, IsInteractive: true,
+			},
+		},
+		{
+			name: "schedule background trigger is accepted with isInteractive false",
+			turn: schedTurn, sess: sharedSess,
+			want: ResolvedTurn{
+				AgentRef: coord.Name, AgentUID: string(coord.UID), SessionID: sharedSess.ID, TurnID: schedTurn.ID,
+				Actor: "system:schedule", CreatedBy: "bob", ThreadVisibility: "shared", Trigger: agentsv1alpha1.RunTriggerSchedule, IsInteractive: false,
+			},
+		},
+		{
+			name: "channel trigger is accepted with raw trigger and isInteractive false",
+			turn: chanTurn, sess: chanSess,
+			want: ResolvedTurn{
+				AgentRef: coord.Name, AgentUID: string(coord.UID), SessionID: chanSess.ID, TurnID: chanTurn.ID,
+				Actor: "carol", CreatedBy: "carol", ThreadVisibility: "shared", Trigger: agentsv1alpha1.RunTriggerChannel, IsInteractive: false,
+			},
+		},
+		{
+			name: "system actor on active chat turn is returned read-only",
+			turn: sysTurn, sess: sysSess,
+			want: ResolvedTurn{
+				AgentRef: coord.Name, AgentUID: string(coord.UID), SessionID: sysSess.ID, TurnID: sysTurn.ID,
+				Actor: "system", CreatedBy: "alice", ThreadVisibility: "private", Trigger: "chat", IsInteractive: true,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tok := ComputeTurnToken(key, "c1", tc.sess.Scope.OwnerUID, tc.turn.ID, group)
+			got, err := adapter.InspectTurn(ctx, InspectTurnRequest{
+				Cluster: "c1", TurnID: tc.turn.ID, TurnToken: tok, TargetGroup: group,
+			})
+			if err != nil {
+				t.Fatalf("InspectTurn: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("InspectTurn = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+
+	// Pure read-only: no delegation grant may be minted.
+	if granted, err := own.HasDelegationGrant(ctx, "c1", "system:serviceaccount:worksuite:sa", coord.Name, privSess.ID, "alice"); err != nil || granted {
+		t.Fatalf("InspectTurn must not mint delegation grants, got granted=%v err=%v", granted, err)
+	}
+
+	// Uniform ErrSubagentForbidden message across all failure modes (no turnID oracle).
+	validChatTok := ComputeTurnToken(key, "c1", string(coord.UID), chatTurn.ID, group)
+	validDoneTok := ComputeTurnToken(key, "c1", string(coord.UID), doneTurn.ID, group)
+	validNonAgentTok := ComputeTurnToken(key, "c1", otherScope.OwnerUID, nonAgentTurn.ID, group)
+	denied := []InspectTurnRequest{
+		{Cluster: "c1", TurnID: "missing", TurnToken: validChatTok, TargetGroup: group},
+		{Cluster: "c2", TurnID: chatTurn.ID, TurnToken: validChatTok, TargetGroup: group},
+		{Cluster: "c1", TurnID: doneTurn.ID, TurnToken: validDoneTok, TargetGroup: group},
+		{Cluster: "c1", TurnID: nonAgentTurn.ID, TurnToken: validNonAgentTok, TargetGroup: group},
+		{Cluster: "c1", TurnID: chatTurn.ID, TurnToken: "bad-token", TargetGroup: group},
+		{Cluster: "c1", TurnID: chatTurn.ID, TurnToken: validChatTok, TargetGroup: "other.group"},
+		{Cluster: "c1", TurnID: "", TurnToken: validChatTok, TargetGroup: group},
+	}
+	var firstMsg string
+	for i, req := range denied {
+		_, err := adapter.InspectTurn(ctx, req)
+		if !errors.Is(err, ErrSubagentForbidden) {
+			t.Fatalf("case %d (%+v): got %v, want ErrSubagentForbidden", i, req, err)
+		}
+		if i == 0 {
+			firstMsg = err.Error()
+		} else if err.Error() != firstMsg {
+			t.Fatalf("case %d error message %q != %q (must be uniform to avoid oracle)", i, err.Error(), firstMsg)
+		}
+	}
+}
+
 func TestWakeSession(t *testing.T) {
 	ctx := context.Background()
 	adapter, st, own, coord, _ := testSubagentAdapter(t, []byte("k"))

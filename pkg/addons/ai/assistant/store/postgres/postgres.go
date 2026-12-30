@@ -367,6 +367,24 @@ func (s *Store) GetSession(ctx context.Context, scope assistant.Scope, viewer as
 	return session, nil
 }
 
+func (s *Store) GetSessionByID(ctx context.Context, cluster, id string) (assistant.Session, error) {
+	if err := storeutil.Required("cluster", cluster, "session id", id); err != nil {
+		return assistant.Session{}, err
+	}
+	session, err := scanSessionWithActiveTurn(s.db.QueryRowContext(ctx, `
+		SELECT `+sessionSelectColumns+` FROM assistant_sessions s
+		`+sessionActiveTurnJoin+`
+		WHERE s.cluster = $1 AND s.id = $2`,
+		cluster, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return assistant.Session{}, fmt.Errorf("session %s: %w", id, store.ErrNotFound)
+	}
+	if err != nil {
+		return assistant.Session{}, fmt.Errorf("get session: %w", err)
+	}
+	return session, nil
+}
+
 func (s *Store) ListSessions(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, opts store.ListSessionsOptions) (store.SessionPage, error) {
 	if err := storeutil.Scope(scope); err != nil {
 		return store.SessionPage{}, err

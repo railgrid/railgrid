@@ -40,6 +40,7 @@ import (
 )
 
 type fakeSubagents struct {
+	inspectFn  func(context.Context, engine.InspectTurnRequest) (engine.ResolvedTurn, error)
 	resolveFn  func(context.Context, engine.ResolveTurnRequest) (engine.ResolvedParent, error)
 	wakeFn     func(context.Context, engine.WakeSessionRequest) (engine.WakeSessionResult, error)
 	steerFn    func(context.Context, engine.SteerSubagentRequest) (bool, assistant.Item, error)
@@ -47,6 +48,9 @@ type fakeSubagents struct {
 	childrenFn func(context.Context, engine.ListSubagentChildrenRequest) ([]engine.SubagentChildEntry, error)
 }
 
+func (f *fakeSubagents) InspectTurn(ctx context.Context, req engine.InspectTurnRequest) (engine.ResolvedTurn, error) {
+	return f.inspectFn(ctx, req)
+}
 func (f *fakeSubagents) ResolveTurn(ctx context.Context, req engine.ResolveTurnRequest) (engine.ResolvedParent, error) {
 	return f.resolveFn(ctx, req)
 }
@@ -335,5 +339,90 @@ func TestServiceAccountBlockedOnSharedSubagentChatVerbs(t *testing.T) {
 	// Malformed JSON from an SA fails closed with 400.
 	if w := f.callAs(t, "system:serviceaccount:ns:rogue", http.MethodPost, "agents", "helper", "turn", "", `{bad`); w.Code != http.StatusBadRequest {
 		t.Fatalf("malformed SA body: want 400, got %d %s", w.Code, w.Body)
+	}
+}
+
+func TestWorkspaceResolveTurn(t *testing.T) {
+	f, _ := newSubagentFixture(&fakeSubagents{
+		inspectFn: func(_ context.Context, req engine.InspectTurnRequest) (engine.ResolvedTurn, error) {
+			if req.TurnToken == "bad" {
+				return engine.ResolvedTurn{}, engine.ErrSubagentForbidden
+			}
+			return engine.ResolvedTurn{
+				AgentRef:         "helper",
+				AgentUID:         "agent-uid",
+				SessionID:        "s-1",
+				TurnID:           req.TurnID,
+				Actor:            "alice",
+				CreatedBy:        "alice",
+				ThreadVisibility: "private",
+				Trigger:          "chat",
+				IsInteractive:    true,
+			}, nil
+		},
+	})
+
+	// 200 OK with exact wire JSON shape.
+	w := f.callAs(t, "system:serviceaccount:worksuite:sa", http.MethodPost, ResourceResolveTurn, "", "", "", `{"turnId":"t-1","turnToken":"good","targetGroup":"worksuite.railgrid.ai"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("resolve-turn ok: want 200, got %d %s", w.Code, w.Body)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	want := map[string]any{
+		"agentRef":         "helper",
+		"agentUid":         "agent-uid",
+		"sessionId":        "s-1",
+		"turnId":           "t-1",
+		"actor":            "alice",
+		"createdBy":        "alice",
+		"threadVisibility": "private",
+		"trigger":          "chat",
+		"isInteractive":    true,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("resolve-turn JSON keys = %v, want %v", got, want)
+	}
+	for k, wv := range want {
+		if got[k] != wv {
+			t.Fatalf("resolve-turn[%q] = %#v, want %#v", k, got[k], wv)
+		}
+	}
+
+	// 403 Forbidden.
+	if w := f.callAs(t, "system:serviceaccount:worksuite:sa", http.MethodPost, ResourceResolveTurn, "", "", "", `{"turnId":"t-1","turnToken":"bad","targetGroup":"worksuite.railgrid.ai"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("resolve-turn forbidden: want 403, got %d %s", w.Code, w.Body)
+	}
+
+	// 405 Method Not Allowed on non-POST.
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		w := f.callAs(t, "system:serviceaccount:worksuite:sa", method, ResourceResolveTurn, "", "", "", "")
+		if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodPost {
+			t.Fatalf("resolve-turn %s: want 405 Allow: POST, got %d Allow=%q %s", method, w.Code, w.Header().Get("Allow"), w.Body)
+		}
+	}
+
+	// 400 Bad Request on empty body, missing required fields, malformed JSON, unknown fields.
+	for _, body := range []string{
+		"",
+		`{}`,
+		`{"turnId":"t-1","turnToken":"tok"}`,
+		`{"turnId":"t-1","targetGroup":"g"}`,
+		`{"turnToken":"tok","targetGroup":"g"}`,
+		`{"turnId":" ","turnToken":"tok","targetGroup":"g"}`,
+		`{bad json`,
+		`{"turnId":"t-1","turnToken":"tok","targetGroup":"g","extra":1}`,
+	} {
+		if w := f.callAs(t, "system:serviceaccount:worksuite:sa", http.MethodPost, ResourceResolveTurn, "", "", "", body); w.Code != http.StatusBadRequest {
+			t.Fatalf("resolve-turn body %q: want 400, got %d %s", body, w.Code, w.Body)
+		}
+	}
+
+	// 501 Not Implemented when Subagents is nil.
+	fNil, _ := newSubagentFixture(nil)
+	if w := fNil.callAs(t, "system:serviceaccount:worksuite:sa", http.MethodPost, ResourceResolveTurn, "", "", "", `{"turnId":"t-1","turnToken":"tok","targetGroup":"g"}`); w.Code != http.StatusNotImplemented {
+		t.Fatalf("resolve-turn nil Subagents: want 501, got %d %s", w.Code, w.Body)
 	}
 }

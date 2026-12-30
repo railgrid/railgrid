@@ -16,8 +16,10 @@ limitations under the License.
 
 package agents
 
-// Generic delegated subagent verbs on an Agent:
+// Generic delegated subagent verbs on an Agent, plus the workspace-level
+// read-only turn inspection resource:
 //
+//	POST resolve-turn                         verify MCP turnToken & return turn/session metadata
 //	POST agents/{name}/resolve-turn           verify MCP turnToken & mint delegation grant
 //	POST agents/{name}/wake                   admit an AddonEvent turn (409 when parent turn active)
 //	POST agents/{name}/update-subagent-group  merge groupStatus and/or workerState onto child sessions
@@ -46,9 +48,13 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
-// Subagents is what the delegated subagent verbs and granted steer intercept
-// need of engine.Adapter.
+// ResourceResolveTurn is the workspace-level read-only turn inspection resource.
+const ResourceResolveTurn = "resolve-turn"
+
+// Subagents is what the delegated subagent verbs, workspace resolve-turn, and
+// granted steer intercept need of engine.Adapter.
 type Subagents interface {
+	InspectTurn(ctx context.Context, req engine.InspectTurnRequest) (engine.ResolvedTurn, error)
 	ResolveTurn(ctx context.Context, req engine.ResolveTurnRequest) (engine.ResolvedParent, error)
 	WakeSession(ctx context.Context, req engine.WakeSessionRequest) (engine.WakeSessionResult, error)
 	SteerSubagent(ctx context.Context, req engine.SteerSubagentRequest) (bool, assistant.Item, error)
@@ -60,6 +66,40 @@ type resolveTurnRequest struct {
 	TurnID      string `json:"turnId"`
 	TurnToken   string `json:"turnToken"`
 	TargetGroup string `json:"targetGroup"`
+}
+
+func (s *Server) inspectTurn(w http.ResponseWriter, r *http.Request, req virtualworkspace.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeStatus(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "resolve-turn answers POST")
+		return
+	}
+	if s.opts.Subagents == nil {
+		writeStatus(w, http.StatusNotImplemented, "NotImplemented", "this add-on runs without turn inspection support")
+		return
+	}
+	var in resolveTurnRequest
+	if !decode(w, r, &in) {
+		return
+	}
+	in.TurnID = strings.TrimSpace(in.TurnID)
+	in.TurnToken = strings.TrimSpace(in.TurnToken)
+	in.TargetGroup = strings.TrimSpace(in.TargetGroup)
+	if in.TurnID == "" || in.TurnToken == "" || in.TargetGroup == "" {
+		writeStatus(w, http.StatusBadRequest, "BadRequest", "turnId, turnToken, and targetGroup are required")
+		return
+	}
+	res, err := s.opts.Subagents.InspectTurn(r.Context(), engine.InspectTurnRequest{
+		Cluster:     req.Cluster,
+		TurnID:      in.TurnID,
+		TurnToken:   in.TurnToken,
+		TargetGroup: in.TargetGroup,
+	})
+	if err != nil {
+		writeSubagentError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) resolveTurn(w http.ResponseWriter, r *http.Request, c *call) {

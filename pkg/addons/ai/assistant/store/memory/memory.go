@@ -146,6 +146,19 @@ func (s *Store) GetSession(_ context.Context, scope assistant.Scope, viewer assi
 	return s.cloneSessionWithActiveTurn(*session), nil
 }
 
+func (s *Store) GetSessionByID(_ context.Context, cluster, id string) (assistant.Session, error) {
+	if err := storeutil.Required("cluster", cluster, "session id", id); err != nil {
+		return assistant.Session{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session := s.sessions[key{cluster, id}]
+	if session == nil {
+		return assistant.Session{}, fmt.Errorf("session %s: %w", id, store.ErrNotFound)
+	}
+	return s.cloneSessionWithActiveTurn(*session), nil
+}
+
 func (s *Store) ListSessions(_ context.Context, scope assistant.Scope, viewer assistant.Viewer, opts store.ListSessionsOptions) (store.SessionPage, error) {
 	if err := storeutil.Scope(scope); err != nil {
 		return store.SessionPage{}, err

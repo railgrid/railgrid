@@ -85,6 +85,7 @@ func TestExportedVerbsAreTheServedVerbs(t *testing.T) {
 	wantResources := []string{
 		agentsv1alpha1.GroupName + "/" + agentsvw.ResourceAgentTemplates,
 		agentsv1alpha1.GroupName + "/" + agentsvw.ResourceMCP,
+		agentsv1alpha1.GroupName + "/" + agentsvw.ResourceResolveTurn,
 		agentsv1alpha1.GroupName + "/" + virtualworkspace.UIResource,
 		appsv1alpha1.GroupName + "/" + agentprojects.ResourceMCP,
 	}

@@ -78,6 +78,11 @@ type Store interface {
 	CreateSession(ctx context.Context, session assistant.Session) (assistant.Session, error)
 	// GetSession returns a session the viewer can see, or ErrNotFound.
 	GetSession(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, id string) (assistant.Session, error)
+	// GetSessionByID returns a session by cluster and ID across all scopes,
+	// or ErrNotFound. It bypasses scope and viewer filtering and is intended
+	// only for internal lookups that authenticate the caller separately (such
+	// as verifying a turn token HMAC against the session owner UID).
+	GetSessionByID(ctx context.Context, cluster, id string) (assistant.Session, error)
 	// ListSessions pages the sessions the viewer can see, most recently
 	// updated first.
 	ListSessions(ctx context.Context, scope assistant.Scope, viewer assistant.Viewer, opts ListSessionsOptions) (SessionPage, error)

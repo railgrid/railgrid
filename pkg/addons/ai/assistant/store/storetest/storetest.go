@@ -368,6 +368,39 @@ func testSessionScopeIsolation(t *testing.T, s store.Store) {
 		}
 	}
 	must(s.GetSession(ctx(t), scope, system, sess.ID))
+
+	// GetSessionByID resolves across scopes within the same cluster (regardless
+	// of owner name/UID), rejects other clusters and missing IDs with
+	// ErrNotFound, rejects empty arguments with ErrInvalid, and populates
+	// active turn metadata.
+	privScope := assistant.Scope{
+		Cluster:   scope.Cluster,
+		OwnerKind: "Agent",
+		Owner:     "private-owner",
+		OwnerUID:  uuid.NewString(),
+	}
+	privSess := session(t, s, privScope, "alice", assistant.VisibilityPrivate)
+	byID := must(s.GetSessionByID(ctx(t), scope.Cluster, privSess.ID))
+	if byID.ID != privSess.ID || byID.Scope != privScope || byID.CreatedBy != "alice" || byID.Visibility != assistant.VisibilityPrivate {
+		t.Fatalf("GetSessionByID returned %+v, want scope %+v id %s", byID, privScope, privSess.ID)
+	}
+	activeTr := turn(t, s, privSess)
+	byIDWithTurn := must(s.GetSessionByID(ctx(t), scope.Cluster, privSess.ID))
+	if byIDWithTurn.ActiveTurnID != activeTr.ID || byIDWithTurn.ActiveTurnStatus != activeTr.Status {
+		t.Fatalf("GetSessionByID active turn = (%q, %q), want (%q, %q)", byIDWithTurn.ActiveTurnID, byIDWithTurn.ActiveTurnStatus, activeTr.ID, activeTr.Status)
+	}
+	if _, err := s.GetSessionByID(ctx(t), otherCluster.Cluster, privSess.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("GetSessionByID across clusters: got %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetSessionByID(ctx(t), scope.Cluster, "missing-id"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("GetSessionByID missing: got %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetSessionByID(ctx(t), "", privSess.ID); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("GetSessionByID empty cluster: got %v, want ErrInvalid", err)
+	}
+	if _, err := s.GetSessionByID(ctx(t), scope.Cluster, ""); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("GetSessionByID empty id: got %v, want ErrInvalid", err)
+	}
 }
 
 func testSessionVisibility(t *testing.T, s store.Store) {

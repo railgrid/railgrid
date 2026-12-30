@@ -705,6 +705,16 @@ spec:
           apiGroup: agents.ai.railgrid.ai
           kind: EndpointSlice
           name: agents
+  # Read-only workspace-level turn token verification for bound add-ons.
+  - group: agents.ai.railgrid.ai
+    name: resolve-turn
+    schema: v261226-f9c813a59.resolve-turn.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
   # The add-on's micro-frontend: each object of "ui" is one of its files.
   - group: agents.ai.railgrid.ai
     name: ui
