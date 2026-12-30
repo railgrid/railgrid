@@ -37,6 +37,8 @@ import { ensureAgentUIStyles } from './styles'
 import { toolCallToActivityRow, toolCallToExecutionView } from './thread/activity'
 import { pendingIsQuestion, type ChatMessage, type QuestionReply, type ToolCall } from './thread/types'
 import type { AgentThreadController } from './thread/useAgentThread'
+import { enrichUserWithDirectory, isOwnMessageAuthor } from './thread/view'
+import { useWorkspaceDirectory } from '../portalkit/workspaceDirectory'
 import { useResourceRouteCatalog } from './useResourceRouteCatalog'
 
 const props = withDefaults(defineProps<{
@@ -81,6 +83,15 @@ const pinnedToBottom = ref(true)
 const expandedProgress = ref<Record<string, boolean>>({})
 const expandedToolKeys = ref<Record<string, string[]>>({})
 const catalog = useResourceRouteCatalog(() => props.thread.ctx.value)
+const directory = useWorkspaceDirectory(() => props.thread.ctx.value)
+const currentUserWithRbac = computed(() =>
+  enrichUserWithDirectory(props.thread.ctx.value?.user ?? null, directory.members.value),
+)
+const activeSessionVisibility = computed<'private' | 'shared' | undefined>(() => {
+  const sess = props.thread.session.value
+  if (!sess) return undefined
+  return sess.visibility === 'shared' ? 'shared' : 'private'
+})
 const loadAttachmentByID = computed(() => {
   const ctx = props.thread.ctx.value
   const agentName = props.thread.agentName.value
@@ -496,6 +507,7 @@ onBeforeUnmount(() => {
               role="user"
               :turn-id="message.id"
               bubble
+              :self="isOwnMessageAuthor(message.actorID, currentUserWithRbac, { visibility: activeSessionVisibility, optimistic: message.optimistic })"
               :copy-text="message.content"
             >
               <slot name="user-message" :message="message" :index="index">

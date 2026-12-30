@@ -24,29 +24,78 @@ export interface OptimisticMessage {
   contentParts?: AgentKitComposerPart[]
 }
 
-// mergeOptimistic appends the sent messages the journal has not shown yet.
-// One is shown until its turn's opening message arrives.
-export function mergeOptimistic(messages: readonly ChatMessage[], pending: readonly OptimisticMessage[]): ChatMessage[] {
+export interface MergeOptimisticOptions {
+  turns?: ReadonlyMap<string, Pick<Turn, 'actor'>>
+  user?: MessageAuthorUser
+  visibility?: 'private' | 'shared'
+}
+
+// mergeOptimistic shows the sent messages the journal has not shown yet,
+// placing each before its turn's projected messages when that turn already
+// appears (for example after POST .../turn or turn.started beats the
+// user_message item). One is shown until its turn's opening message arrives.
+export function mergeOptimistic(
+  messages: readonly ChatMessage[],
+  pending: readonly OptimisticMessage[],
+  options?: MergeOptimisticOptions,
+): ChatMessage[] {
   const delivered = new Set(messages.filter(m => m.role === 'user' && m.turnID && !m.steer).map(m => m.turnID))
   const recentUserContents = new Set(
     messages.filter(m => m.role === 'user' && !m.steer).slice(-4).map(m => m.content.trim()),
   )
+  const explicitTurnIDs = new Set(pending.map(m => m.turnID).filter((id): id is string => Boolean(id)))
+  const claimedTurnIDs = new Set<string>()
+  const projectedTail = messages[messages.length - 1]
   const out = [...messages]
   for (const message of pending) {
     if (message.turnID && delivered.has(message.turnID)) continue
     if (!message.turnID && recentUserContents.has(message.content.trim())) continue
-    out.push({
+    const chatMessage: ChatMessage = {
       id: message.id,
       role: 'user',
       content: message.content,
       createdAt: message.createdAt,
       actorID: message.actorID,
+      optimistic: true,
       tools: [],
       ...(message.attachments?.length ? { attachments: message.attachments } : {}),
       ...(message.annotations?.length ? { annotations: message.annotations } : {}),
       ...(message.skills?.length ? { skills: message.skills } : {}),
       ...(message.contentParts?.length ? { contentParts: message.contentParts } : {}),
-    })
+    }
+    let insertAt = -1
+    if (message.turnID) {
+      insertAt = out.findIndex(m => m.turnID === message.turnID)
+    } else {
+      const tailTurnID = projectedTail?.turnID
+      const tailTurn = tailTurnID ? options?.turns?.get(tailTurnID) : undefined
+      const tailActor = tailTurn?.actor?.trim()
+      const tailOwnedByOther = options?.visibility === 'shared'
+        && Boolean(tailActor)
+        && !(
+          (options.user && isOwnMessageAuthor(tailActor, options.user, { visibility: 'shared' }))
+          || (message.actorID && isOwnMessageAuthor(
+            tailActor,
+            { id: message.actorID, email: message.actorID, rbacIdentity: message.actorID },
+            { visibility: 'shared' },
+          ))
+        )
+      if (
+        tailTurnID
+        && !tailOwnedByOther
+        && projectedTail.role === 'assistant'
+        && projectedTail.streaming
+        && !projectedTail.runID
+        && !delivered.has(tailTurnID)
+        && !explicitTurnIDs.has(tailTurnID)
+        && !claimedTurnIDs.has(tailTurnID)
+      ) {
+        insertAt = out.findIndex(m => m.turnID === tailTurnID)
+        claimedTurnIDs.add(tailTurnID)
+      }
+    }
+    if (insertAt >= 0) out.splice(insertAt, 0, chatMessage)
+    else out.push(chatMessage)
   }
   return out
 }
@@ -86,14 +135,86 @@ export function replyText(reply: QuestionReply | undefined): string {
   return typeof reply === 'string' ? reply : JSON.stringify(reply)
 }
 
-// authorLabel names who sent a message: the signed-in user as their email,
-// anyone else by their kcp user name.
-export function authorLabel(actorID: string | undefined, user: { id?: string; email?: string } | null | undefined): string {
+export interface AuthorDirectoryMember {
+  userId?: string
+  email?: string
+  displayName?: string
+  rbacIdentity?: string
+}
+
+export type MessageAuthorUser = {
+  id?: string
+  email?: string
+  rbacIdentity?: string
+} | null | undefined
+
+export function enrichUserWithDirectory(
+  user: MessageAuthorUser,
+  members?: readonly AuthorDirectoryMember[],
+): MessageAuthorUser {
+  if (!user) return null
+  if (user.rbacIdentity?.trim() || !members?.length) return user
+  const idLower = user.id?.trim().toLowerCase()
+  const emailLower = user.email?.trim().toLowerCase()
+  if (!idLower && !emailLower) return user
+  const match = members.find(
+    member =>
+      (idLower && member.userId?.trim().toLowerCase() === idLower)
+      || (emailLower && member.email?.trim().toLowerCase() === emailLower),
+  )
+  const rbacIdentity = match?.rbacIdentity?.trim()
+  if (!rbacIdentity) return user
+  return { ...user, rbacIdentity }
+}
+
+function actorMatchesCandidate(actorLower: string, candidate: string | undefined): boolean {
+  const normalized = (candidate ?? '').trim().toLowerCase()
+  if (!normalized) return false
+  return actorLower === normalized
+    || (!actorLower.startsWith('channel/') && !actorLower.startsWith('system:') && actorLower.endsWith(`:${normalized}`))
+}
+
+// isOwnMessageAuthor reports whether a message actor belongs to the current viewer.
+export function isOwnMessageAuthor(
+  actorID: string | undefined,
+  user: MessageAuthorUser,
+  options?: { visibility?: 'private' | 'shared'; optimistic?: boolean },
+): boolean {
+  if (options?.optimistic) return true
+  const actor = (actorID ?? '').trim().toLowerCase()
+  if (!actor) return options?.visibility === 'private'
+  return (
+    actorMatchesCandidate(actor, user?.rbacIdentity)
+    || actorMatchesCandidate(actor, user?.email)
+    || actorMatchesCandidate(actor, user?.id)
+  )
+}
+
+// authorLabel names who sent a message: the signed-in user as "You", anyone
+// else by their directory displayName or email, falling back to their kcp user name.
+export function authorLabel(
+  actorID: string | undefined,
+  user: MessageAuthorUser,
+  members?: readonly AuthorDirectoryMember[],
+  options?: { visibility?: 'private' | 'shared'; optimistic?: boolean },
+): string {
   const actor = (actorID ?? '').trim()
-  const email = user?.email?.trim()
-  if (!actor) return email || 'You'
-  if (email && (actor === email || actor.endsWith(`:${email}`))) return email
-  if (user?.id && actor === user.id) return email || actor
+  if (isOwnMessageAuthor(actor, user, options)) return 'You'
+  if (!actor) return options?.visibility === 'shared' ? 'Unknown sender' : 'You'
+  if (members?.length) {
+    const actorLower = actor.toLowerCase()
+    const match = members.find(member =>
+      actorMatchesCandidate(actorLower, member.rbacIdentity)
+      || actorMatchesCandidate(actorLower, member.email)
+      || actorMatchesCandidate(actorLower, member.userId),
+    )
+    if (match) {
+      const displayName = match.displayName?.trim()
+      if (displayName) return displayName
+      const email = match.email?.trim()
+      if (email) return email
+    }
+  }
   return formatAIMessageAuthor(actor)
 }
 

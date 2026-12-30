@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import type { ChatMessage, Turn } from '../types'
 import { emptyChatState } from './reducer'
 import {
-  authorLabel, draftCommandIDs, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, readChatDraft, replyText,
+  authorLabel, draftCommandIDs, draftKey, draftReceipts, draftSkillIDs, enrichUserWithDirectory, firstLineTitlePreview, inlineMessageParts, isOwnMessageAuthor, mergeOptimistic, readChatDraft, replyText,
   sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, workingLabel, writeChatDraft,
 } from './view'
 
 const user = (id: string, turnID?: string, steer = false): ChatMessage => ({ id, role: 'user', content: id, turnID, steer, tools: [] })
+const assistant = (id: string, turnID?: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({ id, role: 'assistant', content: '', turnID, tools: [], ...extra })
 const turn = (status: Turn['status'], extra: Partial<Turn> = {}): Turn => ({ id: 't', sessionID: 's', actor: 'a', status, createdAt: 'x', ...extra })
 
 describe('optimistic messages', () => {
@@ -17,6 +18,72 @@ describe('optimistic messages', () => {
     // A steering message of the same turn does not count as delivered.
     expect(settledOptimistic([user('s', 't2', true)], pending).map(m => m.id)).toEqual(['o1', 'o2'])
     expect(settledOptimistic([user('b', 't2')], pending).map(m => m.id)).toEqual(['o1'])
+  })
+
+  it('places a turnID-matched optimistic message before its turn\'s projected messages', () => {
+    // Turn 1: applyTurn arrived before the opening user_message item.
+    expect(
+      mergeOptimistic(
+        [assistant('turn:t1', 't1', { streaming: true })],
+        [{ id: 'o1', content: 'hi', createdAt: 'now', turnID: 't1' }],
+      ).map(m => m.id),
+    ).toEqual(['o1', 'turn:t1'])
+
+    // Turn 2+: keeps prior turns intact and inserts before turn 2's assistant message.
+    expect(
+      mergeOptimistic(
+        [user('u1', 't1'), assistant('turn:t1', 't1', { streaming: false }), assistant('turn:t2', 't2', { streaming: true })],
+        [{ id: 'o2', content: 'next', createdAt: 'now', turnID: 't2' }],
+      ).map(m => m.id),
+    ).toEqual(['u1', 'turn:t1', 'o2', 'turn:t2'])
+
+    // Steering message already present before the opening user_message item.
+    expect(
+      mergeOptimistic(
+        [user('s1', 't2', true), assistant('turn:t2', 't2', { streaming: true })],
+        [{ id: 'o2', content: 'next', createdAt: 'now', turnID: 't2' }],
+      ).map(m => m.id),
+    ).toEqual(['o2', 's1', 'turn:t2'])
+  })
+
+  it('places an untagged optimistic message before a trailing active assistant placeholder', () => {
+    // SSE turn.started arrived before POST .../turn resolved and before item.completed.
+    expect(
+      mergeOptimistic(
+        [user('u1', 't1'), assistant('turn:t1', 't1', { streaming: false }), assistant('turn:t2', 't2', { streaming: true })],
+        [{ id: 'o2', content: 'next', createdAt: 'now' }],
+      ).map(m => m.id),
+    ).toEqual(['u1', 'turn:t1', 'o2', 'turn:t2'])
+  })
+
+  it('does not prepend an untagged optimistic message when guards do not match', () => {
+    const untagged = [{ id: 'o2', content: 'next', createdAt: 'now' }]
+    // Completed trailing turn.
+    expect(
+      mergeOptimistic([assistant('turn:t1', 't1', { streaming: false })], untagged).map(m => m.id),
+    ).toEqual(['turn:t1', 'o2'])
+    // Triggered Run turn.
+    expect(
+      mergeOptimistic([assistant('turn:t1', 't1', { streaming: true, runID: 'run-1' })], untagged).map(m => m.id),
+    ).toEqual(['turn:t1', 'o2'])
+    // Active turn that already has its opening user message.
+    expect(
+      mergeOptimistic([user('u1', 't1'), assistant('turn:t1', 't1', { streaming: true })], untagged).map(m => m.id),
+    ).toEqual(['u1', 'turn:t1', 'o2'])
+    // Explicit turnID in pending claims the turn instead of the earlier untagged message.
+    expect(
+      mergeOptimistic(
+        [assistant('turn:t2', 't2', { streaming: true })],
+        [{ id: 'o1', content: 'other', createdAt: 'now' }, { id: 'o2', content: 'next', createdAt: 'now', turnID: 't2' }],
+      ).map(m => m.id),
+    ).toEqual(['o2', 'turn:t2', 'o1'])
+    // Earlier unmatched pending message pushed to `out` does not hide the projected tail.
+    expect(
+      mergeOptimistic(
+        [assistant('turn:t2', 't2', { streaming: true })],
+        [{ id: 'o1', content: 'later', createdAt: 'now', turnID: 't3' }, { id: 'o2', content: 'current', createdAt: 'now' }],
+      ).map(m => m.id),
+    ).toEqual(['o2', 'turn:t2', 'o1'])
   })
 })
 
@@ -56,12 +123,64 @@ describe('replies and authors', () => {
     expect(replyText(undefined)).toBe('')
   })
 
-  it('names the signed-in user by email and others by user name', () => {
-    const me = { id: 'u1', email: 'admin@example.com' }
-    expect(authorLabel('oidc:admin@example.com', me)).toBe('admin@example.com')
-    expect(authorLabel('u1', me)).toBe('admin@example.com')
-    expect(authorLabel('railgrid:bob', me)).toBe('bob')
-    expect(authorLabel('', me)).toBe('admin@example.com')
+  it('names the signed-in user "You" and resolves others via workspace directory or fallback', () => {
+    const me = { id: 'u1', email: 'admin@example.com', rbacIdentity: 'railgrid:user:u1' }
+    const members = [
+      { userId: 'u2', email: 'bob@example.com', displayName: 'Bob Builder', rbacIdentity: 'railgrid:bob-id' },
+      { userId: 'u3', email: 'carol@example.com' },
+    ]
+    expect(authorLabel('oidc:admin@example.com', me, members)).toBe('You')
+    expect(authorLabel('u1', me, members)).toBe('You')
+    expect(authorLabel('railgrid:user:u1', me, members)).toBe('You')
+    expect(authorLabel('', me, members)).toBe('You')
+    expect(authorLabel('railgrid:bob-id', me, members)).toBe('Bob Builder')
+    expect(authorLabel('oidc:bob@example.com', me, members)).toBe('Bob Builder')
+    expect(authorLabel('u3', me, members)).toBe('carol@example.com')
+    expect(authorLabel('railgrid:unknown', me, members)).toBe('unknown')
+    expect(authorLabel('', me, members, { visibility: 'private' })).toBe('You')
+    expect(authorLabel('', me, members, { visibility: 'shared' })).toBe('Unknown sender')
+    expect(authorLabel('', me, members, { visibility: 'shared', optimistic: true })).toBe('You')
+    expect(authorLabel('channel/slack:admin@example.com', me, members)).toBe('channel/slack:admin@example.com')
+  })
+
+  it('determines message ownership with optimistic and visibility rules', () => {
+    const me = { id: 'u1', email: 'admin@example.com', rbacIdentity: 'railgrid:user:u1' }
+    expect(isOwnMessageAuthor(undefined, me, { optimistic: true })).toBe(true)
+    expect(isOwnMessageAuthor('other', me, { optimistic: true })).toBe(true)
+    expect(isOwnMessageAuthor('', me, { visibility: 'private' })).toBe(true)
+    expect(isOwnMessageAuthor('', me, { visibility: 'shared' })).toBe(false)
+    expect(isOwnMessageAuthor('oidc:admin@example.com', me, { visibility: 'shared' })).toBe(true)
+    expect(isOwnMessageAuthor('railgrid:user:u1', me, { visibility: 'shared' })).toBe(true)
+    expect(isOwnMessageAuthor('railgrid:bob', me, { visibility: 'shared' })).toBe(false)
+    expect(isOwnMessageAuthor('channel/slack:admin@example.com', me, { visibility: 'shared' })).toBe(false)
+    expect(isOwnMessageAuthor('system:serviceaccount:default:u1', me, { visibility: 'shared' })).toBe(false)
+  })
+
+  it('enriches user rbacIdentity from directory members without overwriting an existing value', () => {
+    const members = [
+      { userId: 'u1', email: 'admin@example.com', rbacIdentity: 'railgrid:user:u1' },
+      { userId: 'u2', email: 'bob@example.com', rbacIdentity: 'oidc:bob-sub' },
+    ]
+    expect(enrichUserWithDirectory(null, members)).toBeNull()
+    expect(enrichUserWithDirectory({ id: 'U1' }, members)).toEqual({ id: 'U1', rbacIdentity: 'railgrid:user:u1' })
+    expect(enrichUserWithDirectory({ email: 'BOB@example.com' }, members)).toEqual({ email: 'BOB@example.com', rbacIdentity: 'oidc:bob-sub' })
+    const withExisting = { id: 'u1', rbacIdentity: 'custom:u1' }
+    expect(enrichUserWithDirectory(withExisting, members)).toBe(withExisting)
+  })
+
+  it('does not place an untagged optimistic message above another user turn in a shared session', () => {
+    const me = { id: 'u1', email: 'admin@example.com', rbacIdentity: 'oidc:admin-sub' }
+    const turns = new Map([
+      ['t-bob', { actor: 'oidc:bob-sub' }],
+      ['t-me', { actor: 'oidc:admin-sub' }],
+    ])
+    const pending = [{ id: 'opt-1', content: 'My prompt', createdAt: '2026-12-30T18:00:01Z', actorID: 'admin@example.com' }]
+    expect(
+      mergeOptimistic([assistant('turn:t-bob', 't-bob', { streaming: true })], pending, { turns, user: me, visibility: 'shared' }).map(m => m.id),
+    ).toEqual(['turn:t-bob', 'opt-1'])
+    expect(
+      mergeOptimistic([assistant('turn:t-me', 't-me', { streaming: true })], pending, { turns, user: me, visibility: 'shared' }).map(m => m.id),
+    ).toEqual(['opt-1', 'turn:t-me'])
   })
 })
 
@@ -332,6 +451,7 @@ describe('optimistic messages', () => {
     expect(merged[0].attachments).toEqual(['att-1'])
     expect(merged[0].skills).toEqual(['system:grill-me'])
     expect(merged[0].contentParts).toEqual(inline)
+    expect(merged[0].optimistic).toBe(true)
   })
 })
 

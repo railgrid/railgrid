@@ -364,6 +364,7 @@ export interface AgentChatClient {
   getSnapshot(sessionID: string, input?: { after?: number; before?: number; limit?: number }, signal?: AbortSignal): Promise<AgentSessionSnapshot>
   attachmentBytes(sessionID: string, id: string, signal?: AbortSignal): Promise<Blob>
   sendTurn(sessionID: string, content: string, opts?: { clientRequestID?: string; attachments?: string[]; skills?: string[]; data?: Record<string, unknown> }): Promise<AgentTurn | unknown>
+  sendTurnWithItem?(sessionID: string, content: string, opts?: { clientRequestID?: string; attachments?: string[]; skills?: string[]; data?: Record<string, unknown> }): Promise<{ turn: AgentTurn; item?: Item }>
   steer(sessionID: string, content: string, opts?: { turnID?: string; clientRequestID?: string }): Promise<Item>
   respond(sessionID: string, input: { requestID: string; approved?: boolean; optionID?: string; answer?: string; note?: string }): Promise<Request>
   interrupt(sessionID: string, turnID?: string): Promise<unknown>
@@ -443,6 +444,27 @@ export function createAgentChatClient(
     return res as AgentSession
   }
 
+  const sendTurnWithItem = async (
+    sessionID: string,
+    content: string,
+    opts: { clientRequestID?: string; attachments?: string[]; skills?: string[]; data?: Record<string, unknown> } = {},
+  ): Promise<{ turn: AgentTurn; item?: Item }> => {
+    const payload: Record<string, unknown> = {
+      sessionID,
+      content,
+      clientRequestID: opts.clientRequestID ?? nextClientRequestID(),
+    }
+    if (opts.attachments?.length) payload.attachments = opts.attachments
+    if (opts.skills?.length || opts.data) {
+      payload.data = opts.skills?.length ? { ...opts.data, skills: opts.skills } : opts.data
+    }
+    const res = await postVerb<{ turn?: AgentTurn; item?: Item }>('turn', payload)
+    return {
+      turn: (res?.turn ?? res) as AgentTurn,
+      ...(res?.item ? { item: res.item } : {}),
+    }
+  }
+
   return {
     async listSessions(input = {}, signal) {
       const res = await postVerb<unknown>('sessions', input, signal)
@@ -517,18 +539,11 @@ export function createAgentChatClient(
       return await response.blob()
     },
 
+    sendTurnWithItem,
+
     async sendTurn(sessionID, content, opts = {}) {
-      const payload: Record<string, unknown> = {
-        sessionID,
-        content,
-        clientRequestID: opts.clientRequestID ?? nextClientRequestID(),
-      }
-      if (opts.attachments?.length) payload.attachments = opts.attachments
-      if (opts.skills?.length || opts.data) {
-        payload.data = opts.skills?.length ? { ...opts.data, skills: opts.skills } : opts.data
-      }
-      const res = await postVerb<{ turn?: AgentTurn }>('turn', payload)
-      return res?.turn ?? res
+      const res = await sendTurnWithItem(sessionID, content, opts)
+      return res.turn
     },
 
     async steer(sessionID, content, opts = {}) {

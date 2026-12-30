@@ -419,6 +419,7 @@ export interface ChatMessage {
   turnID?: string
   runID?: string
   steer?: boolean
+  optimistic?: boolean
   tools: ToolCall[]
   usage?: TurnUsage
   approval?: PendingApproval

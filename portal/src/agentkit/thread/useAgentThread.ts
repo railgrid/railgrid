@@ -39,6 +39,7 @@ import {
 } from './reducer'
 import type {
   ChatMessage,
+  Item,
   QuestionReply,
   Request,
   Session,
@@ -569,11 +570,20 @@ export function useAgentThread(
       }
       optimistic.value = [...optimistic.value, opt]
 
-      const turn = (await client.sendTurn(sid, trimmed, {
+      const turnOpts = {
         clientRequestID,
         skills: opts.skills,
         data: opts.data,
-      })) as Turn
+      }
+      let turn: Turn
+      let openingItem: Item | undefined
+      if (client.sendTurnWithItem) {
+        const res = await client.sendTurnWithItem(sid, trimmed, turnOpts)
+        turn = res.turn as Turn
+        openingItem = res.item
+      } else {
+        turn = (await client.sendTurn(sid, trimmed, turnOpts)) as Turn
+      }
       // Count only: no message content, agent name, or skill detail.
       trackAddon(c, 'chat_message_sent', { surface: 'embedded' })
 
@@ -582,6 +592,7 @@ export function useAgentThread(
         optimistic.value = optimistic.value.map(entry =>
           entry.id === optID ? { ...entry, turnID: turn.id } : entry,
         )
+        if (openingItem) applyItems(state.value, [openingItem])
         applyTurn(state.value, turn)
         settleFromState(state.value)
         triggerRef(state)
@@ -714,7 +725,11 @@ export function useAgentThread(
 
   const messages = computed(() => {
     void state.value.version
-    return mergeOptimistic(project(state.value), optimistic.value)
+    return mergeOptimistic(project(state.value), optimistic.value, {
+      turns: state.value.turns,
+      user: ctx.value?.user,
+      visibility: state.value.session?.visibility,
+    })
   })
 
   const citedObjects = computed(() => {

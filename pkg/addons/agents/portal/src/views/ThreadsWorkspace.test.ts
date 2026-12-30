@@ -2091,6 +2091,88 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     }
   })
 
+  it('allows canShareEntry when createdBy matches only via workspace directory rbacIdentity', async () => {
+    const storeMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, v) },
+      removeItem: (k: string) => { storeMap.delete(k) },
+    }
+    const hadWindow = 'window' in globalThis
+    const origWindow = (globalThis as { window?: unknown }).window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: memStorage, innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+
+    const scope = effectScope()
+    try {
+      const agents = [
+        {
+          metadata: { name: 'general-assistant', resourceVersion: '1', uid: 'u-a' },
+          spec: { displayName: 'General Assistant', runtime: { type: 'Model', model: { modelRef: { name: 'm-1' } } } },
+        },
+      ]
+      const rbacThread = {
+        id: 'priv-rbac', title: 'RBAC thread', createdBy: 'oidc:sub-alice', visibility: 'private' as const,
+        eventSeq: 2, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:02:00Z',
+      }
+      const otherThread = {
+        id: 'priv-other', title: 'Other thread', createdBy: 'oidc:sub-bob', visibility: 'private' as const,
+        eventSeq: 2, itemSeq: 4, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:01:00Z',
+      }
+      const fakeStore = reactive({
+        agents: { data: agents, hasSnapshot: true, loaded: true, loading: false, error: '' },
+        projects: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        models: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        modelProviders: { data: [], hasSnapshot: true, loaded: true, loading: false, error: '' },
+        agent: (name: string) => agents.find(a => a.metadata.name === name),
+        project: () => undefined,
+        refresh: vi.fn(async () => {}),
+      })
+      const fakeFetch = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          members: [
+            { userId: 'u-1', email: 'alice@example.com', displayName: 'Alice', role: 'member', rbacIdentity: 'oidc:sub-alice' },
+            { userId: 'u-2', email: 'bob@example.com', displayName: 'Bob', role: 'member', rbacIdentity: 'oidc:sub-bob' },
+          ],
+        }),
+      }))
+      const fakeApi = {
+        cluster: 'c-1',
+        ctx: { cluster: 'c-1', fetch: fakeFetch, user: { id: 'u-1', email: 'alice@example.com' } },
+        sessions: vi.fn(async (_agent: string, opts?: { archived?: boolean }) => ({
+          items: opts?.archived ? [] : [rbacThread, otherThread],
+        })),
+        editSession: vi.fn(async () => rbacThread),
+        discardSession: vi.fn(async () => {}),
+      }
+      const setupFn = (ThreadsWorkspace as unknown as {
+        setup: (props: Record<string, unknown>, ctx: Record<string, unknown>) => Record<string, unknown>
+      }).setup
+      const setupState = scope.run(() =>
+        setupFn(
+          { store: fakeStore, api: fakeApi, agent: undefined, threadId: undefined },
+          { emit: vi.fn(), expose: vi.fn(), slots: {}, attrs: {} },
+        ),
+      ) as {
+        canShareEntry: (entry: { agentName: string; agentDisplayName: string; session: typeof rbacThread }) => boolean
+      }
+
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 15))
+
+      expect(setupState.canShareEntry({ agentName: 'general-assistant', agentDisplayName: 'General Assistant', session: rbacThread })).toBe(true)
+      expect(setupState.canShareEntry({ agentName: 'general-assistant', agentDisplayName: 'General Assistant', session: otherThread })).toBe(false)
+    } finally {
+      scope.stop()
+      if (!hadWindow) delete (globalThis as { window?: unknown }).window
+      else Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    }
+  })
+
   it('handles unpinning to own folder without editSession, rolls back failed drags, preserves snapshot settings on promote, and guards live running side questions', async () => {
     const storeMap = new Map<string, string>()
     const memStorage = {
@@ -6893,6 +6975,98 @@ describe('stale thread cache freshness preservation on click', () => {
       expect(emittedSessionUpdates).toHaveLength(1)
       expect(emittedSessionUpdates[0]?.session.updatedAt).toBe('2026-12-26T01:25:00.5Z')
       expect(emittedSessionUpdates[0]?.session.title).toBe('Fresh server title')
+    } finally {
+      scope.stop()
+      clearAllThreadCachesForTest()
+    }
+  })
+
+  it('skips the initial snapshot and starts SSE immediately on AgentChat.openSession({ fresh: true })', async () => {
+    clearAllThreadCachesForTest()
+    const openSessionSlice = chatSource.match(/function openSession\(id: string, opts\?: \{ fresh\?: boolean \}\): void \{[\s\S]*?(?=\nfunction hasTriggeredTurns)/)?.[0] ?? ''
+    expect(openSessionSlice).toBeTruthy()
+
+    const compiled = ts.transpileModule(
+      openSessionSlice,
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText
+
+    const scope = effectScope()
+    try {
+      const createdSession = {
+        id: 's-fresh',
+        createdBy: 'u-1',
+        visibility: 'private' as const,
+        title: 'Fresh chat',
+        eventSeq: 0,
+        itemSeq: 0,
+        createdAt: '2026-12-30T16:00:00Z',
+        updatedAt: '2026-12-30T16:00:00Z',
+      }
+      const chat = ref<{ sessionID: string; session?: typeof createdSession; lastSeq: number; turns: Map<string, unknown> } | null>(null)
+      const chatVersion = ref(0)
+      const sessionID = ref('s-fresh')
+      const selectingSessionID = ref('s-fresh')
+      const sessionHydrated = ref(false)
+      const messagesHasSnapshot = ref(false)
+      const loadError = ref('')
+      const followStatus = ref('closed')
+      const hasEarlierMessages = ref(true)
+      const runIDs = ref(new Map<string, string>())
+      const sessions = ref([createdSession])
+      const persistedProjectsBySession = new Map<string, string[]>()
+      const startFollowSpy = vi.fn()
+      const loadWithRetrySpy = vi.fn()
+      const emitSessionProjectsSpy = vi.fn()
+      const emit = vi.fn()
+      const props = reactive({
+        name: 'codex',
+        api: { cluster: 'c-fresh' },
+        selectedSession: createdSession,
+      })
+
+      const runner = scope.run(() => new Function(
+        'props', 'chat', 'chatVersion', 'sessionID', 'selectingSessionID', 'sessionHydrated',
+        'messagesHasSnapshot', 'loadError', 'followStatus', 'hasEarlierMessages', 'runIDs', 'sessions',
+        'persistedProjectsBySession', 'emit', 'getCachedThread', 'putCachedThread', 'invalidateCachedThread',
+        'takeOrJoinPrefetch', 'pickFresherSession', 'mergeSessionMonotonic', 'MAX_SSE_CATCHUP_EVENTS',
+        'SNAPSHOT_LIMIT', 'COLD_SKELETON_DELAY_MS', 'persistCurrentThreadToCache', 'closeFollow',
+        'clearTransientState', 'clearColdSkeletonTimer', 'seedSeenSetsFromState', 'hydrateSnapshotMetadata',
+        'resolveSessionProjects', 'projectsFromSession', 'setSessionProjectsCache', 'emitSessionProjects',
+        'emitUIArtifacts', 'emitSubagents', 'emitPullRequests', 'refreshPullRequests', 'uiArtifactsOf',
+        'subagentsOf', 'startFollow', 'hasTriggeredTurns', 'loadRunLinks', 'emptyChatState',
+        'loadWithRetry', 'applySnapshot', 'oldestItemSeq', 'isFatalStreamError', 'isNotFound', 'isForbidden',
+        'clearPendingTitle',
+        `let follow = null; let coldSkeletonTimer = null; let lastEmittedUISig = ''; let lastEmittedSubagentsSig = ''; let lastEmittedPullRequestsSig = null; let lastEmittedPullRequestsCount = 0; let lastEmittedTurnSig = '';
+        ${compiled}
+        return { openSession }`,
+      )(
+        props, chat, chatVersion, sessionID, selectingSessionID, sessionHydrated,
+        messagesHasSnapshot, loadError, followStatus, hasEarlierMessages, runIDs, sessions,
+        persistedProjectsBySession, emit, getCachedThread, putCachedThread, () => {},
+        () => null, pickFresherSession, mergeSessionMonotonic, MAX_SSE_CATCHUP_EVENTS,
+        1000, 120, () => {}, () => {},
+        () => {}, () => {}, () => {}, () => [],
+        () => [], () => [], () => {}, emitSessionProjectsSpy,
+        () => {}, () => {}, () => {}, () => {}, () => [],
+        () => [], startFollowSpy, () => false, () => {}, emptyChatState,
+        loadWithRetrySpy, () => {}, () => 1, () => false, () => false, () => false,
+        () => {},
+      )) as { openSession: (id: string, opts?: { fresh?: boolean }) => void }
+
+      runner.openSession('s-fresh', { fresh: true })
+
+      expect(loadWithRetrySpy).not.toHaveBeenCalled()
+      expect(emitSessionProjectsSpy).toHaveBeenCalledTimes(1)
+      expect(startFollowSpy).toHaveBeenCalledTimes(1)
+      expect(startFollowSpy.mock.calls[0]?.[2]).toBe('s-fresh')
+      expect(chat.value?.sessionID).toBe('s-fresh')
+      expect(chat.value?.session).toEqual(createdSession)
+      expect(sessionHydrated.value).toBe(true)
+      expect(messagesHasSnapshot.value).toBe(true)
+      expect(hasEarlierMessages.value).toBe(false)
+      expect(selectingSessionID.value).toBe('')
+      expect(getCachedThread('c-fresh', 'codex', 's-fresh')?.state).toStrictEqual(chat.value)
     } finally {
       scope.stop()
       clearAllThreadCachesForTest()

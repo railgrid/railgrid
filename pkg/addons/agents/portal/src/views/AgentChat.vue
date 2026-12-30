@@ -69,6 +69,7 @@ import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { failureReason, trackAddon } from '@portal/portalkit/telemetry'
 import { toast } from '@portal/portalkit/toast'
+import { useWorkspaceDirectory } from '@portal/portalkit/workspaceDirectory'
 import { aiPageHref, ApiError, codePageHref, edgesPageHref, errorMessage, followAddonLink, isForbidden, isNotFound, type ApiClient, type EdgeSessionMeta } from '../api'
 import { createAgentsEdgeWorkspaceClient, edgeFolderCatalogForAgent, edgeHarnessModelsForAgent, edgeWorkspaceFromSession, isHarnessProviderType, localProjectCatalogForEdges, modelUnreadyMessage, type WorkspaceLocalProject } from '../agent-config'
 import { createSessionForDraft } from '../draftSession'
@@ -93,7 +94,7 @@ import {
 } from '../chat/reducer'
 import { compareTimestampsDesc, mergeSessionMonotonic, pickFresherSession } from '@portal/agentkit/thread/sessionFreshness'
 import {
-  authorLabel, draftCommandIDs, draftKey, draftReceipts, draftSkillIDs, firstLineTitlePreview, inlineMessageParts, mergeOptimistic, newRequestID, newSessionID,
+  authorLabel, draftCommandIDs, draftKey, draftReceipts, draftSkillIDs, enrichUserWithDirectory, firstLineTitlePreview, inlineMessageParts, isOwnMessageAuthor, mergeOptimistic, newRequestID, newSessionID,
   readChatDraft, replyText, sendableContent, sendableInlineContent, sessionLoaded, settledOptimistic, writeChatDraft,
   type OptimisticMessage,
 } from '../chat/view'
@@ -168,6 +169,12 @@ const liveCtx = computed(() => agentsRuntime?.ctx.value ?? props.api.ctx)
 const user = computed(() => liveCtx.value?.user ?? null)
 
 // ---- sessions -----------------------------------------------------------------
+
+const directory = useWorkspaceDirectory(() => liveCtx.value)
+const directoryMembers = computed(() => directory.members.value)
+const currentUserWithRbac = computed(() =>
+  enrichUserWithDirectory(user.value, directoryMembers.value),
+)
 
 const sessions = ref<Session[]>([])
 const sessionsLoading = ref(false)
@@ -664,7 +671,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     ?? (chat.value?.session?.id === id ? chat.value.session : { id })
   const knownProjects = resolveSessionProjects(api.cluster, name, existingSession)
   if (knownProjects.length) persistedProjectsBySession.set(id, knownProjects)
-  if (!cached) {
+  if (!cached && !opts?.fresh) {
     emitSessionProjects(id, knownProjects)
   }
   const controller = new AbortController()
@@ -672,6 +679,32 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
   followStatus.value = 'connecting'
 
   let eagerState: ChatState | null = null
+  if (opts?.fresh) {
+    clearTransientState()
+    selectingSessionID.value = ''
+    const state = emptyChatState(id)
+    if (fresherKnownSession) {
+      state.session = fresherKnownSession
+    }
+    emitSessionProjects(id, knownProjects)
+    emitUIArtifacts(uiArtifactsOf(state))
+    emitSubagents(subagentsOf(state))
+    emitPullRequests([])
+    hasEarlierMessages.value = false
+    chat.value = state
+    sessionHydrated.value = true
+    messagesHasSnapshot.value = true
+    putCachedThread(api.cluster, name, id, {
+      state,
+      hasEarlierMessages: false,
+      runIDs: new Map(runIDs.value),
+      boundProjects: knownProjects,
+      cachedAt: Date.now(),
+    })
+    chatVersion.value++
+    startFollow(api, name, id, state, controller)
+    return
+  }
   if (cached) {
     clearTransientState()
     seedSeenSetsFromState(cached.state, opts)
@@ -873,7 +906,14 @@ const messages = computed<ChatMessage[]>(() => {
   const extra = handoffOptimistic.value && projected.value.length === 0 && optimistic.value.length === 0
     ? [handoffOptimistic.value]
     : optimistic.value
-  return mergeOptimistic(projected.value, extra)
+  const visibility = (chat.value?.session?.visibility ?? activeSession.value?.visibility) === 'shared'
+    ? 'shared'
+    : 'private'
+  return mergeOptimistic(projected.value, extra, {
+    turns: chat.value?.turns,
+    user: currentUserWithRbac.value,
+    visibility,
+  })
 })
 // Resource citations resolve against the objects this conversation's tool
 // calls read (their items' sources) and the add-ons' resource routes, which
@@ -2068,11 +2108,11 @@ const activeSessionCreatedBy = computed(() => (effectiveActiveSession.value?.cre
 const activeSessionCreatedByLabel = computed(() => {
   const creator = activeSessionCreatedBy.value
   if (!creator) return ''
-  return authorLabel(creator, user.value)
+  return authorLabel(creator, currentUserWithRbac.value, directoryMembers.value)
 })
 const canShareActiveSession = computed(() => {
   if (!sessionID.value || !effectiveActiveSession.value || activeSessionVisibility.value !== 'private') return false
-  return isSessionCreator(activeSessionCreatedBy.value, user.value)
+  return isSessionCreator(activeSessionCreatedBy.value, currentUserWithRbac.value)
 })
 const activeSessionHasAttachments = computed(() =>
   messages.value.some(m => (m.attachments?.length ?? 0) > 0),
@@ -2945,7 +2985,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
       ...(skillTags.length ? { skillTags } : {}),
       ...(annPayload.annotations.length ? { annotations: annPayload.annotations } : {}),
     }
-    const started = await authority.api.turn(name, {
+    const { turn: started, item: startedItem } = await authority.api.turn(name, {
       sessionID: session,
       content: turnContent,
       clientRequestID: requestID,
@@ -2984,6 +3024,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     }
     optimistic.value = optimistic.value.map(m => m.id === pending.id ? { ...m, turnID: started.id } : m)
     if (chat.value) {
+      if (startedItem) applyItems(chat.value, [startedItem])
       applyTurn(chat.value, started)
       chatVersion.value++
     }
@@ -4508,7 +4549,8 @@ onBeforeUnmount(() => {
                 <template v-for="message in messages" :key="message.id">
                   <ChatMessageView
                     :message="message"
-                    :author-label="authorLabel(message.actorID, user)"
+                    :is-self="message.role === 'user' && isOwnMessageAuthor(message.actorID, currentUserWithRbac, { visibility: activeSessionVisibility, optimistic: message.optimistic })"
+                    :author-label="authorLabel(message.actorID, currentUserWithRbac, directoryMembers, { visibility: activeSessionVisibility, optimistic: message.optimistic })"
                     :announce="message.role === 'assistant' && message.streaming"
                     :show-run-link="runLinkMessageIDs.has(message.id)"
                     :approval-docked="!!dockedApproval && message.approval?.inboxID === dockedApproval.inboxID"

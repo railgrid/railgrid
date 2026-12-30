@@ -1,3 +1,4 @@
+import { isOwnMessageAuthor, type MessageAuthorUser } from './chat/view'
 import { sessionLabel, type Item, type RailgridContext, type Session, type SessionSnapshot } from './types'
 
 export const TRANSCRIPT_SNAPSHOT_PAGE_LIMIT = 500
@@ -22,16 +23,9 @@ export function threadKey(agentName: string, sessionID: string): string {
 
 export function isSessionCreator(
   createdBy: string | undefined,
-  user: { id?: string; email?: string } | null | undefined,
+  user: MessageAuthorUser,
 ): boolean {
-  const owner = (createdBy ?? '').trim()
-  if (!owner) return false
-  const id = (user?.id ?? '').trim()
-  const email = (user?.email ?? '').trim()
-  if (!id && !email) return false
-  if (id && (owner === id || owner.endsWith(`:${id}`))) return true
-  if (email && (owner === email || owner.endsWith(`:${email}`))) return true
-  return false
+  return isOwnMessageAuthor(createdBy, user)
 }
 
 export function formatHoverUpdatedTime(iso?: string, now = new Date()): string {

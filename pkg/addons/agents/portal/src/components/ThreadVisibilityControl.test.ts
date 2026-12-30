@@ -138,6 +138,10 @@ describe('ThreadVisibilityControl', () => {
     }
   })
 
+  it('lowercases "you" in Started by metadata while preserving other names', () => {
+    expect(controlSource).toContain("Started by {{ createdBy === 'You' ? 'you' : createdBy }}")
+  })
+
   it('closes open popover and resets confirmation when switching threads (sessionKey change)', async () => {
     const view = mountVisibilityControl({
       visibility: 'private',

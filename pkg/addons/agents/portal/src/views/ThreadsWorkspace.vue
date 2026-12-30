@@ -54,6 +54,7 @@ import {
   trapTabInContainer,
 } from '@portal/portalkit/focusTrap'
 import { useShowThinking } from '@portal/agentkit/thinkingPreference'
+import { useWorkspaceDirectory } from '@portal/portalkit/workspaceDirectory'
 import {
   assistantThreadPinStorageKey,
   readAssistantThreadPins,
@@ -223,7 +224,7 @@ import { isWaitingOnQuestion, sessionLabel, type Agent, type CodeFileOpenRequest
 import type { FileLinkTarget } from '@portal/agentkit/fileLinks'
 import { applySnapshot, emptyChatState, openPullRequestExternal, pendingRequests } from '../chat/reducer'
 import { compareTimestampsDesc, mergeSessionMonotonic } from '@portal/agentkit/thread/sessionFreshness'
-import { authorLabel, draftKey, readChatDraft, writeChatDraft } from '../chat/view'
+import { authorLabel, draftKey, enrichUserWithDirectory, readChatDraft, writeChatDraft } from '../chat/view'
 import { agentReadiness, pickHealthyFallbackAgent, preferredAgentName } from '../readiness'
 import { useAgentReadiness } from '../vue/agentReadiness'
 import { useAgentDOMID, useAgentsRuntime, useStoreRevision } from '../vue/runtime'
@@ -2031,9 +2032,15 @@ async function copyThreadLink(entry: AggregateThread): Promise<void> {
   )
 }
 
+const directory = useWorkspaceDirectory(() => props.api.ctx)
+const directoryMembers = computed(() => directory.members.value)
+const currentUserWithRbac = computed(() =>
+  enrichUserWithDirectory(props.api.ctx.user ?? null, directoryMembers.value),
+)
+
 function canShareEntry(entry: AggregateThread | null): boolean {
   if (!entry || entry.session.visibility === 'shared') return false
-  return isSessionCreator(entry.session.createdBy, props.api.ctx.user)
+  return isSessionCreator(entry.session.createdBy, currentUserWithRbac.value)
 }
 
 function countAttachedSideQuestions(agentName: string, sessionID: string): number {
@@ -5071,7 +5078,14 @@ const hoveredCardData = computed(() => {
     updatedLabel: formatHoverUpdatedTime(entry.session.updatedAt),
     archived: Boolean(entry.session.archived),
     visibility: entry.session.visibility === 'shared' ? 'shared' as const : 'private' as const,
-    creatorLabel: entry.session.createdBy ? authorLabel(entry.session.createdBy, props.api.ctx.user) : '',
+    creatorLabel: entry.session.createdBy
+      ? authorLabel(
+          entry.session.createdBy,
+          currentUserWithRbac.value,
+          directoryMembers.value,
+          { visibility: entry.session.visibility === 'shared' ? 'shared' : 'private' },
+        )
+      : '',
   }
 })
 

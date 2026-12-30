@@ -372,7 +372,7 @@ onBeforeUnmount(() => {
               Everyone in this workspace can view and reply to this thread.
             </p>
             <p v-if="createdBy" class="agents-visibility-popover__meta">
-              Started by {{ createdBy }}
+              Started by {{ createdBy === 'You' ? 'you' : createdBy }}
             </p>
             <div v-if="shareUrl" class="k-share-section k-share-section--divided">
               <div class="k-share-link">
