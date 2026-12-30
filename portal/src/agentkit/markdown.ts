@@ -31,6 +31,7 @@ import { sanitizeGalleryImageURL, stableMarkdownImageID } from '../portalkit/ima
 export { stripFileLinks, type FileLinkIndex, type FileLinkTarget, type ResolvedWorkspaceFile }
 
 const markdown = new Marked({ gfm: true, breaks: true })
+const documentMarkdown = new Marked({ gfm: true, breaks: false })
 const registeredPurifiers = new WeakSet<object>()
 
 const FORGED_ENTITY_CLASSES = [
@@ -290,6 +291,19 @@ ensureSanitizerHook()
 
 export function sanitizedMarkdown(source: string): string {
   return renderSanitizedHTML(source)
+}
+
+export function sanitizedDocumentMarkdown(source: string): string {
+  if (!source) return ''
+  ensureSanitizerHook()
+  const parsed = documentMarkdown.parse(source)
+  const rawHTML = typeof parsed === 'string' ? parsed : ''
+  const sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
+  if (sanitized.includes('<table') && typeof DOMParser === 'function') {
+    const doc = new DOMParser().parseFromString(`<body>${sanitized}</body>`, 'text/html')
+    if (wrapScrollableTablesInDoc(doc)) return doc.body.innerHTML
+  }
+  return sanitized
 }
 
 // Copy controls are intentionally attached after sanitization rather than

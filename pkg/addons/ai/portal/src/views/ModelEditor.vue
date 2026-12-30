@@ -1,24 +1,25 @@
-<!-- Two-column add-model workbench: spacious model catalog on the left, live
-     selected-models queue, default toggle, and inline settings on the right. -->
+<!-- Full-width Add models workbench (Screen 12): saved-provider switcher bar
+     with explicit verification state, single-column model catalog with Refresh,
+     and stripped-down staging queue on the right. -->
 <script setup lang="ts">
 import AIProviderBrandIcon from '@portal/agentkit/AIProviderBrandIcon.vue'
-import CreateGuidance from '@portal/portalkit/CreateGuidance.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
+import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { toast } from '@portal/portalkit/toast'
-import { ArrowLeft, Loader2, Server, Star, X } from 'lucide-vue-next'
+import { Check, Loader2, Server } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { api, errorMessage, trackEvent } from '../api'
 import ModelPickerList from '../components/ModelPickerList.vue'
-import ModelSettingsFields from '../components/ModelSettingsFields.vue'
+import ModelSelectionQueue from '../components/ModelSelectionQueue.vue'
+import ProviderSwitcher from '../components/ProviderSwitcher.vue'
 import TechnicalDetails from '../components/TechnicalDetails.vue'
 import { presetFor } from '../conn-defs'
 import { addonHref } from '../links'
+import { runModelCreationBatch } from '../model-batch'
+import { brandForPreset, providerReadinessLabel } from '../model-picker'
 import { failedProbe, presentModelProbeResult } from '../model-probe-result'
-import { brandForPreset, planModelCreations } from '../model-picker'
-import { emptyDraft, settingsOf, type DraftErrors, type ModelSettingsDraft } from '../model-settings'
-import { modelName, uniqueName } from '../reasoning'
-import { isHarness, type ModelProvider, type ProbeResult } from '../types'
+import { isHarness, type ProbeResult } from '../types'
 import { useRead } from '../useRead'
 
 const props = defineProps<{ provider?: string; model?: string }>()
@@ -30,10 +31,6 @@ const models = useRead(() => api.listModels(), undefined, ['models'])
 const selected = ref(props.provider ?? '')
 const selectedModels = ref<string[]>(props.model ? [props.model] : [])
 const defaultModelID = ref(props.model ?? '')
-const settings = ref<ModelSettingsDraft>(emptyDraft(props.model ?? ''))
-const displayTouched = ref(false)
-const name = ref('')
-const nameTouched = ref(false)
 const makeDefault = ref(false)
 const defaultTouched = ref(false)
 
@@ -44,8 +41,6 @@ const busy = ref(false)
 const createdModelNames = ref<string[]>([])
 const createdDefault = ref(false)
 const fieldError = ref('')
-const fieldErrorTarget = ref<'connection' | 'model' | 'name' | null>(null)
-const settingsErrors = ref<DraftErrors>({})
 const saveError = ref('')
 let refreshSerial = 0
 
@@ -64,7 +59,7 @@ watch(requestedHarnessProvider, hp => {
 }, { immediate: true })
 
 watch(connections, list => {
-  if (!selected.value && list.length === 1) selected.value = list[0].name
+  if (!selected.value && list.length >= 1) selected.value = list[0].name
 }, { immediate: true })
 
 watch(selected, (_next, prev) => {
@@ -73,43 +68,18 @@ watch(selected, (_next, prev) => {
   refreshed.value = null
   refreshFailure.value = null
   fieldError.value = ''
-  fieldErrorTarget.value = null
   saveError.value = ''
-  settingsErrors.value = {}
   createdModelNames.value = []
   createdDefault.value = false
   if (prev) {
     selectedModels.value = []
-    settings.value = emptyDraft('')
     defaultTouched.value = false
   }
 })
 
 watch(selectedModels, ids => {
   if (!ids.includes(defaultModelID.value)) defaultModelID.value = ids[0] ?? ''
-  if (ids.length === 1) {
-    const single = ids[0]
-    if (!displayTouched.value) settings.value = { ...settings.value, displayName: single }
-    if (!nameTouched.value) name.value = uniqueName(modelName(single), (models.value.value ?? []).map(m => m.name))
-  } else {
-    settings.value = { ...settings.value, displayName: '' }
-    displayTouched.value = false
-    nameTouched.value = false
-    name.value = ''
-  }
 }, { immediate: true })
-
-watch(() => models.value.value, () => {
-  if (!nameTouched.value && selectedModels.value.length === 1) {
-    name.value = uniqueName(modelName(selectedModels.value[0]), (models.value.value ?? []).map(m => m.name))
-  }
-})
-
-watch(() => settings.value.displayName, (value, previous) => {
-  if (previous !== undefined && selectedModels.value.length === 1 && value !== selectedModels.value[0]) {
-    displayTouched.value = true
-  }
-})
 
 const noDefaultYet = computed(() => models.loaded.value && !(models.value.value ?? []).some(m => m.markedDefault))
 watch([noDefaultYet, () => providers.loaded.value], ([noDefault, providersLoaded]) => {
@@ -120,11 +90,7 @@ watch([noDefaultYet, () => providers.loaded.value], ([noDefault, providersLoaded
 const catalog = computed(() => refreshed.value ?? connection.value?.models ?? [])
 const alreadyAddedIds = computed(() => (models.value.value ?? []).filter(m => m.provider === selected.value).map(m => m.model))
 
-function statusDotClass(p: ModelProvider): string {
-  if (p.ready === true) return 'ai-status-dot--ok'
-  if (p.ready === false) return 'ai-status-dot--danger'
-  return 'ai-status-dot--muted'
-}
+const connectionStatusText = computed(() => (connection.value ? providerReadinessLabel(connection.value.ready) : ''))
 
 function toggleDefaultFor(id: string) {
   defaultTouched.value = true
@@ -161,6 +127,17 @@ async function refreshModels() {
   }
 }
 
+async function confirmDiscard(): Promise<boolean> {
+  const hasEdits = selectedModels.value.length > 0 && !(selectedModels.value.length === 1 && selectedModels.value[0] === (props.model ?? ''))
+  if (!hasEdits) return true
+  return confirmDialog({ title: 'Discard model selection?', message: 'Your unsaved model selection will be lost.', confirmLabel: 'Discard changes' })
+}
+
+async function goBack() {
+  if (busy.value) return
+  if (await confirmDiscard()) emit('navigate', 'models')
+}
+
 function follow(event: MouseEvent, subPath: string) {
   if (busy.value) {
     event.preventDefault()
@@ -168,88 +145,58 @@ function follow(event: MouseEvent, subPath: string) {
   }
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
-  const hasEdits = selectedModels.value.length > 0 && !(selectedModels.value.length === 1 && selectedModels.value[0] === (props.model ?? ''))
-  if (hasEdits) {
-    void confirmDialog({ title: 'Discard model selection?', message: 'Your unsaved model selection will be lost.', confirmLabel: 'Discard changes' }).then(ok => {
-      if (ok) emit('navigate', subPath)
-    })
-    return
-  }
-  emit('navigate', subPath)
+  void confirmDiscard().then(ok => {
+    if (ok) emit('navigate', subPath)
+  })
 }
 
 async function save() {
   if (busy.value) return
   fieldError.value = ''
-  fieldErrorTarget.value = null
   if (!connection.value) {
-    fieldErrorTarget.value = 'connection'
     fieldError.value = 'Choose a provider connection.'
     return
   }
   if (!selectedModels.value.length) {
-    fieldErrorTarget.value = 'model'
     fieldError.value = 'Select at least one model or enter an exact ID.'
     return
   }
-  const single = selectedModels.value.length === 1
-  if (single) {
-    if (!/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/.test(name.value) || name.value.length > 253) {
-      fieldErrorTarget.value = 'name'
-      fieldError.value = 'Use lowercase letters, numbers, dots and hyphens for the name.'
-      return
-    }
-    if ((models.value.value ?? []).some(m => m.name === name.value)) {
-      fieldErrorTarget.value = 'name'
-      fieldError.value = 'A model with this name already exists. Choose another name.'
-      return
-    }
-  }
-
-  const draftForSave = single ? settings.value : { ...settings.value, displayName: '' }
-  const { settings: values, errors } = settingsOf(draftForSave)
-  settingsErrors.value = errors
-  if (!values) return
 
   busy.value = true
   saveError.value = ''
   try {
-    const existingNames = [...(models.value.value ?? []).map(m => m.name), ...createdModelNames.value]
-    const plans = planModelCreations(
-      selectedModels.value,
-      existingNames,
-      { makeDefault: makeDefault.value && !createdDefault.value, defaultID: defaultModelID.value, customSingleName: single ? name.value : undefined },
+    const batch = await runModelCreationBatch(
+      {
+        createModel: (name, provider, id, settings) => api.createModel(name, provider, id, settings),
+        unsetDefault: name => api.unsetDefault(name),
+        onModelCreated: providerType => trackEvent('model_created', { provider_type: providerType }),
+      },
+      {
+        providerName: connection.value.name,
+        providerType: connection.value.type,
+        selectedIDs: selectedModels.value,
+        existingModels: models.value.value ?? [],
+        createdModelNames: createdModelNames.value,
+        makeDefault: makeDefault.value,
+        defaultID: defaultModelID.value,
+        createdDefault: createdDefault.value,
+        onItemCreated: (plan, createdName) => {
+          createdModelNames.value.push(createdName)
+          if (plan.isDefault) {
+            createdDefault.value = true
+            makeDefault.value = false
+            defaultTouched.value = true
+          }
+          selectedModels.value = selectedModels.value.filter(id => id !== plan.id)
+        },
+      },
     )
-    for (const plan of plans) {
-      const created = await api.createModel(plan.name, connection.value.name, plan.id, {
-        ...values,
-        displayName: single ? values.displayName : undefined,
-        default: plan.isDefault,
-      })
-      trackEvent('model_created', { provider_type: connection.value.type })
-      createdModelNames.value.push(created.name)
-      if (plan.isDefault) {
-        createdDefault.value = true
-        makeDefault.value = false
-        defaultTouched.value = true
-      }
-      selectedModels.value = selectedModels.value.filter(id => id !== plan.id)
+    const { savedNames, unsetDefaultError } = batch
+    if (unsetDefaultError) {
+      toast('info', `${savedNames.length === 1 ? 'Model connected' : `Added ${savedNames.length} models`}, but could not clear the previous workspace default: ${errorMessage(unsetDefaultError)}`)
+    } else {
+      toast('info', savedNames.length === 1 ? 'Model connected.' : `Added ${savedNames.length} models.`)
     }
-    if (createdDefault.value) {
-      const others = (models.value.value ?? []).filter(m => m.markedDefault && !createdModelNames.value.includes(m.name))
-      if (others.length) {
-        try {
-          for (const other of others) await api.unsetDefault(other.name)
-        } catch (e) {
-          const savedNames = [...createdModelNames.value]
-          toast('info', `${savedNames.length === 1 ? 'Model connected' : `Added ${savedNames.length} models`}, but could not clear the previous workspace default: ${errorMessage(e)}`)
-          emit('saved', savedNames)
-          return
-        }
-      }
-    }
-    const savedNames = [...createdModelNames.value]
-    toast('info', savedNames.length === 1 ? 'Model connected.' : `Added ${savedNames.length} models.`)
     emit('saved', savedNames)
   } catch (e) {
     const createdCount = createdModelNames.value.length
@@ -263,161 +210,115 @@ async function save() {
 
 async function cancel() {
   if (busy.value) return
-  const hasEdits = selectedModels.value.length > 0 && !(selectedModels.value.length === 1 && selectedModels.value[0] === (props.model ?? ''))
-  if (hasEdits && !(await confirmDialog({ title: 'Discard model changes?', message: 'Your unsaved model changes will be lost.', confirmLabel: 'Discard changes' }))) return
-  emit('cancel')
+  if (await confirmDiscard()) emit('cancel')
 }
 
 const submitLabel = computed(() => {
-  if (busy.value) return selectedModels.value.length > 1 ? 'Adding models…' : 'Connecting model…'
+  if (busy.value) return selectedModels.value.length > 1 ? 'Adding models…' : 'Adding model…'
   const count = selectedModels.value.length
   return count ? `Add ${count} model${count === 1 ? '' : 's'}` : 'Add model'
 })
-function connectionModelCountLabel(conn: ModelProvider): string {
-  return `${conn.models.length} models`
-}
 </script>
 
 <template>
   <div class="k-create-page ai-create-page">
-    <a class="k-btn k-btn--ghost k-back-action" :href="addonHref('models')" :aria-disabled="busy ? 'true' : undefined" @click="follow($event, 'models')">
-      <ArrowLeft :stroke-width="1.75" aria-hidden="true" /> Models
-    </a>
+    <ResourceBackLink :href="addonHref('models')" :disabled="busy" :before-thread-return="confirmDiscard" @back="goBack">Models</ResourceBackLink>
     <header class="k-create-header">
       <h2 class="k-create-title">Add models</h2>
-      <p class="k-create-description">Choose a saved provider connection and pick the models to enable in this workspace.</p>
+      <p class="k-create-description">Enable additional models from a saved provider connection in this workspace.</p>
     </header>
 
-    <form class="k-create-surface k-create-surface--guided ai-create-surface k-model-form" aria-label="Model configuration form" novalidate :aria-busy="busy" @submit.prevent="save">
-      <div class="k-create-body k-create-body--guided">
-        <div class="k-create-fields">
-          <section class="k-model-form-section ai-section--first" aria-labelledby="model-connection-heading">
-            <div class="k-model-form-row">
-              <h2 id="model-connection-heading" class="k-model-form-heading">Provider connection</h2>
-              <a class="ai-link" :href="addonHref('create/provider')" :aria-disabled="busy ? 'true' : undefined" @click="follow($event, 'create/provider')">Connect new provider</a>
-            </div>
+    <form class="ai-surface" aria-label="Model configuration form" novalidate :aria-busy="busy" @submit.prevent="save">
+      <!-- Top saved-provider bar -->
+      <div class="ai-summary-bar">
+        <div class="ai-summary-bar__left">
+          <span class="ai-label-sm">Provider</span>
+          <ProviderSwitcher v-if="connections.length > 1" v-model="selected" :connections="connections" :disabled="busy" />
+          <span v-else-if="connection" class="ai-provider-switcher ai-provider-switcher--static">
+            <AIProviderBrandIcon v-if="brandForPreset(presetFor(connection).id)" :brand="brandForPreset(presetFor(connection).id)" :size="14" />
+            <Server v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
+            <span class="ai-provider-switcher__name">{{ connection.name }}</span>
+          </span>
+          <span v-else-if="providers.loaded.value" class="ai-hint">No saved providers yet</span>
 
-            <InlineNotification
-              v-if="requestedHarnessProvider"
-              tone="info"
-              title="Harness models are discovered automatically"
-              :message="`${requestedHarnessProvider.name} is a coding harness provider. Its models are reported live by connected edge machines and do not need Model entries here.`"
-            />
-            <div v-if="connections.length" class="ai-choice-list" role="group" aria-label="Saved provider connections">
-              <button
-                v-for="conn in connections"
-                :key="conn.name"
-                type="button"
-                class="ai-choice-pill"
-                :aria-pressed="selected === conn.name"
-                :disabled="busy"
-                @click="selected = conn.name"
-              >
-                <span class="ai-status-dot" :class="statusDotClass(conn)" aria-hidden="true" />
-                <AIProviderBrandIcon v-if="brandForPreset(presetFor(conn).id)" :brand="brandForPreset(presetFor(conn).id)" :size="14" />
-                <Server v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
-                <span class="ai-mono">{{ conn.name }}</span>
-                <span class="ai-muted">{{ connectionModelCountLabel(conn) }}</span>
-              </button>
-            </div>
-            <p v-else-if="providers.loaded.value" class="k-model-form-hint">No saved provider connections yet. Connect a provider to add your first model.</p>
-
-            <div v-if="connection" class="k-model-form-hint ai-meta-line">
-              <span>{{ presetFor(connection).label }}</span>
-              <template v-if="connection.endpoint">
-                <span aria-hidden="true">·</span>
-                <code>{{ connection.endpoint }}</code>
-              </template>
-              <span aria-hidden="true">·</span>
-              <span>Reuses the key stored with <code>{{ connection.name }}</code></span>
-            </div>
-            <InlineNotification v-if="connection && connection.ready === false" tone="warning" :message="`This provider is not ready: ${connection.message}`" />
-          </section>
-
-          <section v-if="connection" class="k-model-form-section" aria-labelledby="provider-model-heading">
-            <div class="k-model-form-row">
-              <h2 id="provider-model-heading" class="k-model-form-heading">Choose models</h2>
-              <span class="k-model-form-hint">{{ catalog.length }} available</span>
-            </div>
-
-            <ModelPickerList
-              v-model="selectedModels"
-              :models="catalog"
-              :provider-type="connection.type"
-              :added-ids="alreadyAddedIds"
-              show-refresh
-              :refreshing="refreshing"
-              :disabled="busy"
-              @refresh="refreshModels"
-            />
-            <template v-if="refreshFailure">
-              <InlineNotification tone="warning" :message="`${refreshFailure.error} You can still enter a model ID manually.`" />
-              <TechnicalDetails compact :diagnostic="refreshFailure.technicalDiagnostic" />
-            </template>
-          </section>
+          <span
+            v-if="connection"
+            :class="connection.ready === true ? 'ai-status-ok' : connection.ready === false ? 'ai-status-danger' : 'ai-status-muted'"
+          >
+            <Check v-if="connection.ready === true" :size="13" :stroke-width="2.4" aria-hidden="true" />
+            <span>{{ connectionStatusText }}</span>
+          </span>
         </div>
 
-        <CreateGuidance
-          v-if="!selectedModels.length"
-          title="Selected models"
-          description="Pick one or more models from the list to set the workspace default and configure how agents call them."
-          values-heading="Staging summary"
-          :values="[{ label: 'Provider', value: connection?.name || 'Not selected', technical: true }, { label: 'Selected', value: '0 models' }]"
-        />
-        <aside v-else class="k-create-guidance" aria-labelledby="selected-models-heading">
-          <div class="k-model-form-row">
-            <h2 id="selected-models-heading" class="k-model-form-heading">Selected models</h2>
-            <span class="k-model-form-hint">{{ selectedModels.length }} selected</span>
-          </div>
-
-          <ul class="ai-selection-list" aria-label="Models staged to add">
-              <li v-for="id in selectedModels" :key="id" class="ai-selection-item">
-                <code class="ai-selection-id" :title="id">{{ id }}</code>
-                <div class="ai-selection-actions">
-                  <button
-                    type="button"
-                    class="ai-selection-default"
-                    :class="{ 'is-default': makeDefault && defaultModelID === id }"
-                    :aria-pressed="makeDefault && defaultModelID === id"
-                    :title="makeDefault && defaultModelID === id ? 'Workspace default model (click to unset)' : `Make ${id} workspace default`"
-                    :disabled="busy"
-                    @click="toggleDefaultFor(id)"
-                  >
-                    <Star :size="13" :stroke-width="1.8" aria-hidden="true" />
-                    <span>{{ makeDefault && defaultModelID === id ? 'Default' : 'Set default' }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="ai-selection-remove"
-                    :aria-label="`Remove ${id}`"
-                    :title="`Remove ${id}`"
-                    :disabled="busy"
-                    @click="removeSelected(id)"
-                  >
-                    <X :size="14" :stroke-width="1.8" aria-hidden="true" />
-                  </button>
-                </div>
-              </li>
-            </ul>
-
-            <div class="ai-aside-section ai-model-settings">
-              <label v-if="selectedModels.length === 1" for="model-name" class="k-model-form-field">Resource name
-                <input id="model-name" v-model="name" class="k-input ai-mono" maxlength="253" autocomplete="off" :disabled="busy" :aria-invalid="fieldErrorTarget === 'name'" @input="nameTouched = true">
-                <span class="k-model-form-hint">How agents, apps, and grants name this model.</span>
-              </label>
-              <ModelSettingsFields v-model="settings" :provider-type="connection?.type" :disabled="busy" :errors="settingsErrors" :hide-display-name="selectedModels.length > 1" />
-            </div>
-        </aside>
+        <div class="ai-summary-bar__right">
+          <a class="ai-quiet-link" :href="addonHref('create/provider')" :aria-disabled="busy ? 'true' : undefined" @click="follow($event, 'create/provider')">Connect new provider</a>
+        </div>
       </div>
 
-      <footer class="k-create-actions">
-        <InlineNotification v-if="fieldError" tone="error" :message="fieldError" />
-        <InlineNotification v-if="saveError" tone="error" :message="saveError" />
-        <button type="button" class="k-btn k-btn--ghost" :disabled="busy" @click="cancel">Cancel</button>
-        <button type="submit" class="k-btn k-btn--primary" :disabled="busy || !connection || !selectedModels.length">
-          <Loader2 v-if="busy" :size="14" class="k-spin" aria-hidden="true" />
-          {{ submitLabel }}
-        </button>
+      <div v-if="requestedHarnessProvider || (connection && connection.ready === false) || (!connections.length && providers.loaded.value)" class="ai-bar-notices">
+        <InlineNotification
+          v-if="requestedHarnessProvider"
+          tone="info"
+          title="Harness models are discovered automatically"
+          :message="`${requestedHarnessProvider.name} is a coding harness provider. Its models are reported live by connected edge machines and do not need Model entries here.`"
+        />
+        <InlineNotification
+          v-if="connection && connection.ready === false"
+          tone="warning"
+          :message="`This provider is not ready: ${connection.message}`"
+        />
+        <p v-if="!connections.length && providers.loaded.value" class="ai-hint">No saved provider connections yet. Connect a provider to add your first model.</p>
+      </div>
+
+      <!-- 2-column workbench -->
+      <div v-if="connection" class="ai-wb-split">
+        <div class="ai-wb-left">
+          <div class="ai-row-between">
+            <span class="ai-section-label">Models</span>
+            <span class="ai-count">{{ catalog.length }} available</span>
+          </div>
+          <ModelPickerList
+            v-model="selectedModels"
+            :models="catalog"
+            :provider-type="connection.type"
+            :added-ids="alreadyAddedIds"
+            show-refresh
+            :refreshing="refreshing"
+            :disabled="busy"
+            @refresh="refreshModels"
+          />
+          <template v-if="refreshFailure">
+            <InlineNotification tone="warning" :message="`${refreshFailure.error} You can still enter a model ID manually.`" />
+            <TechnicalDetails compact :diagnostic="refreshFailure.technicalDiagnostic" />
+          </template>
+        </div>
+
+        <ModelSelectionQueue
+          :selected="selectedModels"
+          title="To add"
+          aria-label="Models to add"
+          empty-hint="Select one or more models from the list on the left to enable them in this workspace."
+          footer-hint="Display names, reasoning effort, and pricing can be edited per model after adding."
+          :make-default="makeDefault"
+          :default-model-id="defaultModelID"
+          :disabled="busy"
+          @toggle-default="toggleDefaultFor"
+          @remove="removeSelected"
+        />
+      </div>
+
+      <footer class="ai-surface__footer">
+        <div v-if="fieldError || saveError" class="ai-surface__footer-left">
+          <InlineNotification v-if="fieldError" tone="error" :message="fieldError" />
+          <InlineNotification v-if="saveError" tone="error" :message="saveError" />
+        </div>
+        <div class="ai-surface__footer-right">
+          <button type="button" class="k-btn k-btn--ghost" :disabled="busy" @click="cancel">Cancel</button>
+          <button type="submit" class="k-btn k-btn--primary ai-btn-primary" :disabled="busy || !connection || !selectedModels.length">
+            <Loader2 v-if="busy" :size="14" class="k-spin" aria-hidden="true" />
+            {{ submitLabel }}
+          </button>
+        </div>
       </footer>
     </form>
   </div>

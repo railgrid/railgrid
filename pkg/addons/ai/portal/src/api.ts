@@ -386,19 +386,70 @@ export function collectEdgeHarnessCatalog(edges: ReadonlyArray<{ status?: Record
   }
 }
 
+export interface EdgeHarnessSummary {
+  totalEdges: number
+  byProvider: Record<string, { readyEdges: string[]; loginRequiredEdges: string[]; notReadyEdges: string[] }>
+}
+
+export function summarizeEdgeHarnesses(edges: ReadonlyArray<{ metadata?: { name?: string }; status?: Record<string, any> }>): EdgeHarnessSummary {
+  const byProvider = new Map<string, { ready: Set<string>; loginRequired: Set<string>; notReady: Set<string> }>()
+  for (let index = 0; index < edges.length; index++) {
+    const edge = edges[index]
+    const edgeName = edge.metadata?.name?.trim() || `edge-${index + 1}`
+    const harnesses = Array.isArray(edge.status?.harnesses) ? edge.status.harnesses : []
+    for (const h of harnesses as Array<{ name?: string; enabled?: boolean; ready?: boolean; hostAuth?: string }>) {
+      if (!h?.name) continue
+      const providerType = providerTypeForHarness(h.name)
+      if (!providerType) continue
+      let entry = byProvider.get(providerType)
+      if (!entry) {
+        entry = { ready: new Set(), loginRequired: new Set(), notReady: new Set() }
+        byProvider.set(providerType, entry)
+      }
+      if (h.ready === true && h.hostAuth !== 'login_required') {
+        entry.ready.add(edgeName)
+        entry.loginRequired.delete(edgeName)
+        entry.notReady.delete(edgeName)
+      } else if (h.hostAuth === 'login_required' && !entry.ready.has(edgeName)) {
+        entry.loginRequired.add(edgeName)
+        entry.notReady.delete(edgeName)
+      } else if (h.enabled && !h.ready && !entry.ready.has(edgeName) && !entry.loginRequired.has(edgeName)) {
+        entry.notReady.add(edgeName)
+      }
+    }
+  }
+  const summary: EdgeHarnessSummary['byProvider'] = {}
+  for (const [providerType, entry] of byProvider.entries()) {
+    summary[providerType] = {
+      readyEdges: Array.from(entry.ready),
+      loginRequiredEdges: Array.from(entry.loginRequired),
+      notReadyEdges: Array.from(entry.notReady),
+    }
+  }
+  return { totalEdges: edges.length, byProvider: summary }
+}
+
 export function collectEdgeHarnessModels(edges: ReadonlyArray<{ status?: Record<string, any> }>): Record<string, HarnessModelCatalogEntry[]> {
   return collectEdgeHarnessCatalog(edges).models
+}
+
+async function listEdgeServers(): Promise<Raw[]> {
+  const [linux, mac, win] = await Promise.all([
+    kube().listAll<Raw>(LINUX_SERVERS).catch(() => [] as Raw[]),
+    kube().listAll<Raw>(MACOS_SERVERS).catch(() => [] as Raw[]),
+    kube().listAll<Raw>(WINDOWS_SERVERS).catch(() => [] as Raw[]),
+  ])
+  return [...linux, ...mac, ...win]
 }
 
 export const api = {
   // ---- edge harness catalog -----------------------------------------------
   async listEdgeHarnessModels(): Promise<EdgeHarnessCatalog> {
-    const [linux, mac, win] = await Promise.all([
-      kube().listAll<Raw>(LINUX_SERVERS).catch(() => [] as Raw[]),
-      kube().listAll<Raw>(MACOS_SERVERS).catch(() => [] as Raw[]),
-      kube().listAll<Raw>(WINDOWS_SERVERS).catch(() => [] as Raw[]),
-    ])
-    return collectEdgeHarnessCatalog([...linux, ...mac, ...win])
+    return collectEdgeHarnessCatalog(await listEdgeServers())
+  },
+
+  async listEdgeSummary(): Promise<EdgeHarnessSummary> {
+    return summarizeEdgeHarnesses(await listEdgeServers())
   },
 
   // ---- providers ------------------------------------------------------------

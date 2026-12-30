@@ -411,7 +411,8 @@ html.light .k-card {
   font-size: 12px;
   font-weight: 500;
 }
-.k-back-action:hover {
+.k-back-action:hover,
+.k-btn.k-back-action:hover:not(:disabled):not([aria-disabled="true"]) {
   border: 0;
   background: transparent;
   box-shadow: none;

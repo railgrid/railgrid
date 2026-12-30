@@ -30,10 +30,10 @@ describe('skill-assistant drafts', () => {
 })
 
 describe('skill-assistant portal wiring', () => {
-  it('guards Customize copy with Agent against workspace skills lacking object RBAC', () => {
-    expect(skillsLibrarySource).toContain(`v-if="selected.skill || (assistantAvailable && selected.source !== 'user')" #actions`)
-    expect(skillsLibrarySource).toContain(`v-if="assistantAvailable && selected.skill"`)
-    expect(skillsLibrarySource).toContain(`v-else-if="assistantAvailable && selected.source !== 'user'"`)
+  it('guards Fork to workspace against workspace skills lacking object RBAC', () => {
+    expect(skillsLibrarySource).toContain(`props.assistantAvailable && entry.skill`)
+    expect(skillsLibrarySource).toContain(`v-if="assistantAvailable && activeSkill.source !== 'user'"`)
+    expect(skillsLibrarySource).toContain(`v-else-if="activeSkill.skill"`)
   })
 
   it('wires assistant events and avoids transient null viewState clears inside skills section', () => {

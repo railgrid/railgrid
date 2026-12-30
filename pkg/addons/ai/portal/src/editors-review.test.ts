@@ -1,7 +1,9 @@
 import ts from 'typescript'
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
+import appSource from './App.vue?raw'
 import pickerSource from './components/ModelPickerList.vue?raw'
+import providerSwitcherSource from './components/ProviderSwitcher.vue?raw'
 import modelEditorSource from './views/ModelEditor.vue?raw'
 import providerDetailSource from './views/ProviderDetail.vue?raw'
 import providerEditorSource from './views/ProviderEditor.vue?raw'
@@ -9,15 +11,15 @@ import { presetFor, harnessNativeLoginCommand, PROVIDER_PRESETS, providerPreset 
 import { endpointInputError, isValidEndpoint } from './endpoint'
 import { failedProbe, presentModelProbeResult } from './model-probe-result'
 import { mayReportUsage, presentProviderUsage } from './provider-usage'
+import { runModelCreationBatch } from './model-batch'
 import {
   brandForPreset,
-  defaultEndpointForPreset,
   filterModelCatalog,
-  planModelCreations,
+  providerReadinessLabel,
   recommendedModelsFor,
 } from './model-picker'
-import { emptyDraft, settingsOf } from './model-settings'
-import { modelName, uniqueName } from './reasoning'
+import { uniqueName } from './reasoning'
+import { parseRoute } from './routes'
 import { isHarness } from './types'
 
 function compileScript(source: string): string {
@@ -29,6 +31,7 @@ function compileScript(source: string): string {
 }
 
 const compiledPicker = compileScript(pickerSource)
+const compiledProviderSwitcher = compileScript(providerSwitcherSource)
 const compiledModelEditor = compileScript(modelEditorSource)
 const compiledProviderDetail = compileScript(providerDetailSource)
 const compiledProviderEditor = compileScript(providerEditorSource)
@@ -117,11 +120,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'failedProbe',
       'presentModelProbeResult',
       'brandForPreset',
-      'planModelCreations',
-      'emptyDraft',
-      'settingsOf',
-      'modelName',
-      'uniqueName',
+      'runModelCreationBatch',
+      'providerReadinessLabel',
       'isHarness',
       'useRead',
       'confirmDialog',
@@ -141,11 +141,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       failedProbe,
       presentModelProbeResult,
       brandForPreset,
-      planModelCreations,
-      emptyDraft,
-      settingsOf,
-      modelName,
-      uniqueName,
+      runModelCreationBatch,
+      providerReadinessLabel,
       isHarness,
       (fn: () => unknown) => {
         if (String(fn).includes('listProviders')) {
@@ -203,11 +200,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'failedProbe',
       'presentModelProbeResult',
       'brandForPreset',
-      'planModelCreations',
-      'emptyDraft',
-      'settingsOf',
-      'modelName',
-      'uniqueName',
+      'runModelCreationBatch',
+      'providerReadinessLabel',
       'isHarness',
       'useRead',
       'confirmDialog',
@@ -227,11 +221,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       failedProbe,
       presentModelProbeResult,
       brandForPreset,
-      planModelCreations,
-      emptyDraft,
-      settingsOf,
-      modelName,
-      uniqueName,
+      runModelCreationBatch,
+      providerReadinessLabel,
       isHarness,
       (fn: () => unknown) => {
         if (String(fn).includes('listProviders')) {
@@ -285,15 +276,13 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'failedProbe',
       'presentModelProbeResult',
       'brandForPreset',
-      'defaultEndpointForPreset',
-      'planModelCreations',
+      'runModelCreationBatch',
       'recommendedModelsFor',
-      'emptyDraft',
-      'settingsOf',
       'uniqueName',
       'useRead',
       'confirmDialog',
       'toast',
+      'copyTextToClipboard',
       `${compiledProviderEditor}
       return { credential, name, nameTouched, summaryName, selectedModels, discover, save, locked }`,
     )(
@@ -322,15 +311,13 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       failedProbe,
       presentModelProbeResult,
       brandForPreset,
-      defaultEndpointForPreset,
-      planModelCreations,
+      runModelCreationBatch,
       recommendedModelsFor,
-      emptyDraft,
-      settingsOf,
       uniqueName,
-      () => ({ value: ref([]), loaded: ref(true) }),
+      () => ({ value: ref([]), loaded: ref(true), reload: vi.fn() }),
       vi.fn(async () => true),
       vi.fn(),
+      vi.fn(async () => true),
     )
 
     pe.nameTouched.value = true
@@ -375,11 +362,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'failedProbe',
       'presentModelProbeResult',
       'brandForPreset',
-      'planModelCreations',
-      'emptyDraft',
-      'settingsOf',
-      'modelName',
-      'uniqueName',
+      'runModelCreationBatch',
+      'providerReadinessLabel',
       'isHarness',
       'useRead',
       'confirmDialog',
@@ -399,11 +383,8 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       failedProbe,
       presentModelProbeResult,
       brandForPreset,
-      planModelCreations,
-      emptyDraft,
-      settingsOf,
-      modelName,
-      uniqueName,
+      runModelCreationBatch,
+      providerReadinessLabel,
       isHarness,
       (fn: () => unknown) => {
         if (String(fn).includes('listProviders')) {
@@ -461,15 +442,13 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'failedProbe',
       'presentModelProbeResult',
       'brandForPreset',
-      'defaultEndpointForPreset',
-      'planModelCreations',
+      'runModelCreationBatch',
       'recommendedModelsFor',
-      'emptyDraft',
-      'settingsOf',
       'uniqueName',
       'useRead',
       'confirmDialog',
       'toast',
+      'copyTextToClipboard',
       `${compiledProviderEditor}
       return { credential, name, selectedModels, makeDefault, defaultModelID, discover, save }`,
     )(
@@ -498,15 +477,13 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       failedProbe,
       presentModelProbeResult,
       brandForPreset,
-      defaultEndpointForPreset,
-      planModelCreations,
+      runModelCreationBatch,
       recommendedModelsFor,
-      emptyDraft,
-      settingsOf,
       uniqueName,
-      () => ({ value: ref([]), loaded: ref(true) }),
+      () => ({ value: ref([]), loaded: ref(true), reload: vi.fn() }),
       vi.fn(async () => true),
       vi.fn(),
+      vi.fn(async () => true),
     )
 
     pe.name.value = 'openai'
@@ -553,17 +530,15 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       'failedProbe',
       'presentModelProbeResult',
       'brandForPreset',
-      'defaultEndpointForPreset',
-      'planModelCreations',
+      'runModelCreationBatch',
       'recommendedModelsFor',
-      'emptyDraft',
-      'settingsOf',
       'uniqueName',
       'useRead',
       'confirmDialog',
       'toast',
+      'copyTextToClipboard',
       `${compiledProviderEditor}
-      return { preset, isHostAuth, draft, valid }`,
+      return { preset, harness, draft, valid }`,
     )(
       computed,
       onBeforeUnmount,
@@ -590,21 +565,19 @@ describe('ModelEditor & ProviderEditor reliability', () => {
       failedProbe,
       presentModelProbeResult,
       brandForPreset,
-      defaultEndpointForPreset,
-      planModelCreations,
+      runModelCreationBatch,
       recommendedModelsFor,
-      emptyDraft,
-      settingsOf,
       uniqueName,
-      () => ({ value: ref([]), loaded: ref(true) }),
+      () => ({ value: ref([]), loaded: ref(true), reload: vi.fn() }),
       vi.fn(async () => true),
       vi.fn(),
+      vi.fn(async () => true),
     )
 
     for (const id of ['claude-code', 'codex', 'antigravity']) {
       pe.preset.value = id
       await nextTick()
-      expect(pe.isHostAuth.value).toBe(true)
+      expect(pe.harness.value).toBe(true)
       expect(pe.draft.value).toEqual({
         type: id,
         authMode: 'host',
@@ -704,5 +677,311 @@ describe('ModelEditor & ProviderEditor reliability', () => {
     providerObj.value = { ...providerObj.value, authMode: 'host', secretName: '', secretKey: '', ready: true }
     await nextTick()
     expect(pd.changed.value).toBe(false)
+  })
+
+  it('ProviderEditor gates edge summary, keeps credential on baseURL edit, exposes all edge statuses, and supports radiogroup keys', async () => {
+    const listEdgeSummary = vi.fn(async () => ({ totalEdges: 0, byProvider: {} }))
+    const family = ref<'chat' | 'harness'>('chat')
+    const edgeLoaded = ref(false)
+    const edgeData = ref<{ totalEdges: number; byProvider: Record<string, { readyEdges: string[]; loginRequiredEdges: string[]; notReadyEdges: string[] }> }>({
+      totalEdges: 0,
+      byProvider: {},
+    })
+    const reloadEdge = vi.fn()
+    const readers: Array<() => unknown> = []
+
+    const pe = new Function(
+      'computed',
+      'onBeforeUnmount',
+      'ref',
+      'watch',
+      'defineProps',
+      'defineEmits',
+      'api',
+      'errorMessage',
+      'trackEvent',
+      'failureReason',
+      'harnessNativeLoginCommand',
+      'PROVIDER_PRESETS',
+      'providerPreset',
+      'endpointInputError',
+      'isValidEndpoint',
+      'failedProbe',
+      'presentModelProbeResult',
+      'brandForPreset',
+      'runModelCreationBatch',
+      'recommendedModelsFor',
+      'uniqueName',
+      'useRead',
+      'confirmDialog',
+      'toast',
+      'copyTextToClipboard',
+      `${compiledProviderEditor}
+      return { preset, baseURL, credential, selectedModels, edgeStatusKind, edgeStatusText, onPresetKeydown }`,
+    )(
+      computed,
+      onBeforeUnmount,
+      ref,
+      watch,
+      () => ({ get family() { return family.value } }),
+      () => vi.fn(),
+      {
+        listProviders: vi.fn(),
+        listModels: vi.fn(),
+        listEdgeSummary,
+        createProvider: vi.fn(),
+        createModel: vi.fn(),
+        unsetDefault: vi.fn(),
+        testProvider: vi.fn(),
+      },
+      (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      () => {},
+      () => 'error',
+      harnessNativeLoginCommand,
+      PROVIDER_PRESETS,
+      providerPreset,
+      endpointInputError,
+      isValidEndpoint,
+      failedProbe,
+      presentModelProbeResult,
+      brandForPreset,
+      runModelCreationBatch,
+      recommendedModelsFor,
+      uniqueName,
+      (fn: () => unknown) => {
+        readers.push(fn)
+        if (readers.length === 3) {
+          void fn()
+          return { value: edgeData, loaded: edgeLoaded, reload: reloadEdge }
+        }
+        return { value: ref([]), loaded: ref(true), reload: vi.fn() }
+      },
+      vi.fn(async () => true),
+      vi.fn(),
+      vi.fn(async () => true),
+    )
+
+    // Chat mode must not call listEdgeSummary.
+    expect(listEdgeSummary).not.toHaveBeenCalled()
+
+    // Editing a custom endpoint URL keeps the pasted API key.
+    pe.preset.value = 'custom'
+    await nextTick()
+    pe.credential.value = 'sk-keep-me'
+    pe.selectedModels.value = ['gpt-5']
+    pe.baseURL.value = 'https://proxy.example.com/v1'
+    await nextTick()
+    expect(pe.credential.value).toBe('sk-keep-me')
+    expect(pe.selectedModels.value).toEqual([])
+
+    // Switching to harness triggers edge summary reload.
+    family.value = 'harness'
+    await nextTick()
+    expect(reloadEdge).toHaveBeenCalledTimes(1)
+
+    // Verify all 6 edge statuses.
+    expect(pe.edgeStatusKind.value).toBe('loading')
+    expect(pe.edgeStatusText.value).toBe('Checking connected edges…')
+
+    edgeLoaded.value = true
+    expect(pe.edgeStatusKind.value).toBe('none')
+    expect(pe.edgeStatusText.value).toBe('No edges connected yet')
+
+    edgeData.value = { totalEdges: 2, byProvider: { 'claude-code': { readyEdges: ['mac-1'], loginRequiredEdges: [], notReadyEdges: [] } } }
+    expect(pe.edgeStatusKind.value).toBe('ready')
+    expect(pe.edgeStatusText.value).toBe('1 of 2 edges signed in')
+
+    edgeData.value = { totalEdges: 2, byProvider: { 'claude-code': { readyEdges: [], loginRequiredEdges: ['mac-1'], notReadyEdges: [] } } }
+    expect(pe.edgeStatusKind.value).toBe('login')
+    expect(pe.edgeStatusText.value).toBe('Sign-in needed on connected edge')
+
+    edgeData.value = { totalEdges: 2, byProvider: { 'claude-code': { readyEdges: [], loginRequiredEdges: [], notReadyEdges: ['linux-1', 'mac-1'] } } }
+    expect(pe.edgeStatusKind.value).toBe('not-ready')
+    expect(pe.edgeStatusText.value).toBe('Not ready on connected edges')
+
+    edgeData.value = { totalEdges: 1, byProvider: {} }
+    expect(pe.edgeStatusKind.value).toBe('missing')
+    expect(pe.edgeStatusText.value).toBe('Not detected on connected edge')
+
+    // Radiogroup keyboard navigation wraps and focuses target radio button.
+    const focusSpies = [vi.fn(), vi.fn(), vi.fn()]
+    const fakeEvent = (key: string) => ({
+      key,
+      preventDefault: vi.fn(),
+      currentTarget: {
+        closest: () => ({
+          querySelectorAll: () => focusSpies.map(focus => ({ focus })),
+        }),
+      },
+    })
+    const harnessPresets = PROVIDER_PRESETS.filter(p => p.family === 'harness')
+    pe.preset.value = harnessPresets[0].id
+    pe.onPresetKeydown(fakeEvent('ArrowRight'), 0)
+    expect(pe.preset.value).toBe(harnessPresets[1].id)
+    expect(focusSpies[1]).toHaveBeenCalledTimes(1)
+
+    pe.onPresetKeydown(fakeEvent('End'), 1)
+    expect(pe.preset.value).toBe(harnessPresets[harnessPresets.length - 1].id)
+    pe.onPresetKeydown(fakeEvent('ArrowRight'), harnessPresets.length - 1)
+    expect(pe.preset.value).toBe(harnessPresets[0].id)
+    pe.onPresetKeydown(fakeEvent('ArrowLeft'), 0)
+    expect(pe.preset.value).toBe(harnessPresets[harnessPresets.length - 1].id)
+    pe.onPresetKeydown(fakeEvent('Home'), harnessPresets.length - 1)
+    expect(pe.preset.value).toBe(harnessPresets[0].id)
+  })
+})
+
+describe('ProviderSwitcher & App return target', () => {
+  it('ProviderSwitcher uses usePopupHosting, aria-labelledby, and handles keyboard, click-outside, and disabled', async () => {
+    expect(providerSwitcherSource).toContain('usePopupHosting')
+    expect(providerSwitcherSource).toContain(':aria-labelledby="`${labelID} ${valueID}`"')
+    expect(providerSwitcherSource).toContain(':to="popupHost"')
+    expect(providerSwitcherSource).toContain(':popover="modalPopover ? \'manual\' : undefined"')
+    expect(providerSwitcherSource).not.toContain('aria-label="Switch provider connection"')
+
+    const open = ref(false)
+    const triggerRef = ref<any>({ contains: (t: unknown) => t === 'trigger' })
+    const panelRef = ref<any>({ contains: (t: unknown) => t === 'panel' })
+    const close = vi.fn(() => { open.value = false })
+    const toggle = vi.fn(() => { open.value = !open.value })
+    const resetPopupHost = vi.fn()
+    const promotePopup = vi.fn()
+    const disabled = ref(false)
+    const modelValue = ref('openai')
+    const emit = vi.fn((event: string, value: string) => {
+      if (event === 'update:modelValue') modelValue.value = value
+    })
+    const connections = [
+      { name: 'openai', type: 'openai', ready: true, models: [] },
+      { name: 'anthropic', type: 'anthropic', ready: true, models: [] },
+      { name: 'google', type: 'google', ready: false, models: [] },
+    ]
+
+    const ps = new Function(
+      'computed',
+      'nextTick',
+      'onBeforeUnmount',
+      'onMounted',
+      'ref',
+      'useId',
+      'watch',
+      'withDefaults',
+      'defineProps',
+      'defineEmits',
+      'useAnchoredPopover',
+      'usePopupHosting',
+      'presetFor',
+      'providerReadinessLabel',
+      `${compiledProviderSwitcher}
+      return { open, activeIndex, onKeydown, onPointerDown, openMenu, closeMenu }`,
+    )(
+      computed,
+      nextTick,
+      onBeforeUnmount,
+      onMounted,
+      ref,
+      useId,
+      watch,
+      (p: any) => p,
+      () => ({
+        get modelValue() { return modelValue.value },
+        get disabled() { return disabled.value },
+        connections,
+      }),
+      () => emit,
+      () => ({ open, triggerRef, panelRef, panelStyle: ref({}), close, toggle }),
+      () => ({ host: ref('body'), modalPopover: ref(false), reset: resetPopupHost, promote: promotePopup }),
+      presetFor,
+      providerReadinessLabel,
+    )
+
+    const keyEvent = (key: string) => ({
+      key,
+      isComposing: false,
+      keyCode: 0,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    })
+
+    // Disabled blocks opening.
+    disabled.value = true
+    ps.openMenu()
+    expect(open.value).toBe(false)
+    disabled.value = false
+
+    // ArrowDown opens menu and promotes popup host.
+    ps.onKeydown(keyEvent('ArrowDown'))
+    expect(open.value).toBe(true)
+    expect(resetPopupHost).toHaveBeenCalledTimes(1)
+    expect(ps.activeIndex.value).toBe(0)
+    await nextTick()
+    expect(promotePopup).toHaveBeenCalledTimes(1)
+
+    // Keyboard navigation and Enter selection.
+    ps.onKeydown(keyEvent('ArrowDown'))
+    expect(ps.activeIndex.value).toBe(1)
+    ps.onKeydown(keyEvent('End'))
+    expect(ps.activeIndex.value).toBe(2)
+    ps.onKeydown(keyEvent('Home'))
+    expect(ps.activeIndex.value).toBe(0)
+    ps.onKeydown(keyEvent('ArrowUp'))
+    expect(ps.activeIndex.value).toBe(2)
+    ps.onKeydown(keyEvent('Enter'))
+    expect(emit).toHaveBeenCalledWith('update:modelValue', 'google')
+    expect(open.value).toBe(false)
+
+    // Escape closes and restores focus.
+    ps.openMenu()
+    ps.onKeydown(keyEvent('Escape'))
+    expect(close).toHaveBeenLastCalledWith({ restoreFocus: true })
+    expect(open.value).toBe(false)
+
+    // Tab closes without restoring focus.
+    ps.openMenu()
+    ps.onKeydown(keyEvent('Tab'))
+    expect(open.value).toBe(false)
+
+    // Click outside closes menu; click inside panel keeps it open.
+    ps.openMenu()
+    ps.onPointerDown({ target: 'panel' })
+    expect(open.value).toBe(true)
+    ps.onPointerDown({ target: 'outside' })
+    expect(open.value).toBe(false)
+  })
+
+  it('App providerReturnTarget tracks models vs providers origin and keys ProviderEditor stably', async () => {
+    expect(appSource).toContain(':key="`${generation}:create-provider`"')
+
+    const snippet = appSource.match(/const providerReturnTarget = ref<'models' \| 'providers'>\([\s\S]*?\{ immediate: true \},\n\)/)?.[0] ?? ''
+    expect(snippet).toBeTruthy()
+    const compiledSnippet = ts.transpileModule(snippet, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText
+
+    const makeApp = (initialPath: string) => {
+      const route = ref(parseRoute(initialPath))
+      const providerReturnTarget = new Function(
+        'ref',
+        'watch',
+        'route',
+        `${compiledSnippet}\nreturn providerReturnTarget`,
+      )(ref, watch, route)
+      return { route, providerReturnTarget }
+    }
+
+    const fromDirectHarness = makeApp('create/provider/harness')
+    expect(fromDirectHarness.providerReturnTarget.value).toBe('providers')
+
+    const fromProviders = makeApp('providers')
+    expect(fromProviders.providerReturnTarget.value).toBe('providers')
+    fromProviders.route.value = parseRoute('create/provider')
+    await nextTick()
+    expect(fromProviders.providerReturnTarget.value).toBe('providers')
+
+    const fromModels = makeApp('models')
+    expect(fromModels.providerReturnTarget.value).toBe('models')
+    fromModels.route.value = parseRoute('create/provider')
+    await nextTick()
+    expect(fromModels.providerReturnTarget.value).toBe('models')
   })
 })

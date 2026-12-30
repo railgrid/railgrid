@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { providerPreset } from './conn-defs'
-import { brandForPreset, defaultEndpointForPreset, filterModelCatalog, planModelCreations, recommendedModelsFor } from './model-picker'
+import { brandForPreset, filterModelCatalog, planModelCreations, providerReadinessLabel, recommendedModelsFor } from './model-picker'
 
 describe('brandForPreset', () => {
   it('maps built-in API and harness presets to canonical brands and returns null for custom', () => {
@@ -9,18 +8,17 @@ describe('brandForPreset', () => {
     expect(brandForPreset('anthropic')).toBe('anthropic')
     expect(brandForPreset('claude-code')).toBe('anthropic')
     expect(brandForPreset('google')).toBe('google')
+    expect(brandForPreset('antigravity')).toBe('google')
     expect(brandForPreset('openrouter')).toBe('openrouter')
     expect(brandForPreset('custom')).toBeNull()
   })
 })
 
-describe('defaultEndpointForPreset', () => {
-  it('resolves built-in provider defaults and preset overrides', () => {
-    expect(defaultEndpointForPreset(providerPreset('openai'))).toBe('https://api.openai.com/v1')
-    expect(defaultEndpointForPreset(providerPreset('anthropic'))).toBe('https://api.anthropic.com/v1')
-    expect(defaultEndpointForPreset(providerPreset('google'))).toBe('https://generativelanguage.googleapis.com')
-    expect(defaultEndpointForPreset(providerPreset('openrouter'))).toBe('https://openrouter.ai/api/v1')
-    expect(defaultEndpointForPreset(providerPreset('custom'))).toBe('')
+describe('providerReadinessLabel', () => {
+  it('formats provider readiness consistently across editor and switcher', () => {
+    expect(providerReadinessLabel(true)).toBe('Verified')
+    expect(providerReadinessLabel(false)).toBe('Not ready')
+    expect(providerReadinessLabel(undefined)).toBe('Checking…')
   })
 })
 
@@ -95,12 +93,11 @@ describe('planModelCreations', () => {
     ])
   })
 
-  it('honours customSingleName for a single selection and defaults first when defaultID is absent', () => {
+  it('defaults first selection when defaultID is absent', () => {
     const planned = planModelCreations(['gpt-5'], ['gpt-5'], {
       makeDefault: true,
       defaultID: 'missing',
-      customSingleName: 'team-flagship',
     })
-    expect(planned).toEqual([{ id: 'gpt-5', name: 'team-flagship', isDefault: true }])
+    expect(planned).toEqual([{ id: 'gpt-5', name: 'gpt-5-2', isDefault: true }])
   })
 })
