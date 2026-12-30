@@ -379,6 +379,9 @@ func (a Addon) validate() error {
 	if a.Spec.UI != nil {
 		return fmt.Errorf("add-on %s: set UI, not Spec.UI: init writes spec.ui from UI", a.Name)
 	}
+	if err := validateLogo(a.Spec.Logo); err != nil {
+		return fmt.Errorf("add-on %s: %w", a.Name, err)
+	}
 	if err := a.validateUses(); err != nil {
 		return fmt.Errorf("add-on %s: %w", a.Name, err)
 	}

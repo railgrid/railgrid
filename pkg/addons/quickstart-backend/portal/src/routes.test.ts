@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseRoute, routePath, type Route } from './routes'
+import { activeSectionTab, parseRoute, routePath, type Route } from './routes'
 
 describe('routes', () => {
   it('parses the pages', () => {
@@ -21,5 +21,11 @@ describe('routes', () => {
     expect(routePath({ page: 'on-call' })).toBe('on-call')
     expect(routePath({ page: 'list' })).toBe('rotas')
     expect(routePath({ page: 'detail', name: 'x' })).toBe('rotas/x')
+  })
+  it('maps top-level routes to section tabs and hides tabs on create/detail', () => {
+    expect(activeSectionTab({ page: 'on-call' })).toBe('on-call')
+    expect(activeSectionTab({ page: 'list' })).toBe('rotas')
+    expect(activeSectionTab({ page: 'create' })).toBeNull()
+    expect(activeSectionTab({ page: 'detail', name: 'platform' })).toBeNull()
   })
 })

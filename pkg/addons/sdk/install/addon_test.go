@@ -102,3 +102,36 @@ func TestPublishAddonPrunesTheExportsItNoLongerShips(t *testing.T) {
 	}
 	get(t, cl, apiExportGVR, "theirs.example.com")
 }
+
+func TestPublishAddonPreservesExistingLogoWhenUnset(t *testing.T) {
+	ctx := context.Background()
+	addon := object(addonGVR, "Addon", "code")
+	existingLogo := "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="
+	if err := unstructured.SetNestedField(addon.Object, "Statuspage", "spec", "displayName"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(addon.Object, existingLogo, "spec", "logo"); err != nil {
+		t.Fatal(err)
+	}
+	cl := workspaceClient(t, addon)
+
+	if err := PublishAddon(ctx, cl, extensionsv1alpha1.AddonSpec{Description: "Status page"}); err != nil {
+		t.Fatal(err)
+	}
+	got := get(t, cl, addonGVR, "code")
+	if name, _, _ := unstructured.NestedString(got.Object, "spec", "displayName"); name != "Statuspage" {
+		t.Errorf("spec.displayName = %q, want %q", name, "Statuspage")
+	}
+	if logo, _, _ := unstructured.NestedString(got.Object, "spec", "logo"); logo != existingLogo {
+		t.Errorf("spec.logo = %q, want preserved %q", logo, existingLogo)
+	}
+
+	newLogo := "data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMjQgMjQiPjwvc3ZnPg=="
+	if err := PublishAddon(ctx, cl, extensionsv1alpha1.AddonSpec{Description: "Status page", Logo: newLogo}); err != nil {
+		t.Fatal(err)
+	}
+	got = get(t, cl, addonGVR, "code")
+	if logo, _, _ := unstructured.NestedString(got.Object, "spec", "logo"); logo != newLogo {
+		t.Errorf("spec.logo = %q, want replaced %q", logo, newLogo)
+	}
+}

@@ -117,7 +117,7 @@ names.
 7. **Reconciler.** `controllers/guestbook.go` to `controllers/notebook.go`:
    rename, keep the finalizer pattern (rename `Finalizer` to
    `notebooks.example.com/notes`), and its delete of the object's rows.
-8. **main.go.** `Name`, `Spec.Description`, the resource variable, the verbs
+8. **main.go.** `Name`, `Spec.Description`, `Spec.Logo` (`addon.SVGLogo(...)`), the resource variable, the verbs
    (`sign`, `entries` and their handlers), `Controllers`, the package
    comment, the import alias `guestbookv1alpha1`.
 9. **tools.go.** The tools, their descriptions and schemas,
