@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -37,9 +38,18 @@ type fullRunner struct {
 	*fakeRunner
 	caps   runner.Capabilities
 	staged map[string][]client.InputUpload
+	// capsErrs fail the first capability reads, in order.
+	capsErrs []error
 }
 
-func (f *fullRunner) Capabilities(context.Context) (runner.Capabilities, error) { return f.caps, nil }
+func (f *fullRunner) Capabilities(context.Context) (runner.Capabilities, error) {
+	if len(f.capsErrs) > 0 {
+		err := f.capsErrs[0]
+		f.capsErrs = f.capsErrs[1:]
+		return runner.Capabilities{}, err
+	}
+	return f.caps, nil
+}
 
 func (f *fullRunner) StageInputs(_ context.Context, attemptID string, uploads []client.InputUpload) error {
 	f.staged[attemptID] = append(f.staged[attemptID], uploads...)
@@ -58,6 +68,35 @@ func repositoryConfig() Config {
 		Artifacts: []runner.ArtifactSpec{{Name: "report", Path: "artifacts/report.md", CollectOnCompletion: true}},
 	}
 	return cfg
+}
+
+// A gateway error on the capability check says nothing about the runner, and
+// nothing has been dispatched: the turn asks again. A refusal is final.
+func TestPreflightRetriesATransientCapabilitiesFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		starts int
+	}{
+		{"bad gateway", http.StatusBadGateway, 1},
+		{"forbidden", http.StatusForbidden, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fullRunner{fakeRunner: &fakeRunner{
+				receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+				events:  []runner.Event{event(1, runner.EventCompleted, "", "")}}, staged: map[string][]client.InputUpload{},
+				caps:     runner.Capabilities{Verification: []string{runner.EnrolledFoldersCapability}},
+				capsErrs: []error{&client.HTTPError{StatusCode: tc.status}}}
+			in := input("fix it", nil)
+			cfg := config()
+			cfg.FolderWorkspace = &runner.FolderWorkspaceRequest{PrimaryFolderID: "railgrid", Mode: "worktree"}
+			in.Config = cfg
+			_, err := fullRuntime(f).Start(context.Background(), turnOf("t1"), in, &sink{})
+			if (err == nil) != (tc.starts == 1) || len(f.starts) != tc.starts {
+				t.Fatalf("err = %v, starts = %d, want %d", err, len(f.starts), tc.starts)
+			}
+		})
+	}
 }
 
 func TestRepositoryArtifactsNeedARunnerThatCollectsThem(t *testing.T) {

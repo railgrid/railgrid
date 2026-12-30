@@ -66,7 +66,8 @@ func (p *Server) serveK8s(ctx context.Context, w http.ResponseWriter, r *http.Re
 			req.URL.Host = "edge-agent"
 			req.URL.Path = path
 		},
-		Transport: transport,
+		Transport:    transport,
+		ErrorHandler: tunnelProxyError(logger.WithValues("key", key)),
 	}
 	proxy.ServeHTTP(w, r)
 }
@@ -104,6 +105,21 @@ func (p *Server) upgradeThrough(ctx context.Context, w http.ResponseWriter, r *h
 	go func() { _, err := io.Copy(deviceConn, clientConn); errc <- err }()
 	go func() { _, err := io.Copy(clientConn, deviceConn); errc <- err }()
 	<-errc
+}
+
+// tunnelProxyError answers a request that failed inside an edge's tunnel. The
+// default handler answers 502 with an empty body and logs no edge, which
+// leaves neither the caller nor the operator anything to go by.
+func tunnelProxyError(logger klog.Logger) func(http.ResponseWriter, *http.Request, error) {
+	return func(w http.ResponseWriter, r *http.Request, err error) {
+		if r.Context().Err() != nil {
+			// The caller left; nothing is wrong with the tunnel.
+			logger.V(4).Info("request to the edge agent was canceled", "err", err.Error())
+		} else {
+			logger.Error(err, "request through the edge tunnel failed")
+		}
+		http.Error(w, "the request through the edge tunnel failed: "+err.Error(), http.StatusBadGateway)
+	}
 }
 
 // tunnelConnTransport implements http.RoundTripper using an already-opened

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/client"
@@ -108,12 +109,31 @@ var (
 	_ MCPTokenRefresher = (*Remote)(nil)
 )
 
+// preflightOutage bounds how long a start waits for a runner that cannot be
+// reached. It covers a dropped connection or a hub replica going away, and is
+// short because a person is waiting and nothing has been dispatched yet.
+const preflightOutage = 10 * time.Second
+
+// preflightCapabilities is capabilities for a check a start cannot do
+// without: a transient failure to reach the runner is retried rather than
+// failing the turn.
+func (t *run) preflightCapabilities(ctx context.Context) (runner.Capabilities, bool, error) {
+	ok := true
+	got, err := dispatch.RetryRead(ctx, preflightOutage, func() (runner.Capabilities, error) {
+		var got runner.Capabilities
+		var err error
+		got, ok, err = t.capabilities(ctx)
+		return got, err
+	})
+	return got, ok, err
+}
+
 // preflight readies a start before it is dispatched: a repository attempt
 // that declares artifacts needs a runner that collects them, and a turn
 // with files has them staged under its attempt and named in req.
 func (t *run) preflight(ctx context.Context, req *runner.StartRequest) error {
 	if repo := t.cfg.Repository; repo != nil && len(repo.Artifacts) > 0 {
-		got, ok, err := t.capabilities(ctx)
+		got, ok, err := t.preflightCapabilities(ctx)
 		if !ok {
 			return errors.New("this runner connection cannot say whether the runner collects artifacts; the repository attempt declares some")
 		}
@@ -125,11 +145,10 @@ func (t *run) preflight(ctx context.Context, req *runner.StartRequest) error {
 		}
 	}
 	if t.cfg.FolderWorkspace != nil {
-		caps, ok := t.runner.(Capabilities)
+		got, ok, err := t.preflightCapabilities(ctx)
 		if !ok {
 			return errors.New("this runner connection cannot verify local folder workspace support")
 		}
-		got, err := caps.Capabilities(ctx)
 		if err != nil {
 			return dispatch.Describe("asking the runner whether it supports local folder workspaces", err)
 		}

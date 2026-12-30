@@ -228,6 +228,38 @@ func TestHarnessVerbStreamsEvents(t *testing.T) {
 
 // The verb is a server's: a Kubernetes cluster has no harness. Without a
 // harness named, or without a tunnel, there is nothing to forward to.
+// A connection that dies in the tunnel is a 502 that says so: an empty one
+// reads as the runner's own answer.
+func TestADroppedTunnelConnectionIsExplained(t *testing.T) {
+	agent := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	t.Cleanup(agent.Close)
+	s := testServer(newFakeTenant(
+		edgeObject(linuxServerResource, "LinuxServer", "box"),
+		edgeObject(kubernetesClusterResource, "KubernetesCluster", "prod"),
+	))
+	dialer := agentDialer{addr: agent.Listener.Addr().String()}
+	s.conns.StoreDialer(tunnel.EdgeConnKey(linuxServerResource, testCluster, "box", testUID("box")), dialer)
+	s.conns.StoreDialer(tunnel.EdgeConnKey(kubernetesClusterResource, testCluster, "prod", testUID("prod")), dialer)
+	server := httptest.NewServer(s.Handler())
+	t.Cleanup(server.Close)
+	for _, path := range []string{
+		verbPath(linuxServerResource, "box", VerbHarness, "claude/runner/v1/capabilities"),
+		verbPath(kubernetesClusterResource, "prod", VerbK8s, "api/v1/pods"),
+	} {
+		req, _ := http.NewRequest(http.MethodGet, server.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+testUser)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "edge tunnel failed") {
+			t.Errorf("GET %s = %d %q, want an explained 502", path, resp.StatusCode, body)
+		}
+	}
+}
+
 func TestHarnessVerbRefusals(t *testing.T) {
 	agent := &fakeAgent{}
 	server := harnessServer(t, agent)
