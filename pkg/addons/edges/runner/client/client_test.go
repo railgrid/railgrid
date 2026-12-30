@@ -295,9 +295,9 @@ func TestDiscoveryChecksTheEdgeTheCoordinateAndTheRunnerIdentity(t *testing.T) {
 		t.Fatalf("capabilities = %+v", caps)
 	}
 	seen := f.seen()
-	// The edge object, the capabilities read that validates the coordinate,
-	// and the caller's own capabilities read.
-	if len(seen) != 3 {
+	// The edge object, and the capabilities read that both validates the
+	// coordinate and answers the caller.
+	if len(seen) != 2 {
 		t.Fatalf("requests = %+v", seen)
 	}
 	if seen[0].Path != edgeObjectPath() || seen[1].Path != harnessBase()+"/runner/v1/capabilities" {
@@ -307,6 +307,13 @@ func TestDiscoveryChecksTheEdgeTheCoordinateAndTheRunnerIdentity(t *testing.T) {
 		if request.Method != http.MethodGet || request.Auth != "Bearer tenant-bearer" || request.Query != "" {
 			t.Fatalf("unexpected discovery request %+v", request)
 		}
+	}
+	// With the coordinate cached, the capabilities are still read afresh.
+	if _, err := client.Capabilities(context.Background()); err != nil {
+		t.Fatalf("Capabilities: %v", err)
+	}
+	if seen := f.seen(); len(seen) != 3 || seen[2].Path != harnessBase()+"/runner/v1/capabilities" {
+		t.Fatalf("requests = %+v", seen)
 	}
 }
 

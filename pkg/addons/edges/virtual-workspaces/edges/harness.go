@@ -75,6 +75,7 @@ func (p *Server) serveHarness(ctx context.Context, w http.ResponseWriter, r *htt
 		},
 		Transport:     &tunnelConnTransport{conn: deviceConn},
 		FlushInterval: -1,
+		ErrorHandler:  tunnelProxyError(logger.WithValues("key", key, "harness", harness)),
 	}
 	proxy.ServeHTTP(w, r)
 }

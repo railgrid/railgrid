@@ -102,6 +102,8 @@ type readOutage struct {
 	started time.Time
 	delay   time.Duration
 	last    error
+	// limit is how long the outage may last; zero is maxReadOutage.
+	limit time.Duration
 }
 
 // contextError preserves outage diagnostics regardless of whether cancellation
@@ -121,14 +123,18 @@ func (o *readOutage) wait(ctx context.Context, obs Observer, last error) error {
 	if o.started.IsZero() {
 		o.started = time.Now()
 	}
-	retryCtx, cancel := context.WithDeadline(ctx, o.started.Add(maxReadOutage))
+	limit := o.limit
+	if limit == 0 {
+		limit = maxReadOutage
+	}
+	retryCtx, cancel := context.WithDeadline(ctx, o.started.Add(limit))
 	defer cancel()
 	err := waitReadRetry(retryCtx, obs, &o.delay)
 	if ctx.Err() != nil {
 		return o.contextError(ctx.Err())
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("runner read outage exceeded %s: %w", maxReadOutage, o.last)
+		return fmt.Errorf("runner read outage exceeded %s: %w", limit, o.last)
 	}
 	return o.contextError(err)
 }
@@ -166,6 +172,13 @@ func waitReadRetry(ctx context.Context, obs Observer, delay *time.Duration) erro
 
 func retryRead[T any](ctx context.Context, obs Observer, read func() (T, error)) (T, error) {
 	return retryReadDuring(ctx, obs, &readOutage{}, read)
+}
+
+// RetryRead is the read policy for a caller outside this package: it repeats
+// read while it fails the way an unreachable edge does, for at most limit.
+// read must change nothing on the runner.
+func RetryRead[T any](ctx context.Context, limit time.Duration, read func() (T, error)) (T, error) {
+	return retryReadDuring(ctx, nil, &readOutage{limit: limit}, read)
 }
 
 func retryReadDuring[T any](ctx context.Context, obs Observer, outage *readOutage, read func() (T, error)) (T, error) {

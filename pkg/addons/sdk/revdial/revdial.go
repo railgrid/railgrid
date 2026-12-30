@@ -43,6 +43,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +55,11 @@ import (
 // dialerUniqParam is the parameter name of the GET URL form value
 // containing the Dialer's random unique ID.
 const dialerUniqParam = "revdial.dialer"
+
+// pickupParam is the parameter name of the GET URL form value containing the
+// ID of the Dial call a pick-up connection answers. The Listener treats the
+// pick-up path as opaque and echoes it, so only the Dialer's side reads it.
+const pickupParam = "revdial.pickup"
 
 // dialerPingInterval is used to ensure we are sending constant pings
 const dialerPingInterval = 18 * time.Second
@@ -71,11 +77,15 @@ type Dialer struct {
 	uniqID     string
 	pickupPath string // path + uniqID: "/proxy?revdial.dialer="+uniqID
 
-	incomingConn chan net.Conn
-	pickupFailed chan error
-	connReady    chan bool
-	donec        chan struct{}
-	closeOnce    sync.Once
+	connReady chan string // pick-up path to ask the peer to connect to
+	donec     chan struct{}
+	closeOnce sync.Once
+
+	// pickups holds the Dial calls waiting for their connection, by pick-up
+	// ID. A connection is handed only to the call that asked for it: one that
+	// arrives after its call gave up is closed, never kept for a later call.
+	pickupsMu sync.Mutex
+	pickups   map[string]chan pickup
 
 	// lastPongMu guards lastPong, which records the time of the most recent
 	// "pong" received from the peer. Callers (e.g. hub heartbeat reporters)
@@ -83,6 +93,13 @@ type Dialer struct {
 	// was end-to-end healthy at that moment.
 	lastPongMu sync.RWMutex
 	lastPong   time.Time
+}
+
+// pickup is the outcome of one Dial: the connection, or why the peer could
+// not open it.
+type pickup struct {
+	conn net.Conn
+	err  error
 }
 
 var (
@@ -98,13 +115,12 @@ var (
 // mounted.
 func NewDialer(c net.Conn, connPath string) *Dialer {
 	d := &Dialer{
-		path:         connPath,
-		uniqID:       newUniqID(),
-		conn:         c,
-		donec:        make(chan struct{}),
-		connReady:    make(chan bool),
-		incomingConn: make(chan net.Conn),
-		pickupFailed: make(chan error),
+		path:      connPath,
+		uniqID:    newUniqID(),
+		conn:      c,
+		donec:     make(chan struct{}),
+		connReady: make(chan string),
+		pickups:   map[string]chan pickup{},
 		// Seed lastPong with creation time: we only enter NewDialer after a
 		// successful WebSocket upgrade, so the peer was alive a moment ago.
 		lastPong: time.Now(),
@@ -177,9 +193,12 @@ func (d *Dialer) close() {
 
 // Dial creates a new connection back to the Listener.
 func (d *Dialer) Dial(ctx context.Context) (net.Conn, error) {
+	id, result := d.expectPickup()
+	defer d.forgetPickup(id, result)
+
 	// First, tell serve that we want a connection:
 	select {
-	case d.connReady <- true:
+	case d.connReady <- d.pickupPath + "&" + pickupParam + "=" + id:
 	case <-d.donec:
 		return nil, errors.New("revdial.Dialer closed")
 	case <-ctx.Done():
@@ -188,10 +207,8 @@ func (d *Dialer) Dial(ctx context.Context) (net.Conn, error) {
 
 	// Then pick it up:
 	select {
-	case c := <-d.incomingConn:
-		return c, nil
-	case err := <-d.pickupFailed:
-		return nil, err
+	case p := <-result:
+		return p.conn, p.err
 	case <-d.donec:
 		return nil, errors.New("revdial.Dialer closed")
 	case <-ctx.Done():
@@ -199,11 +216,61 @@ func (d *Dialer) Dial(ctx context.Context) (net.Conn, error) {
 	}
 }
 
-func (d *Dialer) matchConn(c net.Conn) {
+// expectPickup registers a Dial call as waiting for a pick-up.
+func (d *Dialer) expectPickup() (string, chan pickup) {
+	id := newUniqID()
+	// Buffered, so that settling a pick-up never waits for its Dial call.
+	result := make(chan pickup, 1)
+	d.pickupsMu.Lock()
+	defer d.pickupsMu.Unlock()
+	d.pickups[id] = result
+	return id, result
+}
+
+// forgetPickup ends a Dial call's wait. A connection that was handed over
+// but not taken, because the call gave up at the same moment, is closed.
+func (d *Dialer) forgetPickup(id string, result chan pickup) {
+	d.pickupsMu.Lock()
+	delete(d.pickups, id)
+	d.pickupsMu.Unlock()
 	select {
-	case d.incomingConn <- c:
-	case <-d.donec:
+	case p := <-result:
+		if p.conn != nil {
+			p.conn.Close() //nolint:errcheck
+		}
+	default:
 	}
+}
+
+// awaitsPickup reports whether a Dial call is still waiting for pick-up id.
+func (d *Dialer) awaitsPickup(id string) bool {
+	d.pickupsMu.Lock()
+	defer d.pickupsMu.Unlock()
+	_, ok := d.pickups[id]
+	return ok
+}
+
+// settlePickup hands p to the Dial call waiting for pick-up id, and reports
+// whether there was one. It never blocks.
+func (d *Dialer) settlePickup(id string, p pickup) bool {
+	d.pickupsMu.Lock()
+	defer d.pickupsMu.Unlock()
+	result, ok := d.pickups[id]
+	if !ok {
+		return false
+	}
+	delete(d.pickups, id)
+	result <- p
+	return true
+}
+
+// pickupIDFromPath reads the pick-up ID out of the path a Listener echoes.
+func pickupIDFromPath(path string) string {
+	u, err := url.Parse(path)
+	if err != nil {
+		return ""
+	}
+	return u.Query().Get(pickupParam)
 }
 
 // serve blocks and runs the control message loop, keeping the peer
@@ -237,11 +304,8 @@ func (d *Dialer) serve() error {
 				d.lastPongMu.Unlock()
 			case "pickup-failed":
 				err := fmt.Errorf("revdial listener failed to pick up connection: %v", msg.Err)
-				select {
-				case d.pickupFailed <- err:
-				case <-d.donec:
-					return
-				}
+				// Nobody is told when the Dial call has given up already.
+				d.settlePickup(pickupIDFromPath(msg.ConnPath), pickup{err: err})
 			}
 		}
 	}()
@@ -254,11 +318,11 @@ func (d *Dialer) serve() error {
 		select {
 		case <-t.C:
 			continue
-		case <-d.connReady:
+		case connPath := <-d.connReady:
 			t.Stop()
 			if err := d.sendMessage(controlMsg{
 				Command:  "conn-ready",
-				ConnPath: d.pickupPath,
+				ConnPath: connPath,
 			}); err != nil {
 				return err
 			}
@@ -475,12 +539,22 @@ func ConnHandler(upgrader websocket.Upgrader) http.Handler {
 			return
 		}
 
+		// Refuse a pick-up whose Dial call has given up, before upgrading it.
+		id := r.FormValue(pickupParam)
+		if !d.awaitsPickup(id) {
+			http.Error(w, "nobody is waiting for this connection", http.StatusGone)
+			return
+		}
+
 		wsConn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			http.Error(w, "unknown dialer", http.StatusInternalServerError)
 			return
 		}
 
-		d.matchConn(wsconnadapter.New(wsConn))
+		conn := wsconnadapter.New(wsConn)
+		if !d.settlePickup(id, pickup{conn: conn}) {
+			conn.Close() //nolint:errcheck
+		}
 	})
 }

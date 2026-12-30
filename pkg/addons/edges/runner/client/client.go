@@ -284,25 +284,33 @@ func (c *Client) discover(ctx context.Context) (string, error) {
 	if base := c.cachedBase(); base != "" {
 		return base, nil
 	}
+	base, _, err := c.discoverCold(ctx)
+	return base, err
+}
+
+// discoverCold is discover without the cache. It also returns the
+// capabilities it read from the runner on the way.
+func (c *Client) discoverCold(ctx context.Context) (string, runner.Capabilities, error) {
 	resp, err := c.do(ctx, http.MethodGet, objectPath(c.ref), nil)
 	if err != nil {
-		return "", err
+		return "", runner.Capabilities{}, err
 	}
 	var edge unstructured.Unstructured
 	if err := readJSON(resp, &edge.Object); err != nil {
-		return "", err
+		return "", runner.Capabilities{}, err
 	}
 	base, err := offeredHarness(c.ref, &edge)
 	if err != nil {
-		return "", err
+		return "", runner.Capabilities{}, err
 	}
-	if _, err := c.capabilities(ctx, base); err != nil {
-		return "", err
+	caps, err := c.capabilities(ctx, base)
+	if err != nil {
+		return "", runner.Capabilities{}, err
 	}
 	c.mu.Lock()
 	c.base, c.basedAt = base, c.now()
 	c.mu.Unlock()
-	return base, nil
+	return base, caps, nil
 }
 
 // capabilities reads the runner's capabilities through base and verifies that
@@ -324,13 +332,14 @@ func (c *Client) capabilities(ctx context.Context, base string) (runner.Capabili
 
 // Capabilities reports what the enrolled runner can do right now. The
 // coordinate may be cached but the capabilities never are: readiness and
-// capacity are what a caller asks this question to learn.
+// capacity are what a caller asks this question to learn. A cold discovery has
+// just read them, so its answer is the answer.
 func (c *Client) Capabilities(ctx context.Context) (runner.Capabilities, error) {
-	base, err := c.discover(ctx)
-	if err != nil {
-		return runner.Capabilities{}, err
+	if base := c.cachedBase(); base != "" {
+		return c.capabilities(ctx, base)
 	}
-	return c.capabilities(ctx, base)
+	_, caps, err := c.discoverCold(ctx)
+	return caps, err
 }
 
 // Start dispatches an approved attempt. A failure is never retried here: the
