@@ -1,6 +1,6 @@
 <p align="center">
-  <a href="https://railgrid.ai" title="Railgrid — Own the platform your infrastructure, apps, and agents run on">
-    <img src="docs/assets/images/banner.svg" alt="Railgrid: one open control plane for infrastructure, internal apps, and governed AI agents. The console, the CLI and AI agents call one hub, which reaches core add-ons, organization add-ons and edges." width="100%">
+  <a href="https://railgrid.ai" title="Railgrid — The open platform where teams and agents build, create, and ship">
+    <img src="docs/assets/images/banner.jpg" alt="Railgrid — The open platform where teams and agents build, create, and ship" width="100%">
   </a>
 </p>
 
@@ -20,9 +20,9 @@
   <a href="https://railgrid.ai/docs/"><b>Docs</b></a>
 </p>
 
-# Own the platform your infrastructure, apps and agents run on
+# The open platform where teams and agents build, create, and ship
 
-Railgrid is an open-source, multi-tenant control plane built on [kcp](https://github.com/kcp-dev/kcp). Each team gets an isolated workspace, under your own identity provider, permissions and network boundary, that holds its infrastructure, its internal apps and its AI agents.
+Railgrid is an open-source, multi-tenant control plane built on [kcp](https://github.com/kcp-dev/kcp) where teams get everyday work done and build software alongside AI agents connected to their systems, infrastructure, and data. Each team gets an isolated workspace under your own identity provider, permissions, and network boundary.
 
 Add-ons publish Kubernetes-style APIs, versioned verbs, MCP tools and console pages into each workspace. People, `kubectl`, the `railgrid` CLI and AI agents all reach them through the same control plane and the same RBAC. Kubernetes clusters, Linux hosts and other edges on private networks dial out to it over reverse tunnels.
 
@@ -81,6 +81,10 @@ func main() {
 [`pkg/addons/quickstart`](pkg/addons/quickstart) is the add-on above in full, and [railgrid/scaffold-addon](https://github.com/railgrid/scaffold-addon) is the same project exported as a standalone repository to start your own from.
 
 Railgrid is licensed under [Apache 2.0](LICENSE) and ties you to no model vendor. This repository holds the hub (`railgrid-hub`), the Kubernetes operator (`railgrid-operator`), the CLI (`railgrid`), the edge agent (`railgrid-agent`), the Vue.js console, the add-on SDK and the core add-ons. Railgrid is pre-1.0, so `v1alpha1` APIs can change between [releases](https://github.com/railgrid/railgrid/releases).
+
+<p align="center">
+  <img src="docs/assets/images/hub-overview.svg" alt="Railgrid: the open platform where teams and agents build, create, and ship. The console, the CLI and AI agents call one hub, which reaches core add-ons, organization add-ons and edges." width="100%">
+</p>
 
 ## Welcome
 
