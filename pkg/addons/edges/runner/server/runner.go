@@ -17,6 +17,7 @@ limitations under the License.
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -118,6 +119,13 @@ type Runner struct {
 	hostAuthRefreshing        bool
 	// lastPurge paces the retention sweep (retention.go).
 	lastPurge time.Time
+
+	// configReloadMu serializes hot-reload reads of cfg.ConfigPath so disk I/O
+	// never blocks r.mu. r.cfg itself stays immutable after server.New.
+	configReloadMu        sync.Mutex
+	lastConfigRaw         []byte
+	enrolledFoldersLoaded bool
+	enrolledFolders       []EnrolledFolder
 }
 
 // executionGate keeps adapter callbacks ordered with terminal result
@@ -265,6 +273,10 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		}
 		ownsProxy = true
 	}
+	// Leave lastConfigRaw nil so the first syncEnrolledFolders always parses
+	// runner.json on disk and never drops an update written between LoadConfig
+	// and server.New finishing adapter.Probe().
+	var initialConfigRaw []byte
 	r := &Runner{
 		cleanupSlots:     make(chan struct{}, 2),
 		environmentStop:  make(chan struct{}),
@@ -288,6 +300,8 @@ func New(cfg Config, adapter harness.Adapter) (*Runner, error) {
 		capabilities:     capabilities,
 		hostAuthCtx:      hostAuthCtx,
 		hostAuthCancel:   hostAuthCancel,
+		lastConfigRaw:    initialConfigRaw,
+		enrolledFolders:  append([]EnrolledFolder(nil), cfg.EnrolledFolders...),
 	}
 	closeProxyOnErr := func() {
 		if ownsProxy && proxy != nil {
@@ -349,6 +363,70 @@ func (r *Runner) hasActiveHostAuthRunLocked() bool {
 		}
 	}
 	return false
+}
+
+// syncEnrolledFolders atomically checks cfg.ConfigPath for enrolledFolders
+// updates written by the edge agent and propagates them to both runner state
+// and adapters implementing harness.AllowedWorkdirsUpdater. r.cfg stays
+// immutable after server.New; callers use configWithFolders* to read the
+// effective slice.
+func (r *Runner) syncEnrolledFolders() {
+	if strings.TrimSpace(r.cfg.ConfigPath) == "" {
+		return
+	}
+	r.configReloadMu.Lock()
+	defer r.configReloadMu.Unlock()
+
+	raw, err := os.ReadFile(r.cfg.ConfigPath)
+	if err != nil {
+		log.Printf("runner: reload enrolledFolders from %s: %v", r.cfg.ConfigPath, err)
+		return
+	}
+	if len(r.lastConfigRaw) > 0 && bytes.Equal(raw, r.lastConfigRaw) {
+		return
+	}
+	var disk struct {
+		EnrolledFolders []EnrolledFolder `json:"enrolledFolders,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		log.Printf("runner: reload enrolledFolders from %s: decode: %v", r.cfg.ConfigPath, err)
+		return
+	}
+	normalized, err := validateEnrolledFolders(disk.EnrolledFolders)
+	if err != nil {
+		log.Printf("runner: reload enrolledFolders from %s: validate: %v", r.cfg.ConfigPath, err)
+		return
+	}
+	r.lastConfigRaw = raw
+	r.mu.Lock()
+	r.enrolledFolders = normalized
+	r.enrolledFoldersLoaded = true
+	r.mu.Unlock()
+	if updater, ok := r.adapter.(harness.AllowedWorkdirsUpdater); ok {
+		dirs := make([]string, 0, len(normalized))
+		for _, f := range normalized {
+			if strings.TrimSpace(f.Path) != "" {
+				dirs = append(dirs, f.Path)
+			}
+		}
+		updater.SetAllowedWorkdirs(dirs)
+	}
+}
+
+func (r *Runner) configWithFoldersLocked() Config {
+	cfg := r.cfg
+	if r.enrolledFoldersLoaded {
+		cfg.EnrolledFolders = r.enrolledFolders
+	}
+	return cfg
+}
+
+func (r *Runner) configWithFolders() Config {
+	r.syncEnrolledFolders()
+	r.mu.Lock()
+	cfg := r.configWithFoldersLocked()
+	r.mu.Unlock()
+	return cfg
 }
 
 func (r *Runner) Capabilities() runner.Capabilities {
@@ -593,6 +671,9 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 			r.mu.Unlock()
 		}
 	}()
+	if request.FolderWorkspace != nil {
+		r.syncEnrolledFolders()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -661,7 +742,7 @@ func (r *Runner) Start(ctx context.Context, request runner.StartRequest) (runner
 				pendingPreparingWSKey = wsKey
 			}
 			r.preparingAttempts[request.AttemptID] = struct{}{}
-			cfgSnap := r.cfg
+			cfgSnap := r.configWithFoldersLocked()
 			r.mu.Unlock()
 			folderWorkspace, folderRollback, err = prepareFolderWorkspaceWithRollback(ctx, cfgSnap, request, r.lockFolderRepo)
 			r.mu.Lock()
@@ -889,6 +970,7 @@ func (r *Runner) Resume(ctx context.Context, request runner.ResumeRequest) (runn
 	request.HarnessCredential = nil
 	fingerprint := fingerprintOf(request)
 	opKey := operationKey("resume", request.TaskID, request.AttemptID, request.AttemptEpoch, request.RequestID)
+	r.syncEnrolledFolders()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -956,7 +1038,7 @@ func (r *Runner) Resume(ctx context.Context, request runner.ResumeRequest) (runn
 		return runner.Receipt{}, protocolError(runner.ErrorCheckpointUnavailable, false, "attempt has no recoverable session", &attempt.Receipt)
 	}
 	// Re-verify workspace outside r.mu so blocking git/fs calls do not stall other RPCs.
-	cfgSnap := r.cfg
+	cfgSnap := r.configWithFoldersLocked()
 	startSnap := cloneStartRequest(attempt.Start)
 	workdirSnap := attempt.Receipt.Workdir
 	var fwReceiptSnap *runner.FolderWorkspaceReceipt
@@ -1045,8 +1127,13 @@ func (r *Runner) Resume(ctx context.Context, request runner.ResumeRequest) (runn
 // enrolled folderID (or global defaults when folderID is empty). Raw filesystem
 // paths are never accepted; folderID must match an enrolled folder identifier.
 func (r *Runner) SessionMeta(ctx context.Context, folderID string) (runner.SessionMetaResponse, error) {
+	folderID = strings.TrimSpace(folderID)
+	if folderID != "" {
+		r.syncEnrolledFolders()
+	}
 	r.mu.Lock()
 	closed := r.closed
+	cfg := r.configWithFoldersLocked()
 	var harnessName string
 	var cachedOpts []harness.ConfigOption
 	var cachedCmds []harness.AvailableCommand
@@ -1060,13 +1147,12 @@ func (r *Runner) SessionMeta(ctx context.Context, folderID string) (runner.Sessi
 	if closed {
 		return runner.SessionMetaResponse{}, protocolError(runner.ErrorUnavailable, false, "runner is shutting down", nil)
 	}
-	folderID = strings.TrimSpace(folderID)
 	var cwd string
 	if folderID != "" {
 		if !identifierPattern.MatchString(folderID) {
 			return runner.SessionMetaResponse{}, protocolError(runner.ErrorInvalidRequest, false, "folderId must be a valid identifier", nil)
 		}
-		enrolled, ok := r.cfg.findEnrolledFolder(folderID)
+		enrolled, ok := cfg.findEnrolledFolder(folderID)
 		if !ok {
 			return runner.SessionMetaResponse{}, protocolError(runner.ErrorNotFound, false, fmt.Sprintf("enrolled folder %q not found", folderID), nil)
 		}

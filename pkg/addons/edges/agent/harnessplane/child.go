@@ -211,7 +211,14 @@ func (c *child) ensure(ctx context.Context, binary string, limits permissionLimi
 			return fmt.Errorf("writing the hub's CA: %w", err)
 		}
 	}
-	return c.ensureSupervisor(ctx, c.childArgs(binary), config)
+	// enrolledFolders is written atomically to runner.json above and
+	// hot-reloaded by the runner process, so exclude it from the supervisor
+	// restart hash to avoid bouncing active runners on spec.folders changes.
+	supervisorConfig, err := c.renderConfigBytes(false)
+	if err != nil {
+		return err
+	}
+	return c.ensureSupervisor(ctx, c.childArgs(binary), supervisorConfig)
 }
 
 // childEnv builds the runner's host workstation environment via
@@ -338,6 +345,10 @@ func (c *child) token() string {
 // address is constructed: a runner that bound anything else would be reachable
 // without the tunnel's authorization.
 func (c *child) renderConfig() ([]byte, error) {
+	return c.renderConfigBytes(true)
+}
+
+func (c *child) renderConfigBytes(includeFolders bool) ([]byte, error) {
 	id := c.runnerID()
 	if !identifierPattern.MatchString(id) {
 		return nil, fmt.Errorf("runner ID %q (edge name + harness) is not a valid runner identifier", id)
@@ -351,11 +362,13 @@ func (c *child) renderConfig() ([]byte, error) {
 		// What this machine has, detected rather than declared: nobody writes
 		// a supervised runner's config, and a caller matching a job to a
 		// machine reads these (see knownToolchains).
-		Toolchains:      detectToolchains(),
-		EnrolledFolders: append([]server.EnrolledFolder(nil), c.enrolledFolders...),
+		Toolchains: detectToolchains(),
 		// No repositories: the caller names a clone URL with each attempt and
 		// the runner keeps its own clone under its state directory, so nothing
 		// has to be staged on this host.
+	}
+	if includeFolders {
+		cfg.EnrolledFolders = append([]server.EnrolledFolder(nil), c.enrolledFolders...)
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }

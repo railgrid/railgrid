@@ -21,10 +21,47 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner/harness"
 )
+
+// AllowedWorkdirs stores host-validated enrolled folder workdirs that can be
+// updated safely at runtime without restarting a harness adapter. Embed it in
+// an Adapter to satisfy harness.AllowedWorkdirsUpdater.
+type AllowedWorkdirs struct {
+	mu   sync.RWMutex
+	set  bool
+	dirs []string
+}
+
+// SetAllowedWorkdirs replaces the active allowed workdir list with a copied,
+// trimmed snapshot of non-empty entries. Passing nil or an empty slice clears
+// the list rather than reverting to the startup fallback.
+func (w *AllowedWorkdirs) SetAllowedWorkdirs(dirs []string) {
+	copied := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		if trimmed := strings.TrimSpace(dir); trimmed != "" {
+			copied = append(copied, trimmed)
+		}
+	}
+	w.mu.Lock()
+	w.dirs = copied
+	w.set = true
+	w.mu.Unlock()
+}
+
+// EffectiveAllowedWorkdirs returns the latest dynamically configured workdirs
+// after SetAllowedWorkdirs has been called, or fallback beforehand.
+func (w *AllowedWorkdirs) EffectiveAllowedWorkdirs(fallback []string) []string {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.set {
+		return w.dirs
+	}
+	return fallback
+}
 
 // MatchAllowedWorkdir returns the matching canonical root from allowedWorkdirs
 // when dir resolves to that directory or lies strictly inside it, or when dir

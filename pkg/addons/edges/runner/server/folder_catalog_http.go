@@ -330,9 +330,7 @@ func (r *Runner) serveFolderBranches(w http.ResponseWriter, request *http.Reques
 		return
 	}
 
-	r.mu.Lock()
-	cfg := r.cfg
-	r.mu.Unlock()
+	cfg := r.configWithFolders()
 
 	ef, ok := cfg.findEnrolledFolder(folderID)
 	if !ok {
@@ -469,8 +467,9 @@ func (r *Runner) serveListFolderWorkspaces(w http.ResponseWriter, request *http.
 		}
 	}
 
+	r.syncEnrolledFolders()
 	r.mu.Lock()
-	cfg := r.cfg
+	cfg := r.configWithFoldersLocked()
 	// Snapshot busy keys from in-memory attempts under lock (no filesystem I/O under r.mu).
 	busyKeys := r.busyWorkspaceKeysLocked()
 	r.mu.Unlock()

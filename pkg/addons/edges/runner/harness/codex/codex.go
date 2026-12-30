@@ -140,7 +140,10 @@ type Adapter struct {
 	hostAuthCacheModels    []harness.Model
 	hostAuthCacheModelsSig string
 	hostAuthCacheModelsAt  time.Time
+	acp.AllowedWorkdirs
 }
+
+var _ harness.AllowedWorkdirsUpdater = (*Adapter)(nil)
 
 func (a *Adapter) ensurePool() (*acp.SessionPool, error) {
 	a.poolMu.Lock()

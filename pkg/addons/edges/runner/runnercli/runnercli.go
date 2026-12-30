@@ -204,6 +204,13 @@ func Run(ctx context.Context, opts Options) (runErr error) {
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(opts.Config) != "" {
+		absConfig, absErr := filepath.Abs(opts.Config)
+		if absErr != nil {
+			return fmt.Errorf("resolve runner config path: %w", absErr)
+		}
+		cfg.ConfigPath = absConfig
+	}
 	// Build identity is executable-owned, not enrollment configuration.
 	cfg.Version = version.Version
 	if opts.StateDir != "" {

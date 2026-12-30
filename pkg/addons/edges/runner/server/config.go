@@ -134,6 +134,9 @@ type Config struct {
 	// MCPProxy is the single runner-owned loopback MCP reverse proxy shared
 	// with the harness adapter. When nil, server.New creates and owns one.
 	MCPProxy *mcpproxy.Proxy `json:"-"`
+	// ConfigPath, when set by the CLI, points to runner.json on disk so the
+	// runner can atomically hot-reload enrolledFolders without restarting.
+	ConfigPath string `json:"-"`
 }
 
 // EnrolledFolder is one host-validated local directory or git repository
@@ -270,35 +273,48 @@ func (c *Config) applyDefaults() error {
 			c.Resources[name] = resource
 		}
 	}
+	normalizedFolders, err := validateEnrolledFolders(c.EnrolledFolders)
+	if err != nil {
+		return err
+	}
+	c.EnrolledFolders = normalizedFolders
+	return nil
+}
+
+func validateEnrolledFolders(folders []EnrolledFolder) ([]EnrolledFolder, error) {
+	if len(folders) == 0 {
+		return nil, nil
+	}
+	normalized := make([]EnrolledFolder, len(folders))
 	seenFolders := map[string]struct{}{}
-	for i, folder := range c.EnrolledFolders {
+	for i, folder := range folders {
 		if !identifierPattern.MatchString(folder.ID) {
-			return fmt.Errorf("enrolled folder ID %q is invalid", folder.ID)
+			return nil, fmt.Errorf("enrolled folder ID %q is invalid", folder.ID)
 		}
 		if _, dup := seenFolders[folder.ID]; dup {
-			return fmt.Errorf("duplicate enrolled folder ID %q", folder.ID)
+			return nil, fmt.Errorf("duplicate enrolled folder ID %q", folder.ID)
 		}
 		seenFolders[folder.ID] = struct{}{}
 		if strings.TrimSpace(folder.Path) == "" || !filepath.IsAbs(folder.Path) || strings.ContainsRune(folder.Path, 0) {
-			return fmt.Errorf("enrolled folder %q path must be an absolute path", folder.ID)
+			return nil, fmt.Errorf("enrolled folder %q path must be an absolute path", folder.ID)
 		}
 		folder.Path = filepath.Clean(folder.Path)
 		if IsBlockedHostPath(folder.Path) {
-			return fmt.Errorf("enrolled folder %q path %q is a blocked system or sensitive directory", folder.ID, folder.Path)
+			return nil, fmt.Errorf("enrolled folder %q path %q is a blocked system or sensitive directory", folder.ID, folder.Path)
 		}
 		if resolved, err := filepath.EvalSymlinks(folder.Path); err == nil && IsBlockedHostPath(resolved) {
-			return fmt.Errorf("enrolled folder %q path %q resolves to a blocked system or sensitive directory", folder.ID, resolved)
+			return nil, fmt.Errorf("enrolled folder %q path %q resolves to a blocked system or sensitive directory", folder.ID, resolved)
 		}
 		switch folder.DefaultMode {
 		case "":
 			folder.DefaultMode = "worktree"
 		case "worktree", "direct":
 		default:
-			return fmt.Errorf("enrolled folder %q defaultMode %q is invalid", folder.ID, folder.DefaultMode)
+			return nil, fmt.Errorf("enrolled folder %q defaultMode %q is invalid", folder.ID, folder.DefaultMode)
 		}
-		c.EnrolledFolders[i] = folder
+		normalized[i] = folder
 	}
-	return nil
+	return normalized, nil
 }
 
 func isLoopbackListenAddress(address string) bool {

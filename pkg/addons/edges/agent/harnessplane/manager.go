@@ -58,7 +58,7 @@ const DefaultResync = 60 * time.Second
 const DefaultBasePort = 8787
 
 const (
-	defaultProbeDeadline  = 15 * time.Second
+	defaultProbeDeadline  = 30 * time.Second
 	defaultProbeTimeout   = 2 * time.Second
 	defaultPendingRetry   = 3 * time.Second
 	maxPendingFastRetries = 3

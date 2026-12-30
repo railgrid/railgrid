@@ -420,3 +420,10 @@ type SessionController interface {
 type SessionMetaProber interface {
 	ProbeSessionMeta(ctx context.Context, cwd string) (SessionMeta, error)
 }
+
+// AllowedWorkdirsUpdater is an optional interface implemented by adapters that
+// support hot-reloading host-validated enrolled folder workdirs without a
+// runner process restart.
+type AllowedWorkdirsUpdater interface {
+	SetAllowedWorkdirs(dirs []string)
+}
