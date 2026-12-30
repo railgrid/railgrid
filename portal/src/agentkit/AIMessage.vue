@@ -17,12 +17,15 @@ const props = withDefaults(defineProps<{
   role: AIMessageRole
   /** Wrap the default content slot in the user-message treatment. */
   bubble?: boolean
+  /** Mark a user message as authored by the current viewer. */
+  self?: boolean
   ariaLabel?: string
   /** Provider-owned visible message text, without hidden model context. */
   copyText?: string
 }>(), {
   id: '',
   bubble: false,
+  self: false,
   ariaLabel: '',
   copyText: '',
 })
@@ -66,7 +69,7 @@ ensureAgentUIStyles()
   <article
     :id="id || undefined"
     class="k-ai-message"
-    :class="[`k-ai-message--${role}`, { 'k-ai-message--bubble': bubble, 'k-ai-message--copy-error': copyFailed }]"
+    :class="[`k-ai-message--${role}`, { 'k-ai-message--bubble': bubble, 'k-ai-message--user-self': role === 'user' && self, 'k-ai-message--copy-error': copyFailed }]"
     :aria-label="ariaLabel || undefined"
   >
     <div class="k-ai-message__body">
@@ -93,7 +96,7 @@ ensureAgentUIStyles()
           <Check v-if="copyStatus === 'Copied'" :size="14" aria-hidden="true" />
           <Copy v-else :size="14" aria-hidden="true" />
         </button>
-        <span class="k-ai-message-copy-feedback" role="status" aria-live="polite">{{ copyStatus }}</span>
+        <span class="k-ai-message-copy-feedback k-ai-message-hover-action" role="status" aria-live="polite">{{ copyStatus }}</span>
       </div>
     </div>
   </article>

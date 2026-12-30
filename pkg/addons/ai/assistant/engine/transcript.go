@@ -56,7 +56,8 @@ type compactionData struct {
 
 // steerData marks a user message sent into a running turn.
 type steerData struct {
-	Steer bool `json:"steer"`
+	Steer bool   `json:"steer"`
+	Actor string `json:"actor,omitempty"`
 }
 
 // unfinished is the result of a call whose turn ended before it settled.

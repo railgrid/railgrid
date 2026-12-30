@@ -140,6 +140,8 @@ type Store interface {
 	// phase when one is given: a streamed message learns whether it is
 	// commentary or the answer only when it completes.
 	UpdateItem(ctx context.Context, item assistant.Item) (assistant.Item, error)
+	// GetItem reads a single item by ID, returning ErrNotFound when absent.
+	GetItem(ctx context.Context, cluster, sessionID, id string) (assistant.Item, error)
 	// ListItems pages the transcript in sequence order.
 	ListItems(ctx context.Context, cluster, sessionID string, opts ListOptions) ([]assistant.Item, error)
 	// SessionSnapshot reads the session, one page of items (with any unpruned

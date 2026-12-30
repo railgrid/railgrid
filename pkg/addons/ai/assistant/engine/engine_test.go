@@ -2295,6 +2295,19 @@ func TestStartTurnWithItemReturnsOpeningUserMessageAndIdempotentReplay(t *testin
 	if item.ID != "u-"+turn.ID || item.TurnID != turn.ID || item.Type != assistant.ItemUserMessage || item.Content != "hello world" || item.Seq <= 0 {
 		t.Fatalf("unexpected opening item: %+v (turn %s)", item, turn.ID)
 	}
+	for i := 0; i < 35; i++ {
+		if _, err := h.store.AppendItem(h.ctx(), assistant.Item{
+			Cluster:   h.scope.Cluster,
+			SessionID: s.ID,
+			ID:        fmt.Sprintf("extra-%d", i),
+			TurnID:    turn.ID,
+			Type:      assistant.ItemNotice,
+			Status:    assistant.ItemCompleted,
+			Content:   fmt.Sprintf("extra %d", i),
+		}); err != nil {
+			t.Fatalf("append extra item %d: %v", i, err)
+		}
+	}
 	replayTurn, replayItem, err := h.a.StartTurnWithItem(h.ctx(), h.scope, alice, s.ID, TurnRequest{
 		Content:         "hello world",
 		ClientRequestID: "req-item-1",

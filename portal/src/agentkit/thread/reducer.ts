@@ -1362,7 +1362,9 @@ function projectTurn(
           const carriedApproval = segment.approval
           segment.approval = undefined
           out.push(...flush(state, [segment], turn, turnID, runID, false))
-          out.push(userMessage(item, { turnID, runID, steer: true, actorID: turn?.actor }))
+          const rawSteerActor = record(item.data).actor
+          const steerActor = typeof rawSteerActor === 'string' && rawSteerActor.trim() ? rawSteerActor.trim() : undefined
+          out.push(userMessage(item, { turnID, runID, steer: true, actorID: steerActor ?? turn?.actor }))
           segment = newSegment(`turn:${turnID}:${item.id}`)
           if (carriedAnswer) {
             segment.createdAt = carriedAnswer.createdAt

@@ -55,6 +55,124 @@ func TestSteerNotifiesSteeringReadyChannel(t *testing.T) {
 	h.wait(turn, assistant.TurnCompleted)
 }
 
+func TestSteerPersistsActorOnSharedSession(t *testing.T) {
+	h := newHarness(t, Policy{
+		Visibility: assistant.VisibilityShared,
+		MayAct: func(v assistant.Viewer, s assistant.Session) bool {
+			return v.System || (v.User != "" && s.Visibility == assistant.VisibilityShared)
+		},
+	})
+	h.script.add(call("s", "slow", `{}`), func(_ context.Context, _ llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+		return llm.Response{Content: "done"}, nil
+	})
+	s := h.session(h.a, alice)
+	turn := h.start(h.a, s, "start by alice", "")
+	waitFor(t, func() bool { return h.runs["slow"].Load() == 1 })
+
+	bobItem, err := h.b.Steer(h.ctx(), h.scope, bob, s.ID, SteerRequest{
+		Content:         "pivot from bob",
+		ClientRequestID: "steer-bob",
+	})
+	if err != nil {
+		t.Fatalf("bob Steer: %v", err)
+	}
+	var bobData map[string]any
+	if err := json.Unmarshal(bobItem.Data, &bobData); err != nil {
+		t.Fatalf("unmarshal bob steer data: %v", err)
+	}
+	if bobData["steer"] != true || bobData["actor"] != bob.User {
+		t.Fatalf("returned bob steer item data = %s, want steer=true actor=%q", bobItem.Data, bob.User)
+	}
+
+	sysItem, err := h.b.Steer(h.ctx(), h.scope, assistant.Viewer{System: true}, s.ID, SteerRequest{
+		Content:         "system note",
+		ClientRequestID: "steer-sys",
+	})
+	if err != nil {
+		t.Fatalf("system Steer: %v", err)
+	}
+	var sysData map[string]any
+	if err := json.Unmarshal(sysItem.Data, &sysData); err != nil {
+		t.Fatalf("unmarshal system steer data: %v", err)
+	}
+	if sysData["steer"] != true || sysData["actor"] != "system" {
+		t.Fatalf("returned system steer item data = %s, want steer=true actor=%q", sysItem.Data, "system")
+	}
+
+	close(h.gate)
+	done := h.wait(turn, assistant.TurnCompleted)
+	if done.Actor != alice.User {
+		t.Fatalf("turn.Actor = %q, want %q", done.Actor, alice.User)
+	}
+
+	items, err := h.store.ListItems(h.ctx(), h.scope.Cluster, s.ID, store.ListOptions{Limit: 50})
+	if err != nil {
+		t.Fatalf("ListItems: %v", err)
+	}
+	itemsByID := map[string]assistant.Item{}
+	for _, it := range items {
+		itemsByID[it.ID] = it
+	}
+	persistedBob, ok := itemsByID[bobItem.ID]
+	if !ok {
+		t.Fatalf("persisted bob steer item %s not found", bobItem.ID)
+	}
+	var persistedBobData steerData
+	if err := json.Unmarshal(persistedBob.Data, &persistedBobData); err != nil {
+		t.Fatalf("unmarshal persisted bob steer data: %v", err)
+	}
+	if persistedBob.Type != assistant.ItemUserMessage || !persistedBobData.Steer || persistedBobData.Actor != bob.User {
+		t.Fatalf("persisted bob steer item = %+v (data=%s), want user_message steer=true actor=%q", persistedBob, persistedBob.Data, bob.User)
+	}
+	persistedSys, ok := itemsByID[sysItem.ID]
+	if !ok {
+		t.Fatalf("persisted system steer item %s not found", sysItem.ID)
+	}
+	var persistedSysData steerData
+	if err := json.Unmarshal(persistedSys.Data, &persistedSysData); err != nil {
+		t.Fatalf("unmarshal persisted system steer data: %v", err)
+	}
+	if persistedSys.Type != assistant.ItemUserMessage || !persistedSysData.Steer || persistedSysData.Actor != "system" {
+		t.Fatalf("persisted system steer item = %+v (data=%s), want user_message steer=true actor=%q", persistedSys, persistedSys.Data, "system")
+	}
+
+	events, err := h.store.ListEvents(h.ctx(), h.scope.Cluster, s.ID, 0, 100)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	var sawBobEvent, sawSysEvent bool
+	for _, ev := range events {
+		if ev.Type != assistant.EventTurnSteered {
+			continue
+		}
+		var payload struct {
+			Item assistant.Item `json:"item"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			t.Fatalf("unmarshal EventTurnSteered data: %v", err)
+		}
+		var d map[string]any
+		if err := json.Unmarshal(payload.Item.Data, &d); err != nil {
+			t.Fatalf("unmarshal EventTurnSteered item data: %v", err)
+		}
+		switch ev.ItemID {
+		case bobItem.ID:
+			sawBobEvent = true
+			if d["steer"] != true || d["actor"] != bob.User {
+				t.Fatalf("bob EventTurnSteered item data = %s, want steer=true actor=%q", payload.Item.Data, bob.User)
+			}
+		case sysItem.ID:
+			sawSysEvent = true
+			if d["steer"] != true || d["actor"] != "system" {
+				t.Fatalf("system EventTurnSteered item data = %s, want steer=true actor=%q", payload.Item.Data, "system")
+			}
+		}
+	}
+	if !sawBobEvent || !sawSysEvent {
+		t.Fatalf("missing EventTurnSteered events: sawBob=%v sawSys=%v", sawBobEvent, sawSysEvent)
+	}
+}
+
 func TestReasoningClosedOnDeltaAndSubagent(t *testing.T) {
 	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
 	h.script.add(call("s", "slow", `{}`), func(_ context.Context, _ llm.Request, _ func(llm.Delta)) (llm.Response, error) {

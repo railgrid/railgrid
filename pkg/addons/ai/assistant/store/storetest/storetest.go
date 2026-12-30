@@ -1285,6 +1285,18 @@ func testItems(t *testing.T, s store.Store) {
 	}
 	jsonEqual(t, listed[0].Data, json.RawMessage(`{"i":0}`))
 
+	gotItem := must(s.GetItem(ctx(t), c, sess.ID, listed[0].ID))
+	if gotItem.ID != listed[0].ID || gotItem.Seq != listed[0].Seq || gotItem.Content != listed[0].Content {
+		t.Fatalf("GetItem = %+v, want %+v", gotItem, listed[0])
+	}
+	jsonEqual(t, gotItem.Data, listed[0].Data)
+	_, err = s.GetItem(ctx(t), c, sess.ID, "missing")
+	wantErr(t, err, store.ErrNotFound)
+	_, err = s.GetItem(ctx(t), c, "other-session", listed[0].ID)
+	wantErr(t, err, store.ErrNotFound)
+	_, err = s.GetItem(ctx(t), c, sess.ID, "")
+	wantErr(t, err, store.ErrInvalid)
+
 	got := must(s.GetSession(ctx(t), scope, system, sess.ID))
 	if got.ItemSeq != 6 {
 		t.Fatalf("session item seq %d, want 6", got.ItemSeq)

@@ -4,6 +4,7 @@ import {
   buildThreadHref,
   formatHoverUpdatedTime,
   formatTranscriptMarkdown,
+  isSessionCreator,
   threadKey,
 } from './threadActions'
 
@@ -102,5 +103,17 @@ describe('threadActions helpers', () => {
       hidden: true,
       reasoningEffortByModel: { 'gpt-6-luna': 'high' },
     })
+  })
+
+  it('matches session creator case-insensitively across rbacIdentity, email, and id while ignoring channel/ and system: prefixes', () => {
+    const me = { id: 'U-1', email: 'Alice@Example.com', rbacIdentity: 'railgrid:user:u-1' }
+    expect(isSessionCreator('RAILGRID:USER:U-1', me)).toBe(true)
+    expect(isSessionCreator('oidc:alice@example.com', me)).toBe(true)
+    expect(isSessionCreator('dex:u-1', me)).toBe(true)
+    expect(isSessionCreator('channel/slack:alice@example.com', me)).toBe(false)
+    expect(isSessionCreator('channel/slack:u-1', me)).toBe(false)
+    expect(isSessionCreator('system:serviceaccount:default:alice', { id: 'alice' })).toBe(false)
+    expect(isSessionCreator('system:serviceaccount:default:u-1', me)).toBe(false)
+    expect(isSessionCreator('', me)).toBe(false)
   })
 })
