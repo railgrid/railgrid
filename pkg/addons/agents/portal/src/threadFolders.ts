@@ -3,7 +3,7 @@
 
 import { ref } from 'vue'
 import { compareTimestampsDesc } from '@portal/agentkit/thread/sessionFreshness'
-import { resolveSessionProjects } from './projectAffinity'
+import { resolveSessionProject } from './projectAffinity'
 import type { ThreadGroupBy, ThreadSortBy } from './threadSidebarPrefs'
 import { sessionLabel, type Session } from './types'
 
@@ -536,13 +536,11 @@ export function groupAggregateThreads(
   const ungrouped: AggregateThread[] = []
 
   for (const entry of threads) {
-    const projects = resolveSessionProjects(cluster, entry.agentName, entry.session)
-    if (projects.length > 0) {
-      for (const project of projects) {
-        const list = projectMap.get(project) ?? []
-        list.push(entry)
-        projectMap.set(project, list)
-      }
+    const project = resolveSessionProject(cluster, entry.agentName, entry.session)
+    if (project) {
+      const list = projectMap.get(project) ?? []
+      list.push(entry)
+      projectMap.set(project, list)
       continue
     }
     const localProj = options.resolveLocalProject?.(entry)

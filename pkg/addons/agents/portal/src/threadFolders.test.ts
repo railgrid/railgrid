@@ -269,24 +269,38 @@ describe('threadFolders', () => {
     expect(globalThis.localStorage.getItem('railgrid:agents:threads:manual-order:c-order:u-1')).toBeNull()
   })
 
-  it('places multi-project threads in every project folder they belong to and seeds workspaceProjects', () => {
+  it('enforces strict 0..1 sidebar home and never duplicates legacy projects or touchedProjects across folders', () => {
     const items: AggregateThread[] = [
-      entry('chat-weather', {
+      entry('chat-legacy-multi', {
         settings: {
           project: 'chicago-weather-hub',
-          projects: ['chicago-weather-hub', 'chicago-weather'],
+          projects: ['chicago-weather-hub', 'chicago-weather', 'bob-loblaw-app'],
+          touchedProjects: ['chicago-weather'],
+        },
+      }),
+      entry('chat-unscoped-touched', {
+        settings: {
+          touchedProjects: ['bob-loblaw-app'],
+        },
+      }),
+      entry('chat-folder-touched', {
+        settings: {
+          folder: 'Research',
+          touchedProjects: ['chicago-weather'],
         },
       }),
     ]
 
-    const grouped = groupAggregateThreads(items, 'c-multi', [], {
+    const grouped = groupAggregateThreads(items, 'c-multi', ['Research'], {
       includeEmptyFolders: true,
       workspaceProjects: ['bob-loblaw-app', 'chicago-weather', 'chicago-weather-hub'],
     })
     expect(grouped.map(g => [g.kind, g.label, g.items.map(i => i.session.id)])).toEqual([
       ['project', 'bob-loblaw-app', []],
-      ['project', 'chicago-weather', ['chat-weather']],
-      ['project', 'chicago-weather-hub', ['chat-weather']],
+      ['project', 'chicago-weather', []],
+      ['project', 'chicago-weather-hub', ['chat-legacy-multi']],
+      ['folder', 'Research', ['chat-folder-touched']],
+      ['none', 'No project', ['chat-unscoped-touched']],
     ])
   })
 

@@ -334,9 +334,8 @@ func TestRunSessionMapsTitleFolderAndProjectToEngine(t *testing.T) {
 	if err := json.Unmarshal(projReq.Settings, &projSettings); err != nil || projSettings["project"] != "todo-app" {
 		t.Errorf("project settings = %s, err=%v", projReq.Settings, err)
 	}
-	projectsSlice, _ := projSettings["projects"].([]any)
-	if len(projectsSlice) != 1 || projectsSlice[0] != "todo-app" {
-		t.Errorf("project settings projects = %+v", projSettings["projects"])
+	if _, exists := projSettings["projects"]; exists {
+		t.Errorf("project settings should not emit legacy projects key: %+v", projSettings)
 	}
 
 	cjk200 := strings.Repeat("漢", engine.MaxSessionTitleRunes)

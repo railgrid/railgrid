@@ -109,7 +109,6 @@ describe('threadActions helpers', () => {
       { kind: 'project', name: 'dog-club' },
     )).toEqual({
       project: 'dog-club',
-      projects: ['dog-club'],
       reasoningEffortByModel: { 'gpt-6-luna': 'high' },
     })
 
@@ -129,7 +128,6 @@ describe('threadActions helpers', () => {
 
     expect(buildMoveSessionSettings(hiddenSession, null, { kind: 'project', name: 'todo-app' })).toEqual({
       project: 'todo-app',
-      projects: ['todo-app'],
       reasoningEffortByModel: { 'gpt-6-luna': 'high' },
     })
 

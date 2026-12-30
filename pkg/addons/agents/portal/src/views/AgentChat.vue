@@ -43,20 +43,16 @@ import {
 import { pageContextEnvelope } from '@portal/addons/pageContext'
 import { projectStatusTag, type ProjectSummary } from '../projectsApi'
 import {
-  extractProjectFromPageContext,
-  extractProjectFromToolItem,
-  isSessionProjectUnlinked,
+  isProjectMutationToolItem,
   normalizeProjectList,
-  projectsFromSession,
+  projectFromSession,
   resolveSessionProject,
-  resolveSessionProjects,
-  sameProjectList,
   setSessionProjectCache,
-  setSessionProjectsCache,
   settleSessionUnlinkCache,
   syncSessionProjectFromServer,
   takeAgentDraftHandoff,
   takeProjectPromptHandoff,
+  touchedProjectsFromSession,
 } from '../projectAffinity'
 import { setSessionFolderCache } from '../threadFolders'
 import { isHiddenSession, isSideQuestionSession, listSessionsWithTargetCount } from '../sessionPagination'
@@ -224,14 +220,6 @@ async function loadSessions(): Promise<void> {
     for (const s of sessions.value) {
       if (s.title?.trim()) clearPendingTitle(s.id)
       syncSessionProjectFromServer(authority.api.cluster, name, s)
-      if (isSessionProjectUnlinked(authority.api.cluster, name, s)) {
-        persistedProjectsBySession.set(s.id, [])
-      } else {
-        const pList = resolveSessionProjects(authority.api.cluster, name, s)
-        if (pList.length > 0) {
-          persistedProjectsBySession.set(s.id, pList)
-        }
-      }
     }
     sessionsError.value = null
     sessionsHasSnapshot.value = true
@@ -332,7 +320,6 @@ function persistCurrentThreadToCache(): void {
     state,
     hasEarlierMessages: hasEarlierMessages.value,
     runIDs: new Map(runIDs.value),
-    boundProjects: [...(persistedProjectsBySession.get(state.sessionID) ?? [])],
     cachedAt: Date.now(),
   })
 }
@@ -340,7 +327,7 @@ function persistCurrentThreadToCache(): void {
 function seedSeenSetsFromState(state: ChatState, opts?: { fresh?: boolean }): void {
   for (const item of state.items.values()) {
     if (item.type !== 'tool_call' || item.status !== 'completed') continue
-    seenProjectToolItems.add(item.id)
+    seenProjectMutationItems.add(item.id)
     seenLiveUIMocks.add(item.id)
   }
   if (!opts?.fresh) {
@@ -357,23 +344,21 @@ function seedSeenSetsFromState(state: ChatState, opts?: { fresh?: boolean }): vo
   }
 }
 
+function sessionAffinityKey(cluster: string, agentName: string, id: string): string {
+  return `${cluster}\0${agentName}\0${id}`
+}
+
 function hydrateSnapshotMetadata(
   api: ApiClient,
   name: string,
   id: string,
   snapshot: SessionSnapshot,
-  opts?: { prefetched?: boolean },
-): string[] {
-  let snapshotProjects: string[] = []
+  opts?: { prefetched?: boolean; fresh?: boolean; resolvedSession?: Session },
+): void {
   for (const item of snapshot.items) {
     if (item.type !== 'tool_call' || item.status !== 'completed') continue
-    seenProjectToolItems.add(item.id)
+    seenProjectMutationItems.add(item.id)
     seenLiveUIMocks.add(item.id)
-    const sig = extractProjectFromToolItem(item)
-    if (!sig) continue
-    snapshotProjects = (sig.created || sig.mutated || snapshotProjects.length === 0)
-      ? normalizeProjectList([sig.project, ...snapshotProjects])
-      : normalizeProjectList([...snapshotProjects, sig.project])
   }
   if (!opts?.prefetched && snapshot.session?.id) {
     const index = sessions.value.findIndex(item => item.id === snapshot.session!.id)
@@ -386,49 +371,45 @@ function hydrateSnapshotMetadata(
     }
   }
   const currentSession = sessions.value.find(item => item.id === id)
-  const effectiveSession = opts?.prefetched ? (currentSession ?? snapshot.session) : snapshot.session
-  const serverProjects = projectsFromSession(effectiveSession)
-  const unlinked = isSessionProjectUnlinked(api.cluster, name, effectiveSession ?? currentSession)
-  const cachedProjects = resolveSessionProjects(api.cluster, name, currentSession ?? snapshot.session)
-  const baseProjects = serverProjects.length ? serverProjects : cachedProjects
-  const hasExplicitProjectsList = Array.isArray(effectiveSession?.settings?.projects)
-  const pageCtxProject = extractProjectFromPageContext(snapshot.items)
-  const boundProjects = unlinked
-    ? []
-    : !hasExplicitProjectsList
-      ? normalizeProjectList([...snapshotProjects, ...baseProjects, ...(pageCtxProject ? [pageCtxProject] : [])])
-      : (baseProjects.length
-          ? baseProjects
-          : normalizeProjectList([...snapshotProjects, ...(pageCtxProject ? [pageCtxProject] : [])]))
-  if (boundProjects.length) {
-    setSessionProjectsCache(api.cluster, name, id, boundProjects)
-    emitSessionProjects(id, boundProjects)
-    const needsSelfHeal = !hasExplicitProjectsList && snapshotProjects.some(p => !serverProjects.includes(p))
-    if (needsSelfHeal) {
-      if (serverProjects.length) persistedProjectsBySession.set(id, serverProjects)
-      else persistedProjectsBySession.delete(id)
-      void setSessionProjects(id, boundProjects, effectiveSession)
-    } else {
-      persistedProjectsBySession.set(id, boundProjects)
-    }
-  } else {
-    if (unlinked) {
-      setSessionProjectsCache(api.cluster, name, id, null)
-      persistedProjectsBySession.set(id, [])
-    }
-    emitSessionProjects(id, [])
+  const effectiveSession = opts?.resolvedSession
+    ?? (opts?.prefetched ? (currentSession ?? snapshot.session) : snapshot.session)
+  syncSessionProjectFromServer(api.cluster, name, effectiveSession)
+  const key = sessionAffinityKey(api.cluster, name, id)
+  const prevHome = lastKnownHomeBySession.has(key) ? lastKnownHomeBySession.get(key) ?? null : undefined
+  const prevTouchedCount = lastKnownTouchedCountBySession.get(key) ?? 0
+  const home = resolveSessionProject(api.cluster, name, effectiveSession ?? currentSession)
+  const touched = touchedProjectsFromSession(effectiveSession ?? currentSession)
+  lastKnownHomeBySession.set(key, home)
+  lastKnownTouchedCountBySession.set(key, touched.length)
+  emitSessionProjects(id, home, touched)
+  if (opts?.fresh && prevHome === null && home && touched.includes(home) && touched.length > prevTouchedCount) {
+    emit('project-bound', home)
+    void props.store.refresh('projects')
+    toast('ok', `Created project "${home}" and enriched workbench.`)
   }
-  return boundProjects
 }
 
-const seenProjectToolItems = new Set<string>()
+const seenProjectMutationItems = new Set<string>()
 const seenLiveUIMocks = new Set<string>()
 const seenTerminalTurnIDs = new Set<string>()
 const seenPendingRequestIDs = new Set<string>()
 const locallyStartedTurnIDs = new Set<string>()
-const persistedProjectsBySession = new Map<string, string[]>()
+const lastKnownHomeBySession = new Map<string, string | null>()
+const lastKnownTouchedCountBySession = new Map<string, number>()
+watch(() => props.api.cluster, (next, prev) => {
+  if (prev && next !== prev) {
+    const prefix = `${prev}\0`
+    for (const key of Array.from(lastKnownHomeBySession.keys())) {
+      if (key.startsWith(prefix)) lastKnownHomeBySession.delete(key)
+    }
+    for (const key of Array.from(lastKnownTouchedCountBySession.keys())) {
+      if (key.startsWith(prefix)) lastKnownTouchedCountBySession.delete(key)
+    }
+  }
+})
 let lastEmittedProjectSessionID = ''
-let lastEmittedProjectsSig = ''
+let lastEmittedHomeProject = ''
+let lastEmittedTouchedSig = ''
 let lastEmittedUISig = ''
 let lastEmittedSubagentsSig = ''
 let lastEmittedPullRequestsSig: string | null = null
@@ -437,14 +418,23 @@ let lastEmittedTurnSig = ''
 let pullRequestsFetchSeq = 0
 let pullRequestsController: AbortController | null = null
 
-function emitSessionProjects(targetSessionID: string, projects: readonly string[]): void {
-  const list = normalizeProjectList(projects)
-  const sig = `${targetSessionID}\0${list.join('\0')}`
-  if (sig === lastEmittedProjectsSig && lastEmittedProjectSessionID === targetSessionID) return
+function emitSessionProjects(targetSessionID: string, homeProject: string | null, touchedProjects: readonly string[]): void {
+  const home = homeProject?.trim() || ''
+  const touched = normalizeProjectList(touchedProjects)
+  const touchedSig = touched.join('\0')
+  if (
+    lastEmittedProjectSessionID === targetSessionID
+    && lastEmittedHomeProject === home
+    && lastEmittedTouchedSig === touchedSig
+  ) return
+  const sameSession = lastEmittedProjectSessionID === targetSessionID
+  const homeChanged = !sameSession || lastEmittedHomeProject !== home
+  const touchedChanged = !sameSession || lastEmittedTouchedSig !== touchedSig
   lastEmittedProjectSessionID = targetSessionID
-  lastEmittedProjectsSig = sig
-  emit('session-projects', list)
-  emit('session-project', list[0] || '')
+  lastEmittedHomeProject = home
+  lastEmittedTouchedSig = touchedSig
+  if (touchedChanged) emit('session-projects', touched)
+  if (homeChanged) emit('session-project', home)
 }
 
 function emitUIArtifacts(items: ToolUI[]): void {
@@ -525,13 +515,14 @@ function clearTransientState(): void {
   optimistic.value = []
   runIDs.value = new Map()
   approvalBusy.value = {}
-  seenProjectToolItems.clear()
+  seenProjectMutationItems.clear()
   seenLiveUIMocks.clear()
   seenTerminalTurnIDs.clear()
   seenPendingRequestIDs.clear()
   locallyStartedTurnIDs.clear()
   lastEmittedProjectSessionID = ''
-  lastEmittedProjectsSig = ''
+  lastEmittedHomeProject = ''
+  lastEmittedTouchedSig = ''
   lastEmittedUISig = ''
   lastEmittedSubagentsSig = ''
   lastEmittedPullRequestsSig = null
@@ -605,7 +596,7 @@ async function loadEarlierMessages(): Promise<void> {
     if (hasTriggeredTurns(page.turns ?? [])) void loadRunLinks(sid)
     for (const item of page.items) {
       if (item.type !== 'tool_call' || item.status !== 'completed') continue
-      seenProjectToolItems.add(item.id)
+      seenProjectMutationItems.add(item.id)
       seenLiveUIMocks.add(item.id)
     }
     for (const t of page.turns ?? []) {
@@ -650,7 +641,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     sessionHydrated.value = true
     messagesHasSnapshot.value = true
     followStatus.value = 'closed'
-    emitSessionProjects('', [])
+    emitSessionProjects('', null, [])
     lastEmittedUISig = ''
     lastEmittedSubagentsSig = ''
     lastEmittedPullRequestsSig = null
@@ -669,10 +660,10 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
   const fresherKnownSession = pickFresherSession(listedSession, propSession)
   const existingSession = fresherKnownSession
     ?? (chat.value?.session?.id === id ? chat.value.session : { id })
-  const knownProjects = resolveSessionProjects(api.cluster, name, existingSession)
-  if (knownProjects.length) persistedProjectsBySession.set(id, knownProjects)
+  const knownHome = resolveSessionProject(api.cluster, name, existingSession)
+  const knownTouched = touchedProjectsFromSession(existingSession)
   if (!cached && !opts?.fresh) {
-    emitSessionProjects(id, knownProjects)
+    emitSessionProjects(id, knownHome, knownTouched)
   }
   const controller = new AbortController()
   follow = controller
@@ -686,7 +677,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
     if (fresherKnownSession) {
       state.session = fresherKnownSession
     }
-    emitSessionProjects(id, knownProjects)
+    emitSessionProjects(id, knownHome, knownTouched)
     emitUIArtifacts(uiArtifactsOf(state))
     emitSubagents(subagentsOf(state))
     emitPullRequests([])
@@ -698,7 +689,6 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
       state,
       hasEarlierMessages: false,
       runIDs: new Map(runIDs.value),
-      boundProjects: knownProjects,
       cachedAt: Date.now(),
     })
     chatVersion.value++
@@ -708,23 +698,24 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
   if (cached) {
     clearTransientState()
     seedSeenSetsFromState(cached.state, opts)
-    const pendingSnapshot = cached.prefetchedSnapshot
-    if (pendingSnapshot) {
-      cached.prefetchedSnapshot = undefined
-      cached.boundProjects = hydrateSnapshotMetadata(api, name, id, pendingSnapshot, { prefetched: true })
-      putCachedThread(api.cluster, name, id, cached)
-    } else {
-      const restoredProjects = cached.boundProjects.length ? cached.boundProjects : knownProjects
-      if (restoredProjects.length) {
-        setSessionProjectsCache(api.cluster, name, id, restoredProjects)
-        persistedProjectsBySession.set(id, restoredProjects)
-      }
-      emitSessionProjects(id, restoredProjects)
-    }
     if (fresherKnownSession) {
       cached.state.session = cached.state.session
         ? mergeSessionMonotonic(cached.state.session, fresherKnownSession, { replaceActiveTurn: true })
         : fresherKnownSession
+    }
+    const pendingSnapshot = cached.prefetchedSnapshot
+    if (pendingSnapshot) {
+      cached.prefetchedSnapshot = undefined
+      hydrateSnapshotMetadata(api, name, id, pendingSnapshot, { prefetched: true, resolvedSession: cached.state.session })
+      putCachedThread(api.cluster, name, id, cached)
+    } else {
+      const effectiveCached = cached.state.session ?? existingSession
+      const cachedHome = resolveSessionProject(api.cluster, name, effectiveCached)
+      const cachedTouched = touchedProjectsFromSession(effectiveCached)
+      const cachedKey = sessionAffinityKey(api.cluster, name, id)
+      lastKnownHomeBySession.set(cachedKey, cachedHome)
+      lastKnownTouchedCountBySession.set(cachedKey, cachedTouched.length)
+      emitSessionProjects(id, cachedHome, cachedTouched)
     }
     emitUIArtifacts(uiArtifactsOf(cached.state))
     emitSubagents(subagentsOf(cached.state))
@@ -827,7 +818,7 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
       void refreshPullRequests(id)
       const oldest = oldestItemSeq(state)
       hasEarlierMessages.value = (typeof snapshot.hasEarlier === 'boolean' ? snapshot.hasEarlier : snapshot.items.length >= SNAPSHOT_LIMIT) && oldest > 1
-      const boundProjects = hydrateSnapshotMetadata(api, name, id, snapshot)
+      hydrateSnapshotMetadata(api, name, id, snapshot, { fresh: opts?.fresh, resolvedSession: state.session })
       chat.value = state
       sessionHydrated.value = true
       messagesHasSnapshot.value = true
@@ -836,7 +827,6 @@ function openSession(id: string, opts?: { fresh?: boolean }): void {
         state,
         hasEarlierMessages: hasEarlierMessages.value,
         runIDs: new Map(runIDs.value),
-        boundProjects,
         cachedAt: Date.now(),
       })
       chatVersion.value++
@@ -944,60 +934,63 @@ watch(projected, value => {
 })
 const turn = computed(() => { chatVersion.value; return chat.value ? activeTurn(chat.value) : undefined })
 
-// The session's title follows the journal (session.updated).
+// The session's title and server-authoritative project affinity follow the journal (session.updated).
 watch(() => { chatVersion.value; return chat.value?.session }, session => {
   if (!session) return
   if (session.title?.trim()) clearPendingTitle(session.id)
   const index = sessions.value.findIndex(item => item.id === session.id)
   if (index >= 0) sessions.value.splice(index, 1, mergeSessionMonotonic(sessions.value[index], session))
-  const pList = projectsFromSession(session)
-  if (pList.length) {
-    setSessionProjectsCache(props.api.cluster, props.name, session.id, pList)
-    persistedProjectsBySession.set(session.id, pList)
-    if (session.id === sessionID.value) emitSessionProjects(session.id, pList)
-  } else if (session.settings?.projectUnlinked === true) {
-    setSessionProjectsCache(props.api.cluster, props.name, session.id, null)
-    persistedProjectsBySession.set(session.id, [])
-    if (session.id === sessionID.value) emitSessionProjects(session.id, [])
+  syncSessionProjectFromServer(props.api.cluster, props.name, session)
+  const key = sessionAffinityKey(props.api.cluster, props.name, session.id)
+  const prevHome = lastKnownHomeBySession.has(key) ? lastKnownHomeBySession.get(key) ?? null : undefined
+  const prevTouchedCount = lastKnownTouchedCountBySession.get(key) ?? 0
+  const nextHome = resolveSessionProject(props.api.cluster, props.name, session)
+  const nextTouched = touchedProjectsFromSession(session)
+  lastKnownHomeBySession.set(key, nextHome)
+  lastKnownTouchedCountBySession.set(key, nextTouched.length)
+  if (session.id === sessionID.value) {
+    emitSessionProjects(session.id, nextHome, nextTouched)
+    if (sessionHydrated.value && prevHome === null && nextHome && nextTouched.includes(nextHome) && nextTouched.length > prevTouchedCount) {
+      emit('project-bound', nextHome)
+      void props.store.refresh('projects')
+      toast('ok', `Created project "${nextHome}" and enriched workbench.`)
+    } else if (sessionHydrated.value && nextTouched.length > prevTouchedCount) {
+      void props.store.refresh('projects')
+    }
   }
 })
 
-async function setSessionProjects(targetSessionID: string, projects: readonly string[] | null, fallbackSession?: Session): Promise<void> {
-  const nextList = projects ? normalizeProjectList(projects) : []
-  const cleanPrimary = nextList[0] || ''
+async function setSessionProject(targetSessionID: string, projectName: string | null): Promise<void> {
   if (!targetSessionID) return
-  if (sameProjectList(persistedProjectsBySession.get(targetSessionID), nextList)) {
-    if (targetSessionID === sessionID.value) emitSessionProjects(targetSessionID, nextList)
-    return
-  }
+  const clean = projectName?.trim() || ''
   const agentName = props.name
   const cluster = props.api.cluster
   const index = sessions.value.findIndex(item => item.id === targetSessionID)
   const existing = (index >= 0 ? sessions.value[index] : undefined)
     ?? (chat.value?.session?.id === targetSessionID ? chat.value.session : undefined)
-    ?? fallbackSession
-  const serverProjects = existing ? projectsFromSession(existing) : []
-  const matchesServer = existing && sameProjectList(serverProjects, nextList) && (
-    nextList.length > 0 ? Array.isArray(existing.settings?.projects) : existing.settings?.projectUnlinked === true
-  )
-  if (matchesServer) {
-    persistedProjectsBySession.set(targetSessionID, nextList)
-    setSessionProjectsCache(cluster, agentName, targetSessionID, nextList.length ? nextList : null)
-    if (targetSessionID === sessionID.value) emitSessionProjects(targetSessionID, nextList)
-    return
-  }
-  persistedProjectsBySession.set(targetSessionID, nextList)
-  setSessionProjectsCache(cluster, agentName, targetSessionID, nextList.length ? nextList : null)
+  const prevHome = existing ? projectFromSession(existing) : null
   const nextSettings: Record<string, unknown> = { ...(existing?.settings ?? {}) }
-  if (cleanPrimary) {
-    nextSettings.project = cleanPrimary
-    nextSettings.projects = nextList
+  if (clean) {
+    nextSettings.project = clean
+    delete nextSettings.projects
     delete nextSettings.projectUnlinked
   } else {
     delete nextSettings.project
     delete nextSettings.projects
+    if (prevHome && Array.isArray(nextSettings.touchedProjects)) {
+      const remainingTouched = normalizeProjectList(nextSettings.touchedProjects).filter(p => p !== prevHome)
+      if (remainingTouched.length) nextSettings.touchedProjects = remainingTouched
+      else delete nextSettings.touchedProjects
+    }
     nextSettings.projectUnlinked = true
   }
+  const nextTouched = Array.isArray(nextSettings.touchedProjects)
+    ? normalizeProjectList(nextSettings.touchedProjects)
+    : []
+  const affinityKey = sessionAffinityKey(cluster, agentName, targetSessionID)
+  setSessionProjectCache(cluster, agentName, targetSessionID, clean || null)
+  lastKnownHomeBySession.set(affinityKey, clean || null)
+  lastKnownTouchedCountBySession.set(affinityKey, nextTouched.length)
   if (existing && index >= 0) {
     sessions.value.splice(index, 1, { ...existing, settings: nextSettings })
   }
@@ -1005,16 +998,17 @@ async function setSessionProjects(targetSessionID: string, projects: readonly st
     chat.value.session = { ...chat.value.session, settings: nextSettings }
   }
   if (targetSessionID === sessionID.value) {
-    emitSessionProjects(targetSessionID, nextList)
+    emitSessionProjects(targetSessionID, clean || null, nextTouched)
   }
   try {
     const updated = await props.api.editSession(agentName, {
       sessionID: targetSessionID,
       settings: nextSettings,
     })
-    if (nextList.length === 0) {
+    if (!clean) {
       settleSessionUnlinkCache(cluster, agentName, targetSessionID)
     }
+    syncSessionProjectFromServer(cluster, agentName, updated)
     const updatedIdx = sessions.value.findIndex(item => item.id === targetSessionID)
     if (updatedIdx >= 0) {
       sessions.value.splice(
@@ -1023,32 +1017,28 @@ async function setSessionProjects(targetSessionID: string, projects: readonly st
         mergeSessionMonotonic(sessions.value[updatedIdx], updated, { replaceActiveTurn: true }),
       )
     }
+    if (chat.value?.session?.id === targetSessionID) {
+      chat.value.session = mergeSessionMonotonic(chat.value.session, updated, { replaceActiveTurn: true })
+    }
+    emit('session-updated', { agent: agentName, session: updated })
   } catch {
     // Keep local optimistic affinity even if edit-session fails transiently.
   }
 }
 
-async function setSessionProject(targetSessionID: string, projectName: string | null): Promise<void> {
-  const clean = projectName?.trim() || ''
-  if (!clean) {
-    await setSessionProjects(targetSessionID, null)
-    return
-  }
-  const existing = persistedProjectsBySession.get(targetSessionID) ?? []
-  await setSessionProjects(targetSessionID, normalizeProjectList([clean, ...existing]))
-}
-
 watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
   if (!id || !sessionHydrated.value) return
   const state = chat.value
-  const effectiveSession = currentSession ?? (state?.session?.id === id ? state.session : { id })
-  const fromSessionProjects = resolveSessionProjects(props.api.cluster, props.name, effectiveSession)
-  if (fromSessionProjects.length) {
-    emitSessionProjects(id, fromSessionProjects)
-  }
+  const effectiveSession = pickFresherSession(
+    currentSession,
+    state?.session?.id === id ? state.session : undefined,
+  ) ?? { id }
+  const homeProject = resolveSessionProject(props.api.cluster, props.name, effectiveSession)
+  const touchedProjects = touchedProjectsFromSession(effectiveSession)
+  emitSessionProjects(id, homeProject, touchedProjects)
   if (!state || state.sessionID !== id) return
 
-  const liveSignals: Array<{ project: string; mutated: boolean; created: boolean }> = []
+  let mutatedAny = false
   const currentUI = uiArtifactsOf(state)
   emitUIArtifacts(currentUI)
   emitSubagents(subagentsOf(state))
@@ -1062,54 +1052,14 @@ watch([chatVersion, sessionID, activeSession], ([_ver, id, currentSession]) => {
         emit('open-ui', liveUI)
       }
     }
-    if (seenProjectToolItems.has(item.id)) continue
-    seenProjectToolItems.add(item.id)
-    const sig = extractProjectFromToolItem(item)
-    if (sig) liveSignals.push(sig)
+    if (seenProjectMutationItems.has(item.id)) continue
+    seenProjectMutationItems.add(item.id)
+    if (isProjectMutationToolItem(item)) mutatedAny = true
   }
 
-  const unlinked = isSessionProjectUnlinked(props.api.cluster, props.name, effectiveSession)
-  const hasMutation = liveSignals.some(sig => sig.created || sig.mutated)
-  if (liveSignals.length && (!unlinked || hasMutation)) {
-    const hadPriorProjects = fromSessionProjects.length > 0
-    let currentProjects = [...fromSessionProjects]
-    let changed = false
-    let firstSignalProject = ''
-    let createdProject = ''
-    let mutatedProject = ''
-    let createdAny = false
-    let mutatedAny = false
-    for (const sig of liveSignals) {
-      const nextList = (sig.created || sig.mutated || currentProjects.length === 0)
-        ? normalizeProjectList([sig.project, ...currentProjects])
-        : normalizeProjectList([...currentProjects, sig.project])
-      if (!sameProjectList(currentProjects, nextList)) {
-        currentProjects = nextList
-        changed = true
-      }
-      if (!firstSignalProject) firstSignalProject = sig.project
-      if (sig.created) {
-        createdAny = true
-        createdProject = sig.project
-      }
-      if (sig.mutated) {
-        mutatedAny = true
-        mutatedProject = sig.project
-      }
-    }
-    const boundTarget = createdProject || mutatedProject || (!hadPriorProjects ? firstSignalProject : '')
-    if (changed) {
-      void setSessionProjects(id, currentProjects)
-      if (boundTarget) emit('project-bound', boundTarget)
-      void props.store.refresh('projects')
-      if (createdAny && createdProject) {
-        toast('ok', `Created project "${createdProject}" and enriched workbench.`)
-      }
-    }
-    if (mutatedAny && (mutatedProject || createdProject)) {
-      void props.store.refresh('projects')
-      emit('project-updated', mutatedProject || createdProject)
-    }
+  if (mutatedAny) {
+    void props.store.refresh('projects')
+    emit('project-updated', effectiveActiveProject.value || '')
   }
 
   const resolvedTitle = sessionLabel({
@@ -2131,7 +2081,7 @@ watch(
   },
   liveSession => {
     if (!liveSession || liveSession.id !== sessionID.value) return
-    const sig = `${liveSession.id}|${liveSession.visibility}|${liveSession.title ?? ''}|${liveSession.archived ? 1 : 0}|${liveSession.updatedAt ?? ''}`
+    const sig = `${liveSession.id}|${liveSession.visibility}|${liveSession.title ?? ''}|${liveSession.archived ? 1 : 0}|${liveSession.updatedAt ?? ''}|${projectFromSession(liveSession) ?? ''}|${touchedProjectsFromSession(liveSession).join(',')}|${liveSession.settings?.projectUnlinked ? 1 : 0}`
     if (sig === lastSyncedSessionSig) return
     lastSyncedSessionSig = sig
     const idx = sessions.value.findIndex(item => item.id === liveSession.id)
@@ -2925,9 +2875,19 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
       } else if (previewTitle) {
         pendingTitles.value = { ...pendingTitles.value, [session]: previewTitle }
       }
+      const createdAffinityKey = sessionAffinityKey(authority.api.cluster, name, session)
       if (effectivePendingProject) {
-        setSessionProjectCache(authority.api.cluster, name, session, effectivePendingProject)
-        emitSessionProjects(session, [effectivePendingProject])
+        syncSessionProjectFromServer(
+          authority.api.cluster,
+          name,
+          projectFromSession(created) ? created : { id: session, settings: { project: effectivePendingProject } },
+        )
+        lastKnownHomeBySession.set(createdAffinityKey, effectivePendingProject)
+        lastKnownTouchedCountBySession.set(createdAffinityKey, 0)
+        emitSessionProjects(session, effectivePendingProject, [])
+      } else {
+        lastKnownHomeBySession.set(createdAffinityKey, null)
+        lastKnownTouchedCountBySession.set(createdAffinityKey, 0)
       }
       if (props.pendingFolder) {
         setSessionFolderCache(authority.api.cluster, name, session, props.pendingFolder)
@@ -2957,8 +2917,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     }
     const existingSession = sessions.value.find(s => s.id === session)
       ?? (chat.value?.session?.id === session ? chat.value.session : { id: session })
-    const boundProjectForContext = props.activeProject?.trim()
-      || resolveSessionProject(authority.api.cluster, name, existingSession)
+    const boundProjectForContext = resolveSessionProject(authority.api.cluster, name, existingSession)
       || (newlyCreatedSession ? (handoff?.project || props.pendingProject || '') : '')
     if (boundProjectForContext && !props.pageContext) {
       turnContent += pageContextEnvelope({
@@ -4206,7 +4165,6 @@ defineExpose({
   sendPrompt,
   focusComposer,
   setSessionProject: (projectName: string | null) => setSessionProject(sessionID.value, projectName),
-  setSessionProjects: (projects: readonly string[] | null) => setSessionProjects(sessionID.value, projects),
   applyExternalSessionUpdate: (updated: Session) => applyUpdatedSessionRecord(updated),
   selectDraftVisibility,
   shareActiveSession,

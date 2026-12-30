@@ -247,6 +247,9 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		add(a.planModeTools(tc, &planExited))
 		plan.Approver = PlanModeApprover(plan.Approver, &planExited)
 	}
+	if !tp.Background {
+		plan.Middleware = append(plan.Middleware, a.projectToolMiddleware(scope, tc.Turn))
+	}
 	a.scheduleTitle(tc.Session, tc.Turn, true)
 	return plan, nil
 }

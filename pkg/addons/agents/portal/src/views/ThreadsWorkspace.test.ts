@@ -125,7 +125,7 @@ function setupThreadsState(initial: { agent?: string; threadId?: string } = {}) 
     'computed', 'ref', 'watch',
     'props', 'agentsList', 'projectsList', 'activeEntries', 'settledEntries', 'selectedEntry',
     'defaultAgentName', 'composeAgent', 'userPickedComposeAgent', 'lastUsedAgentKey', 'railOpen', 'narrowViewport', 'mobileViewport',
-    'emit', 'clearHoverCard', 'drilledChild', 'resolveSessionProject', 'resolveSessionProjects', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
+    'emit', 'clearHoverCard', 'drilledChild', 'resolveSessionProject', 'touchedProjectsFromSession', 'normalizeProjectList', 'entryTitle', 'takePendingProjectHandoff', 'takePendingProjectTabHandoff', 'takeNewProjectDraftHandoff', 'hasNewProjectDraftHandoff', 'agentReadyToMount',
     'draftKey', 'readChatDraft', 'writeChatDraft', 'agentReadiness', 'pickHealthyFallbackAgent',
     `${compiled}
     return {
@@ -405,7 +405,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     const hooks = new Function(
       'emit', 'workbench', 'workspaceOpen', 'activeAgent', 'displayedChatAgent', 'activeSessionID', 'activeProjectName',
       'activeEntries', 'settledEntries', 'pendingProject', 'pendingFolder', 'agentsList',
-      'props', 'userKey', 'loadAllThreads', 'setSessionProjectCache', 'setSessionFolderCache',
+      'props', 'userKey', 'loadAllThreads', 'setSessionProjectCache', 'syncSessionProjectFromServer', 'setSessionFolderCache',
       'openAgentWorkbenchTab', 'isProjectWorkbenchTab', 'pathFor',
       'pendingTitles', 'clearPendingTitle', 'mobileComposeView',
       `${compiledWorkbench}
@@ -413,7 +413,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     )(
       emit, workbench, workspaceOpen, activeAgent, activeAgent, activeSessionID, activeProjectName,
       activeEntries, settledEntries, pendingProject, pendingFolder, agentsList,
-      { api: { cluster: 'c-1', ctx: { navigateTo } } }, ref('u-1'), loadAllThreads, setSessionProjectCache, setSessionFolderCache,
+      { api: { cluster: 'c-1', ctx: { navigateTo } } }, ref('u-1'), loadAllThreads, setSessionProjectCache, setSessionProjectCache, setSessionFolderCache,
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
       (tab: string) => ['preview', 'code', 'publishing', 'history', 'integrations', 'project-settings'].includes(tab),
       pathFor,
@@ -433,7 +433,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(pendingTitles.value['s-new']).toBe('Hello world')
     expect(pendingProject.value).toBe('')
     expect(pendingFolder.value).toBe('')
-    expect(setSessionProjectCache).toHaveBeenCalledWith('c-1', 'another-bot', 's-new', 'my-proj')
+    expect(setSessionProjectCache).toHaveBeenCalledWith('c-1', 'another-bot', { id: 's-new', settings: { project: 'my-proj' } })
 
     // Provisional local preview updates do not write into server session.title or clear pendingTitles.
     hooks.onSessionChange({ id: 's-new', title: 'Hello world', provisional: true })
@@ -821,9 +821,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
 
   it('switches activeProjectName cleanly across synchronous new-thread clicks without stale pendingProject re-emit', () => {
     const openEmptyBlock = chatSource.match(/if \(!id\) \{[\s\S]*?\n  \}/)?.[0] ?? ''
-    expect(openEmptyBlock).toContain("emitSessionProjects('', [])")
+    expect(openEmptyBlock).toContain("emitSessionProjects('', null, [])")
     expect(openEmptyBlock).not.toContain('props.pendingProject')
-    expect(chatSource).toContain("emit('session-project', list[0] || '')")
+    expect(chatSource).toContain("if (homeChanged) emit('session-project', home)")
 
     const s = setupThreadsState()
     s.chatRefValue.startNewChat.mockImplementation(() => {
@@ -3310,8 +3310,9 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workbench.value.activeTabID).toBe('side-question:sq-1')
 
     const drilledChild = ref<unknown>(null)
+    const sessionProjectsSynced = ref(false)
     const fn = new Function(
-      'drilledChild', 'pendingProject', 'anchoredProjectName', 'sessionProjectName', 'sessionProjects', 'activeProjectName',
+      'drilledChild', 'pendingProject', 'anchoredProjectName', 'sessionProjectName', 'sessionProjects', 'sessionProjectsSynced', 'activeProjectName',
       'activeSessionID', 'activeEntries', 'projectRefreshTick', 'requestedSkill', 'skillRequestNonce',
       'props', 'workbench', 'workspaceOpen', 'normalizeProjectList',
       'openAgentWorkbenchTab', 'activateAgentWorkbenchTab', 'enrichWorkbenchForProject', 'ensureWorkbenchSurfaceMounted', 'loadAllThreads',
@@ -3319,7 +3320,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       `${compiledAnchor}
       return { onSessionProject, onSessionProjects, onProjectBound, selectWorkbenchProject, openProjectInWorkbench }`,
     )(
-      drilledChild, pendingProject, anchoredProjectName, sessionProjectName, sessionProjects, activeProjectName,
+      drilledChild, pendingProject, anchoredProjectName, sessionProjectName, sessionProjects, sessionProjectsSynced, activeProjectName,
       activeSessionID, activeEntries, projectRefreshTick, requestedSkill, skillRequestNonce,
       { store }, workbench, workspaceOpen, (list: string[]) => Array.from(new Set(list)),
       (wb: { tabs: unknown[]; activeTabID: string }, tab: string) => ({ ...wb, activeTabID: tab }),
@@ -3336,11 +3337,17 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(workbench.value.tabs.some(t => t.id === 'preview')).toBe(true)
     expect(workspaceOpen.value).toBe(true)
 
-    // Subsequent session-project echoes from AgentChat must NOT revert an explicit user/folder anchor.
+    // Subsequent session-project / touchedProjects echoes from AgentChat must NOT revert an explicit user/folder anchor.
     fn.onSessionProject('chicago-weather')
     fn.onSessionProjects(['chicago-weather'])
     expect(anchoredProjectName.value).toBe('chicago-weather-hub')
     expect(activeProjectName.value).toBe('chicago-weather-hub')
+
+    // onSessionProjects updates touchedProjects without overwriting sessionProjectName.
+    sessionProjectName.value = ''
+    fn.onSessionProjects(['touched-only'])
+    expect(sessionProjectName.value).toBe('')
+    expect(sessionProjects.value).toEqual(['touched-only'])
 
     // Selecting the same thread from a different Project folder anchors the workbench to that folder's project.
     const s = setupThreadsState({ agent: 'another-bot', threadId: 'chat-multi' })
@@ -3352,271 +3359,205 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(s.activeProjectName.value).toBe('chicago-weather')
   })
 
-  it('self-heals multi-project snapshots and preserves sibling session settings on deep links', async () => {
-    const setProjectsSlice = chatSource.match(
-      /async function setSessionProjects\([\s\S]*?(?=\nasync function setSessionProject\()/,
-    )?.[0] ?? ''
+  it('hydrates snapshots purely from server session settings without calling editSession or scraping pageContext', async () => {
     const hydrateSlice = chatSource.match(
-      /function hydrateSnapshotMetadata\([\s\S]*?(?=\nconst seenProjectToolItems)/,
+      /function sessionAffinityKey\([\s\S]*?(?=\nconst seenProjectMutationItems)/,
     )?.[0] ?? ''
-    expect(setProjectsSlice).toBeTruthy()
+    const sessionsWatcherSlice = chatSource.match(
+      /\/\/ The session's title and server-authoritative project affinity follow the journal \(session\.updated\)\.[\s\S]*?(?=\nasync function setSessionProject\()/,
+    )?.[0] ?? ''
     expect(hydrateSlice).toBeTruthy()
+    expect(sessionsWatcherSlice).toBeTruthy()
+    expect(chatSource).not.toContain('extractProjectFromPageContext')
+    expect(chatSource).not.toContain('extractProjectFromToolItem')
+    expect(chatSource).not.toContain('setSessionProjects(')
+    expect(chatSource).not.toContain('persistedProjectsBySession')
 
-    const normalize = (list: string[]) => {
-      const seen = new Set<string>()
-      const out: string[] = []
-      for (const item of list) {
-        const clean = item.trim()
-        if (!clean || seen.has(clean)) continue
-        seen.add(clean)
-        out.push(clean)
-      }
-      return out
-    }
-    const sameProjectList = (a: readonly string[] | undefined, b: readonly string[]) =>
-      Boolean(a && a.length === b.length && a.every((v, i) => v === b[i]))
-    const compiled = ts.transpileModule(`${setProjectsSlice}\n${hydrateSlice}\n`, {
+    const compiled = ts.transpileModule(`${hydrateSlice}\n${sessionsWatcherSlice}\n`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText
 
-    const editSession = vi.fn(async (_agent: string, patch: { sessionID: string; settings: Record<string, unknown> }) => {
-      const current = sessions.value.find(item => item.id === patch.sessionID)
-      return { ...current, id: patch.sessionID, settings: patch.settings }
-    })
-    const persistedProjectsBySession = new Map<string, string[]>()
-    const setSessionProjectsCache = vi.fn()
+    const editSession = vi.fn()
+    const syncSessionProjectFromServer = vi.fn()
     const emitSessionProjects = vi.fn()
-    const seenProjectToolItems = new Set<string>()
+    const emit = vi.fn()
+    const toast = vi.fn()
+    const refresh = vi.fn(async () => {})
+    const seenProjectMutationItems = new Set<string>()
     const seenLiveUIMocks = new Set<string>()
+    const lastKnownHomeBySession = new Map<string, string | null>()
+    const lastKnownTouchedCountBySession = new Map<string, number>()
     const sessions = ref<Array<{ id: string; title?: string; settings?: Record<string, unknown> }>>([])
+    const chatVersion = ref(0)
     const sessionID = ref('chat-3432')
-    const snapshotSession = {
-      id: 'chat-3432',
-      title: 'Older snapshot title',
-      settings: { project: 'chicago-weather', reasoningEffortByModel: { m1: 'high' } },
-    }
-    const previousState = {
-      sessionID: 'chat-prev',
-      session: {
-        id: 'chat-prev',
-        settings: { project: 'other-project', reasoningEffortByModel: { m1: 'low' } },
-      },
-    }
-    const chat = ref<typeof previousState | null>(previousState)
-    const snapshot = {
-      session: snapshotSession,
-      items: [
-        { id: 'tool-1', type: 'tool_call', status: 'completed' },
-      ] as unknown[],
-    }
+    const sessionHydrated = ref(true)
+    const chat = ref<{ session?: { id: string; title?: string; settings?: Record<string, unknown> } } | null>(null)
 
-    const projectsFromSession = (s?: { settings?: Record<string, unknown> }) => {
-      if (!s?.settings) return []
-      const arr = Array.isArray(s.settings.projects)
-        ? s.settings.projects.filter((v): v is string => typeof v === 'string')
-        : []
-      const primary = typeof s.settings.project === 'string' ? s.settings.project : ''
-      return normalize([primary, ...arr])
+    const projectFromSession = (s?: { settings?: Record<string, unknown> }) => {
+      if (!s?.settings || s.settings.projectUnlinked === true) return null
+      return typeof s.settings.project === 'string' && s.settings.project.trim() ? s.settings.project.trim() : null
+    }
+    const touchedProjectsFromSession = (s?: { settings?: Record<string, unknown> }) => {
+      const list = s?.settings?.touchedProjects
+      return Array.isArray(list) ? list.filter((v): v is string => typeof v === 'string') : []
     }
 
     const api = { cluster: 'c1', editSession }
-    const runner = new Function(
-      'props', 'chat', 'sessions', 'sessionID',
-      'persistedProjectsBySession', 'seenProjectToolItems', 'seenLiveUIMocks',
-      'extractProjectFromToolItem', 'projectsFromSession', 'isSessionProjectUnlinked', 'resolveSessionProjects',
-      'normalizeProjectList', 'sameProjectList', 'extractProjectFromPageContext', 'setSessionProjectsCache', 'emitSessionProjects', 'mergeSessionMonotonic',
-      `${compiled}
-      return { hydrateSnapshotMetadata, setSessionProjects }`,
-    )(
-      { name: 'workspace-assistant', api },
-      chat,
-      sessions,
-      sessionID,
-      persistedProjectsBySession,
-      seenProjectToolItems,
-      seenLiveUIMocks,
-      (item: { id: string }) => item.id === 'tool-1' ? { project: 'chicago-weather-hub', created: true, mutated: false } : null,
-      projectsFromSession,
-      (_c: string, _n: string, s?: { settings?: Record<string, unknown> }) => s?.settings?.projectUnlinked === true,
-      (_c: string, _n: string, s?: { settings?: Record<string, unknown> }) => projectsFromSession(s),
-      normalize,
-      sameProjectList,
-      () => '',
-      setSessionProjectsCache,
-      emitSessionProjects,
-      mergeSessionMonotonic,
-    )
+    const props = { api, name: 'workspace-assistant', store: { refresh } }
+    const scope = effectScope()
+    try {
+      const runner = scope.run(() => new Function(
+        'watch', 'props', 'chat', 'chatVersion', 'sessionID', 'sessionHydrated',
+        'sessions', 'seenProjectMutationItems', 'seenLiveUIMocks',
+        'syncSessionProjectFromServer', 'resolveSessionProject', 'touchedProjectsFromSession',
+        'lastKnownHomeBySession', 'lastKnownTouchedCountBySession', 'emitSessionProjects', 'emit', 'toast',
+        'mergeSessionMonotonic', 'clearPendingTitle',
+        `${compiled}
+        return { hydrateSnapshotMetadata, sessionAffinityKey }`,
+      )(
+        watch, props, chat, chatVersion, sessionID, sessionHydrated,
+        sessions, seenProjectMutationItems, seenLiveUIMocks,
+        syncSessionProjectFromServer,
+        (_c: string, _n: string, s?: { settings?: Record<string, unknown> }) => projectFromSession(s),
+        touchedProjectsFromSession,
+        lastKnownHomeBySession,
+        lastKnownTouchedCountBySession,
+        emitSessionProjects,
+        emit,
+        toast,
+        mergeSessionMonotonic,
+        () => {},
+      )) as {
+        hydrateSnapshotMetadata: (
+          a: typeof api,
+          n: string,
+          id: string,
+          snap: Record<string, unknown>,
+          opts?: { prefetched?: boolean; fresh?: boolean; resolvedSession?: Record<string, unknown> },
+        ) => void
+        sessionAffinityKey: (c: string, n: string, id: string) => string
+      }
 
-    runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-3432', snapshot)
-    await Promise.resolve()
-    await Promise.resolve()
+      const snapshot = {
+        session: {
+          id: 'chat-3432',
+          title: 'Server title',
+          settings: {
+            project: 'chicago-weather',
+            projects: ['chicago-weather', 'legacy-read-only'],
+            touchedProjects: ['chicago-weather-hub'],
+          },
+        },
+        items: [{ id: 'tool-1', type: 'tool_call', status: 'completed' }],
+      }
 
-    expect(chat.value?.sessionID).toBe('chat-prev')
-    expect(chat.value?.session.settings).toEqual({
-      project: 'other-project',
-      reasoningEffortByModel: { m1: 'low' },
-    })
-    expect(editSession).toHaveBeenCalledTimes(1)
-    expect(editSession).toHaveBeenCalledWith('workspace-assistant', {
-      sessionID: 'chat-3432',
-      settings: {
-        project: 'chicago-weather-hub',
-        projects: ['chicago-weather-hub', 'chicago-weather'],
-        reasoningEffortByModel: { m1: 'high' },
-      },
-    })
-    expect(emitSessionProjects).toHaveBeenCalledWith('chat-3432', ['chicago-weather-hub', 'chicago-weather'])
+      runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-3432', snapshot)
+      expect(editSession).not.toHaveBeenCalled()
+      expect(syncSessionProjectFromServer).toHaveBeenCalledWith('c1', 'workspace-assistant', snapshot.session)
+      expect(lastKnownHomeBySession.get(runner.sessionAffinityKey('c1', 'workspace-assistant', 'chat-3432'))).toBe('chicago-weather')
+      expect(lastKnownTouchedCountBySession.get(runner.sessionAffinityKey('c1', 'workspace-assistant', 'chat-3432'))).toBe(1)
+      expect(emitSessionProjects).toHaveBeenCalledWith('chat-3432', 'chicago-weather', ['chicago-weather-hub'])
+      expect(seenProjectMutationItems.has('tool-1')).toBe(true)
 
-    // Speculative prefetched snapshots must not overwrite newer rail metadata,
-    // and self-heal must run against the current rail entry instead of stale snapshot settings.
-    sessions.value = [
-      { id: 'chat-3432', title: 'Newer rail title', settings: { project: 'chicago-weather', reasoningEffortByModel: { m1: 'medium' } } },
-    ]
-    persistedProjectsBySession.clear()
-    editSession.mockClear()
-    runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-3432', snapshot, { prefetched: true })
-    await Promise.resolve()
-    await Promise.resolve()
+      // 1. Stale snapshot.session + fresher resolvedSession must NOT false-toast on open.
+      const staleSnap = { session: { id: 'chat-stale', settings: {} }, items: [] }
+      const fresherResolved = {
+        id: 'chat-stale',
+        settings: { project: 'existing-app', touchedProjects: ['existing-app'] },
+      }
+      sessionID.value = 'chat-stale'
+      runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-stale', staleSnap, { resolvedSession: fresherResolved })
+      chat.value = { session: fresherResolved }
+      chatVersion.value++
+      await nextTick()
+      expect(emit).not.toHaveBeenCalledWith('project-bound', expect.anything())
+      expect(toast).not.toHaveBeenCalled()
 
-    expect(sessions.value[0].title).toBe('Newer rail title')
-    expect(editSession).toHaveBeenCalledTimes(1)
-    expect(editSession).toHaveBeenCalledWith('workspace-assistant', {
-      sessionID: 'chat-3432',
-      settings: {
-        project: 'chicago-weather-hub',
-        projects: ['chicago-weather-hub', 'chicago-weather'],
-        reasoningEffortByModel: { m1: 'medium' },
-      },
-    })
+      // 2. Server auto-home (null -> project + touchedProjects growth) emits project-bound + toast.
+      sessionID.value = 'chat-auto'
+      const autoKey = runner.sessionAffinityKey('c1', 'workspace-assistant', 'chat-auto')
+      lastKnownHomeBySession.set(autoKey, null)
+      lastKnownTouchedCountBySession.set(autoKey, 0)
+      chat.value = {
+        session: { id: 'chat-auto', settings: { project: 'new-app', touchedProjects: ['new-app'] } },
+      }
+      chatVersion.value++
+      await nextTick()
+      expect(emit).toHaveBeenCalledWith('project-bound', 'new-app')
+      expect(toast).toHaveBeenCalledWith('ok', 'Created project "new-app" and enriched workbench.')
 
-    // If the rail entry was unlinked after hover, a prefetched snapshot must not re-link it.
-    sessions.value = [
-      { id: 'chat-3432', title: 'Unlinked title', settings: { projectUnlinked: true } },
-    ]
-    persistedProjectsBySession.clear()
-    editSession.mockClear()
-    runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-3432', snapshot, { prefetched: true })
-    await Promise.resolve()
-    await Promise.resolve()
+      // 3. Manual move (null -> project WITHOUT touchedProjects growth) must NOT toast or emit project-bound.
+      emit.mockClear()
+      toast.mockClear()
+      sessionID.value = 'chat-move'
+      const moveKey = runner.sessionAffinityKey('c1', 'workspace-assistant', 'chat-move')
+      lastKnownHomeBySession.set(moveKey, null)
+      lastKnownTouchedCountBySession.set(moveKey, 0)
+      chat.value = {
+        session: { id: 'chat-move', settings: { project: 'existing-app' } },
+      }
+      chatVersion.value++
+      await nextTick()
+      expect(emit).not.toHaveBeenCalledWith('project-bound', expect.anything())
+      expect(toast).not.toHaveBeenCalled()
 
-    expect(editSession).not.toHaveBeenCalled()
-    expect(sessions.value[0].title).toBe('Unlinked title')
-    expect(chatSource).toContain('const boundProjectForContext = props.activeProject?.trim()')
-    expect(workspaceSource).toContain(':active-project="activeProjectName || undefined"')
-    expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild)"')
+      // 4. Fresh turn-1 race: create_project finished before initial snapshot returned.
+      emit.mockClear()
+      toast.mockClear()
+      sessionID.value = 'chat-fresh'
+      const freshKey = runner.sessionAffinityKey('c1', 'workspace-assistant', 'chat-fresh')
+      lastKnownHomeBySession.set(freshKey, null)
+      lastKnownTouchedCountBySession.set(freshKey, 0)
+      runner.hydrateSnapshotMetadata(
+        api,
+        'workspace-assistant',
+        'chat-fresh',
+        { session: { id: 'chat-fresh', settings: { project: 'race-app', touchedProjects: ['race-app'] } }, items: [] },
+        { fresh: true },
+      )
+      expect(emit).toHaveBeenCalledWith('project-bound', 'race-app')
+      expect(toast).toHaveBeenCalledWith('ok', 'Created project "race-app" and enriched workbench.')
 
-    // Self-healing project affinity on a hidden run session absent from the rail
-    // (fallbackSession deep-link path) must preserve hidden: true so viewing a run
-    // or syncing apps__* tool signals never unhides it.
-    sessions.value = []
-    persistedProjectsBySession.clear()
-    seenProjectToolItems.clear()
-    editSession.mockClear()
-    runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-hidden', {
-      session: { id: 'chat-hidden', settings: { project: 'chicago-weather', hidden: true, reasoningEffortByModel: { m1: 'high' } } },
-      items: [{ id: 'tool-1', type: 'tool_call', status: 'completed' }],
-    })
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(editSession).toHaveBeenCalledTimes(1)
-    expect(editSession).toHaveBeenCalledWith('workspace-assistant', {
-      sessionID: 'chat-hidden',
-      settings: {
-        project: 'chicago-weather-hub',
-        projects: ['chicago-weather-hub', 'chicago-weather'],
-        hidden: true,
-        reasoningEffortByModel: { m1: 'high' },
-      },
-    })
+      // Unscoped snapshot with only legacy projects[] stays unscoped (null home, empty touched).
+      emitSessionProjects.mockClear()
+      const unscopedSnap = {
+        session: {
+          id: 'chat-unscoped',
+          settings: { projects: ['legacy-a', 'legacy-b'] },
+        },
+        items: [],
+      }
+      runner.hydrateSnapshotMetadata(api, 'workspace-assistant', 'chat-unscoped', unscopedSnap)
+      expect(editSession).not.toHaveBeenCalled()
+      expect(emitSessionProjects).toHaveBeenCalledWith('chat-unscoped', null, [])
+    } finally {
+      scope.stop()
+    }
+
+    // Decouple Workbench preview from <railgrid-page-context>.
+    expect(chatSource).toContain('const boundProjectForContext = resolveSessionProject(authority.api.cluster, name, existingSession)')
+    expect(chatSource).not.toContain('const boundProjectForContext = props.activeProject?.trim()')
+    // Unlink button only enabled when previewing the thread's home project.
+    expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeHomeProject && activeProjectName === activeHomeProject && !drilledChild)"')
+    // ThreadOverviewPopover displays touchedProjects and opens them in workbench.
+    expect(workspaceSource).toContain(':projects="activeTouchedProjectItems"')
+    expect(workspaceSource).toContain('@select-project="openProjectInWorkbench"')
+    // session-updated signature includes project, touchedProjects, and projectUnlinked.
+    expect(chatSource).toContain("touchedProjectsFromSession(liveSession).join(',')")
+    expect(chatSource).toContain("liveSession.settings?.projectUnlinked ? 1 : 0")
   })
 
-  it('keeps user workbench anchor on read-only live signals and avoids stripping secondary projects on intra-group drop', () => {
-    const signalSlice = chatSource.match(
-      /const unlinked = isSessionProjectUnlinked\(props\.api\.cluster[\s\S]*?(?=\n\n  const resolvedTitle)/,
-    )?.[0] ?? ''
-    expect(signalSlice).toBeTruthy()
-    const normalize = (list: string[]) => {
-      const out: string[] = []
-      const seen = new Set<string>()
-      for (const raw of list) {
-        const clean = raw.trim()
-        if (!clean || seen.has(clean)) continue
-        seen.add(clean)
-        out.push(clean)
-      }
-      return out
-    }
-    const sameProjectList = (a: readonly string[] | undefined, b: readonly string[]) =>
-      Boolean(a && a.length === b.length && a.every((v, i) => v === b[i]))
-
-    const compiledSignals = ts.transpileModule(
-      `function runSignals(liveSignals, fromSessionProjects, effectiveSession) {\n${signalSlice}\n}`,
-      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
-    ).outputText
-
-    const emit = vi.fn()
-    const toast = vi.fn()
-    const setSessionProjects = vi.fn()
-    const refresh = vi.fn(async () => {})
-    const isSessionProjectUnlinked = (_c: string, _n: string, s?: { unlinked?: boolean }) => Boolean(s?.unlinked)
-    const runner = new Function(
-      'id', 'props', 'normalizeProjectList', 'sameProjectList', 'isSessionProjectUnlinked', 'setSessionProjects', 'emit', 'toast',
-      `${compiledSignals}\nreturn { runSignals }`,
-    )(
-      'chat-1',
-      { name: 'workspace-assistant', api: { cluster: 'c1' }, store: { refresh } },
-      normalize,
-      sameProjectList,
-      isSessionProjectUnlinked,
-      setSessionProjects,
-      emit,
-      toast,
-    )
-
-    // Read-only signal on another project adds it to persisted projects without emitting project-bound.
-    runner.runSignals(
-      [{ project: 'bob-loblaw', mutated: false, created: false }],
-      ['chicago-weather-hub', 'chicago-weather'],
-      { unlinked: false },
-    )
-    expect(setSessionProjects).toHaveBeenCalledWith('chat-1', ['chicago-weather-hub', 'chicago-weather', 'bob-loblaw'])
-    expect(emit.mock.calls.some(call => call[0] === 'project-bound')).toBe(false)
-
-    // Unlinked session ignores read-only signals (matching server-side syncSessionProjects) and re-links on mutation.
-    setSessionProjects.mockClear()
-    emit.mockClear()
-    runner.runSignals(
-      [{ project: 'bob-loblaw', mutated: false, created: false }],
-      [],
-      { unlinked: true },
-    )
-    expect(setSessionProjects).not.toHaveBeenCalled()
-    expect(emit).not.toHaveBeenCalled()
-
-    runner.runSignals(
-      [{ project: 'bob-loblaw', mutated: true, created: false }],
-      [],
-      { unlinked: true },
-    )
-    expect(setSessionProjects).toHaveBeenCalledWith('chat-1', ['bob-loblaw'])
-    expect(emit).toHaveBeenCalledWith('project-bound', 'bob-loblaw')
-
-    // Created + mutated signals in one tick emit project-bound and toast with createdProject.
-    emit.mockClear()
-    toast.mockClear()
-    runner.runSignals(
-      [
-        { project: 'project-new', mutated: true, created: true },
-        { project: 'chicago-weather', mutated: true, created: false },
-      ],
-      ['chicago-weather'],
-      { unlinked: false },
-    )
-    expect(toast).toHaveBeenCalledWith('ok', 'Created project "project-new" and enriched workbench.')
-    expect(emit).toHaveBeenCalledWith('project-updated', 'chicago-weather')
-
-    // Intra-folder drag drop in a secondary project folder must check resolveSessionProjects membership.
-    expect(workspaceSource).toContain("group.kind === 'project'\n    ? entryProjects.includes(group.label)")
+  it('refreshes projects on live mutating tool calls and relies on server session.updated for auto-home', () => {
+    expect(chatSource).toContain('if (isProjectMutationToolItem(item)) mutatedAny = true')
+    expect(chatSource).toContain("if (sessionHydrated.value && prevHome === null && nextHome && nextTouched.includes(nextHome) && nextTouched.length > prevTouchedCount)")
+    expect(chatSource).toContain("emit('project-bound', nextHome)")
+    expect(chatSource).toContain("emit('project-updated', effectiveActiveProject.value || '')")
+    // Live watcher must prefer fresher SSE session over stale loadSessions() poll.
+    expect(chatSource).toContain('const effectiveSession = pickFresherSession(')
+    // Cached/prefetched openSession merges fresherKnownSession before seeding baseline.
+    expect(chatSource).toContain('hydrateSnapshotMetadata(api, name, id, pendingSnapshot, { prefetched: true, resolvedSession: cached.state.session })')
+    // Intra-folder drag drop checks strict single home project membership.
+    expect(workspaceSource).toContain("group.kind === 'project'\n    ? entryProject === group.label")
   })
 
   it('follows only toolConnections when a project workbench is open in /threads', () => {
@@ -3752,16 +3693,17 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       await Promise.resolve()
       await new Promise(resolve => setTimeout(resolve, 15))
 
-      // 1. Off by default: removed cloud + local groups and threads are hidden; count reports stopwatch + todo-app + gone-repo = 3.
+      // 1. Off by default: removed cloud + local groups and threads are hidden; count reports stopwatch + gone-repo = 2.
+      // Legacy settings.projects (todo-app) is ignored under strict 0..1 home.
       // Declared-but-unready folder (offline-repo, ready: false) stays visible and is NOT counted as removed.
       expect(setupState.showRemovedProjects.value).toBe(false)
       expect(setupState.hasActiveSidebarFilters.value).toBe(false)
-      expect(setupState.removedProjectGroupCount.value).toBe(3)
+      expect(setupState.removedProjectGroupCount.value).toBe(2)
       expect(setupState.groupedActive.value.some(g => g.removed)).toBe(false)
       expect(setupState.groupedActive.value.some(g => g.label === 'offline-repo' && !g.removed)).toBe(true)
       expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-live-cloud', 't-unready-local', 't-multi', 't-none'])
 
-      // 2. Multi-project thread (live-app + todo-app) stays visible under live-app while todo-app stays hidden.
+      // 2. Thread with live home project and legacy secondary projects renders ONLY under live-app.
       const liveGroup = setupState.groupedActive.value.find(g => g.kind === 'project' && g.label === 'live-app')
       expect(liveGroup?.items.map(i => i.session.id)).toEqual(['t-live-cloud', 't-multi'])
       expect(setupState.groupedActive.value.some(g => g.label === 'todo-app')).toBe(false)
@@ -3791,7 +3733,7 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
       setupState.showRemovedProjects.value = true
       await nextTick()
       expect(setupState.hasActiveSidebarFilters.value).toBe(true)
-      expect(setupState.groupedActive.value.filter(g => g.removed).map(g => g.label)).toEqual(['stopwatch', 'todo-app', 'gone-repo'])
+      expect(setupState.groupedActive.value.filter(g => g.removed).map(g => g.label)).toEqual(['stopwatch', 'gone-repo'])
       expect(setupState.filteredActive.value.map(e => e.session.id)).toEqual(['t-live-cloud', 't-old-cloud', 't-old-local', 't-unready-local', 't-multi', 't-none'])
     } finally {
       scope.stop()
@@ -6846,7 +6788,7 @@ describe('stale thread cache freshness preservation on click', () => {
     clearAllThreadCachesForTest()
     const openSessionSlice = chatSource.match(/function openSession\(id: string, opts\?: \{ fresh\?: boolean \}\): void \{[\s\S]*?(?=\nfunction hasTriggeredTurns)/)?.[0] ?? ''
     const syncWatcherSlice = chatSource.match(/let lastSyncedSessionSig = ''[\s\S]*?(?=\nconst activeSessionShareUrl)/)?.[0] ?? ''
-    const sessionsWatcherSlice = chatSource.match(/\/\/ The session's title follows the journal \(session\.updated\)\.[\s\S]*?(?=\nasync function setSessionProjects)/)?.[0] ?? ''
+    const sessionsWatcherSlice = chatSource.match(/\/\/ The session's title and server-authoritative project affinity follow the journal \(session\.updated\)\.[\s\S]*?(?=\nasync function setSessionProject\()/)?.[0] ?? ''
     expect(openSessionSlice).toBeTruthy()
     expect(syncWatcherSlice).toBeTruthy()
     expect(sessionsWatcherSlice).toBeTruthy()
@@ -6894,7 +6836,6 @@ describe('stale thread cache freshness preservation on click', () => {
         state: cachedState,
         hasEarlierMessages: false,
         runIDs: new Map(),
-        boundProjects: [],
         cachedAt: Date.now(),
       })
 
@@ -6909,7 +6850,8 @@ describe('stale thread cache freshness preservation on click', () => {
       const hasEarlierMessages = ref(false)
       const runIDs = ref(new Map<string, string>())
       const sessions = ref([olderListSession])
-      const persistedProjectsBySession = new Map<string, string[]>()
+      const lastKnownHomeBySession = new Map<string, string | null>()
+      const lastKnownTouchedCountBySession = new Map<string, number>()
       const startFollowSpy = vi.fn()
       const loadWithRetrySpy = vi.fn()
       const emittedSessionUpdates: Array<{ agent: string; session: typeof freshSelectedSession }> = []
@@ -6922,17 +6864,18 @@ describe('stale thread cache freshness preservation on click', () => {
       const props = reactive({
         name: 'codex',
         api: { cluster: 'c-cache-fresh' },
+        store: { refresh: vi.fn(async () => {}) },
         selectedSession: freshSelectedSession,
       })
 
       const runner = scope.run(() => new Function(
         'watch', 'props', 'chat', 'chatVersion', 'sessionID', 'selectingSessionID', 'sessionHydrated',
         'messagesHasSnapshot', 'loadError', 'followStatus', 'hasEarlierMessages', 'runIDs', 'sessions',
-        'persistedProjectsBySession', 'emit', 'getCachedThread', 'putCachedThread', 'invalidateCachedThread',
+        'lastKnownHomeBySession', 'lastKnownTouchedCountBySession', 'emit', 'toast', 'getCachedThread', 'putCachedThread', 'invalidateCachedThread',
         'takeOrJoinPrefetch', 'pickFresherSession', 'mergeSessionMonotonic', 'MAX_SSE_CATCHUP_EVENTS',
         'SNAPSHOT_LIMIT', 'COLD_SKELETON_DELAY_MS', 'persistCurrentThreadToCache', 'closeFollow',
         'clearTransientState', 'clearColdSkeletonTimer', 'seedSeenSetsFromState', 'hydrateSnapshotMetadata',
-        'resolveSessionProjects', 'projectsFromSession', 'setSessionProjectsCache', 'emitSessionProjects',
+        'resolveSessionProject', 'projectFromSession', 'touchedProjectsFromSession', 'syncSessionProjectFromServer', 'emitSessionProjects', 'sessionAffinityKey',
         'emitUIArtifacts', 'emitSubagents', 'emitPullRequests', 'refreshPullRequests', 'uiArtifactsOf',
         'subagentsOf', 'startFollow', 'hasTriggeredTurns', 'loadRunLinks', 'emptyChatState',
         'loadWithRetry', 'applySnapshot', 'oldestItemSeq', 'isFatalStreamError', 'isNotFound', 'isForbidden',
@@ -6943,11 +6886,11 @@ describe('stale thread cache freshness preservation on click', () => {
       )(
         watch, props, chat, chatVersion, sessionID, selectingSessionID, sessionHydrated,
         messagesHasSnapshot, loadError, followStatus, hasEarlierMessages, runIDs, sessions,
-        persistedProjectsBySession, emit, getCachedThread, putCachedThread, () => {},
+        lastKnownHomeBySession, lastKnownTouchedCountBySession, emit, () => {}, getCachedThread, putCachedThread, () => {},
         () => null, pickFresherSession, mergeSessionMonotonic, MAX_SSE_CATCHUP_EVENTS,
         1000, 120, () => {}, () => {},
-        () => {}, () => {}, () => {}, () => [],
-        () => [], () => [], () => {}, () => {},
+        () => {}, () => {}, () => {}, () => {},
+        () => null, () => null, () => [], () => {}, () => {}, (c: string, n: string, id: string) => `${c}\0${n}\0${id}`,
         () => {}, () => {}, () => {}, () => {}, () => [],
         () => [], startFollowSpy, () => false, () => {}, emptyChatState,
         loadWithRetrySpy, () => {}, () => 1, () => false, () => false, () => false,
@@ -7014,7 +6957,6 @@ describe('stale thread cache freshness preservation on click', () => {
       const hasEarlierMessages = ref(true)
       const runIDs = ref(new Map<string, string>())
       const sessions = ref([createdSession])
-      const persistedProjectsBySession = new Map<string, string[]>()
       const startFollowSpy = vi.fn()
       const loadWithRetrySpy = vi.fn()
       const emitSessionProjectsSpy = vi.fn()
@@ -7028,11 +6970,11 @@ describe('stale thread cache freshness preservation on click', () => {
       const runner = scope.run(() => new Function(
         'props', 'chat', 'chatVersion', 'sessionID', 'selectingSessionID', 'sessionHydrated',
         'messagesHasSnapshot', 'loadError', 'followStatus', 'hasEarlierMessages', 'runIDs', 'sessions',
-        'persistedProjectsBySession', 'emit', 'getCachedThread', 'putCachedThread', 'invalidateCachedThread',
+        'emit', 'getCachedThread', 'putCachedThread', 'invalidateCachedThread',
         'takeOrJoinPrefetch', 'pickFresherSession', 'mergeSessionMonotonic', 'MAX_SSE_CATCHUP_EVENTS',
         'SNAPSHOT_LIMIT', 'COLD_SKELETON_DELAY_MS', 'persistCurrentThreadToCache', 'closeFollow',
         'clearTransientState', 'clearColdSkeletonTimer', 'seedSeenSetsFromState', 'hydrateSnapshotMetadata',
-        'resolveSessionProjects', 'projectsFromSession', 'setSessionProjectsCache', 'emitSessionProjects',
+        'resolveSessionProject', 'touchedProjectsFromSession', 'emitSessionProjects',
         'emitUIArtifacts', 'emitSubagents', 'emitPullRequests', 'refreshPullRequests', 'uiArtifactsOf',
         'subagentsOf', 'startFollow', 'hasTriggeredTurns', 'loadRunLinks', 'emptyChatState',
         'loadWithRetry', 'applySnapshot', 'oldestItemSeq', 'isFatalStreamError', 'isNotFound', 'isForbidden',
@@ -7043,11 +6985,11 @@ describe('stale thread cache freshness preservation on click', () => {
       )(
         props, chat, chatVersion, sessionID, selectingSessionID, sessionHydrated,
         messagesHasSnapshot, loadError, followStatus, hasEarlierMessages, runIDs, sessions,
-        persistedProjectsBySession, emit, getCachedThread, putCachedThread, () => {},
+        emit, getCachedThread, putCachedThread, () => {},
         () => null, pickFresherSession, mergeSessionMonotonic, MAX_SSE_CATCHUP_EVENTS,
         1000, 120, () => {}, () => {},
-        () => {}, () => {}, () => {}, () => [],
-        () => [], () => [], () => {}, emitSessionProjectsSpy,
+        () => {}, () => {}, () => {}, () => {},
+        () => null, () => [], emitSessionProjectsSpy,
         () => {}, () => {}, () => {}, () => {}, () => [],
         () => [], startFollowSpy, () => false, () => {}, emptyChatState,
         loadWithRetrySpy, () => {}, () => 1, () => false, () => false, () => false,
@@ -7252,9 +7194,9 @@ describe('round-3 delegated guards in ThreadsWorkspace', () => {
     expect(workspaceSource).toContain('const sameThread = cluster === prevCluster && agent === prevAgent && sessionID === prevSessionID')
     expect(workspaceSource).toContain('else if (sameThread && (prevStatus === \'running\' || prevStatus === \'queued\'))')
     expect(workspaceSource).toContain('if (drilledChild.value || isHiddenChildSession(updated)) return')
-    expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild)"')
-    expect(workspaceSource).toContain('async function persistParentSessionProjectsDirect(')
-    expect(workspaceSource).toContain('if (drilledChild.value) {\n        await persistParentSessionProjectsDirect(agentName, targetID, remaining)')
+    expect(workspaceSource).toContain(':can-unlink="Boolean(activeSessionID && activeHomeProject && activeProjectName === activeHomeProject && !drilledChild)"')
+    expect(workspaceSource).toContain('async function persistParentSessionProjectDirect(')
+    expect(workspaceSource).toContain('if (drilledChild.value) {\n      await persistParentSessionProjectDirect(agentName, targetID, home)')
     expect(workspaceSource).toContain('v-if="mergedPullRequests.length"')
     expect(workspaceSource).toContain(':pull-requests="mergedPullRequests"')
     expect(workspaceSource).not.toContain(':pull-requests="activeThreadPullRequests"')

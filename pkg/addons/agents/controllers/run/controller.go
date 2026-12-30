@@ -838,7 +838,7 @@ func runSession(run *agentsv1alpha1.Run) (string, json.RawMessage, assistant.Vis
 		if s.Folder != "" {
 			settingsMap = map[string]any{"folder": s.Folder}
 		} else if s.Project != "" {
-			settingsMap = map[string]any{"project": s.Project, "projects": []string{s.Project}}
+			settingsMap = map[string]any{"project": s.Project}
 		}
 		if s.Model != "" {
 			model = s.Model
