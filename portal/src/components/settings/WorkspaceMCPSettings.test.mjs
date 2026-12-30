@@ -187,6 +187,7 @@ test('routes redirect legacy /mcp and valid workspace overview while rejecting n
   await router.push(`/${org}/${ws}/mcp?tab=tokens#mcp-tokens`)
   await router.isReady()
   assert.equal(router.currentRoute.value.name, 'settings-workspace-mcp')
+  assert.equal(router.currentRoute.value.meta.telemetryName, 'mcp')
   assert.equal(router.currentRoute.value.path, `/${org}/${ws}/settings/workspaces/mcp`)
   assert.deepEqual(router.currentRoute.value.query, { tab: 'tokens' })
   assert.equal(router.currentRoute.value.hash, '#mcp-tokens')
@@ -244,6 +245,11 @@ test('TenantSettingsPage aligns nav order, omits ephemeral counts, hides Addon M
   assert.match(source, /:settings-title="pageTitle"/)
   assert.match(source, /authSessionRevision\(\)/)
   assert.match(source, /\(billingProbing\.value \|\| billingInstalled\.value \|\| !!billingProbeError\.value\)/)
+  assert.match(source, /async function probeMcpHealth\(/)
+  assert.match(source, /function stopMcpHealthProbe\(/)
+  assert.match(source, /function stopMcpHealthPolling\(/)
+  assert.match(source, /document\.addEventListener\('visibilitychange', onMcpHealthVisibilityChange\)/)
+  assert.match(source, /document\.removeEventListener\('visibilitychange', onMcpHealthVisibilityChange\)/)
 })
 
 test('WorkspaceMCPSettings protects minted secret modal and avoids card eyebrows', () => {

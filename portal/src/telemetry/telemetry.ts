@@ -42,6 +42,7 @@ export interface RouteLike {
   name?: string | symbol | null
   params?: Record<string, string | string[] | undefined>
   matched?: ReadonlyArray<{ path: string }>
+  meta?: Record<string, unknown>
 }
 
 const ADDON_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -75,7 +76,9 @@ export function routePattern(route: RouteLike, addonKind: (name: string) => Addo
 }
 
 export function pageEvent(route: RouteLike, addonKind?: (name: string) => AddonKind): TelemetryEvent {
-  return { type: 'page', name: typeof route.name === 'string' && route.name ? route.name : 'unnamed', route: routePattern(route, addonKind) }
+  const telemetryName = typeof route.meta?.telemetryName === 'string' && route.meta.telemetryName ? route.meta.telemetryName : ''
+  const name = telemetryName || (typeof route.name === 'string' && route.name ? route.name : 'unnamed')
+  return { type: 'page', name, route: routePattern(route, addonKind) }
 }
 
 // repeatsPage reports an add-on page view that says nothing new. Every

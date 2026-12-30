@@ -33,7 +33,7 @@ test('a bound add-on resolves to its page below the workspace', () => {
 
 test('the console pages are a closed set', () => {
   assert.deepEqual(resolve({ console: 'home' }), { path: '/', query: {}, hash: '' })
-  assert.deepEqual(resolve({ console: 'mcp' }), { path: '/mcp', query: {}, hash: '' })
+  assert.deepEqual(resolve({ console: 'mcp' }), { path: '/settings/workspaces/mcp', query: {}, hash: '' })
   for (const page of ['settings', 'management', '/', '../x', 'toString', '__proto__', 'constructor', '']) {
     assert.equal(resolve({ console: page }), null, page)
   }
@@ -114,7 +114,7 @@ test('links on an older host: an href from basePath, and an ordinary click', () 
   const ctx = { basePath: '/o/w/addons/agents/' }
   assert.equal(addonTargetHref(ctx, { addon: 'ai', path: 'models' }), '/o/w/addons/ai/models')
   assert.equal(addonTargetHref(ctx, { addon: 'edges' }), '/o/w/addons/edges')
-  assert.equal(addonTargetHref(ctx, { console: 'mcp' }), '/o/w/mcp')
+  assert.equal(addonTargetHref(ctx, { console: 'mcp' }), '/o/w/settings/workspaces/mcp')
   assert.equal(addonTargetHref(ctx, { console: 'home' }), '/o/w')
   assert.equal(addonTargetHref({ basePath: '' }, { addon: 'ai' }), undefined)
   const event = click()
