@@ -291,4 +291,39 @@ describe('threadCache', () => {
     await Promise.resolve()
     expect(getCachedThread('c1', 'agent-a', 's-expired')?.prefetchedSnapshot?.eventSeq).toBe(9)
   })
+
+  it('uses THREAD_SNAPSHOT_LIMIT=200 and respects server hasEarlier on prefetched snapshots', async () => {
+    expect(THREAD_SNAPSHOT_LIMIT).toBe(200)
+    const truncatedSnap = {
+      ...makeSnapshot('s-trunc', 25),
+      items: [{ id: 'i-10', sessionID: 's-trunc', seq: 10, type: 'agent_message', status: 'completed', content: 'hi', createdAt: '2026-12-30T00:00:00Z', updatedAt: '2026-12-30T00:00:00Z' }],
+      hasEarlier: true,
+      truncated: true,
+    }
+    prefetchThreadSnapshot(
+      { cluster: 'c1', snapshot: vi.fn(async () => truncatedSnap) },
+      'agent-a',
+      's-trunc',
+      THREAD_SNAPSHOT_LIMIT,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(getCachedThread('c1', 'agent-a', 's-trunc')?.hasEarlierMessages).toBe(true)
+
+    const completeSnap = {
+      ...makeSnapshot('s-full', 25),
+      items: [{ id: 'i-5', sessionID: 's-full', seq: 5, type: 'agent_message', status: 'completed', content: 'hi', createdAt: '2026-12-30T00:00:00Z', updatedAt: '2026-12-30T00:00:00Z' }],
+      hasEarlier: false,
+      truncated: false,
+    }
+    prefetchThreadSnapshot(
+      { cluster: 'c1', snapshot: vi.fn(async () => completeSnap) },
+      'agent-a',
+      's-full',
+      THREAD_SNAPSHOT_LIMIT,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(getCachedThread('c1', 'agent-a', 's-full')?.hasEarlierMessages).toBe(false)
+  })
 })

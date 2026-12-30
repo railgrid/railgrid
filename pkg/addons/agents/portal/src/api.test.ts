@@ -84,6 +84,48 @@ describe('chat verbs', () => {
     expect(calls[0].url).toMatch(/\/agents\/helper\/respond$/)
     expect(calls[0].body).toEqual({ input: { sessionID: 's1', requestID: 'q1', approved: true } })
   })
+
+  it('preserves hasEarlier/truncated and halves limit on result_limit', async () => {
+    const { api: metaApi } = client(() => json({
+      result: { items: [{ id: 'i1', seq: 5 }], turns: [], requests: [], events: [], eventSeq: 5, hasEarlier: true, truncated: true },
+    }))
+    const metaSnap = await metaApi.snapshot('helper', { sessionID: 's1', limit: 200 })
+    expect(metaSnap.hasEarlier).toBe(true)
+    expect(metaSnap.truncated).toBe(true)
+
+    const seenLimits: Array<number | undefined> = []
+    const { api: retryApi } = client((call) => {
+      const limit = (call.body as { input?: { limit?: number } })?.input?.limit
+      seenLimits.push(limit)
+      if ((limit ?? 100) > 50) {
+        return json({ error: { code: 'result_limit', message: 'the result exceeds the verb\'s limit' } }, 500)
+      }
+      const items = Array.from({ length: 50 }, (_, idx) => ({ id: `i-${idx}`, seq: idx + 10 }))
+      return json({ result: { items, turns: [], requests: [], events: [], eventSeq: 59 } })
+    })
+    const recovered = await retryApi.snapshot('helper', { sessionID: 's1', limit: 200 })
+    expect(seenLimits).toEqual([200, 100, 50])
+    expect(recovered.items).toHaveLength(50)
+    expect(recovered.hasEarlier).toBe(true)
+    expect(recovered.truncated).toBe(true)
+
+    const { api: failApi } = client(() => json({ error: { code: 'result_limit', message: 'too big' } }, 500))
+    const err = await failApi.snapshot('helper', { sessionID: 's1', limit: 2 }).catch(e => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err).toMatchObject({ status: 500, code: 'result_limit' })
+
+    const zeroSeen: Array<number | undefined> = []
+    const { api: zeroApi } = client((call) => {
+      const limit = (call.body as { input?: { limit?: number } })?.input?.limit
+      zeroSeen.push(limit)
+      if ((limit ?? 0) === 0) {
+        return json({ error: { code: 'result_limit', message: 'too big' } }, 500)
+      }
+      return json({ result: { items: [], turns: [], requests: [], events: [], eventSeq: 0 } })
+    })
+    await zeroApi.snapshot('helper', { sessionID: 's1', limit: 0 })
+    expect(zeroSeen).toEqual([0, 50])
+  })
 })
 
 describe('events', () => {

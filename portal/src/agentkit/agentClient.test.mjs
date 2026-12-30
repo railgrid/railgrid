@@ -414,3 +414,59 @@ test('editSession and discardSession post edit-session and discard-session verbs
   await assert.rejects(() => badClient.editSession('s-1', { title: 'x' }), /invalid session response/)
   await assert.rejects(() => badClient.discardSession('s-1'), /valid JSON object/)
 })
+
+test('getSnapshot preserves hasEarlier/truncated and halves limit on result_limit', async () => {
+  const seenLimits = []
+  const client = createAgentChatClient(
+    {
+      cluster: 'c1',
+      async fetch(_url, init) {
+        const body = JSON.parse(String(init.body))
+        const limit = body.input.limit
+        seenLimits.push(limit)
+        if (limit > 50) {
+          return jsonResponse({ error: { code: 'result_limit', message: 'too big' } }, 500)
+        }
+        const items = Array.from({ length: 50 }, (_, idx) => ({ id: `i-${idx}`, seq: idx + 10 }))
+        return jsonResponse({ result: { items, turns: [], requests: [], events: [], eventSeq: 59 } })
+      },
+    },
+    'helper',
+  )
+  const recovered = await client.getSnapshot('s-1', { limit: 200 })
+  assert.deepEqual(seenLimits, [200, 100, 50])
+  assert.equal(recovered.items.length, 50)
+  assert.equal(recovered.hasEarlier, true)
+  assert.equal(recovered.truncated, true)
+
+  const metaClient = createAgentChatClient(
+    {
+      cluster: 'c1',
+      async fetch() {
+        return jsonResponse({ result: { items: [{ id: 'i-1', seq: 5 }], turns: [], requests: [], eventSeq: 5, hasEarlier: true, truncated: true } })
+      },
+    },
+    'helper',
+  )
+  const metaSnap = await metaClient.getSnapshot('s-1', { limit: 200 })
+  assert.equal(metaSnap.hasEarlier, true)
+  assert.equal(metaSnap.truncated, true)
+
+  const zeroSeen = []
+  const zeroClient = createAgentChatClient(
+    {
+      cluster: 'c1',
+      async fetch(_url, init) {
+        const limit = JSON.parse(String(init.body)).input.limit
+        zeroSeen.push(limit)
+        if (limit === 0) {
+          return jsonResponse({ error: { code: 'result_limit', message: 'too big' } }, 500)
+        }
+        return jsonResponse({ result: { items: [], turns: [], requests: [], eventSeq: 0 } })
+      },
+    },
+    'helper',
+  )
+  await zeroClient.getSnapshot('s-1', { limit: 0 })
+  assert.deepEqual(zeroSeen, [0, 50])
+})

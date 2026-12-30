@@ -200,6 +200,7 @@ import {
   formatHoverUpdatedTime,
   formatTranscriptMarkdown,
   isSessionCreator,
+  loadFullTranscriptSnapshot,
   threadKey,
   type MoveThreadTarget,
 } from '../threadActions'
@@ -2110,15 +2111,26 @@ async function copyThreadID(entry: AggregateThread): Promise<void> {
 async function copyThreadTranscript(entry: AggregateThread): Promise<void> {
   const key = threadKey(entry.agentName, entry.session.id)
   if (actioningKey.value) return
+  const api = props.api
   actioningKey.value = key
   try {
-    const snap = await props.api.snapshot(entry.agentName, { sessionID: entry.session.id, limit: 1000 })
-    if (unmounted) return
-    const md = formatTranscriptMarkdown(snap.session ?? entry.session, snap.items)
+    const result = await loadFullTranscriptSnapshot(
+      input => api.snapshot(entry.agentName, input),
+      entry.session.id,
+      { shouldAbort: () => unmounted || props.api !== api },
+    )
+    if (!result || unmounted || props.api !== api) return
+    const md = formatTranscriptMarkdown(result.session ?? entry.session, result.items)
     const ok = await copyTextToClipboard(md)
-    toast(ok ? 'ok' : 'error', ok ? 'Transcript copied.' : 'Could not copy transcript.')
+    if (!ok) {
+      toast('error', 'Could not copy transcript.')
+    } else if (result.truncated) {
+      toast('warning', 'Partial transcript copied — some earlier or oversized content was truncated.')
+    } else {
+      toast('ok', 'Transcript copied.')
+    }
   } catch (error) {
-    if (!unmounted) toast('error', `Could not copy transcript: ${(error as Error).message}`)
+    if (!unmounted && props.api === api) toast('error', `Could not copy transcript: ${(error as Error).message}`)
   } finally {
     if (actioningKey.value === key) actioningKey.value = ''
   }

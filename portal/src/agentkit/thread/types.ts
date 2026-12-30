@@ -50,6 +50,8 @@ export interface SessionSnapshot {
   requests: Request[]
   events?: SessionEvent[]
   eventSeq: number
+  hasEarlier?: boolean
+  truncated?: boolean
 }
 
 export interface Turn {
