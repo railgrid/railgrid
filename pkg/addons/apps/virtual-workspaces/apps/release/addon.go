@@ -53,6 +53,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
 // The messages the release flow says of an add-on project, for the person
@@ -239,11 +240,11 @@ func dropAddonKubeconfig(values map[string]any) {
 
 // isRollback reports whether the release of commit is older than the one in
 // production, by the order releases lists them in.
-func isRollback(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project, commit string) (bool, error) {
+func isRollback(ctx context.Context, reader client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project, commit string) (bool, error) {
 	if productionBinding(p) == nil || strings.TrimSpace(commit) == "" {
 		return false, nil
 	}
-	releases, err := projectReleases(ctx, reader, p)
+	releases, err := projectReleasesWithHistory(ctx, reader, cluster, history, p)
 	if err != nil {
 		return false, err
 	}

@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -99,9 +100,22 @@ func (s *Server) hydrate(ctx context.Context, call verbs.Call, p *appsv1alpha1.P
 	if err != nil {
 		return hydrateResponse{}, fmt.Errorf("read workspace source revision before repository checkout: %w", err)
 	}
-	out, err := s.checkoutRepository(ctx, call, repositoryRef, strings.TrimSpace(ref))
+	effectiveRef := strings.TrimSpace(ref)
+	if effectiveRef == "" {
+		effectiveRef = projectBranchOf(p)
+	}
+	out, err := s.checkoutRepository(ctx, call, repositoryRef, effectiveRef)
 	if err != nil {
 		return hydrateResponse{}, err
+	}
+	if ownedPath := projectPathOf(p); ownedPath != "." {
+		filtered := make([]codecommit.CheckoutFile, 0, len(out.Files))
+		for _, f := range out.Files {
+			if fileUnderPath(ownedPath, f.Path) {
+				filtered = append(filtered, f)
+			}
+		}
+		out.Files = filtered
 	}
 	imported, err := seed.Import(ctx, files, scope, expected, out)
 	if err != nil {
@@ -230,6 +244,34 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 	// Prefer git-backed subpath restore when available.
 	if s.opts.History != nil {
 		if swScope, _, ok := sourceWorkspaceScope(ctx, call.Workspace.Client, call.Cluster, p); ok {
+			if ownedPath != "." {
+				targetEntries, listErr := s.opts.History.ListTreeAtCommit(ctx, swScope, req.CommitSHA, ownedPath)
+				if listErr != nil {
+					verbs.WriteError(w, r, call, fmt.Errorf("inspect commit %s at path %q: %w", req.CommitSHA, ownedPath, listErr))
+					return
+				}
+				hasTarget := false
+				for _, entry := range targetEntries {
+					if fileUnderPath(ownedPath, entry.Path) {
+						hasTarget = true
+						break
+					}
+				}
+				if !hasTarget {
+					curListed, curErr := files.ListFiles(ctx, scope, workspace.ListOptions{
+						Limit:  workspace.MaxListLimit,
+						Filter: func(rel string) bool { return fileUnderPath(ownedPath, rel) },
+					})
+					if curErr != nil {
+						verbs.WriteError(w, r, call, fmt.Errorf("inspect workspace at path %q: %w", ownedPath, curErr))
+						return
+					}
+					if len(curListed.Files) > 0 {
+						verbs.WriteError(w, r, call, verbs.BadRequest("commit %s has no files under %q; refusing to wipe existing project files", req.CommitSHA, ownedPath))
+						return
+					}
+				}
+			}
 			result, err := s.opts.History.RestoreSubpath(ctx, swScope, req.CommitSHA, ownedPath, nil)
 			if err != nil {
 				if errors.Is(err, workspace.ErrSourceRevisionConflict) || errors.Is(err, workspace.ErrMutationConflict) {
@@ -241,28 +283,50 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 			}
 			sourceRev := result.SourceRevision
 			if sourceRev == 0 && (len(result.Written) > 0 || len(result.Deleted) > 0) {
-				if ledger, ok := workspace.LedgerFromContext(ctx); ok && ledger != nil {
-					updated, lerr := ledger.Update(ctx, scope, func(rec *workspace.LedgerRecord) (bool, error) {
-						rec.SourceRevision++
-						rec.LastSourceChange = &workspace.SourceChange{SourceRevision: rec.SourceRevision}
-						for _, wp := range result.Written {
-							rec.SourcePathAttributions = append(rec.SourcePathAttributions, workspace.SourcePathAttribution{
-								Path:           wp,
-								SourceRevision: rec.SourceRevision,
-							})
-						}
-						for _, dp := range result.Deleted {
-							rec.SourceDeletions = append(rec.SourceDeletions, workspace.SourceDeletion{
-								Path:     dp,
-								Revision: rec.SourceRevision,
-							})
-						}
-						return true, nil
-					})
-					if lerr == nil {
-						sourceRev = updated.SourceRevision
-						_ = files.SetLocalTreeRevision(ctx, scope, sourceRev)
+				ledger, ok := workspace.LedgerFromContext(ctx)
+				if !ok || ledger == nil {
+					verbs.WriteError(w, r, call, fmt.Errorf("workspace ledger is unavailable to record restore of %q", ownedPath))
+					return
+				}
+				updated, lerr := ledger.Update(ctx, scope, func(rec *workspace.LedgerRecord) (bool, error) {
+					if rec.SourceRevision != expected {
+						return false, workspace.ErrSourceRevisionConflict
 					}
+					rec.SourceRevision++
+					rec.LastSourceChange = &workspace.SourceChange{SourceRevision: rec.SourceRevision}
+					addUncommitted := func(p string) {
+						if p != "" && !slices.Contains(rec.UncommittedPaths, p) {
+							rec.UncommittedPaths = append(rec.UncommittedPaths, p)
+						}
+					}
+					for _, wp := range result.Written {
+						addUncommitted(wp)
+						rec.SourcePathAttributions = append(rec.SourcePathAttributions, workspace.SourcePathAttribution{
+							Path:           wp,
+							SourceRevision: rec.SourceRevision,
+						})
+					}
+					for _, dp := range result.Deleted {
+						addUncommitted(dp)
+						rec.SourceDeletions = append(rec.SourceDeletions, workspace.SourceDeletion{
+							Path:     dp,
+							Revision: rec.SourceRevision,
+						})
+					}
+					return true, nil
+				})
+				if lerr != nil {
+					if errors.Is(lerr, workspace.ErrSourceRevisionConflict) || errors.Is(lerr, workspace.ErrMutationConflict) {
+						verbs.WriteError(w, r, call, conflict("project files changed while recording the restore; refresh History and try again"))
+						return
+					}
+					verbs.WriteError(w, r, call, fmt.Errorf("record restore ledger update: %w", lerr))
+					return
+				}
+				sourceRev = updated.SourceRevision
+				if revErr := files.SetLocalTreeRevision(ctx, scope, sourceRev); revErr != nil {
+					verbs.WriteError(w, r, call, fmt.Errorf("update local tree revision after restore: %w", revErr))
+					return
 				}
 			}
 			verbs.WriteResult(w, r, call, restoreResponse{
@@ -295,14 +359,26 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 			}
 		}
 		tree = filtered
-		if listed, listErr := files.ListFiles(ctx, scope, workspace.ListOptions{}); listErr == nil && !listed.Truncated {
-			for _, f := range listed.Files {
-				if !fileUnderPath(ownedPath, f.Path) {
-					preserve = append(preserve, f.Path)
-				}
+		listed, listErr := files.ListFiles(ctx, scope, workspace.ListOptions{Limit: workspace.MaxListLimit})
+		if listErr != nil {
+			verbs.WriteError(w, r, call, fmt.Errorf("list workspace files before restore: %w", listErr))
+			return
+		}
+		if listed.Truncated {
+			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusUnprocessableEntity, "WorkspaceTooLarge", "workspace exceeds the %d-file listing limit; cannot safely restore %q without truncating preserved paths", listed.Limit, ownedPath))
+			return
+		}
+		hasOwnedNow := false
+		for _, f := range listed.Files {
+			if fileUnderPath(ownedPath, f.Path) {
+				hasOwnedNow = true
+			} else {
+				preserve = append(preserve, f.Path)
 			}
-		} else {
-			preserveOmitted = true
+		}
+		if len(tree) == 0 && hasOwnedNow {
+			verbs.WriteError(w, r, call, verbs.BadRequest("commit %s has no files under %q; refusing to wipe existing project files", req.CommitSHA, ownedPath))
+			return
 		}
 	}
 	result, err := files.ReplaceTree(ctx, scope, workspace.ReplaceTreeOptions{

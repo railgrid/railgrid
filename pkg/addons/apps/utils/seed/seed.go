@@ -251,6 +251,13 @@ func BuildWorkflowSubpath(ctx context.Context, files *workspace.FileStore, scope
 		fetch = scaffold.Fetch
 	}
 	src := path.Clean(strings.TrimPrefix(t.BuildWorkflowPath, "/"))
+	if strings.TrimSpace(opts.WorkflowFile) != "" {
+		validated, err := ValidateWorkflowFile(opts.WorkflowFile)
+		if err != nil {
+			return "", err
+		}
+		opts.WorkflowFile = validated
+	}
 	want := opts.EffectiveWorkflowFile(t.BuildWorkflowPath)
 	present := func() (bool, error) {
 		exists, err := files.FileExists(ctx, scope, want)

@@ -28,6 +28,7 @@ import (
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
@@ -38,7 +39,8 @@ func normalizeRepoPath(raw string) (string, error) {
 	return workspace.NormalizeRepoPath(raw)
 }
 
-// normalizeIncludePattern cleans a closure include path or glob pattern.
+// normalizeIncludePattern cleans a closure include path or glob pattern,
+// delegating canonical validation to workspace.NormalizeIncludeGlob.
 // Trailing slashes are treated as recursive directory patterns (<dir>/**).
 func normalizeIncludePattern(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
@@ -48,29 +50,21 @@ func normalizeIncludePattern(raw string) (string, error) {
 	if strings.ContainsRune(raw, '\\') {
 		return "", fmt.Errorf("includePath %q must use forward slashes", raw)
 	}
-	if strings.ContainsRune(raw, '\x00') {
-		return "", fmt.Errorf("includePath %q cannot contain NUL", raw)
+	if strings.Contains(raw, "${{") {
+		return "", fmt.Errorf("includePath %q must not contain GitHub Actions expressions", raw)
 	}
-	if strings.HasPrefix(raw, "/") {
-		return "", fmt.Errorf("includePath %q must be repository-relative", raw)
-	}
-	for _, seg := range strings.Split(raw, "/") {
-		if strings.EqualFold(seg, ".git") {
-			return "", fmt.Errorf("includePath %q cannot reference .git", raw)
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("includePath %q must not contain control characters", raw)
 		}
 	}
 	trailingSlash := strings.HasSuffix(raw, "/")
-	cleaned := path.Clean(raw)
+	cleaned, err := workspace.NormalizeIncludeGlob(raw)
+	if err != nil {
+		return "", err
+	}
 	if cleaned == "." || cleaned == "" {
 		return "**", nil
-	}
-	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return "", fmt.Errorf("includePath %q must not escape the repository root", raw)
-	}
-	for _, seg := range strings.Split(cleaned, "/") {
-		if strings.EqualFold(seg, ".git") {
-			return "", fmt.Errorf("includePath %q cannot reference .git", raw)
-		}
 	}
 	if trailingSlash && !strings.ContainsAny(cleaned, "*?[") {
 		cleaned += "/**"
@@ -123,38 +117,9 @@ func fileUnderPath(dir, filePath string) bool {
 }
 
 // matchClosureGlob matches a clean repo-relative file path against a closure
-// pattern supporting exact matches, `dir/**`, `**/*.ext`, `**/name`, and
-// standard path.Match globs.
+// pattern using workspace.MatchesClosure (iterative O(N*M) matcher).
 func matchClosureGlob(pattern, filePath string) bool {
-	return workspace.MatchesClosure(filePath, workspace.ClosureSpec{Path: "__never__", IncludePaths: []string{pattern}})
-}
-
-func matchDoubleStar(patParts, pathParts []string) bool {
-	if len(patParts) == 0 {
-		return len(pathParts) == 0
-	}
-	if patParts[0] == "**" {
-		for len(patParts) > 1 && patParts[1] == "**" {
-			patParts = patParts[1:]
-		}
-		if len(patParts) == 1 {
-			return true
-		}
-		for i := 0; i <= len(pathParts); i++ {
-			if matchDoubleStar(patParts[1:], pathParts[i:]) {
-				return true
-			}
-		}
-		return false
-	}
-	if len(pathParts) == 0 {
-		return false
-	}
-	matched, err := path.Match(patParts[0], pathParts[0])
-	if err != nil || !matched {
-		return false
-	}
-	return matchDoubleStar(patParts[1:], pathParts[1:])
+	return workspace.MatchesClosure(filePath, workspace.ClosureSpec{Path: "__never_match__", IncludePaths: []string{pattern}})
 }
 
 // projectClosure describes the files a Project owns, includes, and may write.
@@ -208,20 +173,13 @@ func (c projectClosure) spec() workspace.ClosureSpec {
 	}
 }
 
-// effectiveWorkflowFile returns the workflow file path for a project.
+// effectiveWorkflowFile delegates to seed.SubpathOptions.EffectiveWorkflowFile.
 func effectiveWorkflowFile(configured, projectName, projectPath string) string {
-	configured = strings.TrimSpace(configured)
-	if configured != "" {
-		clean := path.Clean(strings.TrimPrefix(configured, "/"))
-		if !strings.Contains(clean, "/") {
-			return ".github/workflows/" + clean
-		}
-		return clean
-	}
-	if projectPath == "" || projectPath == "." {
-		return ".github/workflows/build.yaml"
-	}
-	return ".github/workflows/build-" + projectName + ".yaml"
+	return (seed.SubpathOptions{
+		ProjectName:  projectName,
+		Path:         projectPath,
+		WorkflowFile: configured,
+	}).EffectiveWorkflowFile("")
 }
 
 // Owns reports whether filePath is strictly inside the Project's primary path.
@@ -277,10 +235,11 @@ func (c projectClosure) Patterns() []string {
 
 // siblingProject identifies another Project sharing the same (repositoryRef, branch).
 type siblingProject struct {
-	Name        string
-	DisplayName string
-	Path        string
-	Branch      string
+	Name         string
+	DisplayName  string
+	Path         string
+	Branch       string
+	WorkflowFile string
 }
 
 const (
@@ -290,15 +249,29 @@ const (
 	ownershipWorkspace = string(workspace.OwnershipWorkspace)
 )
 
+func siblingOwnsFile(sib siblingProject, filePath string) bool {
+	if fileUnderPath(sib.Path, filePath) {
+		return true
+	}
+	if sib.WorkflowFile != "" {
+		clean := path.Clean(strings.TrimPrefix(strings.TrimSpace(filePath), "./"))
+		sibWF := path.Clean(strings.TrimPrefix(strings.TrimSpace(sib.WorkflowFile), "./"))
+		if clean == sibWF {
+			return true
+		}
+	}
+	return false
+}
+
 // classifyOwnership determines a file's relationship to the active Project.
-// Sibling owned paths take precedence over shared/workspace so UI and write
-// checks always identify sibling ownership clearly.
+// Sibling owned paths (and sibling WorkflowFiles) take precedence over
+// shared/workspace so UI and write checks always identify sibling ownership clearly.
 func classifyOwnership(closure projectClosure, siblings []siblingProject, filePath string) (ownership, ownerProject string) {
 	if closure.Owns(filePath) {
 		return ownershipOwned, ""
 	}
 	for _, sib := range siblings {
-		if fileUnderPath(sib.Path, filePath) {
+		if siblingOwnsFile(sib, filePath) {
 			return ownershipSibling, sib.Name
 		}
 	}
@@ -309,13 +282,13 @@ func classifyOwnership(closure projectClosure, siblings []siblingProject, filePa
 }
 
 // checkSiblingWriteOwner returns the owning sibling Project name if filePath
-// targets a sibling's owned path, or "" if allowed.
+// targets a sibling's owned path or WorkflowFile, or "" if allowed.
 func checkSiblingWriteOwner(closure projectClosure, siblings []siblingProject, filePath string) string {
 	if closure.Owns(filePath) {
 		return ""
 	}
 	for _, sib := range siblings {
-		if fileUnderPath(sib.Path, filePath) {
+		if siblingOwnsFile(sib, filePath) {
 			return sib.Name
 		}
 	}
@@ -359,11 +332,17 @@ func listProjectsOnRepository(ctx context.Context, reader client.Reader, repoRef
 		if branch != "" && pb != wantBranch {
 			continue
 		}
+		sub := projectPathOf(p)
+		wf := strings.TrimSpace(p.Spec.Repository.WorkflowFile)
+		if wf != "" || sub != "." {
+			wf = effectiveWorkflowFile(wf, p.Name, sub)
+		}
 		out = append(out, siblingProject{
-			Name:        p.Name,
-			DisplayName: p.Spec.DisplayName,
-			Path:        projectPathOf(p),
-			Branch:      pb,
+			Name:         p.Name,
+			DisplayName:  p.Spec.DisplayName,
+			Path:         sub,
+			Branch:       pb,
+			WorkflowFile: wf,
 		})
 	}
 	return out, nil

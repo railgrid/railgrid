@@ -48,6 +48,7 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -298,6 +299,8 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	req.ConnectionRef = strings.TrimSpace(req.ConnectionRef)
 	req.ExistingRepositoryRef = strings.TrimSpace(req.ExistingRepositoryRef)
 	req.Branch = strings.TrimSpace(req.Branch)
+	rawWorkflowFile := req.WorkflowFile
+	rawPackagePrefix := req.PackagePrefix
 	req.WorkflowFile = strings.TrimSpace(req.WorkflowFile)
 	req.PackagePrefix = strings.Trim(strings.TrimSpace(req.PackagePrefix), "/")
 	req.PublishMode = strings.TrimSpace(req.PublishMode)
@@ -317,8 +320,15 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 		return nil, verbs.BadRequest("publishMode must be %q or %q", appsv1alpha1.SourcePublishModeDirect, appsv1alpha1.SourcePublishModePullRequest)
 	}
 	if req.WorkflowFile != "" {
-		if _, err := workspace.NormalizeRepoPath(req.WorkflowFile); err != nil {
-			return nil, verbs.BadRequest("workflowFile: %v", err)
+		validated, err := seed.ValidateWorkflowFile(rawWorkflowFile)
+		if err != nil {
+			return nil, verbs.BadRequest("%v", err)
+		}
+		req.WorkflowFile = validated
+	}
+	if rawPackagePrefix != "" {
+		if strings.ContainsAny(rawPackagePrefix, "\r\n\t") || strings.Contains(req.PackagePrefix, "..") || !validPackagePrefixRE.MatchString(req.PackagePrefix) {
+			return nil, verbs.BadRequest("packagePrefix must match ^[a-z0-9]+([._/-][a-z0-9]+)*$ without '..'")
 		}
 	}
 
@@ -689,7 +699,10 @@ func projectName(ctx context.Context, c client.Client, requested, displayName st
 	return fmt.Sprintf("%s-%s", base, uuid.NewString()[:8]), nil
 }
 
-var invalidNameChars = regexp.MustCompile(`[^a-z0-9-]+`)
+var (
+	invalidNameChars     = regexp.MustCompile(`[^a-z0-9-]+`)
+	validPackagePrefixRE = regexp.MustCompile(`^[a-z0-9]+([._/-][a-z0-9]+)*$`)
+)
 
 // slugify is s as a DNS label.
 func slugify(s string) string {

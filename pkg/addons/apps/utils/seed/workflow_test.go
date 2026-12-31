@@ -90,12 +90,124 @@ jobs:
 		`"pnpm-lock.yaml"`,
 		`"packages/ui/**"`,
 		`".github/workflows/build-web.yaml"`,
-		`context: .`,
-		`file: apps/web/Dockerfile`,
-		`ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}/web/web:sha-${{ github.sha }}`,
+		`context: "apps/web"`,
+		`file: "apps/web/Dockerfile"`,
+		`id: railgrid_lc`,
+		`OWNER: ${{ github.repository_owner }}`,
+		`REPO: ${{ github.event.repository.name }}`,
+		`ghcr.io/${{ steps.railgrid_lc.outputs.owner }}/${{ steps.railgrid_lc.outputs.repo }}/web/web:sha-${{ github.sha }}`,
 	} {
 		if !strings.Contains(rewritten, want) {
 			t.Errorf("rewritten workflow missing %q:\n%s", want, rewritten)
+		}
+	}
+}
+
+func TestRewriteWorkflowSubdirContextAndYAMLFormats(t *testing.T) {
+	opts := SubpathOptions{
+		ProjectName:   "Api",
+		Repository:    "Acme/MyMono",
+		Path:          "apps/api",
+		IncludePaths:  []string{"packages/shared/**"},
+		PackagePrefix: "custom-$1-prefix",
+	}
+	cases := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{
+			name: "inline on list and relative context",
+			in: `name: Build
+on: [push, pull_request]
+jobs:
+  build:
+    steps:
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./svc
+          file: "my docker/Dockerfile"
+          tags: ghcr.io/${{ github.repository }}/Api:sha-${{ github.sha }}
+`,
+			want: []string{
+				"on:\n  push:\n    paths:",
+				"  pull_request:",
+				`context: "apps/api/svc"`,
+				`file: "apps/api/my docker/Dockerfile"`,
+				`ghcr.io/${{ steps.railgrid_lc.outputs.owner }}/custom-$1-prefix/api:sha-${{ github.sha }}`,
+			},
+		},
+		{
+			name: "empty push mapping and inline paths list",
+			in: `name: Build
+on:
+  push: {}
+jobs:
+  build:
+    steps:
+      - run: echo ok
+`,
+			want: []string{
+				"  push:\n    paths:\n      - \"apps/api/**\"",
+			},
+		},
+		{
+			name: "replaces inline paths list",
+			in: `name: Build
+on:
+  push:
+    paths: ["**"]
+jobs:
+  build:
+    steps:
+      - run: echo ok
+`,
+			want: []string{
+				"    paths:\n      - \"apps/api/**\"",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RewriteWorkflowForSubpath(tc.in, opts, ".github/workflows/build-api.yaml")
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("missing %q in:\n%s", w, got)
+				}
+			}
+			if strings.Contains(got, `["**"]`) {
+				t.Errorf("inline paths list was not replaced:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestValidateWorkflowFile(t *testing.T) {
+	ok := map[string]string{
+		"":                                 "",
+		"build-web.yaml":                   ".github/workflows/build-web.yaml",
+		".github/workflows/custom-ci.yml":  ".github/workflows/custom-ci.yml",
+		"  .github/workflows/build.yaml  ": ".github/workflows/build.yaml",
+	}
+	for in, want := range ok {
+		got, err := ValidateWorkflowFile(in)
+		if err != nil || got != want {
+			t.Errorf("ValidateWorkflowFile(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+	bad := []string{
+		".",
+		"scripts/deploy.yaml",
+		"../evil.yaml",
+		".github/workflows/nested/build.yaml",
+		".github/workflows/build.sh",
+		"build\n- run: id.yaml",
+		"${{ github.ref }}.yaml",
+		`.github\workflows\build.yaml`,
+	}
+	for _, in := range bad {
+		if got, err := ValidateWorkflowFile(in); err == nil {
+			t.Errorf("ValidateWorkflowFile(%q) = %q, want error", in, got)
 		}
 	}
 }

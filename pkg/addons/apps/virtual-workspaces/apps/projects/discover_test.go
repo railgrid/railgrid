@@ -18,7 +18,10 @@ package projects
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
 func TestDiscoverPNPMTurboMonorepo(t *testing.T) {
@@ -154,5 +157,72 @@ func TestDiscoverSingleRootAppFallback(t *testing.T) {
 	resp := discoverMonorepoTree(paths, contents, "solo-app", "main", nil)
 	if len(resp.Candidates) != 1 || resp.Candidates[0].Path != "." {
 		t.Fatalf("expected single root candidate, got %+v", resp.Candidates)
+	}
+}
+
+func TestDiscoverExcludesNestedDeduplicatesNamesAndNegations(t *testing.T) {
+	paths := []string{
+		"pnpm-workspace.yaml",
+		"apps/web/package.json",
+		"apps/web/Dockerfile",
+		"apps/web/sub/Dockerfile",
+		"services/web/package.json",
+		"apps/ignored/package.json",
+	}
+	contents := map[string]string{
+		"pnpm-workspace.yaml":       "packages:\n  - 'apps/*'\n  - 'services/*'\n  - '!apps/ignored'\n",
+		"apps/web/package.json":     `{"name":"web-a"}`,
+		"services/web/package.json": `{"name":"web-b"}`,
+		"apps/ignored/package.json": `{"name":"ignored"}`,
+	}
+	existing := []existingProjectSummary{
+		{Name: "zeta", Path: "."},
+		{Name: "alpha", Path: "."},
+	}
+	resp := discoverMonorepoTree(paths, contents, "mono", "main", existing)
+	if len(resp.Candidates) != 2 {
+		t.Fatalf("expected 2 candidates (nested and negated excluded), got %+v", resp.Candidates)
+	}
+	if resp.Candidates[0].SuggestedName == resp.Candidates[1].SuggestedName {
+		t.Fatalf("expected deduplicated SuggestedName, got %+v", resp.Candidates)
+	}
+	if resp.Candidates[0].ExistingProject != "alpha" {
+		t.Fatalf("expected deterministic overlap match 'alpha', got %q", resp.Candidates[0].ExistingProject)
+	}
+}
+
+func TestDiscoverPartialCloneHardeningHelpers(t *testing.T) {
+	if _, _, err := discoverViaPartialCloneWithCreds(t.Context(), workspace.CloneCredentials{RemoteURL: "http://example.com/repo.git"}, "main"); err == nil {
+		t.Fatal("expected http:// clone URL rejected in production mode")
+	}
+	for _, bad := range []string{"--upload-pack=id", "-branch", "main..evil", "bad branch", "a:b"} {
+		if err := validateDiscoverBranch(bad); err == nil {
+			t.Errorf("validateDiscoverBranch(%q) expected error", bad)
+		}
+	}
+	env := strings.Join(discoverGitEnv("dXNlcjpzZWNyZXQ="), "\n")
+	for _, want := range []string{
+		"HOME=/nonexistent",
+		"XDG_CONFIG_HOME=/nonexistent",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"http.followRedirects",
+		"core.symlinks",
+		"core.hooksPath",
+		"protocol.file.allow",
+		"http.extraHeader",
+	} {
+		if !strings.Contains(env, want) {
+			t.Errorf("discoverGitEnv missing %q", want)
+		}
+	}
+	redacted := redactDiscoverSecrets("err raw=tok+1 enc=dXNlcjp0b2srMQ== url=tok%2B1", "tok+1", "dXNlcjp0b2srMQ==")
+	if strings.Contains(redacted, "tok+1") || strings.Contains(redacted, "dXNlcjp0b2srMQ==") || strings.Contains(redacted, "tok%2B1") {
+		t.Fatalf("secret not redacted: %s", redacted)
+	}
+	batch := "abc missing\n111 blob 4\nbody\n222 tree 3\nxyz\n"
+	out := map[string]string{}
+	parseCatFileBatch([]byte(batch), []string{"missing.json", "package.json", "dir"}, out)
+	if len(out) != 1 || out["package.json"] != "body" {
+		t.Fatalf("unexpected parseCatFileBatch result: %+v", out)
 	}
 }

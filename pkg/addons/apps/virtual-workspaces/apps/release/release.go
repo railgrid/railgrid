@@ -316,17 +316,27 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 		}
 	}
 	// The images were built from git: promoting over uncommitted changes in
-	// this project's closure would run production on code nobody is looking at
-	// any more. Sibling monorepo projects' uncommitted edits do not block.
-	if !commitSelected && p.Status.Workspace != nil && len(p.Status.Workspace.UncommittedPaths) > 0 {
+	// this project's closure (on either Project or shared SourceWorkspace
+	// status) would run production on code nobody is looking at any more.
+	// Sibling monorepo projects' uncommitted edits outside this closure do not block.
+	if !commitSelected {
 		closure := projectClosureOf(p)
-		dirty := 0
-		for _, up := range p.Status.Workspace.UncommittedPaths {
-			if workspace.MatchesClosure(up, closure) {
-				dirty++
+		dirtySet := map[string]struct{}{}
+		if p.Status.Workspace != nil {
+			for _, up := range p.Status.Workspace.UncommittedPaths {
+				if workspace.MatchesClosure(up, closure) {
+					dirtySet[up] = struct{}{}
+				}
 			}
 		}
-		if dirty > 0 {
+		if _, sw, ok := sourceWorkspaceScope(ctx, c, call.Cluster, p); ok && sw != nil {
+			for _, up := range sw.Status.UncommittedPaths {
+				if workspace.MatchesClosure(up, closure) {
+					dirtySet[up] = struct{}{}
+				}
+			}
+		}
+		if dirty := len(dirtySet); dirty > 0 {
 			return PromoteResponse{}, &validationError{fmt.Sprintf(
 				"the workspace has %d uncommitted file(s); commit them (or wait for the automatic sync) and rebuild before promoting", dirty)}
 		}
@@ -335,12 +345,12 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	var check BuildCheck
 	if commitSelected {
 		selected := strings.TrimSpace(*req.CommitSHA)
-		if _, err := commitForSHA(ctx, c, repositoryRef(p), projectBranch(p), projectClosureOf(p), selected); err != nil {
+		if err := commitForSHAWithHistory(ctx, c, call.Cluster, s.opts.History, p, selected); err != nil {
 			return PromoteResponse{}, err
 		}
 		check, err = checkBuildAtCommit(ctx, c, p, selected)
 	} else {
-		check, err = CheckBuild(ctx, c, p)
+		check, err = CheckBuildWithHistory(ctx, c, call.Cluster, s.opts.History, p)
 	}
 	if err != nil {
 		return PromoteResponse{}, err
@@ -363,7 +373,7 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	}
 
 	if info.Addon && commitSelected && !req.AcknowledgeRollback {
-		rollback, err := isRollback(ctx, c, p, check.CommitSHA)
+		rollback, err := isRollback(ctx, c, call.Cluster, s.opts.History, p, check.CommitSHA)
 		if err != nil {
 			return PromoteResponse{}, err
 		}
@@ -502,7 +512,7 @@ func (s *server) promotion(w http.ResponseWriter, r *http.Request, call verbs.Ca
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	check, err := CheckBuild(ctx, c, p)
+	check, err := CheckBuildWithHistory(ctx, c, call.Cluster, s.opts.History, p)
 	if err != nil {
 		verbs.WriteError(w, r, call, releaseError(err))
 		return
@@ -633,7 +643,7 @@ func (s *server) releases(w http.ResponseWriter, r *http.Request, call verbs.Cal
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	resp, err := projectReleases(r.Context(), call.Workspace.Client, p)
+	resp, err := projectReleasesWithHistory(r.Context(), call.Workspace.Client, call.Cluster, s.opts.History, p)
 	if err != nil {
 		verbs.WriteError(w, r, call, releaseError(err))
 		return
@@ -644,23 +654,54 @@ func (s *server) releases(w http.ResponseWriter, r *http.Request, call verbs.Cal
 // projectReleases is read from the project's RepositoryCommits and the
 // Package mirror; nothing a caller sent takes part.
 func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (ReleasesResponse, error) {
+	return projectReleasesWithHistory(ctx, reader, "", nil, p)
+}
+
+func projectReleasesWithHistory(ctx context.Context, reader client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project) (ReleasesResponse, error) {
 	resp := ReleasesResponse{Items: []Release{}}
 	repository := repositoryRef(p)
 	if repository == "" {
 		return resp, nil
 	}
-	all, err := buildrun.ListCommitsForClosure(ctx, reader, repository, projectBranch(p), projectClosureOf(p))
-	if err != nil {
-		return ReleasesResponse{}, err
-	}
-	// A release is a completed commit with a full object ID; nothing else is
-	// offered.
-	commits := all[:0]
-	for i := range all {
-		if buildrun.CommitPhase(&all[i]) == "Succeeded" && isFullCommitSHA(buildrun.CommitSHA(&all[i])) {
-			commits = append(commits, all[i])
+	closure := projectClosureOf(p)
+	branch := projectBranch(p)
+
+	var releases []Release
+	usedHistory := false
+	if history != nil {
+		if swScope, _, ok := sourceWorkspaceScope(ctx, reader, cluster, p); ok {
+			if head, headErr := history.HeadCommit(ctx, swScope); headErr == nil && strings.TrimSpace(head) != "" {
+				gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
+					ClosurePaths: closurePatterns(closure),
+					Limit:        maxReleases,
+				})
+				if err == nil {
+					usedHistory = true
+					for _, gc := range gitCommits {
+						sha := strings.TrimSpace(gc.SHA)
+						if !isFullCommitSHA(sha) {
+							continue
+						}
+						rel := Release{
+							Name:      gc.ShortSHA,
+							Phase:     "Succeeded",
+							Branch:    branch,
+							CommitSHA: sha,
+							Message:   strings.TrimSpace(gc.Subject),
+						}
+						if !gc.AuthoredAt.IsZero() {
+							created := gc.AuthoredAt.UTC()
+							rel.CreatedAt = &created
+							completed := created
+							rel.CompletedAt = &completed
+						}
+						releases = append(releases, rel)
+					}
+				}
+			}
 		}
 	}
+
 	var components []buildComponent
 	if p.Spec.Template != nil && strings.TrimSpace(p.Spec.Template.Name) != "" {
 		info, err := templateinfo.Read(ctx, reader, p.Spec.Template.Name)
@@ -669,17 +710,44 @@ func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.
 		}
 		components = buildComponents(info)
 	}
+	if !usedHistory {
+		all, err := buildrun.ListCommitsForClosure(ctx, reader, repository, branch, closure)
+		if err != nil {
+			return ReleasesResponse{}, err
+		}
+		// A release is a completed commit with a full object ID; nothing else is
+		// offered.
+		commits := all[:0]
+		for i := range all {
+			if buildrun.CommitPhase(&all[i]) == "Succeeded" && isFullCommitSHA(buildrun.CommitSHA(&all[i])) {
+				commits = append(commits, all[i])
+			}
+		}
+		if len(commits) > maxReleases {
+			commits = commits[:maxReleases]
+		}
+		releases = make([]Release, 0, len(commits))
+		for i := range commits {
+			releases = append(releases, releaseOf(&commits[i], components))
+		}
+	} else {
+		if len(releases) > maxReleases {
+			releases = releases[:maxReleases]
+		}
+		for i := range releases {
+			releases[i].Components, releases[i].Missing = releaseComponents(components, nil)
+		}
+	}
+
 	var packages []unstructured.Unstructured
 	if len(components) > 0 {
+		var err error
 		if packages, err = listPackages(ctx, reader, repository); err != nil {
 			return ReleasesResponse{}, err
 		}
 	}
-	if len(commits) > maxReleases {
-		commits = commits[:maxReleases]
-	}
-	for i := range commits {
-		release := releaseOf(&commits[i], components)
+	for i := range releases {
+		release := releases[i]
 		if len(components) > 0 {
 			strict := isSubpathProject(p) || (p != nil && p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.PackagePrefix) != "")
 			images := imagesFromPackagesWithPrefix(packages, repository, packagePrefixFor(p), strict, components, release.CommitSHA)
@@ -798,6 +866,43 @@ func ReleaseIDForProject(repository, projectName, projectPath, commit string, co
 	}
 	sum := sha256.Sum256(raw)
 	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// commitForSHAWithHistory verifies sha is a successful commit for p's closure,
+// preferring git-backed HistoryReader when available and falling back to
+// RepositoryCommit CRs only when git history is unavailable or unborn.
+func commitForSHAWithHistory(ctx context.Context, reader client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project, sha string) error {
+	repository := repositoryRef(p)
+	sha = strings.TrimSpace(sha)
+	switch {
+	case repository == "":
+		return &validationError{"project has no Code repository"}
+	case sha == "":
+		return &validationError{"commitSHA is required"}
+	case !isFullCommitSHA(sha):
+		return &validationError{"commitSHA must be a full 40- or 64-character hexadecimal Git object ID"}
+	}
+	closure := projectClosureOf(p)
+	if history != nil {
+		if swScope, _, ok := sourceWorkspaceScope(ctx, reader, cluster, p); ok {
+			if head, headErr := history.HeadCommit(ctx, swScope); headErr == nil && strings.TrimSpace(head) != "" {
+				gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
+					ClosurePaths: closurePatterns(closure),
+					Limit:        200,
+				})
+				if err == nil {
+					for _, gc := range gitCommits {
+						if strings.EqualFold(strings.TrimSpace(gc.SHA), sha) {
+							return nil
+						}
+					}
+					return &validationError{fmt.Sprintf("commit %q is not a successful commit for this project's repository", sha)}
+				}
+			}
+		}
+	}
+	_, err := commitForSHA(ctx, reader, repository, projectBranch(p), closure, sha)
+	return err
 }
 
 // commitForSHA is the project's Succeeded RepositoryCommit of sha touching

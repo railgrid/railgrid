@@ -74,12 +74,6 @@ func newMetadata() metadata {
 
 var errMetadataInvalid = errors.New("project skill metadata is invalid")
 
-// readMetadata reads a project's activations at MetadataPath, and the version
-// of the file to replace it at ("" when there is none).
-func readMetadata(ctx context.Context, files *workspace.FileStore, scope workspace.Scope) (metadata, string, error) {
-	return readMetadataAt(ctx, files, scope, MetadataPath)
-}
-
 // readMetadataAt reads a project's activations at metadataPath, and the version
 // of the file to replace it at ("" when there is none). No file is no
 // activations. A file that cannot be read as activations is an error, and the
@@ -143,11 +137,6 @@ func validateMetadata(m *metadata) error {
 		}
 	}
 	return nil
-}
-
-// setActivation writes one activation of a project at MetadataPath.
-func setActivation(ctx context.Context, files *workspace.FileStore, scope workspace.Scope, skillScope aiskills.Scope, name string, activation *aiskills.Activation) error {
-	return setActivationAt(ctx, files, scope, MetadataPath, skillScope, name, activation)
 }
 
 // setActivationAt writes one activation of a project at metadataPath, or

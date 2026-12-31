@@ -33,6 +33,7 @@ import (
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
@@ -140,15 +141,99 @@ func projectClosureOf(p *appsv1alpha1.Project) workspace.ClosureSpec {
 	if p == nil || p.Spec.Repository == nil {
 		return workspace.ClosureSpec{Path: "."}
 	}
+	sub := projectPathOf(p)
+	wf := strings.TrimSpace(p.Spec.Repository.WorkflowFile)
+	if wf != "" || (sub != "." && strings.TrimSpace(p.Name) != "") {
+		wf = (seed.SubpathOptions{
+			ProjectName:  p.Name,
+			Path:         sub,
+			WorkflowFile: wf,
+		}).EffectiveWorkflowFile("")
+	}
 	return workspace.ClosureSpec{
-		Path:         projectPathOf(p),
+		Path:         sub,
 		IncludePaths: p.Spec.Repository.IncludePaths,
-		WorkflowFile: p.Spec.Repository.WorkflowFile,
+		WorkflowFile: wf,
 	}
 }
 
-// packagePrefixFor returns the effective GHCR package prefix (under owner/)
-// for matching published component packages.
+func closurePatterns(closure workspace.ClosureSpec) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	p := closure.Path
+	if p == "" {
+		p = "."
+	}
+	if p == "." {
+		add(".")
+	} else {
+		add(p + "/**")
+	}
+	for _, inc := range closure.IncludePaths {
+		add(inc)
+	}
+	if closure.WorkflowFile != "" {
+		add(closure.WorkflowFile)
+	}
+	return out
+}
+
+func sourceWorkspaceScope(ctx context.Context, r client.Reader, cluster string, p *appsv1alpha1.Project) (workspace.SourceWorkspaceScope, *appsv1alpha1.SourceWorkspace, bool) {
+	if p == nil || r == nil {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
+	name := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	if name == "" {
+		if repo := repositoryRef(p); repo != "" {
+			name = appsv1alpha1.SourceWorkspaceName(repo, projectBranch(p))
+		} else {
+			name = appsv1alpha1.UnattachedSourceWorkspaceName(p.Name)
+		}
+	}
+	if name == "" {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
+	sw := &appsv1alpha1.SourceWorkspace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: name}, sw); err != nil {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
+	return workspace.SourceWorkspaceScope{Cluster: cluster, Name: sw.Name, UID: string(sw.UID)}, sw, true
+}
+
+func currentCommitSHAForProject(ctx context.Context, reader client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project) (string, error) {
+	repo := repositoryRef(p)
+	if repo == "" {
+		return "", nil
+	}
+	closure := projectClosureOf(p)
+	if history != nil {
+		if swScope, _, ok := sourceWorkspaceScope(ctx, reader, cluster, p); ok {
+			if head, headErr := history.HeadCommit(ctx, swScope); headErr == nil && strings.TrimSpace(head) != "" {
+				gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
+					ClosurePaths: closurePatterns(closure),
+					Limit:        1,
+				})
+				if err == nil {
+					if len(gitCommits) == 0 {
+						return "", nil
+					}
+					return strings.TrimSpace(gitCommits[0].SHA), nil
+				}
+			}
+		}
+	}
+	return buildrun.CurrentCommitSHAForClosure(ctx, reader, repo, projectBranch(p), closure)
+}
+
+// packagePrefixFor returns the effective lowercased GHCR package prefix
+// (under owner/) for matching published component packages.
 //   - Explicit spec.repository.packagePrefix wins.
 //   - Otherwise uses the GitHub repo name from spec.repository.name (taking the
 //     final segment when stored as "owner/repo"), falling back to repositoryRef.
@@ -159,7 +244,7 @@ func packagePrefixFor(p *appsv1alpha1.Project) string {
 		return ""
 	}
 	if explicit := strings.Trim(strings.TrimSpace(p.Spec.Repository.PackagePrefix), "/"); explicit != "" {
-		return explicit
+		return strings.ToLower(explicit)
 	}
 	repo := strings.Trim(strings.TrimSpace(p.Spec.Repository.Name), "/")
 	if i := strings.LastIndex(repo, "/"); i >= 0 {
@@ -170,11 +255,11 @@ func packagePrefixFor(p *appsv1alpha1.Project) string {
 	}
 	if projectPathOf(p) != "." && strings.TrimSpace(p.Name) != "" {
 		if repo != "" {
-			return repo + "/" + strings.TrimSpace(p.Name)
+			return strings.ToLower(repo + "/" + strings.TrimSpace(p.Name))
 		}
-		return strings.TrimSpace(p.Name)
+		return strings.ToLower(strings.TrimSpace(p.Name))
 	}
-	return repo
+	return strings.ToLower(repo)
 }
 
 func isSubpathProject(p *appsv1alpha1.Project) bool {
@@ -247,17 +332,19 @@ func validDigest(value string) bool {
 // packageForComponent is the repository's Package the build published the
 // component as: "<packagePrefix>/<component>" when strict (subpath or explicit
 // packagePrefix), else "<repo>/<component>" or the component's name.
+// Matching is case-insensitive because GHCR normalizes package names to lowercase.
 func packageForComponent(items []unstructured.Unstructured, component, repository, packagePrefix string, strict bool) *unstructured.Unstructured {
-	prefix := strings.Trim(strings.TrimSpace(packagePrefix), "/")
+	compLower := strings.ToLower(strings.TrimSpace(component))
+	prefix := strings.ToLower(strings.Trim(strings.TrimSpace(packagePrefix), "/"))
 	if prefix != "" {
-		exact := prefix + "/" + component
+		exact := prefix + "/" + compLower
 		suffix := "/" + exact
 		for i := range items {
 			if !buildrun.BelongsToRepository(&items[i], repository) {
 				continue
 			}
 			name, _, _ := unstructured.NestedString(items[i].Object, "status", "packageName")
-			name = strings.Trim(strings.TrimSpace(name), "/")
+			name = strings.ToLower(strings.Trim(strings.TrimSpace(name), "/"))
 			if name == exact || strings.HasSuffix(name, suffix) {
 				return &items[i]
 			}
@@ -266,13 +353,14 @@ func packageForComponent(items []unstructured.Unstructured, component, repositor
 			return nil
 		}
 	}
-	suffix := "/" + component
+	suffix := "/" + compLower
 	for i := range items {
 		if !buildrun.BelongsToRepository(&items[i], repository) {
 			continue
 		}
 		name, _, _ := unstructured.NestedString(items[i].Object, "status", "packageName")
-		if name = strings.TrimSpace(name); name == component || strings.HasSuffix(name, suffix) {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == compLower || strings.HasSuffix(name, suffix) {
 			return &items[i]
 		}
 	}
@@ -306,6 +394,13 @@ func versionForCommit(pkg *unstructured.Unstructured, commit string) (digest, ta
 // CheckBuild is the build of the project's current commit: what promotion
 // is gated on.
 func CheckBuild(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (BuildCheck, error) {
+	return CheckBuildWithHistory(ctx, reader, "", nil, p)
+}
+
+// CheckBuildWithHistory resolves the project's current commit via git-backed
+// HistoryReader when available (with a valid HEAD), falling back to
+// RepositoryCommit CRs only when git history is unavailable or unborn.
+func CheckBuildWithHistory(ctx context.Context, reader client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project) (BuildCheck, error) {
 	if p == nil || p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
 		return BuildCheck{Status: "unsupported", Note: unsupportedNote}, nil
 	}
@@ -317,7 +412,7 @@ func CheckBuild(ctx context.Context, reader client.Reader, p *appsv1alpha1.Proje
 	if len(components) == 0 {
 		return BuildCheck{Status: "unsupported", Note: "the project's template declares no launchable build components"}, nil
 	}
-	commit, err := buildrun.CurrentCommitSHAForClosure(ctx, reader, repositoryRef(p), projectBranch(p), projectClosureOf(p))
+	commit, err := currentCommitSHAForProject(ctx, reader, cluster, history, p)
 	if err != nil {
 		return BuildCheck{}, err
 	}

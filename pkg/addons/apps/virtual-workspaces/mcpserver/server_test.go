@@ -31,6 +31,7 @@ import (
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/client-go/rest"
 
+	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
@@ -604,5 +605,96 @@ func TestMonorepoCreateProjectAndListFilesScope(t *testing.T) {
 	raw, _ := json.Marshal(listRes)
 	if !strings.Contains(string(raw), `"ownerProject":"api"`) {
 		t.Fatalf("expected ownerProject preserved in list_files result: %s", raw)
+	}
+}
+
+func TestConflictDetailsEnvelopeFromVerbsWriteErrorAndListProjectsFields(t *testing.T) {
+	var lastCreateBody map[string]any
+	kcpStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, "/clusters/c1")
+		switch {
+		case r.Method == http.MethodPut && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/web/files-content":
+			call := verbs.Call{Request: virtualworkspace.Request{Resource: verbs.ProjectsResource, Name: "web", Verb: "files-content"}}
+			err := verbs.Errorf(http.StatusConflict, "OwnedBySiblingProject", "path belongs to sibling").
+				WithConflict(&verbs.Conflict{
+					Code:         "OwnedBySiblingProject",
+					Path:         "apps/api/main.go",
+					OwnerProject: "api",
+				})
+			verbs.WriteError(w, r, call, err)
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps.ai.railgrid.ai/v1alpha1", "kind": "Studio", "metadata": map[string]any{"name": "studio"}})
+		case r.Method == http.MethodPost && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/create-project":
+			raw, _ := io.ReadAll(r.Body)
+			var env struct {
+				Input map[string]any `json:"input"`
+			}
+			_ = json.Unmarshal(raw, &env)
+			lastCreateBody = env.Input
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"name": "imported", "phase": "Ready"}})
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "apps.ai.railgrid.ai/v1alpha1",
+				"kind":       "ProjectList",
+				"items": []map[string]any{{
+					"apiVersion": "apps.ai.railgrid.ai/v1alpha1",
+					"kind":       "Project",
+					"metadata":   map[string]any{"name": "web", "uid": "u1"},
+					"spec": map[string]any{
+						"displayName":        "Web",
+						"sourceWorkspaceRef": "sws-mono-main",
+						"repository": map[string]any{
+							"repositoryRef": "mono",
+							"path":          "apps/web",
+						},
+					},
+				}},
+			})
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/imported":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps.ai.railgrid.ai/v1alpha1", "kind": "Project", "metadata": map[string]any{"name": "imported", "uid": "u2"}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer kcpStub.Close()
+
+	// Verify real verbs.WriteError envelope (error.details.conflict) is parsed into ownerProject=...
+	cfg := &rest.Config{Host: kcpStub.URL + "/clusters/c1"}
+	err := callVerbJSON(t.Context(), cfg, kcpStub.Client(), http.MethodPut, "projects", "web", "files-content", nil, nil, map[string]any{"content": "x"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "ownerProject=api") {
+		t.Fatalf("expected ownerProject=api from real verbs.WriteError envelope, got: %v", err)
+	}
+
+	// Verify create_project with existingRepositoryRef does NOT force pickDefaultTemplate, and list_projects includes repo/path/sws fields.
+	session, ctx := connectTestMCP(t, NewHandler(&testCallers{baseURL: kcpStub.URL}), "c1", "alice")
+	createRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_project",
+		Arguments: map[string]any{
+			"name":                  "imported",
+			"displayName":           "Imported",
+			"existingRepositoryRef": "mono",
+			"path":                  "apps/imported",
+		},
+	})
+	if err != nil || createRes.IsError {
+		t.Fatalf("create_project import failed: err=%v res=%+v", err, createRes)
+	}
+	if _, forced := lastCreateBody["templateName"]; forced {
+		t.Fatalf("expected no forced templateName when importing, got payload: %+v", lastCreateBody)
+	}
+
+	listRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_projects"})
+	if err != nil || listRes.IsError {
+		t.Fatalf("list_projects failed: err=%v res=%+v", err, listRes)
+	}
+	raw, _ := json.Marshal(listRes)
+	for _, want := range []string{`"repositoryRef":"mono"`, `"path":"apps/web"`, `"sourceWorkspaceRef":"sws-mono-main"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("list_projects output missing %s: %s", want, raw)
+		}
 	}
 }

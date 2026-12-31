@@ -122,10 +122,8 @@ func (p repositoryPlan) binding() *appsv1alpha1.ProjectRepositoryBinding {
 		PublishMode:   p.PublishMode,
 		BaseBranch:    p.BaseBranch,
 	}
-	if p.Path != "" && p.Path != "." {
+	if p.Path != "" {
 		b.Path = p.Path
-	} else if p.Path == "." {
-		b.Path = "."
 	}
 	return b
 }
@@ -491,32 +489,34 @@ func projectCommits(ctx context.Context, c client.Reader, cluster string, histor
 	closure := projectClosureOf(p)
 	if history != nil {
 		if swScope, _, ok := sourceWorkspaceScope(ctx, c, cluster, p); ok {
-			gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
-				ClosurePaths: closure.Patterns(),
-				Limit:        repositoryCommitViewMaxItems,
-			})
-			if err == nil && len(gitCommits) > 0 {
-				out := make([]repositoryCommitView, 0, len(gitCommits))
-				branch := projectBranchOf(p)
-				for _, gc := range gitCommits {
-					created := gc.AuthoredAt
-					var completed *time.Time
-					if !gc.AuthoredAt.IsZero() {
-						t := gc.AuthoredAt
-						completed = &t
+			if head, headErr := history.HeadCommit(ctx, swScope); headErr == nil && strings.TrimSpace(head) != "" {
+				gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
+					ClosurePaths: closure.Patterns(),
+					Limit:        repositoryCommitViewMaxItems,
+				})
+				if err == nil {
+					out := make([]repositoryCommitView, 0, len(gitCommits))
+					branch := projectBranchOf(p)
+					for _, gc := range gitCommits {
+						created := gc.AuthoredAt
+						var completed *time.Time
+						if !gc.AuthoredAt.IsZero() {
+							t := gc.AuthoredAt
+							completed = &t
+						}
+						out = append(out, repositoryCommitView{
+							Name:        gc.ShortSHA,
+							Phase:       "Succeeded",
+							Branch:      branch,
+							CommitSHA:   gc.SHA,
+							Message:     gc.Subject,
+							FileCount:   int64(len(gc.Paths)),
+							CreatedAt:   created,
+							CompletedAt: completed,
+						})
 					}
-					out = append(out, repositoryCommitView{
-						Name:        gc.ShortSHA,
-						Phase:       "Succeeded",
-						Branch:      branch,
-						CommitSHA:   gc.SHA,
-						Message:     gc.Subject,
-						FileCount:   int64(len(gc.Paths)),
-						CreatedAt:   created,
-						CompletedAt: completed,
-					})
+					return out, nil
 				}
-				return out, nil
 			}
 		}
 	}
@@ -571,7 +571,10 @@ func repositoryCreationRetryable(p *appsv1alpha1.Project, repo *unstructured.Uns
 	if b == nil || b.Adopted || p.GetDeletionTimestamp() != nil || p.UID == "" || repo == nil || repo.GetDeletionTimestamp() != nil || repo.GetName() != b.RepositoryRef {
 		return false
 	}
-	if repo.GetAnnotations()[bindings.RepositoryCreateOnlyAnnotation] != "true" || repo.GetLabels()[bindings.ProjectLabel] != p.Name || repo.GetAnnotations()[bindings.RepositoryProjectUIDAnnotation] != string(p.UID) {
+	if repo.GetAnnotations()[bindings.RepositoryCreateOnlyAnnotation] != "true" {
+		return false
+	}
+	if uid := repo.GetAnnotations()[bindings.RepositoryProjectUIDAnnotation]; uid != "" && uid != string(p.UID) {
 		return false
 	}
 	id, _, _ := unstructured.NestedString(repo.Object, "status", "repoID")
@@ -579,36 +582,6 @@ func repositoryCreationRetryable(p *appsv1alpha1.Project, repo *unstructured.Uns
 	generation, _, _ := unstructured.NestedInt64(repo.Object, "status", "observedGeneration")
 	status, reason, _, found := condition(repo, conditionReady)
 	return id == "" && connection == b.ConnectionRef && generation == repo.GetGeneration() && found && status == "False" && reason == "RepositoryIdentityConflict"
-}
-
-// repositoryCommits is a Repository's commit history, newest first.
-func repositoryCommits(ctx context.Context, c client.Reader, ref string) ([]repositoryCommitView, error) {
-	if strings.TrimSpace(ref) == "" {
-		return nil, nil
-	}
-	list, err := listObjects(ctx, c, repositoryCommitGVK, client.MatchingLabels{repositoryLabel: ref})
-	if err != nil {
-		return nil, fmt.Errorf("list repository commits: %w", err)
-	}
-	commits := make([]repositoryCommitView, 0, len(list.Items))
-	for i := range list.Items {
-		item := &list.Items[i]
-		specRef, _, _ := unstructured.NestedString(item.Object, "spec", "repositoryRef")
-		if strings.TrimSpace(item.GetLabels()[repositoryLabel]) != ref || strings.TrimSpace(specRef) != ref {
-			continue
-		}
-		commits = append(commits, commitView(item))
-	}
-	sort.Slice(commits, func(i, j int) bool {
-		if commits[i].CreatedAt.Equal(commits[j].CreatedAt) {
-			return commits[i].Name > commits[j].Name
-		}
-		return commits[i].CreatedAt.After(commits[j].CreatedAt)
-	})
-	if len(commits) > repositoryCommitViewMaxItems {
-		commits = commits[:repositoryCommitViewMaxItems]
-	}
-	return commits, nil
 }
 
 func commitView(obj *unstructured.Unstructured) repositoryCommitView {
@@ -684,24 +657,26 @@ func (s *Server) importRepositories(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	projList := &appsv1alpha1.ProjectList{}
+	if err := call.Workspace.Client.List(ctx, projList); err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
 	projectsByRepo := map[string][]existingProjectSummary{}
-	if err := call.Workspace.Client.List(ctx, projList); err == nil {
-		for i := range projList.Items {
-			p := &projList.Items[i]
-			if p.DeletionTimestamp != nil || p.Spec.Repository == nil {
-				continue
-			}
-			ref := strings.TrimSpace(p.Spec.Repository.RepositoryRef)
-			if ref == "" {
-				continue
-			}
-			projectsByRepo[ref] = append(projectsByRepo[ref], existingProjectSummary{
-				Name:        p.Name,
-				DisplayName: p.Spec.DisplayName,
-				Path:        projectPathOf(p),
-				Branch:      strings.TrimSpace(p.Spec.Repository.Branch),
-			})
+	for i := range projList.Items {
+		p := &projList.Items[i]
+		if p.DeletionTimestamp != nil || p.Spec.Repository == nil {
+			continue
 		}
+		ref := strings.TrimSpace(p.Spec.Repository.RepositoryRef)
+		if ref == "" {
+			continue
+		}
+		projectsByRepo[ref] = append(projectsByRepo[ref], existingProjectSummary{
+			Name:        p.Name,
+			DisplayName: p.Spec.DisplayName,
+			Path:        projectPathOf(p),
+			Branch:      strings.TrimSpace(p.Spec.Repository.Branch),
+		})
 	}
 	out := make([]importRepositoryView, 0, len(list.Items))
 	for i := range list.Items {
