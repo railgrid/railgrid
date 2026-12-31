@@ -914,8 +914,14 @@ func recordSourcePathChanges(record *LedgerRecord, paths []string, origin Source
 			}
 			continue
 		}
-		if _, wasDirty := dirty[path]; wasDirty || !knownOrigin {
+		if _, wasDirty := dirty[path]; wasDirty {
 			byPath[path] = unknown
+			continue
+		}
+		if !knownOrigin {
+			// Human/unattributed write on a clean path with no prior assistant
+			// attribution: omit empty-author entries so large uploads keep
+			// Project status compact.
 			continue
 		}
 		byPath[path] = SourcePathAttribution{Path: path, ThreadID: origin.ThreadID, RunID: origin.RunID, SourceRevision: origin.SourceRevision}

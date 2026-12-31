@@ -147,7 +147,7 @@ type SourceWorkspaceStatus struct {
 	// UncommittedPaths lists working-tree paths differing from HEAD, sorted.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=4096
+	// +kubebuilder:validation:MaxItems=5000
 	// +kubebuilder:validation:items:MaxLength=1024
 	UncommittedPaths []string `json:"uncommittedPaths,omitempty"`
 
@@ -156,7 +156,7 @@ type SourceWorkspaceStatus struct {
 	// fan out incremental resyncs to affected Projects.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=4096
+	// +kubebuilder:validation:MaxItems=5000
 	// +kubebuilder:validation:items:MaxLength=1024
 	LastChangedPaths []string `json:"lastChangedPaths,omitempty"`
 
@@ -165,7 +165,7 @@ type SourceWorkspaceStatus struct {
 	// includePaths receive untracked deletions in ReadClosureDelta.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	SourceDeletions []ProjectSourceDeletion `json:"sourceDeletions,omitempty"`
 
 	// ConflictPaths lists repo-relative paths currently in sync conflict with
@@ -173,7 +173,7 @@ type SourceWorkspaceStatus struct {
 	// resolved.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	// +kubebuilder:validation:items:MaxLength=1024
 	ConflictPaths []string `json:"conflictPaths,omitempty"`
 

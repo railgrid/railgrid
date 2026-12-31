@@ -553,6 +553,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 				goto updateReady
 			}
 		}
+		hasMore := false
 		pub, err := r.Git.CommitLocal(ctx, scope, appsworkspace.PublishOptions{
 			Message:      commitSubject(st.DirtyPaths),
 			Branch:       branch,
@@ -639,6 +640,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			}
 			headSHA = pub.CommitSHA
 			publishedSHA = pub.CommitSHA
+			hasMore = pub.HasMore
 			if publishMode == appsv1alpha1.SourcePublishModePullRequest {
 				base := strings.TrimSpace(sws.Spec.BaseBranch)
 				if base == "" {
@@ -658,6 +660,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		// Refresh dirty list after commit.
 		if refreshed, rerr := r.Git.Status(ctx, scope); rerr == nil {
 			st = refreshed
+		}
+		if hasMore {
+			// Immediately continue publishing remaining chunks back-to-back.
+			if err := r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+				s.AttachedProjects = attached
+				s.Phase = appsv1alpha1.SourceWorkspacePhasePending
+				s.HeadCommitSHA = headSHA
+				s.UpstreamCommitSHA = upstreamSHA
+				s.PublishedCommitSHA = publishedSHA
+				s.UncommittedPaths = st.DirtyPaths
+				s.ConflictPaths = nil
+				s.PullRequestRef = prRef
+				s.PullRequestURL = prURL
+				s.LastSyncError = ""
+				s.LastSyncTime = &now
+				s.ObservedGeneration = sws.Generation
+				s.UpdatedAt = &now
+				if s.SourceRevision == 0 {
+					s.SourceRevision = 1
+				}
+			}); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{Requeue: true}, nil
 		}
 	}
 

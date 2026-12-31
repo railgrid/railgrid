@@ -17,6 +17,7 @@ limitations under the License.
 package workspace
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -353,5 +354,101 @@ func TestReplaceTreeOwnedPathSkipsLargeSibling(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "apps/api/gen/f-0.go")); err != nil {
 		t.Fatalf("sibling file must remain untouched: %v", err)
+	}
+}
+
+func TestCommitLocalChunksLargeUploadAndDeleteRemovesEmptyParent(t *testing.T) {
+	root := t.TempDir()
+	store := NewGitFileStore(root)
+	scope := SourceWorkspaceScope{Cluster: "ws1", Name: "sws-big-upload", UID: "uid-big-1"}
+	dir, err := store.CheckoutDir(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsureCheckout(t.Context(), scope, CheckoutOptions{Branch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed an initial commit so subsequent chunks produce incremental bundles.
+	writeCheckoutFile(t, dir, "README.md", "init\n")
+	initPub, err := store.CommitLocal(t.Context(), scope, PublishOptions{Message: "init", Branch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Write three 6 MiB incompressible-ish files (18 MiB total > 14 MiB chunk limit).
+	writePseudoRandom := func(name string, seed byte) {
+		t.Helper()
+		buf := make([]byte, 6<<20)
+		for i := range buf {
+			buf[i] = byte((uint32(i)*2654435761)>>24) ^ seed
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), buf, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePseudoRandom("a.bin", 0x11)
+	writePseudoRandom("b.bin", 0x22)
+	writePseudoRandom("c.bin", 0x33)
+
+	pub1, err := store.CommitLocal(t.Context(), scope, PublishOptions{
+		Message:      "chunk 1",
+		Branch:       "main",
+		ExpectedHead: initPub.CommitSHA,
+	})
+	if err != nil {
+		t.Fatalf("chunk 1 failed: %v", err)
+	}
+	if !pub1.HasMore {
+		t.Fatalf("expected HasMore=true on chunk 1 of 18 MiB upload")
+	}
+	if int64(len(pub1.Bundle)) > maxSnapshotBundleBytes {
+		t.Fatalf("chunk 1 bundle %d exceeds %d", len(pub1.Bundle), maxSnapshotBundleBytes)
+	}
+
+	pub2, err := store.CommitLocal(t.Context(), scope, PublishOptions{
+		Message:      "chunk 2",
+		Branch:       "main",
+		ExpectedHead: pub1.CommitSHA,
+	})
+	if err != nil {
+		t.Fatalf("chunk 2 failed: %v", err)
+	}
+	if pub2.HasMore {
+		t.Fatalf("expected HasMore=false on final chunk")
+	}
+	if pub2.BaseCommitSHA != pub1.CommitSHA {
+		t.Fatalf("chunk 2 base = %q, want %q", pub2.BaseCommitSHA, pub1.CommitSHA)
+	}
+
+	parentDir := filepath.Dir(dir)
+	if err := store.DeleteCheckout(t.Context(), scope); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(parentDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected empty parent dir %q removed after DeleteCheckout, got err=%v", parentDir, err)
+	}
+}
+
+func TestHumanWriteOmitsEmptySourcePathAttributions(t *testing.T) {
+	root := t.TempDir()
+	store := NewFileStore(root)
+	ledger := NewMemoryLedger()
+	store.SetLedger(ledger)
+	scope := Scope{Cluster: "ws1", ProjectName: "website", ProjectUID: "uid-web"}
+	if _, err := store.ApplyManagedTransaction(t.Context(), scope, []ManagedFileChange{
+		{Path: "a.txt", Operation: ManagedFileCreate, Data: []byte("one")},
+		{Path: "b.txt", Operation: ManagedFileCreate, Data: []byte("two")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := ledger.Read(t.Context(), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.SourcePathAttributions) != 0 {
+		t.Fatalf("expected no empty-author attributions for human upload, got %+v", rec.SourcePathAttributions)
+	}
+	if len(rec.UncommittedPaths) != 2 {
+		t.Fatalf("expected 2 uncommitted paths, got %+v", rec.UncommittedPaths)
 	}
 }

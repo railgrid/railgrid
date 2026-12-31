@@ -1020,7 +1020,7 @@ type ProjectWorkspaceStatus struct {
 	// +optional
 	// +listType=map
 	// +listMapKey=path
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	SourcePathAttributions []ProjectSourcePathAttribution `json:"sourcePathAttributions,omitempty"`
 
 	// UncommittedPaths are the working-copy paths that differ from the last
@@ -1029,7 +1029,7 @@ type ProjectWorkspaceStatus struct {
 	// paths.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	// +kubebuilder:validation:items:MaxLength=1024
 	UncommittedPaths []string `json:"uncommittedPaths,omitempty"`
 
@@ -1039,7 +1039,7 @@ type ProjectWorkspaceStatus struct {
 	// +optional
 	// +listType=map
 	// +listMapKey=path
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	SourceDeletions []ProjectSourceDeletion `json:"sourceDeletions,omitempty"`
 
 	// PendingCommit is a RepositoryCommit the code add-on accepted and has
@@ -1156,7 +1156,7 @@ type ProjectPendingCommit struct {
 	// Paths are the paths the commit carried, deletions included.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	// +kubebuilder:validation:items:MaxLength=1024
 	Paths []string `json:"paths,omitempty"`
 
@@ -1169,7 +1169,7 @@ type ProjectPendingCommit struct {
 	// them. A path in none of them has no single author.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	Attributions []ProjectCommitAttribution `json:"attributions,omitempty"`
 
 	// RequestedAt is when the commit was asked for.
@@ -1211,7 +1211,7 @@ type ProjectCommitAttribution struct {
 	// +kubebuilder:validation:MaxLength=253
 	RunID string `json:"runID"`
 
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	// +kubebuilder:validation:items:MaxLength=1024
 	Paths []string `json:"paths"`
 }
@@ -1228,7 +1228,7 @@ type ProjectCommitSettlement struct {
 	// Paths are the committed paths to clear from the dirty set.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	// +kubebuilder:validation:items:MaxLength=1024
 	Paths []string `json:"paths,omitempty"`
 

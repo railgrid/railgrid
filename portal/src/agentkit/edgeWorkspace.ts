@@ -277,6 +277,7 @@ export interface EdgeWorkspaceClient {
     files: readonly ProjectUploadFilePayload[],
     opts?: { dir?: string; overwrite?: boolean; expectedVersions?: Record<string, string> },
   ) => Promise<{ files: Array<{ path: string; size: number; version: string; binary?: boolean }> }>
+  readHostedProjectFileVersion?: (projectName: string, filePath: string) => Promise<string | null>
   refreshProjects?: () => Promise<void>
 }
 
@@ -1028,6 +1029,16 @@ export function createClusterEdgeWorkspaceClient(
         throw err
       }
       return { files: parsed?.result?.files ?? [] }
+    },
+    async readHostedProjectFileVersion(projectName: string, filePath: string): Promise<string | null> {
+      const response = await fetchFn(
+        `${appsBase}/projects/${encodeURIComponent(projectName)}/files-content?path=${encodeURIComponent(filePath)}`,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+      )
+      if (!response.ok) return null
+      const parsed = await response.json().catch(() => null) as { result?: { version?: string }; version?: string } | null
+      const ver = parsed?.result?.version ?? parsed?.version
+      return typeof ver === 'string' && ver.trim() ? ver.trim() : null
     },
     refreshEdges,
     ...(refreshProjects ? { refreshProjects } : {}),

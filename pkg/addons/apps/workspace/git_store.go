@@ -634,10 +634,111 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 	}, nil
 }
 
+const (
+	// maxCommitChunkBytes targets ~14 MiB of working-tree bytes per commit so
+	// large multi-file uploads stay comfortably below code's 25 MiB bundle cap.
+	maxCommitChunkBytes = int64(14 << 20)
+	// maxSnapshotBundleBytes is the hard client-side ceiling before splitting a
+	// multi-file chunk smaller (code rejects bundles over 25 MiB).
+	maxSnapshotBundleBytes = int64(24 << 20)
+)
+
+type dirtyEntry struct {
+	paths []string
+	bytes int64
+}
+
+func (g *GitFileStore) dirtyEntriesLocked(ctx context.Context, dir string) ([]dirtyEntry, int64, error) {
+	out, _, err := g.runGit(ctx, dir, nil, "status", "--porcelain=v1", "-z", "-uall")
+	if err != nil {
+		return nil, 0, err
+	}
+	var (
+		entries    []dirtyEntry
+		totalBytes int64
+	)
+	tokens := strings.Split(out, "\x00")
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if len(tok) < 4 {
+			continue
+		}
+		xy := tok[:2]
+		p := tok[3:]
+		e := dirtyEntry{}
+		if p != "" {
+			e.paths = append(e.paths, p)
+		}
+		if strings.ContainsAny(xy, "RC") && i+1 < len(tokens) {
+			i++
+			if tokens[i] != "" {
+				e.paths = append(e.paths, tokens[i])
+			}
+		}
+		if len(e.paths) == 0 {
+			continue
+		}
+		for _, ep := range e.paths {
+			if info, statErr := os.Lstat(filepath.Join(dir, ep)); statErr == nil && !info.IsDir() {
+				e.bytes += info.Size()
+			}
+		}
+		totalBytes += e.bytes
+		entries = append(entries, e)
+	}
+	return entries, totalBytes, nil
+}
+
+func selectDirtyChunk(entries []dirtyEntry, limit int64, maxEntries int) ([]string, int) {
+	if len(entries) == 0 {
+		return nil, 0
+	}
+	seen := map[string]struct{}{}
+	var used int64
+	taken := 0
+	for _, e := range entries {
+		if taken > 0 && (used+e.bytes > limit || (maxEntries > 0 && taken >= maxEntries)) {
+			break
+		}
+		for _, p := range e.paths {
+			seen[p] = struct{}{}
+		}
+		used += e.bytes
+		taken++
+	}
+	return sortedKeys(seen), len(entries) - taken
+}
+
+func (g *GitFileStore) stagePathsBatchedLocked(ctx context.Context, dir string, paths []string) error {
+	const batchSize = 200
+	for i := 0; i < len(paths); i += batchSize {
+		end := i + batchSize
+		if end > len(paths) {
+			end = len(paths)
+		}
+		args := append([]string{"add", "-A", "--"}, paths[i:end]...)
+		if _, _, err := g.runGit(ctx, dir, nil, args...); err != nil {
+			return fmt.Errorf("stage chunk paths: %w", err)
+		}
+	}
+	return nil
+}
+
+func (g *GitFileStore) resetCommitAndIndexLocked(ctx context.Context, dir, prevHead string) {
+	if prevHead == "" {
+		_, _, _ = g.runGit(ctx, dir, nil, "update-ref", "-d", "HEAD")
+		_, _, _ = g.runGit(ctx, dir, nil, "read-tree", "--empty")
+		return
+	}
+	_, _, _ = g.runGit(ctx, dir, nil, "reset", "--mixed", prevHead)
+}
+
 // CommitLocal stages the requested paths (or all dirty paths when empty),
 // commits with canonical Railgrid Runner metadata (single parent, UTC +0000),
 // and when a base commit exists produces a git bundle suitable for code's
-// stage-snapshot and publish-snapshot verbs.
+// stage-snapshot and publish-snapshot verbs. Large dirty trees (>14 MiB) are
+// committed in chunks with HasMore=true so each bundle stays under code's
+// 25 MiB bundle ceiling.
 func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceScope, opts PublishOptions) (PublishResult, error) {
 	unlock := g.lockScope(scope)
 	defer unlock()
@@ -657,6 +758,13 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 			return PublishResult{}, err
 		}
 	}
+	var (
+		chunkEntries []dirtyEntry
+		chunkMode    bool
+		chunkLimit   = maxCommitChunkBytes
+		maxEntries   int
+		hasMore      bool
+	)
 	if len(opts.CommitPaths) > 0 {
 		cleanPaths := make([]string, 0, len(opts.CommitPaths))
 		for _, raw := range opts.CommitPaths {
@@ -666,13 +774,24 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 			}
 			cleanPaths = append(cleanPaths, cp)
 		}
-		args := append([]string{"add", "-A", "--"}, cleanPaths...)
-		if _, _, err := g.runGit(ctx, dir, nil, args...); err != nil {
+		if err := g.stagePathsBatchedLocked(ctx, dir, cleanPaths); err != nil {
 			return PublishResult{}, fmt.Errorf("stage paths: %w", err)
 		}
 	} else {
-		if _, _, err := g.runGit(ctx, dir, nil, "add", "-A"); err != nil {
-			return PublishResult{}, fmt.Errorf("stage workspace changes: %w", err)
+		entries, totalBytes, derr := g.dirtyEntriesLocked(ctx, dir)
+		if derr == nil && totalBytes > maxCommitChunkBytes && len(entries) > 1 {
+			chunkEntries = entries
+			chunkMode = true
+			selected, remaining := selectDirtyChunk(chunkEntries, chunkLimit, 0)
+			maxEntries = len(chunkEntries) - remaining
+			if err := g.stagePathsBatchedLocked(ctx, dir, selected); err != nil {
+				return PublishResult{}, err
+			}
+			hasMore = remaining > 0
+		} else {
+			if _, _, err := g.runGit(ctx, dir, nil, "add", "-A"); err != nil {
+				return PublishResult{}, fmt.Errorf("stage workspace changes: %w", err)
+			}
 		}
 	}
 
@@ -799,54 +918,86 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 		return PublishResult{CommitSHA: head, TreeSHA: tree, BaseCommitSHA: baseSHA}, nil
 	}
 
-	commitArgs := []string{"commit", "--no-verify"}
-	if len(staged) == 0 && opts.AllowEmptyPush {
-		commitArgs = append(commitArgs, "--allow-empty")
-	}
-	commitArgs = append(commitArgs, "-m", message)
-	if _, _, err := g.runGitWithEnv(ctx, dir, nil, extraEnv, commitArgs...); err != nil {
-		return PublishResult{}, fmt.Errorf("commit workspace changes: %w", err)
-	}
-	commitSHA, err := g.headCommitLocked(ctx, dir)
-	if err != nil {
-		return PublishResult{}, err
-	}
-	treeSHA, err := g.revParse(ctx, dir, commitSHA+"^{tree}")
-	if err != nil {
-		return PublishResult{}, err
-	}
+	for {
+		commitArgs := []string{"commit", "--no-verify"}
+		if len(staged) == 0 && opts.AllowEmptyPush {
+			commitArgs = append(commitArgs, "--allow-empty")
+		}
+		commitArgs = append(commitArgs, "-m", message)
+		if _, _, err := g.runGitWithEnv(ctx, dir, nil, extraEnv, commitArgs...); err != nil {
+			return PublishResult{}, fmt.Errorf("commit workspace changes: %w", err)
+		}
+		commitSHA, err := g.headCommitLocked(ctx, dir)
+		if err != nil {
+			return PublishResult{}, err
+		}
+		treeSHA, err := g.revParse(ctx, dir, commitSHA+"^{tree}")
+		if err != nil {
+			return PublishResult{}, err
+		}
 
-	// Determine the target base commit the remote expects this single
-	// canonical snapshot commit to be parented on. For attached remotes with
-	// an unborn branch (opts.Branch != "" && expectedHead == ""), keep
-	// targetBase empty so multiple local edits squash to one root commit.
-	targetBase := expectedHead
-	if targetBase == "" && strings.TrimSpace(opts.Branch) == "" {
-		targetBase = baseSHA
+		// Determine the target base commit the remote expects this single
+		// canonical snapshot commit to be parented on. For attached remotes with
+		// an unborn branch (opts.Branch != "" && expectedHead == ""), keep
+		// targetBase empty so multiple local edits squash to one root commit.
+		targetBase := expectedHead
+		if targetBase == "" && strings.TrimSpace(opts.Branch) == "" {
+			targetBase = baseSHA
+		}
+		if targetBase == commitSHA {
+			return PublishResult{CommitSHA: commitSHA, TreeSHA: treeSHA, BaseCommitSHA: targetBase, Message: message}, nil
+		}
+		_ = ensureBaseAvailable(targetBase)
+		resetHead := !isPRMode || targetBase == "" || g.singleParentEqualsLocked(ctx, dir, commitSHA, targetBase)
+		canonical, err := g.ensureCanonicalCommitLocked(ctx, dir, commitSHA, treeSHA, targetBase, message, authorIdentity, extraEnv, resetHead)
+		if err != nil {
+			return PublishResult{}, err
+		}
+		bundle, err := g.createSnapshotBundleLocked(ctx, dir, targetBase, canonical)
+		if err != nil {
+			return PublishResult{}, err
+		}
+		if chunkMode && int64(len(bundle)) > maxSnapshotBundleBytes && maxEntries > 1 {
+			// Bundle exceeded code's ceiling (e.g. incompressible/delta overhead):
+			// undo commit+index and retry with a smaller chunk of whole entries.
+			g.resetCommitAndIndexLocked(ctx, dir, baseSHA)
+			chunkLimit /= 2
+			if chunkLimit < 1 {
+				chunkLimit = 1
+			}
+			halfEntries := maxEntries / 2
+			if halfEntries < 1 {
+				halfEntries = 1
+			}
+			selected, remaining := selectDirtyChunk(chunkEntries, chunkLimit, halfEntries)
+			maxEntries = len(chunkEntries) - remaining
+			if err := g.stagePathsBatchedLocked(ctx, dir, selected); err != nil {
+				return PublishResult{}, err
+			}
+			staged, err = g.stagedPathsLocked(ctx, dir)
+			if err != nil {
+				return PublishResult{}, err
+			}
+			hasMore = remaining > 0
+			continue
+		}
+		if isPRMode {
+			anchorPRRef(canonical)
+		}
+		if hasMore {
+			if rem, rerr := g.dirtyPathsLocked(ctx, dir); rerr == nil {
+				hasMore = len(rem) > 0
+			}
+		}
+		return PublishResult{
+			CommitSHA:     canonical,
+			TreeSHA:       treeSHA,
+			BaseCommitSHA: targetBase,
+			Message:       message,
+			Bundle:        bundle,
+			HasMore:       hasMore,
+		}, nil
 	}
-	if targetBase == commitSHA {
-		return PublishResult{CommitSHA: commitSHA, TreeSHA: treeSHA, BaseCommitSHA: targetBase, Message: message}, nil
-	}
-	_ = ensureBaseAvailable(targetBase)
-	resetHead := !isPRMode || targetBase == "" || g.singleParentEqualsLocked(ctx, dir, commitSHA, targetBase)
-	canonical, err := g.ensureCanonicalCommitLocked(ctx, dir, commitSHA, treeSHA, targetBase, message, authorIdentity, extraEnv, resetHead)
-	if err != nil {
-		return PublishResult{}, err
-	}
-	if isPRMode {
-		anchorPRRef(canonical)
-	}
-	bundle, err := g.createSnapshotBundleLocked(ctx, dir, targetBase, canonical)
-	if err != nil {
-		return PublishResult{}, err
-	}
-	return PublishResult{
-		CommitSHA:     canonical,
-		TreeSHA:       treeSHA,
-		BaseCommitSHA: targetBase,
-		Message:       message,
-		Bundle:        bundle,
-	}, nil
 }
 
 func (g *GitFileStore) singleParentEqualsLocked(ctx context.Context, dir, commitSHA, targetBase string) bool {
@@ -1678,6 +1829,8 @@ func (g *GitFileStore) DeleteCheckout(ctx context.Context, scope SourceWorkspace
 	if err := deleteSourceWorkspaceMeta(g.root, scope); err != nil {
 		return fmt.Errorf("delete source workspace metadata: %w", err)
 	}
+	// Best-effort tidy-up of the empty <swsName> parent directory.
+	_ = os.Remove(filepath.Dir(dir))
 	return nil
 }
 

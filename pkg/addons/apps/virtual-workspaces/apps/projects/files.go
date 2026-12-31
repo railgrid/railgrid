@@ -444,6 +444,7 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 	}
 	plan := make([]planned, 0, len(req.Files))
 	seen := map[string]bool{}
+	var targetExistsPaths []string
 	var total int64
 	for _, file := range req.Files {
 		name := strings.TrimSpace(strings.ReplaceAll(file.Name, "\\", "/"))
@@ -490,8 +491,8 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 		expected := strings.TrimSpace(req.ExpectedVersions[target])
 		switch {
 		case exists && !req.Overwrite:
-			verbs.WriteError(w, r, call, writeError(&workspace.MutationError{Code: workspace.MutationErrorTargetExists, Path: target, ChangedFiles: []string{target}, Message: "file already exists; read its version before replacing it"}, false))
-			return
+			targetExistsPaths = append(targetExistsPaths, target)
+			continue
 		case exists && (expected == "" || expected == "*"):
 			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusPreconditionRequired, "PreconditionRequired", "expectedVersions is required for every replaced file"))
 			return
@@ -503,6 +504,15 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 			data = []byte{}
 		}
 		plan = append(plan, planned{path: target, data: data, expected: expected})
+	}
+	if len(targetExistsPaths) > 0 {
+		verbs.WriteError(w, r, call, writeError(&workspace.MutationError{
+			Code:         workspace.MutationErrorTargetExists,
+			Path:         targetExistsPaths[0],
+			ChangedFiles: targetExistsPaths,
+			Message:      "file already exists; read its version before replacing it",
+		}, false))
+		return
 	}
 	for raw := range req.ExpectedVersions {
 		clean, err := workspace.CleanProjectPath(raw)

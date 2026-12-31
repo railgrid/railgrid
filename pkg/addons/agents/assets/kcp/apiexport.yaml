@@ -762,12 +762,12 @@ spec:
   # projects, sourceworkspaces & studios, workspace mcp endpoint, and non-assistant project verbs.
   - group: apps.ai.railgrid.ai
     name: projects
-    schema: v261231-9f8a5b1a4.projects.apps.ai.railgrid.ai
+    schema: v261231-ebdc12ef7.projects.apps.ai.railgrid.ai
     storage:
       crd: {}
   - group: apps.ai.railgrid.ai
     name: sourceworkspaces
-    schema: v261231-9f8a5b1a4.sourceworkspaces.apps.ai.railgrid.ai
+    schema: v261231-ebdc12ef7.sourceworkspaces.apps.ai.railgrid.ai
     storage:
       crd: {}
   - group: apps.ai.railgrid.ai

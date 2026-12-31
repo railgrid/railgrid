@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261231-9f8a5b1a4.sourceworkspaces.apps.ai.railgrid.ai
+  name: v261231-ebdc12ef7.sourceworkspaces.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -186,7 +186,7 @@ spec:
               items:
                 maxLength: 1024
                 type: string
-              maxItems: 1024
+              maxItems: 5000
               type: array
               x-kubernetes-list-type: atomic
             headCommitSHA:
@@ -201,7 +201,7 @@ spec:
               items:
                 maxLength: 1024
                 type: string
-              maxItems: 4096
+              maxItems: 5000
               type: array
               x-kubernetes-list-type: atomic
             lastSourceChange:
@@ -278,7 +278,7 @@ spec:
                 - path
                 - sourceRevision
                 type: object
-              maxItems: 1024
+              maxItems: 5000
               type: array
               x-kubernetes-list-type: atomic
             sourceRevision:
@@ -294,7 +294,7 @@ spec:
               items:
                 maxLength: 1024
                 type: string
-              maxItems: 4096
+              maxItems: 5000
               type: array
               x-kubernetes-list-type: atomic
             updatedAt:

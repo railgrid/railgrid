@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261231-9f8a5b1a4.projects.apps.ai.railgrid.ai
+  name: v261231-ebdc12ef7.projects.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -1090,7 +1090,7 @@ spec:
                             items:
                               maxLength: 1024
                               type: string
-                            maxItems: 1024
+                            maxItems: 5000
                             type: array
                           runID:
                             maxLength: 253
@@ -1105,7 +1105,7 @@ spec:
                         - runID
                         - threadID
                         type: object
-                      maxItems: 1024
+                      maxItems: 5000
                       type: array
                       x-kubernetes-list-type: atomic
                     blockedAt:
@@ -1155,7 +1155,7 @@ spec:
                       items:
                         maxLength: 1024
                         type: string
-                      maxItems: 1024
+                      maxItems: 5000
                       type: array
                       x-kubernetes-list-type: atomic
                     repositoryRef:
@@ -1207,7 +1207,7 @@ spec:
                       items:
                         maxLength: 1024
                         type: string
-                      maxItems: 1024
+                      maxItems: 5000
                       type: array
                       x-kubernetes-list-type: atomic
                     recordedAt:
@@ -1246,7 +1246,7 @@ spec:
                     - path
                     - sourceRevision
                     type: object
-                  maxItems: 1024
+                  maxItems: 5000
                   type: array
                   x-kubernetes-list-map-keys:
                   - path
@@ -1288,7 +1288,7 @@ spec:
                     required:
                     - path
                     type: object
-                  maxItems: 1024
+                  maxItems: 5000
                   type: array
                   x-kubernetes-list-map-keys:
                   - path
@@ -1310,7 +1310,7 @@ spec:
                   items:
                     maxLength: 1024
                     type: string
-                  maxItems: 1024
+                  maxItems: 5000
                   type: array
                   x-kubernetes-list-type: atomic
               type: object

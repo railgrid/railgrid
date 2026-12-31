@@ -224,6 +224,7 @@ type PublishResult struct {
 	BaseCommitSHA     string
 	Message           string
 	Bundle            []byte // git bundle containing CommitSHA (for code stage-snapshot / publish-snapshot)
+	HasMore           bool   // true when additional dirty chunks remain to be committed/published
 	Pushed            bool
 	Conflict          bool
 	ConflictPaths     []string

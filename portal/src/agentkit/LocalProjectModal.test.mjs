@@ -775,3 +775,49 @@ test('LocalProjectModal cancels in-flight git discovery on Upload/Blank switch, 
   // Nit: Publish mode FormSelect is wrapped in <div class="lp-field">, not <label class="lp-field">.
   assert.match(modalSFC.template, /<div class="lp-field">\s*<span class="lp-label">Publish mode<\/span>\s*<FormSelect/)
 })
+
+test('LocalProjectModal retries target_exists conflicts during Create & Upload with expectedVersions', async () => {
+  const calls = []
+  let versionLookups = []
+  const client = {
+    createHostedProject: async (input) => ({ name: 'website', displayName: input.displayName }),
+    readHostedProjectFileVersion: async (project, filePath) => {
+      versionLookups.push([project, filePath])
+      return `ver-${filePath}`
+    },
+    uploadHostedProjectFiles: async (project, files, opts) => {
+      calls.push({ project, names: files.map(f => f.name), opts })
+      if (calls.length === 1) {
+        const err = new Error('file already exists; read its version before replacing it')
+        err.status = 409
+        err.conflict = { code: 'target_exists', path: 'README.md', changedFiles: ['README.md', '.gitignore'] }
+        throw err
+      }
+      return { files: files.map(f => ({ path: f.name, size: f.content.length, version: 'v2' })) }
+    },
+    refreshProjects: async () => {},
+  }
+  const m = mountModalScript({
+    canCreateHosted: true,
+    client,
+  })
+  m.cloudDisplayName.value = 'Website'
+  await m.acceptUploadSelection([
+    { relativePath: 'website/README.md', file: new File(['hello'], 'README.md') },
+    { relativePath: 'website/.gitignore', file: new File(['dist/\n'], '.gitignore') },
+    { relativePath: 'website/index.html', file: new File(['<h1>hi</h1>'], 'index.html') },
+  ], true)
+  await m.saveHosted()
+  assert.equal(m.formError.value, '')
+  assert.ok(m.emitted.some(e => e.event === 'close'))
+  assert.deepEqual(versionLookups, [
+    ['website', 'README.md'],
+    ['website', '.gitignore'],
+  ])
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].opts, undefined)
+  assert.deepEqual(calls[1].opts, {
+    overwrite: true,
+    expectedVersions: { 'README.md': 'ver-README.md', '.gitignore': 'ver-.gitignore' },
+  })
+})

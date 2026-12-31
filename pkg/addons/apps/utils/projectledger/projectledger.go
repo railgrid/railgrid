@@ -52,26 +52,24 @@ import (
 )
 
 // MaxUncommittedPaths mirrors the CRD's MaxItems on
-// status.workspace.uncommittedPaths. It is not an arbitrary number: a project
-// tree is capped at 500 files, so the largest single transition is a
-// whole-tree replacement — up to 500 writes plus up to 500 deletions — and
-// this leaves headroom above that. Exceeding it is a bug in a bound
-// somewhere, so it is reported rather than silently truncated: a path dropped
-// here would be a file that never reaches git.
-const MaxUncommittedPaths = 1024
+// status.workspace.uncommittedPaths. It matches workspace.MaxListLimit (5,000
+// files) so large monorepo/website uploads can record every changed path
+// without failing mid-upload. Exceeding it is reported rather than silently
+// truncated: a path dropped here would be a file that never reaches git.
+const MaxUncommittedPaths = 5000
 
 const (
 	// MaxPendingCommitPaths mirrors ProjectPendingCommit.Paths' MaxItems and
 	// bounds the immutable snapshot carried through a commit retry.
-	MaxPendingCommitPaths = 1024
+	MaxPendingCommitPaths = 5000
 	// MaxPendingCommitAttributions mirrors the CRD's MaxItems. The aggregate
 	// serialized-size limit below also accounts for every group's path list.
-	MaxPendingCommitAttributions = 1024
+	MaxPendingCommitAttributions = 5000
 	// MaxWorkspaceStatusBytes bounds the complete workspace status merge patch,
 	// including duplicated paths in attributions and the request envelope. It
-	// leaves substantial room under the API server's object-size ceiling for
+	// leaves headroom under the API server's 1.5 MiB object-size ceiling for
 	// the rest of Project status and metadata.
-	MaxWorkspaceStatusBytes = 512 << 10
+	MaxWorkspaceStatusBytes = 1 << 20
 )
 
 // updateAttempts bounds the compare-and-swap retry. Contention is between a

@@ -18,6 +18,7 @@ package projects
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -1145,5 +1146,51 @@ func TestSetRepositoryRetryPreservesMonorepoFields(t *testing.T) {
 		r.PublishMode != appsv1alpha1.SourcePublishModePullRequest ||
 		r.BaseBranch != "main" {
 		t.Fatalf("setRepository retry dropped monorepo/branch fields: %+v", r)
+	}
+}
+
+func TestUploadFilesReportsAllTargetExistsCollisions(t *testing.T) {
+	p := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "website", UID: "uid-website"},
+		Spec:       appsv1alpha1.ProjectSpec{DisplayName: "Website"},
+	}
+	f := newFixture(t, p)
+	seedW := f.call(http.MethodPost, verbs.ProjectsResource, "website", "files-upload", "", input(map[string]any{
+		"files": []map[string]any{
+			{"name": "README.md", "content": "auto-init"},
+			{"name": ".gitignore", "content": "node_modules/\n"},
+		},
+	}), nil)
+	if seedW.Code != http.StatusOK {
+		t.Fatalf("seed status = %d; body=%s", seedW.Code, seedW.Body.String())
+	}
+	w := f.call(http.MethodPost, verbs.ProjectsResource, "website", "files-upload", "", input(map[string]any{
+		"files": []map[string]any{
+			{"name": "README.md", "content": "local readme"},
+			{"name": "index.html", "content": "<html></html>"},
+			{"name": ".gitignore", "content": "dist/\n"},
+		},
+	}), nil)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body=%s", w.Code, w.Body.String())
+	}
+	var env struct {
+		Error struct {
+			Details struct {
+				Conflict struct {
+					Code         string   `json:"code"`
+					ChangedFiles []string `json:"changedFiles"`
+				} `json:"conflict"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Error.Details.Conflict.Code != string(workspace.MutationErrorTargetExists) {
+		t.Fatalf("conflict code = %q, want %q", env.Error.Details.Conflict.Code, workspace.MutationErrorTargetExists)
+	}
+	if !slices.Equal(env.Error.Details.Conflict.ChangedFiles, []string{"README.md", ".gitignore"}) {
+		t.Fatalf("changedFiles = %v, want [README.md .gitignore]", env.Error.Details.Conflict.ChangedFiles)
 	}
 }

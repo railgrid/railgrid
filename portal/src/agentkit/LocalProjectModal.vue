@@ -1243,7 +1243,41 @@ async function saveHosted() {
         const batch = batches[i]
         pushStep(`Uploading batch ${i + 1}/${batches.length} (${batch.length} ${batch.length === 1 ? 'file' : 'files'})`)
         const encoded = await Promise.all(batch.map(encodeProjectUploadFile))
-        await props.client.uploadHostedProjectFiles(created.name, encoded)
+        const expectedVersions: Record<string, string> = {}
+        let overwrite = false
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await props.client.uploadHostedProjectFiles(
+              created.name,
+              encoded,
+              overwrite ? { overwrite: true, expectedVersions } : undefined,
+            )
+            break
+          } catch (batchErr) {
+            const conflict = (batchErr as ProjectUploadConflictError)?.conflict
+            const paths = conflict?.code === 'target_exists'
+              ? (conflict.changedFiles?.length ? conflict.changedFiles : (conflict.path ? [conflict.path] : []))
+              : []
+            if (attempt >= 2 || !paths.length || !props.client.readHostedProjectFileVersion) {
+              throw batchErr
+            }
+            const fetched = await Promise.all(paths.map(async (p) => {
+              const ver = await props.client.readHostedProjectFileVersion!(created.name, p)
+              return [p, ver] as const
+            }))
+            let resolvedAll = true
+            for (const [p, ver] of fetched) {
+              if (!ver) {
+                resolvedAll = false
+                break
+              }
+              expectedVersions[p] = ver
+            }
+            if (!resolvedAll) throw batchErr
+            overwrite = true
+            pushStep(`Resolved ${paths.length} existing ${paths.length === 1 ? 'file' : 'files'} in batch ${i + 1}/${batches.length}, retrying…`)
+          }
+        }
         uploadedFiles += batch.length
       }
     } catch (uploadErr) {
