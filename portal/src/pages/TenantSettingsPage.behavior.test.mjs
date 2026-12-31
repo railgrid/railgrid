@@ -629,7 +629,7 @@ test('personal organizations block opening the add-member dialog and adding memb
     canAddOrgMembers: { value: false },
     orgMemberBulkLocked: { value: false },
     orgBusy: { value: false },
-    tenant: { addOrgMember: async (...args) => { adds.push(['org', ...args]); return true } },
+    tenant: { addOrgMember: async (...args) => { adds.push(['org', ...args]); return { user: 'bob', role: 'member' } } },
   })
   assert.equal(await onAddOrgMember('bob@example.com', 'member'), false)
 
@@ -637,8 +637,211 @@ test('personal organizations block opening the add-member dialog and adding memb
     anySettingsAccessMutationBusy: { value: false },
     selectedTarget: () => ({ org: 'org-personal', ws: 'ws-default' }),
     canAddWsMembers: { value: false },
-    tenant: { addWorkspaceMember: async (...args) => { adds.push(['ws', ...args]); return true } },
+    tenant: { addWorkspaceMember: async (...args) => { adds.push(['ws', ...args]); return { user: 'bob', role: 'member' } } },
   })
   assert.equal(await onAddWsMember('bob@example.com', 'member'), false)
   assert.deepEqual(adds, [])
+})
+
+test('onAddOrgMember invites selected workspaces with the email address and handles partial failures and stale invite banners', async () => {
+  const orgCalls = []
+  const wsCalls = []
+  const mintCalls = []
+  const toasts = []
+  const reloads = []
+  const recentOrgInvite = { value: null }
+  const orgMemberBusy = { value: {} }
+  let addOrgResult = { user: 'invited-deadbeef', email: 'new@example.com', role: 'member', pending: true }
+  const wsResults = { 'ws-1': { user: 'invited-deadbeef', role: 'member', pending: true }, 'ws-2': null }
+
+  const context = {
+    organizationTargetUUID: { value: 'org-a' },
+    canAddOrgMembers: { value: true },
+    orgMemberBulkLocked: { value: false },
+    orgBusy: { value: false },
+    orgMemberContextGeneration: 1,
+    creationFeedbackGeneration: 1,
+    currentOrgMemberContext: () => true,
+    isCurrentCreationFeedback: () => true,
+    invalidateUserSuggestionsCache: () => {},
+    orgMemberBusy,
+    recentOrgInvite,
+    orgMemberList: { value: { reveal() {} } },
+    buildSignInLink: (org, ws) => ws ? `https://console.example/${org}/${ws}` : `https://console.example/${org}/workspaces`,
+    reloadOrgMembers: (org) => reloads.push(org),
+    toast: (...args) => toasts.push(args),
+    tenant: {
+      workspacesByOrg: {
+        'org-a': [
+          { uuid: 'ws-1', displayName: 'staging' },
+          { uuid: 'ws-2', displayName: 'dev' },
+        ],
+      },
+      addOrgMember: async (...args) => { orgCalls.push(JSON.parse(JSON.stringify(args))); return addOrgResult },
+      addWorkspaceMember: async (org, ws, user, role, options) => {
+        wsCalls.push({ org, ws, user, role, options: JSON.parse(JSON.stringify(options)) })
+        return wsResults[ws] ?? null
+      },
+      mintOrgInviteLink: async (org, user, options) => {
+        mintCalls.push({ org, user, options: JSON.parse(JSON.stringify(options)) })
+        return { joinUrl: 'https://console.example/join/tok-123', expiresAt: '2027-01-07T00:00:00Z', emailQueued: true }
+      },
+    },
+  }
+  const onAddOrgMember = loadFunction('onAddOrgMember', context)
+
+  assert.equal(await onAddOrgMember('new@example.com', 'member', { invite: true, workspaces: ['ws-1', 'ws-2'] }), true)
+  assert.deepEqual(orgCalls, [['org-a', 'new@example.com', 'member', { invite: true, notify: false }]])
+  assert.deepEqual(wsCalls, [
+    { org: 'org-a', ws: 'ws-1', user: 'new@example.com', role: 'member', options: { invite: true, notify: false } },
+    { org: 'org-a', ws: 'ws-2', user: 'new@example.com', role: 'member', options: { invite: true, notify: false } },
+  ])
+  assert.deepEqual(mintCalls, [
+    { org: 'org-a', user: 'invited-deadbeef', options: { notify: true, workspace: 'ws-1' } },
+  ])
+  assert.deepEqual(JSON.parse(JSON.stringify(recentOrgInvite.value)), {
+    orgUUID: 'org-a',
+    user: 'invited-deadbeef',
+    email: 'new@example.com',
+    signInUrl: 'https://console.example/join/tok-123',
+    emailQueued: true,
+    failedWorkspaceNames: ['dev'],
+  })
+  assert.equal(toasts[0][0], 'warning')
+  assert.match(toasts[0][1], /Invited new@example\.com.*dev/)
+
+  // A subsequent non-pending add whose workspace grant fails must still clear the stale invite banner.
+  wsCalls.length = 0
+  toasts.length = 0
+  addOrgResult = { user: 'bob', email: 'bob@example.com', role: 'member', pending: false }
+  assert.equal(await onAddOrgMember('bob@example.com', 'member', { invite: true, workspaces: ['ws-2'] }), true)
+  assert.deepEqual(wsCalls, [
+    { org: 'org-a', ws: 'ws-2', user: 'bob', role: 'member', options: { invite: true, notify: false } },
+  ])
+  assert.equal(recentOrgInvite.value, null)
+  assert.equal(toasts[0][0], 'warning')
+  assert.match(toasts[0][1], /Added bob@example\.com.*dev/)
+  assert.deepEqual(reloads, ['org-a', 'org-a'])
+
+  const inviteHandoffMessage = loadFunction('inviteHandoffMessage', {})
+  assert.match(inviteHandoffMessage('a@b.c', [], true, true), /Invite email queued for a@b\.c/)
+  assert.match(inviteHandoffMessage('a@b.c', [], false, true), /was not queued for a@b\.c/)
+  assert.match(inviteHandoffMessage('a@b.c', [], false, false), /Railgrid doesn't send email automatically/)
+  assert.doesNotMatch(inviteHandoffMessage('a@b.c', [], false, false), /https:\/\/c\/join\/t/)
+})
+
+test('handleCopyInviteLink toasts only when clipboard copy sets an error', async () => {
+  const toasts = []
+  const errors = { value: {} }
+  let copyOk = false
+  const handleCopyInviteLink = loadFunction('handleCopyInviteLink', {
+    copyInviteUrl: async () => copyOk,
+    inviteCopyErrors: errors,
+    toast: (...args) => toasts.push(args),
+  })
+
+  await handleCopyInviteLink('https://console.example/org-a/workspaces', 'org')
+  assert.deepEqual(toasts, [])
+
+  errors.value = { org: 'Could not copy invite link.' }
+  await handleCopyInviteLink('https://console.example/org-a/workspaces', 'org')
+  assert.deepEqual(toasts, [['error', 'Could not copy invite link.']])
+})
+
+test('onRemoveOrgMember uses email and revoke copy for pending invites and clears only the matching invite banner', async () => {
+  const confirms = []
+  const toasts = []
+  const reloads = []
+  const cleared = []
+  const recentOrgInvite = {
+    value: {
+      orgUUID: 'org-a',
+      user: 'invited-deadbeef',
+      email: 'new@example.com',
+      signInUrl: 'https://console.example/org-a/workspaces',
+      failedWorkspaceNames: [],
+    },
+  }
+  const onRemoveOrgMember = loadFunction('onRemoveOrgMember', {
+    organizationTargetUUID: { value: 'org-a' },
+    canManageOrg: { value: true },
+    orgMemberBulkLocked: { value: false },
+    orgBusy: { value: false },
+    orgMemberContextGeneration: 1,
+    currentOrgMemberContext: () => true,
+    orgMembers: {
+      value: [
+        { user: 'invited-deadbeef', email: 'new@example.com', pending: true, role: 'member' },
+        { user: 'invited-other', email: 'other@example.com', pending: true, role: 'member' },
+      ],
+    },
+    orgMemberBusy: { value: {} },
+    recentOrgInvite,
+    confirmDialog: async (options) => { confirms.push(JSON.parse(JSON.stringify(options))); return true },
+    clearFailedOrgMemberRemoval: (...args) => cleared.push(args),
+    reloadOrgMembers: async (org) => reloads.push(org),
+    toast: (...args) => toasts.push(args),
+    tenant: { removeOrgMember: async () => true },
+  })
+
+  // Revoking a different pending invite uses its email and leaves recentOrgInvite visible.
+  await onRemoveOrgMember('invited-other')
+  assert.equal(confirms[0].title, 'Revoke invite for other@example.com?')
+  assert.equal(confirms[0].confirmLabel, 'Revoke invite')
+  assert.deepEqual(toasts[0], ['ok', 'Revoked invite for other@example.com.'])
+  assert.equal(recentOrgInvite.value?.user, 'invited-deadbeef')
+
+  // Revoking the recently invited user clears recentOrgInvite.
+  await onRemoveOrgMember('invited-deadbeef')
+  assert.equal(confirms[1].title, 'Revoke invite for new@example.com?')
+  assert.equal(confirms[1].confirmLabel, 'Revoke invite')
+  assert.deepEqual(toasts[1], ['ok', 'Revoked invite for new@example.com.'])
+  assert.equal(recentOrgInvite.value, null)
+  assert.deepEqual(cleared, [['org-a', 'invited-other'], ['org-a', 'invited-deadbeef']])
+  assert.deepEqual(reloads, ['org-a', 'org-a'])
+})
+
+test('onResendWsInvite clears wsResendBusy across concurrent member mutations but not across scope changes', async () => {
+  const first = deferred()
+  const second = deferred()
+  const toasts = []
+  const wsResendBusy = { value: {} }
+  let scopeGen = 1
+  let contextGen = 1
+  let calls = 0
+
+  const resendInvite = loadFunction('resendInvite', {
+    tenant: { clearError() {} },
+    toast: (...args) => toasts.push(args),
+  })
+  const onResendWsInvite = loadFunction('onResendWsInvite', {
+    selectedTarget: () => ({ org: 'org-a', ws: 'ws-1' }),
+    canManageWs: { value: true },
+    anySettingsAccessMutationBusy: { value: false },
+    wsResendBusy,
+    wsMembersScopeGeneration: 1,
+    wsMembers: { value: [{ user: 'invited-1', email: 'a@example.com', pending: true }] },
+    isCurrentWsMembersScope: (ctx) => ctx.generation === scopeGen,
+    resendInvite,
+    tenant: {
+      mintWorkspaceInviteLink: () => (++calls === 1 ? first.promise : second.promise),
+    },
+  })
+
+  const run1 = onResendWsInvite('invited-1')
+  assert.equal(wsResendBusy.value['invited-1'], true)
+  // Simulate sibling member mutation bumping wsMembersContextGeneration only.
+  contextGen++
+  assert.equal(contextGen, 2)
+  first.resolve({ joinUrl: 'https://c/join/t', expiresAt: '2027-01-07T00:00:00Z', emailQueued: true })
+  await run1
+  assert.equal(wsResendBusy.value['invited-1'], undefined)
+  assert.deepEqual(toasts, [['ok', 'Invite resent to a@example.com.']])
+
+  // Simulate scope switch bumping wsMembersScopeGeneration -> stale result ignored.
+  const run2 = onResendWsInvite('invited-1')
+  scopeGen++
+  second.resolve({ joinUrl: 'https://c/join/t2', expiresAt: '2027-01-07T00:00:00Z', emailQueued: true })
+  await run2
+  assert.equal(toasts.length, 1)
 })

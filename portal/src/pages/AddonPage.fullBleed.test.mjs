@@ -5,6 +5,12 @@ import ts from 'typescript'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 
 const source = readFileSync(new URL('./AddonPage.vue', import.meta.url), 'utf8')
+const fullBleedSource = readFileSync(new URL('../addons/addonFullBleed.ts', import.meta.url), 'utf8')
+const fullBleedMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(fullBleedSource.replace(/^import .*$/gm, ''), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(fullBleedMod, fullBleedMod.exports)
+const { expectsAddonFullBleed } = fullBleedMod.exports
 const contextUserSource = readFileSync(new URL('../addons/useAddonContextUser.ts', import.meta.url), 'utf8')
 const contextUserMod = { exports: {} }
 new Function('module', 'exports', 'require', ts.transpileModule(contextUserSource, {
@@ -83,33 +89,40 @@ function setup(overrides = {}) {
     'useAddonsStore', 'useAddonDocksStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
     'useAgentThreadReturn', 'useExpectedObjectCheck', 'requestOpenShellNavigation',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
-    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
+    'createAddonFetch', 'expectsAddonFullBleed', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
     'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
     'setActiveAddonViewState', 'clearActiveAddonViewState',
-    'POLL_INTERVAL_MS',
-    'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
+    'buildDevServerFixDraft', 'fetchDevServerProcess', 'findDevAddonProject', 'isDevServerStopped',
+    'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'isUnavailableEscalated', 'nextPollIntervalMs', 'buildID',
     'authFetch', 'notifySessionExpired', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
-    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink', 'addonTrack',
-    'AGENTS_ADDON', 'MAX_ASSISTANT_DRAFT', 'document', 'window', 'customElements', 'setInterval', 'clearInterval', 'onAppendChildArg',
+    'AddonLogo', 'AddonWorkbenchSkeleton', 'AIThreadsSkeleton', 'ResourceBackLink', 'StatusBadge', 'addonTrack', 'PROJECTS_PATH',
+    'AGENTS_ADDON', 'MAX_ASSISTANT_DRAFT', 'document', 'window', 'customElements', 'setTimeout', 'clearTimeout', 'onAppendChildArg',
     `${compiled}
     mount.value = { appendChild(el) { onAppendChildArg?.(el) } }
-    return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, context, attach, detach, getEpoch: () => epoch }`,
+    return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingNeutralWorkbenchSkeleton, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, approving, failure, gate, showAddonHeader, addonOwnsThreadReturn, isDevUnavailable, unavailableSince, unavailableEscalated, devProject, devServer, serverStopped, devServerLog, projectHref, buildNotice, checking, context, attach, detach, poll, checkNow, askAssistantToFix, getEpoch: () => epoch }`,
   )(
     ref, shallowRef, computed, overrides.watch ?? (() => {}), () => {}, overrides.onBeforeUnmount ?? (() => {}),
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
     () => addons.value, () => docksStore, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     overrides.useAgentThreadReturn ?? (() => ref(null)), () => ref(null), overrides.requestOpenShellNavigation ?? (() => {}),
-    () => false, () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), () => null, loadAddonScript,
-    () => async () => new Response(), () => null, () => [], useAddonContextUser,
+    overrides.isOrganizationAddon ?? (() => false), () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), overrides.organizationAddonScript ?? (() => null), loadAddonScript,
+    () => async () => new Response(), expectsAddonFullBleed, () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
     overrides.setActiveAddonViewState ?? (() => {}), overrides.clearActiveAddonViewState ?? (() => {}),
-    5000,
-    () => null, () => ({}), () => 'keep', () => '',
-    async () => new Response(), () => {}, () => null, () => '', async () => '', () => '',
-    () => '', () => null, t => t, async () => true, () => {},
-    {}, {}, {}, () => () => {},
-    'agents', 8000, { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj, () => 1, () => {}, onAppendChild,
+    overrides.buildDevServerFixDraft ?? ((d, p, l) => `${d}:${p}:${l}`),
+    overrides.fetchDevServerProcess ?? (async () => null),
+    overrides.findDevAddonProject ?? (async () => ''),
+    overrides.isDevServerStopped ?? (proc => Boolean(proc?.configured && !proc.running)),
+    overrides.addonUIStatus ?? (() => null), () => ({}), overrides.buildChange ?? (() => 'keep'),
+    overrides.isUnavailableEscalated ?? ((since, now = Date.now()) => since !== null && now - since >= 60_000),
+    overrides.nextPollIntervalMs ?? ((access, escalated, stopped) => (access === 'Unavailable' && !escalated && !stopped ? 3000 : 15000)),
+    () => '',
+    overrides.authFetch ?? (async () => new Response()), () => {}, () => null, () => '', async () => '', () => '',
+    () => '', () => null, t => t, async () => true, overrides.toast ?? (() => {}),
+    {}, {}, {}, {}, {}, () => () => {}, '/addons/agents/projects',
+    'agents', 8000, overrides.document ?? { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj,
+    overrides.setTimeout ?? (() => 1), overrides.clearTimeout ?? (() => {}), onAppendChild,
   )
   return { ...state, route, overlayStore, mountNode, dispose: () => { active = false; state.detach() } }
 }
@@ -154,9 +167,11 @@ test('setFullBleed toggles full-bleed only while attached and current epoch matc
 })
 
 test('AddonPage renders host header when non-full-bleed and allowed, hiding it for fullBleed and blocked gates', () => {
-  assert.match(template, /<header v-if="showAddonHeader"[\s\S]*<AddonLogo :logo="addon\.logo" active \/>[\s\S]*<h1[\s\S]*\{\{\s*addon\.displayName\s*\}\}/)
-  assert.doesNotMatch(template, /<StatusBadge\b/)
-  assert.doesNotMatch(template, /addon\.exportName/)
+  const headerMatch = template.match(/<header v-if="showAddonHeader"[\s\S]*?<\/header>/)
+  assert.ok(headerMatch, 'expected host header block')
+  assert.match(headerMatch[0], /<AddonLogo :logo="addon\.logo" active \/>[\s\S]*<h1[\s\S]*\{\{\s*addon\.displayName\s*\}\}/)
+  assert.doesNotMatch(headerMatch[0], /<StatusBadge\b/)
+  assert.doesNotMatch(headerMatch[0], /addon\.exportName/)
 
   const page = setup()
   assert.equal(page.showAddonHeader.value, true)
@@ -218,6 +233,24 @@ test('AddonPage enables full-bleed skeleton before mount on Agents threads and p
     assert.equal(standalone.pendingFullBleed.value, false)
     assert.equal(standalone.showAddonHeader.value, false)
   }
+
+  const studio = setup({
+    addon: 'railframe',
+    subPath: ['studio'],
+    loaded: true,
+    extraAddons: [{
+      name: 'railframe',
+      displayName: 'Railframe',
+      logo: '',
+      exportName: 'railframe.example.dev',
+      pages: [{ displayName: 'Studio', path: 'studio', fullBleed: true }],
+      resourceRoutes: [],
+    }],
+  })
+  studio.loading.value = true
+  assert.equal(studio.pendingFullBleed.value, true)
+  assert.equal(studio.pendingNeutralWorkbenchSkeleton.value, true)
+  assert.equal(studio.showAddonHeader.value, false)
 })
 
 test('AddonPage captures mounted addon scope so detach clears outgoing viewState after route change', () => {
@@ -454,15 +487,15 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     'useAddonsStore', 'useAddonDocksStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
     'useAgentThreadReturn', 'useExpectedObjectCheck', 'requestOpenShellNavigation',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
-    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
+    'createAddonFetch', 'expectsAddonFullBleed', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
     'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
     'setActiveAddonViewState', 'clearActiveAddonViewState',
-    'POLL_INTERVAL_MS',
-    'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'buildID',
+    'buildDevServerFixDraft', 'fetchDevServerProcess', 'findDevAddonProject', 'isDevServerStopped',
+    'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'isUnavailableEscalated', 'nextPollIntervalMs', 'buildID',
     'authFetch', 'notifySessionExpired', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
-    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink', 'addonTrack',
-    'AGENTS_ADDON', 'document', 'window', 'customElements', 'setInterval', 'clearInterval',
+    'AddonLogo', 'AddonWorkbenchSkeleton', 'AIThreadsSkeleton', 'ResourceBackLink', 'StatusBadge', 'addonTrack', 'PROJECTS_PATH',
+    'AGENTS_ADDON', 'document', 'window', 'customElements', 'setTimeout', 'clearTimeout',
     `${compiled}
     mount.value = { appendChild() {} }
     return { context, getEpoch: () => epoch }`,
@@ -472,12 +505,14 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     () => addonsRef.value, () => ({ mounted: [], available: () => false, open() {}, mountedDocks: () => [], listMembers: async () => [] }), () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => ref(null), () => ref(null), () => {},
     () => false, () => ({ tag: `railgrid-addon-${routeRef.value.params.addon}` }), () => null, async () => {},
-    () => async () => new Response(), () => null, () => [], useAddonContextUser,
+    () => async () => new Response(), expectsAddonFullBleed, () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
-    () => {}, () => {}, 5000, () => null, () => ({}), () => 'keep', () => '',
+    () => {}, () => {},
+    () => '', async () => null, async () => '', () => false,
+    () => null, () => ({}), () => 'keep', () => false, () => 15000, () => '',
     async () => new Response(), () => {}, () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
-    {}, {}, {}, () => () => {},
+    {}, {}, {}, {}, {}, () => () => {}, '/addons/agents/projects',
     'agents', customDoc, {}, { get: () => function Dummy() {} }, () => 1, () => {},
   )
 
@@ -575,4 +610,279 @@ test('openNavigation requests shell navigation only while epoch is current', () 
   const ctx2 = page.context(page.getEpoch())
   ctx2.openNavigation()
   assert.equal(calls, 2)
+})
+
+test('AddonPage keeps a mounted dev add-on attached during Unavailable and swaps cleanly with toast on recovery', async () => {
+  const addonName = 'addon-0f3c2a7e-1b2c-4d5e-8f90-1234567890ab'
+  let currentStatus = { access: 'Allowed', digest: 'd1', script: '/organization-addons/org-1/addon/g1/main.js', author: true, development: true, canApprove: false, message: '' }
+  const scheduledDelays = []
+  const toasts = []
+  const page = setup({
+    addon: addonName,
+    extraAddons: [{ name: addonName, displayName: 'Railframe (dev)', logo: '', exportName: 'railframe.example.com' }],
+    isOrganizationAddon: () => true,
+    organizationAddonScript: (_org, _name, s) => ({ addon: addonName, src: s.script, tag: `railgrid-addon-${addonName}-${s.digest}`, integrity: s.digest }),
+    authFetch: async () => new Response('{}', { status: 200 }),
+    addonUIStatus: () => currentStatus,
+    buildChange: (shown, next) => {
+      if (!next) return 'stop'
+      if (next.access === 'Unavailable') return shown ? 'unavailable' : 'stop'
+      if (next.access !== 'Allowed' || !next.digest || !next.script) return 'stop'
+      return next.digest === shown ? 'keep' : 'load'
+    },
+    setTimeout: (_fn, ms) => { scheduledDelays.push(ms); return scheduledDelays.length },
+    toast: (tone, message) => toasts.push({ tone, message }),
+  })
+
+  await page.attach()
+  assert.equal(page.attached.value, true)
+  assert.equal(scheduledDelays.at(-1), 15_000)
+
+  // Poll returns Unavailable: element stays mounted, poll switches to 3s.
+  currentStatus = { access: 'Unavailable', digest: '', script: '', author: true, development: true, canApprove: false, message: 'rebuilding' }
+  await page.poll()
+  assert.equal(page.attached.value, true)
+  assert.notEqual(page.unavailableSince.value, null)
+  assert.equal(scheduledDelays.at(-1), 3_000)
+
+  // Recovery with new build digest swaps in and toasts.
+  currentStatus = { access: 'Allowed', digest: 'd2', script: '/organization-addons/org-1/addon/g2/main.js', author: true, development: true, canApprove: false, message: '' }
+  await page.poll()
+  assert.equal(page.attached.value, true)
+  assert.equal(page.unavailableSince.value, null)
+  assert.equal(scheduledDelays.at(-1), 15_000)
+  assert.deepEqual(toasts, [{ tone: 'ok', message: 'Loaded a new version of Railframe (dev).' }])
+
+  // Security revocation still detaches immediately.
+  currentStatus = { access: 'ApprovalRequired', digest: 'd2', script: '', author: false, development: false, canApprove: true, message: 'approve' }
+  await page.poll()
+  assert.equal(page.attached.value, false)
+  assert.equal(page.gate.value?.access, 'ApprovalRequired')
+  page.dispose()
+})
+
+test('AddonPage loads development-status on unattached dev Unavailable and hands logs to assistant', async () => {
+  const addonName = 'addon-0f3c2a7e-1b2c-4d5e-8f90-1234567890ab'
+  const drafts = []
+  const scheduledDelays = []
+  const page = setup({
+    addon: addonName,
+    extraAddons: [{ name: addonName, displayName: 'Railframe (dev)', logo: '', exportName: 'railframe.example.com' }],
+    overlay: { available: true, openWithDraft: text => drafts.push(text) },
+    isOrganizationAddon: () => true,
+    authFetch: async () => new Response('{}', { status: 200 }),
+    addonUIStatus: () => ({ access: 'Unavailable', digest: '', script: '', author: true, development: true, canApprove: false, message: 'rebuilding' }),
+    findDevAddonProject: async () => 'railframe',
+    fetchDevServerProcess: async () => ({ configured: true, running: false, portReachable: false, logTail: 'undefined: SequenceTrack\nFAIL: exit status 1' }),
+    setTimeout: (_fn, ms) => { scheduledDelays.push(ms); return scheduledDelays.length },
+  })
+
+  await page.attach()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(page.attached.value, false)
+  assert.equal(page.showAddonHeader.value, true)
+  assert.equal(page.devProject.value, 'railframe')
+  assert.equal(page.projectHref.value, '/org-1/ws-1/addons/agents/projects/railframe')
+  assert.equal(page.serverStopped.value, true)
+  assert.match(page.devServerLog.value, /undefined: SequenceTrack/)
+  assert.equal(scheduledDelays.at(-1), 15_000)
+
+  page.askAssistantToFix()
+  assert.equal(drafts.length, 1)
+  assert.match(drafts[0], /Railframe \(dev\)/)
+  assert.match(drafts[0], /undefined: SequenceTrack/)
+  page.dispose()
+})
+
+test('AddonPage does not wedge devDiagnosticsInFlight when detach runs mid-lookup', async () => {
+  const addonName = 'addon-0f3c2a7e-1b2c-4d5e-8f90-1234567890ab'
+  let resolveLookup
+  let lookupCalls = 0
+  let processCalls = 0
+  const page = setup({
+    addon: addonName,
+    extraAddons: [{ name: addonName, displayName: 'Railframe (dev)', logo: '', exportName: 'railframe.example.com' }],
+    isOrganizationAddon: () => true,
+    authFetch: async () => new Response('{}', { status: 200 }),
+    addonUIStatus: () => ({ access: 'Unavailable', digest: '', script: '', author: true, development: true, canApprove: false, message: 'rebuilding' }),
+    findDevAddonProject: () => {
+      lookupCalls += 1
+      if (lookupCalls === 1) return new Promise(resolve => { resolveLookup = resolve })
+      return Promise.resolve('railframe')
+    },
+    fetchDevServerProcess: async () => {
+      processCalls += 1
+      return { configured: true, running: false, portReachable: false, logTail: 'build failed' }
+    },
+  })
+
+  await page.attach()
+  assert.equal(lookupCalls, 1)
+  // Supersede/detach while first lookup is still pending.
+  page.detach()
+  resolveLookup('')
+  await new Promise(resolve => setTimeout(resolve, 0))
+
+  // A subsequent attach should still run diagnostics and resolve serverStopped.
+  await page.attach()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(lookupCalls, 2)
+  assert.equal(processCalls, 1)
+  assert.equal(page.serverStopped.value, true)
+  page.dispose()
+})
+
+test('AddonPage ignores dev diagnostics for non-authors and relaxes polling after 60s escalation', async () => {
+  const addonName = 'addon-0f3c2a7e-1b2c-4d5e-8f90-1234567890ab'
+  let lookupCalls = 0
+  const scheduledDelays = []
+  const nonAuthorPage = setup({
+    addon: addonName,
+    extraAddons: [{ name: addonName, displayName: 'Railframe (dev)', logo: '', exportName: 'railframe.example.com' }],
+    isOrganizationAddon: () => true,
+    authFetch: async () => new Response('{}', { status: 200 }),
+    addonUIStatus: () => ({ access: 'Unavailable', digest: '', script: '', author: false, development: true, canApprove: false, message: 'unavailable' }),
+    findDevAddonProject: async () => { lookupCalls += 1; return 'railframe' },
+  })
+  await nonAuthorPage.attach()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(nonAuthorPage.isDevUnavailable.value, false)
+  assert.equal(lookupCalls, 0)
+  nonAuthorPage.dispose()
+
+  const escalatedPage = setup({
+    addon: addonName,
+    extraAddons: [{ name: addonName, displayName: 'Railframe (dev)', logo: '', exportName: 'railframe.example.com' }],
+    isOrganizationAddon: () => true,
+    authFetch: async () => new Response('{}', { status: 200 }),
+    addonUIStatus: () => ({ access: 'Unavailable', digest: '', script: '', author: true, development: true, canApprove: false, message: 'rebuilding' }),
+    buildChange: (shown, next) => {
+      if (!next) return 'stop'
+      if (next.access === 'Unavailable') return shown ? 'unavailable' : 'stop'
+      if (next.access !== 'Allowed' || !next.digest || !next.script) return 'stop'
+      return next.digest === shown ? 'keep' : 'load'
+    },
+    findDevAddonProject: async () => '',
+    setTimeout: (_fn, ms) => { scheduledDelays.push(ms); return scheduledDelays.length },
+  })
+  await escalatedPage.attach()
+  assert.equal(scheduledDelays.at(-1), 3_000)
+  escalatedPage.unavailableSince.value = Date.now() - 61_000
+  await escalatedPage.poll()
+  assert.equal(escalatedPage.unavailableEscalated.value, true)
+  assert.equal(scheduledDelays.at(-1), 15_000)
+  escalatedPage.dispose()
+})
+
+test('AddonPage resets escalation and speeds polling back to 3s when a stopped server restarts', async () => {
+  const addonName = 'addon-0f3c2a7e-1b2c-4d5e-8f90-1234567890ab'
+  let proc = { configured: true, running: false, portReachable: false, logTail: 'compile error' }
+  const scheduledDelays = []
+  const page = setup({
+    addon: addonName,
+    extraAddons: [{ name: addonName, displayName: 'Railframe (dev)', logo: '', exportName: 'railframe.example.com' }],
+    isOrganizationAddon: () => true,
+    authFetch: async () => new Response('{}', { status: 200 }),
+    addonUIStatus: () => ({ access: 'Unavailable', digest: '', script: '', author: true, development: true, canApprove: false, message: 'rebuilding' }),
+    buildChange: (shown, next) => {
+      if (!next) return 'stop'
+      if (next.access === 'Unavailable') return shown ? 'unavailable' : 'stop'
+      if (next.access !== 'Allowed' || !next.digest || !next.script) return 'stop'
+      return next.digest === shown ? 'keep' : 'load'
+    },
+    findDevAddonProject: async () => 'railframe',
+    fetchDevServerProcess: async () => proc,
+    setTimeout: (_fn, ms) => { scheduledDelays.push(ms); return scheduledDelays.length },
+  })
+
+  await page.attach()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(page.serverStopped.value, true)
+  assert.equal(scheduledDelays.at(-1), 15_000)
+
+  // Simulate >60s elapsed while stopped, then server starts rebuilding again.
+  page.unavailableSince.value = Date.now() - 90_000
+  proc = { configured: true, running: true, portReachable: false }
+  await page.poll()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(page.serverStopped.value, false)
+  assert.equal(page.unavailableEscalated.value, false)
+  assert.equal(scheduledDelays.at(-1), 3_000)
+  page.dispose()
+})
+
+test('AddonPage does not schedule poll timers while the tab is hidden', async () => {
+  const addonName = 'addon-0f3c2a7e-1b2c-4d5e-8f90-1234567890ab'
+  const scheduledDelays = []
+  const hiddenDoc = { visibilityState: 'hidden', addEventListener() {}, removeEventListener() {}, createElement: () => ({}) }
+  const page = setup({
+    addon: addonName,
+    extraAddons: [{ name: addonName, displayName: 'Railframe (dev)', logo: '', exportName: 'railframe.example.com' }],
+    isOrganizationAddon: () => true,
+    authFetch: async () => new Response('{}', { status: 200 }),
+    addonUIStatus: () => ({ access: 'Unavailable', digest: '', script: '', author: true, development: true, canApprove: false, message: 'rebuilding' }),
+    document: hiddenDoc,
+    setTimeout: (_fn, ms) => { scheduledDelays.push(ms); return scheduledDelays.length },
+  })
+
+  await page.attach()
+  await page.poll()
+  assert.equal(scheduledDelays.length, 0)
+  page.dispose()
+})
+
+test('AddonPage re-arms polling when poll fires while approving or loading', async () => {
+  const addonName = 'addon-0f3c2a7e-1b2c-4d5e-8f90-1234567890ab'
+  const scheduledDelays = []
+  let readCalls = 0
+  const page = setup({
+    addon: addonName,
+    extraAddons: [{ name: addonName, displayName: 'Railframe (dev)', logo: '', exportName: 'railframe.example.com' }],
+    isOrganizationAddon: () => true,
+    authFetch: async () => new Response('{}', { status: 200 }),
+    addonUIStatus: () => {
+      readCalls += 1
+      return { access: 'ApprovalRequired', digest: 'd1', script: '', author: false, development: false, canApprove: true, message: 'approve' }
+    },
+    setTimeout: (_fn, ms) => { scheduledDelays.push(ms); return scheduledDelays.length },
+  })
+
+  await page.attach()
+  assert.equal(readCalls, 1)
+  assert.equal(scheduledDelays.length, 1)
+
+  page.approving.value = true
+  await page.poll()
+  assert.equal(readCalls, 1)
+  assert.equal(scheduledDelays.length, 2)
+  assert.equal(scheduledDelays.at(-1), 15_000)
+
+  page.approving.value = false
+  page.loading.value = true
+  await page.poll()
+  assert.equal(readCalls, 1)
+  assert.equal(scheduledDelays.length, 3)
+  assert.equal(scheduledDelays.at(-1), 15_000)
+  page.dispose()
+})
+
+test('AddonPage falls back cleanly when development-status lookup returns null', async () => {
+  const addonName = 'addon-0f3c2a7e-1b2c-4d5e-8f90-1234567890ab'
+  const page = setup({
+    addon: addonName,
+    extraAddons: [{ name: addonName, displayName: 'Railframe (dev)', logo: '', exportName: 'railframe.example.com' }],
+    isOrganizationAddon: () => true,
+    authFetch: async () => new Response('{}', { status: 200 }),
+    addonUIStatus: () => ({ access: 'Unavailable', digest: '', script: '', author: true, development: true, canApprove: false, message: 'rebuilding' }),
+    findDevAddonProject: async () => '',
+    fetchDevServerProcess: async () => null,
+  })
+
+  await page.attach()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(page.attached.value, false)
+  assert.equal(page.serverStopped.value, false)
+  assert.equal(page.devServerLog.value, '')
+  assert.equal(page.projectHref.value, '/org-1/ws-1/addons/agents/projects')
+  page.dispose()
 })

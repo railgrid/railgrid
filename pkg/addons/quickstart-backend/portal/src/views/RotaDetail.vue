@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // One Rota: the rota (an object in kcp: its spec, status and conditions),
 // who is on call on it now and its shifts of the next two weeks (asked of
-// the add-on's backend, which answers from its database), and a question to
-// the workspace's assistant about it.
+// the add-on's backend, which answers from its database). Publishes passive
+// view state for the floating Workspace Assistant overlay.
 import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
@@ -13,11 +13,11 @@ import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { isKubeNotFound } from '@portal/portalkit/kube'
 import { useWatchRefresh } from '@portal/portalkit/useWatch'
-import { MessageSquare, Trash2 } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { Trash2 } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { errorMessage, type OncallAPI } from '../api'
 import { rotaStatus, type Rota, type Shift } from '../addon'
-import { canAskAssistant, type AssistantEvent, type QuickstartContext } from '../context'
+import type { AssistantEvent, QuickstartContext } from '../context'
 import { askToDelete, remove } from './remove'
 
 const props = defineProps<{
@@ -92,14 +92,22 @@ const status = computed(() => (rota.value ? rotaStatus(rota.value) : ''))
 const citedHere = computed(() => props.cited?.name === props.name)
 watch(() => props.cited, event => { if (event?.name === props.name) void load() })
 
-const showAsk = computed(() => canAskAssistant(props.ctx))
-// ask drafts a question about this Rota in the console's assistant; the
-// person reads it and sends it. The assistant answers with the add-on's
-// tools, which ask the same backend.
-function ask() {
-  const members = (rota.value?.spec?.members ?? []).map(m => m.name).join(', ')
-  props.ctx.askAssistant?.(`Look at the on-call Rota "${props.name}" in this workspace (members: ${members}). Who is on call now and next, and is anyone on call more than their fair share in the next two weeks?`)
+function publishViewState() {
+  if (!rota.value) {
+    props.ctx.publishViewState?.(null)
+    return
+  }
+  const location: Record<string, string | number | boolean> = {
+    resource: props.name.slice(0, 128),
+    shifts: shifts.value.length,
+  }
+  const onCallPerson = (now.value?.person ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 128)
+  if (onCallPerson) location.onCall = onCallPerson
+  if (status.value) location.status = status.value.slice(0, 128)
+  props.ctx.publishViewState?.({ mode: 'detail', location })
 }
+watch([rota, status, now, () => shifts.value.length, () => props.ctx], publishViewState, { immediate: true })
+onBeforeUnmount(() => props.ctx.publishViewState?.(null))
 
 async function destroy() {
   if (!(await askToDelete(props.name))) return
@@ -116,7 +124,7 @@ async function destroy() {
 </script>
 
 <template>
-  <ResourceBackLink :href="href('rotas') ?? ''" @back="go('rotas', $event)">Rotas</ResourceBackLink>
+  <ResourceBackLink :href="href('rotas') ?? ''" @back="go('rotas')">Rotas</ResourceBackLink>
   <ResourcePage
     :title="name"
     kind="Rota"
@@ -129,9 +137,6 @@ async function destroy() {
   >
     <template v-if="status" #status><StatusBadge :status="status" /></template>
     <template #actions>
-      <button v-if="showAsk" class="k-btn k-btn--ghost" type="button" :disabled="!rota" @click="ask">
-        <MessageSquare :size="14" aria-hidden="true" /> Ask the assistant
-      </button>
       <button class="k-btn k-btn--danger" type="button" :disabled="deleting || !rota" @click="destroy">
         <Trash2 :size="14" aria-hidden="true" /> {{ deleting ? 'Deleting…' : 'Delete' }}
       </button>

@@ -172,7 +172,15 @@ func TestWithSecurityHeadersHardensPublicSharePaths(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}), "")
 
-	for _, p := range []string{"/s/worksuite/abc1234567890123", "/S/worksuite/abc1234567890123", "//s/worksuite/abc1234567890123", "/./s/worksuite/abc1234567890123"} {
+	for _, p := range []string{
+		"/s/worksuite/abc1234567890123",
+		"/S/worksuite/abc1234567890123",
+		"//s/worksuite/abc1234567890123",
+		"/./s/worksuite/abc1234567890123",
+		"/join/abc1234567890123.def456",
+		"/JOIN/abc1234567890123.def456",
+		"//join/abc1234567890123.def456",
+	} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
 		if got := rec.Result().Header.Get("Referrer-Policy"); got != "no-referrer" {

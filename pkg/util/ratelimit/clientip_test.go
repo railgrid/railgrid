@@ -224,3 +224,31 @@ func TestBoundedKeysCapAndIdle(t *testing.T) {
 		t.Fatal("e should be present")
 	}
 }
+
+func TestBoundedKeysDelete(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	b := NewBoundedKeys[int](3, time.Minute)
+
+	b.Put("a", 1, base)
+	b.Put("b", 2, base.Add(time.Second))
+	if b.Len() != 2 {
+		t.Fatalf("Len = %d, want 2", b.Len())
+	}
+
+	b.Delete("a")
+	if b.Len() != 1 {
+		t.Fatalf("after Delete(a) Len = %d, want 1", b.Len())
+	}
+	if _, ok := b.Get("a", base.Add(2*time.Second)); ok {
+		t.Fatal("a should have been removed")
+	}
+	if v, ok := b.Get("b", base.Add(2*time.Second)); !ok || v != 2 {
+		t.Fatalf("Get(b) = (%d, %v), want (2, true)", v, ok)
+	}
+
+	// Deleting a missing key is a no-op.
+	b.Delete("missing")
+	if b.Len() != 1 {
+		t.Fatalf("after Delete(missing) Len = %d, want 1", b.Len())
+	}
+}

@@ -35,6 +35,7 @@ import (
 	inframodule "github.com/railgrid/railgrid/pkg/addons/infrastructure/module"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/module"
 	"github.com/railgrid/railgrid/pkg/hub"
+	"github.com/railgrid/railgrid/pkg/hub/notifications"
 )
 
 // addonModules are the add-ons this binary carries: the ones --hosted-addons
@@ -64,6 +65,9 @@ func main() {
 
 			opts.Telemetry.Disabled = !telemetryEnabled
 			opts.Telemetry.InstanceReportDisabled = !instanceReportEnabled
+			if opts.Notifications.WebhookSecretFile == "" {
+				opts.Notifications.WebhookSecret = os.Getenv(notifications.WebhookSecretEnv)
+			}
 
 			// Organizations' add-on pages follow --dev-mode unless set.
 			if !cmd.Flags().Changed("organization-addon-ui") {
@@ -117,6 +121,8 @@ func main() {
 	cmd.Flags().BoolVar(&instanceReportEnabled, "telemetry-instance-report", true, "Send an anonymous daily installation report on tagged releases (requires --telemetry)")
 	cmd.Flags().StringVar(&opts.Telemetry.URL, "telemetry-url", "", "URL of your own Umami analytics backend for console usage events (requires --telemetry-website-id)")
 	cmd.Flags().StringVar(&opts.Telemetry.WebsiteID, "telemetry-website-id", "", "Website ID in your own Umami analytics backend (requires --telemetry-url)")
+	cmd.Flags().StringVar(&opts.Notifications.WebhookURL, "notification-webhook-url", "", "Optional HTTP(S) webhook URL for signed lifecycle events such as member.invited")
+	cmd.Flags().StringVar(&opts.Notifications.WebhookSecretFile, "notification-webhook-secret-file", "", "File containing the HMAC signing secret for --notification-webhook-url (or set "+notifications.WebhookSecretEnv+")")
 
 	// Embedded kcp flags
 	cmd.Flags().BoolVar(&opts.EmbeddedKCP, "embedded-kcp", opts.EmbeddedKCP, "Run kcp in-process. The hub needs kcp: set this or --external-kcp-kubeconfig")

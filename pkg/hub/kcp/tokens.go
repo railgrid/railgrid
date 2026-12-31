@@ -19,7 +19,6 @@ package kcp
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -278,23 +277,7 @@ func (b *Bootstrapper) EnsureTokenMarkKey(ctx context.Context) error {
 }
 
 func ensureTokenMarkKey(ctx context.Context, client kubernetes.Interface) error {
-	secrets := client.CoreV1().Secrets(HubSystemNamespace)
-	if _, err := secrets.Get(ctx, TokenMarkKeySecret, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		return err
-	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return err
-	}
-	_, err := secrets.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: TokenMarkKeySecret, Namespace: HubSystemNamespace},
-		Type:       corev1.SecretTypeOpaque,
-		Data:       map[string][]byte{tokenMarkKeyField: key},
-	}, metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("creating the token mark key: %w", err)
-	}
-	return nil
+	return ensureSymmetricKeySecret(ctx, client, TokenMarkKeySecret, tokenMarkKeyField, "token mark key")
 }
 
 // tokenMarker marks Token ServiceAccounts.
@@ -324,13 +307,9 @@ func (b *Bootstrapper) tokenMarker(ctx context.Context) (tokenMarker, error) {
 }
 
 func readTokenMarker(ctx context.Context, client kubernetes.Interface) (tokenMarker, error) {
-	secret, err := client.CoreV1().Secrets(HubSystemNamespace).Get(ctx, TokenMarkKeySecret, metav1.GetOptions{})
+	key, err := readSymmetricKeySecret(ctx, client, TokenMarkKeySecret, tokenMarkKeyField, "token mark key")
 	if err != nil {
-		return tokenMarker{}, fmt.Errorf("reading the token mark key: %w", err)
-	}
-	key := secret.Data[tokenMarkKeyField]
-	if len(key) < 32 {
-		return tokenMarker{}, fmt.Errorf("the token mark key is malformed")
+		return tokenMarker{}, err
 	}
 	return tokenMarker{key: key}, nil
 }

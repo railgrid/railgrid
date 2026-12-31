@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // One Guestbook: the book (an object in kcp: its spec, status and
 // conditions), its entries (rows of the add-on's database, read with the
-// entries verb, newest first, a page at a time), a form to sign it (the sign
-// verb), and a question to the workspace's assistant about it.
+// entries verb, newest first, a page at a time), and a form to sign it (the
+// sign verb). Publishes passive view state for the floating Workspace
+// Assistant overlay.
 import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
@@ -14,11 +15,11 @@ import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { isKubeNotFound } from '@portal/portalkit/kube'
 import { toast } from '@portal/portalkit/toast'
 import { useWatchRefresh } from '@portal/portalkit/useWatch'
-import { Lock, LockOpen, MessageSquare, PenLine, Trash2 } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { Lock, LockOpen, PenLine, Trash2 } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { errorMessage, type GuestbooksAPI } from '../api'
 import { MAX_MESSAGE, guestbookStatus, statusTone, type Entry, type Guestbook } from '../addon'
-import { canAskAssistant, type AssistantEvent, type QuickstartContext } from '../context'
+import type { AssistantEvent, QuickstartContext } from '../context'
 import { askToDelete, remove } from './remove'
 
 const props = defineProps<{
@@ -124,13 +125,24 @@ watch(() => props.cited, event => {
   void loadEntries()
 })
 
-const showAsk = computed(() => canAskAssistant(props.ctx))
-// ask drafts a question about this book in the console's assistant; the
-// person reads it and sends it. The assistant reads the entries with the
-// add-on's tools.
-function ask() {
-  props.ctx.askAssistant?.(`Summarize what people wrote in the Guestbook "${props.name}" in this workspace${book.value?.spec?.title ? ` ("${book.value.spec.title}")` : ''}: ${total.value} entries so far. Who signed it, and what stands out?`)
+function publishViewState() {
+  const b = book.value
+  if (!b) {
+    props.ctx.publishViewState?.(null)
+    return
+  }
+  const location: Record<string, string | number | boolean> = {
+    resource: props.name.slice(0, 128),
+    closed: closed.value,
+    entries: total.value,
+  }
+  if (status.value) location.status = status.value.slice(0, 128)
+  const title = (b.spec?.title ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 128)
+  if (title) location.title = title
+  props.ctx.publishViewState?.({ mode: 'detail', location })
 }
+watch([book, status, closed, total, () => props.ctx], publishViewState, { immediate: true })
+onBeforeUnmount(() => props.ctx.publishViewState?.(null))
 
 async function toggleClosed() {
   toggling.value = true
@@ -158,7 +170,7 @@ async function destroy() {
 </script>
 
 <template>
-  <ResourceBackLink :href="href('guestbooks') ?? ''" @back="go('guestbooks', $event)">Guestbooks</ResourceBackLink>
+  <ResourceBackLink :href="href('guestbooks') ?? ''" @back="go('guestbooks')">Guestbooks</ResourceBackLink>
   <ResourcePage
     :title="book?.spec?.title || name"
     kind="Guestbook"
@@ -171,9 +183,6 @@ async function destroy() {
   >
     <template v-if="status" #status><StatusBadge :status="status" :tone="statusTone(status)" /></template>
     <template #actions>
-      <button v-if="showAsk" class="k-btn k-btn--ghost" type="button" :disabled="!book" @click="ask">
-        <MessageSquare :size="14" aria-hidden="true" /> Ask the assistant
-      </button>
       <button class="k-btn k-btn--ghost" type="button" :disabled="toggling || !book" @click="toggleClosed">
         <LockOpen v-if="closed" :size="14" aria-hidden="true" />
         <Lock v-else :size="14" aria-hidden="true" />

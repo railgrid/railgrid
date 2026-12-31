@@ -203,6 +203,9 @@ func (h *Handler) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if force := r.URL.Query().Get("force"); force == "1" || strings.EqualFold(force, "true") || r.URL.Query().Get("switch") == "1" {
 		options = append(options, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
 	}
+	if hint := strings.TrimSpace(r.URL.Query().Get("login_hint")); hint != "" && len(hint) <= 320 && identity.IsEmail(hint) {
+		options = append(options, oauth2.SetAuthURLParam("login_hint", hint))
+	}
 	authURL := h.oauth2Config.AuthCodeURL(state, options...)
 	http.Redirect(w, r, authURL, http.StatusFound)
 }

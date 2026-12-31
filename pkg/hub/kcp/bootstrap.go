@@ -65,7 +65,10 @@ type Bootstrapper struct {
 	transportErr  error
 	// uiKey is the last read of the key of the addresses of organizations'
 	// add-on scripts (addonui.go).
-	uiKey addonUIKey
+	uiKey cachedKey
+	// inviteKey is the last read of the HMAC key that signs /join/<token>
+	// invitation links (invitekey.go).
+	inviteKey cachedKey
 
 	// ineligibleSeeds caches settled (org, workspace, seed cutoff) tuples that
 	// do not qualify for an initialWorkspacesOnly seed so reconciles avoid

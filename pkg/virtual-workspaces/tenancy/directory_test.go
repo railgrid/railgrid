@@ -807,6 +807,9 @@ func TestWorkspaceDirectorySkipsOrphansAndRejectsAddonOrUnreadyWorkspaces(t *tes
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(rec.Body.String(), `"invited"`) {
+		t.Fatalf("directory response leaked internal invited field: %s", rec.Body.String())
+	}
 	if len(out.Members) != 2 {
 		t.Fatalf("expected 2 members (alice + pending invitee, no ghost), got %+v", out.Members)
 	}

@@ -169,6 +169,35 @@ func TestAddonUIDevelopment(t *testing.T) {
 	wantAccess(t, "a member, approved earlier", uiOf(t, e, "dev", "o1:team", widgets), extensionsv1alpha1.AddonUIAccessAuthorsOnly)
 }
 
+// When a development add-on's bundle cannot be read (e.g. while restarting),
+// the message explains that it may be rebuilding instead of blaming a stopped server.
+func TestAddonUIDevelopmentUnavailableMessage(t *testing.T) {
+	e, ui, widgets := uiEnv(t)
+	e.kcp.development["o1/"+widgets] = true
+	delete(ui.scripts, "o1/"+widgets)
+
+	devStatus := uiOf(t, e, "lead", "o1:team", widgets)
+	wantAccess(t, "development add-on unavailable (author)", devStatus, extensionsv1alpha1.AddonUIAccessUnavailable)
+	if !devStatus.Development {
+		t.Fatalf("expected Development=true, got %+v", devStatus)
+	}
+	if !strings.Contains(devStatus.Message, "development") || !strings.Contains(devStatus.Message, "rebuilding") {
+		t.Fatalf("expected dev rebuilding message, got %q", devStatus.Message)
+	}
+
+	// Non-authors see AuthorsOnly even when the development add-on's bundle is unavailable.
+	memberStatus := uiOf(t, e, "dev", "o1:team", widgets)
+	wantAccess(t, "development add-on unavailable (member)", memberStatus, extensionsv1alpha1.AddonUIAccessAuthorsOnly)
+
+	// Non-development add-ons keep the standard unavailable message.
+	e.kcp.development["o1/"+widgets] = false
+	prodStatus := uiOf(t, e, "lead", "o1:team", widgets)
+	wantAccess(t, "non-development add-on unavailable", prodStatus, extensionsv1alpha1.AddonUIAccessUnavailable)
+	if !strings.Contains(prodStatus.Message, "Is the add-on running?") {
+		t.Fatalf("expected standard unavailable message, got %q", prodStatus.Message)
+	}
+}
+
 // Another organization's people get nothing of the add-on, and a core
 // add-on has no access to decide.
 func TestAddonUIScope(t *testing.T) {

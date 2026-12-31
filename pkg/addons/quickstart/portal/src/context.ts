@@ -11,7 +11,10 @@ export type QuickstartContext = AddonContext
 // The assistant's fields are newer than the rest: a console without them
 // leaves them undefined, so every use goes through these two.
 
-// canAskAssistant reports whether the page may offer "Ask the assistant".
+// canAskAssistant reports whether the page may offer an explicit,
+// domain-specific action that drafts into the workspace assistant overlay.
+// Do not use it for generic "Ask the assistant" header buttons — publish
+// passive context via ctx.publishViewState(...) instead.
 export function canAskAssistant(ctx: QuickstartContext | null | undefined): boolean {
   return !!ctx && ctx.assistantAvailable === true && typeof ctx.askAssistant === 'function'
 }

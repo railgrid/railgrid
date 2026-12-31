@@ -306,3 +306,30 @@ test('generativeUIHost.ts and ui-guide.md stay free of stale secondary text hexe
   }
   assert.deepEqual(violations, [])
 })
+
+test('quickstart scaffolds avoid generic Ask the assistant header buttons and swallowed @back events', () => {
+  const quickstarts = ['quickstart', 'quickstart-database', 'quickstart-backend']
+  const violations = []
+  for (const addon of quickstarts) {
+    const viewsRoot = path.join(addonsRoot, addon, 'portal/src')
+    for (const file of walkFiles(viewsRoot)) {
+      if (isTestFile(file) || !file.endsWith('.vue')) continue
+      const template = fs.readFileSync(file, 'utf8').match(/<template(?:\s[^>]*)?>([\s\S]*)<\/template>/)?.[1] ?? ''
+      if (/Ask the assistant/i.test(template)) {
+        violations.push(`${rel(file)}: contains generic "Ask the assistant" button`)
+      }
+      if (/@back="go\([^")]*,\s*\$event\b/.test(template)) {
+        violations.push(`${rel(file)}: forwards @back $event into isPlainClick()-guarded go()`)
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})
+
+test('build-addon ui-guide.md documents WorkbenchHeader and all three add-on UI archetypes', () => {
+  const uiGuide = fs.readFileSync(path.join(addonsRoot, 'ai/builtinskills/build-addon/ui-guide.md'), 'utf8')
+  assert.match(uiGuide, /WorkbenchHeader/)
+  assert.match(uiGuide, /Standard CRUD \/ Resource/)
+  assert.match(uiGuide, /Chat-Native Full-Bleed/)
+  assert.match(uiGuide, /Non-Chat Full-Bleed Workbench/)
+})

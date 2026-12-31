@@ -18,6 +18,7 @@ package hub
 
 import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/module"
+	"github.com/railgrid/railgrid/pkg/hub/notifications"
 	"github.com/railgrid/railgrid/pkg/hub/telemetry"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/tenancy/quota"
 )
@@ -227,6 +228,10 @@ type Options struct {
 	// Telemetry configures anonymous console usage and daily instance
 	// reporting. The zero value is the default: on for tagged releases.
 	Telemetry telemetry.Config
+
+	// Notifications configures the optional signed HTTP webhook that receives
+	// lifecycle events such as member.invited.
+	Notifications notifications.Config
 }
 
 // NewOptions returns default Options.

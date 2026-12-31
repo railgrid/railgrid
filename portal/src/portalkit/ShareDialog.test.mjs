@@ -314,7 +314,7 @@ test('Precision Flat tokens and core version 77 are defined in stylesheets', asy
   ])
   assert.match(mainCSS, /--color-accent-ink:\s*#c2b2ff/)
   assert.match(mainCSS, /--color-accent-ink:\s*#4d2ec0/)
-  assert.match(uiCSS, /--railgrid-ui-core-version:\s*83;/)
+  assert.match(uiCSS, /--railgrid-ui-core-version:\s*84;/)
   assert.match(uiCSS, /\.k-share-well\s*\{/)
   assert.match(uiCSS, /\.k-share-link__action\s*\{/)
   assert.match(uiCSS, /\.k-share-link__subtext\s*\{/)

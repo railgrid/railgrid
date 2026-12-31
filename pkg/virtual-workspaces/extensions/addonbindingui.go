@@ -87,13 +87,22 @@ func (m *Manager) addonUIStatus(ctx context.Context, req *resource.Request, bind
 		return status, nil
 	}
 	status.Development = dev
+	if dev && !status.Author {
+		status.Access = extensionsv1alpha1.AddonUIAccessAuthorsOnly
+		status.Message = "This add-on is in development: its pages open only for its authors."
+		return status, nil
+	}
 	bundle, err := m.ui.Bundle(ctx, org, name)
 	if err != nil || bundle == nil {
 		if err != nil {
 			logger.Error(err, "Reading an add-on's micro-frontend")
 		}
 		status.Access = extensionsv1alpha1.AddonUIAccessUnavailable
-		status.Message = "The hub could not read this add-on's pages from its server. Is the add-on running?"
+		if dev {
+			status.Message = "This development add-on's server is currently unavailable — it may be rebuilding or restarting."
+		} else {
+			status.Message = "The hub could not read this add-on's pages from its server. Is the add-on running?"
+		}
 		return status, nil
 	}
 	status.Digest = bundle.Digest
@@ -112,9 +121,6 @@ func (m *Manager) addonUIStatus(ctx context.Context, req *resource.Request, bind
 			return status, nil
 		}
 		status.Access, status.Script = extensionsv1alpha1.AddonUIAccessAllowed, script
-	case dev:
-		status.Access = extensionsv1alpha1.AddonUIAccessAuthorsOnly
-		status.Message = "This add-on is in development: its pages open only for its authors."
 	case approved != "":
 		status.Access = extensionsv1alpha1.AddonUIAccessApprovalRequired
 		status.Message = "This add-on has changed since a workspace admin approved its pages. An admin has to approve the new version."

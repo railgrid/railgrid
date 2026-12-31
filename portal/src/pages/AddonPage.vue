@@ -35,6 +35,7 @@ import { Loader2 } from 'lucide-vue-next'
 import type { AddonContext, AddonTarget, AssistantOverlayMode } from '@/addons/addonContext'
 import { useAddonContextUser } from '@/addons/useAddonContextUser'
 import { createAddonFetch } from '@/addons/addonFetch'
+import { expectsAddonFullBleed } from '@/addons/addonFullBleed'
 import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKubeconfig'
 import { buildID, coreAddonScript, isOrganizationAddon, loadAddonScript, organizationAddonScript, type AddonScript } from '@/addons/addonScript'
@@ -42,10 +43,12 @@ import { resourceRouteCatalog } from '@/addons/addonResourceRoutes'
 import { AssistantHandlers, showAssistantPage } from '@/addons/assistantEvents'
 import { clearActiveAddonViewState, setActiveAddonViewState } from '@/addons/viewStateRegistry'
 import { chatHandoffKey, takeChatHandoff, takeChatHandoffPayload } from '@/addons/chatHandoff'
-import { POLL_INTERVAL_MS, addonUIStatus, approveAddonUIRequest, buildChange, type AddonUIStatus } from '@/addons/organizationAddonUI'
+import { buildDevServerFixDraft, fetchDevServerProcess, findDevAddonProject, isDevServerStopped, type DevAddonProcess } from '@/addons/devAddonDiagnostics'
+import { addonUIStatus, approveAddonUIRequest, buildChange, isUnavailableEscalated, nextPollIntervalMs, type AddonUIStatus } from '@/addons/organizationAddonUI'
 import { authFetch, notifySessionExpired } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
 import AddonLogo from '@/components/AddonLogo.vue'
+import AddonWorkbenchSkeleton from '@/components/addons/AddonWorkbenchSkeleton.vue'
 import AppLayout from '@/components/AppLayout.vue'
 import AIThreadsSkeleton from '@/agentkit/AIThreadsSkeleton.vue'
 import { useAgentThreadReturn } from '@/composables/useAgentThreadReturn'
@@ -57,6 +60,7 @@ import { kubeconfigURL, statusMessage } from '@/lib/tenancyApi'
 import { confirmDialog } from '@/portalkit/confirm'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import ResourceBackLink from '@/portalkit/ResourceBackLink.vue'
+import StatusBadge from '@/portalkit/StatusBadge.vue'
 import { toast } from '@/portalkit/toast'
 import { useAddonDocksStore } from '@/stores/addonDocks'
 import { useAddonsStore } from '@/stores/addons'
@@ -115,8 +119,27 @@ const buildNotice = ref('')
 const attached = ref(false)
 const fullBleed = ref(false)
 const overlayMode = ref<AssistantOverlayMode>('default')
-const gateBlocked = computed(() => !!gate.value && gate.value.access !== 'Allowed')
-const expectedCheckEnabled = computed(() => catalogReady.value && !!addon.value && !gateBlocked.value && !failure.value)
+// Transient state while an organization add-on's server is temporarily unavailable (e.g. rebuilding).
+const unavailableSince = ref<number | null>(null)
+const nowTick = ref(Date.now())
+const checking = ref(false)
+const devProject = ref('')
+const devServer = ref<DevAddonProcess | null>(null)
+let devProjectLookedUp = false
+let devDiagnosticsInFlight = false
+let pollInFlight = false
+
+const isUnavailable = computed(() => gate.value?.access === 'Unavailable')
+const isDevUnavailable = computed(() => Boolean(isUnavailable.value && gate.value?.development && gate.value?.author))
+const serverStopped = computed(() => isDevUnavailable.value && isDevServerStopped(devServer.value))
+const devServerLog = computed(() => (serverStopped.value ? (devServer.value?.logTail || '').trim() : ''))
+const unavailableEscalated = computed(() => isUnavailable.value && isUnavailableEscalated(unavailableSince.value, nowTick.value))
+const hasProjectsPage = computed(() => addons.withPages.some(row => row.name === AGENTS_ADDON))
+const projectHref = computed(() => scopePath(devProject.value ? `${PROJECTS_PATH}/${encodeURIComponent(devProject.value)}` : PROJECTS_PATH))
+const gateBlocked = computed(() =>
+  !!gate.value && gate.value.access !== 'Allowed' && !(attached.value && gate.value.access === 'Unavailable'),
+)
+const expectedCheckEnabled = computed(() => catalogReady.value && !!addon.value && !gateBlocked.value && !isUnavailable.value && !failure.value)
 const expectedObjectNotice = useExpectedObjectCheck(expectedCheckEnabled)
 const agentThreadReturn = useAgentThreadReturn()
 const claimedThreadReturn = shallowRef<{ element: HTMLElement; path: string; tokens: Set<symbol> } | null>(null)
@@ -131,12 +154,6 @@ function goBackToThread(): void {
   if (agentThreadReturn.value) void router.push(agentThreadReturn.value)
 }
 
-function expectsFullBleed(addonName: string, path: string): boolean {
-  if (addonName !== AGENTS_ADDON) return false
-  const [head, second] = path.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)
-  return head === 'threads' || (head === 'projects' && Boolean(second))
-}
-
 const attachedAddon = ref('')
 const unmounting = ref(false)
 const attachedForCurrentAddon = computed(() =>
@@ -149,7 +166,10 @@ const pendingFullBleed = computed(() =>
   !gateBlocked.value &&
   !addons.error &&
   (!catalogReady.value || (!!addon.value && !!cluster.value)) &&
-  expectsFullBleed(name.value, subPath.value),
+  expectsAddonFullBleed(name.value, subPath.value, addon.value),
+)
+const pendingNeutralWorkbenchSkeleton = computed(() =>
+  pendingFullBleed.value && name.value !== AGENTS_ADDON,
 )
 const pendingThreadsSkeleton = computed(() =>
   name.value === AGENTS_ADDON &&
@@ -182,7 +202,7 @@ const onAgentsStandaloneDetailRoute = computed(() => {
   return (head === 'projects' && !second) || (head === 'agents' && Boolean(second))
 })
 const showAddonHeader = computed(() =>
-  catalogReady.value && !!addon.value && !isFullBleed.value && !gateBlocked.value && !onAgentsStandaloneDetailRoute.value,
+  catalogReady.value && !!addon.value && !isFullBleed.value && (!gateBlocked.value || isDevUnavailable.value) && !onAgentsStandaloneDetailRoute.value,
 )
 let element: AddonElement | null = null
 // epoch ends a context: its fetch refuses once the page has moved on.
@@ -223,6 +243,9 @@ function detach() {
   fullBleed.value = false
   overlayMode.value = 'default'
   claimedThreadReturn.value = null
+  checking.value = false
+  devDiagnosticsInFlight = false
+  pollInFlight = false
   if (element) {
     element.railgridContext = null
     element.remove()
@@ -420,7 +443,78 @@ async function readUIStatus(): Promise<AddonUIStatus> {
   }
 }
 
+function clearUnavailableState() {
+  unavailableSince.value = null
+  devServer.value = null
+}
+
+function resetDevDiagnostics() {
+  clearUnavailableState()
+  devProject.value = ''
+  devProjectLookedUp = false
+  devDiagnosticsInFlight = false
+}
+
+function markUnavailable() {
+  const now = Date.now()
+  if (unavailableSince.value === null) unavailableSince.value = now
+  nowTick.value = now
+}
+
+async function refreshDevDiagnostics(current: number) {
+  if (!isDevUnavailable.value || !cluster.value || !name.value || devDiagnosticsInFlight) return
+  devDiagnosticsInFlight = true
+  try {
+    if (!devProjectLookedUp) {
+      const found = await findDevAddonProject(cluster.value, name.value, authFetch, ended.signal)
+      if (current !== epoch) return
+      devProject.value = found
+      devProjectLookedUp = true
+    }
+    if (!devProject.value) return
+    const proc = await fetchDevServerProcess(cluster.value, devProject.value, authFetch, ended.signal)
+    if (current !== epoch) return
+    const wasStopped = serverStopped.value
+    devServer.value = proc
+    if (wasStopped && !serverStopped.value) {
+      const now = Date.now()
+      unavailableSince.value = now
+      nowTick.value = now
+      schedulePoll()
+    } else if (!wasStopped && serverStopped.value) {
+      schedulePoll()
+    }
+  } finally {
+    if (current === epoch) devDiagnosticsInFlight = false
+  }
+}
+
+let pollTimer: ReturnType<typeof setTimeout> | undefined
+function clearPoll() {
+  if (pollTimer !== undefined) {
+    clearTimeout(pollTimer)
+    pollTimer = undefined
+  }
+}
+
+function schedulePoll() {
+  clearPoll()
+  if (unmounting.value || !organization.value || document.visibilityState !== 'visible') return
+  const delay = nextPollIntervalMs(gate.value?.access, unavailableEscalated.value, serverStopped.value)
+  pollTimer = setTimeout(() => {
+    pollTimer = undefined
+    void poll()
+  }, delay)
+}
+
+function askAssistantToFix() {
+  if (!assistantAvailable.value) return
+  const displayName = addon.value?.displayName ?? name.value
+  overlay.openWithDraft(buildDevServerFixDraft(displayName, devProject.value, devServerLog.value, MAX_ASSISTANT_DRAFT))
+}
+
 async function attach() {
+  clearPoll()
   detach()
   failure.value = ''
   if (!addon.value || !cluster.value || !mount.value) {
@@ -453,9 +547,17 @@ async function attach() {
       if (current !== epoch) return
       gate.value = status
       if (status.access !== 'Allowed') {
+        if (status.access === 'Unavailable') {
+          markUnavailable()
+          void refreshDevDiagnostics(current)
+        } else {
+          clearUnavailableState()
+        }
         loading.value = false
+        schedulePoll()
         return
       }
+      clearUnavailableState()
       script = organizationAddonScript(organization.value, name.value, status)
       if (!script) throw new Error('The hub answered with an address the console does not load add-on pages from.')
     } else {
@@ -467,6 +569,7 @@ async function attach() {
     if (current !== epoch) return
     failure.value = e instanceof Error ? e.message : 'The add-on\'s interface could not be loaded.'
     loading.value = false
+    if (organization.value) schedulePoll()
     return
   }
   if (current !== epoch || !mount.value) {
@@ -483,29 +586,99 @@ async function attach() {
   loading.value = false
   shownDigest.value = gate.value?.digest ?? ''
   hideFromAssistant = showAssistantPage(name.value, event => current === epoch && handlers.deliver(event))
+  if (organization.value) schedulePoll()
 }
 
 // poll asks the hub again about an organization's add-on: a new build is
-// loaded and swapped in, a build that may no longer be shown is taken down.
-// A failed ask changes nothing: the page keeps what it shows.
+// loaded and swapped in, a build that may no longer be shown is taken down,
+// and a temporary Unavailable keeps the current build mounted while retrying.
 async function poll() {
-  if (!organization.value || loading.value || approving.value || document.visibilityState !== 'visible') return
+  if (!organization.value || pollInFlight) return
+  if (loading.value || approving.value) {
+    schedulePoll()
+    return
+  }
+  if (document.visibilityState !== 'visible') return
   const current = epoch
+  pollInFlight = true
   let status: AddonUIStatus
   try {
     status = await readUIStatus()
   } catch {
+    if (current === epoch) {
+      pollInFlight = false
+      schedulePoll()
+    }
     return
   }
-  if (current !== epoch || loading.value) return
-  const change = buildChange(shownDigest.value, status)
-  if (change === 'keep' || (change === 'stop' && !attached.value && gate.value?.access === status.access && gate.value?.digest === status.digest)) {
-    gate.value = status
+  if (current !== epoch || loading.value) {
+    if (current === epoch) pollInFlight = false
     return
   }
-  const replacing = change === 'load' && attached.value
-  await attach()
-  if (replacing && attached.value) buildNotice.value = `Loaded a new version of ${addon.value?.displayName ?? name.value}.`
+  failure.value = ''
+  try {
+    const change = buildChange(shownDigest.value, status)
+    if (change === 'unavailable') {
+      gate.value = status
+      markUnavailable()
+      void refreshDevDiagnostics(current)
+      schedulePoll()
+      return
+    }
+    if (change === 'keep') {
+      gate.value = status
+      if (unavailableSince.value !== null) clearUnavailableState()
+      schedulePoll()
+      return
+    }
+    if (change === 'stop') {
+      if (!attached.value && status.access === 'Unavailable') {
+        gate.value = status
+        markUnavailable()
+        void refreshDevDiagnostics(current)
+        schedulePoll()
+        return
+      }
+      if (!attached.value && gate.value?.access === status.access && gate.value?.digest === status.digest) {
+        gate.value = status
+        schedulePoll()
+        return
+      }
+      clearUnavailableState()
+      await attach()
+      return
+    }
+    clearUnavailableState()
+    const replacing = attached.value
+    await attach()
+    if (replacing && attached.value) {
+      const label = addon.value?.displayName ?? name.value
+      buildNotice.value = `Loaded a new version of ${label}.`
+      toast('ok', `Loaded a new version of ${label}.`)
+    }
+  } finally {
+    if (current === epoch) pollInFlight = false
+  }
+}
+
+async function checkNow() {
+  if (checking.value || loading.value || pollInFlight) return
+  const current = epoch
+  checking.value = true
+  clearPoll()
+  if (!devProject.value) devProjectLookedUp = false
+  try {
+    if (attached.value || gate.value) {
+      await poll()
+    } else {
+      await attach()
+    }
+  } finally {
+    if (current === epoch) {
+      checking.value = false
+      if (!unmounting.value && organization.value && !loading.value) schedulePoll()
+    }
+  }
 }
 
 async function approve() {
@@ -533,7 +706,12 @@ async function approve() {
 }
 
 // A different add-on or workspace is a different element and a new context.
-watch([name, cluster, () => addon.value?.name, mount], () => void attach(), { immediate: true, flush: 'post' })
+watch([name, cluster, () => addon.value?.name, mount], (next, prev) => {
+  if (!prev || next[0] !== prev[0] || next[1] !== prev[1] || next[2] !== prev[2]) {
+    resetDevDiagnostics()
+  }
+  void attach()
+}, { immediate: true, flush: 'post' })
 // The same page moving on (its own routing, the theme, whether the
 // assistant is there) is the same element told again. The fetch stays: it
 // is for the same workspace.
@@ -566,17 +744,19 @@ watch([
   }
 })
 
-let pollTimer: ReturnType<typeof setInterval> | undefined
 function onVisibility() {
-  if (document.visibilityState === 'visible') void poll()
+  if (document.visibilityState === 'visible') {
+    clearPoll()
+    void poll()
+  }
 }
 onMounted(() => {
-  pollTimer = setInterval(() => void poll(), POLL_INTERVAL_MS)
   document.addEventListener('visibilitychange', onVisibility)
+  schedulePoll()
 })
 onBeforeUnmount(() => {
   unmounting.value = true
-  clearInterval(pollTimer)
+  clearPoll()
   document.removeEventListener('visibilitychange', onVisibility)
   detach()
 })
@@ -587,6 +767,7 @@ onBeforeUnmount(() => {
     <div class="addon-page" :class="isFullBleed ? 'flex h-full min-h-0 min-w-0 flex-col' : ''">
       <p class="sr-only" role="status">{{ buildNotice }}</p>
       <AIThreadsSkeleton v-if="!catalogReady && !addons.error && pendingFullBleed && pendingThreadsSkeleton" label="Loading threads…" />
+      <AddonWorkbenchSkeleton v-else-if="!catalogReady && !addons.error && pendingNeutralWorkbenchSkeleton" label="Loading…" />
       <div v-else-if="!catalogReady && !addons.error && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
         <span class="sr-only">Loading…</span>
         <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">
@@ -666,6 +847,7 @@ onBeforeUnmount(() => {
           @action="attach"
         />
         <AIThreadsSkeleton v-else-if="loading && !attached && pendingFullBleed && pendingThreadsSkeleton" :label="`Opening ${addon.displayName}…`" />
+        <AddonWorkbenchSkeleton v-else-if="loading && !attached && pendingNeutralWorkbenchSkeleton" :label="`Opening ${addon.displayName}…`" />
         <div v-else-if="loading && !attached && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
           <span class="sr-only">Opening {{ addon.displayName }}…</span>
           <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">
@@ -694,15 +876,107 @@ onBeforeUnmount(() => {
           <Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           Opening {{ addon.displayName }}…
         </div>
-        <template v-else-if="gate && gate.access !== 'Allowed'">
-          <InlineNotification
-            v-if="gate.access === 'Unavailable'"
-            tone="error"
-            :title="`Could not open ${addon.displayName}`"
-            :message="gate.message"
-            action-label="Retry"
-            @action="attach"
-          />
+        <template v-else-if="gate && gate.access !== 'Allowed' && !attached">
+          <template v-if="gate.access === 'Unavailable'">
+            <section v-if="serverStopped" class="k-card max-w-[580px] space-y-3.5 p-5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-[14px] font-semibold text-text-primary">{{ addon.displayName }}</h2>
+                <StatusBadge status="Server stopped" tone="danger" />
+              </div>
+              <p class="text-[13px] leading-relaxed text-text-secondary">
+                {{ devServerLog
+                  ? 'The add-on\'s server is not running. Its last log lines are below: fix the error (or ask the assistant to), and the sandbox will start it again on the next change.'
+                  : 'The add-on\'s server is not running. Fix the error or open its project to inspect the development logs, and the sandbox will start it again on the next change.' }}
+              </p>
+              <div v-if="devServerLog" class="space-y-1">
+                <p class="text-[12px] text-text-muted">Server log (last lines)</p>
+                <pre
+                  class="max-h-[220px] overflow-auto rounded-[6px] border border-border-subtle bg-surface-overlay px-2.5 py-2 font-mono text-[12px] leading-[1.45] whitespace-pre-wrap break-words text-text-primary"
+                  aria-label="Last lines of the add-on server's log"
+                >{{ devServerLog }}</pre>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  v-if="assistantAvailable"
+                  type="button"
+                  class="k-btn k-btn--primary k-btn--sm"
+                  @click="askAssistantToFix"
+                >
+                  Ask assistant
+                </button>
+                <router-link v-if="hasProjectsPage" :to="projectHref" class="k-btn k-btn--ghost k-btn--sm">Open project</router-link>
+                <button
+                  type="button"
+                  class="k-btn k-btn--ghost k-btn--sm"
+                  :disabled="checking || loading"
+                  :aria-busy="checking || loading"
+                  @click="checkNow"
+                >
+                  {{ checking || loading ? 'Checking…' : 'Check again' }}
+                </button>
+              </div>
+            </section>
+            <div
+              v-else-if="isDevUnavailable && !unavailableEscalated"
+              class="rounded-[6px] border border-dashed border-border-default px-6 py-12 text-center"
+              role="status"
+            >
+              <div class="inline-flex items-center justify-center gap-2 text-text-primary">
+                <Loader2 class="h-3.5 w-3.5 animate-spin text-accent motion-reduce:animate-none" aria-hidden="true" />
+                <h2 class="text-[13px] font-semibold">Waiting for {{ addon.displayName }}</h2>
+              </div>
+              <p class="mx-auto mt-1.5 max-w-md text-[12px] leading-relaxed text-text-secondary">
+                Its server is starting or rebuilding. This page will open here as soon as it is ready.
+              </p>
+              <div class="mt-4 flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  class="k-btn k-btn--ghost k-btn--sm"
+                  :disabled="checking || loading"
+                  :aria-busy="checking || loading"
+                  @click="checkNow"
+                >
+                  {{ checking || loading ? 'Checking…' : 'Check now' }}
+                </button>
+                <router-link v-if="hasProjectsPage" :to="projectHref" class="k-btn k-btn--ghost k-btn--sm">Open project</router-link>
+              </div>
+            </div>
+            <template v-else-if="isDevUnavailable && unavailableEscalated">
+              <InlineNotification
+                tone="warning"
+                :title="`${addon.displayName} is still unavailable`"
+                message="Its server has not answered yet. If a recent change did not build, open its project to check the development logs."
+                class="mb-3"
+              >
+                <template #actions>
+                  <router-link v-if="hasProjectsPage" :to="projectHref" class="k-btn k-btn--ghost k-btn--sm">Open project</router-link>
+                  <button
+                    type="button"
+                    class="k-btn k-btn--ghost k-btn--sm"
+                    :disabled="checking || loading"
+                    :aria-busy="checking || loading"
+                    @click="checkNow"
+                  >
+                    {{ checking || loading ? 'Checking…' : 'Check now' }}
+                  </button>
+                </template>
+              </InlineNotification>
+              <div class="rounded-[6px] border border-dashed border-border-default px-6 py-10 text-center">
+                <p class="mx-auto max-w-md text-[12px] text-text-secondary">
+                  Still checking in the background — this page will open once the server responds.
+                </p>
+              </div>
+            </template>
+            <InlineNotification
+              v-else
+              tone="error"
+              :title="`Could not open ${addon.displayName}`"
+              :message="gate.message"
+              action-label="Retry"
+              :action-busy="checking || loading"
+              @action="checkNow"
+            />
+          </template>
           <div v-else class="rounded-lg border border-dashed border-border-default px-4 py-10 text-center">
             <template v-if="approvalWaiting && gate.canApprove">
               <h1 class="text-[13px] font-semibold text-text-primary">Approve {{ addon.displayName }}'s pages</h1>
@@ -734,6 +1008,50 @@ onBeforeUnmount(() => {
             </template>
           </div>
         </template>
+        <InlineNotification
+          v-else-if="attached && isUnavailable"
+          :class="isFullBleed ? 'mx-4 mt-3 mb-2 shrink-0 sm:mx-8' : 'mb-3'"
+          :tone="serverStopped || unavailableEscalated ? 'warning' : 'info'"
+          :busy="!serverStopped && !unavailableEscalated"
+          :title="serverStopped
+            ? `${addon.displayName} server stopped`
+            : unavailableEscalated
+              ? `${addon.displayName} is still unavailable`
+              : isDevUnavailable
+                ? `${addon.displayName} is rebuilding`
+                : `Reconnecting to ${addon.displayName}`"
+          :message="serverStopped
+            ? 'The add-on server exited while rebuilding. Check the project logs or ask the assistant to fix it.'
+            : unavailableEscalated
+              ? 'Its server has not answered yet. This page will update once it responds.'
+              : isDevUnavailable
+                ? 'Its server is restarting. This page will update when it is back.'
+                : 'The hub temporarily lost contact with this add-on\'s server.'"
+          :action-label="isDevUnavailable ? '' : 'Check now'"
+          :action-busy="checking || loading"
+          @action="checkNow"
+        >
+          <template v-if="isDevUnavailable" #actions>
+            <button
+              v-if="serverStopped && assistantAvailable"
+              type="button"
+              class="k-btn k-btn--primary k-btn--sm"
+              @click="askAssistantToFix"
+            >
+              Ask assistant
+            </button>
+            <router-link v-if="hasProjectsPage" :to="projectHref" class="k-btn k-btn--ghost k-btn--sm">Open project</router-link>
+            <button
+              type="button"
+              class="k-btn k-btn--ghost k-btn--sm"
+              :disabled="checking || loading"
+              :aria-busy="checking || loading"
+              @click="checkNow"
+            >
+              {{ checking || loading ? 'Checking…' : 'Check now' }}
+            </button>
+          </template>
+        </InlineNotification>
         <InlineNotification
           v-else-if="authorNotice"
           :class="isFullBleed ? 'mx-4 mt-3 mb-2 shrink-0 sm:mx-8' : 'mb-3'"

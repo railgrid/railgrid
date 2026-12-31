@@ -114,6 +114,26 @@ test('an Addon becomes a catalog row', () => {
   assert.equal(api.addonRow({ metadata: { name: 'chat' }, spec: { ui: { group: 'chat.railgrid.ai', version: 'v1alpha1', dock: true } } }).dock, true)
   assert.equal(api.addonRow({ metadata: { name: 'chat' }, spec: { ui: { group: 'chat.railgrid.ai', version: 'v1alpha1', dock: 'true' } } }).dock, false)
   assert.equal(paged.dock, false)
+  // Full-bleed hints are preserved only when strictly boolean true.
+  const fullBleedRow = api.addonRow({ metadata: { name: 'studio' }, spec: { ui: {
+    group: 'studio.example.dev', version: 'v1alpha1',
+    pages: [
+      { displayName: 'Studio', path: 'studio', fullBleed: true },
+      { displayName: 'Projects', path: 'projects', fullBleed: 'true' },
+    ],
+    resourceRoutes: [
+      { resource: 'documents', pathTemplate: 'documents/documents/{name}', fullBleed: true },
+      { resource: 'items', fullBleed: 'true' },
+    ],
+  } } })
+  assert.deepEqual(fullBleedRow.pages, [
+    { displayName: 'Studio', path: 'studio', fullBleed: true },
+    { displayName: 'Projects', path: 'projects' },
+  ])
+  assert.deepEqual(fullBleedRow.resourceRoutes, [
+    { resource: 'documents', pathTemplate: 'documents/documents/{name}', fullBleed: true },
+    { resource: 'items', pathTemplate: '' },
+  ])
 })
 
 test('only an inline image is rendered as a logo, and only https as a link', () => {
