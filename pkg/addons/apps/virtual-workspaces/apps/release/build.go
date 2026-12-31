@@ -34,6 +34,7 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 )
 
@@ -117,6 +118,61 @@ func repositoryRef(p *appsv1alpha1.Project) string {
 	return strings.TrimSpace(p.Spec.Repository.RepositoryRef)
 }
 
+func projectBranch(p *appsv1alpha1.Project) string {
+	if p == nil || p.Spec.Repository == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.Spec.Repository.Branch)
+}
+
+func projectPathOf(p *appsv1alpha1.Project) string {
+	if p == nil || p.Spec.Repository == nil {
+		return "."
+	}
+	norm, err := workspace.NormalizeRepoPath(p.Spec.Repository.Path)
+	if err != nil || norm == "" {
+		return "."
+	}
+	return norm
+}
+
+func projectClosureOf(p *appsv1alpha1.Project) workspace.ClosureSpec {
+	if p == nil || p.Spec.Repository == nil {
+		return workspace.ClosureSpec{Path: "."}
+	}
+	return workspace.ClosureSpec{
+		Path:         projectPathOf(p),
+		IncludePaths: p.Spec.Repository.IncludePaths,
+		WorkflowFile: p.Spec.Repository.WorkflowFile,
+	}
+}
+
+// packagePrefixFor returns the effective GHCR package prefix (under owner/)
+// for matching published component packages.
+//   - Explicit spec.repository.packagePrefix wins.
+//   - When path != ".", default is "<repo>/<project>".
+//   - When path == ".", default is "<repo>" (matching "<repo>/<component>" or "<component>").
+func packagePrefixFor(p *appsv1alpha1.Project) string {
+	if p == nil || p.Spec.Repository == nil {
+		return ""
+	}
+	if explicit := strings.Trim(strings.TrimSpace(p.Spec.Repository.PackagePrefix), "/"); explicit != "" {
+		return explicit
+	}
+	repo := strings.Trim(strings.TrimSpace(p.Spec.Repository.RepositoryRef), "/")
+	if projectPathOf(p) != "." && strings.TrimSpace(p.Name) != "" {
+		if repo != "" {
+			return repo + "/" + strings.TrimSpace(p.Name)
+		}
+		return strings.TrimSpace(p.Name)
+	}
+	return repo
+}
+
+func isSubpathProject(p *appsv1alpha1.Project) bool {
+	return projectPathOf(p) != "."
+}
+
 func listOf(kind string) *unstructured.UnstructuredList {
 	list := &unstructured.UnstructuredList{}
 	list.SetAPIVersion(codev1alpha1.SchemeGroupVersion.String())
@@ -135,14 +191,21 @@ func listPackages(ctx context.Context, reader client.Reader, repository string) 
 }
 
 // imagesFromPackages maps each component to its image tagged for commit.
+// When packagePrefix is non-empty and strict is true (subpath or explicit
+// prefix), only packages matching "<packagePrefix>/<component>" match so
+// sibling monorepo projects never collide on shared component names like "web".
 func imagesFromPackages(items []unstructured.Unstructured, repository string, components []buildComponent, commit string) map[string]imageRef {
+	return imagesFromPackagesWithPrefix(items, repository, "", false, components, commit)
+}
+
+func imagesFromPackagesWithPrefix(items []unstructured.Unstructured, repository, packagePrefix string, strict bool, components []buildComponent, commit string) map[string]imageRef {
 	repository, commit = strings.TrimSpace(repository), strings.TrimSpace(commit)
 	out := make(map[string]imageRef, len(components))
 	if repository == "" || commit == "" {
 		return out
 	}
 	for _, comp := range components {
-		pkg := packageForComponent(items, comp.Name, repository)
+		pkg := packageForComponent(items, comp.Name, repository, packagePrefix, strict)
 		if pkg == nil {
 			continue
 		}
@@ -174,8 +237,27 @@ func validDigest(value string) bool {
 }
 
 // packageForComponent is the repository's Package the build published the
-// component as: "<repo>/<component>", or the component's name.
-func packageForComponent(items []unstructured.Unstructured, component, repository string) *unstructured.Unstructured {
+// component as: "<packagePrefix>/<component>" when strict (subpath or explicit
+// packagePrefix), else "<repo>/<component>" or the component's name.
+func packageForComponent(items []unstructured.Unstructured, component, repository, packagePrefix string, strict bool) *unstructured.Unstructured {
+	prefix := strings.Trim(strings.TrimSpace(packagePrefix), "/")
+	if prefix != "" {
+		exact := prefix + "/" + component
+		suffix := "/" + exact
+		for i := range items {
+			if !buildrun.BelongsToRepository(&items[i], repository) {
+				continue
+			}
+			name, _, _ := unstructured.NestedString(items[i].Object, "status", "packageName")
+			name = strings.Trim(strings.TrimSpace(name), "/")
+			if name == exact || strings.HasSuffix(name, suffix) {
+				return &items[i]
+			}
+		}
+		if strict {
+			return nil
+		}
+	}
 	suffix := "/" + component
 	for i := range items {
 		if !buildrun.BelongsToRepository(&items[i], repository) {
@@ -227,7 +309,7 @@ func CheckBuild(ctx context.Context, reader client.Reader, p *appsv1alpha1.Proje
 	if len(components) == 0 {
 		return BuildCheck{Status: "unsupported", Note: "the project's template declares no launchable build components"}, nil
 	}
-	commit, err := buildrun.CurrentCommitSHA(ctx, reader, repositoryRef(p))
+	commit, err := buildrun.CurrentCommitSHAForClosure(ctx, reader, repositoryRef(p), projectBranch(p), projectClosureOf(p))
 	if err != nil {
 		return BuildCheck{}, err
 	}
@@ -258,7 +340,8 @@ func checkBuildForCommit(ctx context.Context, reader client.Reader, p *appsv1alp
 		if err != nil {
 			return BuildCheck{}, err
 		}
-		images = imagesFromPackages(packages, repository, components, commit)
+		strict := isSubpathProject(p) || (p != nil && p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.PackagePrefix) != "")
+		images = imagesFromPackagesWithPrefix(packages, repository, packagePrefixFor(p), strict, components, commit)
 	}
 	result := BuildCheck{CommitSHA: commit}
 	result.Components, result.Missing = releaseComponents(components, images)

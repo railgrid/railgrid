@@ -160,7 +160,7 @@ func Catalog(ctx context.Context, files *workspace.FileStore, c client.Client, c
 	disable := false
 	if files != nil {
 		var err error
-		activations, _, err = readMetadata(withLedger(ctx, c), files, workspace.Scope{Cluster: cluster, ProjectName: p.Name, ProjectUID: string(p.UID)})
+		activations, _, err = readMetadataAt(withLedger(ctx, c), files, workspace.Scope{Cluster: cluster, ProjectName: p.Name, ProjectUID: string(p.UID)}, projectMetadataPath(p))
 		disable = err != nil
 	}
 	return aiskills.Resolve(ctx, aiskills.ResolveOptions{

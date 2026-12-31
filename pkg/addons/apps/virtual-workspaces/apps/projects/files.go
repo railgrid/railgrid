@@ -33,6 +33,8 @@ import (
 	"strconv"
 	"strings"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
@@ -85,8 +87,24 @@ func (f fileContent) bytes() ([]byte, error) {
 	return codecommit.DecodeContent(f.Content, f.Encoding)
 }
 
-// listFiles is GET projects/{project}/files: every file of the working copy,
-// a sorted path list with sizes.
+// fileEntryView extends workspace.FileInfo with monorepo ownership metadata.
+type fileEntryView struct {
+	Path         string `json:"path"`
+	Size         int64  `json:"size,omitempty"`
+	Ownership    string `json:"ownership,omitempty"`
+	OwnerProject string `json:"ownerProject,omitempty"`
+}
+
+type listFilesView struct {
+	Files     []fileEntryView `json:"files"`
+	Truncated bool            `json:"truncated,omitempty"`
+	Limit     int             `json:"limit,omitempty"`
+	Scope     string          `json:"scope,omitempty"`
+}
+
+// listFiles is GET projects/{project}/files: defaults to the Project's closure
+// (path + includePaths + workflowFile); pass ?scope=workspace to browse the
+// full shared SourceWorkspace. Each entry reports ownership metadata.
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	p, files, ctx, ok := s.fileCall(w, r, call)
 	if !ok {
@@ -114,7 +132,31 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, call verbs.Ca
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	verbs.WriteResult(w, r, call, list)
+	listScope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	if listScope != "workspace" {
+		listScope = "closure"
+	}
+	closure := projectClosureOf(p)
+	siblings, _ := listSiblingProjects(ctx, call.Workspace.Client, p)
+	entries := make([]fileEntryView, 0, len(list.Files))
+	for _, f := range list.Files {
+		own, owner := classifyOwnership(closure, siblings, f.Path)
+		if listScope != "workspace" && closure.Path != "." && !closure.InClosure(f.Path) {
+			continue
+		}
+		entries = append(entries, fileEntryView{
+			Path:         f.Path,
+			Size:         f.Size,
+			Ownership:    own,
+			OwnerProject: owner,
+		})
+	}
+	verbs.WriteResult(w, r, call, listFilesView{
+		Files:     entries,
+		Truncated: list.Truncated,
+		Limit:     list.Limit,
+		Scope:     listScope,
+	})
 }
 
 // readFile is GET projects/{project}/files-content?path=: one file, bounded,
@@ -278,6 +320,10 @@ func (s *Server) writeFile(w http.ResponseWriter, r *http.Request, call verbs.Ca
 	if !ok {
 		return
 	}
+	if verr := checkWriteBoundary(ctx, call.Workspace.Client, p, filePath); verr != nil {
+		verbs.WriteError(w, r, call, verr)
+		return
+	}
 	opts := workspace.PutOptions{Path: filePath, Data: data, CreateOnly: createOnly}
 	if !createOnly {
 		opts.ExpectedVersion = expected
@@ -307,6 +353,10 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request, call verbs.C
 	}
 	p, files, ctx, ok := s.fileWriteCall(w, r, call)
 	if !ok {
+		return
+	}
+	if verr := checkWriteBoundary(ctx, call.Workspace.Client, p, filePath); verr != nil {
+		verbs.WriteError(w, r, call, verr)
 		return
 	}
 	if _, err := files.DeleteFile(ctx, scopeOf(call, p), workspace.DeleteOptions{Path: filePath, ExpectedVersion: expected}); err != nil {
@@ -387,6 +437,10 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 			verbs.WriteError(w, r, call, verbs.BadRequest("%v", err))
 			return
 		}
+		if verr := checkWriteBoundary(ctx, call.Workspace.Client, p, target); verr != nil {
+			verbs.WriteError(w, r, call, verr)
+			return
+		}
 		if seen[target] {
 			verbs.WriteError(w, r, call, verbs.BadRequest("upload contains %q more than once", target))
 			return
@@ -462,6 +516,31 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 		results = append(results, fileWriteView{Path: result.Path, Size: result.Size, Version: result.Version, Binary: result.Binary})
 	}
 	verbs.WriteResult(w, r, call, map[string]any{"files": results})
+}
+
+// checkWriteBoundary enforces monorepo closure write boundaries: writes are
+// allowed to p.path/**, p.includePaths, and p.workflowFile. Writes targeting a
+// sibling Project's owned path return HTTP 409 Conflict with code
+// OwnedBySiblingProject so callers/agents target the sibling Project directly.
+func checkWriteBoundary(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project, filePath string) *verbs.Error {
+	closure := projectClosureOf(p)
+	if closure.Path == "." {
+		return nil
+	}
+	siblings, err := listSiblingProjects(ctx, reader, p)
+	if err != nil {
+		return verbs.AsError(err)
+	}
+	allowed, owner, reason := closure.allowsWrite(siblings, filePath)
+	if allowed {
+		return nil
+	}
+	if owner != "" {
+		return verbs.Errorf(http.StatusConflict, "OwnedBySiblingProject", "%s", reason).
+			WithConflict(&verbs.Conflict{Code: "OwnedBySiblingProject", Path: filePath, ChangedFiles: []string{filePath}})
+	}
+	return verbs.Errorf(http.StatusConflict, "OutsideProjectClosure", "%s", reason).
+		WithConflict(&verbs.Conflict{Code: "OutsideProjectClosure", Path: filePath, ChangedFiles: []string{filePath}})
 }
 
 // fileCall is a read of the working copy: the Project, the store and a

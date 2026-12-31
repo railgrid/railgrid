@@ -113,7 +113,7 @@ func (s *Server) projectCheckpoints(ctx context.Context, call verbs.Call, p *app
 	if p.Spec.Template != nil {
 		templateName = strings.TrimSpace(p.Spec.Template.Name)
 	}
-	repo := projectRepository(ctx, c, p)
+	repo := projectRepositoryWithHistory(ctx, c, call.Cluster, s.opts.History, p)
 
 	template := templateCheckpoint(templateName)
 	git := gitCheckpoint(repo)
@@ -206,24 +206,28 @@ func sourceCheckpoint(repo *repositoryView, gitState string) checkpoint {
 }
 
 // buildWorkflowCheckpoint blocks a committed source whose working copy has no
-// copy of the workflow the Template declares: the commits are real, but
-// nothing builds an image from them, which otherwise only shows as a
-// promotion that stays at build=none.
+// copy of the Project's build workflow at the SourceWorkspace root (its
+// configured workflowFile, default .github/workflows/build-<project>.yaml for
+// subpath Projects, or the Template's BuildWorkflowPath for root Projects).
 func (s *Server) buildWorkflowCheckpoint(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, templateName string, cp checkpoint) checkpoint {
 	if s.opts.Files == nil {
 		return cp
 	}
 	info, err := readTemplate(ctx, call.Workspace.Client, templateName)
-	if err != nil || info.BuildWorkflowPath == "" {
+	if err != nil {
 		return cp
 	}
-	want := path.Clean(strings.TrimPrefix(info.BuildWorkflowPath, "/"))
+	opts := subpathOptionsOf(p)
+	if info.BuildWorkflowPath == "" && strings.TrimSpace(opts.WorkflowFile) == "" {
+		return cp
+	}
+	want := opts.EffectiveWorkflowFile(info.BuildWorkflowPath)
 	files, err := s.opts.Files.ListFiles(withLedger(ctx, call.Workspace.Client), scopeOf(call, p), workspace.ListOptions{})
 	if err != nil || files.Truncated {
 		return cp
 	}
 	for _, f := range files.Files {
-		if path.Clean(f.Path) == want {
+		if path.Clean(strings.TrimPrefix(f.Path, "./")) == want {
 			return cp
 		}
 	}
@@ -232,7 +236,7 @@ func (s *Server) buildWorkflowCheckpoint(ctx context.Context, call verbs.Call, p
 		hint = " (" + info.ScaffoldRepo + ")"
 	}
 	cp.State = checkpointBlocked
-	cp.Reason = "The repository has no " + want + ", the build workflow template " + templateName + " declares; nothing builds an image until it exists."
+	cp.Reason = "The repository has no " + want + ", the build workflow for project " + p.Name + "; nothing builds an image until it exists."
 	cp.Remediation = &checkpointRemediation{
 		Kind:    fixManual,
 		Message: "Add the template's workflow: POST the project's scaffold verb (it seeds only the missing workflow into a non-empty workspace), or commit the file from the scaffold repository" + hint + ".",
