@@ -20,6 +20,7 @@ import {
   type DevelopmentTemplate,
   type ProjectView,
 } from '../../projectsApi'
+import { safeExternalHref } from '../../chat/delegatedWorkbench'
 import type { AppStore } from '../../store'
 import AgentsWorkbenchSection from '../AgentsWorkbenchSection.vue'
 
@@ -37,6 +38,9 @@ const templates = ref<DevelopmentTemplate[]>([])
 const templatesError = ref('')
 const selectedTemplate = ref('')
 const loading = ref(false)
+const loadError = ref('')
+const monorepoLoaded = ref(false)
+const projectConditions = ref<Array<{ type: string; status: string; reason?: string; message?: string }>>([])
 const saving = ref(false)
 const savingMonorepo = ref(false)
 const savingTemplate = ref(false)
@@ -91,7 +95,7 @@ function monorepoSnapshot(): string {
 }
 
 const isMonorepoDirty = computed(() =>
-  Boolean(initialMonorepoSnapshot.value) && monorepoSnapshot() !== initialMonorepoSnapshot.value,
+  monorepoLoaded.value && Boolean(initialMonorepoSnapshot.value) && monorepoSnapshot() !== initialMonorepoSnapshot.value,
 )
 
 const syncConflict = computed(() => Boolean(projectView.value?.sourceWorkspace?.syncConflict))
@@ -101,16 +105,21 @@ const sourceWorkspaceRef = computed(() =>
 )
 const attachedProjectCount = computed(() => {
   const attached = projectView.value?.sourceWorkspace?.attachedProjects
-  if (Array.isArray(attached)) return attached.length
-  return typeof attached === 'number' ? attached : 0
+  return Array.isArray(attached) ? attached.length : 0
 })
+const safePullRequestURL = computed(() =>
+  safeExternalHref(projectView.value?.sourceWorkspace?.pullRequestURL),
+)
 const syncConflictMessage = computed(() => {
   const paths = conflictPaths.value
-  const prURL = projectView.value?.sourceWorkspace?.pullRequestURL?.trim()
-  const base = paths.length
+  return paths.length
     ? `Auto-publish is paused due to upstream conflicts in: ${paths.join(', ')}.`
     : 'Auto-publish is paused because the shared SourceWorkspace diverged from upstream.'
-  return prURL ? `${base} Review PR: ${prURL}` : base
+})
+const sourceWorkspaceConditionError = computed(() => {
+  if (syncConflict.value) return ''
+  const cond = projectConditions.value.find(c => c.type === 'SourceWorkspaceReady' && c.status === 'False')
+  return cond?.message?.trim() || cond?.reason?.trim() || ''
 })
 
 let loadSerial = 0
@@ -218,19 +227,28 @@ async function load(): Promise<void> {
     const viewRepo = viewRes.status === 'fulfilled' ? viewRes.value.repository : undefined
     const objDev = objRes.status === 'fulfilled' ? objRes.value.spec?.development : undefined
     const viewDev = viewRes.status === 'fulfilled' ? viewRes.value.development : undefined
-    hasRepository.value = Boolean(viewRepo?.ref?.trim() || objRepo?.repositoryRef?.trim())
-    if (!wasMonorepoDirty) {
-      repoBranch.value = (viewRepo?.branch ?? objRepo?.branch ?? '').trim()
-      repoPath.value = (viewRepo?.path ?? objRepo?.path ?? '.').trim() || '.'
-      repoIncludePaths.value = (viewRepo?.includePaths ?? objRepo?.includePaths ?? []).join('\n')
-      repoPublishMode.value = (viewRepo?.publishMode ?? objRepo?.publishMode) === 'pullRequest' ? 'pullRequest' : 'direct'
-      repoBaseBranch.value = (viewRepo?.baseBranch ?? objRepo?.baseBranch ?? '').trim()
-      repoWorkflowFile.value = (viewRepo?.workflowFile ?? objRepo?.workflowFile ?? '').trim()
-      repoPackagePrefix.value = (viewRepo?.packagePrefix ?? objRepo?.packagePrefix ?? '').trim()
-      devInstallCommand.value = (viewDev?.installCommand ?? objDev?.installCommand ?? '').trim()
-      devStartCommand.value = (viewDev?.startCommand ?? objDev?.startCommand ?? '').trim()
-      devWatchPaths.value = (viewDev?.watchPaths ?? objDev?.watchPaths ?? []).join('\n')
-      initialMonorepoSnapshot.value = monorepoSnapshot()
+    projectConditions.value = objRes.status === 'fulfilled' ? (objRes.value.status?.conditions ?? []) : []
+
+    if (objRes.status === 'rejected' && viewRes.status === 'rejected') {
+      const reason = viewRes.reason ?? objRes.reason
+      loadError.value = reason instanceof Error ? reason.message : 'Could not load project settings.'
+    } else {
+      loadError.value = ''
+      monorepoLoaded.value = true
+      hasRepository.value = Boolean(viewRepo?.ref?.trim() || objRepo?.repositoryRef?.trim())
+      if (!wasMonorepoDirty) {
+        repoBranch.value = (viewRepo?.branch ?? objRepo?.branch ?? '').trim()
+        repoPath.value = (viewRepo?.path ?? objRepo?.path ?? '.').trim() || '.'
+        repoIncludePaths.value = (viewRepo?.includePaths ?? objRepo?.includePaths ?? []).join('\n')
+        repoPublishMode.value = (viewRepo?.publishMode ?? objRepo?.publishMode) === 'pullRequest' ? 'pullRequest' : 'direct'
+        repoBaseBranch.value = (viewRepo?.baseBranch ?? objRepo?.baseBranch ?? '').trim()
+        repoWorkflowFile.value = (viewRepo?.workflowFile ?? objRepo?.workflowFile ?? '').trim()
+        repoPackagePrefix.value = (viewRepo?.packagePrefix ?? objRepo?.packagePrefix ?? '').trim()
+        devInstallCommand.value = (viewDev?.installCommand ?? objDev?.installCommand ?? '').trim()
+        devStartCommand.value = (viewDev?.startCommand ?? objDev?.startCommand ?? '').trim()
+        devWatchPaths.value = (viewDev?.watchPaths ?? objDev?.watchPaths ?? []).join('\n')
+        initialMonorepoSnapshot.value = monorepoSnapshot()
+      }
     }
 
     if (tmplRes.status === 'fulfilled') {
@@ -262,6 +280,10 @@ watch([() => props.projectName, () => props.api.cluster], () => {
   loadSerial++
   templateActionSeq++
   loading.value = false
+  loadError.value = ''
+  monorepoLoaded.value = false
+  projectConditions.value = []
+  savingMonorepo.value = false
   savingTemplate.value = false
   detectingTemplate.value = false
   uid.value = ''
@@ -378,7 +400,8 @@ async function autoDetectTemplate(): Promise<void> {
 
 async function saveMonorepo(): Promise<void> {
   const targetProject = props.projectName
-  if (!targetProject || savingMonorepo.value || !isMonorepoDirty.value) return
+  const targetCluster = props.api.cluster
+  if (!targetProject || !monorepoLoaded.value || savingMonorepo.value || !isMonorepoDirty.value) return
   savingMonorepo.value = true
   const targetUID = uid.value || undefined
   const includePaths = parsePathList(repoIncludePaths.value)
@@ -406,18 +429,20 @@ async function saveMonorepo(): Promise<void> {
         : null,
     }
     await updateProjectMonorepoConfig(props.api.ctx, targetProject, patch, targetUID)
-    if (unmounted) return
-    if (props.projectName === targetProject) {
-      initialMonorepoSnapshot.value = monorepoSnapshot()
-    }
+    if (unmounted || props.projectName !== targetProject || props.api.cluster !== targetCluster) return
+    initialMonorepoSnapshot.value = monorepoSnapshot()
     await props.store.refresh('projects')
-    if (unmounted) return
+    if (unmounted || props.projectName !== targetProject || props.api.cluster !== targetCluster) return
     toast('ok', 'Repository and development settings updated.')
     void load()
   } catch (err) {
-    if (!unmounted) toast('error', err instanceof Error ? err.message : 'Could not save repository settings.')
+    if (!unmounted && props.projectName === targetProject && props.api.cluster === targetCluster) {
+      toast('error', err instanceof Error ? err.message : 'Could not save repository settings.')
+    }
   } finally {
-    if (!unmounted) savingMonorepo.value = false
+    if (!unmounted && props.projectName === targetProject && props.api.cluster === targetCluster) {
+      savingMonorepo.value = false
+    }
   }
 }
 
@@ -484,10 +509,33 @@ async function remove(): Promise<void> {
     :description="`Manage identity, source runtime, and lifecycle for ${projectName}.`"
   >
     <InlineNotification
+      v-if="loadError"
+      tone="error"
+      title="Could not load project settings"
+      :message="loadError"
+      action-label="Retry"
+      @action="load"
+    />
+
+    <InlineNotification
       v-if="syncConflict"
       tone="warning"
       title="SourceWorkspace sync conflict"
       :message="syncConflictMessage"
+      action-label="Refresh"
+      @action="load"
+    />
+    <p v-if="syncConflict && safePullRequestURL" class="muted agents-kv-sub">
+      Review conflict PR:
+      <a :href="safePullRequestURL" target="_blank" rel="noopener noreferrer">
+        <code>{{ projectView?.sourceWorkspace?.pullRequestRef || safePullRequestURL }}</code>
+      </a>
+    </p>
+    <InlineNotification
+      v-else-if="sourceWorkspaceConditionError"
+      tone="warning"
+      title="SourceWorkspace attention needed"
+      :message="sourceWorkspaceConditionError"
       action-label="Refresh"
       @action="load"
     />
@@ -695,12 +743,12 @@ async function remove(): Promise<void> {
           <button
             type="submit"
             class="k-btn k-btn--primary"
-            :disabled="savingMonorepo || loading || !isMonorepoDirty"
+            :disabled="savingMonorepo || loading || !monorepoLoaded || !isMonorepoDirty"
             data-monorepo-settings-save
           >
             <Loader2 v-if="savingMonorepo" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
             <Check v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
-            <span>{{ savingMonorepo ? 'Saving…' : 'Save repository settings' }}</span>
+            <span>{{ savingMonorepo ? 'Saving…' : (hasRepository ? 'Save repository settings' : 'Save development overrides') }}</span>
           </button>
         </div>
       </form>

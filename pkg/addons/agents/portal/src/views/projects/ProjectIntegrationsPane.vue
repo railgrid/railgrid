@@ -9,6 +9,7 @@ import {
   getProjectView,
   type ProjectView,
 } from '../../projectsApi'
+import { safeExternalHref } from '../../chat/delegatedWorkbench'
 import { useProjectAuthentication } from './useProjectAuthentication'
 import type { AppStore } from '../../store'
 import { useStoreRevision } from '../../vue/runtime'
@@ -52,14 +53,20 @@ const visibilityLabel = computed(() => {
 })
 
 const syncConflict = computed(() => Boolean(projectView.value?.sourceWorkspace?.syncConflict))
+const safePullRequestURL = computed(() =>
+  safeExternalHref(projectView.value?.sourceWorkspace?.pullRequestURL),
+)
 const syncConflictMessage = computed(() => {
   const paths = projectView.value?.sourceWorkspace?.conflictPaths ?? []
-  const prURL = projectView.value?.sourceWorkspace?.pullRequestURL?.trim()
-  const base = paths.length
+  return paths.length
     ? `Auto-publish paused due to upstream conflicts in: ${paths.join(', ')}.`
     : 'Auto-publish paused because the shared SourceWorkspace diverged from upstream.'
-  return prURL ? `${base} Review PR: ${prURL}` : base
 })
+const hasDevOverrides = computed(() => Boolean(
+  devOverrides.value?.installCommand
+  || devOverrides.value?.startCommand
+  || devOverrides.value?.watchPaths?.length,
+))
 const repoPath = computed(() => projectView.value?.repository?.path?.trim() || '.')
 const repoBranch = computed(() =>
   projectView.value?.repository?.branch?.trim() || projectView.value?.sourceWorkspace?.branch?.trim() || '',
@@ -233,7 +240,7 @@ watch([() => props.projectName, () => props.active], ([name, active]) => {
             <code>{{ repoIncludePaths.join(', ') }}</code>
           </span>
         </div>
-        <div class="agents-project-kv__row">
+        <div v-if="projectView?.repository?.ref" class="agents-project-kv__row">
           <span class="agents-project-kv__label">Publish mode</span>
           <span class="agents-project-kv__value">
             <StatusBadge
@@ -245,14 +252,14 @@ watch([() => props.projectName, () => props.active], ([name, active]) => {
             </span>
           </span>
         </div>
-        <div v-if="projectView?.sourceWorkspace?.pullRequestURL" class="agents-project-kv__row">
+        <div v-if="safePullRequestURL" class="agents-project-kv__row">
           <span class="agents-project-kv__label">Open pull request</span>
           <a
-            :href="projectView.sourceWorkspace.pullRequestURL"
+            :href="safePullRequestURL"
             target="_blank"
             rel="noopener noreferrer"
             class="agents-project-kv__value"
-          ><code>{{ projectView.sourceWorkspace.pullRequestRef || 'View PR' }}</code></a>
+          ><code>{{ projectView?.sourceWorkspace?.pullRequestRef || 'View PR' }}</code></a>
         </div>
         <div v-if="repoWorkflowFile" class="agents-project-kv__row">
           <span class="agents-project-kv__label">CI workflow file</span>
@@ -262,12 +269,14 @@ watch([() => props.projectName, () => props.active], ([name, active]) => {
           <span class="agents-project-kv__label">Package prefix</span>
           <code>{{ repoPackagePrefix }}</code>
         </div>
-        <div v-if="devOverrides?.installCommand || devOverrides?.startCommand" class="agents-project-kv__row">
+        <div v-if="hasDevOverrides" class="agents-project-kv__row">
           <span class="agents-project-kv__label">Dev overrides</span>
           <span class="agents-project-kv__value">
-            <code v-if="devOverrides.installCommand">{{ devOverrides.installCommand }}</code>
-            <span v-if="devOverrides.installCommand && devOverrides.startCommand" class="muted"> · </span>
-            <code v-if="devOverrides.startCommand">{{ devOverrides.startCommand }}</code>
+            <code v-if="devOverrides?.installCommand">{{ devOverrides.installCommand }}</code>
+            <span v-if="devOverrides?.installCommand && (devOverrides?.startCommand || devOverrides?.watchPaths?.length)" class="muted"> · </span>
+            <code v-if="devOverrides?.startCommand">{{ devOverrides.startCommand }}</code>
+            <span v-if="devOverrides?.startCommand && devOverrides?.watchPaths?.length" class="muted"> · </span>
+            <code v-if="devOverrides?.watchPaths?.length">watch: {{ devOverrides.watchPaths.join(', ') }}</code>
           </span>
         </div>
         <div class="agents-project-kv__row">

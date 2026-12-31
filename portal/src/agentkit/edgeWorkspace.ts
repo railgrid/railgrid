@@ -242,6 +242,8 @@ export interface ProjectUploadFilePayload {
 export interface ProjectUploadConflict {
   code?: string
   path?: string
+  ownerProject?: string
+  message?: string
   changedFiles?: string[]
 }
 
@@ -269,7 +271,7 @@ export interface EdgeWorkspaceClient {
   listImportRepositories?: () => Promise<ImportRepositoryOption[]>
   discoverMonorepo?: (input: { existingRepositoryRef: string; branch?: string }) => Promise<MonorepoDiscoveryResult>
   listCodeConnections?: () => Promise<CodeConnectionOption[]>
-  registerExistingRepository?: (input: { connectionRef: string; owner: string; repo: string }) => Promise<{ ref: string; name: string }>
+  registerExistingRepository?: (input: { connectionRef: string; owner: string; repo: string; connectionOwner?: string }) => Promise<{ ref: string; name: string }>
   uploadHostedProjectFiles?: (
     projectName: string,
     files: readonly ProjectUploadFilePayload[],
@@ -643,16 +645,28 @@ export function normalizeEdgeWorkspaceSetting(raw: unknown): EdgeWorkspaceSettin
   }
 }
 
+function extractEnvelopeErrorMessage(parsed: unknown): string {
+  if (!parsed || typeof parsed !== 'object') return ''
+  const obj = parsed as { message?: unknown; error?: unknown }
+  if (typeof obj.error === 'string' && obj.error.trim()) return obj.error.trim()
+  if (obj.error && typeof obj.error === 'object') {
+    const errObj = obj.error as { message?: unknown; code?: unknown }
+    if (typeof errObj.message === 'string' && errObj.message.trim()) return errObj.message.trim()
+    if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim()
+    if (typeof errObj.code === 'string' && errObj.code.trim()) return errObj.code.trim()
+  }
+  if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim()
+  return ''
+}
+
 async function readFailure(response: Response): Promise<Error & { status?: number }> {
   let message = `Request failed (HTTP ${response.status})`
   try {
     const text = await response.text()
     if (text) {
       try {
-        const parsed = JSON.parse(text) as { message?: string; error?: string }
-        if (parsed.message) message = parsed.message
-        else if (parsed.error) message = parsed.error
-        else message = text.slice(0, 240)
+        const parsed = JSON.parse(text) as unknown
+        message = extractEnvelopeErrorMessage(parsed) || text.slice(0, 240)
       } catch {
         message = text.slice(0, 240)
       }
@@ -948,7 +962,7 @@ export function createClusterEdgeWorkspaceClient(
       const parsed = (await response.json()) as { items?: CodeConnectionObject[] }
       return normalizeCodeConnections(parsed.items ?? [])
     },
-    async registerExistingRepository(input: { connectionRef: string; owner: string; repo: string }): Promise<{ ref: string; name: string }> {
+    async registerExistingRepository(input: { connectionRef: string; owner: string; repo: string; connectionOwner?: string }): Promise<{ ref: string; name: string }> {
       return registerExistingCodeRepository({
         listRepositories: async () => {
           const listRes = await fetchFn(`${codeBase}/repositories`, {
@@ -989,7 +1003,12 @@ export function createClusterEdgeWorkspaceClient(
       const text = await response.text().catch(() => '')
       let parsed: {
         result?: { files?: Array<{ path: string; size: number; version: string; binary?: boolean }> }
-        error?: { message?: string; code?: string; conflict?: ProjectUploadConflict }
+        error?: string | {
+          message?: string
+          code?: string
+          details?: { conflict?: ProjectUploadConflict }
+          conflict?: ProjectUploadConflict
+        }
         message?: string
       } | null = null
       if (text) {
@@ -1000,10 +1019,12 @@ export function createClusterEdgeWorkspaceClient(
         }
       }
       if (!response.ok || parsed?.error) {
-        const msg = parsed?.error?.message || parsed?.error?.code || parsed?.message || text.slice(0, 240) || `Upload failed (HTTP ${response.status})`
+        const errObj = parsed?.error && typeof parsed.error === 'object' ? parsed.error : undefined
+        const conflict = errObj?.details?.conflict ?? errObj?.conflict
+        const msg = extractEnvelopeErrorMessage(parsed) || text.slice(0, 240) || `Upload failed (HTTP ${response.status})`
         const err = new Error(msg) as ProjectUploadConflictError
         err.status = response.status
-        if (parsed?.error?.conflict) err.conflict = parsed.error.conflict
+        if (conflict) err.conflict = conflict
         throw err
       }
       return { files: parsed?.result?.files ?? [] }

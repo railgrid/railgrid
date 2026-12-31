@@ -65,9 +65,12 @@ const fileLoading = ref(false)
 const error = ref('')
 const fileError = ref('')
 const files = ref<ProjectFileEntry[]>([])
+const filesTruncated = ref(false)
+const filesLimit = ref<number | undefined>(undefined)
 const workspaceScope = ref<'closure' | 'workspace'>('closure')
 const projectPath = ref('.')
 const projectHasIncludePaths = ref(false)
+const viewLoadedForProject = ref('')
 const selectedPath = ref('')
 const IMAGE_PREVIEW_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico'])
 
@@ -134,6 +137,7 @@ let dragDepth = 0
 const uploadMenuRef = ref<HTMLElement | null>(null)
 
 let listSerial = 0
+let viewSerial = 0
 let readSerial = 0
 let imageAbortController: AbortController | null = null
 let copyResetTimer: ReturnType<typeof setTimeout> | undefined
@@ -192,14 +196,30 @@ function fileOwnershipLabel(entry?: { ownership?: ProjectFileOwnership; ownerPro
   return ''
 }
 
+const defaultUploadDir = computed(() =>
+  projectPath.value && projectPath.value !== '.' ? projectPath.value.replace(/^\/+|\/+$/g, '') : '',
+)
+
 function isReadOnlyEntry(entry?: { ownership?: ProjectFileOwnership } | null): boolean {
   return entry?.ownership === 'sibling' || entry?.ownership === 'workspace'
+}
+
+function isDirWritable(dirPath: string): boolean {
+  const clean = dirPath.replace(/^\/+|\/+$/g, '')
+  const own = defaultUploadDir.value
+  if (!clean) return own === ''
+  if (own && (clean === own || clean.startsWith(`${own}/`))) return true
+  if (own && own.startsWith(`${clean}/`)) return false
+  const prefix = `${clean}/`
+  const descendants = files.value.filter(f => f.path.startsWith(prefix))
+  if (descendants.length === 0) return own === ''
+  return descendants.every(f => !isReadOnlyEntry(f))
 }
 
 function setWorkspaceScope(next: 'closure' | 'workspace'): void {
   if (workspaceScope.value === next) return
   workspaceScope.value = next
-  void loadFiles()
+  void loadFiles({ skipView: true })
 }
 
 const breadcrumbDirs = computed(() => {
@@ -346,7 +366,7 @@ async function selectFile(path: string, opts: { preserveMenu?: boolean; preserve
   }
 }
 
-async function loadFiles(): Promise<void> {
+async function loadFiles(opts: { skipView?: boolean } = {}): Promise<void> {
   if (!props.projectName) return
   const targetProject = props.projectName
   const serial = ++listSerial
@@ -355,16 +375,25 @@ async function loadFiles(): Promise<void> {
   error.value = ''
 
   try {
+    const shouldFetchView = !opts.skipView && viewLoadedForProject.value !== targetProject
+    const currentViewSerial = shouldFetchView ? ++viewSerial : 0
+    if (shouldFetchView) viewLoadedForProject.value = targetProject
     const scopeOpt = workspaceScope.value === 'workspace' ? { scope: 'workspace' as const } : undefined
     const [res, viewRes] = await Promise.all([
       scopeOpt ? listProjectFiles(props.api.ctx, targetProject, scopeOpt) : listProjectFiles(props.api.ctx, targetProject),
-      getProjectView(props.api.ctx, targetProject).catch(() => null),
+      shouldFetchView ? getProjectView(props.api.ctx, targetProject).catch(() => null) : Promise.resolve(null),
     ])
-    if (serial !== listSerial || props.projectName !== targetProject) return
-    if (viewRes) {
-      projectPath.value = viewRes.repository?.path?.trim() || '.'
-      projectHasIncludePaths.value = Boolean(viewRes.repository?.includePaths?.length)
+    if (shouldFetchView && currentViewSerial === viewSerial && props.projectName === targetProject) {
+      if (viewRes) {
+        projectPath.value = viewRes.repository?.path?.trim() || '.'
+        projectHasIncludePaths.value = Boolean(viewRes.repository?.includePaths?.length)
+      } else if (viewLoadedForProject.value === targetProject) {
+        viewLoadedForProject.value = ''
+      }
     }
+    if (serial !== listSerial || props.projectName !== targetProject) return
+    filesTruncated.value = Boolean(res.truncated)
+    filesLimit.value = typeof res.limit === 'number' ? res.limit : undefined
     const nextFiles = (res.files ?? []).filter(f => !f.dir && f.path)
     files.value = nextFiles
 
@@ -385,13 +414,15 @@ async function loadFiles(): Promise<void> {
       await applyOpenRequest(pending)
       return
     }
-    if (pending) pendingOpenRequest.value = null
+    if (pending && (workspaceScope.value === 'workspace' || !showScopeToggle.value)) {
+      pendingOpenRequest.value = null
+    }
 
     const currentStillExists = selectedPath.value && nextFiles.some(f => f.path === selectedPath.value)
     if (currentStillExists) {
       await selectFile(selectedPath.value, { preserveMenu: true, preserveHighlight: true })
     } else {
-      const def = pickDefaultCodeFile(nextFiles)
+      const def = pickDefaultCodeFile(nextFiles, projectPath.value)
       if (def) await selectFile(def, { preserveMenu: true })
     }
   } catch (err) {
@@ -405,8 +436,8 @@ async function loadFiles(): Promise<void> {
         if (files.value.some(f => f.path === latePending.path)) {
           void applyOpenRequest(latePending)
         } else if (latePending.nonce !== startedPendingNonce) {
-          void loadFiles()
-        } else {
+          void loadFiles({ skipView: true })
+        } else if (workspaceScope.value === 'workspace' || !showScopeToggle.value) {
           pendingOpenRequest.value = null
         }
       }
@@ -602,19 +633,29 @@ async function onUploadInputChange(event: Event, isFolder: boolean): Promise<voi
     relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
   }))
   if (input) input.value = ''
-  await runUploadCandidates(candidates, '', isFolder)
+  await runUploadCandidates(candidates, defaultUploadDir.value, isFolder)
 }
 
-function onDropzoneDragEnter(event: DragEvent, targetDir = ''): void {
+function onDropzoneDragEnter(event: DragEvent, targetDir = defaultUploadDir.value): void {
   if (!dragCarriesFiles(event) || uploadBusy.value) return
   event.preventDefault()
+  if (!isDirWritable(targetDir)) {
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
+    dropTargetDir.value = null
+    return
+  }
   dragDepth += 1
   dropTargetDir.value = targetDir
 }
 
-function onDropzoneDragOver(event: DragEvent, targetDir = ''): void {
+function onDropzoneDragOver(event: DragEvent, targetDir = defaultUploadDir.value): void {
   if (!dragCarriesFiles(event) || uploadBusy.value) return
   event.preventDefault()
+  if (!isDirWritable(targetDir)) {
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
+    dropTargetDir.value = null
+    return
+  }
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
   dropTargetDir.value = targetDir
 }
@@ -624,11 +665,18 @@ function onDropzoneDragLeave(): void {
   if (dragDepth === 0) dropTargetDir.value = null
 }
 
-async function onDropzoneDrop(event: DragEvent, targetDir = ''): Promise<void> {
+async function onDropzoneDrop(event: DragEvent, targetDir = defaultUploadDir.value): Promise<void> {
   if (!dragCarriesFiles(event) || uploadBusy.value) return
   event.preventDefault()
   dragDepth = 0
   dropTargetDir.value = null
+  if (!isDirWritable(targetDir)) {
+    uploadNotice.value = {
+      tone: 'error',
+      message: `Cannot upload into read-only directory ${targetDir || '/'}.`,
+    }
+    return
+  }
   const { files: dropped, hasDirectories } = await extractDroppedProjectFiles(event.dataTransfer)
   await runUploadCandidates(dropped, targetDir, hasDirectories)
 }
@@ -821,13 +869,17 @@ watch(quickQuery, () => {
 
 watch(() => props.projectName, () => {
   listSerial++
+  viewSerial++
   readSerial++
   loading.value = false
   fileLoading.value = false
   files.value = []
+  filesTruncated.value = false
+  filesLimit.value = undefined
   workspaceScope.value = 'closure'
   projectPath.value = '.'
   projectHasIncludePaths.value = false
+  viewLoadedForProject.value = ''
   selectedPath.value = ''
   fileContent.value = ''
   fileBinary.value = false
@@ -1045,7 +1097,7 @@ onBeforeUnmount(() => {
           :disabled="loading"
           title="Refresh files"
           aria-label="Refresh files"
-          @click="loadFiles"
+          @click="loadFiles()"
         >
           <RefreshCw :size="15" :class="{ 'k-spin': loading }" :stroke-width="1.8" aria-hidden="true" />
         </button>
@@ -1100,7 +1152,7 @@ onBeforeUnmount(() => {
             title="Code capability unavailable"
             :message="error"
             action-label="Retry"
-            @action="loadFiles"
+            @action="loadFiles()"
           />
         </div>
         <div v-else-if="loading && files.length === 0" class="agents-project-state">
@@ -1110,12 +1162,12 @@ onBeforeUnmount(() => {
         <div
           v-else-if="files.length === 0"
           class="agents-project-state agents-code-empty-drop"
-          :class="{ 'is-dragover': dropTargetDir === '' }"
+          :class="{ 'is-dragover': dropTargetDir === defaultUploadDir }"
           data-code-empty-dropzone
-          @dragenter="onDropzoneDragEnter($event, '')"
-          @dragover="onDropzoneDragOver($event, '')"
+          @dragenter="onDropzoneDragEnter($event, defaultUploadDir)"
+          @dragover="onDropzoneDragOver($event, defaultUploadDir)"
           @dragleave="onDropzoneDragLeave"
-          @drop="onDropzoneDrop($event, '')"
+          @drop="onDropzoneDrop($event, defaultUploadDir)"
         >
           <FolderUp :size="20" class="agents-code-empty-drop__icon" aria-hidden="true" />
           <span class="agents-code-empty-drop__title">No files in {{ projectName }} yet.</span>
@@ -1136,7 +1188,13 @@ onBeforeUnmount(() => {
               title="Could not refresh workspace files"
               :message="error"
               action-label="Retry"
-              @action="loadFiles"
+              @action="loadFiles()"
+            />
+          </div>
+          <div v-if="filesTruncated" class="agents-code-notice" data-code-files-truncated>
+            <InlineNotification
+              tone="warning"
+              :message="filesLimit ? `File list truncated at ${filesLimit} entries.` : 'File list truncated; not all workspace files are shown.'"
             />
           </div>
 
@@ -1256,10 +1314,10 @@ onBeforeUnmount(() => {
         :class="{ 'is-collapsed': !sidebarOpen, 'is-dragover': dropTargetDir !== null }"
         :aria-hidden="!sidebarOpen"
         :inert="!sidebarOpen"
-        @dragenter="onDropzoneDragEnter($event, '')"
-        @dragover="onDropzoneDragOver($event, '')"
+        @dragenter="onDropzoneDragEnter($event, defaultUploadDir)"
+        @dragover="onDropzoneDragOver($event, defaultUploadDir)"
         @dragleave="onDropzoneDragLeave"
-        @drop="onDropzoneDrop($event, '')"
+        @drop="onDropzoneDrop($event, defaultUploadDir)"
       >
         <div class="agents-code-sidebar__inner">
           <div class="agents-code-sidebar__head">
@@ -1288,7 +1346,7 @@ onBeforeUnmount(() => {
               :disabled="loading"
               title="Refresh workspace files"
               aria-label="Refresh workspace files"
-              @click="loadFiles"
+              @click="loadFiles()"
             >
               <RefreshCw :size="13" :class="{ 'k-spin': loading }" :stroke-width="1.8" aria-hidden="true" />
             </button>

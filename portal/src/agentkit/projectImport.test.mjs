@@ -22,12 +22,13 @@ async function load(file, modules = {}) {
 
 const sseStreamMod = await load('../portalkit/sseStream.ts')
 const sse = await load('thread/sse.ts', { '../../portalkit/sseStream': sseStreamMod })
+const projectImportMod = await load('projectImport.ts', { './thread/sse': sse })
 const {
   normalizeCodeConnections,
   pickRepositoryResourceName,
   readCreateProjectStream,
   registerExistingCodeRepository,
-} = await load('projectImport.ts', { './thread/sse': sse })
+} = projectImportMod
 
 function sseStream(chunks, onCancel) {
   const encoder = new TextEncoder()
@@ -139,4 +140,51 @@ test('registerExistingCodeRepository reuses matching repositories even when labe
     },
     spec: { connectionRef: 'gh', owner: 'Acme', name: 'Ops_Portal' },
   })
+})
+
+test('registerExistingCodeRepository matches Railgrid-created CRs without spec.owner via status.htmlURL or connectionOwner and removes dead PROJECT_CLAIM_LABEL', async () => {
+  assert.equal('PROJECT_CLAIM_LABEL' in projectImportMod, false)
+
+  // Matches via status.htmlURL (with trailing slash / .git stripped) when spec.owner is omitted.
+  const viaHTML = await registerExistingCodeRepository({
+    listRepositories: async () => [
+      {
+        metadata: { name: 'mono-html' },
+        spec: { connectionRef: 'gh', name: 'Monorepo' },
+        status: { htmlURL: 'https://github.com/Acme/Monorepo.git/' },
+      },
+    ],
+    createRepository: async () => { throw new Error('should reuse existing CR') },
+  }, { connectionRef: 'gh', owner: 'acme', repo: 'monorepo' })
+  assert.deepEqual(viaHTML, { ref: 'mono-html', name: 'monorepo' })
+
+  // Matches via connectionOwner when both spec.owner and status.htmlURL are omitted.
+  const viaConnOwner = await registerExistingCodeRepository({
+    listRepositories: async () => [
+      {
+        metadata: { name: 'mono-conn' },
+        spec: { connectionRef: 'gh', name: 'Monorepo' },
+      },
+    ],
+    createRepository: async () => { throw new Error('should reuse existing CR') },
+  }, { connectionRef: 'gh', owner: 'Acme', repo: 'Monorepo', connectionOwner: 'acme' })
+  assert.deepEqual(viaConnOwner, { ref: 'mono-conn', name: 'Monorepo' })
+
+  // Does NOT reuse when spec.owner is omitted and neither htmlURL nor connectionOwner matches.
+  let created = false
+  const noMatch = await registerExistingCodeRepository({
+    listRepositories: async () => [
+      {
+        metadata: { name: 'other-owner-mono' },
+        spec: { connectionRef: 'gh', name: 'Monorepo' },
+        status: { htmlURL: 'https://github.com/other-org/Monorepo' },
+      },
+    ],
+    createRepository: async manifest => {
+      created = true
+      return manifest
+    },
+  }, { connectionRef: 'gh', owner: 'acme', repo: 'Monorepo', connectionOwner: 'different-org' })
+  assert.equal(created, true)
+  assert.equal(noMatch.ref, 'monorepo')
 })
