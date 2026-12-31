@@ -162,6 +162,8 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		// 8 projects are reconciled at once: a slow scaffold fetch or checkout holds one worker, never all.
 		WithOptions(controller.TypedOptions[mcreconcile.Request]{MaxConcurrentReconciles: 8}).
 		For(&appsv1alpha1.Project{}).
+		// Fan out SourceWorkspace status/conflict changes to every attached Project.
+		Watches(&appsv1alpha1.SourceWorkspace{}, projectsOfSourceWorkspace).
 		// A project's AddonRequests, labelled for it: the hub writing the
 		// production add-on's kubeconfig is what its production Instance
 		// waits for (addon.go). The export claims them read only.
@@ -229,15 +231,31 @@ func projectOfInstance(_ context.Context, obj client.Object) []reconcile.Request
 	return nil
 }
 
-// projectsOfRepository is the Project that claims a Repository, or, for one
-// without the claim (released, or never claimed), every Project of the
-// workspace that names it.
+// projectsOfRepository fans out Repository events to every Project in the
+// workspace referencing that Repository (N:1). Never short-circuits on a
+// legacy 1:1 ProjectLabel.
 func projectsOfRepository(name multicluster.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
 	return mchandler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		if owner := obj.GetLabels()[bindings.ProjectLabel]; owner != "" {
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner}}}
-		}
 		return projectsNaming(ctx, cl, obj.GetName())
+	})(name, cl)
+}
+
+// projectsOfSourceWorkspace fans out SourceWorkspace events to every Project
+// attached to that SourceWorkspace.
+func projectsOfSourceWorkspace(name multicluster.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
+	return mchandler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		var projects appsv1alpha1.ProjectList
+		if err := cl.GetClient().List(ctx, &projects); err != nil {
+			klog.FromContext(ctx).Error(err, "listing Projects for SourceWorkspace", "sourceWorkspace", obj.GetName())
+			return nil
+		}
+		var out []reconcile.Request
+		for _, p := range projects.Items {
+			if strings.TrimSpace(p.Spec.SourceWorkspaceRef) == obj.GetName() {
+				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Name}})
+			}
+		}
+		return out
 	})(name, cl)
 }
 
@@ -466,14 +484,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		repo = nil
 	}
 
+	// Resolve/create the shared (repositoryRef, branch) SourceWorkspace (or
+	// unattached local one), enforcing non-overlapping spec.repository.path.
+	swsRes, err := ensureSourceWorkspace(ctx, c, &p, repo)
+	if err != nil {
+		log.Info("SourceWorkspace not converged; retrying", "err", err.Error())
+		retry = true
+	}
+
 	// The working copy seeded with what the project was created with: the
 	// scaffold, or the imported tree, before its first commit.
-	seedCtx, cancelSeed := context.WithTimeout(ctx, seedBound)
-	seeded, err := r.seed(seedCtx, c, string(req.ClusterName), scope, &p, repo, claimed)
-	cancelSeed()
-	if err != nil {
-		log.Info("Working copy not seeded; retrying", "err", err.Error())
-		retry = true
+	var seeded seedResult
+	if swsRes.condition == nil || swsRes.condition.Reason != "PathOverlap" {
+		seedCtx, cancelSeed := context.WithTimeout(ctx, seedBound)
+		seeded, err = r.seed(seedCtx, c, string(req.ClusterName), scope, &p, repo, claimed)
+		cancelSeed()
+		if err != nil {
+			log.Info("Working copy not seeded; retrying", "err", err.Error())
+			retry = true
+		}
 	}
 
 	// The CI run of the current commit, for promotion.
@@ -488,6 +517,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 	if err := r.updateStatus(ctx, c, &p, func(status *appsv1alpha1.ProjectStatus) {
 		claimed.apply(status, p.Generation)
+		swsRes.apply(status, p.Generation)
 		seeded.apply(status, p.Generation)
 		build.apply(status)
 	}); err != nil {
@@ -495,10 +525,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 
 	// Git in step with the working copy. A failed commit is retried with
-	// backoff; it holds nothing else up. Without the claim nothing is
-	// committed: the Repository is not the project's.
+	// backoff; it holds nothing else up. Skip committing when path overlaps a
+	// sibling Project or repository binding is invalid.
 	var commit commitOutcome
-	if claimed.ok() {
+	pathBlocked := swsRes.condition != nil && (swsRes.condition.Reason == "PathOverlap" || swsRes.condition.Reason == "InvalidPath" || swsRes.condition.Reason == "InvalidIncludePath")
+	if claimed.ok() && !pathBlocked {
 		commit, err = r.commitWorkspace(ctx, c, scope, &p, repo)
 		if err != nil {
 			log.Info("Working copy not committed; retrying", "err", err.Error())

@@ -104,8 +104,8 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 	var messages []string
 
 	if adopted {
-		if repo == nil || !claimed.ok() || !claimedBy(p, repo) {
-			message := "Waiting for the project's claim on the repository to import"
+		if repo == nil || !claimed.ok() {
+			message := "Waiting for the project's repository to be available"
 			if claimed.condition != nil && claimed.condition.Status == metav1.ConditionFalse {
 				return seedResult{condition: seedCondition(metav1.ConditionFalse, seedNoClaimReason, claimed.condition.Message)}, nil
 			}

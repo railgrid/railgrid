@@ -342,8 +342,63 @@ func MatchesClosure(relPath string, closure ClosureSpec) bool {
 	return false
 }
 
+// NormalizeIncludeGlob validates and normalizes a repo-relative include/watch
+// glob pattern, rejecting absolute paths, "..", ".git", and NUL bytes.
+// Consecutive "**" segments are collapsed to prevent backtracking blowups.
+func NormalizeIncludeGlob(raw string) (string, error) {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if trimmed == "" {
+		return "", errors.New("include path cannot be empty")
+	}
+	if len([]byte(trimmed)) > MaxProjectPathBytes {
+		return "", fmt.Errorf("include path %q is too long", raw)
+	}
+	if strings.HasPrefix(trimmed, "/") || path.IsAbs(trimmed) {
+		return "", fmt.Errorf("include path %q must be relative", raw)
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("include path %q cannot contain NUL", raw)
+	}
+	trimmed = strings.TrimPrefix(trimmed, "./")
+	trimmed = strings.TrimSuffix(trimmed, "/")
+	var out []string
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return "", fmt.Errorf("include path %q cannot contain %q", raw, "..")
+		}
+		if strings.EqualFold(seg, ".git") {
+			return "", fmt.Errorf("include path %q cannot reference .git", raw)
+		}
+		if seg == "**" && len(out) > 0 && out[len(out)-1] == "**" {
+			continue
+		}
+		out = append(out, seg)
+	}
+	if len(out) == 0 {
+		return ".", nil
+	}
+	return strings.Join(out, "/"), nil
+}
+
+// ValidateIncludePaths validates every entry in an includePaths or watchPaths
+// slice using NormalizeIncludeGlob.
+func ValidateIncludePaths(paths []string) error {
+	for _, raw := range paths {
+		if _, err := NormalizeIncludeGlob(raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ClassifyPathOwnership classifies relPath relative to a Project's owned path,
-// shared includePaths/workflowFile, and sibling Projects' owned paths.
+// sibling Projects' owned paths, and shared includePaths/workflowFile.
+// Precedence is strictly: owned -> sibling -> workflowFile/includePaths -> workspace,
+// so a broad includePaths glob (like "**" or "apps/**") can never shadow a
+// sibling Project's owned path or bypass the write boundary.
 func ClassifyPathOwnership(relPath, ownedPath string, includePaths []string, workflowFile string, siblingPaths []string) OwnershipKind {
 	p, err := NormalizeRepoPath(relPath)
 	if err != nil || p == "." {
@@ -356,6 +411,15 @@ func ClassifyPathOwnership(relPath, ownedPath string, includePaths []string, wor
 	if owned == "." || p == owned || strings.HasPrefix(p, owned+"/") {
 		return OwnershipOwned
 	}
+	for _, sib := range siblingPaths {
+		ns, err := NormalizeRepoPath(sib)
+		if err != nil {
+			continue
+		}
+		if ns == "." || p == ns || strings.HasPrefix(p, ns+"/") {
+			return OwnershipSibling
+		}
+	}
 	if wf := strings.TrimSpace(strings.ReplaceAll(workflowFile, "\\", "/")); wf != "" {
 		if nwf, err := NormalizeRepoPath(wf); err == nil && p == nwf {
 			return OwnershipShared
@@ -366,15 +430,6 @@ func ClassifyPathOwnership(relPath, ownedPath string, includePaths []string, wor
 			return OwnershipShared
 		}
 	}
-	for _, sib := range siblingPaths {
-		ns, err := NormalizeRepoPath(sib)
-		if err != nil {
-			continue
-		}
-		if ns == "." || p == ns || strings.HasPrefix(p, ns+"/") {
-			return OwnershipSibling
-		}
-	}
 	return OwnershipWorkspace
 }
 
@@ -383,10 +438,8 @@ func ClassifyPathOwnership(relPath, ownedPath string, includePaths []string, wor
 // repo-relative file path. A bare directory prefix without wildcards matches
 // both the exact path and descendants under it.
 func matchRepoGlob(pattern, relPath string) bool {
-	pat := strings.TrimSpace(strings.ReplaceAll(pattern, "\\", "/"))
-	pat = strings.TrimPrefix(pat, "./")
-	pat = strings.TrimSuffix(pat, "/")
-	if pat == "" {
+	pat, err := NormalizeIncludeGlob(pattern)
+	if err != nil || pat == "" {
 		return false
 	}
 	if pat == "." || pat == "**" {
@@ -395,29 +448,47 @@ func matchRepoGlob(pattern, relPath string) bool {
 	if !strings.ContainsAny(pat, "*?[") {
 		return relPath == pat || strings.HasPrefix(relPath, pat+"/")
 	}
-	return matchSegments(strings.Split(pat, "/"), strings.Split(relPath, "/"))
+	return matchSegments(collapseDoubleStars(strings.Split(pat, "/")), strings.Split(relPath, "/"))
+}
+
+func collapseDoubleStars(segs []string) []string {
+	out := make([]string, 0, len(segs))
+	for _, s := range segs {
+		if s == "**" && len(out) > 0 && out[len(out)-1] == "**" {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 func matchSegments(patSegs, pathSegs []string) bool {
-	if len(patSegs) == 0 {
-		return len(pathSegs) == 0
-	}
-	if patSegs[0] == "**" {
-		// Match zero segments or consume one path segment.
-		if matchSegments(patSegs[1:], pathSegs) {
-			return true
+	pi, si := 0, 0
+	starPI, starSI := -1, -1
+	for si < len(pathSegs) {
+		if pi < len(patSegs) && patSegs[pi] == "**" {
+			starPI = pi
+			starSI = si
+			pi++
+			continue
 		}
-		if len(pathSegs) > 0 {
-			return matchSegments(patSegs, pathSegs[1:])
+		if pi < len(patSegs) {
+			if ok, err := path.Match(patSegs[pi], pathSegs[si]); err == nil && ok {
+				pi++
+				si++
+				continue
+			}
+		}
+		if starPI >= 0 {
+			pi = starPI + 1
+			starSI++
+			si = starSI
+			continue
 		}
 		return false
 	}
-	if len(pathSegs) == 0 {
-		return false
+	for pi < len(patSegs) && patSegs[pi] == "**" {
+		pi++
 	}
-	ok, err := path.Match(patSegs[0], pathSegs[0])
-	if err != nil || !ok {
-		return false
-	}
-	return matchSegments(patSegs[1:], pathSegs[1:])
+	return pi == len(patSegs)
 }

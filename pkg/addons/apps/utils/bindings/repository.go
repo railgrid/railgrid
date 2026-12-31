@@ -17,16 +17,21 @@ limitations under the License.
 package bindings
 
 import (
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
 // RepositoryGVK is the code add-on's Repository.
 var RepositoryGVK = schema.GroupVersionKind{Group: "code.railgrid.ai", Version: "v1alpha1", Kind: "Repository"}
 
-// A project's claim on a code Repository: ProjectLabel names the project and
-// RepositoryProjectUIDAnnotation its incarnation, so a project deleted and
-// recreated under the same name does not inherit its predecessor's
-// repository.
+// Legacy Repository claim annotations kept as constants for compatibility with
+// existing objects during transparent N:1 migration. New N:1 Projects do not
+// enforce exclusive 1:1 ProjectLabel / project-uid ownership on Repositories.
 const (
 	RepositoryProjectUIDAnnotation = "apps.ai.railgrid.ai/project-uid"
 	// RepositoryAdoptedAnnotation marks a Repository a project imported
@@ -50,11 +55,172 @@ const (
 	RepositoryNameAttemptsAnnotation = "apps.ai.railgrid.ai/repository-name-attempts"
 	// InitializeRepositoryAnnotation asks for the project's working copy to
 	// be committed whole into the named, new Repository, after a rename
-	// replaced the one it was going to go to. It is the working-copy commit
-	// flow's to read, and that flow is not ported yet: until it is, the
-	// intent is recorded and nothing acts on it.
+	// replaced the one it was going to go to.
 	InitializeRepositoryAnnotation = "apps.ai.railgrid.ai/initialize-repository"
 )
 
 // MaxRepositoryNameAttempts bounds the automatic renames.
 const MaxRepositoryNameAttempts = 5
+
+// DefaultRepositoryBranch is the fallback branch when neither Project nor
+// Repository status specifies one.
+const DefaultRepositoryBranch = "main"
+
+// ResolveRepositoryBranch returns the effective branch for a Project binding:
+// spec.repository.branch, else repo.status.defaultBranch, else "main".
+func ResolveRepositoryBranch(p *appsv1alpha1.Project, repo *unstructured.Unstructured) string {
+	if p != nil && p.Spec.Repository != nil {
+		if br := strings.TrimSpace(p.Spec.Repository.Branch); br != "" {
+			return br
+		}
+	}
+	if repo != nil {
+		if br, _, _ := unstructured.NestedString(repo.Object, "status", "defaultBranch"); strings.TrimSpace(br) != "" {
+			return strings.TrimSpace(br)
+		}
+		if br, _, _ := unstructured.NestedString(repo.Object, "spec", "defaultBranch"); strings.TrimSpace(br) != "" {
+			return strings.TrimSpace(br)
+		}
+	}
+	return DefaultRepositoryBranch
+}
+
+// EffectiveProjectPath returns the normalized repo-relative owned path for a
+// Project (default ".").
+func EffectiveProjectPath(p *appsv1alpha1.Project) (string, error) {
+	if p == nil || p.Spec.Repository == nil {
+		return ".", nil
+	}
+	return appsworkspace.NormalizeRepoPath(p.Spec.Repository.Path)
+}
+
+// EffectiveSourceWorkspaceName returns the deterministic SourceWorkspace CR
+// name for p given its resolved Repository (may be nil when unattached).
+func EffectiveSourceWorkspaceName(p *appsv1alpha1.Project, repo *unstructured.Unstructured) string {
+	if p == nil {
+		return ""
+	}
+	if p.Spec.Repository == nil || strings.TrimSpace(p.Spec.Repository.RepositoryRef) == "" {
+		return appsv1alpha1.UnattachedSourceWorkspaceName(p.Name)
+	}
+	branch := ResolveRepositoryBranch(p, repo)
+	return appsv1alpha1.SourceWorkspaceName(strings.TrimSpace(p.Spec.Repository.RepositoryRef), branch)
+}
+
+// FindPathOverlap checks whether candidate's spec.repository.path overlaps any
+// other non-deleting Project sharing the same (repositoryRef, branch).
+// Overlapping IncludePaths across sibling Projects are intentionally allowed.
+func FindPathOverlap(projects []appsv1alpha1.Project, candidate *appsv1alpha1.Project, repo *unstructured.Unstructured) (siblingName, siblingPath string, err error) {
+	if candidate == nil || candidate.Spec.Repository == nil {
+		return "", "", nil
+	}
+	candRepo := strings.TrimSpace(candidate.Spec.Repository.RepositoryRef)
+	if candRepo == "" {
+		return "", "", nil
+	}
+	candBranch := ResolveRepositoryBranch(candidate, repo)
+	candPath, err := appsworkspace.NormalizeRepoPath(candidate.Spec.Repository.Path)
+	if err != nil {
+		return "", "", err
+	}
+	for i := range projects {
+		other := &projects[i]
+		if other.Name == candidate.Name || other.DeletionTimestamp != nil || other.Spec.Repository == nil {
+			continue
+		}
+		if strings.TrimSpace(other.Spec.Repository.RepositoryRef) != candRepo {
+			continue
+		}
+		if ResolveRepositoryBranch(other, repo) != candBranch {
+			continue
+		}
+		// Never let an unattached newcomer block an already-attached Project.
+		if strings.TrimSpace(candidate.Spec.SourceWorkspaceRef) != "" && strings.TrimSpace(other.Spec.SourceWorkspaceRef) == "" {
+			continue
+		}
+		otherPath, err := appsworkspace.NormalizeRepoPath(other.Spec.Repository.Path)
+		if err != nil {
+			continue
+		}
+		overlap, err := appsworkspace.PathsOverlap(candPath, otherPath)
+		if err != nil {
+			continue
+		}
+		if overlap {
+			return other.Name, otherPath, nil
+		}
+	}
+	return "", "", nil
+}
+
+// ProjectsForRepository returns all non-deleting Projects referencing repoRef.
+func ProjectsForRepository(projects []appsv1alpha1.Project, repoRef string) []appsv1alpha1.Project {
+	ref := strings.TrimSpace(repoRef)
+	if ref == "" {
+		return nil
+	}
+	var out []appsv1alpha1.Project
+	for _, p := range projects {
+		if p.DeletionTimestamp != nil {
+			continue
+		}
+		if p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) == ref {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ProjectsForSourceWorkspace returns all non-deleting Projects referencing swsName.
+func ProjectsForSourceWorkspace(projects []appsv1alpha1.Project, swsName string) []appsv1alpha1.Project {
+	name := strings.TrimSpace(swsName)
+	if name == "" {
+		return nil
+	}
+	var out []appsv1alpha1.Project
+	for _, p := range projects {
+		if p.DeletionTimestamp != nil {
+			continue
+		}
+		if strings.TrimSpace(p.Spec.SourceWorkspaceRef) == name {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// HasOtherRepositoryUsers reports whether any non-deleting Project other than
+// excludeName references repoRef.
+func HasOtherRepositoryUsers(projects []appsv1alpha1.Project, repoRef, excludeName string) bool {
+	ref := strings.TrimSpace(repoRef)
+	if ref == "" {
+		return false
+	}
+	for _, p := range projects {
+		if p.Name == excludeName || p.DeletionTimestamp != nil {
+			continue
+		}
+		if p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) == ref {
+			return true
+		}
+	}
+	return false
+}
+
+// HasOtherSourceWorkspaceUsers reports whether any non-deleting Project other
+// than excludeName references swsName.
+func HasOtherSourceWorkspaceUsers(projects []appsv1alpha1.Project, swsName, excludeName string) bool {
+	name := strings.TrimSpace(swsName)
+	if name == "" {
+		return false
+	}
+	for _, p := range projects {
+		if p.Name == excludeName || p.DeletionTimestamp != nil {
+			continue
+		}
+		if strings.TrimSpace(p.Spec.SourceWorkspaceRef) == name {
+			return true
+		}
+	}
+	return false
+}

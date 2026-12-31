@@ -32,26 +32,22 @@ import (
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
-// ensureRepository creates the code Repository the project names, unless it
-// is there or the project adopted it, claims an adopted one, and checks that
-// one that is there is this project's.
+// ensureRepository ensures the code Repository named by p exists (unless
+// adopted) and validates connection compatibility. Multiple Projects may share
+// the same Repository CR (N:1): 1:1 ProjectLabel / project-uid exclusive claim
+// enforcement is removed, and non-overlapping (repositoryRef, branch, path) is
+// enforced instead by ensureSourceWorkspace.
 //
-// An adopted Repository is never created on the project's behalf: it existed
-// before the project. The project's claim on it (its label and UID
-// annotation) is put here, once the Repository is unclaimed; one another
-// project holds is reported, not taken. None is ever deleted here, either: a
-// Repository holds the user's code, and only the project's deletion may ask
-// for that (teardown.go).
+// Legacy Repositories carrying a previous 1:1 ProjectLabel or project-uid
+// annotation remain valid and are transparently allowed to share N:1 as long
+// as paths do not overlap.
 //
 // A Repository this project created whose name turned out to be taken on the
-// git host (the code add-on reports RepositoryIdentityConflict, and creates
-// only) is replaced by one under a new name, at most
-// MaxRepositoryNameAttempts times, and released.
-//
-// What it finds is the RepositoryClaimed condition; an error is a call that
-// failed and is retried.
+// git host (RepositoryIdentityConflict, create-only) is replaced by one under
+// a new name, at most MaxRepositoryNameAttempts times.
 func ensureRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Project) (claimResult, error) {
 	if err := releaseSupersededRepository(ctx, c, p); err != nil {
 		return claimResult{}, err
@@ -75,19 +71,6 @@ func ensureRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 	if err != nil {
 		return claimResult{}, err
 	}
-	owner := strings.TrimSpace(got.GetLabels()[bindings.ProjectLabel])
-	if b.Adopted && owner == "" && got.GetDeletionTimestamp() == nil {
-		if err := claim(ctx, c, p, got); err != nil {
-			return claimResult{}, fmt.Errorf("claiming Repository %q: %w", b.RepositoryRef, err)
-		}
-		owner = p.Name
-	}
-	if owner != p.Name {
-		return unclaimed("ClaimedByAnotherProject", fmt.Sprintf("Repository %q already backs project %q", b.RepositoryRef, owner)), nil
-	}
-	if uid := got.GetAnnotations()[bindings.RepositoryProjectUIDAnnotation]; uid != "" && uid != string(p.UID) {
-		return unclaimed("ClaimedByEarlierProject", fmt.Sprintf("Repository %q belongs to an earlier project of this name", b.RepositoryRef)), nil
-	}
 	if connection, _, _ := unstructured.NestedString(got.Object, "spec", "connectionRef"); b.ConnectionRef != "" && connection != b.ConnectionRef {
 		return unclaimed("ConnectionMismatch", fmt.Sprintf("Repository %q uses another connection", b.RepositoryRef)), nil
 	}
@@ -98,46 +81,151 @@ func ensureRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 		return claimResult{}, nil
 	}
 	return claimResult{condition: &metav1.Condition{
-		Type: appsv1alpha1.ProjectConditionRepositoryClaimed, Status: metav1.ConditionTrue, Reason: "Claimed",
-		Message: fmt.Sprintf("Importing repository %s", b.RepositoryRef),
+		Type: appsv1alpha1.ProjectConditionRepositoryClaimed, Status: metav1.ConditionTrue, Reason: "Attached",
+		Message: fmt.Sprintf("Attached to repository %s", b.RepositoryRef),
 	}}, nil
 }
 
-// claim puts this project incarnation's claim on an adopted Repository.
-func claim(ctx context.Context, c client.Client, p *appsv1alpha1.Project, repo *unstructured.Unstructured) error {
-	labels := repo.GetLabels()
-	if labels == nil {
-		labels = map[string]string{}
+// ensureSourceWorkspace validates non-overlapping (repositoryRef, branch, path)
+// across all Projects in the workspace, validates includePaths globs, creates
+// or resolves the matching SourceWorkspace CR (unattached when repo-less), and
+// persists p.Spec.SourceWorkspaceRef.
+func ensureSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1.Project, repo *unstructured.Unstructured) (sourceWorkspaceResult, error) {
+	if p.Spec.Repository != nil {
+		if _, err := appsworkspace.NormalizeRepoPath(p.Spec.Repository.Path); err != nil {
+			return sourceWorkspaceResult{condition: &metav1.Condition{
+				Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionFalse, Reason: "InvalidPath",
+				Message: err.Error(),
+			}}, nil
+		}
+		if err := appsworkspace.ValidateIncludePaths(p.Spec.Repository.IncludePaths); err != nil {
+			return sourceWorkspaceResult{condition: &metav1.Condition{
+				Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionFalse, Reason: "InvalidIncludePath",
+				Message: err.Error(),
+			}}, nil
+		}
+		var projects appsv1alpha1.ProjectList
+		if err := c.List(ctx, &projects); err != nil {
+			return sourceWorkspaceResult{}, err
+		}
+		sib, sibPath, err := bindings.FindPathOverlap(projects.Items, p, repo)
+		if err != nil {
+			return sourceWorkspaceResult{condition: &metav1.Condition{
+				Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionFalse, Reason: "InvalidPath",
+				Message: err.Error(),
+			}}, nil
+		}
+		if sib != "" {
+			myPath, _ := bindings.EffectiveProjectPath(p)
+			branch := bindings.ResolveRepositoryBranch(p, repo)
+			msg := fmt.Sprintf("Path %q on %s@%s overlaps project %q (owns %q)", myPath, p.Spec.Repository.RepositoryRef, branch, sib, sibPath)
+			return sourceWorkspaceResult{condition: &metav1.Condition{
+				Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionFalse, Reason: "PathOverlap",
+				Message: msg,
+			}}, nil
+		}
 	}
-	labels[bindings.ProjectLabel] = p.Name
-	repo.SetLabels(labels)
-	annotations := repo.GetAnnotations()
-	if annotations == nil {
-		annotations = map[string]string{}
+
+	swsName := bindings.EffectiveSourceWorkspaceName(p, repo)
+	if swsName == "" {
+		return sourceWorkspaceResult{}, nil
 	}
-	annotations[bindings.RepositoryProjectUIDAnnotation] = string(p.UID)
-	annotations[bindings.RepositoryAdoptedAnnotation] = "true"
-	repo.SetAnnotations(annotations)
-	// Under the version read: two projects claiming one Repository at once
-	// cannot both win.
-	return c.Update(ctx, repo)
+
+	wantSpec := appsv1alpha1.SourceWorkspaceSpec{}
+	if p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) != "" {
+		wantSpec.RepositoryRef = strings.TrimSpace(p.Spec.Repository.RepositoryRef)
+		wantSpec.ConnectionRef = strings.TrimSpace(p.Spec.Repository.ConnectionRef)
+		if wantSpec.ConnectionRef == "" && repo != nil {
+			wantSpec.ConnectionRef, _, _ = unstructured.NestedString(repo.Object, "spec", "connectionRef")
+		}
+		wantSpec.Branch = bindings.ResolveRepositoryBranch(p, repo)
+		wantSpec.PublishMode = strings.TrimSpace(p.Spec.Repository.PublishMode)
+		if wantSpec.PublishMode == "" {
+			wantSpec.PublishMode = appsv1alpha1.SourcePublishModeDirect
+		}
+		wantSpec.BaseBranch = strings.TrimSpace(p.Spec.Repository.BaseBranch)
+	} else {
+		wantSpec.PublishMode = appsv1alpha1.SourcePublishModeDirect
+	}
+
+	sws := &appsv1alpha1.SourceWorkspace{}
+	err := c.Get(ctx, types.NamespacedName{Name: swsName}, sws)
+	if apierrors.IsNotFound(err) {
+		sws = &appsv1alpha1.SourceWorkspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: swsName,
+			},
+			Spec: wantSpec,
+		}
+		if err := c.Create(ctx, sws); err != nil && !apierrors.IsAlreadyExists(err) {
+			return sourceWorkspaceResult{}, err
+		}
+	} else if err != nil {
+		if kindUnavailable(err) {
+			return sourceWorkspaceResult{}, nil
+		}
+		return sourceWorkspaceResult{}, err
+	}
+
+	// Transparently populate/update p.Spec.SourceWorkspaceRef.
+	if strings.TrimSpace(p.Spec.SourceWorkspaceRef) != swsName {
+		patch := client.MergeFromWithOptions(p.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		p.Spec.SourceWorkspaceRef = swsName
+		if err := c.Patch(ctx, p, patch); err != nil {
+			return sourceWorkspaceResult{}, err
+		}
+	}
+
+	// Mirror SourceWorkspace readiness/conflict state into Project condition.
+	if apimeta.IsStatusConditionTrue(sws.Status.Conditions, appsv1alpha1.SourceWorkspaceConditionSyncConflict) {
+		return sourceWorkspaceResult{condition: &metav1.Condition{
+			Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionFalse, Reason: "SyncConflict",
+			Message: fmt.Sprintf("SourceWorkspace %s has sync conflicts: %s", swsName, strings.Join(sws.Status.ConflictPaths, ", ")),
+		}}, nil
+	}
+	if sws.Status.Phase == appsv1alpha1.SourceWorkspacePhaseError {
+		return sourceWorkspaceResult{condition: &metav1.Condition{
+			Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionFalse, Reason: "SourceWorkspaceError",
+			Message: sws.Status.LastSyncError,
+		}}, nil
+	}
+	return sourceWorkspaceResult{condition: &metav1.Condition{
+		Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionTrue, Reason: "Ready",
+		Message: fmt.Sprintf("Attached to SourceWorkspace %s", swsName),
+	}}, nil
 }
 
-// claimResult is what ensureRepository found of the project's claim.
+type sourceWorkspaceResult struct {
+	condition *metav1.Condition
+}
+
+func (r sourceWorkspaceResult) apply(status *appsv1alpha1.ProjectStatus, generation int64) {
+	if r.condition == nil {
+		return
+	}
+	cond := *r.condition
+	cond.ObservedGeneration = generation
+	if len(cond.Message) > 1024 {
+		cond.Message = cond.Message[:1024]
+	}
+	apimeta.SetStatusCondition(&status.Conditions, cond)
+}
+
+// claimResult is what ensureRepository found of the project's repository binding.
 type claimResult struct {
 	// condition is RepositoryClaimed; nil for a project that imports
 	// nothing, whose condition is removed.
 	condition *metav1.Condition
 }
 
-// unclaimed is a claim the project does not hold, and why.
+// unclaimed is a repository binding that cannot proceed, and why.
 func unclaimed(reason, message string) claimResult {
 	return claimResult{condition: &metav1.Condition{
 		Type: appsv1alpha1.ProjectConditionRepositoryClaimed, Status: metav1.ConditionFalse, Reason: reason, Message: message,
 	}}
 }
 
-// ok reports whether the Repository is the project's to commit to.
+// ok reports whether the Repository is usable by the project.
 func (r claimResult) ok() bool {
 	return r.condition == nil || r.condition.Status == metav1.ConditionTrue
 }
@@ -153,7 +241,8 @@ func (r claimResult) apply(status *appsv1alpha1.ProjectStatus, generation int64)
 	apimeta.SetStatusCondition(&status.Conditions, condition)
 }
 
-// createRepository creates the project's Repository, claimed for it.
+// createRepository creates the project's Repository without locking it to 1:1
+// ProjectLabel / project-uid so additional Projects can share it (N:1).
 func createRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Project) error {
 	b := p.Spec.Repository
 	name := strings.TrimSpace(b.Name)
@@ -164,10 +253,8 @@ func createRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 		"apiVersion": bindings.RepositoryGVK.GroupVersion().String(),
 		"kind":       bindings.RepositoryGVK.Kind,
 		"metadata": map[string]any{
-			"name":   b.RepositoryRef,
-			"labels": map[string]any{bindings.ProjectLabel: p.Name},
+			"name": b.RepositoryRef,
 			"annotations": map[string]any{
-				bindings.RepositoryProjectUIDAnnotation: string(p.UID),
 				bindings.RepositoryCreateOnlyAnnotation: "true",
 			},
 		},
@@ -187,8 +274,7 @@ func createRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 
 // replaceRepository points the project at a new Repository name and records
 // the old one for release, in one Project write under optimistic
-// concurrency, so two passes never pick different names. The next pass
-// creates the new one.
+// concurrency, so two passes never pick different names.
 func replaceRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Project) error {
 	attempts := 0
 	if raw := p.Annotations[bindings.RepositoryNameAttemptsAnnotation]; raw != "" {
@@ -227,15 +313,15 @@ func replaceRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Pro
 	return releaseSupersededRepository(ctx, c, p)
 }
 
-// nameTaken reports whether repo is this project incarnation's own,
-// create-only Repository that the code add-on could not create because its
-// name is someone else's on the git host. An adopted Repository, or one
-// another incarnation created, is never renamed: the project's source must
-// not move without someone asking.
+// nameTaken reports whether repo is a create-only Repository that the code
+// add-on could not create because its name is someone else's on the git host.
 func nameTaken(p *appsv1alpha1.Project, repo *unstructured.Unstructured) bool {
 	if p.Spec.Repository.Adopted || p.UID == "" || p.DeletionTimestamp != nil || repo.GetDeletionTimestamp() != nil ||
-		repo.GetAnnotations()[bindings.RepositoryProjectUIDAnnotation] != string(p.UID) ||
 		repo.GetAnnotations()[bindings.RepositoryCreateOnlyAnnotation] != "true" {
+		return false
+	}
+	// If another project UID created it explicitly, don't rename underneath them.
+	if uid := repo.GetAnnotations()[bindings.RepositoryProjectUIDAnnotation]; uid != "" && uid != string(p.UID) {
 		return false
 	}
 	id, _, _ := unstructured.NestedString(repo.Object, "status", "repoID")
@@ -253,9 +339,8 @@ func nameTaken(p *appsv1alpha1.Project, repo *unstructured.Unstructured) bool {
 	return false
 }
 
-// releaseSupersededRepository takes the project's claim off the Repository
-// it moved away from, and keeps the Repository and its remote. The marker
-// survives a failure between the two writes; teardown drains it too.
+// releaseSupersededRepository clears any legacy 1:1 claim this Project held on
+// a Repository it moved away from, keeping the Repository and its remote.
 func releaseSupersededRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Project) error {
 	ref := p.Annotations[bindings.SupersededRepositoryAnnotation]
 	if ref == "" {
@@ -281,7 +366,8 @@ func releaseSupersededRepository(ctx context.Context, c client.Client, p *appsv1
 	return c.Patch(ctx, p, patch)
 }
 
-// claimedBy reports whether repo carries this project incarnation's claim.
+// claimedBy reports whether repo carries a legacy 1:1 claim by this project
+// incarnation.
 func claimedBy(p *appsv1alpha1.Project, repo *unstructured.Unstructured) bool {
 	if strings.TrimSpace(repo.GetLabels()[bindings.ProjectLabel]) != strings.TrimSpace(p.Name) {
 		return false
@@ -290,7 +376,7 @@ func claimedBy(p *appsv1alpha1.Project, repo *unstructured.Unstructured) bool {
 	return uid == "" || uid == string(p.UID)
 }
 
-// release takes a project's claim off repo, so another project can import it.
+// release removes any legacy 1:1 claim metadata from repo.
 func release(repo *unstructured.Unstructured) {
 	labels := repo.GetLabels()
 	delete(labels, bindings.ProjectLabel)
