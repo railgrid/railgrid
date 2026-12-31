@@ -17,20 +17,26 @@ limitations under the License.
 package projects
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -61,6 +67,21 @@ func (s *Server) discoverMonorepo(w http.ResponseWriter, r *http.Request, call v
 		return
 	}
 	ctx := r.Context()
+	if s.opts.Reviewer == nil {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusServiceUnavailable, "ServiceUnavailable", "the add-on cannot check access to repositories"))
+		return
+	}
+	allowed, err := s.opts.Reviewer.Allowed(ctx, call.Cluster, call.Caller, authorizationv1.ResourceAttributes{
+		Group: "code.railgrid.ai", Version: "v1alpha1", Resource: "repositories", Name: repoRef, Verb: "get",
+	})
+	if err != nil {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusServiceUnavailable, "ServiceUnavailable", "could not check access to Repository %q", repoRef))
+		return
+	}
+	if !allowed {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusForbidden, "Forbidden", "you do not have permission to read Repository %q", repoRef))
+		return
+	}
 	c := call.Workspace.Client
 	repo, err := getObject(ctx, c, bindings.RepositoryGVK, repoRef)
 	if err != nil {
@@ -154,9 +175,111 @@ func (s *Server) discoverMonorepo(w http.ResponseWriter, r *http.Request, call v
 
 var discoverConnectionGVK = schema.GroupVersionKind{Group: "code.railgrid.ai", Version: "v1alpha1", Kind: "Connection"}
 
+const (
+	discoverCloneTimeout    = 30 * time.Second
+	discoverMaxStdoutBytes  = 32 << 20
+	discoverMaxStderrBytes  = 64 << 10
+	discoverMaxBlobBytes    = 2 << 20
+)
+
+// allowInsecureDiscoverCloneForTest lets unit tests point discoverViaPartialClone
+// at a local httptest git server. Production always enforces https://.
+var allowInsecureDiscoverCloneForTest = false
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	remaining := b.limit - b.buf.Len()
+	if remaining <= 0 {
+		b.truncated = true
+		return origLen, nil
+	}
+	if len(p) > remaining {
+		p = p[:remaining]
+		b.truncated = true
+	}
+	_, _ = b.buf.Write(p)
+	return origLen, nil
+}
+
+func (b *limitedBuffer) Bytes() []byte  { return b.buf.Bytes() }
+func (b *limitedBuffer) String() string { return b.buf.String() }
+
+func validateDiscoverBranch(branch string) error {
+	if branch == "" {
+		return nil
+	}
+	if strings.HasPrefix(branch, "-") {
+		return fmt.Errorf("invalid branch name %q: must not start with '-'", branch)
+	}
+	if strings.Contains(branch, "..") || strings.Contains(branch, "@{") || strings.ContainsAny(branch, " \t\r\n:~^?*[]\\") {
+		return fmt.Errorf("invalid branch name %q", branch)
+	}
+	for _, r := range branch {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid branch name %q", branch)
+		}
+	}
+	return nil
+}
+
+func redactDiscoverSecrets(msg, rawToken, encodedAuth string) string {
+	if rawToken != "" {
+		msg = strings.ReplaceAll(msg, rawToken, "[REDACTED]")
+		msg = strings.ReplaceAll(msg, url.QueryEscape(rawToken), "[REDACTED]")
+	}
+	if encodedAuth != "" {
+		msg = strings.ReplaceAll(msg, encodedAuth, "[REDACTED]")
+	}
+	return msg
+}
+
+func discoverGitEnv(encodedAuth string) []string {
+	pathVal := os.Getenv("PATH")
+	if pathVal == "" {
+		pathVal = "/usr/local/bin:/usr/bin:/bin"
+	}
+	configs := [][2]string{
+		{"http.followRedirects", "false"},
+		{"core.symlinks", "false"},
+		{"core.hooksPath", "/dev/null"},
+		{"core.fsmonitor", "false"},
+		{"core.sshCommand", "false"},
+		{"protocol.file.allow", "never"},
+		{"protocol.ext.allow", "never"},
+		{"submodule.recurse", "false"},
+	}
+	if encodedAuth != "" {
+		configs = append(configs, [2]string{"http.extraHeader", "Authorization: Basic " + encodedAuth})
+	}
+	env := make([]string, 0, 7+len(configs)*2)
+	env = append(env,
+		"PATH="+pathVal,
+		"GIT_TERMINAL_PROMPT=0",
+		"HOME=/nonexistent",
+		"XDG_CONFIG_HOME=/nonexistent",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(configs)),
+	)
+	for i, kv := range configs {
+		env = append(env,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, kv[1]),
+		)
+	}
+	return env
+}
+
 // discoverViaPartialClone performs a lightweight temporary partial clone with
-// no working-tree checkout, lists all paths with `git ls-tree`, and reads only
-// discovery manifest blobs so >500-file monorepos discover cleanly.
+// no working-tree checkout, lists all paths with `git ls-tree`, and batch-reads
+// only discovery manifest blobs with `git cat-file --batch` so >500-file
+// monorepos discover cleanly without leaking credentials or running hooks.
 func discoverViaPartialClone(ctx context.Context, c client.Reader, cfg *rest.Config, cluster string, repo *unstructured.Unstructured, branch string) ([]string, map[string]string, error) {
 	connName, _, _ := unstructured.NestedString(repo.Object, "spec", "connectionRef")
 	connName = strings.TrimSpace(connName)
@@ -194,75 +317,147 @@ func discoverViaPartialClone(ctx context.Context, c client.Reader, cfg *rest.Con
 	if err != nil {
 		return nil, nil, err
 	}
+	return discoverViaPartialCloneWithCreds(ctx, creds, branch)
+}
+
+func discoverViaPartialCloneWithCreds(ctx context.Context, creds workspace.CloneCredentials, branch string) ([]string, map[string]string, error) {
 	remote := strings.TrimSpace(creds.RemoteURL)
-	if !strings.HasPrefix(remote, "https://") && !strings.HasPrefix(remote, "http://") {
-		return nil, nil, fmt.Errorf("unsupported clone URL scheme")
+	if strings.HasPrefix(remote, "-") {
+		return nil, nil, fmt.Errorf("invalid clone URL")
 	}
+	parsedURL, err := url.Parse(remote)
+	if err != nil || parsedURL.Host == "" {
+		return nil, nil, fmt.Errorf("invalid clone URL")
+	}
+	if parsedURL.User != nil {
+		return nil, nil, fmt.Errorf("clone URL must not embed userinfo credentials")
+	}
+	isHTTPS := parsedURL.Scheme == "https"
+	isHTTP := allowInsecureDiscoverCloneForTest && parsedURL.Scheme == "http"
+	if !isHTTPS && !isHTTP {
+		return nil, nil, fmt.Errorf("unsupported clone URL scheme (https required)")
+	}
+	br := strings.TrimSpace(branch)
+	if err := validateDiscoverBranch(br); err != nil {
+		return nil, nil, err
+	}
+
+	cloneCtx, cancel := context.WithTimeout(ctx, discoverCloneTimeout)
+	defer cancel()
+
 	tmpDir, err := os.MkdirTemp("", "railgrid-discover-*")
 	if err != nil {
 		return nil, nil, err
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	runGit := func(dir string, args ...string) (string, error) {
-		var gitArgs []string
-		if creds.Token != "" {
-			username := strings.TrimSpace(creds.Username)
-			if username == "" {
-				username = "x-access-token"
-			}
-			encoded := base64.StdEncoding.EncodeToString([]byte(username + ":" + creds.Token))
-			gitArgs = append(gitArgs, "-c", "http.extraHeader=Authorization: Basic "+encoded)
+	encodedAuth := ""
+	if creds.Token != "" {
+		username := strings.TrimSpace(creds.Username)
+		if username == "" {
+			username = "x-access-token"
 		}
-		gitArgs = append(gitArgs, args...)
-		cmd := exec.CommandContext(ctx, "git", gitArgs...)
+		encodedAuth = base64.StdEncoding.EncodeToString([]byte(username + ":" + creds.Token))
+	}
+	gitEnv := discoverGitEnv(encodedAuth)
+
+	runGit := func(dir string, stdin io.Reader, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(cloneCtx, "git", args...)
 		if dir != "" {
 			cmd.Dir = dir
 		}
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
+		cmd.Env = gitEnv
+		cmd.Stdin = stdin
+		stdout := &limitedBuffer{limit: discoverMaxStdoutBytes}
+		stderr := &limitedBuffer{limit: discoverMaxStderrBytes}
+		cmd.Stdout = stdout
+		cmd.Stderr = stderr
 		if err := cmd.Run(); err != nil {
-			msg := strings.TrimSpace(stderr.String())
-			if creds.Token != "" {
-				msg = strings.ReplaceAll(msg, creds.Token, "[REDACTED]")
-			}
-			return "", fmt.Errorf("git %s: %w: %s", args[0], err, msg)
+			msg := redactDiscoverSecrets(strings.TrimSpace(stderr.String()), creds.Token, encodedAuth)
+			return nil, fmt.Errorf("git %s: %w: %s", args[0], err, msg)
 		}
-		return stdout.String(), nil
+		if stdout.truncated {
+			return nil, fmt.Errorf("git %s: output exceeded %d-byte limit", args[0], discoverMaxStdoutBytes)
+		}
+		return stdout.Bytes(), nil
 	}
 
 	cloneArgs := []string{"clone", "--depth=1", "--filter=blob:none", "--no-checkout", "--single-branch"}
-	if br := strings.TrimSpace(branch); br != "" {
+	if br != "" {
 		cloneArgs = append(cloneArgs, "--branch", br)
 	}
-	cloneArgs = append(cloneArgs, remote, tmpDir)
-	if _, err := runGit("", cloneArgs...); err != nil {
+	cloneArgs = append(cloneArgs, "--", remote, tmpDir)
+	if _, err := runGit("", nil, cloneArgs...); err != nil {
 		return nil, nil, err
 	}
-	treeOut, err := runGit(tmpDir, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+	treeOut, err := runGit(tmpDir, nil, "ls-tree", "-r", "--name-only", "-z", "--", "HEAD")
 	if err != nil {
 		return nil, nil, err
 	}
 	var allPaths []string
 	var manifestPaths []string
-	for _, p := range strings.Split(treeOut, "\x00") {
+	for _, p := range strings.Split(string(treeOut), "\x00") {
 		if p == "" {
 			continue
 		}
 		allPaths = append(allPaths, p)
-		if isDiscoveryManifestPath(p) {
+		if isDiscoveryManifestPath(p) && !strings.ContainsAny(p, "\r\n") {
 			manifestPaths = append(manifestPaths, p)
 		}
 	}
 	contents := make(map[string]string, len(manifestPaths))
-	for _, p := range manifestPaths {
-		if data, err := runGit(tmpDir, "show", "HEAD:"+p); err == nil {
-			contents[p] = data
+	if len(manifestPaths) > 0 {
+		var reqBuf strings.Builder
+		for _, p := range manifestPaths {
+			reqBuf.WriteString("HEAD:")
+			reqBuf.WriteString(p)
+			reqBuf.WriteByte('\n')
 		}
+		batchOut, err := runGit(tmpDir, strings.NewReader(reqBuf.String()), "cat-file", "--batch")
+		if err != nil {
+			return nil, nil, err
+		}
+		parseCatFileBatch(batchOut, manifestPaths, contents)
 	}
 	return allPaths, contents, nil
+}
+
+func parseCatFileBatch(data []byte, paths []string, out map[string]string) {
+	rd := bufio.NewReader(bytes.NewReader(data))
+	for _, p := range paths {
+		header, err := rd.ReadString('\n')
+		if err != nil {
+			return
+		}
+		header = strings.TrimSuffix(header, "\n")
+		fields := strings.Fields(header)
+		if len(fields) < 2 || fields[1] == "missing" {
+			continue
+		}
+		if len(fields) < 3 {
+			return
+		}
+		objType := fields[1]
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || size < 0 {
+			return
+		}
+		if objType != "blob" || size > discoverMaxBlobBytes {
+			if _, err := io.CopyN(io.Discard, rd, size+1); err != nil {
+				return
+			}
+			continue
+		}
+		buf := make([]byte, size)
+		if _, err := io.ReadFull(rd, buf); err != nil {
+			return
+		}
+		// Consume trailing newline delimiter after object body.
+		if _, err := rd.ReadByte(); err != nil {
+			return
+		}
+		out[p] = string(buf)
+	}
 }
 
 // discoverMonorepoRequest is POST studios/{studio}/discover-monorepo input.
@@ -420,13 +615,13 @@ func discoverMonorepoTree(allPaths []string, contents map[string]string, repoRef
 	}
 	resp.WorkspaceFiles = workspaceFiles
 
-	// Collect JS/Go/Python/Rust workspace glob patterns from root manifests.
-	jsGlobs := parseJSWorkspaceGlobs(contents)
+	// Collect JS/Go/Python/Rust workspace glob patterns (including !negations) from root manifests.
+	jsInclude, jsExclude := parseJSWorkspaceGlobs(contents)
 	goWorkDirs := parseGoWorkDirs(contents["go.work"])
-	uvGlobs := parseUVWorkspaceGlobs(contents["pyproject.toml"])
-	cargoGlobs := parseCargoWorkspaceGlobs(contents["Cargo.toml"])
+	uvInclude, uvExclude := parseUVWorkspaceGlobs(contents["pyproject.toml"])
+	cargoInclude, cargoExclude := parseCargoWorkspaceGlobs(contents["Cargo.toml"])
 
-	hasMonorepoRoot := len(jsGlobs) > 0 || len(goWorkDirs) > 0 || len(uvGlobs) > 0 || len(cargoGlobs) > 0 || pathSet["turbo.json"]
+	hasMonorepoRoot := len(jsInclude) > 0 || len(goWorkDirs) > 0 || len(uvInclude) > 0 || len(cargoInclude) > 0 || pathSet["turbo.json"]
 
 	// Discover all directories containing manifest files or Dockerfiles.
 	dirMarkers := map[string][]string{}
@@ -505,8 +700,8 @@ func discoverMonorepoTree(allPaths []string, contents map[string]string, repoRef
 		if dir == "." {
 			continue
 		}
-		if matchesAnyGlob(jsGlobs, dir) && containsString(dirMarkers[dir], "package.json") {
-			if isLikelyAppDir(dir, dirMarkers[dir], contents[path.Join(dir, "package.json")]) {
+		if matchesAnyGlob(jsInclude, dir) && !matchesAnyGlob(jsExclude, dir) && containsString(dirMarkers[dir], "package.json") {
+			if isLikelyAppDir(dir, dirMarkers[dir]) {
 				addCandidate(dir, "node")
 			}
 		}
@@ -534,8 +729,8 @@ func discoverMonorepoTree(allPaths []string, contents map[string]string, repoRef
 		if dir == "." {
 			continue
 		}
-		if matchesAnyGlob(uvGlobs, dir) && containsString(dirMarkers[dir], "pyproject.toml") {
-			if isLikelyAppDir(dir, dirMarkers[dir], "") {
+		if matchesAnyGlob(uvInclude, dir) && !matchesAnyGlob(uvExclude, dir) && containsString(dirMarkers[dir], "pyproject.toml") {
+			if isLikelyAppDir(dir, dirMarkers[dir]) {
 				addCandidate(dir, "python")
 			}
 		}
@@ -546,8 +741,8 @@ func discoverMonorepoTree(allPaths []string, contents map[string]string, repoRef
 		if dir == "." {
 			continue
 		}
-		if matchesAnyGlob(cargoGlobs, dir) && containsString(dirMarkers[dir], "Cargo.toml") {
-			if isLikelyAppDir(dir, dirMarkers[dir], "") {
+		if matchesAnyGlob(cargoInclude, dir) && !matchesAnyGlob(cargoExclude, dir) && containsString(dirMarkers[dir], "Cargo.toml") {
+			if isLikelyAppDir(dir, dirMarkers[dir]) {
 				addCandidate(dir, "rust")
 			}
 		}
@@ -574,25 +769,54 @@ func discoverMonorepoTree(allPaths []string, contents map[string]string, repoRef
 		}
 	}
 
-	// Prune directories nested inside a parent candidate only if both exist?
-	// Actually keep more specific subdirs only if the parent is ".", otherwise
-	// if root "." is present alongside sub-apps in a monorepo, drop ".".
+	// If root "." is present alongside sub-apps in a monorepo, drop ".".
 	if len(candidateDirs) > 1 {
 		delete(candidateDirs, ".")
 	}
 
-	dirs := make([]string, 0, len(candidateDirs))
+	// Exclude nested directories inside an already-selected parent candidate
+	// so sibling candidates never overlap on Project creation.
+	allCandidateDirs := make([]string, 0, len(candidateDirs))
 	for d := range candidateDirs {
-		dirs = append(dirs, d)
+		allCandidateDirs = append(allCandidateDirs, d)
+	}
+	sort.Slice(allCandidateDirs, func(i, j int) bool {
+		if len(allCandidateDirs[i]) != len(allCandidateDirs[j]) {
+			return len(allCandidateDirs[i]) < len(allCandidateDirs[j])
+		}
+		return allCandidateDirs[i] < allCandidateDirs[j]
+	})
+	var dirs []string
+	for _, d := range allCandidateDirs {
+		nested := false
+		for _, parent := range dirs {
+			if parent != "." && strings.HasPrefix(d, parent+"/") {
+				nested = true
+				break
+			}
+		}
+		if !nested {
+			dirs = append(dirs, d)
+		}
 	}
 	sort.Strings(dirs)
 
+	usedNames := map[string]int{}
 	for _, dir := range dirs {
 		kind := candidateDirs[dir]
 		markers := append([]string(nil), dirMarkers[dir]...)
 		sort.Strings(markers)
 		includes := computeCandidateIncludes(dir, kind, pathSet, contents, jsPkgByName, jsPkgByDir, uvPkgByName, rootGoModule)
 		name := suggestCandidateName(dir, repoRef, jsPkgByDir[dir].Name)
+		if count := usedNames[name]; count > 0 {
+			alt := slugify(strings.ReplaceAll(dir, "/", "-"))
+			if alt != "" && usedNames[alt] == 0 {
+				name = alt
+			} else {
+				name = fmt.Sprintf("%s-%d", name, count+1)
+			}
+		}
+		usedNames[name]++
 		cand := monorepoCandidate{
 			Path:              dir,
 			SuggestedName:     name,
@@ -645,7 +869,7 @@ func inferDirKind(markers []string) string {
 	}
 }
 
-func isLikelyAppDir(dir string, markers []string, packageJSON string) bool {
+func isLikelyAppDir(dir string, markers []string) bool {
 	if hasDockerfile(markers) {
 		return true
 	}
@@ -655,12 +879,6 @@ func isLikelyAppDir(dir string, markers []string, packageJSON string) bool {
 		return true
 	case "packages", "libs", "shared", "internal", "pkg", "crates":
 		return false
-	}
-	if packageJSON != "" {
-		info := parseJSPackage(dir, packageJSON)
-		if info.HasStartOrDevScript {
-			return true
-		}
 	}
 	return true
 }
@@ -836,7 +1054,14 @@ func suggestTemplate(kind, dir string, markers []string, contents map[string]str
 }
 
 func findExistingOverlap(dir string, existing []existingProjectSummary) string {
-	for _, ex := range existing {
+	sorted := append([]existingProjectSummary(nil), existing...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Path != sorted[j].Path {
+			return sorted[i].Path < sorted[j].Path
+		}
+		return sorted[i].Name < sorted[j].Name
+	})
+	for _, ex := range sorted {
 		if pathsOverlap(dir, ex.Path) {
 			return ex.Name
 		}
@@ -847,10 +1072,9 @@ func findExistingOverlap(dir string, existing []existingProjectSummary) string {
 // --- Manifest parsers (zero external dependencies) ---
 
 type jsPackageInfo struct {
-	Dir                 string
-	Name                string
-	Deps                []string
-	HasStartOrDevScript bool
+	Dir  string
+	Name string
+	Deps []string
 }
 
 func parseJSPackage(dir, raw string) jsPackageInfo {
@@ -863,7 +1087,6 @@ func parseJSPackage(dir, raw string) jsPackageInfo {
 		Dependencies     map[string]string `json:"dependencies"`
 		DevDependencies  map[string]string `json:"devDependencies"`
 		PeerDependencies map[string]string `json:"peerDependencies"`
-		Scripts          map[string]string `json:"scripts"`
 	}
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		return info
@@ -879,16 +1102,10 @@ func parseJSPackage(dir, raw string) jsPackageInfo {
 		}
 	}
 	sort.Strings(info.Deps)
-	for _, script := range []string{"dev", "start"} {
-		if strings.TrimSpace(doc.Scripts[script]) != "" {
-			info.HasStartOrDevScript = true
-			break
-		}
-	}
 	return info
 }
 
-func parseJSWorkspaceGlobs(contents map[string]string) []string {
+func parseJSWorkspaceGlobs(contents map[string]string) (include, exclude []string) {
 	var globs []string
 	// pnpm-workspace.yaml / .yml
 	for _, name := range []string{"pnpm-workspace.yaml", "pnpm-workspace.yml"} {
@@ -915,7 +1132,7 @@ func parseJSWorkspaceGlobs(contents map[string]string) []string {
 			}
 		}
 	}
-	return cleanGlobs(globs)
+	return splitGlobs(globs)
 }
 
 func parsePNPMWorkspaceYAML(raw string) []string {
@@ -949,7 +1166,7 @@ func parsePNPMWorkspaceYAML(raw string) []string {
 		}
 		item := strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))
 		item = strings.Trim(item, `"'`)
-		if item != "" && !strings.HasPrefix(item, "!") {
+		if item != "" {
 			out = append(out, item)
 		}
 	}
@@ -963,7 +1180,7 @@ func parseInlineList(raw string) []string {
 	var out []string
 	for _, part := range strings.Split(raw, ",") {
 		p := strings.Trim(strings.TrimSpace(part), `"'`)
-		if p != "" && !strings.HasPrefix(p, "!") {
+		if p != "" {
 			out = append(out, p)
 		}
 	}
@@ -1074,12 +1291,15 @@ func parseGoModReplaces(raw, modDir string) []string {
 	return out
 }
 
-func parseUVWorkspaceGlobs(raw string) []string {
-	return parseTOMLSectionArray(raw, "tool.uv.workspace", "members")
+func parseUVWorkspaceGlobs(raw string) (include, exclude []string) {
+	return splitGlobs(parseTOMLSectionArray(raw, "tool.uv.workspace", "members"))
 }
 
-func parseCargoWorkspaceGlobs(raw string) []string {
-	return parseTOMLSectionArray(raw, "workspace", "members")
+func parseCargoWorkspaceGlobs(raw string) (include, exclude []string) {
+	include, exclude = splitGlobs(parseTOMLSectionArray(raw, "workspace", "members"))
+	exInc, _ := splitGlobs(parseTOMLSectionArray(raw, "workspace", "exclude"))
+	exclude = append(exclude, exInc...)
+	return include, exclude
 }
 
 func parseTOMLSectionArray(raw, section, key string) []string {
@@ -1122,7 +1342,7 @@ func parseTOMLSectionArray(raw, section, key string) []string {
 			collecting = true
 		}
 	}
-	return cleanGlobs(parseInlineList(buf.String()))
+	return parseInlineList(buf.String())
 }
 
 func parseTOMLProjectName(raw string) string {
@@ -1199,22 +1419,35 @@ func normalizePyName(name string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), "_", "-")
 }
 
-func cleanGlobs(in []string) []string {
-	seen := map[string]bool{}
-	var out []string
+func splitGlobs(in []string) (include, exclude []string) {
+	seenInc := map[string]bool{}
+	seenExc := map[string]bool{}
 	for _, g := range in {
 		g = strings.TrimSpace(g)
-		if g == "" || strings.HasPrefix(g, "!") {
+		if g == "" {
 			continue
+		}
+		neg := strings.HasPrefix(g, "!")
+		if neg {
+			g = strings.TrimSpace(strings.TrimPrefix(g, "!"))
 		}
 		g = path.Clean(strings.TrimPrefix(g, "./"))
-		if g == "" || g == "." || strings.HasPrefix(g, "..") || seen[g] {
+		if g == "" || g == "." || strings.HasPrefix(g, "..") {
 			continue
 		}
-		seen[g] = true
-		out = append(out, g)
+		if neg {
+			if !seenExc[g] {
+				seenExc[g] = true
+				exclude = append(exclude, g)
+			}
+		} else {
+			if !seenInc[g] {
+				seenInc[g] = true
+				include = append(include, g)
+			}
+		}
 	}
-	return out
+	return include, exclude
 }
 
 func matchesAnyGlob(globs []string, dir string) bool {
@@ -1222,10 +1455,7 @@ func matchesAnyGlob(globs []string, dir string) bool {
 		if g == dir {
 			return true
 		}
-		if matched, err := path.Match(g, dir); err == nil && matched {
-			return true
-		}
-		if strings.Contains(g, "**") && matchDoubleStar(strings.Split(g, "/"), strings.Split(dir, "/")) {
+		if strings.ContainsAny(g, "*?[") && matchClosureGlob(g, dir) {
 			return true
 		}
 	}

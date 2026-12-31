@@ -16,7 +16,11 @@ limitations under the License.
 
 package projects
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestNormalizeRepoPath(t *testing.T) {
 	cases := []struct {
@@ -126,12 +130,44 @@ func TestClosureOwnershipAndWriteBoundary(t *testing.T) {
 }
 
 func TestNormalizeIncludePatternRejectsGitAndNUL(t *testing.T) {
-	for _, bad := range []string{".git", ".git/config", "apps/web/.GIT/**", "foo\x00bar", "../escape", "/abs/path"} {
+	for _, bad := range []string{".git", ".git/config", "apps/web/.GIT/**", "foo\x00bar", "../escape", "/abs/path", "foo\nbar", "${{ github.sha }}"} {
 		if _, err := normalizeIncludePattern(bad); err == nil {
 			t.Errorf("normalizeIncludePattern(%q) expected error, got nil", bad)
 		}
 	}
 	if got, err := normalizeIncludePattern("packages/ui/"); err != nil || got != "packages/ui/**" {
 		t.Errorf("normalizeIncludePattern(packages/ui/) = (%q, %v)", got, err)
+	}
+}
+
+func TestMatchClosureGlobLinearTimeNoReDoS(t *testing.T) {
+	pat := strings.Repeat("**/a", 25) + "/**/b"
+	path := strings.Repeat("a/", 60) + "c"
+	start := time.Now()
+	if matchClosureGlob(pat, path) {
+		t.Fatal("expected mismatch")
+	}
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Fatalf("glob matching took too long (%v); possible backtracking blowup", d)
+	}
+}
+
+func TestSiblingWorkflowFileProtected(t *testing.T) {
+	closure := projectClosure{
+		Path:         "apps/web",
+		IncludePaths: []string{".github/workflows/**"},
+		WorkflowFile: ".github/workflows/build-web.yaml",
+	}
+	siblings := []siblingProject{
+		{Name: "api", Path: "apps/api", WorkflowFile: ".github/workflows/build-api.yaml"},
+	}
+	if own, owner := classifyOwnership(closure, siblings, ".github/workflows/build-api.yaml"); own != ownershipSibling || owner != "api" {
+		t.Fatalf("sibling workflow classifyOwnership = (%q, %q), want (sibling, api)", own, owner)
+	}
+	if ok, owner, _ := closure.allowsWrite(siblings, ".github/workflows/build-api.yaml"); ok || owner != "api" {
+		t.Fatalf("sibling workflow allowsWrite = (%v, %q), want (false, api)", ok, owner)
+	}
+	if ok, _, _ := closure.allowsWrite(siblings, ".github/workflows/build-web.yaml"); !ok {
+		t.Fatal("own workflow file must remain writable")
 	}
 }

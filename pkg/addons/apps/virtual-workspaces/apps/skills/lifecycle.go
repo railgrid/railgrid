@@ -641,11 +641,6 @@ func skillObject(name string, document []byte, resources []resourceInput) (*unst
 	return obj, nil
 }
 
-// mutationError is a failed write to a project's activations at MetadataPath.
-func mutationError(err error) error {
-	return mutationErrorAt(err, MetadataPath)
-}
-
 // mutationErrorAt is a failed write to a project's activations at metadataPath.
 func mutationErrorAt(err error, metadataPath string) error {
 	var mutation *workspace.MutationError

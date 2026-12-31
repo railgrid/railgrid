@@ -18,20 +18,27 @@ package projects
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 func monorepoCR(name, conn, defaultBranch string) *unstructured.Unstructured {
@@ -55,12 +62,24 @@ func monorepoCR(name, conn, defaultBranch string) *unstructured.Unstructured {
 	return obj
 }
 
+type staticReviewer struct {
+	allow bool
+	err   error
+	last  authorizationv1.ResourceAttributes
+}
+
+func (r *staticReviewer) Allowed(_ context.Context, _ string, _ user.Info, attrs authorizationv1.ResourceAttributes) (bool, error) {
+	r.last = attrs
+	return r.allow, r.err
+}
+
 type fakeHistory struct {
-	head     string
-	commits  []workspace.CommitSummary
-	tree     []workspace.FileInfo
-	contents map[string][]byte
-	restored struct {
+	head          string
+	commits       []workspace.CommitSummary
+	tree          []workspace.FileInfo
+	contents      map[string][]byte
+	restoreResult *workspace.ReplaceTreeResult
+	restored      struct {
 		commit string
 		path   string
 	}
@@ -81,6 +100,9 @@ func (h *fakeHistory) ListTreeAtCommit(context.Context, workspace.SourceWorkspac
 func (h *fakeHistory) RestoreSubpath(_ context.Context, _ workspace.SourceWorkspaceScope, commitSHA, ownedPath string, _ []string) (workspace.ReplaceTreeResult, error) {
 	h.restored.commit = commitSHA
 	h.restored.path = ownedPath
+	if h.restoreResult != nil {
+		return *h.restoreResult, nil
+	}
 	return workspace.ReplaceTreeResult{Written: []string{ownedPath + "/index.html"}, SourceRevision: 5}, nil
 }
 
@@ -156,6 +178,27 @@ func TestMonorepoDiscoverEndpoint(t *testing.T) {
 	conn := validatedConnection("acme")
 	repo := monorepoCR("acme-mono", "acme", "main")
 	f := newFixture(t, conn, repo)
+	// Without a Reviewer, discover-monorepo must fail closed (503).
+	w := f.call(http.MethodPost, verbs.StudiosResource, "studio", "discover-monorepo", "", input(map[string]any{
+		"existingRepositoryRef": "acme-mono",
+	}), nil)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when Reviewer is nil, got %d %s", w.Code, w.Body.String())
+	}
+	// When Reviewer denies get on repositories/acme-mono, return 403.
+	rev := &staticReviewer{allow: false}
+	f.server.opts.Reviewer = rev
+	f.table = f.server.Table()
+	w = f.call(http.MethodPost, verbs.StudiosResource, "studio", "discover-monorepo", "", input(map[string]any{
+		"existingRepositoryRef": "acme-mono",
+	}), nil)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when Reviewer denies access, got %d %s", w.Code, w.Body.String())
+	}
+	if rev.last.Group != "code.railgrid.ai" || rev.last.Resource != "repositories" || rev.last.Name != "acme-mono" || rev.last.Verb != "get" {
+		t.Fatalf("unexpected SAR attributes: %+v", rev.last)
+	}
+	rev.allow = true
 	f.checkout = codecommit.Checkout{
 		Ref:       "main",
 		CommitSHA: "1111111111111111111111111111111111111111",
@@ -167,7 +210,7 @@ func TestMonorepoDiscoverEndpoint(t *testing.T) {
 		},
 	}
 
-	w := f.call(http.MethodPost, verbs.StudiosResource, "studio", "discover-monorepo", "", input(map[string]any{
+	w = f.call(http.MethodPost, verbs.StudiosResource, "studio", "discover-monorepo", "", input(map[string]any{
 		"existingRepositoryRef": "acme-mono",
 	}), nil)
 	var resp discoverMonorepoResponse
@@ -305,6 +348,7 @@ func TestMonorepoRestoreAndViewAndCheckpoints(t *testing.T) {
 	hist := &fakeHistory{
 		head:    sha,
 		commits: []workspace.CommitSummary{{SHA: sha, ShortSHA: "1111111", Subject: "feat(web): init", AuthoredAt: time.Now()}},
+		tree:    []workspace.FileInfo{{Path: "apps/web/index.html", Size: 10}},
 	}
 	f.server.opts.History = hist
 	f.table = f.server.Table()
@@ -369,5 +413,310 @@ func TestMonorepoRestoreAndViewAndCheckpoints(t *testing.T) {
 	result(t, w, nil)
 	if hist.restored.commit != sha || hist.restored.path != "apps/web" {
 		t.Fatalf("expected RestoreSubpath(%s, apps/web), got %+v", sha, hist.restored)
+	}
+}
+
+func TestCreateValidationPackagePrefixAndWorkflowFile(t *testing.T) {
+	conn := validatedConnection("acme")
+	repo := monorepoCR("acme-mono", "acme", "main")
+	tmpl := previewTemplate("simple-webapp", nil)
+	f := newFixture(t, conn, repo, tmpl)
+
+	for _, bad := range []string{"foo\n- run: id #", "foo/bar\r\n", "../bad", "Acme/Upper", "foo..bar", "-leading", "trailing-"} {
+		w := f.call(http.MethodPost, verbs.StudiosResource, "studio", "create-project", "", input(map[string]any{
+			"name":                  "web",
+			"displayName":           "Web",
+			"existingRepositoryRef": "acme-mono",
+			"path":                  "apps/web",
+			"packagePrefix":         bad,
+		}), nil)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("packagePrefix %q: expected 400, got %d %s", bad, w.Code, w.Body.String())
+		}
+	}
+	for _, badWF := range []string{"scripts/evil.yaml", "../evil.yaml", ".github/workflows/sub/a.yaml", ".github/workflows/run.sh", "."} {
+		w := f.call(http.MethodPost, verbs.StudiosResource, "studio", "create-project", "", input(map[string]any{
+			"name":                  "web",
+			"displayName":           "Web",
+			"existingRepositoryRef": "acme-mono",
+			"path":                  "apps/web",
+			"workflowFile":          badWF,
+		}), nil)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("workflowFile %q: expected 400, got %d %s", badWF, w.Code, w.Body.String())
+		}
+	}
+	// Valid values succeed and normalize bare workflowFile.
+	w := f.call(http.MethodPost, verbs.StudiosResource, "studio", "create-project", "", input(map[string]any{
+		"name":                  "web",
+		"displayName":           "Web",
+		"existingRepositoryRef": "acme-mono",
+		"path":                  "apps/web",
+		"packagePrefix":         "acme/web_app-1.0",
+		"workflowFile":          "build-web.yml",
+	}), nil)
+	var v projectView
+	result(t, w, &v)
+	if v.Repository == nil || v.Repository.WorkflowFile != ".github/workflows/build-web.yml" || v.Repository.PackagePrefix != "acme/web_app-1.0" {
+		t.Fatalf("unexpected normalized repository binding: %+v", v.Repository)
+	}
+}
+
+func TestHydrateDefaultsBranchAndScopesToOwnedPath(t *testing.T) {
+	conn := validatedConnection("acme")
+	repo := monorepoCR("acme-mono", "acme", "main")
+	web := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "uid-web"},
+		Spec: appsv1alpha1.ProjectSpec{
+			DisplayName: "Web",
+			Repository: &appsv1alpha1.ProjectRepositoryBinding{
+				RepositoryRef: "acme-mono",
+				Branch:        "release/v2",
+				Path:          "apps/web",
+			},
+		},
+	}
+	f := newFixture(t, conn, repo, web)
+	f.checkout = codecommit.Checkout{
+		Ref:       "release/v2",
+		CommitSHA: "1111111111111111111111111111111111111111",
+		Files: []codecommit.CheckoutFile{
+			{Path: "apps/web/index.html", Content: "<h1>web</h1>"},
+			{Path: "apps/api/main.go", Content: "package main // MUST NOT LAND"},
+		},
+	}
+	// Seed sibling file in working copy so we prove hydrate leaves it untouched.
+	scope := workspace.Scope{Cluster: testCluster, ProjectName: "web", ProjectUID: "uid-web"}
+	if _, err := f.files.WriteFile(f.ledgerCtx(), scope, workspace.WriteOptions{Path: "apps/api/main.go", Content: "package main // sibling"}); err != nil {
+		t.Fatal(err)
+	}
+	w := f.call(http.MethodPost, verbs.ProjectsResource, "web", "hydrate-workspace", "", input(map[string]any{}), nil)
+	var resp hydrateResponse
+	result(t, w, &resp)
+	if len(f.checkouts) != 1 || f.checkouts[0].Ref != "release/v2" {
+		t.Fatalf("expected checkout ref to default to branch release/v2, got %+v", f.checkouts)
+	}
+	gotAPI, err := f.files.ReadFile(f.ledgerCtx(), scope, workspace.ReadOptions{Path: "apps/api/main.go"})
+	if err != nil || gotAPI.Content != "package main // sibling" {
+		t.Fatalf("hydrate overwrote sibling file: %+v err=%v", gotAPI, err)
+	}
+	gotWeb, err := f.files.ReadFile(f.ledgerCtx(), scope, workspace.ReadOptions{Path: "apps/web/index.html"})
+	if err != nil || gotWeb.Content != "<h1>web</h1>" {
+		t.Fatalf("hydrate did not write owned file: %+v err=%v", gotWeb, err)
+	}
+}
+
+func TestRestoreSubpathRecordsUncommittedFencesAndFailsClosed(t *testing.T) {
+	swName := appsv1alpha1.SourceWorkspaceName("acme-mono", "main")
+	sw := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: swName, UID: "uid-sw"},
+		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "acme-mono", Branch: "main"},
+	}
+	web := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "uid-web"},
+		Spec: appsv1alpha1.ProjectSpec{
+			DisplayName:        "Web",
+			SourceWorkspaceRef: swName,
+			Repository:         &appsv1alpha1.ProjectRepositoryBinding{RepositoryRef: "acme-mono", Branch: "main", Path: "apps/web"},
+		},
+	}
+	repo := monorepoCR("acme-mono", "acme", "main")
+	f := newFixture(t, sw, web, repo)
+	sha := "1111111111111111111111111111111111111111"
+	hist := &fakeHistory{
+		head:    sha,
+		commits: []workspace.CommitSummary{{SHA: sha, ShortSHA: "1111111", Subject: "init"}},
+		tree:    []workspace.FileInfo{{Path: "apps/web/index.html", Size: 5}},
+		restoreResult: &workspace.ReplaceTreeResult{
+			Written:        []string{"apps/web/index.html"},
+			Deleted:        []string{"apps/web/old.html"},
+			SourceRevision: 0,
+		},
+	}
+	f.server.opts.History = hist
+	f.table = f.server.Table()
+	scope := workspace.Scope{Cluster: testCluster, ProjectName: "web", ProjectUID: "uid-web", SourceWorkspaceName: swName, SourceWorkspaceUID: "uid-sw"}
+	if _, err := f.files.WriteFile(f.ledgerCtx(), scope, workspace.WriteOptions{Path: "apps/web/index.html", Content: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := f.files.SourceRevision(f.ledgerCtx(), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := f.call(http.MethodPost, verbs.ProjectsResource, "web", "restore-workspace", "", input(map[string]any{
+		"commitSHA":              sha,
+		"expectedSourceRevision": rev,
+	}), nil)
+	var resp restoreResponse
+	result(t, w, &resp)
+	if resp.SourceRevision != rev+1 {
+		t.Fatalf("expected sourceRevision=%d, got %d", rev+1, resp.SourceRevision)
+	}
+	var updated appsv1alpha1.Project
+	if err := f.client.Get(t.Context(), client.ObjectKey{Name: "web"}, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.Workspace == nil || !slices.Contains(updated.Status.Workspace.UncommittedPaths, "apps/web/index.html") || !slices.Contains(updated.Status.Workspace.UncommittedPaths, "apps/web/old.html") {
+		t.Fatalf("expected written and deleted paths in UncommittedPaths, got %+v", updated.Status.Workspace)
+	}
+
+	// Reject empty-tree restore over non-empty ownedPath.
+	hist.tree = nil
+	w = f.call(http.MethodPost, verbs.ProjectsResource, "web", "restore-workspace", "", input(map[string]any{
+		"commitSHA":              sha,
+		"expectedSourceRevision": resp.SourceRevision,
+	}), nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting empty-tree restore over non-empty ownedPath, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Fail closed if ledger.Update fails.
+	hist.tree = []workspace.FileInfo{{Path: "apps/web/index.html", Size: 5}}
+	failClient := interceptor.NewClient(f.client.(client.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, cl client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if subResourceName == "status" && obj.GetName() == "web" {
+				return errors.New("injected status write error")
+			}
+			return cl.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+		},
+		SubResourceUpdate: func(ctx context.Context, cl client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if subResourceName == "status" && obj.GetName() == "web" {
+				return errors.New("injected status write error")
+			}
+			return cl.SubResource(subResourceName).Update(ctx, obj, opts...)
+		},
+	})
+	f.client = failClient
+	w = f.call(http.MethodPost, verbs.ProjectsResource, "web", "restore-workspace", "", input(map[string]any{
+		"commitSHA":              sha,
+		"expectedSourceRevision": resp.SourceRevision,
+	}), nil)
+	if w.Code < 500 {
+		t.Fatalf("expected 5xx when ledger status update fails, got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestProjectCommitsNoFallbackOnEmptyHistoryAndRetryableNTo1(t *testing.T) {
+	swName := appsv1alpha1.SourceWorkspaceName("acme-mono", "main")
+	sw := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: swName, UID: "uid-sw"},
+		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "acme-mono", Branch: "main"},
+	}
+	web := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "uid-web"},
+		Spec: appsv1alpha1.ProjectSpec{
+			DisplayName:        "Web",
+			SourceWorkspaceRef: swName,
+			Repository:         &appsv1alpha1.ProjectRepositoryBinding{RepositoryRef: "acme-mono", Branch: "main", Path: "apps/web"},
+		},
+	}
+	cr := &unstructured.Unstructured{Object: map[string]any{
+		"spec":   map[string]any{"repositoryRef": "acme-mono", "branch": "main"},
+		"status": map[string]any{"phase": "Succeeded", "commitSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "branch": "main"},
+	}}
+	cr.SetGroupVersionKind(repositoryCommitGVK)
+	cr.SetName("sibling-cr")
+	cr.SetLabels(map[string]string{repositoryLabel: "acme-mono"})
+
+	f := newFixture(t, sw, web, cr)
+	hist := &fakeHistory{head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", commits: nil}
+	commits, err := projectCommits(t.Context(), f.client, testCluster, hist, web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commits) != 0 {
+		t.Fatalf("expected 0 commits when History.Log succeeds with valid HEAD, got %+v", commits)
+	}
+
+	// N:1 repositoryCreationRetryable matches nameTaken (no strict ProjectLabel/UID requirement when UID annotation absent).
+	repo := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"connectionRef": "acme"},
+		"status": map[string]any{
+			"observedGeneration": int64(2),
+			"conditions":         []any{map[string]any{"type": "Ready", "status": "False", "reason": "RepositoryIdentityConflict"}},
+		},
+	}}
+	repo.SetGroupVersionKind(bindings.RepositoryGVK)
+	repo.SetName("acme-mono")
+	repo.SetGeneration(2)
+	repo.SetAnnotations(map[string]string{bindings.RepositoryCreateOnlyAnnotation: "true"})
+	p := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "uid-web"},
+		Spec:       appsv1alpha1.ProjectSpec{Repository: &appsv1alpha1.ProjectRepositoryBinding{RepositoryRef: "acme-mono", ConnectionRef: "acme"}},
+	}
+	if !repositoryCreationRetryable(p, repo) {
+		t.Fatal("expected N:1 create-only repo without legacy label/UID to be retryable")
+	}
+	repo.SetAnnotations(map[string]string{
+		bindings.RepositoryCreateOnlyAnnotation:   "true",
+		bindings.RepositoryProjectUIDAnnotation: "other-uid",
+	})
+	if repositoryCreationRetryable(p, repo) {
+		t.Fatal("expected repo owned by a different project UID NOT to be retryable")
+	}
+}
+
+func TestCollectProjectTemplateEvidencePrefersSubpathManifest(t *testing.T) {
+	web := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "uid-web"},
+		Spec: appsv1alpha1.ProjectSpec{
+			Repository: &appsv1alpha1.ProjectRepositoryBinding{
+				RepositoryRef: "acme-mono",
+				Path:          "apps/web",
+				IncludePaths:  []string{"package.json"},
+			},
+		},
+	}
+	f := newFixture(t, web)
+	scope := workspace.Scope{Cluster: testCluster, ProjectName: "web", ProjectUID: "uid-web"}
+	if _, err := f.files.WriteFile(f.ledgerCtx(), scope, workspace.WriteOptions{Path: "package.json", Content: `{"name":"root-monorepo"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.files.WriteFile(f.ledgerCtx(), scope, workspace.WriteOptions{Path: "apps/web/package.json", Content: `{"name":"web-app"}`}); err != nil {
+		t.Fatal(err)
+	}
+	call := verbs.Call{Request: virtualworkspace.Request{Cluster: testCluster}, Workspace: verbs.Workspace{Client: f.client}}
+	ev := f.server.collectProjectTemplateEvidence(t.Context(), call, web)
+	found := false
+	for _, s := range ev.Snippets {
+		if s.Path == "apps/web/package.json" && strings.Contains(s.Content, "web-app") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected apps/web/package.json snippet, got %+v", ev.Snippets)
+	}
+}
+
+func TestUploadFilesHoistsSiblingLookup(t *testing.T) {
+	web := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "uid-web"},
+		Spec: appsv1alpha1.ProjectSpec{
+			Repository: &appsv1alpha1.ProjectRepositoryBinding{RepositoryRef: "acme-mono", Branch: "main", Path: "apps/web"},
+		},
+	}
+	listCalls := 0
+	f := newFixture(t, web)
+	f.client = interceptor.NewClient(f.client.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*appsv1alpha1.ProjectList); ok {
+				listCalls++
+			}
+			return cl.List(ctx, list, opts...)
+		},
+	})
+	w := f.call(http.MethodPost, verbs.ProjectsResource, "web", "files-upload", "", input(map[string]any{
+		"dir": "apps/web",
+		"files": []map[string]any{
+			{"name": "a.txt", "content": "a"},
+			{"name": "b.txt", "content": "b"},
+			{"name": "c.txt", "content": "c"},
+			{"name": "d.txt", "content": "d"},
+		},
+	}), nil)
+	result(t, w, nil)
+	if listCalls != 1 {
+		t.Fatalf("expected sibling ProjectList called once per upload batch, got %d", listCalls)
 	}
 }

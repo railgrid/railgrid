@@ -141,7 +141,11 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, call verbs.Ca
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	siblings, _ := listSiblingProjects(ctx, call.Workspace.Client, p)
+	siblings, err := listSiblingProjects(ctx, call.Workspace.Client, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
 	entries := make([]fileEntryView, 0, len(list.Files))
 	for _, f := range list.Files {
 		own, owner := classifyOwnership(closure, siblings, f.Path)
@@ -416,6 +420,13 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 	scope := scopeOf(ctx, call, p)
 	dir := strings.Trim(strings.TrimSpace(req.Dir), "/")
 
+	// Hoist sibling project lookup outside the per-file loop (avoid N+1 API calls).
+	closure, siblings, err := loadWriteBoundary(ctx, call.Workspace.Client, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, verbs.AsError(err))
+		return
+	}
+
 	// Every target is checked before anything is written, so a refused
 	// upload changes nothing: its path, duplicates, its bound, whether it
 	// exists.
@@ -438,7 +449,7 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 			verbs.WriteError(w, r, call, verbs.BadRequest("%v", err))
 			return
 		}
-		if verr := checkWriteBoundary(ctx, call.Workspace.Client, p, target); verr != nil {
+		if verr := checkWriteBoundaryWith(closure, siblings, target); verr != nil {
 			verbs.WriteError(w, r, call, verr)
 			return
 		}
@@ -519,18 +530,21 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 	verbs.WriteResult(w, r, call, map[string]any{"files": results})
 }
 
-// checkWriteBoundary enforces monorepo closure write boundaries: writes are
-// allowed to p.path/**, p.includePaths, and p.workflowFile. Writes targeting a
-// sibling Project's owned path return HTTP 409 Conflict with code
-// OwnedBySiblingProject so callers/agents target the sibling Project directly.
-func checkWriteBoundary(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project, filePath string) *verbs.Error {
+func loadWriteBoundary(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (projectClosure, []siblingProject, error) {
 	closure := projectClosureOf(p)
 	if closure.Path == "." {
-		return nil
+		return closure, nil, nil
 	}
 	siblings, err := listSiblingProjects(ctx, reader, p)
 	if err != nil {
-		return verbs.AsError(err)
+		return closure, nil, err
+	}
+	return closure, siblings, nil
+}
+
+func checkWriteBoundaryWith(closure projectClosure, siblings []siblingProject, filePath string) *verbs.Error {
+	if closure.Path == "." {
+		return nil
 	}
 	allowed, owner, reason := closure.allowsWrite(siblings, filePath)
 	if allowed {
@@ -553,6 +567,18 @@ func checkWriteBoundary(ctx context.Context, reader client.Reader, p *appsv1alph
 			Message:      reason,
 			ChangedFiles: []string{filePath},
 		})
+}
+
+// checkWriteBoundary enforces monorepo closure write boundaries: writes are
+// allowed to p.path/**, p.includePaths, and p.workflowFile. Writes targeting a
+// sibling Project's owned path return HTTP 409 Conflict with code
+// OwnedBySiblingProject so callers/agents target the sibling Project directly.
+func checkWriteBoundary(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project, filePath string) *verbs.Error {
+	closure, siblings, err := loadWriteBoundary(ctx, reader, p)
+	if err != nil {
+		return verbs.AsError(err)
+	}
+	return checkWriteBoundaryWith(closure, siblings, filePath)
 }
 
 // fileCall is a read of the working copy: the Project, the store and a

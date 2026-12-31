@@ -80,13 +80,16 @@ var (
 )
 
 type projectSummary struct {
-	Name           string `json:"name"`
-	DisplayName    string `json:"displayName,omitempty"`
-	Description    string `json:"description,omitempty"`
-	Template       string `json:"template,omitempty"`
-	Phase          string `json:"phase,omitempty"`
-	DevelopmentURL string `json:"developmentUrl,omitempty"`
-	ProductionURL  string `json:"productionUrl,omitempty"`
+	Name               string `json:"name"`
+	DisplayName        string `json:"displayName,omitempty"`
+	Description        string `json:"description,omitempty"`
+	Template           string `json:"template,omitempty"`
+	Phase              string `json:"phase,omitempty"`
+	RepositoryRef      string `json:"repositoryRef,omitempty"`
+	Path               string `json:"path,omitempty"`
+	SourceWorkspaceRef string `json:"sourceWorkspaceRef,omitempty"`
+	DevelopmentURL     string `json:"developmentUrl,omitempty"`
+	ProductionURL      string `json:"productionUrl,omitempty"`
 }
 
 type listProjectsOutput struct {
@@ -513,7 +516,8 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 			return nil, nil, err
 		}
 		templateName := strings.TrimSpace(in.TemplateName)
-		if templateName == "" {
+		existingRef := strings.TrimSpace(in.ExistingRepositoryRef)
+		if templateName == "" && existingRef == "" {
 			picked, err := pickDefaultTemplate(ctx, cfg, client)
 			if err != nil {
 				return nil, nil, err
@@ -527,8 +531,10 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		payload := map[string]any{
 			"name":           name,
 			"displayName":    displayName,
-			"templateName":   templateName,
 			"repositoryMode": repoMode,
+		}
+		if templateName != "" {
+			payload["templateName"] = templateName
 		}
 		if d := strings.TrimSpace(in.Description); d != "" {
 			payload["description"] = d
@@ -1039,24 +1045,34 @@ func callVerbJSON(ctx context.Context, cfg *rest.Config, client *http.Client, me
 	if err != nil {
 		return fmt.Errorf("%s/%s on %q: reading response: %w", resource, verb, name, err)
 	}
+	type conflictDetail struct {
+		Code         string `json:"code"`
+		Path         string `json:"path"`
+		OwnerProject string `json:"ownerProject"`
+	}
 	var env struct {
 		Result json.RawMessage `json:"result"`
 		Error  *struct {
-			Code     string `json:"code"`
-			Message  string `json:"message"`
-			Conflict *struct {
-				Code         string `json:"code"`
-				Path         string `json:"path"`
-				OwnerProject string `json:"ownerProject"`
-			} `json:"conflict"`
+			Code     string          `json:"code"`
+			Message  string          `json:"message"`
+			Conflict *conflictDetail `json:"conflict"`
+			Details  *struct {
+				Conflict *conflictDetail `json:"conflict"`
+			} `json:"details"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(raw, &env)
 	if resp.StatusCode/100 != 2 || env.Error != nil {
 		if env.Error != nil {
 			msg := env.Error.Message
-			if env.Error.Conflict != nil && env.Error.Conflict.OwnerProject != "" && !strings.Contains(msg, env.Error.Conflict.OwnerProject) {
-				msg = fmt.Sprintf("%s (ownerProject=%s)", msg, env.Error.Conflict.OwnerProject)
+			var c *conflictDetail
+			if env.Error.Details != nil && env.Error.Details.Conflict != nil {
+				c = env.Error.Details.Conflict
+			} else if env.Error.Conflict != nil {
+				c = env.Error.Conflict
+			}
+			if c != nil && c.OwnerProject != "" && !strings.Contains(msg, c.OwnerProject) {
+				msg = fmt.Sprintf("%s (ownerProject=%s)", msg, c.OwnerProject)
 			}
 			return &verbHTTPError{status: resp.StatusCode, code: env.Error.Code, message: msg}
 		}
@@ -1099,10 +1115,15 @@ func summarizeProject(u unstructured.Unstructured) projectSummary {
 		return projectSummary{Name: u.GetName()}
 	}
 	s := projectSummary{
-		Name:        p.Name,
-		DisplayName: p.Spec.DisplayName,
-		Description: p.Spec.Description,
-		Phase:       p.Status.Phase,
+		Name:               p.Name,
+		DisplayName:        p.Spec.DisplayName,
+		Description:        p.Spec.Description,
+		Phase:              p.Status.Phase,
+		SourceWorkspaceRef: strings.TrimSpace(p.Spec.SourceWorkspaceRef),
+	}
+	if p.Spec.Repository != nil {
+		s.RepositoryRef = strings.TrimSpace(p.Spec.Repository.RepositoryRef)
+		s.Path = strings.TrimSpace(p.Spec.Repository.Path)
 	}
 	if p.Spec.Template != nil {
 		s.Template = p.Spec.Template.Name

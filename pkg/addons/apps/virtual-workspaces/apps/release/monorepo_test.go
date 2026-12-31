@@ -17,13 +17,17 @@ limitations under the License.
 package release
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 )
 
@@ -126,5 +130,192 @@ func TestEmbedManifestPathForSubpath(t *testing.T) {
 	}
 	if got := embedManifestPath(sub); got != "apps/web/railgrid-embed.json" {
 		t.Errorf("sub embed path = %q", got)
+	}
+}
+
+type fakeReleaseHistory struct {
+	head    string
+	commits []workspace.CommitSummary
+	err     error
+}
+
+func (h *fakeReleaseHistory) HeadCommit(context.Context, workspace.SourceWorkspaceScope) (string, error) {
+	return h.head, h.err
+}
+func (h *fakeReleaseHistory) Log(context.Context, workspace.SourceWorkspaceScope, workspace.LogOptions) ([]workspace.CommitSummary, error) {
+	return h.commits, h.err
+}
+func (h *fakeReleaseHistory) ReadAtCommit(context.Context, workspace.SourceWorkspaceScope, string, string) ([]byte, error) {
+	return nil, nil
+}
+func (h *fakeReleaseHistory) ListTreeAtCommit(context.Context, workspace.SourceWorkspaceScope, string, string) ([]workspace.FileInfo, error) {
+	return nil, nil
+}
+func (h *fakeReleaseHistory) RestoreSubpath(context.Context, workspace.SourceWorkspaceScope, string, string, []string) (workspace.ReplaceTreeResult, error) {
+	return workspace.ReplaceTreeResult{}, nil
+}
+
+func TestHistoryBackedBuildReleasesAndPromoteWithoutCommitCRs(t *testing.T) {
+	swName := appsv1alpha1.SourceWorkspaceName("mono", "main")
+	sw := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: swName, UID: "sw-uid"},
+		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main"},
+		Status:     appsv1alpha1.SourceWorkspaceStatus{HeadCommitSHA: shaNew},
+	}
+	proj := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop", UID: "p-uid"},
+		Spec: appsv1alpha1.ProjectSpec{
+			Template:           &appsv1alpha1.ProjectTemplateSpec{Name: "simple-webapp"},
+			SourceWorkspaceRef: swName,
+			Repository: &appsv1alpha1.ProjectRepositoryBinding{
+				RepositoryRef: "mono",
+				Name:          "Acme/MyMono",
+				ConnectionRef: "acme",
+				Branch:        "main",
+				Path:          "apps/shop",
+				IncludePaths:  []string{"packages/ui/**"},
+			},
+		},
+	}
+	tmpl := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{
+			"production": map[string]any{
+				"schema": map[string]any{"type": "object", "properties": map[string]any{"webImage": map[string]any{"type": "string"}}},
+			},
+			"development": map[string]any{
+				"components": map[string]any{"web": map[string]any{"imageInput": "webImage", "workspacePath": "."}},
+			},
+		},
+	}}
+	tmpl.SetGroupVersionKind(templateGVK)
+	tmpl.SetName("simple-webapp")
+	conn := &unstructured.Unstructured{Object: map[string]any{}}
+	conn.SetGroupVersionKind(codeGV.WithKind("Connection"))
+	conn.SetName("acme")
+	conn.SetUID("conn-uid")
+	// Lowercase GHCR package name must match mixed-case Repository.Name "Acme/MyMono".
+	pkg := monorepoPkg("mono", "mymono/shop/web", shaNew)
+	hist := &fakeReleaseHistory{
+		head: shaNew,
+		commits: []workspace.CommitSummary{
+			{SHA: shaNew, ShortSHA: "2222222", Subject: "feat(shop): ship", AuthoredAt: time.Now()},
+		},
+	}
+	e := newEnv(t, Options{History: hist}, sw, proj, tmpl, conn, &pkg)
+
+	// Zero RepositoryCommit CRs exist — CheckBuildWithHistory, releases, and promote must all work.
+	check, err := CheckBuildWithHistory(t.Context(), e.client, "ws1", hist, proj)
+	if err != nil {
+		t.Fatalf("CheckBuildWithHistory: %v", err)
+	}
+	if check.Status != "built" || check.CommitSHA != shaNew {
+		t.Fatalf("unexpected build check: %+v", check)
+	}
+	rels, err := projectReleasesWithHistory(t.Context(), e.client, "ws1", hist, proj)
+	if err != nil {
+		t.Fatalf("projectReleasesWithHistory: %v", err)
+	}
+	if len(rels.Items) != 1 || rels.Items[0].CommitSHA != shaNew || !rels.Items[0].Deployable {
+		t.Fatalf("unexpected releases: %+v", rels.Items)
+	}
+	code, env := e.do("POST", "promote", map[string]any{})
+	if code != 200 || env.Error != nil {
+		t.Fatalf("promote failed: %d %+v", code, env.Error)
+	}
+	var promoted PromoteResponse
+	if err := json.Unmarshal(env.Result, &promoted); err != nil {
+		t.Fatalf("decode promote response: %v", err)
+	}
+	if promoted.CommitSHA != shaNew {
+		t.Fatalf("expected promoted commit %s, got %+v", shaNew, promoted)
+	}
+
+	// Valid HEAD with 0 commits for subpath must NOT fall back to RepositoryCommit CRs.
+	emptyHist := &fakeReleaseHistory{head: shaNew, commits: nil}
+	cr := &unstructured.Unstructured{Object: map[string]any{
+		"spec":   map[string]any{"repositoryRef": "mono", "branch": "main"},
+		"status": map[string]any{"phase": "Succeeded", "commitSHA": shaOld, "branch": "main"},
+	}}
+	cr.SetGroupVersionKind(codeGV.WithKind("RepositoryCommit"))
+	cr.SetName("legacy-cr")
+	cr.SetLabels(map[string]string{codev1alpha1.LabelRepository: "mono"})
+	e2 := newEnv(t, Options{History: emptyHist}, sw, proj, tmpl, conn, &pkg, cr)
+	emptyCheck, err := CheckBuildWithHistory(t.Context(), e2.client, "ws1", emptyHist, proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyCheck.CommitSHA != "" {
+		t.Fatalf("expected empty commitSHA without fallback to CRs, got %+v", emptyCheck)
+	}
+	emptyRels, err := projectReleasesWithHistory(t.Context(), e2.client, "ws1", emptyHist, proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(emptyRels.Items) != 0 {
+		t.Fatalf("expected 0 releases without fallback to CRs, got %+v", emptyRels.Items)
+	}
+}
+
+func TestProjectClosureWorkflowAndSourceWorkspaceDirtyCheck(t *testing.T) {
+	sub := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "w-uid"},
+		Spec: appsv1alpha1.ProjectSpec{
+			SourceWorkspaceRef: "sws-mono-main",
+			Repository: &appsv1alpha1.ProjectRepositoryBinding{
+				RepositoryRef: "mono",
+				Path:          "apps/web",
+				IncludePaths:  []string{"packages/ui/**"},
+			},
+		},
+	}
+	if got := projectClosureOf(sub).WorkflowFile; got != ".github/workflows/build-web.yaml" {
+		t.Fatalf("default subpath workflowFile = %q, want .github/workflows/build-web.yaml", got)
+	}
+	bare := sub.DeepCopy()
+	bare.Spec.Repository.WorkflowFile = "custom.yml"
+	if got := projectClosureOf(bare).WorkflowFile; got != ".github/workflows/custom.yml" {
+		t.Fatalf("bare workflowFile = %q, want .github/workflows/custom.yml", got)
+	}
+
+	// Sibling edit to shared includePaths recorded on SourceWorkspace.Status.UncommittedPaths must block promote.
+	sw := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "sws-mono-main", UID: "sw-uid"},
+		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main"},
+		Status:     appsv1alpha1.SourceWorkspaceStatus{UncommittedPaths: []string{"packages/ui/Button.tsx"}},
+	}
+	tmpl := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{
+			"production":  map[string]any{"schema": map[string]any{"type": "object"}},
+			"development": map[string]any{"components": map[string]any{"web": map[string]any{"imageInput": "webImage", "workspacePath": "."}}},
+		},
+	}}
+	tmpl.SetGroupVersionKind(templateGVK)
+	tmpl.SetName("simple-webapp")
+	sub.Name = "shop"
+	sub.Spec.Template = &appsv1alpha1.ProjectTemplateSpec{Name: "simple-webapp"}
+	e := newEnv(t, Options{}, sw, sub, tmpl)
+	code, env := e.do("POST", "promote", map[string]any{})
+	if code != 400 || env.Error == nil || !strings.Contains(env.Error.Message, "uncommitted file") {
+		t.Fatalf("expected promote blocked on SourceWorkspace uncommitted shared path, got %d %+v", code, env.Error)
+	}
+}
+
+func TestPackageForComponentCaseFolded(t *testing.T) {
+	items := []unstructured.Unstructured{
+		monorepoPkg("mono", "mymono/web/app", shaNew),
+	}
+	p := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "Web"},
+		Spec: appsv1alpha1.ProjectSpec{
+			Repository: &appsv1alpha1.ProjectRepositoryBinding{
+				RepositoryRef: "mono",
+				Name:          "Acme/MyMono",
+				Path:          "apps/web",
+			},
+		},
+	}
+	imgs := imagesFromPackagesWithPrefix(items, "mono", packagePrefixFor(p), true, []buildComponent{{Name: "App", ImageInput: "appImage"}}, shaNew)
+	if imgs["App"].Image == "" {
+		t.Fatalf("expected case-folded package match, got %+v", imgs)
 	}
 }

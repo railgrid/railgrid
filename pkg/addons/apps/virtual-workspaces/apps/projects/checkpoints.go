@@ -121,7 +121,7 @@ func (s *Server) projectCheckpoints(ctx context.Context, call verbs.Call, p *app
 	}
 	// The build check gates promotion; a project without a Template has
 	// nothing to build.
-	build, err := release.CheckBuild(ctx, c, p)
+	build, err := release.CheckBuildWithHistory(ctx, c, call.Cluster, s.opts.History, p)
 	if err != nil {
 		build = release.BuildCheck{Status: "unavailable", Note: err.Error()}
 	}

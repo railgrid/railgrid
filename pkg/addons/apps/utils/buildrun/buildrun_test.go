@@ -30,10 +30,14 @@ import (
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 )
 
-func testCommit(name, repo, branch, sha string, paths []any, created time.Time) *unstructured.Unstructured {
+func testCommit(name, repo, branch, sha string, paths []string, created time.Time) *unstructured.Unstructured {
 	status := map[string]any{"phase": "Succeeded", "commitSHA": sha, "branch": branch}
 	if len(paths) > 0 {
-		status["paths"] = paths
+		files := make([]any, 0, len(paths))
+		for _, p := range paths {
+			files = append(files, map[string]any{"path": p})
+		}
+		status["files"] = files
 	}
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"spec":   map[string]any{"repositoryRef": repo, "branch": branch},
@@ -49,10 +53,10 @@ func testCommit(name, repo, branch, sha string, paths []any, created time.Time) 
 func TestListCommitsForClosureAndBranch(t *testing.T) {
 	now := time.Now()
 	c := fake.NewClientBuilder().WithScheme(appsscheme.NewScheme()).WithObjects(
-		testCommit("c1-web", "mono", "main", "sha-web", []any{"apps/web/src/App.tsx"}, now.Add(-3*time.Hour)),
-		testCommit("c2-api", "mono", "main", "sha-api", []any{"apps/api/main.go"}, now.Add(-2*time.Hour)),
-		testCommit("c3-shared", "mono", "main", "sha-shared", []any{"packages/ui/Button.tsx"}, now.Add(-time.Hour)),
-		testCommit("c4-dev-branch", "mono", "dev", "sha-dev", []any{"apps/web/index.html"}, now),
+		testCommit("c1-web", "mono", "main", "sha-web", []string{"apps/web/src/App.tsx"}, now.Add(-3*time.Hour)),
+		testCommit("c2-api", "mono", "main", "sha-api", []string{"apps/api/main.go"}, now.Add(-2*time.Hour)),
+		testCommit("c3-shared", "mono", "main", "sha-shared", []string{"packages/ui/Button.tsx"}, now.Add(-time.Hour)),
+		testCommit("c4-dev-branch", "mono", "dev", "sha-dev", []string{"apps/web/index.html"}, now),
 	).Build()
 
 	closure := workspace.ClosureSpec{

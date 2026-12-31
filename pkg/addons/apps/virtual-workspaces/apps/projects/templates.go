@@ -533,8 +533,9 @@ func (s *Server) collectProjectTemplateEvidence(ctx context.Context, call verbs.
 	}
 	ledCtx := withLedger(ctx, call.Workspace.Client)
 	scope := scopeOf(ctx, call, p)
+	closure := projectClosureOf(p)
 	listOpts := workspace.ListOptions{Limit: workspace.MaxListLimit}
-	if closure := projectClosureOf(p); closure.Path != "." {
+	if closure.Path != "." {
 		listOpts.Filter = closure.InClosure
 	}
 	listed, err := s.opts.Files.ListFiles(ledCtx, scope, listOpts)
@@ -568,7 +569,18 @@ func (s *Server) collectProjectTemplateEvidence(ctx context.Context, call verbs.
 		if total >= autoTemplateMaxTotalBytes {
 			break
 		}
-		actualPath, ok := present[candidate]
+		var actualPath string
+		var ok bool
+		snippetPath := candidate
+		if closure.Path != "." {
+			subCandidate := path.Join(closure.Path, candidate)
+			if ap, found := present[subCandidate]; found {
+				actualPath, ok, snippetPath = ap, true, subCandidate
+			}
+		}
+		if !ok {
+			actualPath, ok = present[candidate]
+		}
 		if !ok {
 			continue
 		}
@@ -580,7 +592,7 @@ func (s *Server) collectProjectTemplateEvidence(ctx context.Context, call verbs.
 		}
 		snippet := truncateUTF8(read.Content, limit)
 		evidence.Snippets = append(evidence.Snippets, templateAssessmentSnippet{
-			Path:    candidate,
+			Path:    snippetPath,
 			Content: snippet,
 		})
 		total += len(snippet)
