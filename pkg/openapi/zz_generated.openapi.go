@@ -535,6 +535,13 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonPage(ref common.ReferenceCall
 							Format:      "",
 						},
 					},
+					"fullBleed": {
+						SchemaProps: spec.SchemaProps{
+							Description: "FullBleed marks this section (and its nested sub-paths) as expecting full-bleed viewport layout before the add-on bundle mounts, so the console renders a neutral workbench skeleton instead of flashing standard padded page chrome.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 				},
 				Required: []string{"displayName", "path"},
 			},
@@ -820,6 +827,13 @@ func schema_railgrid_apis_extensions_v1alpha1_AddonResourceRoute(ref common.Refe
 						SchemaProps: spec.SchemaProps{
 							Description: "PathTemplate is the page below the add-on's own, with {name} standing for the object's name: \"agents/{name}/config\". Unset, it is \"<resource>/{name}\".",
 							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"fullBleed": {
+						SchemaProps: spec.SchemaProps{
+							Description: "FullBleed marks resource detail pages matching this route as expecting full-bleed viewport layout before the add-on bundle mounts.",
+							Type:        []string{"boolean"},
 							Format:      "",
 						},
 					},

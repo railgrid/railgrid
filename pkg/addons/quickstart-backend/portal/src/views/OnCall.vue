@@ -10,11 +10,11 @@ import ResourceStatCards from '@portal/portalkit/ResourceStatCards.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
 import ResourceTimestamp from '@portal/portalkit/ResourceTimestamp.vue'
 import { useWatchRefresh } from '@portal/portalkit/useWatch'
-import { MessageSquare, Plus } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { Plus } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { errorMessage, type OncallAPI } from '../api'
 import type { Shift } from '../addon'
-import { canAskAssistant, type QuickstartContext } from '../context'
+import type { QuickstartContext } from '../context'
 import { routePath } from '../routes'
 
 const props = defineProps<{
@@ -62,10 +62,18 @@ const columns = [
 const rows = computed(() => week.value.map(s => ({ ...s, key: `${s.rota}/${s.start}` })))
 const detail = (name: unknown) => routePath({ page: 'detail', name: String(name) })
 
-const showAsk = computed(() => canAskAssistant(props.ctx))
-function ask() {
-  props.ctx.askAssistant?.('Who is on call in this workspace right now, and who takes over next on each rota this week?')
+function publishViewState() {
+  if (!loaded.value) return
+  props.ctx.publishViewState?.({
+    mode: 'on-call',
+    location: {
+      activeRotas: onCall.value.length,
+      upcomingShifts: week.value.length,
+    },
+  })
 }
+watch([loaded, () => onCall.value.length, () => week.value.length, () => props.ctx], publishViewState, { immediate: true })
+onBeforeUnmount(() => props.ctx.publishViewState?.(null))
 </script>
 
 <template>
@@ -81,9 +89,6 @@ function ask() {
     @retry="load"
   >
     <template #actions>
-      <button v-if="showAsk" class="k-btn k-btn--ghost" type="button" @click="ask">
-        <MessageSquare :size="14" aria-hidden="true" /> Ask the assistant
-      </button>
       <a class="k-btn k-btn--primary" :href="href('new')" @click="go('new', $event)">
         <Plus :size="14" aria-hidden="true" /> New rota
       </a>

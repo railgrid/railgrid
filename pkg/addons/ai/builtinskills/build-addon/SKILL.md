@@ -57,6 +57,12 @@ for another flavour, start a new project.
     `"build-addon/ui-guide.md"`) and only your own files under `portal/src/`
     (such as `portal/src/addon.ts`, `portal/src/api.ts`, `portal/src/routes.ts`,
     `portal/src/App.vue`, and `portal/src/views/`).
+    Choose the right UI archetype from `ui-guide.md`: standard CRUD
+    (`<Tabs>` + `<ResourcePage>`), chat-native (`<AgentThreadWorkspace>`), or
+    non-chat full-bleed workbench (`<WorkbenchHeader>` + `provideWorkbenchChrome`,
+    with `FullBleed: true` on `UI.Pages` / `UI.ResourceRoutes`). Rely on the
+    floating Workspace Assistant overlay + `ctx.publishViewState(...)` by
+    default — do not add generic `"Ask the assistant"` header buttons.
     Remember that `UI.Pages` only populates the left sidebar—for add-ons with
     2+ top-level sections, render `<Tabs>` (`@portal/portalkit/Tabs.vue`) in
     `App.vue` per `ui-guide.md`.
@@ -130,9 +136,13 @@ Agree with the person, in a few lines, on:
 - each MCP tool: what an assistant in a bound workspace asks it;
 - with a database: each table, and the object each row belongs to;
 - with a backend: each endpoint, the question about the workspace it answers;
-- the top-level sections (`UI.Pages` + `<Tabs>` in `App.vue`) and pages: a list
-  and a detail page per kind (as the example's pages do), which verbs get a
-  button, what "Ask the assistant" asks.
+- the UI archetype (Standard CRUD vs. Chat-Native vs. Full-Bleed Workbench
+  with `<WorkbenchHeader>` and `FullBleed: true` on `UI.Pages` /
+  `UI.ResourceRoutes`), the top-level sections (`UI.Pages` + `<Tabs>` in
+  `App.vue`), and pages: a list and a detail page per kind (as the example's
+  pages do), which verbs get a button, and what `ctx.publishViewState(...)`
+  reports to the floating Workspace Assistant (avoid generic `"Ask the
+  assistant"` header buttons).
 
 Keep it minimal: one kind is usually enough to start. Then build Phase 1
 (Go backend) followed by Phase 2 (Portal UI) as laid out in section 0.

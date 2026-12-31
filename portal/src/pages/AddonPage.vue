@@ -35,6 +35,7 @@ import { Loader2 } from 'lucide-vue-next'
 import type { AddonContext, AddonTarget, AssistantOverlayMode } from '@/addons/addonContext'
 import { useAddonContextUser } from '@/addons/useAddonContextUser'
 import { createAddonFetch } from '@/addons/addonFetch'
+import { expectsAddonFullBleed } from '@/addons/addonFullBleed'
 import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKubeconfig'
 import { buildID, coreAddonScript, isOrganizationAddon, loadAddonScript, organizationAddonScript, type AddonScript } from '@/addons/addonScript'
@@ -152,12 +153,6 @@ function goBackToThread(): void {
   if (agentThreadReturn.value) void router.push(agentThreadReturn.value)
 }
 
-function expectsFullBleed(addonName: string, path: string): boolean {
-  if (addonName !== AGENTS_ADDON) return false
-  const [head, second] = path.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)
-  return head === 'threads' || (head === 'projects' && Boolean(second))
-}
-
 const attachedAddon = ref('')
 const unmounting = ref(false)
 const attachedForCurrentAddon = computed(() =>
@@ -170,7 +165,10 @@ const pendingFullBleed = computed(() =>
   !gateBlocked.value &&
   !addons.error &&
   (!catalogReady.value || (!!addon.value && !!cluster.value)) &&
-  expectsFullBleed(name.value, subPath.value),
+  expectsAddonFullBleed(name.value, subPath.value, addon.value),
+)
+const pendingNeutralWorkbenchSkeleton = computed(() =>
+  pendingFullBleed.value && name.value !== AGENTS_ADDON,
 )
 const pendingThreadsSkeleton = computed(() =>
   name.value === AGENTS_ADDON &&
@@ -768,6 +766,22 @@ onBeforeUnmount(() => {
     <div class="addon-page" :class="isFullBleed ? 'flex h-full min-h-0 min-w-0 flex-col' : ''">
       <p class="sr-only" role="status">{{ buildNotice }}</p>
       <AIThreadsSkeleton v-if="!catalogReady && !addons.error && pendingFullBleed && pendingThreadsSkeleton" label="Loading threads…" />
+      <div v-else-if="!catalogReady && !addons.error && pendingNeutralWorkbenchSkeleton" class="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface" role="status" aria-busy="true">
+        <span class="sr-only">Loading…</span>
+        <div class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface-raised px-3">
+          <div class="flex items-center gap-2.5">
+            <div class="shimmer h-6 w-6 rounded bg-surface-overlay" aria-hidden="true" />
+            <div class="shimmer h-3.5 w-32 rounded bg-surface-overlay" aria-hidden="true" />
+          </div>
+          <div class="flex items-center gap-2">
+            <div class="shimmer h-7 w-7 rounded bg-surface-overlay" aria-hidden="true" />
+            <div class="shimmer h-7 w-20 rounded bg-surface-overlay" aria-hidden="true" />
+          </div>
+        </div>
+        <div class="flex-1 p-4">
+          <div class="shimmer h-full w-full rounded-lg bg-surface-overlay/50" aria-hidden="true" />
+        </div>
+      </div>
       <div v-else-if="!catalogReady && !addons.error && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
         <span class="sr-only">Loading…</span>
         <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">
@@ -847,6 +861,22 @@ onBeforeUnmount(() => {
           @action="attach"
         />
         <AIThreadsSkeleton v-else-if="loading && !attached && pendingFullBleed && pendingThreadsSkeleton" :label="`Opening ${addon.displayName}…`" />
+        <div v-else-if="loading && !attached && pendingNeutralWorkbenchSkeleton" class="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface" role="status" aria-busy="true">
+          <span class="sr-only">Opening {{ addon.displayName }}…</span>
+          <div class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface-raised px-3">
+            <div class="flex items-center gap-2.5">
+              <div class="shimmer h-6 w-6 rounded bg-surface-overlay" aria-hidden="true" />
+              <div class="shimmer h-3.5 w-32 rounded bg-surface-overlay" aria-hidden="true" />
+            </div>
+            <div class="flex items-center gap-2">
+              <div class="shimmer h-7 w-7 rounded bg-surface-overlay" aria-hidden="true" />
+              <div class="shimmer h-7 w-20 rounded bg-surface-overlay" aria-hidden="true" />
+            </div>
+          </div>
+          <div class="flex-1 p-4">
+            <div class="shimmer h-full w-full rounded-lg bg-surface-overlay/50" aria-hidden="true" />
+          </div>
+        </div>
         <div v-else-if="loading && !attached && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
           <span class="sr-only">Opening {{ addon.displayName }}…</span>
           <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">

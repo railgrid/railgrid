@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// One Greeting: its spec, its status and conditions, the add-on's verb, and
-// a question to the workspace's assistant about it.
+// One Greeting: its spec, its status and conditions, and the add-on's verb.
+// Publishes passive view state so the floating Workspace Assistant overlay
+// knows which Greeting is open without adding a competing header button.
 import ConditionsPanel from '@portal/portalkit/ConditionsPanel.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import ResourceBackLink from '@portal/portalkit/ResourceBackLink.vue'
@@ -9,11 +10,11 @@ import ResourceSectionCard from '@portal/portalkit/ResourceSectionCard.vue'
 import StatusBadge from '@portal/portalkit/StatusBadge.vue'
 import { isKubeNotFound } from '@portal/portalkit/kube'
 import { useWatchRefresh } from '@portal/portalkit/useWatch'
-import { Hand, MessageSquare, Trash2 } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { Hand, Trash2 } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { errorMessage, type GreetResult, type GreetingsAPI } from '../api'
 import { greetingStatus, type Greeting } from '../addon'
-import { canAskAssistant, type AssistantEvent, type QuickstartContext } from '../context'
+import type { AssistantEvent, QuickstartContext } from '../context'
 import { askToDelete, remove } from './remove'
 
 const props = defineProps<{
@@ -58,7 +59,23 @@ const citedHere = computed(() => props.cited?.name === props.name)
 watch(() => props.cited, event => { if (event?.name === props.name) void load() })
 
 const status = computed(() => (greeting.value ? greetingStatus(greeting.value) : ''))
-const showAsk = computed(() => canAskAssistant(props.ctx))
+
+function publishViewState() {
+  const g = greeting.value
+  if (!g) {
+    props.ctx.publishViewState?.(null)
+    return
+  }
+  const location: Record<string, string | number | boolean> = {
+    resource: props.name.slice(0, 128),
+  }
+  const greets = (g.spec?.name ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 128)
+  if (greets) location.greets = greets
+  if (status.value) location.status = status.value.slice(0, 128)
+  props.ctx.publishViewState?.({ mode: 'detail', location })
+}
+watch([greeting, status, () => props.ctx], publishViewState, { immediate: true })
+onBeforeUnmount(() => props.ctx.publishViewState?.(null))
 
 // greet calls the add-on's verb, which answers with the Greeting's message
 // and who asked.
@@ -73,17 +90,6 @@ async function greet() {
   } finally {
     greetBusy.value = false
   }
-}
-
-// ask drafts a question about this Greeting in the console's assistant (the
-// Agents overlay); the person reads it and sends it. When they open a
-// Greeting the reply cites, App.vue hears of it through onAssistantEvent.
-function ask() {
-  const g = greeting.value
-  const message = g
-    ? `Explain the Greeting "${props.name}" in this workspace: it greets "${g.spec?.name ?? ''}", its status is ${status.value}. What do its conditions say, and is anything wrong with it?`
-    : `Explain the Greeting "${props.name}" in this workspace.`
-  props.ctx.askAssistant?.(message)
 }
 
 async function destroy() {
@@ -101,7 +107,7 @@ async function destroy() {
 </script>
 
 <template>
-  <ResourceBackLink :href="href('greetings') ?? ''" @back="go('greetings', $event)">Greetings</ResourceBackLink>
+  <ResourceBackLink :href="href('greetings') ?? ''" @back="go('greetings')">Greetings</ResourceBackLink>
   <ResourcePage
     :title="name"
     kind="Greeting"
@@ -116,9 +122,6 @@ async function destroy() {
     <template #actions>
       <button class="k-btn k-btn--primary" type="button" :disabled="greetBusy || !greeting" @click="greet">
         <Hand :size="14" aria-hidden="true" /> {{ greetBusy ? 'Greeting…' : 'Greet' }}
-      </button>
-      <button v-if="showAsk" class="k-btn k-btn--ghost" type="button" :disabled="!greeting" @click="ask">
-        <MessageSquare :size="14" aria-hidden="true" /> Ask the assistant
       </button>
       <button class="k-btn k-btn--danger" type="button" :disabled="deleting || !greeting" @click="destroy">
         <Trash2 :size="14" aria-hidden="true" /> {{ deleting ? 'Deleting…' : 'Delete' }}

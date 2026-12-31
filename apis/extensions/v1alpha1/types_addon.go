@@ -260,6 +260,13 @@ type AddonPage struct {
 	// +kubebuilder:validation:MaxLength=256
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*$`
 	Path string `json:"path"`
+	// FullBleed marks this section (and its nested sub-paths) as expecting
+	// full-bleed viewport layout before the add-on bundle mounts, so the
+	// console renders a neutral workbench skeleton instead of flashing
+	// standard padded page chrome.
+	//
+	// +optional
+	FullBleed bool `json:"fullBleed,omitempty"`
 }
 
 // AddonResourceRoute is the page of one cluster-scoped resource of the
@@ -293,6 +300,11 @@ type AddonResourceRoute struct {
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_~{}-][A-Za-z0-9._~{}-]*(/[A-Za-z0-9_~{}-][A-Za-z0-9._~{}-]*)*$`
 	// +kubebuilder:validation:XValidation:rule="self.contains('{name}')",message="pathTemplate must contain {name}"
 	PathTemplate string `json:"pathTemplate,omitempty"`
+	// FullBleed marks resource detail pages matching this route as expecting
+	// full-bleed viewport layout before the add-on bundle mounts.
+	//
+	// +optional
+	FullBleed bool `json:"fullBleed,omitempty"`
 }
 
 // AddonExport names an APIExport in the Addon's own workspace.

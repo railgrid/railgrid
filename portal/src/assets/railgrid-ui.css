@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 83;
+  --railgrid-ui-core-version: 84;
   --k-toast-top-offset: 16px;
   --k-toast-right-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
@@ -5662,4 +5662,319 @@ html.light .k-popover:not([data-theme="dark"]),
 p.k-presence__meta {
   margin: 0;
   padding: 4px 6px;
+}
+
+/* ── WorkbenchHeader & Calm Controls ──────────────────────────────────────
+ * Shared 48px Row-1 chrome for non-chat full-bleed workbenches and editors.
+ * Keeps controls calm: borderless 32px ToolbarButton/PanelToggle groups
+ * divided by 1px hairlines, at most one primary CTA, and quiet overflow. */
+.k-workbench-header-wrap {
+  container: workbench-header / inline-size;
+  flex: 0 0 auto;
+  min-inline-size: 0;
+  max-block-size: 200px;
+  opacity: 1;
+  transition: max-block-size 0.16s ease, opacity 0.12s ease;
+}
+.k-workbench-header-wrap--focus {
+  max-block-size: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.k-workbench-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-block-size: 48px;
+  padding: 6px 12px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+  background: var(--color-surface-raised, #111320);
+  color: var(--color-text-primary, #e9e9f2);
+}
+.k-workbench-header__start,
+.k-workbench-header__end {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+.k-workbench-header__start {
+  flex: 1 1 auto;
+}
+.k-workbench-header__center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-inline-size: 0;
+  flex: 0 1 auto;
+}
+.k-workbench-header__end {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.k-workbench-header__start > .k-back-action {
+  align-self: center;
+  margin-block-end: 0;
+  line-height: 1.25;
+}
+.k-workbench-header__nav {
+  flex: none;
+}
+@media (min-width: 768px) {
+  .k-workbench-header__nav,
+  .k-workbench-header__nav.k-tool-btn {
+    display: none;
+  }
+}
+.k-workbench-header__divider {
+  inline-size: 1px;
+  block-size: 16px;
+  background: var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+  flex: none;
+}
+.k-workbench-header__kind {
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-accent, #8b6bff);
+  flex: none;
+}
+.k-workbench-header__title {
+  max-inline-size: 260px;
+  min-inline-size: 0;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-primary, #e9e9f2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-workbench-header__title:hover {
+  background: var(--color-surface-hover, #1e2033);
+}
+.k-workbench-header__title:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 2px;
+}
+.k-workbench-header__title--static {
+  cursor: default;
+}
+.k-workbench-header__title--static:hover {
+  background: transparent;
+}
+.k-workbench-header__title--placeholder {
+  color: var(--color-text-secondary, #a7a9c2);
+  font-weight: 500;
+}
+.k-workbench-header__title-input {
+  inline-size: min(240px, 46vw);
+  block-size: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--color-accent, #8b6bff);
+  border-radius: 4px;
+  background: var(--color-surface, #0a0b12);
+  color: var(--color-text-primary, #e9e9f2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 0 0 2px var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 1px;
+}
+.k-workbench-header__group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.k-workbench-header__group + .k-workbench-header__group {
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+}
+.k-workbench-header__primary,
+.k-workbench-header__end > .k-btn--ghost {
+  block-size: 32px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+@container workbench-header (max-width: 640px) {
+  .k-workbench-header {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+  .k-workbench-header__start,
+  .k-workbench-header__center,
+  .k-workbench-header__end {
+    inline-size: 100%;
+    justify-content: space-between;
+  }
+  .k-workbench-header__center {
+    justify-content: flex-start;
+    overflow-x: auto;
+  }
+  .k-workbench-header__title {
+    max-inline-size: 170px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-workbench-header-wrap {
+    transition: none;
+  }
+}
+
+/* ── ToolbarButton ──────────────────────────────────────────────────────── */
+.k-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  min-inline-size: 32px;
+  block-size: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-secondary, #a7a9c2);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-tool-btn:not(.k-tool-btn--text) {
+  inline-size: 32px;
+  padding: 0;
+}
+.k-tool-btn:hover:not(:disabled) {
+  background: var(--color-surface-hover, #1e2033);
+  color: var(--color-text-primary, #e9e9f2);
+}
+.k-tool-btn:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 2px;
+}
+.k-tool-btn.is-active,
+.k-tool-btn[aria-expanded="true"] {
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  color: var(--color-accent, #8b6bff);
+}
+.k-tool-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+@media (pointer: coarse), (any-pointer: coarse) {
+  .k-tool-btn {
+    min-inline-size: 44px;
+    block-size: 44px;
+  }
+  .k-tool-btn:not(.k-tool-btn--text) {
+    inline-size: 44px;
+  }
+}
+
+/* ── PanelToggle ────────────────────────────────────────────────────────── */
+.k-panel-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-secondary, #a7a9c2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-panel-toggle--icon {
+  min-inline-size: 32px;
+  padding: 0;
+}
+.k-panel-toggle:hover:not(:disabled) {
+  background: var(--color-surface-hover, #1e2033);
+  color: var(--color-text-primary, #e9e9f2);
+}
+.k-panel-toggle:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: -2px;
+}
+.k-panel-toggle.is-active {
+  color: var(--color-accent, #8b6bff);
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+}
+.k-panel-toggle:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.k-panel-toggle__count {
+  font-variant-numeric: tabular-nums;
+}
+@media (pointer: coarse), (any-pointer: coarse) {
+  .k-panel-toggle {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}
+
+/* ── SaveStatus ─────────────────────────────────────────────────────────── */
+.k-save-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--color-text-secondary, #a7a9c2);
+  white-space: nowrap;
+}
+.k-save-status--warning {
+  background: var(--color-warning-subtle, rgba(240, 166, 58, 0.12));
+  color: var(--color-warning, #f0a63a);
+}
+.k-save-status--danger {
+  background: var(--color-danger-subtle, rgba(255, 93, 93, 0.12));
+  color: var(--color-danger, #ff5d5d);
+}
+.k-save-status__action {
+  margin-inline-start: 4px;
+  padding: 1px 6px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.k-save-status__action:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.k-save-status__action:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 2px;
+}
+.k-save-status__action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }

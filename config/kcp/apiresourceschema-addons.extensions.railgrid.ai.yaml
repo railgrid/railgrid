@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261219-41fb00114.addons.extensions.railgrid.ai
+  name: v261231-127017fd1.addons.extensions.railgrid.ai
 spec:
   group: extensions.railgrid.ai
   names:
@@ -173,6 +173,13 @@ spec:
                         maxLength: 40
                         minLength: 1
                         type: string
+                      fullBleed:
+                        description: |-
+                          FullBleed marks this section (and its nested sub-paths) as expecting
+                          full-bleed viewport layout before the add-on bundle mounts, so the
+                          console renders a neutral workbench skeleton instead of flashing
+                          standard padded page chrome.
+                        type: boolean
                       path:
                         description: |-
                           Path is the section's page below the add-on's own: "models". Every
@@ -200,6 +207,11 @@ spec:
                       AddonResourceRoute is the page of one cluster-scoped resource of the
                       export, in the route's Group and Version (defaulting to the UI's).
                     properties:
+                      fullBleed:
+                        description: |-
+                          FullBleed marks resource detail pages matching this route as expecting
+                          full-bleed viewport layout before the add-on bundle mounts.
+                        type: boolean
                       group:
                         description: Group is the resource's API group. Unset, it
                           is AddonUI.Group.

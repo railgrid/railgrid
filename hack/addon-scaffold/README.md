@@ -4,8 +4,8 @@ A starting point for a [railgrid](https://github.com/railgrid/railgrid)
 add-on: an API of your own that workspaces of a railgrid organization bind,
 served by one Go binary. It ships one example kind, `Greeting`, a reconciler
 that writes its status, a verb, `greet`, MCP tools, pages in the railgrid
-console (`portal/`: a list, a detail page with the verb and an "Ask the
-assistant" button, a create form), and whatever else the quickstart add-on
+console (`portal/`: a list, a detail page with the verb and passive view state
+for the workspace assistant, a create form), and whatever else the quickstart add-on
 demonstrates at this release (see `main.go`).
 
 This repository is generated from the quickstart add-on in
