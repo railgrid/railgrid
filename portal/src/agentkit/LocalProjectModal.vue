@@ -328,17 +328,22 @@ const connectionSelectOptions = computed(() =>
 
 const parsedGitSearch = computed(() => parseGitHubRepoInput(gitSearch.value))
 
+function repoMatchesParsedGit(
+  repo: ImportRepositoryOption,
+  parsed: { fullName: string } | null | undefined,
+): boolean {
+  if (!parsed) return false
+  const parsedFull = parsed.fullName.toLowerCase()
+  return repo.name?.toLowerCase() === parsedFull
+    || (repo.htmlURL ?? '').toLowerCase().endsWith(`/${parsedFull}`)
+}
+
 const filteredImportRepos = computed(() => {
   const q = gitSearch.value.trim().toLowerCase()
   if (!q) return importRepos.value
-  const parsedFull = parsedGitSearch.value?.fullName.toLowerCase()
   return importRepos.value.filter(repo => {
     const hay = `${repo.ref} ${repo.name ?? ''} ${repo.connectionRef ?? ''} ${repo.htmlURL ?? ''}`.toLowerCase()
-    if (hay.includes(q)) return true
-    if (parsedFull && (repo.name?.toLowerCase() === parsedFull || (repo.htmlURL ?? '').toLowerCase().endsWith(`/${parsedFull}`))) {
-      return true
-    }
-    return false
+    return hay.includes(q) || repoMatchesParsedGit(repo, parsedGitSearch.value)
   })
 })
 
@@ -1560,7 +1565,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                     type="button"
                     class="lp-repo-row"
                     :data-import-repo-ref="repo.ref"
-                    @click="selectWorkspaceRepo(repo, parsedGitSearch && repo.name?.toLowerCase() === parsedGitSearch.fullName.toLowerCase() ? { branch: parsedGitSearch.branch, path: parsedGitSearch.path } : undefined)"
+                    @click="selectWorkspaceRepo(repo, repoMatchesParsedGit(repo, parsedGitSearch) ? { branch: parsedGitSearch?.branch, path: parsedGitSearch?.path } : undefined)"
                   >
                     <GitBranch :size="14" class="lp-row__icon lp-row__icon--accent" aria-hidden="true" />
                     <span class="lp-row__text">

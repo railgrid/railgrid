@@ -571,6 +571,72 @@ describe('Project workbench panes redesign', () => {
     expect(toast).toHaveBeenCalledWith('ok', 'Repository and development settings updated.')
   })
 
+  it('ProjectSettingsPane omits spec.repository fields when saving development overrides on a repo-less project', async () => {
+    const settingsScript = settingsSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiledSettings = ts.transpileModule(
+      settingsScript.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const props = reactive({
+      store: { project: () => null, refresh: vi.fn(async () => {}) },
+      api: { ctx: { cluster: 'c1' } },
+      projectName: 'repoless-app',
+    })
+    const updateProjectMonorepoConfig = vi.fn(async () => ({}))
+    const state = new Function(
+      'computed', 'onBeforeUnmount', 'ref', 'watch',
+      'Check', 'Layers', 'Loader2', 'Sparkles', 'Trash2', 'Unlink',
+      'AIWorkbenchPane', 'FormSelect', 'InlineNotification', 'StatusBadge',
+      'confirmDialog', 'toast',
+      'deleteProject', 'getProjectObject', 'getProjectView', 'listDevelopmentTemplates', 'projectStatusTag', 'setProjectTemplate', 'updateProjectDetails', 'updateProjectMonorepoConfig',
+      'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      `${compiledSettings}
+      return { hasRepository, devInstallCommand, devStartCommand, devWatchPaths, isMonorepoDirty, saveMonorepo }`,
+    )(
+      computed, () => {}, ref, watch,
+      {}, {}, {}, {}, {}, {},
+      {}, {}, {}, {},
+      vi.fn(async () => true), vi.fn(),
+      vi.fn(),
+      vi.fn(async () => ({
+        metadata: { name: 'repoless-app', uid: 'u2' },
+        spec: { displayName: 'Repoless App' },
+      })),
+      vi.fn(async () => ({
+        name: 'repoless-app',
+        displayName: 'Repoless App',
+        createdAt: '',
+      })),
+      vi.fn(async () => []),
+      () => ({ label: 'DEV', tone: 'warning' }),
+      vi.fn(), vi.fn(), updateProjectMonorepoConfig,
+      {}, () => props, () => vi.fn(),
+    )
+
+    await new Promise(r => setTimeout(r, 0))
+    expect(state.hasRepository.value).toBe(false)
+    expect(state.isMonorepoDirty.value).toBe(false)
+
+    state.devInstallCommand.value = 'pnpm install'
+    state.devStartCommand.value = 'pnpm dev'
+    state.devWatchPaths.value = 'src/**'
+    expect(state.isMonorepoDirty.value).toBe(true)
+    await state.saveMonorepo()
+    expect(updateProjectMonorepoConfig).toHaveBeenCalledWith(
+      props.api.ctx,
+      'repoless-app',
+      {
+        development: {
+          installCommand: 'pnpm install',
+          startCommand: 'pnpm dev',
+          watchPaths: ['src/**'],
+        },
+      },
+      'u2',
+    )
+  })
+
   it('ProjectHistoryPane formats scoped repo/branch/path and subpath-only restore copy', async () => {
     const props = reactive({
       api: { ctx: {} },

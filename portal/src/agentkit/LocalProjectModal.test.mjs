@@ -113,7 +113,7 @@ function mountModalScript(initialProps = {}) {
       emptyCopyLead, emptyLinkPrefix, emptyLinkLabel, emptyLinkSuffix, emptyFallbackText,
       onConnectEdgeClick, onConnectCodeClick, requestClose, removeProject,
       openAddSource, startBlankCloud, selectWorkspaceRepo, selectInlineGitRepo,
-      runMonorepoDiscovery, toggleCandidatePath, setGitImportMode, repoUsageBadge,
+      runMonorepoDiscovery, toggleCandidatePath, setGitImportMode, repoUsageBadge, repoMatchesParsedGit,
       acceptUploadSelection, removeAttachedSource, saveHosted,
     }`,
   )(
@@ -437,6 +437,20 @@ test('LocalProjectModal supports monorepo discovery, multi-project import, usage
     used: true,
   })
   assert.equal(m.repoUsageBadge({ ref: 'fresh-repo', projectCount: 0 }).label, 'Available')
+  assert.equal(
+    m.repoMatchesParsedGit(
+      { ref: 'short-ref', name: 'my-monorepo', htmlURL: 'https://github.com/acme/my-monorepo' },
+      { fullName: 'acme/my-monorepo' },
+    ),
+    true,
+  )
+  assert.equal(
+    m.repoMatchesParsedGit(
+      { ref: 'other-ref', name: 'other', htmlURL: 'https://github.com/acme/other' },
+      { fullName: 'acme/my-monorepo' },
+    ),
+    false,
+  )
 
   m.selectWorkspaceRepo({ ref: 'my-monorepo', name: 'acme/my-monorepo', connectionRef: 'github-acme', defaultBranch: 'main' })
   await new Promise(r => setTimeout(r, 0))

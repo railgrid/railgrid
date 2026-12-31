@@ -50,6 +50,7 @@ const repoPublishMode = ref<'direct' | 'pullRequest'>('direct')
 const repoBaseBranch = ref('')
 const repoWorkflowFile = ref('')
 const repoPackagePrefix = ref('')
+const hasRepository = ref(false)
 const devInstallCommand = ref('')
 const devStartCommand = ref('')
 const devWatchPaths = ref('')
@@ -72,13 +73,17 @@ function parsePathList(raw: string): string[] {
 
 function monorepoSnapshot(): string {
   return JSON.stringify({
-    branch: repoBranch.value.trim(),
-    path: repoPath.value.trim() || '.',
-    includePaths: parsePathList(repoIncludePaths.value),
-    publishMode: repoPublishMode.value,
-    baseBranch: repoBaseBranch.value.trim(),
-    workflowFile: repoWorkflowFile.value.trim(),
-    packagePrefix: repoPackagePrefix.value.trim(),
+    ...(hasRepository.value
+      ? {
+          branch: repoBranch.value.trim(),
+          path: repoPath.value.trim() || '.',
+          includePaths: parsePathList(repoIncludePaths.value),
+          publishMode: repoPublishMode.value,
+          baseBranch: repoBaseBranch.value.trim(),
+          workflowFile: repoWorkflowFile.value.trim(),
+          packagePrefix: repoPackagePrefix.value.trim(),
+        }
+      : {}),
     installCommand: devInstallCommand.value.trim(),
     startCommand: devStartCommand.value.trim(),
     watchPaths: parsePathList(devWatchPaths.value),
@@ -213,6 +218,7 @@ async function load(): Promise<void> {
     const viewRepo = viewRes.status === 'fulfilled' ? viewRes.value.repository : undefined
     const objDev = objRes.status === 'fulfilled' ? objRes.value.spec?.development : undefined
     const viewDev = viewRes.status === 'fulfilled' ? viewRes.value.development : undefined
+    hasRepository.value = Boolean(viewRepo?.ref?.trim() || objRepo?.repositoryRef?.trim())
     if (!wasMonorepoDirty) {
       repoBranch.value = (viewRepo?.branch ?? objRepo?.branch ?? '').trim()
       repoPath.value = (viewRepo?.path ?? objRepo?.path ?? '.').trim() || '.'
@@ -275,6 +281,7 @@ watch([() => props.projectName, () => props.api.cluster], () => {
   repoBaseBranch.value = ''
   repoWorkflowFile.value = ''
   repoPackagePrefix.value = ''
+  hasRepository.value = false
   devInstallCommand.value = ''
   devStartCommand.value = ''
   devWatchPaths.value = ''
@@ -378,14 +385,18 @@ async function saveMonorepo(): Promise<void> {
   const watchPaths = parsePathList(devWatchPaths.value)
   const hasDevOverrides = Boolean(devInstallCommand.value.trim() || devStartCommand.value.trim() || watchPaths.length)
   try {
-    await updateProjectMonorepoConfig(props.api.ctx, targetProject, {
-      branch: repoBranch.value.trim() || null,
-      path: repoPath.value.trim() || '.',
-      includePaths: includePaths.length ? includePaths : null,
-      publishMode: repoPublishMode.value,
-      baseBranch: repoPublishMode.value === 'pullRequest' ? (repoBaseBranch.value.trim() || null) : null,
-      workflowFile: repoWorkflowFile.value.trim() || null,
-      packagePrefix: repoPackagePrefix.value.trim() || null,
+    const patch = {
+      ...(hasRepository.value
+        ? {
+            branch: repoBranch.value.trim() || null,
+            path: repoPath.value.trim() || '.',
+            includePaths: includePaths.length ? includePaths : null,
+            publishMode: repoPublishMode.value,
+            baseBranch: repoPublishMode.value === 'pullRequest' ? (repoBaseBranch.value.trim() || null) : null,
+            workflowFile: repoWorkflowFile.value.trim() || null,
+            packagePrefix: repoPackagePrefix.value.trim() || null,
+          }
+        : {}),
       development: hasDevOverrides
         ? {
             installCommand: devInstallCommand.value.trim() || null,
@@ -393,7 +404,8 @@ async function saveMonorepo(): Promise<void> {
             watchPaths: watchPaths.length ? watchPaths : null,
           }
         : null,
-    }, targetUID)
+    }
+    await updateProjectMonorepoConfig(props.api.ctx, targetProject, patch, targetUID)
     if (unmounted) return
     if (props.projectName === targetProject) {
       initialMonorepoSnapshot.value = monorepoSnapshot()
@@ -617,44 +629,49 @@ async function remove(): Promise<void> {
     >
       <form class="agents-project-form" data-monorepo-settings-form @submit.prevent="saveMonorepo">
         <div class="agents-monorepo-grid">
-          <label class="agents-project-field">
-            <span class="agents-project-field__label">Branch</span>
-            <input v-model="repoBranch" type="text" class="k-input mono" placeholder="Default branch" />
-          </label>
-          <label class="agents-project-field">
-            <span class="agents-project-field__label">Project path</span>
-            <input v-model="repoPath" type="text" class="k-input mono" placeholder=". or apps/web" />
-          </label>
-          <label class="agents-project-field agents-monorepo-grid__full">
-            <span class="agents-project-field__label">Shared includePaths (one per line or comma-separated)</span>
-            <textarea
-              v-model="repoIncludePaths"
-              rows="2"
-              class="k-input agents-project-textarea mono"
-              placeholder="pnpm-workspace.yaml&#10;packages/ui/**"
-            />
-          </label>
-          <div class="agents-project-field">
-            <span class="agents-project-field__label">Publish mode</span>
-            <FormSelect
-              v-model="repoPublishMode"
-              :options="publishModeOptions"
-              :disabled="loading || savingMonorepo"
-              aria-label="Publish mode"
-            />
-          </div>
-          <label v-if="repoPublishMode === 'pullRequest'" class="agents-project-field">
-            <span class="agents-project-field__label">Pull request base branch</span>
-            <input v-model="repoBaseBranch" type="text" class="k-input mono" placeholder="main" />
-          </label>
-          <label class="agents-project-field">
-            <span class="agents-project-field__label">CI workflow file</span>
-            <input v-model="repoWorkflowFile" type="text" class="k-input mono" placeholder=".github/workflows/build.yaml" />
-          </label>
-          <label class="agents-project-field">
-            <span class="agents-project-field__label">GHCR package prefix</span>
-            <input v-model="repoPackagePrefix" type="text" class="k-input mono" placeholder="repo/project" />
-          </label>
+          <template v-if="hasRepository">
+            <label class="agents-project-field">
+              <span class="agents-project-field__label">Branch</span>
+              <input v-model="repoBranch" type="text" class="k-input mono" placeholder="Default branch" />
+            </label>
+            <label class="agents-project-field">
+              <span class="agents-project-field__label">Project path</span>
+              <input v-model="repoPath" type="text" class="k-input mono" placeholder=". or apps/web" />
+            </label>
+            <label class="agents-project-field agents-monorepo-grid__full">
+              <span class="agents-project-field__label">Shared includePaths (one per line or comma-separated)</span>
+              <textarea
+                v-model="repoIncludePaths"
+                rows="2"
+                class="k-input agents-project-textarea mono"
+                placeholder="pnpm-workspace.yaml&#10;packages/ui/**"
+              />
+            </label>
+            <div class="agents-project-field">
+              <span class="agents-project-field__label">Publish mode</span>
+              <FormSelect
+                v-model="repoPublishMode"
+                :options="publishModeOptions"
+                :disabled="loading || savingMonorepo"
+                aria-label="Publish mode"
+              />
+            </div>
+            <label v-if="repoPublishMode === 'pullRequest'" class="agents-project-field">
+              <span class="agents-project-field__label">Pull request base branch</span>
+              <input v-model="repoBaseBranch" type="text" class="k-input mono" placeholder="main" />
+            </label>
+            <label class="agents-project-field">
+              <span class="agents-project-field__label">CI workflow file</span>
+              <input v-model="repoWorkflowFile" type="text" class="k-input mono" placeholder=".github/workflows/build.yaml" />
+            </label>
+            <label class="agents-project-field">
+              <span class="agents-project-field__label">GHCR package prefix</span>
+              <input v-model="repoPackagePrefix" type="text" class="k-input mono" placeholder="repo/project" />
+            </label>
+          </template>
+          <p v-else class="muted agents-kv-sub agents-monorepo-grid__full">
+            Connect a Git repository to configure branch, subpath, includePaths, publish mode, and CI workflow settings.
+          </p>
           <label class="agents-project-field">
             <span class="agents-project-field__label">Install command override</span>
             <input v-model="devInstallCommand" type="text" class="k-input mono" placeholder="Template default" />
