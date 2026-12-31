@@ -350,7 +350,7 @@ func cacheReadRate(s resolve.Settings) (num, den int64) {
 	switch {
 	case s.Wire == aiv1alpha1.ModelWireMessages || s.Type == aiv1alpha1.ModelProviderAnthropic:
 		return 1, 10
-	case hasModelFamily(id, "gpt-5"):
+	case hasModelFamily(id, "gpt-5"), hasModelFamily(id, "gpt-6"):
 		return 1, 10
 	case hasModelFamily(id, "gemini-2.5"), hasModelFamily(id, "gemini-3"), hasModelFamily(id, "gemini-4"):
 		return 1, 10

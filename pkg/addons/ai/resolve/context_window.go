@@ -40,7 +40,8 @@ func DefaultContextWindow(_ aiv1alpha1.ModelProviderType, modelID string) int64 
 	case hasModelFamily(id, "gemini-2.5"),
 		hasModelFamily(id, "gemini-3"),
 		hasModelFamily(id, "gemini-4"),
-		hasModelFamily(id, "gpt-4.1"):
+		hasModelFamily(id, "gpt-4.1"),
+		hasModelFamily(id, "gpt-6"):
 		return 1_000_000
 	case hasModelFamily(id, "gpt-5"):
 		return 400_000

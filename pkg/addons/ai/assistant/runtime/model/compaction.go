@@ -216,6 +216,23 @@ func (l *loop) minPruneSavings() int {
 	return max(l.budget()*pruneMinSavingsPercent/100, 1)
 }
 
+func uniqueSpillHandles(content string) []string {
+	matches := spillHandlePattern.FindAllString(content, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(matches))
+	out := make([]string, 0, len(matches))
+	for _, h := range matches {
+		if seen[h] {
+			continue
+		}
+		seen[h] = true
+		out = append(out, h)
+	}
+	return out
+}
+
 // pruneToolResults replaces oversized tool outputs older than the newest
 // pruneRetainToolRounds tool-call groups with compact stubs inside runtime
 // state only (never modifying the durable user-facing transcript). Mutations
@@ -270,12 +287,17 @@ func (l *loop) pruneToolResults(minSavingsTokens int) int {
 				name = "tool"
 			}
 			target := briefToolTarget(call.Arguments)
+			handles := uniqueSpillHandles(m.Content)
 			var stub string
 			if target != "" {
-				stub = fmt.Sprintf("%s%s(%s), %d bytes]", prunedToolOutputPrefix, name, target, origBytes)
+				stub = fmt.Sprintf("%s%s(%s), %d bytes", prunedToolOutputPrefix, name, target, origBytes)
 			} else {
-				stub = fmt.Sprintf("%s%s, %d bytes]", prunedToolOutputPrefix, name, origBytes)
+				stub = fmt.Sprintf("%s%s, %d bytes", prunedToolOutputPrefix, name, origBytes)
 			}
+			if len(handles) > 0 {
+				stub += fmt.Sprintf("; saved attachment: %s (inspect with read_chat_attachment)", strings.Join(handles, ", "))
+			}
+			stub += "]"
 			saved := tokens(m.Content) - tokens(stub) + len(m.Images)*pruneImageTokensEstimate
 			if saved <= 0 {
 				continue

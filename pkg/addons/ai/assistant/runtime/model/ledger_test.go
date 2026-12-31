@@ -239,3 +239,74 @@ func TestStripCompactionLedgerPreservesFollowingSections(t *testing.T) {
 		t.Fatalf("stripCompactionLedger = %q, want %q", got, want)
 	}
 }
+
+func TestPruneToolResultsPreservesSpillHandles(t *testing.T) {
+	var msgs []runtime.Message
+	// 1st group: spilled output (> pruneMinToolBytes) mentioning the same handle twice and a second handle once.
+	spilled := "HEADER\n" + strings.Repeat("log line padding for pruning test\n", 120) +
+		"\n[Full output saved as attachmentID \"toolout-abc123\"; call read_chat_attachment with attachmentID=\"toolout-abc123\". Also saw toolout-xyz789.]"
+	msgs = append(msgs,
+		runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "c0", Name: "call_tool", Arguments: `{"name":"mcp__fetch_large_log","arguments":{}}`}}},
+		runtime.Message{Role: runtime.RoleTool, ToolCallID: "c0", Name: "call_tool", Content: spilled},
+	)
+	// Add pruneRetainToolRounds newer groups so group 0 is eligible for Tier-1 pruning.
+	for i := 1; i <= pruneRetainToolRounds; i++ {
+		id := fmt.Sprintf("c%d", i)
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "read", Arguments: fmt.Sprintf(`{"id":%d}`, i)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "read", Content: "ok"},
+		)
+	}
+	l := &loop{st: &state{Messages: msgs}, r: New(Options{ContextWindow: 10_000}), client: &scripted{window: 10_000}}
+	if n := l.pruneToolResults(1); n != 1 {
+		t.Fatalf("pruneToolResults = %d, want 1", n)
+	}
+	stub := l.st.Messages[1].Content
+	if !strings.HasPrefix(stub, prunedToolOutputPrefix) {
+		t.Fatalf("expected pruned stub prefix, got %q", stub)
+	}
+	if strings.Count(stub, "toolout-abc123") != 1 || strings.Count(stub, "toolout-xyz789") != 1 {
+		t.Fatalf("expected deduplicated spill handles preserved in stub, got %q", stub)
+	}
+	if !strings.Contains(stub, "read_chat_attachment") {
+		t.Fatalf("expected read_chat_attachment hint in stub, got %q", stub)
+	}
+}
+
+func TestCompactionLedgerPreservesSpillHandleAfterTier1Prune(t *testing.T) {
+	var msgs []runtime.Message
+	spilled := "HEADER\n" + strings.Repeat("large diagnostic log body\n", 150) +
+		"\n[Full output saved as attachmentID \"toolout-survive99\"; call read_chat_attachment with attachmentID=\"toolout-survive99\".]"
+	msgs = append(msgs,
+		runtime.Message{Role: runtime.RoleUser, Content: "inspect large log and report needle"},
+		runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "s0", Name: "call_tool", Arguments: `{"name":"mcp__fetch_large_log","arguments":{}}`}}},
+		runtime.Message{Role: runtime.RoleTool, ToolCallID: "s0", Name: "call_tool", Content: spilled},
+	)
+	for i := 1; i <= pruneRetainToolRounds; i++ {
+		id := fmt.Sprintf("s%d", i)
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "read_chunk", Arguments: fmt.Sprintf(`{"id":"r%d"}`, i)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "read_chunk", Content: "ok"},
+		)
+	}
+
+	s := &sink{}
+	l := &loop{
+		st:     &state{Messages: msgs},
+		r:      New(Options{ContextWindow: 10_000}),
+		client: &scripted{window: 10_000, steps: []func(llm.Request) (llm.Response, error){compactStep("Handoff summary without ID.")}},
+		sink:   s,
+	}
+	if n := l.pruneToolResults(1); n != 1 {
+		t.Fatalf("pruneToolResults = %d, want 1", n)
+	}
+	if err := l.compact(context.Background(), false); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	if len(s.compacted) != 1 {
+		t.Fatalf("expected 1 compaction, got %d", len(s.compacted))
+	}
+	if !strings.Contains(s.compacted[0], compactionLedgerHeader) || !strings.Contains(s.compacted[0], "toolout-survive99") {
+		t.Fatalf("compaction ledger lost spill handle after Tier-1 prune:\n%s", s.compacted[0])
+	}
+}

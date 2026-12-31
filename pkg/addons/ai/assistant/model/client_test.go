@@ -745,6 +745,16 @@ func TestPrice(t *testing.T) {
 			wantBasis: assistant.CostCatalogEstimate,
 		},
 		{
+			name:      "gpt-6 read 1/10 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, Wire: aiv1alpha1.ModelWireResponses, ModelID: "gpt-6-luna", InputPerMillion: "10", OutputPerMillion: "20"},
+			usage:     assistant.Usage{InputTokens: 1000, OutputTokens: 10, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 600, write: 100},
+			wantRead:  600,
+			wantWrite: 100,
+			wantMicro: 10*(300+60+100) + 20*10,
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
 			name:      "multi-slash gpt-5 read 1/10 write 1",
 			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAICompatible, Wire: aiv1alpha1.ModelWireChat, ModelID: "openrouter/openai/gpt-5.1", InputPerMillion: "10", OutputPerMillion: "0"},
 			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
