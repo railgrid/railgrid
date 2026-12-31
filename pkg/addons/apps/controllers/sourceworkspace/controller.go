@@ -375,10 +375,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	// Publish dirty/ahead commits when not in conflict.
 	if len(st.DirtyPaths) > 0 || (headSHA != "" && upstreamSHA != "" && headSHA != upstreamSHA) {
 		pub, err := r.Git.CommitLocal(ctx, scope, appsworkspace.PublishOptions{
-			Message:     commitSubject(st.DirtyPaths),
-			Branch:      branch,
-			PublishMode: publishMode,
-			BaseBranch:  sws.Spec.BaseBranch,
+			Message:      commitSubject(st.DirtyPaths),
+			Branch:       branch,
+			ExpectedHead: upstreamSHA,
+			PublishMode:  publishMode,
+			BaseBranch:   sws.Spec.BaseBranch,
 		})
 		if err != nil {
 			return ctrl.Result{RequeueAfter: retryRequeueDelay}, err

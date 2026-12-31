@@ -165,14 +165,42 @@ func ensureSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1
 			return sourceWorkspaceResult{}, nil
 		}
 		return sourceWorkspaceResult{}, err
+	} else if p.Spec.Repository != nil {
+		// Propagate explicit publishMode / baseBranch changes to the existing SourceWorkspace.
+		updated := false
+		next := sws.DeepCopy()
+		if pm := strings.TrimSpace(p.Spec.Repository.PublishMode); pm != "" && next.Spec.PublishMode != pm {
+			next.Spec.PublishMode = pm
+			updated = true
+		}
+		if bb := strings.TrimSpace(p.Spec.Repository.BaseBranch); bb != "" && next.Spec.BaseBranch != bb {
+			next.Spec.BaseBranch = bb
+			updated = true
+		}
+		if updated {
+			if err := c.Update(ctx, next); err != nil {
+				return sourceWorkspaceResult{}, err
+			}
+			sws = next
+		}
 	}
 
-	// Transparently populate/update p.Spec.SourceWorkspaceRef.
-	if strings.TrimSpace(p.Spec.SourceWorkspaceRef) != swsName {
+	// Transparently populate/update p.Spec.SourceWorkspaceRef, cleaning up an
+	// unreferenced old sws-local-* CR when binding a repo-less Project to a repo.
+	previousSWS := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	if previousSWS != swsName {
 		patch := client.MergeFromWithOptions(p.DeepCopy(), client.MergeFromWithOptimisticLock{})
 		p.Spec.SourceWorkspaceRef = swsName
 		if err := c.Patch(ctx, p, patch); err != nil {
 			return sourceWorkspaceResult{}, err
+		}
+		if strings.HasPrefix(previousSWS, "sws-local-") {
+			var projects appsv1alpha1.ProjectList
+			if listErr := c.List(ctx, &projects); listErr == nil && !bindings.HasOtherSourceWorkspaceUsers(projects.Items, previousSWS, p.Name) {
+				old := &appsv1alpha1.SourceWorkspace{}
+				old.SetName(previousSWS)
+				_ = c.Delete(ctx, old)
+			}
 		}
 	}
 

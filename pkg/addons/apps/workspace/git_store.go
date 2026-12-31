@@ -375,8 +375,13 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 			return SyncResult{}, err
 		}
 	}
-	// Fetch remote branch tip.
-	if _, _, err := g.runGit(ctx, dir, &creds, "fetch", "--no-tags", "origin", "+refs/heads/"+br+":refs/remotes/origin/"+br); err != nil {
+	// Fetch remote branch tip. Treat an unborn/missing remote branch gracefully
+	// so brand-new empty repositories don't trap SourceWorkspace in Error.
+	if _, stderr, err := g.runGit(ctx, dir, &creds, "fetch", "--no-tags", "origin", "+refs/heads/"+br+":refs/remotes/origin/"+br); err != nil {
+		if strings.Contains(strings.ToLower(stderr), "couldn't find remote ref") ||
+			strings.Contains(strings.ToLower(stderr), "could not find remote ref") {
+			return SyncResult{HeadCommitSHA: oldHead}, nil
+		}
 		return SyncResult{}, fmt.Errorf("fetch origin/%s: %w", br, err)
 	}
 	upstream, err := g.revParse(ctx, dir, "refs/remotes/origin/"+br)
@@ -440,7 +445,8 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 				if len(conflicts) == 0 {
 					conflicts = intersectSorted(dirty, upstreamChanged)
 				}
-				_, _, _ = g.runGit(ctx, dir, nil, "reset", "--merge")
+				// Roll HEAD back to oldHead before restoring the stashed local edits.
+				_, _, _ = g.runGit(ctx, dir, nil, "reset", "--hard", oldHead)
 				_, _, _ = g.runGit(ctx, dir, nil, "stash", "apply", "--index")
 				return SyncResult{
 					HeadCommitSHA:     oldHead,
@@ -542,6 +548,19 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 	if len(staged) == 0 && !opts.AllowEmptyPush {
 		head, _ := g.headCommitLocked(ctx, dir)
 		tree, _ := g.revParse(ctx, dir, head+"^{tree}")
+		expectedHead := strings.TrimSpace(opts.ExpectedHead)
+		if head != "" && expectedHead != "" && head != expectedHead {
+			bundle, berr := g.createSnapshotBundleLocked(ctx, dir, expectedHead, head)
+			if berr != nil {
+				return PublishResult{}, berr
+			}
+			return PublishResult{
+				CommitSHA:     head,
+				TreeSHA:       tree,
+				BaseCommitSHA: expectedHead,
+				Bundle:        bundle,
+			}, nil
+		}
 		return PublishResult{CommitSHA: head, TreeSHA: tree, BaseCommitSHA: baseSHA}, nil
 	}
 
@@ -1334,15 +1353,15 @@ func (g *GitFileStore) runGitRaw(ctx context.Context, dir string, creds *CloneCr
 		{"http.followRedirects", "false"},
 	}
 	token := ""
+	authUser := "x-access-token"
 	if creds != nil && strings.TrimSpace(creds.Token) != "" {
-		user := strings.TrimSpace(creds.Username)
-		if user == "" {
-			user = "x-access-token"
+		if u := strings.TrimSpace(creds.Username); u != "" {
+			authUser = u
 		}
 		token = creds.Token
 		configs = append(configs, [2]string{
 			"http.extraHeader",
-			"Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token)),
+			"Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(authUser+":"+token)),
 		})
 	}
 	env := []string{
@@ -1368,7 +1387,7 @@ func (g *GitFileStore) runGitRaw(ctx context.Context, dir string, creds *CloneCr
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	err := cmd.Run()
-	cleanStderr := redactToken(stderr.String(), token)
+	cleanStderr := redactToken(stderr.String(), authUser, token)
 	if err != nil {
 		if cleanStderr != "" {
 			return nil, cleanStderr, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(cleanStderr))
@@ -1402,7 +1421,7 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func redactToken(s, token string) string {
+func redactToken(s, username, token string) string {
 	if s == "" || token == "" {
 		return s
 	}
@@ -1410,7 +1429,10 @@ func redactToken(s, token string) string {
 	if esc := url.QueryEscape(token); esc != "" {
 		s = strings.ReplaceAll(s, esc, "[REDACTED]")
 	}
-	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	if username == "" {
+		username = "x-access-token"
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte(username+":"+token))
 	return strings.ReplaceAll(s, basic, "[REDACTED]")
 }
 

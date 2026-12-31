@@ -362,3 +362,31 @@ func TestGitFileStoreHistoryRestoreClosureAndSearch(t *testing.T) {
 		t.Fatalf("expected closure-scoped search to exclude api-v2, got %+v", scopedMatches)
 	}
 }
+
+func TestGitFileStoreUnbornRemoteAndCustomUsernameRedaction(t *testing.T) {
+	tmp := t.TempDir()
+	bareDir := filepath.Join(tmp, "empty.git")
+	runTestGit(t, tmp, "init", "--bare", "-b", "main", bareDir)
+	remoteURL := "file://" + bareDir
+
+	store := NewGitFileStore(t.TempDir())
+	store.AllowFileProtocol = true
+	scope := SourceWorkspaceScope{Cluster: "ws1", Name: "sws-empty", UID: "uid-empty"}
+	if _, err := store.EnsureCheckout(t.Context(), scope, CheckoutOptions{Branch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := store.SyncRemote(t.Context(), scope, CloneCredentials{RemoteURL: remoteURL}, "main")
+	if err != nil {
+		t.Fatalf("expected unborn remote branch to succeed cleanly, got %v", err)
+	}
+	if res.UpstreamCommitSHA != "" || res.Conflict {
+		t.Fatalf("unexpected unborn sync result: %+v", res)
+	}
+
+	// Custom Basic auth username must be redacted alongside raw token.
+	msg := "Authorization: Basic Y3VzdG9tLXVzZXI6c3VwZXItc2VjcmV0"
+	redacted := redactToken(msg, "custom-user", "super-secret")
+	if strings.Contains(redacted, "Y3VzdG9tLXVzZXI6c3VwZXItc2VjcmV0") {
+		t.Fatalf("custom username Basic auth header was not redacted: %q", redacted)
+	}
+}

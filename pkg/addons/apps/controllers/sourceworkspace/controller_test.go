@@ -286,6 +286,57 @@ func TestReconcileDirectPublishPullRequestAndConflict(t *testing.T) {
 	}
 }
 
+func TestReconcileRetriesPublishWhenCleanAndAhead(t *testing.T) {
+	remoteURL, _ := initTestRemote(t, map[string]string{
+		"apps/web/app.ts": "v1\n",
+	})
+	sws := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "sws-retry", UID: "sws-uid-3", Generation: 1, Finalizers: []string{appsv1alpha1.SourceWorkspaceFinalizer}},
+		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main", PublishMode: appsv1alpha1.SourcePublishModeDirect},
+	}
+	c := newTestClient(sws, readyRepo("mono"))
+	gitStore := appsworkspace.NewGitFileStore(t.TempDir())
+	gitStore.AllowFileProtocol = true
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	gitStore.Now = func() time.Time { return now }
+	code := &fakeCodeClient{
+		creds:       appsworkspace.CloneCredentials{RemoteURL: remoteURL},
+		branchHeads: map[string]string{},
+		publishErr:  fmt.Errorf("transient network failure"),
+	}
+	r := &Reconciler{Git: gitStore, Code: code, clusters: &fakeClusters{client: c}, Now: func() time.Time { return now }}
+	req := mcreconcile.Request{ClusterName: testCluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "sws-retry"}}}
+
+	// Initial clone.
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := gitStore.CheckoutDir(appsworkspace.SourceWorkspaceScope{Cluster: testCluster, Name: "sws-retry", UID: "sws-uid-3"})
+	if err := os.WriteFile(filepath.Join(dir, "apps/web/app.ts"), []byte("v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass 1: commits locally, PublishSnapshot fails transiently.
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	var got appsv1alpha1.SourceWorkspace
+	_ = c.Get(t.Context(), types.NamespacedName{Name: "sws-retry"}, &got)
+	if got.Status.Phase != appsv1alpha1.SourceWorkspacePhaseError || len(code.published) != 0 {
+		t.Fatalf("expected transient publish error, got phase=%s published=%v", got.Status.Phase, code.published)
+	}
+
+	// Pass 2: working tree is now clean and ahead of upstream; retry MUST still push the bundle.
+	code.publishErr = nil
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(t.Context(), types.NamespacedName{Name: "sws-retry"}, &got)
+	if len(code.published) != 1 || got.Status.Phase != appsv1alpha1.SourceWorkspacePhaseReady || got.Status.HeadCommitSHA != got.Status.UpstreamCommitSHA {
+		t.Fatalf("expected clean-ahead retry to publish commit, got published=%v status=%+v", code.published, got.Status)
+	}
+}
+
 func dirExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()

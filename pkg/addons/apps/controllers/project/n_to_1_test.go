@@ -287,3 +287,67 @@ func TestProjectsOfRepositoryFansOutEvenWithLegacyLabel(t *testing.T) {
 		t.Fatalf("expected projectsNaming to return 2 projects, got %v", naming)
 	}
 }
+
+func TestSourceWorkspacePublishModePropagationAndLocalCleanup(t *testing.T) {
+	p := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "solo", UID: "uid-solo", Generation: 1, Finalizers: []string{appsv1alpha1.ProjectFinalizer}},
+		Spec:       appsv1alpha1.ProjectSpec{DisplayName: "Solo"},
+	}
+	repo := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "code.railgrid.ai/v1alpha1", "kind": "Repository",
+		"metadata": map[string]any{"name": "solo-repo", "uid": "repo-uid"},
+		"spec":     map[string]any{"connectionRef": "acme", "name": "solo-repo"},
+		"status":   map[string]any{"defaultBranch": "main", "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}},
+	}}
+	w := newMonoWorkspace(t, p, repo)
+
+	// Start repo-less: creates sws-local-*.
+	if err := w.reconcile(t, "solo"); err != nil {
+		t.Fatal(err)
+	}
+	localName := w.project(t, "solo").Spec.SourceWorkspaceRef
+	if localName == "" {
+		t.Fatalf("expected unattached SourceWorkspaceRef created")
+	}
+
+	// Bind repository with pullRequest mode -> switches ref & deletes old sws-local-*.
+	gotP := w.project(t, "solo")
+	gotP.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{
+		RepositoryRef: "solo-repo",
+		Branch:        "main",
+		Adopted:       true,
+		PublishMode:   appsv1alpha1.SourcePublishModePullRequest,
+		BaseBranch:    "develop",
+	}
+	if err := w.client.Update(t.Context(), gotP); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.reconcile(t, "solo"); err != nil {
+		t.Fatal(err)
+	}
+	newName := w.project(t, "solo").Spec.SourceWorkspaceRef
+	if newName == localName {
+		t.Fatalf("expected SourceWorkspaceRef to switch from %q", localName)
+	}
+	if err := w.client.Get(t.Context(), types.NamespacedName{Name: localName}, &appsv1alpha1.SourceWorkspace{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected unreferenced local SourceWorkspace %q deleted, got %v", localName, err)
+	}
+
+	// Update publishMode & baseBranch -> propagated to existing SourceWorkspace.
+	gotP = w.project(t, "solo")
+	gotP.Spec.Repository.PublishMode = appsv1alpha1.SourcePublishModeDirect
+	gotP.Spec.Repository.BaseBranch = "main"
+	if err := w.client.Update(t.Context(), gotP); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.reconcile(t, "solo"); err != nil {
+		t.Fatal(err)
+	}
+	var sws appsv1alpha1.SourceWorkspace
+	if err := w.client.Get(t.Context(), types.NamespacedName{Name: newName}, &sws); err != nil {
+		t.Fatal(err)
+	}
+	if sws.Spec.PublishMode != appsv1alpha1.SourcePublishModeDirect || sws.Spec.BaseBranch != "main" {
+		t.Fatalf("expected updated publishMode/baseBranch propagated, got %+v", sws.Spec)
+	}
+}
