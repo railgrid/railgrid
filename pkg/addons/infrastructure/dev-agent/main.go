@@ -1246,6 +1246,12 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 		}
 		restartPending = restartNeeded
 	}
+	if configChanged && !isAutoRestart && !strings.EqualFold(strings.TrimSpace(req.Restart), "always") {
+		// Deferred-restart requests ("", "never") still apply runtimeConfig
+		// below; persist PendingRestart so the next auto/always sync restarts
+		// instead of short-circuiting on matching ConfigDigest.
+		restartPending = true
+	}
 	if authoritative {
 		appliedManifest.PendingReloadCommands = append([]string(nil), ruleCommands...)
 		appliedManifest.PendingReloadExecutions = slices.Clone(ruleItems)

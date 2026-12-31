@@ -1043,3 +1043,98 @@ func TestManifestHasPendingReloadChecksExecutions(t *testing.T) {
 		t.Fatal("expected manifestHasPendingReload to return false for empty manifest")
 	}
 }
+
+func TestHandleSyncDeferredRestartConfigChangeTriggersNextAutoRestart(t *testing.T) {
+	workdir := t.TempDir()
+	stateDir := t.TempDir()
+	rt := &recordingRuntime{configured: true, running: true, appliedCfg: sandboxRuntimeConfig{AppDir: "."}}
+	cfg := &agentConfig{WorkDir: workdir, StateDir: stateDir, AllowInsecureControl: true, ReloadStrategy: "process"}
+	srv := newCoordinatorServer(cfg, rt, &sync.Mutex{})
+
+	files := []syncFile{{Path: "apps/web/index.ts", Content: "export const v = 1;\n"}}
+	digest, _ := digestSyncFiles(files)
+	nextCfg := &sandboxRuntimeConfig{AppDir: "apps/web", StartCommand: "npm run dev"}
+	post := func(req syncRequest) (*httptest.ResponseRecorder, syncResponse) {
+		body, _ := json.Marshal(req)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/sync", bytes.NewReader(body)))
+		var resp syncResponse
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		return w, resp
+	}
+
+	// 1. Deferred restart (Restart: "") with RuntimeConfig change applies config
+	// without restarting yet, but MUST persist PendingRestart=true.
+	w, resp := post(syncRequest{
+		Mode:           syncModeFull,
+		SourceRevision: 1,
+		SourceDigest:   digest,
+		Files:          files,
+		RuntimeConfig:  nextCfg,
+		Restart:        "",
+	})
+	if w.Code != http.StatusOK || resp.Restarted {
+		t.Fatalf("deferred sync status=%d resp=%+v body=%s", w.Code, resp, w.Body.String())
+	}
+	rt.mu.Lock()
+	if rt.appliedCfg.normalizedAppDir() != "apps/web" || rt.restarts != 0 {
+		rt.mu.Unlock()
+		t.Fatalf("expected config applied without immediate restart, got appDir=%q restarts=%d", rt.appliedCfg.normalizedAppDir(), rt.restarts)
+	}
+	rt.mu.Unlock()
+	root := mustOpenWorkspaceRoot(t, workdir)
+	defer func() { _ = root.Close() }()
+	manifest, found, err := readWorkspaceManifest(root)
+	if err != nil || !found || !manifest.PendingRestart {
+		t.Fatalf("expected PendingRestart=true after deferred config change, got manifest=%+v found=%t err=%v", manifest, found, err)
+	}
+
+	// 2. Follow-up auto sync at identical (SourceRevision, SourceDigest, RuntimeConfig)
+	// must NOT short-circuit; it must restart and clear PendingRestart.
+	w, resp = post(syncRequest{
+		Mode:           syncModeFull,
+		SourceRevision: 1,
+		SourceDigest:   digest,
+		Files:          files,
+		RuntimeConfig:  nextCfg,
+		Restart:        "auto",
+	})
+	if w.Code != http.StatusOK || !resp.Restarted {
+		t.Fatalf("follow-up auto sync did not restart: status=%d resp=%+v body=%s", w.Code, resp, w.Body.String())
+	}
+	rt.mu.Lock()
+	if rt.restarts != 1 {
+		rt.mu.Unlock()
+		t.Fatalf("expected 1 restart on follow-up auto sync, got %d", rt.restarts)
+	}
+	rt.mu.Unlock()
+	manifest, found, err = readWorkspaceManifest(root)
+	if err != nil || !found || manifest.PendingRestart {
+		t.Fatalf("expected PendingRestart=false after follow-up restart, got manifest=%+v found=%t err=%v", manifest, found, err)
+	}
+
+	// 3. Unconfigured + stopped sandbox with Restart:"auto" and AppDir-only
+	// config change must NOT leave PendingRestart wedged true.
+	uWork := t.TempDir()
+	uRT := &recordingRuntime{configured: false, running: false, appliedCfg: sandboxRuntimeConfig{AppDir: "."}}
+	uSrv := newCoordinatorServer(&agentConfig{WorkDir: uWork, StateDir: t.TempDir(), AllowInsecureControl: true, ReloadStrategy: "process"}, uRT, &sync.Mutex{})
+	uBody, _ := json.Marshal(syncRequest{
+		Mode:           syncModeFull,
+		SourceRevision: 1,
+		SourceDigest:   digest,
+		Files:          files,
+		RuntimeConfig:  &sandboxRuntimeConfig{AppDir: "apps/web"},
+		Restart:        "auto",
+	})
+	uw := httptest.NewRecorder()
+	uSrv.ServeHTTP(uw, httptest.NewRequest(http.MethodPost, "/sync", bytes.NewReader(uBody)))
+	if uw.Code != http.StatusOK {
+		t.Fatalf("unconfigured auto sync failed: %d: %s", uw.Code, uw.Body.String())
+	}
+	uRoot := mustOpenWorkspaceRoot(t, uWork)
+	defer func() { _ = uRoot.Close() }()
+	uManifest, uFound, uErr := readWorkspaceManifest(uRoot)
+	if uErr != nil || !uFound || uManifest.PendingRestart {
+		t.Fatalf("unconfigured stopped sandbox should not stick PendingRestart=true: manifest=%+v found=%t err=%v", uManifest, uFound, uErr)
+	}
+}
