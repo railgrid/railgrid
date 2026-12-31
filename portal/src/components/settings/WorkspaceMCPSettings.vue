@@ -25,8 +25,8 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight, KeyRound, Loader2, Plus, RefreshCw, Search } from 'lucide-vue-next'
 import { authFetch, getBearerToken } from '@/auth/session'
 import {
-  clients, createTokenRequest, groupTools, jsonRPC, mcpEndpointPath, mcpEndpointURL, parseJSONRPC, snippet,
-  TOKEN_NAME_PATTERN, TOKEN_PLACEHOLDER, tokenRow, tokensURL,
+  clients, countUnreachableAddons, createTokenRequest, groupTools, jsonRPC, mcpEndpointPath, mcpEndpointURL,
+  parseJSONRPC, readWorkspaceAddons, snippet, TOKEN_NAME_PATTERN, TOKEN_PLACEHOLDER, tokenRow, tokensURL,
   type AddonTools, type Client, type MCPTool, type TokenObject, type TokenRow, type WorkspaceAddon,
 } from '@/lib/mcpApi'
 import { apiOrigin } from '@/lib/apiOrigin'
@@ -294,16 +294,15 @@ async function loadInventory() {
   inventoryLoading.value = true
   inventoryError.value = ''
   try {
-    const [listed, resource] = await Promise.all([
+    const [listed, workspaceAddons] = await Promise.all([
       ask<{ tools?: MCPTool[] }>('tools/list', {}),
-      ask<{ contents?: { text?: string }[] }>('resources/read', { uri: 'railgrid://workspace' }),
+      readWorkspaceAddons(cluster.value, authFetch, { statusMessage }),
     ])
     if (disposed || reqID !== inventoryRequestID || scope !== scopeKey()) return
     const wasLoaded = inventoryLoaded.value
     const previousUnreachable = new Set(addons.value.filter((a) => Boolean(a.error)).map((a) => a.name))
     inventory.value = groupTools(listed.tools ?? [])
-    const text = resource.contents?.[0]?.text
-    addons.value = text ? ((JSON.parse(text) as { addons?: WorkspaceAddon[] }).addons ?? []) : []
+    addons.value = workspaceAddons
     inventoryLoaded.value = true
     const nextOpen = new Set(openAddons.value)
     let hasNewUnreachable = false
@@ -349,6 +348,7 @@ const rows = computed(() => {
 })
 
 const unreachableRows = computed(() => rows.value.filter((row) => Boolean(row.addon.error)))
+const unreachableCount = computed(() => countUnreachableAddons(addons.value))
 const toolCount = computed(() => inventory.value.reduce((n, group) => n + group.tools.length, 0))
 const toolsSummary = computed(() => {
   if (inventoryLoading.value && !inventoryLoaded.value) return 'Checking endpoint…'
@@ -413,7 +413,7 @@ function inspectTools() {
 }
 
 watch(
-  () => unreachableRows.value.length,
+  unreachableCount,
   (count) => { emit('unreachableCount', count) },
   { immediate: true },
 )

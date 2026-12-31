@@ -17,7 +17,7 @@ import type { ConsolePage } from './addonContext'
 
 export interface ResolvedTarget {
   // path is the router path below the workspace: "/addons/<name>/<path>",
-  // "/addons", "/" or "/mcp". The host puts the workspace in front of it.
+  // "/addons", "/" or "/settings/workspaces/mcp". The host puts the workspace in front of it.
   path: string
   query: Record<string, string>
   hash: string
@@ -26,7 +26,7 @@ export interface ResolvedTarget {
 }
 
 const ADDON_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-const CONSOLE_PAGES: Record<ConsolePage, string> = { home: '/', mcp: '/mcp' }
+const CONSOLE_PAGES: Record<ConsolePage, string> = { home: '/', mcp: '/settings/workspaces/mcp' }
 const SEGMENT = /^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/
 const MAX_PATH = 2048
 

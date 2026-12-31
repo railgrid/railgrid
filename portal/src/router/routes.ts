@@ -96,6 +96,7 @@ export const routes = [
   {
     path: WORKSPACE_ROUTE + '/settings/workspaces/mcp',
     name: 'settings-workspace-mcp',
+    meta: { telemetryName: 'mcp' },
     component: () => import('@/pages/TenantSettingsPage.vue'),
   },
   {

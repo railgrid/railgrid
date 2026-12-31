@@ -50,6 +50,7 @@ import type { TableFilterDefinition } from '@/portalkit/table'
 import { toast } from '@/portalkit/toast'
 import { authFetch } from '@/auth/session'
 import { authSessionRevision, loadAuth } from '@/auth/token'
+import { useWorkspaceMcpHealth } from '@/composables/useWorkspaceMcpHealth'
 import { kubeconfigFilename, kubeconfigURL, statusMessage, withKubeconfigToken } from '@/lib/tenancyApi'
 import { scopedBillingSettingsLocation } from '@/lib/billing-flow'
 import {
@@ -81,13 +82,6 @@ type SettingsSection =
   | 'org-billing'
 
 const hasWorkspaceContext = computed(() => tenant.workspaceMode === 'workspace' && !!tenant.workspaceUUID)
-const mcpUnreachableCount = ref(0)
-
-watch(
-  [() => tenant.orgUUID, () => tenant.workspaceUUID],
-  () => { mcpUnreachableCount.value = 0 },
-  { flush: 'sync' },
-)
 
 const activeSection = computed<SettingsSection>(() => {
   const name = typeof route.name === 'string' ? route.name : ''
@@ -1148,6 +1142,19 @@ onMounted(() => {
 // the row vanished after a deletion/refetch.
 const selWs = selectedWorkspace
 
+const {
+  unreachableCount: mcpUnreachableCount,
+  setUnreachableCount: setMcpUnreachableCount,
+} = useWorkspaceMcpHealth({
+  orgUUID: () => tenant.orgUUID,
+  workspaceUUID: () => tenant.workspaceUUID,
+  hasWorkspace: () => hasWorkspaceContext.value,
+  clusterName: () => (selWs.value ?? tenant.activeWorkspace)?.clusterName ?? '',
+  workspaceType: () => (selWs.value ?? tenant.activeWorkspace)?.type,
+  authToken: () => auth.token,
+  isMcpActive: () => activeSection.value === 'ws-mcp',
+})
+
 type WorkspaceTarget = { org: string; ws: string }
 
 function selectedTarget(): WorkspaceTarget | null {
@@ -2003,7 +2010,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
       <!-- ========== Workspace: MCP & tokens ========== -->
       <WorkspaceMCPSettings
         v-if="activeSection === 'ws-mcp'"
-        @unreachable-count="mcpUnreachableCount = $event"
+        @unreachable-count="setMcpUnreachableCount($event)"
       />
 
       <!-- ========== Workspace: General / Members ========== -->

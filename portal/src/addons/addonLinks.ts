@@ -20,7 +20,7 @@ function fallbackHref(ctx: LinkContext, target: AddonTarget): string | null {
   const base = (ctx.basePath ?? '').replace(/\/+$/, '')
   const workspace = base.replace(/\/addons\/[^/]+$/, '')
   if (!workspace || workspace === base) return null
-  if ('console' in target) return target.console === 'mcp' ? `${workspace}/mcp` : workspace
+  if ('console' in target) return target.console === 'mcp' ? `${workspace}/settings/workspaces/mcp` : workspace
   const path = (target.path ?? '').replace(/^\/+/, '')
   return path ? `${workspace}/addons/${target.addon}/${path}` : `${workspace}/addons/${target.addon}`
 }

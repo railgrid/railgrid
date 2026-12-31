@@ -10,7 +10,10 @@ const { outputText } = ts.transpileModule(source.replace(/^import .*$/gm, ''), {
 })
 const mod = { exports: {} }
 new Function('module', 'exports', 'TENANCY_API', outputText)(mod, mod.exports, '/services/tenancy')
-const { mcpEndpointURL, snippet, tokensURL, tokenRow, createTokenRequest, TOKEN_NAME_PATTERN, parseJSONRPC, groupTools, jsonRPC } = mod.exports
+const {
+  mcpEndpointURL, snippet, tokensURL, tokenRow, createTokenRequest, TOKEN_NAME_PATTERN, parseJSONRPC,
+  groupTools, jsonRPC, WORKSPACE_RESOURCE_URI, parseWorkspaceAddons, countUnreachableAddons, readWorkspaceAddons,
+} = mod.exports
 
 test('the endpoint is the workspace cluster on the hub', () => {
   assert.equal(mcpEndpointURL('https://kcp.example/', '2r4g6075o2pp5mr3'), 'https://kcp.example/services/mcp/clusters/2r4g6075o2pp5mr3/mcp')
@@ -57,4 +60,57 @@ test('a token name is a DNS label', () => {
   assert.ok(TOKEN_NAME_PATTERN.test('claude-laptop'))
   assert.ok(!TOKEN_NAME_PATTERN.test('Claude'))
   assert.ok(!TOKEN_NAME_PATTERN.test('-x'))
+})
+
+test('parseWorkspaceAddons and countUnreachableAddons read railgrid://workspace results', () => {
+  assert.deepEqual(parseWorkspaceAddons({}), [])
+  assert.deepEqual(parseWorkspaceAddons({ contents: [{ text: '{}' }] }), [])
+  const addons = parseWorkspaceAddons({
+    contents: [{ text: JSON.stringify({ addons: [{ name: 'a', tools: 1 }, { name: 'b', tools: 0, error: 'down' }] }) }],
+  })
+  assert.equal(addons.length, 2)
+  assert.equal(countUnreachableAddons(addons), 1)
+  assert.equal(countUnreachableAddons([{ name: 'a', tools: 1 }]), 0)
+})
+
+test('readWorkspaceAddons supports JSON, SSE, signals, and HTTP error formatting', async () => {
+  const calls = []
+  const controller = new AbortController()
+  const addons = await readWorkspaceAddons(
+    'cluster-1',
+    async (url, init) => {
+      calls.push({ url, init })
+      return new Response(
+        `event: message\ndata: ${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { contents: [{ text: JSON.stringify({ addons: [{ name: 'edges', tools: 2 }] }) }] },
+        })}\n\n`,
+        { status: 200 },
+      )
+    },
+    { signal: controller.signal },
+  )
+  assert.deepEqual(addons, [{ name: 'edges', tools: 2 }])
+  assert.equal(calls[0].url, '/services/mcp/clusters/cluster-1/mcp')
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'resources/read',
+    params: { uri: WORKSPACE_RESOURCE_URI },
+  })
+  assert.equal(calls[0].init.signal, controller.signal)
+
+  await assert.rejects(
+    () => readWorkspaceAddons('c1', async () => new Response('boom', { status: 503 })),
+    /HTTP 503/,
+  )
+  await assert.rejects(
+    () => readWorkspaceAddons(
+      'c1',
+      async () => new Response('boom', { status: 503 }),
+      { statusMessage: async () => 'service unavailable' },
+    ),
+    /service unavailable/,
+  )
 })

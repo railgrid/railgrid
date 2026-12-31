@@ -74,6 +74,33 @@ test('the catch-all and unnamed routes still produce a valid event', () => {
   assert.deepEqual(pageEvent({ name: Symbol('x'), matched: [] }), { type: 'page', name: 'unnamed', route: '/' })
 })
 
+test('pageEvent honors meta.telemetryName and falls back to route.name', () => {
+  assert.deepEqual(
+    pageEvent({
+      name: 'settings-workspace-mcp',
+      meta: { telemetryName: 'mcp' },
+      matched: [{ path: `${WORKSPACE}/settings/workspaces/mcp` }],
+    }),
+    { type: 'page', name: 'mcp', route: '/:orgID/:workspaceID/settings/workspaces/mcp' },
+  )
+  assert.deepEqual(
+    pageEvent({
+      name: 'settings-workspace-mcp',
+      meta: { telemetryName: '' },
+      matched: [{ path: `${WORKSPACE}/settings/workspaces/mcp` }],
+    }),
+    { type: 'page', name: 'settings-workspace-mcp', route: '/:orgID/:workspaceID/settings/workspaces/mcp' },
+  )
+  assert.deepEqual(
+    pageEvent({
+      name: 'settings-workspace-mcp',
+      meta: { telemetryName: 123 },
+      matched: [{ path: `${WORKSPACE}/settings/workspaces/mcp` }],
+    }),
+    { type: 'page', name: 'settings-workspace-mcp', route: '/:orgID/:workspaceID/settings/workspaces/mcp' },
+  )
+})
+
 test('before sign-in only the sign-in page reports, and only as itself', () => {
   assert.equal(allowedBeforeSignIn({ type: 'page', name: 'login', route: '/login' }), true)
   assert.equal(allowedBeforeSignIn({ type: 'page', name: 'auth-callback', route: '/auth/callback' }), true)
