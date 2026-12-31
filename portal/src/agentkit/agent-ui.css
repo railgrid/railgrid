@@ -6637,6 +6637,40 @@ html.light .k-ai-provider-brand.is-mistral { color: var(--addon-tint-amber, #b45
   gap: 4px;
   flex-wrap: wrap;
 }
+.lp-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.lp-pill:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  border-color: var(--color-text-secondary);
+}
+.lp-pill:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.lp-pill--primary {
+  background: var(--color-accent-subtle);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+.lp-pill--primary:hover:not(:disabled) {
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+}
 .lp-candidate-list {
   display: flex;
   flex-direction: column;
