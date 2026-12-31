@@ -239,9 +239,34 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 				verbs.WriteError(w, r, call, fmt.Errorf("restore project path %q: %w", ownedPath, err))
 				return
 			}
+			sourceRev := result.SourceRevision
+			if sourceRev == 0 && (len(result.Written) > 0 || len(result.Deleted) > 0) {
+				if ledger, ok := workspace.LedgerFromContext(ctx); ok && ledger != nil {
+					updated, lerr := ledger.Update(ctx, scope, func(rec *workspace.LedgerRecord) (bool, error) {
+						rec.SourceRevision++
+						rec.LastSourceChange = &workspace.SourceChange{SourceRevision: rec.SourceRevision}
+						for _, wp := range result.Written {
+							rec.SourcePathAttributions = append(rec.SourcePathAttributions, workspace.SourcePathAttribution{
+								Path:           wp,
+								SourceRevision: rec.SourceRevision,
+							})
+						}
+						for _, dp := range result.Deleted {
+							rec.SourceDeletions = append(rec.SourceDeletions, workspace.SourceDeletion{
+								Path:     dp,
+								Revision: rec.SourceRevision,
+							})
+						}
+						return true, nil
+					})
+					if lerr == nil {
+						sourceRev = updated.SourceRevision
+					}
+				}
+			}
 			verbs.WriteResult(w, r, call, restoreResponse{
 				CommitSHA: req.CommitSHA, Written: result.Written, Deleted: result.Deleted,
-				SourceRevision: result.SourceRevision,
+				SourceRevision: sourceRev,
 			})
 			return
 		}

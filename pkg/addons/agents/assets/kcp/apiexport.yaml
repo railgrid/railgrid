@@ -967,6 +967,15 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: apps.ai.railgrid.ai
+    name: studios/discover-monorepo
+    schema: v261231-3061de88c.discover-monorepo.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: apps.ai.railgrid.ai
     name: studios/plan
     schema: v261205-7f985ee35f1.plan.apps.ai.railgrid.ai
     storage:
