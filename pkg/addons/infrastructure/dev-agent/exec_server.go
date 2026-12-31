@@ -480,7 +480,7 @@ func startPersistentExecWithContext(parent context.Context, workspace string, ex
 	if normalizeSourceDigest(manifest.SourceDigest) != normalizeSourceDigest(req.SourceDigest) {
 		return nil, fmt.Errorf("%w: source digest does not match the applied workspace manifest", errExecSourceConflict)
 	}
-	if len(manifest.PendingReloadCommands) > 0 {
+	if manifestHasPendingReload(manifest) {
 		return nil, fmt.Errorf("%w: source revision dependency reload is still pending", errExecSourceConflict)
 	}
 	if err := verifyWorkspaceManifest(root, manifest); err != nil {

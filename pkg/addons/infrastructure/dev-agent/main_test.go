@@ -95,9 +95,9 @@ func TestMatchReloadRules(t *testing.T) {
 		{[]string{"migrations/001.sql"}, []string{"make migrate"}},
 		{[]string{"other/migrations/001.sql"}, nil},
 	} {
-		got := matchReloadRules(rules, tc.changed)
+		got := reloadExecutionsCommands(matchReloadExecutions(rules, sandboxRuntimeConfig{AppDir: "."}, tc.changed))
 		if !slices.Equal(got, tc.want) {
-			t.Errorf("matchReloadRules(%v) = %v, want %v", tc.changed, got, tc.want)
+			t.Errorf("matchReloadExecutions(%v) = %v, want %v", tc.changed, got, tc.want)
 		}
 	}
 }

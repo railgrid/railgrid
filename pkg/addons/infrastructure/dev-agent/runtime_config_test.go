@@ -76,10 +76,15 @@ func TestMatchGlobAndReloadExecutions(t *testing.T) {
 		t.Fatalf("matchReloadExecutions = %+v, want %+v", items, want)
 	}
 
-	// Shared package manifest change (outside appDir) also triggers root installCommand.
-	items = matchReloadExecutions(rules, rtCfg, []string{"packages/ui/package.json"})
+	// Shared package manifest change (outside appDir) promotes to "." only when
+	// a root manifest of the same ecosystem exists at ".".
+	items = matchReloadExecutionsWithEcosystems(rules, rtCfg, []string{"packages/ui/package.json"}, map[manifestEcosystem]bool{ecosystemNode: true})
 	if !slices.Equal(items, []reloadExecution{{Command: "pnpm install --frozen-lockfile", Dir: "."}}) {
-		t.Fatalf("shared package manifest rule = %+v, want root installCommand", items)
+		t.Fatalf("shared package manifest with root Node manifest = %+v, want root installCommand", items)
+	}
+	items = matchReloadExecutionsWithEcosystems(rules, rtCfg, []string{"packages/ui/package.json"}, nil)
+	if !slices.Equal(items, []reloadExecution{{Command: "pnpm install --frozen-lockfile", Dir: "apps/web"}}) {
+		t.Fatalf("shared package manifest without root Node manifest = %+v, want appDir installCommand", items)
 	}
 
 	// Without an override, a root lockfile runs the template rule at "." and
@@ -133,6 +138,8 @@ type recordingRuntime struct {
 	running      bool
 	appliedCfg   sandboxRuntimeConfig
 	applyErr     error
+	restartErr   error
+	restartErrs  []error
 	mutateOnLoad func()
 }
 
@@ -153,6 +160,14 @@ func (r *recordingRuntime) Restart(context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.restarts++
+	if len(r.restartErrs) > 0 {
+		err := r.restartErrs[0]
+		r.restartErrs = r.restartErrs[1:]
+		return err
+	}
+	if r.restartErr != nil {
+		return r.restartErr
+	}
 	r.running = true
 	return nil
 }
@@ -782,5 +797,344 @@ func TestRuntimeSupervisorRequiresBearerToken(t *testing.T) {
 	client := &httpRuntimeClient{baseURL: srv.URL, token: "rt-secret", client: srv.Client()}
 	if _, err := client.Status(t.Context()); err != nil {
 		t.Fatalf("authenticated runtime client failed: %v", err)
+	}
+}
+
+func TestPolyglotMonorepoManifestEcosystemPromotion(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"private":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.work"), []byte("go 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	ecos := workspaceRootManifestEcosystems(root)
+	if !ecos[ecosystemNode] || !ecos[ecosystemGo] || ecos[ecosystemPython] || ecos[ecosystemRust] || ecos[ecosystemRuby] {
+		t.Fatalf("unexpected workspaceRootManifestEcosystems: %+v", ecos)
+	}
+
+	nodeOnlyRoot := map[manifestEcosystem]bool{ecosystemNode: true}
+	goRules := []reloadRule{{Paths: []string{"go.mod", "go.sum"}, Command: "go mod download"}}
+	pyRules := []reloadRule{{Paths: []string{"pyproject.toml", "uv.lock", "poetry.lock", "requirements.txt"}, Command: "uv sync"}}
+	rustRules := []reloadRule{{Paths: []string{"Cargo.toml", "Cargo.lock"}, Command: "cargo fetch"}}
+	rubyRules := []reloadRule{{Paths: []string{"Gemfile", "Gemfile.lock"}, Command: "bundle install"}}
+
+	for _, tc := range []struct {
+		name    string
+		rules   []reloadRule
+		cfg     sandboxRuntimeConfig
+		touched []string
+		rootEco map[manifestEcosystem]bool
+		want    []reloadExecution
+	}{
+		{
+			name:    "go sub-app with only root package.json stays in appDir",
+			rules:   goRules,
+			cfg:     sandboxRuntimeConfig{AppDir: "services/api"},
+			touched: []string{"services/api/go.mod"},
+			rootEco: nodeOnlyRoot,
+			want:    []reloadExecution{{Command: "go mod download", Dir: "services/api"}},
+		},
+		{
+			name:    "go sub-app with root go.work promotes to root",
+			rules:   goRules,
+			cfg:     sandboxRuntimeConfig{AppDir: "services/api"},
+			touched: []string{"services/api/go.mod"},
+			rootEco: ecos,
+			want:    []reloadExecution{{Command: "go mod download", Dir: "."}},
+		},
+		{
+			name:    "python installCommand with only root package.json stays in appDir",
+			rules:   pyRules,
+			cfg:     sandboxRuntimeConfig{AppDir: "services/ml", InstallCommand: "uv sync --frozen"},
+			touched: []string{"services/ml/pyproject.toml"},
+			rootEco: nodeOnlyRoot,
+			want:    []reloadExecution{{Command: "uv sync --frozen", Dir: "services/ml"}},
+		},
+		{
+			name:    "rust sub-app with only root package.json stays in appDir",
+			rules:   rustRules,
+			cfg:     sandboxRuntimeConfig{AppDir: "crates/worker"},
+			touched: []string{"crates/worker/Cargo.toml"},
+			rootEco: nodeOnlyRoot,
+			want:    []reloadExecution{{Command: "cargo fetch", Dir: "crates/worker"}},
+		},
+		{
+			name:    "ruby sub-app with only root package.json stays in appDir",
+			rules:   rubyRules,
+			cfg:     sandboxRuntimeConfig{AppDir: "apps/admin"},
+			touched: []string{"apps/admin/Gemfile.lock"},
+			rootEco: nodeOnlyRoot,
+			want:    []reloadExecution{{Command: "bundle install", Dir: "apps/admin"}},
+		},
+		{
+			name:    "shared non-root python manifest without root python manifest stays in appDir",
+			rules:   pyRules,
+			cfg:     sandboxRuntimeConfig{AppDir: "services/ml", InstallCommand: "uv sync --frozen"},
+			touched: []string{"packages/common/requirements.txt"},
+			rootEco: nodeOnlyRoot,
+			want:    []reloadExecution{{Command: "uv sync --frozen", Dir: "services/ml"}},
+		},
+		{
+			name:    "empty reload rule pattern never matches appDir",
+			rules:   []reloadRule{{Paths: []string{""}, Command: "echo bad"}},
+			cfg:     sandboxRuntimeConfig{AppDir: "apps/web"},
+			touched: []string{"apps/web/src/index.ts"},
+			rootEco: nodeOnlyRoot,
+			want:    nil,
+		},
+		{
+			name:    "mixed rule matching non-root go and root node stays in appDir",
+			rules:   []reloadRule{{Paths: []string{"go.mod", "package.json"}, Command: "make deps"}},
+			cfg:     sandboxRuntimeConfig{AppDir: "services/api"},
+			touched: []string{"services/api/go.mod", "packages/ui/package.json"},
+			rootEco: nodeOnlyRoot,
+			want:    []reloadExecution{{Command: "make deps", Dir: "services/api"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := matchReloadExecutionsWithEcosystems(tc.rules, tc.cfg, tc.touched, tc.rootEco)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRuntimeConfigReconcilerTemplateDefaultStartAndRetryRestart(t *testing.T) {
+	workdir := t.TempDir()
+	// Mark workspace as already synced so shouldStartBeforeFirstSync returns true.
+	if err := os.WriteFile(filepath.Join(workdir, "app.js"), []byte("console.log(1)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rt := &recordingRuntime{
+		configured:  true, // Template provides default StartCommand
+		running:     false,
+		appliedCfg:  sandboxRuntimeConfig{AppDir: "."},
+		restartErrs: []error{errors.New("transient supervisor error")},
+	}
+	srv := newCoordinatorServer(&agentConfig{
+		WorkDir:              workdir,
+		StateDir:             t.TempDir(),
+		AllowInsecureControl: true,
+		ReloadStrategy:       "process",
+	}, rt, &sync.Mutex{})
+	// Desired runtimeConfig has empty StartCommand (uses Template default).
+	srv.setRuntimeConfigLocked(sandboxRuntimeConfig{AppDir: "apps/web"})
+	srv.setRuntimeConfigPersisted(true)
+
+	prevPoll := runtimeConfigPollInterval
+	runtimeConfigPollInterval = 10 * time.Millisecond
+	defer func() { runtimeConfigPollInterval = prevPoll }()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go startRuntimeConfigReconciler(ctx, srv, rt, srv.mutationMu)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		rt.mu.Lock()
+		restarts := rt.restarts
+		running := rt.running
+		appDir := rt.appliedCfg.normalizedAppDir()
+		rt.mu.Unlock()
+		if appDir == "apps/web" && restarts >= 2 && running {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	t.Fatalf("expected reconciler to apply apps/web, retry failed restart, and start Template-default app; got appDir=%q restarts=%d running=%v", rt.appliedCfg.normalizedAppDir(), rt.restarts, rt.running)
+}
+
+func TestHandleSyncDefersRuntimeConfigUntilAfterFileWrites(t *testing.T) {
+	workdir := t.TempDir()
+	stateDir := t.TempDir()
+	rt := &recordingRuntime{configured: true, running: true, appliedCfg: sandboxRuntimeConfig{AppDir: "."}}
+	cfg := &agentConfig{WorkDir: workdir, StateDir: stateDir, AllowInsecureControl: true, ReloadStrategy: "process"}
+	srv := newCoordinatorServer(cfg, rt, &sync.Mutex{})
+
+	// Create a symlink at the target path so file write fails mid-sync.
+	if err := os.MkdirAll(filepath.Join(workdir, "apps/web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/hosts", filepath.Join(workdir, "apps/web/index.ts")); err != nil {
+		t.Fatal(err)
+	}
+	files := []syncFile{{Path: "apps/web/index.ts", Content: "export const ok = true;\n"}}
+	digest, _ := digestSyncFiles(files)
+	nextCfg := &sandboxRuntimeConfig{AppDir: "apps/web", StartCommand: "npm run dev"}
+	post := func(req syncRequest) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(req)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/sync", bytes.NewReader(body)))
+		return w
+	}
+
+	w := post(syncRequest{
+		Mode:           syncModeFull,
+		SourceRevision: 1,
+		SourceDigest:   digest,
+		Files:          files,
+		RuntimeConfig:  nextCfg,
+		Restart:        "auto",
+	})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on symlink write failure, got %d: %s", w.Code, w.Body.String())
+	}
+	rt.mu.Lock()
+	configsCount := len(rt.configs)
+	restarts := rt.restarts
+	rt.mu.Unlock()
+	if configsCount != 0 || restarts != 0 {
+		t.Fatalf("ApplyConfig/Restart must not run before file writes succeed: configs=%d restarts=%d", configsCount, restarts)
+	}
+	if srv.getRuntimeConfig().normalizedAppDir() != "." {
+		t.Fatalf("coordinator runtimeConfig mutated on failed sync: %+v", srv.getRuntimeConfig())
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, runtimeConfigFileName)); !os.IsNotExist(err) {
+		t.Fatal("runtime-config.json must not be persisted on failed sync")
+	}
+
+	// Remove symlink and retry: config MUST now apply and supervisor MUST restart.
+	if err := os.Remove(filepath.Join(workdir, "apps/web/index.ts")); err != nil {
+		t.Fatal(err)
+	}
+	w = post(syncRequest{
+		Mode:           syncModeFull,
+		SourceRevision: 1,
+		SourceDigest:   digest,
+		Files:          files,
+		RuntimeConfig:  nextCfg,
+		Restart:        "auto",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("retry sync failed: %d: %s", w.Code, w.Body.String())
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.appliedCfg.normalizedAppDir() != "apps/web" || rt.restarts != 1 {
+		t.Fatalf("expected retry to apply apps/web and restart, got appDir=%q restarts=%d", rt.appliedCfg.normalizedAppDir(), rt.restarts)
+	}
+}
+
+func TestShouldRestartStopsRunningProcessWhenUnconfigured(t *testing.T) {
+	if !shouldRestartAfterSyncStatus(processStatusResponse{Configured: false, Running: true}, false, false, nil) {
+		t.Fatal("expected unconfigured running process to be stopped via restart")
+	}
+	if shouldRestartAfterSyncStatus(processStatusResponse{Configured: false, Running: false}, true, false, nil) {
+		t.Fatal("expected unconfigured stopped process not to restart")
+	}
+}
+
+func TestManifestHasPendingReloadChecksExecutions(t *testing.T) {
+	m := workspaceManifest{
+		PendingReloadExecutions: []reloadExecution{{Command: "npm install", Dir: "apps/web"}},
+	}
+	if !manifestHasPendingReload(m) {
+		t.Fatal("expected manifestHasPendingReload to return true when PendingReloadExecutions is non-empty")
+	}
+	if manifestHasPendingReload(workspaceManifest{}) {
+		t.Fatal("expected manifestHasPendingReload to return false for empty manifest")
+	}
+}
+
+func TestHandleSyncDeferredRestartConfigChangeTriggersNextAutoRestart(t *testing.T) {
+	workdir := t.TempDir()
+	stateDir := t.TempDir()
+	rt := &recordingRuntime{configured: true, running: true, appliedCfg: sandboxRuntimeConfig{AppDir: "."}}
+	cfg := &agentConfig{WorkDir: workdir, StateDir: stateDir, AllowInsecureControl: true, ReloadStrategy: "process"}
+	srv := newCoordinatorServer(cfg, rt, &sync.Mutex{})
+
+	files := []syncFile{{Path: "apps/web/index.ts", Content: "export const v = 1;\n"}}
+	digest, _ := digestSyncFiles(files)
+	nextCfg := &sandboxRuntimeConfig{AppDir: "apps/web", StartCommand: "npm run dev"}
+	post := func(req syncRequest) (*httptest.ResponseRecorder, syncResponse) {
+		body, _ := json.Marshal(req)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/sync", bytes.NewReader(body)))
+		var resp syncResponse
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		return w, resp
+	}
+
+	// 1. Deferred restart (Restart: "") with RuntimeConfig change applies config
+	// without restarting yet, but MUST persist PendingRestart=true.
+	w, resp := post(syncRequest{
+		Mode:           syncModeFull,
+		SourceRevision: 1,
+		SourceDigest:   digest,
+		Files:          files,
+		RuntimeConfig:  nextCfg,
+		Restart:        "",
+	})
+	if w.Code != http.StatusOK || resp.Restarted {
+		t.Fatalf("deferred sync status=%d resp=%+v body=%s", w.Code, resp, w.Body.String())
+	}
+	rt.mu.Lock()
+	if rt.appliedCfg.normalizedAppDir() != "apps/web" || rt.restarts != 0 {
+		rt.mu.Unlock()
+		t.Fatalf("expected config applied without immediate restart, got appDir=%q restarts=%d", rt.appliedCfg.normalizedAppDir(), rt.restarts)
+	}
+	rt.mu.Unlock()
+	root := mustOpenWorkspaceRoot(t, workdir)
+	defer func() { _ = root.Close() }()
+	manifest, found, err := readWorkspaceManifest(root)
+	if err != nil || !found || !manifest.PendingRestart {
+		t.Fatalf("expected PendingRestart=true after deferred config change, got manifest=%+v found=%t err=%v", manifest, found, err)
+	}
+
+	// 2. Follow-up auto sync at identical (SourceRevision, SourceDigest, RuntimeConfig)
+	// must NOT short-circuit; it must restart and clear PendingRestart.
+	w, resp = post(syncRequest{
+		Mode:           syncModeFull,
+		SourceRevision: 1,
+		SourceDigest:   digest,
+		Files:          files,
+		RuntimeConfig:  nextCfg,
+		Restart:        "auto",
+	})
+	if w.Code != http.StatusOK || !resp.Restarted {
+		t.Fatalf("follow-up auto sync did not restart: status=%d resp=%+v body=%s", w.Code, resp, w.Body.String())
+	}
+	rt.mu.Lock()
+	if rt.restarts != 1 {
+		rt.mu.Unlock()
+		t.Fatalf("expected 1 restart on follow-up auto sync, got %d", rt.restarts)
+	}
+	rt.mu.Unlock()
+	manifest, found, err = readWorkspaceManifest(root)
+	if err != nil || !found || manifest.PendingRestart {
+		t.Fatalf("expected PendingRestart=false after follow-up restart, got manifest=%+v found=%t err=%v", manifest, found, err)
+	}
+
+	// 3. Unconfigured + stopped sandbox with Restart:"auto" and AppDir-only
+	// config change must NOT leave PendingRestart wedged true.
+	uWork := t.TempDir()
+	uRT := &recordingRuntime{configured: false, running: false, appliedCfg: sandboxRuntimeConfig{AppDir: "."}}
+	uSrv := newCoordinatorServer(&agentConfig{WorkDir: uWork, StateDir: t.TempDir(), AllowInsecureControl: true, ReloadStrategy: "process"}, uRT, &sync.Mutex{})
+	uBody, _ := json.Marshal(syncRequest{
+		Mode:           syncModeFull,
+		SourceRevision: 1,
+		SourceDigest:   digest,
+		Files:          files,
+		RuntimeConfig:  &sandboxRuntimeConfig{AppDir: "apps/web"},
+		Restart:        "auto",
+	})
+	uw := httptest.NewRecorder()
+	uSrv.ServeHTTP(uw, httptest.NewRequest(http.MethodPost, "/sync", bytes.NewReader(uBody)))
+	if uw.Code != http.StatusOK {
+		t.Fatalf("unconfigured auto sync failed: %d: %s", uw.Code, uw.Body.String())
+	}
+	uRoot := mustOpenWorkspaceRoot(t, uWork)
+	defer func() { _ = uRoot.Close() }()
+	uManifest, uFound, uErr := readWorkspaceManifest(uRoot)
+	if uErr != nil || !uFound || uManifest.PendingRestart {
+		t.Fatalf("unconfigured stopped sandbox should not stick PendingRestart=true: manifest=%+v found=%t err=%v", uManifest, uFound, uErr)
 	}
 }

@@ -541,3 +541,120 @@ func TestMissingSourceWorkspaceFailsFast(t *testing.T) {
 		t.Fatalf("expected error referencing missing SourceWorkspace, got %v", err)
 	}
 }
+
+func TestReadAgentCapabilitiesErrorFailsRequiredSync(t *testing.T) {
+	// Case 1: Monorepo project — transient /status 503 must fail sync instead of bypassing capability gate.
+	mp := project(t)
+	mp.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{Path: "apps/web"}
+	tmpl := template()
+	specDev := tmpl.Object["spec"].(map[string]any)["development"].(map[string]any)["components"].(map[string]any)
+	delete(specDev, "api")
+	specDev["web"].(map[string]any)["workspacePath"] = "."
+	inst := instance(map[string]any{}, nil)
+	wc := &tree{
+		revision: 1,
+		files:    map[string]string{"apps/web/package.json": "{}"},
+		change:   &SourceChange{SourceRevision: 1},
+	}
+	e := newEnv(t, Options{SourceTree: wc}, mp, tmpl, inst)
+	syncCalled := false
+	e.runtime.answer = func(c call) (int, string) {
+		if c.Verb == verbProcess {
+			return http.StatusServiceUnavailable, "starting"
+		}
+		if c.Verb == verbSync {
+			syncCalled = true
+		}
+		return http.StatusOK, `{}`
+	}
+	rec := e.syncNow()
+	if rec.Code == http.StatusOK || syncCalled {
+		t.Fatalf("expected /status 503 to fail monorepo sync before /sync, got code=%d syncCalled=%v body=%s", rec.Code, syncCalled, rec.Body.String())
+	}
+
+	// Case 2: Already-synced project clearing StartCommand override — transient /status error must fail sync so reset is not dropped.
+	lp := project(t)
+	lp.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "shop-dev", InstanceUID: "inst-uid-1", SyncedRevision: 1}
+	ltmpl := template()
+	lspecDev := ltmpl.Object["spec"].(map[string]any)["development"].(map[string]any)["components"].(map[string]any)
+	delete(lspecDev, "api")
+	linst := instance(map[string]any{}, nil)
+	linst.SetUID("inst-uid-1")
+	lwc := &tree{
+		revision: 2,
+		files:    map[string]string{"web/package.json": "{}"},
+		change:   &SourceChange{SourceRevision: 2},
+	}
+	le := newEnv(t, Options{SourceTree: lwc}, lp, ltmpl, linst)
+	le.runtime.answer = func(c call) (int, string) {
+		if c.Verb == verbProcess {
+			return http.StatusBadGateway, "gateway error"
+		}
+		return http.StatusOK, `{}`
+	}
+	if lrec := le.syncNow(); lrec.Code == http.StatusOK {
+		t.Fatalf("expected /status 502 to fail sync when Status.Development != nil, got %d: %s", lrec.Code, lrec.Body.String())
+	}
+}
+
+func TestClosurePreservesWhitespaceFilenames(t *testing.T) {
+	cfg := ClosureConfig{
+		Path:         "apps/web",
+		IncludePaths: []string{"packages/ui/**"},
+	}
+	components := map[string]templateinfo.Component{
+		"web": {WorkspacePath: ".", Toolchain: "node"},
+	}
+	files := []syncFile{
+		{Path: "apps/web/package.json", Content: "{}"},
+		{Path: "apps/web/public/My Logo.png", Content: "png"},
+		{Path: "packages/ui/Brand Icon.svg", Content: "<svg/>"},
+		{Path: "apps/api/My Secret.txt", Content: "no"},
+		{Path: "../escape.txt", Content: "no"},
+		{Path: ".git/config", Content: "no"},
+	}
+	routed := routeClosureFiles(files, components, cfg)
+	var got []string
+	for _, f := range routed["web"] {
+		got = append(got, f.Path)
+	}
+	want := []string{
+		"apps/web/package.json",
+		"apps/web/public/My Logo.png",
+		"packages/ui/Brand Icon.svg",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("routeClosureFiles whitespace = %v, want %v", got, want)
+	}
+
+	deleted := routeClosureDeletedPaths([]string{"apps/web/public/My Logo.png", "../bad", ".git/HEAD"}, components, cfg)
+	if !reflect.DeepEqual(deleted["web"], []string{"apps/web/public/My Logo.png"}) {
+		t.Fatalf("routeClosureDeletedPaths whitespace = %v", deleted["web"])
+	}
+
+	// Verify readSnapshotOnce via FilteredSourceTree keeps "apps/web/public/My Logo.png".
+	ft := &filteredClosureTree{
+		closureTree: closureTree{
+			tree: tree{
+				revision: 1,
+				files: map[string]string{
+					"apps/web/package.json":       "{}",
+					"apps/web/public/My Logo.png": "png-bytes",
+					"apps/api/other.go":           "package main",
+				},
+			},
+		},
+	}
+	s := newServer(Options{SourceTree: ft})
+	snap, err := s.readSnapshotOnce(t.Context(), Scope{Cluster: "ws1", Project: "web"}, 1, cfg)
+	if err != nil {
+		t.Fatalf("readSnapshotOnce failed: %v", err)
+	}
+	var snapPaths []string
+	for _, f := range snap.Files {
+		snapPaths = append(snapPaths, f.Path)
+	}
+	if !reflect.DeepEqual(snapPaths, []string{"apps/web/package.json", "apps/web/public/My Logo.png"}) {
+		t.Fatalf("readSnapshotOnce dropped whitespace filename: got %v", snapPaths)
+	}
+}
