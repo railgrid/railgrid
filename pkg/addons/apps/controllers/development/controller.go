@@ -40,7 +40,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -110,22 +109,6 @@ type Reconciler struct {
 	SkipInfraWatch bool
 
 	clusters virtualworkspace.Clusters
-
-	// observedSpecs tracks the last synced/refused developmentSpecDigest per
-	// Project until ProjectDevelopmentStatus.ObservedSpecDigest is merged.
-	specMu        sync.Mutex
-	observedSpecs map[specKey]specState
-}
-
-type specKey struct {
-	cluster string
-	project string
-	uid     types.UID
-}
-
-type specState struct {
-	syncedDigest  string
-	refusedDigest string
 }
 
 // developmentSpecDigest returns a canonical SHA-256 hex digest of all Project
@@ -160,27 +143,6 @@ func developmentSpecDigest(p *appsv1alpha1.Project) string {
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
-}
-
-// TODO(integrator): once ProjectDevelopmentStatus.ObservedSpecDigest is merged
-// from feat/monorepo-apps-storage, read/write dev.ObservedSpecDigest directly
-// and remove Reconciler.observedSpecs.
-func (r *Reconciler) getObservedSpecState(clusterName string, p *appsv1alpha1.Project) specState {
-	r.specMu.Lock()
-	defer r.specMu.Unlock()
-	if r.observedSpecs == nil {
-		return specState{}
-	}
-	return r.observedSpecs[specKey{cluster: clusterName, project: p.Name, uid: p.UID}]
-}
-
-func (r *Reconciler) recordObservedSpecState(clusterName string, p *appsv1alpha1.Project, st specState) {
-	r.specMu.Lock()
-	defer r.specMu.Unlock()
-	if r.observedSpecs == nil {
-		r.observedSpecs = map[specKey]specState{}
-	}
-	r.observedSpecs[specKey{cluster: clusterName, project: p.Name, uid: p.UID}] = st
 }
 
 // SetupWithManager registers the reconciler: a Project (its ledger revision
@@ -356,20 +318,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		})
 	}
 	specDigest := developmentSpecDigest(p)
-	observedSpec := r.getObservedSpecState(string(req.ClusterName), p)
 	syncedCond := apimeta.FindStatusCondition(p.Status.Conditions, appsv1alpha1.ProjectConditionDevelopmentSynced)
-	specChanged := (observedSpec.syncedDigest != "" && observedSpec.syncedDigest != specDigest) ||
-		(observedSpec.syncedDigest == "" && (dev.SyncedRevision > 0 || dev.RefusedRevision > 0) && syncedCond != nil && syncedCond.ObservedGeneration > 0 && syncedCond.ObservedGeneration < p.Generation)
+	specChanged := (dev.ObservedSpecDigest != "" && dev.ObservedSpecDigest != specDigest) ||
+		(dev.ObservedSpecDigest == "" && (dev.SyncedRevision > 0 || dev.RefusedRevision > 0) && syncedCond != nil && syncedCond.ObservedGeneration > 0 && syncedCond.ObservedGeneration < p.Generation)
 	if !requested && dev.InstanceUID == uid {
 		switch {
 		case !specChanged && dev.SyncedRevision >= revision && dev.LastSyncError == "":
-			if observedSpec.syncedDigest == "" {
-				r.recordObservedSpecState(string(req.ClusterName), p, specState{syncedDigest: specDigest})
-			}
 			return ctrl.Result{}, r.update(ctx, c, p, func(status *appsv1alpha1.ProjectStatus) {
+				if status.Development == nil {
+					status.Development = &appsv1alpha1.ProjectDevelopmentStatus{}
+				}
+				status.Development.ObservedSpecDigest = specDigest
 				setCondition(status, p.Generation, metav1.ConditionTrue, reasonSynced, fmt.Sprintf("The sandbox runs revision %d", dev.SyncedRevision))
 			})
-		case dev.RefusedRevision == revision && (observedSpec.refusedDigest == "" || observedSpec.refusedDigest == specDigest) && !specChanged:
+		case dev.RefusedRevision == revision && (dev.ObservedSpecDigest == "" || dev.ObservedSpecDigest == specDigest) && !specChanged:
 			// Refused for what was sent: the next change, spec edit, or a
 			// request sends it again.
 			return ctrl.Result{}, nil
@@ -401,7 +363,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		next.LastSyncTime = &now
 		next.Components = mergeOffsets(next.Components, synced.Offsets)
 		if syncErr == nil {
-			next.SyncedRevision, next.LastSyncError, next.RefusedRevision = int64(synced.Revision), "", 0
+			next.SyncedRevision, next.LastSyncError, next.RefusedRevision, next.ObservedSpecDigest = int64(synced.Revision), "", 0, specDigest
 			setCondition(status, p.Generation, metav1.ConditionTrue, reasonSynced, fmt.Sprintf("The sandbox runs revision %d", synced.Revision))
 		} else {
 			next.LastSyncError = bounded(syncErr.Error())
@@ -412,6 +374,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			case devsandbox.Permanent(syncErr):
 				reason = reasonRefused
 				next.RefusedRevision = revision
+				next.ObservedSpecDigest = specDigest
 			}
 			setCondition(status, p.Generation, metav1.ConditionFalse, reason, next.LastSyncError)
 		}
@@ -423,13 +386,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 	switch {
 	case syncErr == nil:
-		r.recordObservedSpecState(string(req.ClusterName), p, specState{syncedDigest: specDigest})
 		return ctrl.Result{}, nil
 	case devsandbox.Provisioning(syncErr):
 		log.V(1).Info("Sandbox not ready for a sync; asking again", "err", syncErr.Error())
 		return ctrl.Result{RequeueAfter: syncBackoff}, nil
 	case devsandbox.Permanent(syncErr):
-		r.recordObservedSpecState(string(req.ClusterName), p, specState{syncedDigest: observedSpec.syncedDigest, refusedDigest: specDigest})
 		log.Info("Sync refused; the next change retries it", "err", syncErr.Error())
 		return ctrl.Result{}, nil
 	}

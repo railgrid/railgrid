@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261231-2ee235ed9.projects.apps.ai.railgrid.ai
+  name: v261231-108f29dcc.projects.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -751,6 +751,12 @@ spec:
                 lastSyncTime:
                   description: LastSyncTime is when a sync last ended, either way.
                   format: date-time
+                  type: string
+                observedSpecDigest:
+                  description: |-
+                    ObservedSpecDigest is the digest of the last development/repository spec
+                    configuration synced to the sandbox.
+                  maxLength: 64
                   type: string
                 observedSyncRequest:
                   description: |-

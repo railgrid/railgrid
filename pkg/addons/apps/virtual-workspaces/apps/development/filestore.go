@@ -135,6 +135,7 @@ func (t *fileStoreAndGitTree) ReadClosureDelta(ctx context.Context, scope Scope,
 	if strings.TrimSpace(sinceCommitSHA) == "" && sinceRevision > 0 {
 		sinceCommitSHA = t.lookupCommit(sw, sinceRevision)
 	}
+	ctx = workspace.ContextWithLedgerScope(ctx, storeScope(scope))
 	delta, err := t.git.ReadClosureDelta(ctx, sw, sinceRevision, sinceCommitSHA, closure)
 	if err != nil {
 		return workspace.ClosureDelta{}, treeError(err)

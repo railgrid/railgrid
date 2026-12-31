@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261231-2ee235ed9.sourceworkspaces.apps.ai.railgrid.ai
+  name: v261231-108f29dcc.sourceworkspaces.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -234,129 +234,16 @@ spec:
               description: ObservedGeneration is the last spec generation reconciled.
               format: int64
               type: integer
-            pendingCommit:
-              description: PendingCommit tracks an in-flight publish/commit operation.
-              properties:
-                attributions:
-                  description: |-
-                    Attributions group the committed paths by the turn that produced
-                    them. A path in none of them has no single author.
-                  items:
-                    description: |-
-                      ProjectCommitAttribution is the paths of a pending commit one turn
-                      produced.
-                    properties:
-                      paths:
-                        items:
-                          maxLength: 1024
-                          type: string
-                        maxItems: 1024
-                        type: array
-                      runID:
-                        maxLength: 253
-                        minLength: 1
-                        type: string
-                      threadID:
-                        maxLength: 253
-                        minLength: 1
-                        type: string
-                    required:
-                    - paths
-                    - runID
-                    - threadID
-                    type: object
-                  maxItems: 1024
-                  type: array
-                  x-kubernetes-list-type: atomic
-                blockedAt:
-                  description: BlockedAt is when the intent became blocked.
-                  format: date-time
-                  type: string
-                blockedMessage:
-                  description: BlockedMessage says why, for a person.
-                  maxLength: 512
-                  type: string
-                blockedReason:
-                  description: |-
-                    BlockedReason is set while replaying the intent is refused for good,
-                    or while its failed RepositoryCommit waits out a retry cooldown.
-                  maxLength: 64
-                  type: string
-                branch:
-                  description: Branch is the commit's target branch.
-                  maxLength: 255
-                  type: string
-                bundleDigest:
-                  description: BundleDigest pins the staged payload's contents.
-                  maxLength: 96
-                  type: string
-                bundleRef:
-                  description: BundleRef names the staged commit payload in the code
-                    add-on.
-                  maxLength: 253
-                  type: string
-                explicitDeletionsVerified:
-                  description: ExplicitDeletionsVerified marks a bundle built from
-                    SourceDeletions.
-                  type: boolean
-                message:
-                  description: Message is the commit message, kept across retries.
-                  maxLength: 512
-                  type: string
-                name:
-                  description: Name is the RepositoryCommit, once the commit verb
-                    returned one.
-                  maxLength: 253
-                  minLength: 1
-                  type: string
-                paths:
-                  description: Paths are the paths the commit carried, deletions included.
-                  items:
-                    maxLength: 1024
-                    type: string
-                  maxItems: 1024
-                  type: array
-                  x-kubernetes-list-type: atomic
-                repositoryRef:
-                  description: RepositoryRef is the Repository the commit targets.
-                  maxLength: 253
-                  type: string
-                repositoryUID:
-                  description: RepositoryUID pins the Repository's incarnation.
-                  maxLength: 253
-                  type: string
-                requestID:
-                  description: RequestID identifies the commit intent, so it is replayed
-                    safely.
-                  maxLength: 128
-                  type: string
-                requestedAt:
-                  description: RequestedAt is when the commit was asked for.
-                  format: date-time
-                  type: string
-                retryToken:
-                  description: |-
-                    RetryToken is the last retry token consumed for this intent, so a
-                    stale retry annotation does not wake it again and again.
-                  maxLength: 160
-                  type: string
-                sourceRevision:
-                  description: SourceRevision is the revision the commit's bytes were
-                    captured at.
-                  format: int64
-                  minimum: 0
-                  type: integer
-                workspaceDigest:
-                  description: |-
-                    WorkspaceDigest binds Paths to the bytes they had when the commit was
-                    sent: settlement clears only a path that still digests the same, so an
-                    edit made after the commit left stays dirty.
-                  maxLength: 128
-                  type: string
-              type: object
             phase:
               description: Phase is Pending, Unattached, Ready, Conflict, or Error.
               maxLength: 32
+              type: string
+            publishedCommitSHA:
+              description: |-
+                PublishedCommitSHA is the last commit SHA confirmed published to the
+                remote target branch (in pullRequest mode this is the PR branch head,
+                whereas UpstreamCommitSHA tracks the base branch).
+              maxLength: 64
               type: string
             pullRequestRef:
               description: |-
@@ -370,94 +257,6 @@ spec:
                 PublishMode is "pullRequest".
               maxLength: 2048
               type: string
-            settlement:
-              description: Settlement records cleanup owed by a landed commit.
-              properties:
-                paths:
-                  description: Paths are the committed paths to clear from the dirty
-                    set.
-                  items:
-                    maxLength: 1024
-                    type: string
-                  maxItems: 1024
-                  type: array
-                  x-kubernetes-list-type: atomic
-                recordedAt:
-                  description: RecordedAt is when the commit was seen to have landed.
-                  format: date-time
-                  type: string
-                workspaceDigest:
-                  description: |-
-                    WorkspaceDigest is the digest Paths must still have for the settlement
-                    to apply.
-                  maxLength: 128
-                  minLength: 1
-                  type: string
-              required:
-              - workspaceDigest
-              type: object
-            sourceDeletions:
-              description: SourceDeletions records intentional removals pending commit/sync.
-              items:
-                description: ProjectSourceDeletion is an intentional removal from
-                  the working copy.
-                properties:
-                  path:
-                    maxLength: 1024
-                    minLength: 1
-                    type: string
-                  sourceRevision:
-                    format: int64
-                    minimum: 1
-                    type: integer
-                required:
-                - path
-                - sourceRevision
-                type: object
-              maxItems: 4096
-              type: array
-              x-kubernetes-list-map-keys:
-              - path
-              x-kubernetes-list-type: map
-            sourceMutationID:
-              description: SourceMutationID uniquely identifies the mutation owning
-                SourceRevision.
-              maxLength: 64
-              type: string
-            sourcePathAttributions:
-              description: |-
-                SourcePathAttributions records the last turn that alone changed each
-                uncommitted path.
-              items:
-                description: |-
-                  ProjectSourcePathAttribution is the turn that last changed one path. An
-                  empty ThreadID and RunID mean the path has no single assistant author.
-                properties:
-                  path:
-                    description: Path is a normalized project-relative path.
-                    maxLength: 1024
-                    minLength: 1
-                    type: string
-                  runID:
-                    maxLength: 253
-                    type: string
-                  sourceRevision:
-                    description: SourceRevision is the revision the path's bytes last
-                      changed at.
-                    format: int64
-                    minimum: 0
-                    type: integer
-                  threadID:
-                    maxLength: 253
-                    type: string
-                required:
-                - path
-                type: object
-              maxItems: 4096
-              type: array
-              x-kubernetes-list-map-keys:
-              - path
-              x-kubernetes-list-type: map
             sourceRevision:
               description: |-
                 SourceRevision is the monotonic revision counter incremented whenever

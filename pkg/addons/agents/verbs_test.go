@@ -109,7 +109,7 @@ func TestExportNamesEveryStoredKind(t *testing.T) {
 		}
 	}
 	slices.Sort(stored)
-	if want := []string{"agents", "channels", "projects", "runs", "schedules", "studios", "triggers", "webhooks"}; !slices.Equal(stored, want) {
+	if want := []string{"agents", "channels", "projects", "runs", "schedules", "sourceworkspaces", "studios", "triggers", "webhooks"}; !slices.Equal(stored, want) {
 		t.Errorf("the APIExport stores %v, want %v", stored, want)
 	}
 }
