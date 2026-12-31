@@ -10,6 +10,10 @@ import { boundedGenerativeUIHeight, buildGenerativeUIHTML, GenerativeUIBridge, r
 import { MCP_APP_PROXY_URL, MCP_APP_SANDBOX } from '../mcp-apps/host'
 import type { ToolUI } from '../types'
 
+const fsSpec = ['node', 'fs'].join(':')
+const { readFileSync } = await import(/* @vite-ignore */ fsSpec) as { readFileSync: (p: URL, enc: string) => string }
+const styleSource = readFileSync(new URL('../style.css', import.meta.url), 'utf8')
+
 const viewScript = viewSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const viewTemplate = viewSource.match(/<template>([\s\S]*?)<\/template>/)?.[1] ?? ''
 const compiledView = ts.transpileModule(
@@ -289,5 +293,44 @@ describe('GenerativeUIView Antigravity artifact card and Workbench chrome', () =
     const wb = setupView({ mode: 'workbench', canOpenInWorkbench: true })
     wb.openHoverNow({ currentTarget: { getBoundingClientRect: () => rect } })
     expect(wb.hoverOpen.value).toBe(false)
+  })
+
+  it('places inline widget actions in an in-flow header above the iframe instead of overlaying it', () => {
+    const inlineSectionTag = viewTemplate.match(/<section\b[^>]*data-testid="generative-ui-inline"[^>]*>/)?.[0] ?? ''
+    expect(inlineSectionTag).toMatch(/:class="[^"]*is-hover-open[^"]*hoverOpen[^"]*copied[^"]*"/)
+
+    const barStart = viewTemplate.indexOf('<header class="agents-genui-inline__bar">')
+    const titleSpan = viewTemplate.match(/<span\b[^>]*class="agents-genui-inline__title"[^>]*>[\s\S]*?<\/span>/)?.[0] ?? ''
+    const titleStart = viewTemplate.indexOf('class="agents-genui-inline__title"')
+    const actionsStart = viewTemplate.indexOf('class="agents-genui-inline__actions"')
+    const barEnd = viewTemplate.indexOf('</header>', barStart)
+    const frameStart = viewTemplate.indexOf('class="agents-genui-inline__frame"')
+    expect(barStart).toBeGreaterThan(-1)
+    expect(titleSpan).toContain('v-if="ui.title?.trim()"')
+    expect(titleSpan).toContain(':title="ui.title.trim()"')
+    expect(titleStart).toBeGreaterThan(barStart)
+    expect(titleStart).toBeLessThan(barEnd)
+    expect(actionsStart).toBeGreaterThan(barStart)
+    expect(actionsStart).toBeLessThan(barEnd)
+    expect(frameStart).toBeGreaterThan(barEnd)
+
+    const inlineRule = styleSource.match(/railgrid-addon-agents \.agents-genui-inline\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(inlineRule).toContain('flex-direction: column')
+
+    const actionsRules = Array.from(
+      styleSource.matchAll(/railgrid-addon-agents \.agents-genui-inline__actions\s*\{([^}]*)\}/g),
+      match => match[1],
+    )
+    expect(actionsRules.length).toBeGreaterThan(0)
+    for (const rule of actionsRules) {
+      expect(rule).not.toMatch(/position:\s*(?:absolute|fixed)/)
+    }
+    expect(actionsRules[0]).toContain('pointer-events: none')
+
+    const revealRule = styleSource.match(
+      /railgrid-addon-agents \.agents-genui-inline\.is-hover-open \.agents-genui-inline__actions\s*\{([^}]*)\}/,
+    )?.[1] ?? ''
+    expect(revealRule).toContain('opacity: 1')
+    expect(revealRule).toContain('pointer-events: auto')
   })
 })
