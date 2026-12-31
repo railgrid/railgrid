@@ -28,6 +28,7 @@ import type { ApiClient } from './api'
 import {
   createProject,
   createProjectStream,
+  discoverMonorepo,
   listCodeConnections,
   listDevelopmentTemplates,
   listImportRepositories,
@@ -87,6 +88,14 @@ export function createAgentsEdgeWorkspaceClient(
               ...(createOpts.displayName ? { displayName: createOpts.displayName } : {}),
               ...(createOpts.templateName ? { templateName: createOpts.templateName } : {}),
               ...(createOpts.existingRepositoryRef ? { existingRepositoryRef: createOpts.existingRepositoryRef } : {}),
+              ...(createOpts.branch ? { branch: createOpts.branch } : {}),
+              ...(createOpts.path ? { path: createOpts.path } : {}),
+              ...(createOpts.includePaths?.length ? { includePaths: createOpts.includePaths } : {}),
+              ...(createOpts.workflowFile ? { workflowFile: createOpts.workflowFile } : {}),
+              ...(createOpts.packagePrefix ? { packagePrefix: createOpts.packagePrefix } : {}),
+              ...(createOpts.publishMode ? { publishMode: createOpts.publishMode } : {}),
+              ...(createOpts.baseBranch ? { baseBranch: createOpts.baseBranch } : {}),
+              ...(createOpts.development ? { development: createOpts.development } : {}),
             }
             const view = createOpts.onStatus
               ? await createProjectStream(api.ctx, body, createOpts.onStatus, createOpts.signal)
@@ -96,6 +105,7 @@ export function createAgentsEdgeWorkspaceClient(
           listDevelopmentTemplates: () => listDevelopmentTemplates(api.ctx),
           setHostedProjectTemplate: (projectName, input) => setProjectTemplate(api.ctx, projectName, input),
           listImportRepositories: () => listImportRepositories(api.ctx),
+          discoverMonorepo: (input) => discoverMonorepo(api.ctx, input),
           listCodeConnections: () => listCodeConnections(api.ctx),
           registerExistingRepository: (input) => registerExistingRepository(api.ctx, input),
           uploadHostedProjectFiles: (projectName, files, uploadOpts) =>

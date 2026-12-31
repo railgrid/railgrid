@@ -1,4 +1,4 @@
-import type { ProjectFileEntry } from '../../projectsApi'
+import type { ProjectFileEntry, ProjectFileOwnership } from '../../projectsApi'
 import { fileIconDescriptor, type FileIconDescriptor } from '@portal/agentkit/fileLinks'
 
 export { fileIconDescriptor, type FileIconDescriptor }
@@ -8,6 +8,8 @@ export interface CodeTreeNode {
   path: string
   dir: boolean
   size?: number
+  ownership?: ProjectFileOwnership
+  ownerProject?: string
   children: CodeTreeNode[]
 }
 
@@ -41,6 +43,8 @@ export function buildCodeTree(files: ProjectFileEntry[]): CodeTreeNode[] {
             path: segPath,
             dir: false,
             size: file.size,
+            ...(file.ownership ? { ownership: file.ownership } : {}),
+            ...(file.ownerProject ? { ownerProject: file.ownerProject } : {}),
             children: [],
           })
         }

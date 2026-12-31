@@ -200,6 +200,9 @@ func extractProjectSignal(rawName string, args any, result any) (toolProjectSign
 	}
 
 	if appsMutatingTools[shortName] {
+		if isProjectToolResultError(parsedResult) {
+			return toolProjectSignal{}, false
+		}
 		project := projectNameFromMap(parsedArgs)
 		if project == "" {
 			project = projectNameFromMap(parsedResult)
@@ -211,6 +214,32 @@ func extractProjectSignal(rawName string, args any, result any) (toolProjectSign
 	}
 
 	return toolProjectSignal{}, false
+}
+
+func isProjectToolResultError(obj map[string]any) bool {
+	if obj == nil {
+		return false
+	}
+	if errVal, ok := obj["error"]; ok && errVal != nil {
+		switch v := errVal.(type) {
+		case bool:
+			if v {
+				return true
+			}
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return true
+			}
+		case map[string]any:
+			return true
+		}
+	}
+	if conflict, ok := obj["conflict"].(map[string]any); ok {
+		if code, _ := conflict["code"].(string); strings.TrimSpace(code) == "OwnedBySiblingProject" {
+			return true
+		}
+	}
+	return false
 }
 
 func extractProjectSignalFromItem(item assistant.Item) (toolProjectSignal, bool) {

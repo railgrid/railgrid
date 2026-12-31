@@ -17,7 +17,7 @@ import {
   validatePreparedProjectUpload,
 } from './projectUpload.ts'
 
-test('parseGitHubRepoInput accepts owner/repo and GitHub URLs and rejects invalid values', () => {
+test('parseGitHubRepoInput accepts owner/repo, GitHub URLs, and monorepo tree URLs and rejects invalid values', () => {
   assert.deepEqual(parseGitHubRepoInput('acme/billing-ui'), {
     owner: 'acme',
     repo: 'billing-ui',
@@ -33,8 +33,30 @@ test('parseGitHubRepoInput accepts owner/repo and GitHub URLs and rejects invali
     repo: 'ops_portal',
     fullName: 'acme/ops_portal',
   })
+  assert.deepEqual(parseGitHubRepoInput('https://github.com/acme/monorepo/tree/main/apps/web'), {
+    owner: 'acme',
+    repo: 'monorepo',
+    fullName: 'acme/monorepo',
+    branch: 'main',
+    path: 'apps/web',
+  })
+  assert.deepEqual(parseGitHubRepoInput('acme/monorepo/tree/release-1/services/api/'), {
+    owner: 'acme',
+    repo: 'monorepo',
+    fullName: 'acme/monorepo',
+    branch: 'release-1',
+    path: 'services/api',
+  })
+  assert.deepEqual(parseGitHubRepoInput('https://github.com/acme/monorepo/tree/dev'), {
+    owner: 'acme',
+    repo: 'monorepo',
+    fullName: 'acme/monorepo',
+    branch: 'dev',
+  })
   assert.equal(parseGitHubRepoInput('only-one-segment'), null)
   assert.equal(parseGitHubRepoInput('a/b/c'), null)
+  assert.equal(parseGitHubRepoInput('acme/monorepo/blob/main/README.md'), null)
+  assert.equal(parseGitHubRepoInput('acme/monorepo/tree/main/../secret'), null)
   assert.equal(parseGitHubRepoInput('acme/..'), null)
   assert.equal(parseGitHubRepoInput('./repo'), null)
   assert.equal(parseGitHubRepoInput(''), null)

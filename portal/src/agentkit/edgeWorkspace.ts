@@ -148,11 +148,53 @@ export interface WorkspaceLocalProject extends LocalProjectEntry {
   key: string
 }
 
+export interface ImportRepositoryProjectRef {
+  name: string
+  displayName?: string
+  path?: string
+  branch?: string
+}
+
 export interface ImportRepositoryOption {
   ref: string
   name?: string
   connectionRef?: string
   htmlURL?: string
+  defaultBranch?: string
+  projectCount?: number
+  projects?: ImportRepositoryProjectRef[]
+}
+
+export interface MonorepoCandidateProject {
+  path: string
+  suggestedName: string
+  displayName: string
+  suggestedTemplate?: string
+  includePaths?: string[]
+  kind?: string
+  existingProject?: string
+  markers?: string[]
+}
+
+export interface MonorepoExistingProject {
+  name: string
+  displayName?: string
+  path: string
+  branch?: string
+}
+
+export interface MonorepoDiscoveryResult {
+  repositoryRef: string
+  branch?: string
+  workspaceFiles?: string[]
+  candidates: MonorepoCandidateProject[]
+  existingProjects?: MonorepoExistingProject[]
+}
+
+export interface ProjectDevelopmentOverrides {
+  installCommand?: string
+  startCommand?: string
+  watchPaths?: string[]
 }
 
 export interface CodeConnectionOption {
@@ -179,6 +221,14 @@ export interface CreateHostedProjectInput {
   displayName?: string
   templateName?: string
   existingRepositoryRef?: string
+  branch?: string
+  path?: string
+  includePaths?: string[]
+  workflowFile?: string
+  packagePrefix?: string
+  publishMode?: 'direct' | 'pullRequest' | string
+  baseBranch?: string
+  development?: ProjectDevelopmentOverrides
   onStatus?: (message: string) => void
   signal?: AbortSignal
 }
@@ -217,6 +267,7 @@ export interface EdgeWorkspaceClient {
   listDevelopmentTemplates?: () => Promise<DevelopmentTemplateOption[]>
   setHostedProjectTemplate?: (projectName: string, input: { template?: string; auto?: boolean }) => Promise<SetHostedProjectTemplateResult>
   listImportRepositories?: () => Promise<ImportRepositoryOption[]>
+  discoverMonorepo?: (input: { existingRepositoryRef: string; branch?: string }) => Promise<MonorepoDiscoveryResult>
   listCodeConnections?: () => Promise<CodeConnectionOption[]>
   registerExistingRepository?: (input: { connectionRef: string; owner: string; repo: string }) => Promise<{ ref: string; name: string }>
   uploadHostedProjectFiles?: (
@@ -727,6 +778,20 @@ export function createClusterEdgeWorkspaceClient(
       if (cleanName) bodyInput.displayName = cleanName
       if (opts.templateName?.trim()) bodyInput.templateName = opts.templateName.trim()
       if (existingRepositoryRef) bodyInput.existingRepositoryRef = existingRepositoryRef
+      if (opts.branch?.trim()) bodyInput.branch = opts.branch.trim()
+      if (opts.path?.trim()) bodyInput.path = opts.path.trim()
+      if (opts.includePaths?.length) bodyInput.includePaths = opts.includePaths.map(p => p.trim()).filter(Boolean)
+      if (opts.workflowFile?.trim()) bodyInput.workflowFile = opts.workflowFile.trim()
+      if (opts.packagePrefix?.trim()) bodyInput.packagePrefix = opts.packagePrefix.trim()
+      if (opts.publishMode?.trim()) bodyInput.publishMode = opts.publishMode.trim()
+      if (opts.baseBranch?.trim()) bodyInput.baseBranch = opts.baseBranch.trim()
+      if (opts.development && (opts.development.installCommand?.trim() || opts.development.startCommand?.trim() || opts.development.watchPaths?.length)) {
+        const dev: Record<string, unknown> = {}
+        if (opts.development.installCommand?.trim()) dev.installCommand = opts.development.installCommand.trim()
+        if (opts.development.startCommand?.trim()) dev.startCommand = opts.development.startCommand.trim()
+        if (opts.development.watchPaths?.length) dev.watchPaths = opts.development.watchPaths.map(p => p.trim()).filter(Boolean)
+        bodyInput.development = dev
+      }
 
       if (opts.onStatus) {
         const response = await fetchFn(`${appsBase}/studios/studio/create-project-stream`, {
@@ -847,6 +912,32 @@ export function createClusterEdgeWorkspaceClient(
       }
       if (parsed.error) throw new Error(parsed.error.message || parsed.error.code || 'Could not load repositories.')
       return parsed.result?.repositories ?? parsed.repositories ?? []
+    },
+    async discoverMonorepo(input: { existingRepositoryRef: string; branch?: string }): Promise<MonorepoDiscoveryResult> {
+      await ensureStudioExists()
+      const bodyInput: Record<string, unknown> = {
+        existingRepositoryRef: input.existingRepositoryRef.trim(),
+      }
+      if (input.branch?.trim()) bodyInput.branch = input.branch.trim()
+      const response = await fetchFn(`${appsBase}/studios/studio/discover-monorepo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ input: bodyInput }),
+      })
+      if (!response.ok) throw await readFailure(response)
+      const parsed = (await response.json()) as {
+        result?: MonorepoDiscoveryResult
+        error?: { message?: string; code?: string }
+      } & Partial<MonorepoDiscoveryResult>
+      if (parsed.error) throw new Error(parsed.error.message || parsed.error.code || 'Could not inspect repository.')
+      const res = parsed.result ?? parsed
+      return {
+        repositoryRef: res.repositoryRef ?? input.existingRepositoryRef,
+        ...(res.branch ? { branch: res.branch } : {}),
+        ...(res.workspaceFiles ? { workspaceFiles: res.workspaceFiles } : {}),
+        candidates: res.candidates ?? [],
+        ...(res.existingProjects ? { existingProjects: res.existingProjects } : {}),
+      }
     },
     async listCodeConnections(): Promise<CodeConnectionOption[]> {
       const response = await fetchFn(`${codeBase}/connections`, {

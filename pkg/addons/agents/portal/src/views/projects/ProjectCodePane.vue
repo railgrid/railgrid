@@ -40,12 +40,14 @@ import {
 import type { ApiClient } from '../../api'
 import type { CodeFileOpenRequest } from '../../types'
 import {
+  getProjectView,
   listProjectFiles,
   readProjectFile,
   readProjectFileBlob,
   readProjectFileVersion,
   uploadProjectFiles,
   type ProjectFileEntry,
+  type ProjectFileOwnership,
 } from '../../projectsApi'
 import CodeFileIcon from './CodeFileIcon.vue'
 import { highlightCodeLines } from './codeHighlight'
@@ -63,6 +65,9 @@ const fileLoading = ref(false)
 const error = ref('')
 const fileError = ref('')
 const files = ref<ProjectFileEntry[]>([])
+const workspaceScope = ref<'closure' | 'workspace'>('closure')
+const projectPath = ref('.')
+const projectHasIncludePaths = ref(false)
 const selectedPath = ref('')
 const IMAGE_PREVIEW_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico'])
 
@@ -163,6 +168,39 @@ const treeRows = computed(() => rootExpanded.value ? flattenCodeTree(tree.value,
 const highlightedLines = computed(() =>
   selectedPath.value && !fileBinary.value ? highlightCodeLines(fileContent.value, selectedPath.value) : [],
 )
+
+const showScopeToggle = computed(() =>
+  workspaceScope.value === 'workspace'
+  || (projectPath.value && projectPath.value !== '.')
+  || projectHasIncludePaths.value
+  || files.value.some(f => f.ownership === 'shared' || f.ownership === 'sibling' || f.ownership === 'workspace'),
+)
+
+const selectedFileEntry = computed(() =>
+  selectedPath.value ? files.value.find(f => f.path === selectedPath.value) ?? null : null,
+)
+
+const selectedOwnership = computed<ProjectFileOwnership | ''>(() =>
+  selectedFileEntry.value?.ownership ?? '',
+)
+
+function fileOwnershipLabel(entry?: { ownership?: ProjectFileOwnership; ownerProject?: string } | null): string {
+  if (!entry?.ownership || entry.ownership === 'owned') return ''
+  if (entry.ownership === 'shared') return 'shared'
+  if (entry.ownership === 'sibling') return entry.ownerProject ? entry.ownerProject : 'sibling'
+  if (entry.ownership === 'workspace') return 'repo'
+  return ''
+}
+
+function isReadOnlyEntry(entry?: { ownership?: ProjectFileOwnership } | null): boolean {
+  return entry?.ownership === 'sibling' || entry?.ownership === 'workspace'
+}
+
+function setWorkspaceScope(next: 'closure' | 'workspace'): void {
+  if (workspaceScope.value === next) return
+  workspaceScope.value = next
+  void loadFiles()
+}
 
 const breadcrumbDirs = computed(() => {
   if (!selectedPath.value) return [] as Array<{ name: string; path: string }>
@@ -317,8 +355,16 @@ async function loadFiles(): Promise<void> {
   error.value = ''
 
   try {
-    const res = await listProjectFiles(props.api.ctx, targetProject)
+    const scopeOpt = workspaceScope.value === 'workspace' ? { scope: 'workspace' as const } : undefined
+    const [res, viewRes] = await Promise.all([
+      scopeOpt ? listProjectFiles(props.api.ctx, targetProject, scopeOpt) : listProjectFiles(props.api.ctx, targetProject),
+      getProjectView(props.api.ctx, targetProject).catch(() => null),
+    ])
     if (serial !== listSerial || props.projectName !== targetProject) return
+    if (viewRes) {
+      projectPath.value = viewRes.repository?.path?.trim() || '.'
+      projectHasIncludePaths.value = Boolean(viewRes.repository?.includePaths?.length)
+    }
     const nextFiles = (res.files ?? []).filter(f => !f.dir && f.path)
     files.value = nextFiles
 
@@ -779,6 +825,9 @@ watch(() => props.projectName, () => {
   loading.value = false
   fileLoading.value = false
   files.value = []
+  workspaceScope.value = 'closure'
+  projectPath.value = '.'
+  projectHasIncludePaths.value = false
   selectedPath.value = ''
   fileContent.value = ''
   fileBinary.value = false
@@ -857,6 +906,18 @@ onBeforeUnmount(() => {
         <span class="agents-code-breadcrumb__leaf" :title="selectedPath">
           <CodeFileIcon :name="leafName" :size="14" />
           <span>{{ leafName }}</span>
+          <span
+            v-if="fileOwnershipLabel(selectedFileEntry)"
+            class="agents-code-owner-tag"
+            :class="`is-${selectedOwnership}`"
+            data-code-file-ownership
+          >{{ fileOwnershipLabel(selectedFileEntry) }}</span>
+          <span
+            v-if="isReadOnlyEntry(selectedFileEntry)"
+            class="agents-code-owner-tag"
+            title="Read-only in this project view. Switch to the owning project to edit."
+            data-code-file-readonly
+          >read-only</span>
         </span>
       </nav>
       <div v-else class="agents-code-breadcrumb agents-code-breadcrumb--empty" />
@@ -1203,6 +1264,24 @@ onBeforeUnmount(() => {
         <div class="agents-code-sidebar__inner">
           <div class="agents-code-sidebar__head">
             <span class="agents-code-sidebar__title">Files</span>
+            <div v-if="showScopeToggle" class="agents-code-scope-toggle" role="group" aria-label="File tree scope" data-code-scope-toggle>
+              <button
+                type="button"
+                class="agents-code-scope-toggle__btn"
+                :class="{ 'is-active': workspaceScope === 'closure' }"
+                :aria-pressed="workspaceScope === 'closure'"
+                data-code-scope-closure
+                @click="setWorkspaceScope('closure')"
+              >Project</button>
+              <button
+                type="button"
+                class="agents-code-scope-toggle__btn"
+                :class="{ 'is-active': workspaceScope === 'workspace' }"
+                :aria-pressed="workspaceScope === 'workspace'"
+                data-code-scope-workspace
+                @click="setWorkspaceScope('workspace')"
+              >Full repo</button>
+            </div>
             <button
               type="button"
               class="agents-code-iconbtn agents-code-iconbtn--sm"
@@ -1247,12 +1326,16 @@ onBeforeUnmount(() => {
                 'is-active': !row.node.dir && selectedPath === row.node.path,
                 'is-focused': focusedTreePath === row.node.path,
                 'is-drop-target': row.node.dir && dropTargetDir === row.node.path,
+                'is-shared': !row.node.dir && row.node.ownership === 'shared',
+                'is-sibling': !row.node.dir && row.node.ownership === 'sibling',
+                'is-workspace': !row.node.dir && row.node.ownership === 'workspace',
               }"
               :style="{ paddingInlineStart: `${12 + row.depth * 14}px` }"
               :data-tree-path="row.node.path"
+              :data-ownership="!row.node.dir ? (row.node.ownership || undefined) : undefined"
               :aria-expanded="row.node.dir ? expandedDirs.has(row.node.path) : undefined"
               :aria-selected="!row.node.dir && selectedPath === row.node.path"
-              :title="row.node.path"
+              :title="row.node.ownerProject ? `${row.node.path} (owned by ${row.node.ownerProject})` : row.node.path"
               @dragenter.stop="row.node.dir && onDropzoneDragEnter($event, row.node.path)"
               @dragover.stop="row.node.dir && onDropzoneDragOver($event, row.node.path)"
               @drop.stop="row.node.dir && onDropzoneDrop($event, row.node.path)"
@@ -1265,6 +1348,11 @@ onBeforeUnmount(() => {
                 :size="15"
               />
               <span class="agents-code-tree-row__name">{{ row.node.name }}</span>
+              <span
+                v-if="!row.node.dir && fileOwnershipLabel(row.node)"
+                class="agents-code-owner-tag"
+                :class="`is-${row.node.ownership}`"
+              >{{ fileOwnershipLabel(row.node) }}</span>
             </button>
           </div>
         </div>

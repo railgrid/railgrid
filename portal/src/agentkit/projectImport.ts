@@ -78,8 +78,9 @@ export function pickRepositoryResourceName(
 }
 
 /**
- * Reuse an existing unclaimed Repository CR matching (connectionRef, owner, repo),
- * or register a new existing-only Repository CR with a collision-safe resource name.
+ * Reuse an existing Repository CR matching (connectionRef, owner, repo) across
+ * Projects (N:1 monorepo sharing), or register a new existing-only Repository CR
+ * with a collision-safe resource name.
  */
 export async function registerExistingCodeRepository(
   transport: RegisterExistingCodeRepositoryTransport,
@@ -100,10 +101,8 @@ export async function registerExistingCodeRepository(
       const itemName = item.metadata?.name?.trim()
       if (itemName) existingNames.add(itemName)
       if (item.metadata?.deletionTimestamp || !itemName) continue
-      const claimed = Boolean(item.metadata?.labels?.[PROJECT_CLAIM_LABEL]?.trim())
       if (
-        !claimed
-        && item.spec?.connectionRef === connectionRef
+        item.spec?.connectionRef === connectionRef
         && (item.spec?.owner ?? '').toLowerCase() === owner.toLowerCase()
         && (item.spec?.name ?? '').toLowerCase() === repo.toLowerCase()
       ) {

@@ -449,12 +449,52 @@ describe('ProjectCodePane defaults', () => {
     expect(state.isLineHighlighted(2)).toBe(true)
     expect(state.isLineHighlighted(3)).toBe(true)
   })
+
+  it('supports monorepo ownership labels and workspace scope toggle', async () => {
+    const listProjectFiles = vi.fn().mockImplementation(async (_ctx: unknown, _name: string, opts?: { scope?: string }) => {
+      if (opts?.scope === 'workspace') {
+        return {
+          files: [
+            { path: 'apps/web/src/main.ts', ownership: 'owned' },
+            { path: 'packages/ui/Button.tsx', ownership: 'shared' },
+            { path: 'apps/api/main.go', ownership: 'sibling', ownerProject: 'api-svc' },
+          ],
+        }
+      }
+      return {
+        files: [
+          { path: 'apps/web/src/main.ts', ownership: 'owned' },
+          { path: 'packages/ui/Button.tsx', ownership: 'shared' },
+        ],
+      }
+    })
+    const getProjectView = vi.fn(async () => ({
+      repository: { path: 'apps/web', includePaths: ['packages/ui/**'] },
+    }))
+    const state = mountCodePane({ active: true, listProjectFiles, getProjectView })
+    await Promise.resolve()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(state.showScopeToggle.value).toBe(true)
+    expect(state.fileOwnershipLabel({ ownership: 'owned' })).toBe('')
+    expect(state.fileOwnershipLabel({ ownership: 'shared' })).toBe('shared')
+    expect(state.fileOwnershipLabel({ ownership: 'sibling', ownerProject: 'api-svc' })).toBe('api-svc')
+    expect(state.isReadOnlyEntry({ ownership: 'sibling', ownerProject: 'api-svc' })).toBe(true)
+    expect(state.isReadOnlyEntry({ ownership: 'shared' })).toBe(false)
+
+    state.setWorkspaceScope('workspace')
+    await new Promise(r => setTimeout(r, 0))
+    expect(listProjectFiles).toHaveBeenLastCalledWith({}, 'demo', { scope: 'workspace' })
+    expect(state.files.value.some((f: { path: string }) => f.path === 'apps/api/main.go')).toBe(true)
+  })
 })
 
 function mountCodePane(overrides: {
   active?: boolean
   openRequest?: { nonce: number; path: string; startLine?: number; endLine?: number } | null
   uploadProjectFiles?: ReturnType<typeof vi.fn>
+  getProjectView?: ReturnType<typeof vi.fn>
   listProjectFiles?: ReturnType<typeof vi.fn>
   readProjectFile?: ReturnType<typeof vi.fn>
   readProjectFileBlob?: ReturnType<typeof vi.fn>
@@ -481,6 +521,7 @@ function mountCodePane(overrides: {
     openRequest: overrides.openRequest ?? null,
   })
   const uploadProjectFiles = overrides.uploadProjectFiles ?? vi.fn(async () => ({ files: [] }))
+  const getProjectView = overrides.getProjectView ?? vi.fn(async () => null)
   const listProjectFiles = overrides.listProjectFiles ?? vi.fn(async () => ({ files: [] }))
   const readProjectFile = overrides.readProjectFile ?? vi.fn(async () => ({ path: 'a.ts', content: '', version: 'v1' }))
   const readProjectFileBlob = overrides.readProjectFileBlob ?? vi.fn(async () => ({ blob: new Blob(), size: 0, contentType: 'image/png' }))
@@ -499,11 +540,11 @@ function mountCodePane(overrides: {
     'ListTree', 'Loader2', 'Maximize2', 'Minimize2', 'MoreVertical', 'RefreshCw', 'Search', 'Upload', 'WrapText', 'X',
     'InlineNotification', 'dragCarriesFiles', 'chunkProjectUploadFiles', 'encodeProjectUploadFile',
     'extractDroppedProjectFiles', 'formatOversizedUploadError', 'prepareProjectUploadFiles', 'validatePreparedProjectUpload',
-    'listProjectFiles', 'readProjectFile', 'readProjectFileBlob', 'readProjectFileVersion', 'uploadProjectFiles', 'CodeFileIcon',
+    'getProjectView', 'listProjectFiles', 'readProjectFile', 'readProjectFileBlob', 'readProjectFileVersion', 'uploadProjectFiles', 'CodeFileIcon',
     'highlightCodeLines', 'ancestorDirs', 'buildCodeTree', 'flattenCodeTree',
     'pickDefaultCodeFile', 'defineProps',
     `${compiled}
-    return { wordWrap, files, selectedPath, isLineHighlighted, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite, selectFile, closeActiveFile, fileIsImage, fileBinary, imageUrl, imageActualSize }`,
+    return { wordWrap, files, workspaceScope, showScopeToggle, setWorkspaceScope, fileOwnershipLabel, isReadOnlyEntry, selectedPath, isLineHighlighted, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite, selectFile, closeActiveFile, fileIsImage, fileBinary, imageUrl, imageActualSize }`,
   )(
     computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
     {}, {}, {}, {}, {}, {}, {}, {},
@@ -520,7 +561,7 @@ function mountCodePane(overrides: {
       rootFolderName: '',
     }),
     validatePreparedProjectUpload,
-    listProjectFiles, readProjectFile, readProjectFileBlob, readProjectFileVersion, uploadProjectFiles, {},
+    getProjectView, listProjectFiles, readProjectFile, readProjectFileBlob, readProjectFileVersion, uploadProjectFiles, {},
     highlightCodeLines, ancestorDirs, buildCodeTree, flattenCodeTree,
     pickDefaultCodeFile, () => props,
   )
