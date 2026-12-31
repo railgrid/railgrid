@@ -92,7 +92,7 @@ type CodeClient interface {
 	BranchHead(ctx context.Context, id RepoIdentity, branch string) (string, error)
 	StageSnapshot(ctx context.Context, id RepoIdentity, snap SnapshotPayload) (string, error)
 	PublishSnapshot(ctx context.Context, id RepoIdentity, bundleRef, branch, expectedHead string) error
-	FindOrCreatePullRequest(ctx context.Context, id RepoIdentity, headBranch, baseBranch, title, body string) (PullRequestInfo, error)
+	FindOrCreatePullRequest(ctx context.Context, id RepoIdentity, headBranch, baseBranch, commitSHA, title, body string) (PullRequestInfo, error)
 }
 
 // ConfigsProvider hands out a workspace's rest.Config acting as the add-on.
@@ -189,13 +189,14 @@ func (c *HTTPCodeClient) PublishSnapshot(ctx context.Context, id RepoIdentity, b
 	return c.invoke(ctx, id, actionPublishSnapshot, body, &out)
 }
 
-func (c *HTTPCodeClient) FindOrCreatePullRequest(ctx context.Context, id RepoIdentity, headBranch, baseBranch, title, prBody string) (PullRequestInfo, error) {
+func (c *HTTPCodeClient) FindOrCreatePullRequest(ctx context.Context, id RepoIdentity, headBranch, baseBranch, commitSHA, title, prBody string) (PullRequestInfo, error) {
 	findInput := map[string]any{"input": map[string]any{
 		"repository":    id.Slug,
 		"repositoryUID": id.RepositoryUID,
 		"connectionUID": id.ConnectionUID,
 		"head":          headBranch,
 		"base":          baseBranch,
+		"commit":        commitSHA,
 	}}
 	var found PullRequestInfo
 	if err := c.invoke(ctx, id, actionFindPullRequest, findInput, &found); err == nil && found.Number > 0 {
@@ -207,6 +208,7 @@ func (c *HTTPCodeClient) FindOrCreatePullRequest(ctx context.Context, id RepoIde
 		"connectionUID": id.ConnectionUID,
 		"head":          headBranch,
 		"base":          baseBranch,
+		"commit":        commitSHA,
 		"title":         title,
 		"body":          prBody,
 	}}

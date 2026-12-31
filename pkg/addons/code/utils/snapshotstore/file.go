@@ -209,6 +209,25 @@ func readLive(path, ref string, now time.Time) ([]byte, error) {
 	return data, nil
 }
 
+// Delete removes the staged snapshot at cluster/scope/ref if present.
+func (s *FileStore) Delete(ctx context.Context, cluster, scope, ref string) error {
+	if err := validate(cluster, scope); err != nil {
+		return err
+	}
+	if !ValidRef(ref) {
+		return ErrInvalidRef
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.Remove(filepath.Join(s.scopeDir(cluster, scope), ref+".json")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // Sweep removes every snapshot that expired before now.
 func (s *FileStore) Sweep(ctx context.Context, now time.Time) (int, error) {
 	if err := ctx.Err(); err != nil {

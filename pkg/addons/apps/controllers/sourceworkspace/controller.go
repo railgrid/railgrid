@@ -426,59 +426,79 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		if len(pub.Bundle) > 0 {
 			targetBranch := branch
 			expectedHead := upstreamSHA
+			skipPublish := false
 			if publishMode == appsv1alpha1.SourcePublishModePullRequest {
 				targetBranch = "railgrid/" + sws.Name
 				expectedHead = ""
 				if remoteHead, herr := code.BranchHead(ctx, id, targetBranch); herr == nil {
 					expectedHead = remoteHead
 				}
+				if expectedHead != "" && expectedHead == pub.CommitSHA {
+					headSHA = pub.CommitSHA
+					skipPublish = true
+					if prURL == "" {
+						base := strings.TrimSpace(sws.Spec.BaseBranch)
+						if base == "" {
+							base = branch
+						}
+						pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, pub.CommitSHA, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
+						if prErr != nil {
+							log.Info("PullRequest creation failed; retrying", "err", prErr)
+							return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr)
+						}
+						prRef = fmt.Sprintf("#%d", pr.Number)
+						prURL = pr.URL
+					}
+				}
 			}
-			bundleRef, err := code.StageSnapshot(ctx, id, SnapshotPayload{
-				BaseCommit: pub.BaseCommitSHA,
-				Commit:     pub.CommitSHA,
-				Tree:       pub.TreeSHA,
-				Message:    commitSubject(st.DirtyPaths),
-				Bundle:     pub.Bundle,
-			})
-			if err != nil {
-				return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, err)
-			}
-			err = code.PublishSnapshot(ctx, id, bundleRef, targetBranch, expectedHead)
-			if errors.Is(err, ErrPushRejected) {
-				// Remote advanced concurrently; mark SyncConflict / requeue to re-fetch.
-				msg := "Upstream branch advanced during publish; retrying sync"
-				return ctrl.Result{RequeueAfter: 5 * time.Second}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
-					s.AttachedProjects = attached
-					s.Phase = appsv1alpha1.SourceWorkspacePhaseConflict
-					s.HeadCommitSHA = pub.CommitSHA
-					s.UpstreamCommitSHA = upstreamSHA
-					s.LastSyncError = msg
-					s.LastSyncTime = &now
-					s.ObservedGeneration = sws.Generation
-					s.UpdatedAt = &now
-					setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionFalse, "PushRejected", msg, sws.Generation)
-					setCondition(s, appsv1alpha1.SourceWorkspaceConditionSynced, metav1.ConditionFalse, "PushRejected", msg, sws.Generation)
-					setCondition(s, appsv1alpha1.SourceWorkspaceConditionSyncConflict, metav1.ConditionTrue, "PushRejected", msg, sws.Generation)
+			if !skipPublish {
+				bundleRef, err := code.StageSnapshot(ctx, id, SnapshotPayload{
+					BaseCommit: pub.BaseCommitSHA,
+					Commit:     pub.CommitSHA,
+					Tree:       pub.TreeSHA,
+					Message:    commitSubject(st.DirtyPaths),
+					Bundle:     pub.Bundle,
 				})
-			}
-			if err != nil {
-				return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, pub.CommitSHA, upstreamSHA, now, err)
-			}
-			headSHA = pub.CommitSHA
-			if publishMode == appsv1alpha1.SourcePublishModePullRequest {
-				base := strings.TrimSpace(sws.Spec.BaseBranch)
-				if base == "" {
-					base = branch
+				if err != nil {
+					return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, err)
 				}
-				pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
-				if prErr != nil {
-					log.Info("PullRequest creation failed; retrying", "err", prErr)
-					return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr)
+				err = code.PublishSnapshot(ctx, id, bundleRef, targetBranch, expectedHead)
+				if errors.Is(err, ErrPushRejected) {
+					// Remote advanced concurrently; mark SyncConflict / requeue to re-fetch.
+					msg := "Upstream branch advanced during publish; retrying sync"
+					return ctrl.Result{RequeueAfter: 5 * time.Second}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+						s.AttachedProjects = attached
+						s.Phase = appsv1alpha1.SourceWorkspacePhaseConflict
+						s.HeadCommitSHA = pub.CommitSHA
+						s.UpstreamCommitSHA = upstreamSHA
+						s.LastSyncError = msg
+						s.LastSyncTime = &now
+						s.ObservedGeneration = sws.Generation
+						s.UpdatedAt = &now
+						setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionFalse, "PushRejected", msg, sws.Generation)
+						setCondition(s, appsv1alpha1.SourceWorkspaceConditionSynced, metav1.ConditionFalse, "PushRejected", msg, sws.Generation)
+						setCondition(s, appsv1alpha1.SourceWorkspaceConditionSyncConflict, metav1.ConditionTrue, "PushRejected", msg, sws.Generation)
+					})
 				}
-				prRef = fmt.Sprintf("#%d", pr.Number)
-				prURL = pr.URL
-			} else {
-				upstreamSHA = pub.CommitSHA
+				if err != nil {
+					return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, pub.CommitSHA, upstreamSHA, now, err)
+				}
+				headSHA = pub.CommitSHA
+				if publishMode == appsv1alpha1.SourcePublishModePullRequest {
+					base := strings.TrimSpace(sws.Spec.BaseBranch)
+					if base == "" {
+						base = branch
+					}
+					pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, pub.CommitSHA, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
+					if prErr != nil {
+						log.Info("PullRequest creation failed; retrying", "err", prErr)
+						return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr)
+					}
+					prRef = fmt.Sprintf("#%d", pr.Number)
+					prURL = pr.URL
+				} else {
+					upstreamSHA = pub.CommitSHA
+				}
 			}
 		}
 		// Refresh dirty list after commit.

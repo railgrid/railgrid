@@ -195,6 +195,21 @@ func (s *ObjectStore) readLive(ctx context.Context, key, ref string, now time.Ti
 	return data, nil
 }
 
+// Delete removes the staged snapshot at cluster/scope/ref if present.
+func (s *ObjectStore) Delete(ctx context.Context, cluster, scope, ref string) error {
+	if err := validate(cluster, scope); err != nil {
+		return err
+	}
+	if !ValidRef(ref) {
+		return ErrInvalidRef
+	}
+	err := s.backend.Delete(ctx, snapshotKey(cluster, scope, ref))
+	if err != nil && objectstore.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 // Sweep removes every snapshot that expired before now. The provider does
 // not run it on a clock for this store (a bucket lifecycle rule expires
 // them instead); it exists for tests and manual cleanup.

@@ -41,7 +41,7 @@ const (
 	MaxBytes = 36 << 20
 	// MaxPerTenant and MaxBytesPerTenant bound what one logical cluster may
 	// hold at once, counting expired entries that have not been reclaimed.
-	MaxPerTenant      = 16
+	MaxPerTenant      = 128
 	MaxBytesPerTenant = 256 << 20
 	// DefaultSweepInterval is how often RunSweeper reclaims expired
 	// snapshots from a store that has no lifecycle rule of its own.
@@ -84,6 +84,12 @@ type Store interface {
 	Sweep(ctx context.Context, now time.Time) (int, error)
 	// String names the store for logs.
 	String() string
+}
+
+// Deleter is optionally implemented by stores that support deleting a staged
+// snapshot immediately after it has been published.
+type Deleter interface {
+	Delete(ctx context.Context, cluster, scope, ref string) error
 }
 
 var refPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)

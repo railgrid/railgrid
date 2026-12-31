@@ -43,6 +43,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -112,7 +113,17 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 			return seedResult{condition: seedCondition(metav1.ConditionFalse, SeedPendingReason, message)}, nil
 		}
 		if next.RepositoryUID != string(repo.GetUID()) {
-			if in := next.Importing; in != nil && in.RepositoryUID == string(repo.GetUID()) && p.Status.Workspace != nil && p.Status.Workspace.SourceRevision > 0 {
+			if r.SourceWorkspaceOwnsPublishing && strings.TrimSpace(p.Spec.SourceWorkspaceRef) != "" {
+				var sw appsv1alpha1.SourceWorkspace
+				if err := c.Get(ctx, types.NamespacedName{Name: strings.TrimSpace(p.Spec.SourceWorkspaceRef)}, &sw); err != nil {
+					return seedResult{condition: seedCondition(metav1.ConditionFalse, SeedPendingReason, "Waiting for the project's SourceWorkspace to be ready")}, nil
+				}
+				if sw.Status.Phase == appsv1alpha1.SourceWorkspacePhasePending || sw.Status.Phase == "" {
+					return seedResult{condition: seedCondition(metav1.ConditionFalse, SeedPendingReason, "Waiting for the project's SourceWorkspace to clone the repository")}, nil
+				}
+				next.RepositoryUID, next.CommitSHA, next.Importing = string(repo.GetUID()), sw.Status.HeadCommitSHA, nil
+				messages = append(messages, "Attached to shared SourceWorkspace")
+			} else if in := next.Importing; in != nil && in.RepositoryUID == string(repo.GetUID()) && p.Status.Workspace != nil && p.Status.Workspace.SourceRevision > 0 {
 				// The import landed and its record did not: it is recorded now.
 				next.RepositoryUID, next.CommitSHA, next.Importing = in.RepositoryUID, in.CommitSHA, nil
 				messages = append(messages, "Imported the repository")
@@ -145,15 +156,29 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 		}
 		subpathOpts := subpathOptionsForProject(p)
 		if adopted {
-			// An imported tree rarely has the Template's build workflow, and
-			// without it nothing builds an image: that one file is added
-			// (disambiguated for subpath monorepo Projects).
-			workflow, err := seed.BuildWorkflowSubpath(ctx, r.Files, scope, t, r.Fetch, subpathOpts)
-			if err != nil {
-				return seedResult{seed: &next, condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Build workflow not added: "+err.Error())}, err
+			// On a subpath Project ("New in subpath" vs importing an existing
+			// app), try ScaffoldSubpath first: it writes nothing if the subpath
+			// already contains files, and scaffolds empty subpaths cleanly.
+			// Otherwise ensure the disambiguated build workflow exists.
+			seededCount := 0
+			if subpathOpts.IsSubpath() {
+				var scafErr error
+				seededCount, scafErr = seed.ScaffoldSubpath(ctx, r.Files, scope, t, r.Fetch, subpathOpts)
+				if scafErr != nil {
+					return seedResult{seed: &next, condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Scaffold unavailable: "+scafErr.Error())}, scafErr
+				}
+				if seededCount > 0 {
+					messages = append(messages, fmt.Sprintf("Scaffold attached (%d files)", seededCount))
+				}
 			}
-			if workflow != "" {
-				messages = append(messages, "Added the template's build workflow "+workflow)
+			if seededCount == 0 {
+				workflow, err := seed.BuildWorkflowSubpath(ctx, r.Files, scope, t, r.Fetch, subpathOpts)
+				if err != nil {
+					return seedResult{seed: &next, condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Build workflow not added: "+err.Error())}, err
+				}
+				if workflow != "" {
+					messages = append(messages, "Added the template's build workflow "+workflow)
+				}
 			}
 		} else {
 			seeded, err := seed.ScaffoldSubpath(ctx, r.Files, scope, t, r.Fetch, subpathOpts)

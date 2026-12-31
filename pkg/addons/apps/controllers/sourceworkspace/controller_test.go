@@ -96,7 +96,7 @@ func (f *fakeCodeClient) PublishSnapshot(_ context.Context, _ RepoIdentity, _, b
 	f.published = append(f.published, branch)
 	return nil
 }
-func (f *fakeCodeClient) FindOrCreatePullRequest(_ context.Context, _ RepoIdentity, head, base, _, _ string) (PullRequestInfo, error) {
+func (f *fakeCodeClient) FindOrCreatePullRequest(_ context.Context, _ RepoIdentity, head, base, _, _, _ string) (PullRequestInfo, error) {
 	f.prCreated++
 	if f.prInfo.Number == 0 {
 		f.prInfo = PullRequestInfo{Number: 42, URL: "https://github.com/acme/mono/pull/42", Head: head, Base: base, State: "open"}

@@ -458,6 +458,11 @@ func (s *Server) run(ctx context.Context, provider dynamic.Interface, identity u
 			err = publisher.VerifySnapshot(ctx, conn, credential, repo, snapshot)
 		} else {
 			err = publisher.PublishSnapshot(ctx, conn, credential, repo, snapshot, in.Branch, in.ExpectedHead)
+			if err == nil {
+				if deleter, ok := s.Snapshots.(snapshotstore.Deleter); ok {
+					_ = deleter.Delete(ctx, req.Cluster, s.snapshotScope(identity, in), in.BundleRef)
+				}
+			}
 		}
 		output = map[string]any{"commit": snapshot.Commit, "tree": snapshot.Tree}
 	}
