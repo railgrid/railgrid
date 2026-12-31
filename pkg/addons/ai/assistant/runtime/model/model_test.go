@@ -27,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
+
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	llm "github.com/railgrid/railgrid/pkg/addons/ai/assistant/model"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
@@ -757,5 +759,292 @@ func TestAddUsageAccumulatesCacheTokens(t *testing.T) {
 	}
 	if total.Completeness != assistant.UsageComplete || total.CostBasis != assistant.CostCatalogEstimate {
 		t.Fatalf("unexpected completeness/costBasis: %+v", total)
+	}
+}
+
+func TestMaxTokensTextAutoContinuationAndCap(t *testing.T) {
+	t.Run("recovers after one continuation and resets counter", func(t *testing.T) {
+		model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{Content: "first half", StopReason: llm.StopReasonMaxTokens, Model: "m1"}, nil
+			},
+			func(req llm.Request) (llm.Response, error) {
+				if err := runtime.ValidatePairing(req.Messages); err != nil {
+					return llm.Response{}, err
+				}
+				last := req.Messages[len(req.Messages)-1]
+				if last.Role != runtime.RoleUser || last.Content != outputContinuationPrompt {
+					return llm.Response{}, fmt.Errorf("expected continuation prompt, got %+v", last)
+				}
+				return llm.Response{Content: "second half", StopReason: llm.StopReasonEndTurn, Model: "m1"}, nil
+			},
+		}}
+		s := &sink{}
+		out, err := newRuntime(model).Start(context.Background(), turn, input(nil), s)
+		if err != nil || out.Status != runtime.StatusCompleted || out.Final != "second half" {
+			t.Fatalf("outcome %+v err=%v", out, err)
+		}
+		if len(s.messages) != 2 {
+			t.Fatalf("expected 2 assistant messages, got %+v", s.messages)
+		}
+		if s.messages[0].Phase != assistant.PhaseCommentary || s.messages[0].StopReason != runtime.StopReasonMaxTokens {
+			t.Fatalf("first message %+v", s.messages[0])
+		}
+		if s.messages[1].Phase != assistant.PhaseFinal || s.messages[1].StopReason != "" {
+			t.Fatalf("second message %+v", s.messages[1])
+		}
+	})
+
+	t.Run("continues twice then stops at cap with notice", func(t *testing.T) {
+		model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{Content: "part 1", StopReason: llm.StopReasonMaxTokens, Model: "m1"}, nil
+			},
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{Content: "part 2", StopReason: llm.StopReasonMaxTokens, Model: "m1"}, nil
+			},
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{Content: "part 3", StopReason: llm.StopReasonMaxTokens, Model: "m1"}, nil
+			},
+		}}
+		s := &sink{}
+		out, err := newRuntime(model).Start(context.Background(), turn, input(nil), s)
+		if err != nil || out.Status != runtime.StatusCompleted {
+			t.Fatalf("outcome %+v err=%v", out, err)
+		}
+		wantFinal := "part 3" + outputTruncatedNotice
+		if out.Final != wantFinal {
+			t.Fatalf("final = %q, want %q", out.Final, wantFinal)
+		}
+		if len(s.messages) != 3 {
+			t.Fatalf("expected 3 messages, got %d", len(s.messages))
+		}
+		for i := range 2 {
+			if s.messages[i].Phase != assistant.PhaseCommentary || s.messages[i].StopReason != runtime.StopReasonMaxTokens {
+				t.Fatalf("message %d = %+v", i, s.messages[i])
+			}
+		}
+		if last := s.messages[2]; last.Phase != assistant.PhaseFinal || last.StopReason != runtime.StopReasonMaxTokens || last.Content != wantFinal {
+			t.Fatalf("final message = %+v", last)
+		}
+	})
+
+	t.Run("empty truncated response omits leading blank lines", func(t *testing.T) {
+		model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{Content: "   ", StopReason: llm.StopReasonMaxTokens, Model: "m1"}, nil
+			},
+		}}
+		s := &sink{}
+		out, err := newRuntime(model).Start(context.Background(), turn, input(nil), s)
+		if err != nil || out.Status != runtime.StatusCompleted {
+			t.Fatalf("outcome %+v err=%v", out, err)
+		}
+		want := strings.TrimLeft(outputTruncatedNotice, "\n")
+		if out.Final != want || strings.HasPrefix(out.Final, "\n") {
+			t.Fatalf("final = %q, want %q", out.Final, want)
+		}
+		if len(s.messages) != 1 || s.messages[0].Phase != assistant.PhaseFinal || s.messages[0].StopReason != runtime.StopReasonMaxTokens {
+			t.Fatalf("messages = %+v", s.messages)
+		}
+	})
+
+	t.Run("checkpoint and resume preserve OutputContinuations", func(t *testing.T) {
+		// First turn hits max_tokens once, checkpoints OutputContinuations=1, then fails on 2nd model call.
+		model1 := &scripted{steps: []func(llm.Request) (llm.Response, error){
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{Content: "chunk 1", StopReason: llm.StopReasonMaxTokens}, nil
+			},
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{}, errors.New("worker crashed")
+			},
+		}}
+		s1 := &sink{}
+		if _, err := newRuntime(model1).Start(context.Background(), turn, input(nil), s1); err == nil {
+			t.Fatal("expected error from simulated crash")
+		}
+		var st state
+		if err := json.Unmarshal(s1.lastCheckpoint(), &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.OutputContinuations != 1 {
+			t.Fatalf("checkpointed OutputContinuations = %d, want 1", st.OutputContinuations)
+		}
+
+		// Resumed turn gets 1 more continuation (reaching 2), then stops at cap on the next max_tokens.
+		model2 := &scripted{steps: []func(llm.Request) (llm.Response, error){
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{Content: "chunk 2", StopReason: llm.StopReasonMaxTokens}, nil
+			},
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{Content: "chunk 3", StopReason: llm.StopReasonMaxTokens}, nil
+			},
+		}}
+		s2 := &sink{}
+		out, err := newRuntime(model2).Resume(context.Background(), turn, runtime.Resumption{
+			State: s1.lastCheckpoint(),
+			Input: runtime.Input{System: []string{"you help"}},
+		}, s2)
+		if err != nil || out.Status != runtime.StatusCompleted || out.Final != "chunk 3"+outputTruncatedNotice {
+			t.Fatalf("resumed outcome %+v err=%v", out, err)
+		}
+		if len(model2.reqs) != 2 {
+			t.Fatalf("expected 2 requests on resume (cap preserved), got %d", len(model2.reqs))
+		}
+	})
+}
+
+func TestMaxTokensTruncatedToolCallsNotExecuted(t *testing.T) {
+	t.Run("skips execution, pairs error tool results, and recovers", func(t *testing.T) {
+		var runs atomic.Int32
+		ts := ledgered(t, tool("write_file", assistant.ToolWrite, tools.ApprovalNever, &runs, nil))
+		model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{
+					Content:    "writing big file",
+					StopReason: llm.StopReasonMaxTokens,
+					Model:      "m1",
+					ToolCalls: []runtime.ToolCall{
+						{ID: "c1", Name: "write_file", Arguments: `{"path":"a.go","content":"trunc`},
+						{ID: "c2", Name: "write_file", Arguments: `{"path":"b.go","content":"trunc`},
+					},
+				}, nil
+			},
+			func(req llm.Request) (llm.Response, error) {
+				if err := runtime.ValidatePairing(req.Messages); err != nil {
+					return llm.Response{}, err
+				}
+				// Expect [user, asst(c1,c2), tool(c1), tool(c2), steer?]
+				if len(req.Messages) < 4 || req.Messages[2].Content != truncatedToolArgsNotice || req.Messages[3].Content != truncatedToolArgsNotice {
+					return llm.Response{}, fmt.Errorf("unexpected messages after truncated tool call: %+v", req.Messages)
+				}
+				return llm.Response{
+					StopReason: llm.StopReasonToolUse,
+					ToolCalls:  []runtime.ToolCall{{ID: "c3", Name: "write_file", Arguments: `{"path":"a.go","content":"ok"}`}},
+				}, nil
+			},
+			say("recovered"),
+		}}
+		s := &sink{}
+		out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+		if err != nil || out.Status != runtime.StatusCompleted || out.Final != "recovered" {
+			t.Fatalf("outcome %+v err=%v", out, err)
+		}
+		if runs.Load() != 1 {
+			t.Fatalf("expected truncated tool calls not to run (only recovery call c3), got %d runs", runs.Load())
+		}
+		if len(s.messages) < 1 || s.messages[0].Phase != assistant.PhaseCommentary || s.messages[0].StopReason != runtime.StopReasonMaxTokens {
+			t.Fatalf("first assistant message = %+v", s.messages)
+		}
+		if len(s.ended) != 3 || !s.ended[0].Error || s.ended[0].Result != truncatedToolArgsNotice || !s.ended[1].Error || s.ended[2].Error {
+			t.Fatalf("tool ends = %+v", s.ended)
+		}
+	})
+
+	t.Run("repeated truncated tool calls trip tool_error_loop before maxRounds", func(t *testing.T) {
+		var runs atomic.Int32
+		ts := ledgered(t, tool("write_file", assistant.ToolWrite, tools.ApprovalNever, &runs, nil))
+		var steps []func(llm.Request) (llm.Response, error)
+		for i := 1; i <= 10; i++ {
+			id := fmt.Sprintf("t%d", i)
+			steps = append(steps, func(llm.Request) (llm.Response, error) {
+				return llm.Response{
+					StopReason: llm.StopReasonMaxTokens,
+					ToolCalls:  []runtime.ToolCall{{ID: id, Name: "write_file", Arguments: `{"path":"huge.go","content":"cut`}},
+				}, nil
+			})
+		}
+		s := &sink{}
+		out, err := newRuntime(&scripted{steps: steps}).Start(context.Background(), turn, input(ts), s)
+		if err != nil || out.Status != runtime.StatusCompleted {
+			t.Fatalf("outcome %+v err=%v", out, err)
+		}
+		if runs.Load() != 0 {
+			t.Fatalf("expected 0 executions, got %d", runs.Load())
+		}
+		last := s.messages[len(s.messages)-1]
+		if last.StopReason != runtime.StopReasonToolErrorLoop || !strings.Contains(last.Content, "write_file") {
+			t.Fatalf("expected StopReasonToolErrorLoop naming write_file, got %+v", last)
+		}
+	})
+}
+
+func TestRefusalStopReason(t *testing.T) {
+	t.Run("plain text refusal", func(t *testing.T) {
+		model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{Content: "I cannot comply with that request.", StopReason: llm.StopReasonRefusal, Model: "m1"}, nil
+			},
+		}}
+		s := &sink{}
+		out, err := newRuntime(model).Start(context.Background(), turn, input(nil), s)
+		if err != nil || out.Status != runtime.StatusCompleted || out.Final != "I cannot comply with that request." {
+			t.Fatalf("outcome %+v err=%v", out, err)
+		}
+		if len(s.messages) != 1 || s.messages[0].Phase != assistant.PhaseFinal || s.messages[0].StopReason != runtime.StopReasonRefusal {
+			t.Fatalf("messages = %+v", s.messages)
+		}
+	})
+
+	t.Run("refusal with partial tool calls does not execute tools", func(t *testing.T) {
+		var runs atomic.Int32
+		ts := ledgered(t, tool("write_file", assistant.ToolWrite, tools.ApprovalNever, &runs, nil))
+		model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+			func(llm.Request) (llm.Response, error) {
+				return llm.Response{
+					Content:    "Refused due to policy.",
+					StopReason: llm.StopReasonRefusal,
+					Model:      "m1",
+					ToolCalls:  []runtime.ToolCall{{ID: "c1", Name: "write_file", Arguments: `{"path":"bad.txt"}`}},
+				}, nil
+			},
+		}}
+		s := &sink{}
+		out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+		if err != nil || out.Status != runtime.StatusCompleted || out.Final != "Refused due to policy." {
+			t.Fatalf("outcome %+v err=%v", out, err)
+		}
+		if runs.Load() != 0 {
+			t.Fatalf("expected 0 tool executions on refusal, got %d", runs.Load())
+		}
+		if len(s.started) != 0 || len(s.ended) != 0 {
+			t.Fatalf("expected no tool events on refusal, started=%v ended=%v", s.started, s.ended)
+		}
+		if len(s.messages) != 1 || s.messages[0].Phase != assistant.PhaseFinal || s.messages[0].StopReason != runtime.StopReasonRefusal || len(s.messages[0].ToolCalls) != 0 {
+			t.Fatalf("messages = %+v", s.messages)
+		}
+	})
+}
+
+func TestRuntimeMetricsRegisteredAndRecorded(t *testing.T) {
+	recordPruneMetric("pruned")
+	recordPruneMetric("skipped")
+	recordCompactionMetric("ok")
+	recordLedgerEntriesMetric("file_read", 2)
+	recordToolCallMetric("read", "ok", 10*time.Millisecond)
+	recordLoopStopMetric(runtime.StopReasonMaxTokens)
+	recordOutputContinuationMetric()
+
+	families, err := ctrlmetrics.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, mf := range families {
+		found[mf.GetName()] = true
+	}
+	want := []string{
+		"railgrid_ai_runtime_prunes_total",
+		"railgrid_ai_runtime_compactions_total",
+		"railgrid_ai_runtime_compaction_ledger_entries_total",
+		"railgrid_ai_runtime_tool_calls_total",
+		"railgrid_ai_runtime_tool_duration_seconds",
+		"railgrid_ai_runtime_loop_stops_total",
+		"railgrid_ai_runtime_output_continuations_total",
+	}
+	for _, name := range want {
+		if !found[name] {
+			t.Errorf("expected metric %q to be registered on sdkmetrics.Registry", name)
+		}
 	}
 }

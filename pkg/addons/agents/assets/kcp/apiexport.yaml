@@ -297,7 +297,7 @@ spec:
       crd: {}
   - group: agents.ai.railgrid.ai
     name: runs
-    schema: v261227-bc2fc7a5b.runs.agents.ai.railgrid.ai
+    schema: v261231-503e5c424.runs.agents.ai.railgrid.ai
     storage:
       crd: {}
   - group: agents.ai.railgrid.ai

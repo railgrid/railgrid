@@ -198,6 +198,7 @@ type messagesEvent struct {
 		Thinking    string `json:"thinking"`
 		Signature   string `json:"signature"`
 		PartialJSON string `json:"partial_json"`
+		StopReason  string `json:"stop_reason"`
 	} `json:"delta"`
 	Usage *messagesUsage `json:"usage"`
 	Error *errorBody     `json:"error"`
@@ -419,7 +420,22 @@ func streamError(e *errorBody) *APIError {
 	return err
 }
 
-func (messagesWire) call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), started *bool) (Response, error) {
+func messagesStopReason(reason string) StopReason {
+	switch reason {
+	case "max_tokens", "model_context_window_exceeded":
+		return StopReasonMaxTokens
+	case "refusal":
+		return StopReasonRefusal
+	case "tool_use":
+		return StopReasonToolUse
+	case "end_turn", "stop_sequence":
+		return StopReasonEndTurn
+	default:
+		return ""
+	}
+}
+
+func (messagesWire) call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), onStart func()) (Response, error) {
 	body, beta, err := messagesBody(s, req)
 	if err != nil {
 		return Response{}, err
@@ -432,6 +448,7 @@ func (messagesWire) call(ctx context.Context, c *http.Client, s resolve.Settings
 
 	blocks := map[int]*block{}
 	var usage messagesUsage
+	stopReason := ""
 	done := false
 	err = readEvents(resp.Body, func(_, data string) (bool, error) {
 		var ev messagesEvent
@@ -453,19 +470,19 @@ func (messagesWire) call(ctx context.Context, c *http.Client, s resolve.Settings
 			switch cb.Type {
 			case "text":
 				if cb.Text != "" {
-					*started = true
+					onStart()
 					b.text.WriteString(cb.Text)
 					on(Delta{Text: cb.Text})
 				}
 			case "thinking":
 				b.sig.WriteString(cb.Signature)
 				if cb.Thinking != "" {
-					*started = true
+					onStart()
 					b.thinking.WriteString(cb.Thinking)
 					on(Delta{Reasoning: cb.Thinking})
 				}
 			case "tool_use":
-				*started = true
+				onStart()
 			}
 		case "content_block_delta":
 			b, d := blocks[ev.Index], ev.Delta
@@ -474,11 +491,11 @@ func (messagesWire) call(ctx context.Context, c *http.Client, s resolve.Settings
 			}
 			switch d.Type {
 			case "text_delta":
-				*started = true
+				onStart()
 				b.text.WriteString(d.Text)
 				on(Delta{Text: d.Text})
 			case "thinking_delta":
-				*started = true
+				onStart()
 				b.thinking.WriteString(d.Thinking)
 				on(Delta{Reasoning: d.Thinking})
 			case "signature_delta":
@@ -488,6 +505,9 @@ func (messagesWire) call(ctx context.Context, c *http.Client, s resolve.Settings
 			}
 		case "message_delta":
 			usage.fold(ev.Usage)
+			if ev.Delta != nil && ev.Delta.StopReason != "" {
+				stopReason = ev.Delta.StopReason
+			}
 		case "message_stop":
 			done = true
 			return true, nil
@@ -551,6 +571,7 @@ func (messagesWire) call(ctx context.Context, c *http.Client, s resolve.Settings
 		}
 	}
 	out.Content, out.Reasoning = content.String(), reasoning.String()
+	out.StopReason = messagesStopReason(stopReason)
 	if len(cont.Blocks) > 0 {
 		if out.Continuation, err = json.Marshal(cont); err != nil {
 			return Response{}, err

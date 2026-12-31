@@ -149,7 +149,9 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 				t.Status, t.FinishedAt = assistant.TurnFailed, time.Now()
 				t.Error = mustJSON(map[string]string{"message": fmt.Sprintf("journaling turn start: %v", err)})
 			}); uerr == nil {
-				_ = runner.event(ctx, "", assistant.EventTurnFailed, map[string]any{"turn": view(runner.current())})
+				cur := view(runner.current())
+				_ = runner.event(ctx, "", assistant.EventTurnFailed, map[string]any{"turn": cur})
+				recordTurnMetric(runner.runtimeName(), cur.Status, turnDuration(cur))
 			}
 			_, _ = e.cfg.Store.ReleaseLease(ctx, running.Cluster, running.ID, e.cfg.Worker)
 			runner.close()
@@ -422,6 +424,16 @@ func (r *runner) runtimeOf() runtime.Runtime {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.rt
+}
+
+func (r *runner) runtimeName() string {
+	r.mu.Lock()
+	name := r.ck.Runtime
+	r.mu.Unlock()
+	if name == "" {
+		name = r.session.Runtime
+	}
+	return name
 }
 
 func (r *runner) current() assistant.Turn {
@@ -1983,6 +1995,7 @@ func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) 
 	turn := view(r.current())
 	_ = r.event(ctx, "", assistant.EventUsage, map[string]any{"usage": turn.Usage})
 	_ = r.event(ctx, "", typ, map[string]any{"turn": turn})
+	recordTurnMetric(r.runtimeName(), turn.Status, turnDuration(turn))
 	if hook := r.e.cfg.Hooks.OnTurnEnd; hook != nil {
 		hook(ctx, r.session, turn)
 	}
@@ -2037,6 +2050,8 @@ func (r *runner) park(ctx context.Context, out runtime.Outcome) error {
 	if _, err := r.e.cfg.Store.ReleaseLease(ctx, r.cluster, r.turnID, r.e.cfg.Worker); err != nil && !errors.Is(err, store.ErrLeaseLost) {
 		return err
 	}
+	cur := view(r.current())
+	recordTurnMetric(r.runtimeName(), cur.Status, turnDuration(cur))
 	r.status(ctx, &request)
 	return nil
 }

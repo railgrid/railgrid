@@ -99,7 +99,8 @@ type chatRequest struct {
 
 type chatChunk struct {
 	Choices []struct {
-		Delta struct {
+		FinishReason string `json:"finish_reason"`
+		Delta        struct {
 			Content          string         `json:"content"`
 			ReasoningContent string         `json:"reasoning_content"`
 			Reasoning        string         `json:"reasoning"`
@@ -228,7 +229,22 @@ func chatBody(s resolve.Settings, req Request) chatRequest {
 	return body
 }
 
-func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), started *bool) (Response, error) {
+func chatStopReason(reason string) StopReason {
+	switch reason {
+	case "length":
+		return StopReasonMaxTokens
+	case "content_filter":
+		return StopReasonRefusal
+	case "tool_calls", "function_call":
+		return StopReasonToolUse
+	case "stop":
+		return StopReasonEndTurn
+	default:
+		return ""
+	}
+}
+
+func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), onStart func()) (Response, error) {
 	resp, err := post(ctx, c, apiBase(s)+"/chat/completions", bearer(s), chatBody(s, req))
 	if err != nil {
 		return Response{}, err
@@ -239,6 +255,7 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 	var content, reasoning strings.Builder
 	calls := map[int]*runtime.ToolCall{}
 	lastIndex := -1
+	finishReason := ""
 	reported, done := false, false
 	err = readEvents(resp.Body, func(_, data string) (bool, error) {
 		if data == "[DONE]" {
@@ -261,19 +278,22 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 			reported = true
 		}
 		for _, choice := range chunk.Choices {
+			if choice.FinishReason != "" {
+				finishReason = choice.FinishReason
+			}
 			d := choice.Delta
 			if r := d.ReasoningContent + d.Reasoning; r != "" {
-				*started = true
+				onStart()
 				reasoning.WriteString(r)
 				on(Delta{Reasoning: r})
 			}
 			if d.Content != "" {
-				*started = true
+				onStart()
 				content.WriteString(d.Content)
 				on(Delta{Text: d.Content})
 			}
 			for _, tc := range d.ToolCalls {
-				*started = true
+				onStart()
 				var index int
 				switch {
 				case tc.Index != nil:
@@ -310,6 +330,7 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 		return Response{}, fmt.Errorf("stream ended before [DONE]: %w", io.ErrUnexpectedEOF)
 	}
 	out.Content, out.Reasoning = content.String(), reasoning.String()
+	out.StopReason = chatStopReason(finishReason)
 	indexes := make([]int, 0, len(calls))
 	for i := range calls {
 		indexes = append(indexes, i)

@@ -157,7 +157,7 @@ func TestCompactionCounterResetsOnSucceedingWriteTool(t *testing.T) {
 			if countSteeringMessages(req.Messages) != 1 || req.Messages[len(req.Messages)-1].Content != compactionSteeringNotice {
 				return llm.Response{}, fmt.Errorf("expected write-capable steering after 2nd no-progress compaction, got %+v", req.Messages[len(req.Messages)-1])
 			}
-			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "w1", Name: "write", Arguments: "{}"}}}, nil
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "w1", Name: "write", Arguments: `{"step":1}`}}}, nil
 		},
 		// Write's large output triggers compaction 4 -> counter is 0.
 		compactStep("s4"),
@@ -189,7 +189,7 @@ func TestCompactionCounterResetsOnSucceedingWriteTool(t *testing.T) {
 			if got := countSteeringMessages(req.Messages); got != 1 {
 				return llm.Response{}, fmt.Errorf("at count=2: got %d steering messages, want 1", got)
 			}
-			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "w2", Name: "write", Arguments: "{}"}}}, nil
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "w2", Name: "write", Arguments: `{"step":2}`}}}, nil
 		},
 		// Compaction 8 total, reset again by w2 -> no steering, completes cleanly.
 		compactStep("s8"),
@@ -1330,5 +1330,97 @@ func TestPartialPrunePreservesCalibrationAboveBudget(t *testing.T) {
 	}
 	if len(s.compacted) != 1 {
 		t.Fatalf("expected 1 compaction after partial calibrated prune, got %d", len(s.compacted))
+	}
+}
+
+func TestRepeatedIdenticalWriteDoesNotResetCompactionCounter(t *testing.T) {
+	var writeRuns atomic.Int32
+	largeOutput := strings.Repeat("status-unchanged ", 120)
+	ts := ledgered(t,
+		tool("exec", assistant.ToolWrite, tools.ApprovalNever, &writeRuns, func(raw json.RawMessage) (string, error) {
+			if strings.Contains(string(raw), `"changed"`) {
+				return "changed: " + largeOutput, nil
+			}
+			return largeOutput, nil
+		}),
+	)
+
+	model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+		// First exec("{}") is novel -> compaction #1 resets counter to 0.
+		calls(runtime.ToolCall{ID: "w1", Name: "exec", Arguments: `{"cmd":"status"}`}),
+		compactStep("s1"),
+		// Identical exec + identical output -> does NOT reset counter (count=1).
+		calls(runtime.ToolCall{ID: "w2", Name: "exec", Arguments: `{"cmd":"status"}`}),
+		compactStep("s2"),
+		// Identical exec + identical output -> count=2 (steered).
+		calls(runtime.ToolCall{ID: "w3", Name: "exec", Arguments: `{"cmd":"status"}`}),
+		compactStep("s3"),
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 1 {
+				return llm.Response{}, fmt.Errorf("expected steering after repeated identical write calls, got %d", got)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "w4", Name: "exec", Arguments: `{"cmd":"status"}`}}}, nil
+		},
+		compactStep("s4"),
+		// 4th no-progress compaction trips compaction loop breaker.
+		calls(runtime.ToolCall{ID: "w5", Name: "exec", Arguments: `{"cmd":"status"}`}),
+		compactStep("s5"),
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Final != compactionLoopNotice {
+		t.Fatalf("outcome %+v, want compactionLoopNotice", out)
+	}
+	if last := s.messages[len(s.messages)-1]; last.StopReason != runtime.StopReasonCompactionLoop {
+		t.Fatalf("expected StopReasonCompactionLoop, got %+v", last)
+	}
+
+	// Verify a write call with the same args whose output CHANGES does reset the counter.
+	var callNum atomic.Int32
+	ts2 := ledgered(t,
+		tool("exec", assistant.ToolWrite, tools.ApprovalNever, &atomic.Int32{}, func(json.RawMessage) (string, error) {
+			return fmt.Sprintf("out-%d %s", callNum.Add(1), largeOutput), nil
+		}),
+	)
+	var steps []func(llm.Request) (llm.Response, error)
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("c%d", i)
+		steps = append(steps,
+			func(req llm.Request) (llm.Response, error) {
+				if got := countSteeringMessages(req.Messages); got != 0 {
+					return llm.Response{}, fmt.Errorf("unexpected steering when write output changed")
+				}
+				return llm.Response{ToolCalls: []runtime.ToolCall{{ID: id, Name: "exec", Arguments: `{"cmd":"status"}`}}}, nil
+			},
+			compactStep("sum"),
+		)
+	}
+	steps = append(steps, say("output changed each time"))
+	out2, err := newRuntime(&scripted{window: 400, steps: steps}).Start(context.Background(), turn, input(ts2), &sink{})
+	if err != nil || out2.Final != "output changed each time" {
+		t.Fatalf("changing write output outcome %+v err=%v", out2, err)
+	}
+}
+
+func TestCompactionFiltersAllSyntheticUserMessages(t *testing.T) {
+	msgs := []runtime.Message{
+		{Role: runtime.RoleUser, Content: "real user task"},
+		{Role: runtime.RoleAssistant, Content: "part 1"},
+		{Role: runtime.RoleUser, Content: outputContinuationPrompt},
+		{Role: runtime.RoleAssistant, Content: "part 2"},
+		{Role: runtime.RoleUser, Content: toolErrorSteeringPrefix + " failed 2 times for \"read\"."},
+		{Role: runtime.RoleUser, Content: compactionSteeringNotice},
+		{Role: runtime.RoleUser, Content: compactionReadOnlySteeringNotice},
+	}
+	retained := recentUserMessages(msgs, 1000)
+	if !slices.Equal(retained, []string{"real user task"}) {
+		t.Fatalf("recentUserMessages = %q, want [real user task]", retained)
+	}
+	if got := latestUser(msgs); got != "real user task" {
+		t.Fatalf("latestUser = %q, want real user task", got)
 	}
 }

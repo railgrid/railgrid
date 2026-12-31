@@ -76,7 +76,10 @@ type responsesEvent struct {
 	Code        any           `json:"code"`
 	Message     string        `json:"message"`
 	Response    struct {
-		Error *errorBody `json:"error"`
+		Error             *errorBody `json:"error"`
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
 		Usage *struct {
 			InputTokens        int64 `json:"input_tokens"`
 			OutputTokens       int64 `json:"output_tokens"`
@@ -151,7 +154,7 @@ func responsesBody(s resolve.Settings, req Request) responsesRequest {
 	return body
 }
 
-func (responsesWire) call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), started *bool) (Response, error) {
+func (responsesWire) call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), onStart func()) (Response, error) {
 	resp, err := post(ctx, c, apiBase(s)+"/responses", bearer(s), responsesBody(s, req))
 	if err != nil {
 		return Response{}, err
@@ -165,7 +168,7 @@ func (responsesWire) call(ctx context.Context, c *http.Client, s resolve.Setting
 		call  runtime.ToolCall
 	}
 	calls := map[string]*pending{}
-	reported, done := false, false
+	reported, done, incomplete := false, false, false
 	err = readEvents(resp.Body, func(_, data string) (bool, error) {
 		var ev responsesEvent
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
@@ -173,16 +176,16 @@ func (responsesWire) call(ctx context.Context, c *http.Client, s resolve.Setting
 		}
 		switch ev.Type {
 		case "response.output_text.delta":
-			*started = true
+			onStart()
 			content.WriteString(ev.Delta)
 			on(Delta{Text: ev.Delta})
 		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
-			*started = true
+			onStart()
 			reasoning.WriteString(ev.Delta)
 			on(Delta{Reasoning: ev.Delta})
 		case "response.output_item.added":
 			if ev.Item.Type == "function_call" {
-				*started = true
+				onStart()
 				calls[ev.Item.ID] = &pending{index: ev.OutputIndex, call: runtime.ToolCall{ID: ev.Item.CallID, Name: ev.Item.Name, Arguments: ev.Item.Arguments}}
 			}
 		case "response.function_call_arguments.delta":
@@ -191,10 +194,18 @@ func (responsesWire) call(ctx context.Context, c *http.Client, s resolve.Setting
 			}
 		case "response.output_item.done":
 			if ev.Item.Type == "function_call" {
-				*started = true
+				onStart()
 				calls[ev.Item.ID] = &pending{index: ev.OutputIndex, call: runtime.ToolCall{ID: ev.Item.CallID, Name: ev.Item.Name, Arguments: ev.Item.Arguments}}
 			}
 		case "response.completed", "response.incomplete":
+			if ev.Type == "response.incomplete" {
+				incomplete = true
+				if ev.Response.IncompleteDetails != nil && ev.Response.IncompleteDetails.Reason == "content_filter" {
+					out.StopReason = StopReasonRefusal
+				} else {
+					out.StopReason = StopReasonMaxTokens
+				}
+			}
 			if u := ev.Response.Usage; u != nil {
 				out.Usage.InputTokens, out.Usage.OutputTokens = u.InputTokens, u.OutputTokens
 				if u.InputTokensDetails != nil {
@@ -227,6 +238,13 @@ func (responsesWire) call(ctx context.Context, c *http.Client, s resolve.Setting
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].index < ordered[j].index })
 	for _, p := range ordered {
 		out.ToolCalls = append(out.ToolCalls, p.call)
+	}
+	if !incomplete {
+		if len(out.ToolCalls) > 0 {
+			out.StopReason = StopReasonToolUse
+		} else {
+			out.StopReason = StopReasonEndTurn
+		}
 	}
 	out.Content, out.Reasoning = content.String(), reasoning.String()
 	out.Usage.Completeness = assistant.UsageComplete

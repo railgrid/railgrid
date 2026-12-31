@@ -270,6 +270,18 @@ const StopReasonToolLimit = "tool_limit"
 // because repeated context compactions occurred without forward progress.
 const StopReasonCompactionLoop = "compaction_loop"
 
+// StopReasonMaxTokens is AssistantMessage.StopReason when a turn stopped
+// because the model response hit its output token cap.
+const StopReasonMaxTokens = "max_tokens"
+
+// StopReasonRefusal is AssistantMessage.StopReason when a turn stopped
+// because the model refused the request.
+const StopReasonRefusal = "refusal"
+
+// StopReasonToolErrorLoop is AssistantMessage.StopReason when a turn stopped
+// because tool calls failed or looped repeatedly without recovery.
+const StopReasonToolErrorLoop = "tool_error_loop"
+
 // AssistantMessage is one complete model response, reported before its
 // calls run. A response without calls is the final one.
 type AssistantMessage struct {

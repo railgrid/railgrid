@@ -108,7 +108,25 @@ type state struct {
 	// turn start or the last write so repeated reads across compactions do not
 	// count as forward progress.
 	SeenReads map[string]bool `json:"seenReads,omitempty"`
-	Usage     assistant.Usage `json:"usage"`
+	// OutputContinuations counts consecutive max_tokens text auto-continuations.
+	OutputContinuations int `json:"outputContinuations,omitempty"`
+	// ConsecutiveToolErrors counts consecutive failing tool calls without a
+	// succeeding tool call.
+	ConsecutiveToolErrors int `json:"consecutiveToolErrors,omitempty"`
+	// RepeatedToolErrors counts identical (tool, canonicalArgs, normalizedError)
+	// failures so repeated broken calls are steered and stopped cleanly.
+	RepeatedToolErrors map[string]int `json:"repeatedToolErrors,omitempty"`
+	// ToolErrorSteered reports whether recovery steering was already injected
+	// for the current consecutive tool-error streak.
+	ToolErrorSteered bool `json:"toolErrorSteered,omitempty"`
+	// SeenWrites records (tool, canonicalArgs, resultDigest) signatures of
+	// succeeding write calls so repeating an identical write call with identical
+	// output does not falsely reset NoProgressCompactions or wipe SeenReads.
+	SeenWrites map[string]bool `json:"seenWrites,omitempty"`
+	// RecentToolLoops is a bounded sliding window of recent succeeding call
+	// signatures used to detect no-op polling and A<->B oscillation loops.
+	RecentToolLoops []string        `json:"recentToolLoops,omitempty"`
+	Usage           assistant.Usage `json:"usage"`
 }
 
 type parked struct {
@@ -199,6 +217,18 @@ type loop struct {
 // toolLimitNotice is the answer of a turn that ran out of rounds.
 const toolLimitNotice = "Stopped after reaching the tool-call limit for one turn. Send a message to continue."
 
+const (
+	// maxOutputContinuations caps automatic continuations after a max_tokens
+	// text response before completing with outputTruncatedNotice.
+	maxOutputContinuations = 2
+
+	outputContinuationPrompt = "Your previous response was cut off because it reached the output token limit. Continue directly from where you stopped without repeating earlier text."
+
+	outputTruncatedNotice = "\n\n[Response truncated: output token limit reached. Send a message to continue.]"
+
+	truncatedToolArgsNotice = "error: tool call arguments were truncated because the model response hit the output token limit; the tool was not executed. Retry with smaller or split arguments."
+)
+
 func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Outcome, error) {
 	failed := runtime.Outcome{Status: runtime.StatusFailed}
 	for {
@@ -217,6 +247,12 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				}
 				return l.stopCompactionLoop(ctx)
 			}
+			if notice, stop := l.toolErrorLoopStop(); stop {
+				if err := l.checkpoint(ctx); err != nil {
+					return failed, err
+				}
+				return l.stopToolErrorLoop(ctx, notice)
+			}
 			if l.st.Rounds >= l.maxRounds {
 				if err := l.checkpoint(ctx); err != nil {
 					return failed, err
@@ -226,6 +262,7 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				}); err != nil {
 					return failed, err
 				}
+				recordLoopStopMetric(runtime.StopReasonToolLimit)
 				return runtime.Outcome{Status: runtime.StatusCompleted, Final: toolLimitNotice}, nil
 			}
 			if l.estimate() > l.budget() {
@@ -250,6 +287,94 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				return failed, err
 			}
 			calls := l.uniqueCalls(resp.ToolCalls)
+			if resp.StopReason != llm.StopReasonMaxTokens {
+				l.st.OutputContinuations = 0
+			}
+			switch {
+			case resp.StopReason == llm.StopReasonMaxTokens && len(calls) > 0:
+				snap := l.snapshotLoopGuard()
+				if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
+					Content: resp.Content, Phase: assistant.PhaseCommentary, ToolCalls: calls, Model: resp.Model, StopReason: runtime.StopReasonMaxTokens,
+				}); err != nil {
+					return failed, err
+				}
+				l.st.Messages = append(l.st.Messages, runtime.Message{
+					Role: runtime.RoleAssistant, Content: resp.Content, ToolCalls: calls, Continuation: resp.Continuation,
+				})
+				for _, call := range calls {
+					if err := l.sink.ToolStart(ctx, call); err != nil {
+						return failed, err
+					}
+					if err := l.sink.ToolEnd(ctx, runtime.ToolResult{Call: call, Result: truncatedToolArgsNotice, Error: true}); err != nil {
+						return failed, err
+					}
+					l.st.Messages = append(l.st.Messages, runtime.Message{
+						Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: truncatedToolArgsNotice,
+					})
+					recordToolCallMetric(l.toolEffectLabel(call), "truncated_args", 0)
+					l.recordToolError(call, truncatedToolArgsNotice)
+				}
+				l.st.Rounds++
+				if notice, stop := l.toolErrorLoopStop(); stop {
+					if err := l.checkpoint(ctx); err != nil {
+						return failed, err
+					}
+					return l.stopToolErrorLoop(ctx, notice)
+				}
+				if steer := l.toolErrorSteering(snap); steer != "" && l.st.Rounds < l.maxRounds {
+					l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleUser, Content: steer})
+				}
+				if err := l.checkpoint(ctx); err != nil {
+					return failed, err
+				}
+				continue
+
+			case resp.StopReason == llm.StopReasonMaxTokens && len(calls) == 0:
+				if l.st.OutputContinuations < maxOutputContinuations && strings.TrimSpace(resp.Content) != "" {
+					if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
+						Content: resp.Content, Phase: assistant.PhaseCommentary, Model: resp.Model, StopReason: runtime.StopReasonMaxTokens,
+					}); err != nil {
+						return failed, err
+					}
+					l.st.Messages = append(l.st.Messages,
+						runtime.Message{Role: runtime.RoleAssistant, Content: resp.Content, Continuation: resp.Continuation},
+						runtime.Message{Role: runtime.RoleUser, Content: outputContinuationPrompt},
+					)
+					l.st.OutputContinuations++
+					recordOutputContinuationMetric()
+					if err := l.checkpoint(ctx); err != nil {
+						return failed, err
+					}
+					continue
+				}
+				trimmed := strings.TrimSpace(resp.Content)
+				final := strings.TrimLeft(outputTruncatedNotice, "\n")
+				if trimmed != "" {
+					final = trimmed + outputTruncatedNotice
+				}
+				if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
+					Content: final, Phase: assistant.PhaseFinal, Model: resp.Model, StopReason: runtime.StopReasonMaxTokens,
+				}); err != nil {
+					return failed, err
+				}
+				l.st.Messages = append(l.st.Messages, runtime.Message{
+					Role: runtime.RoleAssistant, Content: final, Continuation: resp.Continuation,
+				})
+				recordLoopStopMetric(runtime.StopReasonMaxTokens)
+				return runtime.Outcome{Status: runtime.StatusCompleted, Final: final}, nil
+
+			case resp.StopReason == llm.StopReasonRefusal:
+				if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
+					Content: resp.Content, Phase: assistant.PhaseFinal, Model: resp.Model, StopReason: runtime.StopReasonRefusal,
+				}); err != nil {
+					return failed, err
+				}
+				l.st.Messages = append(l.st.Messages, runtime.Message{
+					Role: runtime.RoleAssistant, Content: resp.Content, Continuation: resp.Continuation,
+				})
+				recordLoopStopMetric(runtime.StopReasonRefusal)
+				return runtime.Outcome{Status: runtime.StatusCompleted, Final: resp.Content}, nil
+			}
 			phase := assistant.PhaseFinal
 			if len(calls) > 0 {
 				phase = assistant.PhaseCommentary
@@ -270,6 +395,7 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				return failed, err
 			}
 		}
+		snap := l.snapshotLoopGuard()
 		out, err := l.runCalls(ctx, decision)
 		decision = nil
 		if err != nil || out != nil {
@@ -277,6 +403,15 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				out = &failed
 			}
 			return *out, err
+		}
+		if notice, stop := l.toolErrorLoopStop(); stop {
+			if err := l.checkpoint(ctx); err != nil {
+				return failed, err
+			}
+			return l.stopToolErrorLoop(ctx, notice)
+		}
+		if steer := l.toolErrorSteering(snap); steer != "" && l.st.Rounds < l.maxRounds {
+			l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleUser, Content: steer})
 		}
 	}
 }
@@ -569,6 +704,21 @@ func (l *loop) isWrite(call runtime.ToolCall) bool {
 	return ok && eff == assistant.ToolWrite
 }
 
+func (l *loop) toolEffectLabel(call runtime.ToolCall) string {
+	eff, ok := l.effectOf(call)
+	if !ok {
+		return "unknown"
+	}
+	switch eff {
+	case assistant.ToolRead:
+		return "read"
+	case assistant.ToolWrite:
+		return "write"
+	default:
+		return "unknown"
+	}
+}
+
 func (l *loop) hasWriteTools() bool {
 	for name, t := range l.tools {
 		if !l.disabled[name] && t.Effect == assistant.ToolWrite {
@@ -593,6 +743,7 @@ func (l *loop) stopCompactionLoop(ctx context.Context) (runtime.Outcome, error) 
 	}); err != nil {
 		return runtime.Outcome{Status: runtime.StatusFailed}, err
 	}
+	recordLoopStopMetric(runtime.StopReasonCompactionLoop)
 	return runtime.Outcome{Status: runtime.StatusCompleted, Final: compactionLoopNotice}, nil
 }
 
@@ -624,6 +775,7 @@ func (l *loop) runBatch(ctx context.Context, batch []runtime.ToolCall) (*runtime
 	for i, call := range batch {
 		res := results[i]
 		if park := tools.AsPark(res.err); park != nil {
+			recordToolCallMetric(l.toolEffectLabel(call), "parked", res.duration)
 			// Calls after this one in the batch have settled in the ledger
 			// and are replayed when the turn resumes.
 			l.st.Pending = l.st.Pending[i:]
@@ -646,23 +798,12 @@ func (l *loop) runBatch(ctx context.Context, batch []runtime.ToolCall) (*runtime
 		if err := l.sink.ToolEnd(ctx, runtime.ToolResult{Call: call, Result: text, Error: failed, Duration: res.duration}); err != nil {
 			return nil, err
 		}
-		if !failed {
-			switch {
-			case l.isWrite(call):
-				l.st.NoProgressCompactions = 0
-				l.st.ProgressSinceCompact = true
-				l.st.SeenReads = nil
-			case l.isRead(call):
-				sig := readCallSignature(call.Name, call.Arguments)
-				if !l.st.SeenReads[sig] {
-					if l.st.SeenReads == nil {
-						l.st.SeenReads = map[string]bool{}
-					}
-					l.st.SeenReads[sig] = true
-					l.st.ProgressSinceCompact = true
-					l.st.NoProgressCompactions = 0
-				}
-			}
+		if failed {
+			recordToolCallMetric(l.toolEffectLabel(call), "error", res.duration)
+			l.recordToolError(call, text)
+		} else {
+			recordToolCallMetric(l.toolEffectLabel(call), "ok", res.duration)
+			l.recordToolSuccess(call, text)
 		}
 		l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: text, Images: res.images})
 		l.st.Pending = l.st.Pending[1:]
@@ -704,6 +845,11 @@ func (l *loop) answer(ctx context.Context, call runtime.ToolCall, text string, f
 	if err := l.sink.ToolEnd(ctx, runtime.ToolResult{Call: call, Result: text, Error: failed}); err != nil {
 		return err
 	}
+	outcome := "ok"
+	if failed {
+		outcome = "error"
+	}
+	recordToolCallMetric(l.toolEffectLabel(call), outcome, 0)
 	l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: text})
 	l.st.Pending = l.st.Pending[1:]
 	return nil

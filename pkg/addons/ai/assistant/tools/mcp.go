@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -30,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -234,6 +236,60 @@ func (l *lazyMCPSession) get(ctx context.Context) (*mcp.ClientSession, error) {
 	return sess, nil
 }
 
+func (l *lazyMCPSession) reset(failed *mcp.ClientSession) {
+	if failed == nil {
+		return
+	}
+	l.mu.Lock()
+	cleared := l.session == failed
+	if cleared {
+		l.session = nil
+	}
+	l.mu.Unlock()
+	if cleared {
+		_ = failed.Close()
+	}
+}
+
+var brokenMCPSessionSubstrings = []string{
+	"session not found",
+	"session expired",
+	"unknown session",
+	"404",
+	"connection reset",
+	"broken pipe",
+	"connection closed",
+	"eof",
+}
+
+func isMCPSessionBroken(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errMCPSessionClosed) {
+		return false
+	}
+	if errors.Is(err, mcp.ErrSessionMissing) ||
+		errors.Is(err, mcp.ErrConnectionClosed) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "unauthorized") || strings.Contains(msg, "forbidden") {
+		return false
+	}
+	for _, s := range brokenMCPSessionSubstrings {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
 func (l *lazyMCPSession) close() error {
 	l.mu.Lock()
 	l.closed = true
@@ -402,18 +458,25 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "railgrid-assistant", Version: "v1"}, clientOptions)
 	connectFn := func(dialCtx context.Context) (*mcp.ClientSession, error) {
+		dialStart := time.Now()
 		if m.Token != nil {
 			tok, err := m.Token(dialCtx)
 			if err != nil {
+				recordMCPDial("error", time.Since(dialStart))
 				return nil, fmt.Errorf("token for MCP server %s: %w", m.Prefix, err)
 			}
 			if strings.TrimSpace(tok) == "" {
+				recordMCPDial("error", time.Since(dialStart))
 				return nil, fmt.Errorf("token for MCP server %s: empty token", m.Prefix)
 			}
 		}
 		var dialUnauth atomic.Bool
 		if unauth != nil {
 			dialCtx = context.WithValue(dialCtx, statusSeenKey{code: http.StatusUnauthorized}, &dialUnauth)
+		}
+		var dialRefused atomic.Bool
+		if refused != nil {
+			dialCtx = context.WithValue(dialCtx, statusSeenKey{code: http.StatusForbidden}, &dialRefused)
 		}
 		// The session outlives dialCtx: the SDK detaches its connection from
 		// the context it connects with.
@@ -423,10 +486,17 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 		if err != nil {
 			err = redactTurnTokenError(err)
 			if dialUnauth.Load() {
+				recordMCPDial("unauthorized", time.Since(dialStart))
 				return nil, fmt.Errorf("OAuth token for MCP server %s was rejected (401 Unauthorized); reconnect it in AI → Tool connections: %w", m.Prefix, err)
+			}
+			if dialRefused.Load() {
+				recordMCPDial("forbidden", time.Since(dialStart))
+			} else {
+				recordMCPDial("error", time.Since(dialStart))
 			}
 			return nil, fmt.Errorf("connecting to MCP server %s: %w", m.Prefix, err)
 		}
+		recordMCPDial("ok", time.Since(dialStart))
 		return sess, nil
 	}
 
@@ -455,6 +525,7 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 				uri := t.AppResource
 				app = func(result string) *AppReceipt { return appReceipt(m.AppConnection, uri, result) }
 			}
+			readOnly := t.ReadOnly
 			tool := Tool{
 				Name:        clipName(prefix + "__" + sanitize(name)),
 				Description: clip(t.Description, 1000),
@@ -465,10 +536,35 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 					if err != nil {
 						if m.CatalogCache != nil && m.CatalogKey != "" && ctx.Err() == nil && !errors.Is(err, errMCPSessionClosed) {
 							m.CatalogCache.Delete(m.CatalogKey)
+							recordMCPCatalogCache("evict")
 						}
 						return "", err
 					}
-					return callMCP(ctx, sess, turn, m.Prefix, name, args, m.callTimeout, app, allowedGroups, showImages, persistImage, spillOutput, unauth)
+					res, isAppErr, callUnauth, err := callMCP(ctx, sess, turn, m.Prefix, name, args, m.callTimeout, app, allowedGroups, showImages, persistImage, spillOutput, unauth)
+					if err == nil || isAppErr || callUnauth || ctx.Err() != nil || !isMCPSessionBroken(err) {
+						return res, err
+					}
+					lazy.reset(sess)
+					if m.CatalogCache != nil && m.CatalogKey != "" {
+						m.CatalogCache.Delete(m.CatalogKey)
+						recordMCPCatalogCache("evict")
+					}
+					if !readOnly {
+						recordMCPReconnect("reset_write_no_retry")
+						return "", fmt.Errorf("MCP session for %s was lost during write tool %s (not retried to avoid duplicate side effects; session reset for subsequent calls): %w", m.Prefix, name, err)
+					}
+					newSess, gerr := lazy.get(ctx)
+					if gerr != nil {
+						recordMCPReconnect("retried_error")
+						return "", gerr
+					}
+					res, _, _, retryErr := callMCP(ctx, newSess, turn, m.Prefix, name, args, m.callTimeout, app, allowedGroups, showImages, persistImage, spillOutput, unauth)
+					if retryErr != nil {
+						recordMCPReconnect("retried_error")
+						return "", retryErr
+					}
+					recordMCPReconnect("retried_ok")
+					return res, nil
 				},
 			}
 			if m.Deferrable {
@@ -488,12 +584,16 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 	if m.CatalogCache != nil && m.CatalogKey != "" {
 		if cat, ok := m.CatalogCache.Get(m.CatalogKey); ok {
 			if cat.Forbidden {
+				recordMCPCatalogCache("hit_forbidden")
 				if m.ForbiddenIsNone {
 					return Set{}, nil
 				}
 			} else {
+				recordMCPCatalogCache("hit")
 				return buildSet(cat, &lazyMCPSession{connect: connectFn}), nil
 			}
+		} else {
+			recordMCPCatalogCache("miss")
 		}
 	}
 
@@ -577,10 +677,10 @@ func (m MCP) callTimeout(tool string, args map[string]any) time.Duration {
 	return min(timeout, MaxMCPCallTimeout)
 }
 
-func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, prefix, name string, raw json.RawMessage, timeout func(string, map[string]any) time.Duration, app func(string) *AppReceipt, allowedGroups []string, showImages bool, persistImage func(ctx context.Context, turn TurnInfo, filename, mediaType string, data []byte) (*ImageReceipt, error), spillOutput OutputSpiller, unauth *statusWatcher) (string, error) {
+func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, prefix, name string, raw json.RawMessage, timeout func(string, map[string]any) time.Duration, app func(string) *AppReceipt, allowedGroups []string, showImages bool, persistImage func(ctx context.Context, turn TurnInfo, filename, mediaType string, data []byte) (*ImageReceipt, error), spillOutput OutputSpiller, unauth *statusWatcher) (string, bool, bool, error) {
 	args, err := objectArgs(raw)
 	if err != nil {
-		return "", err
+		return "", true, false, err
 	}
 	// ctx carries the turn's deadline; the call's own can only be sooner.
 	ctx, cancel := context.WithTimeout(ctx, timeout(name, args))
@@ -592,12 +692,12 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, pre
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
 		if callUnauth.Load() {
-			return "", fmt.Errorf("OAuth token for MCP server %s was rejected (401 Unauthorized); reconnect it in AI → Tool connections: %w", prefix, err)
+			return "", false, true, fmt.Errorf("OAuth token for MCP server %s was rejected (401 Unauthorized); reconnect it in AI → Tool connections: %w", prefix, err)
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", fmt.Errorf("the tool %s did not answer before its deadline: %w", name, err)
+			return "", false, false, fmt.Errorf("the tool %s did not answer before its deadline: %w", name, err)
 		}
-		return "", err
+		return "", false, false, err
 	}
 	var b strings.Builder
 	var images []*mcp.ImageContent
@@ -612,7 +712,7 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, pre
 	}
 	text := strings.TrimSpace(b.String())
 	if result.IsError {
-		return "", errors.New(clip(text, 2000))
+		return "", true, false, errors.New(clip(text, 2000))
 	}
 	// Pictures are passed on from an add-on's or platform server only: what a
 	// server a person connected returns is text, as it always was.
@@ -664,10 +764,14 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, pre
 		if spillOutput != nil {
 			h, n, serr := spillOutput(ctx, turn, prefix, name, []byte(text))
 			if serr != nil {
+				recordMCPSpill("spill_error")
 				klog.FromContext(ctx).V(2).Info("could not spill oversized MCP tool output", "server", prefix, "tool", name, "bytes", len(text), "err", serr)
 			} else {
+				recordMCPSpill("spilled")
 				handle, storedBytes = h, n
 			}
+		} else {
+			recordMCPSpill("truncated_no_spill")
 		}
 		text = truncateMCPResult(text, handle, storedBytes)
 	}
@@ -702,7 +806,7 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, pre
 		}
 	}
 	Record(ctx, receipt)
-	return text, nil
+	return text, false, false, nil
 }
 
 // objectArgs decodes the arguments as one JSON object, keeping numbers as

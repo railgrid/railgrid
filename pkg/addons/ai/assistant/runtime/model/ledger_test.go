@@ -1,0 +1,241 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	llm "github.com/railgrid/railgrid/pkg/addons/ai/assistant/model"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+)
+
+func TestBuildCompactionLedgerExtractsAllSections(t *testing.T) {
+	msgs := []runtime.Message{
+		{Role: runtime.RoleUser, Content: "refactor pkg"},
+		// Direct read + spill handle.
+		{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{
+			{ID: "c1", Name: "read_file", Arguments: `{"path":"pkg/a.go"}`},
+			{ID: "c2", Name: "view_file", Arguments: `{"file_path":"pkg/b.go"}`},
+		}},
+		{Role: runtime.RoleTool, ToolCallID: "c1", Name: "read_file", Content: "output spilled to toolout-alpha_1"},
+		{Role: runtime.RoleTool, ToolCallID: "c2", Name: "view_file", Content: "contents of b.go"},
+		// Deferred call_tool: edit pkg/a.go (promotes from read to modified) and read pkg/c.go.
+		{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{
+			{ID: "c3", Name: "call_tool", Arguments: `{"name":"code__edit_file","arguments":{"filePath":"pkg/a.go"}}`},
+			{ID: "c4", Name: "call_tool", Arguments: `{"name":"code__get_file","arguments":{"path":"pkg/c.go"}}`},
+			{ID: "c5", Name: "call_tool", Arguments: `{"name":"code__delete_file","arguments":{"path":"pkg/failed.go"}}`},
+		}},
+		{Role: runtime.RoleTool, ToolCallID: "c3", Name: "call_tool", Content: "edited ok (see toolout-beta-2)"},
+		{Role: runtime.RoleTool, ToolCallID: "c4", Name: "call_tool", Content: "ok"},
+		// Failed call_tool must NOT record deferred tool or modified file.
+		{Role: runtime.RoleTool, ToolCallID: "c5", Name: "call_tool", Content: "error: permission denied"},
+	}
+
+	ledger, stats := buildCompactionLedgerWithStats(msgs)
+	if !strings.HasPrefix(ledger, compactionLedgerHeader) {
+		t.Fatalf("missing header: %q", ledger)
+	}
+	if !strings.Contains(ledger, "read_chat_attachment") {
+		t.Fatalf("expected read_chat_attachment hint in ledger:\n%s", ledger)
+	}
+	if stats.spillHandles != 2 || stats.filesModified != 1 || stats.filesRead != 2 || stats.deferredTools != 2 {
+		t.Fatalf("unexpected stats %+v\nledger:\n%s", stats, ledger)
+	}
+
+	// Most recent first ordering: toolout-beta-2 before toolout-alpha_1; pkg/c.go before pkg/b.go.
+	if strings.Index(ledger, "toolout-beta-2") > strings.Index(ledger, "toolout-alpha_1") {
+		t.Errorf("expected toolout-beta-2 before toolout-alpha_1:\n%s", ledger)
+	}
+	if strings.Index(ledger, "pkg/c.go") > strings.Index(ledger, "pkg/b.go") {
+		t.Errorf("expected pkg/c.go before pkg/b.go:\n%s", ledger)
+	}
+
+	// pkg/a.go was both read and modified -> must appear only under modified, not read.
+	parsed := parsePriorLedger(ledger)
+	if strings.Join(parsed.modified, ",") != "pkg/a.go" {
+		t.Errorf("modified = %v, want [pkg/a.go]", parsed.modified)
+	}
+	if strings.Join(parsed.read, ",") != "pkg/c.go,pkg/b.go" {
+		t.Errorf("read = %v, want [pkg/c.go pkg/b.go]", parsed.read)
+	}
+	if strings.Join(parsed.deferred, ",") != "code__get_file,code__edit_file" {
+		t.Errorf("deferred = %v, want [code__get_file code__edit_file]", parsed.deferred)
+	}
+	if strings.Contains(ledger, "pkg/failed.go") || strings.Contains(ledger, "code__delete_file") {
+		t.Errorf("failed tool call leaked into ledger:\n%s", ledger)
+	}
+}
+
+func TestCompactionLedgerSurvivesChainedCompactionsWithoutDuplicates(t *testing.T) {
+	var runs atomic.Int32
+	large := strings.Repeat("body ", 450)
+	ts := ledgered(t,
+		tool("read_file", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) {
+			return "spilled: toolout-first111 " + large, nil
+		}),
+		tool("write_file", assistant.ToolWrite, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) {
+			return "wrote " + large, nil
+		}),
+		tool("call_tool", assistant.ToolWrite, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) {
+			return "deferred ok " + large, nil
+		}),
+	)
+
+	// Window=1000 => budget=750 tokens, enough for summary+ledger+retained user message while
+	// forcing compaction after each large tool result.
+	model := &scripted{window: 1000, steps: []func(llm.Request) (llm.Response, error){
+		// Round 1: read a.go (with spill toolout-first111) and call deferred tool code__open_file on b.go.
+		calls(
+			runtime.ToolCall{ID: "r1", Name: "read_file", Arguments: `{"path":"pkg/a.go"}`},
+			runtime.ToolCall{ID: "d1", Name: "call_tool", Arguments: `{"name":"code__open_file","arguments":{"path":"pkg/b.go"}}`},
+		),
+		compactStep("summary one"),
+		// Round 2: verify ledger present after compaction #1, then modify pkg/a.go.
+		func(req llm.Request) (llm.Response, error) {
+			if err := runtime.ValidatePairing(req.Messages); err != nil {
+				return llm.Response{}, err
+			}
+			var summaryMsg string
+			for _, m := range req.Messages {
+				if runtime.IsSummary(m) {
+					summaryMsg = m.Content
+				}
+			}
+			if !strings.Contains(summaryMsg, compactionLedgerHeader) ||
+				!strings.Contains(summaryMsg, "toolout-first111") ||
+				!strings.Contains(summaryMsg, "pkg/a.go") ||
+				!strings.Contains(summaryMsg, "pkg/b.go") ||
+				!strings.Contains(summaryMsg, "code__open_file") {
+				return llm.Response{}, fmt.Errorf("compaction #1 summary missing ledger entries:\n%s", summaryMsg)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "w1", Name: "write_file", Arguments: `{"path":"pkg/a.go"}`}}}, nil
+		},
+		// Compaction #2: LLM echoes the old Working Memory Ledger block in its summary.
+		compactStep("summary two\n\n" + compactionLedgerHeader + "\n### Files read/inspected\n- stale.go"),
+		// Round 3: verify prior facts survived, pkg/a.go promoted to modified, and header is not duplicated.
+		func(req llm.Request) (llm.Response, error) {
+			if err := runtime.ValidatePairing(req.Messages); err != nil {
+				return llm.Response{}, err
+			}
+			var summaryMsg string
+			for _, m := range req.Messages {
+				if runtime.IsSummary(m) {
+					summaryMsg = m.Content
+				}
+			}
+			if count := strings.Count(summaryMsg, compactionLedgerHeader); count != 1 {
+				return llm.Response{}, fmt.Errorf("expected exactly 1 ledger header, got %d:\n%s", count, summaryMsg)
+			}
+			if strings.Contains(summaryMsg, "stale.go") {
+				return llm.Response{}, fmt.Errorf("echoed stale ledger was not stripped:\n%s", summaryMsg)
+			}
+			parsed := parsePriorLedger(summaryMsg)
+			if strings.Join(parsed.spills, ",") != "toolout-first111" {
+				return llm.Response{}, fmt.Errorf("prior spill lost across chained compaction: %v", parsed.spills)
+			}
+			if strings.Join(parsed.modified, ",") != "pkg/a.go" {
+				return llm.Response{}, fmt.Errorf("modified files = %v, want [pkg/a.go]", parsed.modified)
+			}
+			if strings.Join(parsed.read, ",") != "pkg/b.go" {
+				return llm.Response{}, fmt.Errorf("read files = %v, want [pkg/b.go] (a.go promoted to modified)", parsed.read)
+			}
+			if strings.Join(parsed.deferred, ",") != "code__open_file" {
+				return llm.Response{}, fmt.Errorf("deferred tools = %v, want [code__open_file]", parsed.deferred)
+			}
+			return llm.Response{Content: "all facts survived"}, nil
+		},
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "all facts survived" {
+		t.Fatalf("outcome %+v err=%v", out, err)
+	}
+	if len(s.compacted) != 2 {
+		t.Fatalf("expected 2 compactions, got %d", len(s.compacted))
+	}
+	if !strings.Contains(s.compacted[1], "toolout-first111") || strings.Count(s.compacted[1], compactionLedgerHeader) != 1 {
+		t.Fatalf("sink compacted[1] unexpected:\n%s", s.compacted[1])
+	}
+}
+
+func TestBuildCompactionLedgerEnforcesByteBudgetUTF8Safe(t *testing.T) {
+	var msgs []runtime.Message
+	// Create 30 modified files, 30 read files, 25 deferred tools, and 15 spills with long UTF-8 paths.
+	for i := 1; i <= 30; i++ {
+		id := fmt.Sprintf("m%d", i)
+		path := fmt.Sprintf("pkg/very/long/directory/日本語/module_%02d/%s.go", i, strings.Repeat("segment_", 6))
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "write_file", Arguments: fmt.Sprintf(`{"path":%q}`, path)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "write_file", Content: fmt.Sprintf("ok toolout-spill_%02d", i)},
+		)
+	}
+	for i := 1; i <= 30; i++ {
+		id := fmt.Sprintf("r%d", i)
+		path := fmt.Sprintf("docs/very/long/directory/αβγδ/file_%02d/%s.md", i, strings.Repeat("nested_", 6))
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "read_file", Arguments: fmt.Sprintf(`{"path":%q}`, path)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "read_file", Content: "ok"},
+		)
+	}
+	for i := 1; i <= 25; i++ {
+		id := fmt.Sprintf("d%d", i)
+		name := fmt.Sprintf("mcp_server_long_prefix__deferred_operation_%02d_%s", i, strings.Repeat("x", 30))
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "call_tool", Arguments: fmt.Sprintf(`{"name":%q,"arguments":{}}`, name)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "call_tool", Content: "ok"},
+		)
+	}
+
+	ledger, stats := buildCompactionLedgerWithStats(msgs)
+	if len(ledger) > maxLedgerBytes {
+		t.Fatalf("ledger len = %d bytes, exceeds maxLedgerBytes %d", len(ledger), maxLedgerBytes)
+	}
+	if !utf8.ValidString(ledger) {
+		t.Fatalf("ledger is not valid UTF-8")
+	}
+	if stats.spillHandles > maxLedgerSpills || stats.filesModified > maxLedgerFilesModified || stats.filesRead > maxLedgerFilesRead || stats.deferredTools > maxLedgerDeferredTools {
+		t.Fatalf("stats exceeded per-section caps: %+v", stats)
+	}
+	// Newest items should be kept while oldest items are dropped.
+	if !strings.Contains(ledger, "module_30") {
+		t.Errorf("expected newest modified file module_30 kept:\n%s", ledger)
+	}
+	if !strings.Contains(ledger, "toolout-spill_30") {
+		t.Errorf("expected newest spill toolout-spill_30 kept:\n%s", ledger)
+	}
+	if strings.Contains(ledger, "file_01") {
+		t.Errorf("expected oldest read file_01 dropped under byte budget:\n%s", ledger)
+	}
+}
+
+func TestStripCompactionLedgerPreservesFollowingSections(t *testing.T) {
+	in := "Summary intro.\n\n" + compactionLedgerHeader + "\n### Files read/inspected\n- a.go\n\n## Next Steps\nContinue work."
+	got := stripCompactionLedger(in)
+	want := "Summary intro.\n\n## Next Steps\nContinue work."
+	if got != want {
+		t.Fatalf("stripCompactionLedger = %q, want %q", got, want)
+	}
+}

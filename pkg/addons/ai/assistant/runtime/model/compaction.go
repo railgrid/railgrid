@@ -224,6 +224,7 @@ func (l *loop) minPruneSavings() int {
 func (l *loop) pruneToolResults(minSavingsTokens int) int {
 	groups := findToolGroups(l.st.Messages)
 	if len(groups) <= pruneRetainToolRounds {
+		recordPruneMetric("skipped")
 		return 0
 	}
 	type pruneEdit struct {
@@ -284,6 +285,7 @@ func (l *loop) pruneToolResults(minSavingsTokens int) int {
 		}
 	}
 	if len(edits) == 0 || totalSaved < minSavingsTokens {
+		recordPruneMetric("skipped")
 		return 0
 	}
 	savedBeforeCalib := 0
@@ -297,6 +299,7 @@ func (l *loop) pruneToolResults(minSavingsTokens int) int {
 	if l.lastInputTokens > 0 {
 		l.lastInputTokens = max(l.lastInputTokens-int64(savedBeforeCalib), 0)
 	}
+	recordPruneMetric("pruned")
 	return len(edits)
 }
 
@@ -349,10 +352,12 @@ func extractRecentToolTail(messages []runtime.Message, maxRounds, tokenBudget in
 // call.
 func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 	if len(l.st.Pending) > 0 {
+		recordCompactionMetric("error")
 		return errors.New("model runtime: compaction with calls unanswered")
 	}
 	history := l.st.Messages
 	if err := runtime.ValidatePairing(history); err != nil {
+		recordCompactionMetric("error")
 		return fmt.Errorf("model runtime: the conversation to compact: %w", err)
 	}
 	var summary string
@@ -367,13 +372,26 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 			break
 		}
 		if !llm.IsContextOverflow(err) || attempt == compactionAttempts-1 {
+			recordCompactionMetric("error")
 			return fmt.Errorf("model runtime: compacting the conversation: %w", err)
 		}
 		trimmed, ok := dropOldestGroup(history)
 		if !ok {
+			recordCompactionMetric("error")
 			return fmt.Errorf("model runtime: compacting the conversation: %w", err)
 		}
+		recordCompactionMetric("overflow_retry")
 		history = trimmed
+	}
+
+	ledger, ledgerCounts := buildCompactionLedgerWithStats(l.st.Messages)
+	summary = stripCompactionLedger(summary)
+	if ledger != "" {
+		if summary != "" {
+			summary = summary + "\n\n" + ledger
+		} else {
+			summary = ledger
+		}
 	}
 
 	nextNoProgress := l.st.NoProgressCompactions + 1
@@ -408,14 +426,22 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 	}
 	replacement := runtime.CompactedWithTail(retained, summary, tail)
 	if err := runtime.ValidatePairing(replacement); err != nil {
+		recordCompactionMetric("error")
 		return fmt.Errorf("model runtime: compaction: %w", err)
 	}
 	if latest != "" && !keeps(replacement, latest) {
+		recordCompactionMetric("error")
 		return errors.New("model runtime: compaction dropped the latest user message; the turn's own message is larger than the context window")
 	}
 	if err := l.sink.Compacted(ctx, summary, retained); err != nil {
+		recordCompactionMetric("error")
 		return err
 	}
+	recordCompactionMetric("ok")
+	recordLedgerEntriesMetric("spill_handle", ledgerCounts.spillHandles)
+	recordLedgerEntriesMetric("file_modified", ledgerCounts.filesModified)
+	recordLedgerEntriesMetric("file_read", ledgerCounts.filesRead)
+	recordLedgerEntriesMetric("deferred_tool", ledgerCounts.deferredTools)
 	if steer {
 		replacement = append(replacement, runtime.Message{Role: runtime.RoleUser, Content: steeringNotice})
 	}
@@ -449,14 +475,26 @@ func isCompactionSteering(m runtime.Message) bool {
 	return m.Role == runtime.RoleUser && (m.Content == compactionSteeringNotice || m.Content == compactionReadOnlySteeringNotice)
 }
 
+// isSyntheticUserMessage reports any runtime-injected synthetic user prompt
+// (compaction steering, output continuation nudges, or tool-error loop
+// steering) that compaction must never preserve as a user turn.
+func isSyntheticUserMessage(m runtime.Message) bool {
+	if m.Role != runtime.RoleUser {
+		return false
+	}
+	return isCompactionSteering(m) ||
+		m.Content == outputContinuationPrompt ||
+		strings.HasPrefix(m.Content, toolErrorSteeringPrefix)
+}
+
 // recentUserMessages keeps the newest user messages that fit in room,
-// oldest first, leaving earlier summaries and synthetic compaction reminders
+// oldest first, leaving earlier summaries and synthetic runtime reminders
 // out: the new summary covers them.
 func recentUserMessages(messages []runtime.Message, room int) []string {
 	var kept []string
 	for i := len(messages) - 1; i >= 0 && room > 0; i-- {
 		m := messages[i]
-		if m.Role != runtime.RoleUser || runtime.IsSummary(m) || isCompactionSteering(m) || strings.TrimSpace(m.Content) == "" {
+		if m.Role != runtime.RoleUser || runtime.IsSummary(m) || isSyntheticUserMessage(m) || strings.TrimSpace(m.Content) == "" {
 			continue
 		}
 		n := tokens(m.Content) + 8
@@ -474,7 +512,7 @@ func recentUserMessages(messages []runtime.Message, room int) []string {
 
 func latestUser(messages []runtime.Message) string {
 	for i := len(messages) - 1; i >= 0; i-- {
-		if m := messages[i]; m.Role == runtime.RoleUser && !runtime.IsSummary(m) && !isCompactionSteering(m) {
+		if m := messages[i]; m.Role == runtime.RoleUser && !runtime.IsSummary(m) && !isSyntheticUserMessage(m) {
 			return m.Content
 		}
 	}

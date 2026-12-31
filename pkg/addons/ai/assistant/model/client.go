@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
@@ -74,11 +75,22 @@ type Delta struct {
 	Reasoning string
 }
 
+// StopReason is why the model stopped generating a response.
+type StopReason string
+
+const (
+	StopReasonEndTurn   StopReason = "end_turn"
+	StopReasonToolUse   StopReason = "tool_use"
+	StopReasonMaxTokens StopReason = "max_tokens"
+	StopReasonRefusal   StopReason = "refusal"
+)
+
 // Response is a complete model response.
 type Response struct {
-	Content   string
-	Reasoning string
-	ToolCalls []runtime.ToolCall
+	Content    string
+	Reasoning  string
+	ToolCalls  []runtime.ToolCall
+	StopReason StopReason
 	// Usage is the response's tokens, priced at the answering model's price.
 	// Input tokens include those read from and written to a prompt cache.
 	Usage assistant.Usage
@@ -107,14 +119,20 @@ type Options struct {
 	// Backoff is the first retry's delay, doubled each time up to 10s;
 	// default 200ms.
 	Backoff time.Duration
+	// MaxRetryWait caps how long a provider's Retry-After is waited in-process
+	// before failing over to the next model; default 15s.
+	MaxRetryWait time.Duration
 }
 
 // Client calls a model and its fallbacks.
 type Client struct {
-	members    []member
-	http       *http.Client
-	maxRetries int
-	backoff    time.Duration
+	members      []member
+	http         *http.Client
+	maxRetries   int
+	backoff      time.Duration
+	maxRetryWait time.Duration
+	now          func() time.Time
+	jitter       func(time.Duration) time.Duration
 }
 
 type member struct {
@@ -122,10 +140,19 @@ type member struct {
 	wire     wire
 }
 
-// wire is one API's request and stream format. started is set once the
-// response produced anything the caller saw.
+// wire is one API's request and stream format. onStart is called once the
+// response produces anything the caller observes (text, reasoning, or tool call).
 type wire interface {
-	call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), started *bool) (Response, error)
+	call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), onStart func()) (Response, error)
+}
+
+// defaultJitter applies +/- 20% jitter to a retry delay.
+func defaultJitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	factor := 0.8 + 0.4*rand.Float64()
+	return time.Duration(float64(d) * factor)
 }
 
 // New is a Client of the models, the first the primary.
@@ -133,7 +160,14 @@ func New(models []resolve.Settings, opts Options) (*Client, error) {
 	if len(models) == 0 {
 		return nil, errors.New("model client: no model")
 	}
-	c := &Client{http: opts.HTTPClient, maxRetries: opts.MaxRetries, backoff: opts.Backoff}
+	c := &Client{
+		http:         opts.HTTPClient,
+		maxRetries:   opts.MaxRetries,
+		backoff:      opts.Backoff,
+		maxRetryWait: opts.MaxRetryWait,
+		now:          time.Now,
+		jitter:       defaultJitter,
+	}
 	if c.http == nil {
 		c.http = &http.Client{}
 	}
@@ -145,6 +179,9 @@ func New(models []resolve.Settings, opts Options) (*Client, error) {
 	}
 	if c.backoff <= 0 {
 		c.backoff = 200 * time.Millisecond
+	}
+	if c.maxRetryWait <= 0 {
+		c.maxRetryWait = 15 * time.Second
 	}
 	for _, s := range models {
 		if s.Type.Harness() {
@@ -185,12 +222,33 @@ func (c *Client) Stream(ctx context.Context, req Request, on func(Delta)) (Respo
 	for _, m := range c.members {
 		for attempt := 0; ; attempt++ {
 			started := false
-			resp, err := m.wire.call(ctx, c.http, m.settings, withCap(req, m.settings), on, &started)
+			ttftRecorded := false
+			startTime := c.now()
+			onStart := func() {
+				started = true
+				if !ttftRecorded {
+					ttftRecorded = true
+					recordModelTTFT(m.settings, c.now().Sub(startTime))
+				}
+			}
+			wrappedOn := func(d Delta) {
+				onStart()
+				on(d)
+			}
+			resp, err := m.wire.call(ctx, c.http, m.settings, withCap(req, m.settings), wrappedOn, onStart)
+			duration := c.now().Sub(startTime)
 			if err == nil {
 				resp.Model = m.settings.Model
 				resp.Usage = price(resp.Usage, resp.cache, m.settings)
+				stopReason := string(resp.StopReason)
+				if stopReason == "" {
+					stopReason = "unknown"
+				}
+				recordModelRequest(m.settings, "ok", stopReason, duration)
+				recordModelTokens(m.settings, resp.Usage)
 				return resp, nil
 			}
+			recordModelRequest(m.settings, classifyOutcome(ctx, err, started), "", duration)
 			if ctx.Err() != nil {
 				return Response{}, ctx.Err()
 			}
@@ -201,7 +259,13 @@ func (c *Client) Stream(ctx context.Context, req Request, on func(Delta)) (Respo
 				return Response{}, &OverflowError{Model: m.settings.Model, Err: err}
 			}
 			if Retryable(err) && attempt < c.maxRetries {
-				if err := sleep(ctx, c.delay(attempt)); err != nil {
+				wait, retry, reason := c.retryDelay(err, attempt)
+				recordModelRetry(m.settings, reason)
+				if !retry {
+					failures = append(failures, fmt.Errorf("%s: %w", m.settings.Model, err))
+					break
+				}
+				if err := sleep(ctx, wait); err != nil {
 					return Response{}, err
 				}
 				continue
@@ -214,6 +278,39 @@ func (c *Client) Stream(ctx context.Context, req Request, on func(Delta)) (Respo
 		return Response{}, failures[0]
 	}
 	return Response{}, fmt.Errorf("all %d models failed: %w", len(c.members), errors.Join(failures...))
+}
+
+func classifyOutcome(ctx context.Context, err error, started bool) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case ctx.Err() != nil:
+		return "canceled"
+	case started:
+		return "mid_stream_error"
+	case IsContextOverflow(err):
+		return "overflow"
+	default:
+		var api *APIError
+		if errors.As(err, &api) && (api.Status == http.StatusTooManyRequests || api.Code == "rate_limit_exceeded") {
+			return "rate_limit"
+		}
+		return "error"
+	}
+}
+
+func (c *Client) retryDelay(err error, attempt int) (wait time.Duration, retry bool, reason string) {
+	var api *APIError
+	if errors.As(err, &api) && !api.RetryAt.IsZero() {
+		d := api.RetryAt.Sub(c.now())
+		if d > c.maxRetryWait {
+			return 0, false, "retry_after_exceeded"
+		}
+		if d > 0 {
+			return min(max(d, c.delay(attempt)), c.maxRetryWait), true, "retry_after"
+		}
+	}
+	return min(max(c.jitter(c.delay(attempt)), 0), 10*time.Second), true, "backoff"
 }
 
 func (c *Client) delay(attempt int) time.Duration {

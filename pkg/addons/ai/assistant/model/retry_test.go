@@ -24,6 +24,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 )
 
 func TestRetryAt(t *testing.T) {
@@ -128,4 +133,168 @@ func TestPostKeepsWhenToRetry(t *testing.T) {
 			t.Fatalf("a 429 is no longer retryable: %v", err)
 		}
 	}
+}
+
+func TestRetryDelay(t *testing.T) {
+	now := time.Date(2026, 12, 31, 3, 0, 0, 0, time.UTC)
+	c, err := New([]resolve.Settings{settings("m", "http://example.com", aiv1alpha1.ModelWireChat)}, Options{
+		Backoff:      200 * time.Millisecond,
+		MaxRetryWait: 15 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.now = func() time.Time { return now }
+	c.jitter = func(d time.Duration) time.Duration { return d + 50*time.Millisecond }
+
+	t.Run("RetryAt within MaxRetryWait honored", func(t *testing.T) {
+		wait, retry, reason := c.retryDelay(&APIError{Status: 429, RetryAt: now.Add(2 * time.Second)}, 0)
+		if !retry || reason != "retry_after" || wait != 2*time.Second {
+			t.Fatalf("got (%v, %v, %q), want (2s, true, retry_after)", wait, retry, reason)
+		}
+	})
+	t.Run("RetryAt shorter than backoff uses backoff floor", func(t *testing.T) {
+		wait, retry, reason := c.retryDelay(&APIError{Status: 429, RetryAt: now.Add(50 * time.Millisecond)}, 0)
+		if !retry || reason != "retry_after" || wait != 200*time.Millisecond {
+			t.Fatalf("got (%v, %v, %q), want (200ms, true, retry_after)", wait, retry, reason)
+		}
+	})
+	t.Run("RetryAt exceeding MaxRetryWait fails over immediately", func(t *testing.T) {
+		wait, retry, reason := c.retryDelay(&APIError{Status: 429, RetryAt: now.Add(30 * time.Second)}, 0)
+		if retry || reason != "retry_after_exceeded" || wait != 0 {
+			t.Fatalf("got (%v, %v, %q), want (0, false, retry_after_exceeded)", wait, retry, reason)
+		}
+	})
+	t.Run("past RetryAt falls back to jittered backoff", func(t *testing.T) {
+		wait, retry, reason := c.retryDelay(&APIError{Status: 429, RetryAt: now.Add(-time.Second)}, 0)
+		if !retry || reason != "backoff" || wait != 250*time.Millisecond {
+			t.Fatalf("got (%v, %v, %q), want (250ms, true, backoff)", wait, retry, reason)
+		}
+	})
+	t.Run("jittered backoff capped at 10s", func(t *testing.T) {
+		c.jitter = func(d time.Duration) time.Duration { return d + 2*time.Second }
+		wait, retry, reason := c.retryDelay(&APIError{Status: 500}, 10)
+		if !retry || reason != "backoff" || wait != 10*time.Second {
+			t.Fatalf("got (%v, %v, %q), want (10s, true, backoff)", wait, retry, reason)
+		}
+	})
+	t.Run("default MaxRetryWait is 15s", func(t *testing.T) {
+		d, err := New([]resolve.Settings{settings("m", "http://example.com", aiv1alpha1.ModelWireChat)}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.maxRetryWait != 15*time.Second {
+			t.Fatalf("default maxRetryWait = %v, want 15s", d.maxRetryWait)
+		}
+	})
+}
+
+func TestStreamRetryAfterBehavior(t *testing.T) {
+	statusRetryAfter := func(code int, retryAfter, body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", retryAfter)
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+
+	t.Run("honors RetryAt within MaxRetryWait", func(t *testing.T) {
+		const prov = aiv1alpha1.ModelProviderType("retry-test-honor")
+		before := testutil.ToFloat64(modelRetriesTotal.WithLabelValues(string(prov), "chat", "retry_after"))
+		f := &fake{replies: []func(http.ResponseWriter){
+			statusRetryAfter(429, "1", `{"error":{"message":"slow down"}}`),
+			sse(`{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`, `[DONE]`),
+		}}
+		s := settings("primary", serve(t, f), aiv1alpha1.ModelWireChat)
+		s.Type = prov
+		c, err := New([]resolve.Settings{s}, Options{Backoff: 10 * time.Millisecond, MaxRetryWait: 5 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		resp, err := c.Stream(context.Background(), request(), nil)
+		elapsed := time.Since(start)
+		if err != nil || resp.Content != "ok" || f.calls.Load() != 2 {
+			t.Fatalf("resp %+v err %v calls %d", resp, err, f.calls.Load())
+		}
+		if elapsed < 200*time.Millisecond {
+			t.Fatalf("expected wait close to Retry-After (~1s), elapsed %v", elapsed)
+		}
+		if got := testutil.ToFloat64(modelRetriesTotal.WithLabelValues(string(prov), "chat", "retry_after")) - before; got != 1 {
+			t.Fatalf("retry_after counter delta = %v, want 1", got)
+		}
+	})
+
+	t.Run("fast failover when RetryAt exceeds MaxRetryWait", func(t *testing.T) {
+		const prov = aiv1alpha1.ModelProviderType("retry-test-failover")
+		before := testutil.ToFloat64(modelRetriesTotal.WithLabelValues(string(prov), "chat", "retry_after_exceeded"))
+		primary := &fake{replies: []func(http.ResponseWriter){
+			statusRetryAfter(429, "60", `{"error":{"message":"quota window"}}`),
+		}}
+		secondary := &fake{replies: []func(http.ResponseWriter){
+			sse(`{"choices":[{"delta":{"content":"fallback"},"finish_reason":"stop"}]}`, `[DONE]`),
+		}}
+		s1 := settings("primary", serve(t, primary), aiv1alpha1.ModelWireChat)
+		s1.Type = prov
+		s2 := settings("secondary", serve(t, secondary), aiv1alpha1.ModelWireChat)
+		s2.Type = prov
+		c, err := New([]resolve.Settings{s1, s2}, Options{MaxRetries: 2, Backoff: time.Millisecond, MaxRetryWait: 2 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		resp, err := c.Stream(context.Background(), request(), nil)
+		elapsed := time.Since(start)
+		if err != nil || resp.Model != "secondary" || resp.Content != "fallback" {
+			t.Fatalf("resp %+v err %v", resp, err)
+		}
+		if primary.calls.Load() != 1 || secondary.calls.Load() != 1 {
+			t.Fatalf("calls primary=%d secondary=%d, want 1/1", primary.calls.Load(), secondary.calls.Load())
+		}
+		if elapsed > time.Second {
+			t.Fatalf("failover was not immediate: %v", elapsed)
+		}
+		if got := testutil.ToFloat64(modelRetriesTotal.WithLabelValues(string(prov), "chat", "retry_after_exceeded")) - before; got != 1 {
+			t.Fatalf("retry_after_exceeded counter delta = %v, want 1", got)
+		}
+	})
+
+	t.Run("single model preserves RetryAfterPhrase on RetryAt exceeding MaxRetryWait", func(t *testing.T) {
+		f := &fake{replies: []func(http.ResponseWriter){
+			statusRetryAfter(429, "120", `{"error":{"message":"quota exhausted"}}`),
+		}}
+		c, err := New([]resolve.Settings{settings("primary", serve(t, f), aiv1alpha1.ModelWireChat)}, Options{MaxRetries: 2, MaxRetryWait: 5 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Stream(context.Background(), request(), nil)
+		if err == nil || !strings.Contains(err.Error(), RetryAfterPhrase) || f.calls.Load() != 1 {
+			t.Fatalf("err = %v after %d calls, want RetryAfterPhrase and 1 call", err, f.calls.Load())
+		}
+	})
+
+	t.Run("context cancellation during RetryAt sleep", func(t *testing.T) {
+		f := &fake{replies: []func(http.ResponseWriter){
+			statusRetryAfter(429, "10", `{"error":{"message":"wait"}}`),
+		}}
+		c, err := New([]resolve.Settings{settings("primary", serve(t, f), aiv1alpha1.ModelWireChat)}, Options{MaxRetries: 2, Backoff: time.Millisecond, MaxRetryWait: 15 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err = c.Stream(ctx, request(), nil)
+		elapsed := time.Since(start)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("cancellation did not abort sleep promptly: %v", elapsed)
+		}
+		if f.calls.Load() != 1 {
+			t.Fatalf("calls = %d, want 1", f.calls.Load())
+		}
+	})
 }

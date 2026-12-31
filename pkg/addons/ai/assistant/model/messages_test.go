@@ -510,3 +510,40 @@ func TestMessagesPromptCaching(t *testing.T) {
 		}
 	})
 }
+
+func TestMessagesStopReasons(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want StopReason
+	}{
+		{raw: "end_turn", want: StopReasonEndTurn},
+		{raw: "stop_sequence", want: StopReasonEndTurn},
+		{raw: "tool_use", want: StopReasonToolUse},
+		{raw: "max_tokens", want: StopReasonMaxTokens},
+		{raw: "model_context_window_exceeded", want: StopReasonMaxTokens},
+		{raw: "refusal", want: StopReasonRefusal},
+		{raw: "unknown_future_reason", want: ""},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			f := &fake{replies: []func(http.ResponseWriter){sse(
+				`{"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}`,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`,
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"message_delta","delta":{"stop_reason":"`+tc.raw+`"},"usage":{"output_tokens":2}}`,
+				`{"type":"message_stop"}`,
+			)}}
+			c, err := New([]resolve.Settings{anthropic("claude-x", serve(t, f))}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.Stream(context.Background(), request(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StopReason != tc.want {
+				t.Fatalf("StopReason = %q, want %q", resp.StopReason, tc.want)
+			}
+		})
+	}
+}

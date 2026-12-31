@@ -29,10 +29,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
+	sdkmetrics "github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
 )
 
 // fake is an OpenAI-shaped server that answers each request with the next
@@ -880,5 +884,290 @@ func TestPrice(t *testing.T) {
 				t.Fatalf("price = (%d, %q), want (%d, %q)", got.USDMicros, got.CostBasis, tc.wantMicro, tc.wantBasis)
 			}
 		})
+	}
+}
+
+func TestChatStopReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+		want   StopReason
+	}{
+		{
+			name: "stop maps to end_turn",
+			chunks: []string{
+				`{"choices":[{"delta":{"content":"hi"}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonEndTurn,
+		},
+		{
+			name: "length maps to max_tokens",
+			chunks: []string{
+				`{"choices":[{"delta":{"content":"cut"},"finish_reason":"length"}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonMaxTokens,
+		},
+		{
+			name: "content_filter maps to refusal",
+			chunks: []string{
+				`{"choices":[{"delta":{},"finish_reason":"content_filter"}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonRefusal,
+		},
+		{
+			name: "tool_calls maps to tool_use",
+			chunks: []string{
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"look","arguments":"{}"}}]}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonToolUse,
+		},
+		{
+			name: "function_call maps to tool_use",
+			chunks: []string{
+				`{"choices":[{"delta":{},"finish_reason":"function_call"}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonToolUse,
+		},
+		{
+			name: "last non-empty finish_reason wins",
+			chunks: []string{
+				`{"choices":[{"delta":{"content":"a"},"finish_reason":"stop"}]}`,
+				`{"choices":[{"delta":{"content":"b"},"finish_reason":""}]}`,
+				`{"choices":[{"delta":{"content":"c"},"finish_reason":"length"}]}`,
+				`{"choices":[{"delta":{},"finish_reason":null}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonMaxTokens,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fake{replies: []func(http.ResponseWriter){sse(tc.chunks...)}}
+			c, err := New([]resolve.Settings{settings("m", serve(t, f), aiv1alpha1.ModelWireChat)}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.Stream(context.Background(), request(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StopReason != tc.want {
+				t.Fatalf("StopReason = %q, want %q", resp.StopReason, tc.want)
+			}
+		})
+	}
+}
+
+func TestResponsesStopReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		events []string
+		want   StopReason
+	}{
+		{
+			name: "completed without tool calls maps to end_turn",
+			events: []string{
+				`{"type":"response.output_text.delta","delta":"ok"}`,
+				`{"type":"response.completed","response":{}}`,
+			},
+			want: StopReasonEndTurn,
+		},
+		{
+			name: "completed with tool calls maps to tool_use",
+			events: []string{
+				`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc1","call_id":"call_1","name":"look","arguments":"{}"}}`,
+				`{"type":"response.completed","response":{}}`,
+			},
+			want: StopReasonToolUse,
+		},
+		{
+			name: "incomplete defaults to max_tokens",
+			events: []string{
+				`{"type":"response.output_text.delta","delta":"partial"}`,
+				`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}`,
+			},
+			want: StopReasonMaxTokens,
+		},
+		{
+			name: "incomplete without details maps to max_tokens",
+			events: []string{
+				`{"type":"response.incomplete","response":{}}`,
+			},
+			want: StopReasonMaxTokens,
+		},
+		{
+			name: "incomplete content_filter maps to refusal",
+			events: []string{
+				`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}`,
+			},
+			want: StopReasonRefusal,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fake{replies: []func(http.ResponseWriter){sse(tc.events...)}}
+			c, err := New([]resolve.Settings{settings("m", serve(t, f), aiv1alpha1.ModelWireResponses)}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.Stream(context.Background(), request(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StopReason != tc.want {
+				t.Fatalf("StopReason = %q, want %q", resp.StopReason, tc.want)
+			}
+		})
+	}
+}
+
+func histogramSampleCount(t *testing.T, metricName string, labels map[string]string) uint64 {
+	t.Helper()
+	g, ok := sdkmetrics.Registry.(prometheus.Gatherer)
+	if !ok {
+		t.Fatalf("sdkmetrics.Registry does not implement prometheus.Gatherer")
+	}
+	mfs, err := g.Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != metricName {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			if len(m.GetLabel()) != len(labels) {
+				continue
+			}
+			match := true
+			for _, lp := range m.GetLabel() {
+				if labels[lp.GetName()] != lp.GetValue() {
+					match = false
+					break
+				}
+			}
+			if match {
+				return m.GetHistogram().GetSampleCount()
+			}
+		}
+	}
+	return 0
+}
+
+func TestModelMetrics(t *testing.T) {
+	registerMetrics()
+
+	// Ensure low-cardinality labels only and registration on sdkmetrics.Registry.
+	g, ok := sdkmetrics.Registry.(prometheus.Gatherer)
+	if !ok {
+		t.Fatal("sdkmetrics.Registry does not implement prometheus.Gatherer")
+	}
+
+	const prov = aiv1alpha1.ModelProviderType("metrics-test-provider")
+	s := settings("m-secret-model-name", "", aiv1alpha1.ModelWireChat)
+	s.Type = prov
+
+	reqBefore := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "ok", "end_turn"))
+	toolReqBefore := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "ok", "tool_use"))
+	errReqBefore := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "rate_limit", ""))
+	retryBackoffBefore := testutil.ToFloat64(modelRetriesTotal.WithLabelValues(string(prov), "chat", "backoff"))
+	inTokBefore := testutil.ToFloat64(modelTokensTotal.WithLabelValues(string(prov), "chat", "input"))
+	outTokBefore := testutil.ToFloat64(modelTokensTotal.WithLabelValues(string(prov), "chat", "output"))
+	crTokBefore := testutil.ToFloat64(modelTokensTotal.WithLabelValues(string(prov), "chat", "cache_read"))
+	ttftBefore := histogramSampleCount(t, "railgrid_ai_model_ttft_seconds", map[string]string{"provider": string(prov), "wire": "chat"})
+	durOkBefore := histogramSampleCount(t, "railgrid_ai_model_request_duration_seconds", map[string]string{"provider": string(prov), "wire": "chat", "outcome": "ok"})
+	durRLBefore := histogramSampleCount(t, "railgrid_ai_model_request_duration_seconds", map[string]string{"provider": string(prov), "wire": "chat", "outcome": "rate_limit"})
+
+	f := &fake{replies: []func(http.ResponseWriter){
+		status(429, `{"error":{"message":"slow down","code":"rate_limit_exceeded"}}`),
+		sse(
+			`{"choices":[{"delta":{"content":"a"}}]}`,
+			`{"choices":[{"delta":{"content":"b"}}]}`,
+			`{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":40}}}`,
+			`[DONE]`,
+		),
+		// Tool-call-only response: TTFT must still be observed once.
+		sse(
+			`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"look","arguments":"{"}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}`,
+			`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+			`[DONE]`,
+		),
+	}}
+	s.BaseURL = serve(t, f)
+	c, err := New([]resolve.Settings{s}, Options{MaxRetries: 1, Backoff: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Stream(context.Background(), request(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Stream(context.Background(), request(), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "ok", "end_turn")) - reqBefore; got != 1 {
+		t.Fatalf("ok/end_turn requests delta = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "ok", "tool_use")) - toolReqBefore; got != 1 {
+		t.Fatalf("ok/tool_use requests delta = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "rate_limit", "")) - errReqBefore; got != 1 {
+		t.Fatalf("rate_limit requests delta = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(modelRetriesTotal.WithLabelValues(string(prov), "chat", "backoff")) - retryBackoffBefore; got != 1 {
+		t.Fatalf("backoff retries delta = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(modelTokensTotal.WithLabelValues(string(prov), "chat", "input")) - inTokBefore; got != 100 {
+		t.Fatalf("input tokens delta = %v, want 100", got)
+	}
+	if got := testutil.ToFloat64(modelTokensTotal.WithLabelValues(string(prov), "chat", "output")) - outTokBefore; got != 20 {
+		t.Fatalf("output tokens delta = %v, want 20", got)
+	}
+	if got := testutil.ToFloat64(modelTokensTotal.WithLabelValues(string(prov), "chat", "cache_read")) - crTokBefore; got != 40 {
+		t.Fatalf("cache_read tokens delta = %v, want 40", got)
+	}
+	if got := histogramSampleCount(t, "railgrid_ai_model_ttft_seconds", map[string]string{"provider": string(prov), "wire": "chat"}) - ttftBefore; got != 2 {
+		t.Fatalf("ttft sample count delta = %d, want 2 (once per response, including tool-call-only)", got)
+	}
+	if got := histogramSampleCount(t, "railgrid_ai_model_request_duration_seconds", map[string]string{"provider": string(prov), "wire": "chat", "outcome": "ok"}) - durOkBefore; got != 2 {
+		t.Fatalf("duration ok sample count delta = %d, want 2", got)
+	}
+	if got := histogramSampleCount(t, "railgrid_ai_model_request_duration_seconds", map[string]string{"provider": string(prov), "wire": "chat", "outcome": "rate_limit"}) - durRLBefore; got != 1 {
+		t.Fatalf("duration rate_limit sample count delta = %d, want 1", got)
+	}
+
+	// Verify none of our model metrics expose high-cardinality labels.
+	mfs, err := g.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFound := 0
+	for _, mf := range mfs {
+		if !strings.HasPrefix(mf.GetName(), "railgrid_ai_model_") {
+			continue
+		}
+		wantFound++
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				switch lp.GetName() {
+				case "model", "sessionID", "session_id", "cluster":
+					t.Fatalf("metric %s has disallowed high-cardinality label %q", mf.GetName(), lp.GetName())
+				}
+			}
+		}
+	}
+	if wantFound != 5 {
+		t.Fatalf("found %d railgrid_ai_model_* metric families, want 5", wantFound)
+	}
+
+	// Empty provider/wire default to "unknown" / "chat".
+	if p, w := metricLabels(resolve.Settings{}); p != "unknown" || w != "chat" {
+		t.Fatalf("metricLabels(empty) = (%q, %q), want (unknown, chat)", p, w)
 	}
 }
