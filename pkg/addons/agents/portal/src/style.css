@@ -6799,7 +6799,7 @@ railgrid-addon-agents .agents-monorepo-grid {
 railgrid-addon-agents .agents-monorepo-grid__full {
   grid-column: 1 / -1;
 }
-@media (max-width: 640px) {
+@container ai-workbench-pane (max-width: 640px) {
   railgrid-addon-agents .agents-monorepo-grid {
     grid-template-columns: minmax(0, 1fr);
   }

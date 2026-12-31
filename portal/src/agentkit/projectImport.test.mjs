@@ -187,4 +187,22 @@ test('registerExistingCodeRepository matches Railgrid-created CRs without spec.o
   }, { connectionRef: 'gh', owner: 'acme', repo: 'Monorepo', connectionOwner: 'different-org' })
   assert.equal(created, true)
   assert.equal(noMatch.ref, 'monorepo')
+
+  // Does NOT let connectionOwner override an explicit status.htmlURL owner mismatch.
+  let createdMismatch = false
+  const mismatch = await registerExistingCodeRepository({
+    listRepositories: async () => [
+      {
+        metadata: { name: 'other-org-mono' },
+        spec: { connectionRef: 'gh', name: 'Monorepo' },
+        status: { htmlURL: 'https://github.com/other-org/Monorepo' },
+      },
+    ],
+    createRepository: async manifest => {
+      createdMismatch = true
+      return manifest
+    },
+  }, { connectionRef: 'gh', owner: 'acme', repo: 'Monorepo', connectionOwner: 'acme' })
+  assert.equal(createdMismatch, true)
+  assert.equal(mismatch.ref, 'monorepo')
 })

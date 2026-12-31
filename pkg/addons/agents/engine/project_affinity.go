@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
-	"regexp"
 	"strings"
 	"time"
 
@@ -181,8 +180,6 @@ func unwrapToolArguments(obj map[string]any) map[string]any {
 	return obj
 }
 
-var httpErrorStatusRE = regexp.MustCompile(`(?i)\bHTTP\s+[45]\d\d\b`)
-
 func extractProjectSignal(rawName string, args any, result any) (toolProjectSignal, bool) {
 	shortName, ok := appsToolShortName(rawName)
 	if !ok {
@@ -232,15 +229,7 @@ func isProjectConflictCode(code string) bool {
 }
 
 func isProjectToolResultErrorText(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return false
-	}
-	if httpErrorStatusRE.MatchString(trimmed) {
-		return true
-	}
-	return strings.Contains(trimmed, "OwnedBySiblingProject") ||
-		strings.Contains(trimmed, "OutsideProjectClosure")
+	return strings.TrimSpace(raw) != ""
 }
 
 func extractMCPText(raw any) string {
@@ -268,6 +257,9 @@ func extractMCPText(raw any) string {
 func isProjectToolResultError(raw any, obj map[string]any) bool {
 	if obj == nil {
 		return isProjectToolResultErrorText(extractMCPText(raw))
+	}
+	if isErr, ok := obj["isError"].(bool); ok && isErr {
+		return true
 	}
 	if errVal, ok := obj["error"]; ok && errVal != nil {
 		switch v := errVal.(type) {

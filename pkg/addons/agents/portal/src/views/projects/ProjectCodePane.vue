@@ -307,6 +307,9 @@ async function selectFile(path: string, opts: { preserveMenu?: boolean; preserve
     highlightRange.value = null
     pendingScrollLine.value = null
   }
+  if (!opts.preserveHighlight && !opts.preserveMenu) {
+    pendingOpenRequest.value = null
+  }
   selectedPath.value = path
   focusedTreePath.value = path
   fileError.value = ''
@@ -375,9 +378,8 @@ async function loadFiles(opts: { skipView?: boolean } = {}): Promise<void> {
   error.value = ''
 
   try {
-    const shouldFetchView = !opts.skipView && viewLoadedForProject.value !== targetProject
+    const shouldFetchView = !opts.skipView
     const currentViewSerial = shouldFetchView ? ++viewSerial : 0
-    if (shouldFetchView) viewLoadedForProject.value = targetProject
     const scopeOpt = workspaceScope.value === 'workspace' ? { scope: 'workspace' as const } : undefined
     const [res, viewRes] = await Promise.all([
       scopeOpt ? listProjectFiles(props.api.ctx, targetProject, scopeOpt) : listProjectFiles(props.api.ctx, targetProject),
@@ -387,7 +389,8 @@ async function loadFiles(opts: { skipView?: boolean } = {}): Promise<void> {
       if (viewRes) {
         projectPath.value = viewRes.repository?.path?.trim() || '.'
         projectHasIncludePaths.value = Boolean(viewRes.repository?.includePaths?.length)
-      } else if (viewLoadedForProject.value === targetProject) {
+        viewLoadedForProject.value = targetProject
+      } else {
         viewLoadedForProject.value = ''
       }
     }
@@ -917,8 +920,10 @@ watch(() => props.openRequest, req => {
   }
 }, { immediate: true })
 
-watch([() => props.projectName, () => props.active, () => props.refreshTick], ([name, active]) => {
-  if (name && active) void loadFiles()
+watch([() => props.projectName, () => props.active, () => props.refreshTick], ([name, active], prev) => {
+  if (!name || !active) return
+  if (!prev?.length && loading.value) return
+  void loadFiles()
 }, { immediate: true })
 
 onMounted(() => {

@@ -382,7 +382,8 @@ async function loadBranches(force = false) {
   }))
 }
 
-function onCreatedHosted(projectName: string, meta?: { imported?: boolean }) {
+function onCreatedHosted(projectName: string, meta?: { imported?: boolean; batchCount?: number; partialFailure?: boolean }) {
+  if (meta?.partialFailure) return
   emit('update:modelValue', null)
   if (meta?.imported) emit('imported-hosted-project', projectName)
   else emit('select-hosted-project', projectName)

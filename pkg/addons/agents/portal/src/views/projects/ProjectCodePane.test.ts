@@ -570,6 +570,52 @@ describe('ProjectCodePane defaults', () => {
     expect(codePaneSource).toContain('onDropzoneDragEnter($event, defaultUploadDir)')
     expect(codePaneSource).toContain('onDropzoneDrop($event, defaultUploadDir)')
   })
+
+  it('refreshes project view on loadFiles(), guards concurrent view fetches, and clears pendingOpenRequest on manual file click', async () => {
+    let resolveFirstView!: (val: unknown) => void
+    let viewCalls = 0
+    const getProjectView = vi.fn().mockImplementation(() => {
+      viewCalls += 1
+      if (viewCalls === 1) return new Promise(resolve => { resolveFirstView = resolve })
+      return Promise.resolve({ repository: { path: 'apps/web', includePaths: ['packages/ui/**'] } })
+    })
+    const listProjectFiles = vi.fn(async () => ({
+      files: [
+        { path: 'apps/web/src/main.ts', ownership: 'owned' },
+        { path: 'apps/web/README.md', ownership: 'owned' },
+      ],
+    }))
+    const readProjectFile = vi.fn(async (_ctx: unknown, _name: string, p: string) => ({ path: p, content: 'ok', version: 'v1' }))
+
+    const state = mountCodePane({
+      active: true,
+      listProjectFiles,
+      readProjectFile,
+      getProjectView,
+    })
+
+    // First loadFiles() has view in-flight; a second concurrent loadFiles() must ALSO fetch view (not skip via premature cache).
+    const secondLoad = state.loadFiles()
+    expect(getProjectView).toHaveBeenCalledTimes(2)
+    await secondLoad
+    resolveFirstView({ repository: { path: 'apps/stale' } })
+    await Promise.resolve()
+    // Latest view wins; stale first view must not overwrite projectPath.
+    expect(state.projectPath.value).toBe('apps/web')
+    expect(state.defaultUploadDir.value).toBe('apps/web')
+
+    // Subsequent refreshTick / loadFiles() re-fetches projectView so Settings changes apply.
+    getProjectView.mockResolvedValueOnce({ repository: { path: 'apps/portal', includePaths: [] } })
+    await state.loadFiles()
+    expect(getProjectView).toHaveBeenCalledTimes(3)
+    expect(state.projectPath.value).toBe('apps/portal')
+    expect(state.defaultUploadDir.value).toBe('apps/portal')
+
+    // Manual selectFile clears stale pendingOpenRequest.
+    state.pendingOpenRequest.value = { nonce: 42, path: 'apps/missing.ts', startLine: 1 }
+    await state.selectFile('apps/web/README.md')
+    expect(state.pendingOpenRequest.value).toBeNull()
+  })
 })
 
 function mountCodePane(overrides: {
@@ -626,7 +672,7 @@ function mountCodePane(overrides: {
     'highlightCodeLines', 'ancestorDirs', 'buildCodeTree', 'flattenCodeTree',
     'pickDefaultCodeFile', 'defineProps',
     `${compiled}
-    return { wordWrap, files, filesTruncated, filesLimit, defaultUploadDir, dropTargetDir, isDirWritable, onDropzoneDragOver, onDropzoneDrop, workspaceScope, showScopeToggle, setWorkspaceScope, fileOwnershipLabel, isReadOnlyEntry, selectedPath, isLineHighlighted, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite, selectFile, closeActiveFile, fileIsImage, fileBinary, imageUrl, imageActualSize }`,
+    return { wordWrap, files, filesTruncated, filesLimit, projectPath, defaultUploadDir, dropTargetDir, isDirWritable, onDropzoneDragOver, onDropzoneDrop, workspaceScope, showScopeToggle, setWorkspaceScope, fileOwnershipLabel, isReadOnlyEntry, selectedPath, pendingOpenRequest, isLineHighlighted, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite, loadFiles, selectFile, closeActiveFile, fileIsImage, fileBinary, imageUrl, imageActualSize }`,
   )(
     computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
     {}, {}, {}, {}, {}, {}, {}, {},
