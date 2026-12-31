@@ -564,18 +564,18 @@ func TestStartTurnSupersedesParkedHarnessQuestion(t *testing.T) {
 	f.onStart = func(req runner.StartRequest) (runner.Receipt, []runner.Event) {
 		if req.AttemptEpoch == 1 {
 			return runner.Receipt{
-				AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
-				Clarification: &runner.Clarification{ID: "q-1", Text: "Which suite?"},
-			}, []runner.Event{
-				event(1, runner.EventNeedsInput, "question", ""),
-			}
+					AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+					Clarification: &runner.Clarification{ID: "q-1", Text: "Which suite?"},
+				}, []runner.Event{
+					event(1, runner.EventNeedsInput, "question", ""),
+				}
 		}
 		return runner.Receipt{
-			AttemptEpoch: req.AttemptEpoch, Phase: runner.PhaseCompleted, SessionID: req.SessionID,
-		}, []runner.Event{
-			event(1, runner.EventProgress, "", `{"type":"result","result":"ran unit+int"}`),
-			event(2, runner.EventCompleted, "", ""),
-		}
+				AttemptEpoch: req.AttemptEpoch, Phase: runner.PhaseCompleted, SessionID: req.SessionID,
+			}, []runner.Event{
+				event(1, runner.EventProgress, "", `{"type":"result","result":"ran unit+int"}`),
+				event(2, runner.EventCompleted, "", ""),
+			}
 	}
 	e, st := newEngine(t, f)
 	ctx := context.Background()
@@ -665,18 +665,18 @@ func TestRespondAndStartTurnRaceDuringHarnessCancelParked(t *testing.T) {
 	f.onStart = func(req runner.StartRequest) (runner.Receipt, []runner.Event) {
 		if req.AttemptEpoch == 1 {
 			return runner.Receipt{
-				AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
-				Clarification: &runner.Clarification{ID: "q-1", Text: "Which suite?"},
-			}, []runner.Event{
-				event(1, runner.EventNeedsInput, "question", ""),
-			}
+					AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+					Clarification: &runner.Clarification{ID: "q-1", Text: "Which suite?"},
+				}, []runner.Event{
+					event(1, runner.EventNeedsInput, "question", ""),
+				}
 		}
 		return runner.Receipt{
-			AttemptEpoch: req.AttemptEpoch, Phase: runner.PhaseCompleted, SessionID: req.SessionID,
-		}, []runner.Event{
-			event(1, runner.EventProgress, "", `{"type":"result","result":"superseded-done"}`),
-			event(2, runner.EventCompleted, "", ""),
-		}
+				AttemptEpoch: req.AttemptEpoch, Phase: runner.PhaseCompleted, SessionID: req.SessionID,
+			}, []runner.Event{
+				event(1, runner.EventProgress, "", `{"type":"result","result":"superseded-done"}`),
+				event(2, runner.EventCompleted, "", ""),
+			}
 	}
 	f.onCancel = func(_ context.Context, _ runner.CancelRequest) (runner.Receipt, error) {
 		close(cancelEntered)

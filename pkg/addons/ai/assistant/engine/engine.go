@@ -195,6 +195,10 @@ type Engine struct {
 	mu      sync.Mutex
 	running map[string]*runner
 	wg      sync.WaitGroup
+
+	// respondStaleLeaseWait bounds how long Respond waits on a non-supersede
+	// lease before falling through to ResolveRequest (default 2s).
+	respondStaleLeaseWait time.Duration
 }
 
 // errShutdown cancels the turns of an Engine that is closing. Their leases
@@ -220,7 +224,7 @@ func New(cfg Config) (*Engine, error) {
 		cfg.CoalesceBytes = 2 << 10
 	}
 	base, stop := context.WithCancelCause(context.Background())
-	return &Engine{cfg: cfg, base: base, stop: stop, running: map[string]*runner{}}, nil
+	return &Engine{cfg: cfg, base: base, stop: stop, running: map[string]*runner{}, respondStaleLeaseWait: 2 * time.Second}, nil
 }
 
 // Close stops this Engine's turns without finishing them, for another
@@ -1055,7 +1059,8 @@ func (e *Engine) trySupersedeWaitingQuestion(ctx context.Context, session assist
 	if req == nil || req.Kind != assistant.RequestInput {
 		return false, nil
 	}
-	leased, err := e.cfg.Store.AcquireLease(ctx, scope.Cluster, active.ID, e.cfg.Worker, e.cfg.LeaseTTL)
+	leaseOwner := e.cfg.Worker + ":supersede:" + rand.Text()[:8]
+	leased, err := e.cfg.Store.AcquireLease(ctx, scope.Cluster, active.ID, leaseOwner, e.cfg.LeaseTTL)
 	if errors.Is(err, store.ErrLeaseHeld) || errors.Is(err, store.ErrTurnNotActive) {
 		return false, nil
 	}
@@ -1063,7 +1068,7 @@ func (e *Engine) trySupersedeWaitingQuestion(ctx context.Context, session assist
 		return false, err
 	}
 	releaseLease := func() {
-		_, _ = e.cfg.Store.ReleaseLease(context.WithoutCancel(ctx), leased.Cluster, leased.ID, e.cfg.Worker)
+		_, _ = e.cfg.Store.ReleaseLease(context.WithoutCancel(ctx), leased.Cluster, leased.ID, leaseOwner)
 	}
 	if leased.Status != assistant.TurnWaiting || leased.Trigger != "" || leased.CancelRequested {
 		releaseLease()
@@ -1170,6 +1175,10 @@ type SteerRequest struct {
 	TurnID          string
 	Content         string
 	ClientRequestID string
+	// AllowWaitingInput lets programmatic callers (such as a parent agent
+	// steering a delegated subagent) queue a steer item while the turn is
+	// parked on a RequestInput instead of rejecting with ErrTurnWaitingInput.
+	AllowWaitingInput bool
 }
 
 // Steer queues a message for the active turn, which takes it before its
@@ -1188,7 +1197,7 @@ func (e *Engine) Steer(ctx context.Context, scope assistant.Scope, viewer assist
 	if err != nil {
 		return assistant.Item{}, err
 	}
-	if active.Status == assistant.TurnWaiting {
+	if !req.AllowWaitingInput && active.Status == assistant.TurnWaiting {
 		if req := e.pendingWaitingRequest(ctx, scope, active); req != nil && req.Kind == assistant.RequestInput {
 			return assistant.Item{}, ErrTurnWaitingInput
 		}
@@ -1357,7 +1366,7 @@ func (e *Engine) Respond(ctx context.Context, scope assistant.Scope, viewer assi
 	if resolvedBy == "" {
 		resolvedBy = "system"
 	}
-	var heldLease bool
+	var heldLease, leaseTimedOut bool
 	leaseOwner := e.cfg.Worker + ":respond:" + rand.Text()[:8]
 	releaseLease := func() {
 		if heldLease {
@@ -1368,6 +1377,11 @@ func (e *Engine) Respond(ctx context.Context, scope assistant.Scope, viewer assi
 	defer releaseLease()
 	if request.Kind == assistant.RequestInput {
 		if turn, terr := e.cfg.Store.GetTurn(ctx, scope.Cluster, request.TurnID); terr == nil && turn.Status == assistant.TurnWaiting {
+			waitDur := e.respondStaleLeaseWait
+			if waitDur <= 0 {
+				waitDur = 2 * time.Second
+			}
+			staleDeadline := time.Now().Add(waitDur)
 			for {
 				_, lerr := e.cfg.Store.AcquireLease(ctx, scope.Cluster, turn.ID, leaseOwner, e.cfg.LeaseTTL)
 				if lerr == nil {
@@ -1382,6 +1396,15 @@ func (e *Engine) Respond(ctx context.Context, scope assistant.Scope, viewer assi
 				}
 				if curReq, rerr := e.cfg.Store.GetRequest(ctx, scope, requestID); rerr == nil && curReq.State != assistant.RequestPending {
 					return assistant.Request{}, store.ErrAlreadyResolved
+				}
+				if curTurn, gerr := e.cfg.Store.GetTurn(ctx, scope.Cluster, request.TurnID); gerr == nil {
+					if !curTurn.Status.Active() || curTurn.Status != assistant.TurnWaiting {
+						break
+					}
+					if !strings.Contains(curTurn.LeaseOwner, ":supersede:") && time.Now().After(staleDeadline) {
+						leaseTimedOut = true
+						break
+					}
 				}
 				select {
 				case <-ctx.Done():
@@ -1403,7 +1426,7 @@ func (e *Engine) Respond(ctx context.Context, scope assistant.Scope, viewer assi
 		return request, err
 	}
 	releaseLease()
-	if turn.Status == assistant.TurnWaiting {
+	if !leaseTimedOut && turn.Status == assistant.TurnWaiting {
 		e.resume(ctx, turn, decisionOf(request))
 	}
 	return request, nil

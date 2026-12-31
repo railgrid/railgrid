@@ -2749,3 +2749,35 @@ func TestStartTurnSupersedeSettlesOpenSubagents(t *testing.T) {
 		t.Fatalf("expected subagent EventItemCompleted (%d) before t1 EventTurnCompleted (%d)", subCompletedIdx, turnCompletedIdx)
 	}
 }
+
+func TestRespondFallsThroughOnStaleNonSupersedeLease(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("ask-1", tools.AskUserName, `{"question":"Which env?"}`), say("done"))
+	s := h.session(h.a, alice)
+	t1 := h.wait(h.start(h.a, s, "deploy", "req-1"), assistant.TurnWaiting)
+	pending, err := h.a.Requests(h.ctx(), h.scope, alice, s.ID, assistant.RequestPending)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v (err=%v)", pending, err)
+	}
+
+	// Simulate a parking worker that crashed after marking TurnWaiting but
+	// before releasing its non-supersede lease.
+	if _, err := h.store.AcquireLease(h.ctx(), h.scope.Cluster, t1.ID, "dead-worker", 30*time.Second); err != nil {
+		t.Fatalf("AcquireLease: %v", err)
+	}
+	h.a.respondStaleLeaseWait = 50 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(h.ctx(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	resolved, err := h.a.Respond(ctx, h.scope, alice, s.ID, pending[0].ID, Response{Answer: "staging"})
+	if err != nil {
+		t.Fatalf("Respond failed on stale non-supersede lease: %v", err)
+	}
+	if resolved.State != assistant.RequestResolved {
+		t.Fatalf("resolved state = %s, want resolved", resolved.State)
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("Respond waited too long on stale non-supersede lease: %v", elapsed)
+	}
+}
