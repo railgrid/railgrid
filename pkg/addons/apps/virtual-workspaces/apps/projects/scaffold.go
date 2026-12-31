@@ -63,7 +63,7 @@ func (s *Server) seedScaffold(ctx context.Context, call verbs.Call, p *appsv1alp
 	if s.opts.Files == nil || p == nil {
 		return 0, nil
 	}
-	return seed.ScaffoldSubpath(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), seedTemplate(t), s.opts.Fetch, subpathOptionsOf(p))
+	return seed.ScaffoldSubpath(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), seedTemplate(t), s.opts.Fetch, subpathOptionsOf(p))
 }
 
 // seedBuildWorkflow writes the Template's build workflow (disambiguated for
@@ -72,7 +72,7 @@ func (s *Server) seedBuildWorkflow(ctx context.Context, call verbs.Call, p *apps
 	if s.opts.Files == nil || p == nil {
 		return "", nil
 	}
-	return seed.BuildWorkflowSubpath(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), seedTemplate(t), s.opts.Fetch, subpathOptionsOf(p))
+	return seed.BuildWorkflowSubpath(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), seedTemplate(t), s.opts.Fetch, subpathOptionsOf(p))
 }
 
 // reseedScaffold is POST projects/{project}/scaffold: lay the Template's

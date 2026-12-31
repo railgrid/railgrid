@@ -291,6 +291,11 @@ func (s *FileStore) DeleteProject(ctx context.Context, scope Scope) error {
 	if err := s.DeleteSnapshots(ctx, scope); err != nil {
 		return err
 	}
+	// Never delete a shared SourceWorkspace checkout directory from a single
+	// Project's teardown; the SourceWorkspace controller's finalizer owns it.
+	if strings.TrimSpace(scope.SourceWorkspaceName) != "" {
+		return nil
+	}
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 	if err := ctx.Err(); err != nil {

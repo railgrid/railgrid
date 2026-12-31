@@ -318,7 +318,7 @@ func TestMonorepoRestoreAndViewAndCheckpoints(t *testing.T) {
 	}
 
 	// Add an initial file so SourceRevision > 0 (and NO workflow file yet).
-	scope := workspace.Scope{Cluster: testCluster, ProjectName: "web", ProjectUID: "uid-web"}
+	scope := workspace.Scope{Cluster: testCluster, ProjectName: "web", ProjectUID: "uid-web", SourceWorkspaceName: swName, SourceWorkspaceUID: "uid-sw"}
 	wr, err := f.files.WriteFile(f.ledgerCtx(), scope, workspace.WriteOptions{Path: "apps/web/index.html", Content: "<h1>v2</h1>"})
 	if err != nil {
 		t.Fatal(err)

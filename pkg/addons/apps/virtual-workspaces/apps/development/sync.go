@@ -229,6 +229,13 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 	if err != nil {
 		return nil, 0, err
 	}
+	if swName := strings.TrimSpace(p.Spec.SourceWorkspaceRef); swName != "" && reader != nil {
+		sw := &appsv1alpha1.SourceWorkspace{}
+		if getErr := reader.Get(ctx, client.ObjectKey{Name: swName}, sw); getErr == nil && sw.UID != "" {
+			scope.SourceWorkspaceName = sw.Name
+			scope.SourceWorkspaceUID = string(sw.UID)
+		}
+	}
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()

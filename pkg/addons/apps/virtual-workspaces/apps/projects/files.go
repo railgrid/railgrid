@@ -110,7 +110,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, call verbs.Ca
 	if !ok {
 		return
 	}
-	scope := scopeOf(call, p)
+	scope := scopeOf(ctx, call, p)
 	revision, err := files.SourceRevision(ctx, scope)
 	if err != nil {
 		verbs.WriteError(w, r, call, err)
@@ -171,7 +171,7 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request, call verbs.Cal
 		verbs.WriteError(w, r, call, verr)
 		return
 	}
-	content, err := files.ReadFile(ctx, scopeOf(call, p), workspace.ReadOptions{Path: filePath, MaxBytes: workspace.MaxReadMaxBytes})
+	content, err := files.ReadFile(ctx, scopeOf(ctx, call, p), workspace.ReadOptions{Path: filePath, MaxBytes: workspace.MaxReadMaxBytes})
 	if err != nil {
 		verbs.WriteError(w, r, call, fileError(err))
 		return
@@ -196,7 +196,7 @@ func (s *Server) readFileRaw(w http.ResponseWriter, r *http.Request, call verbs.
 		verbs.WriteError(w, r, call, verr)
 		return
 	}
-	f, meta, err := files.OpenVersionedFile(ctx, scopeOf(call, p), filePath)
+	f, meta, err := files.OpenVersionedFile(ctx, scopeOf(ctx, call, p), filePath)
 	if err != nil {
 		verbs.WriteError(w, r, call, fileError(err))
 		return
@@ -328,7 +328,7 @@ func (s *Server) writeFile(w http.ResponseWriter, r *http.Request, call verbs.Ca
 	if !createOnly {
 		opts.ExpectedVersion = expected
 	}
-	result, err := files.PutFile(ctx, scopeOf(call, p), opts)
+	result, err := files.PutFile(ctx, scopeOf(ctx, call, p), opts)
 	if err != nil {
 		verbs.WriteError(w, r, call, writeError(err, true))
 		return
@@ -359,7 +359,7 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request, call verbs.C
 		verbs.WriteError(w, r, call, verr)
 		return
 	}
-	if _, err := files.DeleteFile(ctx, scopeOf(call, p), workspace.DeleteOptions{Path: filePath, ExpectedVersion: expected}); err != nil {
+	if _, err := files.DeleteFile(ctx, scopeOf(ctx, call, p), workspace.DeleteOptions{Path: filePath, ExpectedVersion: expected}); err != nil {
 		var mutation *workspace.MutationError
 		if errors.As(err, &mutation) && mutation.Code == workspace.MutationErrorTargetNotFound {
 			verbs.WriteError(w, r, call, notFound("file not found"))
@@ -412,7 +412,7 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 	if !ok {
 		return
 	}
-	scope := scopeOf(call, p)
+	scope := scopeOf(ctx, call, p)
 	dir := strings.Trim(strings.TrimSpace(req.Dir), "/")
 
 	// Every target is checked before anything is written, so a refused

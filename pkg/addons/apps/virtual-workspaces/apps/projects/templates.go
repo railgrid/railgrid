@@ -532,7 +532,7 @@ func (s *Server) collectProjectTemplateEvidence(ctx context.Context, call verbs.
 		return evidence
 	}
 	ledCtx := withLedger(ctx, call.Workspace.Client)
-	scope := scopeOf(call, p)
+	scope := scopeOf(ctx, call, p)
 	listed, err := s.opts.Files.ListFiles(ledCtx, scope, workspace.ListOptions{})
 	if err != nil {
 		klog.FromContext(ctx).V(2).Info("Could not list project files for template assessment", "project", p.Name, "err", err.Error())

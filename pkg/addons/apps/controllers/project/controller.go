@@ -305,7 +305,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if err := c.Get(ctx, req.NamespacedName, &p); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	scope := workingCopy(string(req.ClusterName), &p)
+	scope := bindings.ResolveProjectScope(ctx, c, string(req.ClusterName), &p)
 	// The working copy's ledger is the Project's status, written through
 	// the same client.
 	ctx = appsworkspace.ContextWithLedger(ctx, projectledger.FromControllerClient(c))

@@ -222,7 +222,7 @@ func (s *Server) buildWorkflowCheckpoint(ctx context.Context, call verbs.Call, p
 		return cp
 	}
 	want := opts.EffectiveWorkflowFile(info.BuildWorkflowPath)
-	files, err := s.opts.Files.ListFiles(withLedger(ctx, call.Workspace.Client), scopeOf(call, p), workspace.ListOptions{})
+	files, err := s.opts.Files.ListFiles(withLedger(ctx, call.Workspace.Client), scopeOf(ctx, call, p), workspace.ListOptions{})
 	if err != nil || files.Truncated {
 		return cp
 	}

@@ -47,6 +47,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/scaffold"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
@@ -163,8 +164,11 @@ func (s *Server) Table() verbs.Table {
 }
 
 // scopeOf is the working copy of p in the workspace the call is for.
-func scopeOf(call verbs.Call, p *appsv1alpha1.Project) workspace.Scope {
-	return workspace.Scope{Cluster: call.Cluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
+// When p references a SourceWorkspace CR, it resolves the shared
+// <root>/sourceworkspaces/<cluster>/<sws>/<uid> directory so sibling Projects
+// share one tree with GitFileStore.
+func scopeOf(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) workspace.Scope {
+	return bindings.ResolveProjectScope(ctx, call.Workspace.Client, call.Cluster, p)
 }
 
 // sourceWorkspaceScope resolves the SourceWorkspaceScope for p by looking up

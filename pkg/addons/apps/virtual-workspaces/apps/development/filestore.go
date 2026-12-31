@@ -145,7 +145,13 @@ func (t *fileStoreAndGitTree) lookupCommit(scope Scope, swName string, revision 
 type fileStoreTree struct{ store *workspace.FileStore }
 
 func storeScope(scope Scope) workspace.Scope {
-	return workspace.Scope{Cluster: scope.Cluster, ProjectName: scope.Project, ProjectUID: string(scope.ProjectUID)}
+	return workspace.Scope{
+		Cluster:             scope.Cluster,
+		ProjectName:         scope.Project,
+		ProjectUID:          string(scope.ProjectUID),
+		SourceWorkspaceName: scope.SourceWorkspaceName,
+		SourceWorkspaceUID:  scope.SourceWorkspaceUID,
+	}
 }
 
 // treeError is the store's error in the terms of SourceTree.

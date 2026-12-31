@@ -200,7 +200,7 @@ func (s *Server) createOrImport(w http.ResponseWriter, r *http.Request, call ver
 	}
 	activation := aiskills.Activation{Enabled: true, Version: aiskills.ContentVersion(parsed.Content)}
 	metaPath := projectMetadataPath(p)
-	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), metaPath, aiskills.ScopeWorkspace, name, &activation); err != nil {
+	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), metaPath, aiskills.ScopeWorkspace, name, &activation); err != nil {
 		// A Skill the project cannot use is not left behind.
 		if derr := call.Workspace.Client.Delete(ctx, obj); derr != nil && !apierrors.IsNotFound(derr) {
 			klog.FromContext(ctx).Error(derr, "Removing a skill whose activation failed", "skill", name)
@@ -314,7 +314,7 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request, call verbs.Call)
 	}
 	activation := aiskills.Activation{Enabled: entry.Enabled, Version: aiskills.ContentVersion(parsed.Content)}
 	metaPath := projectMetadataPath(p)
-	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), metaPath, aiskills.ScopeWorkspace, name, &activation); err != nil {
+	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), metaPath, aiskills.ScopeWorkspace, name, &activation); err != nil {
 		verbs.WriteError(w, r, call, mutationErrorAt(err, metaPath))
 		return
 	}
@@ -370,7 +370,7 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request, call verbs.Call)
 		return
 	}
 	metaPath := projectMetadataPath(p)
-	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), metaPath, aiskills.ScopeWorkspace, name, nil); err != nil {
+	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), metaPath, aiskills.ScopeWorkspace, name, nil); err != nil {
 		verbs.WriteError(w, r, call, mutationErrorAt(err, metaPath))
 		return
 	}
@@ -413,7 +413,7 @@ func (s *Server) activate(w http.ResponseWriter, r *http.Request, call verbs.Cal
 	}
 	activation := aiskills.Activation{Enabled: req.Enabled, Version: entry.Version, Digest: entry.Digest}
 	metaPath := projectMetadataPath(p)
-	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), metaPath, entry.Scope, entry.PackagePath, &activation); err != nil {
+	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), metaPath, entry.Scope, entry.PackagePath, &activation); err != nil {
 		verbs.WriteError(w, r, call, mutationErrorAt(err, metaPath))
 		return
 	}

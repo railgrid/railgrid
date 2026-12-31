@@ -37,12 +37,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -174,6 +176,7 @@ func (l *Ledger) Update(ctx context.Context, scope workspace.Scope, mutate func(
 		}
 		err = l.projects.PatchStatus(ctx, scope.ProjectName, patch)
 		if err == nil {
+			l.mirrorSourceWorkspace(ctx, scope, current, next)
 			return next, nil
 		}
 		if apierrors.IsNotFound(err) {
@@ -534,8 +537,146 @@ func (c *controllerProjects) Get(ctx context.Context, name string) (*appsv1alpha
 	return project, nil
 }
 
+// sourceWorkspaceMirror is optionally implemented by Projects adapters backed
+// by a controller-runtime client so shared SourceWorkspace status stays in
+// sync with per-Project mutations (triggering sibling dev-sandbox resyncs).
+type sourceWorkspaceMirror interface {
+	GetSourceWorkspace(ctx context.Context, name string) (*appsv1alpha1.SourceWorkspace, error)
+	PatchSourceWorkspaceStatus(ctx context.Context, name string, patch []byte) error
+}
+
+func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scope, current, next workspace.LedgerRecord) {
+	swName := strings.TrimSpace(scope.SourceWorkspaceName)
+	if swName == "" {
+		return
+	}
+	mirror, ok := l.projects.(sourceWorkspaceMirror)
+	if !ok {
+		return
+	}
+	changedPaths := mutationChangedPaths(current, next)
+	if len(changedPaths) == 0 {
+		return
+	}
+	swUID := strings.TrimSpace(scope.SourceWorkspaceUID)
+	for attempt := 0; attempt < updateAttempts; attempt++ {
+		sw, err := mirror.GetSourceWorkspace(ctx, swName)
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return
+			}
+			klog.FromContext(ctx).Error(err, "read SourceWorkspace to mirror mutation", "sourceWorkspace", swName, "project", scope.ProjectName)
+			return
+		}
+		if swUID != "" && string(sw.UID) != swUID {
+			return
+		}
+		nextRev := sw.Status.SourceRevision + 1
+		if int64(next.SourceRevision) > nextRev {
+			nextRev = int64(next.SourceRevision)
+		}
+		uncommitted := mergeUniqueSorted(sw.Status.UncommittedPaths, changedPaths)
+		now := metav1.NewTime(l.clock())
+		patch, err := json.Marshal(map[string]any{
+			"metadata": map[string]any{"resourceVersion": sw.ResourceVersion},
+			"status": map[string]any{
+				"sourceRevision":   nextRev,
+				"lastChangedPaths": changedPaths,
+				"uncommittedPaths": nullIfEmpty(uncommitted),
+				"updatedAt":        &now,
+			},
+		})
+		if err != nil {
+			return
+		}
+		err = mirror.PatchSourceWorkspaceStatus(ctx, swName, patch)
+		if err == nil || apierrors.IsNotFound(err) {
+			return
+		}
+		if !apierrors.IsConflict(err) {
+			klog.FromContext(ctx).Error(err, "patch SourceWorkspace status for mutation", "sourceWorkspace", swName, "project", scope.ProjectName)
+			return
+		}
+	}
+}
+
+func mutationChangedPaths(current, next workspace.LedgerRecord) []string {
+	if next.SourceRevision <= current.SourceRevision && len(next.UncommittedPaths) == len(current.UncommittedPaths) {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			seen[p] = struct{}{}
+		}
+	}
+	for _, attr := range next.SourcePathAttributions {
+		if attr.SourceRevision == next.SourceRevision {
+			add(attr.Path)
+		}
+	}
+	for _, del := range next.SourceDeletions {
+		if del.Revision == next.SourceRevision {
+			add(del.Path)
+		}
+	}
+	prevDirty := make(map[string]struct{}, len(current.UncommittedPaths))
+	for _, p := range current.UncommittedPaths {
+		prevDirty[p] = struct{}{}
+	}
+	for _, p := range next.UncommittedPaths {
+		if _, ok := prevDirty[p]; !ok {
+			add(p)
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func mergeUniqueSorted(a, b []string) []string {
+	seen := make(map[string]struct{}, len(a)+len(b))
+	for _, p := range a {
+		if p = strings.TrimSpace(p); p != "" {
+			seen[p] = struct{}{}
+		}
+	}
+	for _, p := range b {
+		if p = strings.TrimSpace(p); p != "" {
+			seen[p] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (c *controllerProjects) PatchStatus(ctx context.Context, name string, patch []byte) error {
 	project := &appsv1alpha1.Project{}
 	project.SetName(name)
 	return c.client.Status().Patch(ctx, project, ctrlclient.RawPatch(types.MergePatchType, patch))
+}
+
+func (c *controllerProjects) GetSourceWorkspace(ctx context.Context, name string) (*appsv1alpha1.SourceWorkspace, error) {
+	sw := &appsv1alpha1.SourceWorkspace{}
+	if err := c.client.Get(ctx, ctrlclient.ObjectKey{Name: name}, sw); err != nil {
+		return nil, err
+	}
+	return sw, nil
+}
+
+func (c *controllerProjects) PatchSourceWorkspaceStatus(ctx context.Context, name string, patch []byte) error {
+	sw := &appsv1alpha1.SourceWorkspace{}
+	sw.SetName(name)
+	return c.client.Status().Patch(ctx, sw, ctrlclient.RawPatch(types.MergePatchType, patch))
 }

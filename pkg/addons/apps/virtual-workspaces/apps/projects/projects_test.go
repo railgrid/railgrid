@@ -955,7 +955,7 @@ func TestFiles(t *testing.T) {
 		verr.Details.Conflict.Code != "target_exists" || !slices.Equal(verr.Details.Conflict.ChangedFiles, []string{"src/app.js"}) {
 		t.Errorf("an upload over an existing file without overwrite: %+v", verr)
 	}
-	if exists, _ := f.files.FileExists(f.ledgerCtx(), scopeOf(verbs.Call{Request: virtualworkspace.Request{Cluster: testCluster}}, p), "src/new.js"); exists {
+	if exists, _ := f.files.FileExists(f.ledgerCtx(), scopeOf(context.Background(), verbs.Call{Request: virtualworkspace.Request{Cluster: testCluster}}, p), "src/new.js"); exists {
 		t.Errorf("a refused upload wrote a file")
 	}
 	var uploaded struct {

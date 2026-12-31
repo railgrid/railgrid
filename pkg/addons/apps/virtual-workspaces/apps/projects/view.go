@@ -239,7 +239,7 @@ func (s *Server) projectView(ctx context.Context, call verbs.Call, p *appsv1alph
 	}
 	if s.opts.Files != nil {
 		ctx := withLedger(ctx, call.Workspace.Client)
-		if state, err := s.opts.Files.SourceState(ctx, scopeOf(call, p)); err == nil {
+		if state, err := s.opts.Files.SourceState(ctx, scopeOf(ctx, call, p)); err == nil {
 			view.CommitBlock = state.CommitBlock
 			view.SourceRevision = state.SourceRevision
 			view.LastSourceChange = state.LastSourceChange

@@ -61,7 +61,10 @@ func (r *Reconciler) finalize(ctx context.Context, c client.Client, scope appswo
 		return err
 	}
 	if r.Files != nil {
-		if err := r.Files.DeleteProject(ctx, scope); err != nil {
+		// Always pass a legacy per-project scope so teardown never removes a
+		// shared SourceWorkspace directory owned by the SourceWorkspace finalizer.
+		legacyScope := appsworkspace.Scope{Cluster: scope.Cluster, ProjectName: scope.ProjectName, ProjectUID: scope.ProjectUID}
+		if err := r.Files.DeleteProject(ctx, legacyScope); err != nil {
 			return fmt.Errorf("deleting the working copy: %w", err)
 		}
 	}

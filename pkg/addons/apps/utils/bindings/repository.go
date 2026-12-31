@@ -17,10 +17,12 @@ limitations under the License.
 package bindings
 
 import (
+	"context"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -223,4 +225,28 @@ func HasOtherSourceWorkspaceUsers(projects []appsv1alpha1.Project, swsName, excl
 		}
 	}
 	return false
+}
+
+// ResolveProjectScope builds a workspace.Scope for p, populating
+// SourceWorkspaceName and SourceWorkspaceUID when p references an existing
+// SourceWorkspace CR so FileStore and GitFileStore share one working tree.
+func ResolveProjectScope(ctx context.Context, r client.Reader, cluster string, p *appsv1alpha1.Project) appsworkspace.Scope {
+	scope := appsworkspace.Scope{
+		Cluster:     cluster,
+		ProjectName: p.Name,
+		ProjectUID:  string(p.UID),
+	}
+	if r == nil || p == nil {
+		return scope
+	}
+	swsName := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	if swsName == "" {
+		return scope
+	}
+	sws := &appsv1alpha1.SourceWorkspace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: swsName}, sws); err == nil && sws.UID != "" {
+		scope.SourceWorkspaceName = sws.Name
+		scope.SourceWorkspaceUID = string(sws.UID)
+	}
+	return scope
 }

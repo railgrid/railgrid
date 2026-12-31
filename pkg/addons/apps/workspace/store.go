@@ -69,11 +69,16 @@ var ErrMutationConflict = errors.New("workspace file changed during edit")
 
 // Scope identifies one project's working copy: the kcp logical cluster of
 // its workspace, its name and its incarnation. ProjectUID keeps a recreated
-// Project from inheriting the deleted one's files.
+// Project from inheriting the deleted one's files. When SourceWorkspaceName
+// and SourceWorkspaceUID are both set, FileStore maps the working tree onto
+// the shared SourceWorkspace checkout directory (<root>/sourceworkspaces/...)
+// used by GitFileStore so sibling Projects share one tree.
 type Scope struct {
-	Cluster     string
-	ProjectName string
-	ProjectUID  string
+	Cluster             string
+	ProjectName         string
+	ProjectUID          string
+	SourceWorkspaceName string
+	SourceWorkspaceUID  string
 }
 
 // File is one file to materialize into a project workspace. Content is
@@ -725,6 +730,14 @@ func (s *FileStore) walkFiles(ctx context.Context, dir string, visit func(FileIn
 func (s *FileStore) scopeDir(scope Scope) (string, error) {
 	if s == nil || strings.TrimSpace(s.root) == "" {
 		return "", errors.New("project workspace store is not configured")
+	}
+	if swName, swUID := strings.TrimSpace(scope.SourceWorkspaceName), strings.TrimSpace(scope.SourceWorkspaceUID); swName != "" && swUID != "" {
+		for _, part := range []string{scope.Cluster, swName, swUID} {
+			if err := validateScopeSegment(part); err != nil {
+				return "", err
+			}
+		}
+		return filepath.Join(s.root, sourceWorkspacesDir, scope.Cluster, swName, swUID), nil
 	}
 	parts := []string{scope.Cluster, scope.ProjectName, scope.ProjectUID}
 	for _, part := range parts {

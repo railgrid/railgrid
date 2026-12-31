@@ -886,7 +886,7 @@ func (s *server) readEmbedManifest(ctx context.Context, call verbs.Call, p *apps
 		return checkoutManifest(ctx, call, p, commitSHA)
 	}
 	if s.opts.Files != nil {
-		scope := workspace.Scope{Cluster: call.Cluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
+		scope := bindings.ResolveProjectScope(ctx, call.Workspace.Client, call.Cluster, p)
 		raw, err := s.opts.Files.ReadFileBytes(ctx, scope, manifestPath, embedmanifest.MaxBytes+1)
 		switch {
 		case err == nil:

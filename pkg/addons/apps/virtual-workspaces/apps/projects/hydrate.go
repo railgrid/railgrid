@@ -92,7 +92,7 @@ func (s *Server) hydrate(ctx context.Context, call verbs.Call, p *appsv1alpha1.P
 	if repositoryRef == "" {
 		return hydrateResponse{}, verbs.BadRequest("project has no Code repository to hydrate from")
 	}
-	scope := scopeOf(call, p)
+	scope := scopeOf(ctx, call, p)
 	// The checkout may take long enough for someone to write the working
 	// copy: the replacement is fenced on the revision read now.
 	expected, err := files.SourceRevision(ctx, scope)
@@ -215,7 +215,7 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 			return
 		}
 	}
-	scope := scopeOf(call, p)
+	scope := scopeOf(ctx, call, p)
 	current, err := files.SourceRevision(ctx, scope)
 	if err != nil {
 		verbs.WriteError(w, r, call, fmt.Errorf("read workspace source revision: %w", err))
