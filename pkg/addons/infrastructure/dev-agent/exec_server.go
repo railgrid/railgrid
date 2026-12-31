@@ -636,6 +636,8 @@ type execWorkerStartResult struct {
 	err     error
 }
 
+// dev-agent keeps imports strictly to stdlib + golang.org/x/sys
+// (TestAgentImportsOnlyTheStandardLibraryAndSys), so this helper stays local.
 func marshalJSONNoEscapeHTML(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -863,7 +865,7 @@ func validatePersistentExecRequest(req persistentExecRequest) error {
 	if len(req.Stdin) > execMaxStdinBytes {
 		return fmt.Errorf("stdin exceeds %d bytes", execMaxStdinBytes)
 	}
-	if !(req.AllowUnsynced && req.SourceRevision == 0 && req.SourceDigest == "") {
+	if !req.AllowUnsynced || req.SourceRevision != 0 || req.SourceDigest != "" {
 		if req.SourceRevision == 0 {
 			return errors.New("source revision is required")
 		}

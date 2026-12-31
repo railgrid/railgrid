@@ -278,25 +278,54 @@ func TestEnsureCreateAlreadyExistsAndLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects negative or sub-second lifecycle durations", func(t *testing.T) {
-		dyn := newFakeDynamic()
-		infra, err := infrastructure.NewWithDynamic(&rest.Config{Host: "http://unused"}, dyn)
-		if err != nil {
-			t.Fatal(err)
+	t.Run("rejects out-of-range and template-exceeding lifecycle durations", func(t *testing.T) {
+		customTmpl := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": infrastructure.Group + "/" + infrastructure.Version,
+				"kind":       "Template",
+				"metadata":   map[string]any{"name": "custom-sandbox"},
+				"spec": map[string]any{
+					"development": map[string]any{
+						"idleTimeoutSeconds": int64(900),
+						"maxLifetimeSeconds": int64(1800),
+					},
+				},
+			},
 		}
-		client := NewWithClients(infra, nil)
 		for _, tc := range []struct {
 			name string
 			opts Options
 		}{
 			{name: "negative IdleTimeout", opts: Options{IdleTimeout: -time.Second}},
 			{name: "sub-second IdleTimeout", opts: Options{IdleTimeout: 500 * time.Millisecond}},
+			{name: "below 300s IdleTimeout", opts: Options{IdleTimeout: time.Minute}},
+			{name: "above 604800s IdleTimeout", opts: Options{IdleTimeout: 8 * 24 * time.Hour}},
 			{name: "negative MaxLifetime", opts: Options{MaxLifetime: -time.Minute}},
 			{name: "sub-second MaxLifetime", opts: Options{MaxLifetime: 250 * time.Millisecond}},
+			{name: "below 300s MaxLifetime", opts: Options{MaxLifetime: 2 * time.Minute}},
+			{name: "above 604800s MaxLifetime", opts: Options{MaxLifetime: 8 * 24 * time.Hour}},
+			{name: "universal-coding-sandbox IdleTimeout > 43200s", opts: Options{IdleTimeout: 24 * time.Hour}},
+			{name: "universal-coding-sandbox MaxLifetime > 43200s", opts: Options{MaxLifetime: 24 * time.Hour}},
+			{name: "custom template IdleTimeout exceeded", opts: Options{Template: "custom-sandbox", IdleTimeout: 20 * time.Minute}},
+			{name: "custom template MaxLifetime exceeded", opts: Options{Template: "custom-sandbox", IdleTimeout: 10 * time.Minute, MaxLifetime: time.Hour}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				dyn := newFakeDynamic(customTmpl.DeepCopy())
+				createCalled := false
+				dyn.PrependReactor("create", "instances", func(action ktesting.Action) (bool, runtime.Object, error) {
+					createCalled = true
+					return false, nil, nil
+				})
+				infra, err := infrastructure.NewWithDynamic(&rest.Config{Host: "http://unused"}, dyn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				client := NewWithClients(infra, nil)
 				if _, err := client.Ensure(context.Background(), "k", tc.opts); err == nil {
 					t.Fatalf("Ensure accepted %s", tc.name)
+				}
+				if createCalled {
+					t.Fatalf("Ensure called CreateInstance despite invalid %s", tc.name)
 				}
 			})
 		}
@@ -820,7 +849,7 @@ func TestRealLocalGitScriptsAndIsolation(t *testing.T) {
 			t.Errorf("decode exec: %v", err)
 		}
 		cmd := exec.CommandContext(r.Context(), req.Argv[0], req.Argv[1:]...)
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + poisonHome, "LANG=C"}
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + poisonHome, "TMPDIR=" + root, "LANG=C"}
 		cmd.Stdin = strings.NewReader(req.Stdin)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout

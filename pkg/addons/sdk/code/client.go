@@ -29,6 +29,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
+	"github.com/railgrid/railgrid/pkg/addons/sdk/internal/resutil"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/verbcall"
 )
 
@@ -70,13 +71,8 @@ func NewWithDynamic(config *rest.Config, dyn dynamic.Interface) (*Client, error)
 }
 
 func validateObjectName(kind, name string) error {
-	if name == "" || name == "." || name == ".." {
+	if err := resutil.ValidateObjectName(name); err != nil {
 		return fmt.Errorf("code: invalid %s name %q", kind, name)
-	}
-	for _, r := range name {
-		if r == '/' || r == '\\' || r == '?' || r == '#' || r < 0x20 || r == 0x7f {
-			return fmt.Errorf("code: invalid %s name %q", kind, name)
-		}
 	}
 	return nil
 }
@@ -433,7 +429,7 @@ func parseRepository(obj *unstructured.Unstructured) *RepositoryInfo {
 	info.HTMLURL, _, _ = unstructured.NestedString(obj.Object, "status", "htmlURL")
 	info.CloneURL, _, _ = unstructured.NestedString(obj.Object, "status", "cloneURL")
 	info.SSHURL, _, _ = unstructured.NestedString(obj.Object, "status", "sshURL")
-	if status, reason, msg, ok := findCondition(obj, "Ready"); ok {
+	if status, reason, msg, ok := resutil.FindCondition(obj, "Ready"); ok {
 		info.Ready = status == "True"
 		info.Reason = reason
 		info.Message = msg
@@ -457,15 +453,15 @@ func parseConnection(obj *unstructured.Unstructured) *ConnectionInfo {
 	info.Login, _, _ = unstructured.NestedString(obj.Object, "status", "login")
 	info.Scopes, _, _ = unstructured.NestedStringSlice(obj.Object, "status", "scopes")
 	if raw, ok, _ := unstructured.NestedString(obj.Object, "status", "credentialExpiresAt"); ok {
-		info.CredentialExpiresAt = parseTimePtr(raw)
+		info.CredentialExpiresAt = resutil.ParseTimePtr(raw)
 	}
-	if status, reason, msg, ok := findCondition(obj, "Validated"); ok {
+	if status, reason, msg, ok := resutil.FindCondition(obj, "Validated"); ok {
 		info.Validated = status == "True"
 		info.Ready = info.Validated
 		info.Reason = reason
 		info.Message = msg
 	}
-	if status, reason, msg, ok := findCondition(obj, "Ready"); ok {
+	if status, reason, msg, ok := resutil.FindCondition(obj, "Ready"); ok {
 		info.Ready = status == "True"
 		info.Reason = reason
 		info.Message = msg
@@ -501,7 +497,7 @@ func parsePullRequest(obj *unstructured.Unstructured) *PullRequestInfo {
 	info.Merged, _, _ = unstructured.NestedBool(obj.Object, "status", "merged")
 	info.MergeCommit, _, _ = unstructured.NestedString(obj.Object, "status", "mergeCommit")
 	if raw, ok, _ := unstructured.NestedString(obj.Object, "status", "mergedAt"); ok {
-		info.MergedAt = parseTimePtr(raw)
+		info.MergedAt = resutil.ParseTimePtr(raw)
 	}
 	info.Merger, _, _ = unstructured.NestedString(obj.Object, "status", "merger")
 	info.MergerType, _, _ = unstructured.NestedString(obj.Object, "status", "mergerType")
@@ -512,47 +508,13 @@ func parsePullRequest(obj *unstructured.Unstructured) *PullRequestInfo {
 	}
 	info.BaseCurrentError, _, _ = unstructured.NestedString(obj.Object, "status", "baseCurrentError")
 	info.MergeableState, _, _ = unstructured.NestedString(obj.Object, "status", "mergeableState")
-	if status, _, _, ok := findCondition(obj, "HeadApplied"); ok {
+	if status, _, _, ok := resutil.FindCondition(obj, "HeadApplied"); ok {
 		info.HeadApplied = status == "True"
 	}
-	if status, reason, msg, ok := findCondition(obj, "Ready"); ok {
+	if status, reason, msg, ok := resutil.FindCondition(obj, "Ready"); ok {
 		info.Ready = status == "True"
 		info.Reason = reason
 		info.Message = msg
 	}
 	return info
-}
-
-func findCondition(obj *unstructured.Unstructured, condType string) (status, reason, message string, found bool) {
-	conditions, ok, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
-	if !ok {
-		return "", "", "", false
-	}
-	for _, raw := range conditions {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		if t, _ := m["type"].(string); t == condType {
-			status, _ = m["status"].(string)
-			reason, _ = m["reason"].(string)
-			message, _ = m["message"].(string)
-			return status, reason, message, true
-		}
-	}
-	return "", "", "", false
-}
-
-func parseTimePtr(raw string) *time.Time {
-	if raw == "" {
-		return nil
-	}
-	t, err := time.Parse(time.RFC3339Nano, raw)
-	if err != nil {
-		t, err = time.Parse(time.RFC3339, raw)
-		if err != nil {
-			return nil
-		}
-	}
-	return &t
 }

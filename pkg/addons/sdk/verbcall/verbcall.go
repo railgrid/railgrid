@@ -46,6 +46,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+
+	"github.com/railgrid/railgrid/pkg/addons/sdk/internal/resutil"
 )
 
 const (
@@ -145,7 +147,7 @@ func address(config *rest.Config, gvr schema.GroupVersionResource, name, verb st
 	if err := validateVerb(verb); err != nil {
 		return nil, "", err
 	}
-	if err := validateObjectName(name); err != nil {
+	if err := resutil.ValidateObjectName(name); err != nil {
 		return nil, "", fmt.Errorf("%s: %w", verb, err)
 	}
 	if config == nil {
@@ -158,18 +160,6 @@ func address(config *rest.Config, gvr schema.GroupVersionResource, name, verb st
 	endpoint := strings.TrimSuffix(config.Host, "/") + "/apis/" + gvr.Group + "/" + gvr.Version + "/" +
 		gvr.Resource + "/" + url.PathEscape(name) + "/" + verb
 	return client, endpoint, nil
-}
-
-func validateObjectName(name string) error {
-	if name == "" || name == "." || name == ".." {
-		return fmt.Errorf("invalid object name %q", name)
-	}
-	for _, r := range name {
-		if r == '/' || r == '\\' || r == '?' || r == '#' || r < 0x20 || r == 0x7f {
-			return fmt.Errorf("invalid object name %q", name)
-		}
-	}
-	return nil
 }
 
 func validateVerb(verb string) error {

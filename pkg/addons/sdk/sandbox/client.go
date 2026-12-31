@@ -90,10 +90,8 @@ func (c *Client) Ensure(ctx context.Context, key string, opts Options) (*Sandbox
 	if c == nil || c.infra == nil {
 		return nil, errors.New("sandbox: no infrastructure client")
 	}
-	if opts.IdleTimeout < 0 || (opts.IdleTimeout > 0 && opts.IdleTimeout < time.Second) {
-		if _, err := validateLifecycleDuration("IdleTimeout", opts.IdleTimeout); err != nil {
-			return nil, err
-		}
+	if _, err := validateLifecycleDuration("IdleTimeout", opts.IdleTimeout); err != nil {
+		return nil, err
 	}
 	idle := opts.IdleTimeout
 	if idle == 0 {
@@ -122,6 +120,9 @@ func (c *Client) Ensure(ctx context.Context, key string, opts Options) (*Sandbox
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("sandbox: get instance %q: %w", name, err)
+		}
+		if err := c.validateLifecycleAgainstTemplate(ctx, template, idleSec, maxSec); err != nil {
+			return nil, err
 		}
 		var lifecycle *infrastructure.InstanceLifecycle
 		if idleSec > 0 || maxSec > 0 {
@@ -941,13 +942,42 @@ func checkExecSuccess(op string, res *infrastructure.ExecResult, secrets ...stri
 }
 
 func validateLifecycleDuration(field string, d time.Duration) (int64, error) {
+	if d == 0 {
+		return 0, nil
+	}
 	if d < 0 {
 		return 0, fmt.Errorf("sandbox: %s must not be negative (%s)", field, d)
 	}
-	if d > 0 && d < time.Second {
-		return 0, fmt.Errorf("sandbox: %s must be at least 1s (%s)", field, d)
+	sec := int64(d / time.Second)
+	if sec < infrastructure.MinLifecycleSeconds || sec > infrastructure.MaxLifecycleSeconds {
+		return 0, fmt.Errorf("sandbox: %s must be between %ds and %ds (%s)", field, infrastructure.MinLifecycleSeconds, infrastructure.MaxLifecycleSeconds, d)
 	}
-	return int64(d / time.Second), nil
+	return sec, nil
+}
+
+func (c *Client) validateLifecycleAgainstTemplate(ctx context.Context, template string, idleSec, maxSec int64) error {
+	if template == infrastructure.TemplateUniversalCodingSandbox {
+		if idleSec > infrastructure.UniversalSandboxMaxLifecycleSeconds {
+			return fmt.Errorf("sandbox: IdleTimeout (%ds) exceeds %s limit (%ds)", idleSec, template, infrastructure.UniversalSandboxMaxLifecycleSeconds)
+		}
+		if maxSec > infrastructure.UniversalSandboxMaxLifecycleSeconds {
+			return fmt.Errorf("sandbox: MaxLifetime (%ds) exceeds %s limit (%ds)", maxSec, template, infrastructure.UniversalSandboxMaxLifecycleSeconds)
+		}
+	}
+	tmpl, err := c.infra.GetTemplate(ctx, template)
+	if err != nil {
+		if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
+			return nil
+		}
+		return fmt.Errorf("sandbox: get template %q: %w", template, err)
+	}
+	if tmpl.IdleTimeoutSeconds > 0 && idleSec > tmpl.IdleTimeoutSeconds {
+		return fmt.Errorf("sandbox: IdleTimeout (%ds) exceeds template %s limit (%ds)", idleSec, template, tmpl.IdleTimeoutSeconds)
+	}
+	if tmpl.MaxLifetimeSeconds > 0 && maxSec > tmpl.MaxLifetimeSeconds {
+		return fmt.Errorf("sandbox: MaxLifetime (%ds) exceeds template %s limit (%ds)", maxSec, template, tmpl.MaxLifetimeSeconds)
+	}
+	return nil
 }
 
 func randomRunID() (string, error) {

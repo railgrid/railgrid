@@ -34,6 +34,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
+	"github.com/railgrid/railgrid/pkg/addons/sdk/internal/resutil"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/verbcall"
 )
 
@@ -79,13 +80,8 @@ func NewWithDynamic(config *rest.Config, dyn dynamic.Interface) (*Client, error)
 }
 
 func validateObjectName(kind, name string) error {
-	if name == "" || name == "." || name == ".." {
+	if err := resutil.ValidateObjectName(name); err != nil {
 		return fmt.Errorf("agents: invalid %s name %q", kind, name)
-	}
-	for _, r := range name {
-		if r == '/' || r == '\\' || r == '?' || r == '#' || r < 0x20 || r == 0x7f {
-			return fmt.Errorf("agents: invalid %s name %q", kind, name)
-		}
 	}
 	return nil
 }
@@ -334,7 +330,7 @@ func parseAgent(obj *unstructured.Unstructured) *AgentInfo {
 	info.ObservedGeneration, _, _ = unstructured.NestedInt64(obj.Object, "status", "observedGeneration")
 	info.ServiceAccountNamespace, _, _ = unstructured.NestedString(obj.Object, "status", "serviceAccount", "namespace")
 	info.ServiceAccountName, _, _ = unstructured.NestedString(obj.Object, "status", "serviceAccount", "name")
-	if status, reason, msg, ok := findCondition(obj, "Ready"); ok {
+	if status, reason, msg, ok := resutil.FindCondition(obj, "Ready"); ok {
 		info.Ready = status == "True"
 		info.Reason = reason
 		info.Message = msg
@@ -358,10 +354,10 @@ func parseRun(obj *unstructured.Unstructured) *RunInfo {
 	info.Output, _, _ = unstructured.NestedString(obj.Object, "status", "output")
 	info.Delivered, _, _ = unstructured.NestedBool(obj.Object, "status", "delivered")
 	if raw, ok, _ := unstructured.NestedString(obj.Object, "status", "startedAt"); ok {
-		info.StartedAt = parseTimePtr(raw)
+		info.StartedAt = resutil.ParseTimePtr(raw)
 	}
 	if raw, ok, _ := unstructured.NestedString(obj.Object, "status", "finishedAt"); ok {
-		info.FinishedAt = parseTimePtr(raw)
+		info.FinishedAt = resutil.ParseTimePtr(raw)
 	}
 	info.TurnSessionID, _, _ = unstructured.NestedString(obj.Object, "status", "turn", "sessionID")
 	info.TurnID, _, _ = unstructured.NestedString(obj.Object, "status", "turn", "turnID")
@@ -379,13 +375,13 @@ func parseRun(obj *unstructured.Unstructured) *RunInfo {
 			info.Result = &r
 		}
 	}
-	if status, reason, _, ok := findCondition(obj, "TurnStarted"); ok {
+	if status, reason, _, ok := resutil.FindCondition(obj, "TurnStarted"); ok {
 		info.TurnStarted = status == "True"
 		if reason != "" {
 			info.Reason = reason
 		}
 	}
-	if status, reason, _, ok := findCondition(obj, "Working"); ok {
+	if status, reason, _, ok := resutil.FindCondition(obj, "Working"); ok {
 		info.Working = status == "True"
 		if reason != "" {
 			info.Reason = reason
@@ -412,7 +408,7 @@ func parseWebhook(obj *unstructured.Unstructured) *WebhookInfo {
 	}
 	info.URL, _, _ = unstructured.NestedString(obj.Object, "status", "url")
 	if raw, ok, _ := unstructured.NestedString(obj.Object, "status", "lastReceived"); ok {
-		info.LastReceived = parseTimePtr(raw)
+		info.LastReceived = resutil.ParseTimePtr(raw)
 	}
 	if m, ok, _ := unstructured.NestedMap(obj.Object, "status", "lastDelivery"); ok {
 		var s WebhookDeliverySummary
@@ -429,13 +425,13 @@ func parseWebhook(obj *unstructured.Unstructured) *WebhookInfo {
 			}
 		}
 	}
-	if status, reason, msg, ok := findCondition(obj, "Validated"); ok {
+	if status, reason, msg, ok := resutil.FindCondition(obj, "Validated"); ok {
 		info.Validated = status == "True"
 		info.Ready = info.Validated
 		info.Reason = reason
 		info.Message = msg
 	}
-	if status, reason, msg, ok := findCondition(obj, "Ready"); ok {
+	if status, reason, msg, ok := resutil.FindCondition(obj, "Ready"); ok {
 		info.Ready = status == "True"
 		info.Reason = reason
 		info.Message = msg
@@ -449,38 +445,4 @@ func decodeMap(m map[string]any, dst any) bool {
 		return false
 	}
 	return json.Unmarshal(data, dst) == nil
-}
-
-func findCondition(obj *unstructured.Unstructured, condType string) (status, reason, message string, found bool) {
-	conditions, ok, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
-	if !ok {
-		return "", "", "", false
-	}
-	for _, raw := range conditions {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		if t, _ := m["type"].(string); t == condType {
-			status, _ = m["status"].(string)
-			reason, _ = m["reason"].(string)
-			message, _ = m["message"].(string)
-			return status, reason, message, true
-		}
-	}
-	return "", "", "", false
-}
-
-func parseTimePtr(raw string) *time.Time {
-	if raw == "" {
-		return nil
-	}
-	t, err := time.Parse(time.RFC3339Nano, raw)
-	if err != nil {
-		t, err = time.Parse(time.RFC3339, raw)
-		if err != nil {
-			return nil
-		}
-	}
-	return &t
 }

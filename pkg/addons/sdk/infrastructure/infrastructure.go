@@ -38,6 +38,13 @@ const (
 	// sandbox template.
 	TemplateUniversalCodingSandbox = "universal-coding-sandbox"
 
+	// MinLifecycleSeconds, MaxLifecycleSeconds, and
+	// UniversalSandboxMaxLifecycleSeconds mirror the server CRD and
+	// universal-coding-sandbox InstanceSpec.Lifecycle bounds.
+	MinLifecycleSeconds                 int64 = 300
+	MaxLifecycleSeconds                 int64 = 604800
+	UniversalSandboxMaxLifecycleSeconds int64 = 43200
+
 	// ComponentWorkspace is the default component name exposed by the
 	// universal-coding-sandbox template.
 	ComponentWorkspace = "workspace"

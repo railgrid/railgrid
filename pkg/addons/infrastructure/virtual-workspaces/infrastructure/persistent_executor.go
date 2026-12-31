@@ -217,6 +217,8 @@ func execCoordinatorStatusError(status int, sessionID, message string) error {
 	}
 }
 
+// Mirrors dev-agent's marshalJSONNoEscapeHTML; dev-agent stays stdlib + x/sys
+// only (TestAgentImportsOnlyTheStandardLibraryAndSys), so it cannot share this.
 func marshalJSONNoEscapeHTML(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

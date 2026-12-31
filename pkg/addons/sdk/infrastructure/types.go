@@ -30,18 +30,20 @@ import (
 
 // TemplateInfo is a typed view of a catalog Template object.
 type TemplateInfo struct {
-	Name        string
-	DisplayName string
-	Description string
-	Category    string
-	Version     string
-	Exposure    string
-	Backend     string
-	Ready       bool
-	Reason      string
-	Message     string
-	Labels      map[string]string
-	Annotations map[string]string
+	Name               string
+	DisplayName        string
+	Description        string
+	Category           string
+	Version            string
+	Exposure           string
+	Backend            string
+	IdleTimeoutSeconds int64
+	MaxLifetimeSeconds int64
+	Ready              bool
+	Reason             string
+	Message            string
+	Labels             map[string]string
+	Annotations        map[string]string
 }
 
 // InstanceInfo is a typed view of a tenant Instance object.
@@ -334,6 +336,8 @@ func parseTemplateInfo(obj *unstructured.Unstructured) TemplateInfo {
 	info.Version, _, _ = unstructured.NestedString(obj.Object, "spec", "version")
 	info.Exposure, _, _ = unstructured.NestedString(obj.Object, "spec", "exposure")
 	info.Backend, _, _ = unstructured.NestedString(obj.Object, "spec", "backend")
+	info.IdleTimeoutSeconds, _, _ = unstructured.NestedInt64(obj.Object, "spec", "development", "idleTimeoutSeconds")
+	info.MaxLifetimeSeconds, _, _ = unstructured.NestedInt64(obj.Object, "spec", "development", "maxLifetimeSeconds")
 
 	if ready, reason, msg, _, _, ok := findCondition(obj, "Ready", false); ok {
 		info.Ready = ready

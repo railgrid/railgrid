@@ -456,14 +456,15 @@ func validateWorkerIdentity(req workerExecRequest) error {
 	if strings.TrimSpace(req.CallerKey) == "" || len(req.CallerKey) > 128 || len(req.RequestID) > 128 {
 		return errors.New("callerKey is required and callerKey/requestID must be bounded")
 	}
-	if req.Action == "start" {
+	switch req.Action {
+	case "start":
 		if strings.TrimSpace(req.RequestID) == "" {
 			return errors.New("start requestID is required")
 		}
 		if len(req.Fingerprint) != 64 || strings.Trim(req.Fingerprint, "0123456789abcdef") != "" {
 			return errors.New("start fingerprint must be 64 lowercase hex characters")
 		}
-	} else if req.Action == "poll" || req.Action == "cancel" {
+	case "poll", "cancel":
 		if req.Stdin != "" || len(req.Argv) != 0 || req.WorkDir != "" || req.TimeoutMS != 0 || req.MaxOutputBytes != 0 || req.SourceRevision != 0 || req.SourceDigest != "" || req.AllowUnsynced || req.Fingerprint != "" {
 			return fmt.Errorf("%s must not include start-only execution fields", req.Action)
 		}
