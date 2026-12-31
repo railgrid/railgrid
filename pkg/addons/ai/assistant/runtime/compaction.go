@@ -56,6 +56,16 @@ func Compacted(retained []string, summary string) []Message {
 	return append(out, Message{Role: RoleUser, Content: SummaryPrefix + "\n" + strings.TrimSpace(summary)})
 }
 
+// CompactedWithTail is Compacted followed by a token-bounded tail of recent
+// complete assistant tool-call rounds preserved verbatim across compaction.
+func CompactedWithTail(retained []string, summary string, tail []Message) []Message {
+	out := Compacted(retained, summary)
+	if len(tail) == 0 {
+		return out
+	}
+	return append(out, tail...)
+}
+
 // IsSummary reports a message Compacted made from a summary.
 func IsSummary(m Message) bool {
 	return m.Role == RoleUser && strings.HasPrefix(m.Content, SummaryPrefix)

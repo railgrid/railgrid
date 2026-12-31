@@ -207,9 +207,29 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				return failed, err
 			}
 			l.st.Messages = append(l.st.Messages, steering...)
-			if l.st.NoProgressCompactions < compactionStopThreshold && l.estimate() > l.budget() {
-				if err := l.compact(ctx); err != nil {
+			if l.st.NoProgressCompactions >= compactionStopThreshold {
+				if err := l.checkpoint(ctx); err != nil {
 					return failed, err
+				}
+				return l.stopCompactionLoop(ctx)
+			}
+			if l.st.Rounds >= l.maxRounds {
+				if err := l.checkpoint(ctx); err != nil {
+					return failed, err
+				}
+				if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
+					Content: toolLimitNotice, Phase: assistant.PhaseFinal, StopReason: runtime.StopReasonToolLimit,
+				}); err != nil {
+					return failed, err
+				}
+				return runtime.Outcome{Status: runtime.StatusCompleted, Final: toolLimitNotice}, nil
+			}
+			if l.estimate() > l.budget() {
+				l.pruneToolResults(l.minPruneSavings())
+				if l.estimate() > l.budget() {
+					if err := l.compact(ctx, true); err != nil {
+						return failed, err
+					}
 				}
 			}
 			if err := l.checkpoint(ctx); err != nil {
@@ -217,14 +237,6 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 			}
 			if l.st.NoProgressCompactions >= compactionStopThreshold {
 				return l.stopCompactionLoop(ctx)
-			}
-			if l.st.Rounds >= l.maxRounds {
-				if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
-					Content: toolLimitNotice, Phase: assistant.PhaseFinal, StopReason: runtime.StopReasonToolLimit,
-				}); err != nil {
-					return failed, err
-				}
-				return runtime.Outcome{Status: runtime.StatusCompleted, Final: toolLimitNotice}, nil
 			}
 			resp, err := l.ask(ctx)
 			if errors.Is(err, errCompactionLoop) {
@@ -302,6 +314,7 @@ func (l *loop) checkpoint(ctx context.Context) error {
 func (l *loop) ask(ctx context.Context) (llm.Response, error) {
 	const maxSchemaRetries = 5
 	overflowAttempt, schemaAttempt := 0, 0
+	prunedOnOverflow := false
 	for {
 		messages, err := l.hydrate(ctx, l.st.Messages)
 		if err != nil {
@@ -316,8 +329,15 @@ func (l *loop) ask(ctx context.Context) (llm.Response, error) {
 			if overflowAttempt >= 2 {
 				return llm.Response{}, err
 			}
+			if !prunedOnOverflow && l.pruneToolResults(l.minPruneSavings()) > 0 {
+				prunedOnOverflow = true
+				if err := l.checkpoint(ctx); err != nil {
+					return llm.Response{}, err
+				}
+				continue
+			}
 			overflowAttempt++
-			if err := l.compact(ctx); err != nil {
+			if err := l.compact(ctx, false); err != nil {
 				return llm.Response{}, err
 			}
 			if err := l.checkpoint(ctx); err != nil {
@@ -511,14 +531,27 @@ func (l *loop) runCalls(ctx context.Context, decision *runtime.Decision) (*runti
 	return nil, nil
 }
 
-func (l *loop) isRead(call runtime.ToolCall) bool {
+func (l *loop) effectOf(call runtime.ToolCall) (assistant.ToolEffect, bool) {
 	t, ok := l.tools[call.Name]
-	return ok && t.Effect == assistant.ToolRead
+	if !ok {
+		return "", false
+	}
+	if t.EffectForArgs != nil {
+		if eff := t.EffectForArgs(call.Arguments); eff != "" {
+			return eff, true
+		}
+	}
+	return t.Effect, true
+}
+
+func (l *loop) isRead(call runtime.ToolCall) bool {
+	eff, ok := l.effectOf(call)
+	return ok && eff == assistant.ToolRead
 }
 
 func (l *loop) isWrite(call runtime.ToolCall) bool {
-	t, ok := l.tools[call.Name]
-	return ok && t.Effect == assistant.ToolWrite
+	eff, ok := l.effectOf(call)
+	return ok && eff == assistant.ToolWrite
 }
 
 func (l *loop) hasWriteTools() bool {

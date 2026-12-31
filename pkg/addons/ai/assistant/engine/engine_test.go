@@ -2325,3 +2325,91 @@ func TestStartTurnWithItemReturnsOpeningUserMessageAndIdempotentReplay(t *testin
 		t.Fatalf("unexpected replay item: %+v (want %+v)", replayItem, item)
 	}
 }
+
+type funcToolSource func(context.Context, tools.TurnInfo) (tools.Set, error)
+
+func (f funcToolSource) Open(ctx context.Context, info tools.TurnInfo) (tools.Set, error) {
+	return f(ctx, info)
+}
+
+func TestRunnerInputConcurrentSourcesPrecedenceAndDedupDropped(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	sess, err := h.store.CreateSession(ctx, assistant.Session{
+		Scope:      h.scope,
+		ID:         "s-src-precedence",
+		CreatedBy:  "alice",
+		Visibility: assistant.VisibilityShared,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := h.store.CreateTurn(ctx, assistant.Turn{
+		ID:        "t-src-precedence",
+		Cluster:   h.scope.Cluster,
+		SessionID: sess.ID,
+		Trigger:   "chat",
+		Status:    assistant.TurnRunning,
+		Actor:     "alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.a.newRunner(sess, turn)
+	defer r.close()
+
+	src1 := funcToolSource(func(context.Context, tools.TurnInfo) (tools.Set, error) {
+		time.Sleep(40 * time.Millisecond)
+		return tools.Set{
+			Tools: []tools.Tool{{
+				Name:     "shared_tool",
+				Effect:   assistant.ToolRead,
+				Approval: tools.ApprovalNever,
+				Exec:     func(context.Context, json.RawMessage) (string, error) { return "first", nil },
+			}},
+		}, nil
+	})
+	src2 := funcToolSource(func(context.Context, tools.TurnInfo) (tools.Set, error) {
+		return tools.Set{
+			Tools: []tools.Tool{
+				{
+					Name:     "shared_tool",
+					Effect:   assistant.ToolRead,
+					Approval: tools.ApprovalNever,
+					Exec:     func(context.Context, json.RawMessage) (string, error) { return "second", nil },
+				},
+				{
+					Name:     "shared_tool",
+					Effect:   assistant.ToolRead,
+					Approval: tools.ApprovalNever,
+					Exec:     func(context.Context, json.RawMessage) (string, error) { return "second", nil },
+				},
+			},
+		}, nil
+	})
+
+	in, closeSources, err := r.input(ctx, Plan{Sources: []tools.Source{src1, src2}})
+	defer closeSources()
+	if err != nil {
+		t.Fatalf("r.input failed: %v", err)
+	}
+	if len(in.Tools) != 1 || in.Tools[0].Name != "shared_tool" {
+		t.Fatalf("expected 1 shared_tool, got %+v", in.Tools)
+	}
+	callCtx := tools.WithCall(ctx, tools.Call{ID: "call-1", Name: "shared_tool"})
+	got, err := in.Tools[0].Exec(callCtx, json.RawMessage(`{}`))
+	if err != nil || got != "first" {
+		t.Fatalf("shared_tool executed %q (err=%v), want %q", got, err, "first")
+	}
+
+	const wantNotice = "These tools are left out because another tool has their name: shared_tool."
+	found := false
+	for _, s := range in.System {
+		if s == wantNotice {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected system prompt to contain %q, got %+v", wantNotice, in.System)
+	}
+}

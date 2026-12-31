@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/rest"
 
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
@@ -400,7 +401,7 @@ func TestAddonSourcesRefreshMCPTokenMidTurn(t *testing.T) {
 		return mintedToken.Load().(string), nil
 	}
 
-	sources := d.sources(context.Background(), cluster, true, false, token, nil, "agent-uid", "turn-1")
+	sources := d.sources(context.Background(), cluster, true, false, token, nil, "agent-uid", "turn-1", nil, false, nil)
 	if len(sources) != 1 {
 		t.Fatalf("sources = %d, want 1", len(sources))
 	}
@@ -426,6 +427,241 @@ func TestAddonSourcesRefreshMCPTokenMidTurn(t *testing.T) {
 	}
 	if mintCalls.Load() <= before {
 		t.Fatalf("expected token callback to be invoked again after rotation (before=%d, after=%d)", before, mintCalls.Load())
+	}
+}
+
+func TestAddonSourcesCatalogCacheAndLazyDial(t *testing.T) {
+	const (
+		cluster = "c1"
+		group   = "code.railgrid.ai"
+		version = "v1alpha1"
+	)
+	var (
+		requiredToken atomic.Value
+		mcpHits       atomic.Int32
+		mu            sync.Mutex
+		initTurnID    string
+		initTurnToken string
+	)
+	requiredToken.Store("token-1")
+
+	mcpServer := mcp.NewServer(&mcp.Implementation{Name: "code"}, nil)
+	mcpServer.AddTool(&mcp.Tool{Name: "ping", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "pong"}}}, nil
+		})
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return mcpServer }, nil)
+
+	bindingsPath := "/clusters/" + cluster + "/apis/apis.kcp.io/v1alpha2/apibindings"
+	groupPath := "/clusters/" + cluster + "/apis/" + group
+	mcpPath := "/clusters/" + cluster + "/apis/" + group + "/" + version + "/mcp"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wantAuth := "Bearer " + requiredToken.Load().(string)
+		if r.Header.Get("Authorization") != wantAuth {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case bindingsPath:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []any{
+					map[string]any{
+						"metadata": map[string]any{"name": "code"},
+						"spec":     map[string]any{"reference": map[string]any{"export": map[string]any{"name": "code.providers.railgrid.ai"}}},
+						"status": map[string]any{
+							"phase": "Bound",
+							"boundResources": []any{
+								map[string]any{"group": group, "resource": "mcp"},
+							},
+						},
+					},
+				},
+			})
+		case groupPath:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"preferredVersion": map[string]any{"version": version},
+			})
+		case mcpPath:
+			mcpHits.Add(1)
+			if r.Method == http.MethodPost {
+				body, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(strings.NewReader(string(body)))
+				var msg struct {
+					Method string `json:"method"`
+				}
+				if json.Unmarshal(body, &msg) == nil && msg.Method == "initialize" {
+					mu.Lock()
+					initTurnID = r.URL.Query().Get("turn")
+					initTurnToken = r.Header.Get("X-Railgrid-Turn-Token")
+					mu.Unlock()
+				}
+			}
+			mcpHandler.ServeHTTP(w, r)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	base, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &addonEndpoints{
+		base:         base,
+		client:       srv.Client(),
+		catalogCache: utilcache.NewLRUExpireCache(64),
+	}
+	signingKey := []byte("test-signing-key")
+	var mintedToken atomic.Value
+	mintedToken.Store("token-1")
+	token := func(context.Context) (string, error) {
+		return mintedToken.Load().(string), nil
+	}
+
+	// Turn 1: cold cache populates catalogCache.
+	sources1 := d.sources(context.Background(), cluster, true, false, token, signingKey, "agent-uid", "turn-1", nil, true, nil)
+	if len(sources1) != 1 {
+		t.Fatalf("sources1 = %d, want 1", len(sources1))
+	}
+	set1, err := sources1[0].Open(context.Background(), tools.TurnInfo{TurnID: "turn-1"})
+	if err != nil {
+		t.Fatalf("Turn 1 Open: %v", err)
+	}
+	_ = set1.Close()
+	if mcpHits.Load() == 0 {
+		t.Fatal("Turn 1 expected MCP requests to warm cache")
+	}
+
+	// Turn 2: warm cache opens with zero MCP requests.
+	mcpHits.Store(0)
+	sources2 := d.sources(context.Background(), cluster, true, false, token, signingKey, "agent-uid", "turn-2", nil, true, nil)
+	if len(sources2) != 1 {
+		t.Fatalf("sources2 = %d, want 1", len(sources2))
+	}
+	set2, err := sources2[0].Open(context.Background(), tools.TurnInfo{TurnID: "turn-2"})
+	if err != nil {
+		t.Fatalf("Turn 2 Open: %v", err)
+	}
+	defer func() { _ = set2.Close() }()
+	if mcpHits.Load() != 0 {
+		t.Fatalf("Turn 2 Open made %d MCP requests, want 0", mcpHits.Load())
+	}
+
+	// Executing lazily dials with Turn 2's turn ID and HMAC turn token.
+	got, err := set2.Tools[0].Exec(context.Background(), json.RawMessage(`{}`))
+	if err != nil || got != "pong" {
+		t.Fatalf("Turn 2 Exec: %q, %v", got, err)
+	}
+	wantToken2 := ComputeTurnToken(signingKey, cluster, "agent-uid", "turn-2", group)
+	wantToken1 := ComputeTurnToken(signingKey, cluster, "agent-uid", "turn-1", group)
+	if wantToken2 == wantToken1 {
+		t.Fatal("expected distinct turn tokens for turn-1 and turn-2")
+	}
+	mu.Lock()
+	gotTurnID, gotTurnToken := initTurnID, initTurnToken
+	mu.Unlock()
+	if gotTurnID != "turn-2" || gotTurnToken != wantToken2 {
+		t.Fatalf("lazy dial metadata = (turn=%q, token=%q), want (turn-2, %q)", gotTurnID, gotTurnToken, wantToken2)
+	}
+
+	// Mid-turn token rotation works on the lazily dialed session.
+	requiredToken.Store("token-2")
+	mintedToken.Store("token-2")
+	got, err = set2.Tools[0].Exec(context.Background(), json.RawMessage(`{}`))
+	if err != nil || got != "pong" {
+		t.Fatalf("Turn 2 rotated Exec: %q, %v", got, err)
+	}
+}
+
+func TestAddonSourcesForbiddenDeferrableQuietAndCached(t *testing.T) {
+	const (
+		cluster = "c1"
+		group   = "forbidden.railgrid.ai"
+		version = "v1alpha1"
+	)
+	var mcpHits atomic.Int32
+	bindingsPath := "/clusters/" + cluster + "/apis/apis.kcp.io/v1alpha2/apibindings"
+	groupPath := "/clusters/" + cluster + "/apis/" + group
+	mcpPath := "/clusters/" + cluster + "/apis/" + group + "/" + version + "/mcp"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case bindingsPath:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []any{
+					map[string]any{
+						"metadata": map[string]any{"name": "forbidden"},
+						"spec":     map[string]any{"reference": map[string]any{"export": map[string]any{"name": "forbidden.providers.railgrid.ai"}}},
+						"status": map[string]any{
+							"phase": "Bound",
+							"boundResources": []any{
+								map[string]any{"group": group, "resource": "mcp"},
+							},
+						},
+					},
+				},
+			})
+		case groupPath:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"preferredVersion": map[string]any{"version": version},
+			})
+		case mcpPath:
+			mcpHits.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	base, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &addonEndpoints{
+		base:         base,
+		client:       srv.Client(),
+		catalogCache: utilcache.NewLRUExpireCache(64),
+	}
+	token := func(context.Context) (string, error) { return "tok", nil }
+
+	// Deferrable bound add-on returning 403 is silenced and cached.
+	sources1 := d.sources(context.Background(), cluster, true, false, token, nil, "agent-uid", "turn-1", nil, true, nil)
+	set1, err := sources1[0].Open(context.Background(), tools.TurnInfo{TurnID: "turn-1"})
+	if err != nil {
+		t.Fatalf("deferrable 403 Turn 1 Open: %v, want nil", err)
+	}
+	if len(set1.Tools) != 0 {
+		t.Fatalf("deferrable 403 Turn 1 tools = %+v, want empty", set1.Tools)
+	}
+	if mcpHits.Load() == 0 {
+		t.Fatal("expected Turn 1 to hit MCP endpoint")
+	}
+
+	// Second turn hits negative cache with zero MCP requests.
+	mcpHits.Store(0)
+	sources2 := d.sources(context.Background(), cluster, true, false, token, nil, "agent-uid", "turn-2", nil, true, nil)
+	set2, err := sources2[0].Open(context.Background(), tools.TurnInfo{TurnID: "turn-2"})
+	if err != nil {
+		t.Fatalf("deferrable 403 Turn 2 Open: %v, want nil", err)
+	}
+	if len(set2.Tools) != 0 {
+		t.Fatalf("deferrable 403 Turn 2 tools = %+v, want empty", set2.Tools)
+	}
+	if mcpHits.Load() != 0 {
+		t.Fatalf("deferrable 403 Turn 2 made %d MCP requests, want 0", mcpHits.Load())
+	}
+
+	// Eager group still surfaces 403 when granted=true.
+	sourcesEager := d.sources(context.Background(), cluster, true, false, token, nil, "agent-uid", "turn-3", nil, true, []string{group})
+	if _, err := sourcesEager[0].Open(context.Background(), tools.TurnInfo{TurnID: "turn-3"}); err == nil {
+		t.Fatal("eager 403 with granted=true returned nil error, want error")
 	}
 }
 

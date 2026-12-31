@@ -60,6 +60,14 @@ type Tool struct {
 	// anything else may already have happened and is never run twice.
 	Effect   assistant.ToolEffect
 	Approval Approval
+	// DeferredGroup optionally labels the tool's server/group so
+	// PartitionDeferred can keep it out of the top-level tool schema array
+	// behind tool_search and call_tool. Empty keeps the tool always eager.
+	DeferredGroup string
+	// EffectForArgs optionally resolves the effective read/write effect of a
+	// single call from its raw JSON arguments (used by meta-tools such as
+	// call_tool so read-only targets parallelize and write targets serialize).
+	EffectForArgs func(rawArgs string) assistant.ToolEffect
 	// Exec runs the call with the model's JSON arguments and returns what
 	// the model is shown. An error is shown to the model too, as a failed
 	// call, except a *Park, which stops the turn until a person answers.
@@ -182,10 +190,11 @@ func (f SourceFunc) Open(ctx context.Context, turn TurnInfo) (Set, error) { retu
 // system prompt, any turn-scoped instructions (when opened partitioned), and
 // what to release when the turn ends.
 type Set struct {
-	Tools            []Tool
-	Instructions     []string
-	TurnInstructions []string
-	Close            func() error
+	Tools             []Tool
+	Instructions      []string
+	TurnInstructions  []string
+	GroupInstructions map[string][]string
+	Close             func() error
 }
 
 // Static is a Source of fixed tools.

@@ -88,6 +88,10 @@ type studioBrowserOptions struct {
 	// infrastructure's instances/access verb for private previews/apps.
 	AgentConfig  func(ctx context.Context) (*rest.Config, error)
 	PersistImage func(ctx context.Context, turn tools.TurnInfo, filename, mediaType string, data []byte) (*tools.ImageReceipt, error)
+	SpillOutput  tools.OutputSpiller
+	Deferrable   bool
+	CatalogCache tools.MCPCatalogCache
+	CatalogKey   string
 	Now          func() time.Time
 }
 
@@ -103,11 +107,21 @@ func (b studioBrowser) Open(ctx context.Context, turn tools.TurnInfo) (tools.Set
 	if err != nil {
 		return tools.Set{}, err
 	}
-	set.Instructions = append(set.Instructions,
+	browserInstructions := []string{
 		"The web__* tools control a headless, per-turn isolated browser inside the workspace; the user cannot open or sign in to it.",
 		"Private workspace app and project previews authenticate automatically when you call web__browser_navigate (provided this agent has workspace access) — never ask the user to sign in to the browser or make a private preview public just to view or screenshot it.",
 		"Screenshots returned by web__browser_take_screenshot are shown directly to you and (when attachment storage is enabled) attached inline in chat for the user to see.",
-	)
+	}
+	if b.mcp.Deferrable {
+		if len(set.Tools) > 0 {
+			if set.GroupInstructions == nil {
+				set.GroupInstructions = map[string][]string{}
+			}
+			set.GroupInstructions[studioBrowserPrefix] = append(set.GroupInstructions[studioBrowserPrefix], browserInstructions...)
+		}
+	} else {
+		set.Instructions = append(set.Instructions, browserInstructions...)
+	}
 	now := b.now
 	if now == nil {
 		now = time.Now
@@ -291,14 +305,27 @@ func studioTools(ctx context.Context, reader client.Reader, config *rest.Config,
 		if err != nil {
 			return search, failing(err)
 		}
+		browserURL := backends.Browser.Endpoint(config, appsv1alpha1.BrowserInstanceName)
+		catalogKey := opts.CatalogKey
+		if opts.CatalogCache != nil {
+			if catalogKey == "" {
+				catalogKey = "studio-browser\x00" + browserURL
+			} else {
+				catalogKey += "\x00" + browserURL
+			}
+		}
 		browser = studioBrowser{
 			mcp: tools.MCP{
 				Prefix:       studioBrowserPrefix,
-				Endpoint:     backends.Browser.Endpoint(config, appsv1alpha1.BrowserInstanceName),
+				Endpoint:     browserURL,
 				HTTPClient:   httpClient,
 				NoRoots:      true,
 				ShowImages:   true,
 				PersistImage: opts.PersistImage,
+				SpillOutput:  opts.SpillOutput,
+				Deferrable:   opts.Deferrable,
+				CatalogCache: opts.CatalogCache,
+				CatalogKey:   catalogKey,
 			},
 			reader:      reader,
 			agentConfig: opts.AgentConfig,

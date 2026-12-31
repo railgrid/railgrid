@@ -41,6 +41,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 )
 
 // ErrHarnessUnavailable is a turn of a Harness agent on an add-on that runs
@@ -135,10 +136,9 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		plan.System = append(plan.System, annotationPrompt(anns, nil))
 	}
 
-	// The turn's tools, in the order their names are claimed: a tool whose
-	// name an earlier source took is left out (unique).
-	claimed := map[string]bool{}
-	add := func(src tools.Source) { plan.Sources = append(plan.Sources, unique(src, claimed)) }
+	// The turn's tools, in priority order: when sources open concurrently,
+	// the engine keeps the first source's tool for any duplicate name.
+	add := func(src tools.Source) { plan.Sources = append(plan.Sources, src) }
 	if tp.Agent.Spec.MemoryEnabled() && a.hooks.Store != nil {
 		add(memoryTools(a.hooks.Store, scope.Cluster, scope.OwnerUID, privateMemoryOwner(tc.Session, tc.Turn.Trigger)))
 	}
@@ -167,10 +167,23 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		return assistantengine.Plan{}, err
 	}
 	add(skillSrc)
+	var spillOutput tools.OutputSpiller
+	if a.hooks.Attachments != nil && strings.TrimSpace(tc.Session.ID) != "" && strings.TrimSpace(tc.Turn.ID) != "" {
+		spillOutput = func(ctx context.Context, _ tools.TurnInfo, prefix, toolName string, data []byte) (string, int, error) {
+			saved, storedBytes, err := a.hooks.Attachments.SaveToolOutput(
+				ctx, scope, tc.Session.ID, tc.Turn.ID,
+				attachments.SanitizeToolOutputFilename(prefix, toolName), data,
+			)
+			if err != nil {
+				return "", 0, err
+			}
+			return saved.ID, storedBytes, nil
+		}
+	}
 	web := tools.Web{Workspace: ws, FetchClient: a.fetchClient}
 	var connections []tools.Source
 	for _, name := range tp.ToolConnections {
-		src, search := connection(ctx, ws, name)
+		src, search := connection(ctx, ws, name, spillOutput)
 		switch {
 		case search && web.Search == "":
 			web.Search = name
@@ -182,17 +195,22 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 	}
 	// The workspace's search and browser come with every turn; a
 	// websearch connection the Agent names searches instead.
-	var browserOpts studioBrowserOptions
-	if a.addons != nil && tp.Token != nil {
-		browserOpts.AgentConfig = func(ctx context.Context) (*rest.Config, error) {
-			bearer, _, err := tp.Token(ctx)
-			if err != nil {
-				return nil, err
+	browserOpts := studioBrowserOptions{Deferrable: true}
+	if a.addons != nil {
+		browserOpts.CatalogCache = a.addons.catalogCacheAdapter()
+		browserOpts.CatalogKey = "studio-browser\x00" + scope.Cluster
+		if tp.Token != nil {
+			browserOpts.AgentConfig = func(ctx context.Context) (*rest.Config, error) {
+				bearer, _, err := tp.Token(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return a.addons.workspace(scope.Cluster, bearer), nil
 			}
-			return a.addons.workspace(scope.Cluster, bearer), nil
 		}
 	}
 	if a.hooks.Attachments != nil && strings.TrimSpace(tc.Session.ID) != "" && strings.TrimSpace(tc.Turn.ID) != "" {
+		browserOpts.SpillOutput = spillOutput
 		browserOpts.PersistImage = func(ctx context.Context, _ tools.TurnInfo, filename, mediaType string, data []byte) (*tools.ImageReceipt, error) {
 			saved, err := a.hooks.Attachments.SaveTurnAttachment(ctx, scope, tc.Session.ID, tc.Turn.ID, attachments.Upload{
 				Filename:    filename,
@@ -225,7 +243,11 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			t, _, err := tp.Token(ctx)
 			return t, err
 		}
-		for _, src := range a.addons.sources(ctx, scope.Cluster, tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone, tp.Background, token, a.signingKey, scope.OwnerUID, tc.Turn.ID) {
+		var eagerGroups []string
+		if sessionHasProject(tc.Session.Settings) {
+			eagerGroups = []string{appsv1alpha1.GroupName}
+		}
+		for _, src := range a.addons.sources(ctx, scope.Cluster, tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone, tp.Background, token, a.signingKey, scope.OwnerUID, tc.Turn.ID, spillOutput, true, eagerGroups) {
 			add(src)
 		}
 	}
@@ -252,6 +274,20 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 	}
 	a.scheduleTitle(tc.Session, tc.Turn, true)
 	return plan, nil
+}
+
+func sessionHasProject(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(raw, &settings); err != nil || settings == nil {
+		return false
+	}
+	if proj, _ := settings["project"].(string); strings.TrimSpace(proj) != "" {
+		return true
+	}
+	return len(existingTouchedProjects(settings)) > 0
 }
 
 // chat reports a turn somebody started in a chat and is watching: the one
@@ -281,7 +317,7 @@ func effectiveMaxToolTurns(tp *TurnPlan) int {
 // its type: an MCP server's tools, GitHub's (its MCP server, as the token's
 // account), an HTTP API's get and request, or (search) the web_search of the
 // web tools. A type the turn cannot use is a Source that says so.
-func connection(ctx context.Context, ws tools.Workspace, name string) (src tools.Source, search bool) {
+func connection(ctx context.Context, ws tools.Workspace, name string, spill tools.OutputSpiller) (src tools.Source, search bool) {
 	var conn aiv1alpha1.ToolConnection
 	if err := ws.Reader.Get(ctx, types.NamespacedName{Name: name}, &conn); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -291,9 +327,9 @@ func connection(ctx context.Context, ws tools.Workspace, name string) (src tools
 	}
 	switch conn.Spec.Type {
 	case aiv1alpha1.ToolConnectionMCP:
-		return tools.ConnectionMCP(ws, name, nil), false
+		return tools.ConnectionMCPWithSpill(ws, name, nil, spill, true), false
 	case aiv1alpha1.ToolConnectionGitHub:
-		return tools.ConnectionGitHub(ws, name, nil), false
+		return tools.ConnectionGitHubWithSpill(ws, name, nil, spill, true), false
 	case aiv1alpha1.ToolConnectionHTTP:
 		return tools.ConnectionHTTP(ws, name, nil), false
 	case aiv1alpha1.ToolConnectionWebSearch:

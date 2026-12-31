@@ -18,6 +18,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -46,6 +47,23 @@ const (
 	// forward progress after which the runtime exits cleanly to break a
 	// compaction thrash loop.
 	compactionStopThreshold = 4
+
+	// Tier-1 micro-compaction prunes stale oversized tool results before
+	// resorting to full summary compaction, only when it reclaims at least
+	// pruneMinSavingsPercent of the usable budget (avoiding per-round KV-cache
+	// thrashing for tiny savings).
+	pruneRetainToolRounds    = 4
+	pruneMinToolBytes        = 2 << 10
+	pruneMinSavingsPercent   = 10
+	pruneImageTokensEstimate = 1000
+	prunedToolOutputPrefix   = "[tool output cleared: "
+	clearedToolImageNotice   = "[tool image cleared]"
+
+	// Tier-2 tail-preserving compaction keeps up to compactionTailRounds of the
+	// newest trailing complete tool-call rounds verbatim when they fit within
+	// compactionTailPercent of the usable context budget.
+	compactionTailRounds  = 2
+	compactionTailPercent = 10
 )
 
 // compactionSteeringNotice is injected as a synthetic user message after
@@ -104,10 +122,217 @@ func messagesTokens(messages []runtime.Message) int {
 	return n
 }
 
-// compact replaces the conversation with the user messages that fit and a
-// summary the model writes of the whole of it. The summary request carries
-// no tools, so nothing it says can be a call.
-func (l *loop) compact(ctx context.Context) error {
+type toolGroup struct {
+	start int // index of RoleAssistant with non-empty ToolCalls
+	end   int // exclusive index after its contiguous RoleTool replies
+}
+
+func findToolGroups(messages []runtime.Message) []toolGroup {
+	var groups []toolGroup
+	for i := 0; i < len(messages); i++ {
+		if messages[i].Role != runtime.RoleAssistant || len(messages[i].ToolCalls) == 0 {
+			continue
+		}
+		j := i + 1
+		for j < len(messages) && messages[j].Role == runtime.RoleTool {
+			j++
+		}
+		if j > i+1 {
+			groups = append(groups, toolGroup{start: i, end: j})
+		}
+		i = j - 1
+	}
+	return groups
+}
+
+// briefTargetFromMap scans a JSON object for the first non-empty display
+// hint key used in pruned tool-result stubs.
+func briefTargetFromMap(args map[string]any) string {
+	for _, key := range []string{"path", "command", "argv", "query", "attachmentID", "name", "project", "url"} {
+		v, ok := args[key]
+		if !ok || v == nil {
+			continue
+		}
+		var val string
+		switch x := v.(type) {
+		case string:
+			val = x
+		case []any:
+			parts := make([]string, 0, len(x))
+			for _, elem := range x {
+				if s, ok := elem.(string); ok {
+					parts = append(parts, s)
+				}
+			}
+			val = strings.Join(parts, " ")
+		}
+		val = strings.Join(strings.Fields(val), " ")
+		if val != "" {
+			return val
+		}
+	}
+	return ""
+}
+
+// briefToolTarget extracts a short display hint from a tool call's JSON
+// arguments so a cleared tool result still tells the model what was inspected.
+// For call_tool envelopes it drills into the nested "arguments" object.
+func briefToolTarget(rawArgs string) string {
+	var args map[string]any
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil || len(args) == 0 {
+		return ""
+	}
+	var val string
+	if name, ok := args["name"].(string); ok {
+		name = strings.TrimSpace(name)
+		if innerArgs, ok := args["arguments"].(map[string]any); ok && name != "" {
+			if inner := briefTargetFromMap(innerArgs); inner != "" {
+				val = name + ": " + inner
+			} else {
+				val = name
+			}
+		}
+	}
+	if val == "" {
+		val = briefTargetFromMap(args)
+	}
+	const maxRunes = 60
+	if utf8.RuneCountInString(val) > maxRunes {
+		r := []rune(val)
+		val = string(r[:maxRunes]) + "…"
+	}
+	return val
+}
+
+func (l *loop) minPruneSavings() int {
+	return max(l.budget()*pruneMinSavingsPercent/100, 1)
+}
+
+// pruneToolResults replaces oversized tool outputs older than the newest
+// pruneRetainToolRounds tool-call groups with compact stubs inside runtime
+// state only (never modifying the durable user-facing transcript). Mutations
+// are applied only if they reclaim at least minSavingsTokens tokens so small
+// per-round clearances do not repeatedly bust the prompt KV cache.
+func (l *loop) pruneToolResults(minSavingsTokens int) int {
+	groups := findToolGroups(l.st.Messages)
+	if len(groups) <= pruneRetainToolRounds {
+		return 0
+	}
+	type pruneEdit struct {
+		idx   int
+		stub  string
+		saved int
+	}
+	var edits []pruneEdit
+	totalSaved := 0
+	for _, g := range groups[:len(groups)-pruneRetainToolRounds] {
+		callByID := make(map[string]runtime.ToolCall, len(l.st.Messages[g.start].ToolCalls))
+		for _, c := range l.st.Messages[g.start].ToolCalls {
+			callByID[c.ID] = c
+		}
+		for idx := g.start + 1; idx < g.end; idx++ {
+			m := &l.st.Messages[idx]
+			if m.Role != runtime.RoleTool {
+				continue
+			}
+			origBytes := len(m.Content)
+			if origBytes <= pruneMinToolBytes || strings.HasPrefix(m.Content, prunedToolOutputPrefix) {
+				if len(m.Images) > 0 {
+					stub := m.Content
+					if !strings.Contains(stub, clearedToolImageNotice) {
+						if strings.TrimSpace(stub) == "" {
+							stub = clearedToolImageNotice
+						} else {
+							stub = stub + "\n" + clearedToolImageNotice
+						}
+					}
+					saved := len(m.Images) * pruneImageTokensEstimate
+					edits = append(edits, pruneEdit{idx: idx, stub: stub, saved: saved})
+					totalSaved += saved
+				}
+				continue
+			}
+			call := callByID[m.ToolCallID]
+			name := m.Name
+			if name == "" {
+				name = call.Name
+			}
+			if name == "" {
+				name = "tool"
+			}
+			target := briefToolTarget(call.Arguments)
+			var stub string
+			if target != "" {
+				stub = fmt.Sprintf("%s%s(%s), %d bytes]", prunedToolOutputPrefix, name, target, origBytes)
+			} else {
+				stub = fmt.Sprintf("%s%s, %d bytes]", prunedToolOutputPrefix, name, origBytes)
+			}
+			saved := tokens(m.Content) - tokens(stub) + len(m.Images)*pruneImageTokensEstimate
+			if saved <= 0 {
+				continue
+			}
+			edits = append(edits, pruneEdit{idx: idx, stub: stub, saved: saved})
+			totalSaved += saved
+		}
+	}
+	if len(edits) == 0 || totalSaved < minSavingsTokens {
+		return 0
+	}
+	for _, e := range edits {
+		l.st.Messages[e.idx].Content = e.stub
+		l.st.Messages[e.idx].Images = nil
+	}
+	return len(edits)
+}
+
+// extractRecentToolTail returns up to maxRounds trailing complete assistant
+// tool-call groups (never crossing backward over a user message, summary, or
+// plain assistant text message) whose combined estimate fits in tokenBudget.
+func extractRecentToolTail(messages []runtime.Message, maxRounds, tokenBudget int) []runtime.Message {
+	if maxRounds <= 0 || tokenBudget <= 0 || len(messages) == 0 {
+		return nil
+	}
+	var groups []toolGroup
+	i := len(messages) - 1
+	for i >= 0 && len(groups) < maxRounds {
+		if messages[i].Role != runtime.RoleTool {
+			break
+		}
+		end := i + 1
+		for i >= 0 && messages[i].Role == runtime.RoleTool {
+			i--
+		}
+		if i < 0 || messages[i].Role != runtime.RoleAssistant || len(messages[i].ToolCalls) == 0 {
+			break
+		}
+		groups = append(groups, toolGroup{start: i, end: end})
+		i--
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	slices.Reverse(groups)
+	for len(groups) > 0 {
+		var flat []runtime.Message
+		for _, g := range groups {
+			flat = append(flat, messages[g.start:g.end]...)
+		}
+		if messagesTokens(flat) <= tokenBudget && runtime.ValidatePairing(flat) == nil {
+			out := make([]runtime.Message, len(flat))
+			copy(out, flat)
+			return out
+		}
+		groups = groups[1:]
+	}
+	return nil
+}
+
+// compact replaces the conversation with the user messages that fit, a
+// summary the model writes of the whole of it, and (when preserveTail is true
+// and steering is not active) a token-bounded tail of recent complete tool
+// rounds. The summary request carries no tools, so nothing it says can be a
+// call.
+func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 	if len(l.st.Pending) > 0 {
 		return errors.New("model runtime: compaction with calls unanswered")
 	}
@@ -153,7 +378,18 @@ func (l *loop) compact(ctx context.Context) error {
 	if steer && latest != "" && !slices.Contains(retained, latest) {
 		retained = recentUserMessages(l.st.Messages, baseRoom)
 	}
-	replacement := runtime.Compacted(retained, summary)
+	var tail []runtime.Message
+	if preserveTail && !steer {
+		retainedTokens := 0
+		for _, text := range retained {
+			retainedTokens += tokens(text) + 8
+		}
+		if remaining := baseRoom - retainedTokens - 8; remaining > 0 {
+			tailBudget := min(l.budget()*compactionTailPercent/100, remaining)
+			tail = extractRecentToolTail(l.st.Messages, compactionTailRounds, tailBudget)
+		}
+	}
+	replacement := runtime.CompactedWithTail(retained, summary, tail)
 	if err := runtime.ValidatePairing(replacement); err != nil {
 		return fmt.Errorf("model runtime: compaction: %w", err)
 	}

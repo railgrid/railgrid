@@ -72,6 +72,51 @@ const MaxContentTypeBytes = 127
 // OutputIDPrefix marks attachment IDs reserved for assistant-generated images.
 const OutputIDPrefix = "out-"
 
+// ToolOutputIDPrefix marks attachment IDs reserved for spilled MCP tool outputs.
+const ToolOutputIDPrefix = "toolout-"
+
+// SanitizeToolOutputFilename returns a single-segment, control-character-free
+// .txt filename derived from prefix and toolName, falling back to "tool-output.txt".
+func SanitizeToolOutputFilename(prefix, toolName string) string {
+	cleanPart := func(s string) string {
+		s = strings.TrimSpace(strings.ReplaceAll(s, "\\", "/"))
+		if s != "" {
+			s = path.Base(s)
+		}
+		var b strings.Builder
+		for _, r := range s {
+			switch {
+			case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-':
+				b.WriteRune(r)
+			case r == '.':
+				b.WriteByte('-')
+			}
+		}
+		return strings.Trim(b.String(), "-_")
+	}
+	p, t := cleanPart(prefix), cleanPart(toolName)
+	stem := ""
+	switch {
+	case p != "" && t != "":
+		stem = p + "-" + t
+	case p != "":
+		stem = p
+	case t != "":
+		stem = t
+	default:
+		return "tool-output.txt"
+	}
+	const ext = ".txt"
+	const maxStem = 96
+	if len(stem) > maxStem {
+		stem = strings.TrimRight(stem[:maxStem], "-_")
+	}
+	if stem == "" {
+		return "tool-output.txt"
+	}
+	return stem + ext
+}
+
 // SanitizeOutputFilename returns a single-segment, control-free filename with
 // a raster image extension matching mediaType.
 func SanitizeOutputFilename(filename, mediaType string) string {

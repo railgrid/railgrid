@@ -609,19 +609,64 @@ func (r *runner) input(ctx context.Context, plan Plan) (runtime.Input, func(), e
 	info := tools.TurnInfo{Scope: r.session.Scope, SessionID: r.session.ID, TurnID: r.turnID, Actor: r.rtTurn.Actor}
 	if !r.current().CancelRequested {
 		var all []tools.Tool
-		for _, src := range plan.Sources {
-			set, err := src.Open(ctx, info)
-			if err != nil {
-				if nerr := r.notice(ctx, fmt.Sprintf("Some tools are unavailable for this turn: %v", err)); nerr != nil {
+		groupInstructions := map[string][]string{}
+		type openedSource struct {
+			set tools.Set
+			err error
+		}
+		opened := make([]openedSource, len(plan.Sources))
+		if len(plan.Sources) == 1 {
+			set, err := plan.Sources[0].Open(ctx, info)
+			opened[0] = openedSource{set: set, err: err}
+		} else if len(plan.Sources) > 1 {
+			var wg sync.WaitGroup
+			for i, src := range plan.Sources {
+				wg.Add(1)
+				go func(idx int, s tools.Source) {
+					defer wg.Done()
+					set, err := s.Open(ctx, info)
+					opened[idx] = openedSource{set: set, err: err}
+				}(i, src)
+			}
+			wg.Wait()
+		}
+		for _, res := range opened {
+			if res.err == nil && res.set.Close != nil {
+				closers = append(closers, res.set.Close)
+			}
+		}
+		claimed := map[string]bool{}
+		for _, res := range opened {
+			if res.err != nil {
+				if nerr := r.notice(ctx, fmt.Sprintf("Some tools are unavailable for this turn: %v", res.err)); nerr != nil {
 					return in, closeAll, nerr
 				}
 				continue
 			}
-			if set.Close != nil {
-				closers = append(closers, set.Close)
+			var dropped []string
+			droppedSeen := map[string]bool{}
+			for _, t := range res.set.Tools {
+				if claimed[t.Name] {
+					if !droppedSeen[t.Name] {
+						droppedSeen[t.Name] = true
+						dropped = append(dropped, t.Name)
+					}
+					continue
+				}
+				all = append(all, t)
 			}
-			all = append(all, set.Tools...)
-			in.System = append(in.System, set.Instructions...)
+			// Mark claimed after scanning this source so intra-source duplicates
+			// still reach AssembleUsable and surface a skipped-tools notice.
+			for _, t := range res.set.Tools {
+				claimed[t.Name] = true
+			}
+			in.System = append(in.System, res.set.Instructions...)
+			if len(dropped) > 0 {
+				in.System = append(in.System, fmt.Sprintf("These tools are left out because another tool has their name: %s.", strings.Join(dropped, ", ")))
+			}
+			for grp, lines := range res.set.GroupInstructions {
+				groupInstructions[grp] = append(groupInstructions[grp], lines...)
+			}
 		}
 		assembled, skipped := tools.AssembleUsable(all, tools.Assembly{
 			Approver: plan.Approver, Middleware: plan.Middleware,
@@ -632,7 +677,9 @@ func (r *runner) input(ctx context.Context, plan Plan) (runtime.Input, func(), e
 				return in, closeAll, nerr
 			}
 		}
-		in.Tools = assembled
+		partitioned, deferInstructions := tools.PartitionDeferred(assembled, groupInstructions, tools.DefaultDeferredConfig())
+		in.Tools = partitioned
+		in.System = append(in.System, deferInstructions...)
 	}
 	if primary := strings.TrimSpace(plan.Model); primary != "" {
 		if plan.Resolve == nil {

@@ -52,3 +52,28 @@ func TestCompactionPromptPreservesFileAndActionGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactedWithTail(t *testing.T) {
+	tail := []Message{
+		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "c1", Name: "read", Arguments: `{"path":"a.go"}`}}},
+		{Role: RoleTool, ToolCallID: "c1", Name: "read", Content: "package a"},
+	}
+	got := CompactedWithTail([]string{"build it"}, "summary text", tail)
+	if len(got) != 4 {
+		t.Fatalf("len=%d, want 4: %+v", len(got), got)
+	}
+	if got[0].Role != RoleUser || got[0].Content != "build it" {
+		t.Fatalf("unexpected retained user message: %+v", got[0])
+	}
+	if !IsSummary(got[1]) || !strings.Contains(got[1].Content, "summary text") {
+		t.Fatalf("unexpected summary message: %+v", got[1])
+	}
+	if err := ValidatePairing(got); err != nil {
+		t.Fatalf("CompactedWithTail broke pairing: %v", err)
+	}
+
+	noTail := CompactedWithTail([]string{"build it"}, "summary text", nil)
+	if len(noTail) != 2 || !IsSummary(noTail[1]) {
+		t.Fatalf("unexpected empty-tail result: %+v", noTail)
+	}
+}

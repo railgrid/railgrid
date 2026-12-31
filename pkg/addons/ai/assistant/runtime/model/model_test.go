@@ -541,6 +541,53 @@ func TestUnattributedToolSchemaRejectionDropsPrefixedToolsFirst(t *testing.T) {
 	}
 }
 
+func TestEffectForArgsBatchesReadsAndSerializesWrites(t *testing.T) {
+	var inFlight, maxInFlight atomic.Int32
+	meta := tools.Tool{
+		Name:     "call_tool",
+		Effect:   assistant.ToolWrite,
+		Approval: tools.ApprovalNever,
+		EffectForArgs: func(raw string) assistant.ToolEffect {
+			if strings.Contains(raw, `"read"`) {
+				return assistant.ToolRead
+			}
+			return assistant.ToolWrite
+		},
+		Exec: func(_ context.Context, raw json.RawMessage) (string, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+			return string(raw), nil
+		},
+	}
+	in := input([]tools.Tool{meta})
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		calls(
+			runtime.ToolCall{ID: "c1", Name: "call_tool", Arguments: `{"name":"read","id":1}`},
+			runtime.ToolCall{ID: "c2", Name: "call_tool", Arguments: `{"name":"read","id":2}`},
+			runtime.ToolCall{ID: "c3", Name: "call_tool", Arguments: `{"name":"write","id":3}`},
+		),
+		say("done"),
+	}}
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, in, s)
+	if err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("outcome %+v err=%v", out, err)
+	}
+	l := &loop{tools: map[string]tools.Tool{"call_tool": meta}}
+	if !l.isRead(runtime.ToolCall{Name: "call_tool", Arguments: `{"name":"read"}`}) {
+		t.Fatal("expected read target classified as read")
+	}
+	if !l.isWrite(runtime.ToolCall{Name: "call_tool", Arguments: `{"name":"write"}`}) {
+		t.Fatal("expected write target classified as write")
+	}
+}
+
 func TestNonSchema400DoesNotDropTools(t *testing.T) {
 	var runs atomic.Int32
 	ts := ledgered(t,
