@@ -17,6 +17,7 @@ export const PROJECT_UPLOAD_MAX_BYTES_PER_BATCH = 48 * 1024 * 1024
 
 export const IGNORED_UPLOAD_DIRS = new Set([
   '.git',
+  '.assistant-snapshots',
   'node_modules',
   'dist',
   'build',
@@ -30,6 +31,16 @@ export const IGNORED_UPLOAD_DIRS = new Set([
   'target',
   '.turbo',
 ])
+
+const WORKSPACE_WRITE_TEMP_PREFIX = '.workspace-write-'
+
+/** Returns true when a directory segment should be ignored during project upload. */
+export function isIgnoredUploadDir(segment: string): boolean {
+  const lower = segment.toLowerCase()
+  return lower === '.git'
+    || lower.startsWith(WORKSPACE_WRITE_TEMP_PREFIX)
+    || IGNORED_UPLOAD_DIRS.has(segment)
+}
 
 export const IGNORED_UPLOAD_FILES = new Set([
   '.DS_Store',
@@ -187,16 +198,16 @@ export function shouldIgnoreUploadPath(relPath: string): boolean {
   const segments = relPath.split('/').filter(Boolean)
   if (!segments.length) return true
   for (let i = 0; i < segments.length - 1; i++) {
-    if (IGNORED_UPLOAD_DIRS.has(segments[i])) return true
+    if (isIgnoredUploadDir(segments[i])) return true
   }
   const leaf = segments[segments.length - 1]
-  return IGNORED_UPLOAD_DIRS.has(leaf) || IGNORED_UPLOAD_FILES.has(leaf)
+  return isIgnoredUploadDir(leaf) || IGNORED_UPLOAD_FILES.has(leaf)
 }
 
 function ignoredGroupName(relPath: string): string {
   const segments = relPath.split('/').filter(Boolean)
   for (let i = 0; i < segments.length - 1; i++) {
-    if (IGNORED_UPLOAD_DIRS.has(segments[i])) return `${segments[i]}/`
+    if (isIgnoredUploadDir(segments[i])) return `${segments[i]}/`
   }
   return segments[segments.length - 1] ?? relPath
 }
@@ -440,7 +451,7 @@ async function traverseEntry(
 ): Promise<void> {
   const rel = prefix ? `${prefix}/${entry.name}` : entry.name
   if (entry.isDirectory) {
-    if (IGNORED_UPLOAD_DIRS.has(entry.name)) return
+    if (isIgnoredUploadDir(entry.name)) return
     if (!entry.createReader) return
     const reader = entry.createReader()
     for (;;) {

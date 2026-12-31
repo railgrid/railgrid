@@ -76,6 +76,10 @@ test('normalizeRelativeUploadPath and shouldIgnoreUploadPath filter unsafe and i
   assert.equal(normalizeRelativeUploadPath('src/'), '')
 
   assert.equal(shouldIgnoreUploadPath('.git/config'), true)
+  assert.equal(shouldIgnoreUploadPath('.GIT/config'), true)
+  assert.equal(shouldIgnoreUploadPath('sub/.Git/HEAD'), true)
+  assert.equal(shouldIgnoreUploadPath('.assistant-snapshots/meta.json'), true)
+  assert.equal(shouldIgnoreUploadPath('.workspace-write-12345/tmp.txt'), true)
   assert.equal(shouldIgnoreUploadPath('web/node_modules/vue/index.js'), true)
   assert.equal(shouldIgnoreUploadPath('dist/main.js'), true)
   assert.equal(shouldIgnoreUploadPath('.DS_Store'), true)

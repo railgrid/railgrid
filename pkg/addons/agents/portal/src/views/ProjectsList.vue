@@ -414,7 +414,8 @@ function openImportModal(): void {
   importModalOpen.value = true
 }
 
-function onProjectImported(projectName: string, meta?: { imported?: boolean }): void {
+function onProjectImported(projectName: string, meta?: { imported?: boolean; batchCount?: number; partialFailure?: boolean }): void {
+  if (meta?.partialFailure) return
   importModalOpen.value = false
   offerPendingProjectHandoff(props.api.cluster, projectName, {
     initialTab: meta?.imported ? 'code' : undefined,

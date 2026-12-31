@@ -89,6 +89,23 @@ describe('codeTree helpers', () => {
     ).toBe('.github/workflows/build.yaml')
   })
 
+  it('prefers owned subpath package.json over shared root package.json', () => {
+    expect(
+      pickDefaultCodeFile([
+        { path: 'package.json', ownership: 'shared' },
+        { path: 'apps/web/package.json', ownership: 'owned' },
+        { path: 'apps/api/src/main.ts', ownership: 'sibling', ownerProject: 'api-svc' },
+      ]),
+    ).toBe('apps/web/package.json')
+
+    expect(
+      pickDefaultCodeFile([
+        { path: 'package.json' },
+        { path: 'apps/web/package.json' },
+      ], 'apps/web'),
+    ).toBe('apps/web/package.json')
+  })
+
   it('assigns distinctive icon descriptors by file extension and folder name', () => {
     expect(fileIconDescriptor('.github', true)).toEqual({ kind: 'folder', tone: 'folder-github' })
     expect(fileIconDescriptor('src', true)).toEqual({ kind: 'folder', tone: 'folder-src' })
@@ -450,7 +467,7 @@ describe('ProjectCodePane defaults', () => {
     expect(state.isLineHighlighted(3)).toBe(true)
   })
 
-  it('supports monorepo ownership labels and workspace scope toggle', async () => {
+  it('supports monorepo ownership labels, skips redundant getProjectView on scope toggle, and preserves truncated/openRequest state', async () => {
     const listProjectFiles = vi.fn().mockImplementation(async (_ctx: unknown, _name: string, opts?: { scope?: string }) => {
       if (opts?.scope === 'workspace') {
         return {
@@ -459,6 +476,8 @@ describe('ProjectCodePane defaults', () => {
             { path: 'packages/ui/Button.tsx', ownership: 'shared' },
             { path: 'apps/api/main.go', ownership: 'sibling', ownerProject: 'api-svc' },
           ],
+          truncated: true,
+          limit: 5000,
         }
       }
       return {
@@ -468,15 +487,24 @@ describe('ProjectCodePane defaults', () => {
         ],
       }
     })
+    const readProjectFile = vi.fn(async (_ctx: unknown, _name: string, p: string) => ({ path: p, content: 'ok', version: 'v1' }))
     const getProjectView = vi.fn(async () => ({
       repository: { path: 'apps/web', includePaths: ['packages/ui/**'] },
     }))
-    const state = mountCodePane({ active: true, listProjectFiles, getProjectView })
+    const state = mountCodePane({
+      active: true,
+      openRequest: { nonce: 9, path: 'apps/api/main.go', startLine: 1 },
+      listProjectFiles,
+      readProjectFile,
+      getProjectView,
+    })
     await Promise.resolve()
     await Promise.resolve()
     await nextTick()
 
     expect(state.showScopeToggle.value).toBe(true)
+    expect(state.defaultUploadDir.value).toBe('apps/web')
+    expect(getProjectView).toHaveBeenCalledTimes(1)
     expect(state.fileOwnershipLabel({ ownership: 'owned' })).toBe('')
     expect(state.fileOwnershipLabel({ ownership: 'shared' })).toBe('shared')
     expect(state.fileOwnershipLabel({ ownership: 'sibling', ownerProject: 'api-svc' })).toBe('api-svc')
@@ -486,7 +514,61 @@ describe('ProjectCodePane defaults', () => {
     state.setWorkspaceScope('workspace')
     await new Promise(r => setTimeout(r, 0))
     expect(listProjectFiles).toHaveBeenLastCalledWith({}, 'demo', { scope: 'workspace' })
+    expect(getProjectView).toHaveBeenCalledTimes(1)
+    expect(state.filesTruncated.value).toBe(true)
+    expect(state.filesLimit.value).toBe(5000)
     expect(state.files.value.some((f: { path: string }) => f.path === 'apps/api/main.go')).toBe(true)
+    // Out-of-closure openRequest survived into workspace scope and opened automatically.
+    expect(state.selectedPath.value).toBe('apps/api/main.go')
+  })
+
+  it('defaults root uploads to projectPath and blocks drops onto sibling or read-only directories', async () => {
+    const uploadProjectFiles = vi.fn(async () => ({ files: [] }))
+    const state = mountCodePane({
+      active: true,
+      uploadProjectFiles,
+      getProjectView: vi.fn(async () => ({
+        repository: { path: 'apps/web', includePaths: ['packages/ui/**'] },
+      })),
+      listProjectFiles: vi.fn(async () => ({
+        files: [
+          { path: 'apps/web/src/main.ts', ownership: 'owned' },
+          { path: 'packages/ui/Button.tsx', ownership: 'shared' },
+          { path: 'apps/api/main.go', ownership: 'sibling', ownerProject: 'api-svc' },
+          { path: 'docs/README.md', ownership: 'workspace' },
+        ],
+      })),
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(state.defaultUploadDir.value).toBe('apps/web')
+    expect(state.isDirWritable('apps/web')).toBe(true)
+    expect(state.isDirWritable('apps/web/src')).toBe(true)
+    expect(state.isDirWritable('packages/ui')).toBe(true)
+    expect(state.isDirWritable('apps/api')).toBe(false)
+    expect(state.isDirWritable('docs')).toBe(false)
+    expect(state.isDirWritable('apps')).toBe(false)
+    expect(state.isDirWritable('')).toBe(false)
+
+    // Dragging over and dropping onto a sibling dir does not highlight and does not upload.
+    const dragEvent = {
+      preventDefault: vi.fn(),
+      dataTransfer: { types: ['Files'], dropEffect: 'copy' },
+    }
+    state.onDropzoneDragOver(dragEvent, 'apps/api')
+    expect(dragEvent.dataTransfer.dropEffect).toBe('none')
+    expect(state.dropTargetDir.value).toBeNull()
+
+    await state.onDropzoneDrop(dragEvent, 'apps/api')
+    expect(uploadProjectFiles).not.toHaveBeenCalled()
+    expect(state.uploadNotice.value).toEqual({
+      tone: 'error',
+      message: 'Cannot upload into read-only directory apps/api.',
+    })
+    expect(codePaneSource).toContain('onDropzoneDragEnter($event, defaultUploadDir)')
+    expect(codePaneSource).toContain('onDropzoneDrop($event, defaultUploadDir)')
   })
 })
 
@@ -544,12 +626,12 @@ function mountCodePane(overrides: {
     'highlightCodeLines', 'ancestorDirs', 'buildCodeTree', 'flattenCodeTree',
     'pickDefaultCodeFile', 'defineProps',
     `${compiled}
-    return { wordWrap, files, workspaceScope, showScopeToggle, setWorkspaceScope, fileOwnershipLabel, isReadOnlyEntry, selectedPath, isLineHighlighted, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite, selectFile, closeActiveFile, fileIsImage, fileBinary, imageUrl, imageActualSize }`,
+    return { wordWrap, files, filesTruncated, filesLimit, defaultUploadDir, dropTargetDir, isDirWritable, onDropzoneDragOver, onDropzoneDrop, workspaceScope, showScopeToggle, setWorkspaceScope, fileOwnershipLabel, isReadOnlyEntry, selectedPath, isLineHighlighted, uploadConflict, uploadNotice, runUploadCandidates, resolveConflictSkip, resolveConflictOverwrite, selectFile, closeActiveFile, fileIsImage, fileBinary, imageUrl, imageActualSize }`,
   )(
     computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
     {}, {}, {}, {}, {}, {}, {}, {},
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-    {}, () => false, chunkProjectUploadFiles, async (e: { path: string }) => ({ name: e.path, content: 'hi' }),
+    {}, () => true, chunkProjectUploadFiles, async (e: { path: string }) => ({ name: e.path, content: 'hi' }),
     async () => ({ files: [], hasDirectories: false }), formatOversizedUploadError,
     (c: Array<{ file: File; relativePath?: string }>) => ({
       files: c.map(x => ({ path: x.relativePath || x.file.name, file: x.file, size: x.file.size })),

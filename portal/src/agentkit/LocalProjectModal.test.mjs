@@ -107,7 +107,8 @@ function mountModalScript(initialProps = {}) {
       canImportHosted, isCloudSubView, showCloudNameInput, showStartBlank, cloudSubmitLabel,
       templateMode, devTemplates, showTemplateSelector, templateOptions, selectedTemplateHint,
       importRepos, codeConnections, gitSearch, inlineGitCandidate, showGitEmptyState,
-      gitImportMode, gitBranch, gitPath, gitIncludePathsText, discoveryResult, discoveredCandidates, selectedCandidatePaths,
+      gitImportMode, gitBranch, gitPath, gitIncludePathsText, gitWorkflowFile, gitPackagePrefix,
+      discoveryLoading, discoveryError, discoveryResult, discoveredCandidates, selectedCandidatePaths,
       activeSelectedCandidates, isMultiCandidateSelection, canSubmitCloud,
       saving, removing, busy, formError,
       emptyCopyLead, emptyLinkPrefix, emptyLinkLabel, emptyLinkSuffix, emptyFallbackText,
@@ -366,7 +367,7 @@ test('LocalProjectModal uses Variant B source-first flow with Start blank, Git i
   m2.templateMode.value = 'application'
   eventOrder.length = 0
   await m2.saveHosted()
-  assert.deepEqual(registeredCalls[0], { connectionRef: 'github-acme', owner: 'acme', repo: 'ops-portal' })
+  assert.deepEqual(registeredCalls[0], { connectionRef: 'github-acme', owner: 'acme', repo: 'ops-portal', connectionOwner: 'acme' })
   assert.equal(createdCalls[1].templateName, 'application')
   assert.deepEqual(eventOrder, ['create'])
 
@@ -473,11 +474,17 @@ test('LocalProjectModal supports monorepo discovery, multi-project import, usage
   assert.equal(createdCalls[1].path, 'services/api')
   assert.equal(createdCalls[1].templateName, 'application')
 
-  // Subpath scaffold mode creates a new app into apps/<slug> of existing repo.
+  // Subpath scaffold mode creates a new app into apps/<slug> of existing repo with an explicit template (never 'auto').
   const m2 = mountModalScript({ canCreateHosted: true, client })
+  m2.devTemplates.value = [
+    { name: 'simple-webapp', displayName: 'Simple Web App', browserPreview: true },
+    { name: 'application', displayName: 'Application', browserPreview: true },
+  ]
   m2.selectWorkspaceRepo({ ref: 'my-monorepo', name: 'acme/my-monorepo', connectionRef: 'github-acme', defaultBranch: 'main' })
   await new Promise(r => setTimeout(r, 0))
   m2.setGitImportMode('scaffold')
+  assert.equal(m2.templateMode.value, 'simple-webapp')
+  assert.equal(m2.templateOptions.value.some(o => o.value === 'auto'), false)
   m2.cloudDisplayName.value = 'Billing Admin'
   m2.gitPath.value = 'apps/billing-admin'
   m2.gitIncludePathsText.value = 'pnpm-workspace.yaml, packages/ui/**'
@@ -485,5 +492,130 @@ test('LocalProjectModal supports monorepo discovery, multi-project import, usage
   assert.equal(createdCalls.length, 3)
   assert.equal(createdCalls[2].existingRepositoryRef, 'my-monorepo')
   assert.equal(createdCalls[2].path, 'apps/billing-admin')
+  assert.equal(createdCalls[2].templateName, 'simple-webapp')
   assert.deepEqual(createdCalls[2].includePaths, ['pnpm-workspace.yaml', 'packages/ui/**'])
+})
+
+test('LocalProjectModal keeps modal open on partial batch failure, marks created candidates, and avoids stale discovery/registration races', async () => {
+  let attempt = 0
+  const createdPayloads = []
+  let registerCalls = 0
+  let resolveDiscovery = null
+  const client = {
+    listDevelopmentTemplates: async () => [{ name: 'simple-webapp', displayName: 'Simple Web App', browserPreview: true }],
+    registerExistingRepository: async (input) => {
+      registerCalls += 1
+      assert.equal(input.connectionOwner, 'acme')
+      return { ref: 'reg-mono', name: input.repo }
+    },
+    discoverMonorepo: async () => new Promise(resolve => { resolveDiscovery = resolve }),
+    createHostedProject: async (input) => {
+      createdPayloads.push(input)
+      attempt += 1
+      if (attempt === 2) throw new Error('temporary 500 on api')
+      return { name: `created-${attempt}`, displayName: input.displayName }
+    },
+    refreshProjects: async () => {},
+  }
+
+  const m = mountModalScript({ canCreateHosted: true, client })
+  m.codeConnections.value = [{ name: 'gh', owner: 'acme', ready: true }]
+  m.gitSearch.value = 'acme/mono'
+  m.selectInlineGitRepo()
+  m.gitWorkflowFile.value = '.github/workflows/hidden.yaml'
+  m.gitPackagePrefix.value = 'hidden/pkg'
+  m.templateMode.value = 'application'
+
+  // Inline registration is persisted on attachedSource after first saveHosted failure so retry does not re-register.
+  const failingClient = {
+    registerExistingRepository: async (input) => {
+      registerCalls += 1
+      return { ref: 'reg-mono', name: input.repo }
+    },
+    createHostedProject: async () => { throw new Error('create failed once') },
+    refreshProjects: async () => {},
+  }
+  const mReg = mountModalScript({ canCreateHosted: true, client: failingClient })
+  mReg.codeConnections.value = [{ name: 'gh', owner: 'acme', ready: true }]
+  mReg.gitSearch.value = 'acme/mono'
+  mReg.selectInlineGitRepo()
+  await mReg.saveHosted()
+  assert.equal(registerCalls, 1)
+  assert.equal(mReg.attachedSource.value.existingRef, 'reg-mono')
+  assert.equal(mReg.attachedSource.value.inlineRegister, false)
+  await mReg.saveHosted()
+  assert.equal(registerCalls, 1)
+
+  // Discovery clears stale candidates immediately, gates canSubmitCloud while loading, and drops stale gitPath on re-scan.
+  m.discoveryResult.value = {
+    repositoryRef: 'old',
+    candidates: [{ path: 'apps/stale', suggestedName: 'stale', displayName: 'Stale' }],
+  }
+  m.selectedCandidatePaths.value = ['apps/stale']
+  m.gitPath.value = 'apps/stale'
+  const scanPromise = m.runMonorepoDiscovery({ ensureRegistered: true })
+  assert.equal(m.discoveryLoading.value, true)
+  assert.equal(m.canSubmitCloud.value, false)
+  assert.equal(m.discoveryResult.value, null)
+  assert.deepEqual(m.selectedCandidatePaths.value, [])
+  await new Promise(r => setTimeout(r, 0))
+  resolveDiscovery({
+    repositoryRef: 'reg-mono',
+    branch: 'release-2',
+    candidates: [
+      { path: 'apps/web', suggestedName: 'web', displayName: 'Web', suggestedTemplate: 'simple-webapp' },
+      { path: 'apps/api', suggestedName: 'api', displayName: 'API', suggestedTemplate: 'application' },
+    ],
+  })
+  await scanPromise
+  assert.equal(m.discoveryLoading.value, false)
+  assert.deepEqual(m.selectedCandidatePaths.value, ['apps/web'])
+
+  // Multi-select both and trigger partial failure (apps/web succeeds, apps/api fails).
+  m.toggleCandidatePath(m.discoveredCandidates.value[1])
+  assert.equal(m.isMultiCandidateSelection.value, true)
+  await m.saveHosted()
+  assert.equal(createdPayloads.length, 2)
+  // Hidden manual fields and hidden explicitTemplate must not leak into batch discover submits.
+  assert.equal(createdPayloads[0].templateName, 'simple-webapp')
+  assert.equal(createdPayloads[0].workflowFile, undefined)
+  assert.equal(createdPayloads[0].packagePrefix, undefined)
+  // Modal stays open (no 'close' emitted), succeeded candidate is marked existingProject and unchecked.
+  assert.equal(m.emitted.some(e => e.event === 'close'), false)
+  assert.deepEqual(m.emitted.find(e => e.event === 'created-hosted')?.args, ['created-1', { imported: true, batchCount: 1, partialFailure: true }])
+  assert.match(m.formError.value, /Imported 1\/2 projects/)
+  assert.equal(m.discoveredCandidates.value[0].existingProject, 'created-1')
+  assert.deepEqual(m.selectedCandidatePaths.value, ['apps/api'])
+
+  // Retrying only creates the remaining failed candidate.
+  m.cloudDisplayName.value = 'API'
+  await m.saveHosted()
+  assert.equal(createdPayloads.length, 3)
+  assert.equal(createdPayloads[2].path, 'apps/api')
+  assert.equal(m.emitted.some(e => e.event === 'close'), true)
+
+  // repoMatchesParsedGit handles trailing slashes/.git and short spec.name with connectionOwner.
+  assert.equal(
+    m.repoMatchesParsedGit(
+      { ref: 'mono', name: 'mono', htmlURL: 'https://github.com/acme/mono.git/' },
+      { fullName: 'acme/mono', owner: 'acme', repo: 'mono' },
+    ),
+    true,
+  )
+  assert.equal(
+    m.repoMatchesParsedGit(
+      { ref: 'mono', name: 'mono' },
+      { fullName: 'acme/mono', owner: 'acme', repo: 'mono' },
+      'acme',
+    ),
+    true,
+  )
+  assert.equal(
+    m.repoMatchesParsedGit(
+      { ref: 'mono', name: 'mono' },
+      { fullName: 'acme/mono', owner: 'acme', repo: 'mono' },
+      'other-org',
+    ),
+    false,
+  )
 })

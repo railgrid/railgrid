@@ -6166,6 +6166,11 @@ html.light .k-ai-provider-brand.is-mistral { color: var(--addon-tint-amber, #b45
   flex-direction: column;
   gap: 12px;
 }
+.lp-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
 .lp-field {
   display: flex;
   flex-direction: column;
@@ -6658,6 +6663,10 @@ html.light .k-ai-provider-brand.is-mistral { color: var(--addon-tint-amber, #b45
   color: var(--color-text-primary);
   border-color: var(--color-text-secondary);
 }
+.lp-pill:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
 .lp-pill:disabled {
   opacity: 0.55;
   cursor: default;
@@ -6724,6 +6733,11 @@ html.light .k-ai-provider-brand.is-mistral { color: var(--addon-tint-amber, #b45
 }
 .lp-manual-grid__full {
   grid-column: 1 / -1;
+}
+@media (max-width: 560px) {
+  .lp-manual-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .lp-state {
   display: flex;

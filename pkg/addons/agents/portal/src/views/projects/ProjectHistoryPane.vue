@@ -50,7 +50,7 @@ const repoBranch = computed(() => configuredBranch.value || commits.value[0]?.br
 const trackingDescription = computed(() => {
   if (!repoRef.value) return undefined
   const branchPart = repoBranch.value ? ` (${repoBranch.value})` : ''
-  const pathPart = repoPath.value ? ` · ${repoPath.value}` : ''
+  const pathPart = repoPath.value && repoPath.value !== '.' ? ` · ${repoPath.value}` : ''
   return `Tracking ${repoRef.value}${branchPart}${pathPart}`
 })
 

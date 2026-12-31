@@ -94,7 +94,7 @@ export interface SourceWorkspaceView {
   uncommittedPaths?: string[]
   pullRequestRef?: string
   pullRequestURL?: string
-  attachedProjects?: string[] | number
+  attachedProjects?: string[]
 }
 
 export interface ProjectCR extends KubeObject {
@@ -200,6 +200,9 @@ export interface ProjectFileEntry {
 
 export interface ProjectFileList {
   files: ProjectFileEntry[]
+  truncated?: boolean
+  limit?: number
+  scope?: string
 }
 
 export interface ProjectFileContent {
@@ -355,12 +358,25 @@ function appsClient(ctx: RailgridContext): KubeClient {
   return createKubeClient({ fetch: ctx.fetch, cluster: ctx.cluster, fieldManager: 'railgrid-agents-studio' })
 }
 
-interface Envelope<T> {
-  result?: T
-  error?: { code?: string; message?: string; conflict?: { code?: string; path?: string; changedFiles?: string[] } }
+export interface ProjectVerbConflict {
+  code?: string
+  path?: string
+  ownerProject?: string
+  message?: string
+  changedFiles?: string[]
 }
 
-function parseVerbResponse<T>(status: number, text: string, statusText = ''): T {
+interface Envelope<T> {
+  result?: T
+  error?: {
+    code?: string
+    message?: string
+    details?: { conflict?: ProjectVerbConflict }
+    conflict?: ProjectVerbConflict
+  }
+}
+
+export function parseVerbResponse<T>(status: number, text: string, statusText = ''): T {
   let body: (Envelope<T> & { message?: string }) | undefined
   if (text.trim()) {
     try {
@@ -372,17 +388,18 @@ function parseVerbResponse<T>(status: number, text: string, statusText = ''): T 
       throw new Error('Unexpected non-JSON response from apps API')
     }
   }
+  const conflict = body?.error?.details?.conflict ?? body?.error?.conflict
   if (status < 200 || status >= 300) {
     throw Object.assign(
       new Error(body?.error?.message || body?.message || text.trim() || statusText || `HTTP ${status}`),
-      { status, ...(body?.error?.conflict ? { conflict: body.error.conflict } : {}) },
+      { status, ...(conflict ? { conflict } : {}) },
     )
   }
   if (body && typeof body === 'object' && ('result' in body || 'error' in body)) {
     if (body.error) {
       throw Object.assign(
         new Error(body.error.message || body.error.code || 'Apps request failed'),
-        { status, ...(body.error.conflict ? { conflict: body.error.conflict } : {}) },
+        { status, ...(conflict ? { conflict } : {}) },
       )
     }
     return body.result as T
@@ -632,7 +649,7 @@ export async function listCodeConnections(ctx: RailgridContext): Promise<CodeCon
 
 export async function registerExistingRepository(
   ctx: RailgridContext,
-  input: { connectionRef: string; owner: string; repo: string },
+  input: { connectionRef: string; owner: string; repo: string; connectionOwner?: string },
 ): Promise<{ ref: string; name: string }> {
   const client = createKubeClient({ fetch: ctx.fetch, cluster: ctx.cluster, fieldManager: 'railgrid-agents-studio' })
   return registerExistingCodeRepository({

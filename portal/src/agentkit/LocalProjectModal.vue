@@ -105,7 +105,7 @@ export interface RemovedLocalProjectEvent {
 const emit = defineEmits<{
   close: []
   created: [setting: EdgeWorkspaceSetting]
-  'created-hosted': [projectName: string, meta?: { imported?: boolean; batchCount?: number }]
+  'created-hosted': [projectName: string, meta?: { imported?: boolean; batchCount?: number; partialFailure?: boolean }]
   removed: [payload: RemovedLocalProjectEvent]
   'connect-edge': [event: MouseEvent]
   'connect-code': [event: MouseEvent]
@@ -222,7 +222,7 @@ const publishModeOptions = [
   { value: 'pullRequest', label: 'Pull request' },
 ]
 const canSubmitCloud = computed(() => {
-  if (busy.value) return false
+  if (busy.value || discoveryLoading.value) return false
   if (attachedSource.value?.kind === 'git' && gitImportMode.value === 'discover' && discoveredCandidates.value.length > 0 && props.client.discoverMonorepo) {
     if (activeSelectedCandidates.value.length > 1) return true
     if (activeSelectedCandidates.value.length === 1) return Boolean(cloudDisplayName.value.trim())
@@ -233,6 +233,12 @@ const canSubmitCloud = computed(() => {
   }
   return Boolean(cloudDisplayName.value.trim())
 })
+function pickScaffoldTemplate(): string {
+  return devTemplates.value.find(t => t.name === 'simple-webapp')?.name
+    ?? devTemplates.value.find(t => !t.name.startsWith('addon') && t.browserPreview)?.name
+    ?? devTemplates.value[0]?.name
+    ?? 'simple-webapp'
+}
 const showTemplateSelector = computed(() =>
   effectiveMode.value === 'cloud'
   && !isCloudSubView.value
@@ -244,6 +250,12 @@ const templateOptions = computed(() => {
     value: t.name,
     label: t.displayName ? `${t.displayName} (${t.name})` : t.name,
   }))
+  if (attachedSource.value?.kind === 'git' && gitImportMode.value === 'scaffold') {
+    if (!catalogOptions.length && templateMode.value && templateMode.value !== 'auto') {
+      return [{ value: templateMode.value, label: templateMode.value }]
+    }
+    return catalogOptions
+  }
   if (attachedSource.value) {
     return [
       { value: 'auto', label: 'Auto-detect from code (recommended)' },
@@ -257,6 +269,10 @@ const templateOptions = computed(() => {
   ]
 })
 const selectedTemplateHint = computed(() => {
+  if (attachedSource.value?.kind === 'git' && gitImportMode.value === 'scaffold') {
+    const match = devTemplates.value.find(t => t.name === templateMode.value)
+    return match?.description?.trim() || 'Scaffolds a new project using this template into the chosen subpath.'
+  }
   if (attachedSource.value) {
     if (templateMode.value === 'auto') {
       return 'Assesses your imported files after import and falls back to simple-webapp if needed.'
@@ -330,12 +346,31 @@ const parsedGitSearch = computed(() => parseGitHubRepoInput(gitSearch.value))
 
 function repoMatchesParsedGit(
   repo: ImportRepositoryOption,
-  parsed: { fullName: string } | null | undefined,
+  parsed: { fullName: string; owner?: string; repo?: string } | null | undefined,
+  connectionOwner?: string,
 ): boolean {
   if (!parsed) return false
-  const parsedFull = parsed.fullName.toLowerCase()
-  return repo.name?.toLowerCase() === parsedFull
-    || (repo.htmlURL ?? '').toLowerCase().endsWith(`/${parsedFull}`)
+  const parsedFull = parsed.fullName.trim().toLowerCase().replace(/\/+$/, '')
+  const repoName = (repo.name ?? '').trim().toLowerCase().replace(/\/+$/, '')
+  const htmlURL = (repo.htmlURL ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[?#].*$/, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+  if (repoName === parsedFull) return true
+  if (htmlURL && htmlURL.endsWith(`/${parsedFull}`)) return true
+  if (
+    !htmlURL
+    && parsed.owner
+    && parsed.repo
+    && repoName === parsed.repo.trim().toLowerCase()
+    && connectionOwner
+    && connectionOwner.trim().toLowerCase() === parsed.owner.trim().toLowerCase()
+  ) {
+    return true
+  }
+  return false
 }
 
 const filteredImportRepos = computed(() => {
@@ -343,7 +378,8 @@ const filteredImportRepos = computed(() => {
   if (!q) return importRepos.value
   return importRepos.value.filter(repo => {
     const hay = `${repo.ref} ${repo.name ?? ''} ${repo.connectionRef ?? ''} ${repo.htmlURL ?? ''}`.toLowerCase()
-    return hay.includes(q) || repoMatchesParsedGit(repo, parsedGitSearch.value)
+    const connOwner = codeConnections.value.find(c => c.name === repo.connectionRef)?.owner
+    return hay.includes(q) || repoMatchesParsedGit(repo, parsedGitSearch.value, connOwner)
   })
 })
 
@@ -352,10 +388,8 @@ const inlineGitCandidate = computed(() => {
   const parsed = parsedGitSearch.value
   if (!parsed) return null
   const duplicate = importRepos.value.some((repo) => {
-    const repoName = (repo.name || repo.ref).toLowerCase()
-    const html = (repo.htmlURL ?? '').toLowerCase()
-    return repoName === parsed.fullName.toLowerCase()
-      || (repoName === parsed.repo.toLowerCase() && html.endsWith(`/${parsed.fullName.toLowerCase()}`))
+    const connOwner = codeConnections.value.find(c => c.name === repo.connectionRef)?.owner
+    return repoMatchesParsedGit(repo, parsed, connOwner)
   })
   return duplicate ? null : parsed
 })
@@ -617,13 +651,17 @@ async function runMonorepoDiscovery(opts?: { ensureRegistered?: boolean; preferr
   const serial = ++discoverySerial
   discoveryLoading.value = true
   discoveryError.value = ''
+  discoveryResult.value = null
+  selectedCandidatePaths.value = []
   try {
     let repoRef = source.existingRef || ''
     if (!repoRef && opts?.ensureRegistered && source.inlineRegister && props.client.registerExistingRepository && source.connectionRef && source.owner && source.repo) {
+      const connOwner = codeConnections.value.find(c => c.name === source.connectionRef)?.owner
       const registered = await props.client.registerExistingRepository({
         connectionRef: source.connectionRef,
         owner: source.owner,
         repo: source.repo,
+        ...(connOwner ? { connectionOwner: connOwner } : {}),
       })
       if (serial !== discoverySerial) return
       repoRef = registered.ref
@@ -640,14 +678,14 @@ async function runMonorepoDiscovery(opts?: { ensureRegistered?: boolean; preferr
       ...(gitBranch.value.trim() ? { branch: gitBranch.value.trim() } : {}),
     })
     if (serial !== discoverySerial) return
-    applyDiscoveredCandidates(res, opts?.preferredPath || gitPath.value)
+    applyDiscoveredCandidates(res, opts?.preferredPath ?? '')
   } catch (err) {
     if (serial !== discoverySerial) return
+    discoveryResult.value = null
+    selectedCandidatePaths.value = []
     discoveryError.value = err instanceof Error ? err.message : 'Could not inspect repository layout.'
-    if (!discoveredCandidates.value.length) {
-      gitImportMode.value = 'manual'
-      gitAdvancedOpen.value = true
-    }
+    gitImportMode.value = 'manual'
+    gitAdvancedOpen.value = true
   } finally {
     if (serial === discoverySerial) discoveryLoading.value = false
   }
@@ -673,12 +711,52 @@ function setGitImportMode(mode: GitImportMode) {
   formError.value = ''
   if (mode === 'scaffold') {
     gitAdvancedOpen.value = true
+    if (!templateMode.value || templateMode.value === 'auto') {
+      templateMode.value = pickScaffoldTemplate()
+    }
     if (!scaffoldPathEdited.value && cloudDisplayName.value.trim() && (!gitPath.value.trim() || gitPath.value.trim() === '.')) {
       gitPath.value = `apps/${deriveProjectSlug(cloudDisplayName.value) || 'app'}`
     }
   } else if (mode === 'manual') {
     gitAdvancedOpen.value = true
   }
+}
+
+function onLocationTabKeydown(event: KeyboardEvent) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return
+  event.preventDefault()
+  const next: 'cloud' | 'local' = event.key === 'Home'
+    ? 'cloud'
+    : event.key === 'End'
+      ? 'local'
+      : (createMode.value === 'cloud' ? 'local' : 'cloud')
+  createMode.value = next
+  formError.value = ''
+  if (next === 'cloud') {
+    cloudStep.value = canImportHosted.value && !attachedSource.value ? (props.initialCloudStep ?? 'main') : cloudStep.value
+    if (!attachedSource.value && cloudStep.value === 'blank' && templateMode.value === 'auto') templateMode.value = ''
+  }
+  const target = event.currentTarget as HTMLElement | null
+  const sel = next === 'cloud' ? '[data-create-target-cloud]' : '[data-create-target-local]'
+  target?.querySelector<HTMLButtonElement>(sel)?.focus()
+}
+
+function onMonorepoTabKeydown(event: KeyboardEvent) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return
+  const modes: GitImportMode[] = discoveredCandidates.value.length
+    ? ['discover', 'manual', 'scaffold']
+    : ['manual', 'scaffold']
+  const idx = Math.max(0, modes.indexOf(gitImportMode.value))
+  event.preventDefault()
+  let nextIdx = idx
+  if (event.key === 'Home') nextIdx = 0
+  else if (event.key === 'End') nextIdx = modes.length - 1
+  else if (event.key === 'ArrowRight') nextIdx = (idx + 1) % modes.length
+  else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + modes.length) % modes.length
+  const next = modes[nextIdx]
+  setGitImportMode(next)
+  const target = event.currentTarget as HTMLElement | null
+  target?.querySelector<HTMLButtonElement>(`[data-monorepo-mode-${next}]`)?.focus()
 }
 
 function selectWorkspaceRepo(repo: ImportRepositoryOption, parsedHint?: { branch?: string; path?: string }) {
@@ -960,33 +1038,45 @@ async function saveHosted() {
         }
         progressHeading.value = `Importing ${source.fullName}…`
         pushStep(`Registering ${source.fullName} via ${source.connectionRef}`)
+        const connOwner = codeConnections.value.find(c => c.name === source.connectionRef)?.owner
         const registered = await props.client.registerExistingRepository({
           connectionRef: source.connectionRef,
           owner: source.owner,
           repo: source.repo,
+          ...(connOwner ? { connectionOwner: connOwner } : {}),
         })
         repoRef = registered.ref
+        attachedSource.value = {
+          ...source,
+          existingRef: repoRef,
+          inlineRegister: false,
+          meta: `${source.connectionRef} · ${gitBranch.value.trim() || 'default branch'}`,
+        }
       }
 
       const branch = gitBranch.value.trim()
       const publishMode = gitPublishMode.value === 'pullRequest' ? 'pullRequest' : undefined
       const baseBranch = publishMode === 'pullRequest' ? gitBaseBranch.value.trim() : ''
-      const workflowFile = gitWorkflowFile.value.trim()
-      const packagePrefix = gitPackagePrefix.value.trim()
+      const isDiscoverMode = gitImportMode.value === 'discover' && discoveredCandidates.value.length > 0
+      const workflowFile = isDiscoverMode ? '' : gitWorkflowFile.value.trim()
+      const packagePrefix = isDiscoverMode ? '' : gitPackagePrefix.value.trim()
       const includePaths = parseIncludePathsList(gitIncludePathsText.value)
-      const explicitTemplate = chosenTemplate && chosenTemplate !== 'auto' ? chosenTemplate : undefined
+      const explicitTemplate = gitImportMode.value === 'scaffold'
+        ? (chosenTemplate && chosenTemplate !== 'auto' ? chosenTemplate : pickScaffoldTemplate())
+        : (chosenTemplate && chosenTemplate !== 'auto' ? chosenTemplate : undefined)
 
       if (isBatchGit) {
         const candidates = activeSelectedCandidates.value
         progressHeading.value = `Importing ${candidates.length} projects from ${source.fullName}…`
         const createdNames: string[] = []
+        const createdByPath = new Map<string, string>()
         const failures: string[] = []
         for (let i = 0; i < candidates.length; i++) {
           const cand = candidates[i]
           const candName = cand.displayName?.trim() || deriveDisplayNameFromSource(cand.path) || cand.suggestedName
           pushStep(`[${i + 1}/${candidates.length}] Importing ${candName} (${cand.path})`)
           try {
-            const candTemplate = explicitTemplate || cand.suggestedTemplate || undefined
+            const candTemplate = cand.suggestedTemplate || undefined
             const candIncludes = cand.includePaths?.length ? cand.includePaths : undefined
             const created = await props.client.createHostedProject({
               displayName: candName,
@@ -994,13 +1084,12 @@ async function saveHosted() {
               ...(branch ? { branch } : {}),
               path: cand.path,
               ...(candIncludes ? { includePaths: candIncludes } : {}),
-              ...(publishMode ? { publishMode } : {}),
-              ...(baseBranch ? { baseBranch } : {}),
               ...(candTemplate ? { templateName: candTemplate } : {}),
               onStatus: pushStep,
             })
             createdNames.push(created.name)
-            if (chosenTemplate === 'auto' && !cand.suggestedTemplate && props.client.setHostedProjectTemplate) {
+            createdByPath.set(cand.path, created.name)
+            if (!cand.suggestedTemplate && props.client.setHostedProjectTemplate) {
               try {
                 await props.client.setHostedProjectTemplate(created.name, { auto: true })
               } catch {
@@ -1017,8 +1106,19 @@ async function saveHosted() {
           throw new Error(`Could not import selected projects: ${failures.join('; ')}`)
         }
         if (failures.length) {
+          if (discoveryResult.value) {
+            discoveryResult.value = {
+              ...discoveryResult.value,
+              candidates: discoveryResult.value.candidates.map(cand =>
+                createdByPath.has(cand.path)
+                  ? { ...cand, existingProject: createdByPath.get(cand.path) }
+                  : cand,
+              ),
+            }
+          }
+          selectedCandidatePaths.value = selectedCandidatePaths.value.filter(p => !createdByPath.has(p))
           formError.value = `Imported ${createdNames.length}/${candidates.length} projects. Failed: ${failures.join('; ')}`
-          emit('created-hosted', createdNames[0], { imported: true, batchCount: createdNames.length })
+          emit('created-hosted', createdNames[0], { imported: true, batchCount: createdNames.length, partialFailure: true })
           return
         }
         emit('created-hosted', createdNames[0], { imported: true, batchCount: createdNames.length })
@@ -1416,11 +1516,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
     </template>
 
     <div class="lp-body" data-local-project-modal>
-          <div v-if="showTargetSwitch" v-show="!isCloudSubView && !saving" class="lp-seg" role="tablist" aria-label="Project location">
+          <div
+            v-if="showTargetSwitch"
+            v-show="!isCloudSubView && !saving"
+            class="lp-seg"
+            role="tablist"
+            aria-label="Project location"
+            @keydown="onLocationTabKeydown"
+          >
             <button
+              id="lp-tab-cloud"
               type="button"
               role="tab"
+              aria-controls="lp-panel-cloud"
               :aria-selected="createMode === 'cloud' ? 'true' : 'false'"
+              :tabindex="createMode === 'cloud' ? 0 : -1"
               class="lp-seg__btn"
               :class="{ 'is-active': createMode === 'cloud' }"
               :disabled="busy"
@@ -1431,9 +1541,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
               <span>Railgrid Cloud</span>
             </button>
             <button
+              id="lp-tab-local"
               type="button"
               role="tab"
+              aria-controls="lp-panel-local"
               :aria-selected="createMode === 'local' ? 'true' : 'false'"
+              :tabindex="createMode === 'local' ? 0 : -1"
               class="lp-seg__btn"
               :class="{ 'is-active': createMode === 'local' }"
               :disabled="busy"
@@ -1447,7 +1560,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 
           <InlineNotification v-if="formError" tone="error" :message="formError" />
 
-          <template v-if="effectiveMode === 'cloud'">
+          <div
+            v-if="effectiveMode === 'cloud'"
+            id="lp-panel-cloud"
+            class="lp-tabpanel"
+            :role="showTargetSwitch ? 'tabpanel' : undefined"
+            :aria-labelledby="showTargetSwitch ? 'lp-tab-cloud' : undefined"
+          >
             <!-- Progress view while importing or uploading -->
             <div v-if="saving && progressSteps.length" class="lp-progress" role="status" aria-live="polite">
               <div class="lp-progress__head">
@@ -1565,7 +1684,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                     type="button"
                     class="lp-repo-row"
                     :data-import-repo-ref="repo.ref"
-                    @click="selectWorkspaceRepo(repo, repoMatchesParsedGit(repo, parsedGitSearch) ? { branch: parsedGitSearch?.branch, path: parsedGitSearch?.path } : undefined)"
+                    @click="selectWorkspaceRepo(repo, repoMatchesParsedGit(repo, parsedGitSearch, codeConnections.find(c => c.name === repo.connectionRef)?.owner) ? { branch: parsedGitSearch?.branch, path: parsedGitSearch?.path } : undefined)"
                   >
                     <GitBranch :size="14" class="lp-row__icon lp-row__icon--accent" aria-hidden="true" />
                     <span class="lp-row__text">
@@ -1765,30 +1884,39 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                         <span>Scan</span>
                       </button>
                     </div>
-                    <div class="lp-monorepo__modes" role="tablist" aria-label="Import mode">
+                    <div class="lp-monorepo__modes" role="tablist" aria-label="Import mode" @keydown="onMonorepoTabKeydown">
                       <button
                         v-if="discoveredCandidates.length"
+                        id="lp-monorepo-tab-discover"
                         type="button"
                         role="tab"
+                        aria-controls="lp-monorepo-panel-discover"
                         :aria-selected="gitImportMode === 'discover'"
+                        :tabindex="gitImportMode === 'discover' ? 0 : -1"
                         class="lp-pill"
                         :class="{ 'lp-pill--primary': gitImportMode === 'discover' }"
                         data-monorepo-mode-discover
                         @click="setGitImportMode('discover')"
                       >Detected ({{ discoveredCandidates.length }})</button>
                       <button
+                        id="lp-monorepo-tab-manual"
                         type="button"
                         role="tab"
+                        aria-controls="lp-monorepo-panel-manual"
                         :aria-selected="gitImportMode === 'manual'"
+                        :tabindex="gitImportMode === 'manual' ? 0 : -1"
                         class="lp-pill"
                         :class="{ 'lp-pill--primary': gitImportMode === 'manual' }"
                         data-monorepo-mode-manual
                         @click="setGitImportMode('manual')"
                       >Manual path</button>
                       <button
+                        id="lp-monorepo-tab-scaffold"
                         type="button"
                         role="tab"
+                        aria-controls="lp-monorepo-panel-manual"
                         :aria-selected="gitImportMode === 'scaffold'"
+                        :tabindex="gitImportMode === 'scaffold' ? 0 : -1"
                         class="lp-pill"
                         :class="{ 'lp-pill--primary': gitImportMode === 'scaffold' }"
                         data-monorepo-mode-scaffold
@@ -1805,7 +1933,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                     @action="runMonorepoDiscovery({ ensureRegistered: true })"
                   />
 
-                  <div v-if="gitImportMode === 'discover' && discoveredCandidates.length" class="lp-candidate-list" data-monorepo-candidates>
+                  <div
+                    v-if="gitImportMode === 'discover' && discoveredCandidates.length"
+                    id="lp-monorepo-panel-discover"
+                    role="tabpanel"
+                    aria-labelledby="lp-monorepo-tab-discover"
+                    class="lp-candidate-list"
+                    data-monorepo-candidates
+                  >
                     <label
                       v-for="cand in discoveredCandidates"
                       :key="cand.path"
@@ -1836,7 +1971,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                     </label>
                   </div>
 
-                  <div v-else class="lp-manual-grid">
+                  <div
+                    v-else
+                    id="lp-monorepo-panel-manual"
+                    role="tabpanel"
+                    :aria-labelledby="gitImportMode === 'scaffold' ? 'lp-monorepo-tab-scaffold' : 'lp-monorepo-tab-manual'"
+                    class="lp-manual-grid"
+                  >
                     <label class="lp-field">
                       <span class="lp-label">{{ gitImportMode === 'scaffold' ? 'Target subpath' : 'Path' }}</span>
                       <input
@@ -1946,9 +2087,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                 Import a Git repository or upload code instead
               </button>
             </template>
-          </template>
+          </div>
 
-          <template v-else-if="catalog">
+          <div
+            v-else-if="catalog"
+            id="lp-panel-local"
+            class="lp-tabpanel"
+            :role="showTargetSwitch ? 'tabpanel' : undefined"
+            :aria-labelledby="showTargetSwitch ? 'lp-tab-local' : undefined"
+          >
             <!-- Optional project name (multi-folder or edit mode) -->
             <label v-if="showNameInput" class="lp-field">
               <span class="lp-label">Project Name</span>
@@ -2020,9 +2167,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                 </label>
               </div>
             </details>
-          </template>
+          </div>
 
-          <div v-else class="lp-empty" data-local-edge-empty>
+          <div
+            v-else
+            id="lp-panel-local"
+            :role="showTargetSwitch ? 'tabpanel' : undefined"
+            :aria-labelledby="showTargetSwitch ? 'lp-tab-local' : undefined"
+            class="lp-empty"
+            data-local-edge-empty
+          >
             <div class="lp-empty__icon" aria-hidden="true">
               <Monitor :size="18" />
             </div>
