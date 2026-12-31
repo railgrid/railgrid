@@ -324,3 +324,34 @@ func TestRound2WorkspaceHelpersAndSafety(t *testing.T) {
 		t.Fatalf("expected credentials-embedded URL rejected without leaking secret, got %v", err)
 	}
 }
+
+// Enhancement from #147: ReplaceTree with OwnedPath skips unrelated siblings so
+// restoring a subpath succeeds even when siblings contain >500 files.
+func TestReplaceTreeOwnedPathSkipsLargeSibling(t *testing.T) {
+	root := t.TempDir()
+	fsStore := NewFileStore(root)
+	scope := Scope{Cluster: "ws1", ProjectName: "web", ProjectUID: "uid-web", SourceWorkspaceName: "sws-big", SourceWorkspaceUID: "sws-uid-big"}
+	dir, err := fsStore.scopeDir(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxWorkspaceTreeFiles + 20 {
+		writeCheckoutFile(t, dir, filepath.ToSlash(filepath.Join("apps/api/gen", "f-"+strconv.Itoa(i)+".go")), "package gen\n")
+	}
+	writeCheckoutFile(t, dir, "apps/web/old.ts", "old\n")
+	writeCheckoutFile(t, dir, "apps/web/index.ts", "v1\n")
+
+	res, err := fsStore.ReplaceTree(t.Context(), scope, ReplaceTreeOptions{
+		OwnedPath: "apps/web",
+		Files:     []File{{Path: "apps/web/index.ts", Content: "v2\n"}},
+	})
+	if err != nil {
+		t.Fatalf("ReplaceTree with OwnedPath failed across large sibling: %v", err)
+	}
+	if !slices.Equal(res.Written, []string{"apps/web/index.ts"}) || !slices.Equal(res.Deleted, []string{"apps/web/old.ts"}) {
+		t.Fatalf("unexpected ReplaceTree result: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "apps/api/gen/f-0.go")); err != nil {
+		t.Fatalf("sibling file must remain untouched: %v", err)
+	}
+}
