@@ -150,6 +150,8 @@ func projectClosureOf(p *appsv1alpha1.Project) workspace.ClosureSpec {
 // packagePrefixFor returns the effective GHCR package prefix (under owner/)
 // for matching published component packages.
 //   - Explicit spec.repository.packagePrefix wins.
+//   - Otherwise uses the GitHub repo name from spec.repository.name (taking the
+//     final segment when stored as "owner/repo"), falling back to repositoryRef.
 //   - When path != ".", default is "<repo>/<project>".
 //   - When path == ".", default is "<repo>" (matching "<repo>/<component>" or "<component>").
 func packagePrefixFor(p *appsv1alpha1.Project) string {
@@ -159,7 +161,13 @@ func packagePrefixFor(p *appsv1alpha1.Project) string {
 	if explicit := strings.Trim(strings.TrimSpace(p.Spec.Repository.PackagePrefix), "/"); explicit != "" {
 		return explicit
 	}
-	repo := strings.Trim(strings.TrimSpace(p.Spec.Repository.RepositoryRef), "/")
+	repo := strings.Trim(strings.TrimSpace(p.Spec.Repository.Name), "/")
+	if i := strings.LastIndex(repo, "/"); i >= 0 {
+		repo = repo[i+1:]
+	}
+	if repo == "" {
+		repo = strings.Trim(strings.TrimSpace(p.Spec.Repository.RepositoryRef), "/")
+	}
 	if projectPathOf(p) != "." && strings.TrimSpace(p.Name) != "" {
 		if repo != "" {
 			return repo + "/" + strings.TrimSpace(p.Name)

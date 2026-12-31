@@ -124,3 +124,14 @@ func TestClosureOwnershipAndWriteBoundary(t *testing.T) {
 		t.Errorf("expected outside-closure write rejected, got ok=%v owner=%q", ok, owner)
 	}
 }
+
+func TestNormalizeIncludePatternRejectsGitAndNUL(t *testing.T) {
+	for _, bad := range []string{".git", ".git/config", "apps/web/.GIT/**", "foo\x00bar", "../escape", "/abs/path"} {
+		if _, err := normalizeIncludePattern(bad); err == nil {
+			t.Errorf("normalizeIncludePattern(%q) expected error, got nil", bad)
+		}
+	}
+	if got, err := normalizeIncludePattern("packages/ui/"); err != nil || got != "packages/ui/**" {
+		t.Errorf("normalizeIncludePattern(packages/ui/) = (%q, %v)", got, err)
+	}
+}

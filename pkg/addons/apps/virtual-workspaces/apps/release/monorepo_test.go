@@ -84,6 +84,30 @@ func TestPackageDisambiguationForMonorepo(t *testing.T) {
 	}
 }
 
+func TestPackagePrefixPrefersRepositoryNameOverCRRef(t *testing.T) {
+	items := []unstructured.Unstructured{
+		monorepoPkg("acme-mono-cr", "monorepo/web/app", shaNew),
+	}
+	web := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "web"},
+		Spec: appsv1alpha1.ProjectSpec{
+			Repository: &appsv1alpha1.ProjectRepositoryBinding{
+				RepositoryRef: "acme-mono-cr",
+				Name:          "acme/monorepo",
+				Path:          "apps/web",
+			},
+		},
+	}
+	if got := packagePrefixFor(web); got != "monorepo/web" {
+		t.Fatalf("packagePrefixFor = %q, want monorepo/web", got)
+	}
+	comps := []buildComponent{{Name: "app", ImageInput: "appImage"}}
+	imgs := imagesFromPackagesWithPrefix(items, "acme-mono-cr", packagePrefixFor(web), true, comps, shaNew)
+	if imgs["app"].Image != "ghcr.io/acme/monorepo/web/app@sha256:monorepo-web-app" {
+		t.Fatalf("expected package match via Repository.Name, got %+v", imgs)
+	}
+}
+
 func TestReleaseIDIncludesProjectAndPath(t *testing.T) {
 	comps := []BuildComponent{{Name: "app", ImageInput: "appImage", Built: true, Image: "ghcr.io/acme/mono/web/app@sha256:abc", Digest: "sha256:abc"}}
 	idWeb := ReleaseIDForProject("mono", "web", "apps/web", shaNew, comps)

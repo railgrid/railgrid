@@ -48,8 +48,16 @@ func normalizeIncludePattern(raw string) (string, error) {
 	if strings.ContainsRune(raw, '\\') {
 		return "", fmt.Errorf("includePath %q must use forward slashes", raw)
 	}
+	if strings.ContainsRune(raw, '\x00') {
+		return "", fmt.Errorf("includePath %q cannot contain NUL", raw)
+	}
 	if strings.HasPrefix(raw, "/") {
 		return "", fmt.Errorf("includePath %q must be repository-relative", raw)
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if strings.EqualFold(seg, ".git") {
+			return "", fmt.Errorf("includePath %q cannot reference .git", raw)
+		}
 	}
 	trailingSlash := strings.HasSuffix(raw, "/")
 	cleaned := path.Clean(raw)
@@ -58,6 +66,11 @@ func normalizeIncludePattern(raw string) (string, error) {
 	}
 	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
 		return "", fmt.Errorf("includePath %q must not escape the repository root", raw)
+	}
+	for _, seg := range strings.Split(cleaned, "/") {
+		if strings.EqualFold(seg, ".git") {
+			return "", fmt.Errorf("includePath %q cannot reference .git", raw)
+		}
 	}
 	if trailingSlash && !strings.ContainsAny(cleaned, "*?[") {
 		cleaned += "/**"
