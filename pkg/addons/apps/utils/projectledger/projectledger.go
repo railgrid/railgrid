@@ -567,6 +567,22 @@ func (l *Ledger) overlaySourceWorkspaceRevision(ctx context.Context, scope works
 	if sw.Status.SourceRevision > 0 {
 		record.SourceRevision = uint64(sw.Status.SourceRevision)
 	}
+	if sw.Status.LastSourceChange != nil && sw.Status.LastSourceChange.SourceRevision > 0 {
+		if record.LastSourceChange == nil || sw.Status.LastSourceChange.SourceRevision >= int64(record.LastSourceChange.SourceRevision) {
+			record.LastSourceChange = &workspace.SourceChange{
+				ThreadID:       sw.Status.LastSourceChange.ThreadID,
+				RunID:          sw.Status.LastSourceChange.RunID,
+				SourceRevision: uint64(sw.Status.LastSourceChange.SourceRevision),
+			}
+		}
+	}
+	if record.LastSourceChange != nil && record.LastSourceChange.SourceRevision < record.SourceRevision {
+		record.LastSourceChange = &workspace.SourceChange{
+			ThreadID:       record.LastSourceChange.ThreadID,
+			RunID:          record.LastSourceChange.RunID,
+			SourceRevision: record.SourceRevision,
+		}
+	}
 }
 
 func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scope, current, next workspace.LedgerRecord) {
@@ -604,6 +620,17 @@ func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scop
 		statusPatch := map[string]any{
 			"sourceRevision": nextRev,
 			"updatedAt":      &now,
+		}
+		if next.LastSourceChange != nil {
+			changeRev := int64(next.LastSourceChange.SourceRevision)
+			if changeRev < nextRev {
+				changeRev = nextRev
+			}
+			statusPatch["lastSourceChange"] = map[string]any{
+				"threadID":       nullableString(next.LastSourceChange.ThreadID),
+				"runID":          nullableString(next.LastSourceChange.RunID),
+				"sourceRevision": changeRev,
+			}
 		}
 		if len(changedPaths) > 0 {
 			uncommitted := mergeUniqueSorted(sw.Status.UncommittedPaths, changedPaths)

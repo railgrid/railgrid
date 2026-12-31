@@ -105,6 +105,15 @@ func (t *fileStoreAndGitTree) RecordPreviewCheckpoint(ctx context.Context, scope
 			t.mu.Lock()
 			sw, hasSW := t.lastSWScope[projectKey{cluster: scope.Cluster, project: scope.Project}]
 			t.mu.Unlock()
+			if !hasSW && scope.SourceWorkspaceName != "" {
+				sw = workspace.SourceWorkspaceScope{
+					Cluster: scope.Cluster,
+					Name:    scope.SourceWorkspaceName,
+					UID:     scope.SourceWorkspaceUID,
+				}
+				hasSW = true
+				t.rememberSWScope(scope, sw)
+			}
 			if hasSW {
 				if head, err := hr.HeadCommit(ctx, sw); err == nil && head != "" {
 					t.rememberCommit(scope, sw.Name, change.SourceRevision, head)

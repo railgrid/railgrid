@@ -156,13 +156,14 @@ func SetupControllers(mgr mcmanager.Manager, opts ControllerOptions) error {
 	}
 	controllers := map[string]func(mcmanager.Manager) error{
 		"project": (&project.Reconciler{
-			Files:              opts.Files,
-			Store:              opts.Store,
-			Tokens:             identities,
-			ActionsExternalURL: opts.ActionsExternalURL,
-			ActionsCABundle:    opts.ActionsCABundle,
-			SkipInfraWatch:     !opts.HasInfra,
-			SkipCodeWatch:      !opts.HasCode,
+			Files:                         opts.Files,
+			SourceWorkspaceOwnsPublishing: git != nil,
+			Store:                         opts.Store,
+			Tokens:                        identities,
+			ActionsExternalURL:            opts.ActionsExternalURL,
+			ActionsCABundle:               opts.ActionsCABundle,
+			SkipInfraWatch:                !opts.HasInfra,
+			SkipCodeWatch:                 !opts.HasCode,
 		}).SetupWithManager,
 		"sourceworkspace": (&sourceworkspace.Reconciler{
 			Git:           git,

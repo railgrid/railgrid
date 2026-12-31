@@ -103,6 +103,10 @@ type Reconciler struct {
 	// Files is the projects' working copies. Nil commits nothing and leaves
 	// the working copy of a deleted project in place.
 	Files *appsworkspace.FileStore
+	// SourceWorkspaceOwnsPublishing disables the legacy RepositoryCommit loop
+	// for Projects referencing a SourceWorkspace CR so the SourceWorkspace
+	// controller is the single git publisher (preserving SyncConflict and PR mode).
+	SourceWorkspaceOwnsPublishing bool
 	// Store is what the add-on keeps outside kcp; a deleted project's rows
 	// are deleted with it. Nil deletes none.
 	Store store.Store
@@ -529,7 +533,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	// sibling Project or repository binding is invalid.
 	var commit commitOutcome
 	pathBlocked := swsRes.condition != nil && (swsRes.condition.Reason == "PathOverlap" || swsRes.condition.Reason == "InvalidPath" || swsRes.condition.Reason == "InvalidIncludePath")
-	if claimed.ok() && !pathBlocked {
+	swRef := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	if r.SourceWorkspaceOwnsPublishing && swRef != "" {
+		// SourceWorkspace controller owns git publishing (direct CAS push,
+		// rebase, SyncConflict, and pullRequest mode). Clear stale dirty lists
+		// on the Project once SourceWorkspace confirms a clean, pushed tree.
+		var sw appsv1alpha1.SourceWorkspace
+		if getErr := c.Get(ctx, types.NamespacedName{Name: swRef}, &sw); getErr == nil &&
+			sw.Status.Phase == appsv1alpha1.SourceWorkspacePhaseReady &&
+			len(sw.Status.UncommittedPaths) == 0 &&
+			sw.Status.HeadCommitSHA != "" &&
+			sw.Status.HeadCommitSHA == sw.Status.UpstreamCommitSHA &&
+			p.Status.Workspace != nil &&
+			(len(p.Status.Workspace.UncommittedPaths) > 0 || len(p.Status.Workspace.SourceDeletions) > 0 || len(p.Status.Workspace.SourcePathAttributions) > 0 || p.Status.Workspace.PendingCommit != nil) {
+			_ = r.updateStatus(ctx, c, &p, func(status *appsv1alpha1.ProjectStatus) {
+				if status.Workspace != nil {
+					status.Workspace.UncommittedPaths = nil
+					status.Workspace.SourceDeletions = nil
+					status.Workspace.SourcePathAttributions = nil
+					status.Workspace.PendingCommit = nil
+				}
+			})
+		}
+	} else if claimed.ok() && !pathBlocked {
 		commit, err = r.commitWorkspace(ctx, c, scope, &p, repo)
 		if err != nil {
 			log.Info("Working copy not committed; retrying", "err", err.Error())

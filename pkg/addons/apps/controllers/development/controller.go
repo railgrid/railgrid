@@ -329,9 +329,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, err
 	}
 	switch {
-	case syncErr == nil, errors.Is(syncErr, devsandbox.ErrRevisionChanged):
-		// A working copy that moved during the sync woke the project again.
+	case syncErr == nil:
 		return ctrl.Result{}, nil
+	case errors.Is(syncErr, devsandbox.ErrRevisionChanged):
+		// Requeue promptly so a mid-sync revision race always self-heals even
+		// if no separate watch event arrives afterward.
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	case devsandbox.Provisioning(syncErr):
 		log.V(1).Info("Sandbox not ready for a sync; asking again", "err", syncErr.Error())
 		return ctrl.Result{RequeueAfter: syncBackoff}, nil

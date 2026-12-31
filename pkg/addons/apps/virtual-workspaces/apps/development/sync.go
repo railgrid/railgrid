@@ -326,7 +326,7 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 		}
 		if change != nil && change.SourceRevision == snap.SourceRevision {
 			origin = *change
-		} else if change != nil {
+		} else if change != nil && change.SourceRevision > snap.SourceRevision {
 			continue
 		}
 		if moved, err := s.revisionMoved(ctx, scope, snap.SourceRevision); err != nil {
@@ -467,10 +467,16 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 				}
 				body, err = s.postComponentSyncWithFallback(ctx, rt, offsets, targetRef, snap.SourceRevision, deltaReq, &fullReq)
 				sent = true
+				if err == nil {
+					klog.FromContext(ctx).Info("Synced development component", "project", p.Name, "component", component, "mode", syncModeDelta, "revision", snap.SourceRevision, "changed", len(deltaFiles), "deleted", len(deltaDeleted))
+				}
 			}
 		}
 		if !sent {
 			body, err = s.postComponentSync(ctx, rt, offsets, targetRef, snap.SourceRevision, fullReq)
+			if err == nil {
+				klog.FromContext(ctx).Info("Synced development component", "project", p.Name, "component", component, "mode", syncModeFull, "revision", snap.SourceRevision, "files", len(fullReq.Files), "deleted", len(fullReq.DeletedPaths))
+			}
 		}
 		if err != nil {
 			if len(applied) > 0 {
