@@ -94,7 +94,7 @@ function setup(overrides = {}) {
     'AGENTS_ADDON', 'MAX_ASSISTANT_DRAFT', 'document', 'window', 'customElements', 'setTimeout', 'clearTimeout', 'onAppendChildArg',
     `${compiled}
     mount.value = { appendChild(el) { onAppendChildArg?.(el) } }
-    return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, failure, gate, showAddonHeader, addonOwnsThreadReturn, isDevUnavailable, unavailableSince, unavailableEscalated, devProject, devServer, serverStopped, devServerLog, projectHref, buildNotice, checking, context, attach, detach, poll, checkNow, askAssistantToFix, getEpoch: () => epoch }`,
+    return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, approving, failure, gate, showAddonHeader, addonOwnsThreadReturn, isDevUnavailable, unavailableSince, unavailableEscalated, devProject, devServer, serverStopped, devServerLog, projectHref, buildNotice, checking, context, attach, detach, poll, checkNow, askAssistantToFix, getEpoch: () => epoch }`,
   )(
     ref, shallowRef, computed, overrides.watch ?? (() => {}), () => {}, overrides.onBeforeUnmount ?? (() => {}),
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
@@ -804,6 +804,41 @@ test('AddonPage does not schedule poll timers while the tab is hidden', async ()
   await page.attach()
   await page.poll()
   assert.equal(scheduledDelays.length, 0)
+  page.dispose()
+})
+
+test('AddonPage re-arms polling when poll fires while approving or loading', async () => {
+  const addonName = 'addon-0f3c2a7e-1b2c-4d5e-8f90-1234567890ab'
+  const scheduledDelays = []
+  let readCalls = 0
+  const page = setup({
+    addon: addonName,
+    extraAddons: [{ name: addonName, displayName: 'Railframe (dev)', logo: '', exportName: 'railframe.example.com' }],
+    isOrganizationAddon: () => true,
+    authFetch: async () => new Response('{}', { status: 200 }),
+    addonUIStatus: () => {
+      readCalls += 1
+      return { access: 'ApprovalRequired', digest: 'd1', script: '', author: false, development: false, canApprove: true, message: 'approve' }
+    },
+    setTimeout: (_fn, ms) => { scheduledDelays.push(ms); return scheduledDelays.length },
+  })
+
+  await page.attach()
+  assert.equal(readCalls, 1)
+  assert.equal(scheduledDelays.length, 1)
+
+  page.approving.value = true
+  await page.poll()
+  assert.equal(readCalls, 1)
+  assert.equal(scheduledDelays.length, 2)
+  assert.equal(scheduledDelays.at(-1), 15_000)
+
+  page.approving.value = false
+  page.loading.value = true
+  await page.poll()
+  assert.equal(readCalls, 1)
+  assert.equal(scheduledDelays.length, 3)
+  assert.equal(scheduledDelays.at(-1), 15_000)
   page.dispose()
 })
 

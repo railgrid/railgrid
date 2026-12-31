@@ -594,7 +594,11 @@ async function attach() {
 // loaded and swapped in, a build that may no longer be shown is taken down,
 // and a temporary Unavailable keeps the current build mounted while retrying.
 async function poll() {
-  if (!organization.value || loading.value || approving.value || pollInFlight) return
+  if (!organization.value || pollInFlight) return
+  if (loading.value || approving.value) {
+    schedulePoll()
+    return
+  }
   if (document.visibilityState !== 'visible') return
   const current = epoch
   pollInFlight = true

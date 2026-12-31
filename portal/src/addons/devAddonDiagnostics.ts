@@ -4,11 +4,11 @@
 // unbound, or the caller lacks access — AddonPage falls back cleanly to the
 // timer-based warning state.
 
+import { PROJECT_CLAIM_LABEL } from '@/agentkit/projectImport'
 import { authFetch } from '@/auth/session'
 
 const ADDON_REQUESTS_PATH = '/apis/extensions.railgrid.ai/v1alpha1/addonrequests'
 const APPS_PROJECTS_PATH = '/apis/apps.ai.railgrid.ai/v1alpha1/projects'
-const PROJECT_LABEL = 'apps.ai.railgrid.ai/project'
 const STAGE_LABEL = 'apps.ai.railgrid.ai/addon-stage'
 const STAGE_DEVELOPMENT = 'development'
 
@@ -88,7 +88,7 @@ export async function findDevAddonProject(
       if (!labels) return false
       return labels[STAGE_LABEL] === STAGE_DEVELOPMENT
     })
-    return (match?.metadata?.labels?.[PROJECT_LABEL] ?? '').trim()
+    return (match?.metadata?.labels?.[PROJECT_CLAIM_LABEL] ?? '').trim()
   } catch {
     return ''
   }

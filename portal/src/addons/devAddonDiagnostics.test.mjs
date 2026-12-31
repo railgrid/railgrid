@@ -5,12 +5,19 @@ import test from 'node:test'
 import ts from 'typescript'
 
 const here = path.resolve(new URL('.', import.meta.url).pathname)
+const projectImportSource = await readFile(path.join(here, '../agentkit/projectImport.ts'), 'utf8')
+const projectImportMod = { exports: {} }
+new Function('module', 'exports', 'require', ts.transpileModule(projectImportSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(projectImportMod, projectImportMod.exports, () => ({}))
+
 const source = await readFile(path.join(here, 'devAddonDiagnostics.ts'), 'utf8')
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 })
 const mod = { exports: {} }
 new Function('module', 'exports', 'require', outputText)(mod, mod.exports, name => {
+  if (name === '@/agentkit/projectImport') return projectImportMod.exports
   if (name === '@/auth/session') return { authFetch: async () => new Response('', { status: 404 }) }
   throw new Error(`unexpected import ${name}`)
 })
