@@ -282,10 +282,10 @@ func (g *GitFileStore) attachRemoteLocked(ctx context.Context, dir string, creds
 		if head == "" {
 			// Local repo has no commits yet; check out branch tracking origin
 			// while preserving untracked local files.
-			_, _, _ = g.runGit(ctx, dir, nil, "symbolic-ref", "HEAD", "refs/heads/"+br)
-			_, _, _ = g.runGit(ctx, dir, nil, "reset", "--mixed", "refs/remotes/origin/"+br)
+			_, _, _ = g.runGit(ctx, dir, &creds, "symbolic-ref", "HEAD", "refs/heads/"+br)
+			_, _, _ = g.runGit(ctx, dir, &creds, "reset", "--mixed", "refs/remotes/origin/"+br)
 		}
-		_, _, _ = g.runGit(ctx, dir, nil, "branch", "--set-upstream-to=origin/"+br, br)
+		_, _, _ = g.runGit(ctx, dir, &creds, "branch", "--set-upstream-to=origin/"+br, br)
 	}
 	return g.statusLocked(ctx, dir)
 }
@@ -392,13 +392,13 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 		// No local commits yet; move HEAD to remote only if no dirty conflicts.
 		dirty, _ := g.dirtyPathsLocked(ctx, dir)
 		if len(dirty) == 0 {
-			if _, _, err := g.runGit(ctx, dir, nil, "checkout", "-B", br, upstream); err != nil {
+			if _, _, err := g.runGit(ctx, dir, &creds, "checkout", "-B", br, upstream); err != nil {
 				return SyncResult{}, err
 			}
-			changed, _ := g.treePathsLocked(ctx, dir, upstream)
+			changed, _ := g.treePathsLocked(ctx, dir, &creds, upstream)
 			return SyncResult{Updated: true, HeadCommitSHA: upstream, UpstreamCommitSHA: upstream, ChangedPaths: changed}, nil
 		}
-		remotePaths, _ := g.treePathsLocked(ctx, dir, upstream)
+		remotePaths, _ := g.treePathsLocked(ctx, dir, &creds, upstream)
 		conflicts := intersectSorted(dirty, remotePaths)
 		if len(conflicts) > 0 {
 			return SyncResult{HeadCommitSHA: oldHead, UpstreamCommitSHA: upstream, Conflict: true, ConflictPaths: conflicts}, nil
@@ -410,13 +410,13 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 	}
 
 	// Ensure we have enough history to compute merge-base/conflicts on shallow repos.
-	if _, _, err := g.runGit(ctx, dir, nil, "merge-base", oldHead, upstream); err != nil {
+	if _, _, err := g.runGit(ctx, dir, &creds, "merge-base", oldHead, upstream); err != nil {
 		_, _, _ = g.runGit(ctx, dir, &creds, "fetch", "--unshallow", "--no-tags", "origin", "+refs/heads/"+br+":refs/remotes/origin/"+br)
 	}
 
 	// Fast-forward check: if oldHead is an ancestor of upstream.
-	_, _, ffErr := g.runGit(ctx, dir, nil, "merge-base", "--is-ancestor", oldHead, upstream)
-	upstreamChanged, _ := g.diffNameOnlyLocked(ctx, dir, oldHead, upstream)
+	_, _, ffErr := g.runGit(ctx, dir, &creds, "merge-base", "--is-ancestor", oldHead, upstream)
+	upstreamChanged, _ := g.diffNameOnlyLocked(ctx, dir, &creds, oldHead, upstream)
 	dirty, _ := g.dirtyPathsLocked(ctx, dir)
 
 	if len(dirty) > 0 {
@@ -432,22 +432,24 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 
 	if ffErr == nil {
 		// Clean fast-forward. Stash untracked/dirty non-conflicting files if present.
+		// Pass &creds on every command that may materialize lazy promisor blobs
+		// from a private partial clone (--filter=blob:none).
 		stashed := false
 		if len(dirty) > 0 {
-			if _, _, err := g.runGit(ctx, dir, nil, "stash", "push", "--include-untracked", "-m", "railgrid-sync"); err == nil {
+			if _, _, err := g.runGit(ctx, dir, &creds, "stash", "push", "--include-untracked", "-m", "railgrid-sync"); err == nil {
 				stashed = true
 			}
 		}
-		_, mergeErrStderr, mergeErr := g.runGit(ctx, dir, nil, "merge", "--ff-only", upstream)
+		_, mergeErrStderr, mergeErr := g.runGit(ctx, dir, &creds, "merge", "--ff-only", upstream)
 		if stashed {
-			if _, _, popErr := g.runGit(ctx, dir, nil, "stash", "pop"); popErr != nil {
+			if _, _, popErr := g.runGit(ctx, dir, &creds, "stash", "pop"); popErr != nil {
 				conflicts, _ := g.conflictPathsLocked(ctx, dir)
 				if len(conflicts) == 0 {
 					conflicts = intersectSorted(dirty, upstreamChanged)
 				}
 				// Roll HEAD back to oldHead before restoring the stashed local edits.
-				_, _, _ = g.runGit(ctx, dir, nil, "reset", "--hard", oldHead)
-				_, _, _ = g.runGit(ctx, dir, nil, "stash", "apply", "--index")
+				_, _, _ = g.runGit(ctx, dir, &creds, "reset", "--hard", oldHead)
+				_, _, _ = g.runGit(ctx, dir, &creds, "stash", "apply", "--index")
 				return SyncResult{
 					HeadCommitSHA:     oldHead,
 					UpstreamCommitSHA: upstream,
@@ -468,7 +470,7 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 	}
 
 	// Upstream is already an ancestor of local HEAD (we are strictly ahead).
-	if _, _, aheadErr := g.runGit(ctx, dir, nil, "merge-base", "--is-ancestor", upstream, oldHead); aheadErr == nil {
+	if _, _, aheadErr := g.runGit(ctx, dir, &creds, "merge-base", "--is-ancestor", upstream, oldHead); aheadErr == nil {
 		return SyncResult{
 			Updated:           false,
 			HeadCommitSHA:     oldHead,
@@ -483,13 +485,13 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 		rebaseArgs = append(rebaseArgs, "--autostash")
 	}
 	rebaseArgs = append(rebaseArgs, upstream)
-	if _, _, err := g.runGit(ctx, dir, nil, rebaseArgs...); err != nil {
+	if _, _, err := g.runGit(ctx, dir, &creds, rebaseArgs...); err != nil {
 		conflicts, _ := g.conflictPathsLocked(ctx, dir)
 		if len(conflicts) == 0 {
-			localChanged, _ := g.diffNameOnlyLocked(ctx, dir, upstream, oldHead)
+			localChanged, _ := g.diffNameOnlyLocked(ctx, dir, &creds, upstream, oldHead)
 			conflicts = intersectSorted(append(append([]string(nil), localChanged...), dirty...), upstreamChanged)
 		}
-		_, _, _ = g.runGit(ctx, dir, nil, "rebase", "--abort")
+		_, _, _ = g.runGit(ctx, dir, &creds, "rebase", "--abort")
 		return SyncResult{
 			HeadCommitSHA:     oldHead,
 			UpstreamCommitSHA: upstream,
@@ -498,7 +500,7 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 		}, nil
 	}
 	newHead, _ := g.headCommitLocked(ctx, dir)
-	changed, _ := g.diffNameOnlyLocked(ctx, dir, oldHead, newHead)
+	changed, _ := g.diffNameOnlyLocked(ctx, dir, &creds, oldHead, newHead)
 	return SyncResult{
 		Updated:           newHead != oldHead,
 		HeadCommitSHA:     newHead,
@@ -1296,8 +1298,8 @@ func (g *GitFileStore) conflictPathsLocked(ctx context.Context, dir string) ([]s
 	return sortedKeys(seen), nil
 }
 
-func (g *GitFileStore) diffNameOnlyLocked(ctx context.Context, dir, from, to string) ([]string, error) {
-	out, _, err := g.runGit(ctx, dir, nil, "diff", "--name-only", "-z", from, to)
+func (g *GitFileStore) diffNameOnlyLocked(ctx context.Context, dir string, creds *CloneCredentials, from, to string) ([]string, error) {
+	out, _, err := g.runGit(ctx, dir, creds, "diff", "--name-only", "-z", from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -1310,8 +1312,8 @@ func (g *GitFileStore) diffNameOnlyLocked(ctx context.Context, dir, from, to str
 	return sortedKeys(seen), nil
 }
 
-func (g *GitFileStore) treePathsLocked(ctx context.Context, dir, ref string) ([]string, error) {
-	out, _, err := g.runGit(ctx, dir, nil, "ls-tree", "-r", "--name-only", "-z", ref)
+func (g *GitFileStore) treePathsLocked(ctx context.Context, dir string, creds *CloneCredentials, ref string) ([]string, error) {
+	out, _, err := g.runGit(ctx, dir, creds, "ls-tree", "-r", "--name-only", "-z", ref)
 	if err != nil {
 		return nil, err
 	}

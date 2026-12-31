@@ -25,6 +25,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -43,7 +45,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
@@ -85,7 +89,7 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	b := mcbuilder.ControllerManagedBy(mgr).
 		Named("apps-sourceworkspace").
 		WithOptions(controller.TypedOptions[mcreconcile.Request]{MaxConcurrentReconciles: 4}).
-		For(&appsv1alpha1.SourceWorkspace{}).
+		For(&appsv1alpha1.SourceWorkspace{}, mcbuilder.WithPredicates(sourceWorkspaceWatchPredicate())).
 		Watches(&appsv1alpha1.Project{}, mchandler.EnqueueRequestsFromMapFunc(sourceWorkspacesOfProject))
 	if !r.SkipCodeWatch {
 		repo := &unstructured.Unstructured{}
@@ -93,6 +97,37 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		b = b.Watches(repo, sourceWorkspacesOfRepository)
 	}
 	return b.Complete(r)
+}
+
+func sourceWorkspaceWatchPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return true },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return true },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			if e.ObjectOld == nil || e.ObjectNew == nil {
+				return true
+			}
+			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
+				return true
+			}
+			if e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() {
+				return true
+			}
+			if !maps.Equal(e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations()) {
+				return true
+			}
+			oldSW, okOld := e.ObjectOld.(*appsv1alpha1.SourceWorkspace)
+			newSW, okNew := e.ObjectNew.(*appsv1alpha1.SourceWorkspace)
+			if !okOld || !okNew {
+				return true
+			}
+			if oldSW.Status.SourceRevision != newSW.Status.SourceRevision {
+				return true
+			}
+			return !slices.Equal(oldSW.Status.UncommittedPaths, newSW.Status.UncommittedPaths)
+		},
+	}
 }
 
 func sourceWorkspacesOfProject(_ context.Context, obj client.Object) []reconcile.Request {
