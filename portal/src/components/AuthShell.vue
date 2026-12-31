@@ -15,14 +15,25 @@ limitations under the License.
 -->
 
 <script setup lang="ts">
-import { Hexagon } from 'lucide-vue-next'
+import { computed } from 'vue'
+import { Hexagon, Monitor, Moon, Sun } from 'lucide-vue-next'
+import { useThemeStore } from '@/stores/theme'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   showBrand?: boolean
   overlay?: boolean
+  showThemeToggle?: boolean
 }>(), {
   showBrand: true,
   overlay: false,
+  showThemeToggle: false,
+})
+
+const theme = computed(() => (props.showThemeToggle ? useThemeStore() : null))
+const themeIcon = computed(() => {
+  if (theme.value?.mode === 'light') return Sun
+  if (theme.value?.mode === 'dark') return Moon
+  return Monitor
 })
 </script>
 
@@ -31,8 +42,19 @@ withDefaults(defineProps<{
     class="auth-shell grid min-h-dvh place-items-center bg-surface px-5 py-8 text-text-primary"
     :class="overlay ? 'fixed inset-0 z-(--k-layer-modal)' : 'relative'"
   >
-    <div v-if="$slots.chrome" class="fixed right-4 top-4 z-10">
-      <slot name="chrome" />
+    <div v-if="$slots.chrome || props.showThemeToggle" class="fixed right-4 top-4 z-10">
+      <slot name="chrome">
+        <button
+          v-if="theme"
+          type="button"
+          class="inline-flex size-9 items-center justify-center rounded-md border border-border-default bg-surface-raised text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          :aria-label="`Toggle theme (current: ${theme.mode})`"
+          :title="`Toggle theme (current: ${theme.mode})`"
+          @click="theme.toggle()"
+        >
+          <component :is="themeIcon" class="size-4" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+      </slot>
     </div>
 
     <div class="w-full max-w-[380px] text-center">

@@ -18,7 +18,6 @@ package tenancy
 
 import (
 	"context"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -34,7 +33,9 @@ import (
 	tenancyv1alpha1 "github.com/railgrid/railgrid/apis/tenancy/v1alpha1"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
+	"github.com/railgrid/railgrid/pkg/hub/notifications"
 	"github.com/railgrid/railgrid/pkg/hub/telemetry"
+	"github.com/railgrid/railgrid/pkg/util/identity"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 	"github.com/railgrid/railgrid/pkg/virtual-workspaces/resource"
@@ -85,10 +86,18 @@ type Manager struct {
 	// the cap. Without plans there is no free cap.
 	freeOrgMembers int32
 	// billing serves the organizations' billing subresources, and portalURL
-	// is where the payment provider sends the browser back; nil where the
-	// platform has no metering client.
+	// is the console's public base URL (used for billing returns and /join/<token>);
+	// billing is nil where the platform has no metering client.
 	billing   Billing
 	portalURL string
+	// inviteKey and notifier power /join/<token> minting and optional
+	// member.invited notification webhooks.
+	inviteKey        func(context.Context) ([]byte, error)
+	notifier         *notifications.Dispatcher
+	inviteOrgLimiter *ratelimit.IPRateLimiter
+	resendMu         sync.Mutex
+	resendLast       *ratelimit.BoundedKeys[time.Time]
+	resendCooldown   time.Duration
 	// orgCreate serializes an organization create's count-then-create per
 	// user on this replica, so two concurrent creates at cap-1 cannot both
 	// pass the quota. Across replicas the cap is soft.
@@ -357,11 +366,8 @@ type userMeta struct {
 	RBACIdentity string
 	Email        string
 	DisplayName  string
+	Invited      bool
 }
-
-// inviteEmailRE is deliberately conservative: one "@", no whitespace, a dot
-// in the domain. The IdP remains the authority on the address at sign-in.
-var inviteEmailRE = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 
 // memberRef is who a membership request names: an existing User, or the email
 // address of someone invited, whose pending User the hub creates.
@@ -389,12 +395,12 @@ func (m *Manager) resolveMember(ctx context.Context, identifier string, invite b
 		return memberRef{}, err
 	}
 	email := strings.ToLower(strings.TrimSpace(identifier))
-	if !inviteEmailRE.MatchString(email) {
+	if !identity.IsEmail(email) {
 		return memberRef{}, apierrors.NewBadRequest("inviting a new user requires their email address")
 	}
 	return memberRef{
 		Name:   tenancyv1alpha1.InvitedUserName(email),
 		Invite: email,
-		Meta:   userMeta{RBACIdentity: "railgrid:" + email, Email: email, DisplayName: email[:strings.Index(email, "@")]},
+		Meta:   userMeta{RBACIdentity: "railgrid:" + email, Email: email, DisplayName: email[:strings.Index(email, "@")], Invited: true},
 	}, nil
 }

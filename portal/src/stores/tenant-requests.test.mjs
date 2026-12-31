@@ -173,12 +173,29 @@ test('member lists map Membership objects in the scope that was called', async (
 
 test('adding a member posts a Membership to the organization or workspace scope', async () => {
   const body = { apiVersion: API_VERSION, kind: 'Membership', metadata: {}, spec: { user: 'a@b.c', role: 'member' } }
-  const organization = await record(() => json(201, {}), (store) => store.addOrgMember('org-a', 'a@b.c', 'member'))
-  assert.equal(organization.result, true)
+  const organization = await record(
+    () => json(201, { metadata: { name: 'user-abc' }, spec: { user: 'user-abc', role: 'member' }, status: { email: 'a@b.c' } }),
+    (store) => store.addOrgMember('org-a', 'a@b.c', 'member'),
+  )
+  assert.equal(organization.result?.user, 'user-abc')
+  assert.equal(organization.result?.pending, undefined)
   assert.deepEqual(organization.requests, [{ method: 'POST', url: `${ROOT}/clusters/org-a/${G}/memberships`, contentType: 'application/json', body }])
 
-  const workspace = await record(() => json(201, {}), (store) => store.addWorkspaceMember('org-a', 'ws-a', 'a@b.c', 'member'))
-  assert.equal(workspace.result, true)
+  const inviteBody = { apiVersion: API_VERSION, kind: 'Membership', metadata: { annotations: { 'tenants.railgrid.ai/invite': 'true' } }, spec: { user: 'new@b.c', role: 'member' } }
+  const invited = await record(
+    () => json(201, { metadata: { name: 'invited-abc', labels: { 'tenants.railgrid.ai/invited': 'true' } }, spec: { user: 'invited-abc', role: 'member' }, status: { email: 'new@b.c' } }),
+    (store) => store.addOrgMember('org-a', 'new@b.c', 'member', { invite: true }),
+  )
+  assert.equal(invited.result?.user, 'invited-abc')
+  assert.equal(invited.result?.pending, true)
+  assert.deepEqual(invited.requests, [{ method: 'POST', url: `${ROOT}/clusters/org-a/${G}/memberships`, contentType: 'application/json', body: inviteBody }])
+
+  const workspace = await record(
+    () => json(201, { metadata: { name: 'user-abc' }, spec: { user: 'user-abc', role: 'member' }, status: { email: 'a@b.c' } }),
+    (store) => store.addWorkspaceMember('org-a', 'ws-a', 'a@b.c', 'member'),
+  )
+  assert.equal(workspace.result?.user, 'user-abc')
+  assert.equal(workspace.result?.workspaceUUID, 'ws-a')
   assert.deepEqual(workspace.requests, [{ method: 'POST', url: `${ROOT}/clusters/org-a:ws-a/${G}/memberships`, contentType: 'application/json', body }])
 })
 
@@ -187,7 +204,7 @@ test('a refused add shows the hub sentence', async () => {
     () => json(404, { kind: 'Status', status: 'Failure', reason: 'NotFound', code: 404, message: 'No account matches nobody@example.test.' }),
     (store) => store.addOrgMember('org-a', 'nobody@example.test', 'member'),
   )
-  assert.equal(result, false)
+  assert.equal(result, null)
   assert.equal(store.error, 'failed to add member: No account matches nobody@example.test.')
   assert.equal(store.lastPlanLimitMeter, '')
 })
@@ -203,14 +220,14 @@ test('a member plan limit records lastPlanLimitMeter and resets on clearError or
     details: { kind: 'members' },
   })
   const orgCall = await record(quotaStatus, (store) => store.addOrgMember('org-a', 'd@e.f', 'member'))
-  assert.equal(orgCall.result, false)
+  assert.equal(orgCall.result, null)
   assert.equal(orgCall.store.error, message)
   assert.equal(orgCall.store.lastPlanLimitMeter, 'members')
   orgCall.store.clearError()
   assert.equal(orgCall.store.lastPlanLimitMeter, '')
 
   const wsCall = await record(quotaStatus, (store) => store.addWorkspaceMember('org-a', 'ws-a', 'd@e.f', 'member'))
-  assert.equal(wsCall.result, false)
+  assert.equal(wsCall.result, null)
   assert.equal(wsCall.store.error, message)
   assert.equal(wsCall.store.lastPlanLimitMeter, 'members')
 
@@ -218,7 +235,7 @@ test('a member plan limit records lastPlanLimitMeter and resets on clearError or
     store.orgUUID = 'org-b'
     return store.addOrgMember('org-a', 'd@e.f', 'member')
   })
-  assert.equal(stale.result, false)
+  assert.equal(stale.result, null)
   assert.equal(stale.store.error, null)
   assert.equal(stale.store.lastPlanLimitMeter, '')
 
@@ -257,4 +274,22 @@ test('removals delete the member by name, with no query, and accept a Status bod
   assert.deepEqual(workspace.requests, [{
     method: 'DELETE', url: `${ROOT}/clusters/org-a:ws-a/${G}/memberships/user-abc`, contentType: null, body: undefined,
   }])
+})
+
+test('mintOrgInviteLink and mintWorkspaceInviteLink POST to /invite and surface 429 cooldown cleanly', async () => {
+  const minted = { joinUrl: 'https://console.example/join/tok123', expiresAt: '2027-01-07T00:00:00Z', emailQueued: true }
+  const okOrg = await record(() => json(200, minted), (store) =>
+    store.mintOrgInviteLink('org-a', 'invited-1234', { notify: true, workspace: 'ws-1' }))
+  assert.deepEqual(okOrg.result, minted)
+  assert.deepEqual(okOrg.requests, [{
+    method: 'POST',
+    url: `${ROOT}/clusters/org-a/${G}/memberships/invited-1234/invite`,
+    contentType: 'application/json',
+    body: { notify: true, workspace: 'ws-1' },
+  }])
+
+  const rateLimited = await record(() => json(429, { message: 'too fast' }), (store) =>
+    store.mintWorkspaceInviteLink('org-a', 'ws-a', 'invited-1234', { resend: true }))
+  assert.equal(rateLimited.result, null)
+  assert.equal(rateLimited.store.error, 'Please wait a minute before resending this invite.')
 })

@@ -92,8 +92,12 @@ func (m *Manager) users() *resource.Storage {
 
 // servedUser is what anyone but the platform sees of a User.
 func servedUser(u *tenancyv1alpha1.User, self bool) *tenancyv1alpha1.User {
+	var labels map[string]string
+	if u.Labels[tenancyv1alpha1.InvitedUserLabel] == "true" {
+		labels = map[string]string{tenancyv1alpha1.InvitedUserLabel: "true"}
+	}
 	out := &tenancyv1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{Name: u.Name},
+		ObjectMeta: metav1.ObjectMeta{Name: u.Name, Labels: labels},
 		Spec:       tenancyv1alpha1.UserSpec{Email: u.Spec.Email, Name: u.Spec.Name, RBACIdentity: u.Spec.RBACIdentity},
 	}
 	if self {

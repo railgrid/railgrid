@@ -132,6 +132,7 @@ limitations under the License.
 package hub
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -161,6 +162,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	operatorv1alpha1 "github.com/railgrid/railgrid/apis/operator/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/hub/notifications"
 	"github.com/railgrid/railgrid/pkg/operator/platform"
 	"github.com/railgrid/railgrid/pkg/operator/resources"
 )
@@ -175,6 +177,14 @@ const (
 	// ReasonIdentityCANotFound: the Secret status.identity names has no CA
 	// bundle under its key.
 	ReasonIdentityCANotFound = "IdentityCANotFound"
+
+	// ReasonNotificationSecretNotFound: the Secret spec.hub.notifications
+	// names has no non-whitespace signing secret under its key.
+	ReasonNotificationSecretNotFound = "NotificationSecretNotFound"
+
+	// ReasonInvalidNotificationWebhook: spec.hub.notifications.webhookURL is
+	// not a valid http(s) endpoint without userinfo, whitespace, or fragment.
+	ReasonInvalidNotificationWebhook = "InvalidNotificationWebhook"
 
 	// ReasonHubNotAvailable: the hub's workload is not rolled out, or its
 	// pods do not answer their readiness probe yet.
@@ -316,6 +326,10 @@ type inputs struct {
 	// against the system roots.
 	identityCA     *operatorv1alpha1.SecretKeyReference
 	identityCAHash string
+	// notificationSecret is the key the notification webhook HMAC signing
+	// secret is mounted from, and notificationSecretHash the hash of its value.
+	notificationSecret     *operatorv1alpha1.SecretKeyReference
+	notificationSecretHash string
 	// meteringHash is the hash of what embedded kcp reads to call
 	// metering: the ConfigMap and the Secret
 	// resources.MeteringShardConfigName. Empty, the hub is not embedded or
@@ -447,7 +461,7 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 		if ref == nil {
 			return platform.Result{}, fmt.Errorf("status.kcp.adminKubeconfigSecretRef is not set")
 		}
-		hash, err := r.secretKeyHash(ctx, p, *ref)
+		hash, err := r.secretKeyHash(ctx, p, *ref, false)
 		if err != nil {
 			return platform.Result{}, err
 		}
@@ -459,7 +473,7 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 	}
 
 	if ref := p.Status.Identity.CASecretRef; ref != nil {
-		hash, err := r.secretKeyHash(ctx, p, *ref)
+		hash, err := r.secretKeyHash(ctx, p, *ref, false)
 		if err != nil {
 			return platform.Result{}, err
 		}
@@ -468,6 +482,24 @@ func (r *reconciler) Reconcile(ctx context.Context, p *operatorv1alpha1.Platform
 				"Secret %s/%s has no value under key %q: the CA bundle the identity provider is verified against", p.Namespace, ref.Name, ref.Key)), nil
 		}
 		in.identityCA, in.identityCAHash = ref, hash
+	}
+
+	if p.Spec.Hub != nil && p.Spec.Hub.Notifications != nil {
+		n := p.Spec.Hub.Notifications
+		if err := notifications.ValidateWebhookURL(n.WebhookURL); err != nil {
+			return platform.NotReady(ReasonInvalidNotificationWebhook, fmt.Sprintf(
+				"spec.hub.notifications.webhookURL is invalid: %s", err.Error())), nil
+		}
+		ref := n.SecretRef
+		hash, err := r.secretKeyHash(ctx, p, ref, true)
+		if err != nil {
+			return platform.Result{}, err
+		}
+		if hash == "" {
+			return platform.NotReady(ReasonNotificationSecretNotFound, fmt.Sprintf(
+				"Secret %s/%s has no non-empty value under key %q: the HMAC signing secret for the notification webhook", p.Namespace, ref.Name, ref.Key)), nil
+		}
+		in.notificationSecret, in.notificationSecretHash = &ref, hash
 	}
 
 	if in.coreAddons, in.appFrameSources, err = r.addons(ctx, p); err != nil {
@@ -642,7 +674,8 @@ func (r *reconciler) ensureConsoleRoute(ctx context.Context, p *operatorv1alpha1
 
 // secretKeyHash is the hash of one key of a Secret in the Platform's
 // namespace; empty when the Secret or the key is not there or holds nothing.
-func (r *reconciler) secretKeyHash(ctx context.Context, p *operatorv1alpha1.Platform, ref operatorv1alpha1.SecretKeyReference) (string, error) {
+// When trim is true, leading and trailing whitespace are ignored.
+func (r *reconciler) secretKeyHash(ctx context.Context, p *operatorv1alpha1.Platform, ref operatorv1alpha1.SecretKeyReference, trim bool) (string, error) {
 	var secret corev1.Secret
 	if err := r.deps.Client.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: ref.Name}, &secret); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -651,6 +684,9 @@ func (r *reconciler) secretKeyHash(ctx context.Context, p *operatorv1alpha1.Plat
 		return "", fmt.Errorf("reading Secret %s/%s: %w", p.Namespace, ref.Name, err)
 	}
 	value := secret.Data[ref.Key]
+	if trim {
+		value = bytes.TrimSpace(value)
+	}
 	if len(value) == 0 {
 		return "", nil
 	}

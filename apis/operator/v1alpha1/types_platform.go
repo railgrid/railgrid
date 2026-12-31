@@ -756,6 +756,29 @@ type PlatformHub struct {
 	//
 	// +optional
 	Telemetry *PlatformTelemetry `json:"telemetry,omitempty"`
+
+	// Notifications configures an optional signed outbound HTTP webhook for
+	// lifecycle events such as member.invited. Unset, outbound invite
+	// notifications are disabled and the portal offers copy-link handoff only.
+	//
+	// +optional
+	Notifications *PlatformNotifications `json:"notifications,omitempty"`
+}
+
+// PlatformNotifications configures the hub's signed outbound notification webhook.
+type PlatformNotifications struct {
+	// WebhookURL is the HTTP(S) endpoint receiving signed event envelopes.
+	//
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://[^/?#@\s]+(/[^\s#]*)?$`
+	WebhookURL string `json:"webhookURL"`
+
+	// SecretRef names the Secret and key, in the same namespace, holding the
+	// HMAC signing secret for X-Railgrid-Signature.
+	//
+	// +kubebuilder:validation:Required
+	SecretRef SecretKeyReference `json:"secretRef"`
 }
 
 // PlatformTelemetry configures the hub's product telemetry and instance report.

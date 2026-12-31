@@ -28,6 +28,8 @@ export interface AuthConfigResponse {
   oidc: boolean
   // Whether the hub offers interactive static-token login.
   tokenLogin: boolean
+  // Whether the hub dispatches outbound member.invited notification webhooks.
+  inviteEmailDelivery?: boolean
   issuerUrl?: string
   clientId?: string
   // apiUrl is kcp's public address: the origin every API request goes to

@@ -57,6 +57,29 @@ test('creates post a typed object without a name and carry no tenant headers', (
   assert.deepEqual(JSON.parse(api.addMemberRequest('a@b.c', 'member').body), {
     apiVersion: 'tenants.railgrid.ai/v1alpha1', kind: 'Membership', metadata: {}, spec: { user: 'a@b.c', role: 'member' },
   })
+  assert.deepEqual(JSON.parse(api.addMemberRequest('new@b.c', 'member', { invite: true }).body), {
+    apiVersion: 'tenants.railgrid.ai/v1alpha1',
+    kind: 'Membership',
+    metadata: { annotations: { 'tenants.railgrid.ai/invite': 'true' } },
+    spec: { user: 'new@b.c', role: 'member' },
+  })
+  assert.deepEqual(JSON.parse(api.addMemberRequest('new@b.c', 'member', { invite: true, notify: false }).body), {
+    apiVersion: 'tenants.railgrid.ai/v1alpha1',
+    kind: 'Membership',
+    metadata: { annotations: { 'tenants.railgrid.ai/invite': 'true', 'tenants.railgrid.ai/notify': 'false' } },
+    spec: { user: 'new@b.c', role: 'member' },
+  })
+  assert.equal(
+    api.membershipInviteURL('org-a', 'invited-1234'),
+    '/services/tenancy/clusters/org-a/apis/tenants.railgrid.ai/v1alpha1/memberships/invited-1234/invite',
+  )
+  assert.equal(
+    api.membershipInviteURL('org-a', 'invited-1234', 'ws-1'),
+    '/services/tenancy/clusters/org-a:ws-1/apis/tenants.railgrid.ai/v1alpha1/memberships/invited-1234/invite',
+  )
+  assert.deepEqual(JSON.parse(api.membershipInviteRequest({ notify: true, workspace: 'ws-1' }).body), {
+    notify: true, workspace: 'ws-1',
+  })
 })
 
 test('changes are JSON merge patches of spec fields', () => {
@@ -166,6 +189,22 @@ test('a Membership without status keeps its name and role', () => {
   })
 })
 
+test('a pending Membership carries pending: true when marked with the invited label', () => {
+  const row = api.memberRow({
+    metadata: { name: 'invited-1234', labels: { 'tenants.railgrid.ai/invited': 'true' } },
+    spec: { user: 'invited-1234', scope: 'org', role: 'member' },
+    status: { email: 'new@example.com', rbacIdentity: 'railgrid:new@example.com' },
+  }, 'org-a')
+  assert.equal(row.pending, true)
+  assert.equal(row.email, 'new@example.com')
+  const active = api.memberRow({
+    metadata: { name: 'user-1234', labels: {} },
+    spec: { user: 'user-1234', scope: 'org', role: 'member' },
+    status: { email: 'active@example.com' },
+  }, 'org-a')
+  assert.equal(active.pending, undefined)
+})
+
 test('the User "me" becomes the caller identity', () => {
   assert.deepEqual(api.selfIdentity({
     kind: 'User',
@@ -180,6 +219,10 @@ test('a found User is added by email, or by RBAC identity without one', () => {
     { user: 'user-abc', memberId: 'a@b.c', email: 'a@b.c', displayName: 'Alice' })
   assert.equal(api.userSuggestion({ metadata: { name: 'static-1' }, spec: { email: '', rbacIdentity: 'railgrid:static:02d4b' } }).memberId,
     'railgrid:static:02d4b')
+  assert.deepEqual(api.userSuggestion({
+    metadata: { name: 'invited-1234', labels: { 'tenants.railgrid.ai/invited': 'true' } },
+    spec: { email: 'pending@b.c', name: 'pending', rbacIdentity: 'railgrid:pending@b.c' },
+  }), { user: 'invited-1234', memberId: 'pending@b.c', email: 'pending@b.c', displayName: 'pending', pending: true })
 })
 
 test('a list response becomes rows, and a list without items is empty', async () => {

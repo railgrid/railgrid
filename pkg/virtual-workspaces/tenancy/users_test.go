@@ -79,6 +79,10 @@ func TestUserSearch(t *testing.T) {
 	e.user("token", func(u *tenancyv1alpha1.User) {
 		u.Spec.Email, u.Spec.Name, u.Spec.RBACIdentity = "", "", "railgrid:static:abcdef0123"
 	})
+	e.user("invited-pending", func(u *tenancyv1alpha1.User) {
+		u.Labels = map[string]string{tenancyv1alpha1.InvitedUserLabel: "true", "internal.example/secret": "drop"}
+		u.Spec.Email, u.Spec.Name, u.Spec.RBACIdentity = "pending@example.com", "pending", "railgrid:pending@example.com"
+	})
 	users := e.mgr.users()
 
 	_, err := users.List(as("alice"), nil)
@@ -104,6 +108,13 @@ func TestUserSearch(t *testing.T) {
 	got := list.(*tenancyv1alpha1.UserList).Items[0]
 	if got.Spec.Email != "carol0@example.com" || got.UID != "" || got.ResourceVersion != "" || len(got.Labels) != 0 {
 		t.Errorf("someone else's account is served with more than its public fields: %+v", got)
+	}
+
+	pendingList, err := users.List(as("alice"), searching("pending@"))
+	wantCode(t, err, 0)
+	pendingItems := pendingList.(*tenancyv1alpha1.UserList).Items
+	if len(pendingItems) != 1 || pendingItems[0].Labels[tenancyv1alpha1.InvitedUserLabel] != "true" || len(pendingItems[0].Labels) != 1 {
+		t.Errorf("pending user search should preserve only %s=true label: %+v", tenancyv1alpha1.InvitedUserLabel, pendingItems)
 	}
 }
 

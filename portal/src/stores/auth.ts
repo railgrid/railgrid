@@ -31,13 +31,16 @@ export const useAuthStore = defineStore('auth', () => {
   const error = ref<string | null>(null)
   const initialized = ref(false)
   const telemetryEnabled = ref(false)
+  const inviteEmailDelivery = ref(false)
   // The hub's version as /config.json names it; '' for a build that carries
   // none ("dev"), and until the configuration is read.
   const release = ref('')
   let initializationPromise: Promise<void> | null = null
   let authConfigPromise: Promise<void> | null = null
+  const authConfigLoaded = ref(false)
 
   const isAuthenticated = computed(() => !!token.value && !!clusterName.value)
+  const oidcAvailable = computed(() => authMode.value === 'oidc' || authMode.value === 'both')
 
   // memberId is what someone types to add this user to an organization or
   // workspace: the email, or the RBAC identity when there is none (static
@@ -67,7 +70,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function ensureAuthConfig(): Promise<void> {
-    if (authMode.value !== null) return
+    if (authConfigLoaded.value) return
     if (authConfigPromise) return authConfigPromise
 
     authConfigPromise = (async () => {
@@ -76,12 +79,15 @@ export const useAuthStore = defineStore('auth', () => {
         // tokenLogin false means the hub disabled interactive token login
         // (e.g. OIDC-only deployments).
         authMode.value = config.oidc ? (config.tokenLogin ? 'both' : 'oidc') : 'token'
+        inviteEmailDelivery.value = config.inviteEmailDelivery === true
+        authConfigLoaded.value = true
+        error.value = null
       } catch (e) {
         // The persisted bearer still works when auth discovery is
         // temporarily unavailable. Keep the login form usable, and say
         // where the API is: on a development stack the browser may not
         // trust its certificate yet, which only a visit to it fixes.
-        authMode.value = 'token'
+        if (authMode.value === null) authMode.value = 'token'
         const api = apiOrigin()
         if (typeof window !== 'undefined' && api && api !== window.location.origin) {
           error.value = `The API at ${api} did not answer (${e instanceof Error ? e.message : String(e)}). If it serves a certificate your browser does not trust, open ${api} once and accept it, then reload.`
@@ -339,8 +345,10 @@ export const useAuthStore = defineStore('auth', () => {
     error,
     initialized,
     telemetryEnabled,
+    inviteEmailDelivery,
     release,
     isAuthenticated,
+    oidcAvailable,
     detectAuthMode,
     ensureAuthConfig,
     fetchSelf,

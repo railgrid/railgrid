@@ -98,6 +98,13 @@ func (b *BoundedKeys[V]) Put(key string, val V, now time.Time) {
 	b.entries[key] = el
 }
 
+// Delete removes key if present.
+func (b *BoundedKeys[V]) Delete(key string) {
+	if el, ok := b.entries[key]; ok {
+		b.evict(el)
+	}
+}
+
 // Len is the number of tracked keys.
 func (b *BoundedKeys[V]) Len() int {
 	return b.order.Len()

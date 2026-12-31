@@ -98,6 +98,10 @@ const (
 	identityCAMount  = "/etc/railgrid/identity-ca"
 	identityCAFile   = "ca.crt"
 
+	notificationSecretVolume = "notification-secret"
+	notificationSecretMount  = "/etc/railgrid/notifications"
+	notificationSecretFile   = "webhook-secret"
+
 	// systemCertDir is where the hub image keeps the public roots.
 	systemCertDir = "/etc/ssl/certs"
 
@@ -114,12 +118,13 @@ const (
 // Pod template annotations that carry the hash of something the hub reads
 // once, at start. A changed hash is a changed template, which rolls the pods.
 const (
-	annotationHubCertHash       = operatorv1alpha1.GroupName + "/hub-tls-hash"
-	annotationKCPCertHash       = operatorv1alpha1.GroupName + "/kcp-tls-hash"
-	annotationAddonClientHash   = operatorv1alpha1.GroupName + "/kcp-addon-client-hash"
-	annotationKCPKubeconfigHash = operatorv1alpha1.GroupName + "/kcp-kubeconfig-hash"
-	annotationIdentityCAHash    = operatorv1alpha1.GroupName + "/identity-ca-hash"
-	annotationMeteringHash      = operatorv1alpha1.GroupName + "/metering-shard-config-hash"
+	annotationHubCertHash            = operatorv1alpha1.GroupName + "/hub-tls-hash"
+	annotationKCPCertHash            = operatorv1alpha1.GroupName + "/kcp-tls-hash"
+	annotationAddonClientHash        = operatorv1alpha1.GroupName + "/kcp-addon-client-hash"
+	annotationKCPKubeconfigHash      = operatorv1alpha1.GroupName + "/kcp-kubeconfig-hash"
+	annotationIdentityCAHash         = operatorv1alpha1.GroupName + "/identity-ca-hash"
+	annotationNotificationSecretHash = operatorv1alpha1.GroupName + "/notification-secret-hash"
+	annotationMeteringHash           = operatorv1alpha1.GroupName + "/metering-shard-config-hash"
 )
 
 // hubSpec is spec.hub, empty when unset.
@@ -262,6 +267,12 @@ func args(p *operatorv1alpha1.Platform, in inputs) []string {
 		if t.URL != "" {
 			args = append(args, "--telemetry-url="+t.URL, "--telemetry-website-id="+t.WebsiteID)
 		}
+	}
+	if n := hub.Notifications; n != nil && in.notificationSecret != nil {
+		args = append(args,
+			"--notification-webhook-url="+n.WebhookURL,
+			"--notification-webhook-secret-file="+notificationSecretMount+"/"+notificationSecretFile,
+		)
 	}
 	if managers := managementUsers(p); len(managers) > 0 {
 		args = append(args, "--management-users="+strings.Join(managers, ","))
@@ -469,6 +480,7 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 		resources.AnnotationKCPAddonTrustHash: in.addonTrustHash,
 		annotationKCPKubeconfigHash:           in.kcpKubeconfigHash,
 		annotationIdentityCAHash:              in.identityCAHash,
+		annotationNotificationSecretHash:      in.notificationSecretHash,
 		annotationMeteringHash:                in.meteringHash,
 	} {
 		if hash == "" {
@@ -572,6 +584,10 @@ func podTemplate(p *operatorv1alpha1.Platform, in inputs, labels map[string]stri
 		// those as well: Go reads every file of the directories SSL_CERT_DIR
 		// lists, after the image's own bundle.
 		env = append(env, corev1.EnvVar{Name: "SSL_CERT_DIR", Value: systemCertDir + ":" + identityCAMount})
+	}
+	if in.notificationSecret != nil {
+		volumes = append(volumes, secretVolume(notificationSecretVolume, in.notificationSecret.Name, corev1.KeyToPath{Key: in.notificationSecret.Key, Path: notificationSecretFile}))
+		mounts = append(mounts, readOnly(notificationSecretVolume, notificationSecretMount))
 	}
 
 	for _, h := range in.hosted {

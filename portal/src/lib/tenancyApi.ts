@@ -17,6 +17,9 @@ import type { UserSuggestion } from '@/composables/useUserSuggestions'
 const GROUP = 'tenants.railgrid.ai'
 const API_VERSION = `${GROUP}/v1alpha1`
 const ROLE_ANNOTATION = `${GROUP}/role`
+const INVITE_ANNOTATION = `${GROUP}/invite`
+const NOTIFY_ANNOTATION = `${GROUP}/notify`
+const INVITED_LABEL = `${GROUP}/invited`
 const INITIAL_WORKSPACE_PENDING_ANNOTATION = `${GROUP}/initial-workspace-pending`
 const REQUEST_ID_ANNOTATION = `${GROUP}/request-id`
 
@@ -28,6 +31,7 @@ export interface TenancyObject {
   metadata?: {
     name?: string
     creationTimestamp?: string
+    labels?: Record<string, string>
     annotations?: Record<string, string>
   }
   spec?: {
@@ -149,8 +153,35 @@ export function createWorkspaceRequest(displayName: string, requestId?: string):
 }
 
 // user is a User name, an email or an RBAC identity; the hub resolves it.
-export function addMemberRequest(user: string, role: Role): RequestInit {
-  return createRequest('Membership', { user, role })
+// Pass { invite: true } to pre-provision an email without an account yet.
+// Pass { notify: false } to suppress automatic member.invited webhook dispatch.
+export function addMemberRequest(user: string, role: Role, options?: { invite?: boolean; notify?: boolean }): RequestInit {
+  const annotations: Record<string, string> = {}
+  if (options?.invite) annotations[INVITE_ANNOTATION] = 'true'
+  if (options?.notify === false) annotations[NOTIFY_ANNOTATION] = 'false'
+  return createRequest('Membership', { user, role }, Object.keys(annotations).length ? annotations : undefined)
+}
+
+export interface MembershipInviteResult {
+  joinUrl: string
+  expiresAt: string
+  emailQueued: boolean
+}
+
+export function membershipInviteURL(orgUUID: string, user: string, wsUUID?: string): string {
+  return `${membershipsURL(orgUUID, wsUUID, user)}/invite`
+}
+
+export function membershipInviteRequest(options?: { notify?: boolean; resend?: boolean; workspace?: string }): RequestInit {
+  const body: Record<string, unknown> = {}
+  if (options?.notify) body.notify = true
+  if (options?.resend) body.resend = true
+  if (options?.workspace) body.workspace = options.workspace
+  return {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }
 }
 
 // checkoutRequest names the plan to subscribe to and the price the caller was
@@ -227,12 +258,14 @@ export function workspaceRow(object: TenancyObject, orgUUID: string): WorkspaceR
 // memberRow takes its scope from the URL that was called. The profile fields
 // are absent for accounts the hub has no profile data for.
 export function memberRow(object: TenancyObject, orgUUID: string, workspaceUUID?: string): MemberRow {
+  const pending = object.metadata?.labels?.[INVITED_LABEL] === 'true'
   return {
     user: object.metadata?.name ?? '',
     role: object.spec?.role === 'admin' ? 'admin' : 'member',
     email: object.status?.email,
     userDisplayName: object.status?.displayName,
     rbacIdentity: object.status?.rbacIdentity,
+    ...(pending ? { pending: true } : {}),
     orgUUID,
     workspaceUUID,
   }
@@ -248,11 +281,13 @@ export function selfIdentity(object: TenancyObject): SelfIdentity {
 }
 
 export function userSuggestion(object: TenancyObject): UserSuggestion {
+  const pending = object.metadata?.labels?.[INVITED_LABEL] === 'true'
   return {
     user: object.metadata?.name ?? '',
     memberId: object.spec?.email || object.spec?.rbacIdentity || '',
     email: object.spec?.email,
     displayName: object.spec?.name,
+    ...(pending ? { pending: true } : {}),
   }
 }
 

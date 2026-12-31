@@ -2,20 +2,12 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { useThemeStore } from '@/stores/theme'
 import { consumePortalNext, rememberPortalNext } from '@/auth/portalNext'
-import { API_PATHS } from '@/lib/constants'
-import { apiUrl } from '@/lib/apiOrigin'
+import { startOIDCRedirect } from '@/auth/oidc'
 import AuthShell from '@/components/AuthShell.vue'
-import { AlertCircle, Eye, EyeOff, Loader2, Monitor, Moon, Sun } from 'lucide-vue-next'
+import { AlertCircle, Eye, EyeOff, Loader2 } from 'lucide-vue-next'
 
 const auth = useAuthStore()
-const theme = useThemeStore()
-const themeIcon = computed(() => {
-  if (theme.mode === 'light') return Sun
-  if (theme.mode === 'dark') return Moon
-  return Monitor
-})
 const router = useRouter()
 const tokenInput = ref('')
 const tokenVisible = ref(false)
@@ -23,16 +15,13 @@ const loginError = ref<string | null>(null)
 const tokenField = ref<HTMLInputElement | null>(null)
 const showTokenForm = ref(false)
 
-const oidcAvailable = computed(
-  () => auth.authMode === 'oidc' || auth.authMode === 'both',
-)
 // Interactive token login exists only when the hub offers it; OIDC-only hubs
 // (authMode 'oidc') ask for a username and password at the IdP instead.
 const tokenAvailable = computed(
   () => auth.authMode === 'token' || auth.authMode === 'both',
 )
 const tokenFormVisible = computed(
-  () => tokenAvailable.value && (!oidcAvailable.value || showTokenForm.value),
+  () => tokenAvailable.value && (!auth.oidcAvailable || showTokenForm.value),
 )
 
 function formatLoginError(e: unknown): string {
@@ -46,7 +35,7 @@ function formatLoginError(e: unknown): string {
 onMounted(async () => {
   const search = new URLSearchParams(window.location.search)
   const switching = search.get('switch') === '1'
-  rememberPortalNext(search.get('returnTo'))
+  if (search.has('returnTo')) rememberPortalNext(search.get('returnTo'))
   // Login is public, so the protected-route guard has not checked a cached
   // portal bearer yet. App.vue shares this initialization promise when it
   // starts its own mount-time check.
@@ -56,7 +45,7 @@ onMounted(async () => {
     return
   }
   await auth.ensureAuthConfig()
-  if (switching && oidcAvailable.value) handleOIDCLogin(true)
+  if (switching && auth.oidcAvailable) startOIDCRedirect({ force: true })
 })
 
 async function handleTokenLogin() {
@@ -70,33 +59,8 @@ async function handleTokenLogin() {
   }
 }
 
-function handleOIDCLogin(force = false) {
-  const array = new Uint8Array(32)
-  crypto.getRandomValues(array)
-  const codeVerifier = btoa(String.fromCharCode(...array))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '')
-
-  const sessionId = crypto.randomUUID()
-
-  sessionStorage.setItem('oidc_verifier', codeVerifier)
-  sessionStorage.setItem('oidc_session', sessionId)
-
-  const callbackUrl = `${window.location.origin}${import.meta.env.BASE_URL}auth/callback`
-  const params = new URLSearchParams({
-    redirect_uri: callbackUrl,
-    s: sessionId,
-    v: codeVerifier,
-  })
-  if (force) params.set('force', '1')
-
-  // The sign-in is kcp's address; it comes back to this origin's callback.
-  window.location.href = `${apiUrl(API_PATHS.authorize)}?${params.toString()}`
-}
-
 function startOIDCLogin() {
-  handleOIDCLogin(false)
+  startOIDCRedirect()
 }
 
 async function revealTokenForm() {
@@ -107,19 +71,7 @@ async function revealTokenForm() {
 </script>
 
 <template>
-  <AuthShell>
-    <template #chrome>
-      <button
-        type="button"
-        class="inline-flex size-9 items-center justify-center rounded-md border border-border-default bg-surface-raised text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        :aria-label="`Toggle theme (current: ${theme.mode})`"
-        :title="`Toggle theme (current: ${theme.mode})`"
-        @click="theme.toggle()"
-      >
-        <component :is="themeIcon" class="size-4" :stroke-width="1.75" aria-hidden="true" />
-      </button>
-    </template>
-
+  <AuthShell show-theme-toggle>
     <h1 class="text-2xl font-semibold tracking-[-0.025em] text-text-primary">Sign in to Railgrid</h1>
     <p class="mt-2 text-sm/5 text-balance text-text-secondary">
       Build apps, run AI agents, and work with connected data and infrastructure.
@@ -136,7 +88,7 @@ async function revealTokenForm() {
         <span>{{ loginError || auth.error }}</span>
       </div>
 
-      <div v-if="oidcAvailable" class="flex flex-col gap-2.5">
+      <div v-if="auth.oidcAvailable" class="flex flex-col gap-2.5">
         <button
           type="button"
           class="k-btn k-btn--primary min-h-11 w-full text-sm font-semibold"
@@ -157,7 +109,7 @@ async function revealTokenForm() {
         </button>
       </div>
 
-      <div v-if="oidcAvailable && tokenFormVisible" class="flex items-center gap-3 text-xs text-text-muted">
+      <div v-if="auth.oidcAvailable && tokenFormVisible" class="flex items-center gap-3 text-xs text-text-muted">
         <span class="h-px flex-1 bg-border-default" aria-hidden="true" />
         or
         <span class="h-px flex-1 bg-border-default" aria-hidden="true" />
@@ -193,7 +145,7 @@ async function revealTokenForm() {
         <button
           type="submit"
           class="k-btn min-h-11 w-full text-sm"
-          :class="oidcAvailable ? 'k-btn--ghost font-medium' : 'k-btn--primary font-semibold'"
+          :class="auth.oidcAvailable ? 'k-btn--ghost font-medium' : 'k-btn--primary font-semibold'"
           data-track="sign_in"
           data-track-method="token"
           :disabled="!tokenInput"

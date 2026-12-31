@@ -77,6 +77,7 @@ func NamedVirtualWorkspace(mgr *Manager) rootapiserver.NamedVirtualWorkspace {
 		workspacesResource.Resource + "/" + KubeconfigSubresource:       &workspaceKubeconfig{mgr: mgr},
 		workspacesResource.Resource + "/" + DirectorySubresource:        &workspaceDirectory{mgr: mgr},
 		membershipsResource.Resource:                                    mgr.memberships(),
+		membershipsResource.Resource + "/" + InviteSubresource:          &membershipInvite{mgr: mgr},
 		usersResource.Resource:                                          mgr.users(),
 		tokensResource.Resource:                                         mgr.tokens(),
 	}

@@ -108,9 +108,14 @@ func servedMembership(sc resource.Scope, userName, role string, meta userMeta) *
 	// would turn every patch into a NotFound, and an implied membership has
 	// no stored object at all.
 	identity := sc.Org + "/" + sc.Workspace + "/" + userName
+	var labels map[string]string
+	if meta.Invited {
+		labels = map[string]string{tenancyv1alpha1.InvitedUserLabel: "true"}
+	}
 	return &tenancyv1alpha1.Membership{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            userName,
+			Labels:          labels,
 			UID:             types.UID(uuid.NewSHA1(uuid.NameSpaceOID, []byte("railgrid:membership:"+identity)).String()),
 			ResourceVersion: strconv.FormatUint(uint64(crc32.ChecksumIEEE([]byte(identity+"/"+role))), 10),
 		},
@@ -120,7 +125,12 @@ func servedMembership(sc resource.Scope, userName, role string, meta userMeta) *
 }
 
 func metaOf(user *tenancyv1alpha1.User) userMeta {
-	return userMeta{RBACIdentity: user.Spec.RBACIdentity, Email: user.Spec.Email, DisplayName: user.Spec.Name}
+	return userMeta{
+		RBACIdentity: user.Spec.RBACIdentity,
+		Email:        user.Spec.Email,
+		DisplayName:  user.Spec.Name,
+		Invited:      user.Labels[tenancyv1alpha1.InvitedUserLabel] == "true",
+	}
 }
 
 // storedMemberships lists the live Memberships in org, those of all its
@@ -195,7 +205,7 @@ func (m *Manager) listMemberships(ctx context.Context, req *resource.Request, _ 
 	}
 	out := &tenancyv1alpha1.MembershipList{Items: make([]tenancyv1alpha1.Membership, 0, len(entries))}
 	for _, entry := range entries {
-		meta := userMeta{Email: entry.Email, DisplayName: entry.DisplayName, RBACIdentity: entry.RBACIdentity}
+		meta := userMeta{Email: entry.Email, DisplayName: entry.DisplayName, RBACIdentity: entry.RBACIdentity, Invited: entry.Invited}
 		out.Items = append(out.Items, *servedMembership(req.Scope, entry.UserID, entry.Role, meta))
 	}
 	return out, nil
@@ -352,6 +362,10 @@ func (m *Manager) createMembership(ctx context.Context, req *resource.Request, o
 			}
 			m.telemetry.Record(ctx, "member_invited", map[string]string{"scope": scope})
 		}
+		if target.Meta.Invited && in.Annotations[tenancyv1alpha1.NotifyAnnotation] != "false" {
+			ws, _ := owner.(*tenancyv1alpha1.Workspace)
+			m.maybeEmitCreatedInvite(ctx, org, ws, target.Name, target.Meta.Email, role, actorFromRequest(req))
+		}
 	case apierrors.IsAlreadyExists(err):
 		// An existing member keeps their role.
 		existing, getErr := m.client.Memberships().Get(ctx, tenancyv1alpha1.MembershipName(req.Scope.Org, req.Scope.Workspace, target.Name), metav1.GetOptions{})
@@ -400,6 +414,11 @@ func (m *Manager) updateMembership(ctx context.Context, req *resource.Request, n
 	if err := validRole(role); err != nil {
 		return nil, err
 	}
+	was := current.(*tenancyv1alpha1.Membership)
+	var inviteEmail string
+	if was.Labels[tenancyv1alpha1.InvitedUserLabel] == "true" {
+		inviteEmail = was.Status.Email
+	}
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		stored, err := m.client.Memberships().Get(ctx, tenancyv1alpha1.MembershipName(req.Scope.Org, req.Scope.Workspace, name), metav1.GetOptions{})
 		if apierrors.IsNotFound(err) && req.Scope.Workspace == "" {
@@ -409,7 +428,7 @@ func (m *Manager) updateMembership(ctx context.Context, req *resource.Request, n
 			if err != nil {
 				return err
 			}
-			_, err = m.client.Memberships().Create(ctx, storedMembership(req.Scope, owner, kind, name, role, ""), metav1.CreateOptions{})
+			_, err = m.client.Memberships().Create(ctx, storedMembership(req.Scope, owner, kind, name, role, inviteEmail), metav1.CreateOptions{})
 			if apierrors.IsAlreadyExists(err) {
 				return apierrors.NewConflict(membershipsResource, name, err)
 			}
@@ -433,8 +452,12 @@ func (m *Manager) updateMembership(ctx context.Context, req *resource.Request, n
 	}); err != nil {
 		return nil, err
 	}
-	was := current.(*tenancyv1alpha1.Membership).Status
-	return servedMembership(req.Scope, name, role, userMeta{RBACIdentity: was.RBACIdentity, Email: was.Email, DisplayName: was.DisplayName}), nil
+	return servedMembership(req.Scope, name, role, userMeta{
+		RBACIdentity: was.Status.RBACIdentity,
+		Email:        was.Status.Email,
+		DisplayName:  was.Status.DisplayName,
+		Invited:      was.Labels[tenancyv1alpha1.InvitedUserLabel] == "true",
+	}), nil
 }
 
 func (m *Manager) deleteMembership(ctx context.Context, req *resource.Request, name string) error {

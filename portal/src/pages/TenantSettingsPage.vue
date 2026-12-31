@@ -48,11 +48,14 @@ import StatusBadge from '@/portalkit/StatusBadge.vue'
 import InlineNotification from '@/portalkit/InlineNotification.vue'
 import type { TableFilterDefinition } from '@/portalkit/table'
 import { toast } from '@/portalkit/toast'
+import { useClipboardFeedback } from '@/portalkit/useClipboardFeedback'
 import { authFetch } from '@/auth/session'
 import { authSessionRevision, loadAuth } from '@/auth/token'
 import { useWorkspaceMcpHealth } from '@/composables/useWorkspaceMcpHealth'
-import { kubeconfigFilename, kubeconfigURL, statusMessage, withKubeconfigToken } from '@/lib/tenancyApi'
+import { invalidateUserSuggestionsCache } from '@/composables/useUserSuggestions'
+import { kubeconfigFilename, kubeconfigURL, statusMessage, withKubeconfigToken, type MembershipInviteResult } from '@/lib/tenancyApi'
 import { scopedBillingSettingsLocation } from '@/lib/billing-flow'
+import { scopedPath } from '@/portalkit/navigation'
 import {
   ArrowRightLeft,
   Building2,
@@ -530,27 +533,196 @@ async function reloadOrgMembers(targetOrgUUID = organizationTargetUUID.value): P
   }
 }
 
-async function onAddOrgMember(user: string, role: 'admin' | 'member'): Promise<boolean> {
+function buildSignInLink(orgUUID: string, wsUUID?: string): string {
+  const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : ''
+  return `${origin}${scopedPath('/', { orgUUID, workspaceUUID: wsUUID ?? null })}`
+}
+
+interface RecentInvite {
+  orgUUID: string
+  wsUUID?: string
+  user: string
+  email: string
+  signInUrl: string
+  emailQueued?: boolean
+  failedWorkspaceNames?: string[]
+}
+
+const recentOrgInvite = ref<RecentInvite | null>(null)
+const recentWsInvite = ref<RecentInvite | null>(null)
+const orgResendBusy = ref<Record<string, boolean>>({})
+const wsResendBusy = ref<Record<string, boolean>>({})
+const { copiedField: inviteCopiedField, errors: inviteCopyErrors, copy: copyInviteUrl } = useClipboardFeedback(
+  () => `${recentOrgInvite.value?.signInUrl ?? ''}|${recentWsInvite.value?.signInUrl ?? ''}`,
+)
+async function handleCopyInviteLink(url: string, field: 'org' | 'ws'): Promise<void> {
+  const ok = await copyInviteUrl(url, field, 'Could not copy invite link.')
+  if (!ok && inviteCopyErrors.value[field]) toast('error', inviteCopyErrors.value[field])
+}
+const orgInviteWorkspaces = computed(() => {
+  const org = organizationTargetUUID.value
+  if (!org) return []
+  return (tenant.workspacesByOrg[org] ?? []).filter((ws) => ws.orgUUID === org)
+})
+
+function inviteHandoffMessage(
+  email: string,
+  failedWorkspaceNames: string[] = [],
+  emailQueued = false,
+  emailDeliveryEnabled = false,
+): string {
+  const base = emailQueued
+    ? `Invite email queued for ${email}. Use Copy link to share it directly too.`
+    : emailDeliveryEnabled
+      ? `Invite email was not queued for ${email} right now. Use Copy link to share it directly.`
+      : `Railgrid doesn't send email automatically. Use Copy link to share the invite with ${email}.`
+  return failedWorkspaceNames.length
+    ? `${base} (Couldn't grant workspace access for: ${failedWorkspaceNames.join(', ')}.)`
+    : base
+}
+
+async function mintCopyInviteLink(
+  isCurrent: () => boolean,
+  mint: () => Promise<MembershipInviteResult | null>,
+): Promise<string | null> {
+  tenant.clearError()
+  const minted = await mint()
+  if (!isCurrent()) return null
+  return minted?.joinUrl ?? null
+}
+
+async function copyOrgInviteLink(user: string): Promise<string | null> {
+  const target = organizationTargetUUID.value
+  if (!target || !canManageOrg.value) return null
+  const context: OrgMemberContext = { target, generation: orgMemberContextGeneration }
+  return mintCopyInviteLink(
+    () => currentOrgMemberContext(context),
+    () => tenant.mintOrgInviteLink(target, user, { notify: false }),
+  )
+}
+
+async function copyWsInviteLink(user: string): Promise<string | null> {
+  const target = selectedTarget()
+  if (!target || !canManageWs.value) return null
+  const context: WorkspaceAccessContext = { target, generation: wsMembersScopeGeneration }
+  return mintCopyInviteLink(
+    () => isCurrentWsMembersScope(context),
+    () => tenant.mintWorkspaceInviteLink(target.org, target.ws, user, { notify: false }),
+  )
+}
+
+async function resendInvite(
+  user: string,
+  label: string,
+  busyMap: { value: Record<string, boolean> },
+  isCurrent: () => boolean,
+  mint: () => Promise<MembershipInviteResult | null>,
+): Promise<void> {
+  tenant.clearError()
+  busyMap.value = { ...busyMap.value, [user]: true }
+  try {
+    const minted = await mint()
+    if (!isCurrent()) return
+    if (minted?.emailQueued) {
+      toast('ok', `Invite resent to ${label}.`)
+    } else if (minted) {
+      toast('warning', `Invite link refreshed, but the email queue is busy. Copy the link to share with ${label}.`)
+    }
+  } finally {
+    if (isCurrent()) {
+      const next = { ...busyMap.value }
+      delete next[user]
+      busyMap.value = next
+    }
+  }
+}
+
+async function onResendOrgInvite(user: string): Promise<void> {
+  const target = organizationTargetUUID.value
+  if (!target || !canManageOrg.value || orgMemberBulkLocked.value || orgBusy.value || orgResendBusy.value[user]) return
+  const context: OrgMemberContext = { target, generation: orgMemberContextGeneration }
+  const member = orgMembers.value.find((candidate) => candidate.user === user)
+  return resendInvite(
+    user,
+    member?.email || user,
+    orgResendBusy,
+    () => currentOrgMemberContext(context),
+    () => tenant.mintOrgInviteLink(target, user, { resend: true }),
+  )
+}
+
+async function onResendWsInvite(user: string): Promise<void> {
+  const target = selectedTarget()
+  if (!target || !canManageWs.value || anySettingsAccessMutationBusy.value || wsResendBusy.value[user]) return
+  const context: WorkspaceAccessContext = { target, generation: wsMembersScopeGeneration }
+  const member = wsMembers.value.find((candidate) => candidate.user === user)
+  return resendInvite(
+    user,
+    member?.email || user,
+    wsResendBusy,
+    () => isCurrentWsMembersScope(context),
+    () => tenant.mintWorkspaceInviteLink(target.org, target.ws, user, { resend: true }),
+  )
+}
+
+async function onAddOrgMember(
+  user: string,
+  role: 'admin' | 'member',
+  options?: { invite?: boolean; workspaces?: string[] },
+): Promise<boolean> {
   const target = organizationTargetUUID.value
   if (!target || !canAddOrgMembers.value || orgMemberBulkLocked.value || orgBusy.value) return false
   const context: OrgMemberContext = { target, generation: orgMemberContextGeneration }
   const feedbackGeneration = creationFeedbackGeneration
   orgMemberBusy.value = { ...orgMemberBusy.value, __new__: true }
   try {
-    const ok = await tenant.addOrgMember(target, user, role)
+    const created = await tenant.addOrgMember(target, user, role, { invite: options?.invite, notify: false })
     // A request may succeed after the user has switched organizations. Return
     // false in that case so the obsolete dialog cannot complete in a new scope.
     if (!currentOrgMemberContext(context)) return false
-    if (ok) {
+    if (!created) return false
+
+    const targetMember = created.pending ? (created.email || user) : (created.user || user)
+    const wsInvite = created.pending ? true : options?.invite
+    const workspaceIDs = role === 'member' ? (options?.workspaces ?? []) : []
+    const grantedWorkspaceIDs: string[] = []
+    const failedWorkspaceNames: string[] = []
+    for (const wsUUID of workspaceIDs) {
+      if (!currentOrgMemberContext(context)) return false
+      const ws = (tenant.workspacesByOrg[target] ?? []).find((item) => item.uuid === wsUUID)
+      const wsCreated = await tenant.addWorkspaceMember(target, wsUUID, targetMember, 'member', { invite: wsInvite, notify: false })
+      if (wsCreated) grantedWorkspaceIDs.push(wsUUID)
+      else failedWorkspaceNames.push(ws?.displayName || wsUUID)
+    }
+    if (!currentOrgMemberContext(context)) return false
+
+    if (created.pending) {
+      invalidateUserSuggestionsCache()
+      const email = created.email || user
+      const landingWs = grantedWorkspaceIDs.length === 1 ? grantedWorkspaceIDs[0] : undefined
+      const minted = await tenant.mintOrgInviteLink(target, created.user || user, { notify: true, workspace: landingWs })
+      if (!currentOrgMemberContext(context)) return false
+      const signInUrl = minted?.joinUrl || buildSignInLink(target, landingWs)
+      const emailQueued = minted?.emailQueued === true
+      recentOrgInvite.value = { orgUUID: target, user: created.user || user, email, signInUrl, emailQueued, failedWorkspaceNames }
+      if (failedWorkspaceNames.length) {
+        toast('warning', `Invited ${email}, but couldn't grant access to ${failedWorkspaceNames.join(', ')}.`)
+      } else {
+        toast('ok', emailQueued ? `Invite queued for ${email}.` : `Invited ${email}.`)
+      }
+    } else if (failedWorkspaceNames.length) {
+      recentOrgInvite.value = null
+      toast('warning', `Added ${user}, but couldn't grant access to ${failedWorkspaceNames.join(', ')}.`)
+    } else {
+      recentOrgInvite.value = null
       toast('ok', `Added ${user} to the organization as ${role}.`, {
         action: { label: 'Show in list', run: () => {
           if (isCurrentCreationFeedback(feedbackGeneration) && canAddOrgMembers.value) orgMemberList.value?.reveal(user)
         } },
       })
-      void reloadOrgMembers(target)
-      return true
     }
-    return false
+    void reloadOrgMembers(target)
+    return true
   } finally {
     if (currentOrgMemberContext(context)) {
       const next = { ...orgMemberBusy.value }
@@ -564,12 +736,14 @@ async function onChangeOrgMemberRole(user: string, role: 'admin' | 'member'): Pr
   const target = organizationTargetUUID.value
   if (!target || !canManageOrg.value || orgMemberBulkLocked.value || orgBusy.value) return
   const context: OrgMemberContext = { target, generation: orgMemberContextGeneration }
+  const member = orgMembers.value.find((candidate) => candidate.user === user)
+  const label = member?.pending ? (member.email || user) : user
   orgMemberBusy.value = { ...orgMemberBusy.value, [user]: true }
   try {
     const ok = await tenant.patchOrgMemberRole(target, user, role)
     if (!currentOrgMemberContext(context)) return
     if (ok) {
-      toast('ok', `Updated ${user}'s organization role to ${role}.`)
+      toast('ok', `Updated ${label}'s organization role to ${role}.`)
       await reloadOrgMembers(target)
     }
   } finally {
@@ -585,12 +759,21 @@ async function onRemoveOrgMember(user: string): Promise<void> {
   const target = organizationTargetUUID.value
   if (!target || !canManageOrg.value || orgMemberBulkLocked.value || orgBusy.value) return
   const context: OrgMemberContext = { target, generation: orgMemberContextGeneration }
-  if (!(await confirmDialog({
-    title: `Remove ${user} from this organization?`,
-    message: 'They will lose organization-level access and membership in all child workspaces in this organization.',
-    danger: true,
-    confirmLabel: 'Remove',
-  }))) return
+  const member = orgMembers.value.find((candidate) => candidate.user === user)
+  const label = member?.pending ? (member.email || user) : user
+  if (!(await confirmDialog(member?.pending
+    ? {
+      title: `Revoke invite for ${label}?`,
+      message: 'They will no longer be able to join this organization or any of its workspaces with this invitation.',
+      danger: true,
+      confirmLabel: 'Revoke invite',
+    }
+    : {
+      title: `Remove ${user} from this organization?`,
+      message: 'They will lose organization-level access and membership in all child workspaces in this organization.',
+      danger: true,
+      confirmLabel: 'Remove',
+    }))) return
   if (!currentOrgMemberContext(context) || orgMemberBulkLocked.value || orgBusy.value) return
   orgMemberBusy.value = { ...orgMemberBusy.value, [user]: true }
   try {
@@ -598,7 +781,10 @@ async function onRemoveOrgMember(user: string): Promise<void> {
     if (!currentOrgMemberContext(context)) return
     if (ok) {
       clearFailedOrgMemberRemoval(target, user)
-      toast('ok', `Removed ${user} from the organization.`)
+      if (recentOrgInvite.value?.orgUUID === target && recentOrgInvite.value.user === user) {
+        recentOrgInvite.value = null
+      }
+      toast('ok', member?.pending ? `Revoked invite for ${label}.` : `Removed ${user} from the organization.`)
       await reloadOrgMembers(target)
     }
   } finally {
@@ -625,7 +811,9 @@ watch(
     editingOrgName.value = false
     orgNameDraft.value = ''
     orgMemberBusy.value = {}
+    orgResendBusy.value = {}
     failedOrgMemberRemovals.value = []
+    recentOrgInvite.value = null
   },
 )
 
@@ -1304,6 +1492,9 @@ const wsMembersReadDenied = ref(false)
 const wsMemberBusy = ref<Record<string, boolean>>({})
 let wsMembersRequestGeneration = 0
 let wsMembersContextGeneration = 0
+// Scope-only generation bumped on workspace/tab switches and unmount (not on
+// sibling member mutations), mirroring orgMemberContextGeneration.
+let wsMembersScopeGeneration = 0
 
 function invalidateWsMembersRequests(): void {
   wsMembersRequestGeneration += 1
@@ -1318,6 +1509,13 @@ function isCurrentWsMembersContext(context: WorkspaceAccessContext): boolean {
     activeSection.value === 'ws-members' &&
     isCurrentTarget(context.target) &&
     canManageWs.value
+}
+
+function isCurrentWsMembersScope(context: WorkspaceAccessContext): boolean {
+  return !pageDisposed &&
+    context.generation === wsMembersScopeGeneration &&
+    activeSection.value === 'ws-members' &&
+    isCurrentTarget(context.target)
 }
 
 async function reloadWsMembers() {
@@ -1365,7 +1563,11 @@ async function reloadWsMembers() {
   }
 }
 
-async function onAddWsMember(user: string, role: 'admin' | 'member'): Promise<boolean> {
+async function onAddWsMember(
+  user: string,
+  role: 'admin' | 'member',
+  options?: { invite?: boolean },
+): Promise<boolean> {
   if (anySettingsAccessMutationBusy.value) return false
   const target = selectedTarget()
   if (!target || !canAddWsMembers.value) return false
@@ -1374,18 +1576,34 @@ async function onAddWsMember(user: string, role: 'admin' | 'member'): Promise<bo
   const feedbackGeneration = creationFeedbackGeneration
   wsMemberBusy.value = { ...wsMemberBusy.value, __new__: true }
   try {
-    const ok = await tenant.addWorkspaceMember(target.org, target.ws, user, role)
+    const created = await tenant.addWorkspaceMember(target.org, target.ws, user, role, { invite: options?.invite, notify: false })
     if (!isCurrentWsMembersContext(context)) return false
-    if (ok) {
+    if (!created) return false
+    if (created.pending) {
+      invalidateUserSuggestionsCache()
+      const email = created.email || user
+      const minted = await tenant.mintWorkspaceInviteLink(target.org, target.ws, created.user || user, { notify: true })
+      if (!isCurrentWsMembersContext(context)) return false
+      const emailQueued = minted?.emailQueued === true
+      recentWsInvite.value = {
+        orgUUID: target.org,
+        wsUUID: target.ws,
+        user: created.user || user,
+        email,
+        signInUrl: minted?.joinUrl || buildSignInLink(target.org, target.ws),
+        emailQueued,
+      }
+      toast('ok', emailQueued ? `Invite queued for ${email}.` : `Invited ${email}.`)
+    } else {
+      recentWsInvite.value = null
       toast('ok', `Added ${user} to the workspace as ${role}.`, {
         action: { label: 'Show in list', run: () => {
           if (isCurrentCreationFeedback(feedbackGeneration) && canAddWsMembers.value) wsMemberList.value?.reveal(user)
         } },
       })
-      void reloadWsMembers()
-      return true
     }
-    return false
+    void reloadWsMembers()
+    return true
   } finally {
     if (isCurrentWsMembersContext(context)) {
       const next = { ...wsMemberBusy.value }
@@ -1401,12 +1619,14 @@ async function onChangeWsMemberRole(user: string, role: 'admin' | 'member') {
   if (!target || !canManageWs.value) return
   invalidateWsMembersRequests()
   const context: WorkspaceAccessContext = { target, generation: wsMembersContextGeneration }
+  const member = wsMembers.value.find((candidate) => candidate.user === user)
+  const label = member?.pending ? (member.email || user) : user
   wsMemberBusy.value = { ...wsMemberBusy.value, [user]: true }
   try {
     const ok = await tenant.patchWorkspaceMemberRole(target.org, target.ws, user, role)
     if (!isCurrentWsMembersContext(context)) return
     if (ok) {
-      toast('ok', `Updated ${user}'s workspace role to ${role}.`)
+      toast('ok', `Updated ${label}'s workspace role to ${role}.`)
       await reloadWsMembers()
     }
   } finally {
@@ -1422,7 +1642,11 @@ async function onRemoveWsMember(user: string) {
   if (anySettingsAccessMutationBusy.value) return
   const target = selectedTarget()
   if (!target || !canManageWs.value) return
-  if (!(await confirmDialog({ title: `Remove ${user} from this workspace?`, danger: true, confirmLabel: 'Remove' }))) return
+  const member = wsMembers.value.find((candidate) => candidate.user === user)
+  const label = member?.pending ? (member.email || user) : user
+  if (!(await confirmDialog(member?.pending
+    ? { title: `Revoke invite for ${label}?`, danger: true, confirmLabel: 'Revoke invite' }
+    : { title: `Remove ${user} from this workspace?`, danger: true, confirmLabel: 'Remove' }))) return
   if (anySettingsAccessMutationBusy.value || !isCurrentTarget(target) || !canManageWs.value || activeSection.value !== 'ws-members') return
   invalidateWsMembersRequests()
   const context: WorkspaceAccessContext = { target, generation: wsMembersContextGeneration }
@@ -1431,7 +1655,14 @@ async function onRemoveWsMember(user: string) {
     const ok = await tenant.removeWorkspaceMember(target.org, target.ws, user)
     if (!isCurrentWsMembersContext(context)) return
     if (ok) {
-      toast('ok', `Removed ${user} from the workspace.`)
+      if (
+        recentWsInvite.value?.orgUUID === target.org &&
+        recentWsInvite.value.wsUUID === target.ws &&
+        recentWsInvite.value.user === user
+      ) {
+        recentWsInvite.value = null
+      }
+      toast('ok', member?.pending ? `Revoked invite for ${label}.` : `Removed ${user} from the workspace.`)
       await reloadWsMembers()
     }
   } finally {
@@ -1466,6 +1697,7 @@ onBeforeUnmount(() => {
   orgMemberContextGeneration++
   failedOrgMemberRemovals.value = []
   workspaceListRequest++
+  wsMembersScopeGeneration++
   invalidateWsMembersRequests()
   tenant.clearError()
 })
@@ -1604,8 +1836,15 @@ const wsMemberBulk = useSettingsBulkAction<WorkspaceMemberBulkItem, SettingsBulk
   mutate: (context, item) => tenant.removeWorkspaceMember(context.target.org, context.target.ws, item.user),
   clearError: () => tenant.clearError(),
   readError: () => tenant.error,
-  onSuccess: (_context, item) => {
+  onSuccess: (context, item) => {
     wsMembers.value = wsMembers.value.filter((row) => row.user !== item.user)
+    if (
+      recentWsInvite.value?.orgUUID === context.target.org &&
+      recentWsInvite.value.wsUUID === context.target.ws &&
+      recentWsInvite.value.user === item.user
+    ) {
+      recentWsInvite.value = null
+    }
     const next = { ...wsMemberBusy.value }
     delete next[item.user]
     wsMemberBusy.value = next
@@ -1650,6 +1889,9 @@ const orgMemberBulk = useSettingsBulkAction<OrgMemberBulkItem, OrgMemberBulkCont
   onSuccess: (_context, item) => {
     orgMembers.value = orgMembers.value.filter((row) => row.user !== item.user)
     clearFailedOrgMemberRemoval(_context.target, item.user)
+    if (recentOrgInvite.value?.orgUUID === _context.target && recentOrgInvite.value.user === item.user) {
+      recentOrgInvite.value = null
+    }
     const next = { ...orgMemberBusy.value }
     delete next[item.user]
     orgMemberBusy.value = next
@@ -1864,6 +2106,7 @@ watch(
 )
 
 function clearWorkspaceAccessState(): void {
+  wsMembersScopeGeneration++
   invalidateWsMembersRequests()
   wsMembers.value = []
   wsMembersHasSnapshot.value = false
@@ -1871,6 +2114,8 @@ function clearWorkspaceAccessState(): void {
   wsMembersLoading.value = false
   wsMembersError.value = null
   wsMemberBusy.value = {}
+  wsResendBusy.value = {}
+  recentWsInvite.value = null
 }
 
 // Access state is scoped to the workspace settings tab as well as to the
@@ -2163,6 +2408,19 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                 </template>
               </InlineNotification>
               <template v-else>
+              <InlineNotification
+                v-if="recentWsInvite && recentWsInvite.orgUUID === tenant.orgUUID && recentWsInvite.wsUUID === selectedWorkspaceUUID"
+                class="mb-3"
+                tone="success"
+                :title="`${recentWsInvite.email} invited`"
+                :message="inviteHandoffMessage(recentWsInvite.email, [], recentWsInvite.emailQueued, auth.inviteEmailDelivery)"
+                :action-label="inviteCopiedField === 'ws' ? 'Copied' : 'Copy link'"
+                announce="polite"
+                dismissible
+                dismiss-label="Dismiss invite link"
+                @action="void handleCopyInviteLink(recentWsInvite.signInUrl, 'ws')"
+                @dismiss="recentWsInvite = null"
+              />
               <MemberList
                       :key="`${tenant.orgUUID}/${selectedWorkspaceUUID}`"
                       :members="wsMembers"
@@ -2175,6 +2433,9 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                       :busy="wsMemberBusy"
                       scope-label="this workspace"
                       table-label="Workspace members"
+                      :copy-invite-link="copyWsInviteLink"
+                      :can-resend-invite="canManageWs && auth.inviteEmailDelivery"
+                      :resend-busy="wsResendBusy"
                       ref="wsMemberList"
                       :readonly="!canManageWs"
                       :selectable="canManageWs"
@@ -2186,6 +2447,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                       :bulk-busy="anySettingsAccessMutationBusy"
                       @change-role="onChangeWsMemberRole"
                       @remove="onRemoveWsMember"
+                      @resend-invite="onResendWsInvite"
                     >
                       <template #selection-actions="{ keys, count }">
                         <button
@@ -2531,6 +2793,19 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
               </template>
             </InlineNotification>
             <template v-else>
+              <InlineNotification
+                v-if="recentOrgInvite && recentOrgInvite.orgUUID === organizationTargetUUID"
+                class="mb-3"
+                :tone="recentOrgInvite.failedWorkspaceNames?.length ? 'warning' : 'success'"
+                :title="`${recentOrgInvite.email} invited`"
+                :message="inviteHandoffMessage(recentOrgInvite.email, recentOrgInvite.failedWorkspaceNames, recentOrgInvite.emailQueued, auth.inviteEmailDelivery)"
+                :action-label="inviteCopiedField === 'org' ? 'Copied' : 'Copy link'"
+                announce="polite"
+                dismissible
+                dismiss-label="Dismiss invite link"
+                @action="void handleCopyInviteLink(recentOrgInvite.signInUrl, 'org')"
+                @dismiss="recentOrgInvite = null"
+              />
               <MemberList
                 :key="organizationTargetUUID ?? ''"
                 :members="orgMembers"
@@ -2543,6 +2818,9 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                 :busy="orgMemberBusy"
                 scope-label="this organization"
                 table-label="Organization members"
+                :copy-invite-link="copyOrgInviteLink"
+                :can-resend-invite="canManageOrg && auth.inviteEmailDelivery"
+                :resend-busy="orgResendBusy"
                 ref="orgMemberList"
                 :readonly="!canManageOrg"
                 :selectable="canManageOrg"
@@ -2555,6 +2833,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
                 :bulk-busy="orgMemberBulkBusy"
                 @change-role="onChangeOrgMemberRole"
                 @remove="onRemoveOrgMember"
+                @resend-invite="onResendOrgInvite"
               >
                 <template #selection-actions="{ keys, count }">
                   <button
@@ -2645,6 +2924,7 @@ watch([canAddWsMembers, canAddOrgMembers], ([workspace, organization]) => {
       scope="organization"
       :scope-name="activeOrg.displayName"
       :organization-name="activeOrg.displayName"
+      :workspaces="orgInviteWorkspaces"
       :can-manage-organization="canManageOrg"
       :plan-limit-reached="tenant.lastPlanLimitMeter === 'members'"
       :review-plans-path="reviewPlansLocation"

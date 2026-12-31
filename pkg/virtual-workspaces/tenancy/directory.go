@@ -82,6 +82,9 @@ type DirectoryMember struct {
 	DisplayName  string `json:"displayName,omitempty"`
 	Role         string `json:"role"`
 	RBACIdentity string `json:"rbacIdentity,omitempty"`
+	// Invited marks a pending email invitation awaiting first SSO sign-in.
+	// Excluded from the public workspace directory JSON wire format.
+	Invited bool `json:"-"`
 }
 
 // WorkspaceDirectory is the JSON response returned by workspaces/<id>/directory.
@@ -668,7 +671,7 @@ func (m *Manager) buildMemberEntries(ctx context.Context, roles, invites map[str
 		if !ok {
 			inviteEmail := invites[name]
 			if inviteEmail != "" {
-				meta = userMeta{Email: inviteEmail, RBACIdentity: "railgrid:" + inviteEmail}
+				meta = userMeta{Email: inviteEmail, RBACIdentity: "railgrid:" + inviteEmail, Invited: true}
 			} else if opts.useCache && snap != nil && snap.fromCache {
 				resolved, active, getErr := snap.resolveCachedUser(ctx, func(ctx context.Context, userName string) (*tenancyv1alpha1.User, error) {
 					return m.client.Users().Get(ctx, userName, metav1.GetOptions{})
@@ -698,6 +701,7 @@ func (m *Manager) buildMemberEntries(ctx context.Context, roles, invites map[str
 			DisplayName:  meta.DisplayName,
 			Role:         roles[name],
 			RBACIdentity: meta.RBACIdentity,
+			Invited:      meta.Invited,
 		})
 	}
 	return members, nil
