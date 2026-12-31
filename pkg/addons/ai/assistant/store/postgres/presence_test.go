@@ -22,8 +22,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"github.com/railgrid/railgrid/pkg/addons/sdk/presence"
 )
 
 func TestPresenceBusInterfaceAndDispatch(t *testing.T) {
@@ -39,7 +37,7 @@ func TestPresenceBusInterfaceAndDispatch(t *testing.T) {
 	// Pre-seed listenOnce so unit test does not dial a non-existent Postgres.
 	s.listenOnce.Do(func() {})
 
-	var bus presence.Bus = s.PresenceBus()
+	bus := s.PresenceBus()
 	if bus == nil {
 		t.Fatal("expected non-nil presence.Bus")
 	}

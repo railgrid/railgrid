@@ -219,7 +219,7 @@ type Options struct {
 
 // Server answers what kcp forwards to the agents add-on.
 type Server struct {
-	opts            Options
+	opts Options
 	// chat serves the engine's verbs.
 	chat            http.Handler
 	presenceLimiter presenceRateLimiter

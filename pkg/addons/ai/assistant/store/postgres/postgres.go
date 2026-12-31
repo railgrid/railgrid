@@ -104,10 +104,10 @@ type Store struct {
 	// silently drops the subscription.
 	dsn string
 
-	instanceID      string
-	watchers        storeutil.Broadcaster
-	ephemeral       storeutil.EventBroadcaster
-	turnFeed        feed.Feed[store.TurnChange]
+	instanceID         string
+	watchers           storeutil.Broadcaster
+	ephemeral          storeutil.EventBroadcaster
+	turnFeed           feed.Feed[store.TurnChange]
 	presenceMu         sync.RWMutex
 	presenceNext       uint64
 	presenceSubs       map[uint64]func(string)
@@ -116,9 +116,9 @@ type Store struct {
 	presenceNotifyWG   sync.WaitGroup
 	presenceNotifyStop context.CancelFunc
 	listenOnce         sync.Once
-	listener        *pq.Listener
-	listening       atomic.Bool
-	eventsListening atomic.Bool
+	listener           *pq.Listener
+	listening          atomic.Bool
+	eventsListening    atomic.Bool
 
 	stop chan struct{}
 	done chan struct{}
