@@ -743,6 +743,10 @@ export class ApiClient {
     (await this.chat<{ request: Request }>(agent, 'respond', input)).request
   turnStatus = (agent: string, input: { sessionID: string; turnID?: string }) =>
     this.chat<{ turn: Turn; requests: Request[] }>(agent, 'turn-status', input)
+  presenceStreamUrl = (agent: string): string =>
+    this.kube.verbPath(R.agents, agent, 'presence-stream')
+  presenceUrl = (agent: string): string =>
+    this.kube.verbPath(R.agents, agent, 'presence')
 
   // events streams the session's journal after afterSequence until the
   // stream ends or signal aborts. Each frame carries the event's sequence as

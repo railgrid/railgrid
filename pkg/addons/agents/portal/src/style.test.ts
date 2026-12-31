@@ -67,3 +67,11 @@ describe('agents addon self user bubble contrast overrides', () => {
     )
   })
 })
+
+describe('typing indicator author visibility', () => {
+  it('keeps typist name visible on fine-pointer desktop hover devices', () => {
+    expect(agentUISource).toMatch(
+      /\.k-ai-message\.k-ai-typing-entry\s+\.k-ai-message-author\s*\{\s*opacity:\s*1;\s*margin-inline-end:\s*0;\s*\}/,
+    )
+  })
+})

@@ -27,6 +27,7 @@ import AIAgentModelMenu, { type AIAgentMenuChoice, type AIModelMenuChoice } from
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AITextSelectionMenu from '@portal/agentkit/AITextSelectionMenu.vue'
 import AITranscript from '@portal/agentkit/AITranscript.vue'
+import AITypingIndicator from '@portal/agentkit/AITypingIndicator.vue'
 import type { AIConversationGroup, AIConversationItem, AIPrimaryActionState } from '@portal/agentkit/ai'
 import { assistantComposerPlainContent, isHarnessSlashCommand, isPlanCommandID, isSameAgentKitQuote, MAX_AGENTKIT_COMPOSER_PARTS, MAX_AGENTKIT_QUOTE_CHARS, MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, parseAgentKitActionCommand, sanitizeAgentKitQuotePart, type AgentKitAttachmentReceipt, type AgentKitComposerPart, type AgentKitQuoteInput, type AgentKitQuotePart, type AgentKitSkill, type AgentKitSlashCommand } from '@portal/agentkit/composer'
 import { welcomeFirstName as extractWelcomeFirstName } from '@portal/agentkit/welcome'
@@ -62,6 +63,8 @@ import {
 } from '@portal/agentkit/threadReadState'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
+import PresenceStack, { type PresenceState, type PresenceViewer } from '@portal/portalkit/PresenceStack.vue'
+import { normalizeActorKey, useResourcePresence } from '@portal/portalkit/useResourcePresence'
 import { confirmDialog } from '@portal/portalkit/confirm'
 import { failureReason, trackAddon } from '@portal/portalkit/telemetry'
 import { toast } from '@portal/portalkit/toast'
@@ -73,6 +76,12 @@ import { classifyBlockedAgent, isModelCatalogPending, type BlockedAgentRecovery 
 import { agentReadiness, agentSetupSteps, isNotReadyAnswer, notReadyText, type AgentReadiness } from '../readiness'
 import { followSession, loadWithRetry, type FollowStatus } from '../chat/follow'
 import { createTranscriptScrollController } from '../chat/transcriptScroll'
+import {
+  createRemoteTypingTracker,
+  createTypingBroadcastController,
+  parseTypingFocus,
+  type TypingFocusPayload,
+} from '../chat/typingPresence'
 import {
   getCachedSkillCatalog,
   getCachedThread,
@@ -150,10 +159,11 @@ import { useWorkspaceFileLinks } from '../chat/useWorkspaceFileLinks'
 // at, appended to a new message when it is sent (@portal/addons/pageContext).
 // pageSkillTags are the skill tags that page wants, sent as the turn's
 // data.skillTags.
-const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; hideDesktopHeaderActionsOnMobile?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean; canOpenAttachmentInWorkbench?: boolean; canOpenFileInWorkbench?: boolean; drilledBreadcrumb?: { parentTitle: string; role: string; agentRef: string; stateLabel: string; stateTone: 'accent' | 'warning' | 'danger' | 'success' | 'muted'; noParentChat?: boolean } | null }>(), {
+const props = withDefaults(defineProps<{ store: AppStore; api: ApiClient; name: string; threadId?: string; selectedSession?: Session; projects?: readonly ProjectSummary[]; activeProject?: string; pendingProject?: string; pendingFolder?: string; pendingEdgeWorkspacePreset?: EdgeWorkspaceSetting | null; allowHostedProjectSwitch?: boolean; initialVisibility?: 'private' | 'shared'; sideQuestionVisibility?: 'private' | 'shared'; sideQuestionCount?: number; presenceActive?: boolean; compact?: boolean; chatsOpen?: boolean; hideRail?: boolean; conversationHidden?: boolean; hideDesktopHeaderActionsOnMobile?: boolean; readiness?: AgentReadiness; pageContext?: () => string; pageSkillTags?: () => string[]; agentChoices?: readonly AIAgentMenuChoice[]; canSwitchAgent?: boolean; allowBtw?: boolean; sideQuestion?: AgentWorkbenchSideQuestion; draftScopeSuffix?: string; canOpenUiInWorkbench?: boolean; canOpenProjectInWorkbench?: boolean; canOpenAttachmentInWorkbench?: boolean; canOpenFileInWorkbench?: boolean; drilledBreadcrumb?: { parentTitle: string; role: string; agentRef: string; stateLabel: string; stateTone: 'accent' | 'warning' | 'danger' | 'success' | 'muted'; noParentChat?: boolean } | null }>(), {
   allowHostedProjectSwitch: true,
+  presenceActive: true,
 })
-const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus; activeRequestKind?: RequestKind }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-attachment': [payload: { receipt: AgentKitAttachmentReceipt; sessionID: string; agent: string }]; 'open-file': [target: FileLinkTarget]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'pull-requests-change': [items: TrackedPullRequest[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus; requestKind?: RequestKind }]; 'exit-drill': [] }>()
+const emit = defineEmits<{ navigate: [route: Route, mode?: 'push' | 'replace']; 'open-skills': [skillID?: string]; 'not-ready': [message: string]; 'update:chatsOpen': [open: boolean]; 'session-change': [info: { id: string; title: string; provisional?: boolean }]; 'session-unavailable': [id: string]; 'session-turn-change': [info: { id: string; agent: string; activeTurnID?: string; activeTurnStatus?: TurnStatus; activeRequestKind?: RequestKind }]; 'session-created': [info: { id: string; title: string; agent: string; project: string; folder: string; visibility: 'private' | 'shared'; createdBy?: string; edgeWorkspace?: EdgeWorkspaceSetting }]; 'session-updated': [info: { agent: string; session: Session }]; 'visibility-state': [state: { visibility: 'private' | 'shared'; persisted: boolean; ready: boolean; sessionKey: string; canShare: boolean; busy: boolean; createdBy: string; hasAttachments: boolean; error: string; shareUrl: string }]; 'presence-state': [state: { viewers: PresenceViewer[]; state: PresenceState }]; 'session-project': [projectName: string]; 'session-projects': [projects: string[]]; 'project-bound': [projectName: string]; 'project-updated': [projectName: string]; 'create-in-project': [projectName: string]; 'select-agent': [agentName: string]; 'select-pending-project': [projectName: string]; 'imported-project': [projectName: string]; 'select-local-project-on-edge': [project: WorkspaceLocalProject]; 'edge-workspace-preset-consumed': []; 'invoke-btw': [question: string]; 'side-question-quote': [quote: string]; 'open-ui': [ui: ToolUI]; 'open-project': [projectName: string]; 'open-attachment': [payload: { receipt: AgentKitAttachmentReceipt; sessionID: string; agent: string }]; 'open-file': [target: FileLinkTarget]; 'ui-artifacts-change': [items: ToolUI[]]; 'open-subagent': [subagentID: string]; 'subagents-change': [items: SubagentCall[]]; 'pull-requests-change': [items: TrackedPullRequest[]]; 'turn-notification': [event: ThreadNotificationEvent]; 'turn-status': [info: { agent: string; sessionId: string; turnId?: string; status?: TurnStatus; requestKind?: RequestKind }]; 'exit-drill': [] }>()
 const slots = useSlots()
 const domID = useAgentDOMID()
 const revision = useStoreRevision(() => props.store)
@@ -2051,6 +2061,7 @@ const activeSessionKnown = computed(() =>
   !sessionID.value || Boolean(effectiveActiveSession.value),
 )
 const activeSessionVisibility = computed<'private' | 'shared'>(() => {
+  if (props.sideQuestion && props.sideQuestionVisibility === 'shared') return 'shared'
   if (!sessionID.value) return draftVisibility.value
   return effectiveActiveSession.value?.visibility === 'shared' ? 'shared' : 'private'
 })
@@ -2059,6 +2070,111 @@ const activeSessionCreatedByLabel = computed(() => {
   const creator = activeSessionCreatedBy.value
   if (!creator) return ''
   return authorLabel(creator, currentUserWithRbac.value, directoryMembers.value)
+})
+
+function resolvePresenceDisplayName(actor: string, fallback: string): string {
+  return directory.displayNameFor(actor, fallback)
+}
+
+const presenceTargetKey = computed(() => {
+  if (!props.presenceActive) return ''
+  if (activeSessionVisibility.value !== 'shared') return ''
+  if (!sessionID.value || !props.name || props.drilledBreadcrumb) return ''
+  return `${props.api.cluster}:${props.name}:${sessionID.value}`
+})
+
+const presence = useResourcePresence<TypingFocusPayload>({
+  fetch: (url, init) => props.api.ctx.fetch(url, init),
+  resourceKey: presenceTargetKey,
+  getStreamUrl: () => (props.name && sessionID.value ? props.api.presenceStreamUrl(props.name) : null),
+  getUpdateUrl: () => (props.name && sessionID.value ? props.api.presenceUrl(props.name) : null),
+  getSelfUser: () => {
+    const current = currentUserWithRbac.value
+    if (!current) return null
+    return {
+      id: current.id,
+      email: current.email,
+      name: user.value?.displayName,
+      rbacIdentity: current.rbacIdentity,
+    }
+  },
+  extraPayload: () => ({ sessionID: sessionID.value }),
+  resolveDisplayName: resolvePresenceDisplayName,
+  parseFocus: parseTypingFocus,
+  formatLocation: (focus, peer): string | undefined => (
+    focus?.typing && activeTypistState.value.activeActorKeys.has(normalizeActorKey(peer.actor) || peer.peerId)
+      ? 'Typing…'
+      : undefined
+  ),
+  isJumpable: () => false,
+  debounceMs: 0,
+})
+
+const typingTracker = createRemoteTypingTracker({
+  getClockOffsetMs: () => presence.serverClockOffsetMs.value,
+})
+const typingExpiryTick = ref(0)
+let typingExpiryTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearTypingExpiryTimer(): void {
+  if (typingExpiryTimer !== null) {
+    clearTimeout(typingExpiryTimer)
+    typingExpiryTimer = null
+  }
+}
+
+const activeTypistState = computed<{ names: string[]; activePeerIds: Set<string>; activeActorKeys: Set<string>; nextExpiryMs: number | null }>(() => {
+  void typingExpiryTick.value
+  if (!presenceTargetKey.value) return { names: [], activePeerIds: new Set<string>(), activeActorKeys: new Set<string>(), nextExpiryMs: null }
+  return typingTracker.compute(presence.remotePeers.value, resolvePresenceDisplayName)
+})
+const activeTypistNames = computed(() => activeTypistState.value.names)
+
+const presenceStatePayload = computed<{ viewers: PresenceViewer[]; state: PresenceState }>(() => {
+  if (!presenceTargetKey.value) return { viewers: [], state: 'ready' }
+  return {
+    viewers: presence.remoteViewers.value,
+    state: presence.state.value,
+  }
+})
+watch(presenceStatePayload, (payload) => {
+  emit('presence-state', payload)
+}, { immediate: true })
+
+watch(
+  [presenceTargetKey, activeTypistState],
+  ([key, state]) => {
+    clearTypingExpiryTimer()
+    if (!key) {
+      typingTracker.clear()
+      return
+    }
+    if (state.nextExpiryMs === null) return
+    const delay = Math.max(0, state.nextExpiryMs - Date.now())
+    typingExpiryTimer = setTimeout(() => {
+      typingExpiryTimer = null
+      typingExpiryTick.value += 1
+    }, delay)
+  },
+  { immediate: true },
+)
+
+const typingController = createTypingBroadcastController({
+  isActive: () => Boolean(presenceTargetKey.value),
+  pushFocus: (focus) => presence.pushFocus(focus),
+})
+
+function onComposerFocusOut(event: FocusEvent): void {
+  const current = event.currentTarget as HTMLElement | null
+  const next = event.relatedTarget
+  if (current && next instanceof Node && current.contains(next)) return
+  typingController.clearNow()
+}
+
+watch(presenceTargetKey, () => {
+  typingController.clearNow()
+  typingTracker.clear()
+  clearTypingExpiryTimer()
 })
 const canShareActiveSession = computed(() => {
   if (!sessionID.value || !effectiveActiveSession.value || activeSessionVisibility.value !== 'private') return false
@@ -2691,6 +2807,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
         if (currentDraftKey.value === commandDraftKey) {
           draft.value = ''
           contentParts.value = []
+          typingController.clearNow()
         }
         toast('info', nextEnabled ? 'Plan mode enabled.' : 'Plan mode disabled.')
       }
@@ -2730,6 +2847,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
         if (draft.value === commandText && (currentDraftKey.value === commandDraftKey || transitionedFromNewChat)) {
           draft.value = ''
           contentParts.value = []
+          typingController.clearNow()
         }
       }
       return ok
@@ -2737,6 +2855,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     if (cmd?.id === 'btw' && props.allowBtw) {
       draft.value = ''
       contentParts.value = []
+      typingController.clearNow()
       emit('invoke-btw', cmd.argument)
       return true
     }
@@ -2775,6 +2894,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
     await steer(content)
     return true
   }
+  typingController.clearNow()
   const authority = captureAuthority()
   const name = props.name
   const requestID = newRequestID()
@@ -3049,6 +3169,7 @@ async function send(): Promise<void> {
 
 async function steer(content: string): Promise<void> {
   if (steerUnsupported.value) return
+  typingController.clearNow()
   const authority = captureAuthority()
   const name = props.name
   const session = sessionID.value
@@ -3687,6 +3808,15 @@ function returnToLatest(): void {
   scrollToBottom()
   log.value?.focus({ preventScroll: true })
 }
+function onComposerDraftUpdate(nextDraft: string): void {
+  draft.value = nextDraft
+  typingController.onDraftChange(nextDraft)
+}
+watch(() => activeTypistNames.value.length, (nextCount, prevCount) => {
+  if (nextCount > (prevCount ?? 0) && atBottom.value) {
+    scrollToBottom()
+  }
+}, { flush: 'post' })
 watch(messages, scrollToBottom, { flush: 'post' })
 watch(sessionID, () => {
   atBottom.value = true
@@ -4282,18 +4412,38 @@ function refreshUsageForInspection(): void {
   void loadProviderUsage({ background: true })
 }
 
+function clearTypingNow(): void {
+  typingController.clearNow()
+}
+
+function onDocumentVisibilityChange(): void {
+  if (document.visibilityState !== 'visible') {
+    typingController.clearNow()
+  }
+}
+
 onMounted(() => {
   window.addEventListener('resize', syncMobileRailViewport)
+  window.addEventListener('offline', clearTypingNow)
+  window.addEventListener('pagehide', clearTypingNow)
+  document.addEventListener('visibilitychange', onDocumentVisibilityChange)
   transcriptScroll.attach()
   syncHeroHazeCenter()
 })
 onBeforeUnmount(() => {
+  clearTypingExpiryTimer()
+  typingController.dispose()
+  typingTracker.clear()
+  emit('presence-state', { viewers: [], state: 'ready' })
   persistCurrentThreadToCache()
   resetRailSearch()
   closeFollow()
   attachmentController?.abort()
   attachmentController = null
   window.removeEventListener('resize', syncMobileRailViewport)
+  window.removeEventListener('offline', clearTypingNow)
+  window.removeEventListener('pagehide', clearTypingNow)
+  document.removeEventListener('visibilitychange', onDocumentVisibilityChange)
   transcriptScroll.detach()
 })
 </script>
@@ -4372,6 +4522,16 @@ onBeforeUnmount(() => {
         <span>{{ blockedHeaderBadge.label }}</span>
       </span>
       <div v-if="!sideQuestion || $slots.actions" class="agents-chat-actions agents-detail-actions" role="group" aria-label="Agent workspace actions">
+        <PresenceStack
+          v-if="!sideQuestion && !drilledBreadcrumb"
+          :viewers="presence.remoteViewers.value"
+          :state="presence.state.value"
+          compact
+          hide-when-empty
+          heading="Also viewing"
+          :max-visible="mobileViewport ? 2 : 3"
+          :touch-target="mobileViewport"
+        />
         <ThreadVisibilityControl
           v-if="!sideQuestion && !drilledBreadcrumb && activeSessionKnown"
           :visibility="activeSessionVisibility"
@@ -4613,6 +4773,7 @@ onBeforeUnmount(() => {
                     </template>
                   </AIConversationTurn>
                 </div>
+                <AITypingIndicator :names="activeTypistNames" />
               </AITranscript>
               <AITextSelectionMenu
                 :container="log"
@@ -4869,7 +5030,7 @@ onBeforeUnmount(() => {
                     :submitting="sending && !handoffSending"
                     :placeholder="placeholder"
                     :disabled="!sessionInputReady || !agentReady || steerUnsupported"
-                    @update:model-value="draft = $event"
+                    @update:model-value="onComposerDraftUpdate"
                     @update:content-parts="contentParts = $event"
                     @update:attachments-pending="attachmentsPending = $event"
                     @attachment-unavailable="toast('info', $event)"
@@ -4877,6 +5038,7 @@ onBeforeUnmount(() => {
                     @open-skill="emit('open-skills', $event)"
                     @invoke-command="handleComposerInvokeCommand"
                     @submit="send"
+                    @focusout="onComposerFocusOut"
                   >
                     <template v-if="hasComposerActions" #actions>
                       <template v-if="harnessBacked && !sideQuestion">

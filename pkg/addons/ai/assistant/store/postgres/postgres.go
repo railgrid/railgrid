@@ -50,6 +50,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/feed"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/internal/storeutil"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/presence"
 )
 
 //go:embed schema.sql
@@ -70,8 +71,20 @@ const TurnsNotifyChannel = "assistant_turns"
 // LISTEN/NOTIFY without touching durable tables.
 const EphemeralNotifyChannel = "assistant_ephemeral"
 
+// PresenceNotifyChannel carries ephemeral viewer presence events across
+// replicas via LISTEN/NOTIFY without touching durable tables.
+const PresenceNotifyChannel = "assistant_presence"
+
 // maxEphemeralNotifyBytes keeps NOTIFY payloads safely below Postgres's 8000-byte limit.
 const maxEphemeralNotifyBytes = 7500
+
+// Presence notifications are best-effort and run through a bounded worker
+// pool so bursty typing or reconnect storms cannot saturate s.db.
+const (
+	presenceNotifyQueueSize = 256
+	presenceNotifyWorkers   = 1
+	presenceNotifyTimeout   = time.Second
+)
 
 // DefaultPollInterval is how often watchers are woken while the listening
 // connection is down.
@@ -91,14 +104,21 @@ type Store struct {
 	// silently drops the subscription.
 	dsn string
 
-	instanceID      string
-	watchers        storeutil.Broadcaster
-	ephemeral       storeutil.EventBroadcaster
-	turnFeed        feed.Feed[store.TurnChange]
-	listenOnce      sync.Once
-	listener        *pq.Listener
-	listening       atomic.Bool
-	eventsListening atomic.Bool
+	instanceID         string
+	watchers           storeutil.Broadcaster
+	ephemeral          storeutil.EventBroadcaster
+	turnFeed           feed.Feed[store.TurnChange]
+	presenceMu         sync.RWMutex
+	presenceNext       uint64
+	presenceSubs       map[uint64]func(string)
+	presenceNotifyOnce sync.Once
+	presenceNotifyCh   chan string
+	presenceNotifyWG   sync.WaitGroup
+	presenceNotifyStop context.CancelFunc
+	listenOnce         sync.Once
+	listener           *pq.Listener
+	listening          atomic.Bool
+	eventsListening    atomic.Bool
 
 	stop chan struct{}
 	done chan struct{}
@@ -164,12 +184,20 @@ func (s *Store) Close() error {
 	}
 	close(s.stop)
 	<-s.done
-	// Taking the once makes a Watch racing with Close either finish starting
-	// the listener before we read it, or never start one.
+	// Taking the once makes a Watch or PublishPresence racing with Close
+	// either finish starting before we tear down, or never start.
 	s.listenOnce.Do(func() {})
+	s.presenceNotifyOnce.Do(func() {})
+	if s.presenceNotifyStop != nil {
+		s.presenceNotifyStop()
+	}
+	s.presenceNotifyWG.Wait()
 	if s.listener != nil {
 		_ = s.listener.Close()
 	}
+	s.presenceMu.Lock()
+	clear(s.presenceSubs)
+	s.presenceMu.Unlock()
 	return s.db.Close()
 }
 
@@ -1409,6 +1437,129 @@ func (s *Store) WatchEphemeral(_ context.Context, cluster, sessionID string) (<-
 	return ch, cancel, nil
 }
 
+// PublishPresence enqueues an ephemeral presence payload for asynchronous
+// broadcast over PresenceNotifyChannel. Payloads exceeding
+// maxEphemeralNotifyBytes, containing NUL bytes, or arriving when the bounded
+// queue is full are dropped so callers and the primary DB pool are never blocked.
+func (s *Store) PublishPresence(_ context.Context, _, payload string) {
+	if s == nil || s.db == nil || payload == "" || len(payload) > maxEphemeralNotifyBytes || strings.IndexByte(payload, 0) >= 0 {
+		return
+	}
+	select {
+	case <-s.stop:
+		return
+	default:
+	}
+	s.presenceNotifyOnce.Do(s.startPresenceNotify)
+	if s.presenceNotifyCh == nil {
+		return
+	}
+	select {
+	case <-s.stop:
+		return
+	case s.presenceNotifyCh <- payload:
+	default:
+		klog.V(4).InfoS("assistant presence notify queue full; dropping payload")
+	}
+}
+
+func (s *Store) startPresenceNotify() {
+	select {
+	case <-s.stop:
+		return
+	default:
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan string, presenceNotifyQueueSize)
+	s.presenceNotifyStop = cancel
+	s.presenceNotifyCh = ch
+	s.presenceNotifyWG.Add(presenceNotifyWorkers)
+	for range presenceNotifyWorkers {
+		go s.presenceNotifyWorker(ctx, ch)
+	}
+}
+
+func (s *Store) presenceNotifyWorker(ctx context.Context, ch <-chan string) {
+	defer s.presenceNotifyWG.Done()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case payload := <-ch:
+			select {
+			case <-s.stop:
+				return
+			default:
+			}
+			notifyCtx, cancel := context.WithTimeout(ctx, presenceNotifyTimeout)
+			_, err := s.db.ExecContext(notifyCtx, `SELECT pg_notify($1, $2)`, PresenceNotifyChannel, payload)
+			cancel()
+			if err != nil {
+				klog.V(4).InfoS("assistant presence notify failed", "err", err)
+			}
+		}
+	}
+}
+
+// SubscribePresence registers fn for cross-replica PresenceNotifyChannel
+// payloads, opening the process-wide LISTEN connection on first use.
+func (s *Store) SubscribePresence(fn func(payload string)) func() {
+	if s == nil || fn == nil {
+		return func() {}
+	}
+	s.listenOnce.Do(s.startListener)
+	s.presenceMu.Lock()
+	if s.presenceSubs == nil {
+		s.presenceSubs = map[uint64]func(string){}
+	}
+	s.presenceNext++
+	id := s.presenceNext
+	s.presenceSubs[id] = fn
+	s.presenceMu.Unlock()
+	return func() {
+		s.presenceMu.Lock()
+		delete(s.presenceSubs, id)
+		s.presenceMu.Unlock()
+	}
+}
+
+// PresenceBus returns a presence.Bus backed by Postgres LISTEN/NOTIFY on
+// PresenceNotifyChannel.
+func (s *Store) PresenceBus() presence.Bus {
+	if s == nil {
+		return nil
+	}
+	return presenceBus{store: s}
+}
+
+type presenceBus struct {
+	store *Store
+}
+
+func (b presenceBus) Publish(ctx context.Context, cluster, payload string) {
+	b.store.PublishPresence(ctx, cluster, payload)
+}
+
+func (b presenceBus) Subscribe(fn func(payload string)) func() {
+	return b.store.SubscribePresence(fn)
+}
+
+func (s *Store) dispatchPresence(payload string) {
+	s.presenceMu.RLock()
+	if len(s.presenceSubs) == 0 {
+		s.presenceMu.RUnlock()
+		return
+	}
+	fns := make([]func(string), 0, len(s.presenceSubs))
+	for _, fn := range s.presenceSubs {
+		fns = append(fns, fn)
+	}
+	s.presenceMu.RUnlock()
+	for _, fn := range fns {
+		fn(payload)
+	}
+}
+
 func (s *Store) startListener() {
 	select {
 	case <-s.stop:
@@ -1429,7 +1580,7 @@ func (s *Store) startListener() {
 	})
 	s.listener = listener
 	go s.consume(listener)
-	for _, channel := range []string{NotifyChannel, TurnsNotifyChannel, EphemeralNotifyChannel} {
+	for _, channel := range []string{NotifyChannel, TurnsNotifyChannel, EphemeralNotifyChannel, PresenceNotifyChannel} {
 		go s.listen(listener, channel, logger)
 	}
 }
@@ -1489,6 +1640,8 @@ func (s *Store) consume(listener *pq.Listener) {
 			}
 			n.Event.Seq = 0
 			s.ephemeral.Publish(storeutil.WatchKey(n.Event.Cluster, n.Event.SessionID), n.Event)
+		case notification.Channel == PresenceNotifyChannel:
+			s.dispatchPresence(notification.Extra)
 		default:
 			s.watchers.Publish(notification.Extra)
 		}

@@ -30,7 +30,8 @@ const citations = await load('resourceCitations.ts', {
   './addonScript': scripts,
 })
 void routes
-const sse = await load('thread/sse.ts')
+const sseStream = await load('../portalkit/sseStream.ts')
+const sse = await load('thread/sse.ts', { '../../portalkit/sseStream': sseStream })
 const clientMod = await load('agentClient.ts', { './resourceCitations': citations, './thread/sse': sse })
 const { createAgentChatClient, formatStructuredValue, projectAgentTurns } = clientMod
 

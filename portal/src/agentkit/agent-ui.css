@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 108;
+  --railgrid-agent-ui-version: 109;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 720px;
   --k-ai-pane-enter-duration: 280ms;
@@ -7201,5 +7201,62 @@ html.light .k-ai-mobile-sheet {
   .lp-backdrop {
     align-items: flex-start;
     padding: max(16px, env(safe-area-inset-top, 0px)) 12px max(16px, env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* iMessage-style 3-dot remote typing indicator inside AITranscript */
+@keyframes k-ai-typing-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes k-ai-typing-wave {
+  0%, 60%, 100% {
+    opacity: 0.38;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 0.92;
+    transform: translateY(-2.5px);
+  }
+}
+.k-ai-typing-entry {
+  animation: k-ai-typing-fade 120ms ease-out both;
+}
+/* Keep the typist's name always visible even on fine-pointer hover devices. */
+.k-ai-message.k-ai-typing-entry .k-ai-message-author {
+  opacity: 1;
+  margin-inline-end: 0;
+}
+.k-ai-typing-bubble {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 11px 14px;
+}
+.k-ai-typing-bubble span {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-text-secondary, #a7a9c2);
+  opacity: 0.38;
+  animation: k-ai-typing-wave 1.25s ease-in-out infinite;
+}
+.k-ai-typing-bubble span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.k-ai-typing-bubble span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-ai-typing-entry {
+    animation: none;
+  }
+  .k-ai-typing-bubble span {
+    animation: none;
+    opacity: 0.72;
+    transform: none;
   }
 }

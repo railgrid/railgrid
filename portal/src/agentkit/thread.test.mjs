@@ -26,7 +26,8 @@ const citations = await load('resourceCitations.ts', {
   '../addons/addonLinks': links,
   '../portalkit/navigation': nav,
 })
-const sse = await load('thread/sse.ts')
+const sseStream = await load('../portalkit/sseStream.ts')
+const sse = await load('thread/sse.ts', { '../../portalkit/sseStream': sseStream })
 const agentClient = await load('agentClient.ts', {
   './resourceCitations': citations,
   './thread/sse': sse,
@@ -357,8 +358,8 @@ test('AgentKit components, styles, and accessibility markers match Round 1 & 2 g
 
   const stylesSrc = await readFile(path.join(here, 'styles.ts'), 'utf8')
   const agentUICss = await readFile(path.join(here, 'agent-ui.css'), 'utf8')
-  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 108\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*108;/)
+  assert.match(stylesSrc, /export const AGENT_UI_VERSION = 109\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*109;/)
   assert.match(agentUICss, /\.k-ai-message:has\(\.k-ai-timestamp :focus-visible, \.k-ai-message-hover-action:focus-visible\)/)
   assert.doesNotMatch(agentUICss, /\.k-ai-message:focus-within\s+\.k-ai-message-hover-action\b/)
   assert.match(agentUICss, /\.k-ai-prose\s*\{[^}]*overflow:\s*visible;/)

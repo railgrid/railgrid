@@ -30,7 +30,8 @@ const citations = await load('resourceCitations.ts', {
   '../addons/addonLinks': links,
   '../portalkit/navigation': nav,
 })
-const sse = await load('thread/sse.ts')
+const sseStream = await load('../portalkit/sseStream.ts')
+const sse = await load('thread/sse.ts', { '../../portalkit/sseStream': sseStream })
 const agentClient = await load('agentClient.ts', {
   './resourceCitations': citations,
   './thread/sse': sse,

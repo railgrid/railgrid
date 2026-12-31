@@ -245,3 +245,48 @@ counted:
 		t.Fatalf("durable assistant_events len = %d, want 0", len(events))
 	}
 }
+
+// TestPresenceBusAcrossReplicas verifies PresenceBus LISTEN/NOTIFY delivery
+// between two Postgres-backed stores on PresenceNotifyChannel.
+func TestPresenceBusAcrossReplicas(t *testing.T) {
+	dsn := pgtest.DSN(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	writer, err := postgres.Open(ctx, dsn, postgres.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Close() }()
+	reader, err := postgres.Open(ctx, dsn, postgres.Options{PollInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	got := make(chan string, 4)
+	unsub := reader.PresenceBus().Subscribe(func(payload string) {
+		select {
+		case got <- payload:
+		default:
+		}
+	})
+	defer unsub()
+
+	const want = `{"originId":"r1","kind":"session","resourceUid":"a/s","action":"upsert","peerId":"p1"}`
+	deadline := time.After(20 * time.Second)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		writer.PresenceBus().Publish(ctx, "c1", want)
+		select {
+		case payload := <-got:
+			if payload != want {
+				t.Fatalf("reader got %q, want %q", payload, want)
+			}
+			return
+		case <-deadline:
+			t.Fatal("reader replica never received presence notification")
+		case <-tick.C:
+		}
+	}
+}

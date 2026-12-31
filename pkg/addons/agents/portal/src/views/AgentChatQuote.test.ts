@@ -573,6 +573,7 @@ describe('AgentChat quote selection and side-question behavior', () => {
           'notReadyText',
           'emit',
           'toast',
+          'typingController',
         ],
         steerUnsupported,
         () => ({ api: { steer: apiSteer, turnStatus: apiTurnStatus } }),
@@ -601,6 +602,7 @@ describe('AgentChat quote selection and side-question behavior', () => {
         () => '',
         emit,
         toast,
+        { clearNow: vi.fn() },
       )
       await steerFn('follow up')
       return { apiSteer, apiTurnStatus, draft, contentParts, sending, turn, writeChatDraft, applyItems, applyTurn, submitMessage, atBottom, toast, draftState: { draft, contentParts } }

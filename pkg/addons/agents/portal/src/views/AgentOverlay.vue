@@ -14,6 +14,7 @@ import { formatPageContextLabel, pageContextEnvelope, pageSkillTags } from '@por
 import { harnessLabelForName } from '@portal/agentkit/modelBrand'
 import ActionMenu, { type ActionMenuItem } from '@portal/portalkit/ActionMenu.vue'
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
+import PresenceStack, { type PresenceState, type PresenceViewer } from '@portal/portalkit/PresenceStack.vue'
 import type { ApiClient } from '../api'
 import ThreadVisibilityControl from '../components/ThreadVisibilityControl.vue'
 import ThreadsZeroAgentsState from '../components/ThreadsZeroAgentsState.vue'
@@ -124,6 +125,10 @@ const chatVisibilityState = ref<{
   error: '',
   shareUrl: '',
 })
+const overlayPresence = ref<{ viewers: PresenceViewer[]; state: PresenceState }>({
+  viewers: [],
+  state: 'ready',
+})
 let bootstrapSeq = 0
 let unmounted = false
 let projectLookupSeq = 0
@@ -134,6 +139,7 @@ watch(agent, nextAgent => {
   chatsOpen.value = false
   agentMenuOpen.value = false
   if (!nextAgent) {
+    overlayPresence.value = { viewers: [], state: 'ready' }
     chatVisibilityState.value = {
       visibility: 'private',
       persisted: false,
@@ -649,6 +655,15 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       </div>
 
       <div class="agents-overlay__actions">
+        <PresenceStack
+          v-if="agent && !chatsOpen"
+          :viewers="overlayPresence.viewers"
+          :state="overlayPresence.state"
+          compact
+          hide-when-empty
+          heading="Also viewing"
+          :max-visible="2"
+        />
         <ThreadVisibilityControl
           v-if="agent && !chatsOpen && chatVisibilityState.ready"
           :visibility="chatVisibilityState.visibility"
@@ -769,6 +784,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       :readiness="readiness"
       compact
       initial-visibility="private"
+      :presence-active="overlay?.open !== false && !chatsOpen"
       :page-context="pageContext"
       :page-skill-tags="pageTags"
       @not-ready="rearmReadiness"
@@ -776,6 +792,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
       @session-change="onSessionChange"
       @session-unavailable="onSessionUnavailable"
       @visibility-state="chatVisibilityState = $event"
+      @presence-state="overlayPresence = $event"
       @project-updated="onProjectUpdated"
       @navigate="onNavigate"
       @open-skills="onNavigate({ kind: 'agent', name: agent, tab: 'skills', ...($event ? { skillID: $event } : {}) })"

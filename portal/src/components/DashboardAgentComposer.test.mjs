@@ -102,11 +102,19 @@ new Function('module', 'exports', ts.transpileModule(welcomeSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(welcomeMod, welcomeMod.exports)
 const { welcomeFirstName, welcomeGreeting } = welcomeMod.exports
+const sseStreamSource = readFileSync(new URL('../portalkit/sseStream.ts', import.meta.url), 'utf8')
+const sseStreamMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(sseStreamSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(sseStreamMod, sseStreamMod.exports)
 const sseSource = readFileSync(new URL('../agentkit/thread/sse.ts', import.meta.url), 'utf8')
 const sseMod = { exports: {} }
-new Function('module', 'exports', ts.transpileModule(sseSource, {
+new Function('module', 'exports', 'require', ts.transpileModule(sseSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-}).outputText)(sseMod, sseMod.exports)
+}).outputText)(sseMod, sseMod.exports, name => {
+  if (name === '../../portalkit/sseStream') return sseStreamMod.exports
+  throw new Error(`unexpected import ${name}`)
+})
 const projectImportSource = readFileSync(new URL('../agentkit/projectImport.ts', import.meta.url), 'utf8')
 const projectImportMod = { exports: {} }
 new Function('module', 'exports', 'require', ts.transpileModule(projectImportSource, {

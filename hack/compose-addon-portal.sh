@@ -187,6 +187,8 @@ agentkit_seeds=(
     agentkit/AIConversationRail.vue
     agentkit/AITranscript.vue
     agentkit/AITranscriptActivity.vue
+    agentkit/AITypingIndicator.vue
+    agentkit/typingIndicator.ts
     agentkit/AIActivityDisclosure.vue
     agentkit/AIActionRow.vue
     agentkit/AITurnProgress.vue

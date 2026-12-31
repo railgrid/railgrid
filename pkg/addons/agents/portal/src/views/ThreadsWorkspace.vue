@@ -36,6 +36,7 @@ import { type AIAgentMenuChoice } from '@portal/agentkit/AIAgentModelMenu.vue'
 import AIConversationIdentity from '@portal/agentkit/AIConversationIdentity.vue'
 import AIMobileSheet from '@portal/agentkit/AIMobileSheet.vue'
 import AITextAttachmentReader from '@portal/agentkit/AITextAttachmentReader.vue'
+import PresenceStack, { type PresenceState, type PresenceViewer } from '@portal/portalkit/PresenceStack.vue'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import { attachmentDisplayLabel } from '@portal/agentkit/textAttachment'
 import AIWorkspace from '@portal/agentkit/AIWorkspace.vue'
@@ -2043,16 +2044,28 @@ function countAttachedSideQuestions(agentName: string, sessionID: string): numbe
 }
 
 function promoteAttachedSideQuestionsLocally(agentName: string, parentSessionID: string): void {
+  const promotedByID = new Map<string, Session>()
   const promoteIn = (list: AggregateThread[]) => {
     for (let i = 0; i < list.length; i++) {
       const item = list[i]
       if (item.agentName === agentName && sideQuestionParentID(item.session) === parentSessionID && item.session.visibility !== 'shared') {
-        list.splice(i, 1, { ...item, session: { ...item.session, visibility: 'shared' } })
+        const updatedSession: Session = { ...item.session, visibility: 'shared' }
+        list.splice(i, 1, { ...item, session: updatedSession })
+        promotedByID.set(updatedSession.id, updatedSession)
       }
     }
   }
   promoteIn(sideQuestionEntries.value)
   promoteIn(archivedSideQuestionEntries.value)
+  if (promotedByID.size === 0) return
+  for (const tab of workbench.value.tabs) {
+    const sqSessionID = tab.sideQuestion?.sessionId
+    if (!sqSessionID) continue
+    const promoted = promotedByID.get(sqSessionID)
+    if (promoted) {
+      sideQuestionChatRefs.get(tab.id)?.applyExternalSessionUpdate?.(promoted)
+    }
+  }
 }
 
 async function shareThread(entry: AggregateThread): Promise<void> {
@@ -3612,12 +3625,30 @@ const activeSessionVisibility = computed<'private' | 'shared'>(() =>
 const workbenchVisible = computed(() => workspaceOpen.value && agentReadyToMount.value && Boolean(activeAgent.value))
 const workspaceRef = ref<{ open: (trigger?: HTMLElement | null) => void; close: () => void } | null>(null)
 const sideQuestionChatRefs = new Map<string, InstanceType<typeof AgentChat>>()
+const sideQuestionPresenceByTab = ref<Record<string, { viewers: PresenceViewer[]; state: PresenceState }>>({})
+
+function sideQuestionPresenceFor(tabID: string): { viewers: PresenceViewer[]; state: PresenceState } {
+  return sideQuestionPresenceByTab.value[tabID] ?? { viewers: [], state: 'ready' }
+}
+
+function setSideQuestionPresence(tabID: string, payload: { viewers: PresenceViewer[]; state: PresenceState }): void {
+  if (!workbench.value.tabs.some(t => t.id === tabID)) return
+  sideQuestionPresenceByTab.value = {
+    ...sideQuestionPresenceByTab.value,
+    [tabID]: payload,
+  }
+}
 
 function setSideQuestionChatRef(tabID: string, el: unknown): void {
   if (el && typeof el === 'object') {
     sideQuestionChatRefs.set(tabID, el as InstanceType<typeof AgentChat>)
   } else {
     sideQuestionChatRefs.delete(tabID)
+    if (tabID in sideQuestionPresenceByTab.value) {
+      const next = { ...sideQuestionPresenceByTab.value }
+      delete next[tabID]
+      sideQuestionPresenceByTab.value = next
+    }
   }
 }
 
@@ -6084,6 +6115,14 @@ function isGroupExpanded(key: string): boolean {
                   {{ formatSideQuestionHeading(tab.title) }}
                 </span>
                 <div class="agents-side-question-head__actions">
+                  <PresenceStack
+                    :viewers="sideQuestionPresenceFor(tab.id).viewers"
+                    :state="sideQuestionPresenceFor(tab.id).state"
+                    compact
+                    hide-when-empty
+                    heading="Also viewing"
+                    :max-visible="2"
+                  />
                   <button
                     type="button"
                     class="agents-side-question-head__btn"
@@ -6123,12 +6162,14 @@ function isGroupExpanded(key: string): boolean {
                 :can-switch-agent="false"
                 :side-question="tab.sideQuestion"
                 :side-question-visibility="activeSessionVisibility"
+                :presence-active="workbenchVisible && workbenchTab === tab.id"
                 :draft-scope-suffix="tab.sideQuestion.draftKey"
                 :can-open-project-in-workbench="true"
                 :can-open-file-in-workbench="true"
                 @not-ready="rearmReadiness"
                 @session-created="onSideQuestionSessionCreated(tab.id, $event)"
                 @session-change="onSideQuestionSessionChange(tab.id, $event)"
+                @presence-state="setSideQuestionPresence(tab.id, $event)"
                 @navigate="handleChatNavigate"
                 @open-skills="openSkillsRoute"
                 @open-project="openProjectInWorkbench"
