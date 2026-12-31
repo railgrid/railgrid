@@ -38,6 +38,7 @@ import {
   type LocalProjectEntry,
   type MonorepoCandidateProject,
   type MonorepoDiscoveryResult,
+  type ProjectUploadConflictError,
 } from './edgeWorkspace'
 import {
   chunkProjectUploadFiles,
@@ -1261,7 +1262,7 @@ async function saveHosted() {
             if (attempt >= 2 || !paths.length || !props.client.readHostedProjectFileVersion) {
               throw batchErr
             }
-            const fetched = await Promise.all(paths.map(async (p) => {
+            const fetched = await Promise.all(paths.map(async (p: string) => {
               const ver = await props.client.readHostedProjectFileVersion!(created.name, p)
               return [p, ver] as const
             }))
