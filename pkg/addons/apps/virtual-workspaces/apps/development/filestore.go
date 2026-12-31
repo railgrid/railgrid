@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
+	"sync"
 
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
@@ -28,6 +30,117 @@ import (
 // FileStoreTree is the SourceTree of the working copies a workspace store
 // keeps.
 func FileStoreTree(store *workspace.FileStore) SourceTree { return fileStoreTree{store: store} }
+
+// FileStoreAndGitTree wraps a FileStore together with a git-backed
+// SnapshotReader so development syncs can read scoped closures and incremental
+// deltas from shared SourceWorkspaces while keeping FileStore compatibility.
+func FileStoreAndGitTree(store *workspace.FileStore, git workspace.SnapshotReader) SourceTree {
+	if git == nil {
+		return FileStoreTree(store)
+	}
+	return &fileStoreAndGitTree{
+		fileStoreTree: fileStoreTree{store: store},
+		git:           git,
+		syncedCommits: map[syncedCommitKey]string{},
+		lastSWScope:   map[projectKey]workspace.SourceWorkspaceScope{},
+	}
+}
+
+type projectKey struct {
+	cluster string
+	project string
+}
+
+type syncedCommitKey struct {
+	cluster  string
+	project  string
+	swName   string
+	revision uint64
+}
+
+type fileStoreAndGitTree struct {
+	fileStoreTree
+	git workspace.SnapshotReader
+
+	mu            sync.Mutex
+	syncedCommits map[syncedCommitKey]string
+	lastSWScope   map[projectKey]workspace.SourceWorkspaceScope
+}
+
+func (t *fileStoreAndGitTree) ReadClosureSnapshot(ctx context.Context, scope Scope, sw workspace.SourceWorkspaceScope, closure workspace.ClosureSpec) (workspace.ClosureSnapshot, error) {
+	snap, err := t.git.ReadClosureSnapshot(ctx, sw, closure)
+	if err != nil {
+		return workspace.ClosureSnapshot{}, treeError(err)
+	}
+	t.rememberSWScope(scope, sw)
+	if rev, revErr := t.store.SourceRevision(ctx, storeScope(scope)); revErr == nil && rev > 0 && snap.HeadCommitSHA != "" {
+		t.rememberCommit(scope, sw.Name, rev, snap.HeadCommitSHA)
+	}
+	return snap, nil
+}
+
+func (t *fileStoreAndGitTree) ReadClosureDelta(ctx context.Context, scope Scope, sw workspace.SourceWorkspaceScope, sinceRevision uint64, sinceCommitSHA string, closure workspace.ClosureSpec) (workspace.ClosureDelta, error) {
+	t.rememberSWScope(scope, sw)
+	if strings.TrimSpace(sinceCommitSHA) == "" && sinceRevision > 0 {
+		sinceCommitSHA = t.lookupCommit(scope, sw.Name, sinceRevision)
+	}
+	delta, err := t.git.ReadClosureDelta(ctx, sw, sinceRevision, sinceCommitSHA, closure)
+	if err != nil {
+		return workspace.ClosureDelta{}, treeError(err)
+	}
+	if delta.HeadCommitSHA != "" {
+		if rev, revErr := t.store.SourceRevision(ctx, storeScope(scope)); revErr == nil && rev > 0 {
+			t.rememberCommit(scope, sw.Name, rev, delta.HeadCommitSHA)
+		}
+	}
+	return delta, nil
+}
+
+func (t *fileStoreAndGitTree) RecordPreviewCheckpoint(ctx context.Context, scope Scope, change SourceChange) error {
+	if err := t.fileStoreTree.RecordPreviewCheckpoint(ctx, scope, change); err != nil {
+		return err
+	}
+	if change.SourceRevision > 0 {
+		if hr, ok := t.git.(workspace.HistoryReader); ok {
+			t.mu.Lock()
+			sw, hasSW := t.lastSWScope[projectKey{cluster: scope.Cluster, project: scope.Project}]
+			t.mu.Unlock()
+			if hasSW {
+				if head, err := hr.HeadCommit(ctx, sw); err == nil && head != "" {
+					t.rememberCommit(scope, sw.Name, change.SourceRevision, head)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (t *fileStoreAndGitTree) rememberSWScope(scope Scope, sw workspace.SourceWorkspaceScope) {
+	if sw.Name == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lastSWScope[projectKey{cluster: scope.Cluster, project: scope.Project}] = sw
+}
+
+func (t *fileStoreAndGitTree) rememberCommit(scope Scope, swName string, revision uint64, commitSHA string) {
+	if swName == "" || revision == 0 || commitSHA == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.syncedCommits) > 4096 {
+		clear(t.syncedCommits)
+	}
+	t.syncedCommits[syncedCommitKey{cluster: scope.Cluster, project: scope.Project, swName: swName, revision: revision}] = commitSHA
+}
+
+func (t *fileStoreAndGitTree) lookupCommit(scope Scope, swName string, revision uint64) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.syncedCommits[syncedCommitKey{cluster: scope.Cluster, project: scope.Project, swName: swName, revision: revision}]
+}
 
 type fileStoreTree struct{ store *workspace.FileStore }
 

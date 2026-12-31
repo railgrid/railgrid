@@ -537,10 +537,21 @@ func checkWriteBoundary(ctx context.Context, reader client.Reader, p *appsv1alph
 	}
 	if owner != "" {
 		return verbs.Errorf(http.StatusConflict, "OwnedBySiblingProject", "%s", reason).
-			WithConflict(&verbs.Conflict{Code: "OwnedBySiblingProject", Path: filePath, ChangedFiles: []string{filePath}})
+			WithConflict(&verbs.Conflict{
+				Code:         "OwnedBySiblingProject",
+				Path:         filePath,
+				OwnerProject: owner,
+				Message:      reason,
+				ChangedFiles: []string{filePath},
+			})
 	}
 	return verbs.Errorf(http.StatusConflict, "OutsideProjectClosure", "%s", reason).
-		WithConflict(&verbs.Conflict{Code: "OutsideProjectClosure", Path: filePath, ChangedFiles: []string{filePath}})
+		WithConflict(&verbs.Conflict{
+			Code:         "OutsideProjectClosure",
+			Path:         filePath,
+			Message:      reason,
+			ChangedFiles: []string{filePath},
+		})
 }
 
 // fileCall is a read of the working copy: the Project, the store and a

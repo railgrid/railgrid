@@ -46,6 +46,7 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
+	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 )
 
@@ -93,7 +94,25 @@ func (r *Reconciler) reconcileBuild(ctx context.Context, c client.Client, p *app
 	if repository == "" || p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
 		return buildResult{set: true}, pruneBuildRequests(ctx, c, p, "")
 	}
-	commit, err := buildrun.CurrentCommitSHA(ctx, c, repository)
+	branch := ""
+	closure := appsworkspace.ClosureSpec{Path: "."}
+	if p.Spec.Repository != nil {
+		branch = strings.TrimSpace(p.Spec.Repository.Branch)
+		normPath, normErr := appsworkspace.NormalizeRepoPath(p.Spec.Repository.Path)
+		if normErr != nil || normPath == "" {
+			normPath = "."
+		}
+		wf := strings.TrimSpace(p.Spec.Repository.WorkflowFile)
+		if wf == "" && normPath != "." {
+			wf = ".github/workflows/build-" + p.Name + ".yaml"
+		}
+		closure = appsworkspace.ClosureSpec{
+			Path:         normPath,
+			IncludePaths: p.Spec.Repository.IncludePaths,
+			WorkflowFile: wf,
+		}
+	}
+	commit, err := buildrun.CurrentCommitSHAForClosure(ctx, c, repository, branch, closure)
 	if err != nil {
 		return buildResult{}, err
 	}
