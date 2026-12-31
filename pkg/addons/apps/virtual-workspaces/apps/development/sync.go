@@ -410,12 +410,24 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 		digest := syncDigest(files)
 		targetRef := ref{Name: target.ResourceName, Component: component}
 		var (
-			caps   agentCapabilities
-			capsOK bool
+			caps    agentCapabilities
+			capsErr error
 		)
-		if canTryDelta || p.Status.Development != nil || isMonorepoClosure(closureCfg) || hasRuntimeOverrides(closureCfg) {
-			caps, capsOK = s.readAgentCapabilities(ctx, rt, scope, targetRef)
+		capsRequired := isMonorepoClosure(closureCfg) || hasRuntimeOverrides(closureCfg) || p.Status.Development != nil
+		if canTryDelta || capsRequired {
+			caps, capsErr = s.readAgentCapabilities(ctx, rt, scope, targetRef)
+			if capsErr != nil {
+				if capsRequired {
+					err = fmt.Errorf("read component %q capabilities: %w", component, capsErr)
+					if len(applied) > 0 {
+						return nil, 0, &partialError{AppliedComponents: applied, Stage: "sync component " + component, Err: err}
+					}
+					return nil, 0, err
+				}
+				klog.FromContext(ctx).V(1).Info("Unable to read component capabilities; proceeding without delta sync", "project", p.Name, "component", component, "err", capsErr)
+			}
 		}
+		capsOK := capsErr == nil && (canTryDelta || capsRequired)
 		agentSupportsRuntimeCfg := capsOK && (caps.Delta || caps.ConfigDigest != "")
 		if capsOK && !agentSupportsRuntimeCfg && (isMonorepoClosure(closureCfg) || hasRuntimeOverrides(closureCfg)) {
 			err = &preconditionError{msg: fmt.Sprintf(
@@ -577,9 +589,8 @@ func (s *server) readSnapshotOnce(ctx context.Context, scope Scope, revision uin
 	)
 	if isMonorepoClosure(closureCfg) {
 		if ft, ok := s.opts.SourceTree.(FilteredSourceTree); ok {
-			wsClosure := toWorkspaceClosure(closureCfg)
 			tree, err = ft.ReadFiltered(ctx, scope, maxTextBytes, func(relPath string) bool {
-				return workspace.MatchesClosure(relPath, wsClosure) || isRootWorkspaceManifest(relPath)
+				return matchesComponentClosure(relPath, closureCfg, ".")
 			})
 		} else {
 			tree, err = s.opts.SourceTree.Read(ctx, scope, maxTextBytes)
@@ -1053,10 +1064,13 @@ func (s *server) binaryComponentsForClosure(ctx context.Context, rt sandbox, sco
 
 // readAgentCapabilities queries /status for a component's supported sync
 // encodings/modes and current applied source revision/digest.
-func (s *server) readAgentCapabilities(ctx context.Context, rt sandbox, scope Scope, target ref) (agentCapabilities, bool) {
+func (s *server) readAgentCapabilities(ctx context.Context, rt sandbox, scope Scope, target ref) (agentCapabilities, error) {
 	body, status, err := rt.get(ctx, target, verbProcess, 64<<10)
-	if err != nil || status < 200 || status >= 300 {
-		return agentCapabilities{}, false
+	if err != nil {
+		return agentCapabilities{}, err
+	}
+	if status < 200 || status >= 300 {
+		return agentCapabilities{}, fmt.Errorf("status %d", status)
 	}
 	var agent struct {
 		SyncEncodings  []string `json:"syncEncodings"`
@@ -1066,8 +1080,8 @@ func (s *server) readAgentCapabilities(ctx context.Context, rt sandbox, scope Sc
 		AppDir         string   `json:"appDir"`
 		ConfigDigest   string   `json:"configDigest"`
 	}
-	if json.Unmarshal(body, &agent) != nil {
-		return agentCapabilities{}, false
+	if err := json.Unmarshal(body, &agent); err != nil {
+		return agentCapabilities{}, fmt.Errorf("decode status response: %w", err)
 	}
 	caps := agentCapabilities{
 		SourceRevision: agent.SourceRevision,
@@ -1087,7 +1101,7 @@ func (s *server) readAgentCapabilities(ctx context.Context, rt sandbox, scope Sc
 	}
 	key := componentKey(scope.Cluster, target)
 	s.syncBinary.Add(key, caps.Base64, syncBinaryTTL)
-	return caps, true
+	return caps, nil
 }
 
 // agentTakesBase64 reads the agent's status for syncEncodings and remembers a

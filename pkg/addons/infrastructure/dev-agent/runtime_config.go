@@ -244,6 +244,46 @@ func writeCoordinatorRuntimeConfig(stateDir string, cfg sandboxRuntimeConfig) er
 	return nil
 }
 
+type manifestEcosystem string
+
+const (
+	ecosystemUnknown manifestEcosystem = ""
+	ecosystemNode    manifestEcosystem = "node"
+	ecosystemGo      manifestEcosystem = "go"
+	ecosystemPython  manifestEcosystem = "python"
+	ecosystemRust    manifestEcosystem = "rust"
+	ecosystemRuby    manifestEcosystem = "ruby"
+)
+
+func allManifestEcosystems() map[manifestEcosystem]bool {
+	return map[manifestEcosystem]bool{
+		ecosystemNode:   true,
+		ecosystemGo:     true,
+		ecosystemPython: true,
+		ecosystemRust:   true,
+		ecosystemRuby:   true,
+	}
+}
+
+func manifestEcosystemOf(p string) manifestEcosystem {
+	base := path.Base(path.Clean(strings.TrimSpace(p)))
+	switch base {
+	case "pnpm-lock.yaml", "pnpm-workspace.yaml",
+		"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lockb", "bun.lock", "package.json":
+		return ecosystemNode
+	case "go.mod", "go.sum", "go.work", "go.work.sum":
+		return ecosystemGo
+	case "uv.lock", "poetry.lock", "pyproject.toml", "requirements.txt", "Pipfile", "Pipfile.lock":
+		return ecosystemPython
+	case "Cargo.lock", "Cargo.toml":
+		return ecosystemRust
+	case "Gemfile", "Gemfile.lock":
+		return ecosystemRuby
+	default:
+		return ecosystemUnknown
+	}
+}
+
 // isRootWorkspaceManifestOrLockfile reports whether p is a dependency manifest
 // or lockfile sitting directly at the workspace root (no directory prefix).
 // Keep aligned with development/closure.go:isRootWorkspaceManifest.
@@ -252,46 +292,45 @@ func isRootWorkspaceManifestOrLockfile(p string) bool {
 	if strings.Contains(p, "/") {
 		return false
 	}
-	switch p {
-	case "pnpm-lock.yaml", "pnpm-workspace.yaml",
-		"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lockb", "bun.lock", "package.json",
-		"go.mod", "go.sum", "go.work", "go.work.sum",
-		"uv.lock", "poetry.lock", "pyproject.toml", "requirements.txt", "Pipfile", "Pipfile.lock",
-		"Cargo.lock", "Cargo.toml",
-		"Gemfile", "Gemfile.lock":
-		return true
-	default:
-		return false
-	}
+	return manifestEcosystemOf(p) != ecosystemUnknown
 }
 
-func workspaceHasRootManifest(root *os.Root) bool {
+// workspaceRootManifestEcosystems returns the set of dependency ecosystems that
+// have at least one regular manifest or lockfile at the workspace root.
+func workspaceRootManifestEcosystems(root *os.Root) map[manifestEcosystem]bool {
 	if root == nil {
-		return false
+		return nil
 	}
 	dir, err := root.Open(".")
 	if err != nil {
-		return false
+		return nil
 	}
 	defer func() { _ = dir.Close() }()
 	names, err := dir.Readdirnames(-1)
 	if err != nil {
-		return false
+		return nil
 	}
+	var out map[manifestEcosystem]bool
 	for _, name := range names {
-		if !isRootWorkspaceManifestOrLockfile(name) {
+		if strings.Contains(name, "/") {
+			continue
+		}
+		eco := manifestEcosystemOf(name)
+		if eco == ecosystemUnknown {
 			continue
 		}
 		if info, statErr := root.Lstat(name); statErr == nil && info.Mode().IsRegular() {
-			return true
+			if out == nil {
+				out = make(map[manifestEcosystem]bool)
+			}
+			out[eco] = true
 		}
 	}
-	return false
+	return out
 }
 
 func isLockfileOrManifest(p string) bool {
-	base := path.Base(path.Clean(strings.TrimSpace(p)))
-	return isRootWorkspaceManifestOrLockfile(base)
+	return manifestEcosystemOf(p) != ecosystemUnknown
 }
 
 // matchGlob matches pattern against target (both slash-separated,
@@ -369,6 +408,9 @@ func matchGlobSegments(patSegs, pathSegs []string) bool {
 // relative workspace where the component lives at appDir.
 func matchReloadRulePattern(pattern, target, appDir string) bool {
 	pattern = strings.TrimPrefix(strings.TrimSpace(pattern), "./")
+	if pattern == "" {
+		return false
+	}
 	target = strings.TrimPrefix(path.Clean(strings.TrimSpace(target)), "./")
 	if matchGlob(pattern, target) {
 		return true
@@ -411,6 +453,14 @@ func matchReloadExecutions(rules []reloadRule, runtimeCfg sandboxRuntimeConfig, 
 }
 
 func matchReloadExecutionsWithRoot(rules []reloadRule, runtimeCfg sandboxRuntimeConfig, touched []string, hasRootManifest bool) []reloadExecution {
+	var ecosystems map[manifestEcosystem]bool
+	if hasRootManifest {
+		ecosystems = allManifestEcosystems()
+	}
+	return matchReloadExecutionsWithEcosystems(rules, runtimeCfg, touched, ecosystems)
+}
+
+func matchReloadExecutionsWithEcosystems(rules []reloadRule, runtimeCfg sandboxRuntimeConfig, touched []string, rootEcosystems map[manifestEcosystem]bool) []reloadExecution {
 	appDir := runtimeCfg.normalizedAppDir()
 	var out []reloadExecution
 	seen := map[reloadExecution]bool{}
@@ -430,27 +480,41 @@ func matchReloadExecutionsWithRoot(rules []reloadRule, runtimeCfg sandboxRuntime
 		out = append(out, item)
 	}
 
-	rootManifestChanged := false
-	appManifestChanged := false
-	otherManifestChanged := false
+	var (
+		rootManifestChanged  bool
+		appManifestChanged   bool
+		otherManifestChanged bool
+		appHasMatchingRoot   bool
+		otherHasMatchingRoot bool
+	)
 	for _, p := range touched {
 		clean := path.Clean(strings.TrimSpace(p))
+		eco := manifestEcosystemOf(clean)
+		if eco == ecosystemUnknown {
+			continue
+		}
 		if isRootWorkspaceManifestOrLockfile(clean) {
 			rootManifestChanged = true
-		} else if isLockfileOrManifest(clean) {
-			if appDir != "." && strings.HasPrefix(clean, appDir+"/") {
-				appManifestChanged = true
-			} else {
-				otherManifestChanged = true
+		} else if appDir != "." && strings.HasPrefix(clean, appDir+"/") {
+			appManifestChanged = true
+			if rootEcosystems[eco] {
+				appHasMatchingRoot = true
+			}
+		} else {
+			otherManifestChanged = true
+			if rootEcosystems[eco] {
+				otherHasMatchingRoot = true
 			}
 		}
 	}
 
 	installCmd := strings.TrimSpace(runtimeCfg.InstallCommand)
 	if installCmd != "" {
-		if rootManifestChanged || otherManifestChanged || (appManifestChanged && hasRootManifest) {
+		if rootManifestChanged || otherHasMatchingRoot || appHasMatchingRoot {
 			add(installCmd, ".")
-		} else if appManifestChanged {
+		} else if appManifestChanged || otherManifestChanged {
+			// Without a root manifest of the same ecosystem, run installCmd in
+			// appDir rather than at "." where that ecosystem's manifest is absent.
 			add(installCmd, appDir)
 		}
 	}
@@ -458,6 +522,8 @@ func matchReloadExecutionsWithRoot(rules []reloadRule, runtimeCfg sandboxRuntime
 	for _, rule := range rules {
 		matchedRoot := false
 		matchedOther := false
+		matchedOtherManifest := false
+		allOtherManifestsHaveRoot := true
 		matchedNonManifest := false
 		for _, pattern := range rule.Paths {
 			for _, p := range touched {
@@ -469,8 +535,14 @@ func matchReloadExecutionsWithRoot(rules []reloadRule, runtimeCfg sandboxRuntime
 					matchedRoot = true
 				} else {
 					matchedOther = true
-					if !isLockfileOrManifest(clean) {
+					eco := manifestEcosystemOf(clean)
+					if eco == ecosystemUnknown {
 						matchedNonManifest = true
+					} else {
+						matchedOtherManifest = true
+						if !rootEcosystems[eco] {
+							allOtherManifestsHaveRoot = false
+						}
 					}
 				}
 			}
@@ -480,7 +552,7 @@ func matchReloadExecutionsWithRoot(rules []reloadRule, runtimeCfg sandboxRuntime
 			// matched dependency manifests/lockfiles.
 			continue
 		}
-		if matchedRoot || (matchedOther && hasRootManifest && !matchedNonManifest) {
+		if matchedRoot || (matchedOtherManifest && allOtherManifestsHaveRoot && !matchedNonManifest) {
 			add(rule.Command, ".")
 		} else if matchedOther {
 			add(rule.Command, appDir)

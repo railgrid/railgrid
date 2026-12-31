@@ -546,28 +546,6 @@ func reloadRulesFromEnv(raw string) ([]reloadRule, error) {
 	return rules, nil
 }
 
-// matchReloadRules returns the commands whose path globs match any of the
-// changed workspace paths, in declaration order, deduplicated. Globs are
-// path.Match patterns against the workdir-relative path; a pattern without a
-// slash also matches by basename ("package.json" matches "web/package.json").
-func matchReloadRules(rules []reloadRule, changed []string) []string {
-	var commands []string
-	seen := map[string]bool{}
-	for _, rule := range rules {
-		if seen[rule.Command] {
-			continue
-		}
-		for _, pattern := range rule.Paths {
-			if matchAny(pattern, changed) {
-				commands = append(commands, rule.Command)
-				seen[rule.Command] = true
-				break
-			}
-		}
-	}
-	return commands
-}
-
 // declaredReloadCommands keeps the carried commands that a reload rule still
 // declares. A carried command is the Template's, from before the pod's
 // configuration changed: one the Template no longer declares is not owed, and
@@ -585,20 +563,6 @@ func declaredReloadCommands(rules []reloadRule, carried []string) []string {
 		}
 	}
 	return out
-}
-
-func matchAny(pattern string, changed []string) bool {
-	for _, p := range changed {
-		if ok, _ := path.Match(pattern, p); ok {
-			return true
-		}
-		if !strings.Contains(pattern, "/") {
-			if ok, _ := path.Match(pattern, path.Base(p)); ok {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 const (
@@ -750,30 +714,39 @@ var runtimeConfigPollInterval = 2 * time.Second
 func startRuntimeConfigReconciler(ctx context.Context, s *agentServer, rt runtimeOperations, mutationMu *sync.Mutex) {
 	ticker := time.NewTicker(runtimeConfigPollInterval)
 	defer ticker.Stop()
+	var (
+		restartPending       bool
+		restartPendingDigest string
+	)
 	reconcileOnce := func() {
 		if !s.hasAppliedRuntimeConfig() {
 			return
 		}
-		desired := s.getRuntimeConfig()
 		mutationMu.Lock()
 		defer mutationMu.Unlock()
 		if !s.hasAppliedRuntimeConfig() {
 			return
 		}
-		desired = s.getRuntimeConfig()
+		desired := s.getRuntimeConfig()
+		desiredDigest := desired.digest()
 		status, err := rt.Status(ctx)
 		if err != nil {
 			return
 		}
-		if status.ConfigDigest == desired.digest() {
+		drifted := status.ConfigDigest != desiredDigest
+		if !drifted && (!restartPending || restartPendingDigest != desiredDigest) {
 			return
 		}
-		if err := applyRuntimeConfig(ctx, rt, desired); err != nil {
-			log.Printf("re-push runtime config to supervisor failed: %v", err)
-			return
+		if drifted {
+			if err := applyRuntimeConfig(ctx, rt, desired); err != nil {
+				log.Printf("re-push runtime config to supervisor failed: %v", err)
+				return
+			}
+			restartPending = false
+			restartPendingDigest = ""
 		}
-		shouldStart := status.Running
-		if !shouldStart && strings.TrimSpace(desired.StartCommand) != "" {
+		shouldStart := status.Running || restartPending
+		if !shouldStart && (status.Configured || strings.TrimSpace(desired.StartCommand) != "") {
 			if ok, startErr := shouldStartBeforeFirstSync(s.config.WorkDir); startErr == nil && ok {
 				shouldStart = true
 			}
@@ -781,7 +754,12 @@ func startRuntimeConfigReconciler(ctx context.Context, s *agentServer, rt runtim
 		if shouldStart {
 			if err := rt.Restart(ctx); err != nil {
 				log.Printf("restart supervisor after runtime config drift failed: %v", err)
+				restartPending = true
+				restartPendingDigest = desiredDigest
+				return
 			}
+			restartPending = false
+			restartPendingDigest = ""
 		}
 	}
 	reconcileOnce()
@@ -1112,38 +1090,7 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	priorRestartPending := found && previous.PendingRestart
-	configChanged := supervisorConfigMismatch
-	if hasRuntimeConfig || supervisorConfigMismatch {
-		if err := applyRuntimeConfig(r.Context(), s.runtime, effectiveCfg); err != nil {
-			status := http.StatusBadGateway
-			if isRuntimeUnavailable(err) {
-				status = http.StatusServiceUnavailable
-			}
-			http.Error(w, "apply runtime config: "+err.Error(), status)
-			return
-		}
-		if hasRuntimeConfig {
-			prevDigest := s.getRuntimeConfig().digest()
-			if err := writeCoordinatorRuntimeConfig(s.config.StateDir, nextRuntimeCfg); err != nil {
-				http.Error(w, "persist runtime config: "+err.Error(), http.StatusInternalServerError)
-				return
-			}
-			s.setRuntimeConfigLocked(nextRuntimeCfg)
-			s.setRuntimeConfigPersisted(true)
-			effectiveCfg = nextRuntimeCfg
-			if prevDigest != nextRuntimeCfg.digest() {
-				configChanged = true
-			}
-		}
-		if autoStatusKnown {
-			if refreshed, statusErr := s.runtime.Status(r.Context()); statusErr == nil {
-				autoStatus = refreshed
-			}
-			if strings.TrimSpace(effectiveCfg.StartCommand) != "" {
-				autoStatus.Configured = true
-			}
-		}
-	}
+	configChanged := supervisorConfigMismatch || configWillChange
 
 	deleted := make([]string, 0, len(req.DeletePaths))
 	if authoritative && len(cleanDeletePaths) > 0 {
@@ -1207,8 +1154,8 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 	// The Template-declared reload procedure: run matching rule commands
 	// first (dependency installs), then restart per policy/strategy.
 	touched := append(append([]string{}, changed...), deleted...)
-	hasRootManifest := workspaceHasRootManifest(root)
-	ruleItems := matchReloadExecutionsWithRoot(s.config.ReloadRules, effectiveCfg, touched, hasRootManifest)
+	rootEcosystems := workspaceRootManifestEcosystems(root)
+	ruleItems := matchReloadExecutionsWithEcosystems(s.config.ReloadRules, effectiveCfg, touched, rootEcosystems)
 	if found {
 		// Unfinished commands from an earlier sync (failed, or never run
 		// because no restart was requested) are carried until they succeed,
@@ -1269,6 +1216,10 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 	// Keep durable restart intent separate from whether this request may run it.
 	// A no-restart request preserves earlier intent without executing it, while
 	// an auto retry checks that the runtime is configured before replaying it.
+	effectiveAutoStatus := autoStatus
+	if hasRuntimeConfig && strings.TrimSpace(effectiveCfg.StartCommand) != "" {
+		effectiveAutoStatus.Configured = true
+	}
 	restartPending := priorRestartPending
 	restartNeeded := false
 	watchMatched := matchAnyWatchPath(effectiveCfg.WatchPaths, touched)
@@ -1277,11 +1228,11 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 		case "always":
 			restartNeeded = true
 		case "auto":
-			restartNeeded = autoStatusKnown && autoStatus.Configured
+			restartNeeded = autoStatusKnown && effectiveAutoStatus.Configured
 		}
 	} else {
 		if autoStatusKnown {
-			restartNeeded = shouldRestartAfterSyncStatus(autoStatus, len(ruleItems) > 0 || watchMatched || configChanged, len(s.config.ReloadRules) > 0, touched)
+			restartNeeded = shouldRestartAfterSyncStatus(effectiveAutoStatus, len(ruleItems) > 0 || watchMatched || configChanged, len(s.config.ReloadRules) > 0, touched)
 		} else {
 			restartNeeded, err = s.shouldRestartAfterSync(r.Context(), req.Restart, len(ruleItems) > 0 || watchMatched || configChanged, len(s.config.ReloadRules) > 0, touched)
 		}
@@ -1310,6 +1261,37 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 		if err := stampPlain(pendingItems, true); err != nil {
 			http.Error(w, "write workspace manifest: "+err.Error(), http.StatusInternalServerError)
 			return
+		}
+	}
+	// Apply and persist runtimeConfig only after file writes succeeded and
+	// PendingRestart write-ahead intent is durable, so mid-sync failures never
+	// leave coordinator and supervisor with matching digests that suppress
+	// restart on retry.
+	if hasRuntimeConfig || supervisorConfigMismatch {
+		if err := applyRuntimeConfig(r.Context(), s.runtime, effectiveCfg); err != nil {
+			status := http.StatusBadGateway
+			if isRuntimeUnavailable(err) {
+				status = http.StatusServiceUnavailable
+			}
+			http.Error(w, "apply runtime config: "+err.Error(), status)
+			return
+		}
+		if hasRuntimeConfig {
+			if err := writeCoordinatorRuntimeConfig(s.config.StateDir, nextRuntimeCfg); err != nil {
+				http.Error(w, "persist runtime config: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			s.setRuntimeConfigLocked(nextRuntimeCfg)
+			s.setRuntimeConfigPersisted(true)
+			effectiveCfg = nextRuntimeCfg
+		}
+		if autoStatusKnown {
+			if refreshed, statusErr := s.runtime.Status(r.Context()); statusErr == nil {
+				autoStatus = refreshed
+			}
+			if strings.TrimSpace(effectiveCfg.StartCommand) != "" {
+				autoStatus.Configured = true
+			}
 		}
 	}
 	if restartNeeded && len(ruleItems) > 0 {
@@ -1767,7 +1749,7 @@ func (s *agentServer) shouldRestartAfterSync(ctx context.Context, policy string,
 
 func shouldRestartAfterSyncStatus(status processStatusResponse, ruleFired, rulesDeclared bool, touched []string) bool {
 	if !status.Configured {
-		return false
+		return status.Running
 	}
 	if !status.Running || ruleFired {
 		return true

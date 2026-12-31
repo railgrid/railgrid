@@ -138,16 +138,8 @@ func (t *fileStoreAndGitTree) ReadClosureDelta(ctx context.Context, scope Scope,
 	if err != nil {
 		return workspace.ClosureDelta{}, treeError(err)
 	}
-	if delta.HeadCommitSHA != "" {
-		rev := delta.Revision
-		if rev == 0 {
-			if current, revErr := t.store.SourceRevision(ctx, storeScope(scope)); revErr == nil {
-				rev = current
-			}
-		}
-		if rev > 0 {
-			t.rememberCommit(sw, rev, delta.HeadCommitSHA)
-		}
+	if delta.HeadCommitSHA != "" && delta.Revision > 0 {
+		t.rememberCommit(sw, delta.Revision, delta.HeadCommitSHA)
 	}
 	return delta, nil
 }

@@ -174,7 +174,7 @@ func matchClosureGlob(pattern, target string) bool {
 		return false
 	}
 	pattern = strings.TrimPrefix(path.Clean(raw), "./")
-	target = strings.TrimPrefix(path.Clean(strings.TrimSpace(target)), "./")
+	target = strings.TrimPrefix(path.Clean(strings.ReplaceAll(target, "\\", "/")), "./")
 	if pattern == "" {
 		return false
 	}
@@ -235,11 +235,39 @@ func matchClosureSegments(patSegs, pathSegs []string) bool {
 	return pi == len(patSegs)
 }
 
+// cleanClosureFilePath normalizes a repo-relative file path while allowing
+// spaces inside filenames (e.g. "apps/web/public/My Logo.png"). Control
+// characters, absolute paths, "..", and ".git" segments are rejected.
+func cleanClosureFilePath(relPath string) (string, bool) {
+	raw := strings.ReplaceAll(relPath, "\\", "/")
+	if raw == "" {
+		return "", false
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", false
+		}
+	}
+	if strings.HasPrefix(raw, "/") || path.IsAbs(raw) {
+		return "", false
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == ".." || strings.EqualFold(seg, ".git") {
+			return "", false
+		}
+	}
+	clean := strings.TrimPrefix(path.Clean(raw), "./")
+	if clean == "" || clean == "." {
+		return "", false
+	}
+	return clean, true
+}
+
 // matchesComponentClosure reports whether repo-relative relPath belongs to
 // the component's scoped closure.
 func matchesComponentClosure(relPath string, cfg ClosureConfig, componentWorkspacePath string) bool {
-	clean := strings.TrimPrefix(path.Clean(strings.TrimSpace(relPath)), "./")
-	if clean == "" || clean == "." {
+	clean, ok := cleanClosureFilePath(relPath)
+	if !ok {
 		return false
 	}
 	if isRootWorkspaceManifest(clean) {
@@ -303,8 +331,8 @@ func routeClosureDeletedPaths(paths []string, components map[string]templateinfo
 	out := make(map[string][]string, len(components))
 	for component, comp := range components {
 		for _, raw := range paths {
-			clean := strings.TrimPrefix(path.Clean(strings.TrimSpace(raw)), "./")
-			if matchesComponentClosure(clean, cfg, comp.WorkspacePath) {
+			clean, ok := cleanClosureFilePath(raw)
+			if ok && matchesComponentClosure(clean, cfg, comp.WorkspacePath) {
 				out[component] = append(out[component], clean)
 			}
 		}

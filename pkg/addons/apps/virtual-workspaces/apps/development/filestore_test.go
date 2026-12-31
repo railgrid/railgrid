@@ -112,9 +112,11 @@ func TestFileStoreTreeReadsLargeTextUpToMaxTextBytes(t *testing.T) {
 }
 
 type fakeSnapshotHistory struct {
-	head    string
-	headErr error
-	gotSHA  string
+	head     string
+	headErr  error
+	gotSHA   string
+	deltaRes workspace.ClosureDelta
+	deltaSet bool
 }
 
 func (f *fakeSnapshotHistory) ReadClosureSnapshot(context.Context, workspace.SourceWorkspaceScope, workspace.ClosureSpec) (workspace.ClosureSnapshot, error) {
@@ -123,6 +125,9 @@ func (f *fakeSnapshotHistory) ReadClosureSnapshot(context.Context, workspace.Sou
 
 func (f *fakeSnapshotHistory) ReadClosureDelta(_ context.Context, _ workspace.SourceWorkspaceScope, _ uint64, sinceSHA string, _ workspace.ClosureSpec) (workspace.ClosureDelta, error) {
 	f.gotSHA = sinceSHA
+	if f.deltaSet {
+		return f.deltaRes, nil
+	}
 	return workspace.ClosureDelta{FullRequired: true}, nil
 }
 
@@ -253,5 +258,38 @@ func TestFileStoreAndGitTreeRealSharedRootNoDeadlock(t *testing.T) {
 	}
 	if delta.HeadCommitSHA != headSHA {
 		t.Fatalf("delta HeadCommitSHA = %q, want %q", delta.HeadCommitSHA, headSHA)
+	}
+}
+
+func TestReadClosureDeltaDoesNotCacheUnfencedRevision(t *testing.T) {
+	store := workspace.NewFileStore(t.TempDir())
+	store.SetLedger(workspace.NewMemoryLedger())
+	scope := Scope{Cluster: "ws1", Project: "web", ProjectUID: "uid-web", SourceWorkspaceName: "sws-mono", SourceWorkspaceUID: "sws-uid-1"}
+	if err := store.ApplyFiles(t.Context(), storeScope(scope), []workspace.File{{Path: "apps/web/a.txt", Content: "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := store.SourceRevision(t.Context(), storeScope(scope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := &fakeSnapshotHistory{
+		deltaSet: true,
+		deltaRes: workspace.ClosureDelta{HeadCommitSHA: "unfenced-sha", Revision: 0},
+	}
+	tr := FileStoreAndGitTree(store, git).(*fileStoreAndGitTree)
+	sw := workspace.SourceWorkspaceScope{Cluster: "ws1", Name: "sws-mono", UID: "sws-uid-1"}
+	if _, err := tr.ReadClosureDelta(t.Context(), scope, sw, rev, "", workspace.ClosureSpec{Path: "apps/web"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := tr.lookupCommit(sw, rev); got != "" {
+		t.Fatalf("expected ReadClosureDelta with Revision==0 not to cache unfenced SHA, got %q", got)
+	}
+	// With an explicit atomic Revision > 0, it caches cleanly.
+	git.deltaRes = workspace.ClosureDelta{HeadCommitSHA: "fenced-sha", Revision: rev}
+	if _, err := tr.ReadClosureDelta(t.Context(), scope, sw, rev, "", workspace.ClosureSpec{Path: "apps/web"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := tr.lookupCommit(sw, rev); got != "fenced-sha" {
+		t.Fatalf("expected ReadClosureDelta with Revision==%d to cache fenced SHA, got %q", rev, got)
 	}
 }
