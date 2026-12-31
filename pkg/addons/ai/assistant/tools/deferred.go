@@ -211,7 +211,7 @@ type toolSearchSchemaItem struct {
 func tokenizeSearch(s string) []string {
 	s = strings.ToLower(s)
 	return strings.FieldsFunc(s, func(r rune) bool {
-		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
 	})
 }
 
