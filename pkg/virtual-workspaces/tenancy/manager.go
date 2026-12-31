@@ -96,7 +96,7 @@ type Manager struct {
 	notifier         *notifications.Dispatcher
 	inviteOrgLimiter *ratelimit.IPRateLimiter
 	resendMu         sync.Mutex
-	resendLast       map[string]time.Time
+	resendLast       *ratelimit.BoundedKeys[time.Time]
 	resendCooldown   time.Duration
 	// orgCreate serializes an organization create's count-then-create per
 	// user on this replica, so two concurrent creates at cap-1 cannot both

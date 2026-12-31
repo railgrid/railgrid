@@ -83,7 +83,7 @@ func (m *Manager) WithInvites(portalURL string, key func(context.Context) ([]byt
 		m.resendCooldown = defaultResendCooldown
 	}
 	if m.resendLast == nil {
-		m.resendLast = map[string]time.Time{}
+		m.resendLast = ratelimit.NewBoundedKeys[time.Time](maxResendEntries, m.resendCooldown)
 	}
 	if m.inviteOrgLimiter == nil {
 		m.inviteOrgLimiter = ratelimit.NewIPRateLimiter(2*time.Second, 30)
@@ -107,42 +107,25 @@ func (m *Manager) reserveInviteCooldown(key string) (allowed bool, remaining tim
 	m.resendMu.Lock()
 	defer m.resendMu.Unlock()
 	if m.resendLast == nil {
-		m.resendLast = map[string]time.Time{}
+		m.resendLast = ratelimit.NewBoundedKeys[time.Time](maxResendEntries, cooldown)
 	}
-	if last, ok := m.resendLast[key]; ok {
-		rem := cooldown - now.Sub(last)
-		if rem > 0 {
+	prev, hadPrev := m.resendLast.Get(key, now)
+	if hadPrev {
+		if rem := cooldown - now.Sub(prev); rem > 0 {
 			return false, rem, func() {}
 		}
 	}
-	prev, hadPrev := m.resendLast[key]
-	if len(m.resendLast) >= maxResendEntries {
-		for k, ts := range m.resendLast {
-			if now.Sub(ts) >= cooldown {
-				delete(m.resendLast, k)
-			}
-		}
-		if len(m.resendLast) >= maxResendEntries {
-			var oldestKey string
-			var oldestTime time.Time
-			for k, ts := range m.resendLast {
-				if oldestKey == "" || ts.Before(oldestTime) {
-					oldestKey, oldestTime = k, ts
-				}
-			}
-			delete(m.resendLast, oldestKey)
-		}
-	}
-	m.resendLast[key] = now
+	m.resendLast.Put(key, now, now)
 	return true, 0, func() {
+		rollbackNow := m.currentTime()
 		m.resendMu.Lock()
 		defer m.resendMu.Unlock()
 		// Only roll back if no newer call overwrote our reservation.
-		if cur, ok := m.resendLast[key]; ok && cur.Equal(now) {
+		if cur, ok := m.resendLast.Get(key, rollbackNow); ok && cur.Equal(now) {
 			if hadPrev {
-				m.resendLast[key] = prev
+				m.resendLast.Put(key, prev, rollbackNow)
 			} else {
-				delete(m.resendLast, key)
+				m.resendLast.Delete(key)
 			}
 		}
 	}
