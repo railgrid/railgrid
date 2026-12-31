@@ -18,13 +18,52 @@
 }
 
 html.light {
-  --k-ai-shimmer-base: var(--color-text-secondary, #454866);
-  --k-ai-shimmer-peak: #d5d7ea;
+  --k-ai-shimmer-base: var(--color-text-muted, #60637b);
+  --k-ai-shimmer-peak: var(--color-text-primary, #14152a);
 }
 
 @keyframes k-ai-label-shimmer {
   0% { background-position: 100% 0; }
   75%, 100% { background-position: 0% 0; }
+}
+
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .k-ai-shimmer-text {
+    background-image: linear-gradient(
+      90deg,
+      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 0%,
+      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 40%,
+      var(--k-ai-shimmer-peak, #ffffff) 50%,
+      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 60%,
+      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 100%
+    );
+    background-size: 260% 100%;
+    background-position: 100% 0;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: k-ai-label-shimmer 2.2s ease-in-out infinite;
+  }
+}
+
+@media (forced-colors: active) {
+  .k-ai-shimmer-text {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-ai-shimmer-text {
+    animation: none !important;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+html.is-tab-hidden .k-ai-shimmer-text {
+  animation-play-state: paused;
 }
 
 /* Shared compact controls stay comfortable on touch devices in every host. */
@@ -1597,41 +1636,6 @@ html.light .k-ai-message--user-self .k-ai-message__content--bubble {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-@supports ((-webkit-background-clip: text) or (background-clip: text)) {
-  .k-ai-action-row--busy .k-ai-action-row__title-text {
-    background-image: linear-gradient(
-      90deg,
-      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 0%,
-      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 40%,
-      var(--k-ai-shimmer-peak, #ffffff) 50%,
-      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 60%,
-      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 100%
-    );
-    background-size: 260% 100%;
-    background-position: 100% 0;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: k-ai-label-shimmer 2.2s ease-in-out infinite;
-  }
-}
-@media (forced-colors: active) {
-  .k-ai-action-row--busy .k-ai-action-row__title-text {
-    animation: none;
-    background-image: none;
-    -webkit-text-fill-color: currentColor;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .k-ai-action-row--busy .k-ai-action-row__title-text {
-    animation: none !important;
-    background-image: none;
-    -webkit-text-fill-color: currentColor;
-  }
-}
-html.is-tab-hidden .k-ai-action-row--busy .k-ai-action-row__title-text {
-  animation-play-state: paused;
 }
 .k-ai-action-row__toggle:hover .k-ai-action-row__title { color: var(--color-text-primary, #e9e9f2); }
 .k-ai-action-row__chevron {

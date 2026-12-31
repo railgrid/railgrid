@@ -110,6 +110,7 @@ const progressRegionID = computed(() => {
 })
 const statusClass = computed(() => sanitizeStatusClass(props.status))
 const isRunning = computed(() => isAITurnProgressRunning(props.status))
+const isLabelActive = computed(() => isRunning.value || props.status === 'stopping')
 const isFocusActive = computed(() => isAITurnProgressFocusActive(props.status))
 const showInterrupted = computed(() => props.interrupted || (props.status === 'interrupted' && !props.label))
 const progressLabel = computed(() => props.label || aiTurnProgressLabel(props.status, props.duration))
@@ -152,7 +153,7 @@ ensureAgentUIStyles()
           :aria-label="accessibleLabel(slotState.hasDetails)"
           @click="toggle"
         >
-          <span class="k-ai-turn-progress__label">{{ progressLabel }}</span>
+          <span class="k-ai-turn-progress__label" :class="{ 'k-ai-shimmer-text': isLabelActive }">{{ progressLabel }}</span>
           <span v-if="showInterrupted" class="k-ai-turn-progress__interrupted">
             <span aria-hidden="true">·</span>
             <TriangleAlert :stroke-width="2" aria-hidden="true" />
@@ -166,7 +167,7 @@ ensureAgentUIStyles()
           />
         </button>
         <span v-else class="k-ai-turn-progress__status" :aria-label="accessibleLabel(slotState.hasDetails)">
-          <span class="k-ai-turn-progress__label">{{ progressLabel }}</span>
+          <span class="k-ai-turn-progress__label" :class="{ 'k-ai-shimmer-text': isLabelActive }">{{ progressLabel }}</span>
           <span v-if="showInterrupted" class="k-ai-turn-progress__interrupted">
             <span aria-hidden="true">·</span>
             <TriangleAlert :stroke-width="2" aria-hidden="true" />
@@ -179,7 +180,7 @@ ensureAgentUIStyles()
       <p
         v-if="focus || hasRenderableSlot('focus')"
         class="k-ai-turn-progress__focus"
-        :class="{ 'is-running': isFocusActive }"
+        :class="{ 'is-running': isFocusActive, 'k-ai-shimmer-text': isFocusActive }"
       >
         <slot name="focus">{{ focus }}</slot>
       </p>

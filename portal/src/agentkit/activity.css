@@ -404,41 +404,6 @@
 .k-ai-transcript-activity .k-ai-action-row__toggle { font: inherit; }
 .k-ai-transcript-activity__toggle { display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 24px; border: 0; padding: 2px 0; background: transparent; color: var(--color-text-secondary); font: inherit; text-align: left; cursor: pointer; }
 .k-ai-transcript-activity__summary { min-width: 0; overflow-wrap: anywhere; }
-@supports ((-webkit-background-clip: text) or (background-clip: text)) {
-  .k-ai-transcript-activity__summary.is-busy {
-    background-image: linear-gradient(
-      90deg,
-      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 0%,
-      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 40%,
-      var(--k-ai-shimmer-peak, #ffffff) 50%,
-      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 60%,
-      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 100%
-    );
-    background-size: 260% 100%;
-    background-position: 100% 0;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: k-ai-label-shimmer 2.2s ease-in-out infinite;
-  }
-}
-@media (forced-colors: active) {
-  .k-ai-transcript-activity__summary.is-busy {
-    animation: none;
-    background-image: none;
-    -webkit-text-fill-color: currentColor;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .k-ai-transcript-activity__summary.is-busy {
-    animation: none !important;
-    background-image: none;
-    -webkit-text-fill-color: currentColor;
-  }
-}
-html.is-tab-hidden .k-ai-transcript-activity__summary.is-busy {
-  animation-play-state: paused;
-}
 .k-ai-transcript-activity__icon, .k-ai-transcript-activity__chevron { width: 14px; height: 14px; flex: none; }
 .k-ai-transcript-activity__chevron { transition: transform 150ms ease; }
 .k-ai-transcript-activity__chevron.is-expanded { transform: rotate(90deg); }
