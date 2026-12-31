@@ -72,6 +72,10 @@ const (
 type Reconciler struct {
 	// Git is the git-backed SourceWorkspace engine.
 	Git appsworkspace.GitWorkspace
+	// Files keeps the shared SourceWorkspace tree-revision cache tag in sync
+	// after git fast-forward/rebase mutations so FileStore writes do not hit
+	// stale workspace_conflict errors.
+	Files *appsworkspace.FileStore
 	// Code invokes code add-on actions; nil defaults to HTTPCodeClient using
 	// the manager's per-cluster rest.Config.
 	Code CodeClient
@@ -483,7 +487,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		}
 	}
 
-	return ctrl.Result{}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+	var newRev int64
+	err = r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
 		s.AttachedProjects = attached
 		s.Phase = appsv1alpha1.SourceWorkspacePhaseReady
 		s.HeadCommitSHA = headSHA
@@ -503,10 +508,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			s.SourceRevision++
 			s.LastChangedPaths = syncRes.ChangedPaths
 		}
+		newRev = s.SourceRevision
 		setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionTrue, "Ready", "SourceWorkspace synced", sws.Generation)
 		setCondition(s, appsv1alpha1.SourceWorkspaceConditionSynced, metav1.ConditionTrue, "Synced", "Up to date with upstream", sws.Generation)
 		setCondition(s, appsv1alpha1.SourceWorkspaceConditionSyncConflict, metav1.ConditionFalse, "NoConflict", "No sync conflicts", sws.Generation)
 	})
+	if err == nil && r.Files != nil && newRev > 0 {
+		_ = r.Files.SetLocalTreeRevision(ctx, appsworkspace.Scope{
+			Cluster:             scope.Cluster,
+			SourceWorkspaceName: scope.Name,
+			SourceWorkspaceUID:  scope.UID,
+		}, uint64(newRev))
+	}
+	return ctrl.Result{}, err
 }
 
 func (r *Reconciler) recordSyncError(ctx context.Context, c client.Client, sws *appsv1alpha1.SourceWorkspace, attached []string, headSHA, upstreamSHA string, now metav1.Time, err error) error {

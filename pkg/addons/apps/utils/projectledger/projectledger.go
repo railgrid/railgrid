@@ -122,7 +122,9 @@ func (l *Ledger) Read(ctx context.Context, scope workspace.Scope) (workspace.Led
 	if err != nil {
 		return workspace.LedgerRecord{}, err
 	}
-	return recordFromProject(project), nil
+	record := recordFromProject(project)
+	l.overlaySourceWorkspaceRevision(ctx, scope, &record)
+	return record, nil
 }
 
 // Update implements workspace.Ledger: read, apply, compare-and-swap, retry.
@@ -137,6 +139,7 @@ func (l *Ledger) Update(ctx context.Context, scope workspace.Scope, mutate func(
 			return workspace.LedgerRecord{}, err
 		}
 		current := recordFromProject(project)
+		l.overlaySourceWorkspaceRevision(ctx, scope, &current)
 		next := current.DeepCopy()
 		changed, err := mutate(&next)
 		if err != nil {
@@ -545,6 +548,27 @@ type sourceWorkspaceMirror interface {
 	PatchSourceWorkspaceStatus(ctx context.Context, name string, patch []byte) error
 }
 
+func (l *Ledger) overlaySourceWorkspaceRevision(ctx context.Context, scope workspace.Scope, record *workspace.LedgerRecord) {
+	swName := strings.TrimSpace(scope.SourceWorkspaceName)
+	if swName == "" || record == nil {
+		return
+	}
+	mirror, ok := l.projects.(sourceWorkspaceMirror)
+	if !ok {
+		return
+	}
+	sw, err := mirror.GetSourceWorkspace(ctx, swName)
+	if err != nil {
+		return
+	}
+	if swUID := strings.TrimSpace(scope.SourceWorkspaceUID); swUID != "" && string(sw.UID) != swUID {
+		return
+	}
+	if sw.Status.SourceRevision > 0 {
+		record.SourceRevision = uint64(sw.Status.SourceRevision)
+	}
+}
+
 func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scope, current, next workspace.LedgerRecord) {
 	swName := strings.TrimSpace(scope.SourceWorkspaceName)
 	if swName == "" {
@@ -555,7 +579,8 @@ func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scop
 		return
 	}
 	changedPaths := mutationChangedPaths(current, next)
-	if len(changedPaths) == 0 {
+	revAdvanced := next.SourceRevision > current.SourceRevision
+	if len(changedPaths) == 0 && !revAdvanced {
 		return
 	}
 	swUID := strings.TrimSpace(scope.SourceWorkspaceUID)
@@ -571,20 +596,23 @@ func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scop
 		if swUID != "" && string(sw.UID) != swUID {
 			return
 		}
-		nextRev := sw.Status.SourceRevision + 1
+		nextRev := sw.Status.SourceRevision
 		if int64(next.SourceRevision) > nextRev {
 			nextRev = int64(next.SourceRevision)
 		}
-		uncommitted := mergeUniqueSorted(sw.Status.UncommittedPaths, changedPaths)
 		now := metav1.NewTime(l.clock())
+		statusPatch := map[string]any{
+			"sourceRevision": nextRev,
+			"updatedAt":      &now,
+		}
+		if len(changedPaths) > 0 {
+			uncommitted := mergeUniqueSorted(sw.Status.UncommittedPaths, changedPaths)
+			statusPatch["lastChangedPaths"] = changedPaths
+			statusPatch["uncommittedPaths"] = nullIfEmpty(uncommitted)
+		}
 		patch, err := json.Marshal(map[string]any{
 			"metadata": map[string]any{"resourceVersion": sw.ResourceVersion},
-			"status": map[string]any{
-				"sourceRevision":   nextRev,
-				"lastChangedPaths": changedPaths,
-				"uncommittedPaths": nullIfEmpty(uncommitted),
-				"updatedAt":        &now,
-			},
+			"status":   statusPatch,
 		})
 		if err != nil {
 			return

@@ -166,6 +166,7 @@ func SetupControllers(mgr mcmanager.Manager, opts ControllerOptions) error {
 		}).SetupWithManager,
 		"sourceworkspace": (&sourceworkspace.Reconciler{
 			Git:           git,
+			Files:         opts.Files,
 			SkipCodeWatch: !opts.HasCode,
 		}).SetupWithManager,
 		"studio": (&studio.Reconciler{

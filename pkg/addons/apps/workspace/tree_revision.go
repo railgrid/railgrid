@@ -42,15 +42,28 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
-const workspaceTreeRevisionFile = "tree-revision.json"
+const (
+	workspaceTreeRevisionFile = "tree-revision.json"
+	sourceWorkspacesMetaDir   = ".sourceworkspaces-meta"
+)
 
 type workspaceTreeRevision struct {
 	Revision uint64 `json:"revision"`
 }
 
 func (s *FileStore) treeRevisionPath(scope Scope) (string, string, error) {
+	if swName, swUID := strings.TrimSpace(scope.SourceWorkspaceName), strings.TrimSpace(scope.SourceWorkspaceUID); swName != "" && swUID != "" {
+		for _, part := range []string{scope.Cluster, swName, swUID} {
+			if err := validateScopeSegment(part); err != nil {
+				return "", "", err
+			}
+		}
+		dir := filepath.Join(s.root, sourceWorkspacesMetaDir, scope.Cluster, swName, swUID)
+		return dir, filepath.Join(dir, workspaceTreeRevisionFile), nil
+	}
 	dir, err := s.snapshotProjectDir(scope)
 	if err != nil {
 		return "", "", err
@@ -100,6 +113,22 @@ func (s *FileStore) setLocalTreeRevision(scope Scope, revision uint64) error {
 		return fmt.Errorf("persist local tree revision: %w", err)
 	}
 	return nil
+}
+
+// SetLocalTreeRevision updates the cached tree-revision tag for scope (or its
+// shared SourceWorkspace metadata dir when SourceWorkspaceName/UID are set).
+// Callers that mutate the working tree outside FileStore (Git.SyncRemote,
+// Git.RestoreSubpath) call this after advancing the authoritative revision.
+func (s *FileStore) SetLocalTreeRevision(ctx context.Context, scope Scope, revision uint64) error {
+	if s == nil {
+		return errors.New("project workspace store is not configured")
+	}
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.setLocalTreeRevision(scope, revision)
 }
 
 // LocalTreeRevision is localTreeRevision for callers outside the mutation

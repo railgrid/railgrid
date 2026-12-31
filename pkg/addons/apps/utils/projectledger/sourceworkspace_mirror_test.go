@@ -105,6 +105,31 @@ func TestSharedSourceWorkspaceFileStoreAndLedgerMirror(t *testing.T) {
 		t.Fatalf("expected 2 uncommitted paths, got %v", updatedSW.Status.UncommittedPaths)
 	}
 
+	// Simulate SourceWorkspace SyncRemote advancing shared revision externally.
+	if err := cl.Get(ctx, types.NamespacedName{Name: sw.Name}, &updatedSW); err != nil {
+		t.Fatalf("get sws before sync bump: %v", err)
+	}
+	bumpedRev := uint64(updatedSW.Status.SourceRevision + 3)
+	updatedSW.Status.SourceRevision = int64(bumpedRev)
+	if err := cl.Status().Update(ctx, &updatedSW); err != nil {
+		t.Fatalf("update sws rev: %v", err)
+	}
+	if err := store.SetLocalTreeRevision(ctx, scopeAPI, bumpedRev); err != nil {
+		t.Fatalf("SetLocalTreeRevision: %v", err)
+	}
+	// Alternating write back on mono-web must succeed without workspace_conflict!
+	if _, err := store.PutFile(ctx, scopeWeb, workspace.PutOptions{
+		Path: "apps/web/server.mjs", Data: []byte("export default 1;\n"), CreateOnly: true,
+	}); err != nil {
+		t.Fatalf("web PutFile after api write and SyncRemote bump failed: %v", err)
+	}
+	if err := cl.Get(ctx, types.NamespacedName{Name: sw.Name}, &updatedSW); err != nil {
+		t.Fatalf("get sws after alternating write: %v", err)
+	}
+	if updatedSW.Status.SourceRevision != int64(bumpedRev+1) {
+		t.Fatalf("expected shared revision %d, got %d", bumpedRev+1, updatedSW.Status.SourceRevision)
+	}
+
 	// DeleteProject on mono-web must NOT remove the shared SourceWorkspace tree.
 	if err := store.DeleteProject(ctx, scopeWeb); err != nil {
 		t.Fatalf("DeleteProject web: %v", err)

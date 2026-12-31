@@ -261,6 +261,7 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 					})
 					if lerr == nil {
 						sourceRev = updated.SourceRevision
+						_ = files.SetLocalTreeRevision(ctx, scope, sourceRev)
 					}
 				}
 			}
