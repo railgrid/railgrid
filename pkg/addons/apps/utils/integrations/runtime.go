@@ -17,7 +17,7 @@ limitations under the License.
 package integrations
 
 // What the generated application needs to call its approved actions: the
-// address, App Studio's RAILGRID_ACTIONS_BASE_URL (its server-side Actions
+// address, RAILGRID_ACTIONS_BASE_URL (the server-side Actions
 // SDK posts {action, actionVersion, input} to <base>/<alias>), and a token
 // of the project's ServiceAccount at RAILGRID_ACTIONS_TOKEN_FILE. The add-on
 // mints the token and hands it to infrastructure's actions-credential verb

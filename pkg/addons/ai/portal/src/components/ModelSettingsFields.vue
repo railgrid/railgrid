@@ -1,4 +1,4 @@
-<!-- A Model's metadata: display name and reasoning effort (v1's App Studio
+<!-- A Model's metadata: display name and reasoning effort (the legacy v1
      model settings), and the call details v2's Model carries: wire, context
      window, max output tokens and price. Shared by adding and editing. -->
 <script setup lang="ts">

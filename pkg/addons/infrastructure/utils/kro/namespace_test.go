@@ -14,7 +14,7 @@ import "testing"
 
 // TestRuntimeNamespace pins the source→runtime namespace mapping. An empty
 // source namespace must default to "default" — instances created without an
-// explicit namespace (App Studio's promoted Application/SimpleWebApp) carry ""
+// explicit namespace (a promoted Application/SimpleWebApp) carry ""
 // on the instance object, yet kro materializes their children into
 // "<cluster>-default". Bare concatenation yielded "<cluster>-", an invalid
 // RFC 1123 label that both crashed the bridge reconcile and missed the pods'

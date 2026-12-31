@@ -28,7 +28,7 @@ func TestCommitObjectKeepsAuthoritativeRepositoryLabel(t *testing.T) {
 			Name: "demo-app",
 			Labels: map[string]string{
 				codev1alpha1.LabelRepository:        "stale-repo",
-				"app-studio.ai.railgrid.ai/project": "demo-project",
+				"apps.ai.railgrid.ai/project": "demo-project",
 			},
 		},
 	}
@@ -42,7 +42,7 @@ func TestCommitObjectKeepsAuthoritativeRepositoryLabel(t *testing.T) {
 	if got := obj.GetLabels()[codev1alpha1.LabelRepository]; got != "demo-app" {
 		t.Fatalf("repository label = %q, want demo-app", got)
 	}
-	if got := obj.GetLabels()["app-studio.ai.railgrid.ai/project"]; got != "demo-project" {
+	if got := obj.GetLabels()["apps.ai.railgrid.ai/project"]; got != "demo-project" {
 		t.Fatalf("project label = %q, want demo-project", got)
 	}
 	scope, _, _ := unstructured.NestedString(obj.Object, "spec", "source", "bundleRef", "scope")

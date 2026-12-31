@@ -294,8 +294,7 @@ func appPublicPortSuffix(raw string) string {
 // the dev agent) default to the ones published with this release and have no
 // default in a build that is not one. Production should pin digests via
 // RAILGRID_DEV_IMAGE_NODE, RAILGRID_DEV_IMAGE_UNIVERSAL, and
-// RAILGRID_DEV_AGENT_IMAGE (they run tenant code — see
-// docs/app-studio-template-sandboxes.md §9).
+// RAILGRID_DEV_AGENT_IMAGE (they run tenant code).
 const (
 	// DefaultNodeDevImage is a plain node toolchain image — the dev agent is
 	// injected by init container, so nothing railgrid-specific is baked in

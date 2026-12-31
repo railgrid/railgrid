@@ -171,7 +171,7 @@ func (s *FileStore) HasSourceTree(ctx context.Context, scope Scope) (bool, error
 	return len(entries) > 0, nil
 }
 
-// UncommittedPaths returns the project source paths changed by App Studio
+// UncommittedPaths returns the project source paths changed in the workspace
 // since the last successful repository commit. The state follows the
 // ProjectUID-scoped workspace rather than an individual assistant run.
 func (s *FileStore) UncommittedPaths(ctx context.Context, scope Scope) ([]string, error) {

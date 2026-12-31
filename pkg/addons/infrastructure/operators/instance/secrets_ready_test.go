@@ -78,7 +78,7 @@ func TestMirrorStatusSecretsNotBridgedIsNotReady(t *testing.T) {
 	}
 }
 
-// App Studio re-hands a pull credential over only when the missing Secret is
+// The Apps add-on re-hands a pull credential over only when the missing Secret is
 // the pull one, and tells it from a missing OIDC bridge Secret (same reason)
 // by this message prefix. Changing either message breaks that.
 func TestMissingSecretMessagesNameTheirReference(t *testing.T) {

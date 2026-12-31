@@ -11,7 +11,7 @@ package instance
 // Cross-cluster Secret bridging: the BYO OIDC client secret must land as a
 // Secret beside the oauth2-proxy pod on the runtime cluster WITHOUT sitting in
 // the instance values in clear text, and the per-instance registry pull Secret
-// (minted by App Studio at promote) must reach the runtime namespace's default
+// (minted by the Apps add-on at promote) must reach the runtime namespace's default
 // ServiceAccount so production pods can pull the private image.
 //
 // The third is the actions credential: the token another add-on hands to the
@@ -32,7 +32,7 @@ package instance
 // Which tenant Secret the pull and OIDC copies come from is a TYPED reference
 // on the Instance — spec.imagePullSecretRef and spec.oidcBridgeSecretRef — not
 // from a name this controller derives. The derived names ("<instance>-registry", the
-// well-known "cloud-credentials") coupled this provider to App Studio and to
+// well-known "cloud-credentials") coupled this provider to the Apps add-on and to
 // every BYO tenant by a string nobody validated, which is finding M8 of
 // docs/provider-contract-review.md. A ref that names nothing is reported on
 // the Instance; it is never resolved by guessing.

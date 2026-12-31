@@ -566,7 +566,7 @@ func writeError(err error, conditional bool) error {
 	return fileError(err)
 }
 
-// conflictOf is a refused write's detail, as App Studio carried it: the
+// conflictOf is a refused write's detail: the
 // workspace's code and the paths that changed under the caller.
 func conflictOf(mutation *workspace.MutationError) *verbs.Conflict {
 	return &verbs.Conflict{Code: string(mutation.Code), Path: mutation.Path, ChangedFiles: append([]string(nil), mutation.ChangedFiles...)}

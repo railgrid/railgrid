@@ -150,7 +150,7 @@ type devExecRequest struct {
 }
 
 // devSandboxRequest is the control-plane sync payload the per-component dev
-// agent accepts (mirrors app-studio's projectSandboxSyncRequest).
+// agent accepts (mirrors projectSandboxSyncRequest).
 type devSandboxRequest struct {
 	Files   []devSyncFile `json:"files"`
 	Restart string        `json:"restart,omitempty"`
@@ -697,7 +697,7 @@ func callVerb(ctx context.Context, verbs VerbCaller, ident identity, method, res
 // workspacePath is "." receives every file as-is; otherwise files under
 // "<workspacePath>/" are routed with the prefix stripped (the sandbox works
 // tree is the component directory). Files outside every component route
-// nowhere. Mirrors app-studio's routing so both edit paths behave identically.
+// nowhere. Mirrors the Apps add-on's routing so both edit paths behave identically.
 func routeDevSyncFiles(files []devSyncFile, components map[string]kro.TemplateDevelopmentComponent) map[string][]devSyncFile {
 	out := make(map[string][]devSyncFile, len(components))
 	for component, comp := range components {

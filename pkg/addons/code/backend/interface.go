@@ -179,7 +179,7 @@ func FreshContainerPackages(ctx context.Context) bool {
 
 // WorkflowRunQuery identifies the CI run to inspect.
 type WorkflowRunQuery struct {
-	// WorkflowFileName is the workflow file (e.g. "railgrid-app-studio-build.yml").
+	// WorkflowFileName is the workflow file (e.g. "build.yaml").
 	WorkflowFileName string
 	// HeadSHA optionally pins the commit; empty means the most recent run.
 	HeadSHA string
@@ -267,7 +267,7 @@ type RepositoryCheckoutResult struct {
 
 // RepositoryReader is an OPTIONAL capability for backends that can read a
 // repository's tree without a local git clone — the CommitFiles flow in
-// reverse, consumed by App Studio workspace hydration and repo import.
+// reverse, consumed by Apps project workspace hydration and repo import.
 type RepositoryReader interface {
 	CheckoutFiles(ctx context.Context, conn *codev1alpha1.Connection, cred Credential, repo *codev1alpha1.Repository, input RepositoryCheckoutInput) (RepositoryCheckoutResult, error)
 }

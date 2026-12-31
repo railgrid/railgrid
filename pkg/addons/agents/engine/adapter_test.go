@@ -40,7 +40,6 @@ import (
 	"testing"
 	"time"
 
-	einomodel "github.com/cloudwego/eino/components/model"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -78,6 +77,7 @@ import (
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 	assistantpostgres "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/postgres/pgtest"
+	assistanttitle "github.com/railgrid/railgrid/pkg/addons/ai/assistant/title"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/objectstore"
 	"github.com/railgrid/railgrid/pkg/addons/edges/runner"
@@ -426,7 +426,7 @@ func newFixture(t *testing.T, a *agentsv1alpha1.Agent) *fixture {
 				return nil, errors.New("the fake runner is not there")
 			}}),
 		},
-		TitleModel: func(context.Context, resolve.Settings) (einomodel.BaseChatModel, error) {
+		TitleModel: func(context.Context, resolve.Settings) (assistanttitle.Client, error) {
 			return nil, errors.New("title model disabled in fixture")
 		},
 	})
@@ -1045,7 +1045,7 @@ func TestAHarnessTurnWiresRefreshMCPTokens(t *testing.T) {
 				return nil, errors.New("fake runner unavailable")
 			}}),
 		},
-		TitleModel: func(context.Context, resolve.Settings) (einomodel.BaseChatModel, error) {
+		TitleModel: func(context.Context, resolve.Settings) (assistanttitle.Client, error) {
 			return nil, errors.New("title model disabled")
 		},
 	})

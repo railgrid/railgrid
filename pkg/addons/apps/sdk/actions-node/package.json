@@ -1,7 +1,7 @@
 {
   "name": "@railgrid/actions-node",
   "version": "0.3.0",
-  "description": "Server-side client for a Railgrid App Studio project's approved integration actions",
+  "description": "Server-side client for a Railgrid Apps project's approved integration actions",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

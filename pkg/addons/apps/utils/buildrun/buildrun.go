@@ -43,11 +43,8 @@ import (
 )
 
 const (
-	// DefaultWorkflow and LegacyWorkflow are the workflows of projects
-	// whose Template declares none: the canonical one first, the older one
-	// only when asking for the first fails.
-	DefaultWorkflow = "railgrid-app-studio-build.yml"
-	LegacyWorkflow  = "build.yaml"
+	// DefaultWorkflow is the workflow of projects whose Template declares none.
+	DefaultWorkflow = "build.yaml"
 
 	// MaxLogLines bounds the failure log of each failed job.
 	MaxLogLines = 200
@@ -127,7 +124,7 @@ func CurrentCommitSHA(ctx context.Context, reader client.Reader, repository stri
 }
 
 // WorkflowCandidates is the workflow the project's Template declares, or the
-// two the projects of a Template that declares none used.
+// default workflow for projects of a Template that declares none.
 func WorkflowCandidates(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) ([]string, error) {
 	if p != nil && p.Spec.Template != nil && strings.TrimSpace(p.Spec.Template.Name) != "" {
 		info, err := templateinfo.Read(ctx, reader, p.Spec.Template.Name)
@@ -138,7 +135,7 @@ func WorkflowCandidates(ctx context.Context, reader client.Reader, p *appsv1alph
 			return []string{path.Base(info.BuildWorkflowPath)}, nil
 		}
 	}
-	return []string{DefaultWorkflow, LegacyWorkflow}, nil
+	return []string{DefaultWorkflow}, nil
 }
 
 // RequestName is the RepositoryBuildStatus of p's run of workflow at commit:

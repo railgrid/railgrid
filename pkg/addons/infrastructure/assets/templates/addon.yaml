@@ -52,7 +52,7 @@ spec:
       project: its promotion asks for the production add-on as the workspace
       admin who promotes, runs the built image pinned by digest as the
       "<project>-prod" Instance and gives it that kubeconfig. Do not provision
-      an App Studio project's production Instance by hand.
+      an Apps project's production Instance by hand.
 
       INPUTS: name (required); image (the add-on's image, built by the
       scaffold's workflow as ghcr.io/<owner>/<repo>/addon:sha-<commit>);
@@ -81,7 +81,7 @@ spec:
       `make portal` through exec shows the typecheck too. Commands run through exec must not
       write source (the dev agent then refuses further commands): generated
       code is printed with `make generated` and written with the file tools.
-      App Studio gives an add-on project its own development add-on (an
+      The Apps add-on gives an add-on project its own development add-on (an
       AddonRequest "<project>-dev", bound in the project's workspace) and
       sets secretFiles.kubeconfig to its kubeconfig. secretFiles.kubeconfig
       may be empty: the sandbox then builds and tests but serves nothing. The

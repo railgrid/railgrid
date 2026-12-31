@@ -32,7 +32,7 @@ import (
 // It is the turn's actor, by name: what that person may do is kcp's to
 // decide when they are impersonated, never this function's.
 //
-// App Studio uses it for one thing only: to ask for the development add-on
+// The Apps add-on uses it for one thing only: to ask for the development add-on
 // of a project the agent has just created in that turn (apps/projects
 // OnBehalf). The checks are the ones self-configuration makes of a turn
 // (selfconfig.go agentOf, turnOf).

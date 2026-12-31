@@ -300,8 +300,8 @@ spec:
                     # rejects with net::ERR_CERT_AUTHORITY_INVALID before any
                     # page loads. This browser only ever inspects the platform's
                     # own previews over the internal data plane, so trusting
-                    # those certs is the intended posture (the retired app-studio
-                    # worker ran with the same setting). Valid public certs are
+                    # those certs is the intended posture (the retired worker
+                    # ran with the same setting). Valid public certs are
                     # unaffected; the flag only stops the browser rejecting bad
                     # ones, it does not weaken anything a valid cert provides.
                     args:
@@ -516,7 +516,7 @@ spec:
         namespace: ${service.metadata.namespace}
       ready: ${deployment.status.readyReplicas}
       # This is a proof about the deployed Deployment, not a copy of the
-      # Template's desired settings. App Studio may allow concurrent MCP
+      # Template's desired settings. The Apps add-on may allow concurrent MCP
       # contexts only when this expression is true and the Instance and
       # Template generations are current. Missing or stale Deployment fields
       # make it false or unavailable, so native browser use stays unavailable

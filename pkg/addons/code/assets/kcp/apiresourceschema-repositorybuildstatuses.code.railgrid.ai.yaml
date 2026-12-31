@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-8b028a7ed.repositorybuildstatuses.code.railgrid.ai
+  name: v261231-13f9853f5.repositorybuildstatuses.code.railgrid.ai
 spec:
   group: code.railgrid.ai
   names:
@@ -86,7 +86,7 @@ spec:
             workflowFileName:
               description: |-
                 WorkflowFileName is the workflow file to inspect or dispatch
-                (e.g. "railgrid-app-studio-build.yml").
+                (e.g. "build.yaml").
               maxLength: 255
               minLength: 1
               type: string

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package addonrequests is how App Studio asks the hub for the add-ons a
+// Package addonrequests is how the Apps add-on asks the hub for the add-ons a
 // project of an add-on Template (templateinfo.Info.Addon: "addon",
 // "addon-database", "addon-backend") is: AddonRequests in the project's
 // workspace, made as the person they are for.
@@ -82,7 +82,7 @@ const (
 	KubeconfigSlot = "kubeconfig"
 
 	// DevelopmentAnnotation, on a Project of an add-on Template, says why it
-	// has no development add-on: what App Studio could not do when it
+	// has no development add-on: what the Apps add-on could not do when it
 	// asked, for the person and the assistant to act on. It is removed once
 	// the sandbox has its kubeconfig.
 	DevelopmentAnnotation = "apps.ai.railgrid.ai/development-addon"

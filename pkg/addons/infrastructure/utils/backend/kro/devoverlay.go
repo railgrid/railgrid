@@ -23,7 +23,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/secretgen"
 )
 
-// Dev-overlay synthesis (docs/app-studio-template-sandboxes.md §1, §6.1).
+// Dev-overlay synthesis.
 //
 // A Template that declares spec.development gets its RGD mechanically
 // extended so instances provisioned with railgridMode: development run the
@@ -94,7 +94,7 @@ const (
 	// one write it.
 	devActionsTokenFileMode = int64(0o440)
 	// The public CA bundle is optional. The ConfigMap is included only when
-	// App Studio supplied non-empty action trust material; the pod volume and
+	// The Apps add-on supplied non-empty action trust material; the pod volume and
 	// trust environment remain harmless when that ConfigMap is absent.
 	devActionsCABundleVolumeName = "railgrid-actions-ca-bundle"
 	// Keep the mounted file in a dedicated directory so the ConfigMap cannot
@@ -124,7 +124,7 @@ func applyDevOverlay(tmpl *infrav1alpha1.Template, simpleSpec map[string]any, re
 	simpleSpec[infrav1alpha1.RailgridModeField] = fmt.Sprintf("string | enum=%q default=%q",
 		infrav1alpha1.RailgridModeProduction+","+infrav1alpha1.RailgridModeDevelopment, infrav1alpha1.RailgridModeProduction)
 	// These fields are reserved platform inputs for the development Provider
-	// Actions contract. App Studio supplies the trusted values on the binding;
+	// Actions contract. The Apps add-on supplies the trusted values on the binding;
 	// the overlay projects them into the app's environment. None is a
 	// credential: the token arrives through the actions-credential verb. The
 	// CA bundle is public trust material and defaults empty, so it never

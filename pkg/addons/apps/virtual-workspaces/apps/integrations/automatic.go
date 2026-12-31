@@ -18,7 +18,7 @@ package integrations
 
 // Automatic integrations: the objects of the workspace a project could
 // integrate with, offered with the actions the caller could approve on
-// each, App Studio's available integrations. An object is offered when the
+// each, as available integrations. An object is offered when the
 // catalog lists actions on its resource, the add-on's export reaches its
 // kind (it lists them as the add-on), and kcp lets the caller read it; an
 // action, when kcp lets the caller call it on that object. Nothing is

@@ -36,7 +36,7 @@ import (
 
 // Target is a project's development sandbox: the Instance of its Template
 // that its development binding names, and the Template's components. Its
-// JSON is App Studio's, field names and all.
+// JSON field names are kept stable for the console.
 type Target struct {
 	EnvironmentName string
 	BindingName     string

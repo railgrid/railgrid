@@ -45,7 +45,7 @@ func commitFilesFixture(t *testing.T, status map[string]any) (*dynamicfake.FakeD
 		"metadata": map[string]any{
 			"name": "demo-app",
 			"labels": map[string]any{
-				"app-studio.ai.railgrid.ai/project": "demo-project",
+				"apps.ai.railgrid.ai/project": "demo-project",
 			},
 		},
 		"spec": map[string]any{
@@ -119,7 +119,7 @@ func TestCommitFilesCreatesRepositoryCommitRequest(t *testing.T) {
 	if created.GetLabels()[codev1alpha1.LabelRepository] != "demo-app" {
 		t.Fatalf("repository label = %q, want demo-app", created.GetLabels()[codev1alpha1.LabelRepository])
 	}
-	if created.GetLabels()["app-studio.ai.railgrid.ai/project"] != "demo-project" {
+	if created.GetLabels()["apps.ai.railgrid.ai/project"] != "demo-project" {
 		t.Fatalf("project label was not copied: %#v", created.GetLabels())
 	}
 	if _, found, _ := unstructured.NestedSlice(created.Object, "spec", "files"); found {

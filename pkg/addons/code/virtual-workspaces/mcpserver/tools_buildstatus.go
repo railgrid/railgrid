@@ -29,7 +29,7 @@ import (
 
 var repositoryBuildStatusesGVR = codev1alpha1.SchemeGroupVersion.WithResource("repositorybuildstatuses")
 
-// defaultWorkflowFileName is the workflow the shipped App Studio scaffolds
+// defaultWorkflowFileName is the workflow the shipped project scaffolds
 // build with (.github/workflows/build.yaml), used when a caller names none.
 const defaultWorkflowFileName = "build.yaml"
 

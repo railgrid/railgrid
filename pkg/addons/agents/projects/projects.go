@@ -84,7 +84,7 @@ type Module struct {
 	ActionsExternalURL string
 	ActionsCABundle    string
 	// OnBehalf is the person an agent acts for in one of its live chat
-	// turns (agents mcpserver PersonOfTurn), for App Studio to ask for a
+	// turns (agents mcpserver PersonOfTurn), for the Apps add-on to ask for a
 	// development add-on as; nil asks for none on an agent's behalf.
 	OnBehalf func(ctx context.Context, cluster string, caller user.Info, turn string) (user.Info, error)
 }

@@ -1,6 +1,6 @@
 # `@railgrid/actions-node`
 
-This server-only SDK calls an App Studio project's approved integration
+This server-only SDK calls an Apps project's approved integration
 actions through the apps add-on's `integration-actions` verb, a kcp custom
 subresource on the Project. Pin it in the server component's `package.json`:
 
@@ -102,7 +102,7 @@ keys that name them. The SDK throws when `window` or `document` is present.
 
 ## Versions
 
-`0.3.0` is a breaking release for the v2 platform; `0.2.x` speaks v1 App Studio
+`0.3.0` is a breaking release for the v2 platform; `0.2.x` speaks the legacy v1 API
 only.
 
 - The verb is the apps add-on's, group `apps.ai.railgrid.ai` (v1:

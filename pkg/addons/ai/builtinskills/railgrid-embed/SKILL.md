@@ -4,7 +4,7 @@ description: Make a Railgrid Project embeddable as widgets or routes inside Docu
 tags: [apps, ui, slides]
 ---
 
-Use this guide whenever building or updating an App Studio Project that will be embedded inside Railgrid Documents or Slides.
+Use this guide whenever building or updating an Apps Project that will be embedded inside Railgrid Documents or Slides.
 
 ## How Railgrid embedding works
 

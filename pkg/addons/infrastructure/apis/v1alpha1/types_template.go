@@ -244,8 +244,6 @@ type TemplateSpec struct {
 	// instance (e.g. sandboxrunners/<name>/log) so consumers reach a workload's
 	// data plane without holding a credential to the runtime cluster themselves.
 	// Empty means the template's instances expose no data plane.
-	//
-	// See docs/app-studio-runtime-decoupling.md for the end-to-end design.
 	// +optional
 	Verbs *TemplateVerbs `json:"verbs,omitempty"`
 
@@ -257,8 +255,6 @@ type TemplateSpec struct {
 	// railgridMode: development (the platform-reserved instance spec field the
 	// Template controller injects); templates without one are
 	// production-only.
-	//
-	// See docs/app-studio-template-sandboxes.md for the end-to-end design.
 	// +optional
 	Development *TemplateDevelopment `json:"development,omitempty"`
 }
@@ -286,10 +282,10 @@ const (
 	RailgridModeDevelopment = "development"
 
 	// Provider Actions fields are reserved instance spec properties used by the
-	// App Studio development runtime. The BaseURL is the trusted
+	// Apps development runtime. The BaseURL is the trusted
 	// cluster-qualified projects/{project}/integration-actions endpoint; the SDK
 	// appends only the saved integration alias. The Template controller injects them into
-	// tenant-facing per-template CRDs/APIResourceSchemas, while App Studio owns
+	// tenant-facing per-template CRDs/APIResourceSchemas, while the Apps add-on owns
 	// their values and the dev overlay supplies empty defaults when no action
 	// grant is present. Templates MUST NOT declare these fields in spec.schema.
 	// None is a credential: the token arrives through ActionsCredentialVerb.
@@ -302,7 +298,7 @@ const (
 	RailgridActionsEnvironmentField = "railgridActionsEnvironment"
 	RailgridActionsInstanceField    = "railgridActionsInstance"
 	// RailgridActionsCABundleField carries an optional public PEM CA bundle from
-	// App Studio into development-mode runtime pods. It is intentionally a
+	// the Apps add-on into development-mode runtime pods. It is intentionally a
 	// reserved instance field: templates must not author trust material, and
 	// production-mode instances never receive it in their tenant schema.
 	RailgridActionsCABundleField = "railgridActionsCABundle"
@@ -413,7 +409,7 @@ type TemplateDevelopment struct {
 	IdleTimeoutSeconds int64 `json:"idleTimeoutSeconds,omitempty"`
 
 	// Build optionally declares the repository-owned GitHub Actions workflow
-	// that builds this template's production images. App Studio observes and
+	// that builds this template's production images. The Apps add-on observes and
 	// dispatches this workflow; it never authors or rewrites it. Absence means
 	// the template declares no CI workflow.
 	// +optional
@@ -437,9 +433,8 @@ type TemplateDevelopment struct {
 	// Scaffold optionally names starter code for a fresh project built on
 	// this template. Its layout MUST match the components' workspacePaths and
 	// it SHOULD ship CI workflows that build each component's production
-	// image, with the owned workflow declared by Build (see
-	// docs/app-studio-template-sandboxes.md §4.1a). Consumed by App Studio at
-	// project bootstrap; opaque to the infrastructure provider.
+	// image, with the owned workflow declared by Build. Consumed by the Apps
+	// add-on at project bootstrap; opaque to the infrastructure provider.
 	// +optional
 	Scaffold *TemplateDevelopmentScaffold `json:"scaffold,omitempty"`
 }
@@ -508,7 +503,7 @@ type TemplateDevelopmentComponent struct {
 	// image feeds when the project is launched (e.g. "frontendImage" for the
 	// frontend component, "image" for a single-component template). It is the
 	// link between a development component and the production image field that
-	// runs it: App Studio builds one OCI image per component (build context =
+	// runs it: the Apps add-on builds one OCI image per component (build context =
 	// WorkspacePath) and, on launch, sets each named input to that component's
 	// built digest before provisioning the instance with railgridMode:
 	// production. Empty means the component produces no launchable image (e.g.

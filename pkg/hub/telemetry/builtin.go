@@ -71,7 +71,7 @@ func sessionID(instanceID, userAgent string) string {
 // other name was chosen by whoever runs the installation and is reported to
 // the built-in destination as otherAddon.
 var railgridAddons = map[string]bool{
-	"agents": true, "ai": true, "app-studio": true, "apps": true, "code": true,
+	"agents": true, "ai": true, "apps": true, "code": true,
 	"data-warehouse": true, "decisions": true, "edges": true,
 	"factory": true, "infrastructure": true, "planner": true,
 	"quickstart": true, "semantic-ai": true, "worksuite": true,

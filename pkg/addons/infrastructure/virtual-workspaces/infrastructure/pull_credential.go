@@ -41,7 +41,7 @@ import (
 // railgrid.ai/owner: infrastructure, or this provider's selector-scoped
 // `secrets` claim cannot see it. No other provider can write such a Secret:
 // kcp's virtual-workspace admission refuses a write whose owner label is not
-// the writer's own. So a producer (App Studio, minting from a Code Connection)
+// the writer's own. So a producer (the Apps add-on, minting from a Code Connection)
 // cannot hand the credential over by writing it. It hands it over here
 // instead, and this add-on writes the Secret under its own label and returns
 // the name to put on spec.imagePullSecretRef.

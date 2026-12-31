@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-8b028a7ed.repositorycheckouts.code.railgrid.ai
+  name: v261231-13f9853f5.repositorycheckouts.code.railgrid.ai
 spec:
   group: code.railgrid.ai
   names:
@@ -35,9 +35,9 @@ spec:
     schema:
       description: |-
         RepositoryCheckout is a durable request to read a managed Repository's text
-        tree into a provider-owned source bundle — the CommitBundle flow in reverse
-        (docs/app-studio-template-sandboxes.md §5). Consumers (App Studio workspace
-        hydration, repo import) receive the files through the checkout MCP tool;
+        tree into a provider-owned source bundle — the CommitBundle flow in reverse.
+        Consumers (Apps project workspace hydration, repo import) receive the files
+        through the checkout MCP tool;
         contents stay in the provider's bundle store so a repository tree never
         bloats kcp/etcd.
       properties:

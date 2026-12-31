@@ -17,7 +17,7 @@ import (
 
 // A container image built from a tenant's repository lives in that repository's
 // package registry, and a workload cluster needs a credential to pull it. That
-// credential used to be made by App Studio: it read this provider's Connection
+// credential used to be made by the Apps add-on: it read this provider's Connection
 // Secret and re-minted the raw token into a dockerconfigjson. Two things were
 // wrong with that. The consumer had to hold the Connection's own credential —
 // the one that can also push code — and it had to know that "the Code

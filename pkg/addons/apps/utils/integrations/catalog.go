@@ -19,7 +19,7 @@ package integrations
 // The action catalog: for each add-on bound in a workspace, the resources it
 // serves verbs on and the verbs, each an action a project may be granted.
 // It is discovery, never a registry: it is read from the workspace as it is
-// (discovery.go) and built here, in App Studio's provider catalog shape, so
+// (discovery.go) and built here, in the provider catalog shape, so
 // its console ports as it is.
 //
 // An action is a verb on a resource of an add-on's API version: its name is
@@ -38,7 +38,7 @@ import (
 	"strings"
 )
 
-// Entry is one bound add-on in the catalog (App Studio's provider catalog
+// Entry is one bound add-on in the catalog (provider catalog
 // entry).
 type Entry struct {
 	// Name is the add-on's name, as the workspace bound it.
@@ -69,7 +69,7 @@ type ExportResource struct {
 	Actions    []Action `json:"actions"`
 }
 
-// Action is one action of the catalog (App Studio's catalog action).
+// Action is one action of the catalog.
 type Action struct {
 	ID            string          `json:"id"`
 	Name          string          `json:"name"`

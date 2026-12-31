@@ -62,12 +62,12 @@ spec:
       crd: {}
   - group: code.railgrid.ai
     name: repositorycheckouts
-    schema: v261204-8b028a7ed.repositorycheckouts.code.railgrid.ai
+    schema: v261231-13f9853f5.repositorycheckouts.code.railgrid.ai
     storage:
       crd: {}
   - group: code.railgrid.ai
     name: repositorybuildstatuses
-    schema: v261204-8b028a7ed.repositorybuildstatuses.code.railgrid.ai
+    schema: v261231-13f9853f5.repositorybuildstatuses.code.railgrid.ai
     storage:
       crd: {}
   - group: code.railgrid.ai

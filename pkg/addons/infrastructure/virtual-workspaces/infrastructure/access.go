@@ -13,7 +13,7 @@ package infrastructure
 //
 // A person opens a private app on its URL and is signed in by the hub, which
 // asks kcp whether they may get instances/access. A browser that is not a
-// person's, App Studio's shared browser looking at a private preview, cannot
+// person's, the shared preview browser looking at a private preview, cannot
 // sign in, so its caller asks here: kcp let it call the verb, so it may open
 // the app, and the hub is asked for a handoff on its behalf. Only this
 // add-on, which runs the app, may ask the hub for one.

@@ -952,7 +952,7 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 	pending := ruleCommands
 	// stampPlain records the plain sync's result as a new applied revision so
 	// exec (and /status) keep working after plain syncs. See
-	// stampPlainSyncManifest for the App Studio revision caveat.
+	// stampPlainSyncManifest for the authoritative revision caveat.
 	stampPlain := func(pendingCommands []string, pendingRestart bool) error {
 		manifest, stamped, err := stampPlainSyncManifest(root, previous, found, written, cleanDeletePaths, pendingCommands, pendingRestart)
 		if err != nil {
@@ -1716,7 +1716,7 @@ func deleteAuthoritativeWorkspaceCandidates(root *os.Root, previous workspaceMan
 // Nothing is written when there is neither a previous manifest nor a managed
 // file (stamped=false).
 //
-// CAVEAT for authoritative writers (App Studio): App Studio sends
+// CAVEAT for authoritative writers (the Apps add-on): the Apps add-on sends
 // authoritative syncs numbered by its own counter. Once a plain sync has
 // bumped the agent's revision, an authoritative sync whose revision is lower
 // than or equal to (with a different digest) the agent's current revision is

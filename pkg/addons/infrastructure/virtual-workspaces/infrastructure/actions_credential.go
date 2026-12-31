@@ -39,7 +39,7 @@ import (
 // The actions-credential verb.
 //
 // A running application calls its project's actions with a short-lived
-// token another add-on mints (App Studio, for its Project's ServiceAccount).
+// token another add-on mints (the Apps add-on, for its Project's ServiceAccount).
 // That add-on cannot reach the runtime cluster, and the token must not ride
 // on the Instance, where everyone who reads the Instance would see it. So it
 // is handed over here, and this add-on keeps it as its own Secret in the

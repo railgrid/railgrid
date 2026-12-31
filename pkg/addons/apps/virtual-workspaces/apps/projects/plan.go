@@ -462,7 +462,7 @@ func planVocabulary() string {
 	return b.String()
 }
 
-// planSystemPrompt is App Studio's create preflight prompt.
+// planSystemPrompt is the project create preflight prompt.
 func planSystemPrompt(catalog []planTemplateView) string {
 	if catalog == nil {
 		return `Generate a concise project name for the user's app idea. Return only JSON with this exact shape:

@@ -17,7 +17,7 @@ limitations under the License.
 package skills
 
 // A project's activations: which skills it uses. They are a file of its
-// working copy, as App Studio kept them, so they are committed with the
+// working copy, so they are committed with the
 // source, restored with it, and travel with the repository.
 
 import (

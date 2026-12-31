@@ -80,7 +80,7 @@ function mcpFixture(options = {}) {
   const addonsStore = Vue.reactive({
     addons: options.catalog ?? [
       { name: 'edges', displayName: 'Edges' },
-      { name: 'app-studio', displayName: 'App Studio' },
+      { name: 'apps', displayName: 'Apps' },
     ],
   })
 
@@ -361,7 +361,7 @@ test('loadInventory emits unreachableCount, auto-expands errors, and toggleAddon
       return new Response(JSON.stringify({
         jsonrpc: '2.0',
         id: 1,
-        result: { tools: [{ name: 'app-studio__list_projects', description: 'List projects' }] },
+        result: { tools: [{ name: 'apps__list_projects', description: 'List projects' }] },
       }), { status: 200 })
     }
     return new Response(JSON.stringify({
@@ -374,7 +374,7 @@ test('loadInventory emits unreachableCount, auto-expands errors, and toggleAddon
   // Case 1: One unreachable add-on auto-expands inspector and emits count 1
   const f = mcpFixture({
     authFetch: makeFetch([
-      { name: 'app-studio', endpoint: 'https://a', tools: 1 },
+      { name: 'apps', endpoint: 'https://a', tools: 1 },
       { name: 'edges', endpoint: 'https://e', error: 'connection refused', tools: 0 },
     ]),
   })
@@ -382,31 +382,31 @@ test('loadInventory emits unreachableCount, auto-expands errors, and toggleAddon
     await flush()
     assert.equal(f.api.toolsExpanded.value, true)
     assert.equal(f.api.isAddonOpen('edges'), true)
-    assert.equal(f.api.isAddonOpen('app-studio'), false)
+    assert.equal(f.api.isAddonOpen('apps'), false)
     assert.ok(f.emitted.some((e) => e[0] === 'unreachableCount' && e[1] === 1))
 
-    f.api.toggleAddon('app-studio')
-    assert.equal(f.api.isAddonOpen('app-studio'), true)
+    f.api.toggleAddon('apps')
+    assert.equal(f.api.isAddonOpen('apps'), true)
     assert.equal(f.api.allAddonsOpen.value, true)
 
     f.api.toggleAllAddons()
-    assert.equal(f.api.isAddonOpen('app-studio'), false)
+    assert.equal(f.api.isAddonOpen('apps'), false)
     assert.equal(f.api.isAddonOpen('edges'), false)
 
     f.api.toolsSearch.value = 'projects'
-    assert.equal(f.api.isAddonOpen('app-studio'), true)
+    assert.equal(f.api.isAddonOpen('apps'), true)
   } finally {
     f.close()
   }
 
   // Case 2: Single healthy add-on auto-expands itself without opening the top-level drawer
   const single = mcpFixture({
-    authFetch: makeFetch([{ name: 'app-studio', endpoint: 'https://a', tools: 1 }]),
+    authFetch: makeFetch([{ name: 'apps', endpoint: 'https://a', tools: 1 }]),
   })
   try {
     await flush()
     assert.equal(single.api.toolsExpanded.value, false)
-    assert.equal(single.api.isAddonOpen('app-studio'), true)
+    assert.equal(single.api.isAddonOpen('apps'), true)
     assert.equal(single.api.unreachableRows.value.length, 0)
   } finally {
     single.close()
@@ -442,7 +442,7 @@ test('add-ons can be collapsed during active search and reset when search change
           id: 1,
           result: {
             tools: [
-              { name: 'app-studio__list_projects', description: 'List projects' },
+              { name: 'apps__list_projects', description: 'List projects' },
               { name: 'edges__list_edges', description: 'List edges' },
             ],
           },
@@ -455,7 +455,7 @@ test('add-ons can be collapsed during active search and reset when search change
           contents: [{
             text: JSON.stringify({
               addons: [
-                { name: 'app-studio', endpoint: 'https://a', tools: 1 },
+                { name: 'apps', endpoint: 'https://a', tools: 1 },
                 { name: 'edges', endpoint: 'https://e', tools: 1 },
               ],
             }),
@@ -468,16 +468,16 @@ test('add-ons can be collapsed during active search and reset when search change
     await flush()
     f.api.toolsSearch.value = 'list'
     await Vue.nextTick()
-    assert.equal(f.api.isAddonOpen('app-studio'), true)
+    assert.equal(f.api.isAddonOpen('apps'), true)
     assert.equal(f.api.isAddonOpen('edges'), true)
 
-    f.api.toggleAddon('app-studio')
-    assert.equal(f.api.isAddonOpen('app-studio'), false)
+    f.api.toggleAddon('apps')
+    assert.equal(f.api.isAddonOpen('apps'), false)
     assert.equal(f.api.isAddonOpen('edges'), true)
 
     f.api.toolsSearch.value = 'projects'
     await Vue.nextTick()
-    assert.equal(f.api.isAddonOpen('app-studio'), true)
+    assert.equal(f.api.isAddonOpen('apps'), true)
   } finally {
     f.close()
   }
@@ -485,7 +485,7 @@ test('add-ons can be collapsed during active search and reset when search change
 
 test('loadInventory refresh preserves manual collapse and auto-expands only newly unreachable add-ons', async () => {
   let addonsPayload = [
-    { name: 'app-studio', endpoint: 'https://a', tools: 1 },
+    { name: 'apps', endpoint: 'https://a', tools: 1 },
   ]
   const f = mcpFixture({
     authFetch: async (url, init) => {
@@ -495,7 +495,7 @@ test('loadInventory refresh preserves manual collapse and auto-expands only newl
         return new Response(JSON.stringify({
           jsonrpc: '2.0',
           id: 1,
-          result: { tools: [{ name: 'app-studio__list_projects', description: 'List projects' }] },
+          result: { tools: [{ name: 'apps__list_projects', description: 'List projects' }] },
         }), { status: 200 })
       }
       return new Response(JSON.stringify({
@@ -508,35 +508,35 @@ test('loadInventory refresh preserves manual collapse and auto-expands only newl
   try {
     await flush()
     // Single add-on auto-expands on initial load
-    assert.equal(f.api.isAddonOpen('app-studio'), true)
+    assert.equal(f.api.isAddonOpen('apps'), true)
 
     // User manually collapses it and refreshes — stays collapsed
-    f.api.toggleAddon('app-studio')
-    assert.equal(f.api.isAddonOpen('app-studio'), false)
+    f.api.toggleAddon('apps')
+    assert.equal(f.api.isAddonOpen('apps'), false)
     await f.api.loadInventory()
-    assert.equal(f.api.isAddonOpen('app-studio'), false)
+    assert.equal(f.api.isAddonOpen('apps'), false)
 
     // Existing unreachable add-on manually collapsed stays collapsed on refresh
-    addonsPayload = [{ name: 'app-studio', endpoint: 'https://a', error: 'timeout', tools: 0 }]
+    addonsPayload = [{ name: 'apps', endpoint: 'https://a', error: 'timeout', tools: 0 }]
     await f.api.loadInventory()
     assert.equal(f.api.toolsExpanded.value, true)
-    assert.equal(f.api.isAddonOpen('app-studio'), true)
+    assert.equal(f.api.isAddonOpen('apps'), true)
 
-    f.api.toggleAddon('app-studio')
+    f.api.toggleAddon('apps')
     f.api.toolsExpanded.value = false
     await f.api.loadInventory()
     assert.equal(f.api.toolsExpanded.value, false)
-    assert.equal(f.api.isAddonOpen('app-studio'), false)
+    assert.equal(f.api.isAddonOpen('apps'), false)
 
     // Newly unreachable add-on auto-expands
     addonsPayload = [
-      { name: 'app-studio', endpoint: 'https://a', error: 'timeout', tools: 0 },
+      { name: 'apps', endpoint: 'https://a', error: 'timeout', tools: 0 },
       { name: 'edges', endpoint: 'https://e', error: 'refused', tools: 0 },
     ]
     await f.api.loadInventory()
     assert.equal(f.api.toolsExpanded.value, true)
     assert.equal(f.api.isAddonOpen('edges'), true)
-    assert.equal(f.api.isAddonOpen('app-studio'), false)
+    assert.equal(f.api.isAddonOpen('apps'), false)
   } finally {
     f.close()
   }

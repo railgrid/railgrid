@@ -30,8 +30,8 @@ package template
 // catalogs should not carry.
 var retiredTemplates = map[string]string{
 	// The dedicated sandbox workload was replaced by template-native
-	// development mode: any workload template with a spec.development block
-	// (docs/app-studio-template-sandboxes.md). App Studio refuses projects
+	// development mode: any workload template with a spec.development block.
+	// The Apps add-on refuses projects
 	// without a template since #394, so instances of this can no longer work.
 	"sandbox-runner": "replaced by template-native development mode (spec.development on workload templates)",
 

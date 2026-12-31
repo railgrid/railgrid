@@ -74,7 +74,7 @@ type RepositoryBuildStatusSpec struct {
 	RepositoryRef string `json:"repositoryRef"`
 
 	// WorkflowFileName is the workflow file to inspect or dispatch
-	// (e.g. "railgrid-app-studio-build.yml").
+	// (e.g. "build.yaml").
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=255

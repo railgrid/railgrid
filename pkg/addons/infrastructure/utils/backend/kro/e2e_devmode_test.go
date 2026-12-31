@@ -16,8 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// E2E coverage for the dev overlay (docs/app-studio-template-sandboxes.md §7
-// Phase 1) against a real kro. The unit tests prove buildRGD synthesizes the
+// E2E coverage for the dev overlay against a real kro. The unit tests prove buildRGD synthesizes the
 // overlay; this proves the two kro behaviors the design flagged as
 // live-validation risks, plus the mode split end to end:
 //

@@ -24,7 +24,7 @@ limitations under the License.
 //	                    scaffold, files, files-content, files-raw,
 //	                    files-upload, hydrate-workspace, restore-workspace
 //
-// They are App Studio's, carried over with their names, methods and shapes
+// They keep their names, methods and shapes
 // (the verbs package is the wire). Each acts as the add-on in the workspace
 // the request is for: the Project, the Template it runs, the Repository its
 // source is in. The working copy is this replica's files under
@@ -182,7 +182,7 @@ func checkout(ctx context.Context, call verbs.Call, req codecommit.CheckoutReque
 	return call.CheckoutRepository(ctx, req)
 }
 
-// The errors the verbs answer with, by App Studio's reasons.
+// The errors the verbs answer with, by reason.
 
 func notFound(format string, args ...any) *verbs.Error {
 	return verbs.Errorf(404, "NotFound", format, args...)

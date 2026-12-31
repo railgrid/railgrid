@@ -24,14 +24,12 @@ import (
 	"testing"
 	"time"
 
-	einomodel "github.com/cloudwego/eino/components/model"
-	"github.com/cloudwego/eino/schema"
-
 	agentsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/agents/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/agents/engine"
 	"github.com/railgrid/railgrid/pkg/addons/agents/internal/fakes"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantengine "github.com/railgrid/railgrid/pkg/addons/ai/assistant/engine"
+	llm "github.com/railgrid/railgrid/pkg/addons/ai/assistant/model"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/harness"
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
@@ -43,7 +41,7 @@ import (
 
 type recordedTitleCall struct {
 	settings resolve.Settings
-	input    []*schema.Message
+	req      llm.Request
 }
 
 type scriptTitleModel struct {
@@ -58,7 +56,7 @@ type scriptTitleModel struct {
 	blocking bool
 }
 
-func (m *scriptTitleModel) withSettings(s resolve.Settings) einomodel.BaseChatModel {
+func (m *scriptTitleModel) withSettings(s resolve.Settings) assistanttitle.Client {
 	return &boundTitleModel{parent: m, settings: s}
 }
 
@@ -67,7 +65,7 @@ type boundTitleModel struct {
 	settings resolve.Settings
 }
 
-func (m *boundTitleModel) Generate(ctx context.Context, input []*schema.Message, _ ...einomodel.Option) (*schema.Message, error) {
+func (m *boundTitleModel) Stream(ctx context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
 	p := m.parent
 	defer func() {
 		if p.done != nil {
@@ -92,11 +90,11 @@ func (m *boundTitleModel) Generate(ctx context.Context, input []*schema.Message,
 				default:
 				}
 			}
-			return nil, ctx.Err()
+			return llm.Response{}, ctx.Err()
 		}
 	}
 	p.mu.Lock()
-	p.calls = append(p.calls, recordedTitleCall{settings: m.settings, input: input})
+	p.calls = append(p.calls, recordedTitleCall{settings: m.settings, req: req})
 	var reply string
 	var err error
 	if len(p.errs) > 0 {
@@ -109,17 +107,9 @@ func (m *boundTitleModel) Generate(ctx context.Context, input []*schema.Message,
 	}
 	p.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return llm.Response{}, err
 	}
-	return schema.AssistantMessage(reply, nil), nil
-}
-
-func (m *boundTitleModel) Stream(context.Context, []*schema.Message, ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
-	return nil, errors.New("not implemented")
-}
-
-func (m *boundTitleModel) WithTools([]*schema.ToolInfo) (einomodel.BaseChatModel, error) {
-	return m, nil
+	return llm.Response{Content: reply}, nil
 }
 
 func (m *scriptTitleModel) recorded() []recordedTitleCall {
@@ -137,7 +127,7 @@ func startAdapterForTitleTest(t *testing.T, f *fixture, tm *scriptTitleModel) (*
 		Runtimes: map[string]runtime.Runtime{
 			modelruntime.Name: modelruntime.New(modelruntime.Options{}),
 		},
-		TitleModel: func(_ context.Context, s resolve.Settings) (einomodel.BaseChatModel, error) {
+		TitleModel: func(_ context.Context, s resolve.Settings) (assistanttitle.Client, error) {
 			return tm.withSettings(s), nil
 		},
 	})
@@ -240,8 +230,8 @@ func TestSessionTitleUsesBackgroundModelAndEmitsSessionUpdated(t *testing.T) {
 	if calls[0].settings.ModelID != "gpt-5-mini" {
 		t.Errorf("title model = %q, want background model gpt-5-mini", calls[0].settings.ModelID)
 	}
-	if calls[0].input[1].Content != "Check the health of all edge nodes." {
-		t.Errorf("title prompt = %q, expected page context stripped", calls[0].input[1].Content)
+	if calls[0].req.Messages[0].Content != "Check the health of all edge nodes." {
+		t.Errorf("title prompt = %q, expected page context stripped", calls[0].req.Messages[0].Content)
 	}
 }
 

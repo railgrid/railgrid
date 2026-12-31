@@ -34,7 +34,7 @@ import (
 // the bearer it was handed, so a caller needs `create` on a foreign kind in
 // the tenant workspace — which a hub-minted scoped identity is never given
 // (pkg/hub/identity/policy.go mints only `get` on another provider's kinds)
-// and a foreign provider's claim does not carry either. App Studio hydrates
+// and a foreign provider's claim does not carry either. The Apps add-on hydrates
 // and restores a project workspace through this verb, as itself, under its
 // `repositories/checkout` claim.
 //

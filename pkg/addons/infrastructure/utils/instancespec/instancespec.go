@@ -139,7 +139,7 @@ func injectRailgridMode(spec *apiextensionsv1.JSONSchemaProps, tmpl *infrav1alph
 
 // injectRailgridActions adds the platform-owned Provider Actions context to
 // development-template values schemas. The fields are present in the
-// contract even when a Project has no action grant: App Studio's dev
+// contract even when a Project has no action grant: the Apps add-on's dev
 // binding can omit them and rely on the empty defaults, while KRO's
 // synthesized env/annotation expressions still resolve. For production-only
 // templates the fields stay out of the contract, but a template author may
@@ -168,9 +168,9 @@ func injectRailgridActions(spec *apiextensionsv1.JSONSchemaProps, enabled bool) 
 		spec.Properties = map[string]apiextensionsv1.JSONSchemaProps{}
 	}
 	for _, f := range fields {
-		description := "Platform-reserved Provider Actions context; values are supplied by App Studio."
+		description := "Platform-reserved Provider Actions context; values are supplied by the Apps add-on."
 		if f == infrav1alpha1.RailgridActionsBaseURLField {
-			description = "Trusted, cluster-qualified App Studio Project integration-actions endpoint; the server SDK appends only the saved integration alias."
+			description = "Trusted, cluster-qualified Apps Project integration-actions endpoint; the server SDK appends only the saved integration alias."
 		}
 		spec.Properties[f] = apiextensionsv1.JSONSchemaProps{
 			Type:        "string",

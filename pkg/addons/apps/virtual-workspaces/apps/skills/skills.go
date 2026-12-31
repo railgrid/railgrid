@@ -31,7 +31,7 @@ limitations under the License.
 // allowed to, and turns it on for that project.
 //
 // Which skills a project uses is its activations: a file of its working copy
-// (MetadataPath), where App Studio kept them, committed with its source.
+// (MetadataPath), committed with its source.
 package skills
 
 import (
