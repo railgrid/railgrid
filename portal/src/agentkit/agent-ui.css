@@ -7,12 +7,24 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 109;
+  --railgrid-agent-ui-version: 110;
+  --k-ai-shimmer-base: var(--color-text-secondary, #a7a9c2);
+  --k-ai-shimmer-peak: #ffffff;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 720px;
   --k-ai-pane-enter-duration: 280ms;
   --k-ai-pane-leave-duration: 190ms;
   --k-ai-pane-easing: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html.light {
+  --k-ai-shimmer-base: var(--color-text-secondary, #454866);
+  --k-ai-shimmer-peak: #d5d7ea;
+}
+
+@keyframes k-ai-label-shimmer {
+  0% { background-position: 100% 0; }
+  75%, 100% { background-position: 0% 0; }
 }
 
 /* Shared compact controls stay comfortable on touch devices in every host. */
@@ -1578,6 +1590,48 @@ html.light .k-ai-message--user-self .k-ai-message__content--bubble {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-text-secondary, #a7a9c2);
+}
+.k-ai-action-row__title-text {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .k-ai-action-row--busy .k-ai-action-row__title-text {
+    background-image: linear-gradient(
+      90deg,
+      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 0%,
+      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 40%,
+      var(--k-ai-shimmer-peak, #ffffff) 50%,
+      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 60%,
+      var(--k-ai-shimmer-base, var(--color-text-secondary, #a7a9c2)) 100%
+    );
+    background-size: 260% 100%;
+    background-position: 100% 0;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: k-ai-label-shimmer 2.2s ease-in-out infinite;
+  }
+}
+@media (forced-colors: active) {
+  .k-ai-action-row--busy .k-ai-action-row__title-text {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-ai-action-row--busy .k-ai-action-row__title-text {
+    animation: none !important;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+html.is-tab-hidden .k-ai-action-row--busy .k-ai-action-row__title-text {
+  animation-play-state: paused;
 }
 .k-ai-action-row__toggle:hover .k-ai-action-row__title { color: var(--color-text-primary, #e9e9f2); }
 .k-ai-action-row__chevron {
