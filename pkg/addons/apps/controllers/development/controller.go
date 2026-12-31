@@ -359,7 +359,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	observedSpec := r.getObservedSpecState(string(req.ClusterName), p)
 	syncedCond := apimeta.FindStatusCondition(p.Status.Conditions, appsv1alpha1.ProjectConditionDevelopmentSynced)
 	specChanged := (observedSpec.syncedDigest != "" && observedSpec.syncedDigest != specDigest) ||
-		(observedSpec.syncedDigest == "" && dev.SyncedRevision > 0 && syncedCond != nil && syncedCond.ObservedGeneration > 0 && syncedCond.ObservedGeneration < p.Generation)
+		(observedSpec.syncedDigest == "" && (dev.SyncedRevision > 0 || dev.RefusedRevision > 0) && syncedCond != nil && syncedCond.ObservedGeneration > 0 && syncedCond.ObservedGeneration < p.Generation)
 	if !requested && dev.InstanceUID == uid {
 		switch {
 		case !specChanged && dev.SyncedRevision >= revision && dev.LastSyncError == "":

@@ -480,7 +480,7 @@ func matchReloadExecutionsWithRoot(rules []reloadRule, runtimeCfg sandboxRuntime
 			// matched dependency manifests/lockfiles.
 			continue
 		}
-		if matchedRoot {
+		if matchedRoot || (matchedOther && hasRootManifest && !matchedNonManifest) {
 			add(rule.Command, ".")
 		} else if matchedOther {
 			add(rule.Command, appDir)

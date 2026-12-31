@@ -772,7 +772,13 @@ func startRuntimeConfigReconciler(ctx context.Context, s *agentServer, rt runtim
 			log.Printf("re-push runtime config to supervisor failed: %v", err)
 			return
 		}
-		if status.Running {
+		shouldStart := status.Running
+		if !shouldStart && strings.TrimSpace(desired.StartCommand) != "" {
+			if ok, startErr := shouldStartBeforeFirstSync(s.config.WorkDir); startErr == nil && ok {
+				shouldStart = true
+			}
+		}
+		if shouldStart {
 			if err := rt.Restart(ctx); err != nil {
 				log.Printf("restart supervisor after runtime config drift failed: %v", err)
 			}

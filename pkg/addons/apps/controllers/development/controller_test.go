@@ -452,4 +452,30 @@ func TestReconcileResyncsOnSpecChange(t *testing.T) {
 	if s.calls != 2 {
 		t.Fatalf("expected re-sync after Spec.Development change, got %d", s.calls)
 	}
+
+	// After a controller restart while RefusedRevision == revision (SyncedRevision == 0),
+	// bumping Generation via a spec fix must unblock the refused revision.
+	refusedProj := newProject(t, 3)
+	refusedProj.Name = "shop"
+	refusedProj.Generation = 2
+	refusedProj.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{
+		Instance:        "shop-dev",
+		InstanceUID:     "inst-1",
+		SyncedRevision:  0,
+		RefusedRevision: 3,
+	}
+	meta.SetStatusCondition(&refusedProj.Status.Conditions, metav1.Condition{
+		Type:               appsv1alpha1.ProjectConditionDevelopmentSynced,
+		Status:             metav1.ConditionFalse,
+		Reason:             reasonRefused,
+		ObservedGeneration: 1,
+	})
+	w2, s2, r2 := setup(t, refusedProj, template(), instance("inst-1"))
+	s2.answer = devsandbox.Synced{Instance: "shop-dev", InstanceUID: "inst-1", Revision: 3}
+	if _, err := w2.reconcile(t, r2); err != nil {
+		t.Fatal(err)
+	}
+	if s2.calls != 1 {
+		t.Fatalf("expected fresh reconciler to unblock RefusedRevision when ObservedGeneration < Generation, got %d calls", s2.calls)
+	}
 }

@@ -83,7 +83,7 @@ func TestMatchGlobAndReloadExecutions(t *testing.T) {
 	}
 
 	// Without an override, a root lockfile runs the template rule at "." and
-	// an app-local manifest runs it at appDir.
+	// an app-local manifest runs it at appDir (or "." when a root workspace manifest exists).
 	items = matchReloadExecutions(rules, sandboxRuntimeConfig{AppDir: "apps/web"}, []string{"pnpm-lock.yaml"})
 	if !slices.Equal(items, []reloadExecution{{Command: "npm install", Dir: "."}}) {
 		t.Fatalf("root lockfile rule = %+v", items)
@@ -91,6 +91,14 @@ func TestMatchGlobAndReloadExecutions(t *testing.T) {
 	items = matchReloadExecutions(rules, sandboxRuntimeConfig{AppDir: "apps/web"}, []string{"apps/web/package.json"})
 	if !slices.Equal(items, []reloadExecution{{Command: "npm install", Dir: "apps/web"}}) {
 		t.Fatalf("app manifest rule = %+v", items)
+	}
+	items = matchReloadExecutionsWithRoot(rules, sandboxRuntimeConfig{AppDir: "apps/web"}, []string{"apps/web/package.json"}, true)
+	if !slices.Equal(items, []reloadExecution{{Command: "npm install", Dir: "."}}) {
+		t.Fatalf("app manifest rule with root manifest = %+v, want dir='.'", items)
+	}
+	items = matchReloadExecutionsWithRoot(rules, sandboxRuntimeConfig{AppDir: "apps/web"}, []string{"apps/web/src/index.ts"}, true)
+	if len(items) != 0 {
+		t.Fatalf("unmatched rule with root manifest must not fire, got %+v", items)
 	}
 }
 
@@ -583,10 +591,12 @@ func TestHandleSyncRuntimeConfigApplyFailureAndDrift(t *testing.T) {
 		t.Fatalf("expected drift repair to apply apps/web and restart, got appDir=%q restarts=%d", gotAppDir, gotRestarts)
 	}
 
-	// 4. Background reconciler re-pushes persisted config after supervisor drift.
+	// 4. Background reconciler re-pushes persisted config after supervisor drift
+	// (including when supervisor boots with Running=false because template default StartCommand is empty).
 	rt.mu.Lock()
 	rt.appliedCfg = sandboxRuntimeConfig{AppDir: "."}
-	rt.running = true
+	rt.configured = false
+	rt.running = false
 	rt.restarts = 0
 	rt.mu.Unlock()
 	prevPoll := runtimeConfigPollInterval
@@ -605,7 +615,7 @@ func TestHandleSyncRuntimeConfigApplyFailureAndDrift(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("startRuntimeConfigReconciler did not re-push drifted runtime config")
+	t.Fatal("startRuntimeConfigReconciler did not re-push drifted runtime config and start process")
 }
 
 func TestHandleSyncStartCommandStartsUnconfiguredTemplate(t *testing.T) {
