@@ -19,8 +19,10 @@ package development
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
@@ -179,5 +181,77 @@ func TestFileStoreAndGitTreeCapturesHeadAtSnapshotAndKeysByUID(t *testing.T) {
 	}
 	if git.gotSHA != "" {
 		t.Fatalf("expected empty SHA for distinct SourceWorkspace UID, got %q", git.gotSHA)
+	}
+}
+
+// Regression test: FileStore and GitFileStore sharing the same root directory
+// share a non-reentrant SourceWorkspace scope lock, so ReadFiltered must not
+// call HeadCommit while WithReadSnapshot holds the lock.
+func TestFileStoreAndGitTreeRealSharedRootNoDeadlock(t *testing.T) {
+	dir := t.TempDir()
+	store := workspace.NewFileStore(dir)
+	store.SetLedger(workspace.NewMemoryLedger())
+	git := workspace.NewGitFileStore(dir)
+
+	scope := Scope{
+		Cluster:             "ws1",
+		Project:             "mono-web",
+		ProjectUID:          "uid-web",
+		SourceWorkspaceName: "sws-mono",
+		SourceWorkspaceUID:  "sws-uid-1",
+	}
+	sw := workspace.SourceWorkspaceScope{
+		Cluster: scope.Cluster,
+		Name:    scope.SourceWorkspaceName,
+		UID:     scope.SourceWorkspaceUID,
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	if err := store.ApplyFiles(ctx, storeScope(scope), []workspace.File{
+		{Path: "apps/web/index.ts", Content: "export const ok = true;\n"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkoutDir, err := git.CheckoutDir(sw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = checkoutDir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@example.com")
+	runGit("add", ".")
+	runGit("commit", "-m", "initial")
+	headSHA := runGit("rev-parse", "HEAD")
+
+	tr := FileStoreAndGitTree(store, git).(*fileStoreAndGitTree)
+	read, err := tr.ReadFiltered(ctx, scope, maxTextBytes, nil)
+	if err != nil {
+		t.Fatalf("ReadFiltered failed: %v", err)
+	}
+	if len(read.Files) != 1 || read.Files[0].Path != "apps/web/index.ts" {
+		t.Fatalf("unexpected files: %+v", read.Files)
+	}
+	if got := tr.lookupCommit(sw, read.SourceRevision); got != headSHA {
+		t.Fatalf("cached commit SHA = %q, want %q", got, headSHA)
+	}
+	// Ensure subsequent ReadClosureDelta also completes without deadlocking.
+	delta, err := tr.ReadClosureDelta(ctx, scope, sw, read.SourceRevision, "", workspace.ClosureSpec{Path: "apps/web"})
+	if err != nil {
+		t.Fatalf("ReadClosureDelta failed: %v", err)
+	}
+	if delta.HeadCommitSHA != headSHA {
+		t.Fatalf("delta HeadCommitSHA = %q, want %q", delta.HeadCommitSHA, headSHA)
 	}
 }

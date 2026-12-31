@@ -353,6 +353,7 @@ func TestDevOverlayGatesProdWorkloadsAndAddsDevVariants(t *testing.T) {
 		"frontendDevDeployment", "frontendDevWorkspace", "frontendDevPlatformState", "frontendDevControlService",
 		"frontendDevCABundle",
 		"railgridDevControlSecret",
+		"railgridDevRuntimeSecret",
 	} {
 		res, ok := byID[id]
 		if !ok {
@@ -510,8 +511,18 @@ func TestDevOverlayControlTokenIsAGeneratedSecret(t *testing.T) {
 			if got, _, _ := unstructured.NestedString(secret, "template", "metadata", "annotations", secretgen.AnnotationPrefix+"token"); got != "bytes:hex:32" {
 				t.Fatalf("control Secret token annotation = %q, want bytes:hex:32", got)
 			}
+			if _, found, _ := unstructured.NestedString(secret, "template", "metadata", "annotations", secretgen.AnnotationPrefix+"runtime-token"); found {
+				t.Fatalf("control Secret must not declare runtime-token annotation (breaks immutable pre-existing secrets)")
+			}
 			if got, _, _ := unstructured.NestedString(secret, "template", "metadata", "labels", secretgen.Label); got != secretgen.LabelValue {
 				t.Fatalf("control Secret label %s = %q, want %q", secretgen.Label, got, secretgen.LabelValue)
+			}
+			runtimeSecret := byID["railgridDevRuntimeSecret"]
+			if got, _, _ := unstructured.NestedString(runtimeSecret, "template", "metadata", "annotations", secretgen.AnnotationPrefix+"runtime-token"); got != "bytes:hex:32" {
+				t.Fatalf("runtime Secret runtime-token annotation = %q, want bytes:hex:32", got)
+			}
+			if got, _, _ := unstructured.NestedString(runtimeSecret, "template", "metadata", "labels", secretgen.Label); got != secretgen.LabelValue {
+				t.Fatalf("runtime Secret label %s = %q, want %q", secretgen.Label, got, secretgen.LabelValue)
 			}
 			for id, res := range byID {
 				switch kind, _, _ := unstructured.NestedString(res, "template", "kind"); kind {
@@ -634,6 +645,15 @@ func TestDevOverlayThreeContainerDeploymentShape(t *testing.T) {
 	}
 	if !hasTestEnv(coordinator, "RAILGRID_DEV_RUNTIME_TOKEN") || !hasTestEnv(app, "RAILGRID_DEV_RUNTIME_TOKEN") {
 		t.Error("coordinator and app must both mount RAILGRID_DEV_RUNTIME_TOKEN for loopback auth")
+	}
+	for _, c := range []map[string]any{coordinator, app} {
+		rtEnv, ok := testEnv(c, "RAILGRID_DEV_RUNTIME_TOKEN")
+		if !ok {
+			t.Fatalf("%s missing RAILGRID_DEV_RUNTIME_TOKEN", c["name"])
+		}
+		if secret, _, _ := nestedMap(rtEnv, "valueFrom", "secretKeyRef"); secret["name"] != "${railgridDevRuntimeSecret.metadata.name}" || secret["key"] != "runtime-token" {
+			t.Errorf("%s runtime token source = %v, want railgridDevRuntimeSecret/runtime-token", c["name"], secret)
+		}
 	}
 	if hasTestEnv(executor, "RAILGRID_DEV_RUNTIME_TOKEN") {
 		t.Error("executor must never receive RAILGRID_DEV_RUNTIME_TOKEN")

@@ -979,7 +979,7 @@ func devCoordinatorEnv(comp infrav1alpha1.TemplateDevelopmentComponent, workingD
 		map[string]any{
 			"name": "RAILGRID_DEV_RUNTIME_TOKEN",
 			"valueFrom": map[string]any{
-				"secretKeyRef": map[string]any{"name": "${railgridDevControlSecret.metadata.name}", "key": "runtime-token"},
+				"secretKeyRef": map[string]any{"name": "${railgridDevRuntimeSecret.metadata.name}", "key": "runtime-token"},
 			},
 		},
 	)
@@ -1114,7 +1114,7 @@ func appendDevRuntimeEnv(container map[string]any, comp infrav1alpha1.TemplateDe
 		map[string]any{
 			"name": "RAILGRID_DEV_RUNTIME_TOKEN",
 			"valueFrom": map[string]any{
-				"secretKeyRef": map[string]any{"name": "${railgridDevControlSecret.metadata.name}", "key": "runtime-token"},
+				"secretKeyRef": map[string]any{"name": "${railgridDevRuntimeSecret.metadata.name}", "key": "runtime-token"},
 			},
 		},
 	}...)
@@ -1166,14 +1166,19 @@ func appendDevRuntimeEnv(container map[string]any, comp infrav1alpha1.TemplateDe
 	return append(filtered, env...)
 }
 
-// synthesizeControlToken is the instance-wide control-token Secret, gated to
-// development mode. The token authenticates every component's data-plane
-// control calls; runtime-token authenticates coordinator-to-supervisor loopback
-// calls and is never mounted in railgrid-exec-runner. The generated-secret
-// controller fills them in once, from the annotations (utils/secretgen).
+// synthesizeControlToken synthesizes the instance-wide control-token Secret
+// and the separate runtime-token Secret, both gated to development mode. The
+// token authenticates every component's data-plane control calls; runtime-token
+// authenticates coordinator-to-supervisor loopback calls and is never mounted
+// in railgrid-exec-runner. Keeping runtime-token in its own Secret avoids
+// mutating pre-existing immutable *-dev-control Secrets on upgrade. The
+// generated-secret controller fills them in once, from the annotations
+// (utils/secretgen).
 func synthesizeControlToken(templateName, namespace string, byID map[string]map[string]any) ([]any, error) {
-	if _, taken := byID["railgridDevControlSecret"]; taken {
-		return nil, fmt.Errorf("template %q: graph already declares resource id %q (reserved for the dev overlay)", templateName, "railgridDevControlSecret")
+	for _, id := range []string{"railgridDevControlSecret", "railgridDevRuntimeSecret"} {
+		if _, taken := byID[id]; taken {
+			return nil, fmt.Errorf("template %q: graph already declares resource id %q (reserved for the dev overlay)", templateName, id)
+		}
 	}
 	return []any{
 		map[string]any{
@@ -1185,7 +1190,21 @@ func synthesizeControlToken(templateName, namespace string, byID map[string]map[
 					"namespace": namespace,
 					"labels":    devLabels(templateName),
 					"annotations": map[string]any{
-						secretgen.AnnotationPrefix + "token":         "bytes:hex:32",
+						secretgen.AnnotationPrefix + "token": "bytes:hex:32",
+					},
+				},
+				"type": "Opaque",
+			},
+		},
+		map[string]any{
+			"id": "railgridDevRuntimeSecret", "includeWhen": []any{devModeCondition},
+			"template": map[string]any{
+				"apiVersion": "v1", "kind": "Secret",
+				"metadata": map[string]any{
+					"name":      "${schema.spec.name}-dev-runtime",
+					"namespace": namespace,
+					"labels":    devLabels(templateName),
+					"annotations": map[string]any{
 						secretgen.AnnotationPrefix + "runtime-token": "bytes:hex:32",
 					},
 				},

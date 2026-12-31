@@ -83,19 +83,9 @@ func (t *fileStoreAndGitTree) Read(ctx context.Context, scope Scope, maxTextByte
 }
 
 func (t *fileStoreAndGitTree) ReadFiltered(ctx context.Context, scope Scope, maxTextBytes int64, filter func(relPath string) bool) (Tree, error) {
-	var (
-		out     Tree
-		headSHA string
-	)
-	sw, hasSW := sourceWorkspaceScopeOf(scope)
-	hr, hasHR := t.git.(workspace.HistoryReader)
+	var out Tree
 	err := t.store.WithReadSnapshot(ctx, storeScope(scope), workspace.ListOptions{Limit: workspace.MaxListLimit, Filter: filter}, func(snap workspace.ReadSnapshot) error {
 		out = Tree{SourceRevision: snap.SourceRevision, Truncated: snap.Files.Truncated}
-		if hasSW && hasHR {
-			if head, headErr := hr.HeadCommit(ctx, sw); headErr == nil && head != "" {
-				headSHA = head
-			}
-		}
 		for _, info := range snap.Files.Files {
 			if maxTextBytes > workspace.MaxReadMaxBytes && info.Size > workspace.MaxReadMaxBytes && info.Size <= maxTextBytes {
 				data, err := snap.ReadFileBytes(info.Path, maxTextBytes)
@@ -120,8 +110,16 @@ func (t *fileStoreAndGitTree) ReadFiltered(ctx context.Context, scope Scope, max
 	if err != nil {
 		return out, treeError(err)
 	}
-	if hasSW && headSHA != "" && out.SourceRevision > 0 {
-		t.rememberCommit(sw, out.SourceRevision, headSHA)
+	// Resolve HEAD outside WithReadSnapshot because FileStore and GitFileStore
+	// share the non-reentrant lockSourceWorkspaceScope mutex.
+	if sw, hasSW := sourceWorkspaceScopeOf(scope); hasSW && out.SourceRevision > 0 {
+		if hr, hasHR := t.git.(workspace.HistoryReader); hasHR {
+			if headSHA, headErr := hr.HeadCommit(ctx, sw); headErr == nil && headSHA != "" {
+				if currentRev, revErr := t.store.SourceRevision(ctx, storeScope(scope)); revErr == nil && currentRev == out.SourceRevision {
+					t.rememberCommit(sw, out.SourceRevision, headSHA)
+				}
+			}
+		}
 	}
 	return out, nil
 }
