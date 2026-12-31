@@ -142,8 +142,8 @@ test('registerExistingCodeRepository reuses matching repositories even when labe
   })
 })
 
-test('registerExistingCodeRepository matches Railgrid-created CRs without spec.owner via status.htmlURL or connectionOwner and removes dead PROJECT_CLAIM_LABEL', async () => {
-  assert.equal('PROJECT_CLAIM_LABEL' in projectImportMod, false)
+test('registerExistingCodeRepository matches Railgrid-created CRs without spec.owner via status.htmlURL or connectionOwner and exports PROJECT_CLAIM_LABEL', async () => {
+  assert.equal(projectImportMod.PROJECT_CLAIM_LABEL, 'apps.ai.railgrid.ai/project')
 
   // Matches via status.htmlURL (with trailing slash / .git stripped) when spec.owner is omitted.
   const viaHTML = await registerExistingCodeRepository({

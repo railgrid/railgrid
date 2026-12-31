@@ -39,6 +39,8 @@ export interface RegisterExistingCodeRepositoryTransport {
 }
 
 export const EXISTING_ONLY_REPO_ANNOTATION = 'code.railgrid.ai/existing-only'
+// Retained for dev add-on diagnostics and legacy compatibility; registerExistingCodeRepository allows N:1 sharing.
+export const PROJECT_CLAIM_LABEL = 'apps.ai.railgrid.ai/project'
 
 /** Normalize and sort code.railgrid.ai Connection objects (ready first, then alphabetical). */
 export function normalizeCodeConnections(items: readonly CodeConnectionObject[]): CodeConnectionSummary[] {
