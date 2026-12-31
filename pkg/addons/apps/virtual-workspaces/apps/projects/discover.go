@@ -251,17 +251,19 @@ func discoverGitEnv(encodedAuth string) []string {
 		{"core.fsmonitor", "false"},
 		{"core.sshCommand", "false"},
 		{"protocol.file.allow", "never"},
+		{"protocol.ext.allow", "never"},
 		{"submodule.recurse", "false"},
 	}
 	if encodedAuth != "" {
 		configs = append(configs, [2]string{"http.extraHeader", "Authorization: Basic " + encodedAuth})
 	}
-	env := make([]string, 0, 6+len(configs)*2)
+	env := make([]string, 0, 7+len(configs)*2)
 	env = append(env,
 		"PATH="+pathVal,
 		"GIT_TERMINAL_PROMPT=0",
 		"HOME=/nonexistent",
 		"XDG_CONFIG_HOME=/nonexistent",
+		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
 		fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(configs)),
 	)
@@ -320,13 +322,20 @@ func discoverViaPartialClone(ctx context.Context, c client.Reader, cfg *rest.Con
 
 func discoverViaPartialCloneWithCreds(ctx context.Context, creds workspace.CloneCredentials, branch string) ([]string, map[string]string, error) {
 	remote := strings.TrimSpace(creds.RemoteURL)
-	isHTTPS := strings.HasPrefix(remote, "https://")
-	isHTTP := allowInsecureDiscoverCloneForTest && strings.HasPrefix(remote, "http://")
-	if !isHTTPS && !isHTTP {
-		return nil, nil, fmt.Errorf("unsupported clone URL scheme (https required)")
-	}
 	if strings.HasPrefix(remote, "-") {
 		return nil, nil, fmt.Errorf("invalid clone URL")
+	}
+	parsedURL, err := url.Parse(remote)
+	if err != nil || parsedURL.Host == "" {
+		return nil, nil, fmt.Errorf("invalid clone URL")
+	}
+	if parsedURL.User != nil {
+		return nil, nil, fmt.Errorf("clone URL must not embed userinfo credentials")
+	}
+	isHTTPS := parsedURL.Scheme == "https"
+	isHTTP := allowInsecureDiscoverCloneForTest && parsedURL.Scheme == "http"
+	if !isHTTPS && !isHTTP {
+		return nil, nil, fmt.Errorf("unsupported clone URL scheme (https required)")
 	}
 	br := strings.TrimSpace(branch)
 	if err := validateDiscoverBranch(br); err != nil {

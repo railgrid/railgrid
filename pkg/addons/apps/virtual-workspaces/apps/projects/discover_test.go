@@ -192,8 +192,14 @@ func TestDiscoverExcludesNestedDeduplicatesNamesAndNegations(t *testing.T) {
 }
 
 func TestDiscoverPartialCloneHardeningHelpers(t *testing.T) {
-	if _, _, err := discoverViaPartialCloneWithCreds(t.Context(), workspace.CloneCredentials{RemoteURL: "http://example.com/repo.git"}, "main"); err == nil {
-		t.Fatal("expected http:// clone URL rejected in production mode")
+	for _, badURL := range []string{
+		"http://example.com/repo.git",
+		"https://user:pass@example.com/repo.git",
+		"https:///no-host/repo.git",
+	} {
+		if _, _, err := discoverViaPartialCloneWithCreds(t.Context(), workspace.CloneCredentials{RemoteURL: badURL}, "main"); err == nil {
+			t.Errorf("expected clone URL %q rejected", badURL)
+		}
 	}
 	for _, bad := range []string{"--upload-pack=id", "-branch", "main..evil", "bad branch", "a:b"} {
 		if err := validateDiscoverBranch(bad); err == nil {
@@ -204,11 +210,13 @@ func TestDiscoverPartialCloneHardeningHelpers(t *testing.T) {
 	for _, want := range []string{
 		"HOME=/nonexistent",
 		"XDG_CONFIG_HOME=/nonexistent",
+		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"http.followRedirects",
 		"core.symlinks",
 		"core.hooksPath",
 		"protocol.file.allow",
+		"protocol.ext.allow",
 		"http.extraHeader",
 	} {
 		if !strings.Contains(env, want) {
